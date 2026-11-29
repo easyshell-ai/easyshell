@@ -2,13 +2,15 @@ import { useEffect, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import {
-  Card, Table, Button, Modal, Popconfirm, Tag, Space, message, Tabs, Typography, theme,
+  Card, Table, Button, Modal, Dropdown, Tag, Space, message, Tabs, Tooltip, theme, Input, Select,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { PlusOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, BookOutlined, EyeOutlined } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, BookOutlined, EyeOutlined, MoreOutlined, PlayCircleOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { getScriptList, getScriptTemplates, getUserScripts, deleteScript } from '../../api/script';
+import { getScriptList, getScriptTemplates, getUserScripts, getScript, deleteScript } from '../../api/script';
+import PageShell from '../../layouts/PageShell';
 import type { Script } from '../../types';
+import './script.css';
 
 const scriptTypeColors: Record<string, string> = {
   bash: 'green',
@@ -23,7 +25,22 @@ const ScriptPage: React.FC = () => {
   const [templates, setTemplates] = useState<Script[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('user');
+  const [query, setQuery] = useState('');
+  const [typeFilter, setTypeFilter] = useState('all');
   const [viewScript, setViewScript] = useState<Script | null>(null);
+  const filterScripts = (items: Script[]) => items.filter(script => {
+    if (typeFilter !== 'all' && script.scriptType !== typeFilter) return false;
+    const term = query.trim().toLowerCase();
+    if (!term) return true;
+    return `${script.name} ${script.description || ''} ${script.content || ''}`.toLowerCase().includes(term);
+  });
+
+  const openView = (record: Script) => {
+    setViewScript(record);
+    getScript(record.id).then((response) => {
+      if (response.code === 200 && response.data) setViewScript(response.data);
+    }).catch(() => { /* keep the summary view when details cannot be loaded */ });
+  };
 
   const fetchData = useCallback(() => {
     setLoading(true);
@@ -39,6 +56,9 @@ const ScriptPage: React.FC = () => {
             setUserScripts(all.filter((s) => !s.isTemplate));
             setTemplates(all.filter((s) => s.isTemplate));
           }
+        }).catch(() => {
+          // Both the dedicated lists and the combined fallback failed; the empty
+          // state plus the stopped spinner is the truthful result.
         });
       })
       .finally(() => setLoading(false));
@@ -64,16 +84,16 @@ const ScriptPage: React.FC = () => {
       } else {
         message.error(res.message || t('common.deleteFailed'));
       }
-    });
+    }).catch(() => message.error(t('common.deleteFailed')));
   };
 
   const getColumns = (isTemplate: boolean): ColumnsType<Script> => [
     {
-      title: t('script.name'), dataIndex: 'name', key: 'name', width: 200,
+      title: t('script.name'), dataIndex: 'name', key: 'name', width: 220, ellipsis: true,
       render: (name: string, record) => (
-        <Space>
-          {record.isTemplate && <Tag color="gold"><BookOutlined /> {t('script.template')}</Tag>}
-          {name}
+        <Space size={6} style={{ maxWidth: '100%', overflow: 'hidden' }}>
+          {record.isTemplate && <Tag color="gold" style={{ flexShrink: 0 }}><BookOutlined /> {t('script.template')}</Tag>}
+          <span title={name} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
         </Space>
       ),
     },
@@ -82,10 +102,6 @@ const ScriptPage: React.FC = () => {
       render: (type: string) => <Tag color={scriptTypeColors[type] || 'default'}>{type}</Tag>,
     },
     { title: t('script.description'), dataIndex: 'description', key: 'description', ellipsis: true },
-    {
-      title: t('script.public'), dataIndex: 'isPublic', key: 'isPublic', width: 80,
-      render: (val: boolean) => (val ? <Tag color="blue">{t('common.yes')}</Tag> : <Tag>{t('common.no')}</Tag>),
-    },
     { title: t('script.version'), dataIndex: 'version', key: 'version', width: 80 },
     { title: t('script.creator'), dataIndex: 'createdBy', key: 'createdBy', width: 100 },
     {
@@ -93,65 +109,100 @@ const ScriptPage: React.FC = () => {
       render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
     },
     ...(!isTemplate ? [{
-      title: t('common.actions'), key: 'action', width: 140, fixed: 'right' as const,
+      title: t('common.actions'), key: 'action', width: 82,
       render: (_: unknown, record: Script) => (
-        <Space>
-          <Button type="link" size="small" icon={<EditOutlined />} onClick={() => handleEdit(record)}>{t('common.edit')}</Button>
-          <Popconfirm title={t('script.confirmDelete')} onConfirm={() => handleDelete(record.id)} okText={t('common.confirm')} cancelText={t('common.cancel')}>
-            <Button type="link" size="small" danger icon={<DeleteOutlined />}>{t('common.delete')}</Button>
-          </Popconfirm>
+        <Space size={2} wrap={false} className="script-row-actions">
+          <Tooltip title={t('script.run')}>
+            <Button type="text" size="small" aria-label={t('script.run')} icon={<PlayCircleOutlined />}
+              onClick={() => navigate(`/task?compose=1&scriptId=${record.id}`)} />
+          </Tooltip>
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              items: [
+                { key: 'view', label: t('common.view'), icon: <EyeOutlined />, onClick: () => openView(record) },
+                { key: 'edit', label: t('common.edit'), icon: <EditOutlined />, onClick: () => handleEdit(record) },
+                { type: 'divider' as const },
+                {
+                  key: 'delete', danger: true, label: t('common.delete'), icon: <DeleteOutlined />,
+                  onClick: () => Modal.confirm({
+                    title: t('script.confirmDelete'), okText: t('common.confirm'), cancelText: t('common.cancel'),
+                    okButtonProps: { danger: true }, onOk: () => handleDelete(record.id),
+                  }),
+                },
+              ],
+            }}
+          >
+            <Button type="text" size="small" aria-label={t('workspace.moreActions')} icon={<MoreOutlined />} />
+          </Dropdown>
         </Space>
       ),
     }] : [{
-      title: t('common.actions'), key: 'action', width: 100, fixed: 'right' as const,
+      title: t('common.actions'), key: 'action', width: 118,
       render: (_: unknown, record: Script) => (
-        <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => setViewScript(record)}>{t('common.view')}</Button>
+        <Space size={2} wrap={false} className="script-row-actions">
+          <Button type="link" size="small" onClick={() => navigate(`/script/new?templateId=${record.id}`)}>{t('script.useTemplate')}</Button>
+          <Tooltip title={t('common.view')}>
+            <Button type="text" size="small" aria-label={t('common.view')} icon={<EyeOutlined />} onClick={() => openView(record)} />
+          </Tooltip>
+        </Space>
       ),
     }]),
   ];
 
   return (
-    <>
-      <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Typography.Title level={4} style={{ margin: 0, color: token.colorText }}>
-          <FileTextOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('script.management')}
-        </Typography.Title>
-        {activeTab === 'user' && (
-          <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>{t('script.create')}</Button>
-        )}
-      </div>
-
-      <Card style={{ borderRadius: 12 }} styles={{ body: { padding: 0 } }}>
+    <PageShell
+      title={<><FileTextOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('script.management')}</>}
+      extra={activeTab === 'user'
+        ? <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>{t('script.create')}</Button>
+        : undefined}
+      filter={<div className="script-filter-bar">
+        <Input allowClear prefix={<SearchOutlined />} value={query} onChange={event => setQuery(event.target.value)} placeholder={t('script.search')} aria-label={t('script.search')} style={{ width: 260 }} />
+        <Select value={typeFilter} onChange={setTypeFilter} style={{ minWidth: 140, width: 'auto', maxWidth: '100%' }} popupMatchSelectWidth={false}
+          options={[
+            { value: 'all', label: t('host.filterAll') },
+            { value: 'bash', label: 'bash' },
+            { value: 'shell', label: 'shell' },
+          ]} />
+      </div>}
+    >
+      <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Tabs
           activeKey={activeTab}
           onChange={setActiveTab}
           items={[
             {
               key: 'user',
-              label: <><FileTextOutlined /> {t('script.myScripts')} ({userScripts.length})</>,
+              label: <><FileTextOutlined /> {t('script.library')} ({userScripts.length})</>,
               children: (
+                <div className="script-table-wrap">
                 <Table<Script>
+                  className="script-table ops-table"
                   columns={getColumns(false)}
-                  dataSource={userScripts}
+                  dataSource={filterScripts(userScripts)}
                   rowKey="id"
                   loading={loading}
-                  scroll={{ x: 1100 }}
+                  scroll={{ x: 960 }}
                   pagination={{ pageSize: 20 }}
                 />
+                </div>
               ),
             },
             {
               key: 'template',
               label: <><BookOutlined /> {t('script.templates')} ({templates.length})</>,
               children: (
+                <div className="script-table-wrap">
                 <Table<Script>
+                  className="script-table ops-table"
                   columns={getColumns(true)}
-                  dataSource={templates}
+                  dataSource={filterScripts(templates)}
                   rowKey="id"
                   loading={loading}
-                  scroll={{ x: 1100 }}
+                  scroll={{ x: 960 }}
                   pagination={{ pageSize: 20 }}
                 />
+                </div>
               ),
             },
           ]}
@@ -163,7 +214,7 @@ const ScriptPage: React.FC = () => {
         open={!!viewScript}
         onCancel={() => setViewScript(null)}
         footer={<Button onClick={() => setViewScript(null)}>{t('common.close')}</Button>}
-        width={700}
+        width="min(700px, calc(100vw - 24px))"
       >
         {viewScript && (
           <>
@@ -191,7 +242,7 @@ const ScriptPage: React.FC = () => {
           </>
         )}
       </Modal>
-    </>
+    </PageShell>
   );
 };
 

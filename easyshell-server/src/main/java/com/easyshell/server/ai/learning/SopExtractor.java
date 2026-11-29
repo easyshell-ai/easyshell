@@ -2,9 +2,11 @@ package com.easyshell.server.ai.learning;
 
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.model.entity.AiIterationMessage;
+import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.model.entity.AiSessionSummary;
 import com.easyshell.server.ai.model.entity.AiSopTemplate;
 import com.easyshell.server.ai.repository.AiIterationMessageRepository;
+import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.repository.AiSessionSummaryRepository;
 import com.easyshell.server.ai.repository.AiSopTemplateRepository;
 import com.easyshell.server.ai.service.ChatModelFactory;
@@ -21,7 +23,7 @@ import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
-import org.springframework.scheduling.annotation.Async;
+import com.easyshell.server.ai.memory.AiBackgroundTasks;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -35,10 +37,14 @@ import java.util.regex.Pattern;
 public class SopExtractor {
 
     private final AiIterationMessageRepository iterationMessageRepository;
+    private final AiChatSessionRepository chatSessionRepository;
     private final AiSessionSummaryRepository sessionSummaryRepository;
     private final AiSopTemplateRepository sopTemplateRepository;
     private final ChatModelFactory chatModelFactory;
     private final AgenticConfigService configService;
+    private final com.easyshell.server.ai.security.AiSessionAccess sessionAccess;
+    private final com.easyshell.server.ai.security.AiLegacySessionWriter legacyWriter;
+    private final AiBackgroundTasks backgroundTasks;
 
     @Autowired(required = false)
     @Lazy
@@ -75,19 +81,31 @@ public class SopExtractor {
             Return ONLY JSON, no other text.
             """;
 
-    @Async
     public void tryExtractFromSession(String sessionId) {
+        backgroundTasks.submit("sop-extract", sessionId, () -> extractInBackground(sessionId));
+    }
+
+    private void extractInBackground(String sessionId) {
         try {
             if (!configService.getBoolean("ai.sop.enabled", true)) return;
+
+            AiChatSession sourceSession = sessionAccess.requireBackgroundRunnable(sessionId);
 
             Optional<AiSessionSummary> summaryOpt = sessionSummaryRepository.findBySessionId(sessionId);
             if (summaryOpt.isEmpty()) return;
 
             AiSessionSummary summary = summaryOpt.get();
             if (!"SUCCESS".equals(summary.getOutcome())) return;
+            Long ownerId = sourceSession.getUserId();
+            if (ownerId == null || ownerId <= 0 || !ownerId.equals(summary.getUserId())) {
+                log.warn("Skipping SOP extraction for session {} with missing or inconsistent owner", sessionId);
+                return;
+            }
 
             List<AiIterationMessage> iterations = iterationMessageRepository.findBySessionIdOrderByCreatedAtAsc(sessionId);
             if (iterations.size() < 2) return;
+
+            if (iterations.stream().noneMatch(m -> "tool_result".equals(m.getRole()))) return;
 
             boolean allToolsSucceeded = iterations.stream()
                     .filter(m -> "tool_result".equals(m.getRole()))
@@ -133,17 +151,25 @@ public class SopExtractor {
             String title = node.has("title") ? node.get("title").asText() : null;
             if (title == null || title.isBlank()) return;
 
-            Optional<AiSopTemplate> existing = sopTemplateRepository.findByTitle(title);
+            // Without a database unique constraint, concurrent extractions may create duplicates.
+            Optional<AiSopTemplate> existing = sopTemplateRepository.findFirstByUserIdAndTitleOrderByIdAsc(ownerId, title);
             if (existing.isPresent()) {
-                AiSopTemplate existingSop = existing.get();
-                existingSop.setTotalCount(existingSop.getTotalCount() + 1);
-                existingSop.setSuccessCount(existingSop.getSuccessCount() + 1);
-                existingSop.setConfidence(
-                        (double) existingSop.getSuccessCount() / existingSop.getTotalCount());
-                String ids = existingSop.getSourceSessionIds();
-                existingSop.setSourceSessionIds(
-                        ids != null ? ids + "," + sessionId : sessionId);
-                sopTemplateRepository.save(existingSop);
+                if (!ownerId.equals(existing.get().getUserId())) {
+                    log.warn("Skipping SOP extraction for session {}: owner mismatch", sessionId);
+                    return;
+                }
+                legacyWriter.commitBackground(sessionId, current -> {
+                    AiSopTemplate existingSop = existing.get();
+                    existingSop.setTotalCount(existingSop.getTotalCount() + 1);
+                    existingSop.setSuccessCount(existingSop.getSuccessCount() + 1);
+                    existingSop.setConfidence(
+                            (double) existingSop.getSuccessCount() / existingSop.getTotalCount());
+                    String ids = existingSop.getSourceSessionIds();
+                    existingSop.setSourceSessionIds(
+                            ids != null ? ids + "," + sessionId : sessionId);
+                    sopTemplateRepository.save(existingSop);
+                    return null;
+                });
                 log.info("Updated existing SOP '{}' with session {}", title, sessionId);
                 return;
             }
@@ -167,7 +193,7 @@ public class SopExtractor {
                     .totalCount(1)
                     .confidence(1.0)
                     .sourceSessionIds(sessionId)
-                    .userId(summary.getUserId())
+                    .userId(ownerId)
                     .enabled(true)
                     .build();
 
@@ -182,10 +208,12 @@ public class SopExtractor {
                 metadata.put("triggerPattern", sop.getTriggerPattern());
             }
 
-            sopTemplateRepository.save(sop);
+            legacyWriter.commitBackground(sessionId, current -> sopTemplateRepository.save(sop));
 
             metadata.put("sopId", sop.getId().toString());
             Document doc = new Document(embeddingId, embeddingText, metadata);
+            // Vector writes are external and cannot share the database commit's atomicity.
+            sessionAccess.requireBackgroundRunnable(sessionId);
             if (vectorStore != null) {
                 vectorStore.add(List.of(doc));
             } else {
@@ -195,7 +223,7 @@ public class SopExtractor {
             log.info("Extracted new SOP '{}' (id={}) from session {}", title, sop.getId(), sessionId);
 
         } catch (Exception e) {
-            log.error("Failed to extract SOP from session {}: {}", sessionId, e.getMessage(), e);
+            AiBackgroundTasks.logFailure("sop-extract", sessionId, e);
         }
     }
 
@@ -210,11 +238,11 @@ public class SopExtractor {
         for (AiSessionSummary summary : summaries) {
             if (!"SUCCESS".equals(summary.getOutcome())) continue;
             try {
+                sessionAccess.requireBackgroundRunnable(summary.getSessionId());
                 tryExtractFromSession(summary.getSessionId());
                 extracted++;
             } catch (Exception e) {
-                log.warn("Scheduled SOP extraction failed for session {}: {}",
-                        summary.getSessionId(), e.getMessage());
+                AiBackgroundTasks.logFailure("sop-schedule", summary.getSessionId(), e);
             }
         }
         log.info("Scheduled SOP extraction completed: processed {} sessions", extracted);

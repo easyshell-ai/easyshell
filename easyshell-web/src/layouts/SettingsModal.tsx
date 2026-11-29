@@ -1,0 +1,206 @@
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { Input, Modal, Spin, Tabs, Typography } from 'antd';
+import {
+  ApiOutlined, ApartmentOutlined, BulbOutlined, DatabaseOutlined, FileTextOutlined, RobotOutlined,
+  SafetyCertificateOutlined, SearchOutlined, TeamOutlined, ToolOutlined,
+} from '@ant-design/icons';
+import { useTranslation } from 'react-i18next';
+import { getSettingCatalog } from '../api/system';
+import type { SettingDefinitionVO } from '../types';
+import { OPEN_SETTINGS_EVENT, type SettingsCategory } from '../utils/settingsNavigation';
+import './SettingsModal.css';
+
+const AppearanceSettings = lazy(() => import('../pages/system/AppearanceSettings'));
+const UsageSettings = lazy(() => import('../pages/system/UsageSettings'));
+const SystemConfig = lazy(() => import('../pages/system/config'));
+const AiConfig = lazy(() => import('../pages/system/AiProviderSettings'));
+const BotConfig = lazy(() => import('../pages/system/bot'));
+const RiskConfig = lazy(() => import('../pages/system/risk'));
+const AgentConfig = lazy(() => import('../pages/system/agents'));
+const MemoryManagement = lazy(() => import('../pages/system/memory'));
+const SopManagement = lazy(() => import('../pages/system/sop'));
+const Users = lazy(() => import('../pages/system/users'));
+
+const CATEGORY_KEYS = ['general', 'ai', 'agents', 'security', 'channels', 'system', 'advanced', 'memory', 'usage'] as const;
+type CategoryKey = typeof CATEGORY_KEYS[number];
+
+const LEGACY_CATEGORIES: Record<string, CategoryKey> = {
+  appearance: 'general', config: 'advanced', risk: 'security', bot: 'channels',
+  users: 'system', sop: 'memory', 'memory-management': 'memory',
+};
+
+function readCategory(): CategoryKey {
+  try {
+    const raw = new URLSearchParams(window.location.search).get('settings') || '';
+    const mapped = LEGACY_CATEGORIES[raw] || raw;
+    return CATEGORY_KEYS.includes(mapped as CategoryKey) ? mapped as CategoryKey : 'general';
+  } catch {
+    return 'general';
+  }
+}
+
+function writeCategory(category: CategoryKey | null) {
+  try {
+    const url = new URL(window.location.href);
+    if (category) url.searchParams.set('settings', category);
+    else url.searchParams.delete('settings');
+    window.history.replaceState(window.history.state, '', url.toString());
+  } catch {
+    // URL state is a convenience; settings still work when history is unavailable.
+  }
+}
+
+function pageForOwner(owner?: string): CategoryKey {
+  switch (owner) {
+    case 'ai': return 'ai';
+    case 'channels': return 'channels';
+    case 'security': return 'security';
+    case 'system': return 'system';
+    case 'memory':
+    case 'sop': return 'memory';
+    default: return 'advanced';
+  }
+}
+
+/** ChatGPT/OpenCode-style settings dialog: categories on the left, settings on the right. */
+export default function SettingsModal({ open, onClose }: {
+  open: boolean;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const [active, setActive] = useState<CategoryKey>(() => readCategory());
+  const [query, setQuery] = useState('');
+  const [focusKey, setFocusKey] = useState<string>();
+  const [catalog, setCatalog] = useState<SettingDefinitionVO[]>([]);
+  const categories = useMemo(() => [
+    { key: 'general', label: t('settingsDialog.general'), icon: <BulbOutlined /> },
+    { key: 'ai', label: t('settingsDialog.ai'), icon: <RobotOutlined /> },
+    { key: 'agents', label: t('settingsDialog.agents'), icon: <ApartmentOutlined /> },
+    { key: 'security', label: t('settingsDialog.risk'), icon: <SafetyCertificateOutlined /> },
+    { key: 'channels', label: t('settingsDialog.bot'), icon: <ApiOutlined /> },
+    { key: 'advanced', label: t('settingsDialog.advanced'), icon: <ToolOutlined /> },
+    { key: 'memory', label: t('settingsDialog.memory'), icon: <DatabaseOutlined /> },
+    { key: 'usage', label: t('settingsDialog.usage'), icon: <FileTextOutlined /> },
+    { key: 'system', label: t('settingsDialog.system'), icon: <TeamOutlined /> },
+  ], [t]);
+
+  useEffect(() => {
+    if (!open) return;
+    setActive(readCategory());
+    setQuery('');
+    setFocusKey(undefined);
+    getSettingCatalog().then(response => {
+      if (response.code === 200 && Array.isArray(response.data)) setCatalog(response.data);
+    }).catch(() => setCatalog([]));
+  }, [open]);
+
+  useEffect(() => {
+    if (open) writeCategory(active);
+  }, [active, open]);
+
+  useEffect(() => {
+    const selectCategory = (event: Event) => {
+      const category = (event as CustomEvent<{ category?: SettingsCategory }>).detail?.category;
+      if (category && CATEGORY_KEYS.includes(category)) setActive(category);
+      else setActive(readCategory());
+    };
+    window.addEventListener(OPEN_SETTINGS_EVENT, selectCategory);
+    return () => window.removeEventListener(OPEN_SETTINGS_EVENT, selectCategory);
+  }, []);
+
+  const selected = categories.some(item => item.key === active) ? active : 'general';
+  const selectedLabel = categories.find(item => item.key === selected)?.label;
+
+  const results = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    if (!term) return [];
+    const categoryLabel = (owner?: string) => categories.find(item => item.key === pageForOwner(owner))?.label ?? '';
+    return catalog.filter(definition => {
+      const label = definition.labelKey ? t(definition.labelKey) : '';
+      const description = definition.descriptionKey ? t(definition.descriptionKey) : '';
+      const haystack = [definition.key, definition.ownerPage, definition.section, definition.labelKey,
+        definition.descriptionKey, label, description, categoryLabel(definition.ownerPage),
+        ...(definition.aliases || [])].filter(Boolean).join(' ').toLowerCase();
+      return haystack.includes(term);
+    }).slice(0, 8);
+  }, [catalog, query, categories, t]);
+
+  const chooseDefinition = (definition: SettingDefinitionVO) => {
+    setActive(pageForOwner(definition.ownerPage));
+    setFocusKey(definition.key);
+    setQuery('');
+  };
+
+  const close = () => {
+    writeCategory(null);
+    onClose();
+  };
+
+  const content = selected === 'general' ? <AppearanceSettings />
+    : selected === 'ai' ? <AiConfig highlightKey={focusKey} />
+      : selected === 'agents' ? <AgentConfig />
+        : selected === 'security' ? <RiskConfig />
+          : selected === 'channels' ? <BotConfig />
+            : selected === 'system' ? <SystemAndAccount />
+              : selected === 'advanced' ? <SystemConfig ownerPage="advanced" highlightKey={focusKey} />
+                : selected === 'memory' ? <KnowledgeSettings />
+                  : <UsageSettings />;
+
+  return <Modal open={open} onCancel={close} footer={null} centered width="min(1120px, calc(100vw - 16px))"
+    title={t('settingsDialog.title')} destroyOnHidden
+    styles={{
+      container: { padding: 0, overflow: 'hidden', borderRadius: 16 },
+      header: { padding: '16px 20px', marginBottom: 0, borderBottom: '1px solid var(--es-color-border-secondary)' },
+      body: { padding: 0, height: 'min(780px, calc(100dvh - 48px))', overflow: 'hidden' },
+    }}>
+    <div className="settings-dialog-body">
+      <div className="settings-dialog-side">
+        <div className="settings-dialog-search">
+          <Input allowClear size="small" prefix={<SearchOutlined />} value={query}
+            placeholder={t('settingsDialog.search')}
+            aria-label={t('settingsDialog.search')}
+            onChange={event => setQuery(event.target.value)} />
+          {!!results.length && <div className="settings-dialog-results" role="listbox">
+            {results.map(definition => <button type="button" role="option" aria-selected={false} key={definition.key}
+              className="settings-dialog-result" onClick={() => chooseDefinition(definition)}>
+              <span>{definition.labelKey ? t(definition.labelKey) : definition.key}</span>
+              <small>{categories.find(item => item.key === pageForOwner(definition.ownerPage))?.label}</small>
+            </button>)}
+          </div>}
+          {!!query.trim() && !results.length && <Typography.Text type="secondary" className="settings-dialog-noresult">
+            {t('settingsDialog.noResults')}
+          </Typography.Text>}
+        </div>
+        <nav className="settings-dialog-nav" aria-label={t('settingsDialog.categories')}>
+          {categories.map(item => <button type="button" key={item.key} className="settings-dialog-nav-item"
+            aria-current={selected === item.key ? 'page' : undefined}
+            onClick={() => { setActive(item.key as CategoryKey); setFocusKey(undefined); }}>
+            <span className="settings-dialog-nav-icon">{item.icon}</span>
+            <span>{item.label}</span>
+          </button>)}
+        </nav>
+      </div>
+      <section key={selected} className="settings-dialog-content" aria-label={selectedLabel}>
+        <Suspense fallback={<div className="settings-dialog-loading"><Spin /></div>}>
+          {content}
+        </Suspense>
+      </section>
+    </div>
+  </Modal>;
+}
+
+function SystemAndAccount() {
+  const { t } = useTranslation();
+  return <Tabs size="small" items={[
+    { key: 'system', label: t('settingsDialog.systemSettings'), children: <SystemConfig ownerPage="system" /> },
+    { key: 'accounts', label: t('settingsDialog.accounts'), children: <Users /> },
+  ]} />;
+}
+
+function KnowledgeSettings() {
+  const { t } = useTranslation();
+  return <Tabs size="small" items={[
+    { key: 'memory', label: t('settingsDialog.memoryEntries'), children: <MemoryManagement /> },
+    { key: 'sop', label: t('settingsDialog.sop'), children: <SopManagement /> },
+  ]} />;
+}

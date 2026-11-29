@@ -16,4 +16,10 @@ public class JobResultRequest {
     private Integer status;
     private Integer exitCode;
     private String output;
+    private String resultPayload;
+
+    /** Source-compatible constructor for callers written before H-2. */
+    public JobResultRequest(String jobId, String agentId, Integer status, Integer exitCode, String output) {
+        this(jobId, agentId, status, exitCode, output, null);
+    }
 }

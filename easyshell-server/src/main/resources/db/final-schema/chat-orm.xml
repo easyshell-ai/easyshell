@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<entity-mappings xmlns="https://jakarta.ee/xml/ns/persistence/orm" version="3.1">
+  <!-- XML overrides only legacy attributes; default profile retains annotated mappings. -->
+  <entity class="com.easyshell.server.ai.agent.AgentDefinition" access="FIELD">
+    <attributes><transient name="maxIterations"/></attributes>
+  </entity>
+  <entity class="com.easyshell.server.ai.model.entity.AiChatMessage" access="FIELD">
+    <attributes>
+      <transient name="messageSeq"/><transient name="topicId"/><transient name="kind"/>
+      <transient name="replyToMessageId"/><transient name="initiatorUserId"/>
+      <transient name="payloadSchemaVersion"/><transient name="payloadJson"/>
+      <transient name="senderKind"/><transient name="senderUserId"/>
+      <transient name="senderParticipantId"/><transient name="senderAgentIdentityId"/>
+      <transient name="senderProducer"/><transient name="senderDisplayNameSnapshot"/>
+      <transient name="provenanceType"/><transient name="receptionOperationId"/>
+      <transient name="sourceEventId"/><transient name="legacyMessageId"/>
+      <transient name="workItemId"/><transient name="runId"/><transient name="callId"/>
+      <transient name="consultationCallId"/>
+    </attributes>
+  </entity>
+</entity-mappings>

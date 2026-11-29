@@ -16,6 +16,9 @@ public class AgentBriefVO {
     private String id;
     private String hostname;
     private String ip;
+    private String reportedIp;
+    private String connectionIp;
+    private String ipSource;
     private Double cpuUsage;
     private Double memUsage;
     private Double diskUsage;

@@ -2,6 +2,7 @@ package com.easyshell.server.controller;
 
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.model.entity.AuditLog;
+import com.easyshell.server.model.vo.AuditLogStatsVO;
 import com.easyshell.server.service.AuditLogService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -16,14 +17,33 @@ public class AuditLogController {
 
     private static final int MAX_PAGE_SIZE = 200;
 
+    private java.time.LocalDateTime parseTime(String value) {
+        if (value == null || value.isBlank()) return null;
+        try { return java.time.OffsetDateTime.parse(value).toLocalDateTime(); }
+        catch (RuntimeException invalid) {
+            try { return java.time.LocalDateTime.parse(value); }
+            catch (RuntimeException ignored) { return null; }
+        }
+    }
+
     private final AuditLogService auditLogService;
 
+    @GetMapping("/stats")
+    @PreAuthorize("hasRole('USER')")
+    public R<AuditLogStatsVO> stats() {
+        return R.ok(auditLogService.stats());
+    }
+
     @GetMapping("/list")
-    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @PreAuthorize("hasRole('USER')")
     public R<Page<AuditLog>> list(
             @RequestParam(required = false) Long userId,
             @RequestParam(required = false) String resourceType,
             @RequestParam(required = false) String action,
+            @RequestParam(required = false) String result,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
 
@@ -31,15 +51,9 @@ public class AuditLogController {
         int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
         PageRequest pageRequest = PageRequest.of(safePage, safeSize);
 
-        if (userId != null) {
-            return R.ok(auditLogService.findByUserId(userId, pageRequest));
-        }
-        if (resourceType != null) {
-            return R.ok(auditLogService.findByResourceType(resourceType, pageRequest));
-        }
-        if (action != null) {
-            return R.ok(auditLogService.findByAction(action, pageRequest));
-        }
-        return R.ok(auditLogService.findAll(pageRequest));
+        java.time.LocalDateTime fromTime = parseTime(from);
+        java.time.LocalDateTime toTime = parseTime(to);
+        return R.ok(auditLogService.searchAdvanced(userId, resourceType, action, result, keyword,
+                fromTime, toTime, pageRequest));
     }
 }

@@ -15,5 +15,7 @@ public class AiExecutionRequest {
     private Integer timeoutSeconds;
     private Long userId;
     private String sourceIp;
+    /** Server-internal chat/session provenance; never accepted from model arguments. */
+    private String sessionId;
     private Map<String, String> parameters;
 }

@@ -21,6 +21,12 @@ import java.util.concurrent.TimeUnit;
 public class ScheduledTaskNotifier {
     private final ChannelMessageRouter channelMessageRouter;
     private final ChatModelFactory chatModelFactory;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.ai.security.SensitiveDataFilter sensitiveDataFilter;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.service.AuditLogService audit;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.repository.UserRepository users;
 
     public ScheduledTaskNotifier(@Lazy ChannelMessageRouter channelMessageRouter,
                                  ChatModelFactory chatModelFactory) {
@@ -40,9 +46,13 @@ public class ScheduledTaskNotifier {
      * @param notifyChannels 通知渠道列表
      */
     public void notify(AiScheduledTask task, AiInspectReport report,
-                       String notifyStrategy, List<String> notifyChannels) {
+                        String notifyStrategy, List<String> notifyChannels) {
+        notifyWithOutcome(task,report,notifyStrategy,notifyChannels);
+    }
+
+    public String notifyWithOutcome(AiScheduledTask task,AiInspectReport report,String notifyStrategy,List<String> notifyChannels) {
         if (notifyStrategy == null || "none".equals(notifyStrategy) || notifyChannels == null || notifyChannels.isEmpty()) {
-            return;
+            return "skipped";
         }
 
         String status = report.getStatus();
@@ -58,12 +68,22 @@ public class ScheduledTaskNotifier {
 
         if (!shouldNotify) {
             log.debug("Notification skipped for task [{}], strategy={}, status={}", task.getName(), notifyStrategy, status);
-            return;
+            return "skipped";
         }
 
-        String message = formatNotification(task, report);
+        String message = sensitiveDataFilter.filter(formatNotification(task, report));
         log.info("Sending notification for task [{}] to channels: {}", task.getName(), notifyChannels);
-        channelMessageRouter.pushToChannelsAsync(notifyChannels, message);
+        boolean delivered=true;
+        for(String channel:notifyChannels) {
+            var outcome=channelMessageRouter.pushMessage(channel,message);
+            delivered &= outcome==com.easyshell.server.ai.channel.PushOutcome.DELIVERED;
+            var actor=users.findById(report.getCreatedBy()).orElse(null);
+            audit.log(report.getCreatedBy(),actor==null ? "account:"+report.getCreatedBy() : actor.getUsername(),
+                    "SCHEDULED_REPORT_NOTIFY","ai_inspect_report",String.valueOf(report.getId()),
+                    "channel="+channel+", outcome="+outcome,null,
+                    outcome==com.easyshell.server.ai.channel.PushOutcome.DELIVERED ? "delivered" : "failed");
+        }
+        return delivered ? "delivered" : "failed";
     }
 
     /**
@@ -115,7 +135,6 @@ public class ScheduledTaskNotifier {
 
     /**
      * 检测 AI 分析结果中是否包含告警关键词。
-     * 复用 AiSchedulerService.checkAndAlertCriticalFindings 中的关键词列表。
      */
     private boolean isAlertDetected(String aiAnalysis) {
         if (aiAnalysis == null || aiAnalysis.isBlank()) return false;
@@ -139,7 +158,7 @@ public class ScheduledTaskNotifier {
                 sb.append("\nAdditional user-defined notification criteria:\n").append(userNotifyPrompt).append("\n");
             }
             sb.append("\nReply with ONLY 'YES' or 'NO'.\n\n")
-                    .append("Analysis Report:\n").append(aiAnalysis.length() > 2000 ? aiAnalysis.substring(0, 2000) : aiAnalysis);
+                    .append("Analysis Report:\n").append(sensitiveDataFilter.filter(aiAnalysis.length() > 2000 ? aiAnalysis.substring(0, 2000) : aiAnalysis));
             String prompt = sb.toString();
             var future = CompletableFuture.supplyAsync(() -> {
                 var response = chatModel.call(new Prompt(prompt));

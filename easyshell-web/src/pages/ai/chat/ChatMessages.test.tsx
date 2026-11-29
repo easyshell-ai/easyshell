@@ -1,0 +1,675 @@
+import React from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import Transcript from './ChatMessages';
+import type { AiChatCompaction, StreamSegment } from './types';
+
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('./components', async importOriginal => ({
+  ...(await importOriginal<typeof import('./components')>()),
+  ToolCallView: ({ toolName, approval }: { toolName: string; approval?: { taskId: string; status: string } }) => (
+    <div data-testid="tool-call" data-inline-approval={approval ? `${approval.taskId}:${approval.status}` : ''}>{toolName}</div>
+  ),
+  ApprovalCard: ({ approval, onApprove, onReject, loading }: {
+    approval: { taskId: string; status: string };
+    onApprove: (taskId: string) => void;
+    onReject: (taskId: string) => void;
+    loading?: boolean;
+  }) => <div data-testid={`approval-${approval.taskId}`} data-loading={String(!!loading)}>
+    <span>{approval.status}</span>
+    {approval.status === 'pending' && <>
+      <button onClick={() => onApprove(approval.taskId)}>approve</button>
+      <button onClick={() => onReject(approval.taskId)}>reject</button>
+    </>}
+  </div>,
+}));
+beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }));
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+type TestProps = Omit<React.ComponentProps<typeof Transcript>, 'liveReply' | 'streamingHasDelegate'> & {
+  streamingContent: string;
+  streamingSegments: StreamSegment[];
+};
+function ChatMessages({ streamingContent, streamingSegments, ...props }: TestProps) {
+  const snapshot = { content: streamingContent, segments: streamingSegments };
+  return <Transcript {...props} liveReply={{ getSnapshot: () => snapshot, subscribe: () => () => {} }}
+    streamingHasDelegate={streamingSegments.some(segment => segment.kind === 'tool' && segment.call.toolName === 'delegateTask')} />;
+}
+
+function props(): React.ComponentProps<typeof ChatMessages> {
+  return {
+    messages: [
+      { id: 1, sessionId: 'source', role: 'user', content: 'password=secret', createdAt: '' },
+      { id: 2, sessionId: 'source', role: 'assistant', content: 'done', createdAt: '' },
+    ], loading: false, processDataMap: {}, streamingContent: '', streamingPlan: null,
+    streamingStepIndex: 0, streamingAgent: '', streamingStepDescription: '',
+    streamingToolCalls: [], streamingSegments: [], isStreaming: false, pendingApprovals: [], approvalLoading: false,
+    parallelProgress: [], currentSessionId: 'source', onCopyMessage: vi.fn(), onRetry: vi.fn(),
+    onSuggestedPrompt: vi.fn(), onViewProcess: vi.fn(), onApprove: vi.fn(), onReject: vi.fn(),
+    onConfirmPlan: vi.fn(), onRejectPlan: vi.fn(), checkpointSteps: new Set(),
+    onApproveCheckpoint: vi.fn(), onRejectCheckpoint: vi.fn(), onRevertMessage: vi.fn(), onBranchMessage: vi.fn(),
+  };
+}
+
+const thinking = 'ai.chat.thinking';
+
+it('announces the initial wait outside the busy reply, then clears it when the run is no longer loading', () => {
+  const input = { ...props(), messages: [] };
+  const view = render(<ChatMessages {...input} />);
+  const status = screen.getByRole('status');
+  expect(status.textContent).toBe('');
+  view.rerender(<ChatMessages {...input} loading />);
+  expect(screen.getByRole('status')).toBe(status);
+  expect(within(status).getByText(thinking)).toBeTruthy();
+  expect(status.closest('[aria-busy="true"]')).toBeNull();
+  expect(status.querySelector('.typing-dots')?.getAttribute('aria-hidden')).toBe('true');
+  expect(view.container.querySelector('.workspace-message[aria-busy="true"]')).toBeTruthy();
+  view.rerender(<ChatMessages {...input} loading liveReplySelected={false} />);
+  expect(screen.queryByText(thinking)).toBeNull();
+  view.rerender(<ChatMessages {...input} />);
+  expect(screen.queryByText(thinking)).toBeNull();
+  expect(view.container.querySelector('.workspace-message[aria-busy="true"]')).toBeNull();
+});
+
+it('uses only progress from the rendered content path, not whitespace or a bare delegation marker', () => {
+  const input = props();
+  const delegate = { kind: 'tool' as const, call: { toolName: 'delegateTask', toolArgs: '{}' } };
+  const fallbackTool = { toolName: 'listHosts', toolArgs: '{}' };
+  const blank = { kind: 'text' as const, text: ' \n\t' };
+  const view = render(<ChatMessages {...input} loading streamingContent={blank.text} />);
+  expect(screen.getByText(thinking)).toBeTruthy();
+  view.rerender(<ChatMessages {...input} loading streamingContent="unused answer" streamingToolCalls={[fallbackTool]}
+    streamingSegments={[blank, delegate]} />);
+  expect(screen.getByText(thinking)).toBeTruthy();
+  expect(screen.queryByText('unused answer')).toBeNull();
+  expect(screen.queryByText('listHosts')).toBeNull();
+  view.rerender(<ChatMessages {...input} loading streamingSegments={[{ kind: 'text', text: 'live answer' }]} />);
+  expect(screen.getByText('live answer')).toBeTruthy();
+  view.rerender(<ChatMessages {...input} loading streamingSegments={[{ kind: 'tool', call: fallbackTool }]} />);
+  expect(screen.getByTestId('tool-call').textContent).toBe('listHosts');
+  expect(screen.queryByText(thinking)).toBeNull();
+  view.rerender(<ChatMessages {...input} loading streamingToolCalls={[fallbackTool]} />);
+  expect(screen.getByText('listHosts')).toBeTruthy();
+  expect(screen.queryByText(thinking)).toBeNull();
+});
+
+it.each(['fallback', 'segments'] as const)('uses actual Markdown output in the %s wait slot', path => {
+  const input = props();
+  function reply(content: string) {
+    return <ChatMessages {...input} loading streamingContent={content}
+      streamingSegments={path === 'segments' ? [{ kind: 'text', text: content }] : []} />;
+  }
+  const view = render(reply('[ref]: /docs'));
+  const output = () => view.container.querySelector('.workspace-live-reply > .markdown-container');
+  expect(output()).not.toBeNull();
+  expect(output()?.matches(':empty')).toBe(true);
+  expect(screen.getByText(thinking)).toBeTruthy();
+  expect(view.container.querySelector('.workspace-live-reply + .workspace-reply-status')).toBe(screen.getByRole('status'));
+
+  // Verify what the real renderer emits; Chromium covers the cue's CSS visibility.
+  view.rerender(reply('#'));
+  expect(output()?.querySelector('h2:empty')).toBeTruthy();
+  expect(output()?.matches(':empty')).toBe(false);
+  view.rerender(reply('# Heading text'));
+  expect(output()?.querySelector('h2')?.textContent).toBe('Heading text');
+  // A rule still counts with no text, even alongside an empty heading.
+  view.rerender(reply('#\n\n***'));
+  expect(output()?.querySelector('h2:empty + hr')).toBeTruthy();
+  expect(output()?.textContent?.trim()).toBe('');
+  view.rerender(reply('<div>escaped content</div>'));
+  expect(output()?.childElementCount).toBe(0);
+  expect(output()?.textContent).toBe('<div>escaped content</div>');
+  expect(output()?.matches(':empty')).toBe(false);
+});
+
+it('replaces the initial wait with an actual plan or agent header, not a hidden step description', () => {
+  const input = props();
+  const view = render(<ChatMessages {...input} loading streamingStepDescription="hidden step" />);
+  expect(screen.getByText(thinking)).toBeTruthy();
+  expect(screen.queryByText('hidden step')).toBeNull();
+  view.rerender(<ChatMessages {...input} loading streamingAgent="executor" />);
+  expect(screen.getByText('executor')).toBeTruthy();
+  expect(screen.queryByText(thinking)).toBeNull();
+  view.rerender(<ChatMessages {...input} loading streamingPlan={{ summary: 'live plan', steps: [] }} />);
+  expect(screen.getByText('live plan')).toBeTruthy();
+  expect(screen.queryByText(thinking)).toBeNull();
+});
+
+
+it('keeps another conversation pending approvals out of the current decision dock', () => {
+  const callbacks = props();
+  callbacks.pendingApprovals = [{
+    taskId: 'task_foreign', sessionId: 'other-session', description: 'run elsewhere',
+    status: 'pending', createdAt: '2026-11-18T10:01:00',
+  }];
+  const view = render(<ChatMessages {...callbacks} />);
+  expect(screen.queryByTestId('approval-task_foreign')).toBeNull();
+  expect(view.container.querySelector('.workspace-shell-approval-dock')).toBeNull();
+});
+
+it('anchors a decided approval to its live tool call instead of stacking it above the reply', () => {
+  const callbacks = props();
+  const call = { toolCallId: 'call-live-1', toolName: 'executeScript', toolArgs: '{"cmd":"true"}' };
+  const approval = {
+    taskId: 'task_live', sessionId: 'source', runId: 'suspended-run',
+    toolCallId: 'call-live-1', description: 'run it', status: 'approved' as const,
+    createdAt: '2026-11-18T10:01:00',
+  };
+  callbacks.streamingToolCalls = [call];
+  callbacks.liveApprovals = [approval];
+  callbacks.pendingApprovals = [approval];
+  const view = render(<ChatMessages {...callbacks} loading isStreaming
+    streamingSegments={[{ kind: 'tool', call, approvalTaskId: 'task_live' }]} />);
+  expect(view.container.querySelector('[data-approval-task-id="task_live"]')).toBeNull();
+  expect(screen.getByTestId('tool-call').getAttribute('data-inline-approval')).toBe('task_live:approved');
+});
+
+it('ignores snapshot-only approval cards and questions from older runs of the same session', () => {
+  const input = props();
+  const approval = { taskId: 'approval', description: 'Approve?', status: 'pending' as const, canConfirm: true };
+  const question = {
+    id: 'question', sessionId: input.currentSessionId, runId: 'prior', question: 'Need input?', options: ['yes'],
+    multiple: false, allowText: false, allowSkip: true, state: 'PENDING' as const, version: 1, createdAt: '', expiresAt: '',
+  };
+  const onDecideQuestion = vi.fn();
+  const view = render(<ChatMessages {...input} loading pendingQuestions={[question]} pendingApprovals={[approval]}
+    onDecideQuestion={onDecideQuestion} />);
+  expect(screen.getByText('Need input?')).toBeTruthy();
+  expect(screen.getByTestId('approval-approval')).toBeTruthy();
+  expect(screen.getByText(thinking)).toBeTruthy();
+  view.rerender(<ChatMessages {...input} loading streamingRunId="current" pendingQuestions={[question]}
+    pendingApprovals={[approval]} onDecideQuestion={onDecideQuestion} />);
+  expect(screen.getByText(thinking)).toBeTruthy();
+  view.rerender(<ChatMessages {...input} loading streamingRunId="current" pendingQuestions={[{ ...question, runId: 'current' }]}
+    pendingApprovals={[approval]} onDecideQuestion={onDecideQuestion} />);
+  expect(screen.getByRole('button', { name: 'questions.skip' })).toBeTruthy();
+  expect(screen.queryByText(thinking)).toBeNull();
+  view.rerender(<ChatMessages {...input} loading liveApprovals={[approval]} pendingApprovals={[approval]} />);
+  expect(screen.getByRole('button', { name: 'approve' })).toBeTruthy();
+  expect(screen.queryByText(thinking)).toBeNull();
+  view.rerender(<ChatMessages {...input} loading liveApprovals={[approval]} pendingApprovals={[approval]}
+    approvalHistory={[{ taskId: 'approval', name: 'Approve?', approvalStatus: 'approved', state: 'SUCCESS' }]} />);
+  expect(screen.queryByRole('button', { name: 'approve' })).toBeNull();
+  expect(screen.getByText(thinking)).toBeTruthy();
+});
+
+it('replaces the wait with the live platform operation card', () => {
+  render(<ChatMessages {...props()} loading onPlatformOperation={vi.fn()}
+    pendingPlatformOperations={[{ operationId: 'op', action: 'CREATE_CLUSTER', target: 'edge', name: 'edge' }]} />);
+  expect(screen.getByRole('button', { name: 'workspace.platformOperation.confirm' })).toBeTruthy();
+  expect(screen.queryByText(thinking)).toBeNull();
+});
+it('offers BEFORE for user messages and THROUGH for completed assistant replies without mutating history', async () => {
+  const callbacks = props();
+  render(<ChatMessages {...callbacks} />);
+  const more = () => screen.getAllByRole('button', { name: 'workspace.messageMore' });
+  const openMenu = () => {
+    const menus = document.querySelectorAll<HTMLElement>('.ant-dropdown:not(.ant-dropdown-hidden):not(.ant-dropdown-leave)');
+    const visible = Array.from(document.querySelectorAll<HTMLElement>('.ant-dropdown'))
+      .filter(node => !node.classList.contains('ant-dropdown-hidden')
+        && !Array.from(node.classList).some(name => name.startsWith('ant-slide-up-leave')));
+    return within(visible[visible.length - 1] || menus[menus.length - 1] || document.body);
+  };
+  const choose = async (name: string) => { fireEvent.click(await openMenu().findByRole('menuitem', { name })); };
+  fireEvent.click(more()[0]);
+  await choose('workspace.context.branchBefore');
+  expect(callbacks.onBranchMessage).toHaveBeenCalledWith(1, 'BEFORE');
+  fireEvent.click(more()[1]);
+  await choose('workspace.context.branchThrough');
+  expect(callbacks.onBranchMessage).toHaveBeenCalledWith(2, 'THROUGH');
+  fireEvent.click(more()[0]);
+  await choose('workspace.context.revert');
+  expect(callbacks.onRevertMessage).toHaveBeenCalledWith(1);
+  expect(callbacks.messages).toHaveLength(2);
+  expect(callbacks.onConfirmPlan).not.toHaveBeenCalled();
+  fireEvent.click(more()[0]);
+  await choose('chat.copy');
+  expect(callbacks.onCopyMessage).toHaveBeenCalledWith('password=***');
+});
+it.each([{ loading: true }, { isStreaming: true }, { contextActionsDisabled: true }])('disables mutations for active or read-only conversations: %j', async state => {
+  const callbacks = props();
+  render(<ChatMessages {...callbacks} {...state} />);
+  for (const name of ['branchBefore', 'revert']) {
+    fireEvent.click(screen.getAllByRole('button', { name: 'workspace.messageMore' })[0]);
+    const visible = Array.from(document.querySelectorAll<HTMLElement>('.ant-dropdown'))
+      .filter(node => !node.classList.contains('ant-dropdown-hidden')
+        && !Array.from(node.classList).some(value => value.startsWith('ant-slide-up-leave')));
+    fireEvent.click(await within(visible[visible.length - 1] || document.body).findByRole('menuitem', { name: `workspace.context.${name}` }));
+  }
+  expect(callbacks.onBranchMessage).not.toHaveBeenCalled();
+  expect(callbacks.onRevertMessage).not.toHaveBeenCalled();
+});
+it('does not offer THROUGH for an assistant envelope followed by another assistant', async () => {
+  const callbacks = props();
+  callbacks.messages.splice(1, 0, { id: 3, sessionId: 'source', role: 'assistant', content: 'intermediate', createdAt: '' });
+  render(<ChatMessages {...callbacks} />);
+  fireEvent.click(screen.getAllByRole('button', { name: 'workspace.messageMore' })[1]);
+  const visible = Array.from(document.querySelectorAll<HTMLElement>('.ant-dropdown'))
+    .filter(node => !node.classList.contains('ant-dropdown-hidden')
+      && !Array.from(node.classList).some(value => value.startsWith('ant-slide-up-leave')));
+  const menu = within(visible[visible.length - 1] || document.body);
+  expect(await menu.findByRole('menuitem', { name: 'chat.copy' })).toBeTruthy();
+  expect(menu.queryByRole('menuitem', { name: 'workspace.context.branchThrough' })).toBeNull();
+});
+it('opens the same actions from the message context menu', async () => {
+  const callbacks = props();
+  render(<ChatMessages {...callbacks} />);
+  fireEvent.contextMenu(screen.getByText('password=***'));
+  expect(await screen.findByRole('menuitem', { name: 'chat.copy' })).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: 'workspace.context.revert' })).toBeTruthy();
+});
+
+it('folds only consecutive tool calls and places the child-agent line after delegation', () => {
+  const call = (toolCallId: string, toolName: string) => ({ toolCallId, toolName, toolArgs: '{}' });
+  const callbacks = props();
+  callbacks.loading = true;
+  callbacks.isStreaming = true;
+  callbacks.streamingSegments = [
+    { kind: 'text', text: 'start' },
+    { kind: 'tool', call: call('1', 'listHosts') },
+    { kind: 'tool', call: call('2', 'getTaskDetail') },
+    { kind: 'text', text: 'middle' },
+    { kind: 'tool', call: call('3', 'executeScript') },
+    { kind: 'tool', call: call('4', 'delegateTask') },
+  ];
+  const view = render(<ChatMessages {...callbacks} childSessions={<div data-testid="child-line" />} />);
+  expect(view.container.querySelectorAll('.workspace-tool-group')).toHaveLength(1);
+  expect(screen.getAllByTestId('tool-call').map(node => node.textContent)).toEqual(['executeScript']);
+  expect(screen.getByTestId('child-line')).toBeTruthy();
+  const text = view.container.textContent || '';
+  expect(text.indexOf('start')).toBeLessThan(text.indexOf('middle'));
+  expect(text.indexOf('middle')).toBeLessThan(text.indexOf('executeScript'));
+  const childLine = screen.getByTestId('child-line');
+  expect(screen.getByTestId('tool-call').compareDocumentPosition(childLine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it('renders completed turn segments in order and keeps the child line below delegation', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 1, sessionId: 'source', role: 'user', content: 'inspect', createdAt: '2026-11-18T10:00:00Z' },
+    { id: 2, sessionId: 'source', role: 'assistant', content: 'after', createdAt: '2026-11-18T10:01:00Z',
+      segments: [
+        { kind: 'text', text: 'start' },
+        { kind: 'tool', toolCallId: 't1', toolName: 'listHosts', toolArgs: '{}', toolResult: 'ok' },
+        { kind: 'tool', toolCallId: 't2', toolName: 'getHostMetrics', toolArgs: '{}', toolResult: 'ok' },
+        { kind: 'text', text: 'middle' },
+        { kind: 'tool', toolCallId: 't3', toolName: 'executeScript', toolArgs: '{}', toolResult: 'ok' },
+        { kind: 'tool', toolCallId: 't4', toolName: 'delegateTask', toolArgs: '{}', toolResult: '{"childSessionId":"child"}' },
+        { kind: 'text', text: 'after' },
+      ] },
+    { id: 3, sessionId: 'source', role: 'user', content: 'next request', createdAt: '2026-11-18T10:02:00Z' },
+    { id: 4, sessionId: 'source', role: 'assistant', content: 'new answer', createdAt: '2026-11-18T10:03:00Z' },
+  ];
+  const view = render(<ChatMessages {...callbacks} childSessions={<div data-testid="child-line" />} />);
+  expect(view.container.querySelectorAll('.workspace-tool-group')).toHaveLength(1);
+  expect(screen.getByTestId('tool-call').textContent).toBe('executeScript');
+  const text = view.container.textContent || '';
+  expect(text.indexOf('start')).toBeLessThan(text.indexOf('middle'));
+  expect(text.indexOf('middle')).toBeLessThan(text.indexOf('executeScript'));
+  const childLine = screen.getByTestId('child-line');
+  const execute = screen.getByTestId('tool-call');
+  const nextRequest = screen.getByText('next request');
+  expect(execute.compareDocumentPosition(childLine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(childLine.compareDocumentPosition(nextRequest) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(childLine.compareDocumentPosition(screen.getByText('after')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it('renders plain, segmented and streaming assistant text through MarkdownContent', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 1, sessionId: 'source', role: 'user', content: 'question', createdAt: '' },
+    { id: 2, sessionId: 'source', role: 'assistant', content: 'plain **answer**', createdAt: '' },
+    { id: 3, sessionId: 'source', role: 'assistant', content: 'segmented', createdAt: '', segments: [
+      { kind: 'text', text: 'segment `token=segment-secret`' },
+      { kind: 'tool', toolCallId: 't1', toolName: 'listHosts', toolArgs: '{}', toolResult: 'ok' },
+    ] },
+  ];
+  const view = render(<ChatMessages {...callbacks} loading streamingContent="stream **tail**" />);
+  expect(Array.from(view.container.querySelectorAll('.markdown-container p')).map(node => node.textContent))
+    .toEqual(['plain answer', 'segment token=***', 'stream tail']);
+  expect(screen.getByText('token=***').tagName).toBe('CODE');
+  expect(screen.getByText('tail').tagName).toBe('STRONG');
+  expect(document.body.textContent).not.toContain('segment-secret');
+});
+
+it('anchors legacy child sessions at their creation turn instead of the transcript bottom', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 1, sessionId: 'source', role: 'user', content: 'delegate please', createdAt: '2026-11-18T10:00:00Z' },
+    { id: 2, sessionId: 'source', role: 'assistant', content: 'delegated', createdAt: '2026-11-18T10:01:00Z' },
+    { id: 3, sessionId: 'source', role: 'user', content: 'later question', createdAt: '2026-11-18T10:05:00Z' },
+    { id: 4, sessionId: 'source', role: 'assistant', content: 'later answer', createdAt: '2026-11-18T10:06:00Z' },
+  ];
+  render(<ChatMessages {...callbacks} childAnchorAt="2026-11-18T10:00:30Z" childSessions={<div data-testid="child-line" />} />);
+  const childLine = screen.getByTestId('child-line');
+  const delegated = screen.getByText('delegated');
+  const later = screen.getByText('later question');
+  expect(delegated.compareDocumentPosition(childLine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(childLine.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it('renders a platform operation card with exact targets and forwards both decisions', () => {
+  const callbacks = props();
+  const onPlatformOperation = vi.fn();
+  callbacks.pendingPlatformOperations = [{
+    operationId: 'op-1', title: '加入集群', action: 'ADD_CLUSTER_MEMBERS', target: 'prod', clusterId: 3,
+    clusterName: 'prod', agentIds: ['b', 'c'], risk: 'membership changes',
+  }];
+  callbacks.onPlatformOperation = onPlatformOperation;
+  render(<ChatMessages {...callbacks} />);
+  expect(screen.getByText(/workspace\.platformOperation\.action\.add/)).toBeTruthy();
+  expect(screen.getByText('b, c')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.platformOperation.confirm' }));
+  expect(onPlatformOperation).toHaveBeenCalledWith('op-1', 'confirm');
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.platformOperation.cancel' }));
+  expect(onPlatformOperation).toHaveBeenCalledWith('op-1', 'reject');
+});
+
+it('renders cluster creation and update cards without a cluster id', () => {
+  const callbacks = props();
+  callbacks.pendingPlatformOperations = [
+    { operationId: 'op-c', action: 'CREATE_CLUSTER', target: 'edge', name: 'edge' },
+    { operationId: 'op-u', action: 'UPDATE_CLUSTER', target: 'prod → prod2', name: 'prod2' },
+  ];
+  callbacks.onPlatformOperation = vi.fn();
+  render(<ChatMessages {...callbacks} />);
+  expect(screen.getByText(/workspace\.platformOperation\.action\.create/)).toBeTruthy();
+  expect(screen.getByText(/workspace\.platformOperation\.action\.update/)).toBeTruthy();
+  expect(screen.getByText(/prod → prod2/)).toBeTruthy();
+});
+
+it('renders host add and remove cards with authentication and record-only warnings', () => {
+  const callbacks = props();
+  callbacks.pendingPlatformOperations = [
+    { operationId: 'op-h', action: 'ADD_HOST', target: 'root@10.0.0.5:22', authMethod: 'key', attachmentName: 'id_rsa' },
+    { operationId: 'op-r', action: 'REMOVE_HOST', target: 'demo (10.0.0.7)', detail: 'platform-record-only' },
+  ];
+  callbacks.onPlatformOperation = vi.fn();
+  render(<ChatMessages {...callbacks} />);
+  expect(screen.getByText(/workspace\.platformOperation\.action\.addHost/)).toBeTruthy();
+  expect(screen.getByText(/workspace\.platformOperation\.auth\.key/)).toBeTruthy();
+  expect(screen.getByText(/id_rsa/)).toBeTruthy();
+  expect(screen.getByText(/workspace\.platformOperation\.action\.removeHost/)).toBeTruthy();
+  expect(screen.getByText(/workspace\.platformOperation\.recordOnly/)).toBeTruthy();
+  expect(screen.getByText(/workspace\.platformOperation\.riskRemoveHost/)).toBeTruthy();
+});
+
+it('shows a hover timestamp for each message', () => {
+  const callbacks = props();
+  callbacks.messages[0].createdAt = '2026-11-18T12:35:14';
+  const view = render(<ChatMessages {...callbacks} />);
+  expect(view.container.querySelectorAll('time')).toHaveLength(1);
+  expect(view.container.querySelector('time')?.getAttribute('dateTime')).toBe('2026-11-18T12:35:14');
+});
+
+it('keeps questions inline and moves the Shell decision from the bottom dock to its timeline slot', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 1, sessionId: 'source', role: 'user', content: 'before turn', createdAt: '2026-11-18T10:00:00' },
+    { id: 2, sessionId: 'source', role: 'assistant', content: 'answer', createdAt: '2026-11-18T10:02:00' },
+  ];
+  const pendingQuestion = {
+    id: 'q_1', sessionId: 'source', question: 'Need input?', options: ['yes'], multiple: false,
+    allowText: true, allowSkip: true, state: 'PENDING' as const, version: 1,
+    createdAt: '2026-11-18T10:00:30', expiresAt: '2026-11-18T11:00:00',
+  };
+  callbacks.pendingQuestions = [pendingQuestion];
+  callbacks.pendingApprovals = [{
+    taskId: 'task_a', description: 'run it', status: 'pending', createdAt: '2026-11-18T10:01:00',
+  }];
+  const onDecide = vi.fn().mockResolvedValue(true);
+  callbacks.onDecideQuestion = onDecide;
+  const view = render(<ChatMessages {...callbacks} />);
+
+  const before = screen.getByText('before turn');
+  const question = view.container.querySelector('[data-question-id="q_1"]')!;
+  const approval = view.container.querySelector('[data-approval-task-id="task_a"]')!;
+  const answer = screen.getByText('answer');
+  expect(before.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(approval.closest('.workspace-shell-approval-dock')).toBeTruthy();
+  expect(approval.closest('.ai-chat-messages')).toBeNull();
+  expect(answer.compareDocumentPosition(approval) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByTestId('approval-task_a').textContent).toContain('pending');
+
+  fireEvent.click(screen.getByRole('button', { name: 'yes' }));
+  fireEvent.click(screen.getByRole('button', { name: 'questions.submit' }));
+  expect(onDecide).toHaveBeenCalledWith('q_1', {
+    action: 'ANSWER', values: ['yes'], text: undefined, expectedVersion: 1,
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'approve' }));
+  expect(callbacks.onApprove).toHaveBeenCalledWith('task_a');
+
+  callbacks.pendingQuestions = [];
+  callbacks.questionHistory = [{ ...pendingQuestion, state: 'ANSWERED', answerValues: ['yes'] }];
+  callbacks.pendingApprovals = [];
+  callbacks.approvalHistory = [{ taskId: 'task_a', name: 'run it', state: 'SUCCESS', approvalStatus: 'approved',
+    createdAt: '2026-11-18T10:01:00' }];
+  view.rerender(<ChatMessages {...callbacks} />);
+
+  expect(view.container.querySelectorAll('[data-question-id="q_1"]')).toHaveLength(1);
+  expect(view.container.querySelectorAll('[data-approval-task-id="task_a"]')).toHaveLength(1);
+  expect(screen.getByText('questions.answered')).toBeTruthy();
+  expect(screen.getByTestId('approval-task_a').textContent).toContain('approved');
+  expect(screen.queryByRole('button', { name: 'approve' })).toBeNull();
+  const movedQuestion = view.container.querySelector('[data-question-id="q_1"]')!;
+  const movedApproval = view.container.querySelector('[data-approval-task-id="task_a"]')!;
+  expect(movedApproval.closest('.ai-chat-messages')).toBeTruthy();
+  expect(view.container.querySelector('.workspace-shell-approval-dock')).toBeNull();
+  expect(before.compareDocumentPosition(movedQuestion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(movedQuestion.compareDocumentPosition(movedApproval) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(movedApproval.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it('shows an optimistic send-now turn immediately and removes it after persistence', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 1, sessionId: 'source', role: 'user', content: 'prior user', createdAt: '2026-11-18T10:00:00' },
+    { id: 2, sessionId: 'source', role: 'assistant', content: 'prior answer', createdAt: '2026-11-18T10:01:00' },
+  ];
+  const pending = {
+    id: -1, sessionId: 'source', role: 'user' as const, content: 'send now',
+    createdAt: '2026-11-18T10:01:30', pendingState: 'sending' as const,
+    submittedAt: Date.parse('2026-11-18T10:01:30'), baselineMessageIds: [1, 2],
+  };
+  callbacks.pendingMessages = [pending];
+  const view = render(<ChatMessages {...callbacks} />);
+
+  expect(screen.getByText('send now')).toBeTruthy();
+  expect(screen.getByText('workspace.queue.sending')).toBeTruthy();
+
+  callbacks.messages = [
+    ...callbacks.messages,
+    { id: 3, sessionId: 'source', role: 'user', content: 'send now', createdAt: '2026-11-18T10:01:31' },
+  ];
+  // Even if both projections are present for one render, the persisted row wins.
+  view.rerender(<ChatMessages {...callbacks} />);
+  expect(screen.getAllByText('send now')).toHaveLength(1);
+  expect(screen.queryByText('workspace.queue.sending')).toBeNull();
+});
+
+it('renders an approved approval only once when pending and history both contain it', () => {
+  const callbacks = props();
+  callbacks.pendingApprovals = [{
+    taskId: 'task_a', description: 'run it', status: 'pending', createdAt: '2026-11-18T10:01:00',
+  }];
+  callbacks.approvalHistory = [{ taskId: 'task_a', name: 'run it', state: 'SUCCESS',
+    approvalStatus: 'approved', createdAt: '2026-11-18T10:01:00' }];
+  const view = render(<ChatMessages {...callbacks} />);
+
+  expect(view.container.querySelectorAll('[data-approval-task-id="task_a"]')).toHaveLength(1);
+  expect(screen.getByTestId('approval-task_a').textContent).toContain('approved');
+  expect(screen.queryByRole('button', { name: 'approve' })).toBeNull();
+});
+
+it('anchors inline tool approval status only to matching (sessionId, runId, toolCallId) and isolates per-card loading', () => {
+  const callbacks = props();
+  const matchingTool = { kind: 'tool' as const, call: { toolCallId: 'call-1', toolName: 'executeScript', toolArgs: '{}' } };
+  const otherCall = { kind: 'tool' as const, call: { toolCallId: 'call-2', toolName: 'executeScript', toolArgs: '{}' } };
+  render(<ChatMessages
+    {...callbacks}
+    loading
+    streamingRunId="run-current"
+    streamingSegments={[matchingTool, { kind: 'text', text: 'between' }, otherCall]}
+    decidingApprovalTaskIds={new Set(['task_1'])}
+    pendingApprovals={[
+      {
+        taskId: 'task_1', description: 'restart', status: 'pending', canConfirm: true,
+        sessionId: 'source', runId: 'run-current', toolCallId: 'call-1',
+      },
+      {
+        taskId: 'task_stale_run', description: 'old run same callId', status: 'pending', canConfirm: true,
+        sessionId: 'source', runId: 'run-previous', toolCallId: 'call-2',
+      },
+    ]}
+  />);
+
+  const tools = screen.getAllByTestId('tool-call');
+  expect(tools[0].getAttribute('data-inline-approval')).toBe('task_1:pending');
+  expect(tools[1].getAttribute('data-inline-approval')).toBe('');
+  // Per-task loading only marks task_1 while task_stale_run remains independent.
+  expect(screen.getByTestId('approval-task_1').getAttribute('data-loading')).toBe('true');
+  expect(screen.getByTestId('approval-task_stale_run').getAttribute('data-loading')).toBe('false');
+  // Action buttons live only in the bottom dock, never duplicated inside the tool row.
+  expect(within(tools[0]).queryByRole('button', { name: 'approve' })).toBeNull();
+});
+
+it('anchors refreshed historical approvals onto their original tool row without duplicating floating cards', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 1, sessionId: 'source', role: 'user', content: 'restart nginx', createdAt: '2026-11-23T10:00:00' },
+    {
+      id: 2, sessionId: 'source', role: 'assistant', content: 'Done', createdAt: '2026-11-23T10:01:00',
+      segments: [
+        { kind: 'text', text: 'Checking service' },
+        { kind: 'tool', toolCallId: 'call-hist-1', toolName: 'executeScript', toolArgs: '{"script":"systemctl restart nginx"}', toolResult: 'ok' },
+        { kind: 'text', text: 'Second command' },
+        { kind: 'tool', toolCallId: 'call-hist-2', toolName: 'executeScript', toolArgs: '{"script":"df -h"}', toolResult: 'ok', approvalTaskId: 'task_seg_anchor' },
+      ],
+    },
+  ];
+  callbacks.approvalHistory = [
+    {
+      taskId: 'task_msg_anchor', name: 'Restart nginx', state: 'SUCCESS', approvalStatus: 'approved',
+      riskLevel: 'HIGH', createdAt: '2026-11-23T10:00:30',
+      runId: 'run-1', toolCallId: 'call-hist-1', assistantMessageId: 2, dispatchedTaskId: 'task_exec_1',
+    },
+    {
+      taskId: 'task_seg_anchor', name: 'Check disk', state: 'CANCELLED', approvalStatus: 'rejected',
+      riskLevel: 'MEDIUM', createdAt: '2026-11-23T10:00:40',
+    },
+    {
+      taskId: 'task_legacy_unanchored', name: 'Legacy command', state: 'SUCCESS', approvalStatus: 'approved',
+      riskLevel: 'HIGH', createdAt: '2026-11-23T10:00:50',
+    },
+  ];
+
+  const view = render(<ChatMessages {...callbacks} />);
+  const tools = screen.getAllByTestId('tool-call');
+  expect(tools).toHaveLength(2);
+  expect(tools[0].getAttribute('data-inline-approval')).toBe('task_msg_anchor:approved');
+  expect(tools[1].getAttribute('data-inline-approval')).toBe('task_seg_anchor:rejected');
+
+  // Anchored historical approvals must NOT render duplicate standalone timeline cards.
+  expect(view.container.querySelector('[data-approval-task-id="task_msg_anchor"]')).toBeNull();
+  expect(view.container.querySelector('[data-approval-task-id="task_seg_anchor"]')).toBeNull();
+  // Legacy unanchored historical approvals still render as non-interactive fallback cards.
+  expect(view.container.querySelector('[data-approval-task-id="task_legacy_unanchored"]')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'approve' })).toBeNull();
+});
+
+it('never flashes the New Chat welcome screen when an existing session is loading its history', () => {
+  const callbacks = props();
+  callbacks.messages = [];
+  callbacks.currentSessionId = 'parent-session-1';
+  const view = render(<ChatMessages {...callbacks} loadingMessages />);
+  expect(screen.queryByText('workspace.welcomeTitle')).toBeNull();
+
+  view.rerender(<ChatMessages {...callbacks} currentSessionId="" loadingMessages={false} />);
+  expect(screen.getByText('workspace.welcomeTitle')).toBeTruthy();
+});
+
+it('keeps another session approvals out of the parent transcript and dock', () => {
+  const callbacks = props();
+  callbacks.currentSessionId = 'parent-session';
+  callbacks.pendingApprovals = [
+    { taskId: 'task_child_done', description: 'Child shell', status: 'approved', sessionId: 'child-session' },
+    { taskId: 'task_child_pending', description: 'Child pending', status: 'pending', canConfirm: true, sessionId: 'child-session' },
+  ];
+  const view = render(<ChatMessages {...callbacks} />);
+  expect(screen.queryByTestId('approval-task_child_pending')).toBeNull();
+  expect(view.container.querySelector('[data-approval-task-id="task_child_done"]')).toBeNull();
+  expect(screen.queryByTestId('approval-task_child_done')).toBeNull();
+
+  view.rerender(<ChatMessages {...callbacks} currentSessionId="child-session" />);
+  expect(screen.getByTestId('approval-task_child_pending')).toBeTruthy();
+  expect(screen.getByTestId('approval-task_child_pending').textContent).toContain('pending');
+});
+
+function compactionFixture(overrides: Partial<AiChatCompaction> = {}): AiChatCompaction {
+  return {
+    id: 5, sessionId: 'source', status: 'FAILED', reason: 'MANUAL',
+    summary: null, keepFromMessageId: null, coveredToMessageId: null,
+    provider: null, model: null, tokensBefore: null, tokensAfter: null,
+    error: 'provider timeout', createdAt: '2026-11-27T10:00:00', updatedAt: '2026-11-27T10:00:01',
+    ...overrides,
+  };
+}
+
+it('loads older messages from the top control and preserves the reading anchor', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 3, sessionId: 'source', role: 'user', content: 'third', createdAt: '2026-11-18T10:02:00Z' },
+    { id: 4, sessionId: 'source', role: 'assistant', content: 'fourth', createdAt: '2026-11-18T10:03:00Z' },
+  ];
+  callbacks.hasOlderMessages = true;
+  const onLoadOlderMessages = vi.fn();
+  const view = render(<ChatMessages {...callbacks} onLoadOlderMessages={onLoadOlderMessages} />);
+  const viewport = view.container.querySelector<HTMLDivElement>('.ai-chat-messages')!;
+  Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 400 });
+  viewport.scrollTop = 120;
+
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.history.loadEarlier' }));
+  expect(onLoadOlderMessages).toHaveBeenCalledOnce();
+
+  callbacks.messages = [
+    { id: 1, sessionId: 'source', role: 'user', content: 'first', createdAt: '2026-11-18T10:00:00Z' },
+    { id: 2, sessionId: 'source', role: 'assistant', content: 'second', createdAt: '2026-11-18T10:01:00Z' },
+    ...callbacks.messages,
+  ];
+  callbacks.hasOlderMessages = false;
+  Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 600 });
+  view.rerender(<ChatMessages {...callbacks} onLoadOlderMessages={onLoadOlderMessages} />);
+
+  expect(viewport.scrollTop).toBe(320);
+  expect(screen.getByText('first')).toBeTruthy();
+});
+
+it('auto-loads older messages when the viewport reaches the top', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 3, sessionId: 'source', role: 'user', content: 'third', createdAt: '2026-11-18T10:02:00Z' },
+    { id: 4, sessionId: 'source', role: 'assistant', content: 'fourth', createdAt: '2026-11-18T10:03:00Z' },
+  ];
+  callbacks.hasOlderMessages = true;
+  const onLoadOlderMessages = vi.fn();
+  const view = render(<ChatMessages {...callbacks} onLoadOlderMessages={onLoadOlderMessages} />);
+  const viewport = view.container.querySelector<HTMLDivElement>('.ai-chat-messages')!;
+  Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 400 });
+  Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 200 });
+  viewport.scrollTop = 0;
+
+  fireEvent.scroll(viewport);
+  expect(onLoadOlderMessages).toHaveBeenCalledOnce();
+});
+
+it('renders a failed compaction as read-only notice without hiding transcript rows', () => {
+  const callbacks = props();
+  callbacks.messages = [
+    { id: 1, sessionId: 'source', role: 'user', content: 'earlier question', createdAt: '2026-11-18T10:00:00Z' },
+    { id: 2, sessionId: 'source', role: 'assistant', content: 'earlier answer', createdAt: '2026-11-18T10:01:00Z' },
+  ];
+  const view = render(<ChatMessages {...callbacks} compaction={compactionFixture()} />);
+  expect(view.getByText('workspace.compaction.failed')).toBeTruthy();
+  expect(screen.getByText('earlier question')).toBeTruthy();
+  expect(screen.getByText('earlier answer')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'common.retry' })).toBeNull();
+});

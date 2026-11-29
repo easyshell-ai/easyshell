@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,19 +16,23 @@ import (
 
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/client"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/executor"
-	"github.com/easyshell-org/easyshell/easyshell-agent/internal/terminal"
 	"github.com/easyshell-org/easyshell/easyshell-agent/internal/fileserver"
+	"github.com/easyshell-org/easyshell/easyshell-agent/internal/hostaction"
+	"github.com/easyshell-org/easyshell/easyshell-agent/internal/terminal"
 )
 
 const (
 	// Reconnect backoff: fixed 5s forever hammered a struggling server and never gave up.
-	minReconnectDelay = 2 * time.Second
-	maxReconnectDelay = 60 * time.Second
-	readDeadline      = 90 * time.Second
-	maxMessageBytes   = 4 * 1024 * 1024
-	maxConcurrentJobs = 8
-	pingInterval      = 30 * time.Second
-	pingWriteTimeout  = 10 * time.Second
+	minReconnectDelay    = 2 * time.Second
+	maxReconnectDelay    = 60 * time.Second
+	stableConnection     = 60 * time.Second
+	readDeadline         = 90 * time.Second
+	maxMessageBytes      = 4 * 1024 * 1024
+	maxConcurrentJobs    = 8
+	pingInterval         = 30 * time.Second
+	pingWriteTimeout     = 10 * time.Second
+	resultReportAttempts = 3
+	resultReportDeadline = 32 * time.Second
 )
 
 type Client struct {
@@ -37,9 +42,21 @@ type Client struct {
 	executor    *executor.Executor
 	termManager *terminal.Manager
 	fileHandler *fileserver.Handler
+	hostActions *hostaction.Handler
 	conn        *websocket.Conn
 	mu          sync.Mutex
 	jobs        chan struct{}
+	downloads   chan struct{}
+	writeCh     chan outbound
+	writerDone  chan struct{}
+	jobsMu      sync.Mutex
+	jobsWG      sync.WaitGroup
+	stopping    bool
+}
+
+type outbound struct {
+	data []byte
+	done chan error
 }
 
 type ExecuteMessage struct {
@@ -57,11 +74,36 @@ type LogMessage struct {
 }
 
 type ResultMessage struct {
+	Type          string `json:"type"`
+	JobID         string `json:"jobId"`
+	Status        int    `json:"status"`
+	ExitCode      int    `json:"exitCode"`
+	Output        string `json:"output"`
+	ResultPayload string `json:"resultPayload,omitempty"`
+}
+
+// HostActionMessage is the server -> agent lifecycle action frame.
+type HostActionMessage struct {
+	Type         string `json:"type"`
+	ActionID     string `json:"actionId"`
+	Action       string `json:"action"`
+	DelaySeconds int    `json:"delaySeconds"`
+}
+
+// HostActionResultMessage is the agent -> server acknowledgement.
+type HostActionResultMessage struct {
 	Type     string `json:"type"`
-	JobID    string `json:"jobId"`
-	Status   int    `json:"status"`
-	ExitCode int    `json:"exitCode"`
-	Output   string `json:"output"`
+	ActionID string `json:"actionId"`
+	Status   string `json:"status"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+// SetHostActionHandler installs the lifecycle action executor. Tests and
+// embedders that do not need host actions may leave it unset.
+func (c *Client) SetHostActionHandler(handler *hostaction.Handler) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.hostActions = handler
 }
 
 func NewClient(serverURL string, agentID string, httpClient *client.HTTPClient, exec *executor.Executor, fileHandler *fileserver.Handler) *Client {
@@ -73,6 +115,37 @@ func NewClient(serverURL string, agentID string, httpClient *client.HTTPClient, 
 		termManager: terminal.NewManager(),
 		fileHandler: fileHandler,
 		jobs:        make(chan struct{}, maxConcurrentJobs),
+		downloads:   make(chan struct{}, 2),
+	}
+}
+
+func (c *Client) beginJob() bool {
+	c.jobsMu.Lock()
+	defer c.jobsMu.Unlock()
+	if c.stopping {
+		return false
+	}
+	c.jobsWG.Add(1)
+	return true
+}
+
+// Wait stops accepting new jobs and waits for running jobs, including their
+// terminal result report. It returns false when ctx ends first; callers must
+// then kill the task process groups and give reporting one last short window.
+func (c *Client) Wait(ctx context.Context) bool {
+	c.jobsMu.Lock()
+	c.stopping = true
+	c.jobsMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		c.jobsWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -85,27 +158,48 @@ func (c *Client) Start(ctx context.Context) {
 			slog.Info("websocket client stopped")
 			return
 		default:
+			connectedAt := time.Now()
 			if err := c.connectAndListen(ctx); err != nil {
 				slog.Error("websocket connection error", "error", err)
 			}
+			delay = nextReconnectDelay(delay, time.Since(connectedAt))
+			wait := jitterDelay(delay)
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(delay):
-				slog.Info("reconnecting websocket...", "delay", delay.String())
-			}
-			// Exponential backoff, reset as soon as a connection stays up.
-			if delay < maxReconnectDelay {
-				delay *= 2
-				if delay > maxReconnectDelay {
-					delay = maxReconnectDelay
-				}
+			case <-time.After(wait):
+				slog.Info("reconnecting websocket...", "delay", wait.String())
 			}
 		}
 	}
 }
 
+// nextReconnectDelay resets the backoff after a connection stayed up long enough
+// to count as healthy, so a brief outage after hours online does not wait a minute.
+func nextReconnectDelay(current, connectedFor time.Duration) time.Duration {
+	if connectedFor >= stableConnection {
+		return minReconnectDelay
+	}
+	next := current * 2
+	if next > maxReconnectDelay {
+		next = maxReconnectDelay
+	}
+	return next
+}
+
+// jitterDelay spreads reconnects by ±20% to avoid a thundering herd after a restart.
+func jitterDelay(delay time.Duration) time.Duration {
+	if delay <= 0 {
+		return 0
+	}
+	spread := int64(delay) / 5
+	return delay + time.Duration(rand.Int64N(2*spread+1)) - time.Duration(spread)
+}
+
 func (c *Client) connectAndListen(ctx context.Context) error {
+	if err := c.httpClient.RefreshToken(ctx, true); err != nil {
+		return err
+	}
 	wsURL := c.buildWSURL()
 	slog.Info("connecting websocket", "url", wsURL)
 
@@ -122,6 +216,30 @@ func (c *Client) connectAndListen(ctx context.Context) error {
 	c.mu.Lock()
 	c.conn = conn
 	c.mu.Unlock()
+
+	// A cancelled context must interrupt a blocked ReadMessage immediately, not
+	// only after the next frame or the 90s read deadline.
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopClose()
+
+	// One writer owns every data frame. Callers only enqueue; the read path and
+	// ping control frames never wait for a slow socket write.
+	writeCh := make(chan outbound, 256)
+	writerDone := make(chan struct{})
+	c.mu.Lock()
+	c.writeCh = writeCh
+	c.writerDone = writerDone
+	c.mu.Unlock()
+	go writeLoop(conn, writeCh, writerDone)
+	defer func() {
+		c.mu.Lock()
+		if c.writeCh == writeCh {
+			c.writeCh = nil
+			c.writerDone = nil
+		}
+		c.mu.Unlock()
+		close(writerDone)
+	}()
 
 	conn.SetReadLimit(maxMessageBytes)
 	slog.Info("websocket connected")
@@ -199,8 +317,23 @@ func (c *Client) handleMessage(ctx context.Context, data []byte) {
 		}
 		select {
 		case c.jobs <- struct{}{}:
+			if !c.beginJob() {
+				<-c.jobs
+				slog.Warn("agent is shutting down, rejecting job", "job_id", execMsg.JobID)
+				c.reportResult(ctx, ResultMessage{
+					Type:     "result",
+					JobID:    execMsg.JobID,
+					Status:   3,
+					ExitCode: -1,
+					Output:   "agent is shutting down",
+				})
+				return
+			}
 			go func() {
-				defer func() { <-c.jobs }()
+				defer func() {
+					<-c.jobs
+					c.jobsWG.Done()
+				}()
 				c.executeJob(ctx, execMsg)
 			}()
 		default:
@@ -213,17 +346,44 @@ func (c *Client) handleMessage(ctx context.Context, data []byte) {
 				ExitCode: -1,
 				Output:   "agent is busy: too many concurrent jobs",
 			}
-			if err := c.sendJSON(result); err != nil {
-				slog.Debug("failed to report busy state", "error", err)
-			}
+			// Report synchronously with a fixed deadline rather than spawning an
+			// unbounded goroutine for every rejected execute frame.
+			c.reportResult(ctx, result)
 		}
 	case "terminal_open", "terminal_input", "terminal_resize", "terminal_close":
 		c.handleTerminalMessage(data, msg)
-	case "file_list", "file_download", "file_upload_start", "file_upload_chunk", "file_mkdir", "file_delete", "file_rename":
+	case "file_download":
+		c.handleDownloadMessage(data)
+	case "file_list", "file_upload_start", "file_upload_chunk", "file_mkdir", "file_delete", "file_rename":
 		c.handleFileMessage(data)
+	case "host_action":
+		c.handleHostAction(ctx, data)
 	default:
 		slog.Warn("unknown message type", "type", msgType)
 	}
+}
+
+func (c *Client) handleHostAction(ctx context.Context, data []byte) {
+	var msg HostActionMessage
+	if err := json.Unmarshal(data, &msg); err != nil {
+		slog.Error("failed to parse host action message", "error", err)
+		return
+	}
+	c.mu.Lock()
+	handler := c.hostActions
+	c.mu.Unlock()
+	if handler == nil {
+		slog.Warn("host action received but the agent has no executor", "action", msg.Action)
+		return
+	}
+	handler.Handle(ctx, msg.ActionID, msg.Action, msg.DelaySeconds, func(result hostaction.Result) error {
+		return c.sendJSON(HostActionResultMessage{
+			Type:     "host_action_result",
+			ActionID: result.ActionID,
+			Status:   result.Status,
+			Detail:   result.Detail,
+		})
+	})
 }
 
 func (c *Client) executeJob(ctx context.Context, msg ExecuteMessage) {
@@ -238,16 +398,7 @@ func (c *Client) executeJob(ctx context.Context, msg ExecuteMessage) {
 				ExitCode: -1,
 				Output:   fmt.Sprintf("agent panic: %v", r),
 			}
-			if err := c.sendJSON(result); err != nil {
-				slog.Error("failed to send panic result via WS", "error", err)
-				_ = c.httpClient.ReportJobResult(&client.JobResultRequest{
-					JobID:    msg.JobID,
-					AgentID:  c.AgentID,
-					Status:   3,
-					ExitCode: -1,
-					Output:   fmt.Sprintf("agent panic: %v", r),
-				})
-			}
+			c.reportResult(ctx, result)
 		}
 	}()
 
@@ -260,90 +411,256 @@ func (c *Client) executeJob(ctx context.Context, msg ExecuteMessage) {
 	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	var outputLines []string
-	var mu sync.Mutex
+	var output jobOutput
+	batcher := newLogBatcher(
+		func(batch string) error {
+			return c.sendJSON(LogMessage{Type: "log", JobID: msg.JobID, Log: batch})
+		},
+		func(batch string) {
+			_ = c.httpClient.ReportJobLog(msg.JobID, batch)
+		},
+	)
+	defer batcher.close()
 
 	onLog := func(line string) {
-		mu.Lock()
-		outputLines = append(outputLines, line)
-		mu.Unlock()
-
-		logMsg := LogMessage{
-			Type:  "log",
-			JobID: msg.JobID,
-			Log:   line,
-		}
-
-		if err := c.sendJSON(logMsg); err != nil {
-			slog.Debug("ws log send failed, falling back to HTTP", "error", err)
-			_ = c.httpClient.ReportJobLog(msg.JobID, line)
-		}
+		output.appendLine(line)
+		batcher.add(line)
 	}
 
 	slog.Info("starting script execution", "job_id", msg.JobID)
 	exitCode, err := c.executor.ExecuteWithCallback(execCtx, msg.Script, onLog)
+	batcher.close()
 	slog.Info("script execution completed", "job_id", msg.JobID, "exit_code", exitCode, "error", err)
 
 	const statusSuccess = 2
 	const statusFailed = 3
+	const statusTimeout = 4
 
-	mu.Lock()
-	fullOutput := strings.Join(outputLines, "\n")
-	mu.Unlock()
+	fullOutput, truncated := output.result()
 
 	status := statusSuccess
-	output := fullOutput
-	if err != nil {
+	if execCtx.Err() == context.DeadlineExceeded {
+		status = statusTimeout
+	} else if err != nil || exitCode != 0 {
 		status = statusFailed
+	}
+	outputText := fullOutput
+	if truncated {
+		outputText = resultOutputTruncated
+	} else if err != nil {
 		if fullOutput != "" {
-			output = fullOutput + "\n" + err.Error()
+			outputText = fullOutput + "\n" + err.Error()
 		} else {
-			output = err.Error()
+			outputText = err.Error()
 		}
 		slog.Error("job execution error", "job_id", msg.JobID, "error", err)
 	} else if exitCode != 0 {
-		status = statusFailed
 		if fullOutput != "" {
-			output = fullOutput + "\nexit code: " + fmt.Sprintf("%d", exitCode)
+			outputText = fullOutput + "\nexit code: " + fmt.Sprintf("%d", exitCode)
 		} else {
-			output = fmt.Sprintf("exit code: %d", exitCode)
+			outputText = fmt.Sprintf("exit code: %d", exitCode)
 		}
 	}
 
 	result := ResultMessage{
-		Type:     "result",
-		JobID:    msg.JobID,
-		Status:   status,
-		ExitCode: exitCode,
-		Output:   output,
+		Type:          "result",
+		JobID:         msg.JobID,
+		Status:        status,
+		ExitCode:      exitCode,
+		Output:        outputText,
+		ResultPayload: output.resultPayload(),
 	}
 
-	slog.Info("sending job result", "job_id", msg.JobID, "status", status, "output_length", len(output))
-	if err := c.sendJSON(result); err != nil {
-		slog.Warn("ws result send failed, falling back to HTTP", "job_id", msg.JobID, "error", err)
-		_ = c.httpClient.ReportJobResult(&client.JobResultRequest{
-			JobID:    msg.JobID,
-			AgentID:  c.AgentID,
-			Status:   status,
-			ExitCode: exitCode,
-			Output:   output,
-		})
-	} else {
-		slog.Info("job result sent successfully via WS", "job_id", msg.JobID)
+	slog.Info("sending job result", "job_id", msg.JobID, "status", status, "output_length", len(outputText), "truncated", truncated, "result_payload_present", result.ResultPayload != "")
+	c.reportResult(ctx, result)
+}
+
+// maxResultBytes stays below the server's 1,000,000-character safeOutput limit so JSON
+// escaping still fits. When exceeded, the terminal result is replaced by one notice; the
+// streamed log (server keeps its tail) remains the way to inspect the full output.
+const maxResultBytes = 900 * 1024
+
+const resultOutputTruncated = "[AGENT] Output exceeded limit; see streamed log"
+
+type jobOutput struct {
+	mu        sync.Mutex
+	lines     []string
+	size      int
+	truncated bool
+	tail      []string
+	tailSize  int
+}
+
+func (o *jobOutput) appendLine(line string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	// The security result must survive the terminal-output cap, so take the raw
+	// line into the bounded tail before the truncation check below.
+	o.appendTailLocked(line)
+	if o.truncated {
+		return
+	}
+	if strings.HasPrefix(line, executor.LineTruncatedMarker) {
+		// The executor dropped an overlong line as a whole rather than
+		// truncating it. Reject the whole terminal result, like the server's
+		// JobSendLedger.safeOutput, so no partial line is ever persisted.
+		o.truncated = true
+		o.lines = nil
+		o.size = 0
+		return
+	}
+	added := len(line)
+	if len(o.lines) > 0 {
+		added++
+	}
+	if o.size+added > maxResultBytes {
+		o.truncated = true
+		o.lines = nil
+		o.size = 0
+		return
+	}
+	o.lines = append(o.lines, line)
+	o.size += added
+}
+
+// appendTailLocked keeps the last maxResultTailBytes of raw lines. A single
+// overlong line cannot contain a valid 64 KiB frame and is discarded.
+func (o *jobOutput) appendTailLocked(line string) {
+	if len(line) > maxResultTailBytes {
+		o.tail = nil
+		o.tailSize = 0
+		return
+	}
+	added := len(line)
+	if len(o.tail) > 0 {
+		added++
+	}
+	o.tail = append(o.tail, line)
+	o.tailSize += added
+	for o.tailSize > maxResultTailBytes && len(o.tail) > 1 {
+		removed := len(o.tail[0])
+		if len(o.tail) > 1 {
+			removed++
+		}
+		o.tail = o.tail[1:]
+		o.tailSize -= removed
 	}
 }
 
-func (c *Client) sendJSON(v interface{}) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.conn == nil {
-		return fmt.Errorf("no connection")
+func (o *jobOutput) result() (string, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.truncated {
+		return "", true
 	}
+	return strings.Join(o.lines, "\n"), false
+}
+
+// resultPayload returns the validated H2 frame stored in the raw tail, or ""
+// when the frame is missing, duplicated, malformed, conflicting or oversized.
+func (o *jobOutput) resultPayload() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return extractResultPayload(o.tail)
+}
+
+// A successful WS write is not a server acknowledgement. After reconnect an old job's
+// result may reach a different connection and be rejected there. Always also submit the
+// same evidence over authenticated HTTP, whose server validator checks the frozen
+// generation and original attempt auth kind. Never change the job ID or execute again.
+func (c *Client) reportResult(ctx context.Context, result ResultMessage) {
+	if err := c.sendJSON(result); err != nil {
+		slog.Debug("ws result write failed; reporting original job via HTTP", "job_id", result.JobID)
+	}
+	// Execution cancellation must not discard already-produced terminal evidence, while
+	// the separate report deadline prevents a shutdown or failed server waiting forever.
+	reportCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resultReportDeadline)
+	defer cancel()
+	err := reportResultHTTP(reportCtx, result, c.AgentID, c.httpClient.ReportJobResultContext, 250*time.Millisecond)
+	if err != nil {
+		slog.Warn("job result remains unconfirmed; inspect original job, do not execute again", "job_id", result.JobID)
+	}
+}
+
+func reportResultHTTP(ctx context.Context, result ResultMessage, agentID string,
+	submit func(context.Context, *client.JobResultRequest) error, retryDelay time.Duration) error {
+	request := client.JobResultRequest{JobID: result.JobID, AgentID: agentID,
+		Status: result.Status, ExitCode: result.ExitCode, Output: result.Output,
+		ResultPayload: result.ResultPayload}
+	var err error
+	for attempt := 0; attempt < resultReportAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Each submission carries the identical terminal evidence, even after a lost HTTP
+		// response. HTTP 200 is receipt only: current server may silently reject evidence.
+		copy := request
+		err = submit(ctx, &copy)
+		if err == nil {
+			return nil
+		}
+		if attempt+1 < resultReportAttempts {
+			timer := time.NewTimer(retryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	return err
+}
+
+func (c *Client) sendJSON(v interface{}) error {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	return c.conn.WriteMessage(websocket.TextMessage, data)
+	c.mu.Lock()
+	writeCh := c.writeCh
+	writerDone := c.writerDone
+	conn := c.conn
+	c.mu.Unlock()
+	if writeCh == nil {
+		// Direct construction (tests and bootstrapping) has no writer goroutine.
+		if conn == nil {
+			return fmt.Errorf("no connection")
+		}
+		if err := conn.SetWriteDeadline(time.Now().Add(pingWriteTimeout)); err != nil {
+			return err
+		}
+		return conn.WriteMessage(websocket.TextMessage, data)
+	}
+	select {
+	case writeCh <- outbound{data: data}:
+		return nil
+	case <-writerDone:
+		return fmt.Errorf("connection closed")
+	case <-time.After(pingWriteTimeout):
+		return fmt.Errorf("write queue timeout")
+	}
+}
+
+func writeLoop(conn *websocket.Conn, writeCh <-chan outbound, done <-chan struct{}) {
+	for {
+		select {
+		case out := <-writeCh:
+			err := conn.SetWriteDeadline(time.Now().Add(pingWriteTimeout))
+			if err == nil {
+				err = conn.WriteMessage(websocket.TextMessage, out.data)
+			}
+			if out.done != nil {
+				out.done <- err
+			}
+			if err != nil {
+				slog.Debug("websocket write failed", "error", err)
+				return
+			}
+		case <-done:
+			return
+		}
+	}
 }
 
 func (c *Client) handleTerminalMessage(data []byte, msg map[string]interface{}) {
@@ -379,6 +696,27 @@ func (c *Client) handleTerminalMessage(data []byte, msg map[string]interface{}) 
 		if sendErr := c.sendJSON(readyPayload); sendErr != nil {
 			slog.Error("failed to send terminal_ready", "error", sendErr)
 		}
+	}
+}
+
+func (c *Client) handleDownloadMessage(data []byte) {
+	select {
+	case c.downloads <- struct{}{}:
+		go func() {
+			defer func() { <-c.downloads }()
+			c.handleFileMessage(data)
+		}()
+	default:
+		var req struct {
+			RequestID string `json:"requestId"`
+		}
+		_ = json.Unmarshal(data, &req)
+		_ = c.sendJSON(map[string]interface{}{
+			"type":      "file_result",
+			"requestId": req.RequestID,
+			"success":   false,
+			"error":     "too many concurrent downloads",
+		})
 	}
 }
 

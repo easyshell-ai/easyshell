@@ -1,7 +1,9 @@
 package config
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 
 	"gopkg.in/yaml.v3"
 )
@@ -22,21 +24,38 @@ type ServerConfig struct {
 }
 
 type AgentConfig struct {
-	ID   string     `yaml:"id"`
-	File FileConfig `yaml:"file"`
+	AuthMode          string `yaml:"auth-mode"`
+	IdentityDir       string `yaml:"identity-dir"`
+	IdentityServerURL string `yaml:"identity-server-url"`
+	Generation        int64  `yaml:"generation"`
+	// EnrollmentFile is the one-time bound enrollment token. It is removed after
+	// a successful bind and proof.
+	EnrollmentFile string `yaml:"enrollment-token-file"`
+	// TokenFile persists the legacy agent JWT so a restart does not need the
+	// one-time bootstrap token again.
+	TokenFile string `yaml:"token-file"`
+	// BootstrapTokenFile is the one-time legacy registration token. It is sent
+	// only in the X-Agent-Bootstrap-Token header and removed after registration.
+	BootstrapTokenFile string `yaml:"bootstrap-token-file"`
+	// AllowInsecureHTTP permits bound mode to use a public plaintext HTTP server
+	// origin. It is false by default; loopback HTTP remains allowed regardless.
+	AllowInsecureHTTP bool       `yaml:"allow-insecure-http"`
+	ID                string     `yaml:"id"`
+	InstallationProof string     `yaml:"installation-proof"`
+	File              FileConfig `yaml:"file"`
 }
 
 type FileConfig struct {
-	Enabled        bool     `yaml:"enabled"`
-	Root           string   `yaml:"root"`
-	ReadOnly       bool     `yaml:"readonly"`
+	Enabled  bool   `yaml:"enabled"`
+	Root     string `yaml:"root"`
+	ReadOnly bool   `yaml:"readonly"`
 	// AllowSystemRoot must be set to true to keep using "/" (or another system
 	// directory) as the file root. Without it the agent refuses to start.
 	AllowSystemRoot bool     `yaml:"allow-system-root"`
-	MaxSizeMB      int      `yaml:"max-size-mb"`
-	MaxListEntries int      `yaml:"max-list-entries"`
-	Blacklist      []string `yaml:"blacklist"`
-	Whitelist      []string `yaml:"whitelist"`
+	MaxSizeMB       int      `yaml:"max-size-mb"`
+	MaxListEntries  int      `yaml:"max-list-entries"`
+	Blacklist       []string `yaml:"blacklist"`
+	Whitelist       []string `yaml:"whitelist"`
 }
 
 type HeartbeatConfig struct {
@@ -54,6 +73,29 @@ type LogConfig struct {
 // DefaultFileRoot is used when no file section is configured: a dedicated directory
 // instead of the whole filesystem.
 const DefaultFileRoot = "/var/lib/easyshell"
+
+const (
+	// DefaultStateDir holds private agent state on installed hosts.
+	DefaultStateDir = "/opt/easyshell/state"
+	// DefaultTokenFile persists the legacy agent JWT (0600).
+	DefaultTokenFile = DefaultStateDir + "/agent-token"
+	// DefaultBootstrapTokenFile holds the one-time legacy registration token (0600).
+	DefaultBootstrapTokenFile = DefaultStateDir + "/bootstrap-token"
+	// DefaultEnrollmentTokenFile holds the one-time bound enrollment token (0600).
+	DefaultEnrollmentTokenFile = DefaultStateDir + "/enrollment-token"
+)
+
+// systemRoots are directories that need the explicit allow-system-root opt-in.
+var systemRoots = map[string]bool{
+	"/": true, "/etc": true, "/root": true, "/home": true,
+	"/var": true, "/usr": true, "/opt": true, "/boot": true,
+}
+
+// IsSystemRoot reports whether path is a system directory that requires an explicit
+// agent.file.allow-system-root opt-in.
+func IsSystemRoot(path string) bool {
+	return systemRoots[filepath.Clean(path)]
+}
 
 func Load(path string) (*Config, error) {
 	cfg := &Config{
@@ -93,6 +135,24 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.Agent.File.MaxListEntries <= 0 {
 		cfg.Agent.File.MaxListEntries = 1000
+	}
+	if cfg.Agent.AuthMode == "" {
+		cfg.Agent.AuthMode = "legacy"
+	}
+	if cfg.Agent.AuthMode != "legacy" && cfg.Agent.AuthMode != "bound" {
+		return nil, fmt.Errorf("agent.auth-mode must be legacy or bound")
+	}
+	if cfg.Agent.TokenFile == "" {
+		cfg.Agent.TokenFile = DefaultTokenFile
+	}
+	if cfg.Agent.BootstrapTokenFile == "" {
+		cfg.Agent.BootstrapTokenFile = DefaultBootstrapTokenFile
+	}
+	if cfg.Agent.EnrollmentFile == "" {
+		cfg.Agent.EnrollmentFile = DefaultEnrollmentTokenFile
+	}
+	if cfg.Agent.AuthMode == "bound" && (cfg.Agent.ID == "" || cfg.Agent.IdentityDir == "" || cfg.Agent.Generation <= 0) {
+		return nil, fmt.Errorf("bound mode requires explicit agent.id, identity-dir and positive generation")
 	}
 
 	return cfg, nil

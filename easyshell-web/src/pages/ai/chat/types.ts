@@ -1,41 +1,174 @@
-import type { ExecutionPlan, AiChatMessage } from '../../../types';
+import type { ExecutionPlan, AiChatMessage, AiToolCall, AgentEvent } from '../../../types';
+import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
 
 export interface ApprovalRequest {
   taskId: string;
   description: string;
-  status: 'pending' | 'approved' | 'rejected';
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  createdAt?: string | null;
+  confirmationStatus?: string | null;
+  expiresAt?: string | null;
+  canConfirm?: boolean;
+  dispatchedTaskId?: string | null;
+  /** Execution state from approval history, kept distinct from approval decision. */
+  taskState?: string | null;
+  riskLevel?: string | null;
+  /** Originating anchor used only for non-interactive status on the matching tool row. */
+  sessionId?: string | null;
+  runId?: string | null;
+  toolCallId?: string | null;
+  assistantMessageId?: number | null;
+  /** True when projected early from SSE AWAITING_INPUT before snapshot confirms details. */
+  awaitingDetails?: boolean;
+}
+
+/**
+ * A locally projected user turn that is visible before the server persists it.
+ * Synthetic ids are negative so they can never collide with a persisted message.
+ */
+export interface PendingChatMessage extends AiChatMessage {
+  pendingState: 'sending' | 'queued';
+  /** Queue row this submission came from, when the server created one. */
+  queueItemId?: number;
+  /** True when submitted while an assistant reply is already streaming; render after LiveReply until admitted. */
+  afterLiveReply?: boolean;
+  submittedAt: number;
+  /** Persisted ids observed at submission; only rows outside this set can reconcile it. */
+  baselineMessageIds: number[];
+}
+
+export interface PlatformOperationRequest {
+  operationId: string;
+  action: string;
+  /** Server-provided display target: cluster name, create name, or "old → new". */
+  target: string;
+  title?: string;
+  clusterId?: number;
+  clusterName?: string;
+  name?: string;
+  agentIds?: string[];
+  agentId?: string;
+  hostname?: string;
+  ip?: string;
+  sshPort?: number;
+  sshUsername?: string;
+  authType?: 'password' | 'key';
+  authMethod?: 'password' | 'key';
+  attachmentId?: string;
+  attachmentName?: string;
+  tagName?: string;
+  description?: string;
+  detail?: string;
+  risk?: string;
 }
 
 export interface ProcessData {
   plan: ExecutionPlan | null;
   thinkingLog: string[];
-  toolCalls: Array<{ toolName: string; toolArgs: string; toolResult?: string }>;
+  toolCalls: AiToolCall[];
   reviewResult?: string;
+  /** Populated only from server message.toolResults or matched live SSE results. */
+  toolResults?: WorkflowDraftResultEnvelope[];
 }
 
+export type StreamSegment =
+  | { kind: 'text'; text: string }
+  | { kind: 'tool'; call: AiToolCall; approvalTaskId?: string | null };
+
 export interface ActiveStreamState {
+  runId?: string;
+  assistantMessageId?: number | null;
   sessionId: string;
   controller: AbortController;
   content: string;
   plan: ExecutionPlan | null;
   thinkingLog: string[];
-  toolCalls: Array<{ toolName: string; toolArgs: string; toolResult?: string }>;
+  toolCalls: AiToolCall[];
+  segments: StreamSegment[];
   agent: string;
   stepDescription: string;
   stepIndex: number;
   isStreaming: boolean;
   pendingApprovals: ApprovalRequest[];
+  pendingPlatformOperations?: PlatformOperationRequest[];
   messages: AiChatMessage[];
   onStateChange?: () => void;
   planConfirmationStatus?: 'awaiting' | 'confirmed' | 'rejected';
+  planId?: string;
   reviewResult?: string;
   parallelProgress?: Array<{ group: number; completed: number; total: number }>;
+}
+
+/** Recovery facts can persist; interrupted execution is never restarted by a read. */
+export interface ChatRunSnapshot {
+  runId: string;
+  sessionId: string;
+  status: 'RUNNING' | 'STOPPING' | 'COMPLETED' | 'CANCELLED' | 'FAILED' | 'INTERRUPTED' | 'WAITING_INPUT' | 'UNKNOWN';
+  assistantMessageId?: number | null;
+  oldestSequence: number;
+  latestSequence: number;
+  content: string;
+  contentTruncated: boolean;
+  events: Array<{ sequence: number; event: AgentEvent }>;
+  recoveryScope: 'PROCESS_LOCAL' | 'PERSISTENT';
+}
+
+export interface ChatRecoverySnapshot {
+  sessionId: string;
+  recoveryScope: 'PROCESS_LOCAL' | 'PERSISTENT';
+  run: ChatRunSnapshot | null;
+  /** Latest page of persisted history; the UI loads older pages by cursor. */
+  messages: AiChatMessage[];
+  /** Present when the server pages recovery history; absent on legacy servers. */
+  hasMoreMessages?: boolean;
+  nextBeforeId?: number | null;
+}
+
+/** One cursor page of persisted chat history, oldest-to-newest within the page. */
+export interface AiChatMessagePage {
+  items: AiChatMessage[];
+  hasMore: boolean;
+  /** Cursor for the next older page; null when the beginning is reached. */
+  nextBeforeId: number | null;
+}
+
+export type AiChatCompactionStatus = 'RUNNING' | 'COMPLETED' | 'FAILED';
+export type AiChatCompactionReason = 'AUTO' | 'MANUAL' | 'OVERFLOW';
+
+/**
+ * Persisted model-context checkpoint. It never hides transcript rows; it only
+ * describes which earlier range the model now receives as a summary.
+ */
+export interface AiChatCompaction {
+  id: number;
+  sessionId: string;
+  status: AiChatCompactionStatus;
+  reason: AiChatCompactionReason | string;
+  summary: string | null;
+  keepFromMessageId: number | null;
+  coveredToMessageId: number | null;
+  provider: string | null;
+  model: string | null;
+  tokensBefore: number | null;
+  tokensAfter: number | null;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TerminalChatReply {
+  sessionId: string;
+  runId?: string;
+  assistantMessageId?: number | null;
+  /** Display-only until a context read contains the exact persisted ID. */
+  message?: AiChatMessage;
 }
 
 export interface CompletedStreamResult {
   sessionId: string;
   messages: AiChatMessage[];
   processDataMap: Record<number, ProcessData>;
+  terminalReply?: TerminalChatReply;
 }
 
 export interface TreeNode {

@@ -1,14 +1,31 @@
 
 .markdown-container {
-  --mc-border: var(--border-color);
-  --mc-bg-card-hover: var(--bg-card-hover);
+  --mc-border: var(--es-color-border);
+  --mc-bg-card-hover: var(--es-color-fill-secondary);
+  color: var(--es-color-text-secondary);
 }
+.markdown-container strong,
+.markdown-container b { color: var(--es-color-text); font-weight: 600; }
+.markdown-container h1,
+.markdown-container h2,
+.markdown-container h3,
+.markdown-container h4,
+.markdown-container h5,
+.markdown-container h6 { color: var(--es-color-text); font-weight: 600; }
+.markdown-container a { color: var(--es-color-link); text-underline-offset: 2px; }
+.markdown-container blockquote {
+  margin: 8px 0;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--es-color-border);
+  color: var(--es-color-text-secondary);
+}
+.markdown-container hr { margin: 12px 0; border: 0; border-top: 1px solid var(--es-color-border-secondary); }
 
 .code-block-wrapper {
   margin: 16px 0;
   border-radius: 8px;
-  border: 1px solid var(--border-color);
-  background: var(--bg-card);
+  border: 1px solid var(--es-color-border);
+  background: var(--es-color-bg-container);
   overflow: hidden;
 }
 
@@ -17,13 +34,13 @@
   justify-content: space-between;
   align-items: center;
   padding: 6px 12px;
-  background: var(--bg-card-hover);
-  border-bottom: 1px solid var(--border-color);
+  background: var(--es-color-fill-secondary);
+  border-bottom: 1px solid var(--es-color-border);
 }
 
 .code-block-lang {
-  font-size: 12px;
-  color: var(--text-secondary);
+  font-size: 0.75rem;
+  color: var(--es-color-text-tertiary);
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
   text-transform: lowercase;
 }
@@ -31,7 +48,7 @@
 .code-block-copy {
   background: transparent;
   border: none;
-  color: var(--text-secondary);
+  color: var(--es-color-text-tertiary);
   cursor: pointer;
   padding: 4px;
   border-radius: 4px;
@@ -42,26 +59,27 @@
 }
 
 .code-block-copy:hover {
-  background: var(--bg-card);
-  color: var(--text-primary);
+  background: var(--es-color-fill-tertiary);
+  color: var(--es-color-text);
 }
 
 .code-block-pre {
   margin: 0;
   padding: 12px;
   overflow-x: auto;
-  font-size: 13px;
+  font-size: 0.75rem;
   line-height: 1.5;
   background: transparent;
 }
 
 code.inline-code {
-  background: var(--bg-card-hover);
+  background: var(--es-color-fill-secondary);
+  border: 1px solid var(--es-color-border-secondary);
   padding: 2px 6px;
   border-radius: 4px;
-  font-size: 13px;
+  font-size: 0.75rem;
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
-  color: var(--text-primary);
+  color: var(--es-color-text);
 }
 
 .markdown-table-wrapper {
@@ -72,22 +90,22 @@ code.inline-code {
 .markdown-table {
   border-collapse: collapse;
   width: 100%;
-  font-size: 13px;
+  font-size: 0.75rem;
 }
 
 .markdown-table th {
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--es-color-border-secondary);
   padding: 8px 12px;
-  background: var(--bg-card-hover);
+  background: var(--es-color-fill-secondary);
   text-align: left;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--es-color-text);
 }
 
 .markdown-table td {
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--es-color-border-secondary);
   padding: 8px 12px;
-  color: var(--text-primary);
+  color: var(--es-color-text-secondary);
 }
 
 [data-theme='light'] .hljs {

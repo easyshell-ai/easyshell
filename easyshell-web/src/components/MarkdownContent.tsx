@@ -3,11 +3,13 @@ import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
+import { useTranslation } from 'react-i18next';
 import { CheckOutlined, CopyOutlined } from '@ant-design/icons';
 import './MarkdownContent.css';
 
 interface MarkdownContentProps {
   content: string;
+  deferHighlight?: boolean;
 }
 
 interface CodeBlockProps {
@@ -16,6 +18,7 @@ interface CodeBlockProps {
 }
 
 const CodeBlock = ({ children, className }: CodeBlockProps) => {
+  const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const codeRef = useRef<HTMLElement>(null);
   
@@ -35,7 +38,7 @@ const CodeBlock = ({ children, className }: CodeBlockProps) => {
     <div className="code-block-wrapper">
       <div className="code-block-header">
         <span className="code-block-lang">{language}</span>
-        <button className="code-block-copy" onClick={handleCopy} title="Copy code">
+        <button className="code-block-copy" onClick={handleCopy} title={t('markdown.copyCode')}>
           {copied ? <CheckOutlined /> : <CopyOutlined />}
         </button>
       </div>
@@ -78,14 +81,18 @@ const markdownComponents: Components = {
   h2: ({ children }) => <h3 style={{ margin: '12px 0 4px' }}>{children}</h3>,
   h3: ({ children }) => <h4 style={{ margin: '12px 0 4px' }}>{children}</h4>,
   li: ({ children }) => <li style={{ marginLeft: 16 }}>{children}</li>,
-  p: ({ children }) => <p style={{ margin: '4px 0' }}>{children}</p>,
+  p: ({ children }) => <p style={{ margin: '3px 0' }}>{children}</p>,
 };
 
-const MarkdownContent: React.FC<MarkdownContentProps> = React.memo(({ content }) => (
+const remarkPlugins = [remarkGfm];
+const highlightPlugins = [rehypeHighlight];
+const noHighlightPlugins: [] = [];
+
+const MarkdownContent: React.FC<MarkdownContentProps> = React.memo(({ content, deferHighlight }) => (
   <div className="markdown-container" style={{ userSelect: 'text', cursor: 'text' }}>
     <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
-      rehypePlugins={[rehypeHighlight]}
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={deferHighlight ? noHighlightPlugins : highlightPlugins}
       components={markdownComponents}
     >
       {content}

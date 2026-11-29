@@ -1,0 +1,188 @@
+.host-page-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.host-page-toolbar-main,
+.host-page-toolbar-side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.host-card.ant-card {
+  height: 100%;
+  border-radius: 12px;
+  border-color: var(--es-color-border-secondary);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.host-card.ant-card:hover {
+  border-color: var(--es-color-primary-border);
+  box-shadow: 0 6px 20px rgba(20, 20, 19, 0.06);
+}
+
+.host-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px 12px;
+  margin-bottom: 14px;
+  min-width: 0;
+}
+
+.host-card-head .ant-tag {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+}
+
+.host-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border-radius: 10px;
+  background: var(--es-color-fill-tertiary);
+  color: var(--es-color-primary);
+  font-size: 20px;
+}
+
+.host-card-title {
+  min-width: 0;
+  flex: 1;
+}
+
+.host-card-title strong {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.host-card-title span {
+  color: var(--es-color-text-tertiary);
+  font-size: 0.75rem;
+}
+
+.host-card-metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 12px 0;
+}
+
+.host-card-metric {
+  display: grid;
+  grid-template-columns: minmax(58px, 72px) minmax(0, 1fr) 56px;
+  align-items: center;
+  gap: 8px;
+}
+
+.host-card-metric > span {
+  color: var(--es-color-text-tertiary);
+  font-size: 0.75rem;
+}
+
+.host-card-meta {
+  color: var(--es-color-text-tertiary);
+  font-size: 0.75rem;
+}
+
+.host-card-footer {
+  padding-top: 14px;
+  border-top: 1px solid var(--es-color-border-secondary);
+  min-width: 0;
+}
+
+.host-card-footer .ant-space {
+  row-gap: 6px;
+  max-width: 100%;
+}
+
+.host-card-footer .ant-btn {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 24px;
+}
+
+@media (max-width: 767px) {
+  .host-page-toolbar-main,
+  .host-page-toolbar-side {
+    width: 100%;
+  }
+  .host-page-toolbar-main > .ant-input-affix-wrapper,
+  .host-page-toolbar-main > .ant-select {
+    flex: 1 1 100%;
+    width: 100% !important;
+  }
+}
+
+.host-quick-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.host-quick-filter .ant-tag {
+  cursor: pointer;
+  margin-inline-end: 0;
+}
+.host-filter-card { margin: 12px 0; }
+.host-filter-card .host-page-toolbar { margin: 0; }
+
+/* Fleet resource history strip: small enough for list pages, still real trends. */
+.host-trend-card.ant-card {
+  border-radius: var(--es-border-radius-lg, 12px);
+  border-color: var(--es-color-border-secondary);
+  background: var(--es-color-bg-container);
+}
+.host-trend-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--es-color-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.host-trend-title .anticon { color: var(--es-color-primary); }
+.host-trend-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--es-color-fill-quaternary);
+}
+.host-trend-metric-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--es-color-text-tertiary);
+  font-size: 12px;
+}
+.host-trend-metric-head strong {
+  color: var(--es-color-text);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.host-trend-metric .es-mini-spark { width: 100%; }
+.host-card .ant-card-body { display: flex; flex-direction: column; height: 100%; }
+.host-card-footer { margin-top: auto; }
+.host-trend-current {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px 22px;
+  padding: 10px 12px; border-radius: 8px; background: var(--es-color-fill-quaternary);
+}
+.host-trend-current span { display: inline-flex; align-items: baseline; gap: 7px; }
+.host-trend-current i { color: var(--es-color-text-tertiary); font-style: normal; font-size: 12px; }
+.host-trend-current strong { color: var(--es-color-text); font-size: 15px; font-variant-numeric: tabular-nums; }

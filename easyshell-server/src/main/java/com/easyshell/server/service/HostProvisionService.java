@@ -10,6 +10,8 @@ public interface HostProvisionService {
     HostCredentialVO provision(HostProvisionRequest request);
     List<HostCredentialVO> listAll();
     HostCredentialVO getById(Long id);
+    /** Forgets the per-host SSH key pin; the next connection is TOFU again. */
+    HostCredentialVO resetHostKey(Long id);
     void deleteById(Long id);
     HostCredentialVO retry(Long id);
     void startProvisionAsync(Long credentialId);
@@ -23,7 +25,7 @@ public interface HostProvisionService {
 
     // New methods for host deployment enhancement
     List<HostCredentialVO> listUnified();
-    List<HostCredentialVO> batchDeploy(List<Long> credentialIds);
-    List<HostCredentialVO> importFromCsv(InputStream csvInputStream);
+    List<com.easyshell.server.model.vo.HostDeployResult> batchDeploy(List<Long> credentialIds);
+    com.easyshell.server.model.vo.HostImportResult importFromCsv(InputStream csvInputStream);
     byte[] generateCsvTemplate();
 }

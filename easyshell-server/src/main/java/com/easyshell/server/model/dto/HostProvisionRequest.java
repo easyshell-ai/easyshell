@@ -36,7 +36,13 @@ public class HostProvisionRequest {
     private String hostName;
 
     /**
-     * Whether to deploy immediately after adding (default: true for backward compatibility)
+     * Save only by default. Explicit deployment uses the durable attempt lifecycle.
      */
-    private Boolean deployNow = true;
+    private Boolean deployNow = false;
+
+    /**
+     * Agent authentication mode for a fresh automatic install: legacy (default) or bound.
+     * Bound is allocated from a pending Agent + generation + one-time enrollment token.
+     */
+    private String authMode = "legacy";
 }

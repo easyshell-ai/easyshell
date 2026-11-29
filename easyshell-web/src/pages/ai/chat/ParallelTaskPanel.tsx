@@ -37,16 +37,16 @@ const ParallelTaskPanel: React.FC<ParallelTaskPanelProps> = ({ groups }) => {
         const percent = g.total > 0 ? Math.round((g.completed / g.total) * 100) : 0;
         return (
           <div key={g.group} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-            <span style={{ fontSize: 11, color: token.colorTextSecondary, minWidth: 60 }}>
+            <span style={{ fontSize: 12, color: token.colorTextSecondary, minWidth: 60 }}>
               {t('plan.parallelGroup', { group: g.group })}
             </span>
             <Progress
               percent={percent}
               size="small"
               style={{ flex: 1, margin: 0 }}
-              strokeColor={percent === 100 ? '#52c41a' : token.colorPrimary}
+              strokeColor={percent === 100 ? token.colorSuccess : token.colorPrimary}
             />
-            <span style={{ fontSize: 11, color: token.colorTextSecondary, minWidth: 30 }}>
+            <span style={{ fontSize: 12, color: token.colorTextSecondary, minWidth: 30 }}>
               {g.completed}/{g.total}
             </span>
           </div>

@@ -32,6 +32,12 @@ public class PlanExecutor {
     private final ReviewerAgent reviewerAgent;
     private final DagExecutor dagExecutor;
     private final ExecutorService parallelExecutor;
+    private com.easyshell.server.ai.agent.AgentExecutionResolver agentExecutionResolver;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setAgentExecutionResolver(com.easyshell.server.ai.agent.AgentExecutionResolver resolver) {
+        this.agentExecutionResolver = resolver;
+    }
 
     public PlanExecutor(
             @Lazy OrchestratorEngine orchestratorEngine,
@@ -59,12 +65,26 @@ public class PlanExecutor {
 
     public void executePlan(ExecutionPlan plan, OrchestratorRequest request,
                             FluxSink<AgentEvent> sink, AtomicBoolean cancelled) {
+        executePlan(plan, request, sink, cancelled, -1, null);
+    }
+
+    /** Continue a simple plan after a delegated child waited and finished. */
+    public void executePlanFromStep(ExecutionPlan plan, OrchestratorRequest request,
+                                    FluxSink<AgentEvent> sink, AtomicBoolean cancelled,
+                                    int stepIndex, String childResult) {
+        executePlan(plan, request, sink, cancelled, stepIndex, childResult);
+    }
+
+    private void executePlan(ExecutionPlan plan, OrchestratorRequest request,
+                             FluxSink<AgentEvent> sink, AtomicBoolean cancelled,
+                             int resumeStep, String childResult) {
         if (isDagPlan(plan)) {
+            if (resumeStep >= 0) throw new IllegalStateException("DAG plans cannot resume a delegated child step");
             dagExecutor.executeDag(plan, request, sink, cancelled);
         } else {
-            executeSimplePlan(plan, request, sink, cancelled);
+            executeSimplePlan(plan, request, sink, cancelled, resumeStep, childResult);
         }
-
+        if (request.getDelegationWait() != null || request.getRun().isCancelled()) return;
         // Aggregate all step results into responseContent for persistence
         StringBuilder aggregatedResponse = new StringBuilder();
         for (ExecutionPlan.PlanStep step : plan.getSteps()) {
@@ -78,10 +98,14 @@ public class PlanExecutor {
             }
         }
         if (aggregatedResponse.length() > 0) {
-            request.setResponseContent(aggregatedResponse.toString());
+            if (!request.getRun().accept(() -> {
+                request.setResponseContent(aggregatedResponse.toString());
+                request.getRun().response(aggregatedResponse.toString());
+            })) return;
             log.debug("Aggregated {} chars of response content from plan steps", aggregatedResponse.length());
         }
 
+        if (request.getRun().isCancelled()) return;
         if (agenticConfigService.getBoolean("ai.plan.summary-enabled", true)) {
             String summary = buildSummary(plan);
             sink.next(AgentEvent.planSummary(summary, plan));
@@ -95,7 +119,8 @@ public class PlanExecutor {
             String lastUserMsg = request.getHistory() != null && !request.getHistory().isEmpty()
                     ? request.getHistory().get(request.getHistory().size() - 1).getText()
                     : null;
-            String reviewResult = reviewerAgent.review(plan, lastUserMsg);
+            String reviewResult = request.getRun().call(() -> reviewerAgent.review(plan, lastUserMsg, request.getToolContext()));
+            if (request.getRun().isCancelled()) return;
             sink.next(AgentEvent.reviewComplete(reviewResult != null ? reviewResult : i18n("ai.review.complete")));
         }
     }
@@ -108,7 +133,8 @@ public class PlanExecutor {
     }
 
     private void executeSimplePlan(ExecutionPlan plan, OrchestratorRequest request,
-                                   FluxSink<AgentEvent> sink, AtomicBoolean cancelled) {
+                                   FluxSink<AgentEvent> sink, AtomicBoolean cancelled,
+                                   int resumeStep, String childResult) {
         String failureStrategy = agenticConfigService.get("ai.plan.failure-strategy", "ask_user");
         int maxRetries = agenticConfigService.getInt("ai.plan.max-step-retries", 2);
 
@@ -120,14 +146,27 @@ public class PlanExecutor {
         boolean aborted = false;
 
         for (Integer groupKey : sortedKeys) {
-            if (cancelled.get() || aborted) break;
+            if (request.getRun().isCancelled() || aborted) break;
 
             List<ExecutionPlan.PlanStep> groupSteps = grouped.get(groupKey);
 
             if (groupKey == Integer.MIN_VALUE || groupSteps.size() == 1) {
                 for (ExecutionPlan.PlanStep step : groupSteps) {
-                    if (cancelled.get() || aborted) break;
-                    boolean success = executeStepWithRetry(step, request, sink, cancelled, maxRetries);
+                    if (request.getRun().isCancelled() || aborted) break;
+                    if (resumeStep >= 0 && step.getIndex() < resumeStep) continue;
+                    if (resumeStep >= 0 && step.getIndex() == resumeStep) {
+                        applyDelegatedResult(step, childResult);
+                        sink.next(AgentEvent.stepComplete(step.getIndex(), step.getAgent()));
+                        continue;
+                    }
+                    boolean success;
+                    try {
+                        success = executeStepWithRetry(step, request, sink, cancelled, maxRetries);
+                    } catch (DelegationWaitException wait) {
+                        request.setDelegationWait(new OrchestratorRequest.DelegationWait(step.getIndex(),
+                                wait.childSessionId(), wait.childRunId(), wait.childContinuationId()));
+                        return;
+                    }
                     if (!success) {
                         if ("abort".equals(failureStrategy) || "ask_user".equals(failureStrategy)) {
                             sink.next(AgentEvent.thinking(i18n("ai.plan.abort"), "system"));
@@ -136,6 +175,12 @@ public class PlanExecutor {
                     }
                 }
             } else {
+                if (resumeStep >= 0) {
+                    groupSteps = groupSteps.stream()
+                            .filter(step -> step.getIndex() > resumeStep)
+                            .toList();
+                    if (groupSteps.isEmpty()) continue;
+                }
                 aborted = !executeParallelGroup(groupKey, groupSteps, request, sink, cancelled, maxRetries, failureStrategy);
             }
         }
@@ -146,7 +191,7 @@ public class PlanExecutor {
         for (ExecutionPlan.PlanStep step : steps) {
             int key = step.getParallelGroup() != null ? step.getParallelGroup() : Integer.MIN_VALUE;
             if (key == Integer.MIN_VALUE) {
-                grouped.computeIfAbsent(Integer.MIN_VALUE - step.getIndex(), k -> new ArrayList<>()).add(step);
+                grouped.computeIfAbsent(Integer.MIN_VALUE + step.getIndex(), k -> new ArrayList<>()).add(step);
             } else {
                 grouped.computeIfAbsent(key, k -> new ArrayList<>()).add(step);
             }
@@ -162,12 +207,12 @@ public class PlanExecutor {
         AtomicBoolean anyFailed = new AtomicBoolean(false);
 
         CompletableFuture<?>[] futures = steps.stream()
-                .map(step -> CompletableFuture.runAsync(() -> {
+                .map(step -> request.getRun().submit(parallelExecutor, () -> {
                     boolean success = executeStepWithRetry(step, request, sink, cancelled, maxRetries);
                     int done = completed.incrementAndGet();
                     sink.next(AgentEvent.parallelProgress(group, done, steps.size()));
                     if (!success) anyFailed.set(true);
-                }, parallelExecutor))
+                }))
                 .toArray(CompletableFuture[]::new);
 
         try {
@@ -190,7 +235,7 @@ public class PlanExecutor {
                                          FluxSink<AgentEvent> sink, AtomicBoolean cancelled, int maxRetries) {
         int attempts = 0;
         while (attempts <= maxRetries) {
-            if (cancelled.get()) return false;
+            if (request.getRun().isCancelled()) return false;
 
             if (attempts > 0) {
                 sink.next(AgentEvent.stepRetry(step.getIndex(),
@@ -198,6 +243,7 @@ public class PlanExecutor {
             }
 
             boolean success = executeSingleStep(step, request, sink, cancelled);
+            if (request.getRun().isCancelled()) return false;
             if (success) return true;
 
             attempts++;
@@ -205,50 +251,79 @@ public class PlanExecutor {
                 return false;
             }
 
-            step.setStatus("pending");
-            step.setError(null);
+            if (!request.getRun().accept(() -> {
+                step.setStatus("pending");
+                step.setError(null);
+            })) return false;
         }
         return false;
     }
 
     private boolean executeSingleStep(ExecutionPlan.PlanStep step, OrchestratorRequest request,
                                       FluxSink<AgentEvent> sink, AtomicBoolean cancelled) {
-        step.setStatus("running");
+        if (!request.getRun().accept(() -> step.setStatus("running"))) return false;
         sink.next(AgentEvent.stepStart(step.getIndex(), step.getDescription(),
                 step.getAgent() != null ? step.getAgent() : "execute"));
 
         Optional<AgentDefinition> agentOpt = Optional.empty();
-        if (step.getAgent() != null) {
-            agentOpt = agentDefinitionRepository.findByNameAndEnabledTrue(step.getAgent());
+        if (agentExecutionResolver != null) {
+            agentOpt = Optional.ofNullable(agentExecutionResolver.delegation(
+                    step.getAgent() == null ? "execute" : step.getAgent(), null));
+            if (agentOpt.isEmpty() && !agentExecutionResolver.allowsLegacyDefinitions()) {
+                step.setStatus("failed");
+                step.setError("Unsupported agent type; choose expert, operations, security");
+                sink.next(AgentEvent.error("Plan step uses an unsupported agent type"));
+                return false;
+            }
         }
         if (agentOpt.isEmpty()) {
-            agentOpt = agentDefinitionRepository.findByNameAndEnabledTrue("execute");
-        }
-        if (agentOpt.isEmpty()) {
-            step.setStatus("skipped");
-            sink.next(AgentEvent.thinking(i18n("ai.step.skipped", step.getIndex()), "system"));
-            return true;
+            if (!request.getRun().accept(() -> step.setStatus("failed"))) return false;
+            step.setError("Workspace agent slot resolver unavailable");
+            sink.next(AgentEvent.error("Workspace agent slot resolver unavailable"));
+            return false;
         }
 
         AgentDefinition agentDef = agentOpt.get();
         try {
             // Build enriched prompt with host context and step tools
             String enrichedPrompt = SubAgentPromptBuilder.buildSubAgentPrompt(step, request);
-            String result = orchestratorEngine.executeAsSubAgent(agentDef, enrichedPrompt, chatModelFactory);
-            step.setResult(result);
-            step.setStatus("completed");
+            String result = request.getRun().call(() -> orchestratorEngine.delegateSubAgent(agentDef,
+                    enrichedPrompt, step.getDescription(), request, step.getParallelGroup() == null));
+            if (!request.getRun().accept(() -> {
+                step.setResult(result);
+                step.setStatus("completed");
+                request.getRun().append("\n\n### Step " + step.getIndex() + ": " + step.getDescription() + "\n" + result);
+            })) return false;
             sink.next(AgentEvent.stepComplete(step.getIndex(), agentDef.getName()));
             return true;
+        } catch (DelegationWaitException wait) {
+            throw wait;
         } catch (Exception e) {
+            if (request.getRun().isCancelled()) return false;
             log.error("Step {} execution failed: {}", step.getIndex(), e.getMessage());
-            step.setStatus("failed");
-            step.setError(e.getMessage());
+            if (!request.getRun().accept(() -> {
+                step.setStatus("failed");
+                step.setError(e.getMessage());
+            })) return false;
             sink.next(AgentEvent.thinking(
                     i18n("ai.step.failed", step.getIndex(), e.getMessage()), "system"));
             return false;
         }
     }
 
+
+    private void applyDelegatedResult(ExecutionPlan.PlanStep step, String childResult) {
+        String content = childResult == null ? "" : childResult;
+        try {
+            var node = new com.fasterxml.jackson.databind.ObjectMapper().readTree(content);
+            if (node.hasNonNull("content")) content = node.path("content").asText("");
+        } catch (Exception ignored) {
+            // The child result is usually its final text; keep it verbatim if not JSON.
+        }
+        String finalContent = content;
+        step.setResult(finalContent);
+        step.setStatus("completed");
+    }
 
     private String buildSummary(ExecutionPlan plan) {
         long completed = plan.getSteps().stream().filter(s -> "completed".equals(s.getStatus())).count();

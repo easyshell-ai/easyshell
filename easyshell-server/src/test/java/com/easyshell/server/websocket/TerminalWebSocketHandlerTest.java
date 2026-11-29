@@ -1,122 +1,174 @@
 package com.easyshell.server.websocket;
 
 import com.easyshell.server.config.WebSocketAuthInterceptor;
+import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.HostAclService;
+import com.easyshell.server.service.UserSessionsRevokedEvent;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
 import java.net.URI;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.OptionalLong;
 
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.lenient;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
-/**
- * B4 存量越权回归（终端通道）：/ws/terminal/{agentId} 曾只校验"已登录"，
- * 任何登录用户都能打开任意主机的交互 shell。修复后按 RBAC 收敛：
- * viewer（只读角色）与未知角色一律拒绝，operator 及以上放行。
- */
 @ExtendWith(MockitoExtension.class)
-@DisplayName("TerminalWebSocketHandler — 终端通道的 RBAC 授权")
 class TerminalWebSocketHandlerTest {
-
-    private static final String AGENT_ID = "ag_demo_host_01";
-    private static final String PATH = "/ws/terminal/" + AGENT_ID + "?token=fake";
-
-    @Mock
-    private AgentWebSocketHandler agentHandler;
-
+    private static final String AGENT = "ag_demo_host_01";
+    private static final long USER = 42L;
+    @Mock private AgentWebSocketHandler agentHandler;
+    @Mock private HostAclService acl;
+    @Mock private AuditLogService audit;
+    @Mock private com.easyshell.server.security.UserSessionAccess userSessions;
+    @Mock private com.easyshell.server.service.HostIdentityService identities;
     private TerminalWebSocketHandler handler;
 
     @BeforeEach
     void setUp() {
-        handler = new TerminalWebSocketHandler(agentHandler);
+        handler = new TerminalWebSocketHandler(agentHandler, acl, audit);
+        org.springframework.test.util.ReflectionTestUtils.setField(handler,"userSessions",userSessions);
+        org.springframework.test.util.ReflectionTestUtils.setField(handler,"hostIdentities",identities);
+        lenient().when(userSessions.isCurrent(anyMap())).thenReturn(true);
+        lenient().when(identities.activeGeneration(anyString())).thenReturn(OptionalLong.empty());
     }
 
-    private WebSocketSession session(Long userId, String role) throws Exception {
+    private WebSocketSession session() throws Exception {
         WebSocketSession session = mock(WebSocketSession.class);
         Map<String, Object> attributes = new HashMap<>();
-        if (userId != null) {
-            attributes.put(WebSocketAuthInterceptor.ATTR_USER_ID, userId);
-        }
-        if (role != null) {
-            attributes.put(WebSocketAuthInterceptor.ATTR_ROLE, role);
-        }
+        attributes.put(WebSocketAuthInterceptor.ATTR_USER_ID, USER);
         when(session.getAttributes()).thenReturn(attributes);
-        lenient().when(session.getUri()).thenReturn(new URI(PATH));
+        lenient().when(session.getUri()).thenReturn(new URI("/ws/terminal/" + AGENT + "?token=fake"));
         return session;
     }
 
-    @Test
-    @DisplayName("viewer 打开终端被拒：POLICY_VIOLATION，且不向 agent 发 terminal_open")
-    void viewer_isRejected() throws Exception {
-        WebSocketSession viewer = session(42L, "viewer");
+    private void allowOpen() {
+        when(acl.activeGeneration(USER, AGENT)).thenReturn(OptionalLong.of(3));
+        when(acl.isActiveGeneration(USER, AGENT, 3)).thenReturn(true);
+        when(agentHandler.isAgentConnected(AGENT)).thenReturn(true);
+        when(agentHandler.sendToAgent(eq(AGENT), anyString())).thenReturn(true);
+    }
 
-        handler.afterConnectionEstablished(viewer);
+    private String open(WebSocketSession session) throws Exception {
+        handler.afterConnectionEstablished(session);
+        return (String) session.getAttributes().get("termSessionId");
+    }
 
-        verify(viewer).close(CloseStatus.POLICY_VIOLATION);
-        verify(agentHandler, never()).sendToAgent(anyString(), any());
+    private void denied(WebSocketSession session) throws Exception {
+        verify(session).close(CloseStatus.POLICY_VIOLATION);
+        verify(audit).logSync(eq(USER), anyString(), eq("WS_ACCESS_DENIED"), eq("agent"),
+                eq(AGENT), anyString(), isNull(), eq("denied"));
     }
 
     @Test
-    @DisplayName("角色缺失/未知一律拒绝（fail-closed）")
-    void missingOrUnknownRole_isRejected() throws Exception {
-        WebSocketSession noRole = session(42L, null);
-        handler.afterConnectionEstablished(noRole);
-        verify(noRole).close(CloseStatus.POLICY_VIOLATION);
-
-        WebSocketSession weirdRole = session(42L, "root_of_all_evil");
-        handler.afterConnectionEstablished(weirdRole);
-        verify(weirdRole).close(CloseStatus.POLICY_VIOLATION);
-        verify(agentHandler, never()).sendToAgent(anyString(), any());
+    void activeAccountCanOpenTerminal() throws Exception {
+        allowOpen();
+        WebSocketSession session = session();
+        open(session);
+        verify(agentHandler).sendToAgent(eq(AGENT), contains("terminal_open"));
+        verify(acl).isActiveGeneration(USER, AGENT, 3);
     }
 
     @Test
-    @DisplayName("operator 放行：向 agent 发送 terminal_open 并登记会话")
-    void operator_isAllowed() throws Exception {
-        when(agentHandler.isAgentConnected(AGENT_ID)).thenReturn(true);
-        when(agentHandler.sendToAgent(anyString(), any())).thenReturn(true);
-        WebSocketSession operator = session(42L, "operator");
+    void revokeEventClosesTerminalsForThatUser() throws Exception {
+        allowOpen();
+        WebSocketSession session = session();
+        open(session);
+        when(userSessions.isCurrent(anyMap())).thenReturn(false);
 
-        handler.afterConnectionEstablished(operator);
+        handler.onUserSessionsRevoked(new UserSessionsRevokedEvent(USER));
 
-        verify(operator, never()).close(any());
-        verify(agentHandler).sendToAgent(anyString(), org.mockito.ArgumentMatchers.argThat(
-                msg -> msg.contains("terminal_open") && msg.contains("sessionId")));
+        verify(session).close(CloseStatus.POLICY_VIOLATION);
     }
 
     @Test
-    @DisplayName("admin / super_admin 放行")
-    void admins_areAllowed() throws Exception {
-        when(agentHandler.isAgentConnected(AGENT_ID)).thenReturn(true);
-        when(agentHandler.sendToAgent(anyString(), any())).thenReturn(true);
-
-        handler.afterConnectionEstablished(session(7L, "admin"));
-        handler.afterConnectionEstablished(session(8L, "super_admin"));
-
-        verify(agentHandler, org.mockito.Mockito.times(2))
-                .sendToAgent(anyString(), org.mockito.ArgumentMatchers.argThat(
-                        msg -> msg.contains("terminal_open")));
+    void missingHostAuthorizationIsDenied() throws Exception {
+        WebSocketSession session = session();
+        when(acl.activeGeneration(USER, AGENT)).thenReturn(OptionalLong.empty());
+        open(session);
+        denied(session);
+        verify(agentHandler, never()).sendToAgent(anyString(), anyString());
     }
 
     @Test
-    @DisplayName("未认证会话仍然拒绝")
-    void unauthenticated_isRejected() throws Exception {
-        WebSocketSession anonymous = session(null, null);
+    void databaseFailureIsDenied() throws Exception {
+        WebSocketSession session = session();
+        when(acl.activeGeneration(USER, AGENT)).thenThrow(new IllegalStateException());
+        open(session);
+        denied(session);
+        verify(agentHandler, never()).sendToAgent(anyString(), anyString());
+    }
 
-        handler.afterConnectionEstablished(anonymous);
+    @Test
+    void revocationStopsInputAndCloseMessages() throws Exception {
+        allowOpen();
+        WebSocketSession session = session();
+        open(session);
+        when(acl.isActiveGeneration(USER, AGENT, 3)).thenReturn(false);
+        handler.handleTextMessage(session, new TextMessage("{\"type\":\"input\",\"data\":\"id\"}"));
+        handler.afterConnectionClosed(session, CloseStatus.POLICY_VIOLATION);
+        denied(session);
+        verify(agentHandler, times(1)).sendToAgent(eq(AGENT), anyString());
+    }
 
-        verify(anonymous).close(CloseStatus.POLICY_VIOLATION);
+    @Test
+    void generationChangeOrDisabledUserStopsOutput() throws Exception {
+        allowOpen();
+        WebSocketSession session = session();
+        String id = open(session);
+        when(session.isOpen()).thenReturn(true);
+        when(acl.isActiveGeneration(USER, AGENT, 3)).thenReturn(false);
+        handler.handleAgentOutput(id, "secret");
+        denied(session);
+        verify(session, never()).sendMessage(any());
+    }
+
+    @Test
+    void recheckFailureStopsReady() throws Exception {
+        allowOpen();
+        WebSocketSession session = session();
+        String id = open(session);
+        when(session.isOpen()).thenReturn(true);
+        when(acl.isActiveGeneration(USER, AGENT, 3)).thenThrow(new IllegalStateException());
+        handler.handleAgentReady(id);
+        denied(session);
+        verify(session, never()).sendMessage(any());
+    }
+
+    @Test
+    void resizeIsRechecked() throws Exception {
+        allowOpen();
+        WebSocketSession session = session();
+        open(session);
+        handler.handleTextMessage(session, new TextMessage("{\"type\":\"resize\",\"cols\":80,\"rows\":24}"));
+        verify(acl, times(2)).isActiveGeneration(USER, AGENT, 3);
+        verify(agentHandler).sendToAgent(eq(AGENT), contains("terminal_resize"));
+    }
+
+    @Test void expiredIdleSessionReleasesPtyOnOriginalHostAndStopsInput() throws Exception {
+        allowOpen();var session=session();open(session);
+        when(userSessions.isCurrent(session.getAttributes())).thenReturn(false);
+        when(identities.activeGeneration(AGENT)).thenReturn(OptionalLong.of(3));
+        handler.expireIdleSessions();
+        denied(session);
+        verify(agentHandler).sendToAgent(eq(AGENT),contains("terminal_close"));
+        handler.handleTextMessage(session,new TextMessage("{\"type\":\"input\",\"data\":\"id\"}"));
+        verify(agentHandler,never()).sendToAgent(eq(AGENT),contains("terminal_input"));
+    }
+
+    @Test void missingSessionCredentialsCannotOpenTerminal() throws Exception {
+        var session=session();when(userSessions.isCurrent(anyMap())).thenReturn(false);
+        open(session);
+        verify(session).close(CloseStatus.POLICY_VIOLATION);
+        verify(audit).logSync(isNull(),anyString(),eq("WS_ACCESS_DENIED"),eq("agent"),eq(AGENT),anyString(),isNull(),eq("denied"));
+        verify(agentHandler,never()).sendToAgent(anyString(),anyString());
     }
 }

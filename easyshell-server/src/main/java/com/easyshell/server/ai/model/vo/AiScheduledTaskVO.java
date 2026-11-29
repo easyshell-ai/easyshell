@@ -21,10 +21,14 @@ public class AiScheduledTaskVO {
     private Boolean enabled;
     private LocalDateTime lastRunAt;
     private LocalDateTime nextRunAt;
+    private String timeZone;
     private Long createdBy;
+    private Long executionUserId;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
     private String notifyStrategy;
     private String notifyChannels;
     private String notifyAiPrompt;
+    private String securityPolicyJson;
+    private Integer definitionVersion;
 }

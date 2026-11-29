@@ -39,6 +39,8 @@ public class SopRetriever {
                 log.debug("VectorStore not available, skipping SOP retrieval");
                 return Optional.empty();
             }
+            // Avoid a provider embedding request when no SOP can possibly match.
+            if (sopTemplateRepository.count() == 0) return Optional.empty();
 
             double threshold = configService.getDouble("ai.sop.confidence-threshold", 0.7);
             int minSuccess = configService.getInt("ai.sop.min-success-count", 3);
@@ -74,7 +76,6 @@ public class SopRetriever {
                 if (sop.getConfidence() < threshold) continue;
                 if (sop.getSuccessCount() < minSuccess) continue;
 
-                if (sop.getUserId() != null && !sop.getUserId().equals(userId)) continue;
 
                 log.info("Found matching SOP '{}' (id={}, confidence={}) for user message",
                         sop.getTitle(), sop.getId(), sop.getConfidence());
@@ -83,7 +84,7 @@ public class SopRetriever {
 
             return Optional.empty();
         } catch (Exception e) {
-            log.warn("SOP retrieval failed: {}", e.getMessage());
+            com.easyshell.server.ai.memory.AiBackgroundTasks.logFailure("sop-embedding-search", null, e);
             return Optional.empty();
         }
     }
@@ -125,7 +126,7 @@ public class SopRetriever {
                     .estimatedRisk(risk)
                     .build();
         } catch (Exception e) {
-            log.error("Failed to convert SOP '{}' to plan: {}", sop.getTitle(), e.getMessage());
+            com.easyshell.server.ai.memory.AiBackgroundTasks.logFailure("sop-plan", null, e);
             return null;
         }
     }

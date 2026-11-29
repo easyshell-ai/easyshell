@@ -1,0 +1,193 @@
+package com.easyshell.server.ai.service;
+
+import com.easyshell.server.ai.agent.AgentDefinition;
+import com.easyshell.server.ai.model.entity.AiChatMessage;
+import com.easyshell.server.ai.model.entity.AiChatSession;
+import com.easyshell.server.ai.repository.AiChatMessageRepository;
+import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.security.AiSessionAccess;
+import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.security.LiteUserAccess;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Objects;
+import java.util.UUID;
+
+/** Internal producer only. User admission must continue rejecting delegated children. */
+@Service
+@RequiredArgsConstructor
+public class AiDelegatedSessionWriter {
+    private final AiChatSessionRepository sessions;
+    private final AiChatMessageRepository messages;
+    private final LiteUserAccess users;
+    private final ObjectMapper json;
+    private final SensitiveDataFilter filter;
+    private final com.easyshell.server.service.AuditLogService audit;
+    private final AiSessionWorkspaceService sessionWorkspaces;
+    private final com.easyshell.server.ai.resource.ResourceAgentService resources;
+
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public AiToolContext create(AiToolContext parent, AgentDefinition frozen, String description, String prompt) {
+        users.requireActive(parent.userId());
+        var source = sessions.findByIdForUpdate(parent.sessionId())
+                .orElseThrow(() -> new BusinessException(404, "Parent session not found"));
+        AiSessionAccess.requireLegacyWritable(source);
+        String binding = requireScope(source, parent, true);
+        if (source.getParentSessionId() != null) requireFrozenScope(source, parent);
+        var child = new AiChatSession();
+        child.setId(UUID.randomUUID().toString());
+        child.setParentSessionId(source.getId());
+        sessionWorkspaces.inheritFromParent(child, source);
+        child.setUserId(parent.userId());
+        child.setResourceAgentId(binding);
+        child.setAgentName(frozen.getName());
+        child.setProvider(frozen.getModelProvider());
+        String title = description == null || description.isBlank() ? frozen.getName() : description;
+        title = filter.filter(title);
+        child.setTitle(title.substring(0, Math.min(128, title.length())));
+        child.setMessageCount(2);
+        sessions.save(child);
+        var snapshot = new AiChatMessage();
+        snapshot.setSessionId(child.getId());
+        snapshot.setRole("system");
+        snapshot.setContent(filter.filter(frozen.getSystemPrompt()));
+        try {
+            var definition = new java.util.LinkedHashMap<String, Object>();
+            definition.put("name", frozen.getName());
+            definition.put("systemPrompt", frozen.getSystemPrompt());
+            definition.put("permissions", frozen.getPermissions());
+            definition.put("modelProvider", frozen.getModelProvider());
+            definition.put("modelName", frozen.getModelName());
+            definition.put("maxIterations", frozen.getMaxIterations());
+            snapshot.setProcessData(json.writeValueAsString(filter.filterJson(json.convertValue(java.util.Map.of(
+                    "agentDefinition", definition, "scope", scopeDocument(parent.scope()),
+                    "executionMode", parent.executionMode().name()), Object.class))));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+            throw new IllegalStateException("Cannot freeze delegation", error);
+        }
+        messages.save(snapshot);
+        var task = new AiChatMessage();
+        task.setSessionId(child.getId());
+        task.setRole("user");
+        task.setContent(filter.filter(prompt));
+        task.setProcessData("{\"executionMode\":\"" + parent.executionMode().name() + "\"}");
+        messages.save(task);
+        audit.logSync(parent.userId(), null, "AI_DELEGATE_START", "ai_chat_session", child.getId(),
+                "parentSessionId=" + source.getId(), parent.sourceIp(), "success");
+        return new AiToolContext(parent.userId(), parent.sourceIp(), child.getId(), parent.scope(), parent.executionMode());
+    }
+
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public void requireExecution(AiToolContext context) {
+        users.requireActive(context.userId());
+        var session = sessions.findById(context.sessionId()).orElseThrow();
+        AiSessionAccess.requireLegacyWritable(session);
+        if (session.getParentSessionId() == null) {
+            throw new BusinessException(409, "Delegated session scope changed");
+        }
+        requireScope(session, context, false);
+        requireFrozenScope(session, context);
+    }
+
+    /** A valid full proof alone cannot widen the selection frozen on a delegated session. */
+    private void requireFrozenScope(AiChatSession session, AiToolContext context) {
+        var snapshots = messages.findBySessionIdOrderByCreatedAtAsc(session.getId()).stream()
+                .filter(message -> "system".equals(message.getRole()) && message.getProcessData() != null)
+                .toList();
+        if (snapshots.size() != 1) throw new BusinessException(409, "Delegated scope snapshot unavailable");
+        try {
+            var expected = json.readTree(json.writeValueAsString(filter.filterJson(
+                    json.convertValue(scopeDocument(context.scope()), Object.class))));
+            var stored = json.readTree(snapshots.get(0).getProcessData());
+            if (!stored.has("agentDefinition") || !expected.equals(stored.get("scope"))
+                    || !context.executionMode().name().equals(stored.path("executionMode").asText())) {
+                throw new BusinessException(409, "Delegated frozen scope changed");
+            }
+        } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
+            throw new BusinessException(409, "Delegated scope snapshot unavailable");
+        }
+    }
+
+    private java.util.Map<String, Object> scopeDocument(AiToolContext.Scope scope) {
+        if (scope instanceof AiToolContext.Hosts hosts) {
+            return java.util.Map.of("kind", "HOST_SELECTION", "value", hosts.value());
+        }
+        if (scope instanceof AiToolContext.Selected selected) {
+            return java.util.Map.of("kind", "SELECTED", "value", selected.value());
+        }
+        if (scope instanceof AiToolContext.Resource resource) {
+            return java.util.Map.of("kind", "RESOURCE", "value", resource.value());
+        }
+        if (scope instanceof AiToolContext.Global) return java.util.Map.of("kind", "GLOBAL");
+        throw new BusinessException(409, "Unsupported delegation scope");
+    }
+
+    /** Keep legacy binding equality. Only an unbound workspace root can establish a child's
+     * binding from a matching, freshly revalidated cluster proof. No scope is re-resolved/adopted. */
+    private String requireScope(AiChatSession session, AiToolContext context, boolean creatingChild) {
+        if (context.scope() instanceof AiToolContext.Hosts) {
+            if (session.getResourceAgentId() != null || session.getWorkspaceClusterId() != null) {
+                throw new BusinessException(409, "Delegation scope does not match parent session");
+            }
+            for (var proof : com.easyshell.server.ai.tool.scope.ResourceScopes.parentProofs(context.scope())) {
+                var current = resources.requireExactReadScopeInCurrentTransaction(proof);
+                if (!proof.equals(current)) throw new BusinessException(409, "Delegation resource scope changed");
+            }
+            return null;
+        }
+        if (!com.easyshell.server.ai.tool.scope.ResourceScopes.isBound(context.scope())) {
+            if (!(context.scope() instanceof AiToolContext.Global)
+                    || session.getResourceAgentId() != null || session.getWorkspaceClusterId() != null) {
+                throw new BusinessException(409, "Delegation scope does not match parent session");
+            }
+            return null;
+        }
+        var proof = com.easyshell.server.ai.tool.scope.ResourceScopes.parentProof(context.scope());
+        String binding = proof.resourceAgentId();
+        boolean workspaceRoot = creatingChild && session.getParentSessionId() == null
+                && session.getResourceAgentId() == null && session.getWorkspaceClusterId() != null;
+        if (!Objects.equals(binding, session.getResourceAgentId()) && !workspaceRoot) {
+            throw new BusinessException(409, "Delegation scope does not match parent session");
+        }
+        if (session.getWorkspaceClusterId() != null
+                && (proof.resourceType() != com.easyshell.server.ai.resource.ResourceType.CLUSTER
+                || !session.getWorkspaceClusterId().toString().equals(proof.resourceId()))) {
+            throw new BusinessException(409, "Delegation scope does not match workspace cluster");
+        }
+        // Joins this writable RC transaction: resource identity, membership revision and all host
+        // generations must match the frozen proof before local child persistence/execution admission.
+        var current = resources.requireExactReadScopeInCurrentTransaction(proof);
+        if (!proof.equals(current)) throw new BusinessException(409, "Delegation resource scope changed");
+        return binding;
+    }
+
+    @Transactional
+    public Long complete(AiToolContext context, String content, String status) {
+        var session = sessions.findByIdForUpdate(context.sessionId()).orElseThrow();
+        if (session.getParentSessionId() == null) throw new IllegalStateException("Delegated session required");
+        requireFrozenScope(session, context);
+        var message = new AiChatMessage();
+        message.setSessionId(context.sessionId());
+        message.setRole("assistant");
+        message.setContent(filter.filter(content == null ? "" : content));
+        message.setProcessData("{\"delegationStatus\":\"" + terminalStatus(status) + "\"}");
+        messages.save(message);
+        session.setMessageCount(Math.toIntExact(messages.countBySessionId(context.sessionId())));
+        sessions.save(session);
+        audit.logSync(context.userId(), null, "AI_DELEGATE_COMPLETE", "ai_chat_session", context.sessionId(),
+                "parentSessionId=" + session.getParentSessionId(), context.sourceIp(), status);
+        return message.getId();
+    }
+
+    private String terminalStatus(String status) {
+        if (!java.util.Set.of("success", "failed", "cancelled").contains(status)) {
+            throw new IllegalArgumentException("Invalid delegation terminal status");
+        }
+        return status;
+    }
+}

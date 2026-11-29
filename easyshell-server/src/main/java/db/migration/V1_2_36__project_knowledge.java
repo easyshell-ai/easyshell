@@ -1,0 +1,12 @@
+package db.migration;
+
+import db.support.ProjectKnowledgeSchema;
+import org.flywaydb.core.api.migration.BaseJavaMigration;
+import org.flywaydb.core.api.migration.Context;
+
+public class V1_2_36__project_knowledge extends BaseJavaMigration {
+    @Override public Integer getChecksum() { return ProjectKnowledgeSchema.checksum(); }
+    @Override public void migrate(Context context) throws Exception {
+        ProjectKnowledgeSchema.install(context.getConnection());
+    }
+}

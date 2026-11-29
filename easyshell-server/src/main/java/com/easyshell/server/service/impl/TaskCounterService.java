@@ -31,6 +31,10 @@ public class TaskCounterService {
 
     private final TaskRepository taskRepository;
     private final JobRepository jobRepository;
+    private org.springframework.jdbc.core.JdbcTemplate sendProtocolJdbc;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setSendProtocolJdbc(org.springframework.jdbc.core.JdbcTemplate jdbc) { this.sendProtocolJdbc = jdbc; }
 
     /**
      * 派发失败后的收尾：把 job 落成终态，再原子累加任务计数。
@@ -45,8 +49,23 @@ public class TaskCounterService {
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void applyJobResultInNewTransaction(Job job, int jobStatus) {
-        jobRepository.save(job);
-        incrementCounters(job.getTaskId(), jobStatus);
+        if (jobStatus != 2 && jobStatus != 3 && jobStatus != 4 && jobStatus != 5) {
+            throw new IllegalArgumentException("Invalid terminal job status");
+        }
+        if (jobRepository.finalizeJobAtomically(job.getId(), jobStatus, job.getExitCode(),
+                job.getOutput(), job.getFinishedAt() == null ? LocalDateTime.now() : job.getFinishedAt()) == 1) {
+            incrementCounters(job.getTaskId(), jobStatus);
+        }
+    }
+
+    /** Compare-and-set and counters share one transaction, including late UNKNOWN reconciliation. */
+    @Transactional
+    public boolean resolveSentJob(Job job, int status, Integer exitCode, String output, String resultPayload) {
+        if (status != 2 && status != 3 && status != 4) return false;
+        if (jobRepository.resolveSentJobAtomically(job.getId(), status, exitCode, output, resultPayload,
+                LocalDateTime.now()) != 1) return false;
+        incrementCounters(job.getTaskId(), status);
+        return true;
     }
 
     /**
@@ -111,6 +130,10 @@ public class TaskCounterService {
                 status = 3; // partial_success
             }
             int finished = taskRepository.finishTaskAtomically(taskId, status, LocalDateTime.now());
+            if (finished == 0 && sendProtocolJdbc != null) {
+                finished = sendProtocolJdbc.update("UPDATE task SET status = ?, finished_at = ? WHERE id = ? AND status = 7 AND NOT EXISTS (SELECT 1 FROM job j WHERE j.task_id = task.id AND j.status = 6)",
+                        status, LocalDateTime.now(), taskId);
+            }
             if (finished == 0) {
                 log.debug("Task {} was already finalized by a concurrent report", taskId);
             }

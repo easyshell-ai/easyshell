@@ -1,0 +1,112 @@
+package com.easyshell.server.ai.agent;
+
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.entity.SystemConfig;
+import com.easyshell.server.repository.SystemConfigRepository;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import static com.easyshell.server.ai.agent.AgentDefinitionCatalog.*;
+
+/** Uses the existing settings table, without renaming or replacing legacy execution rows. */
+@Service
+@RequiredArgsConstructor
+public class AgentDefinitionSettingsService {
+    public static final String DEFAULT_KEY = "ai.workspace.default-agent";
+    public static final String SLOT_PREFIX = "ai.workspace.agent.";
+    private final SystemConfigRepository configs;
+    private final ObjectMapper json;
+    private com.easyshell.server.ai.service.ProviderConnectionService providerConnections;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setProviderConnections(com.easyshell.server.ai.service.ProviderConnectionService providerConnections) {
+        this.providerConnections = providerConnections;
+    }
+
+    @Transactional(readOnly = true)
+    public Settings settings() {
+        return new Settings(KEYS.stream().map(this::resolve).toList(), defaultAgentKey(),
+                java.util.Map.of(), true);
+    }
+
+    @Transactional(readOnly = true)
+    public String defaultAgentKey() {
+        String key = configs.findByConfigKey(DEFAULT_KEY).map(SystemConfig::getConfigValue).orElse("expert");
+        requireKey(key);
+        return key;
+    }
+
+    @Transactional(readOnly = true)
+    public Slot resolve(String key) {
+        requireKey(key);
+        return configs.findByConfigKey(SLOT_PREFIX + key).map(config -> {
+            try {
+                Edit edit = json.readValue(config.getConfigValue(), Edit.class);
+                return slot(key, edit);
+            } catch (JsonProcessingException e) {
+                throw new BusinessException(500, "Invalid persisted workspace agent configuration");
+            }
+        }).orElseGet(() -> defaults(key));
+    }
+
+    @Transactional
+    public Slot save(String key, Edit edit) {
+        requireKey(key);
+        Slot value = slot(key, edit);
+        try {
+            write(SLOT_PREFIX + key, json.writeValueAsString(new Edit(value.displayName(),
+                    value.systemPrompt(), value.modelProvider(), value.modelName())));
+        } catch (JsonProcessingException e) {
+            throw new BusinessException(500, "Cannot persist workspace agent configuration");
+        }
+        return value;
+    }
+
+    @Transactional
+    public Slot reset(String key) {
+        Slot value = defaults(key);
+        return save(key, new Edit(value.displayName(), value.systemPrompt(), null, null));
+    }
+
+    @Transactional
+    public void selectDefault(String key) {
+        requireKey(key);
+        write(DEFAULT_KEY, key);
+    }
+
+    private Slot slot(String key, Edit edit) {
+        if (edit == null || edit.displayName() == null || edit.displayName().isBlank()
+                || edit.displayName().length() > 100 || edit.systemPrompt() == null
+                || edit.systemPrompt().isBlank() || edit.systemPrompt().length() > 100000) {
+            throw new BusinessException(400, "Agent displayName and systemPrompt are required and must fit their limits");
+        }
+        String provider = normalize(edit.modelProvider());
+        String model = normalize(edit.modelName());
+        if ((provider == null) != (model == null)
+                || (provider != null && (provider.length() > 64 || model.length() > 256))) {
+            throw new BusinessException(400, "Provide both modelProvider and modelName, or clear both to inherit the default model");
+        }
+        if (provider != null) {
+            if (providerConnections != null) providerConnections.requireProviderReference(provider, model);
+            else if (!com.easyshell.server.service.SettingCatalog.PROVIDERS.contains(provider)) {
+                throw new BusinessException(400, "Unsupported model provider");
+            }
+        }
+        return new Slot(key, edit.displayName().trim(), edit.systemPrompt(), provider, model, true, true);
+    }
+
+    private String normalize(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    private void write(String key, String value) {
+        SystemConfig config = configs.findByConfigKey(key).orElseGet(SystemConfig::new);
+        config.setConfigKey(key);
+        config.setConfigValue(value);
+        config.setConfigGroup("ai_workspace_agents");
+        configs.save(config);
+    }
+}

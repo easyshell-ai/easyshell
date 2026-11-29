@@ -1,24 +1,30 @@
-import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Table, Button, Form, Input, Select, InputNumber, Tag, Space, Drawer, Card,
-  Row, Col, message, Divider, Descriptions, theme, Modal,
+  Table, Button, Tag, Space, Drawer, Card, Tabs, Input, Select, DatePicker,
+  message, Divider, Descriptions, theme, Modal, Alert, Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { PlayCircleOutlined, EyeOutlined, ClusterOutlined, TagsOutlined, ReloadOutlined } from '@ant-design/icons';
+import { PlayCircleOutlined, EyeOutlined, ReloadOutlined, SearchOutlined, PartitionOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import CodeMirror from '@uiw/react-codemirror';
-import { StreamLanguage } from '@codemirror/language';
-import { shell } from '@codemirror/legacy-modes/mode/shell';
-import { createTask, getTaskList, getTaskDetail, submitTaskForApproval } from '../../api/task';
-import { getToken } from '../../api/request';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  getWorkflowPage, getWorkflowDetail, getWorkflowVersion, triggerWorkflowRun, getWorkflowRuns,
+} from '../workflow/api';
+import { runStatusMap } from '../workflow/status';
+import { TriggerModal } from '../workflow/editor/modals';
+import type { WorkflowDefinition, WorkflowSummary, WorkflowRunControlSummary } from '../workflow/types';
+import { getTaskPage, getTaskDetail, getTaskStats, type TaskStats } from '../../api/task';
+import { useReconnectingWebSocket } from '../../hooks/useReconnectingWebSocket';
+import { usePoller } from '../../hooks/usePolling';
 import { buildTaskLogWsUrl } from '../../utils/ws';
-import { getScriptList, getScriptParameters } from '../../api/script';
-import { getHostList } from '../../api/host';
-import { getClusterList } from '../../api/cluster';
-import { getTagList } from '../../api/tag';
-import type { Task, TaskDetail, Script, Agent, Job, TaskCreateRequest, ClusterVO, TagVO, RiskAssessment } from '../../types';
+import { formatTaskLogLines } from '../../utils/taskLog';
+import type { Task, TaskDetail, Job, PageResponse } from '../../types';
 import { taskStatusMap, jobStatusMap } from '../../utils/status';
+import PageShell from '../../layouts/PageShell';
+import PageStats from '../../components/common/PageStats';
+import TaskComposer from './TaskComposer';
+import '../../styles/ops-table.css';
 
 /**
  * Cap on the real-time log buffer: a long-running task can stream tens of thousands
@@ -26,156 +32,159 @@ import { taskStatusMap, jobStatusMap } from '../../utils/status';
  * tail is kept, which is also the only part the log pane ever shows.
  */
 const MAX_TASK_LOG_LINES = 5000;
+const TASK_PAGE_SIZE = 20;
+const RUN_PAGE_SIZE = 20;
+const { RangePicker } = DatePicker;
+
+const emptyPage = <T,>(size: number, page: number): PageResponse<T> => ({
+  content: [], totalElements: 0, totalPages: 0, size, number: page,
+});
 
 const TaskPage: React.FC = () => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [scripts, setScripts] = useState<Script[]>([]);
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [clusters, setClusters] = useState<ClusterVO[]>([]);
-  const [tags, setTags] = useState<TagVO[]>([]);
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const taskIdFromUrl = searchParams.get('taskId');
+  const [composerOpen, setComposerOpen] = useState(!taskIdFromUrl && searchParams.get('compose') === '1');
+  const composeFromUrl = searchParams.get('compose') === '1';
+  useEffect(() => {
+    if (taskIdFromUrl) setComposerOpen(false);
+    else if (composeFromUrl) setComposerOpen(true);
+  }, [taskIdFromUrl, composeFromUrl]);
+  const closeComposer = () => {
+    setComposerOpen(false);
+    setSearchParams(previous => { const next = new URLSearchParams(previous); next.delete('compose'); next.delete('scriptId'); return next; }, { replace: true });
+  };
+  const [workflowPickerOpen, setWorkflowPickerOpen] = useState(false);
+  const [workflowLoading, setWorkflowLoading] = useState(false);
+  const [workflowPage, setWorkflowPage] = useState({ content: [] as WorkflowSummary[], number: 0, totalElements: 0, size: 20 });
+  const [triggerTarget, setTriggerTarget] = useState<{ id: number; name: string; versionId: number; version: number; definition: WorkflowDefinition } | null>(null);
+  const [triggerLoading, setTriggerLoading] = useState(false);
+  const workflowRequestRef = useRef(0);
+  const detailRequestRef = useRef(0);
+  const taskListRequestRef = useRef(0);
+  const runListRequestRef = useRef(0);
+
+  const [historyTab, setHistoryTab] = useState<'tasks' | 'runs'>('tasks');
+  const [taskPage, setTaskPage] = useState<PageResponse<Task> | null>(null);
+  const [taskPageIndex, setTaskPageIndex] = useState(0);
+  const [taskReloadToken, setTaskReloadToken] = useState(0);
+  const [taskLoading, setTaskLoading] = useState(true);
+  const [taskListError, setTaskListError] = useState<'identity' | 'fetch' | null>(null);
+  const [taskStats, setTaskStats] = useState<TaskStats | null>(null);
+  const [keywordInput, setKeywordInput] = useState('');
+  const [keyword, setKeyword] = useState('');
+  const [statusFilter, setStatusFilter] = useState<number | undefined>();
+  const [sourceFilter, setSourceFilter] = useState<string | undefined>();
+  const [riskFilter, setRiskFilter] = useState<string | undefined>();
+  const [dateRange, setDateRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null);
+
+  const [runPage, setRunPage] = useState<PageResponse<WorkflowRunControlSummary> | null>(null);
+  const [runPageIndex, setRunPageIndex] = useState(0);
+  const [runLoading, setRunLoading] = useState(true);
+  const [runError, setRunError] = useState(false);
+
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [taskDetail, setTaskDetail] = useState<TaskDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
-  const [wsStatus, setWsStatus] = useState<'idle' | 'connected' | 'disconnected'>('idle');
+  const [wsTaskId, setWsTaskId] = useState<string | null>(null);
   const [hasRealLogs, setHasRealLogs] = useState(false);
-  const [scriptMode, setScriptMode] = useState<'select' | 'manual'>('select');
-  const [targetMode, setTargetMode] = useState<'agent' | 'cluster' | 'tag'>('agent');
-  const [form] = Form.useForm<TaskCreateRequest & { scriptContentManual?: string }>();
-  const wsRef = useRef<WebSocket | null>(null);
   const logContainerRef = useRef<HTMLDivElement>(null);
-  const detailTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const [manualScriptContent, setManualScriptContent] = useState('');
-  const [taskEditorHeight, setTaskEditorHeight] = useState<number>(240);
-  const taskEditorDraggingRef = useRef(false);
-  const taskEditorContainerRef = useRef<HTMLDivElement>(null);
-  const [scriptParameters, setScriptParameters] = useState<string[]>([]);
-  const [parameterValues, setParameterValues] = useState<Record<string, string>>({});
-
-  // Determine dark mode from theme token
-  const isDark = token.colorBgContainer !== '#ffffff' && token.colorBgBase !== '#ffffff';
-
-  // CodeMirror extensions for shell highlighting
-  const editorExtensions = useMemo(() => [StreamLanguage.define(shell)], []);
-
-  // Vertical resize handler for task script editor
-  const handleTaskEditorVResizeDown = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    taskEditorDraggingRef.current = true;
-    const currentH = taskEditorContainerRef.current?.getBoundingClientRect().height || 240;
-    const startY = e.clientY;
-    const startH = currentH;
-    const onMouseMove = (ev: MouseEvent) => {
-      if (!taskEditorDraggingRef.current) return;
-      const dy = ev.clientY - startY;
-      const newH = Math.max(120, startH + dy);
-      setTaskEditorHeight(newH);
-    };
-    const onMouseUp = () => {
-      taskEditorDraggingRef.current = false;
-      document.removeEventListener('mousemove', onMouseMove);
-      document.removeEventListener('mouseup', onMouseUp);
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-    };
-    document.body.style.cursor = 'row-resize';
-    document.body.style.userSelect = 'none';
-    document.addEventListener('mousemove', onMouseMove);
-    document.addEventListener('mouseup', onMouseUp);
-  }, []);
+  const wsStatus = useReconnectingWebSocket(
+    (ticket) => buildTaskLogWsUrl(wsTaskId || '', ticket, window.location),
+    {
+      enabled: drawerOpen && !!wsTaskId,
+      connectKey: wsTaskId,
+      onMessage: (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          const lines = formatTaskLogLines(data.jobId, data.log);
+          setHasRealLogs(true);
+          setLogs((prev) => [...prev, ...lines].slice(-MAX_TASK_LOG_LINES));
+        } catch {
+          setHasRealLogs(true);
+          setLogs((prev) => [...prev, event.data].slice(-MAX_TASK_LOG_LINES));
+        }
+      },
+    },
+  ).status;
+  // 'reconnecting' is shown as disconnected until the next socket opens.
+  const wsDisplayStatus = wsStatus === 'connected' ? 'connected' : wsStatus === 'idle' ? 'idle' : 'disconnected';
 
   const refreshTaskDetail = useCallback((taskId: string) => {
+    const request = detailRequestRef.current;
     getTaskDetail(taskId).then((res) => {
-      if (res.code === 200) {
+      if (request !== detailRequestRef.current) return;
+      if (res.code === 200 && res.data?.task?.id === taskId) {
         setTaskDetail(res.data);
-        const status = res.data?.task?.status;
-        if (status !== undefined && status !== 0 && status !== 1) {
-          if (detailTimerRef.current) {
-            clearInterval(detailTimerRef.current);
-            detailTimerRef.current = null;
-          }
-        }
       }
-    });
+    }).catch(() => {});
   }, []);
 
-  const fetchTasks = useCallback(() => {
-    setLoading(true);
-    getTaskList()
+  // A terminal task no longer changes; UNKNOWN (7) stays polled because it can still be
+  // reconciled by the server. Logs keep streaming over the WebSocket in the meantime.
+  const taskTerminal = !!taskDetail && taskDetail.task.status >= 2 && taskDetail.task.status !== 7;
+  usePoller(() => {
+    if (wsTaskId) refreshTaskDetail(wsTaskId);
+  }, {
+    interval: 5000,
+    enabled: drawerOpen && !!wsTaskId && !taskTerminal,
+  });
+
+  const loadTaskPage = useCallback((page: number) => {
+    const requestId = ++taskListRequestRef.current;
+    setTaskLoading(true);
+    setTaskListError(null);
+    getTaskPage({
+      page, size: TASK_PAGE_SIZE, status: statusFilter, q: keyword.trim() || undefined,
+      source: sourceFilter, riskLevel: riskFilter,
+      from: dateRange?.[0]?.format('YYYY-MM-DDTHH:mm:ss'),
+      to: dateRange?.[1]?.add(1, 'second').format('YYYY-MM-DDTHH:mm:ss'),
+    })
       .then((res) => {
-        if (res.code === 200) setTasks(res.data || []);
+        if (requestId !== taskListRequestRef.current) return;
+        if (res.code === 200) setTaskPage(res.data ?? emptyPage<Task>(TASK_PAGE_SIZE, page));
+        else setTaskListError(res.code === 503 ? 'identity' : 'fetch');
       })
-      .finally(() => setLoading(false));
+      .catch((error: unknown) => {
+        if (requestId !== taskListRequestRef.current) return;
+        const code = (error as { response?: { data?: { code?: number } } })?.response?.data?.code;
+        setTaskListError(code === 503 ? 'identity' : 'fetch');
+      })
+      .finally(() => { if (requestId === taskListRequestRef.current) setTaskLoading(false); });
+  }, [dateRange, keyword, riskFilter, sourceFilter, statusFilter]);
+
+  const loadTaskStats = useCallback(() => {
+    getTaskStats()
+      .then(res => { if (res.code === 200 && res.data) setTaskStats(res.data); })
+      .catch(() => { /* stats are non-blocking */ });
   }, []);
 
-  const fetchOptions = useCallback(() => {
-    getScriptList().then((res) => {
-      if (res.code === 200) setScripts(res.data || []);
-    });
-    getHostList().then((res) => {
-      if (res.code === 200) setAgents(res.data || []);
-    });
-    getClusterList().then((res) => {
-      if (res.code === 200) setClusters(res.data || []);
-    });
-    getTagList().then((res) => {
-      if (res.code === 200) setTags(res.data || []);
-    });
+  useEffect(() => { loadTaskStats(); }, [loadTaskStats, taskReloadToken]);
+
+  const loadRunPage = useCallback((page: number) => {
+    const requestId = ++runListRequestRef.current;
+    setRunLoading(true);
+    setRunError(false);
+    getWorkflowRuns({ page, size: RUN_PAGE_SIZE })
+      .then((res) => {
+        if (requestId !== runListRequestRef.current) return;
+        if (res.code === 200) setRunPage(res.data ?? emptyPage<WorkflowRunControlSummary>(RUN_PAGE_SIZE, page));
+        else setRunError(true);
+      })
+      .catch(() => { if (requestId === runListRequestRef.current) setRunError(true); })
+      .finally(() => { if (requestId === runListRequestRef.current) setRunLoading(false); });
   }, []);
 
-  useEffect(() => {
-    fetchTasks();
-    fetchOptions();
-  }, [fetchTasks, fetchOptions]);
+  useEffect(() => { loadTaskPage(taskPageIndex); }, [loadTaskPage, taskPageIndex, taskReloadToken]);
 
-  // Detect parameters from manual script content (client-side)
+  // Workflow history is loaded the first time its tab is opened, so mounting the
+  // task centre never pays for two full list requests.
   useEffect(() => {
-    if (scriptMode !== 'manual') return;
-    const regex = /\{\{\s*(\w+)\s*\}\}/g;
-    const found = new Set<string>();
-    let match;
-    while ((match = regex.exec(manualScriptContent)) !== null) {
-      found.add(match[1]);
-    }
-    const params = Array.from(found);
-    setScriptParameters(params);
-    setParameterValues((prev) => {
-      const next: Record<string, string> = {};
-      for (const p of params) {
-        next[p] = prev[p] || '';
-      }
-      return next;
-    });
-  }, [manualScriptContent, scriptMode]);
-
-  // Detect parameters from selected script (API call)
-  const selectedScriptId = Form.useWatch('scriptId', form);
-  useEffect(() => {
-    if (scriptMode !== 'select' || !selectedScriptId) {
-      if (scriptMode === 'select') {
-        setScriptParameters([]);
-        setParameterValues({});
-      }
-      return;
-    }
-    getScriptParameters(selectedScriptId).then((res) => {
-      if (res.code === 200) {
-        const params = res.data || [];
-        setScriptParameters(params);
-        setParameterValues((prev) => {
-          const next: Record<string, string> = {};
-          for (const p of params) {
-            next[p] = prev[p] || '';
-          }
-          return next;
-        });
-      }
-    });
-  }, [selectedScriptId, scriptMode]);
+    if (historyTab === 'runs') loadRunPage(runPageIndex);
+  }, [historyTab, loadRunPage, runPageIndex]);
 
   useEffect(() => {
     if (logContainerRef.current) {
@@ -185,203 +194,188 @@ const TaskPage: React.FC = () => {
 
   useEffect(() => {
     return () => {
-      if (wsRef.current) {
-        wsRef.current.close();
-        wsRef.current = null;
-      }
-      if (detailTimerRef.current) {
-        clearInterval(detailTimerRef.current);
-        detailTimerRef.current = null;
-      }
+      ++detailRequestRef.current;
+      ++workflowRequestRef.current;
+      ++taskListRequestRef.current;
+      ++runListRequestRef.current;
     };
   }, []);
 
-  const connectWebSocket = (taskId: string) => {
-    if (wsRef.current) wsRef.current.close();
-    setLogs([]);
-    setHasRealLogs(false);
-    setWsStatus('idle');
-
-    // Browsers cannot set headers on the WebSocket API, so the access token travels in the
-    // query string; the server validates it during the handshake (see utils/ws.ts).
-    const wsUrl = buildTaskLogWsUrl(taskId, getToken(), window.location);
-    const ws = new WebSocket(wsUrl);
-
-    ws.onopen = () => setWsStatus('connected');
-    ws.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        const line = `[${data.jobId?.slice(0, 8) || 'unknown'}] ${data.log}`;
-        setHasRealLogs(true);
-        setLogs((prev) => [...prev, line].slice(-MAX_TASK_LOG_LINES));
-      } catch {
-        setHasRealLogs(true);
-        setLogs((prev) => [...prev, event.data].slice(-MAX_TASK_LOG_LINES));
-      }
-    };
-    ws.onclose = () => setWsStatus('disconnected');
-    ws.onerror = () => setWsStatus('disconnected');
-
-    wsRef.current = ws;
-  };
-
-  const handleViewDetail = (taskId: string) => {
+  const handleViewDetail = useCallback((taskId: string) => {
+    const requestId = ++detailRequestRef.current;
     setDrawerOpen(true);
     setDetailLoading(true);
     setTaskDetail(null);
+    setWsTaskId(null);
+    setLogs([]);
+    setHasRealLogs(false);
     getTaskDetail(taskId)
       .then((res) => {
-        if (res.code === 200) setTaskDetail(res.data);
+        if (requestId !== detailRequestRef.current) return;
+        if (res.code === 200 && res.data?.task?.id === taskId) {
+          setTaskDetail(res.data);
+          setWsTaskId(taskId);
+        } else {
+          message.error(res.code === 403 ? t('workflow.error.403') : t('task.detailLoadFailed'));
+        }
       })
-      .finally(() => setDetailLoading(false));
-    connectWebSocket(taskId);
-    if (detailTimerRef.current) clearInterval(detailTimerRef.current);
-    detailTimerRef.current = setInterval(() => refreshTaskDetail(taskId), 2000);
-  };
+      .catch(() => { if (requestId === detailRequestRef.current) message.error(t('task.detailLoadFailed')); })
+      .finally(() => { if (requestId === detailRequestRef.current) setDetailLoading(false); });
+  }, [t]);
+
+  useEffect(() => {
+    if (taskIdFromUrl) handleViewDetail(taskIdFromUrl);
+  }, [taskIdFromUrl, handleViewDetail]);
 
   const handleCloseDrawer = () => {
+    ++detailRequestRef.current;
     setDrawerOpen(false);
+    if (taskIdFromUrl) setSearchParams(previous => { const next = new URLSearchParams(previous); next.delete('taskId'); next.delete('compose'); next.delete('scriptId'); return next; }, { replace: true });
     setTaskDetail(null);
     setLogs([]);
     setHasRealLogs(false);
-    setWsStatus('idle');
-    if (wsRef.current) {
-      wsRef.current.close();
-      wsRef.current = null;
-    }
-    if (detailTimerRef.current) {
-      clearInterval(detailTimerRef.current);
-      detailTimerRef.current = null;
+    setWsTaskId(null);
+  };
+
+  const loadWorkflows = async (page: number) => {
+    const requestId = ++workflowRequestRef.current;
+    setWorkflowLoading(true);
+    setWorkflowPage((prev) => ({ ...prev, content: [] }));
+    try {
+      const res = await getWorkflowPage({ page, size: 20, status: 'published' });
+      if (res.code !== 200 || !res.data) {
+        if (requestId === workflowRequestRef.current) message.error(res.code === 403 ? t('workflow.error.403') : t('workflow.list.fetchFailed'));
+        return;
+      }
+      if (requestId === workflowRequestRef.current) setWorkflowPage(res.data);
+    } catch {
+      if (requestId === workflowRequestRef.current) message.error(t('workflow.list.fetchFailed'));
+    } finally {
+      if (requestId === workflowRequestRef.current) setWorkflowLoading(false);
     }
   };
 
-  const handleSubmit = () => {
-    // Validate manual script content before form validation
-    if (scriptMode === 'manual' && !manualScriptContent.trim()) {
-      message.error(t('task.pleaseInputScript'));
-      return;
+  const selectWorkflow = async (workflow: WorkflowSummary) => {
+    const requestId = ++workflowRequestRef.current;
+    setWorkflowLoading(true);
+    try {
+      const detail = await getWorkflowDetail(workflow.id);
+      if (detail.code !== 200 || !detail.data?.workflow) {
+        message.error(detail.code === 403 ? t('workflow.error.403') : t('workflow.list.fetchFailed'));
+        return;
+      }
+      const versionId = detail.data.workflow.currentVersionId;
+      if (detail.data.workflow.status !== 'published' || !versionId) {
+        message.warning(t('workflow.trigger.notPublished'));
+        return;
+      }
+      const version = await getWorkflowVersion(workflow.id, versionId);
+      if (version.code !== 200 || version.data?.id !== versionId || !version.data.definition) {
+        message.error(version.code === 403 ? t('workflow.error.403') : t('workflow.list.fetchFailed'));
+        return;
+      }
+      if (requestId !== workflowRequestRef.current) return;
+      setWorkflowPickerOpen(false);
+      setTriggerTarget({ id: workflow.id, name: detail.data.workflow.name, versionId, version: version.data.version, definition: version.data.definition });
+    } catch {
+      if (requestId === workflowRequestRef.current) message.error(t('workflow.list.fetchFailed'));
+    } finally {
+      if (requestId === workflowRequestRef.current) setWorkflowLoading(false);
     }
-    form.validateFields().then((values) => {
-      setSubmitting(true);
-      const taskRequest: TaskCreateRequest = {
-        name: values.name,
-        timeoutSeconds: values.timeoutSeconds || 600,
-      };
-
-      if (targetMode === 'agent') {
-        taskRequest.agentIds = values.agentIds;
-      } else if (targetMode === 'cluster') {
-        taskRequest.clusterIds = values.clusterIds;
-      } else if (targetMode === 'tag') {
-        taskRequest.tagIds = values.tagIds;
-      }
-
-      if (scriptMode === 'select' && values.scriptId) {
-        taskRequest.scriptId = values.scriptId;
-      } else if (scriptMode === 'manual' && manualScriptContent) {
-        taskRequest.scriptContent = manualScriptContent;
-      }
-
-      if (scriptParameters.length > 0) {
-        taskRequest.parameters = parameterValues;
-      }
-
-      createTask(taskRequest)
-        .then((res) => {
-          if (res.code === 200) {
-            message.success(t('task.taskCreated'));
-            form.resetFields();
-            setManualScriptContent('');
-            setScriptParameters([]);
-            setParameterValues({});
-            fetchTasks();
-            if (res.data && 'id' in res.data) {
-              const taskData = res.data as Task;
-              setDrawerOpen(true);
-              setDetailLoading(true);
-              setTaskDetail(null);
-              connectWebSocket(taskData.id);
-              setTimeout(() => {
-                getTaskDetail(taskData.id)
-                  .then((detailRes) => {
-                    if (detailRes.code === 200) setTaskDetail(detailRes.data);
-                  })
-                  .finally(() => setDetailLoading(false));
-              }, 1500);
-            }
-          } else if (res.code === 449 && res.data) {
-            // Risk detected — show confirmation dialog for approval
-            const risk = res.data as RiskAssessment;
-            const riskLabel = risk.overallRisk === 'BANNED' ? t('task.risk.banned') : t('task.risk.high');
-            Modal.confirm({
-              title: t('task.risk.title'),
-              content: (
-                <div>
-                  <p><strong>{t('task.risk.level')}:</strong> <Tag color="red">{riskLabel}</Tag></p>
-                  {risk.bannedMatches && risk.bannedMatches.length > 0 && (
-                    <p><strong>{t('task.risk.bannedCommands')}:</strong> {risk.bannedMatches.join(', ')}</p>
-                  )}
-                  <p><strong>{t('task.risk.explanation')}:</strong> {risk.explanation}</p>
-                  <p style={{ marginTop: 12, color: '#faad14' }}>{t('task.risk.confirmHint')}</p>
-                </div>
-              ),
-              okText: t('task.risk.submitApproval'),
-              cancelText: t('task.risk.cancel'),
-              onOk: () => {
-                return submitTaskForApproval(taskRequest).then((approvalRes) => {
-                  if (approvalRes.code === 200) {
-                    message.success(t('task.risk.approvalSubmitted'));
-                    form.resetFields();
-                    setManualScriptContent('');
-                    setScriptParameters([]);
-                    setParameterValues({});
-                    fetchTasks();
-                  } else {
-                    message.error(approvalRes.message || t('task.risk.approvalFailed'));
-                  }
-                });
-              },
-            });
-          } else {
-            message.error(res.message || t('task.createFailed'));
-          }
-        })
-        .finally(() => setSubmitting(false));
-    });
   };
 
-  const onlineAgents = agents.filter((a) => a.status === 1);
+  const handleTriggerWorkflow = async (inputs: Record<string, unknown>, idempotencyKey: string) => {
+    if (!triggerTarget || triggerLoading) return;
+    setTriggerLoading(true);
+    try {
+      const res = await triggerWorkflowRun(triggerTarget.id, { input: inputs, idempotencyKey, versionId: triggerTarget.versionId });
+      if (res.code === 200 && res.data?.id) {
+        setTriggerTarget(null);
+        message.success(t('workflow.trigger.success'));
+        navigate(`/workflow/run/${res.data.id}`);
+      } else if (res.code === 403) message.error(t('workflow.error.403'));
+      else if (res.code === 409) message.warning(t('workflow.trigger.notPublished'));
+      else if (res.code === 429) message.warning(t('workflow.trigger.concurrency'));
+      else message.error(res.message || t('workflow.trigger.failed'));
+    } catch { message.error(t('workflow.trigger.failed')); }
+    finally { setTriggerLoading(false); }
+  };
 
   const taskColumns: ColumnsType<Task> = [
-    { title: t('task.col.name'), dataIndex: 'name', key: 'name', width: 200 },
     {
-      title: t('task.col.status'), dataIndex: 'status', key: 'status', width: 100,
-      render: (status: number) => {
-        const s = taskStatusMap[status] || taskStatusMap[0];
-        return <Tag color={s.color}>{t(s.text)}</Tag>;
+      title: t('task.col.name'), dataIndex: 'name', key: 'name', ellipsis: true,
+      render: (name: string, record) => {
+        const preview = (record.scriptPreview || (record.scriptContent || '').split('\n')[0] || '').slice(0, 80);
+        return (
+          <div className="ops-cell-primary">
+            <span className="ops-cell-name" title={name}>{name}</span>
+            <span className="ops-cell-sub" title={preview}>{preview || '—'}</span>
+          </div>
+        );
       },
     },
     {
-      title: t('task.col.progress'), key: 'progress', width: 140,
+      title: t('task.col.status'), dataIndex: 'status', key: 'status', width: 110,
+      render: (status: number) => {
+        const s = taskStatusMap[status] || { color: 'warning', text: 'common.unknown' };
+        return <Tag className="ops-chip" color={s.color}>{t(s.text)}</Tag>;
+      },
+    },
+    {
+      title: t('task.col.progress'), key: 'progress', width: 120,
       render: (_, record) => (
-        <span>
-          <Tag color="green">{record.successCount}</Tag>
-          {record.failedCount > 0 && <Tag color="red">{record.failedCount}</Tag>}
-          <span style={{ color: token.colorTextTertiary }}>/ {record.totalCount}</span>
+        <span className="ops-progress" title={t('task.successFailedTotal', { success: record.successCount, failed: record.failedCount, total: record.totalCount })}>
+          <span className="ops-progress-ok">{record.successCount}</span>
+          {record.failedCount > 0 && <span className="ops-progress-fail">/ {record.failedCount}</span>}
+          <span className="ops-progress-total">/ {record.totalCount}</span>
         </span>
       ),
     },
-    { title: t('task.col.timeout'), dataIndex: 'timeoutSeconds', key: 'timeoutSeconds', width: 100 },
-    { title: t('task.col.createdBy'), dataIndex: 'createdBy', key: 'createdBy', width: 100 },
+    { title: t('task.col.createdBy'), dataIndex: 'createdBy', key: 'createdBy', width: 110, ellipsis: true, render: (value: string) => value || '—' },
     {
       title: t('task.col.createdAt'), dataIndex: 'createdAt', key: 'createdAt', width: 170,
       render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
     },
     {
-      title: t('task.col.actions'), key: 'action', width: 100, fixed: 'right',
+      title: t('task.col.actions'), key: 'action', width: 126, fixed: 'right',
       render: (_, record) => (
         <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => handleViewDetail(record.id)}>
           {t('task.detail')}
+        </Button>
+      ),
+    },
+  ];
+
+  const runColumns: ColumnsType<WorkflowRunControlSummary> = [
+    {
+      title: t('taskCenter.runId'), dataIndex: 'id', key: 'id', width: 190,
+      render: (id: string, run) => (
+        <div className="ops-cell-primary">
+          <span className="ops-cell-name"><code>{id.slice(0, 8)}</code></span>
+          <span className="ops-cell-sub">#{run.workflowId}</span>
+        </div>
+      ),
+    },
+    {
+      title: t('task.col.status'), dataIndex: 'status', key: 'status', width: 120,
+      render: (status: string) => {
+        const s = runStatusMap[status] || { color: 'default', text: 'workflow.nodeStatus.pending' };
+        return <Tag className="ops-chip" color={s.color}>{t(s.text, { defaultValue: t('common.unknown') })}</Tag>;
+      },
+    },
+    {
+      title: t('workflow.list.col.version'), dataIndex: 'versionNo', key: 'versionNo', width: 90,
+      render: (version: number | null) => version != null ? `v${version}` : '—',
+    },
+    {
+      title: t('task.col.createdAt'), dataIndex: 'createdAt', key: 'createdAt', width: 170,
+      render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
+    },
+    {
+      title: t('task.col.actions'), key: 'action', width: 126, fixed: 'right',
+      render: (_, run) => (
+        <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => navigate(`/workflow/run/${run.id}`)}>
+          {t('common.view')}
         </Button>
       ),
     },
@@ -392,8 +386,8 @@ const TaskPage: React.FC = () => {
     {
       title: t('task.col.status'), dataIndex: 'status', key: 'status', width: 100,
       render: (status: number) => {
-        const s = jobStatusMap[status] || jobStatusMap[0];
-        return <Tag color={s.color}>{t(s.text)}</Tag>;
+        const s = jobStatusMap[status] || { color: 'warning', text: 'common.unknown' };
+        return <Tag className="ops-chip" color={s.color}>{t(s.text)}</Tag>;
       },
     },
     {
@@ -408,221 +402,177 @@ const TaskPage: React.FC = () => {
       title: t('task.job.finishedAt'), dataIndex: 'finishedAt', key: 'finishedAt', width: 170,
       render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
     },
+    {
+      title: t('taskCenter.shellPreview'), dataIndex: 'output', key: 'output',
+      render: (value: string) => value ? <Typography.Text ellipsis style={{ maxWidth: 260, display: 'inline-block' }}>{value.split('\n').slice(0, 2).join(' · ')}</Typography.Text> : '—',
+    },
   ];
 
+  const resetTaskFilters = () => {
+    setKeyword('');
+    setStatusFilter(undefined);
+    setSourceFilter(undefined);
+    setRiskFilter(undefined);
+    setDateRange(null);
+    setTaskPageIndex(0);
+    setTaskReloadToken(token => token + 1);
+  };
+
+  const refreshActive = () => {
+    if (historyTab === 'tasks') loadTaskPage(taskPageIndex);
+    else loadRunPage(runPageIndex);
+  };
+
   return (
-    <>
-      <Card title={<span style={{ color: token.colorText }}>{t('task.createTask')}</span>} size="small" style={{ marginBottom: 16, borderRadius: 12 }}>
-        <Form form={form} layout="vertical">
-          <Row gutter={16}>
-            <Col span={8}>
-              <Form.Item name="name" label={t('task.col.name')} rules={[{ required: true, message: t('task.pleaseInputName') }]}>
-                <Input placeholder={t('task.pleaseInputName')} />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item label={t('task.targetMode')}>
-                <Space>
-                  <Button type={targetMode === 'agent' ? 'primary' : 'default'} size="small"
-                    onClick={() => setTargetMode('agent')}>
-                    {t('task.byHost')}
-                  </Button>
-                  <Button type={targetMode === 'cluster' ? 'primary' : 'default'} size="small"
-                    icon={<ClusterOutlined />} onClick={() => setTargetMode('cluster')}>
-                    {t('task.byCluster')}
-                  </Button>
-                  <Button type={targetMode === 'tag' ? 'primary' : 'default'} size="small"
-                    icon={<TagsOutlined />} onClick={() => setTargetMode('tag')}>
-                    {t('task.byTag')}
-                  </Button>
-                </Space>
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="timeoutSeconds" label={t('task.col.timeout')} initialValue={600}>
-                <InputNumber min={10} max={86400} style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
-          </Row>
+    <PageShell
+      title={t('nav.task_center')}
+      icon={<PlayCircleOutlined />}
+      extra={<Space wrap>
+        <Button type="primary" icon={<PlayCircleOutlined />} onClick={() => setComposerOpen(true)}>{t('task.composer.newTask')}</Button>
+        <Button icon={<PartitionOutlined />} onClick={() => { setWorkflowPickerOpen(true); void loadWorkflows(0); }}>{t('task.runWorkflow')}</Button>
+      </Space>}
+    >
+      <PageStats items={[
+        { key: 'total', label: t('taskCenter.stats.total'), value: taskStats?.total ?? '—', icon: <PlayCircleOutlined />, hint: t('taskCenter.stats.totalHint') },
+        { key: 'running', label: t('taskCenter.stats.running'), value: taskStats?.running ?? '—', tone: 'info', hint: t('taskCenter.stats.runningHint') },
+        { key: 'success', label: t('taskCenter.stats.success'), value: taskStats?.success ?? '—', tone: 'success', hint: t('taskCenter.stats.successHint') },
+        { key: 'failed', label: t('taskCenter.stats.failed'), value: taskStats?.failed ?? '—', tone: 'error', hint: t('taskCenter.stats.failedHint') },
+        { key: 'approval', label: t('taskCenter.stats.pendingApproval'), value: taskStats?.pendingApproval ?? '—', tone: 'warning', hint: t('taskCenter.stats.pendingApprovalHint') },
+      ]} />
+      {composerOpen && !taskIdFromUrl && <TaskComposer scriptId={searchParams.get('scriptId')} onClose={closeComposer} onCreated={id => {
+        closeComposer();
+        setHistoryTab('tasks');
+        setTaskPageIndex(0);
+        setTaskReloadToken(token => token + 1);
+        if (id) handleViewDetail(id);
+      }} />}
 
-          <Row gutter={16}>
-            <Col span={24}>
-              {targetMode === 'agent' && (
-                <Form.Item name="agentIds" label={t('task.targetHost')} rules={[{ required: true, message: t('task.pleaseSelectHost') }]}>
-                  <Select
-                    mode="multiple"
-                    placeholder={t('task.pleaseSelectOnlineHost')}
-                    options={onlineAgents.map((a) => ({
-                      value: a.id,
-                      label: `${a.hostname} (${a.ip})`,
-                    }))}
-                    maxTagCount={3}
-                  />
-                </Form.Item>
-              )}
-              {targetMode === 'cluster' && (
-                <Form.Item name="clusterIds" label={t('task.targetCluster')}
-                  rules={[{ required: true, message: t('task.pleaseSelectCluster') }]}>
-                  <Select
-                    mode="multiple"
-                    placeholder={t('task.clusterPlaceholder')}
-                    options={clusters.map((c) => ({
-                      value: c.id,
-                      label: `${c.name} (${c.agentCount} ${t('task.hosts')})`,
-                    }))}
-                    maxTagCount={3}
-                  />
-                </Form.Item>
-              )}
-              {targetMode === 'tag' && (
-                <Form.Item name="tagIds" label={t('task.targetTag')}
-                  rules={[{ required: true, message: t('task.pleaseSelectTag') }]}>
-                  <Select
-                    mode="multiple"
-                    placeholder={t('task.tagPlaceholder')}
-                    options={tags.map((tag) => ({
-                      value: tag.id,
-                      label: `${tag.name} (${tag.agentCount} ${t('task.hosts')})`,
-                    }))}
-                    maxTagCount={3}
-                  />
-                </Form.Item>
-              )}
-            </Col>
-          </Row>
-
-          <Row gutter={16}>
-            <Col span={24}>
-              <Form.Item label={t('task.scriptSource')}>
-                <Space>
-                  <Button type={scriptMode === 'select' ? 'primary' : 'default'} size="small"
-                    onClick={() => setScriptMode('select')}>
-                    {t('task.selectScript')}
-                  </Button>
-                  <Button type={scriptMode === 'manual' ? 'primary' : 'default'} size="small"
-                    onClick={() => setScriptMode('manual')}>
-                    {t('task.manualInput')}
-                  </Button>
-                </Space>
-              </Form.Item>
-            </Col>
-          </Row>
-          <Row gutter={16}>
-            <Col span={24}>
-              {scriptMode === 'select' ? (
-                <Form.Item name="scriptId" label={t('task.selectScript')} rules={[{ required: true, message: t('task.pleaseSelectScript') }]}>
-                  <Select
-                    placeholder={t('task.pleaseSelectExistingScript')}
-                    showSearch
-                    optionFilterProp="label"
-                    options={scripts.map((s) => ({
-                      value: s.id,
-                      label: `${s.name} (${s.scriptType})`,
-                    }))}
-                  />
-                </Form.Item>
-              ) : (
-                <div>
-                  <div style={{ marginBottom: 8, color: token.colorText, fontWeight: 500 }}>{t('task.scriptContent')} <span style={{ color: token.colorError }}>*</span></div>
-                  <div ref={taskEditorContainerRef} style={{
-                    border: `1px solid ${token.colorBorderSecondary}`,
-                    borderRadius: 8,
-                    overflow: 'hidden',
-                  }}>
-                    <CodeMirror
-                      value={manualScriptContent}
-                      onChange={(val) => setManualScriptContent(val)}
-                      extensions={editorExtensions}
-                      theme={isDark ? 'dark' : 'light'}
-                      height={`${taskEditorHeight}px`}
-                      placeholder={"#!/bin/bash\necho 'Hello EasyShell'"}
-                      basicSetup={{
-                        lineNumbers: true,
-                        foldGutter: true,
-                        highlightActiveLine: true,
-                        autocompletion: false,
-                      }}
+      <Card
+        className="ops-table-shell"
+        size="small"
+      >
+        <Tabs
+          activeKey={historyTab}
+          onChange={key => setHistoryTab(key as 'tasks' | 'runs')}
+          tabBarExtraContent={<Button
+            size="small"
+            icon={<ReloadOutlined />}
+            loading={historyTab === 'tasks' ? taskLoading : runLoading}
+            onClick={refreshActive}
+          >
+            {t('common.refreshList')}
+          </Button>}
+          items={[
+            {
+              key: 'tasks',
+              label: <span>{t('taskCenter.tasks')}{taskPage && <span className="ops-count">{taskPage.totalElements}</span>}</span>,
+              children: historyTab !== 'tasks' ? null : <>
+                <div className="ops-toolbar task-filter-bar" role="search">
+                  <div className="ops-toolbar-filters">
+                    <Input.Search allowClear prefix={<SearchOutlined />} value={keywordInput}
+                      placeholder={t('taskCenter.filters.keywordPlaceholder')}
+                      aria-label={t('taskCenter.filters.keyword')}
+                      style={{ width: 240 }}
+                      onChange={event => { setKeywordInput(event.target.value); if (!event.target.value) { setKeyword(''); setTaskPageIndex(0); } }}
+                      onSearch={value => { setKeyword(value.trim()); setTaskPageIndex(0); }} />
+                    <Select allowClear value={statusFilter} placeholder={t('task.col.status')} style={{ width: 132 }}
+                      aria-label={t('task.col.status')}
+                      options={Object.keys(taskStatusMap).map(Number).map(status => ({ value: status, label: t(taskStatusMap[status].text) }))}
+                      onChange={value => { setStatusFilter(value); setTaskPageIndex(0); }} />
+                    <Select allowClear value={sourceFilter} placeholder={t('taskCenter.filters.source')} style={{ width: 132 }}
+                      aria-label={t('taskCenter.filters.source')}
+                      options={['ai', 'monitor', 'workflow', 'user'].map(value => ({ value, label: t(`taskCenter.source.${value}`) }))}
+                      onChange={value => { setSourceFilter(value); setTaskPageIndex(0); }} />
+                    <Select allowClear value={riskFilter} placeholder={t('taskCenter.filters.risk')} style={{ width: 122 }}
+                      aria-label={t('taskCenter.filters.risk')}
+                      options={['HIGH', 'MEDIUM', 'LOW', 'BANNED'].map(value => ({ value, label: t(`status.risk.${value.toLowerCase()}`) }))}
+                      onChange={value => { setRiskFilter(value); setTaskPageIndex(0); }} />
+                    <RangePicker showTime value={dateRange}
+                      aria-label={t('taskCenter.filters.dateRange')}
+                      onChange={value => { setDateRange(value as [dayjs.Dayjs, dayjs.Dayjs] | null); setTaskPageIndex(0); }} />
+                    <Button onClick={resetTaskFilters}>{t('taskCenter.filters.reset')}</Button>
+                  </div>
+                </div>
+                {taskListError ? (
+                  <div style={{ padding: 16 }}>
+                    <Alert
+                      type="error"
+                      showIcon
+                      message={t('task.composer.listFailed')}
+                      action={<Button size="small" onClick={() => loadTaskPage(taskPageIndex)}>{t('common.refresh')}</Button>}
                     />
                   </div>
-                  {/* Vertical resize handle */}
-                  <div
-                    onMouseDown={handleTaskEditorVResizeDown}
-                    style={{
-                      height: 6,
-                      cursor: 'row-resize',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      flexShrink: 0,
-                      marginTop: 2,
+                ) : (
+                  <Table<Task>
+                    className="ops-table"
+                    columns={taskColumns}
+                    dataSource={taskPage?.content ?? []}
+                    rowKey="id"
+                    size="small"
+                    loading={taskLoading}
+                    sticky
+                    scroll={{ x: 820 }}
+                    locale={{ emptyText: t('taskCenter.empty') }}
+                    pagination={{
+                      current: taskPageIndex + 1,
+                      pageSize: TASK_PAGE_SIZE,
+                      total: taskPage?.totalElements ?? 0,
+                      showSizeChanger: false,
+                      showTotal: total => t('common.totalItems', { count: total }),
+                      onChange: page => setTaskPageIndex(page - 1),
                     }}
-                  >
-                    <div style={{
-                      width: 40,
-                      height: 3,
-                      borderRadius: 2,
-                      backgroundColor: token.colorBorderSecondary,
-                    }} />
-                  </div>
+                  />
+                )}
+              </>,
+            },
+            {
+              key: 'runs',
+              label: <span>{t('taskCenter.workflowRuns')}{runPage && <span className="ops-count">{runPage.totalElements}</span>}</span>,
+              children: historyTab !== 'runs' ? null : runError ? (
+                <div style={{ padding: 16 }}>
+                  <Alert
+                    type="error"
+                    showIcon
+                    message={t('workflow.list.fetchFailed')}
+                    action={<Button size="small" onClick={() => loadRunPage(runPageIndex)}>{t('common.refresh')}</Button>}
+                  />
                 </div>
-              )}
-            </Col>
-          </Row>
-          {scriptParameters.length > 0 && (
-            <Row gutter={16}>
-              <Col span={24}>
-                <div style={{
-                  border: `1px solid ${token.colorBorderSecondary}`,
-                  borderRadius: 8,
-                  padding: 16,
-                  marginBottom: 16,
-                  background: token.colorFillAlter,
-                }}>
-                  <div style={{ marginBottom: 12, fontWeight: 500, color: token.colorText }}>
-                    {t('task.parameters')}
-                    <Tag color="blue" style={{ marginLeft: 8 }}>
-                      {t('task.parametersDetected', { count: scriptParameters.length })}
-                    </Tag>
-                  </div>
-                  <Row gutter={[16, 12]}>
-                    {scriptParameters.map((param) => (
-                      <Col span={12} key={param}>
-                        <div style={{ marginBottom: 4, color: token.colorTextSecondary, fontSize: 13 }}>
-                          <code style={{
-                            background: token.colorFillSecondary,
-                            padding: '1px 6px',
-                            borderRadius: 4,
-                            fontSize: 12,
-                          }}>{`{{${param}}}`}</code>
-                        </div>
-                        <Input
-                          placeholder={t('task.parameterPlaceholder', { name: param })}
-                          value={parameterValues[param] || ''}
-                          onChange={(e) => setParameterValues((prev) => ({ ...prev, [param]: e.target.value }))}
-                        />
-                      </Col>
-                    ))}
-                  </Row>
-                </div>
-              </Col>
-            </Row>
-          )}
-          <Button type="primary" icon={<PlayCircleOutlined />} loading={submitting} onClick={handleSubmit}>
-            {t('task.executeTask')}
-          </Button>
-        </Form>
-      </Card>
-
-      <Card title={<span style={{ color: token.colorText }}>{t('task.taskList')}</span>} size="small" style={{ borderRadius: 12 }}>
-        <Table<Task>
-          columns={taskColumns}
-          dataSource={tasks}
-          rowKey="id"
-          loading={loading}
-          scroll={{ x: 1000 }}
-          pagination={{ pageSize: 15 }}
+              ) : (
+                <Table<WorkflowRunControlSummary>
+                  className="ops-table"
+                  columns={runColumns}
+                  dataSource={runPage?.content ?? []}
+                  rowKey="id"
+                  size="small"
+                  loading={runLoading}
+                  sticky
+                  scroll={{ x: 700 }}
+                  locale={{ emptyText: t('taskCenter.noRuns') }}
+                  pagination={{
+                    current: runPageIndex + 1,
+                    pageSize: RUN_PAGE_SIZE,
+                    total: runPage?.totalElements ?? 0,
+                    showSizeChanger: false,
+                    showTotal: total => t('common.totalItems', { count: total }),
+                    onChange: page => setRunPageIndex(page - 1),
+                  }}
+                />
+              ),
+            },
+          ]}
         />
       </Card>
+
+      <Modal title={t('task.runWorkflow')} open={workflowPickerOpen} footer={null} onCancel={() => { ++workflowRequestRef.current; setWorkflowPickerOpen(false); setWorkflowLoading(false); }}>
+        <Table<WorkflowSummary> rowKey="id" loading={workflowLoading} dataSource={workflowPage.content}
+          columns={[
+            { title: t('workflow.list.col.name'), dataIndex: 'name' },
+            { title: t('workflow.list.col.version'), dataIndex: 'currentVersion', render: (version: number | null) => version != null ? `v${version}` : '-' },
+            { title: t('common.actions'), render: (_, workflow) => <Button disabled={workflowLoading} onClick={() => void selectWorkflow(workflow)}>{t('workflow.trigger.action')}</Button> },
+          ]}
+          pagination={{ current: workflowPage.number + 1, pageSize: workflowPage.size, total: workflowPage.totalElements, showSizeChanger: false, onChange: (page) => void loadWorkflows(page - 1) }} />
+      </Modal>
+      {triggerTarget && <TriggerModal open definition={triggerTarget.definition} workflowName={triggerTarget.name} version={triggerTarget.version} loading={triggerLoading} onCancel={() => setTriggerTarget(null)} onSubmit={(inputs, key) => void handleTriggerWorkflow(inputs, key)} />}
 
       <Drawer
         title={
@@ -647,21 +597,32 @@ const TaskPage: React.FC = () => {
             <Descriptions bordered size="small" column={2}>
               <Descriptions.Item label={t('task.col.name')}>{taskDetail.task.name}</Descriptions.Item>
               <Descriptions.Item label={t('task.col.status')}>
-                <Tag color={taskStatusMap[taskDetail.task.status]?.color}>
+                <Tag className="ops-chip" color={taskStatusMap[taskDetail.task.status]?.color}>
                   {t(taskStatusMap[taskDetail.task.status]?.text || 'common.unknown')}
                 </Tag>
               </Descriptions.Item>
               <Descriptions.Item label={t('task.successFailedTotal')}>
-                {taskDetail.task.successCount} / {taskDetail.task.failedCount} / {taskDetail.task.totalCount}
+                {t('task.successFailedTotal', { success: taskDetail.task.successCount, failed: taskDetail.task.failedCount, total: taskDetail.task.totalCount })}
               </Descriptions.Item>
               <Descriptions.Item label={t('task.col.createdAt')}>
                 {taskDetail.task.createdAt ? dayjs(taskDetail.task.createdAt).format('YYYY-MM-DD HH:mm:ss') : '-'}
               </Descriptions.Item>
             </Descriptions>
+            {taskDetail.task.status === 7 && <Alert type="warning" showIcon title={t('status.task.unknown')} description={t('task.unknownHint')} />}
+
+            {taskDetail.confirmation && <Alert style={{ marginTop: 16 }} showIcon
+              type={taskDetail.confirmation.dispatchedTaskId ? 'success' : taskDetail.confirmation.confirmable ? 'warning' : 'info'}
+              title={t('task.confirmation.status', { status: t(`task.confirmation.${taskDetail.confirmation.status}`, { defaultValue: t('common.unknown') }) })}
+              description={<Space direction="vertical">
+                <span>{t('task.confirmation.expiresAt')}: {dayjs(taskDetail.confirmation.expiresAt).format('YYYY-MM-DD HH:mm:ss Z')}</span>
+                {taskDetail.confirmation.dispatchedTaskId ? <Button onClick={() => handleViewDetail(taskDetail.confirmation!.dispatchedTaskId!)}>{t('task.confirmation.openDispatched')}</Button>
+                  : taskDetail.confirmation.confirmable ? <Button onClick={() => navigate('/ai/approval')}>{t('task.confirmation.review')}</Button>
+                    : <span>{t('task.confirmation.unavailable')}</span>}
+              </Space>} />}
 
             {taskDetail.task.scriptContent && (
               <>
-                <Divider style={{ marginTop: 24 }}>{t('task.scriptContent')}</Divider>
+                <Divider style={{ marginTop: 16 }}>{t('task.scriptContent')}</Divider>
                 <pre style={{
                   background: token.colorFillAlter,
                   padding: 12,
@@ -680,8 +641,9 @@ const TaskPage: React.FC = () => {
               </>
             )}
 
-            <Divider style={{ marginTop: 24 }}>{t('task.executionNodes')}</Divider>
+            <Divider style={{ marginTop: 16 }}>{t('task.executionNodes')}</Divider>
             <Table<Job>
+              className="ops-table"
               columns={jobColumns}
               dataSource={taskDetail.jobs || []}
               rowKey="id"
@@ -701,7 +663,7 @@ const TaskPage: React.FC = () => {
               }}
             />
 
-            <Divider style={{ marginTop: 24 }}>{t('task.realTimeLogs')}</Divider>
+            <Divider style={{ marginTop: 16 }}>{t('task.realTimeLogs')}</Divider>
             <div
               ref={logContainerRef}
               style={{
@@ -727,7 +689,7 @@ const TaskPage: React.FC = () => {
                 // Otherwise fall back to job outputs from the API
                 const displayLogs: string[] = [];
 
-                if (wsStatus === 'connected') {
+                if (wsDisplayStatus === 'connected') {
                   displayLogs.push(`[${t('task.system')}] ${t('task.logConnected')}`);
                 }
 
@@ -737,7 +699,7 @@ const TaskPage: React.FC = () => {
                   displayLogs.push(...jobOutputs);
                 }
 
-                if (wsStatus === 'disconnected') {
+                if (wsDisplayStatus === 'disconnected') {
                   displayLogs.push(`[${t('task.system')}] ${t('task.logDisconnected')}`);
                 }
 
@@ -750,10 +712,10 @@ const TaskPage: React.FC = () => {
           </>
         )}
         {!taskDetail && detailLoading && (
-          <div style={{ textAlign: 'center', padding: 40, color: token.colorTextTertiary }}>{t('common.loading')}</div>
+          <div style={{ textAlign: 'center', padding: 16, color: token.colorTextTertiary }}>{t('common.loading')}</div>
         )}
       </Drawer>
-    </>
+    </PageShell>
   );
 };
 

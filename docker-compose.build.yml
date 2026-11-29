@@ -9,86 +9,206 @@ services:
       context: .
       dockerfile: Dockerfile.server
       args:
-        VERSION: ${VERSION:-1.1.2}
+        VERSION: ${VERSION:-2.0.0}
     container_name: easyshell-secrets
     entrypoint: ["/opt/easyshell/scripts/init-secrets.sh"]
     environment:
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:-}
+      MYSQL_APP_PASSWORD: ${MYSQL_APP_PASSWORD:-}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       JWT_SECRET: ${JWT_SECRET:-}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
       AGENT_REGISTER_SECRET: ${AGENT_REGISTER_SECRET:-}
+      EASYSHELL_SETUP_TOKEN: ${EASYSHELL_SETUP_TOKEN:-}
+      EASYSHELL_DISPATCH_HMAC_KEY: ${EASYSHELL_DISPATCH_HMAC_KEY:-}
     volumes:
       - easyshell_secrets:/secrets
+      - db_root_secret:/db-root-secrets
+      - redis_conf:/redis-conf
+      - sandbox_secrets:/sandbox-secrets
     restart: "no"
 
   easyshell-mysql:
-    image: mysql:8.0
+    image: mysql:8.4.13@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
     container_name: easyshell-mysql
     environment:
       MYSQL_ROOT_PASSWORD_FILE: /secrets/db_password
       MYSQL_DATABASE: ${MYSQL_DATABASE:-easyshell}
+      # First initialisation creates this non-root business account; upgrades use the
+      # easyshell-db-user one-shot below.
+      MYSQL_USER: easyshell
+      MYSQL_PASSWORD_FILE: /secrets/db_app_password
     ports:
       # Loopback only: the database needs no network exposure.
       - "127.0.0.1:${MYSQL_PORT:-13306}:3306"
     volumes:
-      - easyshell_secrets:/secrets:ro
-      - mysql_data:/var/lib/mysql
-    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+      - db_root_secret:/secrets:ro
+      - mysql84_data:/var/lib/mysql
+      - ./scripts/mysql84-entrypoint.sh:/usr/local/bin/mysql84-entrypoint.sh:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/mysql84-entrypoint.sh"]
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --log-bin-trust-function-creators=1
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      # TCP + credentials: the init-phase temporary server uses a socket and
+      # skips networking, so this only passes once the real server is ready.
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$(cat /secrets/db_password)\" mysql -uroot -h 127.0.0.1 -e 'SELECT 1' >/dev/null"]
       interval: 10s
       timeout: 5s
       retries: 10
+      start_period: 60s
     depends_on:
       easyshell-secrets:
         condition: service_completed_successfully
+    networks: [data_internal]
     restart: unless-stopped
 
   easyshell-redis:
-    image: redis:7-alpine
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: easyshell-redis
     ports:
-      # Loopback only: Redis runs without authentication.
+      # Loopback only; authentication is required inside the Docker network too.
       - "127.0.0.1:${REDIS_PORT:-16379}:6379"
     volumes:
       - redis_data:/data
-    command: redis-server --appendonly yes
+      - redis_conf:/usr/local/etc/redis:ro
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /usr/local/etc/redis/password)\" redis-cli --user easyshell ping | grep PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
+    networks: [data_internal]
     restart: unless-stopped
+
+  # One-shot: existing data directories were created before the business account existed.
+  # Idempotent; a brand-new database has already been initialised by the MySQL image.
+  easyshell-db-user:
+    image: mysql:8.4.13@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
+    container_name: easyshell-db-user
+    entrypoint: ["/bin/sh", "/scripts/upgrade-db-app-user.sh"]
+    environment:
+      MYSQL_HOST: easyshell-mysql
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-easyshell}
+    volumes:
+      - db_root_secret:/db-root-secrets:ro
+      - ./scripts/upgrade-db-app-user.sh:/scripts/upgrade-db-app-user.sh:ro
+    networks: [data_internal]
+    depends_on:
+      easyshell-mysql:
+        condition: service_healthy
+      easyshell-secrets:
+        condition: service_completed_successfully
+    restart: "no"
+
+  easyshell-code-sandbox:
+    build:
+      context: ./easyshell-code-worker
+      dockerfile: lite/Dockerfile
+    image: easyshell-code-sandbox:lite
+    restart: unless-stopped
+    user: "65532:65532"
+    environment:
+      EASYSHELL_SANDBOX_KEY_FILE: /run/secrets/code-sandbox-key
+      EASYSHELL_SANDBOX_CONCURRENCY: ${EASYSHELL_CODE_CONCURRENCY:-2}
+      EASYSHELL_SANDBOX_QUEUE: ${EASYSHELL_CODE_QUEUE:-8}
+    volumes:
+      - sandbox_secrets:/run/secrets:ro
+      - sandbox_state:/var/lib/easyshell-code
+    networks: [code_internal]
+    depends_on:
+      easyshell-secrets:
+        condition: service_completed_successfully
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${EASYSHELL_CODE_MEMORY:-2g}
+    memswap_limit: ${EASYSHELL_CODE_MEMORY:-2g}
+    cpus: ${EASYSHELL_CODE_CPUS:-2.0}
+    pids_limit: ${EASYSHELL_CODE_PIDS:-256}
+    ulimits:
+      nofile:
+        soft: 1024
+        hard: 1024
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m,uid=65532,gid=65532,mode=0700
 
   easyshell-server:
     build:
       context: .
       dockerfile: Dockerfile.server
       args:
-        VERSION: ${VERSION:-1.1.2}
+        VERSION: ${VERSION:-2.0.0}
     container_name: easyshell-server
     ports:
-      - "${SERVER_PORT:-18080}:18080"
+      # Loopback by default. Remote agents should use the web entry (WEB_PORT/18880).
+      # Only publish on all interfaces when an agent must connect directly, and then also
+      # set EASYSHELL_TRUSTED_PROXIES to the actual proxy address.
+      - "${SERVER_BIND:-127.0.0.1}:${SERVER_PORT:-18080}:18080"
     environment:
+      # Optional built-in risk corpus override. Comma-separated command lists.
+      # Example: RISK_BUILTIN_HIGH_COMMANDS="reboot,shutdown,mkfs"
+      RISK_BUILTIN_BANNED_COMMANDS: ${RISK_BUILTIN_BANNED_COMMANDS:-}
+      RISK_BUILTIN_HIGH_COMMANDS: ${RISK_BUILTIN_HIGH_COMMANDS:-}
+      RISK_BUILTIN_LOW_COMMANDS: ${RISK_BUILTIN_LOW_COMMANDS:-}
+      RISK_BUILTIN_LOW_COMPOUND_COMMANDS: ${RISK_BUILTIN_LOW_COMPOUND_COMMANDS:-}
       MYSQL_HOST: easyshell-mysql
       MYSQL_PORT: 3306
       MYSQL_DATABASE: ${MYSQL_DATABASE:-easyshell}
-      MYSQL_USER: root
+      MYSQL_USER: easyshell
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-workspace-final}
+      SPRING_FLYWAY_LOCATIONS: classpath:db/finalmigration
+      SPRING_JPA_HIBERNATE_DDL_AUTO: none
+      SPRING_JPA_GENERATE_DDL: "false"
       # MYSQL_PASSWORD / JWT_SECRET / ENCRYPTION_KEY / AGENT_REGISTER_SECRET are filled in
       # by the entrypoint from the generated secrets volume when not set explicitly here.
       REDIS_HOST: easyshell-redis
       REDIS_PORT: 6379
-      EASYSHELL_ADMIN_PASSWORD: ${EASYSHELL_ADMIN_PASSWORD:-}
+      REDIS_USERNAME: easyshell
+      EASYSHELL_SETUP_TOKEN: ${EASYSHELL_SETUP_TOKEN:-}
+      EASYSHELL_DISPATCH_HMAC_KEY: ${EASYSHELL_DISPATCH_HMAC_KEY:-}
       AGENT_REGISTER_SECRET: ${AGENT_REGISTER_SECRET:-}
-      PROVISION_SERVER_URL: ${PROVISION_SERVER_URL:-http://easyshell-server:18080}
-      JAVA_OPTS: ${JAVA_OPTS:--Xms256m -Xmx512m}
+      CODE_WORKER_ENABLED: "true"
+      CODE_WORKER_BACKEND: lite
+      EASYSHELL_AI_ATTACHMENTS_DIRECTORY: /var/lib/easyshell/chat-attachments
+      EASYSHELL_SECURITY_REPORT_FONT: ${EASYSHELL_SECURITY_REPORT_FONT:-/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc}
+      EASYSHELL_SECURITY_REPORT_DIR: /var/lib/easyshell/security-reports
+      # Host provisioning needs a private runtime directory owned by the non-root app user.
+      EASYSHELL_PROVISION_RUNTIME_DIR: /var/lib/easyshell/provision-runtime
+      CODE_WORKER_ENDPOINT: http://easyshell-code-sandbox:8080
+      CODE_WORKER_API_KEY_FILE: /run/secrets/code-sandbox-key
+      CODE_WORKER_MAX_CONCURRENCY: ${EASYSHELL_CODE_CONCURRENCY:-2}
+      CODE_WORKER_MAX_QUEUE: ${EASYSHELL_CODE_QUEUE:-8}
+      PROVISION_SERVER_URL: ${PROVISION_SERVER_URL:-}
+      # Minimum host memory 2 GB: 1 GB heap for streaming attachments and PDF parsing.
+      JAVA_OPTS: ${JAVA_OPTS:--Xms256m -Xmx1g -XX:+ExitOnOutOfMemoryError}
     volumes:
       - easyshell_secrets:/secrets:ro
+      - sandbox_secrets:/run/secrets:ro
+      - chat_attachments:/var/lib/easyshell/chat-attachments
+      - security_reports:/var/lib/easyshell/security-reports
+      - agent_binaries:/opt/easyshell/agent-binaries
+      # Private SSH provisioning runtime. The entrypoint creates it 0700 and
+      # hands it to UID 10001; the server rootfs stays read-only.
+      - provision_runtime:/var/lib/easyshell/provision-runtime
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m
+      - /run/easyshell:rw,noexec,nosuid,nodev,size=16m
+    networks: [default, code_internal, data_internal]
     depends_on:
       easyshell-mysql:
         condition: service_healthy
       easyshell-redis:
         condition: service_healthy
+      easyshell-secrets:
+        condition: service_completed_successfully
+      easyshell-db-user:
+        condition: service_completed_successfully
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${EASYSHELL_SERVER_MEMORY:-2g}
+    cpus: ${EASYSHELL_SERVER_CPUS:-2.0}
+    pids_limit: ${EASYSHELL_SERVER_PIDS:-512}
     restart: unless-stopped
 
   easyshell-web:
@@ -101,9 +221,31 @@ services:
     depends_on:
       easyshell-server:
         condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx:rw,noexec,nosuid,nodev,size=64m
+      - /var/run:rw,noexec,nosuid,nodev,size=8m
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    mem_limit: ${EASYSHELL_WEB_MEMORY:-256m}
+    cpus: ${EASYSHELL_WEB_CPUS:-0.5}
+    pids_limit: ${EASYSHELL_WEB_PIDS:-128}
     restart: unless-stopped
 
 volumes:
   easyshell_secrets:
-  mysql_data:
+  db_root_secret:
+  redis_conf:
+  sandbox_secrets:
+  sandbox_state:
+  mysql84_data:
   redis_data:
+  chat_attachments:
+  security_reports:
+  agent_binaries:
+  provision_runtime:
+
+networks:
+  code_internal:
+    internal: true
+  data_internal:
+    internal: true

@@ -4,14 +4,13 @@ import com.easyshell.server.ai.model.dto.AiExecutionRequest;
 import com.easyshell.server.ai.model.vo.AiExecutionResult;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
-import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.utils.ScriptParameterUtils;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.entity.Task;
+import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.TaskService;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -20,7 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collections;
 import java.util.List;
-import java.util.UUID;
+import java.util.Set;
 
 @Slf4j
 @Service
@@ -32,19 +31,32 @@ public class AiExecutionService {
     private final TaskRepository taskRepository;
     private final AuditLogService auditLogService;
     private final ObjectMapper objectMapper;
+    private final com.easyshell.server.service.DispatchProvenanceCodec provenanceCodec =
+            new com.easyshell.server.service.DispatchProvenanceCodec();
 
+    private com.easyshell.server.security.LiteUserAccess liteUsers;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setLiteUsers(com.easyshell.server.security.LiteUserAccess liteUsers) { this.liteUsers = liteUsers; }
+
+    @Transactional
     public AiExecutionResult execute(AiExecutionRequest request) {
+        String actorName = liteUsers.requireActive(request.getUserId()).getUsername();
         // Substitute parameters before risk assessment so risk engine evaluates actual values
         String scriptContent = request.getScriptContent();
         if (request.getParameters() != null && !request.getParameters().isEmpty()) {
+            if (!ScriptParameterUtils.findMissingParameters(scriptContent, request.getParameters()).isEmpty()) {
+                throw new com.easyshell.server.common.exception.BusinessException(400, "Missing parameter values");
+            }
             scriptContent = ScriptParameterUtils.substituteParameters(scriptContent, request.getParameters());
             request.setScriptContent(scriptContent);
+            request.setParameters(null);
         }
 
         RiskAssessment risk = riskEngine.assessScript(request.getScriptContent());
 
-        auditLogService.log(
-                request.getUserId(), "AI",
+        auditLogService.logSync(
+                request.getUserId(), actorName,
                 "AI_SCRIPT_ASSESS", "ai_execution",
                 null, "风险等级: " + risk.getOverallRisk(),
                 request.getSourceIp(), "info"
@@ -52,30 +64,27 @@ public class AiExecutionService {
 
         return switch (risk.getOverallRisk()) {
             case BANNED -> {
-                Task task = createPendingApprovalTask(request, risk);
-                yield AiExecutionResult.pendingApproval(task.getId(),
-                        "脚本包含封禁命令: " + String.join(", ", risk.getBannedMatches()) + "，已提交待管理员审批",
-                        risk.getCommandRisks());
+                yield AiExecutionResult.rejected("脚本命中禁止执行的风险规则");
             }
 
             case HIGH -> {
                 Task task = createPendingApprovalTask(request, risk);
                 yield AiExecutionResult.pendingApproval(task.getId(),
                         "脚本包含高危命令，需要人工确认后执行",
-                        risk.getCommandRisks());
+                        Collections.emptyList());
             }
 
             case MEDIUM -> {
                 Task task = createPendingApprovalTask(request, risk);
                 yield AiExecutionResult.pendingApproval(task.getId(),
                         "脚本需要人工确认后执行",
-                        risk.getCommandRisks());
+                        Collections.emptyList());
             }
 
             case LOW -> {
                 Task task = executeDirectly(request);
-                auditLogService.log(
-                        request.getUserId(), "AI",
+                auditLogService.logSync(
+                        request.getUserId(), actorName,
                         "AI_AUTO_EXECUTE", "task",
                         task.getId(), "AI 自主执行低风险脚本",
                         request.getSourceIp(), "success"
@@ -89,47 +98,88 @@ public class AiExecutionService {
         return taskRepository.findByApprovalStatusOrderByCreatedAtDesc("pending");
     }
 
+    public List<Task> getApprovalHistory(String status) {
+        List<String> statuses = switch (status == null ? "all" : status) {
+            case "pending" -> List.of("pending");
+            case "approved" -> List.of("approved");
+            case "rejected" -> List.of("rejected");
+            case "expired" -> List.of("expired");
+            default -> List.of("pending", "approved", "rejected", "expired");
+        };
+        return taskRepository.findByApprovalStatusInOrderByCreatedAtDesc(statuses).stream().limit(100).toList();
+    }
+
+    /** Session-scoped pending/expired approvals, derived from the frozen dispatch provenance. */
+    public List<com.easyshell.server.ai.model.vo.PendingApprovalVO> getPendingApprovalsForSession(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) return List.of();
+        return approvalCandidates(Set.of(sessionId)).stream()
+                .map(candidate -> approvalView(candidate.task(), sessionId))
+                .toList();
+    }
+
+    /** Pending/expired approvals for a session tree, resolved once from the frozen provenance. */
+    public List<com.easyshell.server.ai.model.vo.PendingApprovalVO> getPendingApprovalsForSessions(
+            java.util.Collection<String> sessionIds) {
+        if (sessionIds == null || sessionIds.isEmpty()) return List.of();
+        return approvalCandidates(sessionIds).stream()
+                .map(candidate -> approvalView(candidate.task(), candidate.sessionId()))
+                .toList();
+    }
+
+    private record ApprovalCandidate(Task task, String sessionId) {}
+
+    private List<ApprovalCandidate> approvalCandidates(java.util.Collection<String> sessionIds) {
+        var scope = new java.util.HashSet<>(sessionIds);
+        if (scope.isEmpty()) return List.of();
+        var cutoff = java.time.LocalDateTime.now().minusMinutes(15);
+        var result = new java.util.ArrayList<ApprovalCandidate>();
+        for (Task task : taskRepository.findByApprovalStatusInOrderByCreatedAtDesc(List.of("pending", "expired"))) {
+            if ("expired".equals(task.getApprovalStatus()) && task.getCreatedAt() != null
+                    && !task.getCreatedAt().isAfter(cutoff)) continue;
+            try {
+                var provenance = provenanceCodec.decode(task.getProvenanceJson());
+                String matched = provenance.sessionId();
+                if (matched == null || !scope.contains(matched)) {
+                    matched = provenance.source() == null ? null : provenance.source().id();
+                    if (matched == null || !scope.contains(matched)) continue;
+                }
+                result.add(new ApprovalCandidate(task, matched));
+            } catch (RuntimeException invalidOrLegacy) {
+                // Invalid or legacy provenance never authorizes an approval projection.
+            }
+        }
+        return result;
+    }
+
+    private com.easyshell.server.ai.model.vo.PendingApprovalVO approvalView(Task task, String sessionId) {
+        var confirmation = confirmationSummary(task.getId());
+        return new com.easyshell.server.ai.model.vo.PendingApprovalVO(
+                task.getId(), task.getName(), task.getRiskLevel(), task.getApprovalStatus(),
+                task.getCreatedAt() == null ? null : task.getCreatedAt().toString(), sessionId,
+                confirmation == null ? null : confirmation.id(),
+                confirmation == null ? task.getApprovalStatus() : confirmation.status(),
+                confirmation == null || confirmation.expiresAt() == null ? null : confirmation.expiresAt().toString(),
+                confirmation != null && confirmation.confirmable(),
+                confirmation == null ? null : confirmation.dispatchedTaskId(),
+                task.getSource());
+    }
+
+    private com.easyshell.server.model.vo.TaskDetailVO.Confirmation confirmationSummary(String taskId) {
+        try {
+            return taskService.confirmationSummary(taskId);
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
     @Transactional
     public void approveExecution(String taskId, Long userId) {
-        Task task = taskRepository.findById(taskId)
-                .orElseThrow(() -> new BusinessException(404, "任务不存在"));
-
-        if (!"pending".equals(task.getApprovalStatus())) {
-            throw new BusinessException(400, "任务不在待审批状态");
-        }
-
-        task.setApprovalStatus("approved");
-        task.setSource("ai_approved");
-        taskRepository.save(task);
-
-        // Actually dispatch the task to agents
-        // riskCleared: 该脚本已经过人工审批（本方法的前置校验），咽喉要道的风险门禁
-        // 必须放行，否则审批通过的任务永远无法真正执行。
-        TaskCreateRequest dispatchReq = new TaskCreateRequest();
-        dispatchReq.setName(task.getName());
-        dispatchReq.setScriptContent(task.getScriptContent());
-        dispatchReq.setTimeoutSeconds(task.getTimeoutSeconds());
-        dispatchReq.setAgentIds(parseAgentIds(task.getTargetAgentIds()));
-        dispatchReq.setRiskCleared(true);
-
-        Task executedTask = taskService.createAndDispatch(dispatchReq, userId);
-        log.info("Approved AI task {} -> dispatched as {} by user {}", taskId, executedTask.getId(), userId);
+        taskService.confirmExecution(taskId, userId);
     }
 
     @Transactional
     public void rejectExecution(String taskId, Long userId) {
-        Task task = taskRepository.findById(taskId)
-                .orElseThrow(() -> new BusinessException(404, "任务不存在"));
-
-        if (!"pending".equals(task.getApprovalStatus())) {
-            throw new BusinessException(400, "任务不在待审批状态");
-        }
-
-        task.setApprovalStatus("rejected");
-        task.setStatus(5);
-        taskRepository.save(task);
-
-        log.info("Rejected AI task {} by user {}", taskId, userId);
+        taskService.rejectExecution(taskId, userId);
     }
 
     private Task executeDirectly(AiExecutionRequest request) {
@@ -140,7 +190,10 @@ public class AiExecutionService {
         taskReq.setTimeoutSeconds(request.getTimeoutSeconds() != null ? request.getTimeoutSeconds() : 60);
         taskReq.setParameters(request.getParameters());
 
-        Task task = taskService.createAndDispatch(taskReq, request.getUserId());
+        Task task = request.getSessionId() == null
+                ? taskService.createAndDispatch(taskReq, request.getUserId())
+                : taskService.createAndDispatch(taskReq, request.getUserId(),
+                        DispatchSource.chatSession(request.getSessionId(), request.getSourceIp()), null);
         task.setSource("ai_auto");
         task.setRiskLevel("LOW");
         taskRepository.save(task);
@@ -148,40 +201,15 @@ public class AiExecutionService {
     }
 
     private Task createPendingApprovalTask(AiExecutionRequest request, RiskAssessment risk) {
-        Task task = new Task();
-        task.setId("task_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
-        task.setName("[AI] " + (request.getDescription() != null ? request.getDescription() : "待审批脚本"));
+        TaskCreateRequest task = new TaskCreateRequest();
+        task.setName("[AI] " + (request.getDescription() == null ? "待确认脚本" : request.getDescription()));
         task.setScriptContent(request.getScriptContent());
-        task.setScriptType("shell");
-        task.setTimeoutSeconds(request.getTimeoutSeconds() != null ? request.getTimeoutSeconds() : 60);
-        task.setStatus(6);
-        task.setTotalCount(request.getAgentIds() != null ? request.getAgentIds().size() : 0);
-        task.setSuccessCount(0);
-        task.setFailedCount(0);
-        task.setCreatedBy(request.getUserId());
-        task.setSource("ai_auto");
-        task.setRiskLevel(risk.getOverallRisk().name());
-        task.setApprovalStatus("pending");
-        if (request.getAgentIds() != null) {
-            try {
-                task.setTargetAgentIds(objectMapper.writeValueAsString(request.getAgentIds()));
-            } catch (Exception e) {
-                task.setTargetAgentIds("[]");
-            }
-        }
-        taskRepository.save(task);
-        return task;
+        task.setAgentIds(request.getAgentIds());
+        task.setTimeoutSeconds(request.getTimeoutSeconds() == null ? 60 : request.getTimeoutSeconds());
+        return request.getSessionId() == null
+                ? taskService.submitForConfirmation(task, request.getUserId(), "ai_auto", request.getSourceIp())
+                : taskService.submitForConfirmation(task, request.getUserId(), "ai_auto",
+                        request.getSourceIp(), DispatchSource.chatSession(request.getSessionId(), request.getSourceIp()), null);
     }
 
-    private List<String> parseAgentIds(String targetAgentIdsJson) {
-        if (targetAgentIdsJson == null || targetAgentIdsJson.isBlank()) {
-            return Collections.emptyList();
-        }
-        try {
-            return objectMapper.readValue(targetAgentIdsJson, new TypeReference<List<String>>() {});
-        } catch (Exception e) {
-            log.error("Failed to parse targetAgentIds: {}", targetAgentIdsJson, e);
-            return Collections.emptyList();
-        }
-    }
 }

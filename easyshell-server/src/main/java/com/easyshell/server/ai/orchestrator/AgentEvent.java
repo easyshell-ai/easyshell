@@ -47,6 +47,14 @@ public class AgentEvent {
         SUBTASK_COMPLETED,
         /** Needs human approval */
         APPROVAL,
+        /** A platform mutation is waiting for exact-intent confirmation. */
+        PLATFORM_OPERATION_CONFIRMATION,
+        /** The run stopped to wait for a durable user answer and will resume in a new run. */
+        AWAITING_INPUT,
+        /** Pre-steer assistant output was sealed and pending steers were admitted for this model round. */
+        STEER_ADMITTED,
+        /** A durable steer was written to history and acknowledged by the model this turn. */
+        STEER_APPLIED,
         /** Complete response */
         DONE,
         /** Error occurred */
@@ -107,14 +115,41 @@ public class AgentEvent {
     /** Tool result text (for TOOL_RESULT) */
     private String toolResult;
 
+    /** Exact invocation identity; absent for legacy text-only factories. */
+    private String callId;
+
+    private TrustedWorkflowDraftResult workflowDraftResult;
+
     /** Execution plan (for PLAN event) */
     private ExecutionPlan plan;
 
     /** Session ID (for SESSION event) */
     private String sessionId;
 
+    /** Server-generated identifier for the pending plan confirmation. */
+    private String planId;
+
+    /** Chat message id for STEER_APPLIED / sealed assistant id for STEER_ADMITTED. */
+    private Long messageId;
+
+    /** Server createdAt timestamp of the sealed assistant message on STEER_ADMITTED. */
+    private String sealedCreatedAt;
+
+    /** Server-ordered segments for the sealed assistant message on STEER_ADMITTED. */
+    private List<com.easyshell.server.ai.model.vo.AiChatSegmentVO> segments;
+
+    /** Admitted steer user messages (already persisted in Phase A) for STEER_ADMITTED. */
+    private List<AdmittedSteer> admittedSteers;
+
+    public record AdmittedSteer(Long messageId, String content, String createdAt) {}
+
+    /** Suspension facts: QUESTION, RISK_CONFIRMATION, REPEATED_CALL or PLAN_CONFIRMATION. */
+    private String waitKind;
+    private String waitRef;
+
     /** Approval request details */
     private Map<String, Object> approvalData;
+    private Map<String, Object> platformOperationData;
 
     private Integer iteration;
     private Integer maxIterations;
@@ -155,12 +190,53 @@ public class AgentEvent {
         return AgentEvent.builder().type(Type.TOOL_RESULT).toolName(toolName).toolResult(result).agent(agent).build();
     }
 
+    private static final int MAX_TOOL_RESULT_DISPLAY_CHARS = 16_000;
+
+    public static AgentEvent toolResult(org.springframework.ai.tool.ToolCallback callback,
+                                       String fullResult, String callId, String agent) {
+        TrustedWorkflowDraftResult trusted = TrustedWorkflowDraftResult.fromInvocation(callback, fullResult, callId);
+        String display = fullResult != null && fullResult.length() > MAX_TOOL_RESULT_DISPLAY_CHARS
+                ? fullResult.substring(0, MAX_TOOL_RESULT_DISPLAY_CHARS) + "... (" + fullResult.length() + " chars total)" : fullResult;
+        return AgentEvent.builder().type(Type.TOOL_RESULT).toolName(callback.getToolDefinition().name())
+                .toolResult(display).agent(agent).callId(callId).workflowDraftResult(trusted).build();
+    }
+
+    public static AgentEvent toolCall(String toolName, String toolArgs, String agent, String callId) {
+        return AgentEvent.builder().type(Type.TOOL_CALL).toolName(toolName).toolArgs(toolArgs)
+                .agent(agent).callId(callId).build();
+    }
+
     public static AgentEvent content(String text) {
         return AgentEvent.builder().type(Type.CONTENT).content(text).build();
     }
 
     public static AgentEvent stepComplete(int index, String agent) {
         return AgentEvent.builder().type(Type.STEP_COMPLETE).stepIndex(index).agent(agent).build();
+    }
+
+    public static AgentEvent awaitingInput(String waitKind, String waitRef, String callId) {
+        return AgentEvent.builder().type(Type.AWAITING_INPUT).waitKind(waitKind).waitRef(waitRef)
+                .callId(callId).content("Waiting for user input").build();
+    }
+
+    public static AgentEvent steerAdmitted(int iteration, Long sealedAssistantMessageId, String sealedContent,
+                                           String sealedCreatedAt,
+                                           List<com.easyshell.server.ai.model.vo.AiChatSegmentVO> sealedSegments,
+                                           List<AdmittedSteer> admittedSteers) {
+        return AgentEvent.builder()
+                .type(Type.STEER_ADMITTED)
+                .iteration(iteration)
+                .messageId(sealedAssistantMessageId)
+                .content(sealedContent)
+                .sealedCreatedAt(sealedCreatedAt)
+                .segments(sealedSegments == null || sealedSegments.isEmpty() ? null : List.copyOf(sealedSegments))
+                .admittedSteers(admittedSteers == null || admittedSteers.isEmpty() ? null : List.copyOf(admittedSteers))
+                .build();
+    }
+
+    public static AgentEvent steerApplied(Long messageId, String originalText) {
+        return AgentEvent.builder().type(Type.STEER_APPLIED).messageId(messageId)
+                .content(originalText).build();
     }
 
     public static AgentEvent done(String sessionId) {
@@ -181,6 +257,11 @@ public class AgentEvent {
                         "description", description != null ? description : ""
                 ))
                 .build();
+    }
+
+    public static AgentEvent platformOperationConfirmation(Map<String, Object> data) {
+        return AgentEvent.builder().type(Type.PLATFORM_OPERATION_CONFIRMATION).content("平台操作等待确认")
+                .platformOperationData(data).build();
     }
 
     public static AgentEvent iterationStart(int iteration, int maxIterations, String content) {
@@ -218,10 +299,11 @@ public class AgentEvent {
         return AgentEvent.builder().type(Type.THINKING).content(statusText).agent("system").build();
     }
 
-    public static AgentEvent planAwaitConfirmation(ExecutionPlan plan) {
+    public static AgentEvent planAwaitConfirmation(ExecutionPlan plan, String planId) {
         return AgentEvent.builder()
                 .type(Type.PLAN_AWAIT_CONFIRMATION)
                 .plan(plan)
+                .planId(planId)
                 .build();
     }
 

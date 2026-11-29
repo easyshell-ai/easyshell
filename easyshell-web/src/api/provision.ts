@@ -1,5 +1,21 @@
 import request from './request';
-import type { ApiResponse, HostProvisionRequest, HostCredentialVO } from '../types';
+import type { ApiResponse, HostProvisionRequest, HostCredentialVO, HostImportResult, HostDeployResult, HostProvisionAttemptVO, HostManagedConfirmation } from '../types';
+
+export function reconcileProvision(id: number): Promise<ApiResponse<HostCredentialVO>> {
+  return request.post(`/v1/host/provision/${id}/reconcile`);
+}
+export function getProvisionAttempts(id: number, params: { limit?: number; before?: string } = {}): Promise<ApiResponse<HostProvisionAttemptVO[]>> {
+  return request.get(`/v1/host/provision/${id}/attempts`, { params });
+}
+export function getProvisionAttempt(id: number, attemptId: string): Promise<ApiResponse<HostProvisionAttemptVO>> {
+  return request.get(`/v1/host/provision/${id}/attempts/${encodeURIComponent(attemptId)}`);
+}
+export function prepareManagedOperation(id: number, operation: 'REINSTALL' | 'UNINSTALL'): Promise<ApiResponse<HostManagedConfirmation>> {
+  return request.post(`/v1/host/provision/${id}/managed-confirmations`, { operation });
+}
+export function executeManagedOperation(id: number, confirmationId: string): Promise<ApiResponse<HostCredentialVO>> {
+  return request.post(`/v1/host/provision/${id}/managed-operations`, { confirmationId });
+}
 
 export function provisionHost(data: HostProvisionRequest): Promise<ApiResponse<HostCredentialVO>> {
   return request.post('/v1/host/provision', data);
@@ -21,6 +37,11 @@ export function retryProvision(id: number): Promise<ApiResponse<HostCredentialVO
   return request.post(`/v1/host/provision/${id}/retry`);
 }
 
+/** Explicitly forget the pinned SSH host key; the next deploy performs TOFU again. */
+export function resetProvisionHostKey(id: number): Promise<ApiResponse<HostCredentialVO>> {
+  return request.post(`/v1/host/provision/${id}/host-key/reset`);
+}
+
 export function reinstallAgent(agentId: string): Promise<ApiResponse<HostCredentialVO>> {
   return request.post(`/v1/host/provision/reinstall/${agentId}`);
 }
@@ -34,11 +55,11 @@ export function uninstallAgent(agentId: string): Promise<ApiResponse<HostCredent
   return request.post(`/v1/host/provision/uninstall/${agentId}`);
 }
 
-export function batchDeploy(credentialIds: number[]): Promise<ApiResponse<HostCredentialVO[]>> {
+export function batchDeploy(credentialIds: number[]): Promise<ApiResponse<HostDeployResult[]>> {
   return request.post('/v1/host/provision/deploy/batch', credentialIds);
 }
 
-export function importCsv(file: File): Promise<ApiResponse<HostCredentialVO[]>> {
+export function importCsv(file: File): Promise<ApiResponse<HostImportResult>> {
   const formData = new FormData();
   formData.append('file', file);
   return request.post('/v1/host/provision/import/csv', formData, {

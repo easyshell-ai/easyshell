@@ -5,14 +5,20 @@ import com.easyshell.server.common.result.R;
 import com.easyshell.server.model.dto.AgentHeartbeatRequest;
 import com.easyshell.server.model.dto.AgentRegisterRequest;
 import com.easyshell.server.model.dto.JobResultRequest;
-import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.vo.AgentRegisterVO;
 import com.easyshell.server.repository.JobRepository;
+import com.easyshell.server.repository.TaskRepository;
+import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.security.JwtUtils;
+import com.easyshell.server.security.JwtAuthenticationFilter;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.CurrentUser;
 import com.easyshell.server.service.AgentService;
+import com.easyshell.server.service.RegistrationAuthority;
 import com.easyshell.server.service.SystemConfigService;
 import com.easyshell.server.service.TaskService;
+import com.easyshell.server.service.HostAclService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -20,12 +26,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.security.MessageDigest;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Agent-facing API.
@@ -47,21 +53,64 @@ public class AgentController {
     private final JobRepository jobRepository;
     private final SystemConfigService systemConfigService;
     private final JwtUtils jwtUtils;
+    private final TaskRepository taskRepository;
+    private final TaskTargetSnapshotRepository taskTargetSnapshotRepository;
+    private final HostAclService hostAclService;
+    private final com.easyshell.server.service.AgentBootstrapService agentBootstrapService;
+    private final com.easyshell.server.service.AgentConfigService agentConfigService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.service.provision.RegistrationDetectionService registrationDetection;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.service.JobSendLedger jobSendLedger;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.service.AgentCredentialGate agentCredentialGate;
 
     @Value("${easyshell.agent.register-secret:}")
     private String registerSecret;
 
-    @Value("${easyshell.agent.trust-proxy-headers:false}")
-    private boolean trustProxyHeaders;
-
     @PostMapping("/register")
+    @Transactional
     public R<AgentRegisterVO> register(@Valid @RequestBody AgentRegisterRequest request,
+                                       @CurrentUser(required = false) ActiveUser currentUser,
                                        Authentication auth,
                                        HttpServletRequest httpRequest) {
+        if (Boolean.TRUE.equals(httpRequest.getAttribute(JwtAuthenticationFilter.ATTR_BOUND_AGENT_TOKEN))) {
+            throw new BusinessException(403, "Bound agent credentials cannot register");
+        }
+        // An invalid or expired bearer must not be exchanged via the bootstrap secret either.
+        String authorization = httpRequest.getHeader("Authorization");
+        if (authorization != null && authorization.startsWith("Bearer ")
+                && (auth == null || !auth.isAuthenticated()
+                    || auth instanceof org.springframework.security.authentication.AnonymousAuthenticationToken)) {
+            throw new BusinessException(401, "Invalid bearer credential");
+        }
         String principalAgentId = authenticatedAgentId(auth);
         boolean isAgentCredential = principalAgentId != null;
 
-        if (!isAgentCredential && !isAdministrator(auth) && !hasValidRegisterSecret(httpRequest)) {
+        RegistrationAuthority authority;
+        String bootstrapToken = httpRequest.getHeader(com.easyshell.server.service.AgentBootstrapService.REGISTRATION_TOKEN_HEADER);
+        if (isAgentCredential) {
+            // A valid persisted bearer is authoritative. If the Agent also presents a
+            // bootstrap file (reinstall/migration), consume the session so it cannot be
+            // replayed later, but never let a stale invalid file block a working bearer.
+            if (bootstrapToken != null && !bootstrapToken.isBlank()) {
+                try {
+                    agentBootstrapService.consumeForLegacyRegistration(bootstrapToken, request.getAgentId());
+                } catch (BusinessException staleBootstrap) {
+                    log.debug("Ignoring stale bootstrap credential for {}", request.getAgentId());
+                }
+            }
+            authority = RegistrationAuthority.legacyToken();
+        } else if (bootstrapToken != null && !bootstrapToken.isBlank()) {
+            // Consume the one-time token in the registration transaction: a failed
+            // registration must leave it usable, and a successful one must never be reusable.
+            agentBootstrapService.consumeForLegacyRegistration(bootstrapToken, request.getAgentId());
+            authority = RegistrationAuthority.bootstrap();
+        } else if (currentUser != null) {
+            authority = RegistrationAuthority.user(currentUser.id(), currentUser.username());
+        } else if (hasValidRegisterSecret(httpRequest)) {
+            authority = RegistrationAuthority.registerSecret();
+        } else {
             throw new BusinessException(401, "Agent credentials required");
         }
         if (isAgentCredential && !principalAgentId.equals(request.getAgentId())) {
@@ -69,10 +118,11 @@ public class AgentController {
         }
 
         String clientIp = extractClientIp(httpRequest);
-        Agent agent = agentService.register(request, clientIp);
-        String agentToken = jwtUtils.generateAgentToken(request.getAgentId());
+        AgentService.Registration registration = agentService.register(request, clientIp, authority);
+        registrationDetection.registered(request.getAgentId(), request.getInstallationProof());
+        String agentToken = jwtUtils.generateAgentToken(request.getAgentId(), registration.generation());
         log.info("Issued agent token for {}", request.getAgentId());
-        return R.ok(new AgentRegisterVO(agent, agentToken));
+        return R.ok(new AgentRegisterVO(registration.agent(), agentToken));
     }
 
     @PostMapping("/heartbeat")
@@ -83,14 +133,17 @@ public class AgentController {
         if (!agentId.equals(request.getAgentId())) {
             throw new BusinessException(403, "Agent token does not match agentId");
         }
-        agentService.heartbeat(request, extractClientIp(httpRequest));
+        var credential = com.easyshell.server.security.AgentCredentialContext.require(auth);
+        agentService.heartbeat(request, extractClientIp(httpRequest), credential);
         return R.ok();
     }
 
     @GetMapping("/jobs/pending/{agentId}")
     public R<List<Job>> getPendingJobs(@PathVariable String agentId, Authentication auth) {
         requireMatchingAgent(auth, agentId);
-        return R.ok(jobRepository.findByAgentIdAndStatus(agentId, 0));
+        // Polling has no connection-bound durable claim and cannot prove safe redelivery.
+        // Old clients must use the generation-fenced WebSocket send protocol.
+        throw new BusinessException(403, "Polling execution claims are disabled; use the authenticated WebSocket send protocol");
     }
 
     @PostMapping("/jobs/result")
@@ -107,35 +160,40 @@ public class AgentController {
         if (jobId == null || log == null) {
             throw new BusinessException(400, "jobId and log are required");
         }
-        Job job = jobRepository.findById(jobId)
-                .orElseThrow(() -> new BusinessException(404, "Job not found"));
-        requireMatchingAgent(auth, job.getAgentId());
-        taskService.appendJobLog(jobId, log, job.getAgentId());
+        String agentId = requireAgent(auth);
+        if (!jobSendLedger.logHttp(jobId, agentId, log,
+                safeLog -> taskService.appendJobLog(jobId, safeLog, agentId))) {
+            throw new BusinessException(403, "Job send evidence does not match authenticated installation");
+        }
         return R.ok();
     }
 
     @GetMapping("/config")
     public R<Map<String, String>> getAgentConfig(Authentication auth) {
         requireAgent(auth);
-        return R.ok(systemConfigService.getAgentConfig());
+        var credential = com.easyshell.server.security.AgentCredentialContext.require(auth);
+        return R.ok(agentCredentialGate.configSnapshot(credential));
+    }
+
+    /** Versioned configuration: canonical values, stable hash, advertised URL and mode. */
+    @GetMapping("/config/v2")
+    @Transactional
+    public R<com.easyshell.server.service.AgentConfigService.ConfigV2> getAgentConfigV2(Authentication auth) {
+        String agentId = requireAgent(auth);
+        var credential = com.easyshell.server.security.AgentCredentialContext.require(auth);
+        agentCredentialGate.lockCurrent(credential);
+        return R.ok(agentConfigService.configV2(agentId));
     }
 
     // ---------- helpers ----------
 
     private String authenticatedAgentId(Authentication auth) {
-        if (auth == null || !(auth.getPrincipal() instanceof String principal)) {
+        if (auth == null || !auth.isAuthenticated()
+                || !(auth.getPrincipal() instanceof String principal) || principal.isBlank()
+                || auth.getAuthorities().stream().noneMatch(a -> "ROLE_AGENT".equals(a.getAuthority()))) {
             return null;
         }
         return principal;
-    }
-
-    private boolean isAdministrator(Authentication auth) {
-        if (auth == null) {
-            return false;
-        }
-        return auth.getAuthorities().stream()
-                .anyMatch(a -> a.getAuthority().equals("ROLE_SUPER_ADMIN")
-                        || a.getAuthority().equals("ROLE_ADMIN"));
     }
 
     private boolean hasValidRegisterSecret(HttpServletRequest request) {
@@ -166,21 +224,8 @@ public class AgentController {
         }
     }
 
-    /**
-     * X-Forwarded-For is only honoured when the deployment explicitly trusts the proxy in
-     * front of the server; otherwise any client could forge the IP recorded in audit logs.
-     */
+    /** Tomcat RemoteIpValve has already applied trusted X-Forwarded-For headers. */
     private String extractClientIp(HttpServletRequest request) {
-        if (trustProxyHeaders) {
-            String[] headers = {"X-Forwarded-For", "X-Real-IP"};
-            for (String header : headers) {
-                String ip = request.getHeader(header);
-                if (ip != null && !ip.isEmpty() && !"unknown".equalsIgnoreCase(ip)) {
-                    int commaIdx = ip.indexOf(',');
-                    return commaIdx > 0 ? ip.substring(0, commaIdx).trim() : ip.trim();
-                }
-            }
-        }
         String remoteAddr = request.getRemoteAddr();
         if ("0:0:0:0:0:0:0:1".equals(remoteAddr)) {
             return "127.0.0.1";

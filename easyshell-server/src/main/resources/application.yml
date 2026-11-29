@@ -1,13 +1,21 @@
 server:
   port: ${SERVER_PORT:18080}
+  # Nginx overwrites X-Forwarded-For with the peer address; Tomcat only trusts it when the
+  # direct peer is in internal-proxies. Direct clients keep their socket address.
+  forward-headers-strategy: native
+  tomcat:
+    remoteip:
+      internal-proxies: ${EASYSHELL_TRUSTED_PROXIES:127\.0\.0\.1|::1|0:0:0:0:0:0:0:1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2[0-9]|3[0-1])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}}
+      remote-ip-header: x-forwarded-for
+      protocol-header: x-forwarded-proto
   servlet:
     context-path: /
 
 spring:
   servlet:
     multipart:
-      max-file-size: 500MB
-      max-request-size: 510MB
+      max-file-size: ${EASYSHELL_FILE_MAX_SIZE:500MB}
+      max-request-size: ${EASYSHELL_FILE_MAX_REQUEST_SIZE:510MB}
   mvc:
     async:
       request-timeout: -1
@@ -20,21 +28,44 @@ spring:
     username: ${MYSQL_USER:root}
     password: ${MYSQL_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:30}
+      keepalive-time: 30000
+      max-lifetime: 600000
+      connection-timeout: 15000
 
   jpa:
     hibernate:
-      ddl-auto: ${JPA_DDL_AUTO:update}
+      ddl-auto: ${JPA_DDL_AUTO:none}
     open-in-view: false
     properties:
       hibernate:
         dialect: org.hibernate.dialect.MySQLDialect
         format_sql: true
+        # Hibernate 的 create/drop/migrate 排除 workflow* 和指定的 Flyway JDBC 表；
+        # 其他仅由 JDBC 使用的 Flyway 表目前没有 Hibernate 实体映射。
+        hbm2ddl:
+          schema_filter_provider: com.easyshell.server.config.WorkflowSchemaFilterProvider
     show-sql: false
+
+  # SQL baseline reproduces released v1.1.2, then upgrades directly to final lite.
+  # No unpublished intermediate ACL/birth-marker migrations ship in this application.
+  flyway:
+    enabled: true
+    locations: classpath:db/finalmigration
+    # Existing released 1.1.2 databases skip its CREATE statements; empty databases run both SQL files.
+    baseline-version: 1.1.2
+    # 工作流运行、审批及审计数据须永久保留；回退须另行设计，不以删表代替。
+    baseline-on-migrate: true
+    # 启动即校验：已 applied 的迁移脚本被改动/校验和不一致直接 fail-fast
+    validate-on-migrate: true
 
   data:
     redis:
       host: ${REDIS_HOST:127.0.0.1}
       port: ${REDIS_PORT:6379}
+      username: ${REDIS_USERNAME:}
+      password: ${REDIS_PASSWORD:}
       database: 0
 
   ai:
@@ -78,24 +109,104 @@ logging:
     org.springframework.web: info
     org.hibernate.SQL: info
 
+# AI-34: durable questions and runs that wait for user input.
+ai:
+  question:
+    default-ttl: ${AI_QUESTION_DEFAULT_TTL:PT24H}
+
 easyshell:
-  version: ${EASYSHELL_VERSION:1.1.2}
+  version: ${EASYSHELL_VERSION:2.0.0}
   auth:
     # No defaults on purpose - see SecretValidator.
     jwt-secret: ${JWT_SECRET}
     jwt-expire: ${JWT_EXPIRE:86400000}
     refresh-expire: ${REFRESH_EXPIRE:604800000}
     agent-token-expire: ${AGENT_TOKEN_EXPIRE:2592000000}
+    login:
+      # Bounded login throttle (Caffeine, max 10k entries per layer).
+      account-window-ms: ${EASYSHELL_LOGIN_ACCOUNT_WINDOW_MS:300000}
+      account-max-failures: ${EASYSHELL_LOGIN_ACCOUNT_MAX_FAILURES:10}
+      account-lock-ms: ${EASYSHELL_LOGIN_ACCOUNT_LOCK_MS:60000}
+      source-window-ms: ${EASYSHELL_LOGIN_SOURCE_WINDOW_MS:300000}
+      source-max-failures: ${EASYSHELL_LOGIN_SOURCE_MAX_FAILURES:50}
+      source-lock-ms: ${EASYSHELL_LOGIN_SOURCE_LOCK_MS:300000}
+      bcrypt-concurrency: ${EASYSHELL_LOGIN_BCRYPT_CONCURRENCY:4}
+      bcrypt-wait-ms: ${EASYSHELL_LOGIN_BCRYPT_WAIT_MS:2000}
   security:
     encryption-key: ${ENCRYPTION_KEY}
+    report:
+      # PDFBox 2.0 embeds TrueType outlines only. The default is the documented Noto path;
+      # a CFF/OpenType collection fails with FONT_UNSUPPORTED instead of producing a fake PDF.
+      font: ${EASYSHELL_SECURITY_REPORT_FONT:/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc}
+    # Immutable report PDFs. In the container this must be a writable volume, not the rootfs.
+    report-dir: ${EASYSHELL_SECURITY_REPORT_DIR:/var/lib/easyshell/security-reports}
+  file:
+    transfer:
+      # One-file server-side relay for cross-host copy. Keep this on a dedicated volume
+      # with at least two times the largest allowed file.
+      temp-dir: ${EASYSHELL_TRANSFER_TEMP_DIR:}
+      max-concurrent: ${EASYSHELL_TRANSFER_MAX_CONCURRENT:1}
   agent:
     # Shared secret a brand new agent must present to obtain its first token.
     register-secret: ${AGENT_REGISTER_SECRET:}
-    # Only trust X-Forwarded-* when the server really sits behind a trusted proxy.
-    trust-proxy-headers: ${AGENT_TRUST_PROXY_HEADERS:false}
+    # Product decision: bound identity is allowed over plain HTTP with warnings. Set false
+    # to make the identity endpoints reject non-TLS requests again.
+    bound:
+      allow-insecure-http: ${EASYSHELL_AGENT_BOUND_ALLOW_INSECURE_HTTP:true}
+    # Unversioned legacy agent tokens are accepted only until this instant, and only while
+    # the host identity is still at generation 1. Remove this compatibility after 30 days.
+    legacy-token-cutoff: ${EASYSHELL_AGENT_LEGACY_TOKEN_CUTOFF:2026-11-20T00:00:00Z}
   websocket:
     # Comma separated list of browser origins allowed to open WebSockets. Empty = same-origin only.
     allowed-origins: ${WEBSOCKET_ALLOWED_ORIGINS:}
+  risk:
+    builtin:
+      # Optional deployment override. Comma-separated env values, e.g.
+      # RISK_BUILTIN_HIGH_COMMANDS="reboot,shutdown"
+      banned-commands: ${RISK_BUILTIN_BANNED_COMMANDS:}
+      high-commands: ${RISK_BUILTIN_HIGH_COMMANDS:}
+      low-commands: ${RISK_BUILTIN_LOW_COMMANDS:}
+      low-compound-commands: ${RISK_BUILTIN_LOW_COMPOUND_COMMANDS:}
+  ai:
+    attachments:
+      # Chat attachment transport ceiling. File-manager uploads use spring.servlet.multipart instead.
+      max-bytes: ${EASYSHELL_AI_ATTACHMENT_MAX_BYTES:20971520}
+      # Automatic parsing budgets; larger files are stored but their text is left unparsed.
+      parse-max-bytes: ${EASYSHELL_AI_ATTACHMENT_PARSE_MAX_BYTES:20971520}
+      text-max-bytes: ${EASYSHELL_AI_ATTACHMENT_TEXT_MAX_BYTES:2097152}
+      media-max-bytes: ${EASYSHELL_AI_ATTACHMENT_MEDIA_MAX_BYTES:20971520}
+      pdf-max-pages: ${EASYSHELL_AI_ATTACHMENT_PDF_MAX_PAGES:50}
+      pdf-render-max-pages: ${EASYSHELL_AI_ATTACHMENT_PDF_RENDER_MAX_PAGES:8}
+      pdf-render-max-page-pixels: ${EASYSHELL_AI_ATTACHMENT_PDF_RENDER_MAX_PAGE_PIXELS:4000000}
+      pdf-render-max-total-pixels: ${EASYSHELL_AI_ATTACHMENT_PDF_RENDER_MAX_TOTAL_PIXELS:16000000}
+      parse-concurrency: ${EASYSHELL_AI_ATTACHMENT_PARSE_CONCURRENCY:2}
+      parse-timeout-ms: ${EASYSHELL_AI_ATTACHMENT_PARSE_TIMEOUT_MS:30000}
+      # PDF parsing runs in a separate short-lived JVM with a bounded heap and a private
+      # per-job working directory. Java cannot disable networking in that child; keep
+      # outbound isolation at the container/OS layer. The child inherits no environment
+      # variables or application configuration.
+      worker-java: ${EASYSHELL_AI_ATTACHMENT_WORKER_JAVA:}
+      worker-heap: ${EASYSHELL_AI_ATTACHMENT_WORKER_HEAP:256m}
+      worker-directory: ${EASYSHELL_AI_ATTACHMENT_WORKER_DIRECTORY:}
+      worker-max-text-output-bytes: ${EASYSHELL_AI_ATTACHMENT_WORKER_MAX_TEXT_OUTPUT_BYTES:2097152}
+      worker-max-render-output-bytes: ${EASYSHELL_AI_ATTACHMENT_WORKER_MAX_RENDER_OUTPUT_BYTES:67108864}
+      worker-max-page-output-bytes: ${EASYSHELL_AI_ATTACHMENT_WORKER_MAX_PAGE_OUTPUT_BYTES:25165824}
+    provider-registry:
+      # Explicitly imports configured legacy five-provider slots once; tests disable this.
+      auto-migrate: ${PROVIDER_REGISTRY_AUTO_MIGRATE:true}
+  workflow:
+    # 启动时把五个工作流实体与 Flyway DDL 逐字段比对，不一致即 fail-fast（不建议关闭）
+    schema-check:
+      enabled: ${WORKFLOW_SCHEMA_CHECK_ENABLED:true}
+    # Explicit deployment backend. Disabled outside deployments that configure an isolated runtime.
+    code-worker:
+      enabled: ${CODE_WORKER_ENABLED:false}
+      backend: ${CODE_WORKER_BACKEND:lite}
+      endpoint: ${CODE_WORKER_ENDPOINT:}
+      api-key-file: ${CODE_WORKER_API_KEY_FILE:}
+      concurrency: ${CODE_WORKER_MAX_CONCURRENCY:2}
+      queue-capacity: ${CODE_WORKER_MAX_QUEUE:8}
+      request-timeout-ms: ${CODE_WORKER_REQUEST_TIMEOUT_MS:25000}
   provision:
-    server-url: ${PROVISION_SERVER_URL:http://127.0.0.1:18080}
+    server-url: ${PROVISION_SERVER_URL:}
     agent-binary-dir: ${AGENT_BINARY_DIR:/opt/easyshell/agent-binaries}

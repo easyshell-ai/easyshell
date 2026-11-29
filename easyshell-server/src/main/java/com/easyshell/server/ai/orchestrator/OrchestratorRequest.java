@@ -8,24 +8,46 @@ import java.util.List;
 
 @Data
 public class OrchestratorRequest {
+    private com.easyshell.server.ai.context.ChatExecutionMode executionMode = com.easyshell.server.ai.context.ChatExecutionMode.BUILD;
+    public OrchestratorRequest subscriptionCopy() {
+        OrchestratorRequest copy = new OrchestratorRequest();
+        org.springframework.beans.BeanUtils.copyProperties(this, copy, "run", "responseContent", "executionPlan", "targetAgentIds", "history", "resume");
+        copy.history = history == null ? null : new ArrayList<>(history);
+        copy.targetAgentIds = targetAgentIds == null ? null : new ArrayList<>(targetAgentIds);
+        copy.executionPlan = executionPlan == null ? null : executionPlan.copy();
+        return copy;
+    }
     private String sessionId;
+    /** Server-owned inherited scope. Never populated from user/model request fields. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private com.easyshell.server.ai.tool.scope.AiToolContext toolContext;
     private String userMessage;
     private Long userId;
     private String sourceIp;
+    private String agentKey;
     private String provider;
     private String model;
+    /** Optional reasoning/thinking effort override: low, medium, high (null/blank = provider default). */
+    private String reasoningEffort;
     private boolean enableTools = true;
     private List<String> targetAgentIds;
     private List<Message> history = new ArrayList<>();
+    /** Server-derived project knowledge snapshot for this submission; never model-supplied. */
+    private String knowledgeContext;
 
-    /** 最大迭代次数，由调用方从 AgenticConfigService 读取并设置 */
+    /** Legacy transport field, ignored by OrchestratorEngine. Remaining callers/config DTOs need cleanup. */
+    @Deprecated
     private int maxIterations;
     /** 最大连续错误次数，由调用方从 AgenticConfigService 读取并设置 */
     private int maxConsecutiveErrors;
-    /** 单次迭代最大工具调用次数 */
+    /** Legacy transport field, ignored by OrchestratorEngine. Remaining callers/config DTOs need cleanup. */
+    @Deprecated
     private int maxToolCalls;
 
     private String responseContent;
+    /** Internal subscription lifetime; never part of the HTTP contract. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private OrchestrationRun run;
 
     /** Pre-generated execution plan (set by planning phase) */
     private ExecutionPlan executionPlan;
@@ -33,4 +55,27 @@ public class OrchestratorRequest {
     private boolean planConfirmed = false;
     /** Skip planning phase — go directly to agentic loop */
     private boolean skipPlanning = false;
+    /** Server-only continuation state for a resumed main loop. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private ContinuationResume resume;
+    /** Server-derived facts needed if this loop has to suspend. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private com.easyshell.server.ai.adaptive.TaskType continuationTaskType;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String continuationFingerprint;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String continuationAuthorizationDigest;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String continuationRuntimeDigest;
+
+    public com.easyshell.server.ai.service.AiChatContinuationService.Fingerprint continuationFingerprintParts() {
+        return new com.easyshell.server.ai.service.AiChatContinuationService.Fingerprint(
+                continuationAuthorizationDigest, continuationRuntimeDigest, continuationFingerprint);
+    }
+    /** Set by PlanExecutor when a synchronous child stops for input. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private DelegationWait delegationWait;
+
+    public record DelegationWait(int stepIndex, String childSessionId, String childRunId,
+                                 String childContinuationId) { }
 }

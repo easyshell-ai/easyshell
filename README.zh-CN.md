@@ -124,7 +124,7 @@ AI 对话界面允许你下达高层级的运维目标。AI 会将其拆解为�
 
 > 内置安全机制：审批流程、审计追踪和操作限制。
 
-配置哪些操作在执行前需要审批。所有操作都会被记录以满足合规要求。基于角色的访问控制限制「谁可以做什么」，敏感命令可以被标记或完全禁止。
+配置哪些操作在执行前需要审批。所有操作都会被记录以满足合规要求。所有有效账号的业务能力相同；账号用于认证与审计，敏感命令仍可被标记或完全禁止。
 
 <p align="center">
   <img src="docs/images/security-controls.png" alt="安全控制 —— 审批流程与审计日志" width="90%" />
@@ -173,7 +173,7 @@ EasyShell 提供两个配套组件，把平台能力装进你的 AI 助手：
 }
 ```
 
-> 请替换为你自己的账号。采用零配置 Docker 部署时，初始管理员密码为随机生成，并只在服务端日志中打印一次（`docker logs easyshell-server | grep 'initial admin password'`）。
+> 请将示例凭据替换为浏览器初始化时创建的账号。Docker 部署保存私有初始化凭据，不创建默认账号，也不在日志中打印密码。
 
 不想手动改配置文件？自动安装器会识别 OpenCode、Cursor 或 Claude Desktop 并代为写入配置块 —— 由于文件包含密码，生成时会设置为 `0600` 权限：
 
@@ -253,6 +253,187 @@ npx mdskills install easyshell
 
 如果这正是你的场景，欢迎到 [issue #6](https://github.com/easyshell-ai/easyshell/issues/6)（「mcp 和skill模块是怎么玩的呢？」）补充讨论，或提交功能建议。
 
+### 9. 工作流引擎
+
+> 把运维手册拖到画布上。让节点之间传值。在任何有破坏性的步骤前放一道人工闸门。
+
+工作流引擎把一串运维步骤变成**可视化、带版本、可审计**的工作流。它不是「又一个脚本执行器」：
+画布上的每个节点只做一件事，输入从上游来、输出给下游用；开始节点声明这次运行需要什么参数，
+结束节点声明这次运行最终产出什么。运行时走的是和脚本下发完全相同的派发、风险门禁、审计与
+日志链路。
+
+<p align="center">
+  <img src="docs/images/workflow-canvas.png" alt="工作流画布：开始、脚本、条件、审批、通知、结束节点" width="90%" />
+</p>
+
+#### 一条工作流长什么样
+
+```
+开始 ──> 采集磁盘用量 ──> 整理结果 ──> 超过阈值？ ──IF──> 发送告警 ──> 结束
+                                          └────────ELSE──────────────┘
+```
+
+- **开始**：声明入参（名称、类型、是否必填、默认值、说明）。触发弹窗按这些声明自动生成表单。
+- **脚本执行**：在指定 agent / 集群 / 标签上运行脚本，落到真实 Task。
+- **数据映射**：把上游输出整理成命名变量，避免下游到处写长路径。
+- **条件分支**：一个表达式，两个真实出口 `IF` / `ELSE`；只走命中的那一条。
+- **AI 分析**：把上游输出交给平台已配置的模型做结论分析（**只分析，不执行命令**）。
+- **人工审批**：挂起运行，等待有效账号批准/拒绝；`script-exec` 的最终确认必须由当前执行账号完成，是高危脚本的唯一合法放行通道。
+- **通知**：推送到已配置的机器人渠道；推送失败会如实记录，不会谎报已送达。
+- **等待**：按秒等待，取消不会被 sleep 卡住。
+- **结束**：声明本次运行的最终输出字段，运行详情直接展示这份结果。
+
+#### 十二类节点
+
+| 节点 | 作用 | 输出（下游可引用） |
+|------|------|------------------|
+| `start` | 声明运行入参，工作流唯一入口 | 每个入参：`nodes.start.output.<name>` |
+| `script-exec` | 在目标主机执行脚本，落到真实 Task | 脚本 stdout（文本或 JSON），整体引用 |
+| `transform` | 数据映射 / 重命名 / 拼接 | `nodes.<key>.output.<name>` |
+| `condition` | 表达式求值，IF / ELSE 双分支 | `nodes.<key>.output.result`（boolean） |
+| `ai-analyze` | 读上游输出做运维语义分析 | `.text` / `.json` / `.structured` / `.truncated` |
+| `llm` | 通用大模型：提示词 → 文本或结构化 JSON | `.text` / `.json` / `.structured` / `.model` |
+| `classifier` | 问题分类器：按模型分类结果路由 | `.class` / `.reason` / `.raw` |
+| `code` | JS / Python 数据变换（隔离沙箱） | 代码返回的 JSON 值 |
+| `approval` | 挂起运行等待人工审批 | `.decision` / `.comment` / `.decidedBy` |
+| `notify` | 推送消息到机器人渠道 | `.delivered` / `.failed` / `.skipped` |
+| `wait` | 等待指定秒数 | `.waitedMs` |
+| `end` | 声明工作流最终输出 | 运行详情的 `output` |
+
+`approval` 还有一个 `mode: "human-confirm"` 配置变体——更轻的「仅确认」闸门，复用同一张审批行、
+同一套挂起/恢复状态机，而不是另造第二套机制。
+
+#### 节点之间如何传参（这次的重点）
+
+编辑器里不需要背路径。所有模板、参数、映射、条件字段右侧都有**变量选择器**，按「工作流入参 /
+上游节点 / 输出别名」分组，只列出当前节点真正能读到的祖先变量。选中即插入：
+
+<p align="center">
+  <img src="docs/images/workflow-inspector.png" alt="节点检查器的「数据」页：按上游节点分组列出可用变量，点击即插入" width="90%" />
+</p>
+
+- **模板字段**（脚本参数、通知模板、审批详情、数据映射、AI 输入、结束输出）用 `${路径}`：
+  ```text
+  磁盘 ${nodes.probe.output.mount} 使用率 ${nodes.probe.output.usage}%
+  ```
+- **表达式字段**（条件、边条件）用裸路径：
+  ```text
+  nodes.metrics.output.usage > run.input.threshold
+  ```
+- **脚本正文**仍用脚本库约定的 `{{NAME}}` 槽位，取值来自 parameters（值本身可以是 `${路径}`）。
+  例：脚本写 `systemctl restart {{SERVICE}}`，参数 `SERVICE = ${run.input.service_name}`。
+
+路径规则：
+
+| 来源 | 写法 |
+|---|---|
+| 运行入参 | `run.input.<name>` |
+| 开始节点输出 | `nodes.<startKey>.output.<name>` |
+| 上游节点输出 | `nodes.<key>.output` / `nodes.<key>.output.<field>` |
+| 输出别名 | `<outputVar>` / `<outputVar>.<field>`（与 `nodes.<key>.output` 等价） |
+
+值只对该节点的**拓扑后继**可见；引用非祖先节点会在发布期报
+`EXPRESSION_REFERENCE_NOT_ANCESTOR`，运行期也读不到。单值上限 8192 UTF-8 字节；超出则存头尾
+preview 并带 `truncated` 与 warning。没有 secret 注入通道：凭据请留在主机自己的凭据管理里。
+
+
+开始节点不是一堆原始 JSON：它用字段编辑器声明 `label`（显示名）、`name`（变量 key）、
+`type`（string / number / boolean / json）、是否必填、默认值、说明；string 字段还可以维护
+`options`，触发弹窗会把它渲染成下拉选择，而不是让用户手输。条件节点也提供
+「变量 + 运算符 + 值」的结构化构建器，复杂表达式再切到高级手写模式。
+
+#### 条件分支：IF / ELSE 是真实的门控
+
+条件节点只有一个表达式，节点求值得到 `true` / `false`，两个出口分别接 `IF` 和 `ELSE`。
+运行时引擎按上游节点的 `result` 决定哪条边走，另一条不通行；上游输出缺失时两条都不走
+（fail-closed），绝不会「条件没求出来就默认放行」。边上的 `IF` / `ELSE` 标签在浅色与深色主题下
+都可读，条件原文在节点配置里编辑。
+
+#### AI 节点：文本、结构化 JSON 与分类路由
+
+- `ai-analyze`：读上游运维输出，产出分析结论；支持 `text` 与结构化 `json` 两种输出模式。
+- `llm`：通用大模型节点，可选 provider / model、系统提示词、用户提示词、温度；支持
+  `text` 与结构化 `json`，JSON Schema 作为提示约束，解析失败会自动重试一次修复。
+- `classifier`：Dify 风格问题分类器，配置 1–10 个 class（名称 + 描述），模型返回
+  `{"class":"...","reason":"..."}`；每个 class 在画布上有一个真实出边把手，另有 `default`
+  兜底。模型返回未知 class 时节点直接失败，绝不静默路由。
+
+三类节点都复用平台「系统设置 → AI」的模型配置，不新建 AI 通道；输入/输出都过敏感信息脱敏。
+它们**只产出文本/JSON/分类结果，不具备执行能力**：即使输出里写了 `rm -rf`，也不会获得派发授权。
+要让 AI 的结论变成操作，必须由人写成脚本，并经过 `approval` 节点与风险门禁；LLM/AI 输出也
+禁止直接作为脚本的 `raw` 参数。
+
+<p align="center">
+  <img src="docs/images/workflow-llm-structured.png" alt="LLM 节点的结构化 JSON 输出配置：输出模式、JSON Schema、温度" width="90%" />
+</p>
+
+明确不做：AI Agent 自主调工具、AI 生成脚本直接执行。`CommandRiskEngine` 是模式匹配，语义
+层面的提示注入不能靠它单独兜底。
+
+#### 代码节点：数据变换沙箱，不是主机执行器
+
+`code` 节点支持 JavaScript / Python，用来做字段提取、格式转换、拼接等数据变换：
+
+```javascript
+function main(input) {
+  return { total: Number(input.a) + Number(input.b) };
+}
+```
+
+```python
+def main(input):
+    return {"total": float(input["a"]) + float(input["b"])}
+```
+
+- 输入通过 `inputs` 映射声明，值可以是上游变量；代码在 **GraalVM Polyglot 沙箱**中执行：
+  无宿主对象、无文件/网络/环境变量/进程/线程访问，超时强制关闭上下文。
+- 返回值必须是 JSON 可序列化类型，写入 `nodes.<key>.output`。
+- 它不操作服务器。要在主机上执行命令，仍然使用 `script-exec` + agent。
+
+#### 失败策略
+
+每条边（以及整个 definition）可选择上游失败时下游节点怎么办：
+
+| 策略 | 效果 |
+|------|------|
+| `abort` | 本节点及全部未开始节点被取消，run 终态 `failed` |
+| `skip`（默认） | 本节点标记 `skipped`，其下游再按各自策略判断 |
+| `partial` | 上游失败也执行本节点，失败的上游 output 视为不存在 |
+
+多条入边策略不一致时**取最严格**（`abort > skip > partial`）。无法识别的策略一律按 `abort`
+处理 —— 失败方向是闭合的，永远不会是放开的。
+
+#### 编辑器
+
+- 左侧节点库按「入口 / 执行 / 流程 / 人工」分组，带一句话说明与搜索。
+- 中间画布自适应高度；节点卡片直接显示类型、输入输出摘要、输出变量与运行状态。
+- 右侧检查器分「配置 / 数据 / 说明」三页：配置字段、当前节点能读到的上游变量、节点用途与示例。
+- 顶栏「帮助」有 4 步入门、变量语法、节点速查与完整示例；「模板」提供磁盘巡检、服务重启审批、
+  批量健康检查三个可直接改的起点。
+- 画布完整支持框选、对齐吸附、撤销/重做、小地图、自动布局、复制/粘贴、快捷键；连线在客户端
+  先校验（不自连、不重复、不成环、开始不能有入边、结束不能有出边），服务端仍是权威。
+
+#### 运行监控与审计
+
+运行详情页是一张按实际发生情况着色的只读画布，旁边是节点表格。点节点可查看输入、输出、错误、
+attempt、关联 Task，并对该节点做一次**试运行**（不重跑整条工作流）。结束节点声明的输出直接
+显示在「运行输出」里。
+
+每次运行都记录到足以还原「发生了什么、为什么」：不可变的定义版本及其 SHA-256、完整入参快照、
+每节点的输入与输出及指纹、attempt 序号、Task id、派发时的 agent 版本、以及 run 启动时生效的
+风险规则快照。五类高危事件（发布、批准、拒绝、触发、取消）同步写审计，审计写失败即使业务失败。
+
+#### 当前边界
+
+2.1 交付的是「开始/结束契约 + 十二类节点 + 变量选择器 + IF/ELSE 真实门控 + LLM/结构化输出 +
+问题分类器 + JS/Python 数据沙箱 + 运行试运行」。
+以下仍**未实现**，规划前请先看：cron / webhook 触发器、HTTP 请求节点、并行 fan-out/fan-in、
+子工作流、循环、artifact 存储、secret 注入、dry-run / replay、跨实例调度。单节点试运行已在运行
+详情页接入，但它只适用于已经存在的 run。
+
+完整上手流程见[《Workflow 从 0 到 1》](https://docs.easyshell.ai/guides/workflow/)，缺失的功能
+欢迎提交建议。
+
 ---
 
 ## 快速开始
@@ -269,20 +450,30 @@ docker compose up -d
 `scripts/deploy.sh` 是可选封装，额外等待健康检查通过并打印登录信息：
 
 ```bash
-./scripts/deploy.sh            # docker compose up -d + 等待就绪 + 显示登录方式
-./scripts/deploy.sh --build    # 用当前源码构建镜像后启动（而非拉取预构建镜像）
-./scripts/deploy.sh --down     # 停止全部组件（保留数据卷）
+./install.sh            # docker compose up -d + 等待就绪 + 显示登录方式
+./install.sh --build    # 用当前源码构建镜像后启动（而非拉取预构建镜像）
+./install.sh uninstall     # 停止全部组件（保留数据卷）
 ```
 
 默认路径无需本地构建 —— 预构建镜像将自动从 [Docker Hub](https://hub.docker.com/u/laolupaojiao) 拉取；
 如需运行当前源码（包含尚未发布的安全修复），请使用 `--build`。
 
-访问 `http://localhost:18880` → 使用 `easyshell` 登录。初始密码在首次启动时随机生成，并在服务端日志中打印一次
-（`docker logs easyshell-server | grep 'initial admin password'`），登录后请立即修改；也可在 `.env` 中设置
-`EASYSHELL_ADMIN_PASSWORD` 自行指定。
+新部署访问 `http://localhost:18880/setup`，输入部署初始化凭据，自选用户名和密码创建首账号，再正常登录。
+`init-secrets` 将凭据生成并持久化到私有 secrets 卷的 `/secrets/setup_token`（权限 `0600`），通过私有
+`server.env` 传入应用，不写入日志或普通系统配置。关闭录屏、共享屏幕和终端记录，仅在可信私密终端人工查看：
 
-部署到其他机器上的 agent 需要一个可达的服务器地址：在 `.env` 中设置 `PROVISION_SERVER_URL`，
-或在 UI 的「系统管理 → 系统配置」中设置 `server.external-url`。
+```bash
+docker compose exec -T easyshell-server cat /secrets/setup_token | LESSHISTFILE=/dev/null LESSSECURE=1 less -S
+```
+
+不要重定向、截图、上传或粘贴到共享日志及聊天。可在受保护的 `.env`（`chmod 600 .env`）中设置
+`EASYSHELL_SETUP_TOKEN`；原生部署须设置该环境变量或 `easyshell.setup.token`，未配置时禁止初始化并提示。
+升级保留数据库及 secrets 卷：原账号保留，初始化保持关闭，不自动重建默认账号；所有账号禁用时需要显式运维恢复。
+这些变更需使用当前分支构建的镜像。
+
+部署到其他机器上的 agent 需要一个可达的 Web 地址（Nginx 端口，默认 18880）：在 `.env` 中设置
+`PROVISION_SERVER_URL`，或在 UI 的「系统管理 → 系统配置」中设置 `server.external-url`。
+后端 18080 默认只绑定回环地址，Agent 不应直连。
 
 > **想使用 GHCR？** 在 `.env` 中设置：
 > ```
@@ -302,7 +493,7 @@ docker compose up -d
 | 类别 | 功能特性 |
 |----------|----------|
 | **AI 智能** | AI 脚本助手（生成 / 修改 / 差异比对 / 摘要）、AI 任务编排（多步计划、并行执行、深度分析）、AI 定时巡检（Cron 定时、AI 输出分析、智能告警决策、多频道机器人推送）、AI 对话、巡检报告、操作审批 |
-| **运维操作** | 脚本库、批量执行、实时流式日志、集成文件管理器的 Web SSH 终端 |
+| **运维操作** | 脚本库、批量执行、实时流式日志、集成文件管理器的 Web SSH 终端、**工作流引擎**（可视化 DAG 画布、节点传参、失败策略、人工审批、运行监控） |
 | **基础设施** | 主机管理、实时监控、集群分组、Agent 自动部署 |
 | **系统管理** | 用户管理、系统配置、AI 模型设置（OpenAI / Gemini / Copilot / 自定义）、风险控制 |
 | **平台特性** | 国际化（中/英）、深色/浅色主题、响应式设计、审计日志 |

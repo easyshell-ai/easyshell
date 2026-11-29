@@ -1,0 +1,220 @@
+package com.easyshell.server.ai.service;
+
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.entity.SystemConfig;
+import com.easyshell.server.repository.SystemConfigRepository;
+import com.easyshell.server.util.CryptoUtils;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.net.URI;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+@DisplayName("Provider connection resolution")
+class ProviderConnectionServiceTest {
+    @Mock private ProviderConnectionRepository repository;
+    @Mock private ProviderModelDiscoveryService discovery;
+    @Mock private SystemConfigRepository systemConfigRepository;
+    @Mock private CryptoUtils cryptoUtils;
+    @Mock private ModelOutboundPolicy modelOutboundPolicy;
+    @Mock private org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    private ProviderConnectionService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new ProviderConnectionService(repository, discovery, systemConfigRepository,
+                cryptoUtils, new ObjectMapper(), modelOutboundPolicy);
+        service.setJdbc(jdbc);
+    }
+
+    @Test
+    void connectionRuntimeUsesItsOwnKeyUrlRevisionAndModelParameters() {
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 2, true)));
+        when(cryptoUtils.decrypt("cipher-a")).thenReturn("key-a");
+        when(repository.findModel("conn_a", "model-a")).thenReturn(Optional.of(model(1, "conn_a", "model-a", 8000,
+                "{\"temperature\":0.2,\"topP\":0.8,\"maxTokens\":123}")));
+
+        var runtime = service.resolveRuntime("conn_a", "model-a");
+
+        assertThat(runtime).isNotNull();
+        assertThat(runtime.connectionId()).isEqualTo("conn_a");
+        assertThat(runtime.baseUrl()).isEqualTo("https://a.example/v1");
+        assertThat(runtime.apiKey()).isEqualTo("key-a");
+        assertThat(runtime.revision()).isEqualTo(2);
+        assertThat(runtime.modelId()).isEqualTo("model-a");
+        assertThat(runtime.temperature()).isEqualTo(0.2);
+        assertThat(runtime.topP()).isEqualTo(0.8);
+        assertThat(runtime.maxTokens()).isEqualTo(123);
+        assertThat(runtime.contextWindow()).isEqualTo(8000);
+    }
+
+    @Test
+    void twoSameProtocolConnectionsNeverShareIdentityOrCredentials() {
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
+        when(repository.findConnection("conn_b")).thenReturn(Optional.of(connection("conn_b", "B", 1, true)));
+        when(cryptoUtils.decrypt("cipher-a")).thenReturn("key-a");
+        when(cryptoUtils.decrypt("cipher-b")).thenReturn("key-b");
+        when(repository.findModel("conn_a", "same-model")).thenReturn(Optional.of(model(1, "conn_a", "same-model", null, null)));
+        when(repository.findModel("conn_b", "same-model")).thenReturn(Optional.of(model(2, "conn_b", "same-model", null, null)));
+
+        var a = service.resolveRuntime("conn_a", "same-model");
+        var b = service.resolveRuntime("conn_b", "same-model");
+
+        assertThat(a.connectionId()).isEqualTo("conn_a");
+        assertThat(a.apiKey()).isEqualTo("key-a");
+        assertThat(b.connectionId()).isEqualTo("conn_b");
+        assertThat(b.apiKey()).isEqualTo("key-b");
+        assertThat(a.baseUrl()).isNotEqualTo(b.baseUrl());
+    }
+
+    @Test
+    void defaultRefAppliesOnlyToInheritanceAndLegacyProvidersStayLegacy() {
+        when(systemConfigRepository.findByConfigKey("ai.model-defaults.chat"))
+                .thenReturn(Optional.of(config("ai.model-defaults.chat", "conn_a|model-a")));
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
+        when(repository.findModel("conn_a", "model-a")).thenReturn(Optional.of(model(1, "conn_a", "model-a", null, null)));
+        when(cryptoUtils.decrypt(anyString())).thenReturn("key-a");
+
+        assertThat(service.resolveRuntime(null, null).connectionId()).isEqualTo("conn_a");
+        assertThat(service.resolveRuntime("default", null).connectionId()).isEqualTo("conn_a");
+        assertThat(service.resolveRuntime("openai", "gpt-4o")).isNull();
+    }
+
+    @Test
+    void disabledConnectionAndUnknownReferenceFailClosed() {
+        when(repository.findConnection("conn_off")).thenReturn(Optional.of(connection("conn_off", "Off", 1, false)));
+        assertThatThrownBy(() -> service.resolveRuntime("conn_off", "m")).hasMessageContaining("禁用");
+        assertThatThrownBy(() -> service.requireProviderReference("conn_missing", "m"))
+                .hasMessageContaining("不存在");
+        assertThatThrownBy(() -> service.resolveRuntime("random", "m")).hasMessageContaining("不支持");
+    }
+
+    @Test
+    void requireProviderReferenceAcceptsLegacyAndKnownConnectionModel() {
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
+        when(repository.findModel("conn_a", "model-a")).thenReturn(Optional.of(model(1, "conn_a", "model-a", null, null)));
+        service.requireProviderReference("openai", "gpt-4o");
+        service.requireProviderReference("conn_a", "model-a");
+        assertThatThrownBy(() -> service.requireProviderReference("conn_a", "other"))
+                .hasMessageContaining("目录");
+    }
+
+    @Test
+    void workflowReferenceDoesNotMatchAnIdAsASubstring() {
+        when(systemConfigRepository.findByConfigKey(anyString())).thenReturn(Optional.empty());
+        when(systemConfigRepository.findAll()).thenReturn(List.of());
+        when(repository.findConnection("12")).thenReturn(Optional.of(connection("12", "A", 1, true)));
+        when(jdbc.queryForList("SELECT definition_json FROM workflow_version", String.class))
+                .thenReturn(List.of("{\"nodes\":[{\"config\":{\"provider\":\"123\"}}]}"));
+        when(repository.archiveConnection("12", 1)).thenReturn(1);
+
+        service.archive("12", 1);
+
+        verify(repository).archiveConnection("12", 1);
+    }
+
+    @Test
+    void workflowReferenceMatchesExactIdAndBlocksArchive() {
+        when(systemConfigRepository.findByConfigKey(anyString())).thenReturn(Optional.empty());
+        when(systemConfigRepository.findAll()).thenReturn(List.of());
+        when(repository.findConnection("12")).thenReturn(Optional.of(connection("12", "A", 1, true)));
+        when(jdbc.queryForList("SELECT definition_json FROM workflow_version", String.class))
+                .thenReturn(List.of("{\"nodes\":[{\"config\":{\"provider\":\"12\"}}]}"));
+
+        assertThatThrownBy(() -> service.archive("12", 1))
+                .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getCode()).isEqualTo(409));
+        verify(repository, org.mockito.Mockito.never())
+                .archiveConnection(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    @Test
+    void privateModelEndpointIsRejectedBeforeDiscovery() {
+        doThrow(new BusinessException(400, "blocked by model outbound policy"))
+                .when(modelOutboundPolicy).assertAllowed(any(URI.class));
+
+        assertThatThrownBy(() -> service.preview("OLLAMA", "http://127.0.0.1:11434", ""))
+                .hasMessageContaining("blocked by model outbound policy");
+        verifyNoInteractions(discovery);
+    }
+
+    @Test
+    void startupMigrationRunsOnlyOnce() {
+        when(systemConfigRepository.findByConfigKey(ProviderConnectionService.MIGRATION_MARKER))
+                .thenReturn(Optional.of(config(ProviderConnectionService.MIGRATION_MARKER, "1")));
+        assertThat(service.migrateLegacyOnce(null)).isEmpty();
+        verifyNoInteractions(repository);
+    }
+
+    @Test
+    void importLegacyCopiesConfiguredProviderAsStableConnection() {
+        when(repository.findConnection("conn_legacy_openai"))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(connection("conn_legacy_openai", "OpenAI", 1, true)));
+        when(repository.findConnection(org.mockito.ArgumentMatchers.argThat(id -> !"conn_legacy_openai".equals(id))))
+                .thenReturn(Optional.empty());
+        when(repository.findModel(anyString(), anyString())).thenReturn(Optional.empty());
+        when(systemConfigRepository.findByConfigKey(anyString())).thenAnswer(invocation -> {
+            String key = invocation.getArgument(0);
+            return Optional.ofNullable(switch (key) {
+                case "ai.openai.api-key" -> config(key, "cipher-openai");
+                case "ai.openai.model" -> config(key, "legacy-model");
+                case "ai.openai.base-url" -> config(key, "https://legacy.example/v1");
+                case "ai.openai.temperature" -> config(key, "0.4");
+                case "ai.default.provider" -> config(key, "openai");
+                case "ai.model-defaults.chat", "ai.model-defaults.embedding" -> null;
+                default -> null;
+            });
+        });
+        when(systemConfigRepository.save(org.mockito.ArgumentMatchers.any())).thenAnswer(i -> i.getArgument(0));
+
+        service.importLegacy(9L);
+
+        verify(repository).insertConnection(org.mockito.ArgumentMatchers.eq("conn_legacy_openai"),
+                org.mockito.ArgumentMatchers.contains("OpenAI"), org.mockito.ArgumentMatchers.eq("openai"),
+                org.mockito.ArgumentMatchers.eq("OPENAI_CHAT_COMPATIBLE"), org.mockito.ArgumentMatchers.eq("API_KEY"),
+                org.mockito.ArgumentMatchers.eq("https://legacy.example/v1"),
+                org.mockito.ArgumentMatchers.eq("cipher-openai"), org.mockito.ArgumentMatchers.eq(9L));
+        verify(repository).addModel(org.mockito.ArgumentMatchers.eq("conn_legacy_openai"),
+                org.mockito.ArgumentMatchers.eq("legacy-model"), org.mockito.ArgumentMatchers.eq("legacy-model"),
+                org.mockito.ArgumentMatchers.eq("MANUAL"), org.mockito.ArgumentMatchers.eq(true),
+                org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.contains("0.4"));
+    }
+
+    private ProviderConnectionRepository.ConnectionRow connection(String id, String name, long revision, boolean enabled) {
+        return new ProviderConnectionRepository.ConnectionRow(id, name, null, "OPENAI_CHAT_COMPATIBLE", "API_KEY",
+                "https://" + name.toLowerCase() + ".example/v1", "cipher-" + name.toLowerCase(), enabled, null,
+                revision, "SUCCESS", null, Instant.now(), 9L, Instant.now(), Instant.now());
+    }
+
+    private ProviderConnectionRepository.ModelRow model(long id, String connectionId, String modelId,
+                                                         Integer context, String params) {
+        return new ProviderConnectionRepository.ModelRow(id, connectionId, modelId, modelId, "PROVIDER",
+                true, false, null, context, null, params, Instant.now(), Instant.now());
+    }
+
+    private SystemConfig config(String key, String value) {
+        SystemConfig config = new SystemConfig();
+        config.setConfigKey(key);
+        config.setConfigValue(value);
+        return config;
+    }
+}

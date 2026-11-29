@@ -56,6 +56,18 @@ class AgenticConfigServiceTest {
         }
     }
 
+    @Test
+    void cachesRawValueForFiveSecondsAndInvalidateRefreshesIt() {
+        when(repository.findByConfigKey("k"))
+                .thenReturn(Optional.of(configWith("k", "first")))
+                .thenReturn(Optional.of(configWith("k", "second")));
+        assertThat(service.get("k", "x")).isEqualTo("first");
+        assertThat(service.get("k", "x")).isEqualTo("first");
+        service.invalidate("k");
+        assertThat(service.get("k", "x")).isEqualTo("second");
+        org.mockito.Mockito.verify(repository, org.mockito.Mockito.times(2)).findByConfigKey("k");
+    }
+
     @Nested
     @DisplayName("getInt")
     class GetInt {
@@ -113,6 +125,7 @@ class AgenticConfigServiceTest {
         void trueValues() {
             for (String val : List.of("true", "1", "yes", "on", "TRUE", "Yes", "ON")) {
                 when(repository.findByConfigKey("k")).thenReturn(Optional.of(configWith("k", val)));
+                service.invalidate("k");
                 assertThat(service.getBoolean("k", false))
                         .as("Should be true for '%s'", val)
                         .isTrue();
@@ -123,6 +136,7 @@ class AgenticConfigServiceTest {
         void falseValues() {
             for (String val : List.of("false", "0", "no", "off", "random")) {
                 when(repository.findByConfigKey("k")).thenReturn(Optional.of(configWith("k", val)));
+                service.invalidate("k");
                 assertThat(service.getBoolean("k", true))
                         .as("Should be false for '%s'", val)
                         .isFalse();

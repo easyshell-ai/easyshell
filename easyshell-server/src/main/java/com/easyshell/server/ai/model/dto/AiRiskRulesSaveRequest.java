@@ -9,4 +9,5 @@ public class AiRiskRulesSaveRequest {
     private List<String> bannedCommands;
     private List<String> highCommands;
     private List<String> lowCommands;
+    private List<String> lowCompoundCommands;
 }

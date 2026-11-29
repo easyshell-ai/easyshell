@@ -28,7 +28,7 @@ class DagExecutorTest {
     @BeforeEach
     void setUp() {
         when(configService.getInt(eq("ai.dag.max-concurrent-steps"), anyInt())).thenReturn(2);
-        dagExecutor = new DagExecutor(null, null, null, null, null, configService, null);
+        dagExecutor = new DagExecutor(null, null, null, configService, null);
     }
 
     private ExecutionPlan.PlanStep step(int index, List<Integer> dependsOn) {

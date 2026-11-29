@@ -1,0 +1,8 @@
+# Trivy exceptions. Every entry must name the CVE, the reason it is accepted, and an
+# expiry date. The weekly security.yml schedule re-evaluates the ignore file, so an expired
+# exception becomes visible again as soon as the entry is removed.
+#
+# Format:
+# CVE-YYYY-NNNNN  # reason; expires YYYY-MM-DD
+#
+# No exceptions are currently accepted.

@@ -46,8 +46,20 @@ export function getHostInventory(agentId: string): Promise<ApiResponse<HostSoftw
 }
 
 
-export function deleteHost(agentId: string): Promise<ApiResponse<void>> {
-  return request.delete(`/v1/host/${agentId}`);
+export interface HostRecoveryResult {
+  agentId: string;
+  generation: number;
+  enrollmentToken: string;
+  expiresAt: string;
+}
+
+/** Rotates an offline host's bound key and returns a one-time reinstall token. */
+export function recoverHostIdentity(agentId: string): Promise<ApiResponse<HostRecoveryResult>> {
+  return request.post(`/v1/hosts/${agentId}/identity/recovery`, { confirm: true });
+}
+
+export function deleteHost(agentId: string, force = false): Promise<ApiResponse<void>> {
+  return request.delete(`/v1/host/${agentId}`, force ? { params: { force: true } } : undefined);
 }
 
 export function deleteCredential(id: number): Promise<ApiResponse<void>> {

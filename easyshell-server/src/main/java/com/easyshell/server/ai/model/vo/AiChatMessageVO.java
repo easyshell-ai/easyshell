@@ -5,6 +5,8 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 @Data
 @Builder
 @NoArgsConstructor
@@ -16,5 +18,26 @@ public class AiChatMessageVO {
     private String content;
     private String toolName;
     private String processData;
+    /** Ordered text/tool presentation for a completed assistant turn. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private java.util.List<AiChatSegmentVO> segments;
     private String createdAt;
+    @Builder.Default
+    private java.util.List<com.easyshell.server.ai.attachment.AttachmentService.Metadata> attachments = java.util.List.of();
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String serverToolResultsJson;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String serverTargetRefsJson;
+
+    @com.fasterxml.jackson.annotation.JsonProperty(value = "refs", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+    public java.util.List<ChatTargetRef> getRefs() {
+        return ChatTargetRef.readServerColumn(serverTargetRefsJson);
+    }
+
+    @com.fasterxml.jackson.annotation.JsonProperty(value = "toolResults", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+    public java.util.List<com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult> getToolResults() {
+        return com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult.readServerColumn(serverToolResultsJson);
+    }
 }

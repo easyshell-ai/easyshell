@@ -1,12 +1,14 @@
 import { useState } from 'react';
-import { Form, Input, Button, Typography, message, theme } from 'antd';
-import { UserOutlined, LockOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { Form, Input, Button, message, theme } from 'antd';
+import { UserOutlined, LockOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useResponsive } from '../../hooks/useResponsive';
 import { login } from '../../api/auth';
-import { setToken } from '../../api/request';
+import { getSessionEpoch, setToken } from '../../api/request';
 import type { LoginRequest } from '../../types';
+import { AuthBrand, AuthPreferences } from '../../components/common/AuthPreferences';
+import './auth.css';
 
 const Login: React.FC = () => {
   const navigate = useNavigate();
@@ -16,9 +18,11 @@ const Login: React.FC = () => {
   const { isMobile } = useResponsive();
 
   const onFinish = async (values: LoginRequest) => {
+    const epoch = getSessionEpoch();
     setLoading(true);
     try {
       const res = await login(values);
+      if (epoch !== getSessionEpoch()) return;
       if (res.code === 200 && res.data) {
         // Access token only: kept in sessionStorage so it dies with the tab, and the
         // refresh token is never persisted in the browser (see api/request.ts).
@@ -29,6 +33,7 @@ const Login: React.FC = () => {
         message.error(res.message || t('login.failed'));
       }
     } catch (error) {
+      if (epoch !== getSessionEpoch()) return;
       // The API now answers with a real 401/403/429, so surface the reason instead of a
       // generic "check your input" message.
       const status = (error as { response?: { status?: number; data?: { message?: string } } })?.response;
@@ -45,53 +50,10 @@ const Login: React.FC = () => {
   };
 
   return (
-    <div style={{
-      minHeight: '100vh',
-      display: 'flex',
-      justifyContent: 'center',
-      alignItems: 'center',
-      background: token.colorBgLayout,
-      padding: isMobile ? 16 : 24,
-    }}>
-      {/* Login card */}
-      <div style={{
-        width: '100%',
-        maxWidth: 400,
-        padding: isMobile ? '32px 24px' : '48px 40px',
-        borderRadius: 12,
-        background: token.colorBgContainer,
-        border: `1px solid ${token.colorBorderSecondary}`,
-        boxShadow: '0 1px 3px rgba(0, 0, 0, 0.08)',
-      }}>
-        {/* Logo */}
-        <div style={{ textAlign: 'center', marginBottom: isMobile ? 32 : 40 }}>
-          <div style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            width: isMobile ? 48 : 56,
-            height: isMobile ? 48 : 56,
-            borderRadius: 12,
-            background: token.colorPrimary,
-            marginBottom: 16,
-          }}>
-            <ThunderboltOutlined style={{ fontSize: isMobile ? 24 : 28, color: '#fff' }} />
-          </div>
-          <Typography.Title level={isMobile ? 3 : 2} style={{
-            margin: 0,
-            fontWeight: 700,
-            letterSpacing: 2,
-            color: token.colorText,
-          }}>
-            EasyShell
-          </Typography.Title>
-          <Typography.Text style={{
-            color: token.colorTextTertiary,
-            fontSize: isMobile ? 13 : 14,
-          }}>
-            {t('login.subtitle')}
-          </Typography.Text>
-        </div>
+    <div className="auth-screen" style={{ background: token.colorBgLayout }}>
+      <div className="auth-preferences-wrap"><AuthPreferences /></div>
+      <div className="auth-card" style={{ padding: isMobile ? '28px 22px' : '36px 32px' }}>
+        <AuthBrand subtitle={t('login.subtitle')} />
 
         <Form onFinish={onFinish} size="large" autoComplete="off">
           <Form.Item name="username" rules={[{ required: true, message: t('login.usernameRequired') }]}>
@@ -112,26 +74,14 @@ const Login: React.FC = () => {
               htmlType="submit"
               block
               loading={loading}
-              style={{
-                height: 48,
-                borderRadius: 8,
-                fontSize: 16,
-                fontWeight: 600,
-              }}
+              style={{ height: 40, borderRadius: 8, fontSize: 14, fontWeight: 500 }}
             >
               {t('login.submit')}
             </Button>
           </Form.Item>
         </Form>
 
-        <div style={{
-          textAlign: 'center',
-          marginTop: 24,
-          color: token.colorTextQuaternary,
-          fontSize: 12,
-        }}>
-          © 2025 EasyShell · Powered by Spring Boot & React
-        </div>
+        <div className="auth-copyright">{t('login.copyright')}</div>
       </div>
     </div>
   );

@@ -23,6 +23,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("SopRetriever — SOP matching and plan conversion")
@@ -66,8 +67,17 @@ class SopRetrieverTest {
         }
 
         @Test
+        void emptySopStore_doesNotRequestQueryEmbedding() {
+            when(configService.getBoolean(eq("ai.sop.enabled"), anyBoolean())).thenReturn(true);
+
+            assertThat(retriever.findMatchingSop("restart nginx", 1L)).isEmpty();
+            verifyNoInteractions(vectorStore);
+        }
+
+        @Test
         void noVectorResults_returnsEmpty() {
             when(configService.getBoolean(eq("ai.sop.enabled"), anyBoolean())).thenReturn(true);
+            when(sopTemplateRepository.count()).thenReturn(1L);
             when(configService.getDouble(eq("ai.sop.confidence-threshold"), anyDouble())).thenReturn(0.7);
             when(configService.getInt(eq("ai.sop.min-success-count"), anyInt())).thenReturn(3);
             when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
@@ -78,6 +88,7 @@ class SopRetrieverTest {
         @Test
         void matchingSop_returned() {
             when(configService.getBoolean(eq("ai.sop.enabled"), anyBoolean())).thenReturn(true);
+            when(sopTemplateRepository.count()).thenReturn(1L);
             when(configService.getDouble(eq("ai.sop.confidence-threshold"), anyDouble())).thenReturn(0.7);
             when(configService.getInt(eq("ai.sop.min-success-count"), anyInt())).thenReturn(3);
 

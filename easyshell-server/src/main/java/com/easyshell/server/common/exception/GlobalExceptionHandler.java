@@ -1,6 +1,15 @@
 package com.easyshell.server.common.exception;
 
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import com.easyshell.server.common.exception.WorkflowRiskBlockedException;
+import com.easyshell.server.common.exception.WorkflowValidationFailedException;
+import com.easyshell.server.common.exception.WorkflowVersionConflictException;
 import com.easyshell.server.common.result.R;
+import com.easyshell.server.model.vo.WorkflowRiskBlockedVO;
+import com.easyshell.server.model.vo.WorkflowValidateResultVO;
+import com.easyshell.server.model.vo.WorkflowVersionConflictVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -8,6 +17,8 @@ import org.springframework.security.authorization.AuthorizationDeniedException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import org.springframework.validation.BindException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -15,6 +26,9 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    /** Existing services prefix stable codes before a human-readable detail; expose the code separately. */
+    private static final Pattern LEADING_ERROR_CODE = Pattern.compile("^([A-Z][A-Z0-9_]{2,})(?::|\\b)");
 
     /**
      * Business failures carry the HTTP status they should surface with. Returning HTTP 200
@@ -25,15 +39,73 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<R<Void>> handleBusinessException(BusinessException e) {
         log.warn("Business exception: {}", e.getMessage());
-        R<Void> body = R.fail(e.getCode(), e.getMessage());
+        String errorCode = e.getErrorCode() != null ? e.getErrorCode() : deriveErrorCode(e.getMessage());
+        R<Void> body = R.fail(e.getCode(), e.getMessage(), errorCode);
         HttpStatus status = resolveStatus(e.getCode());
-        return ResponseEntity.status(status).body(body);
+        // Pre-stream failures are JSON errors even when the caller accepts SSE only.
+        // Without an explicit type, MVC tries to negotiate the error envelope as SSE.
+        return ResponseEntity.status(status)
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON).body(body);
     }
 
     @ExceptionHandler(AuthorizationDeniedException.class)
     public ResponseEntity<R<Void>> handleAuthorizationDenied(AuthorizationDeniedException e) {
         log.warn("Authorization denied: {}", e.getMessage());
-        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(R.fail(403, "Access denied"));
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(R.fail(403, "Access denied", "ACCESS_DENIED"));
+    }
+
+    /**
+     * 草稿乐观锁冲突：HTTP 409 + 三选一数据契约（§6.1）。
+     * 响应体只有契约本身，不含任何定义内容（避免把他人草稿回显给冲突方）。
+     */
+    @ExceptionHandler(WorkflowVersionConflictException.class)
+    public ResponseEntity<R<WorkflowVersionConflictVO>> handleVersionConflict(
+            WorkflowVersionConflictException e) {
+        log.warn("Workflow draft version conflict: {}", e.getMessage());
+        R<WorkflowVersionConflictVO> body = R.of(409,
+                "VERSION_CONFLICT: " + e.getConflict().getMessage(), e.getConflict());
+        body.setErrorCode("VERSION_CONFLICT");
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
+    }
+
+    /**
+     * 发布校验未通过：HTTP 422 + issues[]（§6.1 / §6.2 WORKFLOW_VALIDATION_FAILED）。
+     */
+    @ExceptionHandler(WorkflowValidationFailedException.class)
+    public ResponseEntity<R<WorkflowValidateResultVO>> handleValidationFailed(
+            WorkflowValidationFailedException e) {
+        log.warn("Workflow validation failed: {}", e.getMessage());
+        R<WorkflowValidateResultVO> body = R.of(422, e.getMessage(), e.getResult());
+        body.setErrorCode("WORKFLOW_VALIDATION_FAILED");
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(body);
+    }
+
+    /**
+     * 风险门禁：449 响应体（只含等级与模式串，禁止命令原文）。
+     * HTTP 200 + body code 449，与 TaskController 的既有 449 约定一致。
+     */
+    @ExceptionHandler(WorkflowRiskBlockedException.class)
+    public ResponseEntity<R<WorkflowRiskBlockedVO>> handleRiskBlocked(WorkflowRiskBlockedException e) {
+        log.warn("Workflow risk gate blocked: {}", e.getMessage());
+        R<WorkflowRiskBlockedVO> body = R.of(449, e.getMessage(), e.getBlocked());
+        body.setErrorCode("WORKFLOW_RISK_BLOCKED");
+        return ResponseEntity.ok(body);
+    }
+
+    /** Active jobs block destructive host actions/deletion unless the caller sets force. */
+    @ExceptionHandler(ActiveTasksException.class)
+    public ResponseEntity<R<java.util.Map<String, Object>>> handleActiveTasks(ActiveTasksException e) {
+        log.warn("Host lifecycle operation blocked: {}", e.getMessage());
+        R<java.util.Map<String, Object>> body = R.of(e.getCode(), e.getMessage(),
+                java.util.Map.of("count", e.getCount()));
+        body.setErrorCode(e.getErrorCode());
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
+    }
+
+    private static String deriveErrorCode(String message) {
+        if (message == null) return null;
+        Matcher matcher = LEADING_ERROR_CODE.matcher(message.trim());
+        return matcher.find() ? matcher.group(1) : null;
     }
 
     private static HttpStatus resolveStatus(int code) {
@@ -50,7 +122,7 @@ public class GlobalExceptionHandler {
     /** Unknown path or endpoint: 404, not an internal error. */
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<R<Void>> handleNoResource(NoResourceFoundException e) {
-        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(R.fail(404, "Not found"));
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(R.fail(404, "Not found", "NOT_FOUND"));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -71,6 +143,19 @@ public class GlobalExceptionHandler {
                 .reduce((a, b) -> a + "; " + b)
                 .orElse("Bind failed");
         return R.fail(400, message);
+    }
+
+    /** Missing or malformed query parameters are caller errors, never internal failures. */
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public R<Void> handleMissingParameter(MissingServletRequestParameterException e) {
+        return R.fail(400, "Missing required parameter: " + e.getParameterName());
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public R<Void> handleParameterType(MethodArgumentTypeMismatchException e) {
+        return R.fail(400, "Invalid parameter: " + e.getName());
     }
 
     @ExceptionHandler(Exception.class)

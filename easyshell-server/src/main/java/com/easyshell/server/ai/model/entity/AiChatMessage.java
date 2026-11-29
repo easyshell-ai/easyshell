@@ -5,6 +5,7 @@ import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import com.easyshell.server.ai.team.entity.TeamTypes.*;
 
 @Getter
 @Setter
@@ -45,4 +46,72 @@ public class AiChatMessage extends BaseEntity {
     @Lob
     @Column(name = "process_data", columnDefinition = "MEDIUMTEXT")
     private String processData;
+
+    /**
+     * Trusted tool-result projections collected by server execution for this message.
+     * Written with the message on insert; client process-data updates must never populate it.
+     */
+    @Lob
+    @Column(name = "server_tool_results_json", columnDefinition = "MEDIUMTEXT", updatable = false)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String serverToolResultsJson;
+
+    /** Immutable server capture for historical display, never a scope or dispatch proof. */
+    @Lob
+    @Column(name = "server_target_refs_json", columnDefinition = "MEDIUMTEXT", updatable = false)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String serverTargetRefsJson;
+
+    @com.fasterxml.jackson.annotation.JsonProperty(value = "refs", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+    public java.util.List<com.easyshell.server.ai.model.vo.ChatTargetRef> getRefs() {
+        return com.easyshell.server.ai.model.vo.ChatTargetRef.readServerColumn(serverTargetRefsJson);
+    }
+
+    @com.fasterxml.jackson.annotation.JsonProperty(value = "toolResults", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+    public java.util.List<com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult> getToolResults() {
+        return com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult.readServerColumn(serverToolResultsJson);
+    }
+
+    @Transient
+    private Long messageSeq;
+    @Transient
+    private String topicId;
+    @Transient
+    private MessageKind kind;
+    @Transient
+    private Long replyToMessageId;
+    @Transient
+    private Long initiatorUserId;
+    @Transient
+    private Integer payloadSchemaVersion;
+    @Transient
+    private String payloadJson;
+    @Transient
+    private ActorKind senderKind;
+    @Transient
+    private Long senderUserId;
+    @Transient
+    private String senderParticipantId;
+    @Transient
+    private String senderAgentIdentityId;
+    @Transient
+    private Producer senderProducer;
+    @Transient
+    private String senderDisplayNameSnapshot;
+    @Transient
+    private ProvenanceType provenanceType;
+    @Transient
+    private String receptionOperationId;
+    @Transient
+    private String sourceEventId;
+    @Transient
+    private Long legacyMessageId;
+    @Transient
+    private String workItemId;
+    @Transient
+    private String runId;
+    @Transient
+    private String callId;
+    @Transient
+    private String consultationCallId;
 }

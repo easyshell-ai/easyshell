@@ -36,6 +36,7 @@ public class AgentDefinition {
     private String systemPrompt;
 
     @Column(nullable = false)
+    @com.fasterxml.jackson.annotation.JsonIgnore
     private Integer maxIterations = 15;
 
     @Column(nullable = false)

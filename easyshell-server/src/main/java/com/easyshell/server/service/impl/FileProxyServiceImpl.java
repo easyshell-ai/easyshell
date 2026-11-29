@@ -20,6 +20,7 @@ import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBo
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -31,9 +32,13 @@ public class FileProxyServiceImpl implements FileProxyService {
     private final AgentWebSocketHandler agentHandler;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    private final Map<String, CompletableFuture<String>> pendingRequests = new ConcurrentHashMap<>();
+    private record PendingRequest(String agentId, CompletableFuture<String> future) {}
+    private record DownloadRequest(String agentId, BlockingQueue<String> queue) {}
+    private record UploadChunk(byte[] data, String sha256) {}
+
+    private final Map<String, PendingRequest> pendingRequests = new ConcurrentHashMap<>();
     // For download: accumulate chunks
-    private final Map<String, BlockingQueue<String>> downloadQueues = new ConcurrentHashMap<>();
+    private final Map<String, DownloadRequest> downloadQueues = new ConcurrentHashMap<>();
 
     private static final long LIST_TIMEOUT_SECONDS = 10;
     // Bounded so a stuck agent cannot pin a Tomcat thread indefinitely.
@@ -42,6 +47,8 @@ public class FileProxyServiceImpl implements FileProxyService {
     private static final long OPERATION_TIMEOUT_SECONDS = 10;
     private static final int CHUNK_SIZE = 256 * 1024; // 256KB
     private static final int MAX_CHUNK_RETRIES = 3;
+    private static final int DOWNLOAD_QUEUE_CAPACITY = 64;
+    private static final int UPLOAD_CONFIRM_WINDOW = 8;
 
     /**
      * The agent reports policy failures (blacklist, traversal, symlinks, read-only) as plain
@@ -50,16 +57,18 @@ public class FileProxyServiceImpl implements FileProxyService {
      */
     private static BusinessException mapAgentError(String error) {
         String lower = error.toLowerCase();
-        if (lower.contains("access denied") || lower.contains("blacklist") || lower.contains("security rules")) {
-            return new BusinessException(403, "Access denied by the host security policy");
+        if (lower.contains("access denied") || lower.contains("blacklist") || lower.contains("security rules")
+                || lower.contains("read-only") || lower.contains("read only")) {
+            return new BusinessException(403, "ACCESS_DENIED", "Access denied by the host security policy");
         }
         if (lower.contains("traversal") || lower.contains("symlink") || lower.contains("unsafe path")) {
-            return new BusinessException(400, "Rejected unsafe path: " + error);
+            return new BusinessException(400, "FILE_OPERATION_FAILED", "Rejected unsafe path");
         }
-        if (lower.contains("read-only") || lower.contains("read only")) {
-            return new BusinessException(403, "The host file system is read-only");
+        if (lower.contains("no such file") || lower.contains("does not exist")) {
+            return new BusinessException(404, "FILE_NOT_FOUND", "Path not found");
         }
-        return new BusinessException(400, error);
+        // Never echo an agent message: it can contain absolute sandbox paths.
+        return new BusinessException(400, "FILE_OPERATION_FAILED", "File operation failed");
     }
 
     /**
@@ -105,7 +114,7 @@ public class FileProxyServiceImpl implements FileProxyService {
         validateProxyPath(path);
         String requestId = UUID.randomUUID().toString();
         CompletableFuture<String> future = new CompletableFuture<>();
-        pendingRequests.put(requestId, future);
+        pendingRequests.put(requestId, new PendingRequest(agentId, future));
 
         try {
             Map<String, Object> msg = Map.of(
@@ -122,7 +131,7 @@ public class FileProxyServiceImpl implements FileProxyService {
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
-            throw new BusinessException("File operation failed: " + e.getMessage());
+            throw new BusinessException(500, "FILE_OPERATION_FAILED", "File operation failed");
         } finally {
             pendingRequests.remove(requestId);
         }
@@ -132,8 +141,8 @@ public class FileProxyServiceImpl implements FileProxyService {
     public ResponseEntity<StreamingResponseBody> downloadFile(String agentId, String path) {
         validateProxyPath(path);
         String requestId = UUID.randomUUID().toString();
-        BlockingQueue<String> queue = new LinkedBlockingQueue<>();
-        downloadQueues.put(requestId, queue);
+        BlockingQueue<String> queue = new ArrayBlockingQueue<>(DOWNLOAD_QUEUE_CAPACITY);
+        downloadQueues.put(requestId, new DownloadRequest(agentId, queue));
 
         try {
             Map<String, Object> msg = Map.of(
@@ -236,79 +245,76 @@ public class FileProxyServiceImpl implements FileProxyService {
 
     @Override
     public void uploadFile(String agentId, String path, MultipartFile file) {
+        try (java.io.InputStream input = file.getInputStream()) {
+            uploadStream(agentId, path, file.getOriginalFilename(), file.getSize(), input);
+        } catch (IOException e) {
+            throw new BusinessException("Upload failed: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public void uploadFile(String agentId, String path, String fileName, long size, java.io.InputStream input) {
+        uploadStream(agentId, path, fileName, size, input);
+    }
+
+    private void uploadStream(String agentId, String path, String fileName, long size, java.io.InputStream input) {
         validateProxyPath(path);
+        if (fileName == null || fileName.isBlank() || fileName.contains("/") || fileName.contains("\\")) {
+            throw new BusinessException(400, "invalid file name");
+        }
         String requestId = UUID.randomUUID().toString();
-
         try {
-            byte[] fileBytes = file.getBytes();
-
-            // Send upload start
             CompletableFuture<String> startFuture = new CompletableFuture<>();
-            pendingRequests.put(requestId, startFuture);
-
-            String destPath = path.endsWith("/") ? path + file.getOriginalFilename() : path + "/" + file.getOriginalFilename();
-
+            pendingRequests.put(requestId, new PendingRequest(agentId, startFuture));
+            String destPath = path.endsWith("/") ? path + fileName : path + "/" + fileName;
             Map<String, Object> startMsg = new HashMap<>();
             startMsg.put("type", "file_upload_start");
             startMsg.put("requestId", requestId);
             startMsg.put("path", destPath);
-            startMsg.put("size", (long) fileBytes.length);
+            startMsg.put("size", size);
+            startMsg.put("protocol", 2);
             sendToAgent(agentId, startMsg);
-
-            // Wait for start acknowledgment
             String startResponse = startFuture.get(OPERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            pendingRequests.remove(requestId);
             checkResponseSuccess(startResponse);
+            pendingRequests.remove(requestId);
 
-            // Send chunks
-            int totalChunks = (int) Math.ceil((double) fileBytes.length / CHUNK_SIZE);
-            if (totalChunks == 0) totalChunks = 1; // empty file
-
-            for (int i = 0; i < totalChunks; i++) {
-                int retryCount = 0;
-                boolean chunkSent = false;
-
-                while (!chunkSent) {
-                    String chunkRequestId = requestId + "_chunk_" + i;
-                    CompletableFuture<String> chunkFuture = new CompletableFuture<>();
-                    pendingRequests.put(chunkRequestId, chunkFuture);
-
-                    try {
-                        int start = i * CHUNK_SIZE;
-                        int end = Math.min(start + CHUNK_SIZE, fileBytes.length);
-                        byte[] chunk = Arrays.copyOfRange(fileBytes, start, end);
-                        String base64Data = Base64.getEncoder().encodeToString(chunk);
-
-                        Map<String, Object> chunkMsg = new HashMap<>();
-                        chunkMsg.put("type", "file_upload_chunk");
-                        chunkMsg.put("requestId", requestId);
-                        chunkMsg.put("index", i);
-                        chunkMsg.put("data", base64Data);
-                        chunkMsg.put("final", i == totalChunks - 1);
-                        sendToAgent(agentId, chunkMsg);
-
-                        // Only wait for the final chunk acknowledgment
-                        if (i == totalChunks - 1) {
-                            String chunkResponse = chunkFuture.get(UPLOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-                            checkResponseSuccess(chunkResponse);
-                        }
-                        chunkSent = true;
-                    } catch (TimeoutException e) {
-                        retryCount++;
-                        log.warn("Upload chunk {} timed out (attempt {}/{})", i, retryCount, MAX_CHUNK_RETRIES);
-                        if (retryCount >= MAX_CHUNK_RETRIES) {
-                            throw e;
-                        }
-                    } catch (BusinessException e) {
-                        retryCount++;
-                        log.warn("Upload chunk {} failed: {} (attempt {}/{})", i, e.getMessage(), retryCount, MAX_CHUNK_RETRIES);
-                        if (retryCount >= MAX_CHUNK_RETRIES) {
-                            throw e;
-                        }
-                    } finally {
-                        pendingRequests.remove(chunkRequestId);
+            // A server-side retry appends the chunk again on an agent that does not implement
+            // the checksummed protocol, so retries stay disabled for those agents.
+            boolean protocol2 = supportsUploadProtocol2(startResponse);
+            int totalChunks = size == 0 ? 1 : (int) ((size + CHUNK_SIZE - 1) / CHUNK_SIZE);
+            MessageDigest fileDigest = MessageDigest.getInstance("SHA-256");
+            int index = 0;
+            while (index < totalChunks) {
+                int batchEnd = Math.min(index + UPLOAD_CONFIRM_WINDOW, totalChunks);
+                List<UploadChunk> batch = new ArrayList<>();
+                for (int i = index; i < batchEnd; i++) {
+                    int length = (int) Math.min(CHUNK_SIZE, size - (long) i * CHUNK_SIZE);
+                    byte[] chunk = new byte[Math.max(0, length)];
+                    int read = 0;
+                    while (read < chunk.length) {
+                        int next = input.read(chunk, read, chunk.length - read);
+                        if (next < 0) throw new IOException("Unexpected end of upload");
+                        read += next;
                     }
+                    fileDigest.update(chunk);
+                    batch.add(new UploadChunk(chunk, hexDigest(chunk)));
                 }
+                // The digest is final only once the last chunk of the file has been read.
+                String fileSha256 = batchEnd == totalChunks
+                        ? HexFormat.of().formatHex(fileDigest.digest())
+                        : null;
+                List<CompletableFuture<String>> futures = new ArrayList<>();
+                for (int i = index; i < batchEnd; i++) {
+                    boolean last = i == totalChunks - 1;
+                    futures.add(sendUploadChunk(agentId, requestId, i, batch.get(i - index), last,
+                            last ? fileSha256 : null));
+                }
+                for (int i = index; i < batchEnd; i++) {
+                    boolean last = i == totalChunks - 1;
+                    awaitUploadChunk(agentId, requestId, i, batch.get(i - index), last,
+                            last ? fileSha256 : null, futures.get(i - index), protocol2);
+                }
+                index = batchEnd;
             }
         } catch (TimeoutException e) {
             throw new BusinessException(504, "Upload timed out");
@@ -318,6 +324,68 @@ public class FileProxyServiceImpl implements FileProxyService {
             throw new BusinessException("Upload failed: " + e.getMessage());
         } finally {
             pendingRequests.remove(requestId);
+        }
+    }
+
+    private static String hexDigest(byte[] data) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+    }
+
+    /**
+     * Only an agent that acknowledges protocol 2 may receive chunk retries: for older
+     * agents a retry appends the same bytes to the file a second time.
+     */
+    private boolean supportsUploadProtocol2(String responseJson) {
+        try {
+            JsonNode node = objectMapper.readTree(responseJson);
+            return node.has("uploadProtocol") && node.get("uploadProtocol").asInt() >= 2;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private CompletableFuture<String> sendUploadChunk(String agentId, String requestId, int index,
+                                                       UploadChunk chunk, boolean last, String fileSha256) {
+        String key = requestId + "_chunk_" + index;
+        CompletableFuture<String> future = new CompletableFuture<>();
+        pendingRequests.put(key, new PendingRequest(agentId, future));
+        Map<String, Object> chunkMsg = new HashMap<>();
+        chunkMsg.put("type", "file_upload_chunk");
+        chunkMsg.put("requestId", requestId);
+        chunkMsg.put("index", index);
+        chunkMsg.put("data", Base64.getEncoder().encodeToString(chunk.data()));
+        chunkMsg.put("sha256", chunk.sha256());
+        chunkMsg.put("final", last);
+        if (fileSha256 != null) {
+            chunkMsg.put("fileSha256", fileSha256);
+        }
+        sendToAgent(agentId, chunkMsg);
+        return future;
+    }
+
+    private void awaitUploadChunk(String agentId, String requestId, int index, UploadChunk chunk, boolean last,
+                                  String fileSha256, CompletableFuture<String> future, boolean protocol2) throws Exception {
+        String key = requestId + "_chunk_" + index;
+        int retries = 0;
+        while (true) {
+            try {
+                checkResponseSuccess(future.get(UPLOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                pendingRequests.remove(key);
+                return;
+            } catch (TimeoutException | BusinessException failure) {
+                pendingRequests.remove(key);
+                if (!protocol2) {
+                    if (failure instanceof TimeoutException) {
+                        throw new BusinessException(504,
+                                "Agent version is too old for safe upload retries; upgrade the agent and retry");
+                    }
+                    throw failure;
+                }
+                retries++;
+                if (retries >= MAX_CHUNK_RETRIES) throw failure;
+                log.warn("Upload chunk {} failed (attempt {}/{}); retrying", index, retries, MAX_CHUNK_RETRIES);
+            }
+            future = sendUploadChunk(agentId, requestId, index, chunk, last, fileSha256);
         }
     }
 
@@ -339,7 +407,7 @@ public class FileProxyServiceImpl implements FileProxyService {
         validateProxyPath(newPath);
         String requestId = UUID.randomUUID().toString();
         CompletableFuture<String> future = new CompletableFuture<>();
-        pendingRequests.put(requestId, future);
+        pendingRequests.put(requestId, new PendingRequest(agentId, future));
 
         try {
             Map<String, Object> msg = new HashMap<>();
@@ -356,34 +424,51 @@ public class FileProxyServiceImpl implements FileProxyService {
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
-            throw new BusinessException("File operation failed: " + e.getMessage());
+            throw new BusinessException(500, "FILE_OPERATION_FAILED", "File operation failed");
         } finally {
             pendingRequests.remove(requestId);
         }
     }
 
     @Override
-    public void handleFileResponse(String requestId, String responseJson) {
+    public void handleFileResponse(String agentId, String requestId, String responseJson) {
         // First check download queues (for streaming chunks)
-        BlockingQueue<String> downloadQueue = downloadQueues.get(requestId);
+        DownloadRequest downloadQueue = downloadQueues.get(requestId);
         if (downloadQueue != null) {
-            downloadQueue.offer(responseJson);
+            if (Objects.equals(downloadQueue.agentId(), agentId) && agentId != null) {
+                if (!downloadQueue.queue().offer(responseJson)) {
+                    // A stalled consumer must not buffer the whole file in heap.
+                    log.warn("Download queue full for request {}; dropping stream", requestId);
+                }
+            } else {
+                log.warn("Ignoring file response for request {} from wrong agent {}", requestId, agentId);
+            }
             return;
         }
 
         // Then check pending futures
-        CompletableFuture<String> future = pendingRequests.get(requestId);
-        if (future != null) {
-            future.complete(responseJson);
+        PendingRequest pending = pendingRequests.get(requestId);
+        if (pending != null) {
+            completeIfOwned(pending, agentId, requestId, responseJson);
             return;
         }
 
-        // Check chunk-specific futures for uploads
-        // Upload chunks use requestId + "_chunk_" + index
-        // The agent sends back the original requestId, so we need to find matching chunk futures
-        for (Map.Entry<String, CompletableFuture<String>> entry : pendingRequests.entrySet()) {
+        // Exact chunk key when the agent reports its index (new agents); fall back for old agents.
+        try {
+            JsonNode node = objectMapper.readTree(responseJson);
+            if (node.has("index")) {
+                PendingRequest chunk = pendingRequests.get(requestId + "_chunk_" + node.get("index").asInt());
+                if (chunk != null) {
+                    completeIfOwned(chunk, agentId, requestId, responseJson);
+                    return;
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall through to the legacy prefix scan.
+        }
+        for (Map.Entry<String, PendingRequest> entry : pendingRequests.entrySet()) {
             if (entry.getKey().startsWith(requestId + "_chunk_")) {
-                entry.getValue().complete(responseJson);
+                completeIfOwned(entry.getValue(), agentId, requestId, responseJson);
                 return;
             }
         }
@@ -391,12 +476,20 @@ public class FileProxyServiceImpl implements FileProxyService {
         log.warn("No pending request found for requestId: {}", requestId);
     }
 
+    private void completeIfOwned(PendingRequest pending, String agentId, String requestId, String responseJson) {
+        if (agentId != null && Objects.equals(pending.agentId(), agentId)) {
+            pending.future().complete(responseJson);
+        } else {
+            log.warn("Ignoring file response for request {} from wrong agent {}", requestId, agentId);
+        }
+    }
+
     // --- Private helpers ---
 
     private void simpleFileOperation(String agentId, String type, String path, long timeoutSeconds) {
         String requestId = UUID.randomUUID().toString();
         CompletableFuture<String> future = new CompletableFuture<>();
-        pendingRequests.put(requestId, future);
+        pendingRequests.put(requestId, new PendingRequest(agentId, future));
 
         try {
             Map<String, Object> msg = Map.of(
@@ -413,7 +506,7 @@ public class FileProxyServiceImpl implements FileProxyService {
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
-            throw new BusinessException("File operation failed: " + e.getMessage());
+            throw new BusinessException(500, "FILE_OPERATION_FAILED", "File operation failed");
         } finally {
             pendingRequests.remove(requestId);
         }
@@ -438,16 +531,12 @@ public class FileProxyServiceImpl implements FileProxyService {
             JsonNode node = objectMapper.readTree(responseJson);
             if (node.has("success") && !node.get("success").asBoolean()) {
                 String error = node.has("error") ? node.get("error").asText() : "Operation failed";
-                if (error.contains("access denied") || error.contains("path traversal") ||
-                    error.contains("symlink") || error.contains("read-only")) {
-                    throw new BusinessException(403, "Access denied");
-                }
-                throw new BusinessException("File operation failed: " + error);
+                throw mapAgentError(error);
             }
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
-            throw new BusinessException("Failed to parse agent response: " + e.getMessage());
+            throw new BusinessException(500, "FILE_OPERATION_FAILED", "File operation failed");
         }
     }
 
@@ -456,11 +545,7 @@ public class FileProxyServiceImpl implements FileProxyService {
             JsonNode node = objectMapper.readTree(responseJson);
             if (node.has("success") && !node.get("success").asBoolean()) {
                 String error = node.has("error") ? node.get("error").asText() : "List failed";
-                if (error.contains("access denied") || error.contains("path traversal") ||
-                    error.contains("symlink")) {
-                    throw new BusinessException(403, "Access denied");
-                }
-                throw new BusinessException("File operation failed: " + error);
+                throw mapAgentError(error);
             }
 
             List<FileInfoVO> files = new ArrayList<>();
@@ -479,7 +564,7 @@ public class FileProxyServiceImpl implements FileProxyService {
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
-            throw new BusinessException("Failed to parse file list response: " + e.getMessage());
+            throw new BusinessException(500, "FILE_OPERATION_FAILED", "File operation failed");
         }
     }
 }

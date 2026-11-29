@@ -8,12 +8,33 @@ be fixed.
 
 | Version | Supported          | Notes |
 |---------|--------------------|-------|
-| 1.1.x   | :white_check_mark: | Current series — security fixes are backported here |
-| 1.0.x   | :warning:          | Critical fixes only, until 1.2.0 ships |
-| < 1.0   | :x:                | No longer supported — please upgrade |
+| 2.0.x   | :white_check_mark: | Current series — security fixes and 2.0.x patch releases |
+| 1.2.x   | :warning:          | Critical fixes only, during the 2.0 migration window |
+| < 1.2   | :x:                | No longer supported — please upgrade |
 
 The running version is shown in the bottom-left corner of the web UI and is served
 by `GET /api/v1/system/version`.
+
+## Deployment assumptions and known limits (2.0)
+
+- **Lite accounts are trusted operators.** Every valid account has global business
+  capabilities, including host terminals and script execution. Do not create accounts
+  for untrusted users. Role separation is not a security boundary in this edition.
+- **TLS is operator-managed.** The default Compose is HTTP. Put it behind a TLS
+  reverse proxy before exposing it beyond a trusted network. There is no built-in
+  TLS listener and no end-to-end encryption between browsers, containers and Agents.
+- **Network probes can reach internal targets.** HTTP, TCP and bandwidth probes are
+  executed by the server. Restrict container egress if the server must not reach
+  private networks or cloud metadata endpoints. Every valid account can create a
+  probe, so the trusted-account assumption above applies.
+- **PING probes are not supported in the official image.** The server image does not
+  include `iputils-ping` and drops `NET_RAW`; use TCP or HTTP probes instead.
+- **AI memory vectors are not persistent in Docker.** Conversation summaries remain
+  in MySQL, but the local vector index is rebuilt/lost on container replacement.
+  The vector-store path is an operator setting and is writable by valid accounts.
+- **`server.external-url` is writable by valid accounts.** It controls where new
+  Agent installs connect. Only trusted operators should be able to change system
+  settings.
 
 ## Reporting a Vulnerability
 

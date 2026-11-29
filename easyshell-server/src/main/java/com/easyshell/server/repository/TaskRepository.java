@@ -16,21 +16,23 @@ import java.util.Optional;
 @Repository
 public interface TaskRepository extends JpaRepository<Task, String> {
 
+    @Modifying(flushAutomatically = true)
+    @Query("update Task t set t.source = 'workflow' where t.id = :id")
+    int markWorkflowSource(@Param("id") String id);
+
     List<Task> findByCreatedByOrderByCreatedAtDesc(Long createdBy);
+
 
     List<Task> findAllByOrderByCreatedAtDesc();
 
     List<Task> findByStatus(Integer status);
-
-    List<Task> findTop10ByOrderByCreatedAtDesc();
 
     Page<Task> findAllByOrderByCreatedAtDesc(Pageable pageable);
 
     Page<Task> findByStatusOrderByCreatedAtDesc(Integer status, Pageable pageable);
 
     /**
-     * 归属过滤的分页查询（B2）：非管理员用户只能看到自己创建的任务，
-     * 与 GET /task/{taskId} 的 requireAccess 语义保持一致。
+     * 历史归属过滤分页（B2）。当前任务读取端点不再按创建者限制；保留查询以兼容旧调用。
      */
     Page<Task> findByCreatedByOrderByCreatedAtDesc(Long createdBy, Pageable pageable);
 
@@ -43,6 +45,8 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     long countByStatus(Integer status);
 
     List<Task> findByApprovalStatusOrderByCreatedAtDesc(String approvalStatus);
+
+    List<Task> findByApprovalStatusInOrderByCreatedAtDesc(java.util.Collection<String> approvalStatuses);
 
     /**
      * 任务计数（success/failed/total）的只读投影。

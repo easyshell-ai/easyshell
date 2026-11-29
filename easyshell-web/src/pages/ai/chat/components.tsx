@@ -1,6 +1,10 @@
-import { useRef, useEffect } from 'react';
+import { useRef, useEffect, useState } from 'react';
+import WorkflowDraftResultCard from './WorkflowDraftResultCard';
+import { maskChatSecrets } from '../../../utils/chatDisplay';
+import { riskLevelMap } from '../../../utils/status';
+import { getTaskDetail } from '../../../api/task';
 import { useTranslation } from 'react-i18next';
-import { Button, Collapse, Tag, Tooltip } from 'antd';
+import { Button, Spin, Tag, Tooltip, theme } from 'antd';
 import {
   CheckCircleOutlined,
   ClockCircleOutlined,
@@ -13,23 +17,130 @@ import {
   DesktopOutlined,
   AuditOutlined,
   ReloadOutlined,
+  CaretRightOutlined,
 } from '@ant-design/icons';
 import type { ApprovalRequest } from './types';
-import type { ExecutionPlan } from '../../../types';
+import type { ExecutionPlan, TaskDetail } from '../../../types';
+import { THINKING_MARKERS, thinkingDisplayText } from './thinkingMarkers';
+
+const TASK_DETAIL_CACHE_MAX = 64;
+const taskDetailCache = new Map<string, TaskDetail>();
+
+function parseTargetIds(raw?: string): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed.filter((item): item is string => typeof item === 'string' && item.length > 0);
+  } catch {
+    return raw.split(',').map(item => item.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+/** Lazy, one-shot Shell script detail disclosure for confirmation cards (never polls). */
+export const ApprovalScriptDetails: React.FC<{ taskId: string }> = ({ taskId }) => {
+  const { t } = useTranslation();
+  const { token } = theme.useToken();
+  const [open, setOpen] = useState(false);
+  const [fetchState, setFetchState] = useState<{
+    taskId: string;
+    detail: TaskDetail | null;
+    loading: boolean;
+    failed: boolean;
+  }>(() => ({ taskId, detail: taskDetailCache.get(taskId) ?? null, loading: false, failed: false }));
+
+  const current = fetchState.taskId === taskId
+    ? fetchState
+    : { taskId, detail: taskDetailCache.get(taskId) ?? null, loading: false, failed: false };
+  const detail = current.detail ?? taskDetailCache.get(taskId) ?? null;
+
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (!next || detail || current.loading) return;
+    setFetchState({ taskId, detail: null, loading: true, failed: false });
+    void getTaskDetail(taskId).then(res => {
+      if (res.code === 200 && res.data) {
+        if (taskDetailCache.size >= TASK_DETAIL_CACHE_MAX) {
+          const firstKey = taskDetailCache.keys().next().value;
+          if (firstKey) taskDetailCache.delete(firstKey);
+        }
+        taskDetailCache.set(taskId, res.data);
+        setFetchState({ taskId, detail: res.data, loading: false, failed: false });
+      } else {
+        setFetchState({ taskId, detail: null, loading: false, failed: true });
+      }
+    }).catch(() => {
+      setFetchState({ taskId, detail: null, loading: false, failed: true });
+    });
+  };
+
+  const scriptText = detail?.confirmation?.scriptPreview || detail?.task?.scriptContent || '';
+  const targets = detail?.confirmation?.targets?.length
+    ? detail.confirmation.targets.map(item => item.agentId)
+    : detail?.jobs?.length
+      ? detail.jobs.map(job => job.agentId)
+      : parseTargetIds(detail?.task?.targetAgentIds);
+  const timeoutSeconds = detail?.confirmation?.timeoutSeconds ?? detail?.task?.timeoutSeconds;
+
+  return (
+    <div className="workspace-approval-script-details" data-approval-details-task-id={taskId}>
+      <button
+        type="button"
+        className="workspace-disclosure workspace-approval-details-toggle"
+        aria-expanded={open}
+        onClick={toggle}
+      >
+        <CaretRightOutlined className="workspace-disclosure-caret" rotate={open ? 90 : 0} />
+        <span>{t('approval.col.scriptContent')}</span>
+      </button>
+      {open && (
+        <div className="workspace-approval-details-body">
+          {current.loading ? (
+            <div style={{ padding: '4px 0' }}><Spin size="small" /></div>
+          ) : current.failed ? (
+            <div style={{ fontSize: 12, color: token.colorError }}>{t('task.detailLoadFailed')}</div>
+          ) : (
+            <>
+              {(targets.length > 0 || timeoutSeconds != null) && (
+                <div className="workspace-approval-details-meta">
+                  {targets.length > 0 && targets.map(host => (
+                    <Tag key={host} icon={<DesktopOutlined />} style={{ margin: 0, fontSize: 12 }}>{host}</Tag>
+                  ))}
+                  {timeoutSeconds != null && (
+                    <span style={{ fontSize: 12, color: token.colorTextTertiary }}>
+                      {t('approval.timeout')}: {timeoutSeconds}s
+                    </span>
+                  )}
+                </div>
+              )}
+              <pre className="workspace-approval-script-pre">
+                {scriptText ? maskChatSecrets(scriptText) : '—'}
+              </pre>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const StepStatusIcon: React.FC<{ status: string }> = ({ status }) => {
+  const { token } = theme.useToken();
   switch (status) {
-    case 'completed': return <CheckCircleOutlined style={{ color: '#52c41a' }} />;
-    case 'running': return <SyncOutlined spin style={{ color: '#1677ff' }} />;
-    case 'failed': return <StopOutlined style={{ color: '#ff4d4f' }} />;
-    case 'skipped': return <MinusCircleOutlined style={{ color: '#999' }} />;
-    default: return <ClockCircleOutlined style={{ color: '#d9d9d9' }} />;
+    case 'completed': return <CheckCircleOutlined style={{ color: token.colorSuccess }} />;
+    case 'running': return <SyncOutlined spin style={{ color: token.colorPrimary }} />;
+    case 'failed': return <StopOutlined style={{ color: token.colorError }} />;
+    case 'skipped': return <MinusCircleOutlined style={{ color: token.colorTextTertiary }} />;
+    default: return <ClockCircleOutlined style={{ color: token.colorTextQuaternary }} />;
   }
 };
 
-export const ExecutionPlanView: React.FC<{ plan: ExecutionPlan; currentStepIndex: number }> = ({ plan, currentStepIndex }) => (
+export const ExecutionPlanView: React.FC<{ plan: ExecutionPlan; currentStepIndex: number }> = ({ plan, currentStepIndex }) => {
+  const { token } = theme.useToken();
+  return (
   <div style={{ marginBottom: 12 }}>
-    <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>{plan.summary}</div>
+    <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>{maskChatSecrets(plan.summary)}</div>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       {plan.steps.map((step) => {
         const status = step.status || (step.index < currentStepIndex ? 'completed' : step.index === currentStepIndex ? 'running' : 'pending');
@@ -41,44 +152,44 @@ export const ExecutionPlanView: React.FC<{ plan: ExecutionPlan; currentStepIndex
               alignItems: 'center',
               gap: 8,
               padding: '4px 8px',
-              borderLeft: status === 'running' ? '3px solid #1677ff' : '3px solid transparent',
+              borderLeft: status === 'running' ? `3px solid ${token.colorPrimary}` : '3px solid transparent',
               borderRadius: 2,
-              background: status === 'running' ? 'rgba(22,119,255,0.04)' : 'transparent',
+              background: status === 'running' ? token.colorPrimaryBg : 'transparent',
               fontSize: 13,
               flexWrap: 'wrap',
             }}
           >
             <StepStatusIcon status={status} />
-            <span style={{ color: '#999', fontSize: 12, minWidth: 16 }}>#{step.index + 1}</span>
-            <span style={{ flex: 1, minWidth: 0 }}>{step.description}</span>
+            <span style={{ color: token.colorTextTertiary, fontSize: 12, minWidth: 16 }}>#{step.index + 1}</span>
+            <span style={{ flex: 1, minWidth: 0 }}>{maskChatSecrets(step.description)}</span>
             {step.parallelGroup != null && (
-              <Tag color="blue" style={{ fontSize: 10, lineHeight: '16px', padding: '0 4px', margin: 0 }}>
+              <Tag color="blue" style={{ fontSize: 12, lineHeight: '16px', padding: '0 4px', margin: 0 }}>
                 <ThunderboltOutlined /> P{step.parallelGroup}
               </Tag>
             )}
             {step.agent && (
               <span style={{
-                fontSize: 11,
+                fontSize: 12,
                 padding: '1px 6px',
                 borderRadius: 4,
-                background: 'rgba(22,119,255,0.08)',
-                color: '#1677ff',
+                background: token.colorPrimaryBg,
+                color: token.colorPrimary,
               }}>
                 {step.agent}
               </span>
             )}
             {step.hosts && step.hosts.length > 0 && step.hosts.map(host => (
-              <Tag key={host} style={{ fontSize: 10, lineHeight: '16px', padding: '0 4px', margin: 0 }} icon={<DesktopOutlined />}>
+              <Tag key={host} style={{ fontSize: 12, lineHeight: '16px', padding: '0 4px', margin: 0 }} icon={<DesktopOutlined />}>
                 {host}
               </Tag>
             ))}
             {step.error && (
-              <span style={{ fontSize: 11, color: '#ff4d4f', maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <span style={{ fontSize: 12, color: token.colorError, maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {step.error}
               </span>
             )}
             {step.result && !step.error && (
-              <span style={{ fontSize: 11, color: '#999', maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <span style={{ fontSize: 12, color: token.colorTextTertiary, maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {step.result}
               </span>
             )}
@@ -96,69 +207,122 @@ export const ExecutionPlanView: React.FC<{ plan: ExecutionPlan; currentStepIndex
       })}
     </div>
   </div>
-);
+  );
+};
 
-export const ToolCallView: React.FC<{ toolName: string; toolArgs: string; toolResult?: string }> = ({ toolName, toolArgs, toolResult }) => {
+export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ approval }) => {
   const { t } = useTranslation();
-  const isComplete = toolResult !== undefined;
+  const { token } = theme.useToken();
+  const [open, setOpen] = useState(false);
+  const label = approval.status === 'approved' ? t('components.approval.approved')
+    : approval.status === 'rejected' ? t('components.approval.rejected')
+      : approval.status === 'expired' ? t('components.approval.expired')
+        : t('components.approval.needConfirm');
+  const tone = approval.status === 'approved' ? 'green'
+    : approval.status === 'rejected' ? 'red' : 'orange';
+  const StatusIcon = approval.status === 'approved' ? CheckCircleOutlined
+    : approval.status === 'rejected' ? StopOutlined
+      : approval.status === 'expired' ? ClockCircleOutlined : ExclamationCircleOutlined;
+  const iconColor = approval.status === 'approved' ? token.colorSuccess
+    : approval.status === 'rejected' ? token.colorError : token.colorWarning;
   return (
-    <Collapse
-      size="small"
-      style={{ marginBottom: 6, border: isComplete ? '1px solid #d9f7be' : '1px solid #ffe58f', overflow: 'hidden', width: '100%' }}
-      items={[{
-        key: '1',
-        label: (
-          <span style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <ThunderboltOutlined style={{ color: isComplete ? '#52c41a' : '#faad14' }} />
-            <span style={{ fontFamily: "'SFMono-Regular', Consolas, monospace", fontWeight: 500 }}>{toolName}</span>
-            {isComplete ? (
-              <CheckCircleOutlined style={{ color: '#52c41a', marginLeft: 'auto' }} />
-            ) : (
-              <SyncOutlined spin style={{ color: '#1677ff', marginLeft: 'auto' }} />
+    <div className="tool-call workspace-approval-inline" data-approval-inline-task-id={approval.taskId}>
+      <button
+        type="button"
+        className="workspace-disclosure tool-call-header"
+        aria-expanded={open}
+        onClick={() => setOpen(value => !value)}
+      >
+        <CaretRightOutlined className="workspace-disclosure-caret" rotate={open ? 90 : 0} />
+        <StatusIcon style={{ color: iconColor, flexShrink: 0 }} />
+        <Tag color={tone} style={{ margin: 0, fontSize: 12 }}>{label}</Tag>
+        {approval.riskLevel && (
+          <Tag color={riskLevelMap[approval.riskLevel]?.color || 'warning'} style={{ margin: 0, fontSize: 12 }}>
+            {t(riskLevelMap[approval.riskLevel]?.text || approval.riskLevel)}
+          </Tag>
+        )}
+        <span className="workspace-disclosure-summary">
+          {maskChatSecrets(approval.description || approval.taskId)}
+        </span>
+        {approval.taskState && approval.status !== 'pending' && (
+          <span className="tool-call-status" data-approval-task-state={approval.taskState}>{approval.taskState}</span>
+        )}
+      </button>
+      {open && (
+        <div className="tool-call-body workspace-approval-inline-body">
+          {approval.description && (
+            <div style={{ marginBottom: 6, fontSize: 12, color: token.colorText }}>
+              {maskChatSecrets(approval.description)}
+            </div>
+          )}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 12, color: token.colorTextSecondary }}>
+            <span>{t('components.approval.taskId')} <code>{approval.taskId}</code></span>
+            {approval.dispatchedTaskId && (
+              <span data-dispatched-task-id={approval.dispatchedTaskId}>
+                <code>{approval.dispatchedTaskId}</code>
+              </span>
             )}
-          </span>
-        ),
-        children: (
-          <div style={{ fontSize: 12 }}>
-            {toolArgs && (
-              <div style={{ marginBottom: toolResult ? 8 : 0 }}>
-                <div style={{ color: '#999', marginBottom: 2 }}>{t('components.toolCall.params')}</div>
-                <pre style={{
-                  background: '#f5f5f5',
-                  padding: 8,
-                  borderRadius: 4,
-                  fontSize: 11,
-                  fontFamily: 'monospace',
-                  margin: 0,
-                  overflowX: 'auto',
-                  maxHeight: 120,
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-all',
-                }}>{toolArgs}</pre>
-              </div>
+            {approval.taskState && (
+              <Tag
+                color={approval.taskState === 'SUCCESS' || approval.taskState === 'COMPLETED' ? 'green'
+                  : approval.taskState === 'FAILED' ? 'red' : 'default'}
+                style={{ margin: 0, fontSize: 12 }}
+                data-approval-task-state={approval.taskState}
+              >
+                {approval.taskState}
+              </Tag>
             )}
-            {toolResult !== undefined && (
-              <div>
-                <div style={{ color: '#999', marginBottom: 2 }}>{t('components.toolCall.result')}</div>
-                <pre style={{
-                  background: '#f5f5f5',
-                  padding: 8,
-                  borderRadius: 4,
-                  fontSize: 11,
-                  fontFamily: 'monospace',
-                  margin: 0,
-                  overflowX: 'auto',
-                  maxHeight: 200,
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-all',
-                }}>{toolResult}</pre>
-              </div>
+            {approval.expiresAt && (
+              <span>{t('workspace.confirmationExpiry')}: {approval.expiresAt}</span>
             )}
           </div>
-        ),
-      }]}
-    />
+          <ApprovalScriptDetails taskId={approval.taskId} />
+        </div>
+      )}
+    </div>
   );
+};
+
+export const ToolCallView: React.FC<{
+  toolName: string;
+  toolArgs: string;
+  toolResult?: string;
+  active?: boolean;
+  trustedWorkflowDraftResult?: unknown;
+  approval?: ApprovalRequest;
+}> = ({ toolName, toolArgs, toolResult, active = false, trustedWorkflowDraftResult, approval }) => {
+  const { t } = useTranslation();
+  const { token } = theme.useToken();
+  const [open, setOpen] = useState(false);
+  const isComplete = toolResult !== undefined;
+  const waitingForDecision = approval?.status === 'pending';
+  const status = isComplete ? t('components.toolCall.received')
+    : waitingForDecision ? t('components.approval.needConfirm')
+      : active ? t('workspace.toolRunning') : t('components.toolCall.noResult');
+  return <>
+    {trustedWorkflowDraftResult !== undefined && <WorkflowDraftResultCard trustedWorkflowDraftResult={trustedWorkflowDraftResult} />}
+    <div className="tool-call">
+      <button type="button" className="workspace-disclosure tool-call-header" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+        <CaretRightOutlined className="workspace-disclosure-caret" rotate={open ? 90 : 0} />
+        <ThunderboltOutlined style={{ color: token.colorTextTertiary }} />
+        <code>{toolName}</code>
+        {!waitingForDecision && (
+          <span className="tool-call-status">{active && !isComplete ? <SyncOutlined spin style={{ color: token.colorPrimary }} /> : status}</span>
+        )}
+      </button>
+      {open && <div className="tool-call-body">
+        {toolArgs && <div style={{ marginBottom: toolResult ? 8 : 0 }}>
+          <div className="tool-call-label">{t('components.toolCall.params')}</div>
+          <pre>{maskChatSecrets(toolArgs)}</pre>
+        </div>}
+        {toolResult !== undefined && <div>
+          <div className="tool-call-label">{t('components.toolCall.result')}</div>
+          <pre>{maskChatSecrets(toolResult)}</pre>
+        </div>}
+      </div>}
+    </div>
+    {approval && <ApprovalInlineRow approval={approval} />}
+  </>;
 };
 
 export const ThinkingLog: React.FC<{ messages: string[] }> = ({ messages }) => {
@@ -169,11 +333,8 @@ export const ThinkingLog: React.FC<{ messages: string[] }> = ({ messages }) => {
     }
   }, [messages]);
 
+  const { token } = theme.useToken();
   if (messages.length === 0) return null;
-
-  // Helper: check if msg starts with any of the given bracketed keywords
-  const bracketMatch = (msg: string, ...keywords: string[]): boolean =>
-    keywords.some(k => msg.startsWith(`[${k}]`) || msg.startsWith(`[${k}:`));
 
   const getEntryStyle = (msg: string, isLatest: boolean): {
     icon: React.ReactNode;
@@ -185,95 +346,79 @@ export const ThinkingLog: React.FC<{ messages: string[] }> = ({ messages }) => {
     if (msg.startsWith('---') && msg.endsWith('---')) {
       return {
         icon: null,
-        color: '#1677ff',
+        color: token.colorPrimary,
         fontWeight: 600,
-        borderBottom: '1px solid rgba(22,119,255,0.2)',
+        borderBottom: `1px solid ${token.colorPrimaryBorder}`,
       };
     }
-    // [反思] / [Reflection]
-    if (bracketMatch(msg, '反思', 'Reflection')) {
+    // Stable markers are locale-independent and take precedence over legacy prose.
+    if (msg.startsWith(THINKING_MARKERS.reflection)) {
       return {
-        icon: <ExclamationCircleOutlined style={{ color: '#faad14', fontSize: 10, flexShrink: 0 }} />,
-        color: '#d48806',
+        icon: <ExclamationCircleOutlined style={{ color: token.colorWarning, fontSize: 12, flexShrink: 0 }} />,
+        color: token.colorWarning,
       };
     }
-    // [子任务完成] / [Subtask completed] — must check before subtask started
-    if (bracketMatch(msg, '子任务完成', 'Subtask completed')) {
+    if (msg.startsWith(THINKING_MARKERS.subtaskCompleted)) {
       return {
-        icon: <CheckCircleOutlined style={{ color: '#52c41a', fontSize: 10, flexShrink: 0 }} />,
-        color: '#52c41a',
+        icon: <CheckCircleOutlined style={{ color: token.colorSuccess, fontSize: 12, flexShrink: 0 }} />,
+        color: token.colorSuccess,
       };
     }
-    // [子任务进度] / [Subtask progress]
-    if (bracketMatch(msg, '子任务进度', 'Subtask progress')) {
+    if (msg.startsWith(THINKING_MARKERS.subtaskProgress)) {
       return {
-        icon: <SyncOutlined spin={isLatest} style={{ color: '#999', fontSize: 10, flexShrink: 0 }} />,
-        color: '#999',
+        icon: <SyncOutlined spin={isLatest} style={{ color: token.colorTextTertiary, fontSize: 12, flexShrink: 0 }} />,
+        color: token.colorTextTertiary,
       };
     }
-    // [子任务: ...] / [Subtask: ...]
-    if (bracketMatch(msg, '子任务', 'Subtask')) {
+    if (msg.startsWith(THINKING_MARKERS.subtaskStarted)) {
       return {
-        icon: <RobotOutlined style={{ color: '#1677ff', fontSize: 10, flexShrink: 0 }} />,
-        color: '#1677ff',
+        icon: <RobotOutlined style={{ color: token.colorPrimary, fontSize: 12, flexShrink: 0 }} />,
+        color: token.colorPrimary,
       };
     }
-    // Phase 2: [计划已确认] / [Plan confirmed]
-    if (bracketMatch(msg, '计划已确认', 'Plan confirmed')) {
+    if (msg.startsWith(THINKING_MARKERS.planConfirmed) || msg.startsWith(THINKING_MARKERS.reviewStart)) {
       return {
-        icon: <CheckCircleOutlined style={{ color: '#52c41a', fontSize: 10, flexShrink: 0 }} />,
-        color: '#52c41a',
+        icon: <CheckCircleOutlined style={{ color: token.colorSuccess, fontSize: 12, flexShrink: 0 }} />,
+        color: token.colorSuccess,
       };
     }
-    // Phase 2: [计划已拒绝] / [Plan rejected]
-    if (bracketMatch(msg, '计划已拒绝', 'Plan rejected')) {
+    if (msg.startsWith(THINKING_MARKERS.planRejected)) {
       return {
-        icon: <StopOutlined style={{ color: '#ff4d4f', fontSize: 10, flexShrink: 0 }} />,
-        color: '#ff4d4f',
+        icon: <StopOutlined style={{ color: token.colorError, fontSize: 12, flexShrink: 0 }} />,
+        color: token.colorError,
       };
     }
-    // Phase 2: [步骤重试] / [Step retry]
-    if (bracketMatch(msg, '步骤重试', 'Step retry')) {
+    if (msg.startsWith(THINKING_MARKERS.stepRetry)) {
       return {
-        icon: <ReloadOutlined style={{ color: '#fa8c16', fontSize: 10, flexShrink: 0 }} />,
-        color: '#fa8c16',
+        icon: <ReloadOutlined style={{ color: token.colorWarning, fontSize: 12, flexShrink: 0 }} />,
+        color: token.colorWarning,
       };
     }
-    // Phase 2: [开始审查] / [Review started]
-    if (bracketMatch(msg, '开始审查', 'Review started')) {
+    if (msg.startsWith(THINKING_MARKERS.reviewComplete)) {
+      const pass = msg.includes('PASS');
       return {
-        icon: <AuditOutlined style={{ color: '#1677ff', fontSize: 10, flexShrink: 0 }} />,
-        color: '#1677ff',
+        icon: <AuditOutlined style={{ color: pass ? token.colorSuccess : token.colorError, fontSize: 12, flexShrink: 0 }} />,
+        color: pass ? token.colorSuccess : token.colorError,
       };
     }
-    // Phase 2: [审查完成] / [Review complete]
-    if (bracketMatch(msg, '审查完成', 'Review complete')) {
-      const pass = msg.includes('PASS') || msg.includes('通过');
+    if (msg.startsWith(THINKING_MARKERS.parallelStart)) {
       return {
-        icon: <AuditOutlined style={{ color: pass ? '#52c41a' : '#ff4d4f', fontSize: 10, flexShrink: 0 }} />,
-        color: pass ? '#52c41a' : '#ff4d4f',
+        icon: <ThunderboltOutlined style={{ color: token.colorPrimary, fontSize: 12, flexShrink: 0 }} />,
+        color: token.colorPrimary,
       };
     }
-    // Phase 2: [并行任务开始] / [Parallel tasks started]
-    if (bracketMatch(msg, '并行任务开始', 'Parallel tasks started')) {
+    if (msg.startsWith(THINKING_MARKERS.parallelComplete)) {
       return {
-        icon: <ThunderboltOutlined style={{ color: '#1677ff', fontSize: 10, flexShrink: 0 }} />,
-        color: '#1677ff',
-      };
-    }
-    // Phase 2: [并行任务完成] / [Parallel tasks complete]
-    if (bracketMatch(msg, '并行任务完成', 'Parallel tasks complete')) {
-      return {
-        icon: <CheckCircleOutlined style={{ color: '#52c41a', fontSize: 10, flexShrink: 0 }} />,
-        color: '#52c41a',
+        icon: <CheckCircleOutlined style={{ color: token.colorSuccess, fontSize: 12, flexShrink: 0 }} />,
+        color: token.colorSuccess,
       };
     }
     // Default
     return {
       icon: isLatest
-        ? <SyncOutlined spin style={{ color: '#1677ff', fontSize: 10, flexShrink: 0 }} />
-        : <CheckCircleOutlined style={{ color: '#d9d9d9', fontSize: 10, flexShrink: 0 }} />,
-      color: isLatest ? '#666' : '#bbb',
+        ? <SyncOutlined spin style={{ color: token.colorPrimary, fontSize: 12, flexShrink: 0 }} />
+        : <CheckCircleOutlined style={{ color: token.colorTextQuaternary, fontSize: 12, flexShrink: 0 }} />,
+      color: isLatest ? token.colorTextSecondary : token.colorTextTertiary,
     };
   };
 
@@ -285,9 +430,9 @@ export const ThinkingLog: React.FC<{ messages: string[] }> = ({ messages }) => {
         overflowY: 'auto',
         marginBottom: 10,
         padding: '6px 8px',
-        background: 'rgba(0,0,0,0.02)',
+        background: token.colorFillTertiary,
         borderRadius: 6,
-        borderLeft: '3px solid #d9d9d9',
+        borderLeft: `3px solid ${token.colorBorder}`,
       }}
     >
       {messages.map((msg, i) => {
@@ -309,7 +454,7 @@ export const ThinkingLog: React.FC<{ messages: string[] }> = ({ messages }) => {
               color: style.color,
               fontStyle: style.fontWeight ? 'normal' : 'italic',
               fontWeight: style.fontWeight || 'normal',
-            }}>{msg}</span>
+            }}>{maskChatSecrets(thinkingDisplayText(msg))}</span>
           </div>
         );
       })}
@@ -318,6 +463,7 @@ export const ThinkingLog: React.FC<{ messages: string[] }> = ({ messages }) => {
 };
 
 export const AgentStatusHeader: React.FC<{ agent: string; stepDescription: string }> = ({ agent, stepDescription }) => {
+  const { token } = theme.useToken();
   if (!agent) return null;
   const isExecutor = agent === 'executor';
   return (
@@ -327,30 +473,30 @@ export const AgentStatusHeader: React.FC<{ agent: string; stepDescription: strin
       gap: 8,
       marginBottom: 10,
       padding: '6px 10px',
-      background: isExecutor ? 'rgba(250,173,20,0.06)' : 'rgba(22,119,255,0.06)',
+      background: isExecutor ? token.colorWarningBg : token.colorPrimaryBg,
       borderRadius: 6,
-      border: `1px solid ${isExecutor ? 'rgba(250,173,20,0.2)' : 'rgba(22,119,255,0.2)'}`,
+      border: `1px solid ${isExecutor ? token.colorWarningBorder : token.colorPrimaryBorder}`,
     }}>
       {isExecutor ? (
-        <ThunderboltOutlined style={{ color: '#faad14', fontSize: 14 }} />
+        <ThunderboltOutlined style={{ color: token.colorWarning, fontSize: 14 }} />
       ) : (
-        <RobotOutlined style={{ color: '#1677ff', fontSize: 14 }} />
+        <RobotOutlined style={{ color: token.colorPrimary, fontSize: 14 }} />
       )}
       <span style={{
         fontSize: 12,
         fontFamily: "'SFMono-Regular', Consolas, monospace",
         fontWeight: 600,
-        color: isExecutor ? '#d48806' : '#1677ff',
+        color: isExecutor ? token.colorWarning : token.colorPrimary,
       }}>
         {agent}
       </span>
       {stepDescription && (
         <>
-          <span style={{ color: '#d9d9d9' }}>|</span>
-          <span style={{ fontSize: 12, color: '#999' }}>{stepDescription}</span>
+          <span style={{ color: token.colorTextQuaternary }}>|</span>
+          <span style={{ fontSize: 12, color: token.colorTextSecondary }}>{stepDescription}</span>
         </>
       )}
-      <SyncOutlined spin style={{ color: '#999', fontSize: 11, marginLeft: 'auto' }} />
+      <SyncOutlined spin style={{ color: token.colorTextTertiary, fontSize: 12, marginLeft: 'auto' }} />
     </div>
   );
 };
@@ -362,53 +508,85 @@ export const ApprovalCard: React.FC<{
   loading: boolean;
 }> = ({ approval, onApprove, onReject, loading }) => {
   const { t } = useTranslation();
+  const { token } = theme.useToken();
+  if (approval.status !== 'pending') {
+    return <ApprovalInlineRow approval={approval} />;
+  }
+  // Confirmation state comes from the page-level chat snapshot poll; a card must not
+  // start its own getTaskDetail loop (N cards would mean N polling streams).
+  const confirmable = approval.canConfirm === true;
+  const risk = (approval.riskLevel || '').toUpperCase();
+  const riskMeta = risk ? riskLevelMap[risk] : undefined;
   return (
     <div style={{
-      border: '1px solid #faad14',
+      border: `1px solid ${token.colorWarningBorder}`,
       borderRadius: 8,
-      padding: 16,
+      padding: 12,
       marginBottom: 12,
-      background: 'rgba(250, 173, 20, 0.06)',
+      background: token.colorWarningBg,
     }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-        <ExclamationCircleOutlined style={{ color: '#faad14', fontSize: 18 }} />
-        <span style={{ fontWeight: 600, fontSize: 14 }}>{t('components.approval.needConfirm')}</span>
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+        <ExclamationCircleOutlined style={{ color: token.colorWarning, fontSize: 18 }} />
+        <span style={{ fontWeight: 600, fontSize: 14, color: token.colorText }}>{t('components.approval.needConfirm')}</span>
+        {riskMeta && (
+          <Tag color={riskMeta.color} style={{ margin: 0, marginInlineStart: 'auto', fontSize: 12 }}>
+            {t(riskMeta.text)}
+          </Tag>
+        )}
       </div>
-      <div style={{ fontSize: 13, color: '#666', marginBottom: 12 }}>
-        {approval.description}
+      <div style={{ fontSize: 13, color: token.colorTextSecondary, marginBottom: 12 }}>
+        {maskChatSecrets(approval.description || '')}
       </div>
-      <div style={{ fontSize: 12, color: '#999', marginBottom: 12 }}>
-        {t('components.approval.taskId')} <code style={{ background: 'rgba(0,0,0,0.06)', padding: '1px 4px', borderRadius: 2 }}>{approval.taskId}</code>
-      </div>
-      {approval.status === 'pending' ? (
-        <div style={{ display: 'flex', gap: 8 }}>
-          <Button
-            type="primary"
-            icon={<CheckCircleOutlined />}
-            onClick={() => onApprove(approval.taskId)}
-            loading={loading}
-            style={{ background: '#52c41a', borderColor: '#52c41a' }}
+      <div style={{ fontSize: 12, color: token.colorTextTertiary, marginBottom: 12, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+        <span>
+          {t('components.approval.taskId')} <code style={{ background: token.colorFillTertiary, color: token.colorText, padding: '1px 4px', borderRadius: 2 }}>{approval.taskId}</code>
+        </span>
+        {approval.confirmationStatus && approval.confirmationStatus.toLowerCase() !== approval.status && (
+          <Tag style={{ margin: 0 }}>{approval.confirmationStatus}</Tag>
+        )}
+        {approval.dispatchedTaskId && (
+          <Tag color="blue" style={{ margin: 0 }} data-dispatched-task-id={approval.dispatchedTaskId}>
+            {approval.dispatchedTaskId}
+          </Tag>
+        )}
+        {approval.taskState && approval.taskState.toLowerCase() !== approval.status && (
+          <Tag
+            color={approval.taskState === 'SUCCESS' || approval.taskState === 'COMPLETED' ? 'green'
+              : approval.taskState === 'FAILED' ? 'red' : 'default'}
+            style={{ margin: 0 }}
+            data-approval-task-state={approval.taskState}
           >
-            {t('components.approval.confirmExecute')}
-          </Button>
-          <Button
-            danger
-            icon={<StopOutlined />}
-            onClick={() => onReject(approval.taskId)}
-            loading={loading}
-          >
-            {t('components.approval.cancelExecute')}
-          </Button>
-        </div>
-      ) : (
-        <div style={{
-          fontSize: 13,
-          fontWeight: 500,
-          color: approval.status === 'approved' ? '#52c41a' : '#ff4d4f',
-        }}>
-          {approval.status === 'approved' ? `✅ ${t('components.approval.approved')}` : `❌ ${t('components.approval.rejected')}`}
-        </div>
-      )}
+            {approval.taskState}
+          </Tag>
+        )}
+      </div>
+      {approval.expiresAt && <div style={{ marginBottom: 8, fontSize: 13 }}>
+        <div style={{ color: token.colorTextSecondary }}>{t('workspace.confirmationExpiry')}: {approval.expiresAt}</div>
+      </div>}
+      <div style={{ marginBottom: 10 }}>
+        <ApprovalScriptDetails taskId={approval.taskId} />
+      </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+        <Button
+          type="primary"
+          icon={<CheckCircleOutlined />}
+          onClick={() => onApprove(approval.taskId)}
+          loading={loading}
+          disabled={!confirmable}
+          title={!confirmable ? t('task.confirmation.unavailable') : undefined}
+          style={{ background: token.colorSuccess, borderColor: token.colorSuccess }}
+        >
+          {t('components.approval.confirmExecute')}
+        </Button>
+        <Button
+          danger
+          icon={<StopOutlined />}
+          onClick={() => onReject(approval.taskId)}
+          loading={loading}
+        >
+          {t('components.approval.cancelExecute')}
+        </Button>
+      </div>
     </div>
   );
 };

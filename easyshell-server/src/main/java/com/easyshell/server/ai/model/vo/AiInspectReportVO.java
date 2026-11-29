@@ -8,6 +8,9 @@ import java.time.LocalDateTime;
 @Data
 @Builder
 public class AiInspectReportVO {
+    private String pendingTaskId;
+    private String executionTaskId;
+    private String postprocessState;
 
     private Long id;
     private Long scheduledTaskId;

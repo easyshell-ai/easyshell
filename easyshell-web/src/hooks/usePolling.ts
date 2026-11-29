@@ -28,6 +28,57 @@ export function usePolling(
   }, [intervalMs, enabled]);
 }
 
+export interface PollerOptions {
+  /** Foreground interval in milliseconds. */
+  interval: number;
+  enabled?: boolean;
+  /** Run once when the poller starts or the tab becomes visible. */
+  immediate?: boolean;
+}
+
+/**
+ * Visibility-aware polling for page data. Skips ticks in a hidden tab, refreshes
+ * immediately when the tab becomes visible, and never overlaps two callback runs.
+ */
+export function usePoller(
+  callback: () => void | Promise<void>,
+  { interval, enabled = true, immediate = false }: PollerOptions,
+): void {
+  const savedCallback = useRef(callback);
+
+  useEffect(() => {
+    savedCallback.current = callback;
+  }, [callback]);
+
+  useEffect(() => {
+    if (!enabled || interval <= 0) return;
+
+    let inFlight = false;
+    const run = async (): Promise<void> => {
+      if (inFlight || document.hidden) return;
+      inFlight = true;
+      try {
+        await savedCallback.current();
+      } catch {
+        // Callbacks report their own failures; never leave an unhandled rejection.
+      } finally {
+        inFlight = false;
+      }
+    };
+    const tick = () => { void run(); };
+
+    if (immediate) tick();
+    const timer = setInterval(tick, interval);
+    const onVisibilityChange = () => { if (!document.hidden) tick(); };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [enabled, immediate, interval]);
+}
+
 /**
  * Hook for managing multiple concurrent pollers (e.g. per-record status polling).
  * Returns start/stop/cleanup functions.

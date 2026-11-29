@@ -19,6 +19,9 @@ type FileUploadStartRequest struct {
 	RequestID string `json:"requestId"`
 	Path      string `json:"path"`
 	Size      int64  `json:"size"`
+	// Protocol is 2 when the server supports chunk checksums and idempotent retries.
+	// Older servers omit it; those sessions keep the legacy append semantics.
+	Protocol int `json:"protocol,omitempty"`
 }
 
 type FileUploadChunkRequest struct {
@@ -27,6 +30,10 @@ type FileUploadChunkRequest struct {
 	Index     int    `json:"index"`
 	Data      string `json:"data"`
 	Final     bool   `json:"final"`
+	// SHA256 is the hex digest of this chunk (protocol 2). The last chunk also carries
+	// FileSHA256, the digest of the whole file.
+	SHA256     string `json:"sha256,omitempty"`
+	FileSHA256 string `json:"fileSha256,omitempty"`
 }
 
 type FileMkdirRequest struct {
@@ -79,6 +86,11 @@ type FileDownloadChunk struct {
 type FileOperationResult struct {
 	Type      string `json:"type"`
 	RequestID string `json:"requestId"`
+	Index     *int   `json:"index,omitempty"`
 	Success   bool   `json:"success"`
 	Error     string `json:"error,omitempty"`
+	// UploadProtocol is 2 on a file_upload_start response when the agent supports the
+	// checksummed, idempotent upload protocol. Servers that do not see it must not retry
+	// chunks, because a retry could append the same bytes twice.
+	UploadProtocol int `json:"uploadProtocol,omitempty"`
 }

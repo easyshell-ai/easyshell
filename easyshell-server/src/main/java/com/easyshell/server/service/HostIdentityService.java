@@ -1,0 +1,104 @@
+package com.easyshell.server.service;
+
+import com.easyshell.server.repository.AgentRepository;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Collection;
+import java.util.List;
+
+/** Permanent identity ledger. The pair (agentId, generation), never the IP, identifies a host. */
+@Service
+public class HostIdentityService {
+    private final JdbcTemplate jdbc;
+    private final AgentRepository agents;
+
+    public HostIdentityService(JdbcTemplate jdbc, AgentRepository agents) {
+        this.jdbc = jdbc;
+        this.agents = agents;
+    }
+
+    /** Acquire before reading or changing an agent; retained until the caller commits. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Identity lock(String agentId) {
+        jdbc.update("INSERT INTO host_identity (agent_id, generation, active) VALUES (?, 0, 0) "
+                + "ON DUPLICATE KEY UPDATE agent_id = agent_id", agentId);
+        return jdbc.queryForObject("SELECT generation, active FROM host_identity WHERE agent_id = ? FOR UPDATE",
+                (rs, row) -> new Identity(agentId, rs.getLong(1), rs.getBoolean(2)), agentId);
+    }
+
+    /**
+     * Rotate an existing live identity after an explicit human recovery. The old generation
+     * stops validating immediately; the caller must also remove its bound keys in the same
+     * transaction before issuing the new enrollment token.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Identity rotate(Identity locked) {
+        if (locked == null || locked.generation() <= 0) {
+            throw new IllegalArgumentException("Cannot rotate an identity that was never active");
+        }
+        long next = Math.addExact(locked.generation(), 1);
+        jdbc.update("UPDATE host_identity SET generation = ?, active = 1 WHERE agent_id = ?", next, locked.agentId());
+        return new Identity(locked.agentId(), next, true);
+    }
+
+    /** Called under lock when an agent is present or is being created. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Identity activate(Identity locked) {
+        if (locked.active()) return locked;
+        long next = Math.addExact(locked.generation(), 1);
+        jdbc.update("UPDATE host_identity SET generation = ?, active = 1 WHERE agent_id = ?", next, locked.agentId());
+        return new Identity(locked.agentId(), next, true);
+    }
+
+    /**
+     * A retired identity is one that existed before (generation &gt; 0) but is not active.
+     * The insert performed by {@link #lock(String)} leaves generation 0, so a never-seen id
+     * is distinguishable from a host that was deleted in the console.
+     */
+    public boolean retired(Identity locked) {
+        return locked != null && locked.generation() > 0 && !locked.active();
+    }
+
+    /** Retire without deleting the ledger row. Caller must hold the lock. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void retire(Identity locked) {
+        jdbc.update("UPDATE host_identity SET active = 0 WHERE agent_id = ?", locked.agentId());
+    }
+
+    /**
+     * Backfill existing agents before any ACL migration. Sorted locks avoid batch deadlocks;
+     * missing agents are skipped, and repeated calls preserve existing generations.
+     * The caller must obtain candidate IDs from the agent table, not from IP addresses.
+     */
+    @Transactional
+    public void initializeExisting(Collection<String> agentIds) {
+        List<String> sorted = agentIds.stream().distinct().sorted().toList();
+        for (String id : sorted) {
+            Identity identity = lock(id);
+            if (agents.existsById(id)) activate(identity);
+        }
+    }
+
+    public record Identity(String agentId, long generation, boolean active) { }
+
+    /** All hosts with a live identity; one query instead of one per host. */
+    public java.util.Set<String> activeAgentIds() {
+        return new java.util.HashSet<>(jdbc.query(
+                "SELECT i.agent_id FROM host_identity i JOIN agent a ON a.id = i.agent_id "
+                        + "WHERE i.active = 1 AND i.generation > 0",
+                (rs, row) -> rs.getString(1)));
+    }
+
+    /** Read-only identity check for live sessions; grants no account or dispatch authority. */
+    public java.util.OptionalLong activeGeneration(String agentId) {
+        if (agentId == null || agentId.isBlank()) return java.util.OptionalLong.empty();
+        var generations = jdbc.query("SELECT i.generation FROM host_identity i JOIN agent a ON a.id = i.agent_id "
+                        + "WHERE i.agent_id = ? AND i.active = 1 AND i.generation > 0",
+                (rs, row) -> rs.getLong(1), agentId);
+        return generations.size() == 1 ? java.util.OptionalLong.of(generations.get(0))
+                : java.util.OptionalLong.empty();
+    }
+}

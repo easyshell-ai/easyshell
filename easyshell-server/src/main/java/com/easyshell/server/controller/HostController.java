@@ -1,31 +1,28 @@
 package com.easyshell.server.controller;
 
 import com.easyshell.server.common.exception.BusinessException;
-import com.easyshell.server.repository.AgentTagRepository;
-import com.easyshell.server.repository.HostCredentialRepository;
-import org.springframework.transaction.annotation.Transactional;
-import com.easyshell.server.service.HostProvisionService;
-
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.MetricSnapshot;
-import com.easyshell.server.model.entity.Task;
-import com.easyshell.server.model.vo.AgentBriefVO;
 import com.easyshell.server.model.vo.DashboardStatsVO;
+import com.easyshell.server.model.vo.TagVO;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.MetricSnapshotRepository;
-import com.easyshell.server.repository.ScriptRepository;
-import com.easyshell.server.repository.TaskRepository;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.CurrentUser;
+import com.easyshell.server.service.AgentRuntimeService;
 import com.easyshell.server.service.AgentService;
+import com.easyshell.server.service.DashboardStatisticsService;
+import com.easyshell.server.service.HostAclService;
+import com.easyshell.server.service.HostLifecycleService;
+import com.easyshell.server.service.HostProvisionService;
 import com.easyshell.server.service.TagService;
-import com.easyshell.server.model.vo.TagVO;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/v1/host")
@@ -33,39 +30,48 @@ import java.util.stream.Collectors;
 public class HostController {
 
     private final AgentService agentService;
-    private final ScriptRepository scriptRepository;
-    private final TaskRepository taskRepository;
+    private final AgentRuntimeService runtimeService;
     private final AgentRepository agentRepository;
     private final TagService tagService;
     private final MetricSnapshotRepository metricSnapshotRepository;
 
-    private final AgentTagRepository agentTagRepository;
-    private final HostCredentialRepository credentialRepository;
     private final HostProvisionService hostProvisionService;
+    private final HostLifecycleService hostLifecycleService;
+    private final HostAclService hostAclService;
+    private final DashboardStatisticsService dashboardStatistics;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.service.AuditLogService audit;
 
 
     @GetMapping("/list")
-    public R<List<Agent>> list() {
-        return R.ok(agentService.findAll());
+    public R<List<Agent>> list(@CurrentUser ActiveUser actor) {
+        return R.ok(visibleAgents(actor.id()));
     }
 
     @GetMapping("/{agentId}")
-    public R<Agent> detail(@PathVariable String agentId) {
+    public R<Agent> detail(@PathVariable String agentId, @CurrentUser ActiveUser actor) {
+        requireView(actor.id(), agentId);
         return agentService.findById(agentId)
-                .map(R::ok)
+                .map(agent -> {
+                    runtimeService.enrich(agent);
+                    return R.ok(agent);
+                })
                 .orElse(R.fail(404, "Agent not found"));
     }
 
 
+    /**
+     * Deletes the Agent record. Existing UI calls without {@code force}; when pending/running
+     * jobs exist the endpoint now returns 409 ACTIVE_TASKS, and the caller may retry with
+     * {@code ?force=true} after explicit confirmation.
+     */
     @DeleteMapping("/{agentId}")
-    @Transactional
-    public R<Void> deleteHost(@PathVariable String agentId) {
-        Agent agent = agentRepository.findById(agentId)
-                .orElseThrow(() -> new BusinessException(404, "Agent not found: " + agentId));
-        agentTagRepository.findByAgentId(agentId).forEach(agentTagRepository::delete);
-        metricSnapshotRepository.deleteByAgentId(agentId);
-        agentRepository.deleteById(agentId);
-        credentialRepository.findByIp(agent.getIp()).ifPresent(credentialRepository::delete);
+    @PreAuthorize("hasRole('USER')")
+    public R<Void> deleteHost(@PathVariable String agentId,
+                              @RequestParam(required = false, defaultValue = "false") boolean force,
+                              @CurrentUser ActiveUser actor) {
+        hostLifecycleService.removeHost(agentId, actor.id(), actor.username(), force);
+        // Credentials are deliberately retained: IP is not proof of host identity.
         return R.ok();
     }
 
@@ -74,20 +80,24 @@ public class HostController {
      * This is different from deleteHost which deletes an agent.
      */
     @DeleteMapping("/credential/{id}")
-    @Transactional
-    public R<Void> deleteCredential(@PathVariable Long id) {
+    @PreAuthorize("hasRole('USER')")
+    public R<Void> deleteCredential(@PathVariable Long id, @CurrentUser ActiveUser actor) {
         hostProvisionService.deleteById(id);
+        audit.logSync(actor.id(), actor.username(), "DELETE_HOST_CREDENTIAL", "host_credential", String.valueOf(id),
+                null, null, "success");
         return R.ok();
     }
     @GetMapping("/{agentId}/tags")
-    public R<List<TagVO>> agentTags(@PathVariable String agentId) {
+    public R<List<TagVO>> agentTags(@PathVariable String agentId, @CurrentUser ActiveUser actor) {
+        requireView(actor.id(), agentId);
         return R.ok(tagService.getAgentTags(agentId));
     }
 
     @GetMapping("/{agentId}/metrics")
     public R<List<MetricSnapshot>> getMetrics(
             @PathVariable String agentId,
-            @RequestParam(defaultValue = "1h") String range) {
+            @RequestParam(defaultValue = "1h") String range, @CurrentUser ActiveUser actor) {
+        requireView(actor.id(), agentId);
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime start = switch (range) {
             case "6h" -> now.minusHours(6);
@@ -100,79 +110,23 @@ public class HostController {
     }
 
     @GetMapping("/dashboard/stats")
-    public R<DashboardStatsVO> dashboardStats() {
-        long total = agentService.countTotal();
-        long online = agentService.countOnline();
-        long unstable = agentRepository.countByStatus(2);
+    public R<DashboardStatsVO> dashboardStats(@CurrentUser ActiveUser actor) {
+        return R.ok(dashboardStatistics.dashboard(actor.id()));
+    }
 
-        List<Agent> onlineAgents = agentRepository.findByStatusOrderByLastHeartbeatDesc(1);
-
-        Double avgCpu = null;
-        Double avgMem = null;
-        Double avgDisk = null;
-        long highCpu = 0;
-        long highMem = 0;
-        long highDisk = 0;
-        if (!onlineAgents.isEmpty()) {
-            avgCpu = onlineAgents.stream()
-                    .filter(a -> a.getCpuUsage() != null)
-                    .mapToDouble(Agent::getCpuUsage).average().orElse(0);
-            avgMem = onlineAgents.stream()
-                    .filter(a -> a.getMemUsage() != null)
-                    .mapToDouble(Agent::getMemUsage).average().orElse(0);
-            avgDisk = onlineAgents.stream()
-                    .filter(a -> a.getDiskUsage() != null)
-                    .mapToDouble(Agent::getDiskUsage).average().orElse(0);
-            highCpu = onlineAgents.stream()
-                    .filter(a -> a.getCpuUsage() != null && a.getCpuUsage() > 80).count();
-            highMem = onlineAgents.stream()
-                    .filter(a -> a.getMemUsage() != null && a.getMemUsage() > 80).count();
-            highDisk = onlineAgents.stream()
-                    .filter(a -> a.getDiskUsage() != null && a.getDiskUsage() > 90).count();
+    private void requireView(Long userId, String agentId) {
+        if (!hostAclService.canAccess(userId, agentId)) {
+            throw new BusinessException(403, "Access denied");
         }
+    }
 
-        List<AgentBriefVO> onlineAgentDetails = onlineAgents.stream()
-                .map(a -> AgentBriefVO.builder()
-                        .id(a.getId())
-                        .hostname(a.getHostname())
-                        .ip(a.getIp())
-                        .cpuUsage(a.getCpuUsage())
-                        .memUsage(a.getMemUsage())
-                        .diskUsage(a.getDiskUsage())
-                        .lastHeartbeat(a.getLastHeartbeat())
-                        .build())
-                .collect(Collectors.toList());
-
-        List<Task> recentTasks = taskRepository.findTop10ByOrderByCreatedAtDesc();
-
-        LocalDateTime todayStart = LocalDate.now().atStartOfDay();
-        long totalTasks = taskRepository.count();
-        long todayTasks = taskRepository.countByCreatedAtAfter(todayStart);
-        long todaySuccess = taskRepository.countByStatusAndCreatedAtAfter(2, todayStart);
-        long todayFailed = taskRepository.countByStatusAndCreatedAtAfter(4, todayStart);
-        long successTotal = taskRepository.countByStatus(2);
-        Double successRate = totalTasks > 0 ? (successTotal * 100.0 / totalTasks) : null;
-
-        DashboardStatsVO stats = DashboardStatsVO.builder()
-                .totalAgents(total)
-                .onlineAgents(online)
-                .offlineAgents(total - online - unstable)
-                .unstableAgents(unstable)
-                .totalScripts(scriptRepository.count())
-                .totalTasks(totalTasks)
-                .todayTasks(todayTasks)
-                .todaySuccessTasks(todaySuccess)
-                .todayFailedTasks(todayFailed)
-                .taskSuccessRate(successRate)
-                .avgCpuUsage(avgCpu)
-                .avgMemUsage(avgMem)
-                .avgDiskUsage(avgDisk)
-                .highCpuAgents(highCpu)
-                .highMemAgents(highMem)
-                .highDiskAgents(highDisk)
-                .recentTasks(recentTasks)
-                .onlineAgentDetails(onlineAgentDetails)
-                .build();
-        return R.ok(stats);
+    private List<Agent> visibleAgents(Long userId) {
+        var ids = hostAclService.activeAgentIds(userId);
+        if (ids.isEmpty()) return List.of();
+        var agents = agentRepository.findAllById(ids).stream()
+                .filter(agent -> ids.contains(agent.getId()))
+                .toList();
+        runtimeService.enrich(agents);
+        return agents;
     }
 }

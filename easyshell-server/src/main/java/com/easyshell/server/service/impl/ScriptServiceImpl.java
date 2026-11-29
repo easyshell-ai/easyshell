@@ -65,6 +65,11 @@ public class ScriptServiceImpl implements ScriptService {
     }
 
     @Override
+    public List<com.easyshell.server.model.vo.ScriptSummaryVO> findAllSummaries() {
+        return scriptRepository.findAllSummaries();
+    }
+
+    @Override
     public List<Script> findTemplates() {
         return scriptRepository.findByIsTemplateTrue();
     }

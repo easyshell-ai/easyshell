@@ -16,7 +16,8 @@ import lombok.Setter;
 @Entity
 @Table(name = "ai_session_summary", indexes = {
     @Index(name = "idx_session_summary_user", columnList = "user_id"),
-    @Index(name = "idx_session_summary_session", columnList = "session_id")
+    @Index(name = "idx_session_summary_session", columnList = "session_id"),
+    @Index(name = "idx_session_summary_embedding", columnList = "embedding_id")
 })
 public class AiSessionSummary extends BaseEntity {
 

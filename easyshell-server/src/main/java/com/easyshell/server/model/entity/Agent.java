@@ -1,11 +1,15 @@
 package com.easyshell.server.model.entity;
 
 import jakarta.persistence.*;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.time.LocalDateTime;
+import java.time.Duration;
 
 @Getter
 @Setter
@@ -23,6 +27,17 @@ public class Agent extends BaseEntity {
 
     @Column(nullable = false, length = 64)
     private String ip;
+
+    /** Address reported by the agent's own interface enumeration; never inferred from SSH/HTTP. */
+    @Column(name = "reported_ip", length = 64)
+    private String reportedIp;
+
+    /** Network peer observed by the API (may be a proxy/loopback address). */
+    @Column(name = "connection_ip", length = 64)
+    private String connectionIp;
+
+    @Column(name = "ip_source", length = 32)
+    private String ipSource;
 
     @Column(length = 64)
     private String os;
@@ -54,6 +69,13 @@ public class Agent extends BaseEntity {
     @Column(name = "last_heartbeat")
     private LocalDateTime lastHeartbeat;
 
+    @Transient
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    public Long getLastHeartbeatAgeSeconds() {
+        return lastHeartbeat == null ? null : Duration.between(lastHeartbeat, LocalDateTime.now()).getSeconds();
+    }
+
     @Column(name = "cpu_usage")
     private Double cpuUsage;
 
@@ -65,4 +87,35 @@ public class Agent extends BaseEntity {
 
     @Column(name = "registered_at")
     private LocalDateTime registeredAt;
+
+    /** Last bounded diagnostic snapshot from the Agent; never contains credentials. */
+    @JsonIgnore
+    @Column(name = "runtime_json", columnDefinition = "MEDIUMTEXT")
+    private String runtimeJson;
+
+    @Column(name = "runtime_updated_at")
+    private LocalDateTime runtimeUpdatedAt;
+
+    /** Derived from agent_bound_key/host_identity, not from the Agent's self-report. */
+    @Transient
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    private String authMode;
+
+    @Transient
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    private Long generation;
+
+    /** A waiting install/switch/migration session currently owns this host's lifecycle. */
+    @Transient
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    private Boolean lifecyclePending;
+
+    /** Parsed runtime_json for API responses; null for older Agents. */
+    @Transient
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    private com.easyshell.server.model.dto.AgentRuntimeReport runtime;
 }

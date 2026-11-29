@@ -18,7 +18,7 @@ export interface StatusEntryWithLabel {
 }
 
 /**
- * Task status: 0-待执行, 1-执行中, 2-成功, 3-部分失败, 4-失败, 5-超时
+ * Task and Job use distinct backend enums. UNKNOWN is unresolved, never retryable completion.
  */
 export const taskStatusMap: Record<number, StatusEntry> = {
   0: { color: 'default', text: 'status.task.pending' },
@@ -27,12 +27,19 @@ export const taskStatusMap: Record<number, StatusEntry> = {
   3: { color: 'warning', text: 'status.task.partialFailed' },
   4: { color: 'error', text: 'status.task.failed' },
   5: { color: 'orange', text: 'status.task.timeout' },
+  6: { color: 'warning', text: 'status.task.confirmation' },
+  7: { color: 'warning', text: 'status.task.unknown' },
 };
 
-/**
- * Job status (same values as task status)
- */
-export const jobStatusMap: Record<number, StatusEntry> = taskStatusMap;
+export const jobStatusMap: Record<number, StatusEntry> = {
+  0: { color: 'default', text: 'status.task.pending' },
+  1: { color: 'processing', text: 'status.task.running' },
+  2: { color: 'success', text: 'status.task.success' },
+  3: { color: 'error', text: 'status.task.failed' },
+  4: { color: 'orange', text: 'status.task.timeout' },
+  5: { color: 'default', text: 'status.task.cancelled' },
+  6: { color: 'warning', text: 'status.task.unknown' },
+};
 
 /**
  * Host/Agent status: 0-离线, 1-在线, 2-不稳定
@@ -47,6 +54,16 @@ export const hostStatusMap: Record<number, StatusEntry> = {
  * Provision status for host deployment
  */
 export const provisionStatusMap: Record<string, StatusEntry> = {
+  SAVED: { color: 'default', text: 'host.provisionStates.SAVED' },
+  QUEUED: { color: 'processing', text: 'host.provisionStates.QUEUED' },
+  PREFLIGHT: { color: 'processing', text: 'host.provisionStates.PREFLIGHT' },
+  CHECKING_TARGET: { color: 'processing', text: 'host.provisionStates.CHECKING_TARGET' },
+  FRESH_INSTALL_ELIGIBLE: { color: 'default', text: 'host.provisionStates.FRESH_INSTALL_ELIGIBLE' },
+  EXISTING_INSTALLATION: { color: 'warning', text: 'host.provisionStates.EXISTING_INSTALLATION' },
+  RECONCILIATION_INCONCLUSIVE: { color: 'warning', text: 'host.provisionStates.RECONCILIATION_INCONCLUSIVE' },
+  INSTALLED_UNVERIFIED: { color: 'warning', text: 'host.provisionStates.INSTALLED_UNVERIFIED' },
+  BLOCKED_EXISTING_INSTALLATION: { color: 'warning', text: 'host.provisionStates.BLOCKED_EXISTING_INSTALLATION' },
+  INTERRUPTED_UNKNOWN: { color: 'warning', text: 'host.provisionStates.INTERRUPTED_UNKNOWN' },
   PENDING: { color: 'default', text: 'status.provision.pending', icon: React.createElement(SyncOutlined, { spin: true }) },
   CONNECTING: { color: 'processing', text: 'status.provision.connecting', icon: React.createElement(LoadingOutlined) },
   UPLOADING: { color: 'processing', text: 'status.provision.uploading', icon: React.createElement(LoadingOutlined) },
@@ -76,6 +93,7 @@ export const approvalStatusMap: Record<string, StatusEntry> = {
   pending: { color: 'processing', text: 'status.approval.pending' },
   approved: { color: 'success', text: 'status.approval.approved' },
   rejected: { color: 'error', text: 'status.approval.rejected' },
+  expired: { color: 'default', text: 'status.approval.expired' },
 };
 
 /**
@@ -106,6 +124,12 @@ export const softwareTypeMap: Record<string, StatusEntry> = {
  * Report status mappings
  */
 export const reportStatusMap: Record<string, StatusEntryWithLabel> = {
+  rejected: { color: 'default', label: 'reports.executionRejected' },
+  expired: { color: 'warning', label: 'reports.executionExpired' },
+  invalid: { color: 'error', label: 'reports.executionInvalid' },
+  blocked: { color: 'error', label: 'reports.executionBlocked' },
+  unknown: { color: 'warning', label: 'reports.executionUnknown' },
+  pending_confirmation: { color: 'warning', label: 'reports.pendingConfirmation' },
   running: { color: 'processing', label: 'status.report.running' },
   success: { color: 'green', label: 'status.report.success' },
   failed: { color: 'red', label: 'status.report.failed' },
@@ -117,9 +141,9 @@ export const reportStatusMap: Record<string, StatusEntryWithLabel> = {
  * > 80% → red, > 60% → yellow, else → green
  */
 export const getResourceColor = (value: number): string => {
-  if (value > 80) return '#ff4d4f';
-  if (value > 60) return '#faad14';
-  return '#52c41a';
+  if (value > 80) return 'var(--es-color-error, #ff6161)';
+  if (value > 60) return 'var(--es-color-warning, #ffc533)';
+  return 'var(--es-color-success, #59d499)';
 };
 
 export const provisionStepIndex: Record<string, number> = {

@@ -1,0 +1,668 @@
+/* FindingDetail & FindingScripts styles (FE-2 owned).
+ * Uses AntD --es-* design tokens for light & dark themes, >=13px readable body text,
+ * independent scroll on code blocks, and responsive rules for 1440 / 768 / 360 widths.
+ */
+
+.finding-ux-drawer-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  color: var(--es-color-text);
+  font-size: 0.75rem;
+  line-height: 1.6;
+}
+
+/* 1. Top Server Identity Bar */
+.finding-ux-server-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-inline-start: 4px solid var(--es-color-primary);
+  border-radius: 8px;
+  background: var(--es-color-fill-quaternary);
+}
+
+.finding-ux-server-bar[data-historical='true'] {
+  border-inline-start-color: var(--es-color-warning);
+}
+
+.finding-ux-server-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.finding-ux-server-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.finding-ux-server-label {
+  color: var(--es-color-text-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.finding-ux-server-name {
+  color: var(--es-color-text);
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.finding-ux-server-ip {
+  padding: 2px 8px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 4px;
+  background: var(--es-color-bg-container);
+  font-family: var(--es-font-family-code);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.finding-ux-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--es-color-border);
+  background: var(--es-color-bg-container);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.finding-ux-status-pill[data-online='true'] {
+  border-color: var(--es-color-success-border);
+  background: var(--es-color-success-bg);
+  color: var(--es-color-success-text);
+}
+
+.finding-ux-status-pill[data-online='false'] {
+  border-color: var(--es-color-border);
+  background: var(--es-color-fill-tertiary);
+  color: var(--es-color-text-secondary);
+}
+
+.finding-ux-status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.finding-ux-status-pill[data-online='false'] .finding-ux-status-dot {
+  background: transparent;
+  border: 2px solid currentColor;
+}
+
+.finding-ux-server-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px 18px;
+  flex-wrap: wrap;
+  color: var(--es-color-text-secondary);
+  font-size: 0.75rem;
+}
+
+.finding-ux-server-meta strong {
+  color: var(--es-color-text);
+  font-weight: 500;
+}
+
+.finding-ux-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--es-color-primary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.finding-ux-link:hover {
+  text-decoration: underline;
+}
+
+.finding-ux-link:focus-visible {
+  outline: 2px solid var(--es-color-primary);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+/* 2. Cards & Section Panels */
+.finding-ux-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 8px;
+  background: var(--es-color-bg-container);
+  min-width: 0;
+}
+
+.finding-ux-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.finding-ux-section-title {
+  margin: 0;
+  color: var(--es-color-text);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.finding-ux-subtitle {
+  margin: 2px 0 0;
+  color: var(--es-color-text-secondary);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+/* Rating Matrix */
+.finding-ux-rating-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.finding-ux-rating-badges .ant-tag {
+  margin: 0;
+  padding: 3px 10px;
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.finding-ux-severity-tag[data-provisional='true'] {
+  border-style: dashed;
+}
+
+.finding-ux-disclaimer {
+  margin: 0;
+  color: var(--es-color-text-secondary);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.finding-ux-status-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 6px;
+  background: var(--es-color-fill-quaternary);
+}
+
+.finding-ux-status-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.finding-ux-status-cell-label {
+  color: var(--es-color-text-secondary);
+  font-size: 0.75rem;
+}
+
+.finding-ux-status-cell-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.finding-ux-field-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.finding-ux-field-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.finding-ux-field-title {
+  color: var(--es-color-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.finding-ux-prose {
+  margin: 0;
+  color: var(--es-color-text);
+  font-size: 14px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.finding-ux-scenario-box {
+  padding: 10px 12px;
+  border: 1px dashed var(--es-color-border);
+  border-radius: 6px;
+  background: var(--es-color-fill-quaternary);
+}
+
+.finding-ux-reeval-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--es-color-border-secondary);
+}
+
+.finding-ux-hint {
+  color: var(--es-color-text-secondary);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+/* 3. Verification & Remediation Script Cards */
+.finding-ux-scripts-root {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.finding-ux-script-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-top: 3px solid var(--es-color-primary);
+  border-radius: 8px;
+  background: var(--es-color-bg-container);
+  min-width: 0;
+}
+
+.finding-ux-script-card[data-kind='REMEDIATE'] {
+  border-top-color: var(--es-color-warning);
+}
+
+.finding-ux-script-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+  padding: 12px;
+  border-radius: 6px;
+  background: var(--es-color-fill-quaternary);
+}
+
+.finding-ux-script-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.finding-ux-script-meta-item[data-span='full'] {
+  grid-column: 1 / -1;
+}
+
+.finding-ux-script-meta-item > span:first-child {
+  color: var(--es-color-text-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.finding-ux-script-meta-item > div {
+  color: var(--es-color-text);
+  font-size: 0.75rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.finding-ux-latest-outcome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 6px;
+  background: var(--es-color-bg-layout);
+  font-size: 0.75rem;
+}
+
+.finding-ux-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--es-color-primary-border);
+  border-radius: 8px;
+  background: var(--es-color-fill-quaternary);
+  min-width: 0;
+}
+
+.finding-ux-preview-box[data-kind='REMEDIATE'] {
+  border-color: var(--es-color-warning-border);
+}
+
+/* Code preview blocks: max-height + independent horizontal & vertical scroll */
+.finding-ux-code {
+  margin: 0;
+  padding: 12px 14px;
+  max-width: 100%;
+  max-height: 260px;
+  overflow-x: auto;
+  overflow-y: auto;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 6px;
+  background: var(--es-color-bg-layout);
+  color: var(--es-color-text);
+  font-family: var(--es-font-family-code);
+  font-size: 0.75rem;
+  line-height: 1.55;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.finding-ux-code:focus-visible {
+  outline: 2px solid var(--es-color-primary);
+  outline-offset: 2px;
+}
+
+.finding-ux-ai-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px dashed var(--es-color-border);
+  border-radius: 8px;
+  background: var(--es-color-fill-quaternary);
+}
+
+.finding-ux-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 4. Observations & Timeline Lists */
+.finding-ux-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.finding-ux-list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 6px;
+  background: var(--es-color-fill-quaternary);
+  min-width: 0;
+}
+
+.finding-ux-list-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+}
+
+.finding-ux-list-head .ant-tag {
+  margin: 0;
+  font-size: 0.75rem;
+}
+
+/* Technical Details & Manual Form */
+.finding-ux-tech-collapse {
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 8px;
+  background: var(--es-color-fill-quaternary);
+}
+
+.finding-ux-tech-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--es-color-border-secondary);
+  font-size: 0.75rem;
+}
+
+.finding-ux-tech-row:last-child {
+  border-bottom: 0;
+}
+
+.finding-ux-tech-key {
+  color: var(--es-color-text-secondary);
+  font-weight: 500;
+}
+
+.finding-ux-tech-val {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--es-font-family-code);
+  font-size: 0.75rem;
+}
+
+.finding-ux-manual-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.finding-ux-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.finding-ux-form-field > label,
+.finding-ux-form-field > span {
+  color: var(--es-color-text);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+/* Responsive adjustments for 768px and 360px widths */
+@media (max-width: 768px) {
+  .finding-ux-status-grid,
+  .finding-ux-script-meta-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .finding-ux-card,
+  .finding-ux-script-card,
+  .finding-ux-server-bar {
+    padding: 12px;
+  }
+}
+
+@media (max-width: 480px) {
+  .finding-ux-actions-row .ant-btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .finding-ux-server-top {
+    align-items: flex-start;
+  }
+
+  .finding-ux-tech-row {
+    flex-direction: column;
+    gap: 2px;
+  }
+}
+
+/* Scan-detail risk drawer: clear sections and readable execution history. */
+.finding-ux-section {
+  padding: 16px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 10px;
+  background: var(--es-color-bg-container);
+}
+
+.finding-ux-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.finding-ux-section-head h5.ant-typography {
+  margin: 0;
+}
+
+.finding-ux-section-hint {
+  margin: 2px 0 0;
+  color: var(--es-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.finding-ux-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-inline-start: 4px solid var(--es-color-primary);
+  border-radius: 10px;
+  background: var(--es-color-fill-quaternary);
+}
+
+.finding-ux-summary-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.finding-ux-summary-host {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.finding-ux-summary-title {
+  margin: 0;
+  color: var(--es-color-text);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.finding-ux-summary-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.finding-ux-attempt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.finding-ux-attempt-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 8px;
+  background: var(--es-color-bg-container);
+}
+
+.finding-ux-attempt-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.finding-ux-attempt-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.finding-ux-attempt-result {
+  color: var(--es-color-text);
+  font-size: 13px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.finding-ux-attempt-side {
+  display: flex;
+  align-items: flex-end;
+  flex-direction: column;
+  gap: 6px;
+  flex: none;
+}
+
+.finding-ux-attempt-tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+@media (max-width: 767px) {
+  .finding-ux-attempt-row {
+    flex-direction: column;
+  }
+  .finding-ux-attempt-side {
+    align-items: stretch;
+    width: 100%;
+  }
+  .finding-ux-attempt-tags {
+    justify-content: flex-start;
+  }
+}

@@ -2,36 +2,31 @@ package com.easyshell.server.config;
 
 import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.agent.AgentDefinitionRepository;
-import com.easyshell.server.ai.chat.SystemPrompts;
+import com.easyshell.server.ai.resource.ResourceAgentService;
 import com.easyshell.server.model.entity.Script;
 import com.easyshell.server.model.entity.SystemConfig;
-import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.SystemConfigRepository;
-import com.easyshell.server.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.CommandLineRunner;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
-import java.security.SecureRandom;
-import java.util.Optional;
 
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class DataInitializer implements CommandLineRunner {
+public class DataInitializer {
 
-    private final UserRepository userRepository;
-    private final PasswordEncoder passwordEncoder;
     private final ScriptRepository scriptRepository;
     private final SystemConfigRepository systemConfigRepository;
     private final AgentDefinitionRepository agentDefinitionRepository;
+    private final com.easyshell.server.repository.SetupStateRepository setupState;
 
-    @Override
-    public void run(String... args) {
-        initAdmin();
+    /** Serialize default-data writes without creating accounts or requiring ACL backfill. */
+    @Transactional
+    public void initialize() {
+        setupState.lock();
         initScriptTemplates();
         initSystemConfigs();
         initAiConfigs();
@@ -40,41 +35,6 @@ public class DataInitializer implements CommandLineRunner {
         initAgenticDefaults();
         initAgentDefinitions();
         initPhase3Configs();
-    }
-
-    private void initAdmin() {
-        if (!userRepository.existsByUsername("easyshell")) {
-            String initialPassword = resolveInitialAdminPassword();
-            User admin = new User();
-            admin.setUsername("easyshell");
-            admin.setPassword(passwordEncoder.encode(initialPassword));
-            admin.setEmail("admin@easyshell.com");
-            admin.setRole("super_admin");
-            admin.setStatus(1);
-            userRepository.save(admin);
-            log.info("Default admin user created: easyshell");
-        }
-    }
-
-    private String resolveInitialAdminPassword() {
-        String configured = System.getenv("EASYSHELL_ADMIN_PASSWORD");
-        if (configured != null && !configured.isBlank()) {
-            return configured;
-        }
-        String generated = generatePassword();
-        log.warn("EASYSHELL_ADMIN_PASSWORD is not set. Generated one-time initial admin password for user 'easyshell': {}", generated);
-        log.warn("Sign in with this password and change it immediately.");
-        return generated;
-    }
-
-    private String generatePassword() {
-        String chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-        SecureRandom random = new SecureRandom();
-        StringBuilder sb = new StringBuilder(20);
-        for (int i = 0; i < 20; i++) {
-            sb.append(chars.charAt(random.nextInt(chars.length())));
-        }
-        return sb.toString();
     }
 
     private void initScriptTemplates() {
@@ -145,14 +105,6 @@ public class DataInitializer implements CommandLineRunner {
             config.setConfigGroup(group);
             systemConfigRepository.save(config);
             log.info("Created system config: {} = {}", key, value);
-        } else {
-            // Always sync description to latest i18n key
-            SystemConfig config = existing.get();
-            if (!description.equals(config.getDescription())) {
-                config.setDescription(description);
-                systemConfigRepository.save(config);
-                log.debug("Updated description for config: {}", key);
-            }
         }
     }
 
@@ -177,8 +129,6 @@ public class DataInitializer implements CommandLineRunner {
         createConfigIfAbsent("ai.github-copilot.base-url",
                 "https://api.githubcopilot.com",
                 "config.desc.ai_github_copilot_base_url", "ai");
-        createConfigIfAbsent("ai.quota.daily-limit", "100", "config.desc.ai_quota_daily_limit", "ai");
-        createConfigIfAbsent("ai.quota.max-tokens", "4096", "config.desc.ai_quota_max_tokens", "ai");
         log.info("AI configs initialized");
     }
 
@@ -251,12 +201,8 @@ public class DataInitializer implements CommandLineRunner {
     }
 
     private void initAgenticDefaults() {
-        createConfigIfAbsent("ai.orchestrator.max-iterations", "25",
-                "config.desc.ai_orchestrator_max_iterations", "ai_orchestrator");
         createConfigIfAbsent("ai.orchestrator.max-consecutive-errors", "3",
                 "config.desc.ai_orchestrator_max_consecutive_errors", "ai_orchestrator");
-        createConfigIfAbsent("ai.orchestrator.max-tool-calls", "30",
-                "config.desc.ai_orchestrator_max_tool_calls", "ai_orchestrator");
 
         createConfigIfAbsent("ai.context.chars-per-token", "3.0",
                 "config.desc.ai_context_chars_per_token", "ai_context");
@@ -279,7 +225,7 @@ public class DataInitializer implements CommandLineRunner {
         createConfigIfAbsent("ai.github-copilot.context-window", "128000",
                 "config.desc.ai_github_copilot_context_window", "ai_context");
 
-        createConfigIfAbsent("ai.tool.output-max-lines", "50",
+        createConfigIfAbsent("ai.tool.output-max-lines", "200",
                 "config.desc.ai_tool_output_max_lines", "ai_tool");
 
         log.info("Agentic defaults initialized");
@@ -288,8 +234,6 @@ public class DataInitializer implements CommandLineRunner {
                 "config.desc.ai_planning_enabled", "ai_planning");
         createConfigIfAbsent("ai.planning.min-message-length", "20",
                 "config.desc.ai_planning_min_message_length", "ai_planning");
-        createConfigIfAbsent("ai.planning.max-iterations", "3",
-                "config.desc.ai_planning_max_iterations", "ai_planning");
         createConfigIfAbsent("ai.planning.confirmation-required-risk", "MEDIUM",
                 "config.desc.ai_planning_confirmation_required_risk", "ai_planning");
 
@@ -306,8 +250,6 @@ public class DataInitializer implements CommandLineRunner {
                 "config.desc.ai_review_enabled", "ai_review");
         createConfigIfAbsent("ai.review.always", "false",
                 "config.desc.ai_review_always", "ai_review");
-        createConfigIfAbsent("ai.review.max-iterations", "3",
-                "config.desc.ai_review_max_iterations", "ai_review");
 
         createConfigIfAbsent("ai.agent.task-timeout-sec", "120",
                 "config.desc.ai_agent_task_timeout_sec", "ai_agent");
@@ -327,43 +269,23 @@ public class DataInitializer implements CommandLineRunner {
     }
 
     private void initAgentDefinitions() {
-        createAgentIfAbsent("orchestrator", "主编排Agent", "primary",
-                "[{\"tool\":\"*\",\"action\":\"allow\"}]",
-                null, null,
-                SystemPrompts.OPS_ASSISTANT,
-                25, "主编排Agent，负责理解用户意图、分解任务、调用工具和委派子Agent");
-
-        createAgentIfAbsent("explore", "探索Agent", "subagent",
-                "[{\"tool\":\"listHosts\",\"action\":\"allow\"},{\"tool\":\"listHostsByStatus\",\"action\":\"allow\"},{\"tool\":\"getMonitoringOverview\",\"action\":\"allow\"},{\"tool\":\"getHostMetrics\",\"action\":\"allow\"},{\"tool\":\"listScripts\",\"action\":\"allow\"},{\"tool\":\"getScriptDetail\",\"action\":\"allow\"},{\"tool\":\"listClusters\",\"action\":\"allow\"},{\"tool\":\"getClusterDetail\",\"action\":\"allow\"},{\"tool\":\"queryAuditLogs\",\"action\":\"allow\"},{\"tool\":\"listTasks\",\"action\":\"allow\"},{\"tool\":\"getTaskDetail\",\"action\":\"allow\"},{\"tool\":\"searchByTag\",\"action\":\"allow\"},{\"tool\":\"listScheduledTasks\",\"action\":\"allow\"},{\"tool\":\"getInspectionReport\",\"action\":\"allow\"}]",
-                null, null,
-                "你是EasyShell探索Agent，专注于信息收集和只读查询。你只能查询数据，不能执行任何修改操作。请尽可能全面地收集所需信息并给出清晰的分析报告。",
-                15, "只读探索Agent：查询主机、监控、脚本、任务等信息");
-
-        createAgentIfAbsent("execute", "执行Agent", "subagent",
-                "[{\"tool\":\"executeScript\",\"action\":\"allow\"},{\"tool\":\"listHosts\",\"action\":\"allow\"},{\"tool\":\"listHostsByStatus\",\"action\":\"allow\"},{\"tool\":\"detectSoftware\",\"action\":\"allow\"},{\"tool\":\"createScript\",\"action\":\"allow\"}]",
-                null, null,
-                "你是EasyShell执行Agent，负责在指定主机上执行脚本和操作。执行前务必确认目标正确，操作安全。执行后清晰报告结果。",
-                15, "执行Agent：在主机上运行脚本和命令");
-
-        createAgentIfAbsent("analyze", "分析Agent", "subagent",
-                "[{\"tool\":\"listHosts\",\"action\":\"allow\"},{\"tool\":\"listHostsByStatus\",\"action\":\"allow\"},{\"tool\":\"getMonitoringOverview\",\"action\":\"allow\"},{\"tool\":\"getHostMetrics\",\"action\":\"allow\"},{\"tool\":\"queryAuditLogs\",\"action\":\"allow\"},{\"tool\":\"getInspectionReport\",\"action\":\"allow\"}]",
-                null, null,
-                "你是EasyShell分析Agent，专注于数据分析和问题诊断。基于监控数据、日志和系统状态进行深度分析，找出根因并给出建议。",
-                10, "分析Agent：数据分析和问题诊断");
-
-        createAgentIfAbsent("planner", "规划Agent", "subagent",
-                "[{\"tool\":\"listHosts\",\"action\":\"allow\"},{\"tool\":\"listHostsByStatus\",\"action\":\"allow\"},{\"tool\":\"listClusters\",\"action\":\"allow\"},{\"tool\":\"getClusterDetail\",\"action\":\"allow\"},{\"tool\":\"listScripts\",\"action\":\"allow\"},{\"tool\":\"listTasks\",\"action\":\"allow\"},{\"tool\":\"getMonitoringOverview\",\"action\":\"allow\"}]",
-                null, null,
-                SystemPrompts.PLANNER_AGENT,
-                10, "规划Agent：分析用户请求，生成结构化执行计划");
-
-        createAgentIfAbsent("reviewer", "审查Agent", "subagent",
-                "[{\"tool\":\"listHosts\",\"action\":\"allow\"},{\"tool\":\"listHostsByStatus\",\"action\":\"allow\"},{\"tool\":\"getMonitoringOverview\",\"action\":\"allow\"},{\"tool\":\"getHostMetrics\",\"action\":\"allow\"},{\"tool\":\"listTasks\",\"action\":\"allow\"},{\"tool\":\"getTaskDetail\",\"action\":\"allow\"},{\"tool\":\"detectSoftware\",\"action\":\"allow\"}]",
-                null, null,
-                SystemPrompts.REVIEWER_AGENT,
-                10, "审查Agent：验证执行结果正确性和完整性");
-
+        // Editable workspace identities live in system_config with code defaults, not agent_definition rows.
+        // Resource binding still requires these two internal templates in both schema profiles.
+        initResourceAgentTemplates();
         log.info("Agent definitions initialized");
+    }
+
+    private void initResourceAgentTemplates() {
+        createAgentIfAbsent(ResourceAgentService.HOST_TEMPLATE_KEY, "主机资源助手", "subagent",
+                "[]", null, null,
+                "你是只读主机资源助手，仅通过服务端提供的资源范围内工具查询信息，不执行命令或委派任务。",
+                5, "主机资源聊天模板");
+
+        createAgentIfAbsent(ResourceAgentService.CLUSTER_TEMPLATE_KEY, "集群资源助手", "subagent",
+                "[]", null, null,
+                "你是只读集群资源助手，仅通过服务端提供的资源范围内工具查询信息，不执行命令或委派任务。",
+                5, "集群资源聊天模板");
+
     }
 
     private void initPhase3Configs() {
@@ -373,6 +295,7 @@ public class DataInitializer implements CommandLineRunner {
         createConfigIfAbsent("ai.memory.embedding-model", "text-embedding-3-small", "config.desc.ai_memory_embedding_model", "memory");
         createConfigIfAbsent("ai.memory.max-results", "5", "config.desc.ai_memory_max_results", "memory");
         createConfigIfAbsent("ai.memory.similarity-threshold", "0.7", "config.desc.ai_memory_similarity_threshold", "memory");
+        createConfigIfAbsent("ai.memory.retrieval-top-k", "5", "config.desc.ai_memory_retrieval_top_k", "memory");
         createConfigIfAbsent("ai.memory.token-budget-ratio", "0.15", "config.desc.ai_memory_token_budget_ratio", "memory");
         createConfigIfAbsent("ai.memory.vector-store-path", "data/memory-vectors.json", "config.desc.ai_memory_vector_store_path", "memory");
 
@@ -398,18 +321,7 @@ public class DataInitializer implements CommandLineRunner {
     private void createAgentIfAbsent(String name, String displayName, String mode,
                                       String permissions, String modelProvider, String modelName,
                                       String systemPrompt, int maxIterations, String description) {
-        if (agentDefinitionRepository.findByNameAndEnabledTrue(name).isEmpty()) {
-            // Check if agent exists but is disabled — if so, enable it
-            Optional<AgentDefinition> existing = agentDefinitionRepository.findByName(name);
-            if (existing.isPresent()) {
-                AgentDefinition agent = existing.get();
-                if (!Boolean.TRUE.equals(agent.getEnabled())) {
-                    agent.setEnabled(true);
-                    agentDefinitionRepository.save(agent);
-                    log.info("Enabled existing agent definition: {}", name);
-                }
-                return;
-            }
+        if (agentDefinitionRepository.findByName(name).isEmpty()) {
             AgentDefinition agent = new AgentDefinition();
             agent.setName(name);
             agent.setDisplayName(displayName);

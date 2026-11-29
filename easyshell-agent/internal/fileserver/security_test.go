@@ -12,12 +12,12 @@ import (
 func newConfig(t *testing.T, root string, allowSystemRoot bool) *SecurityConfig {
 	t.Helper()
 	cfg := &config.FileConfig{
-		Enabled:          true,
-		Root:             root,
-		ReadOnly:         false,
-		AllowSystemRoot:  allowSystemRoot,
-		MaxSizeMB:        10,
-		MaxListEntries:   100,
+		Enabled:         true,
+		Root:            root,
+		ReadOnly:        false,
+		AllowSystemRoot: allowSystemRoot,
+		MaxSizeMB:       10,
+		MaxListEntries:  100,
 	}
 	sc, err := NewSecurityConfig(cfg)
 	if err != nil {
@@ -85,6 +85,31 @@ func TestValidatePath_SystemRootAllowsOrdinaryPaths(t *testing.T) {
 	}
 	if resolved != "/etc/hostname" {
 		t.Fatalf("unexpected resolved path: %s", resolved)
+	}
+}
+
+func TestValidatePath_DefaultBlacklistProtectsEasyShellPrivateState(t *testing.T) {
+	sc := newConfig(t, "/", true)
+	for _, path := range []string{
+		"/opt/easyshell/configs",
+		"/opt/easyshell/configs/agent.yaml",
+		"/opt/easyshell/state",
+		"/opt/easyshell/state/agent-token",
+		"/opt/easyshell/state/bootstrap-token",
+		"/opt/easyshell/state/enrollment-token",
+		"/opt/easyshell/identity",
+		"/opt/easyshell/identity/identity.json",
+		"/opt/easyshell/identity/ownership.json",
+		"/opt/easyshell/backups/20261127T000000Z/agent.yaml",
+	} {
+		if _, err := sc.ValidatePath(path); err == nil {
+			t.Errorf("expected %q to be blocked even with root=/", path)
+		}
+	}
+
+	// An unrelated /opt path must remain readable in the system-root mode.
+	if _, err := sc.ValidatePath("/opt/other/readme.txt"); err != nil {
+		t.Fatalf("ordinary /opt path blocked: %v", err)
 	}
 }
 

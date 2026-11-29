@@ -18,6 +18,8 @@ public interface ScriptService {
 
     List<Script> findAll();
 
+    List<com.easyshell.server.model.vo.ScriptSummaryVO> findAllSummaries();
+
     List<Script> findTemplates();
 
     List<Script> findUserScripts();

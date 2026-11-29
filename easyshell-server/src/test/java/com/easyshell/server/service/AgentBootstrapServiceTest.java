@@ -1,0 +1,273 @@
+package com.easyshell.server.service;
+
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.dto.AgentRegisterRequest;
+import com.easyshell.server.model.entity.Agent;
+import com.easyshell.server.repository.AgentEnrollmentTokenRepository;
+import com.easyshell.server.repository.AgentRepository;
+import com.easyshell.server.repository.HostCredentialRepository;
+import com.easyshell.server.repository.MetricSnapshotRepository;
+import com.easyshell.server.repository.SystemConfigRepository;
+import com.easyshell.server.security.AgentCredentialGenerationValidator;
+import com.easyshell.server.service.impl.AgentServiceImpl;
+import com.easyshell.server.util.CryptoUtils;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+/** H2/MySQL-mode evidence for bootstrap token lifecycle, bound allocation, switching and config. */
+class AgentBootstrapServiceTest {
+
+    private DriverManagerDataSource ds;
+    private JdbcTemplate jdbc;
+    private TransactionTemplate tx;
+    private AgentRepository agents;
+    private HostCredentialRepository credentials;
+    private HostIdentityService identities;
+    private AgentEnrollmentTokenService enrollmentTokens;
+    private CryptoUtils crypto;
+    private AgentServerUrlService serverUrls;
+    private AgentBootstrapArtifacts artifacts;
+    private AgentBootstrapService bootstrap;
+    private final Map<String, Agent> stored = new HashMap<>();
+
+    @BeforeEach
+    void setUp() {
+        String url = "jdbc:h2:mem:bootstrap_" + UUID.randomUUID()
+                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
+        Flyway.configure().dataSource(url, "sa", "").load().migrate();
+        ds = new DriverManagerDataSource(url, "sa", "");
+        jdbc = new JdbcTemplate(ds);
+        tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
+
+        agents = mock(AgentRepository.class);
+        when(agents.findById(anyString())).thenAnswer(invocation -> Optional.ofNullable(stored.get(invocation.getArgument(0))));
+        when(agents.save(any(Agent.class))).thenAnswer(invocation -> {
+            Agent agent = invocation.getArgument(0);
+            stored.put(agent.getId(), agent);
+            persist(agent);
+            return agent;
+        });
+        credentials = mock(HostCredentialRepository.class);
+        identities = new HostIdentityService(jdbc, agents);
+        enrollmentTokens = new AgentEnrollmentTokenService(new AgentEnrollmentTokenRepository(jdbc));
+        crypto = new CryptoUtils();
+        ReflectionTestUtils.setField(crypto, "encryptionKey", "bootstrap-test-encryption-key-0123456789");
+        crypto.init();
+        SystemConfigRepository configs = mock(SystemConfigRepository.class);
+        when(configs.findByConfigKey(anyString())).thenReturn(Optional.empty());
+        serverUrls = new AgentServerUrlService(configs, "http://127.0.0.1:18080");
+        artifacts = mock(AgentBootstrapArtifacts.class);
+        when(artifacts.sha256(anyString())).thenReturn("a".repeat(64));
+        bootstrap = new AgentBootstrapService(jdbc, agents, credentials, identities, enrollmentTokens, crypto,
+                serverUrls, artifacts, mock(AuditLogService.class));
+        ReflectionTestUtils.setField(bootstrap, "allowInsecureHttp", true);
+    }
+
+    @Test
+    void legacyTokenHasTtlAndIsSingleUseAndBoundToAgent() {
+        var created = tx.execute(status -> bootstrap.createInstallSession("legacy", "edge-1", "INSTALL", 7L, "tester"));
+        assertNotNull(created);
+        assertTrue(created.token().matches("[A-Za-z0-9_-]{43}"));
+        assertTrue(created.command().contains("X-EasyShell-Bootstrap: " + created.token()));
+        assertFalse(created.command().contains("?token="));
+        assertEquals(AgentBootstrapService.hash(created.token()),
+                jdbc.queryForObject("SELECT token_hash FROM agent_bootstrap_session WHERE id=?", String.class, created.id()));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent WHERE id=?", Integer.class, created.agentId()));
+
+        BusinessException wrongAgent = assertThrows(BusinessException.class,
+                () -> tx.executeWithoutResult(status -> bootstrap.consumeForLegacyRegistration(created.token(), "ag_other")));
+        assertEquals(401, wrongAgent.getCode());
+
+        tx.executeWithoutResult(status -> bootstrap.consumeForLegacyRegistration(created.token(), created.agentId()));
+        assertEquals("CONSUMED", jdbc.queryForObject("SELECT status FROM agent_bootstrap_session WHERE id=?",
+                String.class, created.id()));
+        assertThrows(BusinessException.class,
+                () -> tx.executeWithoutResult(status -> bootstrap.consumeForLegacyRegistration(created.token(), created.agentId())));
+
+        var second = tx.execute(status -> bootstrap.createInstallSession("legacy", null, "INSTALL", 7L, "tester"));
+        jdbc.update("UPDATE agent_bootstrap_session SET expires_at=? WHERE id=?",
+                Timestamp.from(Instant.now().minusSeconds(1)), second.id());
+        assertThrows(BusinessException.class,
+                () -> tx.executeWithoutResult(status -> bootstrap.consumeForLegacyRegistration(second.token(), second.agentId())));
+    }
+
+    @Test
+    void boundInstallCreatesOfflinePendingAgentAndEncryptedEnrollment() {
+        var created = tx.execute(status -> bootstrap.createInstallSession("bound", "edge-2", "INSTALL", 7L, "tester"));
+        assertEquals(0, jdbc.queryForObject("SELECT status FROM agent WHERE id=?", Integer.class, created.agentId()));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent WHERE status=1", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id=? AND active=1",
+                Long.class, created.agentId()));
+        String encrypted = jdbc.queryForObject("SELECT secret_encrypted FROM agent_bootstrap_session WHERE id=?",
+                String.class, created.id());
+        assertTrue(encrypted.startsWith("v2:"));
+        assertTrue(crypto.decrypt(encrypted).matches("[A-Za-z0-9_-]{43}"));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM agent_enrollment_token WHERE agent_id=? AND consumed_at IS NULL",
+                Integer.class, created.agentId()));
+
+        var config = tx.execute(status -> bootstrap.bootstrapConfig(created.token(), "amd64"));
+        assertNotNull(config);
+        assertEquals("bound", config.mode());
+        assertTrue(config.allowInsecureHttp());
+        assertNotNull(config.enrollmentToken());
+        assertTrue(config.warnings().stream().anyMatch(warning -> warning.startsWith("BOUND_HTTP_INSECURE")));
+        assertEquals("a".repeat(64), config.artifactSha256());
+
+        tx.executeWithoutResult(status -> bootstrap.cancel(created.id(), 7L, "tester"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent WHERE id=?", Integer.class, created.agentId()));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM host_identity WHERE agent_id=?", Integer.class, created.agentId()));
+    }
+
+    @Test
+    void bootstrapRegistrationCannotResurrectRetiredIdentity() {
+        AgentCredentialGenerationValidator validator = mock(AgentCredentialGenerationValidator.class);
+        when(validator.permitsLegacyLocked(anyString())).thenReturn(true);
+        AgentServiceImpl service = new AgentServiceImpl(agents, mock(MetricSnapshotRepository.class), identities,
+                validator, mock(AgentCredentialGate.class), mock(AuditLogService.class), mock(AgentRuntimeService.class));
+        jdbc.update("INSERT INTO host_identity(agent_id, generation, active) VALUES('ag_retired', 5, 0)");
+        String token = "b".repeat(43);
+        insertLegacySession("ag_retired", token);
+        AgentRegisterRequest request = new AgentRegisterRequest();
+        request.setAgentId("ag_retired");
+        request.setHostname("retired-host");
+        request.setIp("192.0.2.1");
+        BusinessException rejected = assertThrows(BusinessException.class, () -> tx.executeWithoutResult(status -> {
+            bootstrap.consumeForLegacyRegistration(token, "ag_retired");
+            service.register(request, "192.0.2.1", RegistrationAuthority.bootstrap());
+        }));
+        assertEquals(409, rejected.getCode());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent WHERE id='ag_retired'", Integer.class));
+    }
+
+    @Test
+    void modeSwitchRotatesAndDeletesBoundMaterial() {
+        seedHost("ag_bound", 2, true, 0, null);
+        var created = tx.execute(status -> bootstrap.createModeSwitch("ag_bound", "legacy", true, 7L, "tester"));
+        assertEquals("legacy", created.mode());
+        assertEquals("SWITCH_MODE", created.operation());
+        assertEquals(3L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_bound'", Long.class));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id='ag_bound'", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_key_challenge WHERE agent_id='ag_bound'", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_enrollment_token WHERE agent_id='ag_bound' AND consumed_at IS NULL", Integer.class));
+
+        seedHost("ag_online", 4, true, 1, java.time.LocalDateTime.now());
+        var online = tx.execute(status -> bootstrap.createModeSwitch("ag_online", "legacy", true, 7L, "tester"));
+        assertEquals("legacy", online.mode());
+        assertEquals(5L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_online'", Long.class));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id='ag_online'", Integer.class));
+        assertTrue(online.warnings().stream().anyMatch(w -> w.startsWith("BOUND_IDENTITY_REMOVED")));
+
+        seedHost("ag_legacy", 2, false, 0, null);
+        var up = tx.execute(status -> bootstrap.createModeSwitch("ag_legacy", "bound", true, 7L, "tester"));
+        assertEquals(2L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_legacy'", Long.class));
+        assertEquals("bound", up.mode());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id='ag_legacy'", Integer.class));
+        assertTrue(jdbc.queryForObject("SELECT secret_encrypted FROM agent_bootstrap_session WHERE id=?",
+                String.class, up.id()).startsWith("v2:"));
+    }
+
+    @Test
+    void configV2AndPerHostOverridesAreCanonicalAndWhitelisted() {
+        seedHost("ag_cfg", 1, false, 0, null);
+        SystemConfigService systemConfigs = mock(SystemConfigService.class);
+        when(systemConfigs.getAgentConfig()).thenReturn(Map.of("agent.heartbeat.interval", "45"));
+        AgentRuntimeService runtime = mock(AgentRuntimeService.class);
+        when(runtime.mode("ag_cfg")).thenReturn("legacy");
+        AgentConfigService config = new AgentConfigService(jdbc, agents, systemConfigs, runtime, serverUrls,
+                mock(AuditLogService.class), new ObjectMapper());
+
+        var v2 = tx.execute(status -> config.configV2("ag_cfg"));
+        assertEquals("45", v2.values().get("agent.heartbeat.interval"));
+        assertEquals("info", v2.values().get("agent.log.level"));
+        assertEquals(AgentConfigService.hash(v2.values()), v2.hash());
+        assertEquals("http://127.0.0.1:18080", v2.serverUrl());
+
+        var updated = tx.execute(status -> config.updateHostConfig("ag_cfg",
+                Map.of("heartbeatInterval", 60, "logLevel", "debug"), 7L, "tester"));
+        assertEquals(60, updated.desired().get("heartbeatInterval"));
+        assertEquals("debug", updated.desired().get("logLevel"));
+        assertEquals(AgentConfigService.hash(Map.of("agent.heartbeat.interval", "60", "agent.log.level", "debug")),
+                updated.desiredHash());
+        assertEquals("60", tx.execute(status -> config.configV2("ag_cfg")).values().get("agent.heartbeat.interval"));
+
+        assertThrows(BusinessException.class, () -> tx.executeWithoutResult(status ->
+                config.updateHostConfig("ag_cfg", Map.of("fileRoot", "/"), 7L, "tester")));
+        assertThrows(BusinessException.class, () -> tx.executeWithoutResult(status ->
+                config.updateHostConfig("ag_cfg", Map.of("heartbeatInterval", 0), 7L, "tester")));
+        assertThrows(BusinessException.class, () -> tx.executeWithoutResult(status ->
+                config.updateHostConfig("ag_cfg", Map.of("logLevel", "trace"), 7L, "tester")));
+
+        Agent agent = stored.get("ag_cfg");
+        agent.setRuntimeJson("{\"heartbeatInterval\":60,\"logLevel\":\"debug\",\"configHash\":\""
+                + updated.desiredHash() + "\"}");
+        var applied = tx.execute(status -> config.hostConfig("ag_cfg"));
+        assertFalse(applied.pending());
+        assertEquals(updated.desiredHash(), applied.appliedHash());
+    }
+
+    private void seedHost(String agentId, long generation, boolean bound, int status, java.time.LocalDateTime heartbeat) {
+        Agent agent = new Agent();
+        agent.setId(agentId);
+        agent.setHostname(agentId);
+        agent.setIp("192.0.2.10");
+        agent.setStatus(status);
+        agent.setLastHeartbeat(heartbeat);
+        agent.setAgentVersion("test");
+        agent.setRegisteredAt(java.time.LocalDateTime.now().minusDays(1));
+        stored.put(agentId, agent);
+        jdbc.update("INSERT INTO agent(id, hostname, ip, status, last_heartbeat, agent_version, registered_at) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP(6))",
+                agentId, agentId, "192.0.2.10", status,
+                heartbeat == null ? null : Timestamp.valueOf(heartbeat), "test");
+        jdbc.update("INSERT INTO host_identity(agent_id, generation, active) VALUES(?,?,1)", agentId, generation);
+        if (bound) {
+            jdbc.update("INSERT INTO agent_bound_key(agent_id, generation, public_key) VALUES(?,?,?)",
+                    agentId, generation, "ed25519-test-key");
+        }
+        jdbc.update("INSERT INTO agent_key_challenge(challenge_hash, agent_id, generation, expires_at) "
+                + "VALUES(?,?,?,TIMESTAMPADD(SECOND, 60, CURRENT_TIMESTAMP(6)))", AgentBootstrapService.hash("challenge:" + agentId), agentId, generation);
+        jdbc.update("INSERT INTO agent_enrollment_token(token_hash, agent_id, generation, initiated_by, expires_at) "
+                + "VALUES(?,?,?,?,TIMESTAMPADD(SECOND, 60, CURRENT_TIMESTAMP(6)))", AgentBootstrapService.hash(agentId), agentId, generation, 7L);
+    }
+
+    private void insertLegacySession(String agentId, String token) {
+        jdbc.update("INSERT INTO agent_bootstrap_session(id, token_hash, agent_id, mode, operation, generation, "
+                        + "server_url, hostname, status, initiated_by, expires_at, created_at) "
+                        + "VALUES(?,?,?,'legacy','INSTALL',NULL,?,'retired','WAITING',?,?,?)",
+                UUID.randomUUID().toString(), AgentBootstrapService.hash(token), agentId,
+                "http://127.0.0.1:18080", 7L,
+                Timestamp.from(Instant.now().plusSeconds(1800)), Timestamp.from(Instant.now()));
+    }
+
+    private void persist(Agent agent) {
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM agent WHERE id=?", Integer.class, agent.getId());
+        if (count == null || count == 0) {
+            jdbc.update("INSERT INTO agent(id, hostname, ip, status, agent_version, last_heartbeat, registered_at) "
+                            + "VALUES(?,?,?,?,?,?,?)", agent.getId(), agent.getHostname(), agent.getIp(),
+                    agent.getStatus(), agent.getAgentVersion(),
+                    agent.getLastHeartbeat() == null ? null : Timestamp.valueOf(agent.getLastHeartbeat()),
+                    agent.getRegisteredAt() == null ? null : Timestamp.valueOf(agent.getRegisteredAt()));
+        } else {
+            jdbc.update("UPDATE agent SET hostname=?, ip=?, status=?, agent_version=?, last_heartbeat=? WHERE id=?",
+                    agent.getHostname(), agent.getIp(), agent.getStatus(), agent.getAgentVersion(),
+                    agent.getLastHeartbeat() == null ? null : Timestamp.valueOf(agent.getLastHeartbeat()), agent.getId());
+        }
+    }
+}

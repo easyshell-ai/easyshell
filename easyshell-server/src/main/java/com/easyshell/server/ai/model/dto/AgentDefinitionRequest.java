@@ -30,6 +30,7 @@ public class AgentDefinitionRequest {
     @NotBlank
     private String systemPrompt;
 
+    @com.fasterxml.jackson.annotation.JsonIgnore
     private Integer maxIterations = 5;
 
     private Boolean enabled = true;

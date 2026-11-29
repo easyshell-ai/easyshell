@@ -9,6 +9,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @DisplayName("AgentEvent factory methods")
 class AgentEventTest {
+    @Test
+    void toolCallKeepsExactInvocationIdAndLegacyResultsStayTextOnly() {
+        AgentEvent call = AgentEvent.toolCall("readWorkflow", "{}", "assistant", "exact-call");
+        assertThat(call.getCallId()).isEqualTo("exact-call");
+        AgentEvent legacy = AgentEvent.toolResult("readWorkflow", "{\"status\":\"SUCCEEDED\"}", "assistant");
+        assertThat(legacy.getCallId()).isNull();
+        assertThat(legacy.getWorkflowDraftResult()).isNull();
+    }
 
     @Test
     void session_setsSessionId() {
@@ -35,9 +43,10 @@ class AgentEventTest {
     @Test
     void planAwaitConfirmation_setsTypeAndPlan() {
         ExecutionPlan plan = ExecutionPlan.builder().summary("test").build();
-        AgentEvent e = AgentEvent.planAwaitConfirmation(plan);
+        AgentEvent e = AgentEvent.planAwaitConfirmation(plan, "server-id");
         assertThat(e.getType()).isEqualTo(AgentEvent.Type.PLAN_AWAIT_CONFIRMATION);
         assertThat(e.getPlan()).isSameAs(plan);
+        assertThat(e.getPlanId()).isEqualTo("server-id");
     }
 
     @Test

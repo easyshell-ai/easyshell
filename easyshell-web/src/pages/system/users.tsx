@@ -1,10 +1,9 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useCallback } from 'react';
 import {
   Card,
   Table,
   Button,
   Space,
-  Tag,
   Modal,
   Form,
   Input,
@@ -13,6 +12,7 @@ import {
   Popconfirm,
   Typography,
   Badge,
+  Alert,
   theme,
   Tooltip,
 } from 'antd';
@@ -36,14 +36,7 @@ import {
 } from '../../api/system';
 import type { UserVO } from '../../types';
 
-const { Title } = Typography;
-
-const roleColorMap: Record<string, string> = {
-  super_admin: 'red',
-  admin: 'blue',
-  operator: 'green',
-  viewer: 'default',
-};
+const { Title, Text } = Typography;
 
 const Users: React.FC = () => {
   const { token } = theme.useToken();
@@ -52,6 +45,11 @@ const Users: React.FC = () => {
   const [users, setUsers] = useState<UserVO[]>([]);
   const [loading, setLoading] = useState(false);
   const [total, setTotal] = useState(0);
+  const [setupToken, setSetupToken] = useState('');
+  const [tokenInput, setTokenInput] = useState('');
+  const [tokenVerified, setTokenVerified] = useState(false);
+  const [gateLoading, setGateLoading] = useState(false);
+  const [gateError, setGateError] = useState('');
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
@@ -60,33 +58,78 @@ const Users: React.FC = () => {
   const [editForm] = Form.useForm();
   const [passwordForm] = Form.useForm();
 
+  /**
+   * The setup token lives in React state only. A refresh or leaving the page discards it,
+   * so the operator has to present the installation credential again.
+   */
+  const returnToGate = useCallback((code?: number) => {
+    if (code !== 401 && code !== 403 && code !== 503) return false;
+    setSetupToken('');
+    setTokenVerified(false);
+    setUsers([]);
+    setTotal(0);
+    setCreateModalOpen(false);
+    setEditModalOpen(false);
+    setPasswordModalOpen(false);
+    setCurrentUser(null);
+    setGateError(t(code === 503 ? 'users.setupToken.notConfigured' : 'users.setupToken.invalid'));
+    return true;
+  }, [t]);
+
+  const verifyToken = useCallback(async () => {
+    const candidate = tokenInput.trim();
+    if (!candidate) return;
+    setGateLoading(true);
+    setGateError('');
+    try {
+      const res = await getUserList(candidate);
+      if (res.code === 200) {
+        const list = res.data || [];
+        setUsers(list);
+        setTotal(list.length);
+        setSetupToken(candidate);
+        setTokenInput('');
+        setTokenVerified(true);
+      } else if (res.code === 403) {
+        setGateError(t('users.setupToken.invalid'));
+      } else if (res.code === 503) {
+        setGateError(t('users.setupToken.notConfigured'));
+      } else {
+        setGateError(t('users.fetchError'));
+      }
+    } catch {
+      setGateError(t('users.fetchError'));
+    } finally {
+      setGateLoading(false);
+    }
+  }, [tokenInput, t]);
+
   const fetchUsers = useCallback(() => {
+    if (!setupToken) return;
     setLoading(true);
-    getUserList()
+    getUserList(setupToken)
       .then((res) => {
         if (res.code === 200) {
           const list = res.data || [];
           setUsers(list);
           setTotal(list.length);
+        } else if (!returnToGate(res.code)) {
+          message.error(t('users.fetchError'));
         }
       })
       .catch(() => message.error(t('users.fetchError')))
       .finally(() => setLoading(false));
-  }, []);
+  }, [setupToken, returnToGate, t]);
 
-  useEffect(() => {
-    fetchUsers();
-  }, [fetchUsers]);
-
-  const handleCreate = async (values: { username: string; password: string; email?: string; role: string }) => {
+  const handleCreate = async (values: { username: string; password: string; email?: string }) => {
     try {
-      const res = await createUser(values);
+      const res = await createUser(values, setupToken);
       if (res.code === 200) {
         message.success(t('users.createSuccess'));
         setCreateModalOpen(false);
         createForm.resetFields();
         fetchUsers();
-      } else {
+      } else if (!returnToGate(res.code)) {
         message.error(res.message || t('users.createError'));
       }
     } catch {
@@ -94,17 +137,17 @@ const Users: React.FC = () => {
     }
   };
 
-  const handleEdit = async (values: { email?: string; role?: string; status?: number }) => {
+  const handleEdit = async (values: { email?: string; status?: number }) => {
     if (!currentUser) return;
     try {
-      const res = await updateUser(currentUser.id, values);
+      const res = await updateUser(currentUser.id, values, setupToken);
       if (res.code === 200) {
         message.success(t('users.updateSuccess'));
         setEditModalOpen(false);
         editForm.resetFields();
         setCurrentUser(null);
         fetchUsers();
-      } else {
+      } else if (!returnToGate(res.code)) {
         message.error(res.message || t('users.updateError'));
       }
     } catch {
@@ -114,11 +157,11 @@ const Users: React.FC = () => {
 
   const handleDelete = async (id: number) => {
     try {
-      const res = await deleteUser(id);
+      const res = await deleteUser(id, setupToken);
       if (res.code === 200) {
         message.success(t('users.deleteSuccess'));
         fetchUsers();
-      } else {
+      } else if (!returnToGate(res.code)) {
         message.error(res.message || t('users.deleteError'));
       }
     } catch {
@@ -129,13 +172,13 @@ const Users: React.FC = () => {
   const handleResetPassword = async (values: { newPassword: string }) => {
     if (!currentUser) return;
     try {
-      const res = await resetUserPassword(currentUser.id, values);
+      const res = await resetUserPassword(currentUser.id, values, setupToken);
       if (res.code === 200) {
         message.success(t('users.resetSuccess'));
         setPasswordModalOpen(false);
         passwordForm.resetFields();
         setCurrentUser(null);
-      } else {
+      } else if (!returnToGate(res.code)) {
         message.error(res.message || t('users.resetError'));
       }
     } catch {
@@ -147,7 +190,6 @@ const Users: React.FC = () => {
     setCurrentUser(user);
     editForm.setFieldsValue({
       email: user.email,
-      role: user.role,
       status: user.status,
     });
     setEditModalOpen(true);
@@ -177,17 +219,6 @@ const Users: React.FC = () => {
       key: 'email',
       responsive: ['md'],
       render: (text: string) => text || '-',
-    },
-    {
-      title: t('users.col.role'),
-      dataIndex: 'role',
-      key: 'role',
-      width: 120,
-      render: (role: string) => (
-        <Tag color={roleColorMap[role] || 'default'}>
-          {t(`users.role.${role}`)}
-        </Tag>
-      ),
     },
     {
       title: t('users.col.status'),
@@ -261,6 +292,48 @@ const Users: React.FC = () => {
     },
   ];
 
+  if (!tokenVerified) {
+    return (
+      <div>
+        <Title level={4} className="settings-page-title" style={{ margin: 0, color: token.colorText, marginBottom: 16 }}>
+          {t('users.title')}
+        </Title>
+        <Card className="users-gate-panel">
+          <Title level={5} style={{ marginTop: 0, color: token.colorText }}>
+            {t('users.setupToken.title')}
+          </Title>
+          <Text type="secondary">{t('users.setupToken.hint')}</Text>
+          <div style={{ display: 'flex', gap: 8, marginTop: 16, flexWrap: isMobile ? 'wrap' : 'nowrap' }}>
+            <Input.Password
+              value={tokenInput}
+              onChange={(event) => setTokenInput(event.target.value)}
+              onPressEnter={() => { void verifyToken(); }}
+              placeholder={t('users.setupToken.placeholder')}
+              autoComplete="off"
+              aria-label={t('users.setupToken.placeholder')}
+            />
+            <Button
+              type="primary"
+              loading={gateLoading}
+              disabled={!tokenInput.trim()}
+              onClick={() => { void verifyToken(); }}
+            >
+              {t('users.setupToken.verify')}
+            </Button>
+          </div>
+          {gateError && (
+            <Alert
+              style={{ marginTop: 16 }}
+              type="error"
+              showIcon
+              message={gateError}
+            />
+          )}
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <div>
       <div style={{ 
@@ -271,7 +344,7 @@ const Users: React.FC = () => {
         flexWrap: isMobile ? 'wrap' : 'nowrap',
         gap: 8,
       }}>
-        <Title level={isMobile ? 5 : 4} style={{ margin: 0, color: token.colorText }}>
+        <Title level={4} className="settings-page-title" style={{ margin: 0, color: token.colorText }}>
           {t('users.title')}
         </Title>
         <Button
@@ -287,8 +360,9 @@ const Users: React.FC = () => {
         </Button>
       </div>
 
-      <Card style={{ borderRadius: 12 }} styles={{ body: { padding: 0 } }}>
+      <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<UserVO>
+          className="ops-table"
           columns={columns}
           dataSource={users}
           rowKey="id"
@@ -335,18 +409,6 @@ const Users: React.FC = () => {
           <Form.Item name="email" label={t('users.field.email')}>
             <Input placeholder={t('users.field.emailPlaceholder')} />
           </Form.Item>
-          <Form.Item
-            name="role"
-            label={t('users.field.role')}
-            rules={[{ required: true, message: t('users.field.roleRequired') }]}
-          >
-            <Select placeholder={t('users.field.rolePlaceholder')}>
-              <Select.Option value="super_admin">{t('users.role.super_admin')}</Select.Option>
-              <Select.Option value="admin">{t('users.role.admin')}</Select.Option>
-              <Select.Option value="operator">{t('users.role.operator')}</Select.Option>
-              <Select.Option value="viewer">{t('users.role.viewer')}</Select.Option>
-            </Select>
-          </Form.Item>
           <Form.Item>
             <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
               <Button onClick={() => setCreateModalOpen(false)}>{t('common.cancel')}</Button>
@@ -374,14 +436,6 @@ const Users: React.FC = () => {
         <Form form={editForm} layout="vertical" onFinish={handleEdit}>
           <Form.Item name="email" label={t('users.field.email')}>
             <Input placeholder={t('users.field.emailPlaceholder')} />
-          </Form.Item>
-          <Form.Item name="role" label={t('users.field.role')}>
-            <Select placeholder={t('users.field.rolePlaceholder')}>
-              <Select.Option value="super_admin">{t('users.role.super_admin')}</Select.Option>
-              <Select.Option value="admin">{t('users.role.admin')}</Select.Option>
-              <Select.Option value="operator">{t('users.role.operator')}</Select.Option>
-              <Select.Option value="viewer">{t('users.role.viewer')}</Select.Option>
-            </Select>
           </Form.Item>
           <Form.Item name="status" label={t('users.field.status')}>
             <Select placeholder={t('users.field.statusPlaceholder')}>

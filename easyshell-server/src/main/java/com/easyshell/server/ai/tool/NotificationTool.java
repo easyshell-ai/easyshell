@@ -14,6 +14,13 @@ import java.util.List;
 public class NotificationTool {
 
     private final ChannelMessageRouter channelMessageRouter;
+    @org.springframework.beans.factory.annotation.Autowired private com.easyshell.server.security.LiteUserAccess users;
+    @org.springframework.beans.factory.annotation.Autowired private com.easyshell.server.ai.security.SensitiveDataFilter filter;
+    private Long actor;
+
+    public NotificationTool forUser(Long actor,String ip) {
+        var bound=new NotificationTool(channelMessageRouter);bound.users=users;bound.filter=filter;bound.actor=actor;return bound;
+    }
 
     public NotificationTool(@Lazy ChannelMessageRouter channelMessageRouter) {
         this.channelMessageRouter = channelMessageRouter;
@@ -25,6 +32,7 @@ public class NotificationTool {
             @ToolParam(description = "渠道名称：telegram/discord/dingtalk/slack/feishu/wecom。为空则发送到所有已启用的渠道") String channelName,
             @ToolParam(description = "消息类型：info/warning/error/success，影响消息前缀样式，默认 info") String messageType) {
         try {
+            users.requireActive(actor);
             if (message == null || message.isBlank()) {
                 return "通知消息内容不能为空";
             }
@@ -37,18 +45,20 @@ public class NotificationTool {
                 case "success" -> "✅ 成功：";
                 default -> "ℹ️ 通知：";
             };
-            String formattedMessage = prefix + message;
+            String formattedMessage = prefix + filter.filter(message);
 
             if (channelName != null && !channelName.isBlank()) {
                 // Send to specific channel
                 String channel = channelName.trim().toLowerCase();
-                channelMessageRouter.pushMessage(channel, formattedMessage);
-                return String.format("已发送通知到 %s 渠道", channel);
+                users.requireActive(actor);
+                var outcome=channelMessageRouter.pushMessage(channel, formattedMessage);
+                return outcome==com.easyshell.server.ai.channel.PushOutcome.DELIVERED ? String.format("已发送通知到 %s 渠道", channel) : "通知未送达";
             } else {
                 // Send to all enabled channels
                 List<String> channels = List.of("telegram", "discord", "dingtalk", "slack", "feishu", "wechat-work");
-                channelMessageRouter.pushToChannelsAsync(channels, formattedMessage);
-                return "已向所有已启用的渠道发送通知";
+                int delivered=0;
+                for(String channel:channels) {users.requireActive(actor);if(channelMessageRouter.pushMessage(channel,formattedMessage)==com.easyshell.server.ai.channel.PushOutcome.DELIVERED) delivered++;}
+                return "通知送达渠道数: "+delivered;
             }
         } catch (Exception e) {
             log.warn("Send notification failed: {}", e.getMessage());
@@ -59,6 +69,7 @@ public class NotificationTool {
     @Tool(description = "列出所有可用的通知渠道及其状态。")
     public String listChannels() {
         try {
+            users.requireActive(actor);
             // Check known channels
             List<String> knownChannels = List.of("telegram", "discord", "dingtalk", "slack", "feishu", "wechat-work");
             StringBuilder sb = new StringBuilder("可用通知渠道：\n\n");

@@ -15,7 +15,10 @@ public class AiRiskRulesVO {
     private List<String> bannedCommands;
     private List<String> highCommands;
     private List<String> lowCommands;
+    private List<String> lowCompoundCommands;
     private List<String> defaultBannedCommands;
     private List<String> defaultHighCommands;
     private List<String> defaultLowCommands;
+    private List<String> defaultLowCompoundCommands;
+    private boolean builtinFromDeployment;
 }

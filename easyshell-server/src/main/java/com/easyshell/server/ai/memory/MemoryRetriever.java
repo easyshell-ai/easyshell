@@ -13,7 +13,7 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
-import java.util.Optional;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -33,7 +33,7 @@ public class MemoryRetriever {
             return null;
         }
 
-        if (userMessage == null || userMessage.isBlank()) {
+        if (userId == null || userId <= 0 || userMessage == null || userMessage.isBlank()) {
             return null;
         }
 
@@ -43,6 +43,10 @@ public class MemoryRetriever {
         }
 
         try {
+            // similaritySearch embeds the query even when this account has no memories.
+            if (!summaryRepository.existsByUserId(userId)) {
+                return null;
+            }
             int topK = configService.getInt("ai.memory.retrieval-top-k", 5);
             double threshold = configService.getDouble("ai.memory.similarity-threshold", 0.7);
 
@@ -50,6 +54,7 @@ public class MemoryRetriever {
                     .query(userMessage)
                     .topK(topK)
                     .similarityThreshold(threshold)
+                    .filterExpression("userId == '" + userId + "'")
                     .build();
 
             List<Document> results = vectorStore.similaritySearch(searchRequest);
@@ -59,35 +64,23 @@ public class MemoryRetriever {
                 return null;
             }
 
-            List<Document> userResults = results.stream()
-                    .filter(doc -> {
-                        Object docUserId = doc.getMetadata().get("userId");
-                        return docUserId != null && docUserId.toString().equals(userId.toString());
-                    })
-                    .collect(Collectors.toList());
-
-            if (userResults.isEmpty()) {
-                log.debug("No memories matching user {} after filtering", userId);
-                return null;
-            }
-
             double tokenBudgetRatio = configService.getDouble("ai.memory.token-budget-ratio", 0.15);
             int maxChars = (int) (4000 * tokenBudgetRatio * 4);
 
+            List<String> embeddingIds = results.stream().map(Document::getId).collect(Collectors.toList());
+            Map<String, AiSessionSummary> summaries = summaryRepository
+                    .findByUserIdAndEmbeddingIdIn(userId, embeddingIds).stream()
+                    .collect(Collectors.toMap(AiSessionSummary::getEmbeddingId, s -> s, (first, ignored) -> first));
+
             StringBuilder memoryContext = new StringBuilder();
             int charCount = 0;
+            int included = 0;
 
-            for (Document doc : userResults) {
-                String embeddingId = doc.getId();
-                Optional<AiSessionSummary> summaryOpt = findSummaryByEmbeddingId(embeddingId);
-
-                String entry;
-                if (summaryOpt.isPresent()) {
-                    AiSessionSummary s = summaryOpt.get();
-                    entry = formatSummaryEntry(s);
-                } else {
-                    entry = "- " + truncate(doc.getText(), 200) + "\n";
-                }
+            for (Document doc : results) {
+                AiSessionSummary summary = summaries.get(doc.getId());
+                // A vector hit without a summary owned by this account is never exposed.
+                if (summary == null) continue;
+                String entry = formatSummaryEntry(summary);
 
                 if (charCount + entry.length() > maxChars) {
                     break;
@@ -95,6 +88,7 @@ public class MemoryRetriever {
 
                 memoryContext.append(entry);
                 charCount += entry.length();
+                included++;
             }
 
             if (memoryContext.isEmpty()) {
@@ -102,21 +96,14 @@ public class MemoryRetriever {
             }
 
             log.info("Retrieved {} memory entries for user {} ({} chars)",
-                    userResults.size(), userId, charCount);
+                    included, userId, charCount);
 
             return memoryContext.toString().trim();
 
         } catch (Exception e) {
-            log.warn("Memory retrieval failed for user {}: {}", userId, e.getMessage());
+            AiBackgroundTasks.logFailure("memory-embedding-search", null, e);
             return null;
         }
-    }
-
-    private Optional<AiSessionSummary> findSummaryByEmbeddingId(String embeddingId) {
-        List<AiSessionSummary> all = summaryRepository.findAll();
-        return all.stream()
-                .filter(s -> embeddingId.equals(s.getEmbeddingId()))
-                .findFirst();
     }
 
     private String formatSummaryEntry(AiSessionSummary s) {

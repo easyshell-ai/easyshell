@@ -19,6 +19,7 @@ public class JwtUtils {
     public static final String TOKEN_TYPE_ACCESS = "access";
     public static final String TOKEN_TYPE_REFRESH = "refresh";
     public static final String TOKEN_TYPE_AGENT = "agent";
+    public static final String SESSION_GENERATION_CLAIM = "sessionGeneration";
 
     private static final int MIN_SECRET_BYTES = 32;
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -49,11 +50,22 @@ public class JwtUtils {
         return Keys.hmacShaKeyFor(keyBytes);
     }
 
+    /** Legacy fixture support only: tokens without a session generation cannot authenticate. */
+    @Deprecated
     public String generateAccessToken(Long userId, String username, String role) {
+        return accessToken(userId, username, null);
+    }
+
+    public String generateAccessToken(Long userId, String username, long generation) {
+        if (generation < 0) throw new IllegalArgumentException("Invalid session generation");
+        return accessToken(userId, username, generation);
+    }
+
+    private String accessToken(Long userId, String username, Long generation) {
         return Jwts.builder()
                 .subject(userId.toString())
                 .claim("username", username)
-                .claim("role", role)
+                .claim(SESSION_GENERATION_CLAIM, generation)
                 .claim("type", TOKEN_TYPE_ACCESS)
                 .id(UUID.randomUUID().toString())
                 .issuedAt(new Date())
@@ -62,9 +74,21 @@ public class JwtUtils {
                 .compact();
     }
 
+    /** Legacy fixture support only: these refresh tokens cannot be exchanged. */
+    @Deprecated
     public String generateRefreshToken(Long userId) {
+        return refreshToken(userId, null);
+    }
+
+    public String generateRefreshToken(Long userId, long generation) {
+        if (generation < 0) throw new IllegalArgumentException("Invalid session generation");
+        return refreshToken(userId, generation);
+    }
+
+    private String refreshToken(Long userId, Long generation) {
         return Jwts.builder()
                 .subject(userId.toString())
+                .claim(SESSION_GENERATION_CLAIM, generation)
                 .claim("type", TOKEN_TYPE_REFRESH)
                 .id(UUID.randomUUID().toString())
                 .issuedAt(new Date())
@@ -74,12 +98,50 @@ public class JwtUtils {
     }
 
     /**
-     * Agent credentials: the subject is the agentId (not a numeric user id).
+     * Legacy token fixture helper: no {@code host_generation} claim, accepted only while the
+     * identity is still at generation 1 and the token predates the compatibility cutoff.
+     * Production issuance uses {@link #generateAgentToken(String, long)}.
      */
+    @Deprecated
     public String generateAgentToken(String agentId) {
-        return Jwts.builder()
+        return agentToken(agentId, null);
+    }
+
+    /**
+     * Agent credentials carry the host generation they were issued for. A token signed
+     * before a retirement can no longer authenticate after the identity is reactivated with
+     * a higher generation.
+     */
+    public String generateAgentToken(String agentId, long generation) {
+        if (agentId == null || agentId.isBlank() || agentId.length() > 64 || generation <= 0) {
+            throw new IllegalArgumentException("Invalid agent token identity");
+        }
+        return agentToken(agentId, generation);
+    }
+
+    private String agentToken(String agentId, Long generation) {
+        var builder = Jwts.builder()
                 .subject(agentId)
                 .claim("type", TOKEN_TYPE_AGENT)
+                .id(UUID.randomUUID().toString())
+                .issuedAt(new Date())
+                .expiration(new Date(System.currentTimeMillis() + agentTokenExpire))
+                .signWith(getSigningKey());
+        if (generation != null) {
+            builder.claim(AgentCredentialGenerationValidator.GENERATION_CLAIM, generation);
+        }
+        return builder.compact();
+    }
+
+    /** Only trusted issuance services should call this after verifying the agent's proof. */
+    public String generateBoundAgentToken(String agentId, long generation) {
+        if (agentId == null || agentId.isBlank() || agentId.length() > 64 || generation <= 0) {
+            throw new IllegalArgumentException("Invalid bound agent identity");
+        }
+        return Jwts.builder()
+                .subject(agentId)
+                .claim("type", AgentCredentialGenerationValidator.TOKEN_TYPE_BOUND_AGENT)
+                .claim(AgentCredentialGenerationValidator.GENERATION_CLAIM, generation)
                 .id(UUID.randomUUID().toString())
                 .issuedAt(new Date())
                 .expiration(new Date(System.currentTimeMillis() + agentTokenExpire))
@@ -112,12 +174,15 @@ public class JwtUtils {
         return parseToken(token).getId();
     }
 
-    public Long getUserIdFromToken(String token) {
-        return Long.parseLong(parseToken(token).getSubject());
+    public Long getSessionGeneration(String token) {
+        Object value = parseToken(token).get(SESSION_GENERATION_CLAIM);
+        if (!(value instanceof Integer || value instanceof Long)) return null;
+        long generation = ((Number) value).longValue();
+        return generation >= 0 ? generation : null;
     }
 
-    public String getUsernameFromToken(String token) {
-        return parseToken(token).get("username", String.class);
+    public Long getUserIdFromToken(String token) {
+        return Long.parseLong(parseToken(token).getSubject());
     }
 
     public String getRoleFromToken(String token) {

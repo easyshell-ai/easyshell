@@ -1,0 +1,36 @@
+# Local metadata and caches; independent of .gitignore.
+.git
+.slim
+.local
+**/node_modules
+**/.gradle
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+
+# Generated artifacts only: do not exclude gradle/wrapper, source or fixtures.
+**/dist
+**/build
+**/target
+**/*.tsbuildinfo
+**/logs
+**/*.log
+**/coverage
+**/playwright-report
+**/test-results
+/screenshots
+/easyshell-web/screenshots
+
+# Deployment-local environment files; retain documented examples and TLS fixtures.
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Locally compiled Go executables (source, configs and templates remain included).
+/easyshell-agent/agent
+/easyshell-agent/easyshell-agent
+/easyshell-agent/easyshell-agent-linux-amd64
+/easyshell-agent/easyshell-agent-linux-arm64

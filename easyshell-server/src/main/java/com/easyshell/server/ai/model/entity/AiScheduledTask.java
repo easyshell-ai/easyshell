@@ -26,10 +26,26 @@ public class AiScheduledTask extends BaseEntity {
     private String description;
 
     /**
-     * inspect, detect, custom
+     * Script template type (inspect, detect, custom, ...) or the H-3 typed plan kind
+     * {@code SECURITY_SCAN}. Existing rows keep their old script meanings and are SCRIPT plans.
      */
     @Column(name = "task_type", nullable = false, length = 32)
     private String taskType;
+
+    /** H-3 typed policy for {@link #SECURITY_SCAN}; null for every legacy SCRIPT plan. */
+    @Lob
+    @Column(name = "security_policy_json", columnDefinition = "MEDIUMTEXT")
+    private String securityPolicyJson;
+
+    /** Frozen into each security occurrence; incremented whenever the plan definition changes. */
+    @Column(name = "definition_version", nullable = false)
+    private Integer definitionVersion = 1;
+
+    public static final String SECURITY_SCAN = "SECURITY_SCAN";
+
+    public boolean isSecurityScan() {
+        return SECURITY_SCAN.equalsIgnoreCase(taskType);
+    }
 
     @Column(name = "cron_expression", nullable = false, length = 64)
     private String cronExpression;
@@ -63,8 +79,16 @@ public class AiScheduledTask extends BaseEntity {
     @Column(name = "next_run_at")
     private LocalDateTime nextRunAt;
 
+    /** Explicit IANA zone for cron evaluation and occurrence slots. */
+    @Column(name = "time_zone", length = 64)
+    private String timeZone = "Asia/Shanghai";
+
     @Column(name = "created_by")
     private Long createdBy;
+    @Column(name = "execution_user_id")
+    private Long executionUserId;
+
+    public Long executionActor() { return executionUserId != null ? executionUserId : createdBy; }
 
     /**
      * 通知策略: none / always / on_alert / on_failure / ai_decide

@@ -1,0 +1,82 @@
+package com.easyshell.server.ai.context;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.ToolDefinition;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class PlanToolPolicyTest {
+    private ToolCallback callback(String name) {
+        ToolCallback callback = mock(ToolCallback.class);
+        when(callback.getToolDefinition()).thenReturn(ToolDefinition.builder().name(name)
+                .description("test").inputSchema("{\"type\":\"object\"}").build());
+        return callback;
+    }
+
+    @Test void unknownMethodsAndForgedOriginCannotGrantPlanCapabilities() {
+        var read = callback("listRecentTasks");
+        var write = callback("createTask");
+        var future = callback("futureReadTool");
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.TASKS,
+                new ToolCallback[]{read, write, future})).containsExactly(read);
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.WEB_FETCH,
+                new ToolCallback[]{read})).isEmpty();
+        verify(read, never()).call(anyString());
+        verify(write, never()).call(anyString());
+    }
+
+    @Test void onlyTrustedContextDelegationOriginGrantsDelegation() {
+        var delegate = callback("delegateTask");
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.TRUSTED_DELEGATION,
+                new ToolCallback[]{delegate})).containsExactly(delegate);
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.SCOPED_READ,
+                new ToolCallback[]{delegate})).isEmpty();
+    }
+
+    @Test void buildRetainsExistingGateCallbacks() {
+        var write = callback("executeScript");
+        var callbacks = new ToolCallback[]{write};
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.BUILD, PlanToolPolicy.Origin.SCOPED_OPERATIONS,
+                callbacks)).isSameAs(callbacks);
+    }
+
+    @Test void clusterMutationsStayOutOfPlanAndReadOrigin() {
+        var add = callback("requestAddClusterMembers");
+        var remove = callback("requestRemoveClusterMember");
+        var create = callback("requestCreateCluster");
+        var update = callback("requestUpdateCluster");
+        var delete = callback("requestDeleteCluster");
+        var mutations = new ToolCallback[]{add, remove, create, update, delete};
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.CLUSTERS, mutations)).isEmpty();
+        assertThat(PlanToolPolicy.planning(mutations)).isEmpty();
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.BUILD, PlanToolPolicy.Origin.CLUSTER_MUTATIONS,
+                mutations)).containsExactly(mutations);
+    }
+
+    @Test void hostTagAndScriptMutationsStayOutOfPlan() {
+        var addTag = callback("requestAddHostTag");
+        var removeTag = callback("requestRemoveHostTag");
+        var createScript = callback("requestCreateScript");
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.HOST_TAGS,
+                new ToolCallback[]{addTag, removeTag})).isEmpty();
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.SCRIPTS,
+                new ToolCallback[]{createScript})).isEmpty();
+        assertThat(PlanToolPolicy.planning(new ToolCallback[]{addTag, removeTag, createScript})).isEmpty();
+    }
+
+    @Test void planningNeverGrantsDispatchDelegationOrUnreviewedTools() {
+        var read = callback("getTaskStatus");
+        var readHost = callback("listHosts");
+        var dispatch = callback("executeScript");
+        var create = callback("createTask");
+        var delegate = callback("delegateTask");
+        var future = callback("futureReadTool");
+        assertThat(PlanToolPolicy.planning(new ToolCallback[]{read, readHost, dispatch, create, delegate, future}))
+                .containsExactly(read, readHost);
+        verify(dispatch, never()).call(anyString());
+        verify(create, never()).call(anyString());
+        verify(delegate, never()).call(anyString());
+    }
+}

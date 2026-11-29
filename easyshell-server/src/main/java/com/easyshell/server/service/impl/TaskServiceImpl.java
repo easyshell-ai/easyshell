@@ -7,6 +7,12 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.utils.ScriptParameterUtils;
 import com.easyshell.server.model.dto.JobResultRequest;
 import com.easyshell.server.model.dto.TaskCreateRequest;
+import com.easyshell.server.model.dto.TaskTargetSnapshot;
+import com.easyshell.server.model.dto.DispatchSource;
+import com.easyshell.server.model.dto.DispatchProvenance;
+import com.easyshell.server.ai.resource.ResourceScope;
+import com.easyshell.server.service.DispatchProvenanceService;
+import com.easyshell.server.service.DispatchProvenanceCodec;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.Script;
@@ -14,9 +20,18 @@ import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.model.vo.TaskDetailVO;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.JobRepository;
-import com.easyshell.server.repository.ScriptRepository;
+import com.easyshell.server.security.ScriptAccess;
 import com.easyshell.server.repository.TaskRepository;
+import com.easyshell.server.repository.TaskTargetSnapshotRepository;
+import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.ClusterService;
+import com.easyshell.server.service.DispatchAuthority;
+import com.easyshell.server.service.DispatchConfirmationService;
+import com.easyshell.server.security.LiteUserAccess;
+import org.springframework.beans.factory.annotation.Autowired;
+import com.easyshell.server.service.DispatchEvidenceVerifier;
+import com.easyshell.server.service.HostAclService;
+import com.easyshell.server.service.HostIdentityService;
 import com.easyshell.server.service.TagService;
 import com.easyshell.server.service.TaskService;
 import com.easyshell.server.websocket.AgentWebSocketHandler;
@@ -34,6 +49,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -49,10 +65,20 @@ public class TaskServiceImpl implements TaskService {
     private static final int MAX_JOB_OUTPUT_LENGTH = 256 * 1024;
 
     private static final String NEWLINE = "\n";
+    private static final int DEFAULT_TASK_TIMEOUT_SECONDS = 3600;
+    private final java.util.concurrent.ExecutorService dispatchExecutor = new java.util.concurrent.ThreadPoolExecutor(
+            8, 16, 30, java.util.concurrent.TimeUnit.SECONDS,
+            new java.util.concurrent.ArrayBlockingQueue<>(1024),
+            runnable -> {
+                Thread thread = new Thread(runnable, "task-dispatch-after-commit");
+                thread.setDaemon(true);
+                return thread;
+            },
+            new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
 
     private final TaskRepository taskRepository;
     private final JobRepository jobRepository;
-    private final ScriptRepository scriptRepository;
+    private final ScriptAccess scriptAccess;
     private final AgentRepository agentRepository;
     private final TaskCounterService taskCounterService;
     private final TaskLogWebSocketHandler logWebSocketHandler;
@@ -60,21 +86,115 @@ public class TaskServiceImpl implements TaskService {
     private final ClusterService clusterService;
     private final TagService tagService;
     private final CommandRiskEngine riskEngine;
+    private final AuditLogService auditLogService;
+    private final HostAclService hostAclService;
+    private final HostIdentityService hostIdentityService;
+    private final TaskTargetSnapshotRepository targetSnapshots;
+    /** 授权证据校验器（按 supports() 分派）；没有校验器的授权值一律 fail-closed */
+    private final List<DispatchEvidenceVerifier> evidenceVerifiers;
+
+    private DispatchConfirmationService confirmations;
+    private LiteUserAccess liteUsers;
+    private DispatchProvenanceService provenanceService;
+    private final DispatchProvenanceCodec provenanceCodec = new DispatchProvenanceCodec();
+    private com.easyshell.server.service.JobSendLedger sendLedger;
+    private com.easyshell.server.service.JobLogBuffer jobLogBuffer;
+
+    @Autowired
+    void setSendLedger(com.easyshell.server.service.JobSendLedger sendLedger) { this.sendLedger = sendLedger; }
+
+    @Autowired(required = false)
+    void setJobLogBuffer(com.easyshell.server.service.JobLogBuffer jobLogBuffer) { this.jobLogBuffer = jobLogBuffer; }
+
+    @Autowired(required = false)
+    void setProvenanceService(DispatchProvenanceService provenanceService) { this.provenanceService = provenanceService; }
+
+    @Override
+    @Transactional
+    public Task createAndDispatchSelected(TaskCreateRequest request, Long actor, DispatchSource source,
+            List<ResourceScope> expectedProofs) {
+        liteUsers.requireActive(actor);
+        return dispatch(request, actor, null, null, sourceVerifier().captureSelected(source, actor, expectedProofs));
+    }
+
+    @Override
+    public Task submitForConfirmationSelected(TaskCreateRequest request, Long actor, String source, String ip,
+            DispatchSource dispatchSource, List<ResourceScope> expectedProofs) {
+        return confirmations.submitSelected(request, actor, source, ip, dispatchSource, expectedProofs);
+    }
+
+    private DispatchProvenanceService sourceVerifier() {
+        if (provenanceService == null) throw new BusinessException(409, "Dispatch source verifier unavailable");
+        return provenanceService;
+    }
+
+    @Override
+    @Transactional
+    public Task createAndDispatch(TaskCreateRequest request, Long actor, DispatchSource source, ResourceScope expectedScope) {
+        liteUsers.requireActive(actor);
+        var provenance = sourceVerifier().capture(source, actor, expectedScope);
+        return dispatch(request, actor, null, null, provenance);
+    }
+
+    @Override
+    public Task submitForConfirmation(TaskCreateRequest request, Long actor, String source, String ip,
+            DispatchSource dispatchSource, ResourceScope expectedScope) {
+        return confirmations.submit(request, actor, source, ip, dispatchSource, expectedScope);
+    }
+
+    @Override
+    @Transactional
+    public Task createAndDispatch(TaskCreateRequest request, Long actor, DispatchAuthority authority,
+            String evidenceRef, DispatchProvenance provenance) {
+        if (authority != DispatchAuthority.HUMAN_APPROVED || evidenceRef == null
+                || !evidenceRef.startsWith("dispatch_confirmation:") || provenance == null)
+            throw new BusinessException(449, "Invalid frozen dispatch evidence");
+        return dispatch(request, actor, authority, evidenceRef, provenance);
+    }
+
+    @Autowired
+    void setConfirmationDependencies(@Lazy DispatchConfirmationService confirmations, LiteUserAccess liteUsers) {
+        this.confirmations = confirmations;
+        this.liteUsers = liteUsers;
+    }
+
+    @Override
+    public Task submitForConfirmation(TaskCreateRequest request, Long actor, String source, String ip) {
+        return confirmations.submit(request, actor, source, ip);
+    }
+
+    @Override
+    public Task confirmExecution(String pendingTaskId, Long actor) {
+        return confirmations.confirm(pendingTaskId, actor);
+    }
+
+    @Override
+    public void rejectExecution(String pendingTaskId, Long actor) {
+        confirmations.reject(pendingTaskId, actor);
+    }
+
+    @Override
+    public TaskDetailVO.Confirmation confirmationSummary(String pendingTaskId) {
+        return confirmations.summary(pendingTaskId);
+    }
 
     public TaskServiceImpl(
             TaskRepository taskRepository,
             JobRepository jobRepository,
-            ScriptRepository scriptRepository,
+            ScriptAccess scriptAccess,
             AgentRepository agentRepository,
             TaskCounterService taskCounterService,
             TaskLogWebSocketHandler logWebSocketHandler,
             @Lazy AgentWebSocketHandler agentWebSocketHandler,
             @Lazy ClusterService clusterService,
             @Lazy TagService tagService,
-            CommandRiskEngine riskEngine) {
+            CommandRiskEngine riskEngine,
+            AuditLogService auditLogService,
+            List<DispatchEvidenceVerifier> evidenceVerifiers, HostAclService hostAclService,
+            HostIdentityService hostIdentityService, TaskTargetSnapshotRepository targetSnapshots) {
         this.taskRepository = taskRepository;
         this.jobRepository = jobRepository;
-        this.scriptRepository = scriptRepository;
+        this.scriptAccess = scriptAccess;
         this.agentRepository = agentRepository;
         this.taskCounterService = taskCounterService;
         this.logWebSocketHandler = logWebSocketHandler;
@@ -82,17 +202,103 @@ public class TaskServiceImpl implements TaskService {
         this.clusterService = clusterService;
         this.tagService = tagService;
         this.riskEngine = riskEngine;
+        this.auditLogService = auditLogService;
+        this.evidenceVerifiers = evidenceVerifiers;
+        this.hostAclService = hostAclService;
+        this.hostIdentityService = hostIdentityService;
+        this.targetSnapshots = targetSnapshots;
     }
 
     @Override
     @Transactional
     public Task createAndDispatch(TaskCreateRequest request, Long userId) {
+        // 无授权调用方（Controller / AI 工具 / AI 自动执行）：门禁默认最严，非 LOW 一律拒绝
+        return createAndDispatch(request, userId, (DispatchAuthority) null, null);
+    }
+
+    /**
+     * Display-only preparation: resolve the library script, fill parameters and assess risk.
+     * This method makes no dispatch decision and never consumes an approval; the unique gate
+     * remains in {@link #createAndDispatch}.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public com.easyshell.server.service.TaskPreparation prepare(TaskCreateRequest request, Long actor) {
+        if (actor == null || actor <= 0) throw new BusinessException(403, "Dispatch identity is required");
         String scriptContent = request.getScriptContent();
-        String scriptType = "shell";
+        if (request.getScriptId() != null) {
+            Script script = scriptAccess.requireRead(actor, request.getScriptId());
+            if (scriptContent != null) {
+                throw new BusinessException(400, "Specify either scriptId or scriptContent");
+            }
+            scriptContent = script.getContent();
+            request.setScriptType(script.getScriptType());
+        }
+
+        if (scriptContent != null && request.getParameters() != null && !request.getParameters().isEmpty()) {
+            Set<String> missing = ScriptParameterUtils.findMissingParameters(scriptContent, request.getParameters());
+            if (!missing.isEmpty()) {
+                throw new BusinessException(400, "Missing parameter values: " + String.join(", ", missing));
+            }
+            scriptContent = ScriptParameterUtils.substituteParameters(scriptContent, request.getParameters());
+            request.setScriptContent(scriptContent);
+            request.setScriptId(null);
+            request.setParameters(null);
+        }
+
+        RiskAssessment risk = scriptContent == null || scriptContent.isBlank()
+                ? null : riskEngine.assessScript(scriptContent);
+        return new com.easyshell.server.service.TaskPreparation(request, risk);
+    }
+
+    @Override
+    @Transactional
+    public Task createAndDispatch(TaskCreateRequest request, Long userId,
+                                  DispatchAuthority authority, String evidenceRef) {
+        if (userId == null || userId <= 0) throw new BusinessException(403, "Dispatch identity is required");
+        return dispatch(request, userId, authority, evidenceRef, DispatchProvenance.global(userId));
+    }
+
+    private Task dispatch(TaskCreateRequest request, Long userId, DispatchAuthority authority, String evidenceRef,
+                          DispatchProvenance provenance) {
+        if (userId == null) {
+            throw new BusinessException(403, "Dispatch identity is required");
+        }
+        liteUsers.requireActive(userId);
+        ScriptResolution script = resolveScriptContent(request, userId);
+        VerifiedEvidence evidence = verifyEvidence(authority, evidenceRef, userId, provenance);
+        LockedTargets lockedTargets = lockTargetsInOrder(request, userId, provenance);
+
+        String taskId = "task_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        int effectiveTimeout = request.getTimeoutSeconds() != null
+                ? request.getTimeoutSeconds() : DEFAULT_TASK_TIMEOUT_SECONDS;
+        if (effectiveTimeout <= 0 || script.type() == null || script.type().isBlank()
+                || script.type().length() > 32) {
+            throw new BusinessException(400, "Invalid dispatch interpreter or timeout");
+        }
+
+        // 唯一风险门禁在全部目标 generation 锁定及授权后执行，且在任何任务写入前执行。
+        DispatchEvidenceVerifier.DispatchContext context = new DispatchEvidenceVerifier.DispatchContext(
+                script.content(), userId, lockedTargets.targets(), effectiveTimeout, taskId, script.type(), provenance);
+        enforceRiskGate(script.content(), userId, authority, evidenceRef,
+                evidence.verifier(), evidence.prepared(), context);
+
+        PersistedJobs persisted = persistJobs(taskId, request, userId, script, lockedTargets,
+                effectiveTimeout, provenance);
+        registerPostCommitDispatch(persisted.task(), persisted.postCommitDispatches());
+        return persisted.task();
+    }
+
+    /** 解析 scriptId / scriptContent 与参数替换；输出最终脚本文本和解释器。 */
+    private ScriptResolution resolveScriptContent(TaskCreateRequest request, Long userId) {
+        String scriptContent = request.getScriptContent();
+        String scriptType = request.getScriptType() == null ? "shell" : request.getScriptType();
 
         if (request.getScriptId() != null) {
-            Script script = scriptRepository.findById(request.getScriptId())
-                    .orElseThrow(() -> new BusinessException(404, "Script not found"));
+            Script script = scriptAccess.requireRead(userId, request.getScriptId());
+            if (scriptContent != null) {
+                throw new BusinessException(400, "Specify either scriptId or scriptContent");
+            }
             scriptContent = script.getContent();
             scriptType = script.getScriptType();
         }
@@ -108,69 +314,97 @@ public class TaskServiceImpl implements TaskService {
             }
             scriptContent = ScriptParameterUtils.substituteParameters(scriptContent, request.getParameters());
         }
+        return new ScriptResolution(scriptContent, scriptType);
+    }
 
-        // 风险门禁下沉到唯一咽喉要道（B1-b）：无论调用方是 Controller、AI 工具、
-        // 定时巡检还是未来的工作流，只要没显式带上"上游已授权"标记，替换后的完整
-        // 脚本都要在这里过 CommandRiskEngine，非 LOW 一律拒绝派发。
-        // 与 TaskController 的事前校验使用同一引擎、同一份（替换后）脚本，结果一致，
-        // 已放行的 LOW 脚本二次校验不会行为变化（幂等）。
-        if (!request.isRiskCleared()) {
-            RiskAssessment risk = riskEngine.assessScript(scriptContent);
-            if (risk.getOverallRisk() != RiskLevel.LOW) {
-                log.warn("Blocked dispatch at chokepoint: risk={}, reason={}",
-                        risk.getOverallRisk(), risk.getExplanation());
-                throw new BusinessException(449, risk.getExplanation());
+    /** 准备授权证据并重放 source 校验；证据/source 锁必须先于集群和台账锁。 */
+    private VerifiedEvidence verifyEvidence(DispatchAuthority authority, String evidenceRef, Long userId,
+                                            DispatchProvenance provenance) {
+        DispatchEvidenceVerifier workflowVerifier = null;
+        DispatchEvidenceVerifier.PreparedEvidence preparedEvidence = null;
+        if (authority == DispatchAuthority.HUMAN_APPROVED) {
+            for (DispatchEvidenceVerifier verifier : evidenceVerifiers) {
+                if (verifier.supports() == authority && verifier.acceptsEvidence(evidenceRef)) {
+                    if (workflowVerifier != null) throw new BusinessException(449, "Invalid dispatch evidence");
+                    workflowVerifier = verifier;
+                }
+            }
+            if (workflowVerifier == null || (preparedEvidence = workflowVerifier.prepare(evidenceRef, userId)) == null)
+                throw new BusinessException(449, "Invalid dispatch evidence");
+        }
+        if (provenance.source() != null) sourceVerifier().revalidateSource(provenance, userId);
+        return new VerifiedEvidence(workflowVerifier, preparedEvidence);
+    }
+
+    /** 锁定目标代次并按 agentId 排序生成快照；source 路径由 provenanceService 统一获取目标。 */
+    private LockedTargets lockTargetsInOrder(TaskCreateRequest request, Long userId,
+                                             DispatchProvenance provenance) {
+        Set<String> resolvedAgentIds = new LinkedHashSet<>();
+        List<TaskTargetSnapshot.Target> targets;
+        if (provenance.source() != null) {
+            targets = sourceVerifier().lockTargets(request, userId, provenance, clusterService, tagService, hostAclService);
+            targets.forEach(t -> resolvedAgentIds.add(t.agentId()));
+        } else {
+            if (request.getAgentIds() != null) {
+                resolvedAgentIds.addAll(request.getAgentIds());
+            }
+            if (request.getClusterIds() != null && !request.getClusterIds().isEmpty()) {
+                resolvedAgentIds.addAll(clusterService.getAgentIdsByClusterIds(request.getClusterIds()));
+            }
+            if (request.getTagIds() != null && !request.getTagIds().isEmpty()) {
+                resolvedAgentIds.addAll(tagService.getAgentIdsByTagIds(request.getTagIds()));
+            }
+
+            if (resolvedAgentIds.isEmpty()) {
+                throw new BusinessException(400,
+                        "At least one agent must be specified (via agentIds, clusterIds, or tagIds)");
+            }
+
+            targets = new ArrayList<>();
+            for (String agentId : resolvedAgentIds.stream().sorted().toList()) {
+                var identity = hostIdentityService.lock(agentId);
+                if (!identity.active() || identity.generation() <= 0 || !agentRepository.existsById(agentId)
+                        || !hostAclService.isActiveGeneration(userId, agentId, identity.generation())) {
+                    throw new BusinessException(403, "Host execute permission required");
+                }
+                targets.add(new TaskTargetSnapshot.Target(agentId, identity.generation()));
             }
         }
+        return new LockedTargets(resolvedAgentIds, targets);
+    }
 
-        Set<String> resolvedAgentIds = new LinkedHashSet<>();
-        if (request.getAgentIds() != null) {
-            resolvedAgentIds.addAll(request.getAgentIds());
-        }
-        if (request.getClusterIds() != null && !request.getClusterIds().isEmpty()) {
-            resolvedAgentIds.addAll(clusterService.getAgentIdsByClusterIds(request.getClusterIds()));
-        }
-        if (request.getTagIds() != null && !request.getTagIds().isEmpty()) {
-            resolvedAgentIds.addAll(tagService.getAgentIdsByTagIds(request.getTagIds()));
-        }
-
-        if (resolvedAgentIds.isEmpty()) {
-            throw new BusinessException(400, "At least one agent must be specified (via agentIds, clusterIds, or tagIds)");
-        }
-
+    /** 写入 task + 目标快照 + 每个 job；失败 job 与 afterCommit 派发动作一并准备好。 */
+    private PersistedJobs persistJobs(String taskId, TaskCreateRequest request, Long userId,
+                                      ScriptResolution script, LockedTargets lockedTargets,
+                                      int effectiveTimeout, DispatchProvenance provenance) {
         Task task = new Task();
-        task.setId("task_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
+        task.setId(taskId);
         task.setName(request.getName());
         task.setScriptId(request.getScriptId());
-        task.setScriptContent(scriptContent);
-        task.setScriptType(scriptType);
-        task.setTimeoutSeconds(request.getTimeoutSeconds());
+        task.setScriptContent(script.content());
+        task.setScriptType(script.type());
+        task.setTimeoutSeconds(effectiveTimeout);
         task.setStatus(1);
-        task.setTotalCount(resolvedAgentIds.size());
+        task.setTotalCount(lockedTargets.agentIds().size());
         task.setSuccessCount(0);
         task.setFailedCount(0);
         task.setCreatedBy(userId);
+        task.setProvenanceJson(provenanceCodec.encode(provenance));
         task.setStartedAt(LocalDateTime.now());
         taskRepository.save(task);
+        targetSnapshots.create(new TaskTargetSnapshot(task.getId(), lockedTargets.targets()));
 
         // Collect dispatch actions to execute AFTER transaction commits
         // This prevents the race condition where fast agents return results
         // before the creating transaction is visible to other threads
         List<Runnable> postCommitDispatches = new ArrayList<>();
 
-        int dispatchedCount = 0;
-        for (String agentId : resolvedAgentIds) {
+        for (TaskTargetSnapshot.Target target : lockedTargets.targets()) {
+            String agentId = target.agentId();
             Agent agent = agentRepository.findById(agentId).orElse(null);
             if (agent == null) {
                 log.warn("Skipping unknown agent: {}", agentId);
-                Job failedJob = new Job();
-                failedJob.setId("job_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
-                failedJob.setTaskId(task.getId());
-                failedJob.setAgentId(agentId);
-                failedJob.setStatus(3); // failed
-                failedJob.setOutput("Agent not found");
-                failedJob.setFinishedAt(LocalDateTime.now());
-                jobRepository.save(failedJob);
+                saveFailedJob(task, target, provenance.resourceBound(), "Agent not found");
                 taskCounterService.applyJobResult(task.getId(), 3);
                 continue;
             }
@@ -178,14 +412,7 @@ public class TaskServiceImpl implements TaskService {
             // Agent may be marked offline by heartbeat monitor but still have active WebSocket.
             if (agent.getStatus() == 0 && !agentWebSocketHandler.isAgentConnected(agentId)) {
                 log.warn("Skipping offline agent (no DB status, no WebSocket): {}", agentId);
-                Job failedJob = new Job();
-                failedJob.setId("job_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
-                failedJob.setTaskId(task.getId());
-                failedJob.setAgentId(agentId);
-                failedJob.setStatus(3); // failed
-                failedJob.setOutput("Agent is offline or not found");
-                failedJob.setFinishedAt(LocalDateTime.now());
-                jobRepository.save(failedJob);
+                saveFailedJob(task, target, provenance.resourceBound(), "Agent is offline or not found");
                 taskCounterService.applyJobResult(task.getId(), 3);
                 continue;
             }
@@ -194,19 +421,40 @@ public class TaskServiceImpl implements TaskService {
             job.setId("job_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
             job.setTaskId(task.getId());
             job.setAgentId(agentId);
+            job.setTargetGeneration(target.generation());
+            job.setBoundRequired(provenance.resourceBound());
             job.setStatus(0);
             jobRepository.save(job);
 
             // Capture variables for lambda
             final String capturedAgentId = agentId;
             final Job capturedJob = job;
-            final String capturedScript = scriptContent;
+            final String capturedScript = script.content();
             final Integer capturedTimeout = task.getTimeoutSeconds();
 
             postCommitDispatches.add(() -> {
-                boolean dispatched = agentWebSocketHandler.dispatchJob(
-                        capturedAgentId, capturedJob, capturedScript, capturedTimeout);
-                if (!dispatched) {
+                boolean authorized;
+                try {
+                    authorized = hostAclService.isActiveGeneration(userId, capturedAgentId, target.generation());
+                } catch (Exception e) {
+                    log.warn("Host ACL check failed before dispatch for job {}", capturedJob.getId(), e);
+                    authorized = false;
+                }
+                if (!authorized) {
+                    capturedJob.setStatus(3);
+                    capturedJob.setOutput("Host execute permission unavailable or revoked");
+                    capturedJob.setFinishedAt(LocalDateTime.now());
+                    taskCounterService.applyJobResultInNewTransaction(capturedJob, 3);
+                    return;
+                }
+                var outcome = agentWebSocketHandler.dispatchJob(capturedAgentId, capturedJob, capturedScript,
+                        capturedTimeout, target.generation(), provenance.resourceBound());
+                if (outcome == null || outcome == AgentWebSocketHandler.DispatchOutcome.UNKNOWN) {
+                    // Unresolved transport or lost commit acknowledgement cannot be counted as failure.
+                    if (sendLedger != null) sendLedger.unknown(capturedJob.getId());
+                    return;
+                }
+                if (outcome == AgentWebSocketHandler.DispatchOutcome.NOT_SENT) {
                     log.warn("Agent {} not connected via WebSocket, marking job {} as failed",
                             capturedAgentId, capturedJob.getId());
                     capturedJob.setStatus(3); // failed
@@ -218,32 +466,100 @@ public class TaskServiceImpl implements TaskService {
                     taskCounterService.applyJobResultInNewTransaction(capturedJob, 3);
                 }
             });
-            dispatchedCount++;
         }
 
         // 这里不再统一 recalibrate 任务状态：上面每个失败 job 都已原子累加计数，
         // 最后一个失败 job 会把任务推到终态；有 job 正常派发时任务保持 running 等回传。
+        return new PersistedJobs(task, postCommitDispatches);
+    }
 
-        // Register post-commit hook: dispatch WebSocket messages only AFTER
-        // the transaction commits, so agent results can find the job rows in DB
-        if (!postCommitDispatches.isEmpty()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    log.info("Transaction committed for task {}, dispatching {} jobs to agents",
-                            task.getId(), postCommitDispatches.size());
-                    for (Runnable dispatch : postCommitDispatches) {
-                        try {
-                            dispatch.run();
-                        } catch (Exception e) {
-                            log.error("Failed to dispatch job after commit: {}", e.getMessage(), e);
-                        }
+    /** 只在事务提交后把 WebSocket 派发动作交给独立线程池，避免结果早于 task 行可见。 */
+    private void registerPostCommitDispatch(Task task, List<Runnable> postCommitDispatches) {
+        if (postCommitDispatches.isEmpty()) {
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                log.info("Transaction committed for task {}, dispatching {} jobs to agents",
+                        task.getId(), postCommitDispatches.size());
+                for (Runnable dispatch : postCommitDispatches) {
+                    try {
+                        dispatchExecutor.execute(dispatch);
+                    } catch (Exception e) {
+                        log.error("Failed to queue job dispatch after commit: {}", e.getMessage(), e);
                     }
                 }
-            });
+            }
+        });
+    }
+
+    /**
+     * 风险门禁（B1-b 咽喉要道的判定核心）：
+     * <ul>
+     *   <li>无授权（authority == null，Controller / AI 工具 / AI 自动执行）：非 LOW 一律 449；</li>
+     *   <li>带授权：工作流与非人工授权均不能放过 BANNED；其余先过证据校验（不成立 449），
+     *       通过后同步写审计（授权值 + 证据 + 风险等级 + 命中模式，不存脚本原文）。</li>
+     * </ul>
+     * 与 TaskController 的事前校验使用同一引擎、同一份（替换后）脚本，结果一致，
+     * 已放行的 LOW 脚本二次校验不会行为变化（幂等）。
+     */
+    private void enforceRiskGate(String scriptContent, Long userId,
+                                 DispatchAuthority authority, String evidenceRef,
+                                 DispatchEvidenceVerifier workflowVerifier,
+                                 DispatchEvidenceVerifier.PreparedEvidence preparedEvidence,
+                                 DispatchEvidenceVerifier.DispatchContext context) {
+        RiskAssessment risk = riskEngine.assessScript(scriptContent);
+
+        if (authority == null) {
+            if (risk.getOverallRisk() != RiskLevel.LOW) {
+                log.warn("Blocked dispatch at chokepoint: risk={}", risk.getOverallRisk());
+                throw new BusinessException(449, "需人工确认");
+            }
+            return;
         }
 
-        return task;
+        // 工作流 BANNED 在唯一门禁中拒绝，不能消费已准备的证据。
+        if (risk.getOverallRisk() == RiskLevel.BANNED) {
+            log.warn("Blocked banned script dispatch despite authority={}", authority);
+            throw new BusinessException(449, "Script is blocked");
+        }
+
+        // 授权值只是意图声明，真正放行由证据校验决定（换脚本/换任务/换用户都会失败）
+        String evidence = workflowVerifier != null
+                ? workflowVerifier.verifyAndConsume(preparedEvidence, evidenceRef, context)
+                : verifyDispatchEvidence(authority, evidenceRef, scriptContent, userId);
+        if (evidence == null) {
+            log.warn("Blocked dispatch: authority={} evidence verification failed", authority);
+            throw new BusinessException(449, "派发授权证据不成立，已拒绝派发");
+        }
+
+        // 被豁免的派发必须留痕：授权值 + 证据 + 风险等级 + 命中模式（不存脚本原文）
+        String actorName = liteUsers.requireActive(userId).getUsername();
+        auditLogService.logSync(userId, actorName, "SCRIPT_DISPATCH", "task", context.taskId(),
+                "authority=" + authority + ", evidence=" + evidence
+                        + ", risk=" + risk.getOverallRisk(),
+                null, "success");
+    }
+
+    /**
+     * Legacy verification is only for non-human server authorities. Human confirmation always
+     * requires the prepared, complete dispatch context and atomic consumption above.
+     * 工作流侧的同名授权证据是 {@code workflow_approval:<runId>:<id>}（§6.3.3），
+     * 由注册的 {@link DispatchEvidenceVerifier} 校验；其余授权值交给校验器，
+     * 没有校验器一律 fail-closed。
+     */
+    private String verifyDispatchEvidence(DispatchAuthority authority, String evidenceRef,
+                                          String scriptContent, Long userId) {
+        if (authority == DispatchAuthority.HUMAN_APPROVED) {
+            return null;
+        }
+        for (DispatchEvidenceVerifier verifier : evidenceVerifiers) {
+            if (verifier.supports() == authority) {
+                return verifier.verify(evidenceRef, scriptContent, userId);
+            }
+        }
+        return null;
     }
 
     @Override
@@ -251,7 +567,8 @@ public class TaskServiceImpl implements TaskService {
         Task task = taskRepository.findById(taskId)
                 .orElseThrow(() -> new BusinessException(404, "Task not found"));
         List<Job> jobs = jobRepository.findByTaskId(taskId);
-        return TaskDetailVO.builder().task(task).jobs(jobs).build();
+        return TaskDetailVO.builder().task(task).jobs(jobs)
+                .confirmation(confirmations.summary(taskId)).build();
     }
 
     @Override
@@ -283,47 +600,11 @@ public class TaskServiceImpl implements TaskService {
     }
 
     @Override
-    @Transactional
     public void reportJobResult(JobResultRequest request, String agentId) {
-        Job job = jobRepository.findById(request.getJobId()).orElse(null);
-        if (job == null) {
-            log.warn("Ignoring result for unknown job {}: status={}, this may be a stale result from a reconnected agent",
-                    request.getJobId(), request.getStatus());
-            return;
-        }
-
-        if (agentId != null && !agentId.equals(job.getAgentId())) {
-            log.warn("Ignoring result for job {} submitted by agent {} (job belongs to {})",
-                    job.getId(), agentId, job.getAgentId());
-            return;
-        }
-
-        // Skip updating if job is already in a terminal state (timeout/failed/success)
-        if (job.getStatus() >= 2) {
-            log.info("Ignoring result for job {} which is already in terminal state {}",
-                    job.getId(), job.getStatus());
-            return;
-        }
-
-        // 没有状态的结果没有意义：原子 UPDATE 需要明确的终态，否则无法决定计数归属，
-        // 直接忽略，让 job 保持非终态交给超时看门狗收尾。
-        if (request.getStatus() == null) {
-            log.warn("Ignoring result for job {} without status", job.getId());
-            return;
-        }
-
-        // 原子终态化 job：status < 2 是竞争条件，同一 job 被并发回传两次时只有第一个线程
-        // 能改写该行（返回 1），后到的线程按返回值放弃，避免同一 job 被重复计数。
-        int finalized = jobRepository.finalizeJobAtomically(
-                job.getId(), request.getStatus(), request.getExitCode(), request.getOutput(),
-                LocalDateTime.now());
-        if (finalized == 0) {
-            log.info("Ignoring result for job {} which was already finalized by a concurrent report",
-                    job.getId());
-            return;
-        }
-
-        taskCounterService.applyJobResult(job.getTaskId(), request.getStatus());
+        // The HTTP protocol authenticates and locks identity before independent job/task mutation.
+        // Rejected evidence must never fall through to the historical unbound writer.
+        if (sendLedger == null) throw new BusinessException(503, "Job result protocol unavailable");
+        sendLedger.resultHttp(request, agentId);
     }
 
     @Override
@@ -341,92 +622,76 @@ public class TaskServiceImpl implements TaskService {
         // 原子追加：把"读旧 output → 拼接 → 写回"压成一条 UPDATE，由数据库行锁串行化，
         // 同一 job 的并发日志行不会再互相覆盖丢失；超过 MAX_JOB_OUTPUT_LENGTH 时只保留尾部，
         // 保证 MEDIUMTEXT 列不会被写溢出。@Transactional 保证与后续 WebSocket 推送边界一致。
-        int appended = jobRepository.appendOutputAtomically(jobId, logLine, NEWLINE, MAX_JOB_OUTPUT_LENGTH);
-        if (appended == 0) {
-            log.warn("Job {} disappeared while appending log, dropping line", jobId);
-            return;
+        if (jobLogBuffer == null || !jobLogBuffer.isEnabled()) {
+            int appended = jobRepository.appendOutputAtomically(jobId, logLine, NEWLINE, MAX_JOB_OUTPUT_LENGTH);
+            if (appended == 0) {
+                log.warn("Job {} disappeared while appending log, dropping line", jobId);
+                return;
+            }
+        } else {
+            jobLogBuffer.append(jobId, logLine);
         }
 
         logWebSocketHandler.sendLog(job.getTaskId(), jobId, logLine);
     }
 
-    @Override
-    public List<Job> getAgentJobs(String agentId) {
-        return jobRepository.findByAgentIdOrderByCreatedAtDesc(agentId);
+    private Job saveFailedJob(Task task, TaskTargetSnapshot.Target target, boolean bound, String reason) {
+        Job failedJob = new Job();
+        failedJob.setId("job_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
+        failedJob.setTaskId(task.getId());
+        failedJob.setAgentId(target.agentId());
+        failedJob.setTargetGeneration(target.generation());
+        failedJob.setBoundRequired(bound);
+        failedJob.setStatus(3);
+        failedJob.setOutput(reason);
+        failedJob.setFinishedAt(LocalDateTime.now());
+        jobRepository.save(failedJob);
+        return failedJob;
     }
 
     @Override
-    @Transactional
     public void timeoutStaleJobs() {
-        // Find all running jobs (status=1)
-        List<Job> runningJobs = jobRepository.findByStatus(1);
-        LocalDateTime now = LocalDateTime.now();
-        int timedOutCount = 0;
-
-        for (Job job : runningJobs) {
-            if (job.getStartedAt() == null) continue;
-
-            // Get the task's timeout setting
-            Task task = taskRepository.findById(job.getTaskId()).orElse(null);
-            if (task == null) continue;
-
-            int timeoutSeconds = task.getTimeoutSeconds() != null ? task.getTimeoutSeconds() : 3600;
-            LocalDateTime deadline = job.getStartedAt().plusSeconds(timeoutSeconds);
-
-            if (now.isAfter(deadline)) {
-                job.setStatus(4); // timeout
-                job.setOutput((job.getOutput() != null ? job.getOutput() + "\n" : "") +
-                        "[SYSTEM] Job timed out after " + timeoutSeconds + " seconds");
-                job.setFinishedAt(now);
-                jobRepository.save(job);
-                timedOutCount++;
-                log.warn("Job {} on agent {} timed out (started={}, timeout={}s)",
-                        job.getId(), job.getAgentId(), job.getStartedAt(), timeoutSeconds);
-
-                taskCounterService.applyJobResult(job.getTaskId(), 4);
-            }
-        }
-
-        if (timedOutCount > 0) {
-            log.info("Timeout watchdog: marked {} stale jobs as timed out", timedOutCount);
-        }
+        // One SQL scan returns only ids; markUnknown re-checks each row under lock.
+        List<String> timedOutJobIds = jobRepository.findTimedOutJobIds();
+        if (timedOutJobIds.isEmpty()) return;
+        // Missing historical send identity is uncertainty too, never a local failure.
+        if (sendLedger == null) throw new BusinessException(503, "Job send protocol unavailable");
+        for (String jobId : timedOutJobIds) sendLedger.unknown(jobId);
     }
 
     @Override
-    @Transactional
     public void failRunningJobsForAgent(String agentId, String reason) {
         List<Job> runningJobs = jobRepository.findByAgentIdAndStatus(agentId, 1);
         List<Job> pendingJobs = jobRepository.findByAgentIdAndStatus(agentId, 0);
 
-        LocalDateTime now = LocalDateTime.now();
-        Set<String> affectedTaskIds = new java.util.HashSet<>();
+        if (sendLedger == null) throw new BusinessException(503, "Job send protocol unavailable");
+        for (Job job : runningJobs) sendLedger.unknown(job.getId());
+        for (Job job : pendingJobs) sendLedger.unknown(job.getId());
+    }
 
-        for (Job job : runningJobs) {
-            job.setStatus(3); // failed
-            job.setOutput((job.getOutput() != null ? job.getOutput() + "\n" : "") +
-                    "[SYSTEM] " + reason);
-            job.setFinishedAt(now);
-            jobRepository.save(job);
-            taskCounterService.applyJobResult(job.getTaskId(), 3);
-            affectedTaskIds.add(job.getTaskId());
-            log.warn("Job {} failed due to agent {} disconnect", job.getId(), agentId);
+    @jakarta.annotation.PreDestroy
+    public void stopDispatchExecutor() {
+        dispatchExecutor.shutdown();
+        try {
+            if (!dispatchExecutor.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                dispatchExecutor.shutdownNow();
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            dispatchExecutor.shutdownNow();
         }
+    }
 
-        for (Job job : pendingJobs) {
-            job.setStatus(3); // failed
-            job.setOutput("[SYSTEM] " + reason);
-            job.setFinishedAt(now);
-            jobRepository.save(job);
-            taskCounterService.applyJobResult(job.getTaskId(), 3);
-            affectedTaskIds.add(job.getTaskId());
-            log.warn("Pending job {} failed due to agent {} disconnect", job.getId(), agentId);
-        }
+    private record ScriptResolution(String content, String type) {
+    }
 
-        // 上面每个失败 job 都已原子累加计数，最后一个会把任务推到终态，无需再统一 recalibrate
+    private record VerifiedEvidence(DispatchEvidenceVerifier verifier,
+                                    DispatchEvidenceVerifier.PreparedEvidence prepared) {
+    }
 
-        if (!affectedTaskIds.isEmpty()) {
-            log.info("Agent {} disconnected: failed {} running + {} pending jobs across {} tasks",
-                    agentId, runningJobs.size(), pendingJobs.size(), affectedTaskIds.size());
-        }
+    private record LockedTargets(Set<String> agentIds, List<TaskTargetSnapshot.Target> targets) {
+    }
+
+    private record PersistedJobs(Task task, List<Runnable> postCommitDispatches) {
     }
 }

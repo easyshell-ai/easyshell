@@ -4,10 +4,14 @@ import jakarta.validation.constraints.NotEmpty;
 import lombok.Data;
 
 import java.util.List;
+import java.util.Map;
 
 @Data
 public class ClusterAgentRequest {
 
     @NotEmpty(message = "agentIds is required")
     private List<String> agentIds;
+
+    /** Field id (as a string) to a text, single option, or list of multi options. */
+    private Map<String, Object> fieldValues;
 }

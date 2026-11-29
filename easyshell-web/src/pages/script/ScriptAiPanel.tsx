@@ -1,6 +1,6 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Select, Input, Space, Typography, message, theme, Tabs, Tag, Tooltip } from 'antd';
+import { Alert, Button, Select, Input, Space, Typography, message, theme, Tabs, Tag, Tooltip } from 'antd';
 import {
   RobotOutlined, ThunderboltOutlined, CheckOutlined, StopOutlined,
   CodeOutlined, DiffOutlined, FileTextOutlined, LoadingOutlined,
@@ -99,10 +99,13 @@ const ScriptAiPanel: React.FC<ScriptAiPanelProps> = ({ scriptType, currentScript
   const [os, setOs] = useState('ubuntu');
   const [prompt, setPrompt] = useState('');
   const [generating, setGenerating] = useState(false);
+  const [stopped, setStopped] = useState(false);
+  const generation = useRef(0);
   const [rawStream, setRawStream] = useState('');
   const [activeTab, setActiveTab] = useState('code');
   const [applied, setApplied] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => { ++generation.current; abortRef.current?.abort(); }, []);
   const [originalScript, setOriginalScript] = useState('');
   const codeEditorViewRef = useRef<EditorView | null>(null);
   const [codeEditorHeight, setCodeEditorHeight] = useState<number | null>(null);
@@ -178,6 +181,8 @@ const ScriptAiPanel: React.FC<ScriptAiPanelProps> = ({ scriptType, currentScript
 
   const handleGenerate = useCallback(() => {
     if (!prompt.trim()) return;
+    const request = ++generation.current;
+    setStopped(false);
 
     // Save the original script for diff comparison
     setOriginalScript(currentScript?.trim() || '');
@@ -196,11 +201,12 @@ const ScriptAiPanel: React.FC<ScriptAiPanelProps> = ({ scriptType, currentScript
         existingScript: currentScript?.trim() || undefined,
       },
       (event) => {
+        if (request !== generation.current) return;
         if (event.type === 'CONTENT' && event.content) {
           accumulated += event.content;
           setRawStream(accumulated);
         } else if (event.type === 'ERROR') {
-          message.error(event.content || 'Generation failed');
+          message.error(event.content || t('script.generationFailed'));
           setGenerating(false);
         } else if (event.type === 'DONE') {
           setGenerating(false);
@@ -209,10 +215,12 @@ const ScriptAiPanel: React.FC<ScriptAiPanelProps> = ({ scriptType, currentScript
         // (they arrive after all CONTENT events, so rawStream already has the full text)
       },
       (error) => {
+        if (request !== generation.current) return;
         message.error(error.message);
         setGenerating(false);
       },
       () => {
+        if (request !== generation.current) return;
         setGenerating(false);
       },
     );
@@ -221,8 +229,10 @@ const ScriptAiPanel: React.FC<ScriptAiPanelProps> = ({ scriptType, currentScript
   }, [prompt, os, scriptType, i18n.language, currentScript]);
 
   const handleStop = useCallback(() => {
+    ++generation.current;
     abortRef.current?.abort();
     setGenerating(false);
+    setStopped(true);
   }, []);
 
   const handleApply = useCallback(() => {
@@ -325,7 +335,7 @@ const ScriptAiPanel: React.FC<ScriptAiPanelProps> = ({ scriptType, currentScript
           ) : (
             <div style={{
               height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center',
-              color: themeToken.colorTextQuaternary,
+              color: themeToken.colorTextTertiary,
             }}>
               {generating ? (
                 <Space direction="vertical" align="center">
@@ -496,6 +506,7 @@ const ScriptAiPanel: React.FC<ScriptAiPanelProps> = ({ scriptType, currentScript
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 10 }}>
+      {stopped && <Alert type="warning" showIcon title={t('script.ai.stoppedPartial')} />}
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <Space size={8}>
@@ -508,6 +519,13 @@ const ScriptAiPanel: React.FC<ScriptAiPanelProps> = ({ scriptType, currentScript
           </Tooltip>
         )}
       </div>
+
+      <Alert
+        type="warning"
+        showIcon
+        title={t('script.ai.externalDataWarningTitle')}
+        description={t('script.ai.externalDataWarningDescription')}
+      />
 
       {/* OS Selector */}
       <div>
@@ -609,7 +627,7 @@ const ScriptAiPanel: React.FC<ScriptAiPanelProps> = ({ scriptType, currentScript
             : {}
           }
         >
-          {applied ? t('script.ai.applied') : t('script.ai.apply')}
+          {applied ? t('script.ai.applied') : stopped ? t('script.ai.applyPartial') : t('script.ai.apply')}
         </Button>
       )}
 

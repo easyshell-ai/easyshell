@@ -11,6 +11,8 @@ public interface AiChatMessageRepository extends JpaRepository<AiChatMessage, Lo
 
     List<AiChatMessage> findBySessionIdOrderByCreatedAtAsc(String sessionId);
 
+    java.util.Optional<AiChatMessage> findTopBySessionIdAndRoleOrderByIdDesc(String sessionId, String role);
+
     void deleteBySessionId(String sessionId);
 
     long countBySessionId(String sessionId);

@@ -8,14 +8,19 @@ import com.easyshell.server.model.entity.MetricSnapshot;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.service.AgentService;
+import com.easyshell.server.service.HostIdentityService;
+import com.easyshell.server.service.RegistrationAuthority;
+import com.easyshell.server.security.AgentCredentialGenerationValidator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
 @Service
@@ -24,11 +29,44 @@ public class AgentServiceImpl implements AgentService {
 
     private final AgentRepository agentRepository;
     private final MetricSnapshotRepository metricSnapshotRepository;
+    private final HostIdentityService hostIdentityService;
+    private final AgentCredentialGenerationValidator credentialValidator;
+    private final com.easyshell.server.service.AgentCredentialGate credentialGate;
+    private final com.easyshell.server.service.AuditLogService auditLogService;
+    private final com.easyshell.server.service.AgentRuntimeService runtimeService;
+
+    /** Bounded by host count; prevents one metric row per heartbeat on a 30s cadence. */
+    private final ConcurrentHashMap<String, LocalDateTime> lastSnapshot = new ConcurrentHashMap<>();
 
     @Override
     @Transactional
-    public Agent register(AgentRegisterRequest request, String remoteIp) {
+    public AgentService.Registration register(AgentRegisterRequest request, String remoteIp,
+                                              RegistrationAuthority authority) {
+        if (authority == null) {
+            throw new BusinessException(401, "Registration authority required");
+        }
+        if (!authority.isUser() && request.getReactivate() != null) {
+            throw new BusinessException(400, "reactivate is only allowed for an authenticated user");
+        }
+
+        HostIdentityService.Identity identity = hostIdentityService.lock(request.getAgentId());
+        // Binding and retirement acquire this same row lock. Keep the downgrade check and
+        // registration in one transaction, including when bootstrapping with a shared secret.
+        if (!credentialValidator.permitsLegacyLocked(request.getAgentId())) {
+            throw new BusinessException(403, "Bound agent identity cannot register with legacy credentials");
+        }
+
+        boolean retired = hostIdentityService.retired(identity);
+        if (retired) {
+            if (!authority.isUser() || !Boolean.TRUE.equals(request.getReactivate())) {
+                throw new BusinessException(409, "Host was deleted; reauthorize it from the console");
+            }
+            auditLogService.logSync(authority.userId(), authority.username(), "AGENT_REACTIVATE",
+                    "agent", request.getAgentId(), "Retired host identity reactivated", null, "success");
+        }
+
         Agent agent = agentRepository.findById(request.getAgentId()).orElse(null);
+        HostIdentityService.Identity activated = hostIdentityService.activate(identity);
 
         if (agent == null) {
             agent = new Agent();
@@ -40,7 +78,10 @@ public class AgentServiceImpl implements AgentService {
         }
 
         agent.setHostname(request.getHostname());
-        agent.setIp(remoteIp);
+        agent.setReportedIp(request.getIp());
+        agent.setConnectionIp(remoteIp);
+        agent.setIp(request.getIp());
+        agent.setIpSource("agent_report");
         agent.setOs(request.getOs());
         agent.setArch(request.getArch());
         agent.setKernel(request.getKernel());
@@ -51,31 +92,43 @@ public class AgentServiceImpl implements AgentService {
         agent.setStatus(1);
         agent.setLastHeartbeat(LocalDateTime.now());
 
-        return agentRepository.save(agent);
+        return new AgentService.Registration(agentRepository.save(agent), activated.generation());
     }
 
     @Override
     @Transactional
-    public void heartbeat(AgentHeartbeatRequest request, String remoteIp) {
+    public void heartbeat(AgentHeartbeatRequest request, String remoteIp,
+                          com.easyshell.server.security.AgentCredentialContext credential) {
+        if (credential == null || !credential.agentId().equals(request.getAgentId())) {
+            throw new BusinessException(403, "Agent token does not match agentId");
+        }
+        credentialGate.lockCurrent(credential);
         Agent agent = agentRepository.findById(request.getAgentId())
                 .orElseThrow(() -> new BusinessException(404, "Agent not found: " + request.getAgentId()));
 
         agent.setStatus(1);
-        agent.setIp(remoteIp);
+        agent.setConnectionIp(remoteIp);
         agent.setLastHeartbeat(LocalDateTime.now());
         agent.setCpuUsage(request.getCpuUsage());
         agent.setMemUsage(request.getMemUsage());
         agent.setDiskUsage(request.getDiskUsage());
+        runtimeService.record(agent, request.getRuntime());
 
         agentRepository.save(agent);
 
-        MetricSnapshot snapshot = new MetricSnapshot();
-        snapshot.setAgentId(request.getAgentId());
-        snapshot.setCpuUsage(request.getCpuUsage());
-        snapshot.setMemUsage(request.getMemUsage());
-        snapshot.setDiskUsage(request.getDiskUsage());
-        snapshot.setRecordedAt(LocalDateTime.now());
-        metricSnapshotRepository.save(snapshot);
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime previous = lastSnapshot.get(request.getAgentId());
+        if (previous == null || Duration.between(previous, now).getSeconds() >= 60) {
+            MetricSnapshot snapshot = new MetricSnapshot();
+            snapshot.setAgentId(request.getAgentId());
+            snapshot.setCpuUsage(request.getCpuUsage());
+            snapshot.setMemUsage(request.getMemUsage());
+            snapshot.setDiskUsage(request.getDiskUsage());
+            snapshot.setRecordedAt(now);
+            metricSnapshotRepository.save(snapshot);
+            lastSnapshot.put(request.getAgentId(), now);
+            if (lastSnapshot.size() > 10_000) lastSnapshot.entrySet().removeIf(e -> e.getValue().isBefore(now.minusDays(1)));
+        }
     }
 
     @Override

@@ -11,9 +11,17 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class AiChatSessionVO {
     private String id;
+    private Long workspaceClusterId;
+    private String parentSessionId;
+    private String agentName;
+    private String resourceAgentId;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS)
+    private String archivedAt;
     private String title;
     private String provider;
     private Integer messageCount;
     private String createdAt;
     private String updatedAt;
+    /** True when this transcript belongs to a host-security investigation. */
+    private Boolean securityInvestigation;
 }

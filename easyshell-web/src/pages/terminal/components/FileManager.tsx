@@ -1,30 +1,59 @@
-import React, { useEffect, useState } from 'react';
-import { Button, Input, Space, Tooltip, Typography, Upload, Modal, theme, Progress } from 'antd';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Button, Input, Tooltip, Typography, Upload, Modal, theme, Progress, message } from 'antd';
 import {
+  ArrowUpOutlined,
+  RightOutlined,
   CloseOutlined,
-  UploadOutlined,
   FolderAddOutlined,
+  FolderOpenOutlined,
   ReloadOutlined,
-  ArrowUpOutlined
+  UploadOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { useFileManager } from '../hooks/useFileManager';
+import { useFileManager, type FileInfo } from '../hooks/useFileManager';
+import type { FileSelectionItem, FileTransferSelection } from '../types';
 import { FileTree } from './FileTree';
+import FileSelectionBar, { type BatchDownloadState } from './FileSelectionBar';
 
 const { Text } = Typography;
 
 interface FileManagerProps {
   agentId: string;
   visible: boolean;
-  onClose: () => void;
+  onClose?: () => void;
+  /** The in-terminal panel keeps its compact width; the standalone page fills the content area. */
+  variant?: 'panel' | 'page' | 'card';
+  /** Hostname/IP shown above the file browser, when available. */
+  hostLabel?: string;
+  /** Batch selection is hidden in the narrow terminal side panel. */
+  selectable?: boolean;
+  canTransfer?: boolean;
+  onTransferRequest?: (selection: FileTransferSelection) => void;
+  onPathChange?: (agentId: string, path: string) => void;
+  refreshToken?: number;
 }
 
-const FileManager: React.FC<FileManagerProps> = ({ agentId, visible, onClose }) => {
+const FileManager: React.FC<FileManagerProps> = ({
+  agentId,
+  visible,
+  onClose,
+  variant = 'panel',
+  hostLabel,
+  selectable,
+  canTransfer = false,
+  onTransferRequest,
+  onPathChange,
+  refreshToken,
+}) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const [pathInput, setPathInput] = useState('/');
   const [newFolderVisible, setNewFolderVisible] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
+  const [selectedNames, setSelectedNames] = useState<Set<string>>(() => new Set());
+  const [batchDownload, setBatchDownload] = useState<BatchDownloadState | null>(null);
+  const stopDownloadRef = useRef(false);
+  const lastRefreshToken = useRef<number | undefined>(refreshToken);
 
   const {
     files,
@@ -40,129 +69,299 @@ const FileManager: React.FC<FileManagerProps> = ({ agentId, visible, onClose }) 
     remove,
     rename,
     refresh,
-    goUp
+    goUp,
   } = useFileManager(agentId);
 
   useEffect(() => {
     if (visible && agentId) {
-      navigate('/');
+      void navigate('/');
     }
   }, [visible, agentId, navigate]);
 
   useEffect(() => {
     setPathInput(currentPath);
+    setSelectedNames(new Set());
+  }, [currentPath]);
+
+  useEffect(() => {
+    setSelectedNames(previous => {
+      const available = new Set(files.filter(file => !file.isDir).map(file => file.name));
+      const next = new Set([...previous].filter(name => available.has(name)));
+      return next.size === previous.size ? previous : next;
+    });
+  }, [files]);
+
+  useEffect(() => {
+    if (agentId && currentPath) onPathChange?.(agentId, currentPath);
+  }, [agentId, currentPath, onPathChange]);
+
+  useEffect(() => {
+    if (refreshToken == null) return;
+    if (lastRefreshToken.current == null) {
+      lastRefreshToken.current = refreshToken;
+      return;
+    }
+    if (refreshToken !== lastRefreshToken.current) {
+      lastRefreshToken.current = refreshToken;
+      void refresh();
+    }
+  }, [refreshToken, refresh]);
+
+  const selectedFiles = useMemo<FileSelectionItem[]>(() => {
+    const byName = new Map<string, FileInfo>(files.filter(file => !file.isDir).map(file => [file.name, file]));
+    return [...selectedNames]
+      .map(name => byName.get(name))
+      .filter((file): file is FileInfo => Boolean(file))
+      .map(file => ({
+        name: file.name,
+        size: file.size,
+        path: currentPath.endsWith('/') ? `${currentPath}${file.name}` : `${currentPath}/${file.name}`,
+      }));
+  }, [currentPath, files, selectedNames]);
+
+  const selectedBytes = useMemo(
+    () => selectedFiles.reduce((total, file) => total + file.size, 0),
+    [selectedFiles],
+  );
+
+  const crumbs = useMemo(() => {
+    const segments = currentPath.split('/').filter(Boolean);
+    return segments.map((segment, index) => ({
+      label: segment,
+      path: `/${segments.slice(0, index + 1).join('/')}`,
+    }));
   }, [currentPath]);
 
   const handlePathSubmit = () => {
     if (pathInput && pathInput !== currentPath) {
-      navigate(pathInput);
+      void navigate(pathInput);
     }
   };
 
   const handleNewFolder = () => {
-    if (newFolderName) {
-      mkdir(newFolderName);
+    if (newFolderName.trim()) {
+      void mkdir(newFolderName.trim());
       setNewFolderVisible(false);
       setNewFolderName('');
     }
   };
 
+  const handleToggleSelection = (name: string) => {
+    setSelectedNames(previous => {
+      const next = new Set(previous);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  };
+
+  const selectableFiles = files.filter(file => !file.isDir);
+  const allSelected = selectableFiles.length > 0 && selectedNames.size === selectableFiles.length;
+  const indeterminate = selectedNames.size > 0 && !allSelected;
+
+  const handleToggleAll = () => {
+    setSelectedNames(allSelected ? new Set() : new Set(selectableFiles.map(file => file.name)));
+  };
+
+  const handleDownloadSelected = async () => {
+    if (batchDownload || selectedFiles.length === 0) return;
+    if (selectedFiles.length > 200) {
+      void message.warning(t('terminal.files.downloadTooMany'));
+      return;
+    }
+    stopDownloadRef.current = false;
+    if (selectedFiles.length > 1) {
+      void message.info(t('terminal.files.downloadMultipleHint'));
+    }
+    const total = selectedFiles.length;
+    let done = 0;
+    let failed = 0;
+    setBatchDownload({ done, total, current: selectedFiles[0]?.name ?? null });
+    for (const file of selectedFiles) {
+      if (stopDownloadRef.current) break;
+      setBatchDownload({ done, total, current: file.name });
+      const success = await download(file.path, file.name, { silent: true });
+      if (!success) failed += 1;
+      done += 1;
+      setBatchDownload({ done, total, current: null });
+    }
+    setBatchDownload(null);
+    if (!stopDownloadRef.current) {
+      if (failed === 0) {
+        void message.success(t('terminal.files.downloadBatchDone', { count: done }));
+      } else {
+        void message.warning(t('terminal.files.downloadPartial', { failed }));
+      }
+    }
+  };
+
+  const handleTransferSelected = () => {
+    if (!onTransferRequest || selectedFiles.length === 0) return;
+    onTransferRequest({
+      sourceAgentId: agentId,
+      sourceHostLabel: hostLabel,
+      files: selectedFiles,
+    });
+  };
+
   if (!visible) return null;
 
+  const page = variant === 'page';
+  const card = variant === 'card';
   return (
-    <div style={{
-      width: 360,
-      borderLeft: `1px solid ${token.colorBorderSecondary}`,
-      background: token.colorBgContainer,
-      borderRadius: '0 12px 12px 0',
-      display: 'flex',
-      flexDirection: 'column',
-      height: '100%',
-      overflow: 'hidden'
-    }}>
-      {/* Header */}
-      <div style={{
-        padding: '12px 16px',
-        borderBottom: `1px solid ${token.colorBorderSecondary}`,
+    <div
+      className={`terminal-file-manager${page ? ' is-page' : ''}${card ? ' is-card' : ''}`}
+      data-variant={variant}
+      style={page ? {
+        background: token.colorBgContainer,
         display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center'
-      }}>
-        <Text strong>{t('terminal.files.title')}</Text>
-        <Button type="text" size="small" icon={<CloseOutlined />} onClick={onClose} />
+        flexDirection: 'column',
+        overflow: 'hidden',
+      } : card ? {
+        background: token.colorBgContainer,
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100%',
+        minHeight: 0,
+        overflow: 'hidden',
+      } : {
+        width: 360,
+        background: token.colorBgContainer,
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100%',
+        overflow: 'hidden',
+      }}
+    >
+      {!page && !card && (
+        <div className="terminal-file-header">
+          <div className="terminal-file-header-copy">
+            <span className="terminal-file-header-icon"><FolderOpenOutlined /></span>
+            <div>
+              <strong>{t('terminal.files.title')}</strong>
+              {hostLabel && <span>{hostLabel}</span>}
+            </div>
+          </div>
+          <Tooltip title={t('common.close')}>
+            <Button type="text" size="small" icon={<CloseOutlined />} onClick={onClose} aria-label={t('common.close')} />
+          </Tooltip>
+        </div>
+      )}
+
+      <div className="terminal-file-toolbar">
+        <div className="terminal-file-breadcrumb" aria-label={currentPath}>
+          <button type="button" className="terminal-file-crumb" onClick={() => void navigate('/')}>
+            <FolderOpenOutlined />
+            <span>/</span>
+          </button>
+          {crumbs.map((crumb, index) => (
+            <React.Fragment key={crumb.path}>
+              {index > 0 && <RightOutlined className="terminal-file-crumb-separator" />}
+              <button
+                type="button"
+                className="terminal-file-crumb"
+                onClick={() => void navigate(crumb.path)}
+                title={crumb.path}
+              >
+                {crumb.label}
+              </button>
+            </React.Fragment>
+          ))}
+        </div>
+        <div className="terminal-file-toolbar-actions">
+          <Tooltip title={t('terminal.files.goUp')}>
+            <Button size="small" icon={<ArrowUpOutlined />} onClick={() => void goUp()} disabled={currentPath === '/'} />
+          </Tooltip>
+          <Tooltip title={t('terminal.files.refresh')}>
+            <Button size="small" icon={<ReloadOutlined />} onClick={() => void refresh()} loading={loading} />
+          </Tooltip>
+          <Tooltip title={t('terminal.files.newFolder')}>
+            <Button size="small" icon={<FolderAddOutlined />} onClick={() => setNewFolderVisible(true)} />
+          </Tooltip>
+          <Upload customRequest={({ file }) => { void upload(file as File); }} showUploadList={false}>
+            <Tooltip title={t('terminal.files.upload')}>
+              <Button size="small" type="primary" ghost icon={<UploadOutlined />} />
+            </Tooltip>
+          </Upload>
+        </div>
       </div>
 
-      {/* Toolbar & Path */}
-      <div style={{ padding: '8px 12px', borderBottom: `1px solid ${token.colorBorderSecondary}` }}>
-        <Space style={{ width: '100%', marginBottom: 8, justifyContent: 'space-between' }}>
-          <Space>
-            <Tooltip title={t('terminal.files.goUp')}>
-              <Button size="small" icon={<ArrowUpOutlined />} onClick={goUp} disabled={currentPath === '/'} />
-            </Tooltip>
-            <Tooltip title={t('terminal.files.refresh')}>
-              <Button size="small" icon={<ReloadOutlined />} onClick={refresh} loading={loading} />
-            </Tooltip>
-          </Space>
-          <Space>
-            <Tooltip title={t('terminal.files.newFolder')}>
-              <Button size="small" icon={<FolderAddOutlined />} onClick={() => setNewFolderVisible(true)} />
-            </Tooltip>
-            <Upload
-              customRequest={({ file }) => upload(file as File)}
-              showUploadList={false}
-            >
-              <Tooltip title={t('terminal.files.upload')}>
-                <Button size="small" icon={<UploadOutlined />} />
-              </Tooltip>
-            </Upload>
-          </Space>
-        </Space>
-        
+      <div className="terminal-file-path-row">
         <Input
           size="small"
           value={pathInput}
-          onChange={e => setPathInput(e.target.value)}
+          onChange={event => setPathInput(event.target.value)}
           onPressEnter={handlePathSubmit}
+          prefix={<FolderOpenOutlined />}
           placeholder={t('terminal.files.pathPlaceholder')}
+          aria-label={t('terminal.files.pathPlaceholder')}
         />
+        <Button size="small" onClick={handlePathSubmit} disabled={!pathInput.trim() || pathInput === currentPath}>
+          {t('terminal.files.go')}
+        </Button>
       </div>
 
-      {/* Upload Progress */}
+      <div className="terminal-file-summary">
+        <Text type="secondary">{t('terminal.files.itemCount', { count: files.length })}</Text>
+        <Text type="secondary" ellipsis={{ tooltip: currentPath }}>{currentPath}</Text>
+      </div>
+
+      {(selectable ?? variant !== 'panel') && selectableFiles.length > 0 && (
+        <FileSelectionBar
+          totalFiles={selectableFiles.length}
+          selectedCount={selectedFiles.length}
+          selectedBytes={selectedBytes}
+          allSelected={allSelected}
+          indeterminate={indeterminate}
+          onToggleAll={handleToggleAll}
+          onDownload={() => void handleDownloadSelected()}
+          onStopDownload={() => { stopDownloadRef.current = true; }}
+          onTransfer={onTransferRequest ? handleTransferSelected : undefined}
+          transferDisabled={!canTransfer}
+          onClear={() => setSelectedNames(new Set())}
+          downloadState={batchDownload}
+        />
+      )}
+
       {uploadProgress !== null && (
-        <div style={{ padding: '8px 12px', borderBottom: `1px solid ${token.colorBorderSecondary}` }}>
+        <div className="terminal-file-progress">
           <Progress
             percent={uploadProgress}
             size="small"
-            status={uploadPhase === 'transferring' ? 'active' : 'active'}
-            strokeColor={uploadPhase === 'transferring' ? '#faad14' : undefined}
-            format={(percent) =>
-              uploadPhase === 'transferring'
-                ? t('terminal.files.transferring', 'Transferring to target server...')
-                : `${t('terminal.files.upload', 'Upload')} ${percent}%`
-            }
+            status="active"
+            strokeColor={uploadPhase === 'transferring' ? token.colorWarning : undefined}
+            format={percent => uploadPhase === 'transferring'
+              ? t('terminal.files.transferring')
+              : `${t('terminal.files.upload')} ${percent}%`}
           />
         </div>
       )}
 
-      {/* Download Progress */}
       {downloadProgress !== null && (
-        <div style={{ padding: '8px 12px', borderBottom: `1px solid ${token.colorBorderSecondary}` }}>
-          <Progress percent={downloadProgress} size="small" status="active" strokeColor="#52c41a" format={(percent) => `${t('terminal.files.download', 'Download')} ${percent}%`} />
+        <div className="terminal-file-progress">
+          <Progress
+            percent={downloadProgress}
+            size="small"
+            status="active"
+            strokeColor={token.colorSuccess}
+            format={percent => `${t('terminal.files.download')} ${percent}%`}
+          />
         </div>
       )}
 
-      {/* File List */}
       <FileTree
         files={files}
         loading={loading}
         currentPath={currentPath}
-        onNavigate={navigate}
+        onNavigate={path => void navigate(path)}
         onDownload={download}
         onDelete={remove}
         onRename={rename}
+        selectable={selectable ?? variant !== 'panel'}
+        selected={selectedNames}
+        onToggleSelection={handleToggleSelection}
       />
 
-      {/* New Folder Modal */}
       <Modal
         title={t('terminal.files.newFolder')}
         open={newFolderVisible}
@@ -178,7 +377,7 @@ const FileManager: React.FC<FileManagerProps> = ({ agentId, visible, onClose }) 
         <Input
           autoFocus
           value={newFolderName}
-          onChange={e => setNewFolderName(e.target.value)}
+          onChange={event => setNewFolderName(event.target.value)}
           onPressEnter={handleNewFolder}
           placeholder={t('terminal.files.newFolderName')}
         />

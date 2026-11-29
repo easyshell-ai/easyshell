@@ -27,6 +27,10 @@ public class User extends BaseEntity {
     @Column(length = 128)
     private String email;
 
+    /**
+     * Legacy storage only. The lite edition keeps historical values for upgrade
+     * compatibility but never reads this field for authorization or API output.
+     */
     @Column(nullable = false, length = 32)
     private String role = "viewer";
 

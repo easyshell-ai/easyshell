@@ -7,7 +7,6 @@ import {
   Select,
   Input,
   InputNumber,
-  Tabs,
   Form,
   message,
   Typography,
@@ -17,7 +16,6 @@ import {
   Row,
   Col,
   Divider,
-  Modal,
   AutoComplete,
   Popconfirm,
   Slider,
@@ -30,18 +28,18 @@ import {
   CheckCircleOutlined,
   CloseCircleOutlined,
   LoadingOutlined,
-  PlusOutlined,
-  DeleteOutlined,
   SettingOutlined,
-  DatabaseOutlined,
-  RobotOutlined,
   GithubOutlined,
+  ArrowLeftOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
 import { useResponsive } from '../../hooks/useResponsive';
 import { getAiConfig, saveAiConfig, testAiConnection, copilotRequestDeviceCode, copilotPollToken, copilotGetStatus, copilotLogout, getCopilotModels, getProviderModels } from '../../api/ai';
-import type { AiTestResult } from '../../types';
+import { getSettingCatalog } from '../../api/system';
+import type { SettingDefinitionVO } from '../../types';
+import type { AiTestResult, AiConfigVO } from '../../types';
+import { replacementSecret, settingEditable } from './settingMetadata';
+import ProviderConnections from './ProviderConnections';
 
 const { Title, Text } = Typography;
 
@@ -78,26 +76,6 @@ const BUILTIN_PROVIDERS: Record<string, { label: string; hasApiKey: boolean; has
   },
 };
 
-const EMBEDDING_PROVIDERS: Record<string, { label: string; models: string[] }> = {
-  openai: {
-    label: 'OpenAI',
-    models: ['text-embedding-3-small', 'text-embedding-3-large', 'text-embedding-ada-002'],
-  },
-  dashscope: {
-    label: 'DashScope (阿里云)',
-    models: ['text-embedding-v3', 'text-embedding-v2', 'text-embedding-v1'],
-  },
-  ollama: {
-    label: 'Ollama',
-    models: ['nomic-embed-text', 'mxbai-embed-large', 'all-minilm'],
-  },
-  gemini: {
-    label: 'Gemini',
-    models: ['text-embedding-004'],
-  },
-};
-
-
 interface TestState {
   loading: boolean;
   result: AiTestResult | null;
@@ -112,40 +90,40 @@ interface ProviderForm {
   maxTokens?: number;
 }
 
-interface EmbeddingForm {
-  provider: string;
-  model: string;
-  apiKey: string;
-  baseUrl: string;
-}
-
-interface OrchestratorForm {
-  maxIterations: number;
-  maxToolCalls: number;
-  maxConsecutiveErrors: number;
-  sopEnabled: boolean;
-  memoryEnabled: boolean;
-  systemPromptOverride: string;
-}
-
-const AiConfig: React.FC = () => {
+const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const { isMobile } = useResponsive();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savePending = useRef(false);
+  const [catalog, setCatalog] = useState<SettingDefinitionVO[]>([]);
+  const [catalogError, setCatalogError] = useState(false);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
+  const [fetchError, setFetchError] = useState(false);
+  const [configReady, setConfigReady] = useState(false);
+  const fetchGeneration = useRef(0);
+  const dirty = useRef(false);
+  const originalConfig = useRef<AiConfigVO | null>(null);
+  useEffect(() => { let active = true; setCatalog([]); setCatalogLoading(true); setCatalogError(false); getSettingCatalog().then(response => {
+    if (!active) return;
+    if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('catalog');
+    setCatalog(response.data);
+  }).catch(() => { if (active) { setCatalog([]); setCatalogError(true); } }).finally(() => { if (active) setCatalogLoading(false); }); return () => { active = false; }; }, [catalogAttempt]);
+  const editable = (key: string, model?: string) => {
+    return !catalogLoading && !catalogError && settingEditable(catalog, key, 'AI_CONFIG', model);
+  };
   const [enabled, setEnabled] = useState(false);
   const [defaultProvider, setDefaultProvider] = useState('openai');
   const [providerForms, setProviderForms] = useState<Record<string, ProviderForm>>({});
-  const [dailyLimit, setDailyLimit] = useState(100);
-  const [maxTokens, setMaxTokens] = useState(4096);
-  const [chatTimeout, setChatTimeout] = useState(120);
+  const [providerView, setProviderView] = useState<string | null>(null);
+  useEffect(() => {
+    if (!highlightKey) return;
+    const match = /^ai\.([a-z0-9-]+)\./.exec(highlightKey);
+    if (match && BUILTIN_PROVIDERS[match[1]]) setProviderView(match[1]);
+  }, [highlightKey]);
   const [testStates, setTestStates] = useState<Record<string, TestState>>({});
-  const [customProviders, setCustomProviders] = useState<Record<string, string>>({});
-  const [addProviderModalVisible, setAddProviderModalVisible] = useState(false);
-  const [newProviderKey, setNewProviderKey] = useState('');
-  const [newProviderLabel, setNewProviderLabel] = useState('');
 
   // GitHub Copilot OAuth Device Flow state
   const [copilotAuthed, setCopilotAuthed] = useState(false);
@@ -156,51 +134,26 @@ const AiConfig: React.FC = () => {
   const [providerModels, setProviderModels] = useState<Record<string, { id: string; name: string }[]>>({});
   const [providerModelsLoading, setProviderModelsLoading] = useState<Record<string, boolean>>({});
 
-  // Embedding config state
-  const [embeddingForm, setEmbeddingForm] = useState<EmbeddingForm>({
-    provider: 'dashscope',
-    model: 'text-embedding-v3',
-    apiKey: '',
-    baseUrl: '',
-  });
-
-  // Orchestrator config state
-  const [orchestratorForm, setOrchestratorForm] = useState<OrchestratorForm>({
-    maxIterations: 10,
-    maxToolCalls: 50,
-    maxConsecutiveErrors: 3,
-    sopEnabled: true,
-    memoryEnabled: true,
-    systemPromptOverride: '',
-  });
-
   const allProviders = (): { key: string; label: string }[] => {
-    const result: { key: string; label: string }[] = [];
-    Object.entries(BUILTIN_PROVIDERS).forEach(([key, cfg]) => {
-      result.push({ key, label: cfg.label });
-    });
-    Object.entries(customProviders).forEach(([key, label]) => {
-      if (!BUILTIN_PROVIDERS[key]) {
-        result.push({ key, label });
-      }
-    });
-    return result;
+    return Object.entries(BUILTIN_PROVIDERS).map(([key, cfg]) => ({ key, label: cfg.label }));
   };
 
   const fetchConfig = useCallback(() => {
+    const request = ++fetchGeneration.current;
     setLoading(true);
+    setFetchError(false);
+    setConfigReady(false);
     getAiConfig()
       .then((res) => {
+        if (request !== fetchGeneration.current || dirty.current) return;
         if (res.code === 200 && res.data) {
           const data = res.data;
+          originalConfig.current = data;
+          setConfigReady(true);
           setEnabled(data.enabled);
           setDefaultProvider(data.defaultProvider || 'openai');
-          setDailyLimit(data.quota?.dailyLimit ?? 100);
-          setMaxTokens(data.quota?.maxTokens ?? 4096);
-          setChatTimeout(data.quota?.chatTimeout ?? 120);
 
           const forms: Record<string, ProviderForm> = {};
-          const customs: Record<string, string> = {};
           Object.entries(data.providers || {}).forEach(([key, p]) => {
             forms[key] = {
               apiKey: p.apiKey || '',
@@ -210,38 +163,13 @@ const AiConfig: React.FC = () => {
               topP: p.topP,
               maxTokens: p.maxTokens,
             };
-            if (!BUILTIN_PROVIDERS[key]) {
-              customs[key] = key;
-            }
           });
           setProviderForms(forms);
-          setCustomProviders(customs);
-
-
-          if (data.embedding) {
-            setEmbeddingForm({
-              provider: data.embedding.provider || 'dashscope',
-              model: data.embedding.model || 'text-embedding-v3',
-              apiKey: data.embedding.apiKey || '',
-              baseUrl: data.embedding.baseUrl || '',
-            });
-          }
-
-          if (data.orchestrator) {
-            setOrchestratorForm({
-              maxIterations: data.orchestrator.maxIterations ?? 10,
-              maxToolCalls: data.orchestrator.maxToolCalls ?? 50,
-              maxConsecutiveErrors: data.orchestrator.maxConsecutiveErrors ?? 3,
-              sopEnabled: data.orchestrator.sopEnabled ?? true,
-              memoryEnabled: data.orchestrator.memoryEnabled ?? true,
-              systemPromptOverride: data.orchestrator.systemPromptOverride || '',
-            });
-          }
-        }
+        } else throw new Error('config');
       })
-      .catch(() => message.error(t('aiConfig.fetchError')))
-      .finally(() => setLoading(false));
-  }, [t]);
+      .catch(() => { if (request === fetchGeneration.current) setFetchError(true); })
+      .finally(() => { if (request === fetchGeneration.current) setLoading(false); });
+  }, []);
 
   useEffect(() => {
     fetchConfig();
@@ -283,6 +211,7 @@ const AiConfig: React.FC = () => {
 
   useEffect(() => {
     return () => {
+      ++fetchGeneration.current;
       if (copilotPollTimer.current) {
         clearTimeout(copilotPollTimer.current);
       }
@@ -290,18 +219,20 @@ const AiConfig: React.FC = () => {
   }, []);
 
   const handleSave = async () => {
+    if (savePending.current || !configReady || catalogLoading || catalogError || !catalog.length) return;
+    savePending.current = true;
     setSaving(true);
     try {
       const providers: Record<string, { apiKey?: string; baseUrl?: string; model?: string; temperature?: number; topP?: number; maxTokens?: number }> = {};
       Object.entries(providerForms).forEach(([key, form]) => {
         providers[key] = {};
-        if (form.apiKey && !/\*{3}/.test(form.apiKey)) {
+        if (form.apiKey && form.apiKey !== '***') {
           providers[key].apiKey = form.apiKey;
         }
-        providers[key].baseUrl = form.baseUrl;
+        providers[key].baseUrl = editable(`ai.${key}.base-url`) ? form.baseUrl : originalConfig.current?.providers[key]?.baseUrl;
         providers[key].model = form.model;
-        if (form.temperature !== undefined) providers[key].temperature = form.temperature;
-        if (form.topP !== undefined) providers[key].topP = form.topP;
+        if (form.temperature !== undefined) providers[key].temperature = editable(`ai.${key}.temperature`, form.model) ? form.temperature : originalConfig.current?.providers[key]?.temperature;
+        if (form.topP !== undefined) providers[key].topP = editable(`ai.${key}.top-p`, form.model) ? form.topP : originalConfig.current?.providers[key]?.topP;
         if (form.maxTokens !== undefined) providers[key].maxTokens = form.maxTokens;
       });
 
@@ -309,24 +240,10 @@ const AiConfig: React.FC = () => {
         enabled,
         defaultProvider,
         providers,
-        quota: { dailyLimit, maxTokens, chatTimeout },
-        embedding: {
-          provider: embeddingForm.provider,
-          model: embeddingForm.model,
-          apiKey: embeddingForm.apiKey && !/\*{3}/.test(embeddingForm.apiKey) ? embeddingForm.apiKey : undefined,
-          baseUrl: embeddingForm.baseUrl,
-        },
-        orchestrator: {
-          maxIterations: orchestratorForm.maxIterations,
-          maxToolCalls: orchestratorForm.maxToolCalls,
-          maxConsecutiveErrors: orchestratorForm.maxConsecutiveErrors,
-          sopEnabled: orchestratorForm.sopEnabled,
-          memoryEnabled: orchestratorForm.memoryEnabled,
-          systemPromptOverride: orchestratorForm.systemPromptOverride,
-        },
       });
 
       if (res.code === 200) {
+        dirty.current = false;
         message.success(t('aiConfig.saveSuccess'));
         fetchConfig();
       } else {
@@ -335,6 +252,7 @@ const AiConfig: React.FC = () => {
     } catch {
       message.error(t('aiConfig.saveError'));
     } finally {
+      savePending.current = false;
       setSaving(false);
     }
   };
@@ -346,7 +264,7 @@ const AiConfig: React.FC = () => {
     try {
       const res = await testAiConnection({
         provider,
-        apiKey: form?.apiKey && !/\*{3}/.test(form.apiKey) ? form.apiKey : undefined,
+        apiKey: replacementSecret(form?.apiKey),
         baseUrl: form?.baseUrl || undefined,
         model: form?.model || undefined,
       });
@@ -374,33 +292,12 @@ const AiConfig: React.FC = () => {
   };
 
   const updateProviderForm = (provider: string, field: string, value: string | number | undefined) => {
+    dirty.current = true;
     setProviderForms((prev) => ({
       ...prev,
       [provider]: { ...(prev[provider] || { apiKey: '', baseUrl: '', model: '' }), [field]: value },
     }));
   };
-
-  const handleAddProvider = () => {
-    const key = newProviderKey.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '');
-    const label = newProviderLabel.trim();
-    if (!key) { message.warning(t('aiConfig.providerKeyRequired')); return; }
-    if (!label) { message.warning(t('aiConfig.providerLabelRequired')); return; }
-    if (BUILTIN_PROVIDERS[key] || customProviders[key]) { message.warning(t('aiConfig.providerExists')); return; }
-    setCustomProviders((prev) => ({ ...prev, [key]: label }));
-    setProviderForms((prev) => ({ ...prev, [key]: { apiKey: '', baseUrl: '', model: '' } }));
-    setNewProviderKey('');
-    setNewProviderLabel('');
-    setAddProviderModalVisible(false);
-    message.success(t('aiConfig.providerAdded', { name: label }));
-  };
-
-  const handleRemoveProvider = (key: string) => {
-    setCustomProviders((prev) => { const next = { ...prev }; delete next[key]; return next; });
-    setProviderForms((prev) => { const next = { ...prev }; delete next[key]; return next; });
-    if (defaultProvider === key) setDefaultProvider('openai');
-    message.success(t('aiConfig.providerRemoved'));
-  };
-
 
   const handleCopilotLogin = async () => {
     setCopilotLoading(true);
@@ -467,24 +364,16 @@ const AiConfig: React.FC = () => {
     const hasBaseUrl = builtIn ? builtIn.hasBaseUrl : true;
     const fetchedModels = providerModels[providerKey] || [];
     const modelSuggestions = fetchedModels.length > 0 ? fetchedModels.map((m) => m.id) : (builtIn ? builtIn.models : []);
-    const providerLabel = builtIn ? builtIn.label : customProviders[providerKey] || providerKey;
-    const isCustom = !builtIn;
+    const providerLabel = builtIn ? builtIn.label : providerKey;
 
     return (
-      <div style={{ opacity: enabled ? 1 : 0.5, pointerEvents: enabled ? 'auto' : 'none' }}>
-        {isCustom && (
-          <div style={{ marginBottom: 16 }}>
-            <Popconfirm title={t('aiConfig.removeProviderConfirm')} onConfirm={() => handleRemoveProvider(providerKey)} okText={t('common.confirm')} cancelText={t('common.cancel')}>
-              <Button danger size="small" icon={<DeleteOutlined />}>{t('aiConfig.removeProvider')}</Button>
-            </Popconfirm>
-          </div>
-        )}
-        <Form layout="vertical" style={{ maxWidth: 600 }}>
+      <div data-setting-key={`ai.${providerKey}.model`}>
+        <Form disabled={saving || catalogLoading || catalogError} layout="vertical" style={{ maxWidth: 720 }}>
           {hasApiKey && (
-            <Form.Item label={t('aiConfig.provider.apiKey')}>
+            <Form.Item label={t('aiConfig.provider.apiKey')} extra={form.apiKey === '***' ? t('config.secretConfigured') : undefined}>
               <Space.Compact style={{ width: '100%' }}>
                 <Input.Password
-                  value={form.apiKey}
+                  value={form.apiKey === '***' ? '' : form.apiKey}
                   onChange={(e) => updateProviderForm(providerKey, 'apiKey', e.target.value)}
                   placeholder={t('aiConfig.provider.apiKeyPlaceholder', { provider: providerLabel })}
                   style={{ flex: 1 }}
@@ -578,6 +467,7 @@ const AiConfig: React.FC = () => {
           {hasBaseUrl && (
             <Form.Item label={t('aiConfig.provider.baseUrl')}>
               <Input
+                disabled={saving || !editable(`ai.${providerKey}.base-url`)}
                 value={form.baseUrl}
                 onChange={(e) => updateProviderForm(providerKey, 'baseUrl', e.target.value)}
                 placeholder={t('aiConfig.provider.baseUrlPlaceholder')}
@@ -622,12 +512,13 @@ const AiConfig: React.FC = () => {
                 ),
                 children: (
                   <>
-                    <Form.Item label={t('aiConfig.provider.temperature')} extra={t('aiConfig.provider.temperatureHint')}>
+                    <Form.Item label={t('aiConfig.provider.temperature')} extra={!editable(`ai.${providerKey}.temperature`, form.model) ? t('config.unsupportedControl') : t('aiConfig.provider.temperatureHint')}>
                       <Row gutter={16}>
                         <Col span={16}>
                           <Slider
+                            disabled={saving || !editable(`ai.${providerKey}.temperature`, form.model)}
                             min={0}
-                            max={2}
+                            max={catalog.find(item => item.key === `ai.${providerKey}.temperature`)?.maximum ?? 2}
                             step={0.1}
                             value={form.temperature ?? 0.7}
                             onChange={(v) => updateProviderForm(providerKey, 'temperature', v)}
@@ -635,8 +526,9 @@ const AiConfig: React.FC = () => {
                         </Col>
                         <Col span={8}>
                           <InputNumber
+                            disabled={saving || !editable(`ai.${providerKey}.temperature`, form.model)}
                             min={0}
-                            max={2}
+                            max={catalog.find(item => item.key === `ai.${providerKey}.temperature`)?.maximum ?? 2}
                             step={0.1}
                             value={form.temperature ?? 0.7}
                             onChange={(v) => updateProviderForm(providerKey, 'temperature', v ?? undefined)}
@@ -646,10 +538,11 @@ const AiConfig: React.FC = () => {
                       </Row>
                     </Form.Item>
 
-                    <Form.Item label={t('aiConfig.provider.topP')} extra={t('aiConfig.provider.topPHint')}>
+                    <Form.Item label={t('aiConfig.provider.topP')} extra={!editable(`ai.${providerKey}.top-p`, form.model) ? t('config.unsupportedControl') : t('aiConfig.provider.topPHint')}>
                       <Row gutter={16}>
                         <Col span={16}>
                           <Slider
+                            disabled={saving || !editable(`ai.${providerKey}.top-p`, form.model)}
                             min={0}
                             max={1}
                             step={0.05}
@@ -659,6 +552,7 @@ const AiConfig: React.FC = () => {
                         </Col>
                         <Col span={8}>
                           <InputNumber
+                            disabled={saving || !editable(`ai.${providerKey}.top-p`, form.model)}
                             min={0}
                             max={1}
                             step={0.05}
@@ -727,168 +621,6 @@ const AiConfig: React.FC = () => {
   };
 
 
-  const renderEmbeddingConfig = () => {
-    const embeddingModels = EMBEDDING_PROVIDERS[embeddingForm.provider]?.models || [];
-
-    return (
-      <Card
-        style={{ borderRadius: 12, marginBottom: 16, opacity: enabled ? 1 : 0.5, pointerEvents: enabled ? 'auto' : 'none' }}
-      >
-        <Space style={{ marginBottom: 16 }}>
-          <DatabaseOutlined style={{ fontSize: 18, color: token.colorPrimary }} />
-          <Title level={5} style={{ margin: 0, color: token.colorText }}>{t('aiConfig.embedding.title')}</Title>
-        </Space>
-        <Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
-          {t('aiConfig.embedding.description')}
-        </Text>
-        <Form layout="vertical" style={{ maxWidth: 600 }}>
-          <Form.Item label={t('aiConfig.embedding.provider')}>
-            <Select
-              value={embeddingForm.provider}
-              onChange={(v) => {
-                setEmbeddingForm((prev) => ({
-                  ...prev,
-                  provider: v,
-                  model: EMBEDDING_PROVIDERS[v]?.models[0] || '',
-                }));
-              }}
-              options={Object.entries(EMBEDDING_PROVIDERS).map(([key, cfg]) => ({
-                label: cfg.label,
-                value: key,
-              }))}
-            />
-          </Form.Item>
-
-          <Form.Item label={t('aiConfig.embedding.model')}>
-            <AutoComplete
-              value={embeddingForm.model}
-              onChange={(v) => setEmbeddingForm((prev) => ({ ...prev, model: v }))}
-              options={embeddingModels.map((m) => ({ label: m, value: m }))}
-              placeholder={t('aiConfig.embedding.modelPlaceholder')}
-              filterOption={(input, option) =>
-                (option?.value as string)?.toLowerCase().includes(input.toLowerCase()) ?? false
-              }
-            />
-          </Form.Item>
-
-          <Form.Item label={t('aiConfig.embedding.apiKey')}>
-            <Input.Password
-              value={embeddingForm.apiKey}
-              onChange={(e) => setEmbeddingForm((prev) => ({ ...prev, apiKey: e.target.value }))}
-              placeholder={t('aiConfig.embedding.apiKeyPlaceholder')}
-            />
-          </Form.Item>
-
-          <Form.Item label={t('aiConfig.embedding.baseUrl')} extra={t('aiConfig.embedding.baseUrlHint')}>
-            <Input
-              value={embeddingForm.baseUrl}
-              onChange={(e) => setEmbeddingForm((prev) => ({ ...prev, baseUrl: e.target.value }))}
-              placeholder={t('aiConfig.embedding.baseUrlPlaceholder')}
-            />
-          </Form.Item>
-        </Form>
-      </Card>
-    );
-  };
-
-  const renderOrchestratorConfig = () => {
-    return (
-      <Card
-        style={{ borderRadius: 12, marginBottom: 16, opacity: enabled ? 1 : 0.5, pointerEvents: enabled ? 'auto' : 'none' }}
-      >
-        <Space style={{ marginBottom: 16 }}>
-          <RobotOutlined style={{ fontSize: isMobile ? 16 : 18, color: token.colorPrimary }} />
-          <Title level={5} style={{ margin: 0, color: token.colorText }}>{t('aiConfig.orchestrator.title')}</Title>
-        </Space>
-        <Text type="secondary" style={{ display: 'block', marginBottom: 16, fontSize: isMobile ? 12 : 14 }}>
-          {t('aiConfig.orchestrator.description')}
-        </Text>
-        <Form layout="vertical" style={{ maxWidth: isMobile ? '100%' : 600 }}>
-          <Row gutter={[16, 0]}>
-            <Col xs={24} sm={8}>
-              <Form.Item label={t('aiConfig.orchestrator.maxIterations')} extra={!isMobile && t('aiConfig.orchestrator.maxIterationsHint')}>
-                <InputNumber
-                  value={orchestratorForm.maxIterations}
-                  onChange={(v) => setOrchestratorForm((prev) => ({ ...prev, maxIterations: v ?? 10 }))}
-                  min={1}
-                  max={100}
-                  style={{ width: '100%' }}
-                />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={8}>
-              <Form.Item label={t('aiConfig.orchestrator.maxToolCalls')} extra={!isMobile && t('aiConfig.orchestrator.maxToolCallsHint')}>
-                <InputNumber
-                  value={orchestratorForm.maxToolCalls}
-                  onChange={(v) => setOrchestratorForm((prev) => ({ ...prev, maxToolCalls: v ?? 50 }))}
-                  min={1}
-                  max={500}
-                  style={{ width: '100%' }}
-                />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={8}>
-              <Form.Item label={t('aiConfig.orchestrator.maxConsecutiveErrors')} extra={!isMobile && t('aiConfig.orchestrator.maxConsecutiveErrorsHint')}>
-                <InputNumber
-                  value={orchestratorForm.maxConsecutiveErrors}
-                  onChange={(v) => setOrchestratorForm((prev) => ({ ...prev, maxConsecutiveErrors: v ?? 3 }))}
-                  min={1}
-                  max={10}
-                  style={{ width: '100%' }}
-                />
-              </Form.Item>
-            </Col>
-          </Row>
-
-          <Divider />
-
-          <Row gutter={[16, 0]}>
-            <Col xs={24} sm={12}>
-              <Form.Item label={t('aiConfig.orchestrator.sopEnabled')}>
-                <Space wrap>
-                  <Switch
-                    checked={orchestratorForm.sopEnabled}
-                    onChange={(v) => setOrchestratorForm((prev) => ({ ...prev, sopEnabled: v }))}
-                  />
-                  {!isMobile && <Text type="secondary">{t('aiConfig.orchestrator.sopEnabledHint')}</Text>}
-                </Space>
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={12}>
-              <Form.Item label={t('aiConfig.orchestrator.memoryEnabled')}>
-                <Space wrap>
-                  <Switch
-                    checked={orchestratorForm.memoryEnabled}
-                    onChange={(v) => setOrchestratorForm((prev) => ({ ...prev, memoryEnabled: v }))}
-                  />
-                  {!isMobile && <Text type="secondary">{t('aiConfig.orchestrator.memoryEnabledHint')}</Text>}
-                </Space>
-              </Form.Item>
-            </Col>
-          </Row>
-
-          <Form.Item>
-            <Button type="link" onClick={() => navigate('/system/risk')} style={{ padding: 0 }}>
-              {t('aiConfig.orchestrator.riskControlLink')}
-            </Button>
-          </Form.Item>
-
-          <Form.Item
-            label={t('aiConfig.orchestrator.systemPromptOverride')}
-            extra={t('aiConfig.orchestrator.systemPromptOverrideHint')}
-          >
-            <Input.TextArea
-              value={orchestratorForm.systemPromptOverride}
-              onChange={(e) => setOrchestratorForm((prev) => ({ ...prev, systemPromptOverride: e.target.value }))}
-              placeholder={t('aiConfig.orchestrator.systemPromptOverridePlaceholder')}
-              rows={4}
-            />
-          </Form.Item>
-        </Form>
-      </Card>
-    );
-  };
-
   if (loading) {
     return (
       <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 120 }}>
@@ -898,7 +630,14 @@ const AiConfig: React.FC = () => {
   }
 
   return (
-    <div>
+    <div onChangeCapture={() => { dirty.current = true; }} onPointerDownCapture={event => {
+      if ((event.target as HTMLElement).closest('.ant-select, .ant-switch, .ant-slider')) dirty.current = true;
+    }}>
+      <Alert style={{ marginBottom: 16 }} type="warning" showIcon
+        title={t('aiConfig.legacyPageTitle')}
+        description={t('aiConfig.legacyPageHint')} />
+      {fetchError && <Alert type="error" title={t('aiConfig.fetchError')} action={<Button onClick={() => fetchConfig()}>{t('common.retry')}</Button>} />}
+      {catalogError && <Alert type="error" title={t('config.catalogFailed')} action={<Button onClick={() => setCatalogAttempt(value => value + 1)}>{t('common.retry')}</Button>} />}
       <div style={{ 
         marginBottom: 16, 
         display: 'flex', 
@@ -914,6 +653,7 @@ const AiConfig: React.FC = () => {
           type="primary"
           icon={<SaveOutlined />}
           loading={saving}
+          disabled={saving || !configReady || catalogLoading || catalogError || !catalog.length}
           onClick={handleSave}
           size={isMobile ? 'small' : 'middle'}
         >
@@ -921,12 +661,13 @@ const AiConfig: React.FC = () => {
         </Button>
       </div>
 
-      <Card style={{ borderRadius: 12, marginBottom: 16 }}>
+      <Card style={{ borderRadius: 8, marginBottom: 16 }} data-setting-key="ai.enabled">
         <Row gutter={[16, 16]} align="middle">
           <Col xs={24} sm={12} md={8}>
             <Space size="middle" wrap>
               <Text strong style={{ color: token.colorText }}>{t('aiConfig.enableAi')}</Text>
-              <Switch checked={enabled} onChange={setEnabled} />
+              <Switch disabled={saving || !configReady || catalogLoading || catalogError} checked={enabled} onChange={value => { dirty.current = true; setEnabled(value); }} />
+              <Text type="secondary">{t('aiConfig.admissionHint')}</Text>
             </Space>
           </Col>
           {!isMobile && (
@@ -939,111 +680,85 @@ const AiConfig: React.FC = () => {
               <Text strong style={{ color: token.colorText }}>{t('aiConfig.defaultProvider')}</Text>
               <Select
                 value={defaultProvider}
-                onChange={setDefaultProvider}
+                onChange={value => { dirty.current = true; setDefaultProvider(value); }}
                 style={{ width: isMobile ? 140 : 160 }}
-                disabled={!enabled}
+                disabled={saving || !enabled || !configReady || catalogLoading || catalogError}
                 options={allProviders().map(({ key, label }) => ({ label, value: key }))}
               />
-              {enabled && (
-                <Tag color="green">{t('aiConfig.providerEnabled')}</Tag>
-              )}
-              {!enabled && (
-                <Tag color="default">{t('aiConfig.providerDisabled')}</Tag>
-              )}
+              <Text type="secondary">
+                {providerForms[defaultProvider]?.model || t('aiConfig.provider.model')}
+              </Text>
+              {enabled ? <Tag color="green">{t('aiConfig.providerEnabled')}</Tag>
+                : <Tag color="default">{t('aiConfig.providerDisabled')}</Tag>}
             </Space>
           </Col>
         </Row>
       </Card>
 
-      <Card style={{ borderRadius: 12, marginBottom: 16 }}>
-        <Tabs
-          items={allProviders().map(({ key, label }) => ({
-            key,
-            label,
-            children: renderProviderTab(key),
-          }))}
-          tabBarExtraContent={
-            <Button
-              type="dashed"
-              size="small"
-              icon={<PlusOutlined />}
-              onClick={() => setAddProviderModalVisible(true)}
-              disabled={!enabled}
-            >
-              {t('aiConfig.addProvider')}
+      {providerView === null ? (
+        <Card
+          style={{ borderRadius: 8, marginBottom: 16 }}
+          title={t('aiConfig.providersTitle')}
+          extra={<Text type="secondary">{t('aiConfig.providersHint')}</Text>}
+        >
+          <Row gutter={[12, 12]}>
+            {allProviders().map(({ key, label }) => {
+              const form = providerForms[key] || { apiKey: '', baseUrl: '', model: '' };
+              const builtIn = BUILTIN_PROVIDERS[key];
+              const configured = key === 'ollama' ? Boolean(form.baseUrl)
+                : key === 'github-copilot' ? copilotAuthed
+                  : builtIn?.hasApiKey ? Boolean(form.apiKey) : Boolean(form.baseUrl);
+              return <Col xs={24} md={12} key={key}>
+                <Card size="small" style={{ height: '100%' }} data-setting-key={`ai.${key}.model`}>
+                  <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                    <Space wrap>
+                      <Text strong>{label}</Text>
+                      {defaultProvider === key && <Tag color="blue">{t('aiConfig.defaultProvider')}</Tag>}
+                      <Tag color={configured ? 'success' : 'default'}>
+                        {configured ? t('aiConfig.configured')
+                          : t('aiConfig.notConfigured')}
+                      </Tag>
+                    </Space>
+                    <Text type="secondary" ellipsis style={{ display: 'block' }}>
+                      {form.model || t('aiConfig.provider.model')} · {form.baseUrl || (key === 'anthropic' ? 'api.anthropic.com' : t('aiConfig.noEndpoint'))}
+                    </Text>
+                    <Space wrap>
+                      <Button size="small" onClick={() => setProviderView(key)}>
+                        {configured ? t('aiConfig.manageConnection')
+                          : t('aiConfig.configureConnection')}
+                      </Button>
+                      <Button size="small" onClick={() => handleTest(key)} disabled={!enabled}>
+                        {t('aiConfig.provider.testConnection')}
+                      </Button>
+                      <Button size="small" loading={providerModelsLoading[key]} onClick={() => fetchProviderModelsList(key)}
+                        disabled={!enabled || (key === 'github-copilot' && !copilotAuthed)}>
+                        {t('aiConfig.provider.refreshModels')}
+                      </Button>
+                    </Space>
+                  </Space>
+                </Card>
+              </Col>;
+            })}
+          </Row>
+          <Alert style={{ marginTop: 16 }} type="info" showIcon
+            title={t('aiConfig.multiConnectionComing')} />
+        </Card>
+      ) : (
+        <Card style={{ borderRadius: 8, marginBottom: 16 }}>
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Button type="link" icon={<ArrowLeftOutlined />} style={{ padding: 0 }} onClick={() => setProviderView(null)}>
+              {t('aiConfig.backToProviders')}
             </Button>
-          }
-        />
-      </Card>
+            <div>
+              <Title level={4} style={{ margin: 0 }}>{BUILTIN_PROVIDERS[providerView]?.label || providerView}</Title>
+              <Text type="secondary">{t('aiConfig.connectionDetailHint')}</Text>
+            </div>
+            {renderProviderTab(providerView)}
+          </Space>
+        </Card>
+      )}
 
-      {renderEmbeddingConfig()}
-
-      {renderOrchestratorConfig()}
-
-      <Card
-        style={{ borderRadius: 12, marginBottom: 16, opacity: enabled ? 1 : 0.5, pointerEvents: enabled ? 'auto' : 'none' }}
-      >
-        <Title level={5} style={{ marginTop: 0, color: token.colorText }}>{t('aiConfig.quota.title')}</Title>
-        <Form layout="vertical" style={{ maxWidth: 400 }}>
-          <Form.Item label={t('aiConfig.quota.dailyLimit')}>
-            <InputNumber
-              value={dailyLimit}
-              onChange={(v) => setDailyLimit(v ?? 100)}
-              min={1}
-              max={10000}
-              addonAfter={t('common.times')}
-              style={{ width: '100%' }}
-            />
-          </Form.Item>
-          <Form.Item label={t('aiConfig.quota.maxTokens')}>
-            <InputNumber
-              value={maxTokens}
-              onChange={(v) => setMaxTokens(v ?? 4096)}
-              min={256}
-              max={128000}
-              style={{ width: '100%' }}
-            />
-          </Form.Item>
-          <Form.Item label={t('aiConfig.quota.chatTimeout')} extra={t('aiConfig.quota.chatTimeoutHint')}>
-            <InputNumber
-              value={chatTimeout}
-              onChange={(v) => setChatTimeout(v ?? 120)}
-              min={10}
-              max={600}
-              addonAfter={t('common.seconds')}
-              style={{ width: '100%' }}
-            />
-          </Form.Item>
-        </Form>
-      </Card>
-
-
-      <Modal
-        title={t('aiConfig.addProviderModal.title')}
-        open={addProviderModalVisible}
-        onCancel={() => { setAddProviderModalVisible(false); setNewProviderKey(''); setNewProviderLabel(''); }}
-        onOk={handleAddProvider}
-        okText={t('common.add')}
-        cancelText={t('common.cancel')}
-        destroyOnClose
-      >
-        <Form layout="vertical" style={{ marginTop: 16 }}>
-          <Form.Item label={t('aiConfig.addProviderModal.key')} extra={t('aiConfig.addProviderModal.keyHint')}>
-            <Input
-              value={newProviderKey}
-              onChange={(e) => setNewProviderKey(e.target.value)}
-              placeholder={t('aiConfig.addProviderModal.keyPlaceholder')}
-            />
-          </Form.Item>
-          <Form.Item label={t('aiConfig.addProviderModal.label')}>
-            <Input
-              value={newProviderLabel}
-              onChange={(e) => setNewProviderLabel(e.target.value)}
-              placeholder={t('aiConfig.addProviderModal.labelPlaceholder')}
-            />
-          </Form.Item>
-        </Form>
-      </Modal>
+      <ProviderConnections />
     </div>
   );
 };

@@ -3,7 +3,6 @@ package com.easyshell.server.ai.risk;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.model.vo.CommandRisk;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
@@ -12,10 +11,45 @@ import java.util.regex.Pattern;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class CommandRiskEngine {
 
     private final AgenticConfigService configService;
+    private RiskBuiltinProperties builtinProperties = new RiskBuiltinProperties();
+    private volatile CachedBuiltins cachedBuiltins;
+
+    private record RiskRules(Set<String> banned, Set<String> high, Set<String> low, Set<String> lowCompound,
+                             List<String> customHigh, List<String> customLow, List<String> customLowCompound,
+                             Map<String, Pattern> wordPatterns) { }
+    private record RulesKey(RiskBuiltinProperties builtin, Set<String> banned,
+                            List<String> customHigh, List<String> customLow, List<String> customLowCompound) { }
+    private volatile RiskRules cachedRules;
+    private volatile RulesKey cachedRulesKey;
+
+    private record CachedBuiltins(RiskBuiltinProperties source, Set<String> banned, Set<String> high,
+                                  Set<String> low, Set<String> lowCompound) { }
+
+    private static final Pattern WGET_PIPE_SHELL = Pattern.compile("(?is).*wget .*\\|.*sh.*");
+    private static final Pattern CURL_PIPE_SHELL = Pattern.compile("(?is).*curl .*\\|.*sh.*");
+    private static final Pattern WGET_TO_SHELL = Pattern.compile("(?is).*wget\\s+\\S+\\s*\\|\\s*sh.*");
+    private static final Pattern CURL_TO_SHELL = Pattern.compile("(?is).*curl\\s+\\S+\\s*\\|\\s*sh.*");
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public CommandRiskEngine(AgenticConfigService configService) {
+        this.configService = configService;
+    }
+
+    public CommandRiskEngine(AgenticConfigService configService, RiskBuiltinProperties builtinProperties) {
+        this.configService = configService;
+        this.builtinProperties = builtinProperties == null ? new RiskBuiltinProperties() : builtinProperties;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setBuiltinProperties(RiskBuiltinProperties builtinProperties) {
+        if (builtinProperties != null) {
+            this.builtinProperties = builtinProperties;
+            this.cachedBuiltins = null;
+        }
+    }
 
     private static final Set<String> FALLBACK_LOW_COMMANDS = Set.of(
             "ls", "pwd", "tree", "find", "cat", "head", "tail", "less", "more",
@@ -54,8 +88,20 @@ public class CommandRiskEngine {
             "chmod 4755", "chmod u+s"
     );
 
-    private static final Set<String> RISK_MODIFIERS_SED = Set.of("-i");
     private static final Set<String> RISK_MODIFIERS_CURL = Set.of("-X", "--request", "-d", "--data", "--upload-file");
+
+    /**
+     * find 的写操作选项：删除/执行/写文件。与 {@link #isReadOnlySimpleCommand} 的 find
+     * 分支保持同一份名单——解释器 -c 降级路径早已禁掉这些用法，但 classifyCommand 主
+     * 路径此前只查 sed/curl/wget 的风险修饰符，于是裸 {@code find ... -delete} 直接判
+     * LOW 免审（MF-1：直接执行比包一层 bash -c 更危险，后者被判 HIGH）。
+     */
+    private static final Set<String> FIND_WRITE_FLAGS =
+            Set.of("-delete", "-exec", "-execdir", "-fprint", "-fprintf", "-ok", "-okdir");
+
+    /** 词边界匹配：-delete 不得误伤 --help 或文件名参数里的 "deleted" */
+    private static final Pattern FIND_WRITE_FLAG_PATTERN = Pattern.compile(
+            "(?<![\\w-])(-delete|-exec|-execdir|-fprint|-fprintf|-ok|-okdir)(?![\\w-])");
 
     /**
      * 参与“解释器 -c 只读降级”的 shell 解释器。python/perl/node 等属于代码执行而非命令组合，
@@ -151,11 +197,13 @@ public class CommandRiskEngine {
     );
 
     public RiskAssessment assessScript(String scriptContent) {
+        RiskRules rules = buildRules();
+
         if (scriptContent == null || scriptContent.isBlank()) {
             return RiskAssessment.of(RiskLevel.LOW, Collections.emptyList());
         }
 
-        List<String> bannedMatches = findBannedPatterns(scriptContent);
+        List<String> bannedMatches = findBannedPatterns(scriptContent, rules);
         if (!bannedMatches.isEmpty()) {
             return RiskAssessment.banned(bannedMatches);
         }
@@ -172,6 +220,17 @@ public class CommandRiskEngine {
                 continue;
             }
 
+            // Shell parses substitutions and redirections before executing any command.
+            // Check the whole line before splitting so substitutions containing `;`/`|`
+            // cannot be broken into misleading individually safe segments.
+            if (containsWriteRedirection(trimmed) || containsExecutableSubstitution(trimmed)) {
+                // Keep command text internal to assessment; only the level is exposed by
+                // outbound risk VOs. This check does not create another risk gate.
+                commandRisks.add(CommandRisk.builder().command(trimmed).level(RiskLevel.HIGH)
+                        .reason("包含写重定向或命令替换").build());
+                continue;
+            }
+
             // 引号感知切分: 引号内的 | ; && || 不视为分隔符（避免 grep -E "a|b" file 被误切）
             for (String segment : splitCommandSegments(trimmed)) {
                 String cmd = segment.trim();
@@ -184,7 +243,7 @@ public class CommandRiskEngine {
                     level = RiskLevel.LOW;
                     reason = "解释器 -c 载荷均为只读命令";
                 } else {
-                    level = classifyCommand(cmd);
+                    level = classifyCommand(cmd, rules);
                     reason = buildReason(cmd, level);
                 }
                 commandRisks.add(CommandRisk.builder()
@@ -205,24 +264,33 @@ public class CommandRiskEngine {
                 .orElse(RiskLevel.LOW);
 
         return RiskAssessment.of(maxRisk, commandRisks);
-    }
+        }
 
     public RiskLevel classifyCommand(String command) {
+        return classifyCommand(command, buildRules());
+    }
+
+    private RiskLevel classifyCommand(String command, RiskRules rules) {
+
         if (command == null || command.isBlank()) {
             return RiskLevel.LOW;
         }
         String trimmed = command.trim();
 
-        for (String pattern : getAllBannedPatterns()) {
-            if (matchesPattern(trimmed, pattern)) {
+        for (String pattern : rules.banned()) {
+            if (matchesPattern(trimmed, pattern, rules)) {
                 return RiskLevel.BANNED;
             }
         }
 
-        for (String pattern : List.of("wget .* \\| .*sh", "curl .* \\| .*sh")) {
-            if (trimmed.matches(".*" + pattern + ".*")) {
-                return RiskLevel.BANNED;
-            }
+        if (WGET_PIPE_SHELL.matcher(trimmed).matches() || CURL_PIPE_SHELL.matcher(trimmed).matches()) {
+            return RiskLevel.BANNED;
+        }
+
+        // Apply the same write-redirection and substitution guard to bare commands as
+        // to shell -c payloads. A read-only command name does not make its arguments safe.
+        if (containsWriteRedirection(trimmed) || containsExecutableSubstitution(trimmed)) {
+            return RiskLevel.HIGH;
         }
 
         // Obfuscation / interpreter execution: the classic way to smuggle a payload past a
@@ -231,52 +299,123 @@ public class CommandRiskEngine {
             return RiskLevel.HIGH;
         }
 
+        BuiltInRisk builtIn = classifyBuiltIn(trimmed);
+        boolean customHigh = matchesCustomHigh(trimmed, rules);
+        boolean customLow = matchesCustomLow(trimmed, rules);
+        boolean customCompound = matchesCustomLowCompound(trimmed, rules);
+
+        // Built-in BANNED, write redirection, substitution and obfuscation always win.
+        if (builtIn.level() == RiskLevel.BANNED) return RiskLevel.BANNED;
+        // A custom HIGH may tighten any command, including one that looks LOW to built-in rules.
+        if (customHigh) return RiskLevel.HIGH;
+        // Custom LOW/compound may only reclassify candidates with no explicit built-in risk.
+        // This prevents a user-added LOW entry from silently disabling built-in HIGH/MEDIUM rules.
+        if (builtIn.explicit() && builtIn.level() != RiskLevel.LOW) return builtIn.level();
+        if (customLow || customCompound) return RiskLevel.LOW;
+        return builtIn.level();
+        }
+
+    private record BuiltInRisk(RiskLevel level, boolean explicit) { }
+
+    /**
+     * Computes risk from the built-in rules only. Custom rules are applied by the caller so
+     * that they can tighten, but never weaken, an explicit built-in judgement.
+     */
+    private BuiltInRisk classifyBuiltIn(String trimmed) {
         String baseCommand = extractBaseCommand(trimmed);
 
-        for (String compound : getAllLowCompoundCommands()) {
-            if (trimmed.startsWith(compound)) {
-                return RiskLevel.LOW;
+        // MF-1：find 的写操作（删除/执行/写文件）不是只读用法，排除出 LOW 白名单，
+        // 与解释器 -c 降级路径（isReadOnlySimpleCommand 的 find 分支）同一份名单。
+        // 只读用法（-print/-mtime/-newer/-iname/-type 等）不受影响。
+        if ("find".equals(baseCommand) && FIND_WRITE_FLAG_PATTERN.matcher(trimmed).find()) {
+            return new BuiltInRisk(RiskLevel.MEDIUM, true);
+        }
+
+        for (String compound : builtinLowCompoundCommands()) {
+            if (trimmed.equals(compound) || trimmed.startsWith(compound + " ")
+                    || trimmed.startsWith(compound + "\t")) {
+                return new BuiltInRisk(RiskLevel.LOW, true);
             }
         }
 
-        if (getAllLowCommands().contains(baseCommand)) {
+        if (builtinLowCommands().contains(baseCommand)) {
             if (hasRiskModifier(trimmed, baseCommand)) {
-                return RiskLevel.MEDIUM;
+                return new BuiltInRisk(RiskLevel.MEDIUM, true);
             }
-            return RiskLevel.LOW;
+            return new BuiltInRisk(RiskLevel.LOW, true);
         }
 
         if ("kill".equals(baseCommand)) {
             if (trimmed.contains("-9") || trimmed.contains("-KILL") || trimmed.contains("SIGKILL")) {
-                return RiskLevel.HIGH;
+                return new BuiltInRisk(RiskLevel.HIGH, true);
             }
-            return RiskLevel.MEDIUM;
+            return new BuiltInRisk(RiskLevel.MEDIUM, true);
         }
 
         if ("rm".equals(baseCommand)) {
-            if (trimmed.contains("-rf") || trimmed.contains("-r")) {
-                return RiskLevel.MEDIUM;
-            }
-            return RiskLevel.MEDIUM;
+            return new BuiltInRisk(RiskLevel.MEDIUM, true);
         }
 
-        if (getAllHighCommands().contains(baseCommand)) {
-            return RiskLevel.HIGH;
+        if (builtinHighCommands().contains(baseCommand)) {
+            return new BuiltInRisk(RiskLevel.HIGH, true);
         }
 
-        for (String highCmd : getAllHighCommands()) {
+        for (String highCmd : builtinHighCommands()) {
             if (trimmed.startsWith(highCmd + " ") || trimmed.equals(highCmd)) {
-                return RiskLevel.HIGH;
+                return new BuiltInRisk(RiskLevel.HIGH, true);
             }
         }
 
         if (isNetworkEgress(baseCommand)) {
-            return isNetworkWriteOrExecute(trimmed) ? RiskLevel.HIGH : RiskLevel.MEDIUM;
+            return new BuiltInRisk(isNetworkWriteOrExecute(trimmed) ? RiskLevel.HIGH : RiskLevel.MEDIUM, true);
         }
 
         // Unknown command: fail closed. Anything that is not explicitly recognised as
-        // read-only requires human confirmation instead of being auto-executed.
-        return RiskLevel.MEDIUM;
+        // read-only requires human confirmation instead of being auto-executed. This is the
+        // only MEDIUM that a custom LOW rule may lower.
+        return new BuiltInRisk(RiskLevel.MEDIUM, false);
+    }
+
+    private boolean matchesCustomHigh(String command, RiskRules rules) {
+        String base = extractBaseCommand(command);
+        for (String high : rules.customHigh()) {
+            String rule = high == null ? "" : high.trim();
+            if (rule.isEmpty()) continue;
+            if (base.equals(rule) || command.equals(rule) || command.startsWith(rule + " ")
+                    || command.startsWith(rule + "\t")) return true;
+        }
+        return false;
+    }
+
+    private boolean matchesCustomLow(String command, RiskRules rules) {
+        String base = extractBaseCommand(command);
+        for (String low : rules.customLow()) {
+            String rule = low == null ? "" : low.trim();
+            if (rule.isEmpty() || !base.equals(rule)) continue;
+            // A read-only base command is still not LOW when a write/output modifier is present.
+            return !hasRiskModifier(command, base);
+        }
+        return false;
+    }
+
+    /**
+     * User-defined compound prefixes are intentionally narrower than built-in compounds:
+     * a single-word rule only matches the exact command, and a multi-word prefix may extend
+     * only with shell-inert tokens. A broad prefix must not turn arbitrary arguments into LOW.
+     */
+    private boolean matchesCustomLowCompound(String command, RiskRules rules) {
+        for (String compound : rules.customLowCompound()) {
+            String rule = compound == null ? "" : compound.trim();
+            if (rule.isEmpty()) continue;
+            if (command.equals(rule)) return true;
+            if (!rule.contains(" ")) continue;
+            if (!command.startsWith(rule + " ")) continue;
+            String tail = command.substring(rule.length()).trim();
+            if (tail.isEmpty()) return true;
+            if (!tail.matches("[A-Za-z0-9_./:=@%+,-]+(?:\\s+[A-Za-z0-9_./:=@%+,-]+)*")) continue;
+            return true;
+        }
+        return false;
     }
 
     private boolean isNetworkEgress(String baseCommand) {
@@ -410,14 +549,15 @@ public class CommandRiskEngine {
         }
         List<String> args = tokens.subList(1, tokens.size());
         return switch (base) {
-            case "find" -> !containsAnyToken(args,
-                    "-delete", "-exec", "-execdir", "-fprint", "-fprintf", "-ok", "-okdir");
+            case "find" -> !containsAnyToken(args, FIND_WRITE_FLAGS.toArray(String[]::new));
             case "sed" -> containsToken(args, "-n") && !containsInPlaceFlag(args);
             case "awk", "gawk" -> isReadOnlyAwkProgram(segment);
             case "sort" -> !containsAnyToken(args, "-o", "--output", "--compress-program")
                     && !args.stream().anyMatch(a -> a.startsWith("--output="));
             case "top" -> containsToken(args, "-b");
             case "mount" -> args.isEmpty();
+            // hostname 带参数即修改主机名（与 date -s 同类的系统状态修改）
+            case "hostname" -> args.isEmpty();
             case "crontab" -> isReadOnlyCrontab(args);
             case "systemctl" -> isReadOnlySubcommand(args, "status", "is-active", "is-enabled");
             case "docker" -> isReadOnlySubcommand(args,
@@ -637,9 +777,15 @@ public class CommandRiskEngine {
                 continue;
             }
             if (inDouble) {
-                if (c == '"') {
+                if (c == '\\' && i + 1 < command.length()) {
+                    i++;
+                } else if (c == '"') {
                     inDouble = false;
                 }
+                continue;
+            }
+            if (c == '\\' && i + 1 < command.length()) {
+                i++;
                 continue;
             }
             if (c == '\'') {
@@ -654,8 +800,16 @@ public class CommandRiskEngine {
                 continue;
             }
             if (i + 1 < command.length() && command.charAt(i + 1) == '&') {
-                // 2>&1 文件描述符复制，不是写文件
-                i++;
+                // Only numeric descriptor duplication or close is safe. Bash also
+                // accepts >&filename, which opens and truncates a file.
+                int j = i + 2;
+                while (j < command.length() && Character.isWhitespace(command.charAt(j))) j++;
+                int start = j;
+                while (j < command.length() && Character.isDigit(command.charAt(j))) j++;
+                if (j == start && j < command.length() && command.charAt(j) == '-') j++;
+                if (j == start || (j < command.length() && !Character.isWhitespace(command.charAt(j))
+                        && ";|&".indexOf(command.charAt(j)) < 0)) return true;
+                i = j - 1;
                 continue;
             }
             if (i + 1 < command.length() && command.charAt(i + 1) == '>') {
@@ -677,20 +831,37 @@ public class CommandRiskEngine {
         return false;
     }
 
-    private List<String> findBannedPatterns(String scriptContent) {
+    /** Shell substitutions execute inside double quotes but are literal inside single quotes. */
+    private boolean containsExecutableSubstitution(String command) {
+        boolean single = false;
+        boolean doubleQuoted = false;
+        boolean escaped = false;
+        for (int i = 0; i < command.length(); i++) {
+            char c = command.charAt(i);
+            if (escaped) { escaped = false; continue; }
+            if (c == '\\' && !single) { escaped = true; continue; }
+            if (c == '\'' && !doubleQuoted) { single = !single; continue; }
+            if (c == '"' && !single) { doubleQuoted = !doubleQuoted; continue; }
+            if (!single && (c == '`' || (c == '$' && i + 1 < command.length()
+                    && command.charAt(i + 1) == '('))) return true;
+        }
+        return false;
+    }
+
+    private List<String> findBannedPatterns(String scriptContent, RiskRules rules) {
         List<String> matches = new ArrayList<>();
         String lower = scriptContent.toLowerCase();
 
-        for (String pattern : getAllBannedPatterns()) {
-            if (matchesPatternInScript(lower, pattern.toLowerCase())) {
+        for (String pattern : rules.banned()) {
+            if (matchesPatternInScript(lower, pattern.toLowerCase(), rules)) {
                 matches.add(pattern);
             }
         }
 
-        if (scriptContent.matches("(?s).*wget\\s+\\S+\\s*\\|\\s*sh.*")) {
+        if (WGET_TO_SHELL.matcher(scriptContent).matches()) {
             matches.add("wget ... | sh");
         }
-        if (scriptContent.matches("(?s).*curl\\s+\\S+\\s*\\|\\s*sh.*")) {
+        if (CURL_TO_SHELL.matcher(scriptContent).matches()) {
             matches.add("curl ... | sh");
         }
 
@@ -709,16 +880,34 @@ public class CommandRiskEngine {
     }
 
     private boolean hasRiskModifier(String command, String baseCommand) {
-        if ("sed".equals(baseCommand) && containsAny(command, RISK_MODIFIERS_SED)) {
-            return true;
-        }
         if ("curl".equals(baseCommand) && containsAny(command, RISK_MODIFIERS_CURL)) {
             return true;
         }
         if ("wget".equals(baseCommand) && (command.contains("-O") || command.contains("--output-document"))) {
             return true;
         }
-        return false;
+        // 与 isReadOnlySimpleCommand（解释器 -c 降级路径）同口径的只读用法校验。
+        // 下列命令外表是信息采集，但带写参数时会改文件/改系统状态；主路径此前只查
+        // sed/curl/wget，导致同一用法直接执行判 LOW、包一层 bash -c 反而 HIGH
+        // （MF-1 的 find 写操作只是其中最重的一个，实测还发现了 awk system()/
+        // print > file、sort -o、date -s、ping -f、ip set、ifconfig up、
+        // env <cmd>、hostname <新名> 同类漏洞）。
+        List<String> tokens = tokenizeCommand(command);
+        List<String> args = tokens.size() > 1 ? tokens.subList(1, tokens.size()) : List.of();
+        return switch (baseCommand) {
+            case "sed" -> containsInPlaceFlag(args);
+            // awk 程序里不允许 system()/getline 以及向文件或管道输出（与降级路径同一判定）
+            case "awk", "gawk" -> !isReadOnlyAwkProgram(command);
+            case "sort" -> containsAnyToken(args, "-o", "--output", "--compress-program")
+                    || args.stream().anyMatch(a -> a.startsWith("--output="));
+            case "date" -> hasShortFlagLetter(args, 's') || containsToken(args, "--set");
+            case "ping" -> hasShortFlagLetter(args, 'f');
+            case "ip" -> containsAnyToken(args, "set", "add", "del", "change", "replace", "flush");
+            case "ifconfig" -> containsAnyToken(args, "up", "down");
+            case "env" -> args.stream().anyMatch(a -> !a.startsWith("-"));
+            case "hostname" -> !args.isEmpty();
+            default -> false;
+        };
     }
 
     private boolean containsAny(String text, Set<String> tokens) {
@@ -736,12 +925,16 @@ public class CommandRiskEngine {
      * For multi-word patterns (like "rm -rf /", "nc -e"), uses substring matching since
      * they are specific enough to not cause false positives.
      */
-    private boolean matchesPattern(String command, String pattern) {
+    private boolean matchesPattern(String command, String pattern, RiskRules rules) {
         String lowerCmd = command.toLowerCase();
         String lowerPattern = pattern.toLowerCase();
         if (!pattern.contains(" ")) {
             // Single-word pattern: use word-boundary matching
-            return Pattern.compile("(?i)\\b" + Pattern.quote(lowerPattern) + "\\b").matcher(lowerCmd).find();
+            Pattern compiled = rules.wordPatterns().get(lowerPattern);
+            if (compiled == null) {
+                compiled = Pattern.compile("(?i)\\b" + Pattern.quote(lowerPattern) + "\\b");
+            }
+            return compiled.matcher(lowerCmd).find();
         }
         // Multi-word pattern: substring matching is safe (specific enough)
         return lowerCmd.contains(lowerPattern);
@@ -751,10 +944,14 @@ public class CommandRiskEngine {
      * Check if a full script (multi-line) contains a banned pattern.
      * Same word-boundary logic as matchesPattern but applied to the full script content.
      */
-    private boolean matchesPatternInScript(String scriptLower, String patternLower) {
+    private boolean matchesPatternInScript(String scriptLower, String patternLower, RiskRules rules) {
         if (!patternLower.contains(" ")) {
             // Single-word pattern: use word-boundary matching
-            return Pattern.compile("\\b" + Pattern.quote(patternLower) + "\\b").matcher(scriptLower).find();
+            Pattern compiled = rules.wordPatterns().get(patternLower);
+            if (compiled == null) {
+                compiled = Pattern.compile("\\b" + Pattern.quote(patternLower) + "\\b");
+            }
+            return compiled.matcher(scriptLower).find();
         }
         // Multi-word pattern: substring matching
         return scriptLower.contains(patternLower);
@@ -770,29 +967,74 @@ public class CommandRiskEngine {
         };
     }
 
-    private Set<String> getAllBannedPatterns() {
-        Set<String> all = new LinkedHashSet<>(FALLBACK_BANNED_PATTERNS);
-        all.addAll(configService.getStringSet("ai.risk.banned-commands", Collections.emptySet()));
-        return all;
+    private CachedBuiltins builtins() {
+        CachedBuiltins cached = cachedBuiltins;
+        if (cached != null && cached.source() == builtinProperties) return cached;
+        CachedBuiltins built = new CachedBuiltins(builtinProperties,
+                builtinConfigured(builtinProperties.getBannedCommands()) ? Set.copyOf(clean(builtinProperties.getBannedCommands())) : FALLBACK_BANNED_PATTERNS,
+                builtinConfigured(builtinProperties.getHighCommands()) ? Set.copyOf(clean(builtinProperties.getHighCommands())) : FALLBACK_HIGH_COMMANDS,
+                builtinConfigured(builtinProperties.getLowCommands()) ? Set.copyOf(clean(builtinProperties.getLowCommands())) : FALLBACK_LOW_COMMANDS,
+                builtinConfigured(builtinProperties.getLowCompoundCommands()) ? Set.copyOf(clean(builtinProperties.getLowCompoundCommands())) : FALLBACK_LOW_COMPOUND_COMMANDS);
+        cachedBuiltins = built;
+        return built;
     }
 
-    private Set<String> getAllLowCommands() {
-        Set<String> all = new LinkedHashSet<>(FALLBACK_LOW_COMMANDS);
-        all.addAll(configService.getStringSet("ai.risk.low-commands", Collections.emptySet()));
-        return all;
+    private Set<String> builtinBannedPatterns() { return builtins().banned(); }
+
+    private Set<String> builtinHighCommands() { return builtins().high(); }
+
+    private Set<String> builtinLowCommands() { return builtins().low(); }
+
+    private Set<String> builtinLowCompoundCommands() { return builtins().lowCompound(); }
+
+    private boolean builtinConfigured(List<String> values) {
+        return values != null && values.stream().anyMatch(value -> value != null && !value.isBlank());
     }
 
-    private Set<String> getAllLowCompoundCommands() {
-        Set<String> all = new LinkedHashSet<>(FALLBACK_LOW_COMPOUND_COMMANDS);
-        all.addAll(configService.getStringSet("ai.risk.low-compound-commands", Collections.emptySet()));
-        return all;
+    private List<String> clean(List<String> values) {
+        return values == null ? List.of() : values.stream().filter(value -> value != null && !value.isBlank()).map(String::trim).toList();
     }
 
-    private Set<String> getAllHighCommands() {
-        Set<String> all = new LinkedHashSet<>(FALLBACK_HIGH_COMMANDS);
-        all.addAll(configService.getStringSet("ai.risk.high-commands", Collections.emptySet()));
-        return all;
+    public boolean builtinFromDeployment() { return builtinProperties.configured(); }
+
+    private RiskRules buildRules() {
+        RiskBuiltinProperties builtin = builtinProperties;
+        Set<String> bannedConfig = configService.getStringSet("ai.risk.banned-commands", Collections.emptySet());
+        List<String> customHigh = List.copyOf(configService.getStringList("ai.risk.high-commands", Collections.emptyList()));
+        List<String> customLow = List.copyOf(configService.getStringList("ai.risk.low-commands", Collections.emptyList()));
+        List<String> customLowCompound = List.copyOf(configService.getStringList("ai.risk.low-compound-commands", Collections.emptyList()));
+        RulesKey key = new RulesKey(builtin, bannedConfig, customHigh, customLow, customLowCompound);
+        RiskRules cached = cachedRules;
+        if (cached != null && key.equals(cachedRulesKey)) return cached;
+        Set<String> banned = new LinkedHashSet<>(builtinBannedPatterns());
+        banned.addAll(bannedConfig);
+        Set<String> high = new LinkedHashSet<>(builtinHighCommands());
+        high.addAll(customHigh);
+        Set<String> low = new LinkedHashSet<>(builtinLowCommands());
+        low.addAll(customLow);
+        Set<String> lowCompound = new LinkedHashSet<>(builtinLowCompoundCommands());
+        lowCompound.addAll(customLowCompound);
+        Map<String, Pattern> wordPatterns = new HashMap<>();
+        for (String pattern : banned) {
+            if (pattern != null && !pattern.contains(" ")) {
+                String lower = pattern.toLowerCase(java.util.Locale.ROOT);
+                wordPatterns.put(lower, Pattern.compile("(?i)\\b" + Pattern.quote(lower) + "\\b"));
+            }
+        }
+        RiskRules built = new RiskRules(Set.copyOf(banned), Set.copyOf(high), Set.copyOf(low),
+                Set.copyOf(lowCompound), customHigh, customLow, customLowCompound, Map.copyOf(wordPatterns));
+        cachedRules = built;
+        cachedRulesKey = key;
+        return built;
     }
+
+    private Set<String> getAllBannedPatterns() { return buildRules().banned(); }
+
+    private Set<String> getAllLowCommands() { return buildRules().low(); }
+
+    private Set<String> getAllLowCompoundCommands() { return buildRules().lowCompound(); }
+
+    private Set<String> getAllHighCommands() { return buildRules().high(); }
 
     public Set<String> getEffectiveBannedPatterns() {
         return getAllBannedPatterns();
@@ -802,20 +1044,28 @@ public class CommandRiskEngine {
         return getAllLowCommands();
     }
 
+    public Set<String> getEffectiveLowCompoundCommands() {
+        return getAllLowCompoundCommands();
+    }
+
     public Set<String> getEffectiveHighCommands() {
         return getAllHighCommands();
     }
 
     public Set<String> getDefaultBannedPatterns() {
-        return FALLBACK_BANNED_PATTERNS;
+        return builtinBannedPatterns();
     }
 
     public Set<String> getDefaultHighCommands() {
-        return FALLBACK_HIGH_COMMANDS;
+        return builtinHighCommands();
     }
 
     public Set<String> getDefaultLowCommands() {
-        return FALLBACK_LOW_COMMANDS;
+        return builtinLowCommands();
+    }
+
+    public Set<String> getDefaultLowCompoundCommands() {
+        return builtinLowCompoundCommands();
     }
 
     public List<String> getCustomBannedPatterns() {
@@ -828,5 +1078,9 @@ public class CommandRiskEngine {
 
     public List<String> getCustomLowCommands() {
         return configService.getStringList("ai.risk.low-commands", Collections.emptyList());
+    }
+
+    public List<String> getCustomLowCompoundCommands() {
+        return configService.getStringList("ai.risk.low-compound-commands", Collections.emptyList());
     }
 }

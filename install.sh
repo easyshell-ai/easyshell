@@ -1,0 +1,789 @@
+#!/usr/bin/env bash
+# EasyShell 2.0 installation, update, status and uninstall entry point.
+# Source tree: ./install.sh [install|update|status|uninstall] [options]
+# Release bundle: the same script downloads and verifies the matching bundle.
+set -Eeuo pipefail
+umask 077
+
+DEFAULT_VERSION="2.0.0"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || pwd)"
+ACTION="auto"
+REQUESTED_ACTION="auto"
+TARGET_DIR=""
+PRODUCT_VERSION="${EASHELL_VERSION:-$DEFAULT_VERSION}"
+DRY_RUN=0
+INSTALL_DOCKER=0
+MAINTENANCE=0
+BUILD=0
+COMPOSE_FILE="docker-compose.yml"
+COMPOSE_FILES=(-f "$ROOT/docker-compose.yml")
+PROJECT=""
+BACKUP_DIR=""
+OLD_SERVER_IMAGE=""
+OLD_WEB_IMAGE=""
+OLD_SANDBOX_IMAGE=""
+OLD_MYSQL_IMAGE=""
+OLD_MYSQL_CONTAINER=""
+OLD_SERVER_CONTAINER=""
+OLD_WEB_CONTAINER=""
+OLD_REDIS_CONTAINER=""
+OLD_SANDBOX_CONTAINER=""
+OLD_SECRETS_VOLUME=""
+OLD_REDIS_VOLUME=""
+OLD_SANDBOX_SECRETS_VOLUME=""
+DB_NAME="easyshell"
+
+say() {
+  case "${LANG:-en}" in
+    zh*) printf '%s\n' "$1" ;;
+    *) printf '%s\n' "$2" ;;
+  esac
+}
+die() { say "$1" "$2" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage:
+  install.sh [install|update|status|uninstall] [options]
+
+Options:
+  --version <2.0.0>          Fixed product image version (default: 2.0.0)
+  --dir <path>               Installation directory for a release bundle
+  --dry-run                  Read-only preflight and plan; no files/containers/volumes
+  --install-docker           Allow Docker Engine/Compose installation (apt/dnf)
+  --maintenance-confirmed    Update: confirm writers are fenced and active work reviewed
+  --build                    Source tree only: use docker-compose.build.yml
+  -h, --help                 Show this help
+
+Supported fresh-install baselines: Ubuntu 22.04/24.04, Debian 12, Rocky/Alma 9
+with Docker Engine 24+ and Compose v2.20+. Other distributions require Docker
+pre-installed and are reported as unsupported rather than silently accepted.
+EOF
+}
+
+parse_args() {
+  while (($#)); do
+    case "$1" in
+      install|auto|update|status|uninstall) ACTION="$1"; REQUESTED_ACTION="$1"; shift ;;
+      --version) (($# >= 2)) || die "缺少 --version 参数。" "Missing value for --version."; PRODUCT_VERSION="$2"; shift 2 ;;
+      --dir) (($# >= 2)) || die "缺少 --dir 参数。" "Missing value for --dir."; TARGET_DIR="$2"; shift 2 ;;
+      --dry-run) DRY_RUN=1; shift ;;
+      --install-docker) INSTALL_DOCKER=1; shift ;;
+      --maintenance-confirmed) MAINTENANCE=1; shift ;;
+      --build) BUILD=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "未知参数：$1" "Unknown option: $1" ;;
+    esac
+  done
+  [[ "$PRODUCT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9_.-]+)?$ ]] \
+    || die "版本号必须是固定语义版本，例如 2.0.0。" "A fixed semantic version is required, e.g. 2.0.0."
+}
+
+say_plan() {
+  printf 'EasyShell %s\n  action: %s\n  directory: %s\n  version: %s\n  compose: %s\n  dry-run: %s\n' \
+    "$(basename "$0")" "$ACTION" "$ROOT" "$PRODUCT_VERSION" "$COMPOSE_FILE" "$DRY_RUN"
+}
+
+detect_os() {
+  [[ -r /etc/os-release ]] || die "无法读取 /etc/os-release。" "Cannot read /etc/os-release."
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  OS_ID="${ID:-unknown}"
+  OS_LIKE="${ID_LIKE:-}"
+  OS_VERSION="${VERSION_ID:-}"
+  ARCH="$(uname -m)"
+  [[ "$ARCH" == "x86_64" || "$ARCH" == "aarch64" ]] \
+    || die "仅支持 x86_64/aarch64，当前 $ARCH。" "Only x86_64/aarch64 are supported; found $ARCH."
+  case "$OS_ID:$OS_VERSION" in
+    ubuntu:22.04|ubuntu:24.04|debian:12|rocky:9*|almalinux:9*) ;;
+    *)
+      if [[ "$OS_LIKE" == *debian* && "$OS_VERSION" == "12" ]] || [[ "$OS_LIKE" == *rhel* && "$OS_VERSION" == 9* ]]; then
+        :
+      else
+        say "未在已验证矩阵中的系统：$OS_ID $OS_VERSION；要求 Docker 已预装。" \
+            "Unverified OS: $OS_ID $OS_VERSION; Docker must already be installed."
+      fi ;;
+  esac
+  command -v systemctl >/dev/null || die "需要 systemd。" "systemd is required."
+  [[ -d /run/systemd/system ]] || die "systemd 未运行。" "systemd is not running."
+}
+
+require_commands() {
+  local tool
+  for tool in curl tar sha256sum python3 ss; do
+    command -v "$tool" >/dev/null || die "缺少命令：$tool" "Missing command: $tool"
+  done
+}
+
+install_docker() {
+  ((INSTALL_DOCKER)) || return 0
+  command -v docker >/dev/null && docker compose version >/dev/null 2>&1 && return 0
+  if ((DRY_RUN)); then say "dry-run：将安装 Docker。" "dry-run: would install Docker."; return 0; fi
+  say "==> 安装 Docker Engine 和 Compose plugin" "==> installing Docker Engine and Compose plugin"
+  case "$OS_ID" in
+    ubuntu|debian)
+      command -v apt-get >/dev/null || die "缺少 apt-get。" "apt-get is required."
+      apt-get update
+      apt-get install -y ca-certificates curl gnupg
+      install -m 0755 -d /etc/apt/keyrings
+      curl -fsSL "https://download.docker.com/linux/$OS_ID/gpg" -o /etc/apt/keyrings/docker.asc
+      chmod a+r /etc/apt/keyrings/docker.asc
+      printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n' \
+        "$(dpkg --print-architecture)" "$OS_ID" "$( . /etc/os-release; echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}" )" \
+        > /etc/apt/sources.list.d/docker.list
+      apt-get update
+      apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+      systemctl enable --now docker ;;
+    rocky|almalinux|rhel|centos)
+      command -v dnf >/dev/null || die "缺少 dnf。" "dnf is required."
+      dnf install -y dnf-plugins-core
+      dnf config-manager --add-repo "https://download.docker.com/linux/$OS_ID/docker-ce.repo"
+      dnf install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+      systemctl enable --now docker ;;
+    *) die "不支持的自动 Docker 安装发行版：$OS_ID" "Unsupported Docker auto-install distro: $OS_ID" ;;
+  esac
+}
+
+check_docker() {
+  if ! command -v docker >/dev/null; then
+    if ((DRY_RUN && INSTALL_DOCKER)); then
+      say "dry-run：Docker 缺失，计划通过 --install-docker 安装。" "dry-run: Docker is missing; --install-docker would install it."
+      return 0
+    fi
+    die "需要 Docker Engine 24+；可使用 --install-docker。" "Docker Engine 24+ is required; use --install-docker."
+  fi
+  docker info >/dev/null 2>&1 || die "Docker daemon 不可用或当前用户无权限。" "Docker daemon is unavailable or permission is denied."
+  docker compose version >/dev/null 2>&1 || die "需要 Docker Compose v2.20+。" "Docker Compose v2.20+ is required."
+  local path; path="$(command -v docker)"
+  [[ "$path" == /snap/* ]] && die "不支持 Snap Docker，请安装官方 Docker CE。" "Snap Docker is unsupported; install Docker CE."
+  if docker info -f '{{json .SecurityOptions}}' 2>/dev/null | grep -q rootless; then
+    die "不支持 rootless Docker 用于本发布。" "Rootless Docker is unsupported for this release."
+  fi
+  local compose_version compose_major compose_minor
+  compose_version=$(docker compose version 2>/dev/null | grep -oE 'v?[0-9]+\.[0-9]+' | head -1 | tr -d v || true)
+  compose_major=${compose_version%%.*}
+  compose_minor=${compose_version#*.}
+  if [[ ! "$compose_major" =~ ^[0-9]+$ || ! "$compose_minor" =~ ^[0-9]+$ ]] \
+      || (( compose_major < 2 || (compose_major == 2 && compose_minor < 20) )); then
+    say "Compose 版本低于 2.20，继续但可能不满足支持矩阵。" "Compose is below 2.20; continuing but outside the tested matrix."
+  fi
+}
+
+env_get() {
+  grep -E "^$1=" "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- \
+    | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//' || true
+}
+
+project_name() {
+  if [[ -n "$PROJECT" ]]; then printf '%s' "$PROJECT"; return; fi
+  local p
+  p=$(env_get COMPOSE_PROJECT_NAME)
+  [[ -n "$p" ]] || p=$(basename "$ROOT" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
+  printf '%s' "$p"
+}
+
+compose() {
+  docker compose --project-name "$(project_name)" --project-directory "$ROOT" "${COMPOSE_FILES[@]}" "$@"
+}
+
+volume_exists() { docker volume inspect "$1" >/dev/null 2>&1; }
+container_exists() { docker inspect "$1" >/dev/null 2>&1; }
+container_running() { [[ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null || true)" == "true" ]]; }
+container_health() {
+  docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$1" 2>/dev/null || true
+}
+image_of() { docker inspect -f '{{.Config.Image}}' "$1" 2>/dev/null || true; }
+volume_mount() {
+  docker inspect -f '{{range .Mounts}}{{if eq .Destination "'"$2"'"}}{{.Name}}{{end}}{{end}}' "$1" 2>/dev/null || true
+}
+
+check_ports() {
+  local web server mysql redis
+  web=$(env_get WEB_PORT); web=${web:-18880}
+  server=$(env_get SERVER_PORT); server=${server:-18080}
+  mysql=$(env_get MYSQL_PORT); mysql=${mysql:-13306}
+  redis=$(env_get REDIS_PORT); redis=${redis:-16379}
+  for pair in "$web:WEB_PORT" "$server:SERVER_PORT" "$mysql:MYSQL_PORT" "$redis:REDIS_PORT"; do
+    local port=${pair%%:*} label=${pair#*:}
+    if ss -ltn 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]${port}$"; then
+      if container_exists easyshell-server || container_exists easyshell-web || container_exists easyshell-mysql || container_exists easyshell-redis; then
+        say "端口 $port（$label）已由现有 EasyShell 容器占用，更新时允许。" "Port $port ($label) is held by an existing EasyShell container; allowed for update."
+      else
+        die "端口 $port（$label）已被占用。" "Port $port ($label) is already in use."
+      fi
+    fi
+  done
+}
+
+check_resources() {
+  local free_kb mem_kb
+  free_kb=$(df -Pk "$ROOT" | awk 'NR==2 {print $4}')
+  (( free_kb >= 5 * 1024 * 1024 )) || die "安装目录可用空间不足 5GB。" "At least 5GB free space is required."
+  mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
+  (( mem_kb >= 2 * 1024 * 1024 )) || die "内存不足 2GB。" "At least 2GB RAM is required."
+}
+
+ensure_env() {
+  local env_created=0
+  if [[ ! -f "$ROOT/.env" ]]; then
+    [[ -f "$ROOT/.env.example" ]] || die "缺少 .env.example。" ".env.example is missing."
+    cp "$ROOT/.env.example" "$ROOT/.env.tmp.$$"
+    chmod 600 "$ROOT/.env.tmp.$$"
+    if ! grep -q '^EASHELL_VERSION=' "$ROOT/.env.tmp.$$"; then
+      printf '\nEASHELL_VERSION=%s\n' "$PRODUCT_VERSION" >> "$ROOT/.env.tmp.$$"
+    fi
+    env_created=1
+  fi
+  if ((env_created)); then
+    mv -f "$ROOT/.env.tmp.$$" "$ROOT/.env"
+    ENV_CREATED=1
+  fi
+}
+
+pin_env_version() {
+  python3 - "$ROOT/.env" "$PRODUCT_VERSION" <<'PY'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1]); v=sys.argv[2]
+lines=p.read_text().splitlines()
+out=[]
+for line in lines:
+    if line.startswith(('EASHELL_SERVER_IMAGE=','EASHELL_WEB_IMAGE=','EASHELL_CODE_SANDBOX_IMAGE=')):
+        out.append('# upgraded-to-2.0.0: '+line)
+    elif line.startswith('EASHELL_VERSION='):
+        out.append('EASHELL_VERSION='+v)
+    else:
+        out.append(line)
+if not any(x.startswith('EASHELL_VERSION=') for x in out):
+    out.append('EASHELL_VERSION='+v)
+p.write_text('\n'.join(out)+'\n')
+PY
+}
+
+wait_exited_ok() {
+  local service="$1" timeout="${2:-120}" id status code elapsed=0
+  while ((elapsed < timeout)); do
+    id=$(compose ps --all --quiet "$service" 2>/dev/null || true)
+    if [[ -n "$id" ]]; then
+      status=$(docker inspect -f '{{.State.Status}}' "$id" 2>/dev/null || true)
+      code=$(docker inspect -f '{{.State.ExitCode}}' "$id" 2>/dev/null || true)
+      [[ "$status" == "exited" && "$code" == "0" ]] && return 0
+      [[ "$status" == "exited" && "$code" != "0" ]] && return 1
+    fi
+    sleep 2; elapsed=$((elapsed + 2))
+  done
+  return 1
+}
+
+wait_health() {
+  local service="$1" timeout="${2:-240}" id state elapsed=0
+  while ((elapsed < timeout)); do
+    id=$(compose ps -q "$service" 2>/dev/null || true)
+    if [[ -n "$id" ]]; then
+      state=$(container_health "$id")
+      [[ "$state" == "healthy" || "$state" == "running" ]] && return 0
+    fi
+    sleep 2; elapsed=$((elapsed + 2))
+  done
+  return 1
+}
+
+wait_all() {
+  local web server
+  web=$(grep -E '^WEB_PORT=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true); web=${web:-18880}
+  server=$(grep -E '^SERVER_PORT=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true); server=${server:-18080}
+  for service in easyshell-mysql easyshell-redis easyshell-code-sandbox easyshell-server easyshell-web; do
+    wait_health "$service" 300 || { compose ps; compose logs --tail=80 "$service" || true; return 1; }
+  done
+  for _ in $(seq 1 30); do
+    curl -fsS -m 3 "http://127.0.0.1:${server}/actuator/health" 2>/dev/null | grep -q '"status":"UP"' \
+      && curl -fsS -m 3 -o /dev/null "http://127.0.0.1:${web}/" 2>/dev/null && return 0
+    sleep 2
+  done
+  compose ps; return 1
+}
+
+cleanup_failed_install() {
+  local rc=$?
+  trap - EXIT
+  if ((rc != 0)); then
+    say "安装未完成；输出容器状态并清理本次容器（保留数据卷）。" "Installation did not complete; showing state and removing this attempt's containers (volumes retained)."
+    compose ps 2>/dev/null || true
+    compose down --remove-orphans >/dev/null 2>&1 || true
+    if [[ "${ENV_CREATED:-0}" == "1" ]]; then rm -f "$ROOT/.env"; fi
+  fi
+  exit "$rc"
+}
+
+fresh_install() {
+  [[ -f "$ROOT/docker-compose.yml" ]] || die "缺少 docker-compose.yml。" "docker-compose.yml is missing."
+  if container_exists easyshell-server || container_exists easyshell-mysql || container_exists easyshell-web; then
+    die "检测到现有 EasyShell 容器；请使用 update，或先卸载旧安装。" "Existing EasyShell containers detected; use update or uninstall the old installation."
+  fi
+  if [[ -f "$ROOT/.env" ]] && volume_exists "$(project_name)_easyshell_secrets"; then
+    die "检测到现有安装；请使用 update。" "Existing installation detected; use update."
+  fi
+  check_ports
+  check_resources
+  if ((DRY_RUN)); then
+    say_plan
+    if ((BUILD)); then
+      say "dry-run：将构建镜像并启动全部服务。" "dry-run: would build images and start all services."
+    else
+      say "dry-run：将使用/生成 .env、拉取镜像并启动全部服务。" "dry-run: would use/create .env, pull images and start all services."
+    fi
+    return 0
+  fi
+  ensure_env
+  trap cleanup_failed_install EXIT
+  say "==> 校验 Compose 配置" "==> validating Compose configuration"
+  compose config --quiet
+  if ((BUILD)); then
+    say "==> 从源码构建 $PRODUCT_VERSION 镜像" "==> building $PRODUCT_VERSION images from source"
+    compose build
+  else
+    say "==> 拉取固定版本镜像 $PRODUCT_VERSION" "==> pulling fixed image version $PRODUCT_VERSION"
+    compose pull
+  fi
+  say "==> 启动 EasyShell" "==> starting EasyShell"
+  compose up -d --remove-orphans
+  wait_all || die "服务未在时限内健康；请检查 docker compose logs。" "Services did not become healthy; inspect docker compose logs."
+  trap - EXIT
+  print_ready
+}
+
+print_ready() {
+  local web server
+  web=$(env_get WEB_PORT); web=${web:-18880}
+  server=$(env_get SERVER_PORT); server=${server:-18080}
+  cat <<TXT
+
+EasyShell is up.
+
+  URL:            http://localhost:${web}
+  First install:  open /setup and create your first login account.
+  Setup token:    read /secrets/setup_token inside easyshell-server.
+  Health:         http://127.0.0.1:${server}/actuator/health
+  Stop:           ./install.sh uninstall
+TXT
+}
+
+# ---------- 1.1.2 upgrade ----------
+
+sql_exec() {
+  local container="$1" database="$2" sql="$3"
+  docker exec "$container" sh -ec \
+    'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysql -uroot --database "$1" -Nse "$2"' \
+    sh "$database" "$sql"
+}
+
+mysql_checksums() {
+  local container="$1" database="$2" out="$3" table sum rows
+  : > "$out"
+  local tables
+  tables=$(sql_exec "$container" "$database" \
+    "SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' ORDER BY table_name") \
+    || return 1
+  [[ -n "$tables" ]] || return 1
+  while IFS= read -r table; do
+    [[ "$table" =~ ^[A-Za-z0-9_]+$ ]] || return 1
+    sum=$(sql_exec "$container" "$database" "CHECKSUM TABLE \`$table\`" | awk -F'\t' '{print $2}') || return 1
+    [[ -n "$sum" && "$sum" != "NULL" ]] || return 1
+    rows=$(sql_exec "$container" "$database" "SELECT COUNT(*) FROM \`$table\`") || return 1
+    [[ "$rows" =~ ^[0-9]+$ ]] || return 1
+    printf '%s\t%s\t%s\n' "$table" "$sum" "$rows" >> "$out"
+  done <<< "$tables"
+  [[ -s "$out" ]]
+}
+
+mysql_check_tables() {
+  local container="$1" database="$2" table tables
+  tables=$(sql_exec "$container" "$database" \
+    "SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' ORDER BY table_name") \
+    || return 1
+  while IFS= read -r table; do
+    [[ "$table" =~ ^[A-Za-z0-9_]+$ ]] || return 1
+    sql_exec "$container" "$database" "CHECK TABLE \`$table\`" | grep -qi ' OK' || return 1
+  done <<< "$tables"
+}
+
+archive_volume() {
+  local volume="$1" file="$2" image="$3"
+  [[ -n "$volume" ]] || return 1
+  docker run --rm --pull never --network none --read-only --user 0 --entrypoint tar \
+    --mount "type=volume,src=$volume,dst=/data,readonly" "$image" -C /data -cf - . > "$file" \
+    || return 1
+  tar -tf "$file" >/dev/null || return 1
+}
+
+restore_volume() {
+  local volume="$1" file="$2" image="$3"
+  [[ -s "$file" ]] || return 1
+  docker run --rm --pull never --network none --user 0 --entrypoint tar \
+    --mount "type=volume,src=$volume,dst=/data" "$image" -C /data -xf - < "$file" \
+    || return 1
+}
+
+old_version() {
+  local port version
+  if [[ -n "${EASHELL_OLD_VERSION:-}" ]]; then printf '%s' "$EASHELL_OLD_VERSION"; return 0; fi
+  port=$(env_get SERVER_PORT); port=${port:-18080}
+  version=$(curl -fsS -m 5 "http://127.0.0.1:${port}/api/v1/system/version" 2>/dev/null \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("data") or {}).get("version",""))' 2>/dev/null || true)
+  if [[ -z "$version" || "$version" == "<no value>" ]]; then
+    version=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' easyshell-server 2>/dev/null || true)
+    [[ "$version" == "<no value>" ]] && version=""
+  fi
+  if [[ -z "$version" ]]; then
+    version=$(image_of easyshell-server | sed -n 's/.*:\([0-9][0-9.]*\).*/\1/p' || true)
+  fi
+  [[ -n "$version" ]] || return 1
+  printf '%s' "$version"
+}
+
+backup_112() {
+  local stamp="$1" mysql="$2" db="$3" backup_dir="$4"
+  local dump_size free_kb
+  printf 'incomplete\n' > "$backup_dir/INCOMPLETE"
+  cp -a "$ROOT/.env" "$backup_dir/dotenv"
+  old_compose="$ROOT/docker-compose.yml"
+  [[ -f "$ROOT/docker-compose.pre-upgrade.yml" ]] && old_compose="$ROOT/docker-compose.pre-upgrade.yml"
+  cp -a "$old_compose" "$backup_dir/docker-compose.yml"
+  [[ -f "$ROOT/docker-compose.build.yml" ]] && cp -a "$ROOT/docker-compose.build.yml" "$backup_dir/docker-compose.build.yml" || true
+  chmod 700 "$backup_dir"; chmod 600 "$backup_dir/dotenv"
+  OLD_MYSQL_IMAGE=$(image_of "$mysql")
+  OLD_SERVER_IMAGE=$(image_of easyshell-server)
+  OLD_WEB_IMAGE=$(image_of easyshell-web)
+  OLD_SANDBOX_IMAGE=$(image_of easyshell-code-sandbox)
+  OLD_SECRETS_VOLUME=$(volume_mount "$mysql" /secrets)
+  OLD_REDIS_VOLUME=$(volume_mount easyshell-redis /usr/local/etc/redis)
+  OLD_SANDBOX_SECRETS_VOLUME=$(volume_mount easyshell-code-sandbox /run/secrets)
+  [[ -n "$OLD_MYSQL_IMAGE" && -n "$OLD_SERVER_IMAGE" && -n "$OLD_WEB_IMAGE" && -n "$OLD_SECRETS_VOLUME" ]] \
+    || die "无法识别旧栈的镜像/卷。" "Cannot identify the old stack images/volumes."
+  archive_volume "$OLD_SECRETS_VOLUME" "$backup_dir/secrets.tar" "$OLD_MYSQL_IMAGE" \
+    || die "备份 secrets 卷失败。" "Failed to archive the secrets volume."
+  [[ -z "$OLD_REDIS_VOLUME" ]] || archive_volume "$OLD_REDIS_VOLUME" "$backup_dir/redis-conf.tar" "$OLD_MYSQL_IMAGE" \
+    || die "备份 Redis 配置失败。" "Failed to archive Redis configuration."
+  [[ -z "$OLD_SANDBOX_SECRETS_VOLUME" ]] || archive_volume "$OLD_SANDBOX_SECRETS_VOLUME" "$backup_dir/sandbox-secrets.tar" "$OLD_MYSQL_IMAGE" \
+    || die "备份 Sandbox secrets 失败。" "Failed to archive Sandbox secrets."
+  docker exec "$mysql" sh -ec \
+    'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysqldump -uroot --single-transaction --quick --routines --events --triggers --hex-blob --no-tablespaces --set-gtid-purged=OFF --default-character-set=utf8mb4 --databases "$1"' sh "$db" \
+    > "$backup_dir/database.sql" || die "数据库导出失败。" "Database dump failed."
+  [[ -s "$backup_dir/database.sql" ]] || die "数据库导出为空。" "Database dump is empty."
+  dump_size=$(stat -c%s "$backup_dir/database.sql")
+  free_kb=$(df -Pk "$ROOT" | awk 'NR==2 {print $4}')
+  (( free_kb >= (dump_size / 1024 * 2 + 1024 * 1024) )) \
+    || die "磁盘不足以完成 2 倍备份和迁移。" "Insufficient space for a 2x backup and migration."
+  mysql_checksums "$mysql" "$db" "$backup_dir/checksums-before.txt" \
+    || die "迁移前全表 checksum/行数失败。" "Pre-migration full-table checksum/row counts failed."
+  if volume_exists "$(project_name)_mysql84_data"; then
+    die "存在残留 mysql84_data 卷，拒绝再次迁移。" "A stale mysql84_data volume exists; refusing another migration."
+  fi
+  printf 'old_mysql=%s\nold_server=%s\nold_web=%s\nold_sandbox=%s\nold_secrets=%s\nproject=%s\n' \
+    "$OLD_MYSQL_IMAGE" "$OLD_SERVER_IMAGE" "$OLD_WEB_IMAGE" "$OLD_SANDBOX_IMAGE" "$OLD_SECRETS_VOLUME" "$(project_name)" \
+    > "$backup_dir/manifest.txt"
+  rm -f "$backup_dir/INCOMPLETE"
+  say "==> 备份完成：$backup_dir" "==> backup complete: $backup_dir"
+}
+
+restart_old_112() {
+  local rc=$?
+  trap - EXIT
+  if [[ "${RESTART_OLD_ON_EXIT:-0}" == "1" ]]; then
+    say "==> 升级中断；重新启动已停止的 1.1.2 旧应用" "==> upgrade interrupted; restarting the stopped 1.1.2 application"
+    docker start easyshell-mysql easyshell-redis >/dev/null 2>&1 || true
+    docker start easyshell-server easyshell-web easyshell-code-sandbox >/dev/null 2>&1 || true
+  fi
+  exit "$rc"
+}
+
+rollback_112() {
+  local backup_dir="$1" db="$2"
+  trap - EXIT
+  say "==> 升级失败，开始恢复 1.1.2 旧 MySQL、旧应用、旧 .env/secrets" \
+      "==> upgrade failed; restoring 1.1.2 MySQL, application, .env and secrets"
+  compose stop easyshell-web easyshell-server easyshell-code-sandbox easyshell-redis >/dev/null 2>&1 || true
+  for name in easyshell-web easyshell-server easyshell-code-sandbox easyshell-redis easyshell-mysql easyshell-secrets easyshell-db-user; do
+    docker rm -f "$name" >/dev/null 2>&1 || true
+  done
+  docker volume rm "$(project_name)_mysql84_data" >/dev/null 2>&1 || true
+  restore_volume "$OLD_SECRETS_VOLUME" "$backup_dir/secrets.tar" "$OLD_MYSQL_IMAGE" || true
+  [[ -z "$OLD_REDIS_VOLUME" ]] || restore_volume "$OLD_REDIS_VOLUME" "$backup_dir/redis-conf.tar" "$OLD_MYSQL_IMAGE" || true
+  [[ -z "$OLD_SANDBOX_SECRETS_VOLUME" ]] || restore_volume "$OLD_SANDBOX_SECRETS_VOLUME" "$backup_dir/sandbox-secrets.tar" "$OLD_MYSQL_IMAGE" || true
+  cp -a "$backup_dir/dotenv" "$ROOT/.env"
+  cp -a "$backup_dir/docker-compose.yml" "$ROOT/docker-compose.yml"
+  [[ -f "$backup_dir/docker-compose.build.yml" ]] && cp -a "$backup_dir/docker-compose.build.yml" "$ROOT/docker-compose.build.yml" || true
+  for pair in "easyshell-mysql-112-backup:easyshell-mysql" "easyshell-server-112-backup:easyshell-server" \
+              "easyshell-web-112-backup:easyshell-web" "easyshell-redis-112-backup:easyshell-redis" \
+              "easyshell-code-sandbox-112-backup:easyshell-code-sandbox" \
+              "easyshell-secrets-112-backup:easyshell-secrets" \
+              "easyshell-db-user-112-backup:easyshell-db-user"; do
+    local from=${pair%%:*} to=${pair#*:}
+    if container_exists "$from"; then docker rename "$from" "$to" >/dev/null 2>&1 || true; fi
+  done
+  docker start easyshell-mysql easyshell-redis >/dev/null 2>&1 || true
+  wait_health easyshell-mysql 180 || true
+  wait_health easyshell-redis 60 || true
+  docker start easyshell-server easyshell-web easyshell-code-sandbox >/dev/null 2>&1 || true
+  if wait_health easyshell-server 180 && wait_health easyshell-web 60; then
+    say "==> 已恢复到 1.1.2，服务健康。" "==> restored to 1.1.2; services are healthy."
+  else
+    say "==> 自动恢复未完全成功；请按 $backup_dir 手工恢复旧容器和卷。" \
+        "==> automatic recovery was incomplete; restore old containers/volumes from $backup_dir."
+  fi
+  exit 1
+}
+
+update_112() {
+  local old="$1" backup_dir stamp db="$DB_NAME"
+  ((MAINTENANCE)) || die "1.1.2 升级需要 --maintenance-confirmed。" "1.1.2 upgrade requires --maintenance-confirmed."
+  [[ "$old" == 1.1.2* || "${EASHELL_OLD_VERSION:-}" == 1.1.2* ]] \
+    || die "只支持明确的 1.1.2 基线，检测到 $old。" "Only the explicit 1.1.2 baseline is supported; detected $old."
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  backup_dir="$ROOT/backups/easyshell-2.0.0-upgrade-$stamp"
+  mkdir -p "$backup_dir"
+  chmod 700 "$backup_dir"
+  BACKUP_DIR="$backup_dir"
+  COMPOSE_FILES=(-f "$ROOT/docker-compose.yml")
+  say "==> 拉取 2.0.0 镜像（维护前；升级使用 1.1.2 baseline + final 迁移链）" "==> pulling 2.0.0 images before maintenance (1.1.2 baseline + final migration chain)"
+  export EASHELL_VERSION="$PRODUCT_VERSION"
+  export EASHELL_SERVER_IMAGE="laolupaojiao/easyshell-server:$PRODUCT_VERSION"
+  export EASHELL_WEB_IMAGE="laolupaojiao/easyshell-web:$PRODUCT_VERSION"
+  export EASHELL_CODE_SANDBOX_IMAGE="laolupaojiao/easyshell-code-sandbox:$PRODUCT_VERSION"
+  compose pull || die "新镜像拉取失败，旧栈未停止。" "New image pull failed; the old stack was not stopped."
+  say "==> 停止旧应用写入者并制作一致性备份" "==> stopping old application writers and making a consistent backup"
+  RESTART_OLD_ON_EXIT=1
+  trap restart_old_112 EXIT
+  docker stop easyshell-web easyshell-server easyshell-code-sandbox easyshell-redis >/dev/null 2>&1 || true
+  backup_112 "$stamp" easyshell-mysql "$db" || die "备份失败；旧应用将被重新启动。" "Backup failed; the old application will be restarted."
+  RESTART_OLD_ON_EXIT=0
+  say "==> 备份完成，迁移 MySQL 8.0 → 8.4" "==> backup complete; migrating MySQL 8.0 → 8.4"
+  OLD_MYSQL_CONTAINER="easyshell-mysql-112-backup"
+  OLD_SERVER_CONTAINER="easyshell-server-112-backup"
+  OLD_WEB_CONTAINER="easyshell-web-112-backup"
+  OLD_REDIS_CONTAINER="easyshell-redis-112-backup"
+  OLD_SANDBOX_CONTAINER="easyshell-code-sandbox-112-backup"
+  trap 'rollback_112 "$BACKUP_DIR" "$DB_NAME"' EXIT
+  for pair in "easyshell-mysql:$OLD_MYSQL_CONTAINER" "easyshell-server:$OLD_SERVER_CONTAINER" \
+              "easyshell-web:$OLD_WEB_CONTAINER" "easyshell-redis:$OLD_REDIS_CONTAINER" \
+              "easyshell-code-sandbox:$OLD_SANDBOX_CONTAINER" \
+              "easyshell-secrets:easyshell-secrets-112-backup" \
+              "easyshell-db-user:easyshell-db-user-112-backup"; do
+    local from=${pair%%:*} to=${pair#*:}
+    if container_exists "$to"; then die "备份容器 $to 已存在。" "Backup container $to already exists."; fi
+    if container_exists "$from"; then docker stop "$from" >/dev/null 2>&1 || true; docker rename "$from" "$to"; fi
+  done
+  # Replace old image overrides so the new stack cannot silently reuse 1.1.2/latest.
+  python3 - "$ROOT/.env" "$PRODUCT_VERSION" <<'PY'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1]); v=sys.argv[2]
+lines=p.read_text().splitlines()
+out=[]
+for line in lines:
+    if line.startswith(('EASHELL_SERVER_IMAGE=','EASHELL_WEB_IMAGE=','EASHELL_CODE_SANDBOX_IMAGE=')):
+        out.append('# upgraded-to-2.0.0: '+line)
+    elif line.startswith('EASHELL_VERSION='):
+        out.append('EASHELL_VERSION='+v)
+    else:
+        out.append(line)
+if not any(x.startswith('EASHELL_VERSION=') for x in out):
+    out.append('EASHELL_VERSION='+v)
+p.write_text('\n'.join(out)+'\n')
+PY
+  compose up -d --no-deps --no-build easyshell-secrets || rollback_112 "$BACKUP_DIR" "$DB_NAME"
+  wait_exited_ok easyshell-secrets 180 || rollback_112 "$BACKUP_DIR" "$DB_NAME"
+  compose up -d --no-deps --no-build easyshell-mysql || rollback_112 "$BACKUP_DIR" "$DB_NAME"
+  wait_health easyshell-mysql 300 || rollback_112 "$BACKUP_DIR" "$DB_NAME"
+  if ! docker exec -i easyshell-mysql sh -ec 'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysql -uroot --default-character-set=utf8mb4' < "$backup_dir/database.sql"; then
+    rollback_112 "$BACKUP_DIR" "$DB_NAME"
+  fi
+  mysql_checksums easyshell-mysql "$DB_NAME" "$backup_dir/checksums-after.txt" \
+    || rollback_112 "$BACKUP_DIR" "$DB_NAME"
+  if ! diff -u "$backup_dir/checksums-before.txt" "$backup_dir/checksums-after.txt" >/dev/null; then
+    say "==> 迁移后 checksum/行数不一致。" "==> migrated checksum/row counts differ."
+    rollback_112 "$BACKUP_DIR" "$DB_NAME"
+  fi
+  mysql_check_tables easyshell-mysql "$DB_NAME" \
+    || rollback_112 "$BACKUP_DIR" "$DB_NAME"
+  say "==> 启动 2.0.0 应用" "==> starting the 2.0.0 application"
+  compose up -d --no-build || rollback_112 "$BACKUP_DIR" "$DB_NAME"
+  if ! wait_all; then
+    say "==> 新应用健康检查失败。" "==> new application health check failed."
+    rollback_112 "$BACKUP_DIR" "$DB_NAME"
+  fi
+  trap - EXIT
+  printf 'rollback_backup=%s\nold_mysql_volume=mysql_data\nmanual_rollback=restore database.sql, secrets.tar, dotenv and docker-compose.yml from this directory before starting the old containers\n' "$backup_dir" > "$backup_dir/ROLLBACK.txt"
+  say "==> 1.1.2 → 2.0.0 升级完成；旧容器/卷保留，回滚信息：$backup_dir/ROLLBACK.txt" \
+      "==> 1.1.2 → 2.0.0 upgrade complete; old containers/volumes retained; rollback: $backup_dir/ROLLBACK.txt"
+  print_ready
+}
+
+update_12() {
+  local old="$1" stamp backup_dir
+  ((MAINTENANCE)) || die "更新需要 --maintenance-confirmed。" "Update requires --maintenance-confirmed."
+  [[ -x "$ROOT/scripts/upgrade.sh" ]] || die "缺少 scripts/upgrade.sh。" "scripts/upgrade.sh is missing."
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  backup_dir="$ROOT/backups/easyshell-upgrade-$stamp"
+  say "==> 使用守卫升级路径：$old → $PRODUCT_VERSION" "==> using guarded upgrade path: $old → $PRODUCT_VERSION"
+  bash "$ROOT/scripts/upgrade.sh" \
+    --project "$(project_name)" --compose-file "$ROOT/docker-compose.yml" \
+    --backup-dir "$backup_dir" \
+    --server-image "laolupaojiao/easyshell-server:$PRODUCT_VERSION" \
+    --web-image "laolupaojiao/easyshell-web:$PRODUCT_VERSION" \
+    --sandbox-image "laolupaojiao/easyshell-code-sandbox:$PRODUCT_VERSION" \
+    --health-timeout 300 --maintenance-confirmed
+  pin_env_version
+  print_ready
+}
+
+update_install() {
+  [[ -f "$ROOT/.env" ]] || die "目录中没有 .env。" "The directory has no .env."
+  [[ -f "$ROOT/docker-compose.yml" ]] || die "目录中没有 docker-compose.yml。" "The directory has no docker-compose.yml."
+  DB_NAME=$(env_get MYSQL_DATABASE)
+  DB_NAME=${DB_NAME:-easyshell}
+  check_ports
+  check_resources
+  local old
+  old=$(old_version || true)
+  [[ -n "$old" ]] || die "无法识别旧版本；拒绝自动升级。" "Cannot identify the old version; refusing automatic upgrade."
+  if ((DRY_RUN)); then
+    say_plan
+    say "dry-run：旧版本 $old，将备份并升级到 $PRODUCT_VERSION。" "dry-run: old version $old; would back up and upgrade to $PRODUCT_VERSION."
+    return 0
+  fi
+  case "$old" in
+    1.1.2*) update_112 "$old" ;;
+    1.2.*) update_12 "$old" ;;
+    *) die "不支持从 $old 自动升级。" "Automatic upgrade from $old is unsupported." ;;
+  esac
+}
+
+# ---------- release bundle ----------
+
+remote_bundle() {
+  local base dir tmp
+  base="${EASHELL_RELEASE_URL:-https://github.com/easyshell-ai/easyshell/releases/download/v$PRODUCT_VERSION}"
+  dir="${TARGET_DIR:-$HOME/easyshell}"
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/easyshell-bundle.XXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  if ((BUILD)); then die "release bundle 不支持 --build。" "Release bundles do not support --build."; fi
+  say "==> 下载 EasyShell $PRODUCT_VERSION 部署包" "==> downloading EasyShell $PRODUCT_VERSION bundle"
+  curl -fsSL "$base/easyshell-deploy.tar.gz" -o "$tmp/easyshell-deploy.tar.gz" \
+    || die "部署包下载失败：$base" "Deployment bundle download failed: $base"
+  curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS" \
+    || die "SHA256SUMS 下载失败。" "SHA256SUMS download failed."
+  (cd "$tmp" && grep ' easyshell-deploy.tar.gz$' SHA256SUMS | sha256sum -c -) \
+    || die "部署包校验失败。" "Deployment bundle checksum failed."
+  mkdir -p "$tmp/out"
+  tar -xzf "$tmp/easyshell-deploy.tar.gz" -C "$tmp/out" --strip-components=1
+  [[ -f "$tmp/out/install.sh" && -f "$tmp/out/docker-compose.yml" ]] \
+    || die "部署包内容不完整。" "Deployment bundle is incomplete."
+  if [[ -f "$dir/.env" ]]; then
+    [[ "$ACTION" == "update" || "$ACTION" == "install" ]] \
+      || die "目标目录已有安装；请使用 update。" "Target directory already has an installation; use update."
+    ((MAINTENANCE)) || die "更新需要 --maintenance-confirmed。" "Update requires --maintenance-confirmed."
+    if ((DRY_RUN)); then
+      probe=$(mktemp -d "${TMPDIR:-/tmp}/easyshell-dryrun.XXXXXX")
+      cp -a "$dir/.env" "$probe/.env"
+      cp -a "$tmp/out/." "$probe/"
+      chmod +x "$probe/install.sh"
+      rm -rf "$tmp"
+      "$probe/install.sh" update --dry-run --version "$PRODUCT_VERSION"
+      rc=$?
+      rm -rf "$probe"
+      exit "$rc"
+    fi
+    if [[ ! -f "$dir/docker-compose.pre-upgrade.yml" ]]; then
+      cp -a "$dir/docker-compose.yml" "$dir/docker-compose.pre-upgrade.yml.tmp.$$"
+      mv -f "$dir/docker-compose.pre-upgrade.yml.tmp.$$" "$dir/docker-compose.pre-upgrade.yml"
+    fi
+    cp -a "$tmp/out/install.sh" "$dir/install.sh.tmp.$$"
+    mv -f "$dir/install.sh.tmp.$$" "$dir/install.sh"
+    cp -a "$tmp/out/docker-compose.yml" "$dir/docker-compose.yml.tmp.$$"
+    mv -f "$dir/docker-compose.yml.tmp.$$" "$dir/docker-compose.yml"
+    [[ -f "$tmp/out/docker-compose.build.yml" ]] && cp -a "$tmp/out/docker-compose.build.yml" "$dir/docker-compose.build.yml.tmp.$$" && mv -f "$dir/docker-compose.build.yml.tmp.$$" "$dir/docker-compose.build.yml" || true
+    mkdir -p "$dir/scripts"
+    cp -a "$tmp/out/scripts/." "$dir/scripts/" 2>/dev/null || true
+    chmod +x "$dir/install.sh"
+    rm -rf "$tmp"
+    exec "$dir/install.sh" update --version "$PRODUCT_VERSION" --maintenance-confirmed
+  fi
+  [[ "$ACTION" == "install" || "$ACTION" == "auto" ]] \
+    || die "目标目录不是安装目录。" "Target directory is not an installation."
+  if [[ -d "$dir" && -n "$(ls -A "$dir" 2>/dev/null || true)" ]]; then
+    die "目标目录非空且没有 .env；拒绝覆盖现有文件。" "Target directory is non-empty without .env; refusing to overwrite."
+  fi
+  if ((DRY_RUN)); then
+    probe=$(mktemp -d "${TMPDIR:-/tmp}/easyshell-dryrun.XXXXXX")
+    cp -a "$tmp/out/." "$probe/"
+    chmod +x "$probe/install.sh"
+    rm -rf "$tmp"
+    "$probe/install.sh" install --dry-run --version "$PRODUCT_VERSION"
+    rc=$?
+    rm -rf "$probe"
+    exit "$rc"
+  fi
+  mkdir -p "$dir"
+  cp -a "$tmp/out/." "$dir/"
+  chmod +x "$dir/install.sh"
+  rm -rf "$tmp"
+  exec "$dir/install.sh" install --version "$PRODUCT_VERSION"
+}
+
+# ---------- main ----------
+
+parse_args "$@"
+if ((BUILD)); then
+  [[ -f "$ROOT/docker-compose.build.yml" ]] || die "缺少 docker-compose.build.yml。" "docker-compose.build.yml is missing."
+  COMPOSE_FILE="docker-compose.build.yml"
+  COMPOSE_FILES=(-f "$ROOT/$COMPOSE_FILE")
+fi
+export EASHELL_VERSION="$PRODUCT_VERSION"
+detect_os
+install_docker
+require_commands
+check_docker
+
+if [[ "$REQUESTED_ACTION" == "auto" ]]; then
+  if [[ -f "$ROOT/.env" ]] && volume_exists "$(project_name)_easyshell_secrets"; then
+    ACTION="update"
+  else
+    ACTION="install"
+  fi
+fi
+if ((BUILD)) && [[ "$ACTION" != "install" ]]; then
+  die "--build 仅用于全新安装。" "--build is only valid for a fresh install."
+fi
+
+if [[ "$ACTION" == "status" || "$ACTION" == "uninstall" ]]; then
+  [[ -f "$ROOT/.env" ]] || die "尚未安装。" "EasyShell is not installed here."
+  case "$ACTION" in
+    status)
+      status_port=$(env_get SERVER_PORT); status_port=${status_port:-18080}
+      status_version=$(old_version || echo "$PRODUCT_VERSION")
+      printf 'project=%s\nversion=%s\n' "$(project_name)" "$status_version"
+      compose ps || true
+      curl -fsS "http://127.0.0.1:${status_port}/actuator/health" 2>/dev/null || true
+      echo ;;
+    uninstall)
+      if ((DRY_RUN)); then
+        say_plan
+        say "dry-run：将停止并删除容器，保留数据卷。" "dry-run: would stop and remove containers, keeping data volumes."
+        exit 0
+      fi
+      compose down
+      say "已停止并删除容器，数据卷保留。" "Containers removed; data volumes are kept." ;;
+  esac
+  exit 0
+fi
+
+if [[ ! -f "$ROOT/docker-compose.yml" ]]; then
+  remote_bundle
+fi
+
+case "$ACTION" in
+  install) fresh_install ;;
+  update) update_install ;;
+  *) die "未知动作：$ACTION" "Unknown action: $ACTION" ;;
+esac

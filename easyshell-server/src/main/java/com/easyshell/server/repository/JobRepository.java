@@ -21,15 +21,22 @@ public interface JobRepository extends JpaRepository<Job, String> {
 
     List<Job> findByAgentIdAndStatus(String agentId, Integer status);
 
-    List<Job> findByTaskIdAndStatus(String taskId, Integer status);
-
     long countByTaskIdAndStatus(String taskId, Integer status);
-
-    List<Job> findByAgentIdOrderByCreatedAtDesc(String agentId);
 
     Page<Job> findByAgentId(String agentId, Pageable pageable);
 
     List<Job> findByStatus(Integer status);
+
+    /**
+     * Running jobs whose task timeout has elapsed. Returns ids only so the scan never loads
+     * MEDIUMTEXT output; TaskServiceImpl sends each candidate through sendLedger.unknown,
+     * which re-checks row state under lock.
+     */
+    @Query(value = "SELECT j.id FROM job j JOIN task t ON t.id = j.task_id "
+            + "WHERE j.status = 1 AND j.started_at IS NOT NULL "
+            + "AND j.started_at < TIMESTAMPADD(SECOND, -COALESCE(t.timeout_seconds, 3600), CURRENT_TIMESTAMP(6))",
+            nativeQuery = true)
+    List<String> findTimedOutJobIds();
 
     /**
      * 原子写 job 终态（status/exitCode/output/finishedAt 一把更新）。
@@ -50,6 +57,16 @@ public interface JobRepository extends JpaRepository<Job, String> {
                               @Param("output") String output,
                               @Param("finishedAt") LocalDateTime finishedAt);
 
+    /** Only authoritative evidence from the persisted sending connection may resolve UNKNOWN. */
+    @Modifying(flushAutomatically = true)
+    @Query("update Job j set j.status = :status, j.exitCode = :exitCode, j.output = :output, " +
+            "j.resultPayload = :resultPayload, " +
+            "j.finishedAt = :finishedAt where j.id = :id and j.status in (1, 6)")
+    int resolveSentJobAtomically(@Param("id") String jobId, @Param("status") int status,
+                                @Param("exitCode") Integer exitCode, @Param("output") String output,
+                                @Param("resultPayload") String resultPayload,
+                                @Param("finishedAt") LocalDateTime finishedAt);
+
     /**
      * 原子追加一行 job 日志。
      * <p>
@@ -66,13 +83,13 @@ public interface JobRepository extends JpaRepository<Job, String> {
      *
      * @param newline            换行符（首行输出为空时不会拼接它）
      * @param maxOutputLength     output 列保留的最大字符数
-     * @return 1 = 已追加；0 = job 不存在
+     * @return 1 = 已追加；0 = job 不存在或已经终态
      */
     @Modifying
     @Query("update Job j set j.output = function('right', " +
             "concat(concat(coalesce(j.output, ''), " +
             "case when j.output is null or j.output = '' then '' else :newline end), :line), " +
-            ":maxOutputLength) where j.id = :id")
+            ":maxOutputLength) where j.id = :id and j.status in (0, 1, 6)")
     int appendOutputAtomically(@Param("id") String jobId,
                                @Param("line") String logLine,
                                @Param("newline") String newline,

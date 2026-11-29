@@ -47,4 +47,13 @@ public class AiInspectReport extends BaseEntity {
 
     @Column(name = "created_by")
     private Long createdBy;
+    @Column(name="pending_task_id",length=64)
+    private String pendingTaskId;
+    @Column(name="execution_task_id",length=64)
+    private String executionTaskId;
+    @Column(name="postprocess_state",length=32)
+    private String postprocessState;
+    @Lob
+    @Column(name="postprocess_config_json",columnDefinition="TEXT")
+    private String postprocessConfigJson;
 }

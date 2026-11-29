@@ -1,78 +1,75 @@
+import { useEffect, useMemo } from 'react';
 import { RouterProvider } from 'react-router-dom';
-import { ConfigProvider, theme } from 'antd';
+import { ConfigProvider } from 'antd';
 import antdZhCN from 'antd/locale/zh_CN';
+import antdZhTW from 'antd/locale/zh_TW';
 import antdEnUS from 'antd/locale/en_US';
+import antdJaJP from 'antd/locale/ja_JP';
+import antdKoKR from 'antd/locale/ko_KR';
+import antdDeDE from 'antd/locale/de_DE';
+import antdFrFR from 'antd/locale/fr_FR';
+import antdEsES from 'antd/locale/es_ES';
+import antdPtBR from 'antd/locale/pt_BR';
+import antdRuRU from 'antd/locale/ru_RU';
+import dayjs from 'dayjs';
+import 'dayjs/locale/zh-cn';
+import 'dayjs/locale/zh-tw';
+import 'dayjs/locale/ja';
+import 'dayjs/locale/ko';
+import 'dayjs/locale/de';
+import 'dayjs/locale/fr';
+import 'dayjs/locale/es';
+import 'dayjs/locale/pt-br';
+import 'dayjs/locale/ru';
 import { useTranslation } from 'react-i18next';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { useTheme } from './contexts/themeContext';
 import ErrorBoundary from './components/ErrorBoundary';
 import router from './router';
+import { themeByMode } from './theme/themeConfig';
+import { normalizeLanguage, type SupportedLanguage } from './i18n/localeResources';
 import './i18n';
 
+const antdLocales = {
+  'zh-CN': antdZhCN,
+  'zh-TW': antdZhTW,
+  'en-US': antdEnUS,
+  'ja-JP': antdJaJP,
+  'ko-KR': antdKoKR,
+  'de-DE': antdDeDE,
+  'fr-FR': antdFrFR,
+  'es-ES': antdEsES,
+  'pt-BR': antdPtBR,
+  'ru-RU': antdRuRU,
+} satisfies Record<SupportedLanguage, unknown>;
+
+const dayjsLocales: Record<SupportedLanguage, string> = {
+  'zh-CN': 'zh-cn',
+  'zh-TW': 'zh-tw',
+  'en-US': 'en',
+  'ja-JP': 'ja',
+  'ko-KR': 'ko',
+  'de-DE': 'de',
+  'fr-FR': 'fr',
+  'es-ES': 'es',
+  'pt-BR': 'pt-br',
+  'ru-RU': 'ru',
+};
+
 const ThemedApp: React.FC = () => {
-  const { isDark } = useTheme();
+  const { isDark, accentColor } = useTheme();
   const { i18n } = useTranslation();
-  const antdLocale = i18n.language === 'en-US' ? antdEnUS : antdZhCN;
+  const language = normalizeLanguage(i18n.language);
+  const antdLocale = antdLocales[language];
+  const themeConfig = useMemo(() => themeByMode(isDark, accentColor), [isDark, accentColor]);
+
+  useEffect(() => {
+    dayjs.locale(dayjsLocales[language]);
+    document.documentElement.lang = language;
+  }, [language]);
 
   return (
-    <ConfigProvider
-      locale={antdLocale}
-      theme={{
-        algorithm: isDark ? theme.darkAlgorithm : theme.defaultAlgorithm,
-        token: {
-          colorPrimary: '#2563eb',
-          fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-          fontSize: 14,
-          borderRadius: 10,
-          controlHeight: 36,
-          wireframe: false,
-          colorBgLayout: isDark ? '#0a0a0b' : '#f5f5f7',
-          colorBgContainer: isDark ? '#141416' : '#ffffff',
-          colorBorder: isDark ? '#2a2a2e' : '#e8e8ec',
-          colorBorderSecondary: isDark ? '#1f1f23' : '#f0f0f3',
-        },
-        components: {
-          Card: {
-            paddingLG: 20,
-            borderRadiusLG: 12,
-          },
-          Table: {
-            borderRadiusLG: 12,
-            headerBg: 'transparent',
-            headerColor: isDark ? '#a1a1aa' : '#71717a',
-            fontSize: 13,
-            cellPaddingBlock: 12,
-            cellPaddingInline: 16,
-          },
-          Button: {
-            borderRadius: 8,
-            controlHeight: 36,
-          },
-          Input: {
-            borderRadius: 8,
-          },
-          Select: {
-            borderRadius: 8,
-          },
-          Modal: {
-            borderRadiusLG: 14,
-          },
-          Drawer: {
-            borderRadiusLG: 14,
-          },
-          Menu: {
-            itemBorderRadius: 8,
-            subMenuItemBorderRadius: 8,
-            itemMarginBlock: 2,
-            itemMarginInline: 4,
-            itemPaddingInline: 12,
-            itemHeight: 40,
-            iconMarginInlineEnd: 10,
-            fontSize: 14,
-          },
-        },
-      }}
-    >
+    <ConfigProvider locale={antdLocale} theme={themeConfig}>
       <ErrorBoundary>
         <RouterProvider router={router} />
       </ErrorBoundary>

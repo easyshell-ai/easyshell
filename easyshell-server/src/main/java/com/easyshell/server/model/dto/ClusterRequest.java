@@ -1,7 +1,11 @@
 package com.easyshell.server.model.dto;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
+
+import java.util.List;
 
 @Data
 public class ClusterRequest {
@@ -10,4 +14,9 @@ public class ClusterRequest {
     private String name;
 
     private String description;
+
+    /** Null preserves existing definitions on update; an empty list removes them all. */
+    @Valid
+    @Size(max = 30, message = "too many custom fields")
+    private List<ClusterCustomFieldRequest> customFields;
 }

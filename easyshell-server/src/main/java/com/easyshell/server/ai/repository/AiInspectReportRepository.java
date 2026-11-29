@@ -10,6 +10,11 @@ import java.util.List;
 
 @Repository
 public interface AiInspectReportRepository extends JpaRepository<AiInspectReport, Long> {
+    java.util.List<AiInspectReport> findByStatusIn(java.util.Set<String> statuses, org.springframework.data.domain.Pageable pageable);
+    java.util.List<AiInspectReport> findByPendingTaskIdIsNotNullAndStatusInAndIdGreaterThanOrderByIdAsc(
+            java.util.Set<String> statuses,Long afterId,org.springframework.data.domain.Pageable pageable);
+    java.util.List<AiInspectReport> findByStatusInAndIdGreaterThanOrderByIdAsc(
+            java.util.Set<String> statuses,Long afterId,org.springframework.data.domain.Pageable pageable);
 
     List<AiInspectReport> findByScheduledTaskIdOrderByCreatedAtDesc(Long scheduledTaskId);
 

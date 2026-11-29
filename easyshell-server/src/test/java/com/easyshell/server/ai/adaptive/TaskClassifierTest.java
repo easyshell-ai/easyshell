@@ -70,6 +70,9 @@ class TaskClassifierTest {
             assertThat(classifier.classify("执行脚本在主机上")).isEqualTo(TaskType.EXECUTE);
             assertThat(classifier.classify("重启nginx服务")).isEqualTo(TaskType.EXECUTE);
             assertThat(classifier.classify("安装docker")).isEqualTo(TaskType.EXECUTE);
+            assertThat(classifier.classify("帮我把升级演示下的两台主机，改成1集群下")).isEqualTo(TaskType.EXECUTE);
+            assertThat(classifier.classify("把主机加入集群")).isEqualTo(TaskType.EXECUTE);
+            assertThat(classifier.classify("查看集群，把这两台主机加进去")).isEqualTo(TaskType.EXECUTE);
         }
 
         @Test
@@ -109,6 +112,7 @@ class TaskClassifierTest {
             assertThat(classifier.classify("run the script")).isEqualTo(TaskType.EXECUTE);
             assertThat(classifier.classify("restart apache")).isEqualTo(TaskType.EXECUTE);
             assertThat(classifier.classify("delete old logs")).isEqualTo(TaskType.EXECUTE);
+            assertThat(classifier.classify("move host a into cluster prod")).isEqualTo(TaskType.EXECUTE);
         }
 
         @Test

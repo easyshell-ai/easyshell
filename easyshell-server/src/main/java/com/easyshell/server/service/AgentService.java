@@ -9,9 +9,12 @@ import java.util.Optional;
 
 public interface AgentService {
 
-    Agent register(AgentRegisterRequest request, String remoteIp);
+    record Registration(Agent agent, long generation) { }
 
-    void heartbeat(AgentHeartbeatRequest request, String remoteIp);
+    Registration register(AgentRegisterRequest request, String remoteIp, RegistrationAuthority authority);
+
+    void heartbeat(AgentHeartbeatRequest request, String remoteIp,
+                   com.easyshell.server.security.AgentCredentialContext credential);
 
     Optional<Agent> findById(String agentId);
 

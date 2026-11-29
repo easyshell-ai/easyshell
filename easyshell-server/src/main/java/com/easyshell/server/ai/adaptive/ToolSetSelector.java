@@ -21,6 +21,20 @@ public class ToolSetSelector {
 
     private final AgenticConfigService configService;
 
+    // Preserve these capabilities across classifications only when trusted wiring registered them.
+    private static final Set<String> WORKFLOW_DRAFT_TOOLS = Set.of(
+            "createWorkflowDraft", "readWorkflow", "validateWorkflowDefinition", "saveWorkflowDraft"
+    );
+
+    // Classification never grants capabilities: retain only server-registered coordination tools.
+    private static final Set<String> COORDINATION_TOOLS = Set.of("delegateTask", "getTaskResult", "askUser");
+
+    // The model's own project notebook. Classification never grants these; it only preserves
+    // callbacks already registered by trusted server wiring.
+    private static final Set<String> PROJECT_KNOWLEDGE_TOOLS = Set.of(
+            "listProjectKnowledge", "saveProjectNote", "saveProjectPlan", "saveProjectTodo", "updateProjectTodo");
+    private static final Set<String> SESSION_TODO_TOOLS = Set.of("readSessionTodos", "writeSessionTodos");
+
     // Universal tools available to all task types (always included)
     private static final Set<String> UNIVERSAL_TOOLS = Set.of(
             "getCurrentTime", "parseTime", "timeDiff",
@@ -30,13 +44,18 @@ public class ToolSetSelector {
             "base64", "urlEncode", "hash"
     );
 
-    // Read-only tool whitelists by task type.
+    // Tool whitelists by task type.
     // Names MUST match the actual @Tool annotated method names in tool classes.
+    // Read-only restriction is enforced by PlanToolPolicy in PLAN mode; BUILD-mode queries
+    // still retain executeScript/createTask so host inspection commands remain available.
     // EXECUTE, TROUBLESHOOT, DEPLOY → null → all tools allowed.
     private static final Map<TaskType, Set<String>> TOOL_WHITELIST = Map.ofEntries(
             Map.entry(TaskType.QUERY, Set.of(
                     "listHosts", "listHostsByStatus", "getHostTags",
                     "listRecentTasks", "getTaskDetail",
+                    "getTaskStatus", "getTaskOutput",
+                    "executeScript", "createTask",
+                    "listSecurityFindings", "getSecurityFinding", "createOrUpdateSecurityFinding",
                     "listScripts", "getScriptDetail",
                     "listClusters", "getClusterDetail",
                     "getDashboardStats", "getHostMetrics",
@@ -46,14 +65,22 @@ public class ToolSetSelector {
             Map.entry(TaskType.MONITOR, Set.of(
                     "listHosts", "listHostsByStatus",
                     "getDashboardStats", "getHostMetrics",
+                    "executeScript", "createTask", "getTaskDetail",
+                    "getTaskStatus", "getTaskOutput",
                     "queryAuditLogs", "listScheduledTasks", "getInspectReports",
                     "triggerScheduledTask"
             )),
             Map.entry(TaskType.GENERAL, Set.of(
-                    "listHosts", "listHostsByStatus",
-                    "listRecentTasks", "listScripts", "listClusters",
+                    "listHosts", "listHostsByStatus", "getHostTags",
+                    "listRecentTasks", "listScripts", "listClusters", "getClusterDetail",
+                    "requestAddClusterMembers", "requestRemoveClusterMember",
+                    "requestCreateCluster", "requestUpdateCluster", "requestDeleteCluster",
+                    "addHost", "requestRemoveHost",
+                    "requestAddHostTag", "requestRemoveHostTag", "requestCreateScript",
                     "getDashboardStats",
                     "executeScript", "createTask", "getTaskDetail",
+                    "getTaskStatus", "getTaskOutput",
+                    "listSecurityFindings", "getSecurityFinding", "createOrUpdateSecurityFinding",
                     "createScript", "detectSoftware",
                     "fetchUrl", "webSearch", "searchKnowledge"
             ))
@@ -77,7 +104,9 @@ public class ToolSetSelector {
         ToolCallback[] filtered = Arrays.stream(allTools)
                 .filter(t -> {
                     String name = t.getToolDefinition().name();
-                    return whitelist.contains(name) || UNIVERSAL_TOOLS.contains(name);
+                    return whitelist.contains(name) || UNIVERSAL_TOOLS.contains(name)
+                            || WORKFLOW_DRAFT_TOOLS.contains(name) || COORDINATION_TOOLS.contains(name)
+                            || PROJECT_KNOWLEDGE_TOOLS.contains(name) || SESSION_TODO_TOOLS.contains(name);
                 })
                 .toArray(ToolCallback[]::new);
 

@@ -6,6 +6,7 @@ import {
   Button,
   Space,
   Tag,
+  Collapse,
   Modal,
   Form,
   Input,
@@ -23,10 +24,12 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
-import { getAiConfig } from '../../api/ai';
+import { formatTime } from '../../utils/format';
+import { getAiReadiness } from '../../api/ai';
 import { getSopList, updateSop, deleteSop, triggerSopExtraction } from '../../api/sop';
 import type { AiSopTemplate, AiSopTemplateRequest } from '../../types';
+import SystemConfig from './config';
+import { requestSettings } from '../../utils/settingsNavigation';
 
 const { Title } = Typography;
 const { TextArea } = Input;
@@ -34,8 +37,9 @@ const { TextArea } = Input;
 const SopManagement: React.FC = () => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const [embeddingConfigured, setEmbeddingConfigured] = useState(true);
+  const [sopReady, setSopReady] = useState(true);
+  const [readinessMissing, setReadinessMissing] = useState<string[]>([]);
   const [data, setData] = useState<AiSopTemplate[]>([]);
   const [loading, setLoading] = useState(false);
   const [total, setTotal] = useState(0);
@@ -63,15 +67,15 @@ const SopManagement: React.FC = () => {
   }, [fetchData]);
   
   useEffect(() => {
-    getAiConfig().then((res) => {
-      if (res.data?.embedding?.apiKey) {
-        setEmbeddingConfigured(res.data.embedding.apiKey.trim() !== "");
-      } else {
-        setEmbeddingConfigured(false);
+    getAiReadiness().then((res) => {
+      if (res.data) {
+        setSopReady(res.data.sopReady);
+        setEmbeddingConfigured(res.data.embeddingReady);
+        setReadinessMissing(res.data.missing || []);
       }
     }).catch(() => {
-      // fallback to true if config fetch fails
-      setEmbeddingConfigured(true);
+      // Keep the page usable if readiness is temporarily unavailable; do not claim ready.
+      setSopReady(false);
     });
   }, []);
 
@@ -205,7 +209,7 @@ const SopManagement: React.FC = () => {
       dataIndex: 'createdAt',
       key: 'createdAt',
       width: 160,
-      render: (text: string) => text ? new Date(text).toLocaleString() : '-',
+      render: (text: string) => text ? formatTime(text) : '-',
     },
     {
       title: t('sop.col.actions'),
@@ -239,7 +243,7 @@ const SopManagement: React.FC = () => {
   return (
     <div>
       <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Title level={4} style={{ margin: 0, color: token.colorText }}>
+        <Title level={4} className="settings-page-title" style={{ margin: 0, color: token.colorText }}>
           {t('sop.title')}
         </Title>
         <Button type="primary" icon={<ThunderboltOutlined />} onClick={handleExtract}>
@@ -247,22 +251,37 @@ const SopManagement: React.FC = () => {
         </Button>
       </div>
 
-      {!embeddingConfigured && (
+      <Collapse
+        size="small"
+        className="settings-config-collapse"
+        style={{ marginBottom: 16 }}
+        items={[{
+          key: 'sop-params',
+          label: t('sop.parameters'),
+          children: <SystemConfig compact keys={['ai.sop.enabled', 'ai.sop.confidence-threshold', 'ai.sop.min-success-count', 'ai.sop.extraction-cron']} />,
+        }]}
+      />
+
+      {(!sopReady || !embeddingConfigured) && (
         <Alert
           type="warning"
           showIcon
           style={{ marginBottom: 16 }}
           message={t('sop.embeddingWarning')}
+          description={readinessMissing.length
+            ? t('sop.readinessMissing', { keys: readinessMissing.join(', ') })
+            : undefined}
           action={
-            <Button size="small" type="link" onClick={() => navigate('/system/ai')}>
+            <Button size="small" type="link" onClick={() => requestSettings('ai')}>
               {t('sop.goToSettings')}
             </Button>
           }
         />
       )}
 
-      <Card style={{ borderRadius: 12 }} styles={{ body: { padding: 0 } }}>
+      <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<AiSopTemplate>
+          className="ops-table"
           columns={columns}
           dataSource={data}
           rowKey="id"

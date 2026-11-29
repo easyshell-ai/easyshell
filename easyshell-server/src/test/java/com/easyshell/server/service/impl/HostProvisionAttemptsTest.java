@@ -1,0 +1,339 @@
+package com.easyshell.server.service.impl;
+
+import com.easyshell.server.model.entity.User;
+import com.easyshell.server.repository.UserRepository;
+import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.provision.HostProvisionAttempts;
+import com.easyshell.server.service.provision.HostProvisionTransport;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.util.ReflectionTestUtils;
+import java.nio.file.Path;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.*;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class HostProvisionAttemptsTest {
+    @TempDir Path temp;
+
+    private final DriverManagerDataSource source = new DriverManagerDataSource("jdbc:h2:mem:provision_" + UUID.randomUUID()
+            + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
+    private final JdbcTemplate jdbc = new JdbcTemplate(source);
+    private final AuditLogService audit = mock(AuditLogService.class);
+    private final LiteUserAccess users = mock(LiteUserAccess.class);
+    private final UserRepository accounts = mock(UserRepository.class);
+    private final ObjectProvider<HostProvisionTransport> transport = mock(ObjectProvider.class);
+
+    private void migrate() {
+        Flyway.configure().dataSource(source).load().migrate();
+        jdbc.update("INSERT INTO host_credential(ip,ssh_port,ssh_username,auth_type,provision_status) VALUES('example.test',22,'root','password','SAVED')");
+        var user = new User(); user.setId(7L); user.setUsername("effective-account"); user.setStatus(1);
+        when(users.requireActive(any(org.springframework.security.core.Authentication.class))).thenReturn(user);
+        // requireActive(null) is intentional in this isolated coordinator test, not an auth bypass in production.
+        when(users.requireActive((org.springframework.security.core.Authentication) isNull())).thenReturn(user);
+        when(accounts.findByIdForUpdate(7L)).thenReturn(Optional.of(user));
+    }
+
+    private HostProvisionAttempts coordinator(String lock) {
+        var coordinator = new HostProvisionAttempts(jdbc, new DataSourceTransactionManager(source), users, accounts, audit, transport);
+        ReflectionTestUtils.setField(coordinator, "ownership", new com.easyshell.server.service.provision.HostProvisionOwner(source));
+        var settings=mock(com.easyshell.server.service.provision.HostProvisionSettings.class);
+        when(settings.freeze()).thenReturn(new com.easyshell.server.service.provision.HostProvisionSettings.Snapshot(
+                "https://example.test","synthetic","unused","unused","","","","test","go1.26.0",new byte[]{1}));
+        ReflectionTestUtils.setField(coordinator, "settings", settings);
+        coordinator.recover();
+        return coordinator;
+    }
+
+    @Test void missingProductionTransportTerminatesWithoutRemoteExecution() throws Exception {
+        migrate();
+        try (var owner = new Closing(coordinator("owner"))) {
+            String id = owner.value.queue(1L);
+            awaitTerminal(id);
+            assertThat(jdbc.queryForObject("SELECT status FROM host_provision_attempt WHERE id=?", String.class, id)).isEqualTo("FAILED");
+            assertThat(jdbc.queryForObject("SELECT summary FROM host_provision_attempt WHERE id=?", String.class, id)).isEqualTo("TRANSPORT_REVIEW_REQUIRED");
+            assertThat(jdbc.queryForObject("SELECT active_attempt_id FROM host_credential WHERE id=1", String.class)).isNull();
+        }
+    }
+
+    @Test void auditRollbackCreatesNoAttemptOrTransportCall() {
+        migrate();
+        doThrow(new IllegalStateException("synthetic audit failure")).when(audit).logSync(any(), any(), eq("HOST_PROVISION_QUEUED"), any(), any(), any(), any(), any());
+        try (var owner = new Closing(coordinator("owner"))) {
+            assertThatThrownBy(() -> owner.value.queue(1L)).isInstanceOf(IllegalStateException.class);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_provision_attempt", Integer.class)).isZero();
+            assertThat(jdbc.queryForObject("SELECT provision_status FROM host_credential WHERE id=1", String.class)).isEqualTo("SAVED");
+            verifyNoInteractions(transport);
+        }
+    }
+
+    @Test void linkedReferenceRollbackNeverStartsTransport() {
+        migrate();
+        jdbc.execute("CREATE TABLE test_link(parent_call_id VARCHAR(64),tool_call_id VARCHAR(128),credential_id BIGINT,provision_attempt_id VARCHAR(36),operation VARCHAR(16),submitted_by BIGINT)");
+        try(var owner=new Closing(coordinator("owner"))) {
+            var transaction=new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(source));
+            assertThatThrownBy(()->transaction.execute(status->owner.value.queueLinked(1L,id->{
+                jdbc.update("INSERT INTO test_link(parent_call_id,tool_call_id,credential_id,provision_attempt_id,operation,submitted_by) VALUES('parent','tool',1,?,'INSTALL',7)",id);
+                throw new IllegalStateException("REFERENCE_COMMIT_FAILED");
+            }))).hasMessage("REFERENCE_COMMIT_FAILED");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_provision_attempt",Integer.class)).isZero();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM test_link",Integer.class)).isZero();
+            verifyNoInteractions(transport);
+        }
+    }
+
+    @Test void linkedAttemptIsVisibleWithReferenceBeforeTransportAndSurvivesRecovery() throws Exception {
+        migrate();
+        jdbc.execute("CREATE TABLE test_link(parent_call_id VARCHAR(64),tool_call_id VARCHAR(128),credential_id BIGINT,provision_attempt_id VARCHAR(36),operation VARCHAR(16),submitted_by BIGINT)");
+        var seen=new CountDownLatch(1);
+        when(transport.getIfAvailable()).thenReturn(context->{
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM test_link r JOIN host_provision_attempt a ON a.id=r.provision_attempt_id WHERE r.parent_call_id='parent' AND r.tool_call_id='tool'",Integer.class)).isEqualTo(1);
+            seen.countDown();
+            return new HostProvisionTransport.Result("INTERRUPTED_UNKNOWN","unknown");
+        });
+        String id;
+        try(var owner=new Closing(coordinator("owner"))) {
+            var transaction=new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(source));
+            id=transaction.execute(status->owner.value.queueLinked(1L,attempt->jdbc.update(
+                    "INSERT INTO test_link(parent_call_id,tool_call_id,credential_id,provision_attempt_id,operation,submitted_by) VALUES('parent','tool',1,?,'INSTALL',7)",attempt)));
+            assertThat(seen.await(5,TimeUnit.SECONDS)).isTrue(); awaitTerminal(id);
+        }
+        reset(transport);
+        try(var recovered=new Closing(coordinator("owner"))) {
+            assertThat(jdbc.queryForObject("SELECT provision_attempt_id FROM test_link WHERE parent_call_id='parent' AND tool_call_id='tool'",String.class)).isEqualTo(id);
+            assertThatThrownBy(()->recovered.value.queue(1L)).hasMessage("TARGET_RECONCILIATION_REQUIRED");
+            verifyNoInteractions(transport);
+        }
+    }
+
+    @Test void fakeTransportSeesCommitAndConcurrentQueueIsRejected() throws Exception {
+        migrate();
+        var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
+        when(transport.getIfAvailable()).thenReturn(context -> {
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_provision_attempt WHERE claim_token IS NOT NULL", Integer.class)).isEqualTo(1);
+            entered.countDown(); release.await(5, TimeUnit.SECONDS);
+            return new HostProvisionTransport.Result("INSTALLED_UNVERIFIED", "secret-must-not-be-stored");
+        });
+        try (var owner = new Closing(coordinator("owner"))) {
+            String id = owner.value.queue(1L);
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(() -> owner.value.queue(1L)).hasMessage("PROVISION_ALREADY_ACTIVE");
+            assertThatThrownBy(() -> owner.value.archive(1L)).hasMessage("PROVISION_ALREADY_ACTIVE");
+            release.countDown(); awaitTerminal(id);
+            assertThat(jdbc.queryForObject("SELECT status FROM host_provision_attempt WHERE id=?", String.class, id)).isEqualTo("INSTALLED_UNVERIFIED");
+            assertThat(jdbc.queryForObject("SELECT stage_log FROM host_provision_attempt WHERE id=?", String.class, id)).doesNotContain("secret");
+            assertThatThrownBy(() -> owner.value.queue(1L)).hasMessage("TARGET_RECONCILIATION_REQUIRED");
+        } finally { release.countDown(); }
+    }
+
+    @Test void startupExcludesSecondOwnerAndNeverRedeliversUnknownAttempt() throws Exception {
+        migrate();
+        var first = coordinator("owner");
+        try {
+            assertThatThrownBy(() -> coordinator("owner")).hasMessageContaining("exclusive single-server");
+            jdbc.update("INSERT INTO host_provision_attempt(id,credential_id,initiated_by,actor_name,status,owner_id,summary,stage_log,created_at,updated_at,deadline_at) VALUES('old',1,7,'historical-account','STARTING','old-owner','STARTING','STARTING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)");
+            jdbc.update("UPDATE host_credential SET active_attempt_id='old',latest_attempt_id='old',provision_status='STARTING' WHERE id=1");
+        } finally { first.close(); }
+        try (var recovered = new Closing(coordinator("owner"))) {
+            assertThat(jdbc.queryForObject("SELECT status FROM host_provision_attempt WHERE id='old'", String.class)).isEqualTo("INTERRUPTED_UNKNOWN");
+            assertThatThrownBy(() -> recovered.value.queue(1L)).hasMessage("TARGET_RECONCILIATION_REQUIRED");
+            verifyNoInteractions(transport);
+            recovered.value.archive(1L);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_provision_attempt", Integer.class)).isEqualTo(1);
+        }
+    }
+
+    @Test void terminalAuditFailureDoesNotUndoOutcomeOrRepeatTransport() throws Exception {
+        migrate();
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        when(transport.getIfAvailable()).thenReturn(context -> {
+            calls.incrementAndGet(); return new HostProvisionTransport.Result("INSTALLED_UNVERIFIED", "ignored");
+        });
+        doThrow(new IllegalStateException("synthetic failure")).when(audit).logSync(any(), any(), eq("HOST_PROVISION_FINISHED"), any(), any(), any(), any(), any());
+        try (var owner = new Closing(coordinator("owner"))) {
+            String id = owner.value.queue(1L); awaitTerminal(id);
+            owner.value.reconcileDeadlinesAndAudit();
+            assertThat(jdbc.queryForObject("SELECT audit_pending FROM host_provision_attempt WHERE id=?", Integer.class, id)).isEqualTo(1);
+            assertThat(jdbc.queryForObject("SELECT status FROM host_provision_attempt WHERE id=?", String.class, id)).isEqualTo("INSTALLED_UNVERIFIED");
+            assertThat(calls.get()).isEqualTo(1);
+            reset(audit); owner.value.reconcileDeadlinesAndAudit();
+            assertThat(jdbc.queryForObject("SELECT audit_pending FROM host_provision_attempt WHERE id=?", Integer.class, id)).isZero();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "INSTALLED_UNVERIFIED, success",
+            "BLOCKED_EXISTING_INSTALLATION, failure",
+            "FRESH_INSTALL_ELIGIBLE, success",
+            "EXISTING_INSTALLATION, success",
+            "RECONCILIATION_INCONCLUSIVE, unknown",
+            "INTERRUPTED_UNKNOWN, unknown"
+    })
+    void longTerminalStatusIsPreservedInAuditDetailAndRetried(String outcome, String result) {
+        migrate();
+        try (var owner = new Closing(coordinator("owner"))) {
+            jdbc.update("INSERT INTO host_provision_attempt(id,credential_id,initiated_by,actor_name,status,owner_id,summary,stage_log,created_at,updated_at,deadline_at,finished_at,audit_pending) VALUES('terminal',1,7,'account',?,'owner','FIXED_SUMMARY','',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,1)", outcome);
+            doThrow(new IllegalStateException("synthetic audit failure")).doNothing().when(audit)
+                    .logSync(eq(7L), eq("account"), eq("HOST_PROVISION_FINISHED"), eq("host_provision_attempt"), eq("terminal"),
+                            eq("status=" + outcome + ", summary=FIXED_SUMMARY"), isNull(), eq(result));
+
+            owner.value.reconcileDeadlinesAndAudit();
+            assertThat(jdbc.queryForObject("SELECT audit_pending FROM host_provision_attempt WHERE id='terminal'", Integer.class)).isEqualTo(1);
+            owner.value.reconcileDeadlinesAndAudit();
+            assertThat(jdbc.queryForObject("SELECT audit_pending FROM host_provision_attempt WHERE id='terminal'", Integer.class)).isZero();
+            assertThat(jdbc.queryForObject("SELECT status FROM host_provision_attempt WHERE id='terminal'", String.class)).isEqualTo(outcome);
+            verify(audit, times(2)).logSync(eq(7L), eq("account"), eq("HOST_PROVISION_FINISHED"), eq("host_provision_attempt"), eq("terminal"),
+                    eq("status=" + outcome + ", summary=FIXED_SUMMARY"), isNull(), eq(result));
+            verifyNoInteractions(transport);
+        }
+    }
+
+    @Test void deadlineUnknownRejectsLateManagedSuccessAndBlocksArchiveUntilActualExit() throws Exception {
+        migrate();
+        var entered=new CountDownLatch(1);var release=new CountDownLatch(1);
+        var fenced=new java.util.concurrent.atomic.AtomicBoolean();
+        when(transport.getIfAvailable()).thenReturn(context->{
+            entered.countDown();
+            boolean done=false;
+            while(!done){try{done=release.await(5,TimeUnit.SECONDS);}catch(InterruptedException ignored){/* emulate slow external completion */}}
+            try{context.managed(new com.easyshell.server.service.provision.AttemptContext.ManagedChange("not-created",1,"PREPARED","INSTALLED",null,null));}
+            catch(Exception rejected){fenced.set(true);}
+            return new HostProvisionTransport.Result("INSTALLED_UNVERIFIED","ignored");
+        });
+        try(var owner=new Closing(coordinator("owner"))){
+            String id=owner.value.queue(1L);assertThat(entered.await(5,TimeUnit.SECONDS)).isTrue();
+            jdbc.update("UPDATE host_provision_attempt SET deadline_at=DATEADD('SECOND',-1,CURRENT_TIMESTAMP) WHERE id=?",id);
+            owner.value.reconcileDeadlinesAndAudit();
+            assertThat(jdbc.queryForObject("SELECT status FROM host_provision_attempt WHERE id=?",String.class,id)).isEqualTo("INTERRUPTED_UNKNOWN");
+            assertThatThrownBy(()->owner.value.archive(1L)).hasMessage("PROVISION_ALREADY_ACTIVE");
+            release.countDown();
+            long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+            while(!fenced.get()&&System.nanoTime()<until)Thread.sleep(10);
+            assertThat(fenced).isTrue();
+            assertThat(jdbc.queryForObject("SELECT status FROM host_provision_attempt WHERE id=?",String.class,id)).isEqualTo("INTERRUPTED_UNKNOWN");
+        }finally{release.countDown();}
+    }
+
+    private void awaitTerminal(String id) throws Exception {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < until) {
+            if (jdbc.queryForObject("SELECT COUNT(*) FROM host_provision_attempt a JOIN host_credential c ON c.id=a.credential_id WHERE a.id=? AND a.finished_at IS NOT NULL AND c.active_attempt_id IS NULL", Integer.class, id) == 1) return;
+            Thread.sleep(10);
+        }
+        fail("Attempt did not reach terminal state");
+    }
+    private void managedFixture(){
+        jdbc.update("INSERT INTO host_managed_install(id,credential_id,attempt_id,install_nonce,target_revision,agent_id,arch,host_key_sha256,binary_sha256,config_sha256,unit_sha256,unit_path,inventory_json,lifecycle,created_at,updated_at) VALUES('managed',1,'previous',?,1,'synthetic-agent','amd64',?,?,? ,?,'/etc/systemd/system/easyshell-agent.service','[]','INSTALLED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)","a".repeat(64),"b".repeat(64),"c".repeat(64),"d".repeat(64),"e".repeat(64));
+    }
+    @Test void concurrentConfirmationIndependentTransactionsConsumeExactlyOnce()throws Exception{
+        migrate();managedFixture();
+        var entered=new CountDownLatch(1);var release=new CountDownLatch(1);
+        var calls=new java.util.concurrent.atomic.AtomicInteger();
+        when(transport.getIfAvailable()).thenReturn(context->{calls.incrementAndGet();entered.countDown();release.await(5,TimeUnit.SECONDS);return new HostProvisionTransport.Result("FAILED","ignored");});
+        try(var owner=new Closing(coordinator("owner"))){
+            var confirmation=owner.value.prepareConfirmation(1L,"UNINSTALL");
+            var pool=Executors.newFixedThreadPool(2);var start=new CountDownLatch(1);
+            try{
+                java.util.concurrent.Callable<Boolean> consume=()->{start.await();try{owner.value.consumeConfirmation(1L,confirmation.id());return true;}catch(com.easyshell.server.common.exception.BusinessException rejected){return false;}};
+                var a=pool.submit(consume);var b=pool.submit(consume);start.countDown();
+                assertThat(java.util.List.of(a.get(5,TimeUnit.SECONDS),b.get(5,TimeUnit.SECONDS))).containsExactlyInAnyOrder(true,false);
+                assertThat(entered.await(5,TimeUnit.SECONDS)).isTrue();
+                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_provision_attempt",Integer.class)).isEqualTo(1);
+                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_provision_confirmation WHERE consumed_at IS NOT NULL",Integer.class)).isEqualTo(1);
+                assertThat(calls.get()).isEqualTo(1);
+                verify(audit,times(1)).logSync(any(),any(),eq("HOST_PROVISION_QUEUED"),any(),any(),any(),any(),any());
+            }finally{release.countDown();pool.shutdownNow();}
+        }finally{release.countDown();}
+    }
+
+    @Test void zeroRowTerminalCasRollsBackLifecyclePromotion()throws Exception{
+        migrate();managedFixture();
+        try(var owner=new Closing(coordinator("owner"))){
+            jdbc.update("INSERT INTO host_provision_attempt(id,credential_id,initiated_by,actor_name,status,claim_token,owner_id,summary,stage_log,created_at,updated_at,deadline_at) VALUES('cas',1,7,'account','VERIFYING','claim','owner','VERIFYING','VERIFYING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,DATEADD('MINUTE',5,CURRENT_TIMESTAMP))");
+            @SuppressWarnings("unchecked") var pending=(java.util.Map<String,com.easyshell.server.service.provision.AttemptContext.ManagedChange>)ReflectionTestUtils.getField(owner.value,"pendingManagedSuccess");
+            pending.put("cas",new com.easyshell.server.service.provision.AttemptContext.ManagedChange("managed",1,"INSTALLED","INSTALLED","f".repeat(64),null));
+            assertThatThrownBy(()->ReflectionTestUtils.invokeMethod(owner.value,"finish","cas","WRONG_STAGE","claim","INSTALLED_UNVERIFIED","INSTALLED_UNVERIFIED")).hasMessage("TERMINAL_ATTEMPT_CAS_FAILED");
+            assertThat(jdbc.queryForObject("SELECT revision FROM host_managed_install WHERE id='managed'",Long.class)).isEqualTo(1L);
+            assertThat(jdbc.queryForObject("SELECT binary_sha256 FROM host_managed_install WHERE id='managed'",String.class)).isEqualTo("c".repeat(64));
+            assertThat(jdbc.queryForObject("SELECT finished_at FROM host_provision_attempt WHERE id='cas'",java.sql.Timestamp.class)).isNull();
+        }
+    }
+    @Test void terminalWriteFaultRollsBackPromotionThenSuccessfulRetryCommitsBoth()throws Exception{
+        migrate();managedFixture();
+        try(var owner=new Closing(coordinator("owner"))){
+            jdbc.update("INSERT INTO host_provision_attempt(id,credential_id,initiated_by,actor_name,status,claim_token,owner_id,summary,stage_log,created_at,updated_at,deadline_at) VALUES('fault',1,7,'account','VERIFYING','claim','owner','VERIFYING','VERIFYING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,DATEADD('MINUTE',5,CURRENT_TIMESTAMP))");
+            @SuppressWarnings("unchecked") var pending=(java.util.Map<String,com.easyshell.server.service.provision.AttemptContext.ManagedChange>)ReflectionTestUtils.getField(owner.value,"pendingManagedSuccess");
+            pending.put("fault",new com.easyshell.server.service.provision.AttemptContext.ManagedChange("managed",1,"INSTALLED","INSTALLED","f".repeat(64),null));
+            var failing=spy(jdbc);
+            doThrow(new org.springframework.dao.DataIntegrityViolationException("synthetic terminal write fault")).when(failing).update(startsWith("UPDATE host_provision_attempt SET status=?,summary=?,stage_log=CONCAT"),any(Object[].class));
+            ReflectionTestUtils.setField(owner.value,"jdbc",failing);
+            assertThatThrownBy(()->ReflectionTestUtils.invokeMethod(owner.value,"finish","fault","VERIFYING","claim","INSTALLED_UNVERIFIED","INSTALLED_UNVERIFIED")).hasMessage("synthetic terminal write fault");
+            assertThat(jdbc.queryForObject("SELECT revision FROM host_managed_install WHERE id='managed'",Long.class)).isEqualTo(1L);
+            assertThat(jdbc.queryForObject("SELECT finished_at FROM host_provision_attempt WHERE id='fault'",java.sql.Timestamp.class)).isNull();
+            ReflectionTestUtils.setField(owner.value,"jdbc",jdbc);
+            ReflectionTestUtils.invokeMethod(owner.value,"finish","fault","VERIFYING","claim","INSTALLED_UNVERIFIED","INSTALLED_UNVERIFIED");
+            assertThat(jdbc.queryForObject("SELECT revision FROM host_managed_install WHERE id='managed'",Long.class)).isEqualTo(2L);
+            assertThat(jdbc.queryForObject("SELECT status FROM host_provision_attempt WHERE id='fault'",String.class)).isEqualTo("INSTALLED_UNVERIFIED");
+        }
+    }
+    @Test void confirmationExpiryRevisionActorReplayAndAuditRollback()throws Exception{
+        migrate();managedFixture();
+        try(var owner=new Closing(coordinator("owner"))){
+            var expired=owner.value.prepareConfirmation(1L,"UNINSTALL");
+            jdbc.update("UPDATE host_provision_confirmation SET expires_at=DATEADD('SECOND',-1,CURRENT_TIMESTAMP) WHERE id=?",expired.id());
+            assertThatThrownBy(()->owner.value.consumeConfirmation(1L,expired.id())).hasMessage("CONFIRMATION_INVALID_OR_EXPIRED");
+            var changed=owner.value.prepareConfirmation(1L,"UNINSTALL");
+            jdbc.update("UPDATE host_managed_install SET revision=revision+1 WHERE id='managed'");
+            assertThatThrownBy(()->owner.value.consumeConfirmation(1L,changed.id())).hasMessage("CONFIRMATION_TARGET_CHANGED");
+            var wrongActor=owner.value.prepareConfirmation(1L,"UNINSTALL");
+            jdbc.update("UPDATE host_provision_confirmation SET actor_id=8 WHERE id=?",wrongActor.id());
+            assertThatThrownBy(()->owner.value.consumeConfirmation(1L,wrongActor.id())).hasMessage("CONFIRMATION_INVALID_OR_EXPIRED");
+            var target=owner.value.prepareConfirmation(1L,"UNINSTALL");
+            jdbc.update("UPDATE host_credential SET target_revision=2 WHERE id=1");
+            assertThatThrownBy(()->owner.value.consumeConfirmation(1L,target.id())).hasMessage("CONFIRMATION_TARGET_CHANGED");
+            jdbc.update("UPDATE host_credential SET target_revision=1 WHERE id=1");
+            var rollback=owner.value.prepareConfirmation(1L,"UNINSTALL");
+            doThrow(new IllegalStateException("audit failure")).when(audit).logSync(any(),any(),eq("HOST_PROVISION_QUEUED"),any(),any(),any(),any(),any());
+            assertThatThrownBy(()->owner.value.consumeConfirmation(1L,rollback.id())).hasMessage("audit failure");
+            assertThat(jdbc.queryForObject("SELECT consumed_at FROM host_provision_confirmation WHERE id=?",java.sql.Timestamp.class,rollback.id())).isNull();
+            reset(audit);
+            String id=owner.value.consumeConfirmation(1L,rollback.id());awaitTerminal(id);
+            assertThatThrownBy(()->owner.value.consumeConfirmation(1L,rollback.id())).isInstanceOf(com.easyshell.server.common.exception.BusinessException.class);
+        }
+    }
+
+    @Test void managedPromotionRemainsIneligibleUntilAtomicTerminalCommit()throws Exception{
+        migrate();
+        var observed=new CountDownLatch(1);var release=new CountDownLatch(1);
+        when(transport.getIfAvailable()).thenReturn(context->{
+            var p=new java.util.HashMap<String,Object>();
+            p.put("nonce","a".repeat(64));p.put("agent","synthetic");p.put("arch","amd64");p.put("key","b".repeat(64));p.put("binary","c".repeat(64));p.put("config","d".repeat(64));p.put("unit","e".repeat(64));p.put("unitPath","/synthetic");p.put("inventory","[]");
+            context.managed(new com.easyshell.server.service.provision.AttemptContext.ManagedChange("new-install",0,null,"PREPARED",null,p));
+            context.managed(new com.easyshell.server.service.provision.AttemptContext.ManagedChange("new-install",1,"PREPARED","INSTALLED",null,null));
+            observed.countDown();release.await(5,TimeUnit.SECONDS);
+            return new HostProvisionTransport.Result("INSTALLED_UNVERIFIED","ignored");
+        });
+        try(var owner=new Closing(coordinator("owner"))){
+            String id=owner.value.queue(1L);assertThat(observed.await(5,TimeUnit.SECONDS)).isTrue();
+            assertThat(jdbc.queryForObject("SELECT lifecycle FROM host_managed_install WHERE id='new-install'",String.class)).isEqualTo("PREPARED");
+            jdbc.update("UPDATE host_provision_attempt SET deadline_at=DATEADD('SECOND',-1,CURRENT_TIMESTAMP) WHERE id=?",id);
+            owner.value.reconcileDeadlinesAndAudit();release.countDown();awaitTerminal(id);
+            assertThat(jdbc.queryForObject("SELECT lifecycle FROM host_managed_install WHERE id='new-install'",String.class)).isEqualTo("UNKNOWN");
+        }finally{release.countDown();}
+    }
+    private record Closing(HostProvisionAttempts value) implements AutoCloseable {
+        @Override public void close() { value.close(); }
+    }
+}

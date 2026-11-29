@@ -1,0 +1,145 @@
+package com.easyshell.server.ai.orchestrator;
+
+import com.easyshell.server.ai.service.AiChatQuestionService;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.tool.ToolCallback;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * One place for executing a model turn's tool calls: repeated-call guard, success/failure
+ * accounting and response shaping. Event names and persistence stay with the host loop.
+ */
+final class ToolDispatchLoop {
+
+    record Suspension(String waitKind, String waitRef, AssistantMessage.ToolCall pendingCall,
+                      String invocationId, List<AssistantMessage.ToolCall> remainingCalls) {
+        Suspension(String waitKind, String waitRef, AssistantMessage.ToolCall pendingCall,
+                   List<AssistantMessage.ToolCall> remainingCalls) {
+            this(waitKind, waitRef, pendingCall, pendingCall == null ? null : pendingCall.id(), remainingCalls);
+        }
+    }
+
+    record Batch(List<ToolResponseMessage.ToolResponse> responses, int iterationErrors, boolean stopped,
+                 Suspension suspension) {
+        Batch(List<ToolResponseMessage.ToolResponse> responses, int iterationErrors, boolean stopped) {
+            this(responses, iterationErrors, stopped, null);
+        }
+    }
+
+    interface Host {
+        boolean cancelled();
+        String newInvocationId();
+        void beforeCall(AssistantMessage.ToolCall call, String invocationId);
+        String execute(ToolCallback callback, String arguments, String invocationId) throws Exception;
+        void afterSuccess(AssistantMessage.ToolCall call, ToolCallback callback, String invocationId,
+                          String result, long elapsed);
+        void afterFailure(AssistantMessage.ToolCall call, String invocationId, String error, long elapsed);
+        void onUnknown(AssistantMessage.ToolCall call, String invocationId, String error);
+        void onRepeatedStop(AssistantMessage.ToolCall call, String invocationId, String message);
+        void onSuspended(AssistantMessage.ToolCall call, String invocationId, String waitKind, String waitRef);
+        String unknownResponse(String toolName);
+        String failureResponse(Exception failure);
+    }
+
+    private final RepeatedToolCallGuard repeatedCalls;
+    private final AiChatQuestionService questions;
+    private final com.easyshell.server.ai.service.AiChatContinuationService continuations;
+
+    ToolDispatchLoop(RepeatedToolCallGuard repeatedCalls, AiChatQuestionService questions) {
+        this(repeatedCalls, questions, null);
+    }
+
+    ToolDispatchLoop(RepeatedToolCallGuard repeatedCalls, AiChatQuestionService questions,
+                     com.easyshell.server.ai.service.AiChatContinuationService continuations) {
+        this.repeatedCalls = repeatedCalls;
+        this.questions = questions;
+        this.continuations = continuations;
+    }
+
+    Batch dispatch(List<AssistantMessage.ToolCall> toolCalls, Map<String, ToolCallback> toolMap,
+                   AiToolContext context, Host host) {
+        return dispatch(toolCalls, toolMap, context, host, false);
+    }
+
+    Batch dispatch(List<AssistantMessage.ToolCall> toolCalls, Map<String, ToolCallback> toolMap,
+                   AiToolContext context, Host host, boolean allowSuspension) {
+        List<ToolResponseMessage.ToolResponse> responses = new ArrayList<>();
+        int errors = 0;
+        for (int index = 0; index < toolCalls.size(); index++) {
+            AssistantMessage.ToolCall call = toolCalls.get(index);
+            if (host.cancelled()) break;
+            ToolCallback callback = toolMap.get(call.name());
+            String invocationId = host.newInvocationId();
+            if (callback == null) {
+                String error = host.unknownResponse(call.name());
+                host.onUnknown(call, invocationId, error);
+                responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(), error));
+                errors++;
+                continue;
+            }
+            host.beforeCall(call, invocationId);
+            RepeatedToolCallGuard.Decision repeated = context == null
+                    ? new RepeatedToolCallGuard.Decision(false, null)
+                    : repeatedCalls.check(call.name(), call.arguments(), context, questions, allowSuspension);
+            if (repeated.suspended()) {
+                host.onSuspended(call, invocationId, repeated.waitKind(), repeated.waitRef());
+                return new Batch(responses, errors, false,
+                        new Suspension(repeated.waitKind(), repeated.waitRef(), call, invocationId,
+                                List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
+            }
+            if (repeated.stop()) {
+                host.onRepeatedStop(call, invocationId, repeated.message());
+                responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(), repeated.message()));
+                return new Batch(responses, errors, true);
+            }
+            long started = System.currentTimeMillis();
+            try {
+                String result = host.execute(callback, call.arguments(), invocationId);
+                if (host.cancelled()) break;
+                String pendingId = allowSuspension && questions != null
+                        ? questions.waitingQuestionId(context, call.name(), result) : null;
+                if (pendingId != null) {
+                    host.onSuspended(call, invocationId, "QUESTION", pendingId);
+                    return new Batch(responses, errors, false,
+                            new Suspension("QUESTION", pendingId, call, invocationId,
+                                    List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
+                }
+                String pendingTaskId = allowSuspension && continuations != null
+                        ? continuations.waitingDispatchId(context, call.name(), result) : null;
+                if (pendingTaskId != null) {
+                    host.onSuspended(call, invocationId, "RISK_CONFIRMATION", pendingTaskId);
+                    return new Batch(responses, errors, false,
+                            new Suspension("RISK_CONFIRMATION", pendingTaskId, call, invocationId,
+                                    List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
+                }
+                host.afterSuccess(call, callback, invocationId, result,
+                        System.currentTimeMillis() - started);
+                responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(),
+                        result == null ? "" : result));
+                errors = 0;
+            } catch (DelegationWaitException wait) {
+                if (host.cancelled()) break;
+                if (allowSuspension) {
+                    String waitRef = "child:" + wait.childContinuationId();
+                    host.onSuspended(call, invocationId, "QUESTION", waitRef);
+                    return new Batch(responses, errors, false,
+                            new Suspension("QUESTION", waitRef, call, invocationId,
+                                    List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
+                }
+                throw wait;
+            } catch (Exception failure) {
+                if (host.cancelled()) break;
+                String error = host.failureResponse(failure);
+                host.afterFailure(call, invocationId, error, System.currentTimeMillis() - started);
+                responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(), error));
+                errors++;
+            }
+        }
+        return new Batch(responses, errors, false);
+    }
+}

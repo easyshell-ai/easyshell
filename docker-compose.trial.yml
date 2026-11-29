@@ -1,0 +1,114 @@
+# Standalone trial stack. Always supply a new project name and an explicit env file.
+services:
+  easyshell-secrets:
+    image: ${EASYSHELL_TRIAL_SERVER_IMAGE:?Set EASYSHELL_TRIAL_SERVER_IMAGE}
+    pull_policy: never
+    entrypoint: ["/opt/easyshell/scripts/init-secrets.sh"]
+    environment:
+      EASYSHELL_SECRETS_DIR: /secrets
+      MYSQL_PASSWORD: ""
+      JWT_SECRET: ""
+      ENCRYPTION_KEY: ""
+      AGENT_REGISTER_SECRET: ""
+      EASYSHELL_SETUP_TOKEN: ""
+      EASYSHELL_DISPATCH_HMAC_KEY: ""
+    volumes:
+      - trial_secrets:/secrets
+    networks: [trial]
+    restart: "no"
+
+  easyshell-mysql:
+    image: mysql:8.4.13@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
+    pull_policy: never
+    environment:
+      MYSQL_ROOT_PASSWORD_FILE: /secrets/db_password
+      MYSQL_DATABASE: easyshell_trial
+    volumes:
+      - trial_secrets:/secrets:ro
+      - trial_mysql84:/var/lib/mysql
+      - ./scripts/mysql84-entrypoint.sh:/usr/local/bin/mysql84-entrypoint.sh:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/mysql84-entrypoint.sh"]
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    depends_on:
+      easyshell-secrets:
+        condition: service_completed_successfully
+    networks: [trial]
+    restart: "no"
+
+  easyshell-redis:
+    image: redis:7-alpine
+    pull_policy: never
+    volumes:
+      - trial_redis:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [trial]
+    restart: "no"
+
+  easyshell-server:
+    image: ${EASYSHELL_TRIAL_SERVER_IMAGE:?Set EASYSHELL_TRIAL_SERVER_IMAGE}
+    pull_policy: never
+    environment:
+      # Optional built-in risk corpus override. Comma-separated command lists.
+      # Example: RISK_BUILTIN_HIGH_COMMANDS="reboot,shutdown,mkfs"
+      RISK_BUILTIN_BANNED_COMMANDS: ${RISK_BUILTIN_BANNED_COMMANDS:-}
+      RISK_BUILTIN_HIGH_COMMANDS: ${RISK_BUILTIN_HIGH_COMMANDS:-}
+      RISK_BUILTIN_LOW_COMMANDS: ${RISK_BUILTIN_LOW_COMMANDS:-}
+      RISK_BUILTIN_LOW_COMPOUND_COMMANDS: ${RISK_BUILTIN_LOW_COMPOUND_COMMANDS:-}
+      MYSQL_HOST: easyshell-mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: easyshell_trial
+      MYSQL_USER: root
+      MYSQL_PASSWORD: ""
+      JWT_SECRET: ""
+      ENCRYPTION_KEY: ""
+      AGENT_REGISTER_SECRET: ""
+      EASYSHELL_SETUP_TOKEN: ""
+      EASYSHELL_DISPATCH_HMAC_KEY: ""
+      EASYSHELL_SECRETS_FILE: /secrets/server.env
+      REDIS_HOST: easyshell-redis
+      REDIS_PORT: "6379"
+      PROVISION_SERVER_URL: ${PROVISION_SERVER_URL:-}
+      JAVA_OPTS: -Xms256m -Xmx512m
+      EASYSHELL_WORKFLOW_ENGINE_AUTOMATIC_RECOVERY_ENABLED: "false"
+    volumes:
+      - trial_secrets:/secrets:ro
+    depends_on:
+      easyshell-secrets:
+        condition: service_completed_successfully
+      easyshell-mysql:
+        condition: service_healthy
+      easyshell-redis:
+        condition: service_healthy
+    networks: [trial]
+    restart: "no"
+
+  easyshell-web:
+    image: ${EASYSHELL_TRIAL_WEB_IMAGE:?Set EASYSHELL_TRIAL_WEB_IMAGE}
+    pull_policy: never
+    ports:
+      - "127.0.0.1:${EASYSHELL_TRIAL_WEB_PORT:?Set EASYSHELL_TRIAL_WEB_PORT}:80"
+    depends_on:
+      easyshell-server:
+        condition: service_healthy
+    networks: [trial]
+    restart: "no"
+
+networks:
+  trial:
+    internal: true
+
+volumes:
+  trial_secrets:
+  trial_mysql84:
+  trial_redis:

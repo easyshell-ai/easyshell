@@ -1,6 +1,9 @@
+import type { WorkflowDraftResultEnvelope } from '../pages/ai/chat/workflowToolResult';
+
 export interface ApiResponse<T> {
   code: number;
   message: string;
+  errorCode?: string | null;
   data: T;
 }
 
@@ -26,22 +29,28 @@ export interface UserVO {
   id: number;
   username: string;
   email: string;
+  /** Legacy compatibility output; the lite edition always returns "user". */
   role: string;
   status: number;
   lastLoginAt: string;
   createdAt: string;
 }
 
+/** Minimal active-account entry exposed to ordinary features such as scheduled tasks. */
+export interface UserDirectoryVO {
+  id: number;
+  username: string;
+  status: number;
+}
+
 export interface UserCreateRequest {
   username: string;
   password: string;
   email?: string;
-  role: string;
 }
 
 export interface UserUpdateRequest {
   email?: string;
-  role?: string;
   status?: number;
 }
 
@@ -65,6 +74,92 @@ export interface SystemConfigRequest {
   configGroup?: string;
 }
 
+export interface AgentRuntimeInfo {
+  agentVersion?: string | null;
+  buildCommit?: string | null;
+  buildTime?: string | null;
+  goVersion?: string | null;
+  protocolVersion?: number | null;
+  authMode?: 'legacy' | 'bound' | null;
+  serverUrl?: string | null;
+  identityServerUrl?: string | null;
+  heartbeatInterval?: number | null;
+  metricsInterval?: number | null;
+  logLevel?: string | null;
+  fileRoot?: string | null;
+  fileReadOnly?: boolean | null;
+  fileMaxSizeMb?: number | null;
+  fileMaxListEntries?: number | null;
+  allowSystemRoot?: boolean | null;
+  configHash?: string | null;
+  configAppliedAt?: string | null;
+  uptimeSeconds?: number | null;
+  capabilities?: string[] | null;
+}
+
+export type AgentAuthMode = 'legacy' | 'bound';
+export type AgentBootstrapOperation = 'INSTALL' | 'REINSTALL' | 'SWITCH_MODE' | 'REBIND' | 'MIGRATE_URL';
+export type AgentBootstrapStatus = 'WAITING' | 'CONSUMED' | 'COMPLETED' | 'EXPIRED' | 'CANCELLED' | 'FAILED';
+export type HostActionType = 'RESTART_AGENT' | 'REBOOT_HOST' | 'SHUTDOWN_HOST';
+export type HostActionStatus = 'QUEUED' | 'SENT' | 'ACCEPTED' | 'COMPLETED' | 'UNKNOWN' | 'FAILED';
+
+/** One-time install/reinstall/switch/rebind/migration session returned by the lifecycle API. */
+export interface HostBootstrapSession {
+  id: string;
+  agentId: string;
+  mode: AgentAuthMode;
+  operation: AgentBootstrapOperation;
+  fromMode?: AgentAuthMode | null;
+  status: AgentBootstrapStatus;
+  command?: string | null;
+  expiresAt: string;
+  serverUrl?: string | null;
+  hostname?: string | null;
+  generation?: number | null;
+  warnings?: string[] | null;
+  createdAt?: string | null;
+  consumedAt?: string | null;
+  completedAt?: string | null;
+  error?: string | null;
+  /** True when the control plane executed the managed SSH command itself. */
+  autoExecuted?: boolean;
+  executionStatus?: string | null;
+}
+
+/** A host power or Agent restart request; status is authoritative and UNKNOWN is never retried. */
+export interface HostAction {
+  id: string;
+  agentId: string;
+  generation?: number | null;
+  action: HostActionType;
+  status: HostActionStatus;
+  requestedBy?: number | null;
+  reason?: string | null;
+  createdAt: string;
+  sentAt?: string | null;
+  completedAt?: string | null;
+  error?: string | null;
+}
+
+export interface AgentConfigValues {
+  heartbeatInterval?: number | null;
+  logLevel?: string | null;
+  [key: string]: unknown;
+}
+
+/** Desired versus applied Agent configuration; pending means the Agent has not reported the desired hash. */
+export interface AgentConfigState {
+  desired: AgentConfigValues;
+  applied?: AgentConfigValues | null;
+  desiredHash?: string | null;
+  appliedHash?: string | null;
+  pending: boolean;
+  editable: string[];
+  restartRequired?: boolean;
+  appliedAt?: string | null;
+  updatedAt?: string | null;
+}
+
 export interface Agent {
   id: string;
   hostname: string;
@@ -78,12 +173,18 @@ export interface Agent {
   agentVersion: string;
   status: number;
   lastHeartbeat: string;
+  lastHeartbeatAgeSeconds?: number | null;
+  heartbeatObservedAt?: number;
   cpuUsage: number;
   memUsage: number;
   diskUsage: number;
   registeredAt: string;
   createdAt: string;
   updatedAt: string;
+  authMode?: 'legacy' | 'bound' | null;
+  generation?: number | null;
+  lifecyclePending?: boolean | null;
+  runtime?: AgentRuntimeInfo | null;
 }
 
 export interface Script {
@@ -105,7 +206,6 @@ export interface ScriptRequest {
   description: string;
   content: string;
   scriptType: string;
-  isPublic: boolean;
 }
 
 export interface Task {
@@ -113,6 +213,7 @@ export interface Task {
   name: string;
   scriptId: number;
   scriptContent: string;
+  scriptPreview?: string;
   scriptType: string;
   timeoutSeconds: number;
   status: number;
@@ -152,6 +253,17 @@ export interface Job {
 }
 
 export interface TaskDetail {
+  confirmation?: {
+    id: string;
+    status: string;
+    dispatchedTaskId: string | null;
+    expiresAt: string;
+    confirmable: boolean;
+    submittedBy?: number | null;
+    targets?: { agentId: string; generation: number }[] | null;
+    scriptPreview?: string | null;
+    timeoutSeconds?: number | null;
+  } | null;
   task: Task;
   jobs: Job[];
 }
@@ -170,17 +282,19 @@ export interface DashboardStats {
   totalAgents: number;
   onlineAgents: number;
   offlineAgents: number;
-  totalScripts: number;
-  totalTasks: number;
+  scriptsAvailable: boolean;
+  totalScripts: number | null;
+  tasksAvailable: boolean;
+  totalTasks: number | null;
   avgCpuUsage: number;
   avgMemUsage: number;
   avgDiskUsage: number;
-  recentTasks: Task[];
+  recentTasks: Task[] | null;
   onlineAgentDetails: AgentBriefVO[];
   unstableAgents: number;
-  todayTasks: number;
-  todaySuccessTasks: number;
-  todayFailedTasks: number;
+  todayTasks: number | null;
+  todaySuccessTasks: number | null;
+  todayFailedTasks: number | null;
   taskSuccessRate: number | null;
   highCpuAgents: number;
   highMemAgents: number;
@@ -196,13 +310,42 @@ export interface MetricSnapshot {
   recordedAt: string;
 }
 
+export type ClusterCustomFieldType = 'text' | 'single_select' | 'multi_select';
+
+export interface ClusterCustomField {
+  id: number;
+  label: string;
+  type: ClusterCustomFieldType;
+  options: string[];
+  required: boolean;
+  sortOrder: number;
+}
+
+export interface ClusterCustomFieldRequest {
+  id?: number;
+  label: string;
+  type: ClusterCustomFieldType;
+  options?: string[];
+  required?: boolean;
+  sortOrder?: number;
+}
+
+export type ClusterFieldValue = string | string[] | null;
+
 export interface ClusterVO {
   id: number;
   name: string;
   description: string;
   agentCount: number;
+  /** Visible members currently online; omitted by older servers. */
+  onlineAgentCount?: number | null;
+  /** Averages over visible members with a reported value; omitted by older servers. */
+  avgCpuUsage?: number | null;
+  avgMemUsage?: number | null;
+  avgDiskUsage?: number | null;
   createdBy: number;
   createdAt: string;
+  customFields?: ClusterCustomField[];
 }
 
 export interface ClusterDetailVO {
@@ -210,12 +353,16 @@ export interface ClusterDetailVO {
   name: string;
   description: string;
   createdBy: number;
+  createdAt?: string;
   agents: Agent[];
+  customFields?: ClusterCustomField[];
+  memberFieldValues?: Record<string, Record<string, ClusterFieldValue>>;
 }
 
 export interface ClusterRequest {
   name: string;
   description?: string;
+  customFields?: ClusterCustomFieldRequest[];
 }
 
 export interface TagVO {
@@ -243,6 +390,21 @@ export interface AuditLog {
   createdAt: string;
 }
 
+export interface AuditLogStatsBucket {
+  key: string;
+  count: number;
+}
+
+export interface AuditLogStats {
+  total: number;
+  success: number;
+  failed: number;
+  today: number;
+  uniqueUsers: number;
+  topActions: AuditLogStatsBucket[];
+  topResources: AuditLogStatsBucket[];
+}
+
 export interface HostProvisionRequest {
   ip: string;
   sshPort: number;
@@ -251,6 +413,7 @@ export interface HostProvisionRequest {
   authType?: 'password' | 'key';
   sshPrivateKey?: string;
   hostName?: string;
+  authMode?: 'legacy' | 'bound';
   deployNow?: boolean;
 }
 
@@ -268,6 +431,15 @@ export interface HostCredentialVO {
   createdAt: string;
   updatedAt: string;
   // Agent-merged fields (from unified list)
+  latestAttemptId?: string | null;
+  attemptSummary?: string | null;
+  archived?: boolean;
+  queueErrorCode?: string | null;
+  targetRevision?: number | null;
+  eligibleRevision?: number | null;
+  inspectedAt?: string | null;
+  /** SHA-256 hex of the pinned SSH host key; null until first connection or after reset. */
+  hostKeySha256?: string | null;
   hostname: string | null;
   os: string | null;
   arch: string | null;
@@ -282,9 +454,72 @@ export interface HostCredentialVO {
   memUsage: number | null;
   diskUsage: number | null;
   registeredAt: string | null;
+  authMode?: 'legacy' | 'bound' | null;
+  generation?: number | null;
+  lifecyclePending?: boolean | null;
+  runtime?: AgentRuntimeInfo | null;
 }
 
 export type HostInfo = Agent;
+
+export interface HostImportResult {
+  saved: HostCredentialVO[];
+  errors: { row: number; code: string }[];
+}
+export interface HostDeployResult {
+  credentialId: number;
+  accepted: boolean;
+  attemptId: string | null;
+  code: string | null;
+  target: HostCredentialVO;
+}
+export interface HostProvisionAttemptVO {
+  id: string;
+  credentialId: number;
+  initiatedBy: number;
+  actorName: string;
+  operation: string;
+  targetRevision: number;
+  status: string;
+  summary: string | null;
+  createdAt: string;
+  updatedAt: string;
+  deadlineAt: string;
+  finishedAt: string | null;
+  auditPending: boolean;
+  stages: { at: string; code: string }[];
+}
+/** Mirrors HostProvisionAttempts.Confirmation; contains no additional preview/effect fields. */
+export interface HostManagedConfirmation {
+  id: string;
+  operation: string;
+  installId: string;
+  installRevision: number;
+  targetRevision: number;
+  artifactSha256: string;
+  expiresAt: string;
+}
+export interface SettingDefinitionVO {
+  key: string;
+  type: string;
+  minimum: number | null;
+  maximum: number | null;
+  allowedValues: string[];
+  consumer: string;
+  applicationTiming: string;
+  supportStatus: string;
+  writeSurfaces: string[];
+  secret: boolean;
+  applicability: { modelKey: string; excludedModels: string[]; excludedModelPrefixes: string[]; whenExcluded: string } | null;
+  ownerPage?: string;
+  section?: string;
+  visibility?: 'normal' | 'advanced' | 'diagnostic';
+  scope?: string;
+  labelKey?: string;
+  descriptionKey?: string;
+  aliases?: string[];
+  defaultValue?: string | null;
+}
 
 export interface AiProviderConfig {
   provider: string;
@@ -304,12 +539,9 @@ export interface AiEmbeddingConfig {
 }
 
 export interface AiOrchestratorConfig {
-  maxIterations: number;
-  maxToolCalls: number;
   maxConsecutiveErrors: number;
   sopEnabled: boolean;
   memoryEnabled: boolean;
-  dangerousCommands: string[];
   systemPromptOverride: string;
 }
 
@@ -331,11 +563,6 @@ export interface AiConfigVO {
   enabled: boolean;
   defaultProvider: string;
   providers: Record<string, AiProviderConfig>;
-  quota: {
-    dailyLimit: number;
-    maxTokens: number;
-    chatTimeout: number;
-  };
   channels: Record<string, AiChannelConfig>;
   channelContext?: AiChannelContextConfig;
   embedding?: AiEmbeddingConfig;
@@ -346,11 +573,10 @@ export interface AiConfigSaveRequest {
   enabled: boolean;
   defaultProvider?: string;
   providers?: Record<string, { apiKey?: string; baseUrl?: string; model?: string; temperature?: number; topP?: number; maxTokens?: number }>;
-  quota?: { dailyLimit?: number; maxTokens?: number; chatTimeout?: number };
   channels?: Record<string, { enabled?: boolean; settings?: Record<string, string> }>;
   channelContext?: { contextMode?: string; sessionTimeout?: number; defaultProvider?: string; defaultModel?: string };
   embedding?: { provider?: string; model?: string; apiKey?: string; baseUrl?: string };
-  orchestrator?: { maxIterations?: number; maxToolCalls?: number; maxConsecutiveErrors?: number; sopEnabled?: boolean; memoryEnabled?: boolean; systemPromptOverride?: string };
+  orchestrator?: { maxConsecutiveErrors?: number; sopEnabled?: boolean; memoryEnabled?: boolean; systemPromptOverride?: string };
 }
 
 export interface AiTestRequest {
@@ -387,12 +613,19 @@ export interface AiRiskRulesVO {
   bannedCommands: string[];
   highCommands: string[];
   lowCommands: string[];
+  lowCompoundCommands?: string[];
+  defaultBannedCommands?: string[];
+  defaultHighCommands?: string[];
+  defaultLowCommands?: string[];
+  defaultLowCompoundCommands?: string[];
+  builtinFromDeployment?: boolean;
 }
 
 export interface AiRiskRulesSaveRequest {
   bannedCommands?: string[];
   highCommands?: string[];
   lowCommands?: string[];
+  lowCompoundCommands?: string[];
 }
 
 export interface AiRiskAssessRequest {
@@ -401,28 +634,107 @@ export interface AiRiskAssessRequest {
 
 export interface AiChatSession {
   id: string;
+  workspaceClusterId?: number | null;
+  parentSessionId?: string | null;
+  agentName?: string | null;
   title: string;
   provider: string;
   messageCount: number;
   createdAt: string;
   updatedAt: string;
+  archivedAt?: string | null;
+  /** Host-security transcripts are reachable from the security pages, not the chat sidebar. */
+  securityInvestigation?: boolean;
+}
+
+export interface ChatTraceEntry {
+  id: number;
+  sessionId?: string;
+  iteration?: number;
+  role?: string;
+  content?: string;
+  toolName?: string;
+  toolArgs?: string;
+  toolResult?: string;
+  agentName?: string;
+  durationMs?: number;
+  createdAt?: string;
+}
+
+export interface AiToolCall {
+  toolCallId?: string;
+  toolName: string;
+  toolArgs: string;
+  toolResult?: string;
+  /** Server-owned part state; live SSE rows have no status until the snapshot arrives. */
+  partStatus?: 'RUNNING' | 'WAITING_APPROVAL' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+  workflowDraftResult?: WorkflowDraftResultEnvelope;
+}
+
+export interface AiChatAttachment {
+  id: string;
+  name: string;
+  mediaType: string;
+  sizeBytes: number;
+  sessionId: string | null;
+  messageId: number | null;
+  parseStatus: string;
+  createdAt: string;
+  /** Preview is returned by upload/read, but omitted from history metadata. */
+  text?: string;
+  truncated?: boolean;
+}
+
+/** Snapshot supplied by the server; display metadata, never execution authorization. */
+export interface ChatTargetRef {
+  type: 'HOST' | 'CLUSTER';
+  id: string;
+  name: string | null;
+  generation: number | null;
+  sourceClusterId: string | null;
+  sourceClusterName: string | null;
+  membershipRevision: number | null;
+}
+
+export interface AiChatSegment {
+  kind: 'text' | 'tool';
+  text?: string;
+  toolCallId?: string;
+  toolName?: string;
+  toolArgs?: string;
+  toolResult?: string;
+  approvalTaskId?: string | null;
+  partStatus?: 'RUNNING' | 'WAITING_APPROVAL' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
 }
 
 export interface AiChatMessage {
   id: number;
   sessionId: string;
+  /** Original attachment/message provenance when displayed in a user branch. */
+  readonly sourceSessionId?: string;
   role: 'user' | 'assistant' | 'system' | 'tool';
   content: string;
   toolName?: string;
   processData?: string;
+  /** Ordered text/tool presentation for a completed assistant turn. */
+  segments?: AiChatSegment[];
+  /** Server-owned history column; never derived from processData. */
+  toolResults?: WorkflowDraftResultEnvelope[];
+  attachments?: AiChatAttachment[];
+  readonly refs?: ChatTargetRef[] | null;
   createdAt: string;
 }
 
 export interface AiChatRequest {
+  executionMode?: 'PLAN' | 'BUILD';
+  workspaceClusterId?: number | null;
+  attachmentIds?: string[];
   sessionId?: string;
+  agentKey?: 'expert' | 'operations' | 'security';
   message: string;
   provider?: string;
   model?: string;
+  reasoningEffort?: 'low' | 'medium' | 'high';
   enableTools?: boolean;
   targetAgentIds?: string[];
 }
@@ -430,6 +742,8 @@ export interface AiChatRequest {
 export interface AiChatResponse {
   sessionId: string;
   content: string;
+  /** Server-owned response projection; never included in chat requests. */
+  readonly toolResults?: WorkflowDraftResultEnvelope[];
 }
 
 export type AgentEventType =
@@ -442,6 +756,10 @@ export type AgentEventType =
   | 'CONTENT'
   | 'STEP_COMPLETE'
   | 'APPROVAL'
+  | 'PLATFORM_OPERATION_CONFIRMATION'
+  | 'AWAITING_INPUT'
+  | 'STEER_ADMITTED'
+  | 'STEER_APPLIED'
   | 'DONE'
   | 'ERROR'
   // Phase 1 agentic additions
@@ -506,9 +824,21 @@ export interface AgentEvent {
   toolName?: string;
   toolArgs?: string;
   toolResult?: string;
+  callId?: string;
+  toolCallId?: string;
+  workflowDraftResult?: WorkflowDraftResultEnvelope;
   plan?: ExecutionPlan;
   sessionId?: string;
+  planId?: string;
+  waitKind?: string;
+  waitRef?: string;
+  /** Chat message id for STEER_APPLIED / sealed assistant id for STEER_ADMITTED. */
+  messageId?: number;
+  sealedCreatedAt?: string;
+  segments?: AiChatSegment[];
+  admittedSteers?: Array<{ messageId: number; content: string; createdAt?: string }>;
   approvalData?: Record<string, unknown>;
+  platformOperationData?: Record<string, unknown>;
   metadata?: Record<string, string>;
   maxIterations?: number;
   iterationNumber?: number;
@@ -575,11 +905,13 @@ export interface HostSoftwareInventory {
 }
 
 export interface AiScheduledTask {
+  executionUserId?: number;
   id: number;
   name: string;
   description: string;
   taskType: string;
   cronExpression: string;
+  timeZone?: string;
   targetType: string;
   targetIds: string;
   scriptTemplate: string | null;
@@ -596,10 +928,12 @@ export interface AiScheduledTask {
 }
 
 export interface AiScheduledTaskRequest {
+  executionUserId?: number;
   name: string;
   description?: string;
   taskType: string;
   cronExpression: string;
+  timeZone?: string;
   targetType: string;
   targetIds: string;
   scriptTemplate?: string;
@@ -611,6 +945,9 @@ export interface AiScheduledTaskRequest {
 }
 
 export interface AiInspectReport {
+  postprocessState?: string | null;
+  pendingTaskId?: string | null;
+  executionTaskId?: string | null;
   id: number;
   scheduledTaskId: number;
   taskType: string;
@@ -644,4 +981,16 @@ export interface BuiltInTemplate {
   description: string;
   script: string;
   aiPrompt: string;
+}
+
+export interface AiScheduleOccurrence {
+  id: string;
+  scheduledTaskId: number;
+  slotKey: string;
+  state: 'CLAIMED' | 'SENT' | 'COMPLETED' | 'FAILED' | 'UNKNOWN';
+  reportId?: number | null;
+  taskId?: string | null;
+  error?: string | null;
+  createdAt: string;
+  createdAtEpochMs?: number | null;
 }

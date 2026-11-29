@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { Button, Space, Typography, theme, Tooltip } from 'antd';
-import { ArrowLeftOutlined, CodeOutlined } from '@ant-design/icons';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { Alert, Button, Drawer, Tag, Tooltip } from 'antd';
+import { ArrowLeftOutlined, DesktopOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { SearchAddon } from '@xterm/addon-search';
 import { useResponsive } from '../../hooks/useResponsive';
+import { getHostDetail } from '../../api/host';
+import type { Agent } from '../../types';
+import { takeManualTerminalDraft, type ManualTerminalDraft } from '../../utils/manualTerminalDraft';
 import TerminalInstance from './components/TerminalInstance';
 import type { TerminalInstanceRef } from './components/TerminalInstance';
 import TerminalTabs from './components/TerminalTabs';
@@ -13,6 +16,7 @@ import SearchBar from './components/SearchBar';
 import type { TerminalTab, ConnectionStatus } from './types';
 import { statusConfig, terminalTheme } from './types';
 import FileManager from './components/FileManager';
+import './terminal.css';
 
 let tabCounter = 1;
 
@@ -23,11 +27,15 @@ function createTab(agentId: string): TerminalTab {
 }
 
 const TerminalPage: React.FC = () => {
-  const { token } = theme.useToken();
   const { t } = useTranslation();
   const { isMobile } = useResponsive();
   const { agentId } = useParams<{ agentId: string }>();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [host, setHost] = useState<Agent | null>(null);
+  const [manualDraft, setManualDraft] = useState<ManualTerminalDraft | null>(() =>
+    takeManualTerminalDraft(agentId ?? '', searchParams.get('manualDraft')),
+  );
 
   const [tabs, setTabs] = useState<TerminalTab[]>(() =>
     agentId ? [createTab(agentId)] : []
@@ -36,12 +44,34 @@ const TerminalPage: React.FC = () => {
     tabs.length > 0 ? tabs[0].id : ''
   );
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [isFileManagerOpen, setIsFileManagerOpen] = useState(true);
+  // On a phone the file manager takes the full workbench width; start with the terminal visible.
+  // A pasted remediation draft also starts full-width so long scripts stay readable.
+  const [isFileManagerOpen, setIsFileManagerOpen] = useState(
+    () => !isMobile && !searchParams.has('manualDraft'),
+  );
   const [searchVisible, setSearchVisible] = useState(false);
 
   // Refs map for terminal instances
   const instanceRefs = useRef<Map<string, TerminalInstanceRef>>(new Map());
   const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!agentId) return undefined;
+    let cancelled = false;
+    void getHostDetail(agentId)
+      .then(response => {
+        if (!cancelled && response.code === 200 && response.data) setHost(response.data);
+      })
+      .catch(() => { /* Header falls back to the agent id. */ });
+    return () => { cancelled = true; };
+  }, [agentId]);
+
+  useEffect(() => {
+    if (!searchParams.has('manualDraft')) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('manualDraft');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   const setInstanceRef = useCallback((tabId: string) => (ref: TerminalInstanceRef | null) => {
     if (ref) {
@@ -143,6 +173,8 @@ const TerminalPage: React.FC = () => {
   // Get active tab status for header display
   const activeTab = tabs.find(t => t.id === activeTabId);
   const statusInfo = statusConfig[activeTab?.status || 'disconnected'];
+  const hostTitle = host?.hostname || host?.id || agentId;
+  const hostMeta = [host?.ip, host?.os, host?.arch].filter(Boolean).join(' · ') || agentId || t('terminal.connectingHost');
 
   return (
     <div
@@ -150,108 +182,80 @@ const TerminalPage: React.FC = () => {
       style={{
         display: 'flex',
         flexDirection: 'column',
-        height: 'var(--content-inner-height)',
+        height: 'var(--es-content-inner-height)',
         minHeight: 0,
         background: isFullscreen ? terminalTheme.background : undefined,
       }}
     >
-      {/* Header */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        marginBottom: isMobile ? 4 : 8,
-        flexWrap: isMobile ? 'wrap' : 'nowrap',
-        gap: 8,
-      }}>
-        <Space size={isMobile ? 'small' : 'middle'}>
-          <Button
-            icon={<ArrowLeftOutlined />}
-            onClick={() => navigate(-1)}
-            size={isMobile ? 'small' : 'middle'}
-          >
-            {!isMobile && t('common.back')}
-          </Button>
-          <Typography.Title
-            level={isMobile ? 5 : 4}
-            style={{ margin: 0, color: token.colorText }}
-          >
-            <CodeOutlined style={{ marginRight: 8, color: token.colorPrimary }} />
-            {!isMobile && t('terminal.title')}
-          </Typography.Title>
-        </Space>
-        <Space>
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: isMobile ? '2px 8px' : '4px 12px',
-            borderRadius: 6,
-            background: token.colorBgContainer,
-            border: `1px solid ${token.colorBorderSecondary}`,
-            fontSize: isMobile ? 12 : 13,
-          }}>
-            <div style={{
-              width: 8,
-              height: 8,
-              borderRadius: '50%',
-              backgroundColor: statusInfo.color,
-              boxShadow: `0 0 6px ${statusInfo.color}`,
-            }} />
-            <span style={{ color: token.colorTextSecondary }}>{t(statusInfo.textKey)}</span>
-            {!isMobile && (
-              <Tooltip title={agentId}>
-                <span style={{ color: token.colorTextTertiary, fontSize: 12 }}>
-                  {agentId ? `${agentId.substring(0, 16)}...` : ''}
-                </span>
-              </Tooltip>
-            )}
+      {/* Compact header: host identity + connection state only. */}
+      <div className="terminal-page-head">
+        <div className="terminal-host-block">
+          <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => navigate('/terminal')} aria-label={t('common.back')} />
+          <span className="terminal-host-avatar"><DesktopOutlined /></span>
+          <div className="terminal-host-copy">
+            <div className="terminal-host-name">
+              <strong>{hostTitle || t('terminal.title')}</strong>
+              <Tag color="default" className="terminal-agent-tag">
+                <Tooltip title={agentId}>
+                  <span>{agentId ? agentId.substring(0, 14) : ''}{agentId && agentId.length > 14 ? '…' : ''}</span>
+                </Tooltip>
+              </Tag>
+            </div>
+            <span className="terminal-host-meta">{hostMeta}</span>
           </div>
-        </Space>
+        </div>
+        <span className="terminal-status" data-status={activeTab?.status || 'disconnected'}>
+          <span className="terminal-status-dot" style={{ background: statusInfo.color }} />
+          {t(statusInfo.textKey)}
+        </span>
       </div>
 
-      {/* Toolbar */}
-      <TerminalToolbar
-        onToggleFiles={handleToggleFiles}
-        onSearch={handleToggleSearch}
-        onAddTab={handleAddTab}
-        onToggleFullscreen={handleToggleFullscreen}
-        onCopy={handleCopy}
-        onPaste={handlePaste}
-        isFullscreen={isFullscreen}
-        isFileManagerOpen={isFileManagerOpen}
-        tabCount={tabs.length}
-      />
+      {manualDraft && (
+        <Alert
+          type="warning"
+          showIcon
+          closable
+          className="terminal-manual-draft"
+          title={t('terminal.manualDraft.title')}
+          description={t('terminal.manualDraft.description')}
+          onClose={() => setManualDraft(null)}
+        />
+      )}
 
-      {/* Tabs */}
-      <TerminalTabs
-        tabs={tabs}
-        activeTabId={activeTabId}
-        onTabChange={setActiveTabId}
-        onTabClose={handleCloseTab}
-        onTabAdd={handleAddTab}
-        onTabRename={handleRenameTab}
-      />
+      {/* One integrated tab-toolbar strip: a single add button lives in the tabs. */}
+      <div className="terminal-strip">
+        <div className="terminal-strip-tabs">
+          <TerminalTabs
+            tabs={tabs}
+            activeTabId={activeTabId}
+            onTabChange={setActiveTabId}
+            onTabClose={handleCloseTab}
+            onTabAdd={handleAddTab}
+            onTabRename={handleRenameTab}
+          />
+        </div>
+        <TerminalToolbar
+          onToggleFiles={handleToggleFiles}
+          onSearch={handleToggleSearch}
+          onToggleFullscreen={handleToggleFullscreen}
+          onCopy={handleCopy}
+          onPaste={handlePaste}
+          isFullscreen={isFullscreen}
+          isFileManagerOpen={isFileManagerOpen}
+        />
+      </div>
 
-      {/* Terminal area + File manager */}
-      <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
-        <div style={{
-          flex: 1,
-          position: 'relative',
-          borderRadius: isMobile ? 8 : 12,
-          background: terminalTheme.background,
-          border: `1px solid ${token.colorBorderSecondary}`,
-          overflow: 'hidden',
-          boxShadow: '0 4px 24px rgba(0, 0, 0, 0.2)',
-          minHeight: 0,
-        }}>
-          {tabs.map(tab => (
+      {/* Terminal area + File manager share one rounded workbench. */}
+      <div className="terminal-workbench">
+        <div className="terminal-canvas">
+          {tabs.map((tab, index) => (
             <TerminalInstance
               key={tab.id}
               ref={setInstanceRef(tab.id)}
               tabId={tab.id}
               agentId={tab.agentId}
               isActive={tab.id === activeTabId}
+              initialDraft={index === 0 ? manualDraft?.content : undefined}
               onStatusChange={handleStatusChange}
             />
           ))}
@@ -263,15 +267,33 @@ const TerminalPage: React.FC = () => {
           />
         </div>
 
-        {/* Phase 2: FileManager sidebar */}
-        {isFileManagerOpen && agentId && (
-          <FileManager 
-            agentId={agentId} 
-            visible={isFileManagerOpen} 
-            onClose={() => setIsFileManagerOpen(false)} 
+        {isFileManagerOpen && agentId && !isMobile && (
+          <FileManager
+            agentId={agentId}
+            visible={isFileManagerOpen}
+            onClose={() => setIsFileManagerOpen(false)}
+            hostLabel={host ? [hostTitle, host.ip].filter(Boolean).join(' · ') || agentId : undefined}
           />
         )}
       </div>
+
+      {isFileManagerOpen && agentId && isMobile && (
+        <Drawer
+          open={isFileManagerOpen}
+          onClose={() => setIsFileManagerOpen(false)}
+          placement="right"
+          width="100%"
+          closable={false}
+          styles={{ body: { padding: 0 } }}
+        >
+          <FileManager
+            agentId={agentId}
+            visible={isFileManagerOpen}
+            onClose={() => setIsFileManagerOpen(false)}
+            hostLabel={[hostTitle, host?.ip].filter(Boolean).join(' · ') || agentId}
+          />
+        </Drawer>
+      )}
     </div>
   );
 };

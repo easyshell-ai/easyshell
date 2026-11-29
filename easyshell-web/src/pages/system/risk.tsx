@@ -13,6 +13,9 @@ import {
   Col,
   Table,
   Empty,
+  Collapse,
+  Steps,
+  Alert,
 } from 'antd';
 import {
   SaveOutlined,
@@ -27,6 +30,7 @@ import { useResponsive } from '../../hooks/useResponsive';
 import { getRiskRules, saveRiskRules, assessRisk } from '../../api/ai';
 import { riskLevelMap } from '../../utils/status';
 import type { RiskLevel, RiskAssessment } from '../../types';
+import HelpTip from '../../components/HelpTip';
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
@@ -42,10 +46,18 @@ const RiskConfig: React.FC = () => {
   const [bannedCommands, setBannedCommands] = useState<string[]>([]);
   const [highCommands, setHighCommands] = useState<string[]>([]);
   const [lowCommands, setLowCommands] = useState<string[]>([]);
+  const [lowCompoundCommands, setLowCompoundCommands] = useState<string[]>([]);
+  const [defaultBanned, setDefaultBanned] = useState<string[]>([]);
+  const [defaultHigh, setDefaultHigh] = useState<string[]>([]);
+  const [defaultLow, setDefaultLow] = useState<string[]>([]);
+  const [defaultLowCompound, setDefaultLowCompound] = useState<string[]>([]);
+  const [builtinFromDeployment, setBuiltinFromDeployment] = useState(false);
 
   const [newBanned, setNewBanned] = useState('');
   const [newHigh, setNewHigh] = useState('');
   const [newLow, setNewLow] = useState('');
+  const [newLowCompound, setNewLowCompound] = useState('');
+  const [dirty, setDirty] = useState(false);
 
   const [scriptContent, setScriptContent] = useState('');
   const [assessment, setAssessment] = useState<RiskAssessment | null>(null);
@@ -58,6 +70,13 @@ const RiskConfig: React.FC = () => {
           setBannedCommands(res.data.bannedCommands || []);
           setHighCommands(res.data.highCommands || []);
           setLowCommands(res.data.lowCommands || []);
+          setLowCompoundCommands(res.data.lowCompoundCommands || []);
+          setDefaultBanned(res.data.defaultBannedCommands || []);
+          setDefaultHigh(res.data.defaultHighCommands || []);
+          setDefaultLow(res.data.defaultLowCommands || []);
+          setDefaultLowCompound(res.data.defaultLowCompoundCommands || []);
+          setBuiltinFromDeployment(res.data.builtinFromDeployment === true);
+          setDirty(false);
         }
       })
       .catch(() => message.error(t('risk.fetchError')))
@@ -75,6 +94,7 @@ const RiskConfig: React.FC = () => {
         bannedCommands,
         highCommands,
         lowCommands,
+        lowCompoundCommands,
       });
       if (res.code === 200) {
         message.success(t('risk.saveSuccess'));
@@ -124,10 +144,12 @@ const RiskConfig: React.FC = () => {
     }
     setList([...list, trimmed]);
     setValue('');
+    setDirty(true);
   };
 
   const removeCommand = (list: string[], setList: (v: string[]) => void, cmd: string) => {
     setList(list.filter((c) => c !== cmd));
+    setDirty(true);
   };
 
   const renderCommandCard = (
@@ -144,15 +166,15 @@ const RiskConfig: React.FC = () => {
     placeholder: string,
   ) => (
     <Card
-      style={{ borderRadius: 12, borderTop: `3px solid ${borderColor}` }}
-      styles={{ body: { padding: '16px 20px' } }}
+      style={{ borderTop: `3px solid ${borderColor}`, height: '100%' }}
+      styles={{ body: { padding: '12px 16px' } }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
         {icon}
         <Text strong style={{ fontSize: 15, color: token.colorText }}>{title}</Text>
         <Tag color={color}>{commands.length}</Tag>
+        <HelpTip text={description} />
       </div>
-      <Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 12 }}>{description}</Text>
 
       <div
         style={{
@@ -203,6 +225,11 @@ const RiskConfig: React.FC = () => {
     </Card>
   );
 
+  const conflicts = Array.from(new Set([
+    ...lowCommands.filter(item => highCommands.includes(item) || bannedCommands.includes(item)),
+    ...lowCompoundCommands.filter(item => highCommands.includes(item) || bannedCommands.includes(item)),
+  ]));
+
   if (loading) {
     return (
       <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 120 }}>
@@ -213,6 +240,10 @@ const RiskConfig: React.FC = () => {
 
   return (
     <div>
+      {dirty && <div className="risk-dirty-banner" role="status">
+        <span>{t('risk.behavior.dirty')}</span>
+        <Button type="primary" size="small" icon={<SaveOutlined />} loading={saving} onClick={handleSave}>{t('risk.saveRules')}</Button>
+      </div>}
       <div style={{ 
         marginBottom: 16, 
         display: 'flex', 
@@ -221,7 +252,7 @@ const RiskConfig: React.FC = () => {
         flexWrap: isMobile ? 'wrap' : 'nowrap',
         gap: 8,
       }}>
-        <Title level={isMobile ? 5 : 4} style={{ margin: 0, color: token.colorText }}>
+        <Title level={4} className="settings-page-title" style={{ margin: 0, color: token.colorText }}>
           {t('risk.title')}
         </Title>
         <Button
@@ -235,15 +266,26 @@ const RiskConfig: React.FC = () => {
         </Button>
       </div>
 
+      <div className="risk-behavior-strip">
+        <Text strong>{t('risk.behavior.title')}<HelpTip text={t('risk.behavior.coverage')} /></Text>
+        <Steps size="small" items={[
+          { title: t('risk.behavior.low'), status: 'finish' },
+          { title: t('risk.behavior.confirm'), status: 'process' },
+          { title: t('risk.behavior.banned'), status: 'error' },
+        ]} />
+        {!!conflicts.length && <Alert style={{ marginTop: 12 }} type="error" showIcon
+          title={t('risk.behavior.conflict', { rules: conflicts.join(', ') })} />}
+      </div>
+
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
-        <Col xs={24} md={8}>
+        <Col xs={24} md={12}>
           {renderCommandCard(
             t('risk.bannedCommands'),
             t('risk.bannedDescription'),
-            <StopOutlined style={{ fontSize: isMobile ? 16 : 18, color: '#eb2f96' }} />,
-            'magenta',
-            '#eb2f96',
-            token.colorErrorBg,
+            <StopOutlined style={{ fontSize: isMobile ? 16 : 18, color: 'var(--es-sem-risk-banned-text)' }} />,
+            'purple',
+            'var(--es-sem-risk-banned-text)',
+            'var(--es-sem-risk-banned-bg)',
             bannedCommands,
             setBannedCommands,
             newBanned,
@@ -251,14 +293,14 @@ const RiskConfig: React.FC = () => {
             t('risk.bannedPlaceholder'),
           )}
         </Col>
-        <Col xs={24} md={8}>
+        <Col xs={24} md={12}>
           {renderCommandCard(
             t('risk.highCommands'),
             t('risk.highDescription'),
-            <WarningOutlined style={{ fontSize: isMobile ? 16 : 18, color: '#fa541c' }} />,
+            <WarningOutlined style={{ fontSize: isMobile ? 16 : 18, color: token.colorError }} />,
             'red',
-            '#fa541c',
-            token.colorWarningBg,
+            token.colorError,
+            token.colorErrorBg,
             highCommands,
             setHighCommands,
             newHigh,
@@ -266,13 +308,13 @@ const RiskConfig: React.FC = () => {
             t('risk.highPlaceholder'),
           )}
         </Col>
-        <Col xs={24} md={8}>
+        <Col xs={24} md={12}>
           {renderCommandCard(
             t('risk.lowCommands'),
             t('risk.lowDescription'),
-            <SafetyCertificateOutlined style={{ fontSize: isMobile ? 16 : 18, color: '#52c41a' }} />,
+            <SafetyCertificateOutlined style={{ fontSize: isMobile ? 16 : 18, color: token.colorSuccess }} />,
             'green',
-            '#52c41a',
+            token.colorSuccess,
             token.colorSuccessBg,
             lowCommands,
             setLowCommands,
@@ -281,15 +323,49 @@ const RiskConfig: React.FC = () => {
             t('risk.lowPlaceholder'),
           )}
         </Col>
+        <Col xs={24} md={12}>
+          {renderCommandCard(
+            t('risk.lowCompoundCommands'),
+            t('risk.lowCompoundDescription'),
+            <SafetyCertificateOutlined style={{ fontSize: isMobile ? 16 : 18, color: token.colorSuccess }} />,
+            'green',
+            token.colorSuccess,
+            token.colorSuccessBg,
+            lowCompoundCommands,
+            setLowCompoundCommands,
+            newLowCompound,
+            setNewLowCompound,
+            t('risk.lowCompoundPlaceholder'),
+          )}
+        </Col>
       </Row>
 
-      <Card style={{ borderRadius: 12 }}>
+      <Collapse style={{ marginBottom: 16 }} items={[{
+        key: 'builtin',
+        label: <Space>{t('risk.builtin.title')}
+          <HelpTip text={t('risk.builtin.help')} />
+          <Tag color={builtinFromDeployment ? 'blue' : 'default'}>{builtinFromDeployment
+            ? t('risk.builtin.deployment')
+            : t('risk.builtin.code')}</Tag></Space>,
+        children: <Row gutter={[16, 16]}>
+          {([
+            [t('risk.bannedCommands'), defaultBanned, 'purple'],
+            [t('risk.highCommands'), defaultHigh, 'red'],
+            [t('risk.lowCommands'), defaultLow, 'green'],
+            [t('risk.lowCompoundCommands'), defaultLowCompound, 'green'],
+          ] as const).map(([label, items, color]) => <Col xs={24} md={12} key={label}>
+            <Text strong>{label}</Text>
+            <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {items.map(item => <Tag key={item} color={color}><code>{item}</code></Tag>)}
+            </div>
+          </Col>)}
+        </Row>,
+      }]} />
+
+      <Card style={{ marginBottom: 16 }}>
         <Title level={5} style={{ marginTop: 0, color: token.colorText }}>
-          {t('risk.scriptAssess.title')}
+          {t('risk.scriptAssess.title')}<HelpTip text={t('risk.scriptAssess.description')} />
         </Title>
-        <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-          {t('risk.scriptAssess.description')}
-        </Text>
 
         <TextArea
           value={scriptContent}

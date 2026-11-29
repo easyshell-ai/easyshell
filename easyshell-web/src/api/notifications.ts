@@ -1,0 +1,75 @@
+import request from './request';
+import type { ApiResponse } from '../types';
+
+export type ChatNotificationKind =
+  | 'RUN_COMPLETED'
+  | 'RUN_FAILED'
+  | 'QUESTION_PENDING'
+  | 'APPROVAL_PENDING'
+  | 'SECURITY_ALERT'
+  | 'MONITOR_ALERT';
+
+export interface ChatNotification {
+  id: string;
+  sessionId?: string | null;
+  groupSessionId?: string | null;
+  runId?: string | null;
+  requestId?: string | null;
+  kind: ChatNotificationKind;
+  title: string;
+  body?: string | null;
+  state: 'UNREAD' | 'READ';
+  createdAt: string;
+  readAt?: string | null;
+  requestState?: string | null;
+  createdAtEpochMs?: number | null;
+}
+
+export interface ChatNotificationList {
+  items: ChatNotification[];
+  unread: number;
+}
+
+/**
+ * Resolves the destination path for a security in-app notification (`SECURITY_ALERT` or
+ * `security-scan:<id>` / `security-finding:<id>` requestId). Returns null for regular chat notifications.
+ */
+export function resolveSecurityNotificationPath(
+  item: Pick<ChatNotification, 'kind' | 'requestId' | 'sessionId'>,
+): string | null {
+  const req = item.requestId?.trim() ?? '';
+  const scanMatch = /^security-scan:(\d+)$/.exec(req);
+  if (scanMatch) {
+    return `/security/scans/${scanMatch[1]}`;
+  }
+  const findingMatch = /^security-finding:(\d+)$/.exec(req);
+  if (findingMatch) {
+    return `/security?findingId=${findingMatch[1]}`;
+  }
+  const monitorMatch = /^monitor-probe:(\d+)$/.exec(req);
+  if (monitorMatch) {
+    return `/monitor?probeId=${monitorMatch[1]}`;
+  }
+  if (item.kind === 'SECURITY_ALERT') {
+    return '/security';
+  }
+  return null;
+}
+
+export function getChatNotifications(excludeSessionId?: string | null): Promise<ApiResponse<ChatNotificationList>> {
+  return request.get('/v1/ai/chat/notifications', {
+    params: { limit: 50, ...(excludeSessionId ? { excludeSessionId } : {}) },
+  });
+}
+
+export function markChatNotificationsRead(ids: string[]): Promise<ApiResponse<{ changed: number; unread: number }>> {
+  return request.post('/v1/ai/chat/notifications/read', { ids });
+}
+
+export function markAllChatNotificationsRead(): Promise<ApiResponse<{ changed: number; unread: number }>> {
+  return request.post('/v1/ai/chat/notifications/read-all', {});
+}
+
+export function markSessionNotificationsRead(sessionId: string): Promise<ApiResponse<{ changed: number; unread: number }>> {
+  return request.post(`/v1/ai/chat/notifications/read-session/${encodeURIComponent(sessionId)}`, {});
+}

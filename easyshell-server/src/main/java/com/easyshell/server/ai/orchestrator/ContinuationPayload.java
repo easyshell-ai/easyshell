@@ -1,0 +1,147 @@
+package com.easyshell.server.ai.orchestrator;
+
+import com.easyshell.server.ai.resource.ResourceScope;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.messages.UserMessage;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Self-owned serialization format for a suspended run. Spring AI message objects are never
+ * serialized directly, so a library upgrade cannot silently change a stored continuation.
+ */
+public record ContinuationPayload(
+        int payloadVersion,
+        String sourceIp,
+        String executionMode,
+        String agentKey,
+        String provider,
+        String model,
+        boolean enableTools,
+        String taskType,
+        ScopePayload scope,
+        List<MessagePayload> messages,
+        List<ToolCallPayload> turnToolCalls,
+        List<ToolResponsePayload> completedResponses,
+        String pendingToolCallId,
+        List<ToolCallPayload> remainingCalls,
+        LoopPayload loop,
+        GuardPayload repeatedGuard,
+        ExecutionPlan plan,
+        SubAgentSpec subAgent,
+        int delegationStep) {
+
+    public static final int CURRENT_VERSION = 1;
+
+    public record ScopePayload(String kind, ResourceScope resource, List<ResourceScope> proofs,
+                               ResourceScope parent, List<ResourceScope.HostTarget> selectedHosts) { }
+
+    public record MessagePayload(String role, String text, List<ToolCallPayload> toolCalls,
+                                 List<ToolResponsePayload> toolResponses, Long attachmentMessageId) { }
+
+    public record ToolCallPayload(String id, String type, String name, String arguments) { }
+
+    public record ToolResponsePayload(String id, String name, String responseData) { }
+
+    public record LoopPayload(int iteration, int consecutiveErrors, int totalToolCalls,
+                              String fullResponseText) { }
+
+    public record GuardPayload(Map<String, Integer> counts, List<String> prompted) { }
+
+    /** Frozen child definition; never re-resolved from current settings on resume. */
+    public record SubAgentSpec(String name, String systemPrompt, String permissions,
+                               String modelProvider, String modelName) {
+        public String hash() {
+            return String.join("\n", name == null ? "" : name,
+                    systemPrompt == null ? "" : systemPrompt,
+                    permissions == null ? "" : permissions,
+                    modelProvider == null ? "" : modelProvider,
+                    modelName == null ? "" : modelName);
+        }
+    }
+
+    public static ScopePayload scope(AiToolContext.Scope scope) {
+        if (scope instanceof AiToolContext.Global) return new ScopePayload("GLOBAL", null, List.of(), null, List.of());
+        if (scope instanceof AiToolContext.Hosts hosts) {
+            return new ScopePayload("HOSTS", null, List.copyOf(hosts.value().proofs()), null, List.of());
+        }
+        if (scope instanceof AiToolContext.Selected selected) {
+            return new ScopePayload("SELECTED", null, List.of(), selected.value().parentProof(),
+                    List.copyOf(selected.value().selectedHosts()));
+        }
+        if (scope instanceof AiToolContext.Resource resource) {
+            return new ScopePayload("RESOURCE", resource.value(), List.of(), null, List.of());
+        }
+        throw new IllegalArgumentException("Unknown tool scope");
+    }
+
+    public AiToolContext.Scope restoredScope() {
+        return switch (scope.kind()) {
+            case "GLOBAL" -> new AiToolContext.Global();
+            case "HOSTS" -> new AiToolContext.Hosts(
+                    new com.easyshell.server.ai.tool.scope.HostSelection(scope.proofs()));
+            case "SELECTED" -> new AiToolContext.Selected(
+                    new com.easyshell.server.ai.tool.scope.ResourceSelection(scope.parent(),
+                            scope.selectedHosts()));
+            case "RESOURCE" -> new AiToolContext.Resource(scope.resource());
+            default -> throw new IllegalArgumentException("Unknown serialized tool scope");
+        };
+    }
+
+    public AiToolContext toolContext(String sessionId, Long userId) {
+        return new AiToolContext(userId, sourceIp, sessionId, restoredScope(),
+                com.easyshell.server.ai.context.ChatExecutionMode.valueOf(executionMode));
+    }
+
+    public static List<MessagePayload> messages(List<Message> messages) {
+        List<MessagePayload> result = new ArrayList<>();
+        for (Message message : messages) result.add(message(message));
+        return List.copyOf(result);
+    }
+
+    public static MessagePayload message(Message message) {
+        if (message instanceof SystemMessage system) {
+            return new MessagePayload("system", system.getText(), List.of(), List.of(), null);
+        }
+        if (message instanceof UserMessage user) {
+            Object attachment = user.getMetadata() == null ? null
+                    : user.getMetadata().get("attachmentMessageId");
+            return new MessagePayload("user", user.getText(), List.of(), List.of(),
+                    attachment instanceof Number number ? number.longValue() : null);
+        }
+        if (message instanceof AssistantMessage assistant) {
+            List<ToolCallPayload> calls = assistant.getToolCalls() == null ? List.of()
+                    : assistant.getToolCalls().stream()
+                    .map(call -> new ToolCallPayload(call.id(), call.type(), call.name(), call.arguments()))
+                    .toList();
+            return new MessagePayload("assistant", assistant.getText(), calls, List.of(), null);
+        }
+        if (message instanceof ToolResponseMessage tools) {
+            List<ToolResponsePayload> responses = tools.getResponses().stream()
+                    .map(response -> new ToolResponsePayload(response.id(), response.name(),
+                            response.responseData()))
+                    .toList();
+            return new MessagePayload("tool", null, List.of(), responses, null);
+        }
+        throw new IllegalArgumentException("Unsupported message type in continuation: "
+                + message.getClass().getSimpleName());
+    }
+
+    public static ToolCallPayload call(AssistantMessage.ToolCall call) {
+        return new ToolCallPayload(call.id(), call.type(), call.name(), call.arguments());
+    }
+
+    public static ToolResponsePayload response(ToolResponseMessage.ToolResponse response) {
+        return new ToolResponsePayload(response.id(), response.name(), response.responseData());
+    }
+
+    public AssistantMessage.ToolCall toolCall(ToolCallPayload call) {
+        return new AssistantMessage.ToolCall(call.id(), call.type(), call.name(), call.arguments());
+    }
+}

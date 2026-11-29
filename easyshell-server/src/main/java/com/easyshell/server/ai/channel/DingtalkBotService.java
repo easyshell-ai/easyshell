@@ -167,7 +167,7 @@ public class DingtalkBotService implements BotChannelService {
                         "localIp", "127.0.0.1"
                 );
 
-                String responseStr = WebClient.create().post()
+                String responseStr = ChannelHttp.create().post()
                         .uri(STREAM_REGISTER_URL)
                         .header("Content-Type", "application/json")
                         .bodyValue(registerBody)
@@ -354,7 +354,7 @@ public class DingtalkBotService implements BotChannelService {
 
     private void sendSessionWebhookReply(String sessionWebhook, String content) {
         try {
-            WebClient.create().post()
+            ChannelHttp.create().post()
                     .uri(sessionWebhook)
                     .header("Content-Type", "application/json")
                     .bodyValue(Map.of(
@@ -425,7 +425,7 @@ public class DingtalkBotService implements BotChannelService {
         }
 
         try {
-            String responseStr = WebClient.create().post()
+            String responseStr = ChannelHttp.create().post()
                     .uri(TOKEN_URL)
                     .header("Content-Type", "application/json")
                     .bodyValue(Map.of("appKey", clientId, "appSecret", clientSecret))
@@ -468,7 +468,7 @@ public class DingtalkBotService implements BotChannelService {
                     "openConversationId", openConversationId
             );
 
-            String responseStr = WebClient.create().post()
+            String responseStr = ChannelHttp.create().post()
                     .uri(GROUP_MESSAGE_URL)
                     .header("x-acs-dingtalk-access-token", token)
                     .header("Content-Type", "application/json")
@@ -506,7 +506,7 @@ public class DingtalkBotService implements BotChannelService {
                     "userIds", List.of(userId)
             );
 
-            String responseStr = WebClient.create().post()
+            String responseStr = ChannelHttp.create().post()
                     .uri(USER_MESSAGE_URL)
                     .header("x-acs-dingtalk-access-token", token)
                     .header("Content-Type", "application/json")
@@ -567,7 +567,7 @@ public class DingtalkBotService implements BotChannelService {
         }
 
         try {
-            WebClient.create().post()
+            ChannelHttp.create().post()
                     .uri(url)
                     .bodyValue(Map.of(
                             "msgtype", "text",

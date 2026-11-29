@@ -34,4 +34,9 @@ public class AiScheduledTaskRequest {
     private String notifyChannels;
 
     private String notifyAiPrompt;
+    private String timeZone;
+    private Long executionUserId;
+
+    /** Optional H-3 typed policy for taskType=SECURITY_SCAN; ignored by legacy SCRIPT plans. */
+    private String securityPolicyJson;
 }

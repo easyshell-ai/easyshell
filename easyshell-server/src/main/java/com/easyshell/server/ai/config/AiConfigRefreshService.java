@@ -25,7 +25,9 @@ public class AiConfigRefreshService {
             "ai.gemini.",
             "ai.github-copilot.",
             "ai.default.",
-            "ai.memory.embedding"
+            "ai.model-outbound.",
+            "ai.memory.embedding",
+            "ai.model-defaults."
     );
 
     private static final String CHANNEL_CONFIG_PREFIX = "ai.channel.";

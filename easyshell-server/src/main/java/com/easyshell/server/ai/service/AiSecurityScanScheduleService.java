@@ -1,0 +1,430 @@
+package com.easyshell.server.ai.service;
+
+import com.easyshell.server.ai.model.dto.AiChatRequest;
+import com.easyshell.server.ai.model.dto.AiSecurityScanPolicy;
+import com.easyshell.server.ai.model.entity.AiChatSession;
+import com.easyshell.server.ai.model.entity.AiScheduledTask;
+import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.repository.AiScheduledTaskRepository;
+import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
+import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
+import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
+import com.easyshell.server.hostsecurity.service.HostSecurityScanAdmissionWriter;
+import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
+import com.easyshell.server.model.entity.Agent;
+import com.easyshell.server.repository.AgentRepository;
+import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.HostIdentityService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.stereotype.Service;
+
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.OptionalLong;
+import java.util.TreeSet;
+
+/**
+ * H-3 scheduled security branch. It adds no second model loop or dispatch gate: scan admission
+ * freezes the target snapshot, then the existing {@link AiChatService#startRun} performs chat
+ * admission and the normal orchestrator/tools flow.
+ */
+@Slf4j
+@Service
+public class AiSecurityScanScheduleService {
+    private static final List<HostSecurityScanStatus> ACTIVE_SCAN_STATUSES =
+            List.of(HostSecurityScanStatus.PENDING, HostSecurityScanStatus.RUNNING,
+                    HostSecurityScanStatus.WAITING);
+
+    private final AiScheduledTaskRepository scheduledTasks;
+    private final AiScheduleOccurrenceService occurrences;
+    private final ScheduledTargetResolver targetResolver;
+    private final HostIdentityService identities;
+    private final HostSecurityScanService scans;
+    private final HostSecurityScanRepository scanRepository;
+    private final AiChatSessionRepository sessions;
+    private final AiSessionWorkspaceService workspaces;
+    private final AiChatService chatService;
+    private final LiteUserAccess users;
+    private final AuditLogService audit;
+    private final SensitiveDataFilter sensitiveDataFilter;
+    private final ObjectMapper json;
+    private AgentRepository agents;
+
+    @Autowired(required = false)
+    public void setAgents(AgentRepository agents) {
+        this.agents = agents;
+    }
+
+    public AiSecurityScanScheduleService(AiScheduledTaskRepository scheduledTasks,
+                                         AiScheduleOccurrenceService occurrences,
+                                         ScheduledTargetResolver targetResolver,
+                                         HostIdentityService identities,
+                                         HostSecurityScanService scans,
+                                         HostSecurityScanRepository scanRepository,
+                                         AiChatSessionRepository sessions,
+                                         AiSessionWorkspaceService workspaces,
+                                         @Lazy AiChatService chatService,
+                                         LiteUserAccess users,
+                                         AuditLogService audit,
+                                         SensitiveDataFilter sensitiveDataFilter,
+                                         ObjectMapper json) {
+        this.scheduledTasks = scheduledTasks;
+        this.occurrences = occurrences;
+        this.targetResolver = targetResolver;
+        this.identities = identities;
+        this.scans = scans;
+        this.scanRepository = scanRepository;
+        this.sessions = sessions;
+        this.workspaces = workspaces;
+        this.chatService = chatService;
+        this.users = users;
+        this.audit = audit;
+        this.sensitiveDataFilter = sensitiveDataFilter;
+        this.json = json;
+    }
+
+    public void execute(AiScheduledTask task, boolean manualRun, Long triggerActor) {
+        int version = SecurityScanPlanKey.definitionVersion(task);
+        Instant planTime = SecurityScanPlanKey.scheduledFor(task, manualRun, Instant.now());
+        String occurrenceKey = SecurityScanPlanKey.key(task, planTime, version, manualRun, triggerActor);
+        AiSecurityScanPolicy policy = parsePolicy(task);
+        TargetResolution resolution = resolveTargets(task);
+        List<Map<String, Object>> targetSnapshots = buildTargetSnapshots(resolution);
+        String definitionJson = definitionSnapshot(task, policy, planTime, occurrenceKey, version,
+                manualRun, targetSnapshots);
+        String targetJson = targetSnapshot(task, resolution, targetSnapshots);
+
+        String occurrenceId = occurrences.claimSecurity(task.getId(), occurrenceKey, planTime,
+                version, definitionJson, targetJson);
+        if (occurrenceId == null) {
+            log.info("Security occurrence already claimed task={} key={}", task.getId(), occurrenceKey);
+            return;
+        }
+
+        Long actorId = task.executionActor();
+        if (actorId == null || actorId <= 0) {
+            skip(task, occurrenceId, "EXECUTION_ACCOUNT_NOT_BOUND", manualRun, triggerActor);
+            return;
+        }
+        String actorName;
+        try {
+            actorName = users.requireActive(actorId).getUsername();
+        } catch (RuntimeException disabled) {
+            skip(task, occurrenceId, "EXECUTION_ACCOUNT_DISABLED", manualRun, triggerActor);
+            return;
+        }
+        if (policy == null) {
+            skip(task, occurrenceId, "INVALID_SECURITY_POLICY", manualRun, triggerActor);
+            return;
+        }
+        if (!resolution.complete()) {
+            skip(task, occurrenceId, resolution.reason(), manualRun, triggerActor);
+            return;
+        }
+
+        var active = scanRepository.findFirstByScheduledTaskIdAndStatusInOrderByIdDesc(
+                task.getId(), ACTIVE_SCAN_STATUSES);
+        if (active.isPresent()) {
+            overlap(task, occurrenceId, active.get().getId(), manualRun, triggerActor);
+            return;
+        }
+
+        String sessionId;
+        try {
+            sessionId = ensureSession(task, actorId, policy, occurrenceId);
+        } catch (RuntimeException failure) {
+            fail(task, occurrenceId, null, "CHAT_SESSION_FAILED", manualRun, triggerActor);
+            return;
+        }
+
+        Map<String, Object> requestSnapshot = new LinkedHashMap<>();
+        requestSnapshot.put("schemaVersion", 1);
+        requestSnapshot.put("objective", policy.objective());
+        requestSnapshot.put("scope", policy.scope());
+        requestSnapshot.put("targetAgentIds", resolution.activeAgentIds());
+
+        HostSecurityScanService.ScheduledAdmission admission;
+        try {
+            admission = scans.admitScheduled(actorId, actorName, sessionId, task.getId(),
+                    occurrenceId, occurrenceKey, json(requestSnapshot), definitionJson,
+                    resolution.targetGenerations(), "scheduler");
+        } catch (BusinessException conflict) {
+            if (conflict.getCode() == 409) {
+                Long original = scanRepository.findFirstByScheduledTaskIdAndStatusInOrderByIdDesc(
+                        task.getId(), ACTIVE_SCAN_STATUSES).map(HostSecurityScan::getId).orElse(null);
+                overlap(task, occurrenceId, original, manualRun, triggerActor);
+            } else {
+                fail(task, occurrenceId, null, "SCAN_ADMISSION_FAILED: " + conflict.getMessage(),
+                        manualRun, triggerActor);
+            }
+            return;
+        }
+        HostSecurityScan scan = admission.scan();
+        if (!admission.created()) {
+            overlap(task, occurrenceId, scan.getId(), manualRun, triggerActor);
+            return;
+        }
+
+        // Link the occurrence before chat admission so a very fast WAITING/COMPLETED event can
+        // always resolve scan and occurrence.
+        occurrences.sentScan(occurrenceId, scan.getId(), null);
+
+        AiChatRequest chat = new AiChatRequest();
+        chat.setSessionId(sessionId);
+        chat.setMessage(policy.message());
+        chat.setTargetAgentIds(resolution.activeAgentIds());
+        chat.setProvider(policy.provider());
+        chat.setModel(policy.model());
+        chat.setExecutionMode(policy.executionMode());
+        chat.setEnableTools(true);
+
+        try {
+            var run = chatService.startRun(chat, actorId, "scheduler");
+            // The run is committed; bookkeeping failures must never rewrite it as FAILED.
+            try { scans.markScheduledRunning(scan.getId(), actorId, run.runId(), "scheduler"); }
+            catch (RuntimeException bookkeeping) {
+                log.warn("Security scan running projection failed scan={} class={}",
+                        scan.getId(), bookkeeping.getClass().getSimpleName());
+            }
+            occurrences.attachRun(occurrenceId, run.runId());
+            try {
+                task.setLastRunAt(LocalDateTime.now());
+                scheduledTasks.updateLastRunAt(task.getId(), task.getLastRunAt());
+            } catch (RuntimeException bookkeeping) {
+                log.warn("Security schedule lastRunAt failed task={} class={}",
+                        task.getId(), bookkeeping.getClass().getSimpleName());
+            }
+            try {
+                audit.log(actorId, actorName, "SECURITY_SCAN_SCHEDULE_EXECUTE", "ai_scheduled_task",
+                        String.valueOf(task.getId()), "occurrence=" + occurrenceId + ", scan=" + scan.getId()
+                                + ", run=" + run.runId() + ", definitionVersion=" + version
+                                + ", source=" + (manualRun ? "manual" : "scheduler"),
+                        manualRun ? null : "scheduler", "success");
+            } catch (RuntimeException auditFailure) {
+                log.warn("Security schedule start audit failed task={} class={}",
+                        task.getId(), auditFailure.getClass().getSimpleName());
+            }
+        } catch (RuntimeException failure) {
+            fail(task, occurrenceId, scan.getId(), "AI_RUN_START_FAILED: " + failure.getMessage(),
+                    manualRun, triggerActor);
+        }
+    }
+
+    private AiSecurityScanPolicy parsePolicy(AiScheduledTask task) {
+        try {
+            return AiSecurityScanPolicy.parse(json, task.getSecurityPolicyJson());
+        } catch (BusinessException invalid) {
+            log.warn("Security policy invalid task={} reason={}", task.getId(), invalid.getMessage());
+            return null;
+        }
+    }
+
+    private TargetResolution resolveTargets(AiScheduledTask task) {
+        List<String> resolved;
+        try {
+            resolved = targetResolver.resolve(task);
+        } catch (RuntimeException invalid) {
+            return new TargetResolution(List.of(), List.of(), List.of(), List.of(), "TARGET_RESOLUTION_FAILED");
+        }
+        TreeSet<String> unique = new TreeSet<>();
+        for (String agentId : resolved) if (agentId != null && !agentId.isBlank()) unique.add(agentId.trim());
+        if (unique.size() > 50) {
+            return new TargetResolution(List.copyOf(unique), List.of(), List.of(), List.of(),
+                    "TARGET_LIMIT_EXCEEDED");
+        }
+        List<String> active = new ArrayList<>();
+        List<HostSecurityScanAdmissionWriter.TargetGeneration> frozen = new ArrayList<>();
+        List<String> inactive = new ArrayList<>();
+        for (String agentId : unique) {
+            OptionalLong generation = identities.activeGeneration(agentId);
+            if (generation.isEmpty()) {
+                inactive.add(agentId);
+            } else {
+                active.add(agentId);
+                frozen.add(new HostSecurityScanAdmissionWriter.TargetGeneration(agentId, generation.getAsLong()));
+            }
+        }
+        String reason = unique.isEmpty() ? "NO_TARGET_HOSTS"
+                : inactive.isEmpty() ? null : "TARGET_NOT_ACTIVE: " + String.join(",", inactive);
+        return new TargetResolution(List.copyOf(unique), List.copyOf(active), List.copyOf(frozen),
+                inactive, reason);
+    }
+
+    private String ensureSession(AiScheduledTask task, Long actorId, AiSecurityScanPolicy policy,
+                                 String occurrenceId) {
+        // A late run event from a prior occurrence must not close a new investigation.
+        String sessionId = "scan_" + occurrenceId;
+        var existing = sessions.findById(sessionId);
+        if (existing.isPresent()) {
+            if (!actorId.equals(existing.get().getUserId())) {
+                throw new BusinessException(409, "Security scan session owner changed");
+            }
+            return sessionId;
+        }
+        AiChatSession session = new AiChatSession();
+        session.setId(sessionId);
+        session.setUserId(actorId);
+        session.setTitle(bounded("安全扫描: " + task.getName(), 128));
+        session.setProvider(policy.provider() == null ? "default" : policy.provider());
+        session.setMessageCount(0);
+        try {
+            workspaces.initializeRoot(session, null, actorId);
+            sessions.saveAndFlush(session);
+            return sessionId;
+        } catch (RuntimeException failure) {
+            var winner = sessions.findById(sessionId);
+            if (winner.isPresent()) {
+                if (!actorId.equals(winner.get().getUserId())) {
+                    throw new BusinessException(409, "Security scan session owner changed");
+                }
+                return sessionId;
+            }
+            throw failure;
+        }
+    }
+
+    private String definitionSnapshot(AiScheduledTask task, AiSecurityScanPolicy policy,
+                                      Instant planTime, String occurrenceKey, int version,
+                                      boolean manualRun, List<Map<String, Object>> targetSnapshots) {
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("schemaVersion", 1);
+        snapshot.put("scanType", "SCHEDULED");
+        snapshot.put("toolPolicy", "HOST_SECURITY_H3");
+        snapshot.put("scheduledTaskId", task.getId());
+        snapshot.put("definitionVersion", version);
+        snapshot.put("occurrenceKey", occurrenceKey);
+        snapshot.put("scheduledFor", planTime.toString());
+        snapshot.put("manual", manualRun);
+        snapshot.put("cronExpression", task.getCronExpression());
+        snapshot.put("timeZone", task.getTimeZone());
+        snapshot.put("targetType", task.getTargetType());
+        snapshot.put("targetIds", task.getTargetIds());
+        snapshot.put("targets", targetSnapshots);
+        snapshot.put("executionActor", task.executionActor());
+        if (policy != null) {
+            snapshot.put("securityPolicy", policy.snapshot());
+        } else {
+            snapshot.put("securityPolicyInvalid", true);
+            snapshot.put("securityPolicyRaw", bounded(task.getSecurityPolicyJson(), 60_000));
+        }
+        return json(snapshot);
+    }
+
+    private String targetSnapshot(AiScheduledTask task, TargetResolution resolution,
+                                  List<Map<String, Object>> targetSnapshots) {
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("schemaVersion", 1);
+        snapshot.put("targetType", task.getTargetType());
+        snapshot.put("requestedAgentIds", resolution.requestedAgentIds());
+        snapshot.put("targets", targetSnapshots);
+        snapshot.put("inactiveAgentIds", resolution.inactiveAgentIds());
+        snapshot.put("resolvedAt", Instant.now().toString());
+        return json(snapshot);
+    }
+
+    private List<Map<String, Object>> buildTargetSnapshots(TargetResolution resolution) {
+        if (resolution.targetGenerations().isEmpty()) return List.of();
+        Map<String, Agent> agentMap = new HashMap<>();
+        if (agents != null) {
+            Iterable<Agent> found = agents.findAllById(resolution.activeAgentIds());
+            if (found != null) {
+                for (Agent agent : found) {
+                    if (agent != null && agent.getId() != null) agentMap.put(agent.getId(), agent);
+                }
+            }
+        }
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (HostSecurityScanAdmissionWriter.TargetGeneration target : resolution.targetGenerations()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("agentId", target.agentId());
+            item.put("generation", target.generation());
+            Agent agent = agentMap.get(target.agentId());
+            if (agent != null) {
+                if (agent.getHostname() != null && !agent.getHostname().isBlank()) {
+                    item.put("hostname", agent.getHostname().trim());
+                }
+                String ip = HostSecurityScanService.effectiveIp(agent);
+                if (ip != null) item.put("ip", ip);
+            }
+            result.add(item);
+        }
+        return List.copyOf(result);
+    }
+
+    private void overlap(AiScheduledTask task, String occurrenceId, Long originalScanId,
+                         boolean manualRun, Long triggerActor) {
+        String reason = originalScanId == null
+                ? "Another scan of this plan is PENDING/RUNNING/WAITING"
+                : "Another scan of this plan is PENDING/RUNNING/WAITING (scan " + originalScanId + ")";
+        occurrences.skippedOverlap(occurrenceId, reason, originalScanId);
+        auditSkip(task, occurrenceId, "SKIPPED_OVERLAP", reason, manualRun, triggerActor);
+    }
+
+    private void skip(AiScheduledTask task, String occurrenceId, String reason,
+                      boolean manualRun, Long triggerActor) {
+        occurrences.skipped(occurrenceId, reason);
+        auditSkip(task, occurrenceId, "SKIPPED", reason, manualRun, triggerActor);
+    }
+
+    private void fail(AiScheduledTask task, String occurrenceId, Long scanId, String reason,
+                      boolean manualRun, Long triggerActor) {
+        String safeReason = sensitiveDataFilter.filter(reason);
+        occurrences.finishScan(occurrenceId, "FAILED", null, safeReason);
+        if (scanId != null) {
+            try { scans.closeScheduled(scanId, HostSecurityScanStatus.FAILED, safeReason, "scheduler"); }
+            catch (RuntimeException closeFailure) {
+                log.warn("Security scan close failed scan={} reason={}", scanId, closeFailure.getClass().getSimpleName());
+            }
+        }
+        auditSkip(task, occurrenceId, "FAILED", safeReason, manualRun, triggerActor);
+    }
+
+    private void auditSkip(AiScheduledTask task, String occurrenceId, String result, String reason,
+                           boolean manualRun, Long triggerActor) {
+        Long actor = manualRun && triggerActor != null ? triggerActor : task.executionActor();
+        String name = "account:" + actor;
+        try { name = users.requireActive(actor).getUsername(); } catch (RuntimeException ignored) { }
+        try {
+            audit.log(actor, name, "SECURITY_SCAN_SCHEDULE_SKIPPED", "ai_scheduled_task",
+                    String.valueOf(task.getId()), "occurrence=" + occurrenceId + ", result=" + result
+                            + ", reason=" + bounded(reason, 500)
+                            + ", source=" + (manualRun ? "manual" : "scheduler"),
+                    manualRun ? null : "scheduler", "failure");
+        } catch (RuntimeException auditFailure) {
+            log.warn("Security schedule skip audit failed task={} class={}",
+                    task.getId(), auditFailure.getClass().getSimpleName());
+        }
+    }
+
+    private String json(Object value) {
+        try {
+            return json.writeValueAsString(value);
+        } catch (Exception failure) {
+            throw new IllegalStateException("Cannot serialize security schedule snapshot", failure);
+        }
+    }
+
+    private static String bounded(String value, int max) {
+        if (value == null) return null;
+        return value.substring(0, Math.min(max, value.length()));
+    }
+
+    private record TargetResolution(List<String> requestedAgentIds, List<String> activeAgentIds,
+                                    List<HostSecurityScanAdmissionWriter.TargetGeneration> targetGenerations,
+                                    List<String> inactiveAgentIds, String reason) {
+        boolean complete() {
+            return reason == null && !targetGenerations.isEmpty();
+        }
+    }
+}

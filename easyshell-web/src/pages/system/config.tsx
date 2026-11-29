@@ -1,313 +1,152 @@
-import { useState, useEffect, useCallback } from 'react';
-import {
-  Card,
-  Table,
-  Button,
-  Space,
-  Tag,
-  Modal,
-  Form,
-  Input,
-  Select,
-  message,
-  Typography,
-  Descriptions,
-  theme,
-} from 'antd';
-import type { ColumnsType } from 'antd/es/table';
-import {
-  PlusOutlined,
-  EditOutlined,
-  SettingOutlined,
-} from '@ant-design/icons';
-import dayjs from 'dayjs';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Button, Spin, Typography, message } from 'antd';
+import HelpTip from '../../components/HelpTip';
 import { useTranslation } from 'react-i18next';
-import { useResponsive } from '../../hooks/useResponsive';
-import {
-  getSystemConfigList,
-  saveSystemConfig,
-} from '../../api/system';
-import type { SystemConfigVO } from '../../types';
+import { getSettingCatalog, getSystemConfigList, saveSystemConfig } from '../../api/system';
+import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
+import type { SettingDefinitionVO, SystemConfigVO } from '../../types';
+import { settingEditable } from './settingMetadata';
+import SettingsSections from './SettingsSections';
 
-const { Title, Text } = Typography;
+interface Props {
+  ownerPage?: 'system' | 'advanced' | 'all';
+  highlightKey?: string;
+  keys?: string[];
+  compact?: boolean;
+}
 
-const groupColorMap: Record<string, string> = {
-  agent: 'blue',
-  task: 'green',
-  system: 'purple',
-};
-
-const SystemConfig: React.FC = () => {
-  const { token } = theme.useToken();
+/** Catalog-driven settings page. A persisted row is not needed for a supported default. */
+const SystemConfig: React.FC<Props> = ({ ownerPage = 'all', highlightKey, keys, compact = false }) => {
   const { t } = useTranslation();
-  const { isMobile } = useResponsive();
   const [configs, setConfigs] = useState<SystemConfigVO[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [editingConfig, setEditingConfig] = useState<SystemConfigVO | null>(null);
-  const [filterGroup, setFilterGroup] = useState<string | undefined>(undefined);
-  const [form] = Form.useForm();
+  const [catalog, setCatalog] = useState<SettingDefinitionVO[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState(false);
+  const [savingKey, setSavingKey] = useState<string | null>(null);
+  const generation = useRef(0);
+  const pending = useRef<symbol | null>(null);
 
   const fetchConfigs = useCallback(() => {
+    const request = ++generation.current;
+    const epoch = getSessionEpoch();
+    const current = () => request === generation.current && epoch === getSessionEpoch();
     setLoading(true);
-    getSystemConfigList(filterGroup)
-      .then((res) => {
-        if (res.code === 200) {
-          setConfigs(res.data || []);
-        }
-      })
-      .catch(() => message.error(t('config.fetchError')))
-      .finally(() => setLoading(false));
-  }, [filterGroup]);
+    setCatalog([]);
+    setFetchError(false);
+    Promise.all([getSystemConfigList(), getSettingCatalog()]).then(([res, metadata]) => {
+      if (!current()) return;
+      if (res.code !== 200 || !Array.isArray(res.data) || metadata.code !== 200 || !Array.isArray(metadata.data)) throw new Error('catalog');
+      setConfigs(res.data);
+      setCatalog(metadata.data);
+    }).catch(() => {
+      if (current()) { setFetchError(true); setCatalog([]); }
+    }).finally(() => { if (current()) setLoading(false); });
+  }, []);
+
+  const invalidate = useCallback(() => { ++generation.current; pending.current = null; }, []);
 
   useEffect(() => {
-    fetchConfigs();
-  }, [fetchConfigs]);
+    let active = true;
+    void Promise.resolve().then(() => { if (active) fetchConfigs(); });
+    const unsubscribe = subscribeSessionEpoch(() => {
+      ++generation.current;
+      pending.current = null;
+      setSavingKey(null);
+      setConfigs([]);
+      setCatalog([]);
+      setDrafts({});
+      fetchConfigs();
+    });
+    return () => { active = false; invalidate(); unsubscribe(); };
+  }, [fetchConfigs, invalidate]);
 
-  const handleSave = async (values: {
-    configKey: string;
-    configValue: string;
-    description?: string;
-    configGroup?: string;
-  }) => {
+  const values = Object.fromEntries(configs.map(item => [item.configKey, item.configValue]));
+  const selectedKeys = keys ? new Set(keys) : null;
+  const ownedCatalog = catalog.filter(definition => {
+    if (selectedKeys) return selectedKeys.has(definition.key);
+    const owner = definition.ownerPage || 'advanced';
+    if (!(ownerPage === 'all' ? ['system', 'advanced'].includes(owner) : owner === ownerPage)) return false;
+    // Memory/SOP behaviour lives with its knowledge pages, not in the generic advanced list.
+    return ownerPage !== 'advanced' || !['memory', 'sop'].includes(definition.section || '');
+  });
+  const ownedConfigs: SystemConfigVO[] = ownedCatalog.map(definition => {
+    const stored = configs.find(item => item.configKey === definition.key);
+    if (stored) return stored;
+    return {
+      id: 0,
+      configKey: definition.key,
+      configValue: definition.defaultValue ?? '',
+      configGroup: definition.ownerPage || ownerPage,
+      description: definition.descriptionKey,
+    } as SystemConfigVO;
+  });
+
+  const writable = (key: string) => {
+    const definition = catalog.find(item => item.key === key);
+    const modelKey = definition?.applicability?.modelKey;
+    return !loading && !fetchError && Boolean(definition && !definition.secret
+      && (selectedKeys ? selectedKeys.has(key)
+        : ownerPage === 'all' ? ['system', 'advanced'].includes(definition.ownerPage || 'advanced')
+          : (definition.ownerPage || 'advanced') === ownerPage)
+      && ['boolean', 'enum', 'integer', 'number', 'string', 'url', 'cron'].includes(definition.type)
+      && (!modelKey || Object.hasOwn(values, modelKey))
+      && settingEditable(catalog, key, 'GENERIC', modelKey ? values[modelKey] : ''));
+  };
+
+  const save = async (config: SystemConfigVO) => {
+    const key = config.configKey;
+    if (pending.current || !writable(key) || !Object.hasOwn(drafts, key)) return;
+    const definition = catalog.find(item => item.key === key)!;
+    const value = drafts[key];
+    const numeric = Number(value);
+    const isNumeric = ['integer', 'number'].includes(definition.type);
+    if ((isNumeric && (!value.trim() || !Number.isFinite(numeric)
+      || definition.type === 'integer' && !Number.isInteger(numeric)
+      || definition.minimum != null && numeric < definition.minimum
+      || definition.maximum != null && numeric > definition.maximum))
+      || (definition.allowedValues?.length > 0 && !definition.allowedValues.includes(value))
+      || (definition.type === 'boolean' && !['true', 'false'].includes(value))) {
+      message.error(t('config.constraintFailed')); return;
+    }
+    const operation = Symbol();
+    const epoch = getSessionEpoch();
+    const request = generation.current;
+    const current = () => pending.current === operation && epoch === getSessionEpoch() && request === generation.current;
+    pending.current = operation;
+    setSavingKey(key);
     try {
-      const res = await saveSystemConfig(values);
-      if (res.code === 200) {
-        message.success(editingConfig ? t('config.saveSuccess') : t('config.saveSuccess'));
-        setModalOpen(false);
-        setEditingConfig(null);
-        form.resetFields();
-        fetchConfigs();
-      } else {
-        message.error(res.message || t('config.saveError'));
-      }
+      const result = await saveSystemConfig({ configKey: key, configValue: value, configGroup: config.configGroup, description: config.description });
+      if (!current()) return;
+      if (result.code !== 200) { message.error(t('config.saveError')); return; }
+      setConfigs(previous => {
+        const exists = previous.some(item => item.configKey === key);
+        return exists ? previous.map(item => item.configKey === key ? { ...item, configValue: value } : item)
+          : [...previous, { ...config, id: result.data?.id ?? 0, configValue: value }];
+      });
+      setDrafts(previous => { const next = { ...previous }; delete next[key]; return next; });
+      message.success(t('config.saveSuccess'));
     } catch {
-      message.error(t('config.saveError'));
+      if (current()) message.error(t('config.saveError'));
+    } finally {
+      if (pending.current === operation) { pending.current = null; setSavingKey(null); }
     }
   };
 
-  const openCreate = () => {
-    setEditingConfig(null);
-    form.resetFields();
-    setModalOpen(true);
-  };
+  const title = ownerPage === 'system'
+    ? t('config.systemTitle')
+    : t('config.title');
 
-  const openEdit = (config: SystemConfigVO) => {
-    setEditingConfig(config);
-    form.setFieldsValue({
-      configKey: config.configKey,
-      configValue: config.configValue,
-      description: config.description,
-      configGroup: config.configGroup,
-    });
-    setModalOpen(true);
-  };
-
-  const agentConfigs = configs.filter((c) => c.configGroup === 'agent');
-
-  const columns: ColumnsType<SystemConfigVO> = [
-    {
-      title: t('config.col.group'),
-      dataIndex: 'configGroup',
-      key: 'configGroup',
-      width: 120,
-      render: (group: string) => (
-        <Tag color={groupColorMap[group] || 'default'}>
-          {t(`config.group.${group}`, { defaultValue: group })}
-        </Tag>
-      ),
-    },
-    {
-      title: t('config.col.key'),
-      dataIndex: 'configKey',
-      key: 'configKey',
-      render: (text: string) => (
-        <Text code style={{ color: token.colorText, fontSize: isMobile ? 12 : 14 }}>
-          {text}
-        </Text>
-      ),
-    },
-    {
-      title: t('config.col.value'),
-      dataIndex: 'configValue',
-      key: 'configValue',
-      render: (text: string) => (
-        <Text strong style={{ color: token.colorPrimary }}>
-          {text}
-        </Text>
-      ),
-    },
-    {
-      title: t('config.col.description'),
-      dataIndex: 'description',
-      key: 'description',
-      ellipsis: true,
-      responsive: ['md'],
-      render: (text: string) => t(text, { defaultValue: text }),
-    },
-    {
-      title: t('config.col.updatedAt'),
-      dataIndex: 'updatedAt',
-      key: 'updatedAt',
-      width: 160,
-      responsive: ['lg'],
-      render: (v: string) => (v ? dayjs(v).format('YYYY-MM-DD HH:mm') : '-'),
-    },
-    {
-      title: t('config.col.actions'),
-      key: 'actions',
-      width: isMobile ? 100 : 150,
-      fixed: isMobile ? 'right' : undefined,
-      render: (_, record) => (
-        <Space size="small">
-          <Button
-            type="link"
-            size="small"
-            icon={<EditOutlined />}
-            onClick={() => openEdit(record)}
-          >
-            {!isMobile && t('common.edit')}
-          </Button>
-        </Space>
-      ),
-    },
-  ];
-
-  return (
-    <div>
-      <div style={{ 
-        marginBottom: 16, 
-        display: 'flex', 
-        justifyContent: 'space-between', 
-        alignItems: 'center',
-        flexWrap: isMobile ? 'wrap' : 'nowrap',
-        gap: 8,
-      }}>
-        <Title level={isMobile ? 5 : 4} style={{ margin: 0, color: token.colorText }}>
-          {t('config.title')}
-        </Title>
-        <Space wrap={isMobile} size={isMobile ? 'small' : 'middle'}>
-          <Select
-            allowClear
-            placeholder={t('config.filterPlaceholder')}
-            style={{ width: isMobile ? 120 : 150 }}
-            size={isMobile ? 'small' : 'middle'}
-            value={filterGroup}
-            onChange={(v) => setFilterGroup(v)}
-          >
-            <Select.Option value="agent">{t('config.group.agent')}</Select.Option>
-            <Select.Option value="task">{t('config.group.task')}</Select.Option>
-            <Select.Option value="system">{t('config.group.system')}</Select.Option>
-          </Select>
-          <Button
-            type="primary"
-            size={isMobile ? 'small' : 'middle'}
-            icon={<PlusOutlined />}
-            onClick={openCreate}
-          >
-            {t('config.createConfig')}
-          </Button>
-        </Space>
-      </div>
-
-      {agentConfigs.length > 0 && !filterGroup && (
-        <Card
-          size="small"
-          title={
-            <Space>
-              <SettingOutlined style={{ color: token.colorPrimary }} />
-              <span style={{ color: token.colorText }}>{t('config.agentConfig')}</span>
-            </Space>
-          }
-          style={{ ...{ borderRadius: 12 }, marginBottom: 16 }}
-        >
-          <Descriptions column={{ xs: 1, sm: 2, md: 4 }} size="small">
-            {agentConfigs.map((c) => (
-              <Descriptions.Item
-                key={c.id}
-                label={
-                  <span style={{ color: token.colorTextSecondary }}>
-                    {t(c.description || c.configKey, { defaultValue: c.description || c.configKey })}
-                  </span>
-                }
-              >
-                <Text strong style={{ color: token.colorPrimary }}>
-                  {c.configValue}
-                  {c.configKey.includes('interval') || c.configKey.includes('timeout')
-                    ? ` ${t('common.seconds')}`
-                    : ''}
-                </Text>
-              </Descriptions.Item>
-            ))}
-          </Descriptions>
-        </Card>
-      )}
-
-      <Card style={{ borderRadius: 12 }} styles={{ body: { padding: 0 } }}>
-        <Table<SystemConfigVO>
-          columns={columns}
-          dataSource={configs}
-          rowKey="id"
-          loading={loading}
-          pagination={false}
-          scroll={{ x: isMobile ? 500 : undefined }}
-          size={isMobile ? 'small' : 'middle'}
-        />
-      </Card>
-
-      <Modal
-        title={editingConfig ? t('config.editConfig') : t('config.createConfig')}
-        open={modalOpen}
-        onCancel={() => {
-          setModalOpen(false);
-          setEditingConfig(null);
-        }}
-        footer={null}
-        destroyOnClose
-      >
-        <Form form={form} layout="vertical" onFinish={handleSave}>
-          <Form.Item
-            name="configKey"
-            label={t('config.field.key')}
-            rules={[{ required: true, message: t('config.field.keyRequired') }]}
-          >
-            <Input
-              placeholder={t('config.field.keyPlaceholder')}
-              disabled={!!editingConfig}
-            />
-          </Form.Item>
-          <Form.Item
-            name="configValue"
-            label={t('config.field.value')}
-            rules={[{ required: true, message: t('config.field.valueRequired') }]}
-          >
-            <Input placeholder={t('config.field.valuePlaceholder')} />
-          </Form.Item>
-          <Form.Item name="description" label={t('config.field.description')}>
-            <Input placeholder={t('config.field.descriptionPlaceholder')} />
-          </Form.Item>
-          <Form.Item name="configGroup" label={t('config.field.group')}>
-            <Select placeholder={t('config.field.groupPlaceholder')} allowClear>
-              <Select.Option value="agent">{t('config.group.agent')}</Select.Option>
-              <Select.Option value="task">{t('config.group.task')}</Select.Option>
-              <Select.Option value="system">{t('config.group.system')}</Select.Option>
-            </Select>
-          </Form.Item>
-          <Form.Item>
-            <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
-              <Button onClick={() => setModalOpen(false)}>{t('common.cancel')}</Button>
-              <Button
-                type="primary"
-                htmlType="submit"
-              >
-                {t('common.save')}
-              </Button>
-            </Space>
-          </Form.Item>
-        </Form>
-      </Modal>
-    </div>
-  );
+  return <div>
+    {!compact && <Typography.Title level={4} className="settings-page-title">{title}<HelpTip text={t('config.sections.intro')} /></Typography.Title>}
+    {fetchError && <Alert type="error" title={t('config.catalogFailed')}
+      action={<Button disabled={!!savingKey} onClick={fetchConfigs}>{t('common.retry')}</Button>} />}
+    <Spin spinning={loading}>
+      <SettingsSections configs={ownedConfigs} catalog={ownedCatalog} drafts={drafts} writable={writable}
+        savingKey={savingKey} highlightKey={highlightKey}
+        onChange={(key, value) => setDrafts(previous => ({ ...previous, [key]: value }))} onSave={save} />
+    </Spin>
+  </div>;
 };
 
 export default SystemConfig;

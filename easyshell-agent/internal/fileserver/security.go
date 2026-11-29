@@ -45,6 +45,17 @@ var DefaultBlacklist = []string{
 	`/private[_-]?key`,
 	`\.pem$`,
 	`\.key$`,
+	// EasyShell's own private configuration, state and identity material.
+	// These paths must stay unreadable through the file manager even when the
+	// file root is "/": they contain the agent config, JWTs and bound keys.
+	`^/opt/easyshell/configs(/|$)`,
+	`^/opt/easyshell/state(/|$)`,
+	`^/opt/easyshell/identity(/|$)`,
+	`^/opt/easyshell/backups(/|$)`,
+	`^/opt/easyshell/state/agent-token$`,
+	`^/opt/easyshell/state/bootstrap-token$`,
+	`^/opt/easyshell/state/enrollment-token$`,
+	`^/opt/easyshell/.*(token|enrollment)`,
 	// Pseudo filesystems: /proc/self/environ leaks the agent's environment (including
 	// secrets) and device nodes can hang the reader.
 	`^/proc/`,
@@ -59,13 +70,14 @@ var systemRoots = map[string]bool{
 }
 
 type SecurityConfig struct {
-	Enabled          bool
-	RootPath         string
-	ReadOnly         bool
-	MaxFileSize      int64
-	MaxListEntries   int
-	BlacklistRegexp  []*regexp.Regexp
-	WhitelistPaths   []string
+	Enabled         bool
+	RootPath        string
+	SystemRoot      bool
+	ReadOnly        bool
+	MaxFileSize     int64
+	MaxListEntries  int
+	BlacklistRegexp []*regexp.Regexp
+	WhitelistPaths  []string
 }
 
 func NewSecurityConfig(cfg *config.FileConfig) (*SecurityConfig, error) {
@@ -80,6 +92,7 @@ func NewSecurityConfig(cfg *config.FileConfig) (*SecurityConfig, error) {
 	sc := &SecurityConfig{
 		Enabled:        cfg.Enabled,
 		RootPath:       root,
+		SystemRoot:     systemRoots[root],
 		ReadOnly:       cfg.ReadOnly,
 		MaxFileSize:    int64(cfg.MaxSizeMB) * 1024 * 1024,
 		MaxListEntries: cfg.MaxListEntries,
@@ -142,14 +155,28 @@ func resolveExisting(path string) (string, []string, error) {
 }
 
 // checkResolved applies every rule that must hold for the *real* location of a path:
-// containment in the file root and the blacklist (both of which were previously only
-// checked against the literal, pre-symlink path).
+// containment in the file root, the blacklist and the whitelist (all of which were
+// previously only checked against the literal, pre-symlink path). Write targets share this
+// function, so uploads, mkdir and rename destinations are subject to the same whitelist.
 func (sc *SecurityConfig) checkResolved(resolved string) error {
 	if !sc.withinRoot(resolved) {
 		return ErrSymlinkTraversal
 	}
 	if sc.isBlacklisted(resolved) {
 		return ErrAccessDenied
+	}
+	if len(sc.WhitelistPaths) > 0 {
+		allowed := false
+		for _, w := range sc.WhitelistPaths {
+			wClean := filepath.Clean(w)
+			if resolved == wClean || strings.HasPrefix(resolved, wClean+string(os.PathSeparator)) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return ErrAccessDenied
+		}
 	}
 	return nil
 }
@@ -195,20 +222,6 @@ func (sc *SecurityConfig) ValidatePath(requestedPath string) (string, error) {
 	// keep working for paths that do not exist yet.
 	if sc.isBlacklisted(absPath) {
 		return "", ErrAccessDenied
-	}
-
-	if len(sc.WhitelistPaths) > 0 {
-		allowed := false
-		for _, w := range sc.WhitelistPaths {
-			wClean := filepath.Clean(w)
-			if strings.HasPrefix(absPath, wClean+string(os.PathSeparator)) || absPath == wClean {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return "", ErrAccessDenied
-		}
 	}
 
 	return absPath, nil

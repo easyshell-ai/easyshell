@@ -95,16 +95,7 @@ public class FeishuBotService implements BotChannelService {
         }
         secret = router.decryptConfig("ai.channel.feishu.secret");
 
-        messageExecutor = new ThreadPoolExecutor(
-                2, 4, 60L, TimeUnit.SECONDS,
-                new LinkedBlockingQueue<>(50),
-                r -> {
-                    Thread t = new Thread(r, "feishu-msg-handler");
-                    t.setDaemon(true);
-                    return t;
-                },
-                new ThreadPoolExecutor.CallerRunsPolicy()
-        );
+        messageExecutor = ChannelExecutors.messageExecutor("feishu-msg-handler");
 
         running.set(true);
         log.info("Feishu bot started (webhook mode)");
@@ -127,16 +118,7 @@ public class FeishuBotService implements BotChannelService {
             return t;
         });
 
-        messageExecutor = new ThreadPoolExecutor(
-                2, 4, 60L, TimeUnit.SECONDS,
-                new LinkedBlockingQueue<>(50),
-                r -> {
-                    Thread t = new Thread(r, "feishu-stream-msg-handler");
-                    t.setDaemon(true);
-                    return t;
-                },
-                new ThreadPoolExecutor.CallerRunsPolicy()
-        );
+        messageExecutor = ChannelExecutors.messageExecutor("feishu-msg-handler");
 
         running.set(true);
         log.info("Feishu bot starting (stream mode)...");
@@ -188,7 +170,7 @@ public class FeishuBotService implements BotChannelService {
         }
 
         try {
-            String responseStr = WebClient.create().post()
+            String responseStr = ChannelHttp.create().post()
                     .uri(TOKEN_URL)
                     .header("Content-Type", "application/json")
                     .bodyValue(Map.of("app_id", appId, "app_secret", appSecret))
@@ -231,7 +213,7 @@ public class FeishuBotService implements BotChannelService {
                 }
 
                 // Step 2: Get WebSocket endpoint
-                String responseStr = WebClient.create().post()
+                String responseStr = ChannelHttp.create().post()
                         .uri(WS_ENDPOINT_URL)
                         .header("Authorization", "Bearer " + token)
                         .header("Content-Type", "application/json")
@@ -405,7 +387,7 @@ public class FeishuBotService implements BotChannelService {
             // Feishu reply API expects content as a JSON string
             String contentJson = objectMapper.writeValueAsString(Map.of("text", content));
 
-            WebClient.create().post()
+            ChannelHttp.create().post()
                     .uri(replyUrl)
                     .header("Authorization", "Bearer " + token)
                     .header("Content-Type", "application/json; charset=utf-8")
@@ -496,7 +478,7 @@ public class FeishuBotService implements BotChannelService {
                     "content", contentJson
             );
 
-            String responseStr = WebClient.create().post()
+            String responseStr = ChannelHttp.create().post()
                     .uri(SEND_MESSAGE_URL + "?receive_id_type=" + receiveIdType)
                     .header("Authorization", "Bearer " + token)
                     .header("Content-Type", "application/json; charset=utf-8")
@@ -555,7 +537,7 @@ public class FeishuBotService implements BotChannelService {
                 body.put("sign", sign);
             }
 
-            WebClient.create().post()
+            ChannelHttp.create().post()
                     .uri(webhookUrl)
                     .bodyValue(body)
                     .retrieve()

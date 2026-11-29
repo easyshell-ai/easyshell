@@ -1,0 +1,27 @@
+import { Alert, Card, Space, Tag, Typography } from 'antd';
+import { useTranslation } from 'react-i18next';
+
+const sections = [
+  { key: 'hosts', items: ['listHosts', 'filterHosts', 'hostTags'] },
+  { key: 'clusters', items: ['listClusters', 'clusterDetail', 'clusterMembers', 'clusterLifecycle'] },
+  { key: 'execution', items: ['tasks', 'scripts', 'riskConfirm'] },
+  { key: 'monitoring', items: ['metrics', 'scheduledInspections'] },
+  { key: 'operations', items: ['hostProvisioning', 'sshKey', 'audit', 'notifications'] },
+  { key: 'assistant', items: ['knowledge', 'web', 'dataTools', 'workflows'] },
+];
+
+export default function AiCapabilities() {
+  const { t } = useTranslation();
+  return <div style={{ maxWidth: 920, margin: '0 auto', padding: 24 }}>
+    <Typography.Title level={2}>{t('aiCapabilities.title')}</Typography.Title>
+    <Typography.Paragraph type="secondary">{t('aiCapabilities.intro')}</Typography.Paragraph>
+    <Alert type="info" showIcon style={{ marginBottom: 16 }} message={t('aiCapabilities.modeNote')} />
+    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+      {sections.map(section => <Card key={section.key} size="small" title={t(`aiCapabilities.modules.${section.key}.title`)}>
+        <Space wrap>{section.items.map(item => <Tag key={item} color={item === 'clusterMembers' || item === 'clusterLifecycle' ? 'warning' : 'blue'}>{t(`aiCapabilities.items.${item}`)}</Tag>)}</Space>
+        <Typography.Paragraph type="secondary" style={{ marginTop: 10, marginBottom: 0 }}>{t(`aiCapabilities.modules.${section.key}.desc`)}</Typography.Paragraph>
+      </Card>)}
+    </Space>
+    <Typography.Paragraph type="secondary" style={{ marginTop: 16 }}>{t('aiCapabilities.scopeNote')}</Typography.Paragraph>
+  </div>;
+}

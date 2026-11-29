@@ -1,0 +1,61 @@
+package com.easyshell.server.ai.controller;
+
+import com.easyshell.server.ai.orchestrator.PlanConfirmationManager;
+import com.easyshell.server.ai.repository.AiChatSubmissionRepository;
+import com.easyshell.server.ai.repository.AiIterationMessageRepository;
+import com.easyshell.server.ai.service.AiChatService;
+import com.easyshell.server.ai.service.AiChatSubmissionService;
+import com.easyshell.server.ai.service.AiExecutionService;
+import com.easyshell.server.common.exception.GlobalExceptionHandler;
+import com.easyshell.server.security.LiteUserAccess;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+class AiChatSubmissionControllerTest {
+    @Test void headerIsMandatoryAndMissingHeaderDoesNotDispatch() throws Exception {
+        var chat = mock(AiChatService.class);
+        var repository = mock(AiChatSubmissionRepository.class);
+        var submissions = new AiChatSubmissionService(repository, chat, mock(LiteUserAccess.class), new ObjectMapper());
+        var mvc = MockMvcBuilders.standaloneSetup(controller(chat, submissions))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        var auth = new UsernamePasswordAuthenticationToken(12L, null);
+        mvc.perform(post("/api/v1/ai/chat/runs").principal(auth).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"message\":\"hello\"}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(400));
+        mvc.perform(get("/api/v1/ai/chat/runs/submission").principal(auth))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(chat, repository);
+    }
+
+    @Test void submitAndSessionIndependentLookupUseAuthenticatedUserAndHeader() throws Exception {
+        var chat = mock(AiChatService.class);
+        var submissions = mock(AiChatSubmissionService.class);
+        var result = new AiChatSubmissionService.Result("UNKNOWN", false, null, null, null);
+        when(submissions.submit(any(), eq(12L), eq("submission-key-0001"), anyString())).thenReturn(result);
+        when(submissions.lookup(12L, "submission-key-0001")).thenReturn(result);
+        var mvc = MockMvcBuilders.standaloneSetup(controller(chat, submissions)).build();
+        var auth = new UsernamePasswordAuthenticationToken(12L, null);
+        mvc.perform(post("/api/v1/ai/chat/runs").principal(auth).header("Idempotency-Key", "submission-key-0001")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"hello\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("UNKNOWN"))
+                .andExpect(jsonPath("$.data.retryable").value(false));
+        mvc.perform(get("/api/v1/ai/chat/runs/submission").principal(auth)
+                        .header("Idempotency-Key", "submission-key-0001"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("UNKNOWN"));
+        verify(submissions).lookup(12L, "submission-key-0001");
+        verifyNoInteractions(chat);
+    }
+
+    private AiChatController controller(AiChatService chat, AiChatSubmissionService submissions) {
+        return new AiChatController(chat, mock(AiExecutionService.class), mock(PlanConfirmationManager.class),
+                mock(AiIterationMessageRepository.class), submissions);
+    }
+}

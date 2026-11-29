@@ -55,7 +55,7 @@ const StatusTag: React.FC<StatusTagProps> = ({ type, value, fallback = 'common.u
   const entry = map[value];
 
   if (!entry) {
-    return <Tag>{String(value)}</Tag>;
+    return <Tag>{t(fallback)}</Tag>;
   }
 
   const text = 'text' in entry ? t(entry.text) : 'label' in entry ? t(entry.label) : String(value);

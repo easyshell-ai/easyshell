@@ -1,49 +1,105 @@
-import React, { useState, useCallback } from 'react';
-import { Button, Tooltip, theme } from 'antd';
-import {
-  RobotOutlined,
-  UserOutlined,
-  CopyOutlined,
-  CheckOutlined,
-  ReloadOutlined,
-  EyeOutlined,
-  ArrowDownOutlined,
-} from '@ant-design/icons';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Button, Spin, theme } from 'antd';
+import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { useResponsive } from '../../../hooks/useResponsive';
-import MarkdownContent from '../../../components/MarkdownContent';
-import { ExecutionPlanView, ToolCallView, ThinkingLog, AgentStatusHeader, ApprovalCard } from './components';
-import PlanCard from './PlanCard';
-import ParallelTaskPanel from './ParallelTaskPanel';
-import ReviewResultCard from './ReviewResultCard';
+import { maskChatSecrets } from '../../../utils/chatDisplay';
+import { ApprovalCard } from './components';
+import LiveReply from './LiveReply';
+import type { LiveReplyReader } from './liveReplyStore';
 import { SUGGESTED_PROMPTS } from './constants';
-import type { AiChatMessage, ExecutionPlan } from '../../../types';
-import type { ApprovalRequest, ProcessData } from './types';
+import type { AiToolCall, ExecutionPlan } from '../../../types';
+import MessageRow from './MessageRow';
+import { uniqueWorkflowDraftResults } from './workflowToolResult';
+import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
+import type { AiChatCompaction, ApprovalRequest, PendingChatMessage, PlatformOperationRequest, ProcessData, StreamSegment } from './types';
+import ContextCompactionNotice from './ContextCompactionNotice';
+import type { ChatContextMessage } from '../../../api/chatContext';
+import type { ChatQuestion, ChatQuestionDecision } from '../../../api/questions';
+import type { ApprovalHistoryItem } from '../../../api/sessionApprovals';
+import { ChatQuestionTimelineCard } from './ChatQuestionsDock';
+import { buildChatTimeline, sortChatMessages } from './timeline';
+import { useChatScroll } from './useChatScroll';
+import './chat-workspace.css';
+
+const PLATFORM_ACTION_KEYS: Record<string, string> = {
+  ADD_CLUSTER_MEMBERS: 'add',
+  REMOVE_CLUSTER_MEMBER: 'remove',
+  CREATE_CLUSTER: 'create',
+  UPDATE_CLUSTER: 'update',
+  DELETE_CLUSTER: 'delete',
+  ADD_HOST: 'addHost',
+  REMOVE_HOST: 'removeHost',
+  ADD_HOST_TAG: 'addTag',
+  REMOVE_HOST_TAG: 'removeTag',
+  CREATE_SCRIPT: 'createScript',
+};
+
+const EMPTY_DRAFT_RESULTS: WorkflowDraftResultEnvelope[] = [];
+const EMPTY_APPROVAL_HISTORY: ApprovalHistoryItem[] = [];
+const EMPTY_QUESTIONS: ChatQuestion[] = [];
+const EMPTY_PENDING_MESSAGES: PendingChatMessage[] = [];
+
+/** Keeps an always-stable callback that still invokes the latest prop value. */
+function useLatestRef<T>(value: T) {
+  const ref = useRef(value);
+  useEffect(() => { ref.current = value; }, [value]);
+  return ref;
+}
 
 interface ChatMessagesProps {
-  messages: AiChatMessage[];
+  contextActionsDisabled?: boolean;
+  trustedContextMessages?: ReadonlySet<ChatContextMessage>;
+  onRevertMessage?: (messageId: number) => void;
+  onBranchMessage?: (messageId: number, boundary: 'BEFORE' | 'THROUGH') => void;
+  messages: ChatContextMessage[];
+  childSessions?: React.ReactNode;
+  /** Creation time of the earliest visible child session; stable fallback for legacy turns. */
+  childAnchorAt?: string | null;
   loading: boolean;
+  /** True while fetching persisted history for an already-selected session. */
+  loadingMessages?: boolean;
+  /** Older persisted pages not yet loaded; the top control and top-edge auto-load use this. */
+  hasOlderMessages?: boolean;
+  loadingOlderMessages?: boolean;
+  onLoadOlderMessages?: () => void;
+  /** Latest model-context checkpoint; never hides transcript rows. */
+  compaction?: AiChatCompaction | null;
+  liveReplySelected?: boolean;
   processDataMap: Record<number, ProcessData>;
-  streamingContent: string;
+  liveReply: LiveReplyReader;
   streamingPlan: ExecutionPlan | null;
   streamingStepIndex: number;
-  streamingThinkingLog: string[];
+  streamingRunId?: string;
   streamingAgent: string;
   streamingStepDescription: string;
-  streamingToolCalls: Array<{ toolName: string; toolArgs: string; toolResult?: string }>;
+  streamingToolCalls: AiToolCall[];
+  streamingHasDelegate: boolean;
   isStreaming: boolean;
   pendingApprovals: ApprovalRequest[];
+  /** Run-owned approvals, before the page merges in persisted snapshot cards. */
+  liveApprovals?: ApprovalRequest[];
   approvalLoading: boolean;
+  /** Per-task in-flight approval ids so cards in a multi-card dock disable independently. */
+  decidingApprovalTaskIds?: ReadonlySet<string>;
+  /** Server-approved/rejected/expired approvals for this session, hydrated with the snapshot. */
+  approvalHistory?: ApprovalHistoryItem[];
+  pendingPlatformOperations?: PlatformOperationRequest[];
+  onPlatformOperation?: (operationId: string, decision: 'confirm' | 'reject') => void;
   planConfirmationStatus?: 'awaiting' | 'confirmed' | 'rejected';
   reviewResult?: string;
   parallelProgress: Array<{ group: number; completed: number; total: number }>;
   planConfirmLoading?: boolean;
   currentSessionId: string;
-  messagesEndRef: React.RefObject<HTMLDivElement | null>;
-  userScrolledUp: boolean;
-  onMessagesScroll: (e: React.UIEvent<HTMLDivElement>) => void;
-  onForceScrollToBottom: () => void;
+  pendingQuestions?: ChatQuestion[];
+  questionHistory?: ChatQuestion[];
+  answeringQuestionId?: string | null;
+  onDecideQuestion?: (questionId: string, decision: ChatQuestionDecision) => Promise<boolean>;
+  runEnded?: boolean;
+  /** Optimistic user turns that the server has not persisted yet. */
+  pendingMessages?: PendingChatMessage[];
+  chatView?: number;
   onCopyMessage: (content: string) => void;
+  /** Retained for caller compatibility; deliberately not exposed as an action. */
   onRetry: () => void;
   onSuggestedPrompt: (text: string) => void;
   onViewProcess: (msgId: number) => void;
@@ -51,360 +107,442 @@ interface ChatMessagesProps {
   onReject: (taskId: string) => void;
   onConfirmPlan: () => void;
   onRejectPlan: () => void;
-  checkpointSteps: Set<number>;
+  checkpointSteps: ReadonlySet<number>;
   onApproveCheckpoint: (stepIndex: number) => void;
   onRejectCheckpoint: (stepIndex: number) => void;
   checkpointLoading?: number | null;
 }
 
+function messageStreamSegments(msg: ChatContextMessage): StreamSegment[] | null {
+  if (!msg.segments?.length) return null;
+  const segments: StreamSegment[] = [];
+  for (const segment of msg.segments) {
+    if (segment.kind === 'text') {
+      if (segment.text?.trim()) segments.push({ kind: 'text', text: segment.text });
+    } else if (segment.kind === 'tool' && segment.toolName) {
+      segments.push({
+        kind: 'tool',
+        call: {
+          toolCallId: segment.toolCallId, toolName: segment.toolName,
+          toolArgs: segment.toolArgs || '', toolResult: segment.toolResult,
+          ...(segment.partStatus ? { partStatus: segment.partStatus } : {}),
+        },
+        ...(segment.approvalTaskId ? { approvalTaskId: segment.approvalTaskId } : {}),
+      });
+    }
+  }
+  return segments.some(segment => segment.kind === 'tool') ? segments : null;
+}
+
+function hasDelegate(segments: StreamSegment[] | undefined): boolean {
+  return !!segments?.some(segment => segment.kind === 'tool' && segment.call.toolName === 'delegateTask');
+}
+
+/** Server timestamps are local "YYYY-MM-DD HH:mm:ss"; normalize before parsing. */
+function timestamp(value?: string | null): number {
+  if (!value) return Number.NaN;
+  return Date.parse(value.replace(' ', 'T'));
+}
+
 const ChatMessages: React.FC<ChatMessagesProps> = ({
-  messages, loading,
-  processDataMap, streamingContent, streamingPlan, streamingStepIndex,
-  streamingThinkingLog, streamingAgent, streamingStepDescription,
-  streamingToolCalls, pendingApprovals, approvalLoading,
-  planConfirmationStatus, reviewResult, parallelProgress, planConfirmLoading,
-  currentSessionId,
-  messagesEndRef, userScrolledUp, onMessagesScroll, onForceScrollToBottom,
-  onCopyMessage, onRetry, onSuggestedPrompt,
-  onViewProcess, onApprove, onReject, onConfirmPlan, onRejectPlan,
+  contextActionsDisabled = false, trustedContextMessages, onRevertMessage, onBranchMessage, isStreaming,
+  messages, childSessions, childAnchorAt, loading, loadingMessages = false, liveReplySelected = true, liveReply, streamingPlan, streamingStepIndex,
+  hasOlderMessages = false, loadingOlderMessages = false, onLoadOlderMessages,
+  compaction,
+  streamingRunId, streamingAgent, streamingStepDescription, streamingToolCalls, streamingHasDelegate,
+  planConfirmationStatus, reviewResult, parallelProgress, pendingPlatformOperations = [], onPlatformOperation, approvalLoading,
+  decidingApprovalTaskIds, pendingApprovals, liveApprovals, approvalHistory = EMPTY_APPROVAL_HISTORY, planConfirmLoading, currentSessionId,
+  pendingQuestions = EMPTY_QUESTIONS, questionHistory = EMPTY_QUESTIONS,
+  answeringQuestionId = null, onDecideQuestion, runEnded = false, pendingMessages = EMPTY_PENDING_MESSAGES, chatView,
+  onCopyMessage, onSuggestedPrompt,
+  onViewProcess, onConfirmPlan, onRejectPlan, onApprove, onReject,
   checkpointSteps, onApproveCheckpoint, onRejectCheckpoint, checkpointLoading,
 }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
-  const { isMobile } = useResponsive();
+  const { viewportRef, columnRef, detached, onScroll, onWheel, onKeyDown, onTouchStart, onTouchMove, jumpToLatest, suspendFollow } = useChatScroll(chatView ?? currentSessionId);
   const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
+  const liveActive = loading && liveReplySelected;
+  const orderedMessages = useMemo(() => sortChatMessages(messages), [messages]);
+  const firstMessageId = orderedMessages[0]?.id ?? null;
+  const onLoadOlderRef = useLatestRef(onLoadOlderMessages);
+  const loadAnchorRef = useRef<{ height: number; top: number; firstId: number | null } | null>(null);
+  const beginLoadOlder = useCallback(() => {
+    const viewport = viewportRef.current;
+    if (viewport) {
+      // Capture before React prepends anything; useLayoutEffect restores the eye line.
+      loadAnchorRef.current = { height: viewport.scrollHeight, top: viewport.scrollTop, firstId: firstMessageId };
+      // A resize during the read must not schedule a follow-to-bottom frame.
+      suspendFollow();
+    }
+    onLoadOlderRef.current?.();
+  }, [firstMessageId, onLoadOlderRef, suspendFollow, viewportRef]);
+  useLayoutEffect(() => {
+    const anchor = loadAnchorRef.current;
+    const viewport = viewportRef.current;
+    if (!anchor || !viewport) return;
+    if (firstMessageId !== anchor.firstId) {
+      const delta = viewport.scrollHeight - anchor.height;
+      viewport.scrollTop = anchor.top + Math.max(0, delta);
+      loadAnchorRef.current = null;
+    } else if (!loadingOlderMessages) {
+      // A failed/empty page leaves the viewport where the reader left it.
+      loadAnchorRef.current = null;
+    }
+  }, [firstMessageId, loadingOlderMessages, viewportRef]);
+  const handleScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
+    onScroll(event);
+    if (event.target !== event.currentTarget) return;
+    if (!hasOlderMessages || loadingOlderMessages || event.currentTarget.scrollTop > 8) return;
+    beginLoadOlder();
+  }, [onScroll, hasOlderMessages, loadingOlderMessages, beginLoadOlder]);
+  const { beforeLivePending, afterLivePending } = useMemo(() => {
+    if (!pendingMessages.length) {
+      return { beforeLivePending: EMPTY_PENDING_MESSAGES, afterLivePending: EMPTY_PENDING_MESSAGES };
+    }
+    if (!liveActive) {
+      return { beforeLivePending: pendingMessages, afterLivePending: EMPTY_PENDING_MESSAGES };
+    }
+    const before: PendingChatMessage[] = [];
+    const after: PendingChatMessage[] = [];
+    for (const item of pendingMessages) {
+      if (item.afterLiveReply || item.pendingState === 'queued') after.push(item);
+      else before.push(item);
+    }
+    return { beforeLivePending: before, afterLivePending: after };
+  }, [liveActive, pendingMessages]);
+  const timelineEntries = useMemo(() => buildChatTimeline({
+    messages: orderedMessages,
+    pendingMessages: beforeLivePending,
+    pendingQuestions,
+    questionHistory,
+    approvals: pendingApprovals,
+    approvalHistory,
+  }), [orderedMessages, beforeLivePending, pendingQuestions, questionHistory, pendingApprovals, approvalHistory]);
+  const messageIndexById = useMemo(() => new Map(orderedMessages.map((message, index) => [message.id, index])), [orderedMessages]);
+  const pendingMessageIds = useMemo(() => new Set(pendingMessages.map(message => message.id)), [pendingMessages]);
+  const {
+    resultsByMessage, storedSegmentsByMessage, shownCallIds, lastSegmentedDelegateId,
+    storedToolCallIdsByMessage, storedAnchorByApprovalTaskId,
+  } = useMemo(() => {
+    const shown = new Set<string>();
+    const results = new Map<number, WorkflowDraftResultEnvelope[]>();
+    const segmentsByMessage = new Map<number, StreamSegment[]>();
+    const callIdsByMessage = new Map<number, Set<string>>();
+    const anchorByTaskId = new Map<string, { messageId: number; toolCallId: string }>();
+    for (const msg of orderedMessages) {
+      results.set(msg.id, msg.role === 'assistant' && msg.sessionId === currentSessionId
+        ? uniqueWorkflowDraftResults(msg.toolResults).filter(result => {
+          if (shown.has(result.callId)) return false;
+          shown.add(result.callId);
+          return true;
+        })
+        : []);
+      const segments = messageStreamSegments(msg);
+      if (segments) {
+        segmentsByMessage.set(msg.id, segments);
+        if (msg.role === 'assistant') {
+          let callIds: Set<string> | undefined;
+          for (const segment of segments) {
+            if (segment.kind !== 'tool' || !segment.call.toolCallId) continue;
+            if (!callIds) {
+              callIds = new Set();
+              callIdsByMessage.set(msg.id, callIds);
+            }
+            callIds.add(segment.call.toolCallId);
+            if (segment.approvalTaskId && !anchorByTaskId.has(segment.approvalTaskId)) {
+              anchorByTaskId.set(segment.approvalTaskId, { messageId: msg.id, toolCallId: segment.call.toolCallId });
+            }
+          }
+        }
+      }
+    }
+    let lastDelegateId: number | undefined;
+    for (let index = orderedMessages.length - 1; index >= 0; index -= 1) {
+      if (hasDelegate(segmentsByMessage.get(orderedMessages[index].id))) {
+        lastDelegateId = orderedMessages[index].id;
+        break;
+      }
+    }
+    return {
+      resultsByMessage: results, storedSegmentsByMessage: segmentsByMessage,
+      shownCallIds: shown, lastSegmentedDelegateId: lastDelegateId,
+      storedToolCallIdsByMessage: callIdsByMessage, storedAnchorByApprovalTaskId: anchorByTaskId,
+    };
+  }, [orderedMessages, currentSessionId]);
+  const { historyEntries, approvalDock, liveApprovalsByCallId, historicalApprovalsByMessage } = useMemo(() => {
+    const history: typeof timelineEntries = [];
+    const pending: ApprovalRequest[] = [];
+    let liveAnchored: Map<string, ApprovalRequest> | undefined;
+    let historicalAnchored: Map<number, Map<string, ApprovalRequest>> | undefined;
+    // A resumed run has a new run id while the approval still points at the suspended
+    // run. The live tool call id is the stable anchor across that handoff.
+    const liveToolCallIds = new Set(streamingToolCalls
+      .map(call => call.toolCallId)
+      .filter((callId): callId is string => !!callId));
+    for (const entry of timelineEntries) {
+      if (entry.kind === 'approval') {
+        const { approval } = entry;
+        const belongsToCurrentSession = !approval.sessionId || approval.sessionId === currentSessionId;
+        let liveAnchoredMatch = false;
+        if (belongsToCurrentSession && approval.toolCallId && (
+          (!!streamingRunId && approval.runId === streamingRunId)
+          || liveToolCallIds.has(approval.toolCallId)
+        )) {
+          if (!liveAnchored) liveAnchored = new Map();
+          liveAnchored.set(approval.toolCallId, approval);
+          liveAnchoredMatch = true;
+        }
+        let historicalAnchor: { messageId: number; toolCallId: string } | undefined;
+        if (approval.assistantMessageId != null && approval.toolCallId
+            && storedToolCallIdsByMessage.get(approval.assistantMessageId)?.has(approval.toolCallId)) {
+          historicalAnchor = { messageId: approval.assistantMessageId, toolCallId: approval.toolCallId };
+        } else {
+          historicalAnchor = storedAnchorByApprovalTaskId.get(approval.taskId);
+        }
+        if (historicalAnchor) {
+          if (!historicalAnchored) historicalAnchored = new Map();
+          let byCall = historicalAnchored.get(historicalAnchor.messageId);
+          if (!byCall) {
+            byCall = new Map();
+            historicalAnchored.set(historicalAnchor.messageId, byCall);
+          }
+          byCall.set(historicalAnchor.toolCallId, approval);
+        }
+        // The dock is a per-conversation decision queue, never a cross-session inbox.
+        if (approval.status === 'pending') {
+          if (belongsToCurrentSession) pending.push(approval);
+        } else if (!historicalAnchor && !liveAnchoredMatch && belongsToCurrentSession) {
+          history.push(entry);
+        }
+      } else {
+        history.push(entry);
+      }
+    }
+    return {
+      historyEntries: history,
+      approvalDock: pending,
+      liveApprovalsByCallId: liveAnchored,
+      historicalApprovalsByMessage: historicalAnchored,
+    };
+  }, [currentSessionId, storedAnchorByApprovalTaskId, storedToolCallIdsByMessage, streamingRunId, streamingToolCalls, timelineEntries]);
+  const streamingResults = useMemo(() => new Map<string, unknown>(
+    uniqueWorkflowDraftResults(streamingToolCalls.map(tc => tc.workflowDraftResult))
+      .filter(result => !shownCallIds.has(result.callId))
+      .map(result => [result.callId, result] as const)), [streamingToolCalls, shownCallIds]);
+  const fallbackChildMessageId = useMemo(() => {
+    if (!childAnchorAt) return null;
+    const createdAt = timestamp(childAnchorAt);
+    if (!Number.isFinite(createdAt)) return null;
+    return orderedMessages.find(message => message.role === 'assistant' && timestamp(message.createdAt) >= createdAt)?.id ?? null;
+  }, [orderedMessages, childAnchorAt]);
 
+  const onCopyMessageRef = useLatestRef(onCopyMessage);
   const handleCopy = useCallback((msgId: number, content: string) => {
-    onCopyMessage(content);
+    onCopyMessageRef.current(maskChatSecrets(content));
     setCopiedMsgId(msgId);
     setTimeout(() => setCopiedMsgId(null), 2000);
-  }, [onCopyMessage]);
+  }, [onCopyMessageRef]);
+  const onViewProcessRef = useLatestRef(onViewProcess);
+  const handleViewProcess = useCallback((msgId: number) => {
+    onViewProcessRef.current(msgId);
+  }, [onViewProcessRef]);
+  const onBranchMessageRef = useLatestRef(onBranchMessage);
+  const handleBranchMessage = useCallback((msgId: number, boundary: 'BEFORE' | 'THROUGH') => {
+    onBranchMessageRef.current?.(msgId, boundary);
+  }, [onBranchMessageRef]);
+  const onRevertMessageRef = useLatestRef(onRevertMessage);
+  const handleRevertMessage = useCallback((msgId: number) => {
+    onRevertMessageRef.current?.(msgId);
+  }, [onRevertMessageRef]);
+
+  const actionsDisabled = contextActionsDisabled || loading || isStreaming;
+  // Never flash the New Chat welcome view while switching/hydrating an existing session.
+  const showWelcome = timelineEntries.length === 0 && afterLivePending.length === 0 && !loading && !loadingMessages;
+  const liveOwnsChildren = liveActive && streamingHasDelegate;
+  // Only a rendered interactive card tied to this run can replace the status.
+  // Neither session-level WAITING_INPUT nor snapshot-only approvals prove that.
+  const canMatchQuestion = !!streamingRunId && !!onDecideQuestion;
+  const hasCurrentRunWait = useMemo(() => {
+    if (!canMatchQuestion && !liveApprovals?.length) return false;
+    return timelineEntries.some(entry => {
+      if (entry.kind === 'question') {
+        const { state, sessionId, runId } = entry.question;
+        return canMatchQuestion && state === 'PENDING' && sessionId === currentSessionId && runId === streamingRunId;
+      }
+      return entry.kind === 'approval' && entry.approval.status === 'pending'
+        && liveApprovals?.some(approval => approval.taskId === entry.approval.taskId && approval.status === 'pending');
+    });
+  }, [canMatchQuestion, currentSessionId, liveApprovals, streamingRunId, timelineEntries]);
+  const waitingForInput = !!(onPlatformOperation && pendingPlatformOperations.length > 0) || hasCurrentRunWait;
 
   return (
-    <div style={{ flex: 1, position: 'relative', overflow: 'hidden', minHeight: 0 }}>
-      <div className="ai-chat-messages" onScroll={onMessagesScroll}>
-      {messages.length === 0 && !loading ? (
-        <div className="ai-chat-empty-state" style={{
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          height: '100%',
-          color: token.colorTextSecondary,
-        }}>
-          <RobotOutlined className="ai-chat-empty-icon" style={{ fontSize: 64, marginBottom: 24 }} />
-          <div style={{ 
-            fontSize: 24, 
-            fontWeight: 700, 
-            marginBottom: 8, 
-            background: `linear-gradient(90deg, ${token.colorPrimary}, #8b5cf6)`,
-            WebkitBackgroundClip: 'text',
-            WebkitTextFillColor: 'transparent',
-            letterSpacing: '-0.5px'
-          }}>
-            {t('chat.aiAssistant')}
-          </div>
-          <div style={{ fontSize: 15, marginBottom: 32, opacity: 0.8 }}>{t('chat.aiDescription')}</div>
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr',
-            gap: isMobile ? 12 : 16,
-            maxWidth: isMobile ? 320 : 520,
-            width: '100%',
-            padding: isMobile ? '0 16px' : 0,
-          }}>
-            {SUGGESTED_PROMPTS.map((item, idx) => (
-              <div
-                key={idx}
-                className="suggested-prompt-card"
-                onClick={() => onSuggestedPrompt(t(item.text))}
-                style={{
-                  padding: '16px 20px',
-                  borderRadius: 12,
-                  border: `1px solid ${token.colorBorderSecondary}`,
-                  borderLeft: `1px solid ${token.colorBorderSecondary}`,
-                  background: token.colorBgContainer,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 12,
-                  fontSize: 14,
-                  color: token.colorText,
-                  boxShadow: '0 2px 4px rgba(0,0,0,0.02)',
-                }}
-                onMouseEnter={(e) => {
-                  (e.currentTarget as HTMLDivElement).style.borderColor = token.colorPrimary;
-                  (e.currentTarget as HTMLDivElement).style.borderLeft = `4px solid ${token.colorPrimary}`;
-                  (e.currentTarget as HTMLDivElement).style.boxShadow = '0 4px 12px rgba(0,0,0,0.08)';
-                }}
-                onMouseLeave={(e) => {
-                  (e.currentTarget as HTMLDivElement).style.borderColor = token.colorBorderSecondary;
-                  (e.currentTarget as HTMLDivElement).style.borderLeft = `1px solid ${token.colorBorderSecondary}`;
-                  (e.currentTarget as HTMLDivElement).style.boxShadow = '0 2px 4px rgba(0,0,0,0.02)';
-                }}
-              >
-                <span style={{ fontSize: 22 }}>{item.icon}</span>
-                <span style={{ fontWeight: 500 }}>{t(item.text)}</span>
+    <div className="workspace-messages-shell" style={{ color: token.colorText }}>
+      <div className="workspace-message-viewport">
+      <div className="ai-chat-messages" ref={viewportRef} tabIndex={0}
+        data-following={!detached} onScroll={handleScroll} onWheel={onWheel}
+        onKeyDown={onKeyDown} onTouchStart={onTouchStart} onTouchMove={onTouchMove}>
+        <div ref={columnRef} className={`workspace-reading-column${showWelcome ? ' workspace-empty' : ''}`}>
+          {showWelcome ? <>
+            <div className="workspace-empty-eyebrow" style={{ color: token.colorTextSecondary }}>EasyShell</div>
+            <h2>{t('workspace.welcomeTitle')}</h2>
+            <p className="workspace-empty-description" style={{ color: token.colorTextSecondary }}>
+              {t('workspace.welcomeDescription')}
+            </p>
+            <div className="workspace-suggestions">
+              {SUGGESTED_PROMPTS.map((item) => (
+                <button
+                  type="button" key={item.text} className="workspace-suggestion"
+                  onClick={() => onSuggestedPrompt(t(item.text))}
+                  style={{ color: token.colorText, background: token.colorBgContainer, border: `1px solid ${token.colorBorderSecondary}`, borderRadius: token.borderRadiusLG }}
+                >
+                  <span aria-hidden="true">{item.icon}</span>
+                  <span style={{ flex: 1 }}>{t(item.text)}</span>
+                  <ArrowUpOutlined aria-hidden="true" rotate={45} style={{ color: token.colorTextTertiary, marginTop: 5 }} />
+                </button>
+              ))}
+            </div>
+          </> : <>
+            {hasOlderMessages && (
+              <div className="workspace-history-control">
+                {loadingOlderMessages
+                  ? <><Spin size="small" aria-hidden="true" /><span role="status">{t('workspace.history.loadingEarlier')}</span></>
+                  : <Button type="text" size="small" onClick={beginLoadOlder}>{t('workspace.history.loadEarlier')}</Button>}
               </div>
-            ))}
-          </div>
-        </div>
-      ) : (
-        <>
-          {messages.map((msg) => (
-            <div
-              key={msg.id}
-              className="msg-row"
-              style={{
-                display: 'flex',
-                justifyContent: msg.role === 'user' ? 'flex-end' : 'flex-start',
-                marginBottom: 16,
-                position: 'relative',
-              }}
-            >
-              {msg.role !== 'user' && (
-                <div style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 18,
-                  background: `linear-gradient(135deg, ${token.colorPrimary}, #8b5cf6)`,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  marginRight: 12,
-                  flexShrink: 0,
-                  boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
-                }}>
-                  <RobotOutlined style={{ color: '#fff', fontSize: 18 }} />
-                </div>
-              )}
-              <div style={{ maxWidth: isMobile ? '85%' : '70%', position: 'relative', minWidth: 0 }}>
-                <div style={{
-                  padding: msg.role === 'user' ? '12px 18px' : '12px 18px',
-                  borderRadius: msg.role === 'user' ? '20px 20px 4px 20px' : '20px 20px 20px 4px',
-                  background: msg.role === 'user' ? `linear-gradient(135deg, ${token.colorPrimary}, #60a5fa)` : token.colorBgContainer,
-                  color: msg.role === 'user' ? '#fff' : token.colorText,
-                  fontSize: 15,
-                  lineHeight: 1.6,
-                  boxShadow: msg.role === 'user' ? '0 4px 12px rgba(37, 99, 235, 0.2)' : '0 2px 8px rgba(0,0,0,0.08)',
-                  borderLeft: msg.role === 'user' ? 'none' : `3px solid ${token.colorPrimary}40`,
-                  wordBreak: 'break-word',
-                }}>
-                  {msg.role === 'user' ? (
-                    <span style={{ whiteSpace: 'pre-wrap', userSelect: 'text', cursor: 'text' }}>{msg.content}</span>
-                  ) : (
-                    <MarkdownContent content={msg.content} />
-                  )}
-                </div>
-                {msg.role === 'assistant' && (
-                  <div className={`msg-actions${processDataMap[msg.id] ? ' has-process' : ''}`} style={{ display: 'flex', gap: 4, marginTop: 4 }}>
-                    {processDataMap[msg.id] && (
-                      <Tooltip title={t('chat.viewProcess')}>
-                        <Button
-                          type="text"
-                          size="small"
-                          icon={<EyeOutlined />}
-                          onClick={() => onViewProcess(msg.id)}
-                          style={{ color: token.colorPrimary, fontSize: 12 }}
-                        />
-                      </Tooltip>
-                    )}
-                    <span className="msg-hover-btns">
-                      <Tooltip title={copiedMsgId === msg.id ? t('common.copied') : t('chat.copy')}>
-                        <Button
-                          type="text"
-                          size="small"
-                          icon={copiedMsgId === msg.id ? <CheckOutlined style={{ color: '#52c41a' }} /> : <CopyOutlined />}
-                          onClick={() => handleCopy(msg.id, msg.content)}
-                          style={{ color: copiedMsgId === msg.id ? '#52c41a' : token.colorTextTertiary, fontSize: 12 }}
-                        />
-                      </Tooltip>
-                      <Tooltip title={t('chat.regenerate')}>
-                        <Button
-                          type="text"
-                          size="small"
-                          icon={<ReloadOutlined />}
-                          onClick={onRetry}
-                          style={{ color: token.colorTextTertiary, fontSize: 12 }}
-                        />
-                      </Tooltip>
-                    </span>
+            )}
+            {compaction && (
+              <ContextCompactionNotice
+                key={compaction.id}
+                compaction={compaction}
+              />
+            )}
+            {historyEntries.map((entry) => {
+              if (entry.kind === 'question') {
+                return <ChatQuestionTimelineCard key={entry.key} question={entry.question}
+                  currentSessionId={currentSessionId || null}
+                  busy={answeringQuestionId === entry.question.id}
+                  onDecide={onDecideQuestion || (async () => false)} />;
+              }
+              if (entry.kind === 'approval') {
+                return <div className="workspace-timeline-card" key={entry.key} data-approval-task-id={entry.approval.taskId}>
+                  <ApprovalCard approval={entry.approval} onApprove={onApprove} onReject={onReject}
+                    loading={decidingApprovalTaskIds ? decidingApprovalTaskIds.has(entry.approval.taskId) : approvalLoading} />
+                </div>;
+              }
+              const msg = entry.message;
+              const isPending = pendingMessageIds.has(msg.id) || 'pendingState' in msg;
+              const isUser = msg.role === 'user';
+              const messageIndex = messageIndexById.get(msg.id);
+              const nextMessage = messageIndex != null ? orderedMessages[messageIndex + 1] : undefined;
+               const trusted = !isPending && (!trustedContextMessages || trustedContextMessages.has(msg));
+               // A display-only assistant row doesn't make the last persisted
+               // assistant ineligible as a branch boundary.
+               const nextIsTrusted = nextMessage && (!trustedContextMessages || trustedContextMessages.has(nextMessage));
+               const canBranch = trusted && !!onBranchMessage && (isUser
+                 || (msg.role === 'assistant' && (!nextIsTrusted || nextMessage.role === 'user')));
+              const storedSegments = isPending ? undefined : storedSegmentsByMessage.get(msg.id);
+              const showHistoricalChildren = !isPending && !storedSegments && !lastSegmentedDelegateId
+                 && !liveOwnsChildren && msg.id === fallbackChildMessageId;
+              const rowChildSessions = !isPending && storedSegments && msg.id === lastSegmentedDelegateId
+                 && !liveOwnsChildren ? childSessions : undefined;
+              const pendingState = 'pendingState' in msg ? (msg as PendingChatMessage).pendingState : null;
+              return <React.Fragment key={entry.key}>
+                <MessageRow
+                  message={msg}
+                  currentSessionId={currentSessionId}
+                  canBranch={canBranch}
+                  actionsDisabled={actionsDisabled}
+                  copied={copiedMsgId === msg.id}
+                  storedSegments={storedSegments}
+                  approvalsByCallId={isPending ? undefined : historicalApprovalsByMessage?.get(msg.id)}
+                  draftResults={isPending ? [] : resultsByMessage.get(msg.id) ?? EMPTY_DRAFT_RESULTS}
+                  userBubbleBackground={token.colorFillTertiary}
+                  labelColor={token.colorTextTertiary}
+                  childSessions={rowChildSessions}
+                  pendingLabel={pendingState ? t(pendingState === 'queued' ? 'workspace.queue.queuedPending' : 'workspace.queue.sending') : undefined}
+                  onViewProcess={handleViewProcess}
+                  onCopy={handleCopy}
+                   onBranch={trusted && onBranchMessage ? handleBranchMessage : undefined}
+                   onRevert={trusted && onRevertMessage ? handleRevertMessage : undefined}
+                />
+                {showHistoricalChildren && childSessions}
+              </React.Fragment>;
+            })}
+            {!!pendingPlatformOperations.length && <div className="workspace-approval-dock" aria-label={t('workspace.platformOperation.pendingAria')}>
+              {pendingPlatformOperations.map(operation => <Alert key={operation.operationId} type="warning" showIcon
+                message={t('workspace.platformOperation.title')} description={<div>
+                  <div>{t(`workspace.platformOperation.action.${PLATFORM_ACTION_KEYS[operation.action] || 'update'}`)}: {operation.target}</div>
+                  {operation.action === 'ADD_HOST' ? <div>
+                    {t(`workspace.platformOperation.auth.${operation.authMethod === 'key' ? 'key' : 'password'}`)}
+                    {operation.attachmentName ? ` · ${operation.attachmentName}` : ''}
+                  </div> : operation.detail === 'platform-record-only' ? <div>
+                    {t('workspace.platformOperation.recordOnly')}
+                  </div> : (operation.action === 'ADD_HOST_TAG' || operation.action === 'REMOVE_HOST_TAG')
+                    ? <div>{operation.tagName}</div>
+                    : operation.action === 'CREATE_SCRIPT' && operation.description
+                      ? <div>{operation.description}</div>
+                      : (operation.agentIds?.length || operation.hostname || operation.agentId) ? <div>
+                        {operation.agentIds?.join(', ') || operation.hostname || operation.agentId}
+                      </div> : null}
+                  <div>{operation.action === 'DELETE_CLUSTER'
+                    ? t('workspace.platformOperation.riskDelete')
+                    : operation.action === 'REMOVE_HOST'
+                      ? t('workspace.platformOperation.riskRemoveHost')
+                      : operation.action === 'ADD_HOST'
+                        ? t('workspace.platformOperation.riskAddHost')
+                        : t('workspace.platformOperation.risk')}</div>
+                  <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                    <Button type="primary" onClick={() => onPlatformOperation?.(operation.operationId, 'confirm')} loading={approvalLoading}>
+                      {t('workspace.platformOperation.confirm')}
+                    </Button>
+                    <Button danger onClick={() => onPlatformOperation?.(operation.operationId, 'reject')} loading={approvalLoading}>
+                      {t('workspace.platformOperation.cancel')}
+                    </Button>
                   </div>
-                )}
-              </div>
-              {msg.role === 'user' && (
-                <div style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 18,
-                  background: token.colorBgContainer,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  marginLeft: 12,
-                  flexShrink: 0,
-                  boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
-                  border: `1px solid ${token.colorBorderSecondary}`,
-                }}>
-                  <UserOutlined style={{ color: token.colorPrimary, fontSize: 18 }} />
-                </div>
-              )}
-            </div>
+                </div>} />)}
+            </div>}
+          </>}
+          <LiveReply active={liveActive} reply={liveReply} waitingForInput={waitingForInput}
+            childSessions={liveOwnsChildren ? childSessions : undefined} currentSessionId={currentSessionId}
+            streamingPlan={streamingPlan} streamingStepIndex={streamingStepIndex}
+            streamingAgent={streamingAgent} streamingStepDescription={streamingStepDescription}
+            streamingToolCalls={streamingToolCalls} streamingResults={streamingResults}
+            approvalsByCallId={liveApprovalsByCallId}
+            planConfirmationStatus={planConfirmationStatus} reviewResult={reviewResult}
+            parallelProgress={parallelProgress} planConfirmLoading={planConfirmLoading}
+            onConfirmPlan={onConfirmPlan} onRejectPlan={onRejectPlan} checkpointSteps={checkpointSteps}
+            onApproveCheckpoint={onApproveCheckpoint} onRejectCheckpoint={onRejectCheckpoint}
+            checkpointLoading={checkpointLoading} />
+          {afterLivePending.map(pendingMsg => (
+            <MessageRow
+              key={`pending-after-${pendingMsg.id}`}
+              message={pendingMsg}
+              currentSessionId={currentSessionId}
+              canBranch={false}
+              actionsDisabled={actionsDisabled}
+              copied={copiedMsgId === pendingMsg.id}
+              draftResults={EMPTY_DRAFT_RESULTS}
+              userBubbleBackground={token.colorFillTertiary}
+              labelColor={token.colorTextTertiary}
+              pendingLabel={t(pendingMsg.pendingState === 'queued' ? 'workspace.queue.queuedPending' : 'workspace.queue.sending')}
+              onViewProcess={handleViewProcess}
+              onCopy={handleCopy}
+            />
           ))}
-
-          {loading && (
-            <div style={{ display: 'flex', justifyContent: 'flex-start', marginBottom: 16 }}>
-              <div style={{
-                width: 36,
-                height: 36,
-                borderRadius: 18,
-                background: `linear-gradient(135deg, ${token.colorPrimary}, #8b5cf6)`,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                marginRight: 12,
-                flexShrink: 0,
-                boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
-              }}>
-                <RobotOutlined style={{ color: '#fff', fontSize: 18 }} />
-              </div>
-              <div style={{
-                padding: '12px 18px',
-                borderRadius: '20px 20px 20px 4px',
-                background: token.colorBgContainer,
-                fontSize: 15,
-                lineHeight: 1.6,
-                boxShadow: '0 2px 8px rgba(0,0,0,0.08)',
-                borderLeft: `3px solid ${token.colorPrimary}40`,
-                maxWidth: isMobile ? '85%' : '70%',
-                minWidth: isMobile ? 160 : 200,
-                overflow: 'hidden',
-              }}>
-                {streamingPlan && (
-                  streamingPlan.requiresConfirmation ? (
-                    <PlanCard
-                      plan={streamingPlan}
-                      currentStepIndex={streamingStepIndex}
-                      sessionId={currentSessionId}
-                      confirmationStatus={planConfirmationStatus}
-                      onConfirm={onConfirmPlan}
-                      onReject={onRejectPlan}
-                      confirmLoading={planConfirmLoading}
-                      checkpointSteps={checkpointSteps}
-                      onApproveCheckpoint={onApproveCheckpoint}
-                      onRejectCheckpoint={onRejectCheckpoint}
-                      checkpointLoading={checkpointLoading}
-                    />
-                  ) : (
-                    <ExecutionPlanView plan={streamingPlan} currentStepIndex={streamingStepIndex} />
-                  )
-                )}
-                <AgentStatusHeader agent={streamingAgent} stepDescription={streamingStepDescription} />
-                <ThinkingLog messages={streamingThinkingLog} />
-                {streamingToolCalls.map((tc, i) => (
-                  <ToolCallView key={i} toolName={tc.toolName} toolArgs={tc.toolArgs} toolResult={tc.toolResult} />
-                ))}
-                {parallelProgress.length > 0 && (
-                  <ParallelTaskPanel groups={parallelProgress} />
-                )}
-                {reviewResult && (
-                  <ReviewResultCard content={reviewResult} />
-                )}
-                {pendingApprovals.map((approval) => (
-                  <ApprovalCard
-                    key={approval.taskId}
-                    approval={approval}
-                    onApprove={onApprove}
-                    onReject={onReject}
-                    loading={approvalLoading}
-                  />
-                ))}
-                {streamingContent ? (
-                  <MarkdownContent content={streamingContent} />
-                ) : (
-                  !streamingPlan && streamingThinkingLog.length === 0 && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '4px 0' }}>
-                      <span style={{ 
-                        color: token.colorPrimary, 
-                        fontWeight: 500, 
-                        fontSize: 14,
-                        letterSpacing: '0.3px'
-                      }}>
-                        {t('ai.chat.thinking')}
-                      </span>
-                      <div className="typing-dots">
-                        <span></span>
-                        <span></span>
-                        <span></span>
-                      </div>
-                    </div>
-                  )
-                )}
-              </div>
-            </div>
-          )}
-
-          {!loading && pendingApprovals.length > 0 && (
-            <div style={{ display: 'flex', justifyContent: 'flex-start', marginBottom: 16 }}>
-              <div style={{
-                width: 36,
-                height: 36,
-                borderRadius: 18,
-                background: `linear-gradient(135deg, ${token.colorPrimary}, #8b5cf6)`,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                marginRight: 12,
-                flexShrink: 0,
-                boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
-              }}>
-                <RobotOutlined style={{ color: '#fff', fontSize: 18 }} />
-              </div>
-              <div style={{
-                padding: '12px 18px',
-                borderRadius: '20px 20px 20px 4px',
-                background: token.colorBgContainer,
-                fontSize: 15,
-                lineHeight: 1.6,
-                boxShadow: '0 2px 8px rgba(0,0,0,0.08)',
-                borderLeft: `3px solid ${token.colorPrimary}40`,
-                maxWidth: isMobile ? '85%' : '70%',
-                minWidth: isMobile ? 160 : 200,
-              }}>
-                {pendingApprovals.map((approval) => (
-                  <ApprovalCard
-                    key={approval.taskId}
-                    approval={approval}
-                    onApprove={onApprove}
-                    onReject={onReject}
-                    loading={approvalLoading}
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div ref={messagesEndRef} />
-        </>
-      )}
+          {runEnded && <Alert type="warning" showIcon title={t('questions.runEnded')} style={showWelcome ? undefined : { marginBottom: 16 }} />}
+          {!showWelcome && <>
+            {!loading && !orderedMessages.some(message => message.role === 'assistant') && childSessions}
+          </>}
+        </div>
       </div>
-
-      {userScrolledUp && (
-        <Button
-          type="primary"
-          shape="circle"
-          icon={<ArrowDownOutlined />}
-          size="middle"
-          onClick={onForceScrollToBottom}
-          style={{
-            position: 'absolute',
-            bottom: 16,
-            right: 24,
-            zIndex: 10,
-            boxShadow: '0 2px 8px rgba(0,0,0,0.2)',
-          }}
-        />
-      )}
+      {detached && <Button aria-label={t('workspace.jumpToLatest')} shape="circle" icon={<ArrowDownOutlined />} onClick={jumpToLatest} style={{ position: 'absolute', bottom: 16, right: 24, zIndex: 10, boxShadow: 'none' }} />}
+      </div>
+      {approvalDock.length > 0 && <section className="workspace-approval-dock workspace-shell-approval-dock" aria-label={t('workspace.pendingApprovalsTitle')}>
+        {approvalDock.map(approval => <div key={approval.taskId} data-approval-task-id={approval.taskId}>
+          <ApprovalCard approval={approval} onApprove={onApprove} onReject={onReject}
+            loading={decidingApprovalTaskIds ? decidingApprovalTaskIds.has(approval.taskId) : approvalLoading} />
+        </div>)}
+      </section>}
     </div>
   );
 };

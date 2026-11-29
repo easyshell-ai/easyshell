@@ -1,0 +1,657 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { Profiler } from 'react';
+import { MemoryRouter, useNavigate } from 'react-router-dom';
+import { afterEach, expect, it, vi } from 'vitest';
+import { sendChatRunStream } from '../../../api/ai';
+import type { RecoverableChatRun } from '../../../api/ai';
+import type { ChatSnapshot } from '../../../api/chatSnapshot';
+import request from '../../../api/request';
+import { clearSession } from '../../../api/request';
+import type { AiChatMessage, AiChatSession } from '../../../types';
+import AiChat from './index';
+import { buildChatTimeline } from './timeline';
+import ChatInput from './ChatInput';
+import ChatMessages from './ChatMessages';
+import WorkspaceSidebar from './WorkspaceSidebar';
+import { useAiChat } from '../../../hooks/useAiChat';
+
+vi.mock('../../../api/ai', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../api/ai')>(),
+  sendChatRunStream: vi.fn(),
+}));
+vi.mock('./timeline', { spy: true });
+vi.mock('./ChatInput', { spy: true });
+vi.mock('./ChatMessages', { spy: true });
+vi.mock('./WorkspaceSidebar', { spy: true });
+vi.mock('../../../hooks/useAiChat', { spy: true });
+vi.mock('react-i18next', () => {
+  const t = (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key;
+  return { useTranslation: () => ({ t }), initReactI18next: { type: '3rdParty', init: () => {} } };
+});
+
+afterEach(() => {
+  cleanup();
+  clearSession();
+  vi.mocked(sendChatRunStream).mockClear();
+  Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+});
+
+function setupTimeline() {
+  vi.useFakeTimers();
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('matchMedia', vi.fn(() => ({
+    matches: false, addListener: vi.fn(), removeListener: vi.fn(),
+    addEventListener: vi.fn(), removeEventListener: vi.fn(),
+  })));
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+
+  const sessionId = 'timeline-session';
+  const sessionsPath = '/v1/ai/chat/sessions';
+  const sessionPath = `${sessionsPath}/${sessionId}`;
+  const session: AiChatSession = {
+    id: sessionId, title: 'Previous conversation', provider: 'default', messageCount: 2,
+    createdAt: '2026-11-23 10:00:00', updatedAt: '2026-11-23 10:00:02',
+  };
+  const messages: AiChatMessage[] = [
+    { id: 1, sessionId, role: 'user', content: 'Earlier prompt', createdAt: '2026-11-23 10:00:01' },
+    { id: 2, sessionId, role: 'assistant', content: 'Earlier answer', createdAt: '2026-11-23 10:00:02' },
+  ];
+  const snapshot: ChatSnapshot = {
+    approvals: [
+      { id: 'expired', sessionId, name: 'Snapshot-only approval', confirmationStatus: 'expired' },
+      { id: 'live', sessionId, name: 'Snapshot label', canConfirm: true, createdAt: '2026-11-23 10:00:03' },
+    ],
+    questions: [], history: [], workStates: [],
+  };
+  const reads: Record<string, unknown> = {
+    '/v1/auth/me': { id: 1 },
+    '/v1/host/list': [],
+    '/v1/cluster/list': [],
+    '/agents/defaults': { defaultAgentKey: 'operations', slots: ['expert', 'operations', 'security']
+      .map(key => ({ key, displayName: key, canBePrimary: true })) },
+    '/agents/available-providers': [],
+    '/v1/ai/config': { providers: {} },
+    '/v1/ai/providers/catalog': [],
+    '/v1/ai/workspace/status': { serverTime: '', sessions: [] },
+    '/v1/ai/chat/work': [],
+    '/v1/ai/chat/queue': [],
+    '/v1/ai/auto-approve': { mode: 'OFF', levels: [] },
+    '/ai/usage': null,
+    [`/v1/ai/chat/context/${sessionId}`]: { sessionId, revision: 7, canRestore: false, activeMessages: messages, revertedMessages: [] },
+    [sessionsPath]: [session],
+    [sessionPath]: { session },
+    [`${sessionPath}/recovery`]: { sessionId, messages, run: null },
+    [`${sessionPath}/compaction`]: null,
+    [`${sessionPath}/snapshot`]: snapshot,
+    [`${sessionPath}/approval-history`]: [],
+    [`${sessionPath}/todos`]: [],
+    [`${sessionPath}/turn-stats`]: null,
+  };
+  return { reads, sessionId, sessionPath, sessionsPath, session, messages };
+}
+
+it('renders only the live reply for CONTENT, updates approvals, and hands off to history without a gap', async () => {
+  const { reads, sessionId, sessionPath, messages } = setupTimeline();
+  vi.stubEnv('MODE', 'production'); // Exercise the existing cadence, not the hook's test-mode immediate flush.
+  const unexpectedReads: string[] = [];
+  const contextPath = `/v1/ai/chat/context/${sessionId}`;
+  const messagesPagePath = `${sessionPath}/messages/page`;
+  type GatedRead = { code: number; data: unknown };
+  let resolvePersisted!: (response: GatedRead) => void;
+  let resolveContext!: (response: GatedRead) => void;
+  const persisted = new Promise<GatedRead>(resolve => { resolvePersisted = resolve; });
+  const refreshedContext = new Promise<GatedRead>(resolve => { resolveContext = resolve; });
+  let completing = false;
+  const get = vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (completing && path === contextPath) return refreshedContext;
+    if (completing && path === messagesPagePath) return persisted;
+    if (Object.hasOwn(reads, path)) return { code: 200, data: reads[path] };
+    unexpectedReads.push(path);
+    return { code: 404 };
+  });
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+  const timeline = vi.mocked(buildChatTimeline);
+  const page = vi.mocked(useAiChat);
+  const transcript = vi.mocked(ChatMessages);
+  const input = vi.mocked(ChatInput);
+  const sidebar = vi.mocked(WorkspaceSidebar);
+  const clearRenders = () => { for (const render of [page, transcript, input, sidebar, timeline]) render.mockClear(); };
+  const terminalCommits: Array<{ rows: number; busy: boolean }> = [];
+  const finalAnswer = 'Live reply continues and ends';
+  const recordTerminalCommit = () => {
+    if (!completing) return;
+    terminalCommits.push({
+      rows: screen.queryAllByText(finalAnswer).length,
+      busy: !!document.querySelector('.workspace-live-reply[aria-busy="true"]'),
+    });
+  };
+
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}>
+    <Profiler id="chat" onRender={recordTerminalCommit}><AiChat /></Profiler>
+  </MemoryRouter>); });
+  expect(screen.getByText('Earlier answer')).toBeTruthy();
+  expect(within(screen.getByText('Snapshot-only approval').closest('[data-approval-task-id]')!)
+    .getByText('components.approval.expired')).toBeTruthy();
+  fireEvent.change(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { target: { value: 'New prompt' } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'workspace.sendMessage' })); });
+  expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0][0]).toMatchObject({ sessionId, message: 'New prompt' });
+
+  const [, onEvent, , onComplete, , onRun, onSnapshot] = send.mock.calls[0];
+  const run: RecoverableChatRun = { sessionId, runId: 'timeline-run', status: 'RUNNING', content: '', contentTruncated: false,
+    oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [], presentationEvents: [] };
+  await act(async () => {
+    onEvent({ type: 'SESSION', sessionId });
+    onRun?.(run);
+    onSnapshot?.(run);
+    vi.advanceTimersToNextFrame();
+  });
+  expect(screen.getByRole('button', { name: 'ai.chat.stop' })).toBeTruthy();
+  for (const render of [page, transcript, input, sidebar, timeline]) expect(render).toHaveBeenCalled();
+
+  // Both initial and run-start reads have settled. Leave the clock frozen so
+  // no unrelated polling response can invalidate the history during measurement.
+  const readCount = get.mock.calls.length;
+  clearRenders();
+  act(() => onEvent({ type: 'CONTENT', sessionId, content: 'Live' }));
+  expect(screen.queryByText('Live')).toBeNull();
+  act(() => vi.advanceTimersToNextFrame());
+  expect(screen.getByText('Live').closest('.workspace-live-reply')).toBeTruthy();
+  act(() => onEvent({ type: 'CONTENT', sessionId, content: ' reply' }));
+  act(() => vi.advanceTimersToNextFrame());
+  expect(screen.getByText('Live reply')).toBeTruthy();
+  for (const render of [page, transcript, input, sidebar, timeline]) expect(render).not.toHaveBeenCalled();
+
+  act(() => {
+    onEvent({ type: 'APPROVAL', sessionId, approvalData: { taskId: 'live', description: 'Stream label' } });
+    // A trailing content event in this batch must not swallow the approval projection.
+    onEvent({ type: 'CONTENT', sessionId, content: '' });
+    vi.advanceTimersToNextFrame();
+  });
+  expect(timeline).toHaveBeenCalledOnce();
+  expect(page).toHaveBeenCalled();
+  expect(transcript).toHaveBeenCalled();
+  const approval = within(screen.getByText('Stream label').closest('[data-approval-task-id]')!);
+  expect((approval.getByRole('button', { name: /components\.approval\.confirmExecute/ }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.queryByText('Snapshot label')).toBeNull();
+
+  clearRenders();
+  act(() => onEvent({ type: 'CONTENT', sessionId, content: ' continues' }));
+  act(() => vi.advanceTimersToNextFrame());
+  expect(screen.getByText('Live reply continues')).toBeTruthy();
+  for (const render of [page, transcript, input, sidebar, timeline]) expect(render).not.toHaveBeenCalled();
+  expect(get.mock.calls).toHaveLength(readCount);
+
+  completing = true;
+  await act(async () => {
+    // Complete while the last CONTENT is still waiting for the next frame.
+    onEvent({ type: 'CONTENT', sessionId, content: ' and ends' });
+    onRun?.({ ...run, assistantMessageId: 4 });
+    onComplete();
+  });
+  expect(get.mock.calls.some(([path]) => path === messagesPagePath)).toBe(true);
+  expect(screen.getByText(finalAnswer).closest('.workspace-live-reply')).toBeNull();
+  const committed = [...messages,
+    { id: 3, sessionId, role: 'user', content: 'New prompt', createdAt: '2026-11-23 10:00:03' },
+    { id: 4, sessionId, role: 'assistant', content: finalAnswer, createdAt: '2026-11-23 10:00:04' },
+  ];
+  await act(async () => { resolvePersisted({ code: 200, data: {
+    items: committed, hasMore: false, nextBeforeId: null,
+  } }); });
+  await act(async () => { resolveContext({ code: 200, data: { sessionId, revision: 8, canRestore: false, activeMessages: committed } }); });
+  act(() => vi.advanceTimersToNextFrame());
+  expect(terminalCommits.length).toBeGreaterThan(0);
+  expect(terminalCommits).toEqual(terminalCommits.map(() => ({ rows: 1, busy: false })));
+  expect(unexpectedReads).toEqual([]);
+});
+
+it.each(['STOP', 'interrupt', 'off-view completion'] as const)('retains %s until exact context evidence and fences editing actions', async ending => {
+  const { reads, sessionId, sessionPath, sessionsPath, session, messages } = setupTimeline();
+  const other = { ...session, id: 'other', title: 'Other session' };
+  const otherPath = `${sessionsPath}/${other.id}`;
+  const contextPath = `/v1/ai/chat/context/${sessionId}`;
+  const recoveredPath = `${sessionPath}/recovery`;
+  const runPath = '/v1/ai/chat/runs/terminal-run';
+  const context = (activeMessages: AiChatMessage[], revision = 8, revertedMessages: AiChatMessage[] = []) => ({
+    sessionId, revision, canRestore: revision !== 7, activeMessages, revertedMessages, externalOperationsReverted: false,
+  });
+  reads[contextPath] = context(messages, 7);
+  reads[`${sessionPath}/messages`] = messages;
+  reads[sessionsPath] = [session, other];
+  reads[otherPath] = { session: other };
+  reads[`${otherPath}/recovery`] = { sessionId: other.id, messages: [], run: null };
+  reads[`/v1/ai/chat/context/${other.id}`] = { sessionId: other.id, revision: 0, activeMessages: [], revertedMessages: [] };
+  let heldRun: Promise<{ code: number; data: unknown }> | undefined;
+  const get = vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (path === runPath && heldRun) return heldRun;
+    return Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 };
+  });
+  const post = vi.spyOn(request, 'post').mockImplementation(async path => {
+    if (path.endsWith('/stop')) return { code: 200, data: {} };
+    if (path === `${contextPath}/revert`) {
+      reads[contextPath] = context(messages, 9);
+      reads[recoveredPath] = { sessionId, messages, run: null, runtimeStatus: 'IDLE', responseSource: 'NONE' };
+      return { code: 200, data: reads[contextPath] };
+    }
+    return { code: 500 };
+  });
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+  function ViewLinks() {
+    const navigate = useNavigate();
+    return <>
+      <button onClick={() => navigate(`/ai/chat?session=${other.id}`)}>Show other</button>
+      <button onClick={() => navigate(`/ai/chat?session=${sessionId}`)}>Show original</button>
+    </>;
+  }
+  const select = async (label: string) => {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: label })); });
+  };
+  const menuFor = async (text: string) => {
+    const row = screen.getByText(text).closest('article')!;
+    await act(async () => { fireEvent.contextMenu(row); });
+  };
+  const body = 'Unpersisted terminal reply';
+  const run: RecoverableChatRun = { sessionId, runId: 'terminal-run', status: 'RUNNING', content: '', contentTruncated: false,
+    oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [], presentationEvents: [] };
+  reads[runPath] = run;
+  const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /><ViewLinks /></MemoryRouter>); });
+  fireEvent.change(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { target: { value: 'New prompt' } });
+  await select('workspace.sendMessage');
+  const [, event, error, complete, , bind] = send.mock.calls[0];
+  await act(async () => {
+    event({ type: 'SESSION', sessionId });
+    bind?.(run); // ID isn't available at STOP/interruption.
+    event({ type: 'CONTENT', sessionId, content: body });
+  });
+  if (ending === 'off-view completion') {
+    await select('Show other');
+    await act(async () => complete());
+    expect(screen.queryByText(body)).toBeNull();
+    await select('Show original');
+  } else if (ending === 'STOP') {
+    await select('ai.chat.stop');
+    expect(post).toHaveBeenCalledWith('/v1/ai/chat/runs/terminal-run/stop');
+  } else {
+    await act(async () => error(new Error('Disconnected')));
+  }
+  expect(screen.getByText(body).closest('.workspace-live-reply')).toBeNull();
+  expect(get.mock.calls.filter(([path]) => path === contextPath).length).toBeGreaterThan(1);
+  expect(send).toHaveBeenCalledOnce();
+
+  // A fresh context may include trusted history but not the display-only reply.
+  // Stale reads must not manufacture a boundary for the local row.
+  await menuFor(body);
+  expect(screen.queryByRole('menuitem', { name: 'workspace.context.branchThrough' })).toBeNull();
+  fireEvent.click(document.body);
+  await menuFor('Earlier answer');
+  expect(screen.getByRole('menuitem', { name: 'workspace.context.branchThrough' }).getAttribute('aria-disabled')).not.toBe('true');
+
+  const user: AiChatMessage = { id: 3, sessionId, role: 'user', content: 'New prompt', createdAt: '2026-11-23 10:00:03' };
+  const stored: AiChatMessage = { id: 4, sessionId, role: 'assistant', content: 'Persisted terminal reply', createdAt: '2026-11-23 10:00:04' };
+  const settled = { ...run, status: 'COMPLETED', assistantMessageId: stored.id, finalized: true };
+  reads[contextPath] = context([...messages, user, stored]);
+  if (ending === 'off-view completion') {
+    // Keep the request pending beyond the next would-be retry. Our mock ignores
+    // cancellation on purpose so a late success exercises the selected-view fence.
+    let release!: (value: { code: number; data: unknown }) => void;
+    heldRun = new Promise(resolve => { release = resolve; });
+    const probes = () => get.mock.calls.filter(([path]) => path === runPath);
+    await advance(250);
+    const signal = probes().at(-1)?.[1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    const count = probes().length;
+    await advance(1_500);
+    expect(probes()).toHaveLength(count);
+    await select('Show other');
+    expect(signal?.aborted).toBe(true);
+    const originReads = get.mock.calls.filter(([path]) => path === contextPath).length;
+    await act(async () => { release({ code: 200, data: settled }); });
+    expect(get.mock.calls.filter(([path]) => path === contextPath)).toHaveLength(originReads);
+    expect(screen.queryByText(stored.content)).toBeNull();
+    heldRun = undefined;
+  }
+  // A different run's association is not proof even when its exact message is in active context.
+  reads[recoveredPath] = { sessionId, messages: [...messages, user, stored], run: { ...settled, runId: 'another' }, responseSource: 'MESSAGE' };
+  reads[runPath] = { ...settled, runId: 'another' }; // Even a mismatched response at the exact URL is ignored.
+  await select('Show other');
+  await select('Show original');
+  await advance(250);
+  expect(screen.getByText(body)).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'workspace.context.commit' }) as HTMLButtonElement).disabled).toBe(true);
+
+  if (ending === 'interrupt') {
+    // IDLE/NONE describes only the session's latest run. It does not prove
+    // that this particular interrupted reply was reverted.
+    reads[contextPath] = context(messages, 9);
+    reads[recoveredPath] = { sessionId, messages, run: null, runtimeStatus: 'IDLE', responseSource: 'NONE' };
+    reads[runPath] = run;
+    await select('Show other');
+    await select('Show original');
+    const priorProbes = get.mock.calls.filter(([path]) => path === runPath).length;
+    await advance(8_500);
+    expect(get.mock.calls.filter(([path]) => path === runPath)).toHaveLength(priorProbes + 4);
+    expect(screen.getByText(body)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'workspace.context.commit' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Exact assistant membership in the reverted suffix does prove exclusion.
+    reads[runPath] = settled;
+    reads[contextPath] = context(messages, 9, [stored]);
+    await select('Show other');
+    await select('Show original');
+    await advance(250);
+    expect(screen.queryByText(body)).toBeNull();
+    expect(screen.queryByText(stored.content)).toBeNull();
+    expect((screen.getByRole('button', { name: 'workspace.context.commit' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(send).toHaveBeenCalledOnce();
+    expect(post).not.toHaveBeenCalled();
+    return;
+  }
+
+  // While staying in the same view, the exact run learns the ID before the
+  // context read sees it. The session's latest run is deliberately unrelated.
+  reads[runPath] = settled;
+  reads[contextPath] = context([...messages, user]);
+  await advance(750);
+  expect(screen.getByText(body)).toBeTruthy();
+  reads[contextPath] = context([...messages, user, stored]);
+  await advance(1_500);
+  expect(screen.queryByText(body)).toBeNull();
+  expect(screen.getAllByText(stored.content)).toHaveLength(1);
+  await menuFor(user.content);
+  fireEvent.click(screen.getByRole('menuitem', { name: 'workspace.context.revert' }));
+  await act(async () => {});
+  expect(post).toHaveBeenCalledWith(`${contextPath}/revert`, { messageId: user.id, expectedRevision: 8 });
+  await select('Show other');
+  await select('Show original');
+  expect(screen.queryByText(body)).toBeNull();
+  expect(screen.queryByText(stored.content)).toBeNull();
+  expect(send).toHaveBeenCalledOnce();
+  expect(post.mock.calls.map(([path]) => path)).toEqual(ending === 'STOP'
+    ? [`${runPath}/stop`, `${contextPath}/revert`] : [`${contextPath}/revert`]);
+}, 20_000);
+
+it('projects AWAITING_INPUT risk confirmation onto the dock and matching tool row, and never sends a synthetic prompt on snapshot approval', async () => {
+  const { reads, sessionId, sessionPath } = setupTimeline();
+  reads[`${sessionPath}/snapshot`] = {
+    approvals: [
+      {
+        id: 'snap-task', sessionId, name: 'Restart database', riskLevel: 'HIGH',
+        approvalStatus: 'pending', confirmationStatus: 'pending', canConfirm: true,
+        dispatchedTaskId: 'exec-99', createdAt: '2026-11-23 10:00:05',
+      },
+    ],
+    questions: [], history: [], workStates: [],
+  };
+  const get = vi.spyOn(request, 'get').mockImplementation(async path => (
+    Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
+  ));
+  const post = vi.spyOn(request, 'post').mockResolvedValue({ code: 200, data: { suspended: true, suspendedRunId: 'suspended-run-0', resumedRunId: 'resumed-run-1' } });
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+  const resumedEvents: Array<unknown> = [];
+  const onResumed = (event: Event) => { resumedEvents.push((event as CustomEvent).detail); };
+  window.addEventListener('easyshell:chat-resumed', onResumed);
+
+  try {
+    await act(async () => {
+      render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>);
+    });
+    const dock = screen.getByRole('region', { name: 'workspace.pendingApprovalsTitle' });
+    const card = within(dock).getByText('Restart database').closest('[data-approval-task-id="snap-task"]')!;
+    expect(card).toBeTruthy();
+    expect(card.querySelector('[data-dispatched-task-id="exec-99"]')).toBeTruthy();
+
+    // Clicking Confirm Execute on a snapshot approval posts once, emits chat-resumed, and NEVER sends a synthetic follow-up chat.
+    await act(async () => {
+      fireEvent.click(within(card as HTMLElement).getByRole('button', { name: /components\.approval\.confirmExecute/ }));
+    });
+    expect(post).toHaveBeenCalledWith('/v1/ai/chat/approve/snap-task');
+    expect(send).not.toHaveBeenCalled();
+    expect(resumedEvents).toContainEqual({ sessionId, runId: 'resumed-run-1', afterRunId: 'suspended-run-0' });
+
+    // Now start a live run and deliver TOOL_CALL + AWAITING_INPUT(RISK_CONFIRMATION).
+    fireEvent.change(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { target: { value: 'Run guarded command' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'workspace.sendMessage' })); });
+    expect(send).toHaveBeenCalledOnce();
+
+    const [, onEvent, , , , onRun] = send.mock.calls[0];
+    const run: RecoverableChatRun = {
+      sessionId, runId: 'live-approval-run', status: 'RUNNING', content: '', contentTruncated: false,
+      oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [], presentationEvents: [],
+    };
+    const snapshotReadsBefore = get.mock.calls.filter(([path]) => path === `${sessionPath}/snapshot`).length;
+    await act(async () => {
+      onEvent({ type: 'SESSION', sessionId });
+      onRun?.(run);
+      onEvent({ type: 'TOOL_CALL', sessionId, callId: 'call-risk-1', toolName: 'executeScript', toolArgs: '{"cmd":"reboot"}' });
+      onEvent({ type: 'AWAITING_INPUT', sessionId, waitKind: 'RISK_CONFIRMATION', waitRef: 'live-task-1', callId: 'call-risk-1' });
+      vi.advanceTimersToNextFrame();
+    });
+
+    // AWAITING_INPUT triggers an immediate snapshot refresh and anchors the inline status onto the matching tool row without duplicating buttons.
+    expect(get.mock.calls.filter(([path]) => path === `${sessionPath}/snapshot`).length).toBeGreaterThan(snapshotReadsBefore);
+    const inlineTool = document.querySelector('[data-approval-inline-task-id="live-task-1"]');
+    expect(inlineTool).toBeTruthy();
+    expect(within(inlineTool as HTMLElement).queryByRole('button', { name: /components\.approval\.confirmExecute/ })).toBeNull();
+    const liveDockCard = document.querySelector('.workspace-shell-approval-dock [data-approval-task-id="live-task-1"]');
+    expect(liveDockCard).toBeTruthy();
+    // Placeholder from SSE AWAITING_INPUT must stay non-confirmable until snapshot proves canConfirm=true.
+    expect((within(liveDockCard as HTMLElement).getByRole('button', { name: /components\.approval\.confirmExecute/ }) as HTMLButtonElement).disabled).toBe(true);
+  } finally {
+    window.removeEventListener('easyshell:chat-resumed', onResumed);
+  }
+});
+
+it('keeps optimistic sent messages at the bottom even when server LocalDateTime rows parse ahead of client UTC', async () => {
+  const { reads, sessionId, sessionPath } = setupTimeline();
+  const futureDate = new Date(Date.now() + 2 * 60 * 60 * 1000);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const aheadNaive = (offsetSec: number) => {
+    const shifted = new Date(futureDate.getTime() + offsetSec * 1000);
+    return `${shifted.getFullYear()}-${pad(shifted.getMonth() + 1)}-${pad(shifted.getDate())}T`
+      + `${pad(shifted.getHours())}:${pad(shifted.getMinutes())}:${pad(shifted.getSeconds())}`;
+  };
+  const futureMessages: AiChatMessage[] = [
+    { id: 10, sessionId, role: 'user', content: 'Earlier server question', createdAt: aheadNaive(0) },
+    { id: 11, sessionId, role: 'assistant', content: 'Earlier server answer', createdAt: aheadNaive(5) },
+  ];
+  reads[`${sessionPath}/messages`] = futureMessages;
+  reads[`/v1/ai/chat/context/${sessionId}`] = { sessionId, revision: 3, canRestore: false, activeMessages: futureMessages };
+  reads[`${sessionPath}/recovery`] = { sessionId, messages: futureMessages, run: null };
+  vi.spyOn(request, 'get').mockImplementation(async path => (
+    Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
+  ));
+  vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>);
+  });
+  fireEvent.change(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { target: { value: 'Fresh bottom prompt' } });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'workspace.sendMessage' }));
+  });
+
+  const earlier = screen.getByText('Earlier server answer');
+  const fresh = screen.getByText('Fresh bottom prompt');
+  expect(earlier.compareDocumentPosition(fresh) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it('chat-resumed polling skips the old WAITING_INPUT run and attaches to the resumed run once available', async () => {
+  const { reads, sessionId, sessionPath, messages } = setupTimeline();
+  const suspendedRun: RecoverableChatRun = {
+    sessionId, runId: 'run-suspended', status: 'WAITING_INPUT', content: '', contentTruncated: false,
+    oldestSequence: 1, latestSequence: 0, recoveryScope: 'PERSISTENT', events: [], presentationEvents: [],
+  };
+  const resumedRun: RecoverableChatRun = {
+    sessionId, runId: 'run-resumed', status: 'RUNNING', content: '', contentTruncated: false,
+    oldestSequence: 1, latestSequence: 0, recoveryScope: 'PERSISTENT', events: [], presentationEvents: [],
+  };
+  let recoveryPollCount = 0;
+  vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (path === `${sessionPath}/recovery`) {
+      recoveryPollCount += 1;
+      // Initial page load sees null, first resume poll still sees WAITING_INPUT, second sees resumed RUNNING run.
+      const run = recoveryPollCount === 1 ? null : recoveryPollCount === 2 ? suspendedRun : resumedRun;
+      return { code: 200, data: { sessionId, messages, run } };
+    }
+    return Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 };
+  });
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>);
+  });
+  expect(send).not.toHaveBeenCalled();
+
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
+      detail: { sessionId, runId: null, afterRunId: 'run-suspended' },
+    }));
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  expect(send).not.toHaveBeenCalled();
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(850);
+  });
+  expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0][4]).toMatchObject({ runId: 'run-resumed', status: 'RUNNING' });
+});
+
+it('keeps a HIGH approval card continuously mounted across suspended stream end while snapshot is still in flight', async () => {
+  const { reads, sessionId, sessionPath } = setupTimeline();
+  let resolveDelayedSnapshot!: (value: unknown) => void;
+  let snapshotCalls = 0;
+  vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (path === `${sessionPath}/snapshot`) {
+      snapshotCalls += 1;
+      if (snapshotCalls === 1) return { code: 200, data: reads[path] };
+      return await new Promise<unknown>(resolve => { resolveDelayedSnapshot = resolve; }) as { code: number; data: unknown };
+    }
+    return Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 };
+  });
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>);
+  });
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { target: { value: 'Run high risk command' } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'workspace.sendMessage' })); });
+  const [, onEvent, , onComplete, , onRun] = send.mock.calls[0];
+
+  await act(async () => {
+    onEvent({ type: 'SESSION', sessionId });
+    onRun?.({
+      sessionId, runId: 'run-high-1', status: 'RUNNING', content: '', contentTruncated: false,
+      oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [], presentationEvents: [],
+    });
+    onEvent({ type: 'TOOL_CALL', sessionId, callId: 'call-high-1', toolName: 'executeScript', toolArgs: '{"cmd":"rm -rf /var/tmp/old"}' });
+    onEvent({ type: 'AWAITING_INPUT', sessionId, waitKind: 'RISK_CONFIRMATION', waitRef: 'task-high-1', callId: 'call-high-1' });
+    vi.advanceTimersToNextFrame();
+  });
+
+  expect(document.querySelector('.workspace-shell-approval-dock [data-approval-task-id="task-high-1"]')).toBeTruthy();
+
+  // Stream finishes BEFORE getChatSnapshot resolves — card MUST NOT disappear during the handoff!
+  await act(async () => {
+    onComplete();
+    vi.advanceTimersToNextFrame();
+  });
+  expect(document.querySelector('.workspace-shell-approval-dock [data-approval-task-id="task-high-1"]')).toBeTruthy();
+
+  // Now the delayed snapshot resolves with HIGH risk & canConfirm=true — card upgrades in place cleanly.
+  await act(async () => {
+    resolveDelayedSnapshot({
+      code: 200,
+      data: {
+        approvals: [{ id: 'task-high-1', name: 'Clean old cache', riskLevel: 'HIGH', approvalStatus: 'pending', sessionId, canConfirm: true }],
+        questions: [],
+        history: [],
+        workStates: [],
+      },
+    });
+    vi.advanceTimersToNextFrame();
+  });
+  const upgradedCard = document.querySelector('.workspace-shell-approval-dock [data-approval-task-id="task-high-1"]');
+  expect(upgradedCard).toBeTruthy();
+  expect((within(upgradedCard as HTMLElement).getByRole('button', { name: /components\.approval\.confirmExecute/ }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('auto-approves MEDIUM tasks without flashing a pending dock card while still surfacing HIGH cards once', async () => {
+  window.localStorage.setItem('easyshell-chat-auto-approve', JSON.stringify({ enabled: true, levels: ['LOW', 'MEDIUM'] }));
+  try {
+    const { reads, sessionId, sessionPath } = setupTimeline();
+    let releasePendingSnapshot = false;
+    let approvedOnServer = false;
+    const snapshotGate = new Promise<void>(resolve => {
+      (globalThis as Record<string, unknown>).__releaseMedSnap = () => {
+        releasePendingSnapshot = true;
+        resolve();
+      };
+    });
+    vi.spyOn(request, 'get').mockImplementation(async path => {
+      if (path === `${sessionPath}/snapshot`) {
+        if (!releasePendingSnapshot && send.mock.calls.length > 0) {
+          await snapshotGate;
+        }
+        if (send.mock.calls.length === 0) return { code: 200, data: reads[path] };
+        return {
+          code: 200,
+          data: {
+            approvals: approvedOnServer
+              ? []
+              : [{ id: 'task-med-1', name: 'Reload nginx', riskLevel: 'MEDIUM', approvalStatus: 'pending', sessionId, canConfirm: true }],
+            questions: [],
+            history: [],
+            workStates: [],
+          },
+        };
+      }
+      return Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 };
+    });
+    const post = vi.spyOn(request, 'post').mockImplementation(async path => {
+      if (path === '/v1/ai/chat/approve/task-med-1') {
+        approvedOnServer = true;
+        return { code: 200, data: { suspended: true, resumedRunId: 'resumed-auto-1', suspendedRunId: 'run-auto-1' } };
+      }
+      return { code: 200, data: null };
+    });
+    const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+
+    await act(async () => {
+      render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>);
+    });
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { target: { value: 'Run medium command' } });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'workspace.sendMessage' })); });
+    const [, onEvent, , onComplete] = send.mock.calls[0];
+
+    await act(async () => {
+      onEvent({ type: 'SESSION', sessionId });
+      onEvent({ type: 'TOOL_CALL', sessionId, callId: 'call-med-1', toolName: 'executeScript', toolArgs: '{"cmd":"systemctl reload nginx"}' });
+      onEvent({ type: 'AWAITING_INPUT', sessionId, waitKind: 'RISK_CONFIRMATION', waitRef: 'task-med-1', callId: 'call-med-1' });
+      onComplete();
+      vi.advanceTimersToNextFrame();
+    });
+
+    // While awaiting snapshot hydration under auto-approve, pending dock card does NOT flash.
+    expect(document.querySelector('.workspace-shell-approval-dock [data-approval-task-id="task-med-1"]')).toBeNull();
+
+    // Snapshot resolves with MEDIUM & canConfirm=true -> auto-approves immediately without flashing the pending dock!
+    await act(async () => {
+      ((globalThis as Record<string, unknown>).__releaseMedSnap as () => void)();
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    expect(post).toHaveBeenCalledWith('/v1/ai/chat/approve/task-med-1');
+    expect(document.querySelector('.workspace-shell-approval-dock [data-approval-task-id="task-med-1"]')).toBeNull();
+  } finally {
+    window.localStorage.removeItem('easyshell-chat-auto-approve');
+  }
+});

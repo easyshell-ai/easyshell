@@ -60,7 +60,7 @@ public class WeComBotService implements BotChannelService {
         }
         try {
             String truncated = truncateToBytes(message, 2048);
-            WebClient.create().post()
+            ChannelHttp.create().post()
                     .uri(webhookUrl)
                     .bodyValue(Map.of(
                             "msgtype", "text",

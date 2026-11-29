@@ -5,6 +5,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.tool.ToolCallback;
@@ -20,6 +22,48 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 @DisplayName("ToolSetSelector — task-based tool filtering")
 class ToolSetSelectorTest {
+
+    @ParameterizedTest
+    @EnumSource(TaskType.class)
+    void registeredCoordinationSurvivesWithoutAddingCapabilities(TaskType taskType) {
+        when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
+        var callbacks = new ToolCallback[]{mockTool("listHosts"), mockTool("delegateTask"),
+                mockTool("getTaskResult"), mockTool("customTool")};
+        assertThat(selector.selectTools(taskType, callbacks))
+                .extracting(callback -> callback.getToolDefinition().name())
+                .contains("delegateTask", "getTaskResult");
+        assertThat(selector.selectTools(taskType, new ToolCallback[]{mockTool("listHosts")}))
+                .extracting(callback -> callback.getToolDefinition().name()).containsExactly("listHosts");
+        if (taskType == TaskType.QUERY || taskType == TaskType.MONITOR || taskType == TaskType.GENERAL) {
+            assertThat(selector.selectTools(taskType, callbacks))
+                    .extracting(callback -> callback.getToolDefinition().name()).doesNotContain("customTool");
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(TaskType.class)
+    void registeredDraftToolsSurviveClassificationWithoutEmptyFallback(TaskType taskType) {
+        when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
+        ToolCallback[] callbacks = {
+                mockTool("listHosts"), mockTool("createWorkflowDraft"), mockTool("readWorkflow"),
+                mockTool("validateWorkflowDefinition"), mockTool("saveWorkflowDraft"), mockTool("customTool")
+        };
+        assertThat(selector.selectTools(taskType, callbacks))
+                .extracting(callback -> callback.getToolDefinition().name())
+                .contains("createWorkflowDraft", "readWorkflow", "validateWorkflowDefinition", "saveWorkflowDraft");
+        if (taskType == TaskType.QUERY || taskType == TaskType.MONITOR || taskType == TaskType.GENERAL) {
+            assertThat(selector.selectTools(taskType, callbacks))
+                    .extracting(callback -> callback.getToolDefinition().name()).doesNotContain("customTool");
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(TaskType.class)
+    void selectorNeverAddsUnregisteredDraftTools(TaskType taskType) {
+        when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
+        assertThat(selector.selectTools(taskType, new ToolCallback[]{mockTool("listHosts")}))
+                .extracting(callback -> callback.getToolDefinition().name()).containsExactly("listHosts");
+    }
 
     @Mock
     private AgenticConfigService configService;
@@ -81,11 +125,18 @@ class ToolSetSelectorTest {
     void queryTask_filtersToWhitelist() {
         when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
         ToolCallback[] result = selector.selectTools(TaskType.QUERY, allTools());
-        assertThat(result.length).isLessThan(5);
-        for (ToolCallback cb : result) {
-            assertThat(cb.getToolDefinition().name()).isNotEqualTo("executeScript");
-            assertThat(cb.getToolDefinition().name()).isNotEqualTo("customTool");
-        }
+        assertThat(result).extracting(cb -> cb.getToolDefinition().name())
+                .contains("listHosts", "executeScript", "getDashboardStats", "getTaskDetail")
+                .doesNotContain("customTool");
+    }
+
+    @Test
+    void monitorTask_retainsExecuteScriptWhenWiredInBuildMode() {
+        when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
+        ToolCallback[] result = selector.selectTools(TaskType.MONITOR, allTools());
+        assertThat(result).extracting(cb -> cb.getToolDefinition().name())
+                .contains("listHosts", "executeScript", "getDashboardStats", "getTaskDetail")
+                .doesNotContain("customTool");
     }
 
     @Test
@@ -93,6 +144,38 @@ class ToolSetSelectorTest {
         when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
         ToolCallback[] result = selector.selectTools(TaskType.GENERAL, allTools());
         assertThat(result.length).isLessThan(5);
+    }
+
+    @Test
+    void generalTaskKeepsClusterMutationsButQueryStaysReadOnly() {
+        when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
+        ToolCallback[] callbacks = {
+                mockTool("listHosts"), mockTool("getClusterDetail"),
+                mockTool("requestAddClusterMembers"), mockTool("requestDeleteCluster")
+        };
+        assertThat(selector.selectTools(TaskType.GENERAL, callbacks))
+                .extracting(callback -> callback.getToolDefinition().name())
+                .contains("getClusterDetail", "requestAddClusterMembers", "requestDeleteCluster");
+        assertThat(selector.selectTools(TaskType.QUERY, callbacks))
+                .extracting(callback -> callback.getToolDefinition().name())
+                .contains("getClusterDetail")
+                .doesNotContain("requestAddClusterMembers", "requestDeleteCluster");
+    }
+
+    @Test
+    void generalTaskKeepsHostAndScriptMutationsButQueryStaysReadOnly() {
+        when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
+        ToolCallback[] callbacks = {
+                mockTool("listHosts"), mockTool("addHost"), mockTool("requestRemoveHost"),
+                mockTool("requestAddHostTag"), mockTool("requestCreateScript")
+        };
+        assertThat(selector.selectTools(TaskType.GENERAL, callbacks))
+                .extracting(callback -> callback.getToolDefinition().name())
+                .contains("addHost", "requestRemoveHost", "requestAddHostTag", "requestCreateScript");
+        assertThat(selector.selectTools(TaskType.QUERY, callbacks))
+                .extracting(callback -> callback.getToolDefinition().name())
+                .contains("listHosts")
+                .doesNotContain("addHost", "requestRemoveHost", "requestAddHostTag", "requestCreateScript");
     }
 
     @Test

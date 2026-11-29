@@ -1,5 +1,5 @@
 server:
-  url: http://localhost:18080
+  url: http://localhost:18880
   # Shared secret used once to obtain the agent's own token. Can also be provided through
   # the AGENT_REGISTER_SECRET environment variable. Leave empty if the server has no
   # registration secret configured and an administrator registers the agent instead.
@@ -8,14 +8,38 @@ server:
 agent:
   id: ""
 
-  # File management scope. The default root is /var/lib/easyshell (a dedicated directory);
-  # using a system directory such as "/" requires allow-system-root: true.
+  # Private state written by the agent. Installed hosts use these paths; keep
+  # them 0600 and outside any shared file root.
+  token-file: /opt/easyshell/state/agent-token
+  bootstrap-token-file: /opt/easyshell/state/bootstrap-token
+  enrollment-token-file: /opt/easyshell/state/enrollment-token
+
+  # Bound mode normally requires HTTPS or loopback HTTP. Set this to true only
+  # when the server explicitly advertises a public http:// URL (transport is
+  # then unencrypted and can be intercepted).
+  allow-insecure-http: false
+
+  # File management scope. File access is already gated by the host terminal permission,
+  # so the server-provisioned agent exposes the host root by default. Use a dedicated
+  # directory (for example /var/lib/easyshell) when the agent is shared more broadly.
   file:
     enabled: true
-    root: /var/lib/easyshell
+    root: /
+    allow-system-root: true
     readonly: false
     max-size-mb: 500
     max-list-entries: 1000
+    # EasyShell private config, state and identity are always protected by the
+    # built-in blacklist. Listing them here keeps the intent visible.
+    blacklist:
+      - '^/opt/easyshell/configs(/|$)'
+      - '^/opt/easyshell/state(/|$)'
+      - '^/opt/easyshell/identity(/|$)'
+      - '^/opt/easyshell/backups(/|$)'
+      - '^/opt/easyshell/state/agent-token$'
+      - '^/opt/easyshell/state/bootstrap-token$'
+      - '^/opt/easyshell/state/enrollment-token$'
+      - '^/opt/easyshell/.*(token|enrollment)'
 
 heartbeat:
   interval: 30
