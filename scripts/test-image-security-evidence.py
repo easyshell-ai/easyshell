@@ -122,7 +122,17 @@ class ImageEvidenceTests(unittest.TestCase):
         else:
             index = {"schemaVersion": 2, "manifests": manifests}
             expected_digest = sha256(json.dumps(index, sort_keys=True).encode())
+        # buildx writes one index entry per published tag, even when both
+        # point at the same manifest digest. Reproduce that duplicate.
+        index["manifests"] = index["manifests"] + [
+            dict(index["manifests"][0], annotations={
+                "org.opencontainers.image.ref.name": "duplicate-tag",
+                "vnd.docker.reference.type": "image-manifest",
+            })
+        ]
         index_bytes = json.dumps(index, sort_keys=True).encode()
+        if not nested:
+            expected_digest = sha256(index_bytes)
         (self.layout / "index.json").write_bytes(index_bytes)
         (self.layout / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}', encoding="utf-8")
         with tarfile.open(self.archive, "w") as archive:

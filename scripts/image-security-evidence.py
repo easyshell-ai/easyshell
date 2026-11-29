@@ -167,6 +167,20 @@ def read_manifest_document(archive: OciArchive, manifest: dict[str, Any]) -> dic
     return document
 
 
+def dedupe_manifests(manifests: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop duplicate tag entries that point at the same manifest digest."""
+    seen: set[str] = set()
+    unique: list[dict[str, Any]] = []
+    for manifest in manifests:
+        digest = manifest.get("digest")
+        if isinstance(digest, str):
+            if digest in seen:
+                continue
+            seen.add(digest)
+        unique.append(manifest)
+    return unique
+
+
 def config_platform(archive: OciArchive, manifest: dict[str, Any]) -> str | None:
     """Read os/architecture from an image config when the index omits platform."""
     if manifest.get("mediaType") in INDEX_MEDIA_TYPES:
@@ -195,7 +209,7 @@ def select_platform_manifest(
 ) -> dict[str, Any]:
     """Select by descriptor platform, preferring image manifests; then by config."""
     os_name, architecture, variant = parse_platform(platform)
-    candidates = [
+    candidates = dedupe_manifests([
         manifest
         for manifest in index.get("manifests") or []
         if isinstance(manifest, dict)
@@ -203,7 +217,7 @@ def select_platform_manifest(
         != "attestation-manifest"
         and (manifest.get("platform") or {}).get("os") != "unknown"
         and (manifest.get("platform") or {}).get("architecture") != "unknown"
-    ]
+    ])
     if not candidates:
         raise EvidenceError("OCI index has no image manifests")
     exact = []
@@ -373,7 +387,7 @@ def generate(args: argparse.Namespace) -> int:
         except json.JSONDecodeError as exc:
             raise EvidenceError("OCI index.json is not valid JSON") from exc
         index_digest = sha256_bytes(index_bytes)
-        top_level = [
+        top_level = dedupe_manifests([
             manifest
             for manifest in index.get("manifests", [])
             if isinstance(manifest, dict)
@@ -381,7 +395,7 @@ def generate(args: argparse.Namespace) -> int:
             != "attestation-manifest"
             and (manifest.get("platform") or {}).get("os") != "unknown"
             and (manifest.get("platform") or {}).get("architecture") != "unknown"
-        ]
+        ])
         if args.image_digest:
             if not DIGEST_RE.match(args.image_digest):
                 raise EvidenceError(f"invalid --image-digest: {args.image_digest!r}")
