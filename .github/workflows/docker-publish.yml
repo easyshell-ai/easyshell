@@ -205,6 +205,19 @@ jobs:
         id: build-timestamp
         run: echo "source-date-epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
 
+      - name: Normalize product version
+        id: release-version
+        env:
+          RELEASE_VERSION: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_VERSION#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9_.-]+)?$ ]] || {
+            echo "A fixed semantic version is required: $RELEASE_VERSION" >&2
+            exit 1
+          }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
 
@@ -258,7 +271,7 @@ jobs:
           provenance: false
           sbom: false
           build-args: |
-            VERSION=${{ github.event.inputs.tag || github.ref_name }}
+            VERSION=${{ steps.release-version.outputs.version }}
             SOURCE_DATE_EPOCH=${{ steps.build-timestamp.outputs.source-date-epoch }}
 
       - name: Install Trivy
@@ -316,7 +329,7 @@ jobs:
           provenance: false
           sbom: false
           build-args: |
-            VERSION=${{ github.event.inputs.tag || github.ref_name }}
+            VERSION=${{ steps.release-version.outputs.version }}
             SOURCE_DATE_EPOCH=${{ steps.build-timestamp.outputs.source-date-epoch }}
 
       - name: Verify published image digest
