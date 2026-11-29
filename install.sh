@@ -331,8 +331,13 @@ fresh_install() {
   trap cleanup_failed_install EXIT
   say "==> 校验 Compose 配置" "==> validating Compose configuration"
   compose config --quiet
-  say "==> 拉取固定版本镜像 $PRODUCT_VERSION" "==> pulling fixed image version $PRODUCT_VERSION"
-  compose pull
+  if ((BUILD)); then
+    say "==> 从源码构建 $PRODUCT_VERSION 镜像" "==> building $PRODUCT_VERSION images from source"
+    compose build
+  else
+    say "==> 拉取固定版本镜像 $PRODUCT_VERSION" "==> pulling fixed image version $PRODUCT_VERSION"
+    compose pull
+  fi
   say "==> 启动 EasyShell" "==> starting EasyShell"
   compose up -d --remove-orphans
   wait_all || die "服务未在时限内健康；请检查 docker compose logs。" "Services did not become healthy; inspect docker compose logs."
@@ -695,6 +700,11 @@ remote_bundle() {
 # ---------- main ----------
 
 parse_args "$@"
+if ((BUILD)); then
+  [[ -f "$ROOT/docker-compose.build.yml" ]] || die "缺少 docker-compose.build.yml。" "docker-compose.build.yml is missing."
+  COMPOSE_FILE="docker-compose.build.yml"
+  COMPOSE_FILES=(-f "$ROOT/$COMPOSE_FILE")
+fi
 export EASHELL_VERSION="$PRODUCT_VERSION"
 detect_os
 install_docker
@@ -707,6 +717,9 @@ if [[ "$REQUESTED_ACTION" == "auto" ]]; then
   else
     ACTION="install"
   fi
+fi
+if ((BUILD)) && [[ "$ACTION" != "install" ]]; then
+  die "--build 仅用于全新安装。" "--build is only valid for a fresh install."
 fi
 
 if [[ "$ACTION" == "status" || "$ACTION" == "uninstall" ]]; then
