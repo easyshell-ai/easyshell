@@ -29,6 +29,15 @@ class AiChatRunsTest {
         source.emitNext(AgentEvent.content("content"), Sinks.EmitFailureHandler.FAIL_FAST);
         source.emitNext(AgentEvent.builder().type(AgentEvent.Type.DONE).build(), Sinks.EmitFailureHandler.FAIL_FAST);
         source.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
+        // The run appends source events on its subscription thread. Wait until DONE
+        // is in the ring before finalizing so this test exercises replay, not the
+        // subscription race. latestSequence is read under the run lock.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (runs.snapshot(snapshot.runId()).latestSequence() < 2
+                && System.nanoTime() < deadline) {
+            Thread.sleep(1);
+        }
+        assertThat(runs.snapshot(snapshot.runId()).latestSequence()).isGreaterThanOrEqualTo(2);
         finalized.complete(null);
 
         var replayPolls = Sinks.many().unicast().<Long>onBackpressureBuffer();
