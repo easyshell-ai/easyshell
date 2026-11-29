@@ -14,7 +14,6 @@ PRODUCT_VERSION="${EASHELL_VERSION:-$DEFAULT_VERSION}"
 DRY_RUN=0
 INSTALL_DOCKER=0
 MAINTENANCE=0
-ASSUME_YES=0
 BUILD=0
 COMPOSE_FILE="docker-compose.yml"
 COMPOSE_FILES=(-f "$ROOT/docker-compose.yml")
@@ -32,9 +31,7 @@ OLD_SANDBOX_CONTAINER=""
 OLD_SECRETS_VOLUME=""
 OLD_REDIS_VOLUME=""
 OLD_SANDBOX_SECRETS_VOLUME=""
-NEW_MYSQL_VOLUME=""
 DB_NAME="easyshell"
-ROLLBACK_READY=0
 
 say() {
   case "${LANG:-en}" in
@@ -55,7 +52,6 @@ Options:
   --dry-run                  Read-only preflight and plan; no files/containers/volumes
   --install-docker           Allow Docker Engine/Compose installation (apt/dnf)
   --maintenance-confirmed    Update: confirm writers are fenced and active work reviewed
-  --yes                      Non-interactive confirmation
   --build                    Source tree only: use docker-compose.build.yml
   -h, --help                 Show this help
 
@@ -74,7 +70,6 @@ parse_args() {
       --dry-run) DRY_RUN=1; shift ;;
       --install-docker) INSTALL_DOCKER=1; shift ;;
       --maintenance-confirmed) MAINTENANCE=1; shift ;;
-      --yes) ASSUME_YES=1; shift ;;
       --build) BUILD=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) die "未知参数：$1" "Unknown option: $1" ;;
@@ -294,13 +289,13 @@ wait_health() {
 }
 
 wait_all() {
-  local web server i
+  local web server
   web=$(grep -E '^WEB_PORT=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true); web=${web:-18880}
   server=$(grep -E '^SERVER_PORT=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true); server=${server:-18080}
   for service in easyshell-mysql easyshell-redis easyshell-code-sandbox easyshell-server easyshell-web; do
     wait_health "$service" 300 || { compose ps; compose logs --tail=80 "$service" || true; return 1; }
   done
-  for i in $(seq 1 30); do
+  for _ in $(seq 1 30); do
     curl -fsS -m 3 "http://127.0.0.1:${server}/actuator/health" 2>/dev/null | grep -q '"status":"UP"' \
       && curl -fsS -m 3 -o /dev/null "http://127.0.0.1:${web}/" 2>/dev/null && return 0
     sleep 2
@@ -470,8 +465,8 @@ backup_112() {
   if volume_exists "$(project_name)_mysql84_data"; then
     die "存在残留 mysql84_data 卷，拒绝再次迁移。" "A stale mysql84_data volume exists; refusing another migration."
   fi
-  printf 'old_mysql=%s\nold_server=%s\nold_web=%s\nold_secrets=%s\nproject=%s\n' \
-    "$OLD_MYSQL_IMAGE" "$OLD_SERVER_IMAGE" "$OLD_WEB_IMAGE" "$OLD_SECRETS_VOLUME" "$(project_name)" \
+  printf 'old_mysql=%s\nold_server=%s\nold_web=%s\nold_sandbox=%s\nold_secrets=%s\nproject=%s\n' \
+    "$OLD_MYSQL_IMAGE" "$OLD_SERVER_IMAGE" "$OLD_WEB_IMAGE" "$OLD_SANDBOX_IMAGE" "$OLD_SECRETS_VOLUME" "$(project_name)" \
     > "$backup_dir/manifest.txt"
   rm -f "$backup_dir/INCOMPLETE"
   say "==> 备份完成：$backup_dir" "==> backup complete: $backup_dir"
@@ -532,7 +527,8 @@ update_112() {
     || die "只支持明确的 1.1.2 基线，检测到 $old。" "Only the explicit 1.1.2 baseline is supported; detected $old."
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   backup_dir="$ROOT/backups/easyshell-2.0.0-upgrade-$stamp"
-  mkdir -m 700 -p "$backup_dir"
+  mkdir -p "$backup_dir"
+  chmod 700 "$backup_dir"
   BACKUP_DIR="$backup_dir"
   COMPOSE_FILES=(-f "$ROOT/docker-compose.yml")
   say "==> 拉取 2.0.0 镜像（维护前；升级使用 1.1.2 baseline + final 迁移链）" "==> pulling 2.0.0 images before maintenance (1.1.2 baseline + final migration chain)"
@@ -717,7 +713,6 @@ if [[ "$ACTION" == "status" || "$ACTION" == "uninstall" ]]; then
   [[ -f "$ROOT/.env" ]] || die "尚未安装。" "EasyShell is not installed here."
   case "$ACTION" in
     status)
-      local status_port
       status_port=$(env_get SERVER_PORT); status_port=${status_port:-18080}
       printf 'project=%s\nversion=%s\n' "$(project_name)" "$PRODUCT_VERSION"
       compose ps || true
