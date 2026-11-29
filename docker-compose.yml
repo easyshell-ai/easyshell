@@ -52,10 +52,13 @@ services:
     entrypoint: ["/bin/sh", "/usr/local/bin/mysql84-entrypoint.sh"]
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --log-bin-trust-function-creators=1
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      # TCP + credentials: the init-phase temporary server uses a socket and
+      # skips networking, so this only passes once the real server is ready.
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$(cat /secrets/db_password)\" mysql -uroot -h 127.0.0.1 -e 'SELECT 1' >/dev/null"]
       interval: 10s
       timeout: 5s
       retries: 10
+      start_period: 60s
     depends_on:
       easyshell-secrets:
         condition: service_completed_successfully
