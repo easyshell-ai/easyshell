@@ -22,6 +22,8 @@ web UI and is served by `GET /api/v1/system/version`.
   batch selection/download/upload, and a multi-host transfer workspace.
 - Redesigned cluster and host operations UI, including custom fields, member
   editing, table action overflow handling and clearer empty states.
+- Updated the Agent's `gorilla/websocket` dependency to the GO-2026-6278 fix
+  (WebSocket mask-key PRNG). `govulncheck` reports no reachable vulnerabilities.
 - Product and Agent version are now `2.0.0`; TLS remains an operator-managed
   upstream Nginx responsibility.
 
