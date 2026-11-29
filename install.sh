@@ -263,7 +263,7 @@ PY
 wait_exited_ok() {
   local service="$1" timeout="${2:-120}" id status code elapsed=0
   while ((elapsed < timeout)); do
-    id=$(compose ps -aq "$service" 2>/dev/null || true)
+    id=$(compose ps --all --quiet "$service" 2>/dev/null || true)
     if [[ -n "$id" ]]; then
       status=$(docker inspect -f '{{.State.Status}}' "$id" 2>/dev/null || true)
       code=$(docker inspect -f '{{.State.ExitCode}}' "$id" 2>/dev/null || true)
@@ -414,8 +414,9 @@ old_version() {
   port=$(grep -E '^SERVER_PORT=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true); port=${port:-18080}
   version=$(curl -fsS -m 5 "http://127.0.0.1:${port}/api/v1/system/version" 2>/dev/null \
     | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("data") or {}).get("version",""))' 2>/dev/null || true)
-  if [[ -z "$version" ]]; then
+  if [[ -z "$version" || "$version" == "<no value>" ]]; then
     version=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' easyshell-server 2>/dev/null || true)
+    [[ "$version" == "<no value>" ]] && version=""
   fi
   if [[ -z "$version" ]]; then
     version=$(image_of easyshell-server | sed -n 's/.*:\([0-9][0-9.]*\).*/\1/p' || true)
@@ -467,6 +468,17 @@ backup_112() {
   say "==> 备份完成：$backup_dir" "==> backup complete: $backup_dir"
 }
 
+restart_old_112() {
+  local rc=$?
+  trap - EXIT
+  if [[ "${RESTART_OLD_ON_EXIT:-0}" == "1" ]]; then
+    say "==> 升级中断；重新启动已停止的 1.1.2 旧应用" "==> upgrade interrupted; restarting the stopped 1.1.2 application"
+    docker start easyshell-mysql easyshell-redis >/dev/null 2>&1 || true
+    docker start easyshell-server easyshell-web easyshell-code-sandbox >/dev/null 2>&1 || true
+  fi
+  exit "$rc"
+}
+
 rollback_112() {
   local backup_dir="$1" db="$2"
   trap - EXIT
@@ -491,7 +503,10 @@ rollback_112() {
     local from=${pair%%:*} to=${pair#*:}
     if container_exists "$from"; then docker rename "$from" "$to" >/dev/null 2>&1 || true; fi
   done
-  docker start easyshell-mysql easyshell-redis easyshell-server easyshell-web easyshell-code-sandbox >/dev/null 2>&1 || true
+  docker start easyshell-mysql easyshell-redis >/dev/null 2>&1 || true
+  wait_health easyshell-mysql 180 || true
+  wait_health easyshell-redis 60 || true
+  docker start easyshell-server easyshell-web easyshell-code-sandbox >/dev/null 2>&1 || true
   if wait_health easyshell-server 180 && wait_health easyshell-web 60; then
     say "==> 已恢复到 1.1.2，服务健康。" "==> restored to 1.1.2; services are healthy."
   else
@@ -518,17 +533,18 @@ update_112() {
   export EASHELL_CODE_SANDBOX_IMAGE="laolupaojiao/easyshell-code-sandbox:$PRODUCT_VERSION"
   compose pull || die "新镜像拉取失败，旧栈未停止。" "New image pull failed; the old stack was not stopped."
   say "==> 停止旧应用写入者并制作一致性备份" "==> stopping old application writers and making a consistent backup"
+  RESTART_OLD_ON_EXIT=1
+  trap restart_old_112 EXIT
   docker stop easyshell-web easyshell-server easyshell-code-sandbox easyshell-redis >/dev/null 2>&1 || true
-  if ! backup_112 "$stamp" easyshell-mysql "$db"; then
-    docker start easyshell-mysql easyshell-redis easyshell-server easyshell-web easyshell-code-sandbox >/dev/null 2>&1 || true
-    die "备份失败；旧应用已尝试恢复启动。" "Backup failed; the old application was asked to start again."
-  fi
+  backup_112 "$stamp" easyshell-mysql "$db" || die "备份失败；旧应用将被重新启动。" "Backup failed; the old application will be restarted."
+  RESTART_OLD_ON_EXIT=0
   say "==> 备份完成，迁移 MySQL 8.0 → 8.4" "==> backup complete; migrating MySQL 8.0 → 8.4"
   OLD_MYSQL_CONTAINER="easyshell-mysql-112-backup"
   OLD_SERVER_CONTAINER="easyshell-server-112-backup"
   OLD_WEB_CONTAINER="easyshell-web-112-backup"
   OLD_REDIS_CONTAINER="easyshell-redis-112-backup"
   OLD_SANDBOX_CONTAINER="easyshell-code-sandbox-112-backup"
+  trap 'rollback_112 "$BACKUP_DIR" "$DB_NAME"' EXIT
   for pair in "easyshell-mysql:$OLD_MYSQL_CONTAINER" "easyshell-server:$OLD_SERVER_CONTAINER" \
               "easyshell-web:$OLD_WEB_CONTAINER" "easyshell-redis:$OLD_REDIS_CONTAINER" \
               "easyshell-code-sandbox:$OLD_SANDBOX_CONTAINER" \
@@ -556,7 +572,6 @@ if not any(x.startswith('EASHELL_VERSION=') for x in out):
     out.append('EASHELL_VERSION='+v)
 p.write_text('\n'.join(out)+'\n')
 PY
-  trap 'rollback_112 "$BACKUP_DIR" "$DB_NAME"' EXIT
   compose up -d --no-deps --no-build easyshell-secrets || rollback_112 "$BACKUP_DIR" "$DB_NAME"
   wait_exited_ok easyshell-secrets 180 || rollback_112 "$BACKUP_DIR" "$DB_NAME"
   compose up -d --no-deps --no-build easyshell-mysql || rollback_112 "$BACKUP_DIR" "$DB_NAME"
