@@ -608,7 +608,7 @@ PY
     rollback_112 "$BACKUP_DIR" "$DB_NAME"
   fi
   trap - EXIT
-  printf 'rollback_backup=%s\nold_mysql_volume=mysql_data\n' "$backup_dir" > "$backup_dir/ROLLBACK.txt"
+  printf 'rollback_backup=%s\nold_mysql_volume=mysql_data\nmanual_rollback=restore database.sql, secrets.tar, dotenv and docker-compose.yml from this directory before starting the old containers\n' "$backup_dir" > "$backup_dir/ROLLBACK.txt"
   say "==> 1.1.2 → 2.0.0 升级完成；旧容器/卷保留，回滚信息：$backup_dir/ROLLBACK.txt" \
       "==> 1.1.2 → 2.0.0 upgrade complete; old containers/volumes retained; rollback: $backup_dir/ROLLBACK.txt"
   print_ready
