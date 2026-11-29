@@ -492,6 +492,8 @@ restart_old_112() {
   if [[ "${RESTART_OLD_ON_EXIT:-0}" == "1" ]]; then
     say "==> 升级中断；重新启动已停止的 1.1.2 旧应用" "==> upgrade interrupted; restarting the stopped 1.1.2 application"
     docker start easyshell-mysql easyshell-redis >/dev/null 2>&1 || true
+    wait_health easyshell-mysql 180 || true
+    wait_health easyshell-redis 60 || true
     docker start easyshell-server easyshell-web easyshell-code-sandbox >/dev/null 2>&1 || true
   fi
   exit "$rc"
@@ -555,7 +557,7 @@ update_112() {
   RESTART_OLD_ON_EXIT=1
   trap restart_old_112 EXIT
   docker stop easyshell-web easyshell-server easyshell-code-sandbox easyshell-redis >/dev/null 2>&1 || true
-  backup_112 "$stamp" easyshell-mysql "$db" || die "备份失败；旧应用将被重新启动。" "Backup failed; the old application will be restarted."
+  backup_112 "$stamp" easyshell-mysql "$db" "$BACKUP_DIR" || die "备份失败；旧应用将被重新启动。" "Backup failed; the old application will be restarted."
   RESTART_OLD_ON_EXIT=0
   say "==> 备份完成，迁移 MySQL 8.0 → 8.4" "==> backup complete; migrating MySQL 8.0 → 8.4"
   OLD_MYSQL_CONTAINER="easyshell-mysql-112-backup"
