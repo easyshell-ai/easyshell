@@ -731,11 +731,17 @@ if [[ "$ACTION" == "status" || "$ACTION" == "uninstall" ]]; then
   case "$ACTION" in
     status)
       status_port=$(env_get SERVER_PORT); status_port=${status_port:-18080}
-      printf 'project=%s\nversion=%s\n' "$(project_name)" "$PRODUCT_VERSION"
+      status_version=$(old_version || echo "$PRODUCT_VERSION")
+      printf 'project=%s\nversion=%s\n' "$(project_name)" "$status_version"
       compose ps || true
       curl -fsS "http://127.0.0.1:${status_port}/actuator/health" 2>/dev/null || true
       echo ;;
     uninstall)
+      if ((DRY_RUN)); then
+        say_plan
+        say "dry-run：将停止并删除容器，保留数据卷。" "dry-run: would stop and remove containers, keeping data volumes."
+        exit 0
+      fi
       compose down
       say "已停止并删除容器，数据卷保留。" "Containers removed; data volumes are kept." ;;
   esac
