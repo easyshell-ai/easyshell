@@ -174,10 +174,15 @@ check_docker() {
   fi
 }
 
+env_get() {
+  grep -E "^$1=" "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- \
+    | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//' || true
+}
+
 project_name() {
   if [[ -n "$PROJECT" ]]; then printf '%s' "$PROJECT"; return; fi
   local p
-  p=$(grep -E '^COMPOSE_PROJECT_NAME=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+  p=$(env_get COMPOSE_PROJECT_NAME)
   [[ -n "$p" ]] || p=$(basename "$ROOT" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
   printf '%s' "$p"
 }
@@ -199,10 +204,10 @@ volume_mount() {
 
 check_ports() {
   local web server mysql redis
-  web=$(grep -E '^WEB_PORT=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true); web=${web:-18880}
-  server=$(grep -E '^SERVER_PORT=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true); server=${server:-18080}
-  mysql=$(grep -E '^MYSQL_PORT=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true); mysql=${mysql:-13306}
-  redis=$(grep -E '^REDIS_PORT=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true); redis=${redis:-16379}
+  web=$(env_get WEB_PORT); web=${web:-18880}
+  server=$(env_get SERVER_PORT); server=${server:-18080}
+  mysql=$(env_get MYSQL_PORT); mysql=${mysql:-13306}
+  redis=$(env_get REDIS_PORT); redis=${redis:-16379}
   for pair in "$web:WEB_PORT" "$server:SERVER_PORT" "$mysql:MYSQL_PORT" "$redis:REDIS_PORT"; do
     local port=${pair%%:*} label=${pair#*:}
     if ss -ltn 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]${port}$"; then
@@ -317,6 +322,9 @@ cleanup_failed_install() {
 
 fresh_install() {
   [[ -f "$ROOT/docker-compose.yml" ]] || die "缺少 docker-compose.yml。" "docker-compose.yml is missing."
+  if [[ -f "$ROOT/.env" ]] && volume_exists "$(project_name)_easyshell_secrets"; then
+    die "检测到现有安装；请使用 update。" "Existing installation detected; use update."
+  fi
   check_ports
   check_resources
   if ((DRY_RUN)); then
@@ -338,8 +346,9 @@ fresh_install() {
 }
 
 print_ready() {
-  local web
-  web=$(grep -E '^WEB_PORT=' "$ROOT/.env" | tail -1 | cut -d= -f2- || true); web=${web:-18880}
+  local web server
+  web=$(env_get WEB_PORT); web=${web:-18880}
+  server=$(env_get SERVER_PORT); server=${server:-18080}
   cat <<TXT
 
 EasyShell is up.
@@ -347,7 +356,7 @@ EasyShell is up.
   URL:            http://localhost:${web}
   First install:  open /setup and create your first login account.
   Setup token:    read /secrets/setup_token inside easyshell-server.
-  Health:         http://127.0.0.1:$(grep -E '^SERVER_PORT=' "$ROOT/.env" | tail -1 | cut -d= -f2- || echo 18080)/actuator/health
+  Health:         http://127.0.0.1:${server}/actuator/health
   Stop:           ./install.sh uninstall
 TXT
 }
@@ -411,7 +420,7 @@ restore_volume() {
 old_version() {
   local port version
   if [[ -n "${EASHELL_OLD_VERSION:-}" ]]; then printf '%s' "$EASHELL_OLD_VERSION"; return 0; fi
-  port=$(grep -E '^SERVER_PORT=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true); port=${port:-18080}
+  port=$(env_get SERVER_PORT); port=${port:-18080}
   version=$(curl -fsS -m 5 "http://127.0.0.1:${port}/api/v1/system/version" 2>/dev/null \
     | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("data") or {}).get("version",""))' 2>/dev/null || true)
   if [[ -z "$version" || "$version" == "<no value>" ]]; then
@@ -449,7 +458,7 @@ backup_112() {
   [[ -z "$OLD_SANDBOX_SECRETS_VOLUME" ]] || archive_volume "$OLD_SANDBOX_SECRETS_VOLUME" "$backup_dir/sandbox-secrets.tar" "$OLD_MYSQL_IMAGE" \
     || die "备份 Sandbox secrets 失败。" "Failed to archive Sandbox secrets."
   docker exec "$mysql" sh -ec \
-    'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysqldump -uroot --single-transaction --quick --routines --events --triggers --hex-blob --no-tablespaces --set-gtid-purged=OFF --databases "$1"' sh "$db" \
+    'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysqldump -uroot --single-transaction --quick --routines --events --triggers --hex-blob --no-tablespaces --set-gtid-purged=OFF --default-character-set=utf8mb4 --databases "$1"' sh "$db" \
     > "$backup_dir/database.sql" || die "数据库导出失败。" "Database dump failed."
   [[ -s "$backup_dir/database.sql" ]] || die "数据库导出为空。" "Database dump is empty."
   dump_size=$(stat -c%s "$backup_dir/database.sql")
@@ -576,7 +585,7 @@ PY
   wait_exited_ok easyshell-secrets 180 || rollback_112 "$BACKUP_DIR" "$DB_NAME"
   compose up -d --no-deps --no-build easyshell-mysql || rollback_112 "$BACKUP_DIR" "$DB_NAME"
   wait_health easyshell-mysql 300 || rollback_112 "$BACKUP_DIR" "$DB_NAME"
-  if ! docker exec -i easyshell-mysql sh -ec 'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysql -uroot' < "$backup_dir/database.sql"; then
+  if ! docker exec -i easyshell-mysql sh -ec 'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysql -uroot --default-character-set=utf8mb4' < "$backup_dir/database.sql"; then
     rollback_112 "$BACKUP_DIR" "$DB_NAME"
   fi
   mysql_checksums easyshell-mysql "$DB_NAME" "$backup_dir/checksums-after.txt" \
@@ -621,7 +630,7 @@ update_12() {
 update_install() {
   [[ -f "$ROOT/.env" ]] || die "目录中没有 .env。" "The directory has no .env."
   [[ -f "$ROOT/docker-compose.yml" ]] || die "目录中没有 docker-compose.yml。" "The directory has no docker-compose.yml."
-  DB_NAME=$(grep -E '^MYSQL_DATABASE=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+  DB_NAME=$(env_get MYSQL_DATABASE)
   DB_NAME=${DB_NAME:-easyshell}
   check_ports
   check_resources
@@ -648,7 +657,7 @@ remote_bundle() {
   dir="${TARGET_DIR:-$HOME/easyshell}"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/easyshell-bundle.XXXXXX")
   trap 'rm -rf "$tmp"' EXIT
-  ((BUILD)) && die "release bundle 不支持 --build。" "Release bundles do not support --build."
+  if ((BUILD)); then die "release bundle 不支持 --build。" "Release bundles do not support --build."; fi
   say "==> 下载 EasyShell $PRODUCT_VERSION 部署包" "==> downloading EasyShell $PRODUCT_VERSION bundle"
   curl -fsSL "$base/easyshell-deploy.tar.gz" -o "$tmp/easyshell-deploy.tar.gz" \
     || die "部署包下载失败：$base" "Deployment bundle download failed: $base"
@@ -666,8 +675,9 @@ remote_bundle() {
     ((MAINTENANCE)) || die "更新需要 --maintenance-confirmed。" "Update requires --maintenance-confirmed."
     cp -a "$tmp/out/install.sh" "$dir/install.sh.tmp.$$"
     mv -f "$dir/install.sh.tmp.$$" "$dir/install.sh"
-    cp -a "$tmp/out/docker-compose.yml" "$dir/docker-compose.yml"
-    [[ -f "$tmp/out/docker-compose.build.yml" ]] && cp -a "$tmp/out/docker-compose.build.yml" "$dir/docker-compose.build.yml" || true
+    cp -a "$tmp/out/docker-compose.yml" "$dir/docker-compose.yml.tmp.$$"
+    mv -f "$dir/docker-compose.yml.tmp.$$" "$dir/docker-compose.yml"
+    [[ -f "$tmp/out/docker-compose.build.yml" ]] && cp -a "$tmp/out/docker-compose.build.yml" "$dir/docker-compose.build.yml.tmp.$$" && mv -f "$dir/docker-compose.build.yml.tmp.$$" "$dir/docker-compose.build.yml" || true
     mkdir -p "$dir/scripts"
     cp -a "$tmp/out/scripts/." "$dir/scripts/" 2>/dev/null || true
     chmod +x "$dir/install.sh"
@@ -707,9 +717,11 @@ if [[ "$ACTION" == "status" || "$ACTION" == "uninstall" ]]; then
   [[ -f "$ROOT/.env" ]] || die "尚未安装。" "EasyShell is not installed here."
   case "$ACTION" in
     status)
+      local status_port
+      status_port=$(env_get SERVER_PORT); status_port=${status_port:-18080}
       printf 'project=%s\nversion=%s\n' "$(project_name)" "$PRODUCT_VERSION"
       compose ps || true
-      curl -fsS "http://127.0.0.1:$(grep -E '^SERVER_PORT=' "$ROOT/.env" | tail -1 | cut -d= -f2- || echo 18080)/actuator/health" 2>/dev/null || true
+      curl -fsS "http://127.0.0.1:${status_port}/actuator/health" 2>/dev/null || true
       echo ;;
     uninstall)
       compose down
