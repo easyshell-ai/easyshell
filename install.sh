@@ -324,7 +324,11 @@ fresh_install() {
   check_resources
   if ((DRY_RUN)); then
     say_plan
-    say "dry-run：将生成 .env、拉取镜像并启动全部服务。" "dry-run: would create .env, pull images and start all services."
+    if ((BUILD)); then
+      say "dry-run：将构建镜像并启动全部服务。" "dry-run: would build images and start all services."
+    else
+      say "dry-run：将使用/生成 .env、拉取镜像并启动全部服务。" "dry-run: would use/create .env, pull images and start all services."
+    fi
     return 0
   fi
   ensure_env
