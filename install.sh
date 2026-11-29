@@ -398,7 +398,9 @@ mysql_check_tables() {
     || return 1
   while IFS= read -r table; do
     [[ "$table" =~ ^[A-Za-z0-9_]+$ ]] || return 1
-    sql_exec "$container" "$database" "CHECK TABLE \`$table\`" | grep -qi ' OK' || return 1
+    # MySQL prints CHECK TABLE columns tab-separated (table, op, status, OK);
+    # match the status field regardless of tab or space padding.
+    sql_exec "$container" "$database" "CHECK TABLE \`$table\`" | grep -qiE '[[:space:]]OK[[:space:]]*$' || return 1
   done <<< "$tables"
 }
 
