@@ -23,11 +23,6 @@ OLD_SERVER_IMAGE=""
 OLD_WEB_IMAGE=""
 OLD_SANDBOX_IMAGE=""
 OLD_MYSQL_IMAGE=""
-OLD_MYSQL_CONTAINER=""
-OLD_SERVER_CONTAINER=""
-OLD_WEB_CONTAINER=""
-OLD_REDIS_CONTAINER=""
-OLD_SANDBOX_CONTAINER=""
 OLD_SECRETS_VOLUME=""
 OLD_REDIS_VOLUME=""
 OLD_SANDBOX_SECRETS_VOLUME=""
@@ -419,7 +414,7 @@ archive_volume() {
 restore_volume() {
   local volume="$1" file="$2" image="$3"
   [[ -s "$file" ]] || return 1
-  docker run --rm --pull never --network none --user 0 --entrypoint tar \
+  docker run --rm -i --pull never --network none --user 0 --entrypoint tar \
     --mount "type=volume,src=$volume,dst=/data" "$image" -C /data -xf - < "$file" \
     || return 1
 }
@@ -504,6 +499,8 @@ rollback_112() {
   trap - EXIT
   say "==> 升级失败，开始恢复 1.1.2 旧 MySQL、旧应用、旧 .env/secrets" \
       "==> upgrade failed; restoring 1.1.2 MySQL, application, .env and secrets"
+  compose logs --no-color --tail=200 easyshell-mysql > "$backup_dir/new-mysql.log" 2>&1 || true
+  compose logs --no-color --tail=100 easyshell-secrets > "$backup_dir/new-secrets.log" 2>&1 || true
   compose stop easyshell-web easyshell-server easyshell-code-sandbox easyshell-redis >/dev/null 2>&1 || true
   for name in easyshell-web easyshell-server easyshell-code-sandbox easyshell-redis easyshell-mysql easyshell-secrets easyshell-db-user; do
     docker rm -f "$name" >/dev/null 2>&1 || true
@@ -515,19 +512,11 @@ rollback_112() {
   cp -a "$backup_dir/dotenv" "$ROOT/.env"
   cp -a "$backup_dir/docker-compose.yml" "$ROOT/docker-compose.yml"
   [[ -f "$backup_dir/docker-compose.build.yml" ]] && cp -a "$backup_dir/docker-compose.build.yml" "$ROOT/docker-compose.build.yml" || true
-  for pair in "easyshell-mysql-112-backup:easyshell-mysql" "easyshell-server-112-backup:easyshell-server" \
-              "easyshell-web-112-backup:easyshell-web" "easyshell-redis-112-backup:easyshell-redis" \
-              "easyshell-code-sandbox-112-backup:easyshell-code-sandbox" \
-              "easyshell-secrets-112-backup:easyshell-secrets" \
-              "easyshell-db-user-112-backup:easyshell-db-user"; do
-    local from=${pair%%:*} to=${pair#*:}
-    if container_exists "$from"; then docker rename "$from" "$to" >/dev/null 2>&1 || true; fi
-  done
-  docker start easyshell-mysql easyshell-redis >/dev/null 2>&1 || true
-  wait_health easyshell-mysql 180 || true
-  wait_health easyshell-redis 60 || true
-  docker start easyshell-server easyshell-web easyshell-code-sandbox >/dev/null 2>&1 || true
-  if wait_health easyshell-server 180 && wait_health easyshell-web 60; then
+  COMPOSE_FILES=(-f "$ROOT/docker-compose.yml")
+  say "==> 用备份的旧 compose/.env 重建 1.1.2 栈" "==> recreating the 1.1.2 stack from the backup compose and env"
+  compose up -d --no-build --pull never || true
+  if wait_health easyshell-mysql 180 && wait_health easyshell-redis 60 \
+      && wait_health easyshell-server 180 && wait_health easyshell-web 60; then
     say "==> 已恢复到 1.1.2，服务健康。" "==> restored to 1.1.2; services are healthy."
   else
     say "==> 自动恢复未完全成功；请按 $backup_dir 手工恢复旧容器和卷。" \
@@ -560,20 +549,17 @@ update_112() {
   backup_112 "$stamp" easyshell-mysql "$db" "$BACKUP_DIR" || die "备份失败；旧应用将被重新启动。" "Backup failed; the old application will be restarted."
   RESTART_OLD_ON_EXIT=0
   say "==> 备份完成，迁移 MySQL 8.0 → 8.4" "==> backup complete; migrating MySQL 8.0 → 8.4"
-  OLD_MYSQL_CONTAINER="easyshell-mysql-112-backup"
-  OLD_SERVER_CONTAINER="easyshell-server-112-backup"
-  OLD_WEB_CONTAINER="easyshell-web-112-backup"
-  OLD_REDIS_CONTAINER="easyshell-redis-112-backup"
-  OLD_SANDBOX_CONTAINER="easyshell-code-sandbox-112-backup"
   trap 'rollback_112 "$BACKUP_DIR" "$DB_NAME"' EXIT
-  for pair in "easyshell-mysql:$OLD_MYSQL_CONTAINER" "easyshell-server:$OLD_SERVER_CONTAINER" \
-              "easyshell-web:$OLD_WEB_CONTAINER" "easyshell-redis:$OLD_REDIS_CONTAINER" \
-              "easyshell-code-sandbox:$OLD_SANDBOX_CONTAINER" \
-              "easyshell-secrets:easyshell-secrets-112-backup" \
-              "easyshell-db-user:easyshell-db-user-112-backup"; do
-    local from=${pair%%:*} to=${pair#*:}
-    if container_exists "$to"; then die "备份容器 $to 已存在。" "Backup container $to already exists."; fi
-    if container_exists "$from"; then docker stop "$from" >/dev/null 2>&1 || true; docker rename "$from" "$to"; fi
+  # Compose identifies containers by project/service labels; renaming them is not
+  # enough and the new Compose would recreate them. Remove the old containers
+  # after the backup, keep their images and data volumes, and recreate the old
+  # stack from the backed-up compose/.env on rollback.
+  say "==> 删除旧容器（保留旧镜像、数据卷和备份）" "==> removing old containers (images, data volumes and backup retained)"
+  for name in easyshell-web easyshell-server easyshell-code-sandbox easyshell-redis easyshell-mysql easyshell-secrets easyshell-db-user; do
+    if container_exists "$name"; then
+      docker stop "$name" >/dev/null 2>&1 || true
+      docker rm -f "$name" >/dev/null 2>&1 || true
+    fi
   done
   # Replace old image overrides so the new stack cannot silently reuse 1.1.2/latest.
   python3 - "$ROOT/.env" "$PRODUCT_VERSION" <<'PY'
@@ -596,7 +582,11 @@ PY
   compose up -d --no-deps --no-build easyshell-secrets || rollback_112 "$BACKUP_DIR" "$DB_NAME"
   wait_exited_ok easyshell-secrets 180 || rollback_112 "$BACKUP_DIR" "$DB_NAME"
   compose up -d --no-deps --no-build easyshell-mysql || rollback_112 "$BACKUP_DIR" "$DB_NAME"
-  wait_health easyshell-mysql 300 || rollback_112 "$BACKUP_DIR" "$DB_NAME"
+  wait_health easyshell-mysql 300 || {
+    say "==> MySQL 8.4 未健康；记录日志后回退" "==> MySQL 8.4 did not become healthy; logging and rolling back"
+    compose logs --no-color --tail=200 easyshell-mysql || true
+    rollback_112 "$BACKUP_DIR" "$DB_NAME"
+  }
   if ! docker exec -i easyshell-mysql sh -ec 'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysql -uroot --default-character-set=utf8mb4' < "$backup_dir/database.sql"; then
     rollback_112 "$BACKUP_DIR" "$DB_NAME"
   fi
@@ -615,9 +605,9 @@ PY
     rollback_112 "$BACKUP_DIR" "$DB_NAME"
   fi
   trap - EXIT
-  printf 'rollback_backup=%s\nold_mysql_volume=mysql_data\nmanual_rollback=restore database.sql, secrets.tar, dotenv and docker-compose.yml from this directory before starting the old containers\n' "$backup_dir" > "$backup_dir/ROLLBACK.txt"
-  say "==> 1.1.2 → 2.0.0 升级完成；旧容器/卷保留，回滚信息：$backup_dir/ROLLBACK.txt" \
-      "==> 1.1.2 → 2.0.0 upgrade complete; old containers/volumes retained; rollback: $backup_dir/ROLLBACK.txt"
+  printf 'rollback_backup=%s\nold_mysql_volume=mysql_data\nold_containers=removed; recreate from the backed-up docker-compose.yml and dotenv\nmanual_rollback=restore database.sql, secrets.tar, dotenv and docker-compose.yml from this directory; then docker compose up -d --pull never\n' "$backup_dir" > "$backup_dir/ROLLBACK.txt"
+  say "==> 1.1.2 → 2.0.0 升级完成；旧数据卷/镜像/备份保留，旧容器已移除，回滚信息：$backup_dir/ROLLBACK.txt" \
+      "==> 1.1.2 → 2.0.0 upgrade complete; old data volumes/images/backup retained, old containers removed; rollback: $backup_dir/ROLLBACK.txt"
   print_ready
 }
 
