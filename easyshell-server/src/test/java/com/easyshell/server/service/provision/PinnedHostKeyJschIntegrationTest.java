@@ -1,6 +1,7 @@
 package com.easyshell.server.service.provision;
 
 import com.jcraft.jsch.JSch;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
@@ -13,13 +14,20 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Real JSch handshake against an isolated child sshd; no system sshd/known_hosts edits. */
 class PinnedHostKeyJschIntegrationTest {
 
+    @BeforeAll
+    static void requiresRootSshd() {
+        assumeTrue("root".equals(System.getProperty("user.name")), "isolated sshd requires root");
+        assumeTrue(Files.isExecutable(Path.of("/usr/sbin/sshd")), "sshd is not installed");
+    }
+
     @Test
     void firstUsePinsThenReconnectSucceedsAndChangedKeyFailsClosed() throws Exception {
-        Path dir = Files.createTempDirectory(Path.of("/tmp/opencode"), "host-key-pin-",
+        Path dir = Files.createTempDirectory("host-key-pin-",
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         Process daemon = null;
         try {

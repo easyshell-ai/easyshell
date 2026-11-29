@@ -1,6 +1,7 @@
 package com.easyshell.server.service.provision;
 
 import com.jcraft.jsch.JSch;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -8,11 +9,18 @@ import java.net.ServerSocket;
 import java.net.InetAddress;
 import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** Isolated child sshd only: synthetic host/client keys, loopback high port, no system edits. */
 class ProvisionSshHandshakeTest {
+    @BeforeAll
+    static void requiresRootSshd() {
+        assumeTrue("root".equals(System.getProperty("user.name")), "isolated sshd requires root");
+        assumeTrue(Files.isExecutable(Path.of("/usr/sbin/sshd")), "sshd is not installed");
+    }
+
     @Test void realJschPinsNondefaultPortRejectsUnknownAndChangedKeys()throws Exception{
-        Path dir=Files.createTempDirectory(Path.of("/tmp/opencode"),"host-ssh-proof-",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        Path dir=Files.createTempDirectory("host-ssh-proof-",PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         Process daemon=null;
         try{
             generate(dir.resolve("host"));generate(dir.resolve("other"));generate(dir.resolve("client"));
