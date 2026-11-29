@@ -126,6 +126,8 @@ def select_manifest(index: dict[str, Any], platform: str) -> dict[str, Any]:
             continue
         if (manifest.get("annotations") or {}).get("vnd.docker.reference.type") == "attestation-manifest":
             continue
+        if descriptor.get("os") == "unknown" or descriptor.get("architecture") == "unknown":
+            continue
         matches.append(manifest)
 
     if not matches and len(manifests) == 1 and not manifests[0].get("platform"):
@@ -199,6 +201,8 @@ def select_platform_manifest(
         if isinstance(manifest, dict)
         and (manifest.get("annotations") or {}).get("vnd.docker.reference.type")
         != "attestation-manifest"
+        and (manifest.get("platform") or {}).get("os") != "unknown"
+        and (manifest.get("platform") or {}).get("architecture") != "unknown"
     ]
     if not candidates:
         raise EvidenceError("OCI index has no image manifests")
@@ -259,6 +263,10 @@ def archive_digests(archive: OciArchive, index: dict[str, Any], index_bytes: byt
                     continue
                 if (nested_manifest.get("annotations") or {}).get(
                         "vnd.docker.reference.type") == "attestation-manifest":
+                    continue
+                if (nested_manifest.get("platform") or {}).get("os") == "unknown":
+                    continue
+                if (nested_manifest.get("platform") or {}).get("architecture") == "unknown":
                     continue
                 if isinstance(nested_manifest.get("digest"), str):
                     digests.add(nested_manifest["digest"])
@@ -371,6 +379,8 @@ def generate(args: argparse.Namespace) -> int:
             if isinstance(manifest, dict)
             and (manifest.get("annotations") or {}).get("vnd.docker.reference.type")
             != "attestation-manifest"
+            and (manifest.get("platform") or {}).get("os") != "unknown"
+            and (manifest.get("platform") or {}).get("architecture") != "unknown"
         ]
         if args.image_digest:
             if not DIGEST_RE.match(args.image_digest):

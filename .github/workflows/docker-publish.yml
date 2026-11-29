@@ -314,6 +314,25 @@ jobs:
             --format json \
             --output "$RUNNER_TEMP/security-scan-${{ matrix.component }}.json"
 
+      - name: Inspect OCI layout platforms
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/easyshell-${{ matrix.component }}-layout" <<'PY'
+          import json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          index = json.loads((root / "index.json").read_text())
+          print("OCI top-level manifests:", len(index.get("manifests", [])))
+          for item in index.get("manifests", []):
+              print(" top", item.get("mediaType"), item.get("platform"), item.get("annotations"), item.get("digest"))
+              if (item.get("mediaType") or "").endswith("index.v1+json"):
+                  blob = root / "blobs" / "sha256" / item["digest"].split(":", 1)[1]
+                  if blob.is_file():
+                      nested = json.loads(blob.read_text())
+                      print(" nested manifests:", len(nested.get("manifests", [])))
+                      for child in nested.get("manifests", []):
+                          print("  nested", child.get("mediaType"), child.get("platform"), child.get("annotations"), child.get("digest"))
+          PY
+
       - name: Generate image SBOM and digest-bound evidence
         run: |
           set -euo pipefail
