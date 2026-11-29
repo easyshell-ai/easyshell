@@ -37,12 +37,16 @@ public class HostProvisionSettings {
             this.sourceRevision=sourceRevision; this.sourceTree=sourceTree; this.version=version; this.goVersion=goVersion;
             this.trustBytes=trustBytes==null?null:trustBytes.clone();
         }
-        public byte[] trustBytes(){if(trustBytes==null)throw new IllegalStateException("SSH_TRUST_NOT_FROZEN");return trustBytes.clone();}
+        public byte[] trustBytes(){return trustBytes==null?new byte[0]:trustBytes.clone();}
     }
     public Snapshot freeze() {
-        byte[] trust;
-        try { trust=ProvisionTrustedPaths.read(Path.of(knownHosts),1024*1024,true); }
-        catch(Exception invalid){throw new com.easyshell.server.common.exception.BusinessException(503,"SSH_TRUST_REQUIRED");}
+        // An unset known_hosts file means per-host TOFU pinning. A configured file is the
+        // optional strict mode and must be readable/private; never silently fall back.
+        byte[] trust = new byte[0];
+        if (knownHosts != null && !knownHosts.isBlank()) {
+            try { trust=ProvisionTrustedPaths.read(Path.of(knownHosts),1024*1024,true); }
+            catch(Exception invalid){throw new com.easyshell.server.common.exception.BusinessException(503,"SSH_TRUST_INVALID");}
+        }
         return snapshot(trust);
     }
 
@@ -82,7 +86,7 @@ public class HostProvisionSettings {
 
     /** Bound installs do not use the shared registration secret. */
     public static void validate(Snapshot s, boolean installing, boolean bound) throws Exception {
-        if(s.trustBytes().length==0)throw new IllegalStateException("SSH_TRUST_REQUIRED");
+        // Empty trust bytes select per-host TOFU pinning in JschHostProvisionTransport.
         if(!installing) return;
         if(s.url==null || s.url.isBlank()) throw new IllegalStateException("SERVER_URL_NOT_CONFIGURED");
         URI url=URI.create(s.url);

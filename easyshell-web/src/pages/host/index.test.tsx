@@ -2,13 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import Host from './index';
 import { getAgentMetrics, getHostList, recoverHostIdentity } from '../../api/host';
-import { getProvisionList, getProvisionById, retryProvision } from '../../api/provision';
+import { getProvisionList, getProvisionById, retryProvision, resetProvisionHostKey } from '../../api/provision';
 
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../api/host', () => ({ getHostList: vi.fn(), getAgentTags: vi.fn(), getAgentMetrics: vi.fn(), deleteHost: vi.fn(), deleteCredential: vi.fn(), recoverHostIdentity: vi.fn() }));
 vi.mock('../../api/cluster', () => ({ getClusterList: vi.fn().mockResolvedValue({ code: 200, data: [] }), getClusterDetail: vi.fn() }));
-vi.mock('../../api/provision', () => ({ getProvisionList: vi.fn(), getProvisionById: vi.fn(), provisionHost: vi.fn(), deleteProvision: vi.fn(), retryProvision: vi.fn(), batchDeploy: vi.fn(), importCsv: vi.fn(), downloadTemplate: vi.fn(), reinstallByCredentialId: vi.fn() }));
+vi.mock('../../api/provision', () => ({ getProvisionList: vi.fn(), getProvisionById: vi.fn(), provisionHost: vi.fn(), deleteProvision: vi.fn(), retryProvision: vi.fn(), resetProvisionHostKey: vi.fn(), batchDeploy: vi.fn(), importCsv: vi.fn(), downloadTemplate: vi.fn(), reinstallByCredentialId: vi.fn() }));
 vi.mock('../../api/system', () => ({ getSystemConfigList: vi.fn().mockResolvedValue({ code: 200, data: [{ configKey: 'server.external-url', configValue: 'url' }] }) }));
 vi.mocked(getAgentMetrics).mockResolvedValue({ code: 200, data: [] } as never);
 vi.mock('../../hooks/useVersion', () => ({ useVersion: () => undefined }));
@@ -65,6 +65,21 @@ describe('deployment history', () => {
     fireEvent.click(screen.getByRole('button', { name: /common.retry/ }));
     expect(await screen.findByText('host.noDeployRecords')).toBeTruthy();
     expect(screen.getByText('host.credentialOwnershipUnknown')).toBeTruthy();
+  });
+
+  it('shows the pinned SSH fingerprint and resets it explicitly', async () => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
+    const fingerprint = 'a'.repeat(64);
+    const record = { id: 7, ip: '192.0.2.7', sshPort: 22, sshUsername: 'root', provisionStatus: 'FAILED', attemptSummary: 'SSH_HOST_KEY_CHANGED', hostKeySha256: fingerprint };
+    vi.mocked(getProvisionList).mockReset().mockResolvedValue({ code: 200, data: [record] } as never);
+    vi.mocked(resetProvisionHostKey).mockResolvedValue({ code: 200, data: { ...record, hostKeySha256: null } } as never);
+    render(<Host />);
+    await openDeploymentHistory();
+    expect(await screen.findByText(fingerprint)).toBeTruthy();
+    expect(screen.getByText('host.provisionCodes.hostKeyChanged')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /host.hostKeyReset/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'common.confirm' }));
+    await waitFor(() => expect(resetProvisionHostKey).toHaveBeenCalledWith(7));
   });
 
   it('ignores an older response after a newer request succeeds', async () => {

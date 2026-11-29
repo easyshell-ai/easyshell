@@ -3368,7 +3368,21 @@
     "provisionStatus": "배포 상태",
     "deleteCredential": "삭제",
     "confirmDeleteCredential": "이 종료된 호스트 레코드를 삭제하시겠습니까?",
-    "filterCluster": "클러스터로 필터"
+    "filterCluster": "클러스터로 필터",
+    "hostKeyFingerprint": "SSH 호스트 키 지문",
+    "hostKeyReset": "호스트 키 재설정",
+    "hostKeyResetConfirm": "현재 SSH 호스트 키 지문을 잊으시겠습니까? 다음 배포에서 새 키를 신뢰하고 기록합니다.",
+    "hostKeyResetSuccess": "호스트 키 지문을 지웠습니다. 다음 배포에서 다시 검증합니다",
+    "hostKeyResetFailed": "호스트 키 지문 재설정에 실패했습니다",
+    "hostKeyChangedHint": "대상 호스트 키가 저장된 지문과 다릅니다. 예상된 재설치인지 확인한 뒤 지문을 명시적으로 재설정하세요.",
+    "tofuHint": "첫 연결은 TOFU입니다: 대상 호스트 키를 신뢰하고 기록합니다",
+    "tofuHintDetail": "이후 연결은 저장된 SHA256 지문과 일치해야 합니다. 키가 바뀌면 운영자가 재설정할 때까지 배포를 거부합니다.",
+    "provisionCodes": {
+      "hostKeyChanged": "SSH 호스트 키가 변경되어 배포를 거부했습니다",
+      "hostKeyUntrusted": "SSH 호스트 키가 설정된 strict known_hosts에 없습니다",
+      "hostKeyPinInvalid": "저장된 호스트 키 지문 형식이 잘못되었습니다",
+      "hostKeyPersistFailed": "호스트 키 지문을 저장하지 못해 중단했습니다"
+    }
   },
   "script": {
     "unsavedTitle": "unsaved 변경을 취소?",

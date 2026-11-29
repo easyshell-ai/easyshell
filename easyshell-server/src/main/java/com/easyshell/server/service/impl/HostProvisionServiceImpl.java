@@ -98,6 +98,12 @@ public class HostProvisionServiceImpl implements HostProvisionService {
         return toVO(credentialRepository.findById(id).orElseThrow(() -> new BusinessException(404, "TARGET_NOT_FOUND")));
     }
 
+    @Override public HostCredentialVO resetHostKey(Long id) {
+        requireUser();
+        attempts.resetHostKey(id);
+        return getById(id);
+    }
+
     @Override public HostImportResult importFromCsv(InputStream input) {
         requireUser();
         // Each accepted row commits independently. No remote effects occur during import.
@@ -165,6 +171,7 @@ public class HostProvisionServiceImpl implements HostProvisionService {
                 .eligibleRevision(metadata.get("eligible_revision")==null?null:((Number)metadata.get("eligible_revision")).longValue())
                 .inspectedAt(metadata.get("inspected_at")==null?null:metadata.get("inspected_at").toString())
                 .bootstrapSessionId(entity.getBootstrapSessionId())
+                .hostKeySha256(entity.getHostKeySha256())
                 .createdAt(entity.getCreatedAt() == null ? null : entity.getCreatedAt().format(FMT))
                 .updatedAt(entity.getUpdatedAt() == null ? null : entity.getUpdatedAt().format(FMT));
         if (linkedAgentId != null) {

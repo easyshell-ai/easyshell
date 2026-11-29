@@ -21,7 +21,7 @@ import type { HostRecoveryResult } from '../../api/host';
 import { getSystemConfigList } from '../../api/system';
 import {
   provisionHost, getProvisionList, getProvisionById, deleteProvision, retryProvision,
-   batchDeploy, importCsv, downloadTemplate,
+   resetProvisionHostKey, batchDeploy, importCsv, downloadTemplate,
 } from '../../api/provision';
 import { hostStatusMap, provisionStatusMap, getResourceColor } from '../../utils/status';
 import { formatBytes } from '../../utils/format';
@@ -42,6 +42,14 @@ import { requestSettings } from '../../utils/settingsNavigation';
 import './host.css';
 
 const { Text } = Typography;
+
+/** Public provision failure codes are translated; unknown codes stay verbatim for support. */
+const PROVISION_CODE_KEYS: Record<string, string> = {
+  SSH_HOST_KEY_CHANGED: 'host.provisionCodes.hostKeyChanged',
+  SSH_HOST_KEY_UNTRUSTED: 'host.provisionCodes.hostKeyUntrusted',
+  SSH_HOST_KEY_PIN_INVALID: 'host.provisionCodes.hostKeyPinInvalid',
+  SSH_HOST_KEY_PERSIST_FAILED: 'host.provisionCodes.hostKeyPersistFailed',
+};
 
 /* ── Agent version checking ── */
 
@@ -414,6 +422,25 @@ const Host: React.FC = () => {
       pendingWrites.current.delete(id);
     }
   }, [pollStatus, mergeRecord, t]);
+
+  const handleResetHostKey = useCallback(async (id: number) => {
+    if (pendingWrites.current.has(id)) return;
+    pendingWrites.current.add(id);
+    try {
+      const res = await resetProvisionHostKey(id);
+      if (res.code === 200 && res.data) {
+        message.success(t('host.hostKeyResetSuccess'));
+        mergeRecord(res.data);
+        await loadProvisionHistory();
+      } else {
+        message.error(res.message || t('host.hostKeyResetFailed'));
+      }
+    } catch {
+      message.error(t('host.hostKeyResetFailed'));
+    } finally {
+      pendingWrites.current.delete(id);
+    }
+  }, [loadProvisionHistory, mergeRecord, t]);
 
   const handleDelete = useCallback(async (id: number) => {
     try {
@@ -993,7 +1020,7 @@ const Host: React.FC = () => {
                <div className="host-card-metrics">{[['cpuUsage', 'CPU', record.cpuUsage, 'primary'], ['memUsage', t('host.memory'), record.memUsage, 'success'], ['diskUsage', t('host.disk'), record.diskUsage, 'warning']].map(([key, label, value, tone]) => <div className="host-card-metric" key={String(key)}><span title={String(label)}>{label}</span>{typeof value === 'number' ? <Progress percent={Number(value.toFixed(1))} size="small" strokeColor={getResourceColor(value)} style={{ margin: 0 }} /> : <Text type="secondary">—</Text>}<Sparkline values={(metricsByHost[record.agentId!] || []).map(point => point[key as 'cpuUsage' | 'memUsage' | 'diskUsage'])} width={54} height={18} tone={tone as 'primary' | 'success' | 'warning'} ariaLabel={`${label} ${t('hostDetail.resourceHistory')}`} /></div>)}</div>
                <Space size={[0, 4]} wrap>{(agentTags[record.agentId] || []).map(tag => <Tag key={tag.id} color={tag.color || 'blue'}>{tag.name}</Tag>)}</Space>
                <div className="host-card-meta">{t('host.lastHeartbeat')}: {record.lastHeartbeat ? dayjs(record.lastHeartbeat).format('MM-DD HH:mm:ss') : '—'}</div>
-             </> : <><div style={{ marginBottom: 12 }}><Checkbox disabled={!canDeployProvision(record)} checked={selectedCredentials.includes(record.id!)} onChange={event => setSelectedCredentials(previous => event.target.checked ? [...previous, record.id!] : previous.filter(id => id !== record.id))}>{t('host.batchDeploy')}</Checkbox></div><p style={{ overflowWrap: 'anywhere' }}>{t('host.attempt')}: {record.latestAttemptId || '—'}</p><p>{record.attemptSummary || '—'}</p></>}
+             </> : <><div style={{ marginBottom: 12 }}><Checkbox disabled={!canDeployProvision(record)} checked={selectedCredentials.includes(record.id!)} onChange={event => setSelectedCredentials(previous => event.target.checked ? [...previous, record.id!] : previous.filter(id => id !== record.id))}>{t('host.batchDeploy')}</Checkbox></div><p style={{ overflowWrap: 'anywhere' }}>{t('host.attempt')}: {record.latestAttemptId || '—'}</p><p>{record.attemptSummary ? (PROVISION_CODE_KEYS[record.attemptSummary] ? t(PROVISION_CODE_KEYS[record.attemptSummary]) : record.attemptSummary) : '—'}</p></>}
              <div className="host-card-footer">{actions(record)}</div>
            </Card></Col>)}</Row>
              : <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}><Table className="ops-table" rowKey="id" rowSelection={{ selectedRowKeys: selectedCredentials, onChange: setSelectedCredentials, getCheckboxProps: record => ({ disabled: !canDeployProvision(record) }) }} dataSource={records} loading={historyState === 'loading'} scroll={{ x: 960 }} columns={[
@@ -1001,7 +1028,7 @@ const Host: React.FC = () => {
                { title: t('host.ipAddress'), dataIndex: 'ip', width: 145, ellipsis: true },
                { title: t('host.status'), width: 150, render: (_, record) => status(record) },
                { title: t('host.attempt'), width: 150, ellipsis: true, render: (_, record) => record.latestAttemptId || '—' },
-               { title: t('host.attemptSummary'), ellipsis: true, render: (_, record) => record.attemptSummary || '—' },
+               { title: t('host.attemptSummary'), ellipsis: true, render: (_, record) => record.attemptSummary ? (PROVISION_CODE_KEYS[record.attemptSummary] ? t(PROVISION_CODE_KEYS[record.attemptSummary]) : record.attemptSummary) : '—' },
                { title: t('common.actions'), width: 360, render: (_, record) => actions(record) },
              ]} /></Card>;
         })()}
@@ -1097,6 +1124,15 @@ const Host: React.FC = () => {
               <Checkbox>{t('host.deployNow')}</Checkbox>
             </Tooltip>
           </Form.Item>
+          {deployNow && (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginTop: -4, marginBottom: 8 }}
+              message={t('host.tofuHint')}
+              description={t('host.tofuHintDetail')}
+            />
+          )}
         </Form>
       </Modal>
 
@@ -1196,7 +1232,24 @@ const Host: React.FC = () => {
                     />
                   </div>
 
-                  <p>{t('host.attempt')}: {record.latestAttemptId || '—'} · {record.attemptSummary || t('host.legacyUnverified')}</p>
+                  <p>{t('host.attempt')}: {record.latestAttemptId || '—'} · {record.attemptSummary ? (PROVISION_CODE_KEYS[record.attemptSummary] ? t(PROVISION_CODE_KEYS[record.attemptSummary]) : record.attemptSummary) : t('host.legacyUnverified')}</p>
+
+                  {record.hostKeySha256 && (
+                    <div style={{ margin: '8px 0', overflowWrap: 'anywhere' }}>
+                      <Text type="secondary">{t('host.hostKeyFingerprint')}: </Text>
+                      <Text code copyable={{ text: record.hostKeySha256 }}>{record.hostKeySha256}</Text>
+                    </div>
+                  )}
+
+                  {record.attemptSummary === 'SSH_HOST_KEY_CHANGED' && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      style={{ margin: '8px 0' }}
+                      message={t('host.provisionCodes.hostKeyChanged')}
+                      description={t('host.hostKeyChangedHint')}
+                    />
+                  )}
 
                   {record.provisionLog && (
                     <pre
@@ -1237,6 +1290,16 @@ const Host: React.FC = () => {
                         >
                           {t('common.retry')}
                         </Button>
+                      )}
+                      {record.id && record.hostKeySha256 && !record.archived && !ACTIVE_PROVISION_STATES.has(record.provisionStatus) && (
+                        <Popconfirm
+                          title={t('host.hostKeyResetConfirm')}
+                          onConfirm={() => void handleResetHostKey(record.id!)}
+                          okText={t('common.confirm')}
+                          cancelText={t('common.cancel')}
+                        >
+                          <Button type="link" size="small" icon={<KeyOutlined />}>{t('host.hostKeyReset')}</Button>
+                        </Popconfirm>
                       )}
                       {!record.archived && !ACTIVE_PROVISION_STATES.has(record.provisionStatus) && record.id && (
                         <Popconfirm

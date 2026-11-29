@@ -76,6 +76,27 @@ public class HostProvisionAttempts {
         }
     }
 
+    /**
+     * Explicitly forgets the per-host SSH key pin. The next connection is TOFU again.
+     * Refused while an attempt is active so a reset cannot race a live handshake.
+     */
+    public void resetHostKey(Long credentialId) {
+        var actor = users.requireActive(SecurityContextHolder.getContext().getAuthentication());
+        tx.executeWithoutResult(status -> {
+            var rows = jdbc.queryForList(
+                    "SELECT active_attempt_id FROM host_credential WHERE id=? AND archived_at IS NULL FOR UPDATE",
+                    credentialId);
+            if (rows.isEmpty()) throw new BusinessException(404, "TARGET_NOT_FOUND");
+            if (rows.get(0).get("active_attempt_id") != null) {
+                throw new BusinessException(409, "PROVISION_ACTIVE");
+            }
+            jdbc.update("UPDATE host_credential SET host_key_sha256=NULL WHERE id=?", credentialId);
+            jdbc.update("UPDATE host_managed_install SET host_key_sha256=NULL WHERE credential_id=?", credentialId);
+            audit.logSync(actor.getId(), actor.getUsername(), "HOST_SSH_KEY_RESET",
+                    "host_credential", credentialId.toString(), "FORGET_PIN", null, "success");
+        });
+    }
+
     public String queue(Long credentialId) {
         return queue(credentialId,"INSTALL");
     }

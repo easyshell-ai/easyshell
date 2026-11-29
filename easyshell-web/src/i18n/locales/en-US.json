@@ -3368,7 +3368,21 @@
     "provisionStatus": "Deploy Status",
     "deleteCredential": "Delete",
     "confirmDeleteCredential": "Confirm delete this pending host record?",
-    "filterCluster": "Filter by cluster"
+    "filterCluster": "Filter by cluster",
+    "hostKeyFingerprint": "SSH host key fingerprint",
+    "hostKeyReset": "Reset host key",
+    "hostKeyResetConfirm": "Forget the current SSH host key fingerprint? The next deployment will trust and record the new key.",
+    "hostKeyResetSuccess": "Host key fingerprint cleared; the next deployment will verify again",
+    "hostKeyResetFailed": "Failed to reset the host key fingerprint",
+    "hostKeyChangedHint": "The target host key differs from the saved fingerprint. Confirm this is an expected rebuild or replacement, then reset the fingerprint explicitly.",
+    "tofuHint": "First connection uses TOFU: trust and record the target host key",
+    "tofuHintDetail": "Later connections must match the saved SHA256 fingerprint. A changed host key blocks deployment until an operator resets it.",
+    "provisionCodes": {
+      "hostKeyChanged": "SSH host key changed; deployment rejected",
+      "hostKeyUntrusted": "SSH host key is not present in the configured strict known_hosts file",
+      "hostKeyPinInvalid": "The saved host key fingerprint is malformed",
+      "hostKeyPersistFailed": "Could not save the host key fingerprint; deployment was stopped"
+    }
   },
   "script": {
     "unsavedTitle": "Discard unsaved changes?",

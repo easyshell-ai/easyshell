@@ -37,6 +37,11 @@ export function retryProvision(id: number): Promise<ApiResponse<HostCredentialVO
   return request.post(`/v1/host/provision/${id}/retry`);
 }
 
+/** Explicitly forget the pinned SSH host key; the next deploy performs TOFU again. */
+export function resetProvisionHostKey(id: number): Promise<ApiResponse<HostCredentialVO>> {
+  return request.post(`/v1/host/provision/${id}/host-key/reset`);
+}
+
 export function reinstallAgent(agentId: string): Promise<ApiResponse<HostCredentialVO>> {
   return request.post(`/v1/host/provision/reinstall/${agentId}`);
 }

@@ -39,6 +39,8 @@ public class HostCredentialVO {
     private Long eligibleRevision;
     private String inspectedAt;
     private String bootstrapSessionId;
+    /** SHA-256 hex of the pinned SSH host key; null until first connection or after reset. */
+    private String hostKeySha256;
 
     // Agent-merged fields (null when no agent registered yet)
     /** 统一列表字段（agent.hostname）；与 hostName 同时填充，兼容两代前端读取。 */

@@ -56,8 +56,10 @@ public final class FinalSchemaContract {
         for (String name : new String[]{"runtime_json", "runtime_updated_at"}) {
             if (!columns.getOrDefault("agent", Set.of()).contains(name)) failures.add("MISSING_COLUMN:agent." + name);
         }
-        if (!columns.getOrDefault("host_credential", Set.of()).contains("bootstrap_session_id")) {
-            failures.add("MISSING_COLUMN:host_credential.bootstrap_session_id");
+        for (String column : new String[]{"bootstrap_session_id", "host_key_sha256"}) {
+            if (!columns.getOrDefault("host_credential", Set.of()).contains(column)) {
+                failures.add("MISSING_COLUMN:host_credential." + column);
+            }
         }
         Map<String,Set<String>> forbidden=Map.of(
                 "agent_definitions",Set.of("max_iterations"),

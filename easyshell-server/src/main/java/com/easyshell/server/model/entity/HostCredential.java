@@ -81,6 +81,10 @@ public class HostCredential extends BaseEntity {
     @Column(name="inspected_at")
     private java.time.LocalDateTime inspectedAt;
 
+    /** SHA-256 hex of the pinned SSH host key; null until the first accepted connection. */
+    @Column(name="host_key_sha256", length=64)
+    private String hostKeySha256;
+
     /** Bound automatic-install allocation; the pending Agent row is created with it. */
     @Column(name="bootstrap_session_id", length=36)
     private String bootstrapSessionId;

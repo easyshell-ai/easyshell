@@ -3368,7 +3368,21 @@
     "provisionStatus": "État du déploiement",
     "deleteCredential": "Supprimer",
     "confirmDeleteCredential": "Confirmer la suppression de cet enregistrement hôte en attente?",
-    "filterCluster": "Filtrer par cluster"
+    "filterCluster": "Filtrer par cluster",
+    "hostKeyFingerprint": "Empreinte de clé d’hôte SSH",
+    "hostKeyReset": "Réinitialiser la clé d’hôte",
+    "hostKeyResetConfirm": "Oublier l’empreinte actuelle de la clé d’hôte SSH ? Le prochain déploiement fera confiance à la nouvelle clé et l’enregistrera.",
+    "hostKeyResetSuccess": "Empreinte de clé d’hôte effacée ; le prochain déploiement vérifiera à nouveau",
+    "hostKeyResetFailed": "Échec de la réinitialisation de l’empreinte de clé d’hôte",
+    "hostKeyChangedHint": "La clé d’hôte de la cible diffère de l’empreinte enregistrée. Confirmez qu’il s’agit d’une réinstallation attendue, puis réinitialisez explicitement l’empreinte.",
+    "tofuHint": "La première connexion utilise TOFU : la clé d’hôte cible est approuvée et enregistrée",
+    "tofuHintDetail": "Les connexions suivantes doivent correspondre à l’empreinte SHA256 enregistrée. Une clé modifiée bloque le déploiement jusqu’à réinitialisation explicite.",
+    "provisionCodes": {
+      "hostKeyChanged": "Clé d’hôte SSH modifiée ; déploiement refusé",
+      "hostKeyUntrusted": "La clé d’hôte SSH est absente du fichier known_hosts strict configuré",
+      "hostKeyPinInvalid": "L’empreinte de clé d’hôte enregistrée est invalide",
+      "hostKeyPersistFailed": "Impossible d’enregistrer l’empreinte ; déploiement arrêté"
+    }
   },
   "script": {
     "unsavedTitle": "Éliminer les changements non enregistrés?",

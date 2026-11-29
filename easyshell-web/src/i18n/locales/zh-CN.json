@@ -3368,7 +3368,21 @@
     "provisionStatus": "部署状态",
     "deleteCredential": "删除",
     "confirmDeleteCredential": "确认删除此待部署主机记录？",
-    "filterCluster": "按集群筛选"
+    "filterCluster": "按集群筛选",
+    "hostKeyFingerprint": "SSH 主机键指纹",
+    "hostKeyReset": "重置主机指纹",
+    "hostKeyResetConfirm": "确认忘记当前 SSH 主机键指纹？下次部署会重新信任并记录新的指纹。",
+    "hostKeyResetSuccess": "已清除主机键指纹，下次部署会重新验证",
+    "hostKeyResetFailed": "重置主机指纹失败",
+    "hostKeyChangedHint": "目标机的主机键与已保存指纹不一致。请确认这是预期的系统重装或换机，再显式重置指纹。",
+    "tofuHint": "首次连接采用 TOFU：信任并记录目标主机键",
+    "tofuHintDetail": "后续连接必须匹配已保存的 SHA256 指纹；主机键变化会拒绝部署，需操作者显式重置。",
+    "provisionCodes": {
+      "hostKeyChanged": "SSH 主机键已变化，部署已拒绝",
+      "hostKeyUntrusted": "SSH 主机键不在已配置的严格 known_hosts 中",
+      "hostKeyPinInvalid": "已保存的主机键指纹格式无效",
+      "hostKeyPersistFailed": "无法保存主机键指纹，已拒绝继续"
+    }
   },
   "script": {
     "unsavedTitle": "放弃未保存的修改？",

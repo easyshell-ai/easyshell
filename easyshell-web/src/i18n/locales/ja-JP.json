@@ -3368,7 +3368,21 @@
     "provisionStatus": "展開状況",
     "deleteCredential": "削除",
     "confirmDeleteCredential": "この保留中のホストレコードを削除するか?",
-    "filterCluster": "クラスタで絞り込み"
+    "filterCluster": "クラスタで絞り込み",
+    "hostKeyFingerprint": "SSH ホストキー指紋",
+    "hostKeyReset": "ホストキーをリセット",
+    "hostKeyResetConfirm": "現在の SSH ホストキー指紋を忘れますか？次回のデプロイで新しいキーを信頼して記録します。",
+    "hostKeyResetSuccess": "ホストキー指紋を消去しました。次回のデプロイで再検証します",
+    "hostKeyResetFailed": "ホストキー指紋のリセットに失敗しました",
+    "hostKeyChangedHint": "対象ホストのキーが保存済み指紋と一致しません。想定された再構築か確認し、明示的に指紋をリセットしてください。",
+    "tofuHint": "初回接続は TOFU：対象ホストキーを信頼して記録します",
+    "tofuHintDetail": "以降の接続は保存済み SHA256 指紋と一致する必要があります。キー変更時はデプロイを拒否し、操作者がリセットするまで続行しません。",
+    "provisionCodes": {
+      "hostKeyChanged": "SSH ホストキーが変更されたためデプロイを拒否しました",
+      "hostKeyUntrusted": "SSH ホストキーが設定済みの strict known_hosts にありません",
+      "hostKeyPinInvalid": "保存済みホストキー指紋の形式が不正です",
+      "hostKeyPersistFailed": "ホストキー指紋を保存できず、処理を停止しました"
+    }
   },
   "script": {
     "unsavedTitle": "未保存の変更を捨てる?",

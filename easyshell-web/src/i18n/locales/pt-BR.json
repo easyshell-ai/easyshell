@@ -3368,7 +3368,21 @@
     "provisionStatus": "Implantar status",
     "deleteCredential": "Excluir",
     "confirmDeleteCredential": "Confirmar a remoção deste registro da máquina pendente?",
-    "filterCluster": "Filtrar por cluster"
+    "filterCluster": "Filtrar por cluster",
+    "hostKeyFingerprint": "Impressão digital da chave de host SSH",
+    "hostKeyReset": "Redefinir chave de host",
+    "hostKeyResetConfirm": "Esquecer a impressão digital atual da chave de host SSH? A próxima implantação confiará na nova chave e a registrará.",
+    "hostKeyResetSuccess": "Impressão digital da chave de host apagada; a próxima implantação verificará novamente",
+    "hostKeyResetFailed": "Falha ao redefinir a impressão digital da chave de host",
+    "hostKeyChangedHint": "A chave de host do destino difere da impressão digital salva. Confirme que é uma reinstalação esperada e redefina a impressão explicitamente.",
+    "tofuHint": "A primeira conexão usa TOFU: a chave de host do destino é confiada e registrada",
+    "tofuHintDetail": "Conexões posteriores devem corresponder à impressão SHA256 salva. Uma chave alterada bloqueia a implantação até que um operador a redefina.",
+    "provisionCodes": {
+      "hostKeyChanged": "A chave de host SSH mudou; implantação rejeitada",
+      "hostKeyUntrusted": "A chave de host SSH não está no known_hosts estrito configurado",
+      "hostKeyPinInvalid": "A impressão digital da chave salva é inválida",
+      "hostKeyPersistFailed": "Não foi possível salvar a impressão digital; implantação interrompida"
+    }
   },
   "script": {
     "unsavedTitle": "Descartar as alterações não salvas?",

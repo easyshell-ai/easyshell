@@ -118,7 +118,13 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         var rows=jdbc.queryForList("SELECT i.*,a.artifact_sha256 FROM host_managed_install i JOIN host_provision_attempt a ON a.managed_install_id=i.id WHERE a.id=? AND i.credential_id=? AND i.lifecycle='INSTALLED'",c.id,c.credentialId);
         if(rows.size()!=1)throw new IllegalStateException("PROVEN_MANAGED_INSTALL_REQUIRED");
         var install=rows.get(0);
-        if(!key.equals(install.get("host_key_sha256")))throw new IllegalStateException("MANAGED_HOST_KEY_CHANGED");
+        String installedKey=(String)install.get("host_key_sha256");
+        if(installedKey==null||installedKey.isBlank()){
+            // An explicit operator reset clears both pins. Re-pin the proven managed
+            // row only after the connection itself was accepted against the credential.
+            int pinned=jdbc.update("UPDATE host_managed_install SET host_key_sha256=? WHERE id=? AND (host_key_sha256 IS NULL OR host_key_sha256='')",key,install.get("id"));
+            if(pinned!=1)throw new IllegalStateException("MANAGED_HOST_KEY_CHANGED");
+        }else if(!key.equalsIgnoreCase(installedKey))throw new IllegalStateException("MANAGED_HOST_KEY_CHANGED");
         String nonce=(String)install.get("install_nonce");
         String oldSha=(String)install.get("binary_sha256");
         if(c.operation.equals("REINSTALL")&&!binary.sha256().equals(install.get("artifact_sha256")))throw new IllegalStateException("CONFIRMED_ARTIFACT_CHANGED");
@@ -288,17 +294,34 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
 
     private ProvisionSshConnection connection(AttemptContext context){
         try{
-            JSch jsch=new JSch();jsch.setKnownHosts(new ByteArrayInputStream(context.settings.trustBytes()));
+            JSch jsch=new JSch();
+            byte[] trust=context.settings.trustBytes();
+            HostKeyRepository global=null;
+            if(trust.length>0){jsch.setKnownHosts(new ByteArrayInputStream(trust));global=jsch.getHostKeyRepository();}
+            PinnedHostKeyRepository pinned=new PinnedHostKeyRepository(storedHostKey(context.credentialId),global);
             String secret=crypto.decrypt(context.encryptedSecret);
             if(context.authType.equals("key"))jsch.addIdentity("provision",secret.getBytes(StandardCharsets.UTF_8),null,null);
             Session session=jsch.getSession(context.username,context.address,context.port);
             if(context.authType.equals("password"))session.setPassword(secret);
+            session.setHostKeyRepository(pinned);
             session.setConfig("StrictHostKeyChecking","yes");
             session.setConfig("PreferredAuthentications",context.authType.equals("key")?"publickey":"password,keyboard-interactive");
             session.setTimeout(10000);
             return new ProvisionSshConnection(){
-                public void connect(int timeout)throws Exception{session.connect(timeout);}
-                public String hostKeySha256()throws Exception{return HostAgentArtifacts.sha(Base64.getDecoder().decode(session.getHostKey().getKey()));}
+                public void connect(int timeout)throws Exception{
+                    try{session.connect(timeout);}
+                    catch(JSchException failure){
+                        String message=failure.getMessage()==null?"":failure.getMessage();
+                        if(message.contains("HostKey")&&(message.contains("changed")||message.contains("reject")))
+                            throw new ProvisionFailure("SSH_HOST_KEY_CHANGED");
+                        throw failure;
+                    }
+                    pinHostKey(context,pinned);
+                }
+                public String hostKeySha256()throws Exception{
+                    String seen=pinned.seenSha256();
+                    return seen!=null?seen:HostAgentArtifacts.sha(Base64.getDecoder().decode(session.getHostKey().getKey()));
+                }
                 public Reply command(String command,int timeout,AttemptContext c)throws Exception{return channelCommand(session,c,command,timeout);}
                 public void upload(byte[] bytes,String destination,int timeout,AttemptContext c)throws Exception{
                     ChannelSftp channel=(ChannelSftp)session.openChannel("sftp");
@@ -315,7 +338,40 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
                 }
                 public void close(){session.disconnect();try{jsch.removeAllIdentity();}catch(JSchException ignored){}}
             };
-        }catch(Exception failed){throw new IllegalStateException("SSH_CONFIGURATION_FAILED");}
+        }catch(ProvisionFailure failure){throw failure;}
+        catch(Exception failed){throw new IllegalStateException("SSH_CONFIGURATION_FAILED");}
+    }
+
+    /** Reads the credential pin first, then the historical managed-install proof. */
+    String storedHostKey(long credentialId){
+        try{
+            String pinned=jdbc.query("SELECT host_key_sha256 FROM host_credential WHERE id=?",
+                    rs->rs.next()?rs.getString(1):null,credentialId);
+            if(pinned!=null&&!pinned.isBlank())return pinned;
+            var rows=jdbc.queryForList("SELECT host_key_sha256 FROM host_managed_install WHERE credential_id=? AND host_key_sha256 IS NOT NULL ORDER BY created_at DESC,id DESC LIMIT 1",String.class,credentialId);
+            return rows.isEmpty()?null:rows.get(0);
+        }catch(Exception failed){throw new ProvisionFailure("SSH_HOST_KEY_PIN_READ_FAILED");}
+    }
+
+    /** Persists the first accepted key; a concurrent different pin wins as a mismatch. */
+    void pinHostKey(AttemptContext context,PinnedHostKeyRepository pinned){
+        String seen=pinned.seenSha256();
+        if(seen==null)throw new ProvisionFailure("SSH_HOST_KEY_MISSING");
+        try{
+            String stored=jdbc.query("SELECT host_key_sha256 FROM host_credential WHERE id=?",
+                    rs->rs.next()?rs.getString(1):null,context.credentialId);
+            if(stored==null||stored.isBlank()){
+                int updated=jdbc.update("UPDATE host_credential SET host_key_sha256=? WHERE id=? AND (host_key_sha256 IS NULL OR host_key_sha256='')",seen,context.credentialId);
+                if(updated!=1){
+                    String current=jdbc.query("SELECT host_key_sha256 FROM host_credential WHERE id=?",
+                            rs->rs.next()?rs.getString(1):null,context.credentialId);
+                    if(current==null||!seen.equalsIgnoreCase(current))throw new ProvisionFailure("SSH_HOST_KEY_CHANGED");
+                }
+            }else if(!seen.equalsIgnoreCase(stored)){
+                throw new ProvisionFailure("SSH_HOST_KEY_CHANGED");
+            }
+        }catch(ProvisionFailure failure){throw failure;}
+        catch(Exception failed){throw new ProvisionFailure("SSH_HOST_KEY_PERSIST_FAILED");}
     }
     private ProvisionSshConnection.Reply channelCommand(Session session,AttemptContext c,String command,int milliseconds)throws Exception {
         ChannelExec channel=(ChannelExec)session.openChannel("exec");

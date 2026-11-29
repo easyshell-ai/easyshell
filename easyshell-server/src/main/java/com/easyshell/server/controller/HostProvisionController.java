@@ -66,6 +66,13 @@ public class HostProvisionController {
         return R.ok(vo);
     }
 
+    /** Explicitly forget the pinned SSH host key; the next deploy is TOFU again. */
+    @PostMapping("/{id}/host-key/reset")
+    @PreAuthorize("hasRole('USER')")
+    public R<HostCredentialVO> resetHostKey(@PathVariable Long id) {
+        return R.ok(hostProvisionService.resetHostKey(id));
+    }
+
     @PostMapping("/reinstall/{agentId}")
     @PreAuthorize("hasRole('USER')")
     public R<HostCredentialVO> reinstall(@PathVariable String agentId) {

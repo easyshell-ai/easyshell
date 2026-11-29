@@ -289,17 +289,18 @@ class WorkflowMigrationH2Test {
                         .isEqualTo("bddcce69c71b9873d757ee050c215076a28a3bfb9f70a6cd3c62c1d1dcb7cf75");
                 continue;
             }
-            Map<String, String> reviewedAdditions = Map.of(
-                    "V1_2_9__cluster_membership_revision.sql", "c102b051b2f4e203ce5cc95b95b550b752ba6f900f218a2e815b87244faf625e",
-                    "V1_2_10__server_tool_results.sql", "142688e242a8b784afb2c08b4702953b9009377c1cf6843b7f61731950b6e8e2",
-                    "V1_2_11__agent_team_bound_facts.sql", "bf3e77dff84974e2afb3c2240fbe85287e0b136d88d326334ac0521fb5c28220",
-                    "V1_2_44__session_summary_embedding_index.sql", "96f716c1091450af2efd699b3dddf9da4fe494279a17d3289a52bda22a67c0de",
-                    "V1_2_45__job_task_query_indexes.sql", "f21e58c15ed0b57ed8d6ab0f2405d3812107724a6cb28b7aaadf4ba5ec3a6f4c",
-                    "V1_2_46__pause_retired_session_goals.sql", "82de058558c5e10c511e27aa89c2cfe8244fc445c5cf378e29736c523c997914",
-                    "V1_2_47__registration_detection_parsed_index.sql", "721c8e7deb5cf3ed4234264fece507bbbd28d4c1d91c6256cc667461f516cc4f",
-                    "V1_2_48__agent_status_heartbeat_index.sql", "41ec7ab866cd741c66ebadd12a48300c5a2e6140b138bea943517e20cb965747",
-                    "V1_2_50__chat_queue_delivery.sql", "da4bd636e11588540c06a413a6996793ef61e782a56f5f0ff8fe0c8909bec43e",
-                    "V1_2_52__job_result_payload.sql", "936b9f256568913084dcae927a09b9264313728c405c63152122544baeb8cdc9");
+            Map<String, String> reviewedAdditions = Map.ofEntries(
+                    Map.entry("V1_2_9__cluster_membership_revision.sql", "c102b051b2f4e203ce5cc95b95b550b752ba6f900f218a2e815b87244faf625e"),
+                    Map.entry("V1_2_10__server_tool_results.sql", "142688e242a8b784afb2c08b4702953b9009377c1cf6843b7f61731950b6e8e2"),
+                    Map.entry("V1_2_11__agent_team_bound_facts.sql", "bf3e77dff84974e2afb3c2240fbe85287e0b136d88d326334ac0521fb5c28220"),
+                    Map.entry("V1_2_44__session_summary_embedding_index.sql", "96f716c1091450af2efd699b3dddf9da4fe494279a17d3289a52bda22a67c0de"),
+                    Map.entry("V1_2_45__job_task_query_indexes.sql", "f21e58c15ed0b57ed8d6ab0f2405d3812107724a6cb28b7aaadf4ba5ec3a6f4c"),
+                    Map.entry("V1_2_46__pause_retired_session_goals.sql", "82de058558c5e10c511e27aa89c2cfe8244fc445c5cf378e29736c523c997914"),
+                    Map.entry("V1_2_47__registration_detection_parsed_index.sql", "721c8e7deb5cf3ed4234264fece507bbbd28d4c1d91c6256cc667461f516cc4f"),
+                    Map.entry("V1_2_48__agent_status_heartbeat_index.sql", "41ec7ab866cd741c66ebadd12a48300c5a2e6140b138bea943517e20cb965747"),
+                    Map.entry("V1_2_50__chat_queue_delivery.sql", "da4bd636e11588540c06a413a6996793ef61e782a56f5f0ff8fe0c8909bec43e"),
+                    Map.entry("V1_2_52__job_result_payload.sql", "936b9f256568913084dcae927a09b9264313728c405c63152122544baeb8cdc9"),
+                    Map.entry("V1_2_70__host_ssh_key.sql", "1ad1f7e0ac43b16798c5b749013d895fec89ad0ba20f6ba5e5d8e0c3b3c7654a"));
             if (reviewedAdditions.containsKey(script.getFilename())) {
                 String reviewed = stripComments(readScript(script));
                 assertThat(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")

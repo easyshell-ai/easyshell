@@ -3368,7 +3368,21 @@
     "provisionStatus": "Situación de despliegue",
     "deleteCredential": "Eliminar",
     "confirmDeleteCredential": "Confirme el borrador de este registro de host pendiente?",
-    "filterCluster": "Filtrar por clúster"
+    "filterCluster": "Filtrar por clúster",
+    "hostKeyFingerprint": "Huella de la clave de host SSH",
+    "hostKeyReset": "Restablecer clave de host",
+    "hostKeyResetConfirm": "¿Olvidar la huella actual de la clave de host SSH? El próximo despliegue confiará en la nueva clave y la registrará.",
+    "hostKeyResetSuccess": "Huella de clave de host borrada; el próximo despliegue volverá a verificar",
+    "hostKeyResetFailed": "No se pudo restablecer la huella de la clave de host",
+    "hostKeyChangedHint": "La clave de host del destino difiere de la huella guardada. Confirma que es una reinstalación esperada y restablece la huella explícitamente.",
+    "tofuHint": "La primera conexión usa TOFU: se confía y registra la clave de host del destino",
+    "tofuHintDetail": "Las conexiones posteriores deben coincidir con la huella SHA256 guardada. Un cambio de clave bloquea el despliegue hasta que un operador lo restablezca.",
+    "provisionCodes": {
+      "hostKeyChanged": "La clave de host SSH cambió; despliegue rechazado",
+      "hostKeyUntrusted": "La clave de host SSH no está en el known_hosts estricto configurado",
+      "hostKeyPinInvalid": "La huella de clave de host guardada no es válida",
+      "hostKeyPersistFailed": "No se pudo guardar la huella; despliegue detenido"
+    }
   },
   "script": {
     "unsavedTitle": "¿Discutir cambios sin salvar?",

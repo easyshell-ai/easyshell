@@ -3368,7 +3368,21 @@
     "provisionStatus": "Status des Einsatzes",
     "deleteCredential": "Löschen",
     "confirmDeleteCredential": "Bestätigen Sie das Löschen dieses ausstehenden Host-Records?",
-    "filterCluster": "Nach Cluster filtern"
+    "filterCluster": "Nach Cluster filtern",
+    "hostKeyFingerprint": "SSH-Hostkey-Fingerabdruck",
+    "hostKeyReset": "Hostkey zurücksetzen",
+    "hostKeyResetConfirm": "Aktuellen SSH-Hostkey-Fingerabdruck vergessen? Die nächste Bereitstellung vertraut dem neuen Schlüssel und zeichnet ihn auf.",
+    "hostKeyResetSuccess": "Hostkey-Fingerabdruck gelöscht; die nächste Bereitstellung prüft erneut",
+    "hostKeyResetFailed": "Hostkey-Fingerabdruck konnte nicht zurückgesetzt werden",
+    "hostKeyChangedHint": "Der Hostkey des Ziels weicht vom gespeicherten Fingerabdruck ab. Bestätigen Sie einen erwarteten Neuaufbau und setzen Sie den Fingerabdruck dann explizit zurück.",
+    "tofuHint": "Erste Verbindung nutzt TOFU: Ziel-Hostkey wird vertraut und aufgezeichnet",
+    "tofuHintDetail": "Spätere Verbindungen müssen zum gespeicherten SHA256-Fingerabdruck passen. Ein geänderter Hostkey blockiert die Bereitstellung bis zum expliziten Zurücksetzen.",
+    "provisionCodes": {
+      "hostKeyChanged": "SSH-Hostkey geändert; Bereitstellung abgelehnt",
+      "hostKeyUntrusted": "SSH-Hostkey fehlt in der konfigurierten strikten known_hosts-Datei",
+      "hostKeyPinInvalid": "Der gespeicherte Hostkey-Fingerabdruck ist ungültig",
+      "hostKeyPersistFailed": "Hostkey-Fingerabdruck konnte nicht gespeichert werden; Vorgang gestoppt"
+    }
   },
   "script": {
     "unsavedTitle": "Ungespeicherte Änderungen verwerfen?",
