@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Fixed product image version (e.g. 1.2.2-lite-rc.1)"
+        description: "Fixed product image version (e.g. 2.0.0)"
         required: false
-        default: "1.2.2-lite-rc.1"
+        default: "2.0.0"
 
 env:
   GHCR_REGISTRY: ghcr.io
@@ -351,7 +351,7 @@ jobs:
     needs: [build-and-push]
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -373,3 +373,11 @@ jobs:
             ${{ runner.temp }}/SHA256SUMS
           retention-days: 90
           if-no-files-found: error
+      - name: Publish deployment bundle to the GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||             gh release create "$GITHUB_REF_NAME" --title "EasyShell $GITHUB_REF_NAME" --notes "EasyShell $GITHUB_REF_NAME release"
+          gh release upload "$GITHUB_REF_NAME"             "$RUNNER_TEMP/easyshell-deploy.tar.gz" "$RUNNER_TEMP/SHA256SUMS" --clobber

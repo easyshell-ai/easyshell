@@ -39,7 +39,7 @@ for (const width of [360, 1440]) {
       } else reverted = path.endsWith('/revert');
       return route.fulfill({ json: { code: 200, data: context() } });
     });
-    await page.route('**/api/v1/ai/chat/sessions/*/recovery', route => route.fulfill({ json: {
+    await page.route('**/api/v1/ai/chat/sessions/*/recovery*', route => route.fulfill({ json: {
       code: 200, data: { sessionId, recoveryScope: 'PERSISTENT', messages: messages(), run: null },
     } }));
     await page.route('**/api/v1/ai/chat/sessions/forked-contract', route => route.fulfill({ json: {

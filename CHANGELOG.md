@@ -4,6 +4,27 @@ All notable changes to EasyShell are documented here. Versions follow
 `MAJOR.MINOR.PATCH`; the running version is shown in the bottom-left corner of the
 web UI and is served by `GET /api/v1/system/version`.
 
+## [2.0.0] - 2026-11-29
+
+### Release readiness and delivery
+
+- Fixed the Docker delivery gate and the Flyway migration gate. The guarded
+  `scripts/upgrade.sh` path keeps maintenance confirmation, private checksummed
+  backups and fixed image tags/digests.
+- The default server Compose deployment now mounts a private
+  `provision_runtime` volume; the entrypoint fixes only writable children so the
+  server starts with a read-only root filesystem.
+- Added per-host SSH host-key pinning: first contact records and displays the
+  SHA256 fingerprint, later connections fail closed on a changed key, and an
+  operator can explicitly reset the pin. Global `known_hosts` remains an
+  optional strict mode.
+- Added cross-host file transfer with rename/skip/overwrite conflict policies,
+  batch selection/download/upload, and a multi-host transfer workspace.
+- Redesigned cluster and host operations UI, including custom fields, member
+  editing, table action overflow handling and clearer empty states.
+- Product and Agent version are now `2.0.0`; TLS remains an operator-managed
+  upstream Nginx responsibility.
+
 ## [Unreleased]
 
 ### Code worker backend cleanup

@@ -12,7 +12,7 @@
 services:
   # One-shot: creates the secrets volume content before anything else starts.
   easyshell-secrets:
-    image: ${EASYSHELL_SERVER_IMAGE:-laolupaojiao/easyshell-server:${EASYSHELL_VERSION:-1.2.2-lite-rc.1}}
+    image: ${EASYSHELL_SERVER_IMAGE:-laolupaojiao/easyshell-server:${EASYSHELL_VERSION:-2.0.0}}
     container_name: easyshell-secrets
     entrypoint: ["/opt/easyshell/scripts/init-secrets.sh"]
     environment:
@@ -101,7 +101,7 @@ services:
     restart: "no"
 
   easyshell-code-sandbox:
-    image: ${EASYSHELL_CODE_SANDBOX_IMAGE:-laolupaojiao/easyshell-code-sandbox:${EASYSHELL_VERSION:-1.2.2-lite-rc.1}}
+    image: ${EASYSHELL_CODE_SANDBOX_IMAGE:-laolupaojiao/easyshell-code-sandbox:${EASYSHELL_VERSION:-2.0.0}}
     restart: unless-stopped
     user: "65532:65532"
     environment:
@@ -131,7 +131,7 @@ services:
       - /tmp:rw,noexec,nosuid,nodev,size=128m,uid=65532,gid=65532,mode=0700
 
   easyshell-server:
-    image: ${EASYSHELL_SERVER_IMAGE:-laolupaojiao/easyshell-server:${EASYSHELL_VERSION:-1.2.2-lite-rc.1}}
+    image: ${EASYSHELL_SERVER_IMAGE:-laolupaojiao/easyshell-server:${EASYSHELL_VERSION:-2.0.0}}
     container_name: easyshell-server
     ports:
       # Loopback by default. Remote agents should use the web entry (WEB_PORT/18880).
@@ -212,7 +212,7 @@ services:
     restart: unless-stopped
 
   easyshell-web:
-    image: ${EASYSHELL_WEB_IMAGE:-laolupaojiao/easyshell-web:${EASYSHELL_VERSION:-1.2.2-lite-rc.1}}
+    image: ${EASYSHELL_WEB_IMAGE:-laolupaojiao/easyshell-web:${EASYSHELL_VERSION:-2.0.0}}
     container_name: easyshell-web
     ports:
       - "${WEB_PORT:-18880}:80"

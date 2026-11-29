@@ -8,9 +8,9 @@ be fixed.
 
 | Version | Supported          | Notes |
 |---------|--------------------|-------|
-| 1.1.x   | :white_check_mark: | Current series — security fixes are backported here |
-| 1.0.x   | :warning:          | Critical fixes only, until 1.2.0 ships |
-| < 1.0   | :x:                | No longer supported — please upgrade |
+| 2.0.x   | :white_check_mark: | Current series — security fixes and 2.0.x patch releases |
+| 1.2.x   | :warning:          | Critical fixes only, during the 2.0 migration window |
+| < 1.2   | :x:                | No longer supported — please upgrade |
 
 The running version is shown in the bottom-left corner of the web UI and is served
 by `GET /api/v1/system/version`.

@@ -9,7 +9,7 @@ services:
       context: .
       dockerfile: Dockerfile.server
       args:
-        VERSION: ${VERSION:-1.2.2-lite-rc.1}
+        VERSION: ${VERSION:-2.0.0}
     container_name: easyshell-secrets
     entrypoint: ["/opt/easyshell/scripts/init-secrets.sh"]
     environment:
@@ -133,7 +133,7 @@ services:
       context: .
       dockerfile: Dockerfile.server
       args:
-        VERSION: ${VERSION:-1.2.2-lite-rc.1}
+        VERSION: ${VERSION:-2.0.0}
     container_name: easyshell-server
     ports:
       # Loopback by default. Remote agents should use the web entry (WEB_PORT/18880).

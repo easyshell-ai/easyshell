@@ -432,7 +432,7 @@ trigger, cancel) are audited synchronously; an audit write failure fails the bus
 
 #### Current boundaries
 
-The 2.1 release covers Start/End contracts, twelve node types, the variable picker, real IF/ELSE gating,
+The 2.0 release covers Start/End contracts, twelve node types, the variable picker, real IF/ELSE gating,
 LLM/structured output, a question classifier, a JS/Python data sandbox and per-node test runs. Still not
 implemented: cron / webhook triggers, HTTP nodes, parallel fan-out/fan-in, sub-workflows, loops, artifact
 storage, secret injection, dry-run / replay, and cross-instance scheduling. Per-node test-run is available
@@ -456,14 +456,21 @@ boot a one-shot container creates the database password, JWT secret, encryption 
 agent registration secret, stores them in the `easyshell_secrets` Docker volume and every
 later start reuses them.
 
-`install.sh` is the single entry point; it also waits for the health check and prints
-the sign-in details:
+`install.sh` is the single entry point; it also waits for the full stack health check
+and prints the sign-in details:
 
 ```bash
-./install.sh            # docker compose up -d + wait + show credentials
-./install.sh --build    # build the images from this source tree instead of pulling
-./install.sh uninstall     # stop everything (data volumes are kept)
+./install.sh --version 2.0.0   # fresh install with the fixed release images
+./install.sh --dry-run         # read-only preflight and plan
+./install.sh update --maintenance-confirmed  # backed-up update (1.1.2 is migrated)
+./install.sh status            # show containers and health
+./install.sh uninstall         # stop everything (data volumes are kept)
+./install.sh --build           # source tree only: build images instead of pulling
 ```
+
+The installer supports Ubuntu 22.04/24.04, Debian 12 and Rocky/Alma 9 with Docker
+24+ and Compose 2.20+. On a machine without Docker, `--install-docker` uses the
+official Docker repositories; other distributions require Docker pre-installed.
 
 No local build is required for the default path — pre-built images are pulled automatically
 from [Docker Hub](https://hub.docker.com/u/laolupaojiao). Use `--build` to run exactly this

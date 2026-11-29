@@ -42,7 +42,7 @@ class ManagedHostLifecycleServiceTest {
         var settings = mock(HostProvisionSettings.class);
         when(settings.freeze()).thenReturn(new HostProvisionSettings.Snapshot(
                 "https://shell.example.com", "secret", "/tmp/known-hosts", "/tmp/artifacts",
-                "", "", "", "1.2.2-lite-rc.1", "go1.26.0",
+                "", "", "", "2.0.0", "go1.26.0",
                 new byte[]{1}));
         transport = mock(JschHostProvisionTransport.class);
         when(transport.runShell(any(), anyString(), anyInt())).thenAnswer(invocation -> {

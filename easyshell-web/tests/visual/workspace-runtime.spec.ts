@@ -14,7 +14,7 @@ test.describe('workspace runtime browser contracts (mock provider)', () => {
       contentTruncated: false, presentationEvents: [{ type: 'THINKING', content: 'mock display projection' }],
       events: Array.from({ length: 512 }, (_, i) => ({ sequence: (reset ? 901 : 90) + i,
         event: { type: 'CONTENT', content: 'duplicate replay must not render' } })) });
-    await page.route('**/api/v1/ai/chat/sessions/parent-contract/recovery', route => {
+    await page.route('**/api/v1/ai/chat/sessions/parent-contract/recovery*', route => {
       reads.push(route.request().method());
       return route.fulfill({ json: { code: 200, data: { sessionId: 'parent-contract', messages: [], run: snapshot() } } });
     });
@@ -52,7 +52,7 @@ test.describe('workspace runtime browser contracts (mock provider)', () => {
     const snapshot = () => ({ runId: 'run-contract', sessionId: 'parent-contract', status: 'FAILED', finalized,
       recoveryScope: 'PERSISTENT', oldestSequence: 90, latestSequence: 601, content: 'failed partial browser content',
       contentTruncated: false, events: [], presentationEvents: [], error: 'Mock quota exceeded' });
-    await page.route('**/api/v1/ai/chat/sessions/parent-contract/recovery', route =>
+    await page.route('**/api/v1/ai/chat/sessions/parent-contract/recovery*', route =>
       route.fulfill({ json: { code: 200, data: { sessionId: 'parent-contract', messages: [], run: snapshot() } } }));
     await page.route('**/api/v1/ai/chat/runs/run-contract{,/**}', route => {
       expect(route.request().method()).toBe('GET');
@@ -169,7 +169,7 @@ test.describe('workspace runtime browser contracts (mock provider)', () => {
 
   test('child drawer is readonly, attaches with GET and stops the child run endpoint', async ({ page }) => {
     const mock = await mockWorkspaceRuntime(page);
-    await page.route('**/api/v1/ai/chat/sessions/parent-contract/recovery', route => route.fulfill({ json: {
+    await page.route('**/api/v1/ai/chat/sessions/parent-contract/recovery*', route => route.fulfill({ json: {
       code: 200, data: { sessionId: 'parent-contract', recoveryScope: 'PERSISTENT', run: null, messages: [
         { id: 1, sessionId: 'parent-contract', role: 'user', content: 'delegate please', createdAt: '2026-11-18T10:00:00Z' },
         { id: 2, sessionId: 'parent-contract', role: 'assistant', content: 'delegated', createdAt: '2026-11-18T10:01:00Z', segments: [

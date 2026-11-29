@@ -29,7 +29,7 @@ import (
 
 // Release builds may override these using -X main.version/buildCommit/buildTime.
 var (
-	version     = "1.2.2-lite-rc.1"
+	version     = "2.0.0"
 	buildCommit = "unknown"
 	buildTime   = "unknown"
 )
