@@ -483,7 +483,7 @@ private secrets volume at `/secrets/setup_token` (mode `0600`) and passes it thr
 To view it manually, use a trusted private terminal with recording and screen sharing off:
 
 ```bash
-docker compose exec -T easyshell-server cat /secrets/setup_token | LESSHISTFILE=/dev/null LESSSECURE=1 less -S
+docker compose exec -T -u 0 easyshell-server cat /secrets/setup_token | LESSHISTFILE=/dev/null LESSSECURE=1 less -S
 ```
 
 Do not redirect, screenshot, upload or paste the token into shared logs or chat. Optionally set
@@ -492,6 +492,16 @@ that environment variable or `easyshell.setup.token` before setup. Missing confi
 setup with an error. Keep the database and secrets volumes on upgrades: existing accounts are
 retained, setup stays closed, and no default account is recreated. If all accounts are disabled,
 explicit operator recovery is required. Use images built from this branch for these changes.
+
+### Production network
+
+The default Compose serves HTTP on `WEB_PORT` and binds MySQL, Redis and the server
+port to loopback. For anything beyond a trusted host or private network, terminate
+TLS in an operator-managed reverse proxy (Nginx, Caddy or a cloud load balancer),
+expose only the TLS port, and keep the plain HTTP port off the public internet.
+EasyShell does not provide built-in TLS or end-to-end encryption between the
+browser, the web container, the server and Agents. See `SECURITY.md` for the Lite
+trust model and known limits.
 
 Agents installed on other machines need a reachable web URL (Nginx port, default 18880):
 set `PROVISION_SERVER_URL` in `.env`, or **System config → server.external-url** in the UI.
