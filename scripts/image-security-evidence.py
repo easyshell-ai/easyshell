@@ -165,6 +165,67 @@ def read_manifest_document(archive: OciArchive, manifest: dict[str, Any]) -> dic
     return document
 
 
+def config_platform(archive: OciArchive, manifest: dict[str, Any]) -> str | None:
+    """Read os/architecture from an image config when the index omits platform."""
+    if manifest.get("mediaType") in INDEX_MEDIA_TYPES:
+        return None
+    try:
+        document = read_manifest_document(archive, manifest)
+        config = document.get("config") or {}
+        digest = config.get("digest")
+        if not isinstance(digest, str) or not DIGEST_RE.match(digest):
+            return None
+        data = archive.read("blobs/sha256/" + digest.split(":", 1)[1])
+        parsed = json.loads(data)
+        if not isinstance(parsed, dict):
+            return None
+        operating_system = parsed.get("os")
+        architecture = parsed.get("architecture")
+        if isinstance(operating_system, str) and isinstance(architecture, str):
+            return f"{operating_system}/{architecture}"
+    except (EvidenceError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    return None
+
+
+def select_platform_manifest(
+    archive: OciArchive, index: dict[str, Any], platform: str
+) -> dict[str, Any]:
+    """Select by descriptor platform, preferring image manifests; then by config."""
+    os_name, architecture, variant = parse_platform(platform)
+    candidates = [
+        manifest
+        for manifest in index.get("manifests") or []
+        if isinstance(manifest, dict)
+        and (manifest.get("annotations") or {}).get("vnd.docker.reference.type")
+        != "attestation-manifest"
+    ]
+    if not candidates:
+        raise EvidenceError("OCI index has no image manifests")
+    exact = []
+    for manifest in candidates:
+        descriptor = manifest.get("platform") or {}
+        if descriptor.get("os") != os_name or descriptor.get("architecture") != architecture:
+            continue
+        if variant and descriptor.get("variant", "") != variant:
+            continue
+        exact.append(manifest)
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        images = [m for m in exact if m.get("mediaType") not in INDEX_MEDIA_TYPES]
+        if len(images) == 1:
+            return images[0]
+    by_config = [m for m in candidates if config_platform(archive, m) == platform]
+    if len(by_config) == 1:
+        return by_config[0]
+    if len(candidates) == 1:
+        return candidates[0]
+    if exact:
+        raise EvidenceError(f"OCI index has multiple manifests for {platform}")
+    raise EvidenceError(f"OCI index has no manifest for {platform}")
+
+
 def resolve_platform_manifest(
     archive: OciArchive, manifest: dict[str, Any], platform: str
 ) -> dict[str, Any]:
@@ -172,7 +233,7 @@ def resolve_platform_manifest(
     if manifest.get("mediaType") not in INDEX_MEDIA_TYPES:
         return manifest
     nested = read_manifest_document(archive, manifest)
-    nested_manifest = select_manifest(nested, platform)
+    nested_manifest = select_platform_manifest(archive, nested, platform)
     verify_manifest_blob(archive, nested_manifest)
     return nested_manifest
 
@@ -194,7 +255,12 @@ def archive_digests(archive: OciArchive, index: dict[str, Any], index_bytes: byt
             except EvidenceError:
                 continue
             for nested_manifest in nested.get("manifests") or []:
-                if isinstance(nested_manifest, dict) and isinstance(nested_manifest.get("digest"), str):
+                if not isinstance(nested_manifest, dict):
+                    continue
+                if (nested_manifest.get("annotations") or {}).get(
+                        "vnd.docker.reference.type") == "attestation-manifest":
+                    continue
+                if isinstance(nested_manifest.get("digest"), str):
                     digests.add(nested_manifest["digest"])
     return digests
 
@@ -322,7 +388,7 @@ def generate(args: argparse.Namespace) -> int:
 
         selected = []
         for platform in platforms:
-            manifest = select_manifest(index, platform)
+            manifest = select_platform_manifest(archive, {"manifests": top_level}, platform)
             resolved = resolve_platform_manifest(archive, manifest, platform)
             verify_manifest_blob(archive, resolved)
             selected.append((platform, resolved))

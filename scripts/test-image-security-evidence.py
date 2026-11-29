@@ -89,11 +89,20 @@ class ImageEvidenceTests(unittest.TestCase):
                     "platform": {"os": operating_system, "architecture": architecture},
                 }
             )
+        # buildx adds attestation manifests even when provenance/SBOM are
+        # disabled for the image build. They must never be selected as an image.
+        attestation = {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:" + "0" * 64,
+            "size": 0,
+            "platform": {"os": "unknown", "architecture": "unknown"},
+            "annotations": {"vnd.docker.reference.type": "attestation-manifest"},
+        }
         if nested:
             nested_document = {
                 "schemaVersion": 2,
                 "mediaType": "application/vnd.oci.image.index.v1+json",
-                "manifests": manifests,
+                "manifests": manifests + [attestation],
             }
             nested_bytes = json.dumps(nested_document, sort_keys=True).encode()
             nested_digest = sha256(nested_bytes)
