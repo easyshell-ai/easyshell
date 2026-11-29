@@ -14,6 +14,7 @@ import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.ClusterRepository;
 import com.easyshell.server.repository.TagRepository;
+import com.easyshell.server.service.ClusterCustomFieldService;
 import com.easyshell.server.security.LiteUserAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -33,6 +34,7 @@ class BoundResourceChatConfigurationTest {
     private final AgentTagRepository hostTags = mock(AgentTagRepository.class);
     private final TagRepository tags = mock(TagRepository.class);
     private final ClusterRepository clusters = mock(ClusterRepository.class);
+    private final ClusterCustomFieldService customFields = mock(ClusterCustomFieldService.class);
     private final SensitiveDataFilter filter = new SensitiveDataFilter();
 
     private final ApplicationContextRunner context = new ApplicationContextRunner()
@@ -45,6 +47,7 @@ class BoundResourceChatConfigurationTest {
             .withBean(AgentTagRepository.class, () -> hostTags)
             .withBean(TagRepository.class, () -> tags)
             .withBean(ClusterRepository.class, () -> clusters)
+            .withBean(ClusterCustomFieldService.class, () -> customFields)
             .withBean(ObjectMapper.class, ObjectMapper::new)
             .withBean(SensitiveDataFilter.class, () -> filter);
 
@@ -67,7 +70,7 @@ class BoundResourceChatConfigurationTest {
             assertThat(ReflectionTestUtils.getField(runner, "tools")).isSameAs(factory);
             assertThat(ReflectionTestUtils.getField(runner, "access")).isSameAs(access);
             assertThat(ReflectionTestUtils.getField(runner, "filter")).isSameAs(filter);
-            verifyNoInteractions(users, resources, models, hosts, hostTags, tags, clusters);
+            verifyNoInteractions(users, resources, models, hosts, hostTags, tags, clusters, customFields);
         });
     }
 
@@ -82,7 +85,7 @@ class BoundResourceChatConfigurationTest {
             assertThat(application.getBean(ScopedToolAccess.class).requireReadable(toolContext)).isSameAs(scope);
             verify(users).requireActive(7L);
             verify(resources).revalidateReadScope(scope);
-            verifyNoInteractions(models, hosts, hostTags, tags, clusters);
+            verifyNoInteractions(models, hosts, hostTags, tags, clusters, customFields);
         });
     }
 }
