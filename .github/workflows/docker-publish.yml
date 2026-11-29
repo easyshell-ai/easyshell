@@ -10,6 +10,11 @@ on:
         description: "Fixed product image version (e.g. 2.0.0)"
         required: false
         default: "2.0.0"
+      build_only:
+        description: "Build candidate images only; skip the test gates (never for a release tag)"
+        required: false
+        type: boolean
+        default: false
 
 env:
   GHCR_REGISTRY: ghcr.io
@@ -23,6 +28,7 @@ permissions:
 jobs:
   verify:
     name: Verify server/web/agent
+    if: github.event_name != 'workflow_dispatch' || inputs.build_only != true
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -132,6 +138,7 @@ jobs:
 
   verify-code-worker:
     name: Verify Lite Sandbox and Docker delivery (no runtime provisioning)
+    if: github.event_name != 'workflow_dispatch' || inputs.build_only != true
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -176,11 +183,14 @@ jobs:
 
   build-and-push:
     needs: [verify, verify-code-worker]
+    if: ${{ always() && ((needs.verify.result == 'success' && needs.verify-code-worker.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.build_only)) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
     strategy:
+      # One component's scan failure must not cancel the other builds.
+      fail-fast: false
       matrix:
         include:
           - component: server
@@ -258,7 +268,10 @@ jobs:
           file: ${{ matrix.dockerfile }}
           platforms: ${{ matrix.platforms }}
           push: false
-          outputs: type=oci,dest=${{ runner.temp }}/easyshell-${{ matrix.component }}.tar
+          # Trivy reads an OCI layout directory, not an OCI tar. Keep the
+          # build output as a directory so the scan and evidence steps use the
+          # same artifact the build action produced.
+          outputs: type=oci,dest=${{ runner.temp }}/easyshell-${{ matrix.component }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.component }}
@@ -284,7 +297,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/security-evidence"
           trivy image \
-            --input "$RUNNER_TEMP/easyshell-${{ matrix.component }}.tar" \
+            --input "$RUNNER_TEMP/easyshell-${{ matrix.component }}" \
             --platform linux/amd64 \
             --scanners vuln \
             --severity CRITICAL,HIGH \
@@ -298,7 +311,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B scripts/image-security-evidence.py generate \
-            --archive "$RUNNER_TEMP/easyshell-${{ matrix.component }}.tar" \
+            --archive "$RUNNER_TEMP/easyshell-${{ matrix.component }}" \
             --component "${{ matrix.component }}" \
             --platforms "${{ matrix.platforms }}" \
             --image-digest "${{ steps.build-archive.outputs.digest }}" \
@@ -362,6 +375,7 @@ jobs:
   deploy-bundle:
     name: Package deployment bundle
     needs: [build-and-push]
+    if: ${{ always() && needs.build-and-push.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

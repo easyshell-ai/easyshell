@@ -116,12 +116,14 @@ class DeliveryTests(unittest.TestCase):
         for row in rows.values():
             self.assertTrue((ROOT / row["context"]).is_dir())
             self.assertTrue((ROOT / row["dockerfile"]).is_file())
+        self.assertIs(job["strategy"]["fail-fast"], False)
         build = next(s["with"] for s in job["steps"] if s.get("name") == "Build image archive for scanning")
         self.assertEqual(build["context"], "${{ matrix.context }}")
         self.assertEqual(build["file"], "${{ matrix.dockerfile }}")
         self.assertEqual(build["platforms"], "${{ matrix.platforms }}")
         self.assertFalse(build["push"])
         self.assertIn("type=oci", build["outputs"])
+        self.assertNotIn(".tar", build["outputs"])
         # The scanned archive is rebuilt for publishing, then the registry
         # digest must match the digest recorded by the scan/SBOM evidence.
         push = next(s for s in job["steps"] if s.get("name") == "Push image")

@@ -91,9 +91,20 @@ class SecurityWorkflowTests(unittest.TestCase):
                     unpinned.append(f"{path.name}: {value!r}")
         self.assertEqual(unpinned, [], "unpinned or malformed uses: entries")
 
+    def test_build_only_is_scoped_to_dispatch_and_never_release_tags(self) -> None:
+        on = self.publish.get("on") or self.publish.get(True)
+        self.assertIn("build_only", on["workflow_dispatch"]["inputs"])
+        for job in ("verify", "verify-code-worker"):
+            self.assertIn("inputs.build_only", self.publish["jobs"][job]["if"])
+        build = self.publish["jobs"]["build-and-push"]
+        self.assertIn("always()", build["if"])
+        self.assertIn("needs.verify.result == 'success'", build["if"])
+        self.assertIn("inputs.build_only", build["if"])
+
     def test_release_binds_scan_and_sbom_to_published_digest(self) -> None:
         job = self.publish["jobs"]["build-and-push"]
         steps = job["steps"]
+        self.assertIs(job["strategy"]["fail-fast"], False)
 
         archive = named_step(steps, "Build image archive for scanning")
         scan = named_step(steps, "Scan image before publishing")
@@ -114,12 +125,15 @@ class SecurityWorkflowTests(unittest.TestCase):
 
         scan_run = scan["run"]
         self.assertIn("trivy image", scan_run)
+        self.assertIn('--input "$RUNNER_TEMP/easyshell-${{ matrix.component }}"', scan_run)
+        self.assertNotIn('.tar', scan_run)
         self.assertIn("--format json", scan_run)
         self.assertIn("--exit-code 1", scan_run)
         self.assertIn("security-scan-${{ matrix.component }}.json", scan_run)
 
         evidence_run = evidence["run"]
         self.assertIn("scripts/image-security-evidence.py", evidence_run)
+        self.assertIn('--archive "$RUNNER_TEMP/easyshell-${{ matrix.component }}"', evidence_run)
         self.assertIn("generate", evidence_run)
         self.assertIn("--archive", evidence_run)
         self.assertIn("--platforms", evidence_run)
