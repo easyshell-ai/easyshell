@@ -185,6 +185,8 @@ jobs:
     needs: [verify, verify-code-worker]
     if: ${{ always() && ((needs.verify.result == 'success' && needs.verify-code-worker.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.build_only)) }}
     runs-on: ubuntu-24.04
+    # A hung build must fail and be retried, not consume the 6-hour job default.
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
