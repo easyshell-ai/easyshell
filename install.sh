@@ -485,7 +485,9 @@ rollback_112() {
   [[ -f "$backup_dir/docker-compose.build.yml" ]] && cp -a "$backup_dir/docker-compose.build.yml" "$ROOT/docker-compose.build.yml" || true
   for pair in "easyshell-mysql-112-backup:easyshell-mysql" "easyshell-server-112-backup:easyshell-server" \
               "easyshell-web-112-backup:easyshell-web" "easyshell-redis-112-backup:easyshell-redis" \
-              "easyshell-code-sandbox-112-backup:easyshell-code-sandbox"; do
+              "easyshell-code-sandbox-112-backup:easyshell-code-sandbox" \
+              "easyshell-secrets-112-backup:easyshell-secrets" \
+              "easyshell-db-user-112-backup:easyshell-db-user"; do
     local from=${pair%%:*} to=${pair#*:}
     if container_exists "$from"; then docker rename "$from" "$to" >/dev/null 2>&1 || true; fi
   done
@@ -529,7 +531,9 @@ update_112() {
   OLD_SANDBOX_CONTAINER="easyshell-code-sandbox-112-backup"
   for pair in "easyshell-mysql:$OLD_MYSQL_CONTAINER" "easyshell-server:$OLD_SERVER_CONTAINER" \
               "easyshell-web:$OLD_WEB_CONTAINER" "easyshell-redis:$OLD_REDIS_CONTAINER" \
-              "easyshell-code-sandbox:$OLD_SANDBOX_CONTAINER"; do
+              "easyshell-code-sandbox:$OLD_SANDBOX_CONTAINER" \
+              "easyshell-secrets:easyshell-secrets-112-backup" \
+              "easyshell-db-user:easyshell-db-user-112-backup"; do
     local from=${pair%%:*} to=${pair#*:}
     if container_exists "$to"; then die "备份容器 $to 已存在。" "Backup container $to already exists."; fi
     if container_exists "$from"; then docker stop "$from" >/dev/null 2>&1 || true; docker rename "$from" "$to"; fi
