@@ -317,6 +317,9 @@ cleanup_failed_install() {
 
 fresh_install() {
   [[ -f "$ROOT/docker-compose.yml" ]] || die "缺少 docker-compose.yml。" "docker-compose.yml is missing."
+  if container_exists easyshell-server || container_exists easyshell-mysql || container_exists easyshell-web; then
+    die "检测到现有 EasyShell 容器；请使用 update，或先卸载旧安装。" "Existing EasyShell containers detected; use update or uninstall the old installation."
+  fi
   if [[ -f "$ROOT/.env" ]] && volume_exists "$(project_name)_easyshell_secrets"; then
     die "检测到现有安装；请使用 update。" "Existing installation detected; use update."
   fi
