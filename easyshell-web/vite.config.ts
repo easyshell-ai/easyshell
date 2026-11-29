@@ -39,5 +39,7 @@ export default defineConfig({
     environment: 'jsdom',
     include: ['src/**/*.test.{ts,tsx}'],
     setupFiles: ['./src/testSetup.ts'],
+    // CI runners are slower than local; several tests wait on real 3s timers.
+    testTimeout: 20000,
   },
 })
