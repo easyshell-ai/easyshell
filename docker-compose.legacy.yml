@@ -1,8 +1,0 @@
-services:
-  easyshell-server:
-    environment:
-      # A 1.1.2 database uses the standard Flyway chain, not the frozen
-      # workspace-final baseline. Keep the application profile and migration
-      # location consistent with the existing schema during an in-place upgrade.
-      SPRING_PROFILES_ACTIVE: legacy-team
-      SPRING_FLYWAY_LOCATIONS: classpath:db/migration

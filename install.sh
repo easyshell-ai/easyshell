@@ -263,7 +263,7 @@ PY
 wait_exited_ok() {
   local service="$1" timeout="${2:-120}" id status code elapsed=0
   while ((elapsed < timeout)); do
-    id=$(compose ps -q "$service" 2>/dev/null || true)
+    id=$(compose ps -aq "$service" 2>/dev/null || true)
     if [[ -n "$id" ]]; then
       status=$(docker inspect -f '{{.State.Status}}' "$id" 2>/dev/null || true)
       code=$(docker inspect -f '{{.State.ExitCode}}' "$id" 2>/dev/null || true)
@@ -292,7 +292,7 @@ wait_all() {
   local web server i
   web=$(grep -E '^WEB_PORT=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true); web=${web:-18880}
   server=$(grep -E '^SERVER_PORT=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true); server=${server:-18080}
-  for service in easyshell-mysql easyshell-redis easyshell-server easyshell-web; do
+  for service in easyshell-mysql easyshell-redis easyshell-code-sandbox easyshell-server easyshell-web; do
     wait_health "$service" 300 || { compose ps; compose logs --tail=80 "$service" || true; return 1; }
   done
   for i in $(seq 1 30); do
@@ -510,8 +510,8 @@ update_112() {
   backup_dir="$ROOT/backups/easyshell-2.0.0-upgrade-$stamp"
   mkdir -m 700 -p "$backup_dir"
   BACKUP_DIR="$backup_dir"
-  COMPOSE_FILES=(-f "$ROOT/docker-compose.yml" -f "$ROOT/docker-compose.legacy.yml")
-  say "==> 拉取 2.0.0 镜像（维护前，使用 1.1.2 标准迁移链）" "==> pulling 2.0.0 images before maintenance (1.1.2 standard migration chain)"
+  COMPOSE_FILES=(-f "$ROOT/docker-compose.yml")
+  say "==> 拉取 2.0.0 镜像（维护前；升级使用 1.1.2 baseline + final 迁移链）" "==> pulling 2.0.0 images before maintenance (1.1.2 baseline + final migration chain)"
   export EASHELL_VERSION="$PRODUCT_VERSION"
   export EASHELL_SERVER_IMAGE="laolupaojiao/easyshell-server:$PRODUCT_VERSION"
   export EASHELL_WEB_IMAGE="laolupaojiao/easyshell-web:$PRODUCT_VERSION"
@@ -606,6 +606,8 @@ update_12() {
 update_install() {
   [[ -f "$ROOT/.env" ]] || die "目录中没有 .env。" "The directory has no .env."
   [[ -f "$ROOT/docker-compose.yml" ]] || die "目录中没有 docker-compose.yml。" "The directory has no docker-compose.yml."
+  DB_NAME=$(grep -E '^MYSQL_DATABASE=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true)
+  DB_NAME=${DB_NAME:-easyshell}
   check_ports
   check_resources
   local old
@@ -651,7 +653,6 @@ remote_bundle() {
     mv -f "$dir/install.sh.tmp.$$" "$dir/install.sh"
     cp -a "$tmp/out/docker-compose.yml" "$dir/docker-compose.yml"
     [[ -f "$tmp/out/docker-compose.build.yml" ]] && cp -a "$tmp/out/docker-compose.build.yml" "$dir/docker-compose.build.yml" || true
-    [[ -f "$tmp/out/docker-compose.legacy.yml" ]] && cp -a "$tmp/out/docker-compose.legacy.yml" "$dir/docker-compose.legacy.yml" || true
     mkdir -p "$dir/scripts"
     cp -a "$tmp/out/scripts/." "$dir/scripts/" 2>/dev/null || true
     chmod +x "$dir/install.sh"
