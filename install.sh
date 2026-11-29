@@ -678,6 +678,17 @@ remote_bundle() {
     [[ "$ACTION" == "update" || "$ACTION" == "install" ]] \
       || die "目标目录已有安装；请使用 update。" "Target directory already has an installation; use update."
     ((MAINTENANCE)) || die "更新需要 --maintenance-confirmed。" "Update requires --maintenance-confirmed."
+    if ((DRY_RUN)); then
+      probe=$(mktemp -d "${TMPDIR:-/tmp}/easyshell-dryrun.XXXXXX")
+      cp -a "$dir/.env" "$probe/.env"
+      cp -a "$tmp/out/." "$probe/"
+      chmod +x "$probe/install.sh"
+      rm -rf "$tmp"
+      "$probe/install.sh" update --dry-run --version "$PRODUCT_VERSION"
+      rc=$?
+      rm -rf "$probe"
+      exit "$rc"
+    fi
     cp -a "$tmp/out/install.sh" "$dir/install.sh.tmp.$$"
     mv -f "$dir/install.sh.tmp.$$" "$dir/install.sh"
     cp -a "$tmp/out/docker-compose.yml" "$dir/docker-compose.yml.tmp.$$"
@@ -693,6 +704,16 @@ remote_bundle() {
     || die "目标目录不是安装目录。" "Target directory is not an installation."
   if [[ -d "$dir" && -n "$(ls -A "$dir" 2>/dev/null || true)" ]]; then
     die "目标目录非空且没有 .env；拒绝覆盖现有文件。" "Target directory is non-empty without .env; refusing to overwrite."
+  fi
+  if ((DRY_RUN)); then
+    probe=$(mktemp -d "${TMPDIR:-/tmp}/easyshell-dryrun.XXXXXX")
+    cp -a "$tmp/out/." "$probe/"
+    chmod +x "$probe/install.sh"
+    rm -rf "$tmp"
+    "$probe/install.sh" install --dry-run --version "$PRODUCT_VERSION"
+    rc=$?
+    rm -rf "$probe"
+    exit "$rc"
   fi
   mkdir -p "$dir"
   cp -a "$tmp/out/." "$dir/"
