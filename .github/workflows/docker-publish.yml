@@ -360,7 +360,7 @@ jobs:
           set -euo pipefail
           stage="$RUNNER_TEMP/easyshell"
           mkdir -p "$stage/scripts"
-          cp install.sh docker-compose.yml docker-compose.build.yml docker-compose.trial.yml .env.example "$stage/"
+          cp install.sh docker-compose.yml docker-compose.build.yml docker-compose.legacy.yml docker-compose.trial.yml .env.example "$stage/"
           cp scripts/*.sh "$stage/scripts/"
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/easyshell-deploy.tar.gz" easyshell
           (cd "$RUNNER_TEMP" && sha256sum easyshell-deploy.tar.gz > SHA256SUMS)

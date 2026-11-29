@@ -17,6 +17,7 @@ MAINTENANCE=0
 ASSUME_YES=0
 BUILD=0
 COMPOSE_FILE="docker-compose.yml"
+COMPOSE_FILES=(-f "$ROOT/docker-compose.yml")
 PROJECT=""
 BACKUP_DIR=""
 OLD_SERVER_IMAGE=""
@@ -182,7 +183,7 @@ project_name() {
 }
 
 compose() {
-  docker compose --project-name "$(project_name)" --project-directory "$ROOT" -f "$ROOT/$COMPOSE_FILE" "$@"
+  docker compose --project-name "$(project_name)" --project-directory "$ROOT" "${COMPOSE_FILES[@]}" "$@"
 }
 
 volume_exists() { docker volume inspect "$1" >/dev/null 2>&1; }
@@ -379,6 +380,17 @@ mysql_checksums() {
   [[ -s "$out" ]]
 }
 
+mysql_check_tables() {
+  local container="$1" database="$2" table tables
+  tables=$(sql_exec "$container" "$database" \
+    "SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' ORDER BY table_name") \
+    || return 1
+  while IFS= read -r table; do
+    [[ "$table" =~ ^[A-Za-z0-9_]+$ ]] || return 1
+    sql_exec "$container" "$database" "CHECK TABLE \`$table\`" | grep -qi ' OK' || return 1
+  done <<< "$tables"
+}
+
 archive_volume() {
   local volume="$1" file="$2" image="$3"
   [[ -n "$volume" ]] || return 1
@@ -496,7 +508,8 @@ update_112() {
   backup_dir="$ROOT/backups/easyshell-2.0.0-upgrade-$stamp"
   mkdir -m 700 -p "$backup_dir"
   BACKUP_DIR="$backup_dir"
-  say "==> 拉取 2.0.0 镜像（维护前）" "==> pulling 2.0.0 images before maintenance"
+  COMPOSE_FILES=(-f "$ROOT/docker-compose.yml" -f "$ROOT/docker-compose.legacy.yml")
+  say "==> 拉取 2.0.0 镜像（维护前，使用 1.1.2 标准迁移链）" "==> pulling 2.0.0 images before maintenance (1.1.2 standard migration chain)"
   export EASHELL_VERSION="$PRODUCT_VERSION"
   export EASHELL_SERVER_IMAGE="laolupaojiao/easyshell-server:$PRODUCT_VERSION"
   export EASHELL_WEB_IMAGE="laolupaojiao/easyshell-web:$PRODUCT_VERSION"
@@ -553,7 +566,7 @@ PY
     say "==> 迁移后 checksum/行数不一致。" "==> migrated checksum/row counts differ."
     rollback_112 "$BACKUP_DIR" "$DB_NAME"
   fi
-  docker exec easyshell-mysql sh -ec 'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysqlcheck -uroot --databases "$1" --check --silent' sh "$DB_NAME" \
+  mysql_check_tables easyshell-mysql "$DB_NAME" \
     || rollback_112 "$BACKUP_DIR" "$DB_NAME"
   say "==> 启动 2.0.0 应用" "==> starting the 2.0.0 application"
   compose up -d --no-build || rollback_112 "$BACKUP_DIR" "$DB_NAME"
@@ -634,6 +647,7 @@ remote_bundle() {
     mv -f "$dir/install.sh.tmp.$$" "$dir/install.sh"
     cp -a "$tmp/out/docker-compose.yml" "$dir/docker-compose.yml"
     [[ -f "$tmp/out/docker-compose.build.yml" ]] && cp -a "$tmp/out/docker-compose.build.yml" "$dir/docker-compose.build.yml" || true
+    [[ -f "$tmp/out/docker-compose.legacy.yml" ]] && cp -a "$tmp/out/docker-compose.legacy.yml" "$dir/docker-compose.legacy.yml" || true
     mkdir -p "$dir/scripts"
     cp -a "$tmp/out/scripts/." "$dir/scripts/" 2>/dev/null || true
     chmod +x "$dir/install.sh"
