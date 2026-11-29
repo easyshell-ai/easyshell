@@ -50,7 +50,7 @@ services:
     healthcheck:
       # TCP + credentials: the init-phase temporary server uses a socket and
       # skips networking, so this only passes once the real server is ready.
-      test: ["CMD-SHELL", "MYSQL_PWD=\"$$(cat /secrets/db_password)\" mysql -uroot -h 127.0.0.1 -e 'SELECT 1' >/dev/null"]
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$(cat /secrets/db_app_password)\" mysql -ueasyshell -h 127.0.0.1 -e 'SELECT 1' >/dev/null"]
       interval: 10s
       timeout: 5s
       retries: 10
