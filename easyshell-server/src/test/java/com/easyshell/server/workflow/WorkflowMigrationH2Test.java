@@ -3,6 +3,7 @@ package com.easyshell.server.workflow;
 import com.easyshell.server.config.WorkflowSchemaConsistencyChecker;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationInfo;
+import org.flywaydb.core.api.MigrationVersion;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -200,12 +202,22 @@ class WorkflowMigrationH2Test {
     @Test
     @DisplayName("flyway_schema_history 每个 version 可追溯 SQL 资源或 Java migration 类（F3-③）")
     void schemaHistory_versionsResolveToScriptFiles() throws Exception {
-        assertThat(java.util.Arrays.stream(flyway.info().applied())
-                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL)).hasSize(49);
-        assertThat(java.util.Arrays.stream(flyway.info().applied())
+        MigrationInfo[] applied = flyway.info().applied();
+        assertThat(java.util.Arrays.stream(applied)
+                .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.SQL))
+                .hasSize(scriptFileNames().size());
+        assertThat(flyway.info().pending()).as("the classpath must not contain unapplied migrations").isEmpty();
+        assertThat(java.util.Arrays.stream(applied)
                 .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.JDBC))
                 .extracting(info -> info.getVersion().getVersion()).containsExactly("1.2.4.1", "1.2.5.1", "1.2.6.1", "1.2.7.1", "1.2.8.1", "1.2.11.1", "1.2.12", "1.2.13", "1.2.14.1", "1.2.16.1", "1.2.17", "1.2.17.1", "1.2.18.1", "1.2.19", "1.2.23", "1.2.25", "1.2.30", "1.2.31", "1.2.32", "1.2.33", "1.2.34", "1.2.35", "1.2.36", "1.2.37", "1.2.38", "1.2.39", "1.2.40", "1.2.41", "1.2.42", "1.2.43", "1.2.64");
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1.2.68");
+        MigrationVersion latest = java.util.Arrays.stream(applied)
+                .map(MigrationInfo::getVersion)
+                .filter(Objects::nonNull)
+                .max(MigrationVersion::compareTo)
+                .orElseThrow();
+        assertThat(flyway.info().current().getVersion())
+                .as("Flyway current version must be the latest applied migration")
+                .isEqualTo(latest);
         List<String> appliedVersions = new ArrayList<>();
         for (MigrationInfo info : flyway.info().applied()) {
             if (info.getVersion() == null) continue;

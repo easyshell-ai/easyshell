@@ -19,12 +19,12 @@ if [[ $1 == compose ]]; then
       [[ ${CASE:-} != config-fail ]] || exit 1
       python3 - <<'PY'
 import json,os
-keys=['mysql_data','easyshell_secrets','redis_data','sandbox_secrets','sandbox_state','chat_attachments']
+keys=['mysql84_data','easyshell_secrets','redis_data','sandbox_secrets','sandbox_state','chat_attachments']
 s={x:{'environment':{}} for x in ['easyshell-mysql','easyshell-redis','easyshell-server','easyshell-web','easyshell-secrets','easyshell-code-sandbox']}
 s['easyshell-server']['environment']={'MYSQL_HOST':'easyshell-mysql','EASYSHELL_AI_ATTACHMENTS_DIRECTORY':'/var/lib/easyshell/chat-attachments'}
 s['easyshell-server']['environment'].update(SPRING_FLYWAY_LOCATIONS='classpath:db/finalmigration',SPRING_JPA_HIBERNATE_DDL_AUTO='none')
 s['easyshell-server']['environment']['SPRING_PROFILES_ACTIVE']='legacy-team' if os.environ.get('CASE')=='profile-mismatch' else 'workspace-final'
-for svc,target,key in [('easyshell-mysql','/var/lib/mysql','mysql_data'),('easyshell-mysql','/secrets','easyshell_secrets'),('easyshell-server','/secrets','easyshell_secrets'),('easyshell-redis','/data','redis_data')]:
+for svc,target,key in [('easyshell-mysql','/var/lib/mysql','mysql84_data'),('easyshell-mysql','/secrets','easyshell_secrets'),('easyshell-server','/secrets','easyshell_secrets'),('easyshell-redis','/data','redis_data')]:
  s[svc].setdefault('volumes',[]).append({'type':'volume','source':key,'target':target})
 s['easyshell-server']['volumes'].append({'type':'volume','source':'chat_attachments','target':'/var/lib/easyshell/chat-attachments'})
 for svc,env in [('easyshell-server','EASYSHELL_SERVER_IMAGE'),('easyshell-secrets','EASYSHELL_SERVER_IMAGE'),('easyshell-web','EASYSHELL_WEB_IMAGE'),('easyshell-code-sandbox','EASYSHELL_CODE_SANDBOX_IMAGE')]:
@@ -43,7 +43,7 @@ fi
 if [[ $1 == volume ]]; then
   if [[ ${CASE:-} == new-attachments && ${@: -1} == original_chat_attachments ]]; then exit 1; fi
   if [[ ${CASE:-} == lost-attachments && ${@: -1} == original_chat_attachments ]]; then exit 1; fi
-  if [[ ${CASE:-} == missing-volume && ${@: -1} == original_mysql_data ]]; then exit 1; fi
+  if [[ ${CASE:-} == missing-volume && ${@: -1} == original_mysql84_data ]]; then exit 1; fi
   if [[ ${3:-} == --format ]]; then
     case "$4" in
       *compose.project*) printf 'original\n' ;;
@@ -61,7 +61,7 @@ if [[ $1 == inspect ]]; then
       case "$format" in
         */var/lib/easyshell/chat-attachments*)
           case ${CASE:-} in new-attachments|legacy-files) : ;; wrong-attachments) printf 'wrong_attachments\n' ;; *) printf 'original_chat_attachments\n' ;; esac ;;
-        */var/lib/mysql*) [[ ${CASE:-} != wrong-mount ]] && printf 'original_mysql_data\n' || printf 'wrong_mysql_data\n' ;;
+        */var/lib/mysql*) [[ ${CASE:-} != wrong-mount ]] && printf 'original_mysql84_data\n' || printf 'wrong_mysql84_data\n' ;;
         */run/secrets*) printf 'original_sandbox_secrets\n' ;;
         */var/lib/easyshell-code*) printf 'original_sandbox_state\n' ;;
         */secrets*) printf 'original_easyshell_secrets\n' ;;

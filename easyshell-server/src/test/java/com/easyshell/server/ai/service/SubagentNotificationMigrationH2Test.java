@@ -43,7 +43,8 @@ class SubagentNotificationMigrationH2Test {
         Flyway finalChain = Flyway.configure().dataSource(finalUrl, "sa", "")
                 .locations("classpath:db/finalmigration").load();
         finalChain.migrate();
-        assertThat(finalChain.info().current().getVersion().getVersion()).isEqualTo("1.2.38");
+        assertThat(finalChain.info().pending()).as("final migration chain must be fully applied").isEmpty();
+        assertThat(finalChain.info().current()).isNotNull();
 
         try (Connection lConn = DriverManager.getConnection(legacyUrl, "sa", "");
              Connection fConn = DriverManager.getConnection(finalUrl, "sa", "")) {
