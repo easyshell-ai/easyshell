@@ -1120,9 +1120,9 @@ const Host: React.FC = () => {
             </Radio.Group>
           </Form.Item>
           <Form.Item name="deployNow" valuePropName="checked">
-            <Tooltip title={t('host.deployNowTip')}>
-              <Checkbox>{t('host.deployNow')}</Checkbox>
-            </Tooltip>
+            <Checkbox>
+              <Tooltip title={t('host.deployNowTip')}>{t('host.deployNow')}</Tooltip>
+            </Checkbox>
           </Form.Item>
           {deployNow && (
             <Alert
