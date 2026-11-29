@@ -138,6 +138,24 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn("${{ matrix.component }}", meta["images"])
         self.assertIn("type=semver,pattern={{version}}", meta["tags"])
 
+    def test_provision_runtime_is_a_private_writable_volume(self):
+        for compose in (self.compose, self.build):
+            server = compose["services"]["easyshell-server"]
+            self.assertIs(server["read_only"], True)
+            self.assertIn(
+                "provision_runtime:/var/lib/easyshell/provision-runtime",
+                server["volumes"],
+            )
+            self.assertIn("provision_runtime", compose["volumes"])
+            self.assertEqual(
+                server["environment"]["EASYSHELL_PROVISION_RUNTIME_DIR"],
+                "/var/lib/easyshell/provision-runtime",
+            )
+        entrypoint = (ROOT / "scripts/server-entrypoint.sh").read_text()
+        self.assertIn("chmod 700 /var/lib/easyshell/provision-runtime", entrypoint)
+        # The parent lives on the read-only image layer and must not be chowned.
+        self.assertNotIn("chown -R 10001:10001 /var/lib/easyshell ", entrypoint)
+
     def test_lite_gate_and_dockerfile_inputs(self):
         steps = self.workflow["jobs"]["verify-code-worker"]["steps"]
         commands = "\n".join(s.get("run", "") for s in steps)

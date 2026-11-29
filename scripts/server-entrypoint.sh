@@ -25,13 +25,21 @@ if [ "$(id -u)" = "0" ]; then
   # Named volumes may have been created by an older root-run image; fix ownership before
   # dropping privileges. Only the application's own directories are touched.
   mkdir -p /var/lib/easyshell/chat-attachments /var/lib/easyshell/security-reports \
-    /opt/easyshell/agent-binaries
+    /var/lib/easyshell/provision-runtime /opt/easyshell/agent-binaries
   # A named volume is not refreshed by a new image. Copy the release artifacts from
   # the read-only image path so upgrades actually publish the new Agent binaries/manifest.
   if [ -d /opt/easyshell/agent-artifacts ]; then
     cp -a /opt/easyshell/agent-artifacts/. /opt/easyshell/agent-binaries/
   fi
-  chown -R 10001:10001 /var/lib/easyshell /opt/easyshell/agent-binaries
+  # The parent /var/lib/easyshell lives on the read-only image layer. Only the
+  # mounted writable children may be chowned; chown -R on the parent itself fails
+  # with EROFS and prevents the server from starting.
+  chown -R 10001:10001 \
+    /var/lib/easyshell/chat-attachments \
+    /var/lib/easyshell/security-reports \
+    /var/lib/easyshell/provision-runtime \
+    /opt/easyshell/agent-binaries
+  chmod 700 /var/lib/easyshell/provision-runtime
 
   # The Sandbox key is owned by 65532 and mode 400. Copy it to a server-private file so the
   # application user can read it after setpriv without widening the shared volume.

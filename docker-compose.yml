@@ -183,6 +183,9 @@ services:
       - chat_attachments:/var/lib/easyshell/chat-attachments
       - security_reports:/var/lib/easyshell/security-reports
       - agent_binaries:/opt/easyshell/agent-binaries
+      # Private SSH provisioning runtime. The entrypoint creates it 0700 and
+      # hands it to UID 10001; the server rootfs stays read-only.
+      - provision_runtime:/var/lib/easyshell/provision-runtime
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=256m
@@ -237,6 +240,7 @@ volumes:
   chat_attachments:
   security_reports:
   agent_binaries:
+  provision_runtime:
 
 networks:
   code_internal:
