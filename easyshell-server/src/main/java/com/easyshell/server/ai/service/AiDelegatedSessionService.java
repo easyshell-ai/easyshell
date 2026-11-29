@@ -191,8 +191,11 @@ public class AiDelegatedSessionService {
         });
         if (!async) finalized.join();
         var snapshot = async ? started : runs.snapshot(started.runId());
-        String status = async ? snapshot.status() : lifetime.isWaitingInput() ? "WAITING_INPUT"
-                : lifetime.isFailed() ? "FAILED" : lifetime.isCancelled() ? "CANCELLED" : "COMPLETED";
+        // The registry records the terminal status when finalized completes. Read
+        // that status for sync runs too: disposing the completed source may invoke
+        // the Flux onCancel hook afterwards and must not turn COMPLETED into
+        // CANCELLED. The async path already uses the same snapshot.
+        String status = snapshot.status();
         return new Result(child.sessionId(), snapshot.runId(), status, snapshot.content());
     }
 
