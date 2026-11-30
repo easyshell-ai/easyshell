@@ -2266,9 +2266,13 @@
       "ai_dag_enabled": "Enable DAG execution",
       "ai_dag_max_concurrent_steps": "Max concurrent DAG steps",
       "ai_dag_step_timeout_sec": "Default step timeout (seconds)",
-      "ai_dag_checkpoint_timeout_sec": "Checkpoint timeout (seconds)"
+      "ai_dag_checkpoint_timeout_sec": "Checkpoint timeout (seconds)",
+      "ai_plan_synthesis_enabled": "Run a final synthesis pass after planned steps complete. Disable to return raw step results."
     },
-    "systemTitle": "System & account"
+    "systemTitle": "System & account",
+    "label": {
+      "ai_plan_synthesis_enabled": "Synthesize final answer"
+    }
   },
   "risk": {
     "behavior": {
@@ -2563,7 +2567,8 @@
     "protocol": {
       "openaiCompatible": "OpenAI compatible",
       "geminiCompatible": "Gemini compatible"
-    }
+    },
+    "masterSwitchHint": "When AI is off, chat, embeddings, and connection tests are rejected. Turn it on before configuring or testing a model."
   },
   "scheduled": {
     "executionAccount": "Execution account",

@@ -2563,7 +2563,8 @@
     "protocol": {
       "openaiCompatible": "OpenAI 相容",
       "geminiCompatible": "雙子座相容性"
-    }
+    },
+    "masterSwitchHint": "AI 關閉時，對話、Embedding 和連線測試都會被拒絕。設定或測試模型前請先開啟。"
   },
   "scheduled": {
     "executionAccount": "執行賬戶",

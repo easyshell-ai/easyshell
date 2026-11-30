@@ -2266,9 +2266,13 @@
       "ai_dag_enabled": "启用 DAG 执行",
       "ai_dag_max_concurrent_steps": "DAG 最大并行步骤数",
       "ai_dag_step_timeout_sec": "单步骤默认超时（秒）",
-      "ai_dag_checkpoint_timeout_sec": "检查点等待超时（秒）"
+      "ai_dag_checkpoint_timeout_sec": "检查点等待超时（秒）",
+      "ai_plan_synthesis_enabled": "计划步骤完成后执行一次综合总结；关闭则直接返回各步骤结果。"
     },
-    "systemTitle": "系统与账号"
+    "systemTitle": "系统与账号",
+    "label": {
+      "ai_plan_synthesis_enabled": "生成最终综合回答"
+    }
   },
   "risk": {
     "behavior": {
@@ -2563,7 +2567,8 @@
     "protocol": {
       "openaiCompatible": "OpenAI 兼容",
       "geminiCompatible": "Gemini 兼容"
-    }
+    },
+    "masterSwitchHint": "AI 关闭时，对话、Embedding 和连接测试都会被拒绝。配置或测试模型前请先打开。"
   },
   "scheduled": {
     "executionAccount": "执行账号",

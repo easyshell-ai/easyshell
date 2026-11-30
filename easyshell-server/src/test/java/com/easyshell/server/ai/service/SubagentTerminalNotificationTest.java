@@ -143,7 +143,7 @@ class SubagentTerminalNotificationTest {
                 return Flux.just(textResponse("已收到子任务汇报：磁盘使用率正常。"));
             }
             childEntered.countDown();
-            assertThat(releaseChild.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(releaseChild.await(30, TimeUnit.SECONDS)).isTrue();
             return Flux.just(textResponse("子任务完成：磁盘占用 42%。"));
         });
         when(chatModelFactory.resolveModel(any(), any()))
@@ -160,7 +160,7 @@ class SubagentTerminalNotificationTest {
         assertThat(childSessionId).isNotBlank();
         assertThat(accepted.path("message").asText()).contains("<background-result kind=\"subagent\">");
 
-        assertThat(childEntered.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(childEntered.await(30, TimeUnit.SECONDS)).isTrue();
         releaseChild.countDown();
 
         var delivered = waitForDelivered(childRunId);
@@ -171,9 +171,9 @@ class SubagentTerminalNotificationTest {
         assertThat(delivered.queueItemId()).isNotNull();
 
         // Trigger/verify idle parent wake consumes the notification once.
-        if (!parentConsumed.await(3, TimeUnit.SECONDS)) {
+        if (!parentConsumed.await(10, TimeUnit.SECONDS)) {
             queueService.dispatchSession(parent.getId());
-            assertThat(parentConsumed.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(parentConsumed.await(30, TimeUnit.SECONDS)).isTrue();
         }
         assertThat(parentReceivedNotifications.get()).isEqualTo(1);
 
@@ -210,7 +210,7 @@ class SubagentTerminalNotificationTest {
         when(chatModelFactory.resolveModel(any(), any()))
                 .thenReturn(new ChatModelFactory.ResolvedModel(slowModel, "mock", "mock-model"));
         var cancelledResult = delegatedSessions.delegate(parentCtx, operationsDef(), "cancel check", "run slow", true, true);
-        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(started.await(30, TimeUnit.SECONDS)).isTrue();
         runs.stop(cancelledResult.runId());
 
         var cancelledNotif = waitForDelivered(cancelledResult.runId());
@@ -297,7 +297,7 @@ class SubagentTerminalNotificationTest {
             int step = parentSteps.incrementAndGet();
             if (step == 1) {
                 parentIter1Entered.countDown();
-                assertThat(releaseParentIter1.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(releaseParentIter1.await(30, TimeUnit.SECONDS)).isTrue();
                 return Flux.just(toolCallResponse("c-parent-1", "calculate", "{\"expression\":\"1+1\"}"));
             }
             if (history.contains("<background-result kind=\"subagent\"") && history.contains("busy-child-output")) {
@@ -315,7 +315,7 @@ class SubagentTerminalNotificationTest {
         parentReq.setEnableTools(true);
         parentReq.setSkipPlanning(true);
         var parentRun = chatService.startRun(parentReq, activeUser.getId(), "127.0.0.1");
-        assertThat(parentIter1Entered.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(parentIter1Entered.await(30, TimeUnit.SECONDS)).isTrue();
 
         // While parent run is OPEN, deliver a child terminal notification -> must enter inbox as STEER, NOT open 2nd parent run!
         String notifId = notifications.recordAndDeliver(

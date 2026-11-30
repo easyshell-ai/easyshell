@@ -94,7 +94,7 @@ describe('sectioned system settings', () => {
     setup([config('ai.example.temperature', '0.5'), ...(model === 'excluded' ? [config('ai.example.model', 'REASONING-1')] : []), config('task.default.timeout', '600')],
       [definition('ai.example.temperature', { type: 'number', applicability: { modelKey: 'ai.example.model', excludedModels: [], excludedModelPrefixes: ['reasoning-'], whenExcluded: 'OMITTED' } }), definition('task.default.timeout', { supportStatus: 'UNSUPPORTED', type: 'integer' })]);
     expect((await screen.findByRole('spinbutton', { name: 'example · temperature' }) as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByRole('spinbutton', { name: 'default · timeout' }) as HTMLInputElement).disabled).toBe(true);
+    expect(screen.queryByRole('spinbutton', { name: 'default · timeout' })).toBeNull();
   });
 
   it('disables editing when the catalog fails and recovers through retry', async () => {

@@ -4,7 +4,7 @@ All notable changes to EasyShell are documented here. Versions follow
 `MAJOR.MINOR.PATCH`; the running version is shown in the bottom-left corner of the
 web UI and is served by `GET /api/v1/system/version`.
 
-## [2.0.1] - 2026-11-30
+## [2.0.2] - 2026-11-30
 
 ### Script market
 
@@ -30,10 +30,25 @@ web UI and is served by `GET /api/v1/system/version`.
 - Replaced the workflow list screenshot in the README and feature page with a
   workflow editor detail showing a versioned release DAG.
 
+### AI settings and approvals
+
+- The AI master switch is now visible on the normal **AI providers** page.
+  Chat, embeddings and connection tests report a clear disabled state until it is
+  enabled.
+- Advanced settings no longer duplicate the embedding provider/model already
+  selected under AI providers. Legacy embedding keys remain backend fallbacks.
+- Diagnostics and retired entries are hidden from settings and search. The
+  context-budget editor now exposes only the tool-result character cap; planning
+  keeps the operator-facing controls instead of runtime internals.
+- The approval **Confirm Execute** button uses a readable foreground in both
+  themes, and unknown confirmation status tags are suppressed.
+
 ### Interface polish
 
 - Script library is a single clean table again: no template tab, no template
   badges, no internal creator ID column.
+- The README AI-chat screenshot now shows real tool calls, a delegated subagent,
+  session todos, a human approval card and the project-notes panel.
 - Sidebar selection uses a short same-group slide and a cross-group crossfade,
   with a small hover background instead of a long-distance highlight.
 - Workflow canvas handles now receive an explicit node ID when rendering
@@ -41,7 +56,7 @@ web UI and is served by `GET /api/v1/system/version`.
 
 ### Release
 
-- Product and Agent version are now `2.0.1`.
+- Product and Agent version are now `2.0.2`.
 - No database schema migration is required from `2.0.0`; the release is an image
   and frontend update.
 - The Script Market reads `https://easyshell.ai` by default and can be pointed at

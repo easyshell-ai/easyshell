@@ -2563,7 +2563,8 @@
     "protocol": {
       "openaiCompatible": "Совместимость OpenAI",
       "geminiCompatible": "Совместимые Близнецы"
-    }
+    },
+    "masterSwitchHint": "Если AI выключен, чат, embeddings и проверки подключения отклоняются. Включите AI перед настройкой или проверкой модели."
   },
   "scheduled": {
     "executionAccount": "Исполнительный счет",

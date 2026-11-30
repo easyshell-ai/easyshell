@@ -2563,7 +2563,8 @@
     "protocol": {
       "openaiCompatible": "OpenAI 호환",
       "geminiCompatible": "Gemini 호환"
-    }
+    },
+    "masterSwitchHint": "AI가 꺼져 있으면 채팅, 임베딩, 연결 테스트가 거부됩니다. 모델을 구성하거나 테스트하기 전에 AI를 켜세요."
   },
   "scheduled": {
     "executionAccount": "계정 실행",

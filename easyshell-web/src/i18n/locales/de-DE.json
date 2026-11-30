@@ -2563,7 +2563,8 @@
     "protocol": {
       "openaiCompatible": "OpenAI kompatibel",
       "geminiCompatible": "Zwillinge kompatibel"
-    }
+    },
+    "masterSwitchHint": "Wenn AI ausgeschaltet ist, werden Chat, Embeddings und Verbindungstests abgelehnt. Schalte AI vor dem Konfigurieren oder Testen eines Modells ein."
   },
   "scheduled": {
     "executionAccount": "Ausführungskonto",

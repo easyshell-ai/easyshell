@@ -4,6 +4,7 @@ import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { riskLevelMap } from '../../../utils/status';
 import { getTaskDetail } from '../../../api/task';
 import { useTranslation } from 'react-i18next';
+import { useTheme } from '../../../contexts/themeContext';
 import { Button, Spin, Tag, Tooltip, theme } from 'antd';
 import {
   CheckCircleOutlined,
@@ -509,12 +510,17 @@ export const ApprovalCard: React.FC<{
 }> = ({ approval, onApprove, onReject, loading }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
+  const { isDark } = useTheme();
   if (approval.status !== 'pending') {
     return <ApprovalInlineRow approval={approval} />;
   }
   // Confirmation state comes from the page-level chat snapshot poll; a card must not
   // start its own getTaskDetail loop (N cards would mean N polling streams).
   const confirmable = approval.canConfirm === true;
+  const confirmationStatus = approval.confirmationStatus?.toLowerCase();
+  const showConfirmationStatus = !!confirmationStatus
+    && ['pending', 'approved', 'rejected', 'expired', 'cancelled'].includes(confirmationStatus)
+    && confirmationStatus !== approval.status;
   const risk = (approval.riskLevel || '').toUpperCase();
   const riskMeta = risk ? riskLevelMap[risk] : undefined;
   return (
@@ -541,7 +547,7 @@ export const ApprovalCard: React.FC<{
         <span>
           {t('components.approval.taskId')} <code style={{ background: token.colorFillTertiary, color: token.colorText, padding: '1px 4px', borderRadius: 2 }}>{approval.taskId}</code>
         </span>
-        {approval.confirmationStatus && approval.confirmationStatus.toLowerCase() !== approval.status && (
+        {showConfirmationStatus && (
           <Tag style={{ margin: 0 }}>{approval.confirmationStatus}</Tag>
         )}
         {approval.dispatchedTaskId && (
@@ -574,7 +580,9 @@ export const ApprovalCard: React.FC<{
           loading={loading}
           disabled={!confirmable}
           title={!confirmable ? t('task.confirmation.unavailable') : undefined}
-          style={{ background: token.colorSuccess, borderColor: token.colorSuccess }}
+          style={isDark
+            ? { background: token.colorSuccessBg, borderColor: token.colorSuccessBorder, color: token.colorSuccessText }
+            : { background: token.colorSuccess, borderColor: token.colorSuccess, color: token.colorTextLightSolid }}
         >
           {t('components.approval.confirmExecute')}
         </Button>

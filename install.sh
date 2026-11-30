@@ -6,7 +6,7 @@
 set -Eeuo pipefail
 umask 077
 
-DEFAULT_VERSION="2.0.1"
+DEFAULT_VERSION="2.0.2"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || pwd)"
 ACTION="auto"
 REQUESTED_ACTION="auto"
@@ -43,7 +43,7 @@ Usage:
   install.sh [install|update|status|uninstall] [options]
 
 Options:
-  --version <2.0.1>          Fixed product image version (default: 2.0.1)
+  --version <2.0.2>          Fixed product image version (default: 2.0.2)
   --dir <path>               Installation directory for a release bundle
   --dry-run                  Read-only preflight and plan; no files/containers/volumes
   --install-docker           Allow Docker Engine/Compose installation (apt/dnf)
@@ -72,7 +72,7 @@ parse_args() {
     esac
   done
   [[ "$PRODUCT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9_.-]+)?$ ]] \
-    || die "版本号必须是固定语义版本，例如 2.0.1。" "A fixed semantic version is required, e.g. 2.0.1."
+    || die "版本号必须是固定语义版本，例如 2.0.2。" "A fixed semantic version is required, e.g. 2.0.2."
 }
 
 say_plan() {
@@ -245,7 +245,7 @@ lines=p.read_text().splitlines()
 out=[]
 for line in lines:
     if line.startswith(('EASHELL_SERVER_IMAGE=','EASHELL_WEB_IMAGE=','EASHELL_CODE_SANDBOX_IMAGE=')):
-        out.append('# upgraded-to-2.0.1: '+line)
+        out.append('# upgraded-to-2.0.2: '+line)
     elif line.startswith('EASHELL_VERSION='):
         out.append('EASHELL_VERSION='+v)
     else:
@@ -541,12 +541,12 @@ update_112() {
   [[ "$old" == 1.1.2* || "${EASHELL_OLD_VERSION:-}" == 1.1.2* ]] \
     || die "只支持明确的 1.1.2 基线，检测到 $old。" "Only the explicit 1.1.2 baseline is supported; detected $old."
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
-  backup_dir="$ROOT/backups/easyshell-2.0.1-upgrade-$stamp"
+  backup_dir="$ROOT/backups/easyshell-2.0.2-upgrade-$stamp"
   mkdir -p "$backup_dir"
   chmod 700 "$backup_dir"
   BACKUP_DIR="$backup_dir"
   COMPOSE_FILES=(-f "$ROOT/docker-compose.yml")
-  say "==> 拉取 2.0.1 镜像（维护前；升级使用 1.1.2 baseline + final 迁移链）" "==> pulling 2.0.1 images before maintenance (1.1.2 baseline + final migration chain)"
+  say "==> 拉取 2.0.2 镜像（维护前；升级使用 1.1.2 baseline + final 迁移链）" "==> pulling 2.0.2 images before maintenance (1.1.2 baseline + final migration chain)"
   export EASHELL_VERSION="$PRODUCT_VERSION"
   export EASHELL_SERVER_IMAGE="laolupaojiao/easyshell-server:$PRODUCT_VERSION"
   export EASHELL_WEB_IMAGE="laolupaojiao/easyshell-web:$PRODUCT_VERSION"
@@ -580,7 +580,7 @@ lines=p.read_text().splitlines()
 out=[]
 for line in lines:
     if line.startswith(('EASHELL_SERVER_IMAGE=','EASHELL_WEB_IMAGE=','EASHELL_CODE_SANDBOX_IMAGE=')):
-        out.append('# upgraded-to-2.0.1: '+line)
+        out.append('# upgraded-to-2.0.2: '+line)
     elif line.startswith('EASHELL_VERSION='):
         out.append('EASHELL_VERSION='+v)
     else:
@@ -608,7 +608,7 @@ PY
   fi
   mysql_check_tables easyshell-mysql "$DB_NAME" \
     || rollback_112 "$BACKUP_DIR" "$DB_NAME"
-  say "==> 启动 2.0.1 应用" "==> starting the 2.0.1 application"
+  say "==> 启动 2.0.2 应用" "==> starting the 2.0.2 application"
   compose up -d --no-build || rollback_112 "$BACKUP_DIR" "$DB_NAME"
   if ! wait_all; then
     say "==> 新应用健康检查失败。" "==> new application health check failed."
@@ -616,8 +616,8 @@ PY
   fi
   trap - EXIT
   printf 'rollback_backup=%s\nold_mysql_volume=mysql_data\nold_containers=removed; recreate from the backed-up docker-compose.yml and dotenv\nmanual_rollback=restore database.sql, secrets.tar, dotenv and docker-compose.yml from this directory; then docker compose up -d --pull never\n' "$backup_dir" > "$backup_dir/ROLLBACK.txt"
-  say "==> 1.1.2 → 2.0.1 升级完成；旧数据卷/镜像/备份保留，旧容器已移除，回滚信息：$backup_dir/ROLLBACK.txt" \
-      "==> 1.1.2 → 2.0.1 upgrade complete; old data volumes/images/backup retained, old containers removed; rollback: $backup_dir/ROLLBACK.txt"
+  say "==> 1.1.2 → 2.0.2 升级完成；旧数据卷/镜像/备份保留，旧容器已移除，回滚信息：$backup_dir/ROLLBACK.txt" \
+      "==> 1.1.2 → 2.0.2 upgrade complete; old data volumes/images/backup retained, old containers removed; rollback: $backup_dir/ROLLBACK.txt"
   print_ready
 }
 

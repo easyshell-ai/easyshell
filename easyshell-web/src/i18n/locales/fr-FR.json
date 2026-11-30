@@ -2563,7 +2563,8 @@
     "protocol": {
       "openaiCompatible": "Compatible OpenAI",
       "geminiCompatible": "Compatible avec les geminis"
-    }
+    },
+    "masterSwitchHint": "Lorsque l’IA est désactivée, le chat, les embeddings et les tests de connexion sont refusés. Activez-la avant de configurer ou tester un modèle."
   },
   "scheduled": {
     "executionAccount": "Compte d'exécution",

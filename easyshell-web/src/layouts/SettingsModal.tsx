@@ -116,6 +116,7 @@ export default function SettingsModal({ open, onClose }: {
     if (!term) return [];
     const categoryLabel = (owner?: string) => categories.find(item => item.key === pageForOwner(owner))?.label ?? '';
     return catalog.filter(definition => {
+      if (definition.supportStatus !== 'SUPPORTED' || definition.visibility === 'diagnostic') return false;
       const label = definition.labelKey ? t(definition.labelKey) : '';
       const description = definition.descriptionKey ? t(definition.descriptionKey) : '';
       const haystack = [definition.key, definition.ownerPage, definition.section, definition.labelKey,

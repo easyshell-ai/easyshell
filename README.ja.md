@@ -21,7 +21,7 @@
 EasyShell は、複数の Linux サーバーを管理する運用・DevOps チーム向けのワークスペースです。AI チャットで調査を始め、ホストの状態、点検レポート、再利用できるスクリプトをもとに次の対応を決めます。タスク結果と承認履歴は後から確認でき、引き継ぎにも使えます。
 
 <p align="center">
-  <img src="docs/images/ai-chat.png" alt="Web サービスの 5xx エラー急増を調べる EasyShell の AI チャット" width="100%" />
+  <img src="docs/images/ai-chat.png" alt="ツール呼び出し、サブエージェント、タスク、承認、プロジェクトノートを使って db-prod-01 のディスク増加を調べる EasyShell の AI チャット" width="100%" />
 </p>
 
 ---

@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License" /></a>
-  <a href="https://github.com/easyshell-ai/easyshell/releases/tag/v2.0.1"><img src="https://img.shields.io/badge/release-v2.0.1-2ea44f.svg" alt="Release v2.0.1" /></a>
+  <a href="https://github.com/easyshell-ai/easyshell/releases/tag/v2.0.2"><img src="https://img.shields.io/badge/release-v2.0.2-2ea44f.svg" alt="Release v2.0.2" /></a>
   <a href="https://docs.easyshell.ai"><img src="https://img.shields.io/badge/docs-docs.easyshell.ai-green.svg" alt="Documentation" /></a>
   <a href="https://discord.gg/akQqRgNB6t"><img src="https://img.shields.io/badge/Discord-Join%20Us-7289da?logo=discord&logoColor=white" alt="Discord" /></a>
 </p>
@@ -29,10 +29,10 @@
 EasyShell is for operators and DevOps teams managing multiple Linux servers. Start in AI chat and use host status, inspection reports, and reusable scripts to inform the next step. Task results and approval records stay in the workspace for follow-up and handoff.
 
 <p align="center">
-  <img src="docs/images/ai-chat.png" alt="EasyShell AI Chat investigating a spike in web server errors" width="100%" />
+  <img src="docs/images/ai-chat.png" alt="EasyShell AI chat using tools, a delegated subagent, session tasks, a human approval gate, and project notes to investigate disk growth on db-prod-01" width="100%" />
 </p>
 
-<p align="center"><sub>AI Chat in a synthetic demo environment: investigating a spike in web server errors.</sub></p>
+<p align="center"><sub>AI Chat in a synthetic demo environment: tool calls, a delegated subagent, session tasks, a human approval gate, and project notes for a disk-growth investigation.</sub></p>
 
 ## Why EasyShell?
 

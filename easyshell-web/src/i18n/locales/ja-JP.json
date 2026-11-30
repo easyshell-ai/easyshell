@@ -2563,7 +2563,8 @@
     "protocol": {
       "openaiCompatible": "OpenAI対応",
       "geminiCompatible": "Gemini 互換"
-    }
+    },
+    "masterSwitchHint": "AI がオフの場合、チャット、Embedding、接続テストは拒否されます。モデルを設定・テストする前に有効にしてください。"
   },
   "scheduled": {
     "executionAccount": "実行アカウント",

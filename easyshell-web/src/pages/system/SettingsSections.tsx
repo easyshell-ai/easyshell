@@ -50,14 +50,10 @@ export default function SettingsSections({ configs, catalog, drafts, writable, s
 
   const active = configs.filter(config => {
     const definition = catalog.find(item => item.key === config.configKey);
-    return definition && definition.supportStatus === 'SUPPORTED' && definition.visibility !== 'diagnostic' && !definition.secret;
-  });
-  const diagnostics = configs.filter(config => {
-    const definition = catalog.find(item => item.key === config.configKey);
-    return definition && (definition.supportStatus !== 'SUPPORTED' || definition.visibility === 'diagnostic' || definition.secret);
+    return definition && definition.supportStatus === 'SUPPORTED' && definition.visibility !== 'diagnostic';
   });
 
-  const renderRow = (config: SystemConfigVO, diagnostic = false) => {
+  const renderRow = (config: SystemConfigVO) => {
     const key = config.configKey;
     const definition = catalog.find(item => item.key === key);
     const editable = writable(key);
@@ -74,7 +70,7 @@ export default function SettingsSections({ configs, catalog, drafts, writable, s
     const timing = definition?.applicationTiming;
     const usingDefault = config.id === 0 && !Object.hasOwn(drafts, key);
     const dirty = Object.hasOwn(drafts, key) && value !== config.configValue;
-    return <div className={`settings-row${diagnostic ? ' settings-row-diagnostic' : ''}`} key={key} data-setting-key={key}>
+    return <div className="settings-row" key={key} data-setting-key={key}>
       <div className="settings-row-description">
         <Typography.Text strong>{label}</Typography.Text>
         <HelpTip
@@ -101,7 +97,7 @@ export default function SettingsSections({ configs, catalog, drafts, writable, s
                   : <Input {...controlProps} value={value} onChange={event => onChange(key, event.target.value)} />}
             {dirty && <div className="settings-row-actions">
               <Button size="small" onClick={() => onChange(key, config.configValue)}>{t('common.reset')}</Button>
-              <Button type="primary" size="small" loading={savingKey === key} disabled={disabled || diagnostic}
+              <Button type="primary" size="small" loading={savingKey === key} disabled={disabled}
                 onClick={() => onSave(config)} aria-label={`${text('save')} ${label}`}>{text('save')}</Button>
             </div>}
           </>}
@@ -119,11 +115,6 @@ export default function SettingsSections({ configs, catalog, drafts, writable, s
         {rows.map(config => renderRow(config))}
       </section>;
     })}
-    {!active.length && !diagnostics.length && <Empty description={text('empty')} />}
-    {!!diagnostics.length && <section className="settings-section-block" key="diagnostics">
-      <h3 className="settings-section-title">{text('diagnostics')}</h3>
-      <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>{text('diagnosticsHint')}</Typography.Paragraph>
-      {diagnostics.map(config => renderRow(config, true))}
-    </section>}
+    {!active.length && <Empty description={text('empty')} />}
   </div>;
 }

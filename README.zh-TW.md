@@ -21,7 +21,7 @@
 EasyShell 適合管理多台 Linux 伺服器的維運與 DevOps 團隊。從 AI 對話開始排查，結合主機狀態、巡檢報告和可重複使用的腳本判斷下一步。任務結果和核准紀錄保留在工作台，方便後續追蹤與交接。
 
 <p align="center">
-  <img src="docs/images/ai-chat.png" alt="EasyShell AI 對話：排查 Web 服務的 5xx 錯誤突增" width="100%" />
+  <img src="docs/images/ai-chat.png" alt="EasyShell AI 對話調查 db-prod-01 磁碟成長：工具呼叫、子 Agent、任務清單、人工核准與專案筆記" width="100%" />
 </p>
 
 ---

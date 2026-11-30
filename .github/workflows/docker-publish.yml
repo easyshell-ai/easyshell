@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Fixed product image version (e.g. 2.0.1)"
+        description: "Fixed product image version (e.g. 2.0.2)"
         required: false
-        default: "2.0.1"
+        default: "2.0.2"
       build_only:
         description: "Build candidate images only; skip the test gates (never for a release tag)"
         required: false

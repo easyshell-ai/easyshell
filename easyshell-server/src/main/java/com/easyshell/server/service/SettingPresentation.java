@@ -122,7 +122,21 @@ public final class SettingPresentation {
     public static String visibility(String key, String supportStatus) {
         if (!"SUPPORTED".equals(supportStatus)) return VISIBILITY_DIAGNOSTIC;
         if (key.equals("ai.github-copilot.oauth-token")) return VISIBILITY_DIAGNOSTIC;
-        if (key.startsWith("ai.memory.embedding-")) return VISIBILITY_ADVANCED;
+        // Canonical embedding defaults live on AI providers. The legacy keys remain
+        // backend fallbacks for old installations and are not normal editors.
+        if (key.startsWith("ai.memory.embedding-")) return VISIBILITY_DIAGNOSTIC;
+        // Technical budgeting details stay backend-supported; the normal editor exposes
+        // only the operator-facing tool-result cap.
+        if (key.equals("ai.context.chars-per-token")
+                || key.equals("ai.context.response-reserve-ratio")) return VISIBILITY_DIAGNOSTIC;
+        // Keep the planning editor to controls with a clear operator decision. Runtime
+        // persistence, DAG, adaptive and review internals use their defaults.
+        if (key.startsWith("ai.review.")
+                || key.startsWith("ai.iteration.persistence.")
+                || key.startsWith("ai.dag.")
+                || key.startsWith("ai.agent.")
+                || key.startsWith("ai.adaptive.")
+                || key.equals("ai.planning.min-message-length")) return VISIBILITY_DIAGNOSTIC;
         if (ADVANCED_PREFIXES.stream().anyMatch(key::startsWith)) return VISIBILITY_ADVANCED;
         if (key.startsWith("ai.")) {
             for (String provider : SettingCatalog.PROVIDERS) {
