@@ -65,7 +65,11 @@ public class SetupService {
         if (hasExternalUrl) {
             SystemConfig config = configs.findByConfigKey("server.external-url").orElseGet(SystemConfig::new);
             config.setConfigKey("server.external-url");
-            config.setConfigValue(externalUrl.trim().replaceAll("/+$", ""));
+            String normalizedExternalUrl = externalUrl.trim();
+            while (normalizedExternalUrl.endsWith("/")) {
+                normalizedExternalUrl = normalizedExternalUrl.substring(0, normalizedExternalUrl.length() - 1);
+            }
+            config.setConfigValue(normalizedExternalUrl);
             config.setConfigGroup("server");
             config.setDescription("Public URL used by agents and installation links");
             configs.save(config);

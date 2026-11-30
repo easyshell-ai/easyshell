@@ -336,7 +336,7 @@ func (h *Handler) handleUploadStart(data []byte, reqID string, send func(interfa
 		return
 	}
 
-	tempFile, err := os.CreateTemp(filepath.Dir(absPath), ".easyshell_upload_"+reqID+"_*")
+	tempFile, err := os.CreateTemp(filepath.Dir(absPath), ".easyshell_upload_*")
 	if err != nil {
 		h.sendError(reqID, "failed to create temp file: "+err.Error(), send)
 		return

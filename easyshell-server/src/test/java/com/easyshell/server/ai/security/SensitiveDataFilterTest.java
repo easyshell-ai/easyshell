@@ -121,6 +121,16 @@ class SensitiveDataFilterTest {
     }
 
     @Test
+    void incompletePrivateKeyHeadersAreMaskedWithinTheTimeBudget() {
+        assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            String hostile = "-----BEGIN PRIVATE KEY-----\n".repeat(50_000);
+            String filtered = filter.filter(hostile);
+            assertThat(filtered).hasSizeLessThan(200);
+            assertThat(filtered).contains("***");
+        });
+    }
+
+    @Test
     void hostileDepthAndLongUnterminatedStringsAreBounded() {
         assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
             String nested = "Result:{\"token\":" + "[".repeat(100_000) + "hidden";

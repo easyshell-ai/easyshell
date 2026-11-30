@@ -22,14 +22,14 @@ public class SensitiveDataFilter {
             .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
 
     private static final Pattern SENSITIVE_FIELD = Pattern.compile(
-            "(?i).*(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential).*" );
+            "(?i)(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)" );
 
     private static final int MAX_JSON_FIELD_LENGTH = 4096;
     private static final int MAX_JSON_VALUE_DEPTH = 256;
 
     /** Structured field names carry context that is lost when values are filtered alone. */
     public boolean isSensitiveField(String name) {
-        return name != null && SENSITIVE_FIELD.matcher(name).matches();
+        return name != null && SENSITIVE_FIELD.matcher(name).find();
     }
 
     public Object filterField(String name, Object value) {
@@ -50,10 +50,6 @@ public class SensitiveDataFilter {
 
             // AWS access keys: AKIA...
             Pattern.compile("(AKIA[A-Z0-9]{16})", Pattern.MULTILINE),
-
-            // Private keys (PEM blocks)
-            Pattern.compile("-----BEGIN[^\\n]*PRIVATE\\s+KEY[^\\n]*-----[\\s\\S]*?-----END[^\\n]*PRIVATE\\s+KEY[^\\n]*-----",
-                    Pattern.MULTILINE),
 
             // MySQL/PostgreSQL connection strings with password
             Pattern.compile(
@@ -93,7 +89,7 @@ public class SensitiveDataFilter {
                 return MASK;
             }
         }
-        String filtered = maskQuotedJsonFields(text);
+        String filtered = maskPrivateKeyBlocks(maskQuotedJsonFields(text));
         int replacements = 0;
 
         for (Pattern pattern : PATTERNS) {
@@ -228,6 +224,57 @@ public class SensitiveDataFilter {
         return value;
     }
 
+
+    /**
+     * Mask PEM private-key blocks with a linear scan. The previous regex used an
+     * unbounded lazy body and could backtrack polynomially on hostile AI text.
+     */
+    private String maskPrivateKeyBlocks(String text) {
+        StringBuilder result = new StringBuilder(text.length());
+        int cursor = 0;
+        while (cursor < text.length()) {
+            int begin = text.indexOf("-----BEGIN", cursor);
+            if (begin < 0) {
+                result.append(text, cursor, text.length());
+                break;
+            }
+            int beginLineEnd = text.indexOf('\n', begin);
+            if (beginLineEnd < 0) {
+                result.append(text, cursor, text.length());
+                break;
+            }
+            String beginLine = text.substring(begin, beginLineEnd);
+            if (!beginLine.contains("PRIVATE") || !beginLine.contains("KEY")) {
+                result.append(text, cursor, beginLineEnd + 1);
+                cursor = beginLineEnd + 1;
+                continue;
+            }
+            int end = text.indexOf("-----END", beginLineEnd + 1);
+            if (end < 0) {
+                // An incomplete private-key block must not leave key material visible.
+                result.append(text, cursor, begin);
+                result.append("-----BEGIN PRIVATE KEY-----\n").append(MASK)
+                        .append("\n-----END PRIVATE KEY-----");
+                return result.toString();
+            }
+            int endLineEnd = text.indexOf('\n', end);
+            if (endLineEnd < 0) {
+                endLineEnd = text.length();
+            }
+            String endLine = text.substring(end, endLineEnd);
+            if (!endLine.contains("PRIVATE") || !endLine.contains("KEY")) {
+                result.append(text, cursor, beginLineEnd + 1);
+                cursor = beginLineEnd + 1;
+                continue;
+            }
+            result.append(text, cursor, begin);
+            result.append("-----BEGIN PRIVATE KEY-----\n").append(MASK)
+                    .append("\n-----END PRIVATE KEY-----");
+            cursor = endLineEnd;
+        }
+        return result.toString();
+    }
+
     private String applyPattern(String text, Pattern pattern) {
         var matcher = pattern.matcher(text);
         StringBuilder sb = new StringBuilder();
@@ -235,10 +282,7 @@ public class SensitiveDataFilter {
         while (matcher.find()) {
             String replacement;
 
-            if (pattern.pattern().contains("BEGIN") && pattern.pattern().contains("PRIVATE")) {
-                // Private key block → replace entire match
-                replacement = "-----BEGIN PRIVATE KEY-----\n" + MASK + "\n-----END PRIVATE KEY-----";
-            } else if (pattern.pattern().contains("Bearer")) {
+            if (pattern.pattern().contains("Bearer")) {
                 // Bearer token → keep prefix
                 replacement = matcher.group(1) + " " + MASK;
             } else if (pattern.pattern().contains("mysql|postgresql") || pattern.pattern().contains("jdbc")) {
