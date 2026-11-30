@@ -36,7 +36,7 @@
 AI 腳本工作台是一個雙面板編輯器，您可以用自然語言描述需求，AI 會針對您選擇的作業系統生成（或修改）Shell 腳本。即時串流顯示腳本撰寫過程，內建的差異檢視器會標示出變動之處，摘要分頁則會以您的語言解釋修改內容。
 
 <p align="center">
-  <img src="docs/images/AI%20Script%20helper.png" alt="AI 腳本助手 —— 即時程式碼生成與差異審核" width="90%" />
+  <img src="docs/images/script-library.png" alt="AI 腳本助手 —— 即時程式碼生成與差異審核" width="90%" />
 </p>
 
 **運作方式：**
@@ -52,7 +52,7 @@ AI 腳本工作台是一個雙面板編輯器，您可以用自然語言描述�
 AI 對話介面讓您能下達高層級的運維目標。AI 會將目標分解為多步驟執行計畫（探索 → 分析 → 報告），將腳本分發至目標主機，收集結果，並在單次對話中提供包含風險評估與行動建議的結構化分析。
 
 <p align="center">
-  <img src="docs/images/AI%20task%20orchestration.png" alt="AI 任務編排 —— 多步驟執行計畫與分析" width="90%" />
+  <img src="docs/images/ai-chat.png" alt="AI 任務編排 —— 多步驟執行計畫與分析" width="90%" />
 </p>
 
 **運作方式：**
@@ -68,7 +68,7 @@ AI 對話介面讓您能下達高層級的運維目標。AI 會將目標分解�
 透過 Cron 運算式排程巡檢任務，並從內建腳本庫中選擇腳本。EasyShell 按排程將腳本分發至 Agent，收集輸出結果（磁碟、記憶體、服務、日誌），發送至 AI 模型進行智慧分析，**由 AI 判斷是否需要告警** —— 只在真正需要關注時才推送通知。
 
 <p align="center">
-  <img src="docs/images/schedule_task.png" alt="AI 定時巡檢 —— 基於 Cron 的定時任務，AI 智慧分析輸出並自主決策告警" width="90%" />
+  <img src="docs/images/ai-inspection.png" alt="AI 定時巡檢 —— 基於 Cron 的定時任務，AI 智慧分析輸出並自主決策告警" width="90%" />
 </p>
 
 **運作方式：**
@@ -97,7 +97,7 @@ AI 對話介面讓您能下達高層級的運維目標。AI 會將目標分解�
 生產等級的網頁終端機，支援多標籤頁工作階段、整合式檔案管理員（上傳、下載、建立、刪除、瀏覽）、終端機緩衝區全文搜尋，並透過 WebSocket 維持穩定連線。讓您能併排管理檔案與執行指令。
 
 <p align="center">
-  <img src="docs/images/Fully%20functional%20web%20SSH.png" alt="Web SSH —— 整合檔案管理與多標籤頁的終端機" width="90%" />
+  <img src="docs/images/terminal-workspace.png" alt="Web SSH —— 整合檔案管理與多標籤頁的終端機" width="90%" />
 </p>
 
 ### 5. 主機管理與監控
@@ -117,7 +117,7 @@ AI 對話介面讓您能下達高層級的運維目標。AI 會將目標分解�
 當您下發腳本時，EasyShell 會從每個 Agent 即時串流輸出內容。彩色日誌、時間戳記和依主機篩選功能，讓您能立即發現問題 —— 無需再等待批次任務完成。
 
 <p align="center">
-  <img src="docs/images/realtime-logs.png" alt="即時日誌 —— 多主機即時串流輸出" width="90%" />
+  <img src="docs/images/task-center.png" alt="即時日誌 —— 多主機即時串流輸出" width="90%" />
 </p>
 
 ### 7. 安全與風控
@@ -127,7 +127,7 @@ AI 對話介面讓您能下達高層級的運維目標。AI 會將目標分解�
 設定哪些操作在執行前需要審批。所有操作都會被記錄以符合合規要求。基於角色的存取控制限制「誰可以做什麼」，敏感命令可以被標記或完全禁止。
 
 <p align="center">
-  <img src="docs/images/security-controls.png" alt="安全控制 —— 審批流程與稽核日誌" width="90%" />
+  <img src="docs/images/security.png" alt="安全控制 —— 審批流程與稽核日誌" width="90%" />
 </p>
 
 ### 8. MCP 伺服器與 AI 技能
