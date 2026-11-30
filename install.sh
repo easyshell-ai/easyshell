@@ -668,7 +668,7 @@ remote_bundle() {
   base="${EASHELL_RELEASE_URL:-https://github.com/easyshell-ai/easyshell/releases/download/v$PRODUCT_VERSION}"
   dir="${TARGET_DIR:-$HOME/easyshell}"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/easyshell-bundle.XXXXXX")
-  trap 'rm -rf "$tmp"' EXIT
+  trap 'rm -rf "${tmp:-}"' EXIT
   if ((BUILD)); then die "release bundle 不支持 --build。" "Release bundles do not support --build."; fi
   say "==> 下载 EasyShell $PRODUCT_VERSION 部署包" "==> downloading EasyShell $PRODUCT_VERSION bundle"
   curl -fsSL "$base/easyshell-deploy.tar.gz" -o "$tmp/easyshell-deploy.tar.gz" \
