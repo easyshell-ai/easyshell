@@ -1,5 +1,4 @@
 <p align="center">
-  <img src="docs/images/logo.png" alt="EasyShell Logo" width="200" />
 </p>
 
 # EasyShell
@@ -36,7 +35,6 @@
 AI 脚本工作台是一个双栏编辑器，你只需用自然语言描述需求，AI 即可针对目标操作系统生成（或修改）Shell 脚本。支持实时流式输出，内置差异比对视图（Diff View）精准定位改动，并提供中文摘要解释修改内容。
 
 <p align="center">
-  <img src="docs/images/AI%20Script%20helper.png" alt="AI 脚本助手 —— 实时代码生成与差异比对" width="90%" />
 </p>
 
 **工作流程：**
@@ -52,7 +50,6 @@ AI 脚本工作台是一个双栏编辑器，你只需用自然语言描述需�
 AI 对话界面允许你下达高层级的运维目标。AI 会将其拆解为多步执行计划（探索 → 分析 → 报告），将脚本分发至目标主机，收集执行结果，并在单次对话中交付包含风险评估和操作建议的结构化分析报告。
 
 <p align="center">
-  <img src="docs/images/AI%20task%20orchestration.png" alt="AI 任务编排 —— 多步执行计划与分析" width="90%" />
 </p>
 
 **工作流程：**
@@ -68,7 +65,6 @@ AI 对话界面允许你下达高层级的运维目标。AI 会将其拆解为�
 通过 Cron 表达式安排巡检任务，并从内置脚本库中选择脚本。EasyShell 按计划将脚本分发至 Agent，收集输出内容（磁盘、内存、服务、日志），交由 AI 模型进行智能分析，**由 AI 判断是否需要告警** —— 只在真正需要关注时才推送通知。
 
 <p align="center">
-  <img src="docs/images/schedule_task.png" alt="AI 定时巡检 —— 基于 Cron 的定时任务，AI 智能分析输出并自主决策告警" width="90%" />
 </p>
 
 **工作流程：**
@@ -97,7 +93,6 @@ AI 对话界面允许你下达高层级的运维目标。AI 会将其拆解为�
 生产级的 Web 终端，支持多标签会话、集成式文件管理器（上传、下载、创建、删除、导航）、终端回滚缓冲区全文本搜索，并通过 WebSocket 保持长连接。让你在运行命令的同时高效管理文件。
 
 <p align="center">
-  <img src="docs/images/Fully%20functional%20web%20SSH.png" alt="Web SSH —— 终端集成文件管理器与多标签页" width="90%" />
 </p>
 
 ### 5. 主机管理与监控
@@ -107,7 +102,6 @@ AI 对话界面允许你下达高层级的运维目标。AI 会将其拆解为�
 单独或批量管理主机 —— 通过表单或 CSV 导入添加、按集群组织、监控连接状态，一键部署/升级 Agent。统一仪表板让健康指标一目了然。
 
 <p align="center">
-  <img src="docs/images/host-management.png" alt="主机管理 —— 支持批量操作的统一服务器仪表板" width="90%" />
 </p>
 
 ### 6. 实时流式日志
@@ -117,7 +111,6 @@ AI 对话界面允许你下达高层级的运维目标。AI 会将其拆解为�
 当你下发脚本时，EasyShell 会从每个 Agent 实时流式传输输出内容。彩色日志、时间戳和按主机筛选功能，让你能即时发现问题 —— 无需再等待批处理任务完成。
 
 <p align="center">
-  <img src="docs/images/realtime-logs.png" alt="实时日志 —— 多主机实时流式输出" width="90%" />
 </p>
 
 ### 7. 安全与风控
@@ -127,7 +120,6 @@ AI 对话界面允许你下达高层级的运维目标。AI 会将其拆解为�
 配置哪些操作在执行前需要审批。所有操作都会被记录以满足合规要求。所有有效账号的业务能力相同；账号用于认证与审计，敏感命令仍可被标记或完全禁止。
 
 <p align="center">
-  <img src="docs/images/security-controls.png" alt="安全控制 —— 审批流程与审计日志" width="90%" />
 </p>
 
 ### 8. MCP 服务器与 AI 技能
@@ -263,7 +255,6 @@ npx mdskills install easyshell
 日志链路。
 
 <p align="center">
-  <img src="docs/images/workflow-canvas.png" alt="工作流画布：开始、脚本、条件、审批、通知、结束节点" width="90%" />
 </p>
 
 #### 一条工作流长什么样
@@ -309,7 +300,6 @@ npx mdskills install easyshell
 上游节点 / 输出别名」分组，只列出当前节点真正能读到的祖先变量。选中即插入：
 
 <p align="center">
-  <img src="docs/images/workflow-inspector.png" alt="节点检查器的「数据」页：按上游节点分组列出可用变量，点击即插入" width="90%" />
 </p>
 
 - **模板字段**（脚本参数、通知模板、审批详情、数据映射、AI 输入、结束输出）用 `${路径}`：
@@ -364,7 +354,6 @@ preview 并带 `truncated` 与 warning。没有 secret 注入通道：凭据请�
 禁止直接作为脚本的 `raw` 参数。
 
 <p align="center">
-  <img src="docs/images/workflow-llm-structured.png" alt="LLM 节点的结构化 JSON 输出配置：输出模式、JSON Schema、温度" width="90%" />
 </p>
 
 明确不做：AI Agent 自主调工具、AI 生成脚本直接执行。`CommandRiskEngine` 是模式匹配，语义
