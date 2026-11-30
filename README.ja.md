@@ -4,9 +4,9 @@
 
 # EasyShell
 
-**AI のための運用レイヤー。**
+**AI ネイティブ運用エージェント。**
 
-ホスト、コンテキスト、検査、セキュリティをひとつのワークスペースに——AI が運用し、人間が信頼するために。
+サーバー、スクリプト、インシデントのために——AI が運用し、人間が信頼するために。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Docs](https://img.shields.io/badge/Docs-docs.easyshell.ai-green.svg)](https://docs.easyshell.ai)

@@ -5,8 +5,8 @@
 <h1 align="center">EasyShell</h1>
 
 <p align="center">
-  <strong>The operations layer for AI.</strong><br />
-  Hosts, context, inspections, and security in one workspace — built for AI to operate, designed for humans to trust.
+  <strong>The AI-native operations agent.</strong><br />
+  For servers, scripts, and incidents — built for AI to operate, designed for humans to trust.
 </p>
 
 <p align="center">
@@ -60,9 +60,7 @@ The setup token lives in the private secrets volume and is never printed in logs
 
 ## Why EasyShell?
 
-Most operations tools are built for a human clicking a dashboard. EasyShell is built for AI to operate.
-
-It gives the agent a durable workspace — hosts, scripts, clusters, inspections, findings, approvals, and the memory of what happened — plus the tools to act on it. Humans keep the decisions, the risk gates, and the audit trail.
+Most operations tools are built for a human clicking a dashboard. EasyShell is an AI-native operations agent: it gives the model a durable workspace — hosts, scripts, clusters, inspections, findings, approvals, and the memory of what happened — plus the tools to act on it. Humans keep the decisions, the risk gates, and the audit trail.
 
 > Think of EasyShell as the agent's operations notebook and toolbelt: it remembers the fleet, writes and runs the runbook, investigates what changed, and records the proof.
 
@@ -185,33 +183,6 @@ See [SECURITY.md](./SECURITY.md) for the trust model and known limits.
 
 ---
 
-## Connect Your AI Client
-
-EasyShell ships two companion components for AI clients:
-
-- **`easyshell-mcp`** — a [Model Context Protocol](https://modelcontextprotocol.io) server that exposes hosts, scripts, tasks, and inspections as MCP tools. Published as [`@easyshell/mcp-server`](https://www.npmjs.com/package/@easyshell/mcp-server).
-- **`easyshell-skill`** — a `SKILL.md` definition that teaches an assistant when and how to use EasyShell, including the workflows and safety rules.
-
-```json
-{
-  "mcpServers": {
-    "easyshell": {
-      "command": "npx",
-      "args": ["-y", "@easyshell/mcp-server"],
-      "env": {
-        "EASYSHELL_URL": "http://localhost:18080",
-        "EASYSHELL_USER": "your-user",
-        "EASYSHELL_PASS": "your-password"
-      }
-    }
-  }
-}
-```
-
-The MCP server calls the same REST API as the web console. Risk classification, approval workflows, and audit logging still apply. See [`easyshell-mcp/README.md`](./easyshell-mcp/README.md) for the full tool surface and HTTP transport options.
-
----
-
 ## Deployment
 
 The one-line installer is the recommended path. It downloads the release bundle, verifies its checksum, and installs into `~/easyshell`:
@@ -263,8 +234,6 @@ easyshell/
 ├── easyshell-server/      # Central management server (Java / Spring Boot)
 ├── easyshell-agent/       # Agent client (Go, single binary)
 ├── easyshell-web/         # Web console (React + Ant Design)
-├── easyshell-mcp/         # MCP server for AI clients
-├── easyshell-skill/       # SKILL.md definition for AI assistants
 ├── docker-compose.yml     # Production deployment
 ├── docker-compose.build.yml
 ├── install.sh             # Install, update, status, uninstall

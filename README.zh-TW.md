@@ -4,9 +4,9 @@
 
 # EasyShell
 
-**AI 的維運層。**
+**AI 原生維運 Agent。**
 
-主機、脈絡、巡檢與安全，集中在一個工作台——為 AI 而建，為人類所控。
+面向伺服器、腳本與事故——為 AI 而建，為人類所控。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Docs](https://img.shields.io/badge/Docs-docs.easyshell.ai-green.svg)](https://docs.easyshell.ai)
