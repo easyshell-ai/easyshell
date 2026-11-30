@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
@@ -36,6 +37,10 @@ public class SensitiveDataFilter {
         return isSensitiveField(name) && value != null ? MASK : value;
     }
 
+    private static final List<String> CONNECTION_SCHEMES =
+            List.of("mysql", "postgresql", "postgres", "jdbc");
+    private static final int MAX_CONNECTION_CREDENTIAL = 256;
+
     private static final List<Pattern> PATTERNS = List.of(
             // password=xxx, passwd:xxx, pwd=xxx (key-value pairs, various delimiters)
             Pattern.compile(
@@ -51,18 +56,8 @@ public class SensitiveDataFilter {
             // AWS access keys: AKIA...
             Pattern.compile("(AKIA[A-Z0-9]{16})", Pattern.MULTILINE),
 
-            // MySQL/PostgreSQL connection strings with password
-            Pattern.compile(
-                    "(?i)(mysql|postgresql|postgres|jdbc)://[^:]+:([^@\\s]+)@",
-                    Pattern.MULTILINE),
-
             // Generic hex/base64 tokens that look like secrets (32+ chars hex, or long base64)
             Pattern.compile("(?i)(api[_-]?key|secret[_-]?key|private[_-]?key)\\s*[=:]\\s*['\"]?([A-Za-z0-9+/=]{32,})",
-                    Pattern.MULTILINE),
-
-            // Environment variable exports with sensitive names
-            Pattern.compile(
-                    "(?i)export\\s+(\\w*(PASSWORD|SECRET|TOKEN|KEY|CREDENTIAL)\\w*)\\s*=\\s*['\"]?([^\\s'\"]+)",
                     Pattern.MULTILINE)
     );
 
@@ -90,6 +85,7 @@ public class SensitiveDataFilter {
             }
         }
         String filtered = maskPrivateKeyBlocks(maskQuotedJsonFields(text));
+        filtered = maskExports(maskConnectionStrings(filtered));
         int replacements = 0;
 
         for (Pattern pattern : PATTERNS) {
@@ -275,6 +271,147 @@ public class SensitiveDataFilter {
         return result.toString();
     }
 
+
+    private String maskConnectionStrings(String text) {
+        StringBuilder result = new StringBuilder(text.length());
+        int cursor = 0;
+        int copied = 0;
+        while (cursor < text.length()) {
+            int schemeLength = schemeLengthAt(text, cursor);
+            if (schemeLength == 0) {
+                cursor++;
+                continue;
+            }
+            int userStart = cursor + schemeLength;
+            int userLimit = Math.min(text.length(), userStart + MAX_CONNECTION_CREDENTIAL);
+            int colon = -1;
+            for (int i = userStart; i < userLimit; i++) {
+                if (text.charAt(i) == ':') {
+                    colon = i;
+                    break;
+                }
+            }
+            int at = -1;
+            if (colon > userStart) {
+                int atLimit = Math.min(text.length(), colon + 1 + MAX_CONNECTION_CREDENTIAL);
+                for (int i = colon + 1; i < atLimit; i++) {
+                    char ch = text.charAt(i);
+                    if (ch == '@') {
+                        at = i;
+                        break;
+                    }
+                    if (Character.isWhitespace(ch)) {
+                        break;
+                    }
+                }
+            }
+            if (colon <= userStart || at <= colon + 1) {
+                cursor++;
+                continue;
+            }
+            result.append(text, copied, colon + 1).append(MASK).append('@');
+            copied = at + 1;
+            cursor = at + 1;
+        }
+        result.append(text, copied, text.length());
+        return result.toString();
+    }
+
+    private static int schemeLengthAt(String text, int index) {
+        for (String scheme : CONNECTION_SCHEMES) {
+            int after = index + scheme.length();
+            if (after + 3 <= text.length()
+                    && text.regionMatches(true, index, scheme, 0, scheme.length())
+                    && text.charAt(after) == ':' && text.charAt(after + 1) == '/'
+                    && text.charAt(after + 2) == '/') {
+                return scheme.length() + 3;
+            }
+        }
+        return 0;
+    }
+
+    private String maskExports(String text) {
+        StringBuilder result = new StringBuilder(text.length());
+        int start = 0;
+        while (start <= text.length()) {
+            int newline = text.indexOf('\n', start);
+            int end = newline < 0 ? text.length() : newline;
+            result.append(maskExportLine(text.substring(start, end)));
+            if (newline < 0) {
+                break;
+            }
+            result.append('\n');
+            start = newline + 1;
+        }
+        return result.toString();
+    }
+
+    private String maskExportLine(String line) {
+        int cursor = 0;
+        StringBuilder result = null;
+        while (cursor < line.length()) {
+            int exportAt = indexOfIgnoreCase(line, "export", cursor);
+            if (exportAt < 0) {
+                break;
+            }
+            boolean boundary = exportAt == 0
+                    || (!Character.isLetterOrDigit(line.charAt(exportAt - 1)) && line.charAt(exportAt - 1) != '_');
+            int i = exportAt + 6;
+            if (!boundary || i >= line.length() || !Character.isWhitespace(line.charAt(i))) {
+                cursor = exportAt + 6;
+                continue;
+            }
+            while (i < line.length() && Character.isWhitespace(line.charAt(i))) i++;
+            int nameStart = i;
+            while (i < line.length() && (Character.isLetterOrDigit(line.charAt(i)) || line.charAt(i) == '_')) i++;
+            if (i == nameStart) {
+                cursor = exportAt + 6;
+                continue;
+            }
+            String name = line.substring(nameStart, i).toUpperCase(Locale.ROOT);
+            if (!(name.contains("PASSWORD") || name.contains("SECRET") || name.contains("TOKEN")
+                    || name.contains("KEY") || name.contains("CREDENTIAL"))) {
+                cursor = exportAt + 6;
+                continue;
+            }
+            while (i < line.length() && Character.isWhitespace(line.charAt(i))) i++;
+            if (i >= line.length() || line.charAt(i) != '=') {
+                cursor = exportAt + 6;
+                continue;
+            }
+            i++;
+            while (i < line.length() && Character.isWhitespace(line.charAt(i))) i++;
+            if (i < line.length() && (line.charAt(i) == '\'' || line.charAt(i) == '"')) i++;
+            int valueStart = i;
+            while (i < line.length() && !Character.isWhitespace(line.charAt(i))
+                    && line.charAt(i) != '\'' && line.charAt(i) != '"') i++;
+            if (i == valueStart) {
+                cursor = exportAt + 6;
+                continue;
+            }
+            if (result == null) {
+                result = new StringBuilder(line.length());
+            }
+            result.append(line, cursor, valueStart).append(MASK);
+            cursor = i;
+        }
+        if (result == null) {
+            return line;
+        }
+        result.append(line, cursor, line.length());
+        return result.toString();
+    }
+
+    private static int indexOfIgnoreCase(String text, String needle, int from) {
+        int limit = text.length() - needle.length();
+        for (int i = Math.max(0, from); i <= limit; i++) {
+            if (text.regionMatches(true, i, needle, 0, needle.length())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     private String applyPattern(String text, Pattern pattern) {
         var matcher = pattern.matcher(text);
         StringBuilder sb = new StringBuilder();
@@ -285,32 +422,12 @@ public class SensitiveDataFilter {
             if (pattern.pattern().contains("Bearer")) {
                 // Bearer token → keep prefix
                 replacement = matcher.group(1) + " " + MASK;
-            } else if (pattern.pattern().contains("mysql|postgresql") || pattern.pattern().contains("jdbc")) {
-                // Connection string → mask password part
-                String full = matcher.group(0);
-                int colonIdx = full.indexOf("://");
-                if (colonIdx >= 0) {
-                    String prefix = full.substring(0, colonIdx + 3);
-                    String rest = full.substring(colonIdx + 3);
-                    int userColonIdx = rest.indexOf(':');
-                    int atIdx = rest.indexOf('@');
-                    if (userColonIdx >= 0 && atIdx > userColonIdx) {
-                        replacement = prefix + rest.substring(0, userColonIdx + 1) + MASK + "@";
-                    } else {
-                        replacement = full;
-                    }
-                } else {
-                    replacement = full;
-                }
             } else if (pattern.pattern().contains("sk-")) {
                 // OpenAI key → mask
                 replacement = "sk-" + MASK;
             } else if (pattern.pattern().contains("AKIA")) {
                 // AWS key → mask
                 replacement = "AKIA" + MASK;
-            } else if (pattern.pattern().contains("export")) {
-                // export VAR=value → keep var name, mask value
-                replacement = "export " + matcher.group(1) + "=" + MASK;
             } else if (matcher.groupCount() >= 2) {
                 // Key-value pairs → keep key, mask value
                 replacement = matcher.group(1) + "=" + MASK;

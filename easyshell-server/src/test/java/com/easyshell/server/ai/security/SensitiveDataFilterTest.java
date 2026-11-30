@@ -121,6 +121,23 @@ class SensitiveDataFilterTest {
     }
 
     @Test
+    void masksConnectionStringsAndExportsLinearly() {
+        assertThat(filter.filter("mysql://user:secret@host/db"))
+                .contains("mysql://user:***@host/db").doesNotContain("secret");
+        assertThat(filter.filter("postgresql://u:p@h/db"))
+                .contains("postgresql://u:***@h/db");
+        assertThat(filter.filter("export API_KEY=secret"))
+                .contains("export API_KEY=***").doesNotContain("secret");
+        assertThat(filter.filter("prefix export db_password=secret suffix"))
+                .contains("export db_password=***").doesNotContain("secret");
+        assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+            filter.filter("jdbc://9:!".repeat(50_000));
+            String exports = "export key=value\n".repeat(50_000);
+            assertThat(filter.filter(exports)).doesNotContain("value");
+        });
+    }
+
+    @Test
     void incompletePrivateKeyHeadersAreMaskedWithinTheTimeBudget() {
         assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
             String hostile = "-----BEGIN PRIVATE KEY-----\n".repeat(50_000);
