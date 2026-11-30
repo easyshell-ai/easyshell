@@ -4,6 +4,49 @@ All notable changes to EasyShell are documented here. Versions follow
 `MAJOR.MINOR.PATCH`; the running version is shown in the bottom-left corner of the
 web UI and is served by `GET /api/v1/system/version`.
 
+## [2.0.1] - 2026-11-30
+
+### Script market
+
+- The Script page now has two tabs: **Script library** for user-owned scripts and
+  **Script market** for the read-only official catalog.
+- Added a server-side read-only bridge to the official marketplace
+  (`/api/v1/market/scripts`) so the browser does not need a CSP exception or a
+  direct cross-origin call.
+- Published eight business-oriented official runbooks: disk reclaim, capacity
+  waterline, ops toolbox baseline, Docker bootstrap, network exposure, TLS
+  lifecycle, backup restore readiness, and incident evidence.
+- **Open & edit** loads an official runbook into the workbench and saves an
+  editable local copy; the official definition is never modified.
+- The old demo scripts are retired from the public catalog. Existing URLs remain
+  readable.
+
+### Product positioning
+
+- Reframed the product as **the open-source, self-hosted AI workspace for server
+  operations**, with the line **“Start with a question. Decide with evidence.”**
+- Updated all README translations, the website hero/about/feature copy, the docs
+  introduction, and the GitHub repository description.
+- Replaced the workflow list screenshot in the README and feature page with a
+  workflow editor detail showing a versioned release DAG.
+
+### Interface polish
+
+- Script library is a single clean table again: no template tab, no template
+  badges, no internal creator ID column.
+- Sidebar selection uses a short same-group slide and a cross-group crossfade,
+  with a small hover background instead of a long-distance highlight.
+- Workflow canvas handles now receive an explicit node ID when rendering
+  connection labels; refreshed demo workflow definitions use the current schema.
+
+### Release
+
+- Product and Agent version are now `2.0.1`.
+- No database schema migration is required from `2.0.0`; the release is an image
+  and frontend update.
+- The Script Market reads `https://easyshell.ai` by default and can be pointed at
+  another marketplace with `easyshell.market.base-url`.
+
 ## [2.0.0] - 2026-11-29
 
 ### Release readiness and delivery
