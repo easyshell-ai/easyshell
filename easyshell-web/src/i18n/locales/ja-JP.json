@@ -1898,7 +1898,8 @@
     "workflow_run": "ワークフローの実行",
     "workflow_approvals": "ワークフローの承認",
     "ai_inspection": "AI検査",
-    "files": "ファイル"
+    "files": "ファイル",
+    "script_market": "スクリプトマーケット"
   },
   "header": {
     "language": "言語",
@@ -3406,7 +3407,9 @@
       "aiPanel": "AIアシスタント",
       "expand": "パネルの拡大",
       "collapse": "崩壊のパネル",
-      "parameterHint": "ヒント: スクリプト内の {{variable_name}} 構文を使用して、パラメーターを定義します。 実行時に値を入力するようユーザーに求められます。"
+      "parameterHint": "ヒント: スクリプト内の {{variable_name}} 構文を使用して、パラメーターを定義します。 実行時に値を入力するようユーザーに求められます。",
+      "marketTitle": "マーケットから新しいスクリプト",
+      "marketHint": "保存するとスクリプトライブラリに編集可能なコピーが作成されます。公式 Runbook は変更されません。"
     },
     "management": "スクリプト管理",
     "templates": "スクリプトテンプレート",
@@ -3470,7 +3473,10 @@
       "applied": "応用分野"
     },
     "generationFailed": "生成失敗",
-    "search": "名前、説明、内容を検索"
+    "search": "名前、説明、内容を検索",
+    "tab_library": "スクリプトライブラリ",
+    "tab_market": "スクリプトマーケット",
+    "filterAll": "すべての種類"
   },
   "cluster": {
     "unresolvedChanges": "未解決会員の変更",
@@ -5938,5 +5944,26 @@
       "completedAt": "Completed at",
       "error": "Error"
     }
+  },
+  "market": {
+    "title": "スクリプトマーケット",
+    "description": "EasyShell 公式マーケットの Runbook です。開いて編集可能なローカルコピーを作成するか、easyshell.ai で詳細を確認できます。",
+    "help": "Runbook は EasyShell 公式マーケットで公開・審査されています。ここで開くとスクリプトライブラリに編集可能なコピーが作成され、公式 Runbook 自体は変更されません。",
+    "helpLabel": "スクリプトマーケットについて",
+    "viewAll": "easyshell.ai ですべて見る",
+    "search": "Runbook を検索",
+    "category": "カテゴリで絞り込む",
+    "empty": "公開 Runbook はまだありません",
+    "emptyHint": "公式マーケットはまだ空です。easyshell.ai で最初の Runbook を公開できます。",
+    "error": "スクリプトマーケットを読み込めませんでした",
+    "errorHint": "easyshell.ai への接続を確認するか、後でもう一度お試しください。",
+    "official": "公式",
+    "reviewed": "審査済み",
+    "by": "{{author}} 作",
+    "noDescription": "説明はありません。",
+    "view": "Runbook を開く",
+    "total": "{{total}} 件の Runbook",
+    "editCopy": "開いて編集",
+    "editHint": "スクリプトエディタで開きます。保存するとローカルコピーが作成され、公式 Runbook は変更されません。"
   }
 }

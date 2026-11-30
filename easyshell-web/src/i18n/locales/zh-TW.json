@@ -1898,7 +1898,8 @@
     "workflow_run": "工作流程執行",
     "workflow_approvals": "工作流程核准",
     "ai_inspection": "AI檢查",
-    "files": "檔案"
+    "files": "檔案",
+    "script_market": "腳本市場"
   },
   "header": {
     "language": "語言",
@@ -3406,7 +3407,9 @@
       "aiPanel": "大赦國際助理",
       "expand": "擴充套件面板",
       "collapse": "摺疊面板",
-      "parameterHint": "提示:在您的指令碼中使用{{variable_name}}語法來定義引數. 執行時將提示使用者填充值 。"
+      "parameterHint": "提示:在您的指令碼中使用{{variable_name}}語法來定義引數. 執行時將提示使用者填充值 。",
+      "marketTitle": "從市場新增腳本",
+      "marketHint": "儲存後會在腳本庫建立可編輯副本，不會修改官方 Runbook。"
     },
     "management": "指令碼管理",
     "templates": "指令碼模板",
@@ -3470,7 +3473,10 @@
       "applied": "應用"
     },
     "generationFailed": "生成失敗",
-    "search": "搜尋腳本名稱、描述或內容"
+    "search": "搜尋腳本名稱、描述或內容",
+    "tab_library": "腳本庫",
+    "tab_market": "腳本市場",
+    "filterAll": "全部類型"
   },
   "cluster": {
     "unresolvedChanges": "未解決的成員變化",
@@ -5938,5 +5944,26 @@
       "completedAt": "完成時間",
       "error": "錯誤"
     }
+  },
+  "market": {
+    "title": "腳本市場",
+    "description": "來自 EasyShell 官方市場的 Runbook。可以直接開啟建立可編輯副本，也可以前往 easyshell.ai 查看詳情。",
+    "help": "Runbook 在 EasyShell 官方市場發布和審核。在這裡開啟會在腳本庫建立可編輯副本，不會修改官方 Runbook 本身。",
+    "helpLabel": "關於腳本市場",
+    "viewAll": "在 easyshell.ai 查看全部",
+    "search": "搜尋 Runbook",
+    "category": "篩選分類",
+    "empty": "還沒有公開 Runbook",
+    "emptyHint": "官方市場暫時為空。可以在 easyshell.ai 發布第一個 Runbook。",
+    "error": "無法載入腳本市場",
+    "errorHint": "請檢查到 easyshell.ai 的連線，或稍後再試。",
+    "official": "官方",
+    "reviewed": "已審核",
+    "by": "作者：{{author}}",
+    "noDescription": "尚無描述。",
+    "view": "開啟 Runbook",
+    "total": "共 {{total}} 個 Runbook",
+    "editCopy": "開啟並編輯",
+    "editHint": "在腳本編輯器中開啟；儲存會建立本機副本，官方 Runbook 保持不變。"
   }
 }

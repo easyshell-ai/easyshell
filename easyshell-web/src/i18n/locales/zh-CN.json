@@ -1898,7 +1898,8 @@
     "workflow_run": "工作流运行",
     "workflow_approvals": "工作流审批",
     "ai_inspection": "AI 巡检",
-    "files": "文件"
+    "files": "文件",
+    "script_market": "脚本市场"
   },
   "header": {
     "language": "语言",
@@ -3406,7 +3407,9 @@
       "aiPanel": "AI 助手",
       "expand": "展开面板",
       "collapse": "收起面板",
-      "parameterHint": "提示：在脚本中使用 {{variable_name}} 语法定义参数。执行时用户将被提示填写参数值。"
+      "parameterHint": "提示：在脚本中使用 {{variable_name}} 语法定义参数。执行时用户将被提示填写参数值。",
+      "marketTitle": "从市场新建脚本",
+      "marketHint": "保存后会在脚本库生成可编辑副本，不会修改官方 Runbook。"
     },
     "management": "脚本管理",
     "templates": "脚本模板",
@@ -3470,7 +3473,10 @@
       "applied": "已应用"
     },
     "generationFailed": "生成失败",
-    "search": "搜索脚本名称、描述或内容"
+    "search": "搜索脚本名称、描述或内容",
+    "tab_library": "脚本库",
+    "tab_market": "脚本市场",
+    "filterAll": "全部类型"
   },
   "cluster": {
     "unresolvedChanges": "未完成的成员变更",
@@ -5938,5 +5944,26 @@
       "completedAt": "完成时间",
       "error": "错误"
     }
+  },
+  "market": {
+    "title": "脚本市场",
+    "description": "来自 EasyShell 官方市场的 Runbook。可以直接打开生成可编辑副本，也可以前往 easyshell.ai 查看详情。",
+    "help": "Runbook 在 EasyShell 官方市场发布和审核。在这里打开会在脚本库生成可编辑副本，不会修改官方 Runbook 本身。",
+    "helpLabel": "关于脚本市场",
+    "viewAll": "在 easyshell.ai 查看全部",
+    "search": "搜索 Runbook",
+    "category": "筛选分类",
+    "empty": "还没有公开 Runbook",
+    "emptyHint": "官方市场暂时为空。可以在 easyshell.ai 发布第一个 Runbook。",
+    "error": "无法加载脚本市场",
+    "errorHint": "请检查到 easyshell.ai 的连接，或稍后重试。",
+    "official": "官方",
+    "reviewed": "已审核",
+    "by": "作者：{{author}}",
+    "noDescription": "暂无描述。",
+    "view": "打开 Runbook",
+    "total": "共 {{total}} 个 Runbook",
+    "editCopy": "打开并编辑",
+    "editHint": "在脚本编辑器中打开；保存会生成本地副本，官方 Runbook 保持不变。"
   }
 }

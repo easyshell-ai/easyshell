@@ -1898,7 +1898,8 @@
     "workflow_run": "Exécutions de flux de travail",
     "workflow_approvals": "Approbations de flux de travail",
     "ai_inspection": "Contrôle AI",
-    "files": "Fichiers"
+    "files": "Fichiers",
+    "script_market": "Marché de scripts"
   },
   "header": {
     "language": "Langue",
@@ -3406,7 +3407,9 @@
       "aiPanel": "Assistant AI",
       "expand": "Élargir le groupe",
       "collapse": "Panneau d ' effondrement",
-      "parameterHint": "Conseil : Utilisez la syntaxe {{variable_name}} dans votre script pour définir les paramètres. Les utilisateurs seront invités à remplir des valeurs lors de l'exécution."
+      "parameterHint": "Conseil : Utilisez la syntaxe {{variable_name}} dans votre script pour définir les paramètres. Les utilisateurs seront invités à remplir des valeurs lors de l'exécution.",
+      "marketTitle": "Nouveau script depuis le marché",
+      "marketHint": "L’enregistrement crée une copie modifiable dans la bibliothèque de scripts. Le runbook officiel n’est pas modifié."
     },
     "management": "Gestion des scripts",
     "templates": "Modèles de scripts",
@@ -3470,7 +3473,10 @@
       "applied": "Montant appliqué"
     },
     "generationFailed": "La génération a échoué",
-    "search": "Rechercher nom, description ou contenu"
+    "search": "Rechercher nom, description ou contenu",
+    "tab_library": "Bibliothèque de scripts",
+    "tab_market": "Marché de scripts",
+    "filterAll": "Tous les types"
   },
   "cluster": {
     "unresolvedChanges": "Changements d'adhésion non résolus",
@@ -5938,5 +5944,26 @@
       "completedAt": "Completed at",
       "error": "Error"
     }
+  },
+  "market": {
+    "title": "Marché de scripts",
+    "description": "Runbooks officiels du marché EasyShell. Ouvrez-en un pour créer une copie locale modifiable, ou consultez ses détails sur easyshell.ai.",
+    "help": "Les runbooks sont publiés et vérifiés sur le marché officiel EasyShell. En ouvrir un ici crée une copie modifiable dans votre bibliothèque de scripts ; le runbook officiel n’est jamais modifié.",
+    "helpLabel": "À propos du marché de scripts",
+    "viewAll": "Tout voir sur easyshell.ai",
+    "search": "Rechercher des runbooks",
+    "category": "Filtrer la catégorie",
+    "empty": "Aucun runbook public pour le moment",
+    "emptyHint": "Le marché officiel est encore vide. Publiez le premier runbook sur easyshell.ai.",
+    "error": "Impossible de charger le marché de scripts",
+    "errorHint": "Vérifiez la connexion à easyshell.ai ou réessayez plus tard.",
+    "official": "Officiel",
+    "reviewed": "Vérifié",
+    "by": "par {{author}}",
+    "noDescription": "Aucune description.",
+    "view": "Ouvrir le runbook",
+    "total": "{{total}} runbooks",
+    "editCopy": "Ouvrir et modifier",
+    "editHint": "Ouvre l’éditeur de scripts. L’enregistrement crée une copie locale sans modifier le runbook officiel."
   }
 }

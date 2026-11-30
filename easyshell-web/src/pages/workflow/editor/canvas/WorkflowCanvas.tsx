@@ -117,12 +117,13 @@ function handleLabelOf(handleId: string): string {
 }
 
 interface WorkflowNodeCardProps {
+  id: string;
   data: WorkflowNodeData;
   selected: boolean;
 }
 
-const SourceHandle = ({ handleId, topRatio, label }: { handleId: string; topRatio: number; label: string }) => {
-  const connections = useNodeConnections({ handleType: 'source', handleId });
+const SourceHandle = ({ nodeId, handleId, topRatio, label }: { nodeId: string; handleId: string; topRatio: number; label: string }) => {
+  const connections = useNodeConnections({ id: nodeId, handleType: 'source', handleId });
   return (
     <Handle type="source" position={Position.Right} id={handleId} style={{ top: `${topRatio * 100}%` }}>
       {handleId !== HANDLE_OUT && connections.length === 0 && <span className="wf-handle-label">{label}</span>}
@@ -130,7 +131,7 @@ const SourceHandle = ({ handleId, topRatio, label }: { handleId: string; topRati
   );
 };
 
-const WorkflowNodeCard = React.memo(function WorkflowNodeCard({ data, selected }: WorkflowNodeCardProps) {
+const WorkflowNodeCard = React.memo(function WorkflowNodeCard({ id, data, selected }: WorkflowNodeCardProps) {
   const { t } = useTranslation();
   const statusColor = data.status ? STATUS_VAR[data.status] : undefined;
   const handles = sourceHandlesForNode(data);
@@ -184,6 +185,7 @@ const WorkflowNodeCard = React.memo(function WorkflowNodeCard({ data, selected }
       {handles.map((handleId, index) => (
         <SourceHandle
           key={handleId}
+          nodeId={id}
           handleId={handleId}
           topRatio={handleTopRatio(data.nodeType, handleId, index, handles.length)}
           label={handleLabelOf(handleId)}

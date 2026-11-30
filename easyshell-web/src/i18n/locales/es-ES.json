@@ -1898,7 +1898,8 @@
     "workflow_run": "Flujo de trabajo",
     "workflow_approvals": "Aprobaciones del flujo de trabajo",
     "ai_inspection": "Inspección de inteligencia artificial",
-    "files": "Archivos"
+    "files": "Archivos",
+    "script_market": "Mercado de scripts"
   },
   "header": {
     "language": "Idioma",
@@ -3406,7 +3407,9 @@
       "aiPanel": "Asistente de AI",
       "expand": "Panel de expansión",
       "collapse": "Contraer panel",
-      "parameterHint": "Sugerencia: Use la sintaxis {{variable_name}} en su script para definir parámetros. Se pedirá a los usuarios que completen los valores cuando se ejecute."
+      "parameterHint": "Sugerencia: Use la sintaxis {{variable_name}} en su script para definir parámetros. Se pedirá a los usuarios que completen los valores cuando se ejecute.",
+      "marketTitle": "Nuevo script desde el mercado",
+      "marketHint": "Guardar crea una copia editable en la biblioteca de scripts. El runbook oficial no se modifica."
     },
     "management": "Gestión de scripts",
     "templates": "Plantillas de script",
@@ -3470,7 +3473,10 @@
       "applied": "Aplicadas"
     },
     "generationFailed": "La generación falló",
-    "search": "Buscar nombre, descripción o contenido"
+    "search": "Buscar nombre, descripción o contenido",
+    "tab_library": "Biblioteca de scripts",
+    "tab_market": "Mercado de scripts",
+    "filterAll": "Todos los tipos"
   },
   "cluster": {
     "unresolvedChanges": "Cambios en la composición no resueltos",
@@ -5938,5 +5944,26 @@
       "completedAt": "Completed at",
       "error": "Error"
     }
+  },
+  "market": {
+    "title": "Mercado de scripts",
+    "description": "Runbooks oficiales del mercado de EasyShell. Abre uno para crear una copia local editable o consulta sus detalles en easyshell.ai.",
+    "help": "Los runbooks se publican y revisan en el mercado oficial de EasyShell. Al abrir uno aquí se crea una copia editable en tu biblioteca de scripts; el runbook oficial nunca se modifica.",
+    "helpLabel": "Acerca del mercado de scripts",
+    "viewAll": "Ver todo en easyshell.ai",
+    "search": "Buscar runbooks",
+    "category": "Filtrar categoría",
+    "empty": "Aún no hay runbooks públicos",
+    "emptyHint": "El mercado oficial está vacío. Publica el primer runbook en easyshell.ai.",
+    "error": "No se pudo cargar el mercado de scripts",
+    "errorHint": "Comprueba la conexión con easyshell.ai o inténtalo más tarde.",
+    "official": "Oficial",
+    "reviewed": "Revisado",
+    "by": "por {{author}}",
+    "noDescription": "No hay descripción.",
+    "view": "Abrir runbook",
+    "total": "{{total}} runbooks",
+    "editCopy": "Abrir y editar",
+    "editHint": "Se abrirá en el editor. Guardar crea una copia local y no modifica el runbook oficial."
   }
 }

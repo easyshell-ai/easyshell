@@ -1898,7 +1898,8 @@
     "workflow_run": "Workflow 실행",
     "workflow_approvals": "Workflow 승인",
     "ai_inspection": "AI 검사",
-    "files": "파일"
+    "files": "파일",
+    "script_market": "스크립트 마켓"
   },
   "header": {
     "language": "언어",
@@ -3406,7 +3407,9 @@
       "aiPanel": "AI 보조",
       "expand": "확장 패널",
       "collapse": "Collapse 패널",
-      "parameterHint": "팁: 스크립트에서 {{variable_name}} 구문을 사용하여 매개 변수를 정의합니다. 사용자는 실행할 때 값을 입력할 수 있습니다."
+      "parameterHint": "팁: 스크립트에서 {{variable_name}} 구문을 사용하여 매개 변수를 정의합니다. 사용자는 실행할 때 값을 입력할 수 있습니다.",
+      "marketTitle": "마켓에서 새 스크립트",
+      "marketHint": "저장하면 스크립트 라이브러리에 편집 가능한 복사본이 생성됩니다. 공식 Runbook은 변경되지 않습니다."
     },
     "management": "Script 관리",
     "templates": "Script 템플릿",
@@ -3470,7 +3473,10 @@
       "applied": "제품정보"
     },
     "generationFailed": "발생 실패",
-    "search": "이름, 설명 또는 내용 검색"
+    "search": "이름, 설명 또는 내용 검색",
+    "tab_library": "스크립트 라이브러리",
+    "tab_market": "스크립트 마켓",
+    "filterAll": "모든 유형"
   },
   "cluster": {
     "unresolvedChanges": "취소된 회원 변경",
@@ -5938,5 +5944,26 @@
       "completedAt": "Completed at",
       "error": "Error"
     }
+  },
+  "market": {
+    "title": "스크립트 마켓",
+    "description": "EasyShell 공식 마켓의 Runbook입니다. 하나를 열어 편집 가능한 로컬 복사본을 만들거나 easyshell.ai에서 세부 정보를 확인하세요.",
+    "help": "Runbook은 EasyShell 공식 마켓에서 게시 및 검토됩니다. 여기에서 열면 스크립트 라이브러리에 편집 가능한 복사본이 생성되며 공식 Runbook 자체는 변경되지 않습니다.",
+    "helpLabel": "스크립트 마켓 정보",
+    "viewAll": "easyshell.ai에서 모두 보기",
+    "search": "Runbook 검색",
+    "category": "카테고리 필터",
+    "empty": "공개 Runbook이 없습니다",
+    "emptyHint": "공식 마켓이 아직 비어 있습니다. easyshell.ai에서 첫 Runbook을 게시하세요.",
+    "error": "스크립트 마켓을 불러올 수 없습니다",
+    "errorHint": "easyshell.ai 연결을 확인하거나 나중에 다시 시도하세요.",
+    "official": "공식",
+    "reviewed": "검토됨",
+    "by": "{{author}} 작성",
+    "noDescription": "설명이 없습니다.",
+    "view": "Runbook 열기",
+    "total": "Runbook {{total}}개",
+    "editCopy": "열어서 편집",
+    "editHint": "스크립트 편집기에서 엽니다. 저장하면 로컬 복사본이 생성되며 공식 Runbook은 변경되지 않습니다."
   }
 }

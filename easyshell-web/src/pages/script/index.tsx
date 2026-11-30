@@ -1,14 +1,15 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Card, Table, Button, Modal, Dropdown, Tag, Space, message, Tabs, Tooltip, theme, Input, Select,
+  Card, Table, Button, Modal, Dropdown, Tag, Space, message, Tooltip, theme, Input, Select, Tabs,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { PlusOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, BookOutlined, EyeOutlined, MoreOutlined, PlayCircleOutlined, SearchOutlined } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, DeleteOutlined, FileTextOutlined, EyeOutlined, MoreOutlined, PlayCircleOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { getScriptList, getScriptTemplates, getUserScripts, getScript, deleteScript } from '../../api/script';
+import { getScriptList, getUserScripts, getScript, deleteScript } from '../../api/script';
 import PageShell from '../../layouts/PageShell';
+import MarketPanel from '../market/MarketPanel';
 import type { Script } from '../../types';
 import './script.css';
 
@@ -21,14 +22,15 @@ const ScriptPage: React.FC = () => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const navigate = useNavigate();
-  const [userScripts, setUserScripts] = useState<Script[]>([]);
-  const [templates, setTemplates] = useState<Script[]>([]);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get('tab') === 'market' ? 'market' : 'library';
+  const [scripts, setScripts] = useState<Script[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('user');
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
   const [viewScript, setViewScript] = useState<Script | null>(null);
-  const filterScripts = (items: Script[]) => items.filter(script => {
+
+  const filteredScripts = scripts.filter(script => {
     if (typeFilter !== 'all' && script.scriptType !== typeFilter) return false;
     const term = query.trim().toLowerCase();
     if (!term) return true;
@@ -44,22 +46,18 @@ const ScriptPage: React.FC = () => {
 
   const fetchData = useCallback(() => {
     setLoading(true);
-    Promise.all([getUserScripts(), getScriptTemplates()])
-      .then(([userRes, templateRes]) => {
-        if (userRes.code === 200) setUserScripts(userRes.data || []);
-        if (templateRes.code === 200) setTemplates(templateRes.data || []);
+    getUserScripts()
+      .then((response) => {
+        if (response.code === 200) setScripts(response.data || []);
       })
       .catch(() => {
-        getScriptList().then((res) => {
-          if (res.code === 200) {
-            const all = res.data || [];
-            setUserScripts(all.filter((s) => !s.isTemplate));
-            setTemplates(all.filter((s) => s.isTemplate));
-          }
-        }).catch(() => {
-          // Both the dedicated lists and the combined fallback failed; the empty
-          // state plus the stopped spinner is the truthful result.
-        });
+        getScriptList()
+          .then((response) => {
+            if (response.code === 200) setScripts((response.data || []).filter(script => !script.isTemplate));
+          })
+          .catch(() => {
+            // The empty state is the truthful result when both list endpoints fail.
+          });
       })
       .finally(() => setLoading(false));
   }, []);
@@ -68,13 +66,15 @@ const ScriptPage: React.FC = () => {
     fetchData();
   }, [fetchData]);
 
-  const handleCreate = () => {
-    navigate('/script/new');
+  const changeTab = (key: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (key === 'market') next.set('tab', 'market');
+    else next.delete('tab');
+    setSearchParams(next, { replace: true });
   };
 
-  const handleEdit = (record: Script) => {
-    navigate(`/script/edit/${record.id}`);
-  };
+  const handleCreate = () => navigate('/script/new');
+  const handleEdit = (record: Script) => navigate(`/script/edit/${record.id}`);
 
   const handleDelete = (id: number) => {
     deleteScript(id).then((res) => {
@@ -87,15 +87,10 @@ const ScriptPage: React.FC = () => {
     }).catch(() => message.error(t('common.deleteFailed')));
   };
 
-  const getColumns = (isTemplate: boolean): ColumnsType<Script> => [
+  const columns: ColumnsType<Script> = [
     {
-      title: t('script.name'), dataIndex: 'name', key: 'name', width: 220, ellipsis: true,
-      render: (name: string, record) => (
-        <Space size={6} style={{ maxWidth: '100%', overflow: 'hidden' }}>
-          {record.isTemplate && <Tag color="gold" style={{ flexShrink: 0 }}><BookOutlined /> {t('script.template')}</Tag>}
-          <span title={name} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
-        </Space>
-      ),
+      title: t('script.name'), dataIndex: 'name', key: 'name', width: 260, ellipsis: true,
+      render: (name: string) => <span title={name}>{name}</span>,
     },
     {
       title: t('script.type'), dataIndex: 'scriptType', key: 'scriptType', width: 100,
@@ -103,12 +98,11 @@ const ScriptPage: React.FC = () => {
     },
     { title: t('script.description'), dataIndex: 'description', key: 'description', ellipsis: true },
     { title: t('script.version'), dataIndex: 'version', key: 'version', width: 80 },
-    { title: t('script.creator'), dataIndex: 'createdBy', key: 'createdBy', width: 100 },
     {
       title: t('common.updateTime'), dataIndex: 'updatedAt', key: 'updatedAt', width: 170,
       render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
     },
-    ...(!isTemplate ? [{
+    {
       title: t('common.actions'), key: 'action', width: 82,
       render: (_: unknown, record: Script) => (
         <Space size={2} wrap={false} className="script-row-actions">
@@ -137,80 +131,61 @@ const ScriptPage: React.FC = () => {
           </Dropdown>
         </Space>
       ),
-    }] : [{
-      title: t('common.actions'), key: 'action', width: 118,
-      render: (_: unknown, record: Script) => (
-        <Space size={2} wrap={false} className="script-row-actions">
-          <Button type="link" size="small" onClick={() => navigate(`/script/new?templateId=${record.id}`)}>{t('script.useTemplate')}</Button>
-          <Tooltip title={t('common.view')}>
-            <Button type="text" size="small" aria-label={t('common.view')} icon={<EyeOutlined />} onClick={() => openView(record)} />
-          </Tooltip>
-        </Space>
-      ),
-    }]),
+    },
   ];
 
   return (
     <PageShell
       title={<><FileTextOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('script.management')}</>}
-      extra={activeTab === 'user'
+      extra={activeTab === 'library'
         ? <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>{t('script.create')}</Button>
         : undefined}
-      filter={<div className="script-filter-bar">
-        <Input allowClear prefix={<SearchOutlined />} value={query} onChange={event => setQuery(event.target.value)} placeholder={t('script.search')} aria-label={t('script.search')} style={{ width: 260 }} />
-        <Select value={typeFilter} onChange={setTypeFilter} style={{ minWidth: 140, width: 'auto', maxWidth: '100%' }} popupMatchSelectWidth={false}
-          options={[
-            { value: 'all', label: t('host.filterAll') },
-            { value: 'bash', label: 'bash' },
-            { value: 'shell', label: 'shell' },
-          ]} />
-      </div>}
     >
-      <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
-        <Tabs
-          activeKey={activeTab}
-          onChange={setActiveTab}
-          items={[
-            {
-              key: 'user',
-              label: <><FileTextOutlined /> {t('script.library')} ({userScripts.length})</>,
-              children: (
-                <div className="script-table-wrap">
-                <Table<Script>
-                  className="script-table ops-table"
-                  columns={getColumns(false)}
-                  dataSource={filterScripts(userScripts)}
-                  rowKey="id"
-                  loading={loading}
-                  scroll={{ x: 960 }}
-                  pagination={{ pageSize: 20 }}
-                />
+      <Tabs
+        className="script-tabs"
+        activeKey={activeTab}
+        onChange={changeTab}
+        items={[
+          {
+            key: 'library',
+            label: t('script.tab_library'),
+            children: (
+              <>
+                <div className="script-filter-bar">
+                  <Input allowClear prefix={<SearchOutlined />} value={query} onChange={event => setQuery(event.target.value)} placeholder={t('script.search')} aria-label={t('script.search')} style={{ width: 260 }} />
+                  <Select value={typeFilter} onChange={setTypeFilter} style={{ minWidth: 140, width: 'auto', maxWidth: '100%' }} popupMatchSelectWidth={false}
+                    options={[
+                      { value: 'all', label: t('script.filterAll') },
+                      { value: 'bash', label: 'bash' },
+                      { value: 'shell', label: 'shell' },
+                    ]} />
                 </div>
-              ),
-            },
-            {
-              key: 'template',
-              label: <><BookOutlined /> {t('script.templates')} ({templates.length})</>,
-              children: (
-                <div className="script-table-wrap">
-                <Table<Script>
-                  className="script-table ops-table"
-                  columns={getColumns(true)}
-                  dataSource={filterScripts(templates)}
-                  rowKey="id"
-                  loading={loading}
-                  scroll={{ x: 960 }}
-                  pagination={{ pageSize: 20 }}
-                />
-                </div>
-              ),
-            },
-          ]}
-        />
-      </Card>
+                <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
+                  <div className="script-table-wrap">
+                    <Table<Script>
+                      className="script-table ops-table"
+                      columns={columns}
+                      dataSource={filteredScripts}
+                      rowKey="id"
+                      loading={loading}
+                      scroll={{ x: 960 }}
+                      pagination={{ pageSize: 20 }}
+                    />
+                  </div>
+                </Card>
+              </>
+            ),
+          },
+          {
+            key: 'market',
+            label: t('script.tab_market'),
+            children: <MarketPanel />,
+          },
+        ]}
+      />
 
       <Modal
-        title={viewScript?.name || t('script.template')}
+        title={viewScript?.name || t('common.view')}
         open={!!viewScript}
         onCancel={() => setViewScript(null)}
         footer={<Button onClick={() => setViewScript(null)}>{t('common.close')}</Button>}

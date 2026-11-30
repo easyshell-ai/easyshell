@@ -98,6 +98,10 @@ const router = createBrowserRouter([
             element: <LazyLoad><Script /></LazyLoad>,
           },
           {
+            path: 'market',
+            element: <Navigate to="/script?tab=market" replace />,
+          },
+          {
             path: 'script/new',
             element: <LazyLoad><ScriptWorkbench /></LazyLoad>,
           },

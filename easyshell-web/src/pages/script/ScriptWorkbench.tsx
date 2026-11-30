@@ -11,6 +11,7 @@ import CodeMirror from '@uiw/react-codemirror';
 import { StreamLanguage } from '@codemirror/language';
 import { shell } from '@codemirror/legacy-modes/mode/shell';
 import { getScript, createScript, updateScript } from '../../api/script';
+import { getMarketScript } from '../../api/market';
 import ScriptAiPanel from './ScriptAiPanel';
 import DraftNavigationGuard from './DraftNavigationGuard';
 import { useTheme } from '../../contexts/themeContext';
@@ -29,15 +30,24 @@ export default function ScriptWorkbench() {
   const isEdit = !!id;
   const [searchParams] = useSearchParams();
   const templateId = searchParams.get('templateId');
+  const marketSlug = searchParams.get('marketSlug');
   const [templateCopy, setTemplateCopy] = useState(false);
+  const [marketSource, setMarketSource] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [baseline, setBaseline] = useState(JSON.stringify({ name: '', description: '', content: '', scriptType: 'bash' }));
   const [saved, setSaved] = useState(false);
+  const savedTarget = useRef('/script');
+  useEffect(() => {
+    if (!saved) return;
+    const target = savedTarget.current;
+    savedTarget.current = '/script';
+    navigate(target, { replace: true });
+  }, [navigate, saved]);
   const saveLock = useRef(false);
   const loadGeneration = useRef(0);
   const [loadAttempt, setLoadAttempt] = useState(0);
 
-  const [loading, setLoading] = useState(isEdit);
+  const [loading, setLoading] = useState(isEdit || !!marketSlug);
   const [saving, setSaving] = useState(false);
 
   // Form State
@@ -86,13 +96,33 @@ export default function ScriptWorkbench() {
 
   useEffect(() => {
     setName(''); setDescription(''); setContent(''); setScriptType('bash');
-    setTemplateCopy(false); setLoadError(false); setSaved(false);
+    setTemplateCopy(false); setMarketSource(false); setLoadError(false); setSaved(false);
     setBaseline(JSON.stringify({ name: '', description: '', content: '', scriptType: 'bash' }));
-    if (isEdit || templateId) {
+    if (marketSlug) {
+      const generation = ++loadGeneration.current;
+      setLoading(true);
+      getMarketScript(marketSlug)
+        .then((script) => {
+          if (generation !== loadGeneration.current) return;
+          setName(script.name);
+          setDescription(script.description || '');
+          setContent(script.content);
+          setScriptType(script.scriptType);
+          setTemplateCopy(true);
+          setMarketSource(true);
+          setBaseline(JSON.stringify({ name: script.name, description: script.description || '', content: script.content, scriptType: script.scriptType }));
+        })
+        .catch(() => {
+          if (generation === loadGeneration.current) setLoadError(true);
+        })
+        .finally(() => {
+          if (generation === loadGeneration.current) setLoading(false);
+        });
+    } else if (isEdit || templateId) {
       loadScript();
     } else setLoading(false);
     return () => { ++loadGeneration.current; };
-  }, [id, isEdit, templateId]);
+  }, [id, isEdit, templateId, marketSlug]);
   useEffect(() => { if (loadAttempt > 0) void loadScript(); }, [loadAttempt]);
 
   const handleSave = async (run = false) => {
@@ -124,9 +154,9 @@ export default function ScriptWorkbench() {
       }
 
       if (res.code === 200 && Number.isSafeInteger(res.data?.id) && res.data.id > 0) {
+        savedTarget.current = run ? `/task?compose=1&scriptId=${res.data.id}` : '/script';
         setSaved(true);
         message.success(isEdit ? t('common.updateSuccess') : t('common.createSuccess'));
-        setTimeout(() => navigate(run ? `/task?compose=1&scriptId=${res.data.id}` : '/script'), 0);
       } else {
         message.error(res.message || t('common.operationFailed'));
       }
@@ -140,7 +170,7 @@ export default function ScriptWorkbench() {
   const leaveWorkbench = () => {
     if (saveLock.current) return;
     if (!saved && (templateCopy || JSON.stringify({ name, description, content, scriptType }) !== baseline)) {
-      Modal.confirm({ title: t('script.unsavedTitle'), content: t('script.unsavedBody'), okText: t('script.discard'), cancelText: t('common.cancel'), onOk: () => { setSaved(true); setTimeout(() => navigate('/script'), 0); } });
+      Modal.confirm({ title: t('script.unsavedTitle'), content: t('script.unsavedBody'), okText: t('script.discard'), cancelText: t('common.cancel'), onOk: () => { savedTarget.current = '/script'; setSaved(true); } });
     } else navigate('/script');
   };
 
@@ -214,6 +244,7 @@ export default function ScriptWorkbench() {
     }}>
       <DraftNavigationGuard dirty={!saved && (templateCopy || saving || JSON.stringify({ name, description, content, scriptType }) !== baseline)} />
       {loadError && <Alert type="error" title={t('script.workbench.loadFailed')} action={<Button onClick={() => setLoadAttempt(value => value + 1)}>{t('common.retry')}</Button>} />}
+      {marketSource && <Alert type="info" showIcon title={t('script.workbench.marketHint')} style={{ margin: '12px 16px 0' }} />}
       {/* Header */}
       <div style={{
         padding: '12px 16px',
@@ -233,7 +264,7 @@ export default function ScriptWorkbench() {
             title={t('script.workbench.backToList')}
           />
           <Typography.Title level={4} style={{ margin: 0, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={isEdit && name ? `${t('script.workbench.editTitle')} : ${name}` : undefined}>
-            {isEdit ? t('script.workbench.editTitle') : t('script.workbench.newTitle')}
+            {marketSource ? t('script.workbench.marketTitle') : (isEdit ? t('script.workbench.editTitle') : t('script.workbench.newTitle'))}
             {isEdit && name && !isMobile && ` : ${name}`}
           </Typography.Title>
         </Space>

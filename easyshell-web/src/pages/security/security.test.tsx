@@ -1919,7 +1919,7 @@ describe('security scan launch', () => {
     mountInvestigation();
     expect(await screen.findByTestId('security-scan-auto-approve')).toBeTruthy();
     await waitFor(() => expect(approveExecution).toHaveBeenCalledWith('task-auto-1'));
-    expect(screen.queryByText('Inspect SSH authentication configuration')).toBeNull();
+    await waitFor(() => expect(screen.queryByText('Inspect SSH authentication configuration')).toBeNull());
   });
 
   it('does not auto-approve from a stale local policy before the server policy loads', async () => {

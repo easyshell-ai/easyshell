@@ -19,6 +19,7 @@ export const navigationSections: NavigationSection[] = [
   { key: 'infrastructure', label: 'nav.group.infrastructure', destinations: [destination('/host', 'nav.host'), destination('/cluster', 'nav.cluster')] },
   { key: 'intelligence', label: 'nav.group.ai_workspace', showGroupCrumb: true, destinations: [
     destination('/script', 'nav.script_library'),
+    { ...destination('/market', 'nav.script_market'), hidden: true },
     destination('/workflow', 'nav.workflow'),
     { ...destination('/workflow/run', 'nav.workflow_run'), hidden: true },
     destination('/ai/inspection', 'nav.ai_inspection'),

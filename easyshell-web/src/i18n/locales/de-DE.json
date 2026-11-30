@@ -1898,7 +1898,8 @@
     "workflow_run": "Workflowläufe",
     "workflow_approvals": "Arbeitsablaufgenehmigungen",
     "ai_inspection": "AI-Inspektion",
-    "files": "Dateien"
+    "files": "Dateien",
+    "script_market": "Skriptmarkt"
   },
   "header": {
     "language": "Sprache",
@@ -3406,7 +3407,9 @@
       "aiPanel": "KI-Assistent",
       "expand": "Erweitertes Panel",
       "collapse": "Kollaps-Panel",
-      "parameterHint": "Tipp: Verwenden Sie die {{variable_name}}-Syntax in Ihrem Skript, um Parameter zu definieren. Benutzer werden aufgefordert, bei der Ausführung Werte einzugeben."
+      "parameterHint": "Tipp: Verwenden Sie die {{variable_name}}-Syntax in Ihrem Skript, um Parameter zu definieren. Benutzer werden aufgefordert, bei der Ausführung Werte einzugeben.",
+      "marketTitle": "Neues Skript aus dem Markt",
+      "marketHint": "Beim Speichern wird eine bearbeitbare Kopie in der Skriptbibliothek erstellt. Das offizielle Runbook wird nicht verändert."
     },
     "management": "Skriptverwaltung",
     "templates": "Schriftvorlagen",
@@ -3470,7 +3473,10 @@
       "applied": "Angewendet"
     },
     "generationFailed": "Generation ist gescheitert",
-    "search": "Name, Beschreibung oder Inhalt suchen"
+    "search": "Name, Beschreibung oder Inhalt suchen",
+    "tab_library": "Skriptbibliothek",
+    "tab_market": "Skriptmarkt",
+    "filterAll": "Alle Typen"
   },
   "cluster": {
     "unresolvedChanges": "Ungelöste Mitgliedschaftsänderungen",
@@ -5938,5 +5944,26 @@
       "completedAt": "Completed at",
       "error": "Error"
     }
+  },
+  "market": {
+    "title": "Skriptmarkt",
+    "description": "Offizielle Runbooks aus dem EasyShell-Marktplatz. Öffne eines, um eine bearbeitbare lokale Kopie zu erstellen, oder sieh dir die Details auf easyshell.ai an.",
+    "help": "Runbooks werden im offiziellen EasyShell-Marktplatz veröffentlicht und geprüft. Beim Öffnen wird eine bearbeitbare Kopie in deiner Skriptbibliothek erstellt; das offizielle Runbook selbst wird nie verändert.",
+    "helpLabel": "Über den Skriptmarkt",
+    "viewAll": "Alle auf easyshell.ai ansehen",
+    "search": "Runbooks suchen",
+    "category": "Kategorie filtern",
+    "empty": "Noch keine öffentlichen Runbooks",
+    "emptyHint": "Der offizielle Marktplatz ist noch leer. Veröffentliche das erste Runbook auf easyshell.ai.",
+    "error": "Der Skriptmarkt konnte nicht geladen werden",
+    "errorHint": "Prüfe die Verbindung zu easyshell.ai oder versuche es später erneut.",
+    "official": "Offiziell",
+    "reviewed": "Geprüft",
+    "by": "von {{author}}",
+    "noDescription": "Keine Beschreibung vorhanden.",
+    "view": "Runbook öffnen",
+    "total": "{{total}} Runbooks",
+    "editCopy": "Öffnen & bearbeiten",
+    "editHint": "Im Skripteditor öffnen. Beim Speichern wird eine lokale Kopie erstellt; das offizielle Runbook bleibt unverändert."
   }
 }

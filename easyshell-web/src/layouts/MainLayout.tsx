@@ -1,9 +1,9 @@
-import { useState, useEffect, useMemo, useSyncExternalStore, useRef } from 'react';
+import { useState, useEffect, useMemo, useSyncExternalStore, useRef, useLayoutEffect, useCallback } from 'react';
 import { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 import { Outlet, useNavigate, useLocation, Link } from 'react-router-dom';
 import { Layout, Menu, Space, Breadcrumb, theme, Divider, Drawer, Button, Tooltip } from 'antd';
 import { SettingOutlined } from '@ant-design/icons';
-import { DashboardOutlined, DesktopOutlined, CodeOutlined, PlayCircleOutlined, ClusterOutlined, AuditOutlined, MenuFoldOutlined, MenuUnfoldOutlined, TeamOutlined, ToolOutlined, RobotOutlined, SafetyCertificateOutlined, MessageOutlined, ClockCircleOutlined, FileTextOutlined, CheckSquareOutlined, BulbOutlined, FileProtectOutlined, MenuOutlined, ApiOutlined, PartitionOutlined, FieldTimeOutlined, SafetyOutlined, SecurityScanOutlined, FolderOpenOutlined } from '@ant-design/icons';
+import { DashboardOutlined, DesktopOutlined, CodeOutlined, PlayCircleOutlined, ClusterOutlined, AuditOutlined, MenuFoldOutlined, MenuUnfoldOutlined, TeamOutlined, ToolOutlined, RobotOutlined, SafetyCertificateOutlined, MessageOutlined, ClockCircleOutlined, FileTextOutlined, CheckSquareOutlined, BulbOutlined, FileProtectOutlined, MenuOutlined, ApiOutlined, PartitionOutlined, FieldTimeOutlined, SafetyOutlined, SecurityScanOutlined, FolderOpenOutlined, ShopOutlined } from '@ant-design/icons';
 import type { MenuProps } from 'antd';
 import { useTheme } from '../contexts/themeContext';
 import { useTranslation } from 'react-i18next';
@@ -20,12 +20,22 @@ import './MainLayout.css';
 const { Header, Sider, Content } = Layout;
 const icons: Record<string, React.ReactNode> = {
   '/system/usage': <FileTextOutlined />, '/system/appearance': <BulbOutlined />, '/overview': <DashboardOutlined />, '/host': <DesktopOutlined />, '/cluster': <ClusterOutlined />,
-  '/script': <CodeOutlined />, '/task': <PlayCircleOutlined />, '/workflow': <PartitionOutlined />,
+  '/script': <CodeOutlined />, '/market': <ShopOutlined />, '/task': <PlayCircleOutlined />, '/workflow': <PartitionOutlined />,
   '/workflow/run': <FieldTimeOutlined />, '/ai/scheduled': <ClockCircleOutlined />, '/ai/inspection': <FileProtectOutlined />,
   '/ai/chat': <MessageOutlined />, '/ai/reports': <FileTextOutlined />, '/security': <SecurityScanOutlined />, '/monitor': <SafetyOutlined />, '/terminal': <CodeOutlined />, '/files': <FolderOpenOutlined />, '/system/agents': <RobotOutlined />,
   '/system/memory': <BulbOutlined />, '/system/sop': <FileProtectOutlined />, '/system/ai': <RobotOutlined />,
    '/approvals': <CheckSquareOutlined />, '/ai/approval': <CheckSquareOutlined />, '/workflow/approvals': <SafetyOutlined />, '/audit': <AuditOutlined />,
   '/system/users': <TeamOutlined />, '/system/config': <ToolOutlined />, '/system/bot': <ApiOutlined />, '/system/risk': <SafetyCertificateOutlined />,
+};
+
+type NavHighlightState = {
+  id: number;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  group: string;
+  phase: 'idle' | 'moving' | 'out' | 'in';
 };
 
 const MainLayout: React.FC = () => {
@@ -35,6 +45,13 @@ const MainLayout: React.FC = () => {
     try { return new URLSearchParams(window.location.search).has('settings'); } catch { return false; }
   });
   const sidebarButtonRef = useRef<HTMLButtonElement>(null);
+  const menuSurfaceRef = useRef<HTMLDivElement>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const highlightIdRef = useRef(0);
+  const highlightGroupRef = useRef<string | null>(null);
+  const navHighlightRef = useRef<NavHighlightState | null>(null);
+  const [navHighlight, setNavHighlight] = useState<NavHighlightState | null>(null);
+  const [outgoingHighlight, setOutgoingHighlight] = useState<NavHighlightState | null>(null);
   const [verified, setVerified] = useState<{ epoch: number; username: string } | null>(null);
   const sessionEpoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch, getSessionEpoch);
   const navigate = useNavigate();
@@ -62,6 +79,90 @@ const MainLayout: React.FC = () => {
     key: `${index}-${crumb.label}`,
     title: crumb.path ? <Link to={crumb.path}>{t(crumb.label)}</Link> : t(crumb.label),
   }));
+
+  const updateNavHighlight = useCallback(() => {
+    const surface = menuSurfaceRef.current;
+    if (!surface) return;
+    const selected = surface.querySelector<HTMLElement>('.ant-menu-item-selected');
+    if (!selected) {
+      setNavHighlight(null);
+      highlightGroupRef.current = null;
+      return;
+    }
+    const groupEl = selected.closest<HTMLElement>('.ant-menu-item-group');
+    const group = groupEl?.dataset.navGroup ?? 'primary';
+    const surfaceRect = surface.getBoundingClientRect();
+    const itemRect = selected.getBoundingClientRect();
+    const next = {
+      top: itemRect.top - surfaceRect.top + surface.scrollTop,
+      left: itemRect.left - surfaceRect.left,
+      width: itemRect.width,
+      height: itemRect.height,
+    };
+    highlightIdRef.current += 1;
+    const id = highlightIdRef.current;
+    const current = navHighlightRef.current;
+    if (!highlightGroupRef.current) {
+      const nextState = { ...next, id, group, phase: 'idle' as const };
+      navHighlightRef.current = nextState;
+      setOutgoingHighlight(null);
+      setNavHighlight(nextState);
+    } else if (highlightGroupRef.current === group) {
+      // Preserve the incoming fade until its timer completes; a resize while
+      // the fade is running must not cut the animation short.
+      const phase = current?.phase === 'in' ? 'in' as const : 'moving' as const;
+      const nextState = { ...next, id: current?.id ?? id, group, phase };
+      navHighlightRef.current = nextState;
+      setNavHighlight(nextState);
+    } else {
+      // Never translate a long distance across unrelated groups. Keep the old
+      // highlight in an outgoing layer (fade out) and mount a new incoming
+      // layer at the target position (fade in), with no positional animation.
+      if (current) setOutgoingHighlight({ ...current, phase: 'out' });
+      else setOutgoingHighlight(null);
+      const nextState = { ...next, id, group, phase: 'in' as const };
+      navHighlightRef.current = nextState;
+      setNavHighlight(nextState);
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = window.setTimeout(() => {
+        setOutgoingHighlight(null);
+        if (navHighlightRef.current?.id === id) {
+          const idleState = { ...navHighlightRef.current, phase: 'idle' as const };
+          navHighlightRef.current = idleState;
+          setNavHighlight(idleState);
+        }
+      }, 240);
+    }
+    highlightGroupRef.current = group;
+  }, []);
+
+  useLayoutEffect(() => {
+    const surface = menuSurfaceRef.current;
+    if (!surface) return undefined;
+
+    // Give each menu group its own view-transition name. The primary
+    // Chat/Dashboard rows are direct Menu children, so they get explicit names.
+    const groupKeys = navigationSections.filter(section => section.key !== 'settings').map(section => section.key);
+    surface.querySelectorAll<HTMLElement>('.ant-menu-item-group').forEach((element, index) => {
+      const key = groupKeys[index] ?? `group-${index}`;
+      element.dataset.navGroup = key;
+      element.style.setProperty('view-transition-name', `es-nav-group-${key}`);
+    });
+    surface.querySelectorAll<HTMLElement>('.ant-menu-root > .ant-menu-item').forEach((element, index) => {
+      element.dataset.navGroup = 'primary';
+      element.style.setProperty('view-transition-name', index === 0 ? 'es-nav-primary-chat' : 'es-nav-primary-dashboard');
+    });
+
+    updateNavHighlight();
+    const observer = new ResizeObserver(() => updateNavHighlight());
+    observer.observe(surface);
+    window.addEventListener('resize', updateNavHighlight);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', updateNavHighlight);
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    };
+  }, [verified, drawerVisible, location.pathname, collapsed, isMobile, updateNavHighlight]);
 
   useEffect(() => {
     const openSettings = () => setSettingsOpen(true);
@@ -95,9 +196,39 @@ const MainLayout: React.FC = () => {
       {(isMobile || !collapsed) && <span className="sidebar-brand-name">EasyShell</span>}
     </div>
     <nav className="sidebar-menu-wrapper workspace-menu" aria-label={t('header.sidebar_navigation')}>
-      <Menu theme={isDark ? 'dark' : 'light'} mode="inline" inlineCollapsed={iconRail}
-        selectedKeys={selectedPath ? [selectedPath] : []} items={menuItems}
-        onClick={({ key }) => { navigate(key); setDrawerVisible(false); }} style={{ background: 'transparent', border: 'none' }} />
+      <div className="sidebar-menu-surface" ref={menuSurfaceRef}>
+        {outgoingHighlight && (
+          <span
+            key={`nav-highlight-out-${outgoingHighlight.id}`}
+            className="nav-selection-highlight"
+            data-phase="out"
+            style={{
+              top: outgoingHighlight.top,
+              left: outgoingHighlight.left,
+              width: outgoingHighlight.width,
+              height: outgoingHighlight.height,
+            }}
+            aria-hidden="true"
+          />
+        )}
+        {navHighlight && (
+          <span
+            key={`nav-highlight-${navHighlight.id}`}
+            className="nav-selection-highlight"
+            data-phase={navHighlight.phase}
+            style={{
+              top: navHighlight.top,
+              left: navHighlight.left,
+              width: navHighlight.width,
+              height: navHighlight.height,
+            }}
+            aria-hidden="true"
+          />
+        )}
+        <Menu theme={isDark ? 'dark' : 'light'} mode="inline" inlineCollapsed={iconRail}
+          selectedKeys={selectedPath ? [selectedPath] : []} items={menuItems}
+          onClick={({ key }) => { navigate(key); setDrawerVisible(false); }} style={{ background: 'transparent', border: 'none' }} />
+      </div>
     </nav>
     <div className={`sidebar-footer workspace-sidebar-footer${iconRail ? ' is-icon-rail' : ''}`} style={{ color: token.colorTextTertiary }}>
       {!iconRail && <span>EasyShell {versionInfo ? `v${versionInfo.agentVersion}` : ''}</span>}

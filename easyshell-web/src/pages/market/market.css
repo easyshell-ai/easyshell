@@ -1,0 +1,21 @@
+.market-filter-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.market-panel-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.market-panel { display: flex; flex-direction: column; }
+.market-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+.market-loading { display: flex; justify-content: center; padding: 64px; }
+.market-plugin-card { height: 100%; border-radius: 8px !important; transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease; }
+.market-plugin-card:hover { border-color: color-mix(in srgb, var(--es-color-primary) 35%, var(--es-color-border-secondary)); box-shadow: 0 8px 24px -16px color-mix(in srgb, var(--es-color-primary) 45%, transparent); transform: translateY(-1px); }
+.market-plugin-top { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.market-plugin-icon { display: inline-flex; width: 34px; height: 34px; flex: 0 0 34px; align-items: center; justify-content: center; border-radius: 8px; color: var(--es-color-primary); background: color-mix(in srgb, var(--es-color-primary) 10%, transparent); font-size: 17px; }
+.market-plugin-title { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.market-plugin-title strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; overflow-wrap: anywhere; font-size: 15px; line-height: 1.3; }
+.market-plugin-title span { color: var(--es-color-text-tertiary); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.market-plugin-badge { flex-shrink: 0; margin-inline-end: 0; }
+.market-plugin-description { margin: 0 !important; min-height: 63px; color: var(--es-color-text-secondary); line-height: 1.5; }
+.market-plugin-tags { min-height: 26px; }
+.market-plugin-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--es-color-border-secondary); }
+.market-plugin-footer .ant-space { row-gap: 4px; }
+.market-plugin-stats { color: var(--es-color-text-tertiary); font-size: 12px; }
+.market-plugin-stats .anticon { margin-inline-end: 3px; }
+.market-pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 20px; flex-wrap: wrap; }
+@media (max-width: 767px) { .market-grid { grid-template-columns: 1fr; } .market-plugin-description { min-height: 0; } }

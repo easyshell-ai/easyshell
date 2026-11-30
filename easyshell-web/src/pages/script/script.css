@@ -1,1 +1,2 @@
-.script-filter-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.script-filter-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.script-tabs > .ant-tabs-nav { margin-bottom: 16px; }

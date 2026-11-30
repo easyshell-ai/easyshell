@@ -1898,7 +1898,8 @@
     "workflow_run": "Workflow runs",
     "workflow_approvals": "Workflow approvals",
     "ai_inspection": "AI inspection",
-    "files": "Files"
+    "files": "Files",
+    "script_market": "Script market"
   },
   "header": {
     "language": "Language",
@@ -3406,7 +3407,9 @@
       "aiPanel": "AI Assistant",
       "expand": "Expand Panel",
       "collapse": "Collapse Panel",
-      "parameterHint": "Tip: Use {{variable_name}} syntax in your script to define parameters. Users will be prompted to fill in values when executing."
+      "parameterHint": "Tip: Use {{variable_name}} syntax in your script to define parameters. Users will be prompted to fill in values when executing.",
+      "marketTitle": "New Script from Market",
+      "marketHint": "Saving creates an editable copy in Script library. The official runbook is not modified."
     },
     "management": "Script Management",
     "templates": "Script Templates",
@@ -3470,7 +3473,10 @@
       "applied": "Applied"
     },
     "generationFailed": "Generation failed",
-    "search": "Search name, description or content"
+    "search": "Search name, description or content",
+    "tab_library": "Script library",
+    "tab_market": "Script market",
+    "filterAll": "All types"
   },
   "cluster": {
     "unresolvedChanges": "Unresolved membership changes",
@@ -5938,5 +5944,26 @@
       "completedAt": "Completed at",
       "error": "Error"
     }
+  },
+  "market": {
+    "title": "Script Market",
+    "description": "Official runbooks from the EasyShell marketplace. Open one to create an editable local copy, or view its details on easyshell.ai.",
+    "help": "Runbooks are published and reviewed on the official EasyShell marketplace. Opening one here creates an editable copy in your Script library; the official runbook itself is never changed.",
+    "helpLabel": "About the Script Market",
+    "viewAll": "View all on easyshell.ai",
+    "search": "Search runbooks",
+    "category": "Filter category",
+    "empty": "No public runbooks yet",
+    "emptyHint": "The official marketplace is still empty. Publish the first runbook on easyshell.ai.",
+    "error": "Could not load the script marketplace",
+    "errorHint": "Check connectivity to easyshell.ai or try again later.",
+    "official": "Official",
+    "reviewed": "Reviewed",
+    "by": "by {{author}}",
+    "noDescription": "No description provided.",
+    "view": "Open runbook",
+    "total": "{{total}} runbooks",
+    "editCopy": "Open & edit",
+    "editHint": "Open in the script editor. Saving creates a local copy and leaves the official runbook unchanged."
   }
 }
