@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # EasyShell 2.0 installation, update, status and uninstall entry point.
+# Official one-line install: curl -fsSL https://easyshell.ai/install.sh | bash
 # Source tree: ./install.sh [install|update|status|uninstall] [options]
 # Release bundle: the same script downloads and verifies the matching bundle.
 set -Eeuo pipefail

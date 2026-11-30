@@ -438,21 +438,24 @@ attempt、关联 Task，并对该节点做一次**试运行**（不重跑整条�
 
 ## 快速开始
 
+在全新 Linux 主机上使用一行命令安装：
+
 ```bash
-git clone https://github.com/easyshell-ai/easyshell.git
-cd easyshell
-docker compose up -d
+curl -fsSL https://easyshell.ai/install.sh | bash
 ```
 
-以上就是全部步骤 —— **不需要 `.env`、不需要生成密钥、不需要任何手动配置**。首次启动时一个一次性容器会
-生成数据库密码、JWT 密钥、加密密钥和 agent 注册密钥，存入 `easyshell_secrets` 数据卷，之后每次启动都复用同一份。
+安装器会自动准备 Docker、下载并校验 2.0 发布包、创建私有密钥卷并启动服务：
+**不需要 `.env`、不需要生成密钥、不需要手动配置**。首次启动时会生成数据库密码、JWT 密钥、
+加密密钥和 agent 注册密钥，存入 `easyshell_secrets` 数据卷，之后每次启动复用同一份。
 
-`scripts/deploy.sh` 是可选封装，额外等待健康检查通过并打印登录信息：
+安装目录为 `~/easyshell`，常用命令：
 
 ```bash
-./install.sh            # docker compose up -d + 等待就绪 + 显示登录方式
-./install.sh --build    # 用当前源码构建镜像后启动（而非拉取预构建镜像）
-./install.sh uninstall     # 停止全部组件（保留数据卷）
+cd ~/easyshell
+./install.sh status     # 查看容器与健康状态
+./install.sh update --maintenance-confirmed  # 备份后更新
+./install.sh uninstall  # 停止全部组件（保留数据卷）
+./install.sh --build    # 用当前源码构建镜像后启动
 ```
 
 默认路径无需本地构建 —— 预构建镜像将自动从 [Docker Hub](https://hub.docker.com/u/laolupaojiao) 拉取；
