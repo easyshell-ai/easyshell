@@ -75,6 +75,8 @@ update_script_workbench.js
 # 必须与 easyshell-web/playwright.config.ts 的 snapshotDir 配对：
 # snapshotDir 默认落在 tests/**/*-snapshots/，那里仍被上面的 *.png 吃掉。
 !easyshell-web/.visual-baselines/**/*.png
+# README product screenshots are versioned documentation assets.
+!docs/images/*.png
 package.json
 package-lock.json
 
