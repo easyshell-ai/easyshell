@@ -114,7 +114,7 @@ public final class SettingCatalog {
         }
         live("ai.plan.failure-strategy", "enum", null, null, List.of("ask_user", "retry", "skip", "abort"), "PlanExecutor", "NEXT_EXECUTION_READ", "GENERIC");
         live("ai.agent.background-pool-size", "integer", 1., 100., List.of(), "BackgroundTaskManager constructor", "SERVER_RESTART", "GENERIC");
-        readOnly("ai.agent.task-timeout-sec", "integer", "120", "No runtime consumer; background tasks use their own timeout", "NOT_APPLIED");
+        live("ai.agent.task-timeout-sec", "integer", 1., 86400., List.of(), "BackgroundTaskManager constructor", "SERVER_RESTART", "GENERIC");
         for (String key : List.of("ai.planning.confirmation-required-risk", "ai.plan.parallel-timeout-sec", "ai.iteration.persistence.retention-days")) {
             readOnly(key, "string", "", "No verified live consumer", "NOT_APPLIED");
         }
