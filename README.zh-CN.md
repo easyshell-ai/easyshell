@@ -4,9 +4,9 @@
 
 # EasyShell
 
-**AI 原生服务器运维平台**
+**从意图到稳定运行。**
 
-让 AI 为你编写脚本、编排多机任务并分析基础设施 —— 而你只需关注核心决策。
+面向服务器、脚本与事故的 AI 原生运维 Agent。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Docs](https://img.shields.io/badge/Docs-docs.easyshell.ai-green.svg)](https://docs.easyshell.ai)

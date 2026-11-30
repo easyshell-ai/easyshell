@@ -4,9 +4,9 @@
 
 # EasyShell
 
-**AI ネイティブ サーバー運用プラットフォーム**
+**意図から稼働へ。**
 
-AI にスクリプトを書かせ、複数ホストのタスクをオーケストレーションし、インフラを分析させましょう。あなたは重要な意思決定に集中できます。
+サーバー、スクリプト、インシデントのための AI ネイティブ運用エージェント。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Docs](https://img.shields.io/badge/Docs-docs.easyshell.ai-green.svg)](https://docs.easyshell.ai)

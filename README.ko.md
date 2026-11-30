@@ -4,9 +4,9 @@
 
 # EasyShell
 
-**AI 네이티브 서버 운영 플랫폼**
+**의도에서 가동까지.**
 
-AI가 스크립트를 작성하고, 여러 호스트의 작업을 조율하며, 인프라를 분석하는 동안 당신은 중요한 일에만 집중하세요.
+서버, 스크립트, 인시던트를 위한 AI 네이티브 운영 에이전트.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Docs](https://img.shields.io/badge/Docs-docs.easyshell.ai-green.svg)](https://docs.easyshell.ai)

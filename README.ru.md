@@ -4,9 +4,9 @@
 
 # EasyShell
 
-**AI-нативная платформа серверных операций**
+**От намерения к бесперебойной работе.**
 
-Пусть ИИ пишет скрипты, управляет задачами на нескольких хостах и анализирует вашу инфраструктуру — пока вы фокусируетесь на главном.
+AI-нативный операционный агент для серверов, скриптов и инцидентов.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Docs](https://img.shields.io/badge/Docs-docs.easyshell.ai-green.svg)](https://docs.easyshell.ai)
