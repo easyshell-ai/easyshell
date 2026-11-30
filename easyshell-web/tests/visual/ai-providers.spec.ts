@@ -4,6 +4,13 @@ import { bootstrap, maskVolatile, waitStable } from './helpers';
 test('AI providers: connection list and default model', async ({ page }, info) => {
   test.skip(info.project.name !== 'dark-1440', 'Bounded AI provider settings scenario');
   await bootstrap(page, 'dark');
+  await page.route('**/api/v1/ai/config', route => route.fulfill({ json: {
+    code: 200, data: { enabled: true, defaultProvider: 'openai', providers: {} },
+  } }));
+  await page.route('**/api/v1/ai/config/readiness', route => route.fulfill({ json: {
+    code: 200, data: { aiEnabled: true, chatProvider: 'conn_demo', chatModel: 'model-a', chatReady: true,
+      embeddingProvider: '', embeddingModel: '', embeddingReady: false, sopReady: false, missing: [] },
+  } }));
   await page.route('**/api/v1/ai/providers*', route => route.fulfill({ json: { code: 200, data: [{
     id: 'conn_demo', displayName: 'Company gateway', preset: 'openai', protocol: 'OPENAI_CHAT_COMPATIBLE',
     authType: 'API_KEY', baseUrl: 'https://gateway.example.test/v1', credentialPresent: true,
