@@ -4,9 +4,9 @@
 
 # EasyShell
 
-**AI 原生运维 Agent。**
+**开源、自托管的 AI 服务器运维工作台。**
 
-面向服务器、脚本与事故——为 AI 而建，为人类所控。
+问一句，带着证据做决定。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Docs](https://img.shields.io/badge/Docs-docs.easyshell.ai-green.svg)](https://docs.easyshell.ai)
@@ -16,44 +16,125 @@
 
 ---
 
+[快速开始](#快速开始) · [功能截图](#核心功能) · [主机列表与集群](#4-主机列表与集群) · [中文文档](https://docs.easyshell.ai/zh-cn/)
+
+## 看一个排查场景
+
+EasyShell 面向管理多台 Linux 服务器的运维和 DevOps 团队。从 AI 对话发起排查，结合主机状态、巡检报告和可复用脚本判断下一步。任务结果和审批记录留在工作台，供下次排查和交接。
+
+<p align="center">
+  <img src="docs/images/ai-chat.png" alt="EasyShell AI 对话排查 Web 服务的 5xx 错误突增" width="100%" />
+</p>
+
+<p align="center"><sub>模拟环境中的 AI 对话：从一个问题开始排查 Web 服务的 5xx 错误突增。</sub></p>
+
 ## 为什么选择 EasyShell？
 
-传统的服务器管理工具需要你亲手编写每个脚本、登录每台机器并自行解读输出结果。EasyShell 颠覆了这一模式：**AI 是执行者，你是决策者。**
+EasyShell 像一本带工具的运维记事本：AI 可以利用主机上下文和已有脚本，团队可以回看巡检报告、风险证据和任务记录。同类问题再次出现时，有现成的记录和做法可供参考。
 
-- **用自然语言描述需求** → AI 编写生产级 Shell 脚本，并支持差异比对预览
-- **设定跨多机目标** → AI 规划执行步骤、运行任务并汇总分析结果
-- **配置定时巡检任务** → AI 分析输出结果并自主决策是否通过机器人频道告警通知团队
-- **通过 Web SSH 连接** → 全功能终端，集成文件管理器、多标签页及搜索 —— 无需本地客户端
+- **排查有依据：** 结合主机指标、巡检报告和风险证据定位问题。
+- **做法可复用：** 保存脚本和带版本的工作流，按需设置变更确认或审批。
+- **交接有记录：** 回看任务输出、风险处置和审批决定。
+
+## 快速开始
+
+在受支持的 Linux 主机上安装：
+
+```bash
+curl -fsSL https://easyshell.ai/install.sh | bash
+```
+
+打开 `http://localhost:18880/setup`，按[安装指南](https://docs.easyshell.ai/zh-cn/getting-started/quick-start/)读取私有设置令牌、创建首个账号。**没有默认账号。** 接入一台测试主机、配置 AI 模型，然后在 AI 对话中选中主机，切换到 **Plan** 模式试试：
+
+> 查看所选主机最近一次磁盘使用率，标出超过 85% 的文件系统。不做任何变更。
 
 ---
 
 ## 核心功能
 
-### 1. AI 脚本助手
+### 1. 主机安全、审批与审计
 
-> 描述你的需求。AI 编写脚本。查看差异比对。一键应用执行。
+主机安全台账保存风险级别、观测证据、AI 评估和处置历史。脚本下发按风险分级，低风险任务可以自动执行，适用的 AI 操作可显式配置自动确认。工作流支持单独的人工审批步骤。具体执行限制见 [SECURITY.md](./SECURITY.md)。
+
+<p align="center">
+  <img src="docs/images/security.png" alt="主机安全台账：风险级别、处置状态和最近发现时间" width="92%" />
+</p>
+
+<p align="center">
+  <img src="docs/images/security-finding.png" alt="主机风险详情：目标主机、AI 评估和修复方案" width="92%" />
+</p>
+
+<p align="center">
+  <img src="docs/images/security-finding-evidence.png" alt="主机风险详情：观测证据、验证结论和处置历史" width="92%" />
+</p>
+
+### 2. 工作流引擎
+
+把重复的运维步骤放到可视化画布上，组合脚本、条件分支、AI 分析、通知与人工审批。已发布的工作流有版本，每次运行都可以按步骤回看结果。详见[工作流指南](https://docs.easyshell.ai/zh-cn/guides/workflow/)。
+
+<p align="center">
+  <img src="docs/images/workflows.png" alt="EasyShell 工作流编辑器：零停机发布 DAG、审批闸门与健康检查分支" width="92%" />
+</p>
+
+### 3. 多主机终端与文件管理
+
+多主机终端和文件工作台最多并排打开十台主机。Web 终端支持多标签页和缓冲区搜索，无需安装本地 SSH 客户端。每台主机有独立的文件面板，支持批量选择、上传下载和跨主机传输。
+
+<p align="center">
+  <img src="docs/images/terminal-workspace.png" alt="多主机终端工作台：在同一页面并排打开两台主机的终端" width="92%" />
+</p>
+
+<p align="center">
+  <img src="docs/images/file-workspace.png" alt="多主机文件工作台：并排查看文件并进行批量选择" width="92%" />
+</p>
+
+### 4. 主机列表与集群
+
+在表格或卡片视图中查看受管主机。按主机名、IP、集群或在线状态筛选，并查看 CPU、内存、磁盘趋势和最近心跳。支持逐台添加、CSV 批量导入以及主机 Agent 的部署和升级。
+
+<p align="center">
+  <img src="docs/images/host-management.png" alt="主机列表：搜索、集群筛选、在线状态及 CPU、内存和磁盘趋势" width="92%" />
+</p>
+
+按环境或服务分组，在集群页查看成员数量、在线状态和资源概况。
+
+<p align="center">
+  <img src="docs/images/clusters.png" alt="集群管理：生产、边缘和预发布集群的在线主机与资源概况" width="92%" />
+</p>
+
+### 5. 仪表板与 Game View
+
+在仪表板上看主机健康、任务执行、待处置风险和待审批事项。切换到 Game View，可以按集群查看哪些主机需要关注。
+
+<p align="center">
+  <img src="docs/images/dashboard-overview.png" alt="运维仪表板：主机健康、任务活动、主机风险和集群概况" width="92%" />
+</p>
+
+<p align="center">
+  <img src="docs/images/dashboard-game-view.png" alt="Game View：用布局展示主机、集群和告警状态" width="92%" />
+</p>
+
+### 6. 脚本库与 AI 脚本助手
+
+> 描述需求，让 AI 起草脚本，检查差异后再决定是否执行。
 
 AI 脚本工作台是一个双栏编辑器，你只需用自然语言描述需求，AI 即可针对目标操作系统生成（或修改）Shell 脚本。支持实时流式输出，内置差异比对视图（Diff View）精准定位改动，并提供中文摘要解释修改内容。
 
 <p align="center">
-  <img src="docs/images/script-library.png" alt="AI 脚本助手 —— 实时代码生成与差异比对" width="90%" />
+  <img src="docs/images/script-library.png" alt="脚本库：可复用的 Shell 脚本、版本和模板" width="92%" />
 </p>
 
 **工作流程：**
 1. **描述** —— 用自然语言描述需求，选择目标操作系统
-2. **生成** —— AI 实时流式生成生产级脚本
+2. **生成** —— AI 实时生成脚本草稿
 3. **审查** —— 内置差异比对视图高亮显示所有变更；摘要标签解释修改内容
 4. **应用** —— 一键保存至脚本库或立即下发执行
 
-### 2. AI 任务编排
+### 7. AI 任务编排
 
 > “检查所有主机的磁盘和内存，标记占用超过 80% 的项，并给出修复建议。” —— 已完成。
 
-AI 对话界面允许你下达高层级的运维目标。AI 会将其拆解为多步执行计划（探索 → 分析 → 报告），将脚本分发至目标主机，收集执行结果，并在单次对话中交付包含风险评估和操作建议的结构化分析报告。
-
-<p align="center">
-  <img src="docs/images/ai-chat.png" alt="AI 任务编排 —— 多步执行计划与分析" width="90%" />
-</p>
+AI 可以结合主机上下文调查问题，并起草排查计划。需要运行脚本时，请按当前模式和风险策略处理。
 
 **工作流程：**
 1. **指令** —— 在 AI 对话中描述高层级运维目标（如「检查所有主机磁盘使用率」）
@@ -61,14 +142,14 @@ AI 对话界面允许你下达高层级的运维目标。AI 会将其拆解为�
 3. **执行** —— 脚本并行分发至目标主机，结果自动收集
 4. **报告** —— AI 生成包含风险评估和操作建议的结构化分析报告
 
-### 3. AI 定时巡检
+### 8. AI 定时巡检
 
 > **定时任务 → 脚本执行 → AI 智能分析 → 智能告警** —— AI 分析输出结果并自主决策是否告警。
 
 通过 Cron 表达式安排巡检任务，并从内置脚本库中选择脚本。EasyShell 按计划将脚本分发至 Agent，收集输出内容（磁盘、内存、服务、日志），交由 AI 模型进行智能分析，**由 AI 判断是否需要告警** —— 只在真正需要关注时才推送通知。
 
 <p align="center">
-  <img src="docs/images/ai-inspection.png" alt="AI 定时巡检 —— 基于 Cron 的定时任务，AI 智能分析输出并自主决策告警" width="90%" />
+  <img src="docs/images/ai-inspection.png" alt="巡检报告列表：巡检范围、报告状态和通知结果" width="92%" />
 </p>
 
 **工作流程：**
@@ -90,58 +171,26 @@ AI 对话界面允许你下达高层级的运维目标。AI 会将其拆解为�
 | [飞书 (Feishu)](https://docs.easyshell.ai/configuration/bot-channels/) | ✅ 已支持 |
 | [企业微信 (WeCom)](https://docs.easyshell.ai/configuration/bot-channels/) | ✅ 已支持 |
 
-### 4. 全功能 Web SSH
-
-> 真正的终端。真正的文件管理器。无需安装 SSH 客户端。
-
-生产级的 Web 终端，支持多标签会话、集成式文件管理器（上传、下载、创建、删除、导航）、终端回滚缓冲区全文本搜索，并通过 WebSocket 保持长连接。让你在运行命令的同时高效管理文件。
-
-<p align="center">
-  <img src="docs/images/terminal-workspace.png" alt="Web SSH —— 终端集成文件管理器与多标签页" width="90%" />
-</p>
-
-### 5. 主机管理与监控
-
-> 统一视图展示所有服务器的实时状态，支持批量操作和 Agent 生命周期管理。
-
-单独或批量管理主机 —— 通过表单或 CSV 导入添加、按集群组织、监控连接状态，一键部署/升级 Agent。统一仪表板让健康指标一目了然。
-
-<p align="center">
-  <img src="docs/images/host-management.png" alt="主机管理 —— 支持批量操作的统一服务器仪表板" width="90%" />
-</p>
-
-### 6. 实时流式日志
+### 9. 任务中心、实时日志与审计
 
 > 实时观察脚本在所有目标主机上的执行过程。
 
 当你下发脚本时，EasyShell 会从每个 Agent 实时流式传输输出内容。彩色日志、时间戳和按主机筛选功能，让你能即时发现问题 —— 无需再等待批处理任务完成。
 
 <p align="center">
-  <img src="docs/images/task-center.png" alt="实时日志 —— 多主机实时流式输出" width="90%" />
+  <img src="docs/images/task-center.png" alt="任务中心：运行中、成功、失败、超时和等待审批的任务" width="92%" />
 </p>
 
-### 7. 安全与风控
-
-> 内置安全机制：审批流程、审计追踪和操作限制。
-
-配置哪些操作在执行前需要审批。所有操作都会被记录以满足合规要求。所有有效账号的业务能力相同；账号用于认证与审计，敏感命令仍可被标记或完全禁止。
+审计日志可查询任务下发、审批、风险处置等事件，查看操作人、目标和结果。
 
 <p align="center">
-  <img src="docs/images/security.png" alt="安全控制 —— 审批流程与审计日志" width="90%" />
+  <img src="docs/images/audit-log.png" alt="审计日志：操作人、动作、资源和结果" width="92%" />
 </p>
 
-### 8. 工作流引擎
+## 工作流细节
 
-> 把运维手册拖到画布上。让节点之间传值。在任何有破坏性的步骤前放一道人工闸门。
-
-工作流引擎把一串运维步骤变成**可视化、带版本、可审计**的工作流。它不是「又一个脚本执行器」：
-画布上的每个节点只做一件事，输入从上游来、输出给下游用；开始节点声明这次运行需要什么参数，
-结束节点声明这次运行最终产出什么。运行时走的是和脚本下发完全相同的派发、风险门禁、审计与
-日志链路。
-
-<p align="center">
-  <img src="docs/images/workflows.png" alt="工作流画布：开始、脚本、条件、审批、通知、结束节点" width="90%" />
-</p>
+<details>
+<summary>查看工作流节点、传参和运行机制</summary>
 
 #### 一条工作流长什么样
 
@@ -184,10 +233,6 @@ AI 对话界面允许你下达高层级的运维目标。AI 会将其拆解为�
 
 编辑器里不需要背路径。所有模板、参数、映射、条件字段右侧都有**变量选择器**，按「工作流入参 /
 上游节点 / 输出别名」分组，只列出当前节点真正能读到的祖先变量。选中即插入：
-
-<p align="center">
-  <img src="docs/images/workflows.png" alt="节点检查器的「数据」页：按上游节点分组列出可用变量，点击即插入" width="90%" />
-</p>
 
 - **模板字段**（脚本参数、通知模板、审批详情、数据映射、AI 输入、结束输出）用 `${路径}`：
   ```text
@@ -239,10 +284,6 @@ preview 并带 `truncated` 与 warning。没有 secret 注入通道：凭据请�
 它们**只产出文本/JSON/分类结果，不具备执行能力**：即使输出里写了 `rm -rf`，也不会获得派发授权。
 要让 AI 的结论变成操作，必须由人写成脚本，并经过 `approval` 节点与风险门禁；LLM/AI 输出也
 禁止直接作为脚本的 `raw` 参数。
-
-<p align="center">
-  <img src="docs/images/workflows.png" alt="LLM 节点的结构化 JSON 输出配置：输出模式、JSON Schema、温度" width="90%" />
-</p>
 
 明确不做：AI Agent 自主调工具、AI 生成脚本直接执行。`CommandRiskEngine` 是模式匹配，语义
 层面的提示注入不能靠它单独兜底。
@@ -313,13 +354,9 @@ attempt、关联 Task，并对该节点做一次**试运行**（不重跑整条�
 
 ---
 
-## 快速开始
+</details>
 
-在全新 Linux 主机上使用一行命令安装：
-
-```bash
-curl -fsSL https://easyshell.ai/install.sh | bash
-```
+## 部署与更新
 
 安装器会自动准备 Docker、下载并校验 2.0 发布包、创建私有密钥卷并启动服务：
 **不需要 `.env`、不需要生成密钥、不需要手动配置**。首次启动时会生成数据库密码、JWT 密钥、
@@ -338,18 +375,7 @@ cd ~/easyshell
 默认路径无需本地构建 —— 预构建镜像将自动从 [Docker Hub](https://hub.docker.com/u/laolupaojiao) 拉取；
 如需运行当前源码（包含尚未发布的安全修复），请使用 `--build`。
 
-新部署访问 `http://localhost:18880/setup`，输入部署初始化凭据，自选用户名和密码创建首账号，再正常登录。
-`init-secrets` 将凭据生成并持久化到私有 secrets 卷的 `/secrets/setup_token`（权限 `0600`），通过私有
-`server.env` 传入应用，不写入日志或普通系统配置。关闭录屏、共享屏幕和终端记录，仅在可信私密终端人工查看：
-
-```bash
-docker compose exec -T easyshell-server cat /secrets/setup_token | LESSHISTFILE=/dev/null LESSSECURE=1 less -S
-```
-
-不要重定向、截图、上传或粘贴到共享日志及聊天。可在受保护的 `.env`（`chmod 600 .env`）中设置
-`EASYSHELL_SETUP_TOKEN`；原生部署须设置该环境变量或 `easyshell.setup.token`，未配置时禁止初始化并提示。
-升级保留数据库及 secrets 卷：原账号保留，初始化保持关闭，不自动重建默认账号；所有账号禁用时需要显式运维恢复。
-这些变更需使用当前分支构建的镜像。
+首次设置、远程访问和升级细节见[安装指南](https://docs.easyshell.ai/zh-cn/getting-started/quick-start/)。升级保留数据库和私有密钥卷，不会重新开启初始化。
 
 部署到其他机器上的 agent 需要一个可达的 Web 地址（Nginx 端口，默认 18880）：在 `.env` 中设置
 `PROVISION_SERVER_URL`，或在 UI 的「系统管理 → 系统配置」中设置 `server.external-url`。
