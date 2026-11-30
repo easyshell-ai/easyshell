@@ -118,7 +118,7 @@ const SystemConfig: React.FC<Props> = ({ ownerPage = 'all', highlightKey, keys, 
     try {
       const result = await saveSystemConfig({ configKey: key, configValue: value, configGroup: config.configGroup, description: config.description });
       if (!current()) return;
-      if (result.code !== 200) { message.error(t('config.saveError')); return; }
+      if (result.code !== 200) { message.error(result.message || t('config.saveError')); return; }
       setConfigs(previous => {
         const exists = previous.some(item => item.configKey === key);
         return exists ? previous.map(item => item.configKey === key ? { ...item, configValue: value } : item)

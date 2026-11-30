@@ -97,7 +97,7 @@ class DataInitializerTest {
         initializer.initialize();
         SystemConfig config = configRecords.get("ai.enabled");
         assertEquals("config.desc.ai_enabled", config.getDescription());
-        assertEquals("false", config.getConfigValue());
+        assertEquals("true", config.getConfigValue());
         assertEquals(java.util.Set.of(ResourceAgentService.HOST_TEMPLATE_KEY,
                 ResourceAgentService.CLUSTER_TEMPLATE_KEY), agentRecords.keySet());
         for (String legacy : List.of("orchestrator", "explore", "execute", "analyze", "planner", "reviewer")) {

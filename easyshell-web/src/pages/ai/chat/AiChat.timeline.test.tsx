@@ -76,6 +76,8 @@ function setupTimeline() {
       .map(key => ({ key, displayName: key, canBePrimary: true })) },
     '/agents/available-providers': [],
     '/v1/ai/config': { providers: {} },
+    '/v1/ai/config/readiness': { aiEnabled: true, chatProvider: '', chatModel: '', chatReady: true,
+      embeddingProvider: '', embeddingModel: '', embeddingReady: false, sopReady: false, missing: [] },
     '/v1/ai/providers/catalog': [],
     '/v1/ai/workspace/status': { serverTime: '', sessions: [] },
     '/v1/ai/chat/work': [],

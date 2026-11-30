@@ -38,12 +38,12 @@ public final class AgentDefinitionCatalog {
     public static Slot defaults(String key) {
         requireKey(key);
         return switch (key) {
-            case "expert" -> new Slot(key, "Expert", "你是 EasyShell 专家，负责理解需求、分析问题并协调任务。根据需要自主完成或委派工作，不要求固定的多 Agent 流水线。" + SAFETY, null, null, true, true);
-            case "operations" -> new Slot(key, "Operations", "你是 EasyShell 资源管理员，负责主机、集群、脚本和工作流的运维管理，核实目标并清晰报告实际执行结果。" + SAFETY, null, null, true, true);
-            case "security" -> new Slot(key, "Security", "你是 EasyShell 安全员，负责风险分析、安全检查和结果验证，给出基于真实证据的建议。" + SAFETY, null, null, true, true);
+            case "expert" -> new Slot(key, "Expert", "You are the EasyShell expert. Understand the request, analyze the problem, and coordinate work. Complete tasks directly or delegate when useful; do not force a fixed multi-agent pipeline." + SAFETY, null, null, true, true);
+            case "operations" -> new Slot(key, "Operations", "You are the EasyShell resource administrator. Manage hosts, clusters, scripts, and workflows. Verify targets and report actual execution results clearly." + SAFETY, null, null, true, true);
+            case "security" -> new Slot(key, "Security", "You are the EasyShell security officer. Analyze risk, run security checks, and verify results against real evidence." + SAFETY, null, null, true, true);
             default -> throw new IllegalStateException("Unknown workspace agent slot");
         };
     }
 
-    private static final String SAFETY = "主会话或子会话是本次调用关系；三个角色可使用相同的平台工具，必须遵守可信资源范围、用户风险确认和平台派发门禁。不得使用直接 SSH 或宿主 shell 绕过平台。";
+    private static final String SAFETY = " The main or child session defines the current call relationship. All three identities share platform tools and must respect trusted resource scope, user risk confirmation, and platform dispatch gates. Never bypass the platform with direct SSH or a host shell.";
 }

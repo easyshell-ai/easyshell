@@ -99,6 +99,16 @@ class ProviderConnectionServiceTest {
     }
 
     @Test
+    void aDefaultRefToAMissingModelFailsInsteadOfPretendingReady() {
+        when(systemConfigRepository.findByConfigKey("ai.model-defaults.chat"))
+                .thenReturn(Optional.of(config("ai.model-defaults.chat", "conn_a|removed-model")));
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
+        when(repository.findModel("conn_a", "removed-model")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.resolveRuntime(null, null)).hasMessageContaining("目录");
+    }
+
+    @Test
     void disabledConnectionAndUnknownReferenceFailClosed() {
         when(repository.findConnection("conn_off")).thenReturn(Optional.of(connection("conn_off", "Off", 1, false)));
         assertThatThrownBy(() -> service.resolveRuntime("conn_off", "m")).hasMessageContaining("禁用");

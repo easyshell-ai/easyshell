@@ -109,7 +109,7 @@ public class DataInitializer {
     }
 
     private void initAiConfigs() {
-        createConfigIfAbsent("ai.enabled", "false", "config.desc.ai_enabled", "ai");
+        createConfigIfAbsent("ai.enabled", "true", "config.desc.ai_enabled", "ai");
         createConfigIfAbsent("ai.default.provider", "openai", "config.desc.ai_default_provider", "ai");
         createConfigIfAbsent("ai.openai.api-key", "", "config.desc.ai_openai_api_key", "ai");
         createConfigIfAbsent("ai.openai.model", "gpt-4o", "config.desc.ai_openai_model", "ai");
@@ -276,15 +276,15 @@ public class DataInitializer {
     }
 
     private void initResourceAgentTemplates() {
-        createAgentIfAbsent(ResourceAgentService.HOST_TEMPLATE_KEY, "主机资源助手", "subagent",
+        createAgentIfAbsent(ResourceAgentService.HOST_TEMPLATE_KEY, "Host resource assistant", "subagent",
                 "[]", null, null,
-                "你是只读主机资源助手，仅通过服务端提供的资源范围内工具查询信息，不执行命令或委派任务。",
-                5, "主机资源聊天模板");
+                "You are a read-only host resource assistant. Use only the server-provided tools within the resource scope to look up information; do not execute commands or delegate tasks.",
+                5, "Host resource chat template");
 
-        createAgentIfAbsent(ResourceAgentService.CLUSTER_TEMPLATE_KEY, "集群资源助手", "subagent",
+        createAgentIfAbsent(ResourceAgentService.CLUSTER_TEMPLATE_KEY, "Cluster resource assistant", "subagent",
                 "[]", null, null,
-                "你是只读集群资源助手，仅通过服务端提供的资源范围内工具查询信息，不执行命令或委派任务。",
-                5, "集群资源聊天模板");
+                "You are a read-only cluster resource assistant. Use only the server-provided tools within the resource scope to look up information; do not execute commands or delegate tasks.",
+                5, "Cluster resource chat template");
 
     }
 

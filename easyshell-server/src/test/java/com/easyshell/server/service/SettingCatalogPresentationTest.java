@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -19,12 +20,12 @@ class SettingCatalogPresentationTest {
     void supportedMemoryKeysAreNotHiddenOrMissing() {
         var retrieval = SettingCatalog.definition("ai.memory.retrieval-top-k");
         assertThat(retrieval.supportStatus()).isEqualTo("SUPPORTED");
-        assertThat(retrieval.ownerPage()).isEqualTo("advanced");
+        assertThat(retrieval.ownerPage()).isEqualTo("memory");
         assertThat(retrieval.defaultValue()).isEqualTo("5");
 
         var budget = SettingCatalog.definition("ai.memory.token-budget-ratio");
         assertThat(budget.supportStatus()).isEqualTo("SUPPORTED");
-        assertThat(budget.ownerPage()).isEqualTo("advanced");
+        assertThat(budget.ownerPage()).isEqualTo("memory");
         assertThat(budget.visibility()).isEqualTo("advanced");
     }
 
@@ -41,6 +42,65 @@ class SettingCatalogPresentationTest {
         assertThat(SettingCatalog.definition("ai.risk.banned-commands").ownerPage()).isEqualTo("security");
         assertThat(SettingCatalog.definition("ai.channel.telegram.bot-token").ownerPage()).isEqualTo("channels");
         assertThat(SettingCatalog.definition("server.external-url").ownerPage()).isEqualTo("system");
+    }
+
+    @Test
+    void compactionExposesOperatorControlsAndHidesRecoveryInternals() {
+        var enabled = SettingCatalog.definition("ai.compaction.enabled");
+        assertThat(enabled.ownerPage()).isEqualTo("advanced");
+        assertThat(enabled.visibility()).isEqualTo("advanced");
+        assertThat(enabled.defaultValue()).isEqualTo("true");
+
+        var keep = SettingCatalog.definition("ai.compaction.keep-tokens");
+        assertThat(keep.visibility()).isEqualTo("advanced");
+        assertThat(keep.defaultValue()).isEqualTo("15000");
+
+        for (String key : List.of("ai.compaction.stale-minutes", "ai.compaction.failure-cooldown-minutes",
+                "ai.compaction.provider", "ai.compaction.summary-input-max-chars")) {
+            assertThat(SettingCatalog.definition(key).visibility()).as(key).isEqualTo("diagnostic");
+        }
+    }
+
+    @Test
+    void visibleDefaultsMatchRuntimeBehavior() {
+        assertThat(SettingCatalog.definition("ai.planning.enabled").defaultValue()).isEqualTo("true");
+        assertThat(SettingCatalog.definition("ai.plan.summary-enabled").defaultValue()).isEqualTo("true");
+        assertThat(SettingCatalog.definition("ai.plan.synthesis-enabled").defaultValue()).isEqualTo("true");
+        assertThat(SettingCatalog.definition("ai.plan.max-parallel-tasks").defaultValue()).isEqualTo("5");
+        assertThat(SettingCatalog.definition("ai.sop.confidence-threshold").defaultValue()).isEqualTo("0.7");
+        assertThat(SettingCatalog.definition("ai.context.tool-result-max-length").defaultValue()).isEqualTo("3000");
+        assertThat(SettingCatalog.definition("ai.tool.output-max-lines").defaultValue()).isEqualTo("200");
+        assertThat(SettingCatalog.definition("ai.compaction.enabled").defaultValue()).isEqualTo("true");
+        assertThat(SettingCatalog.definition("ai.plan.failure-strategy").allowedValues())
+                .containsExactly("ask_user", "retry", "skip", "abort");
+    }
+
+    @Test
+    void compactionBufferAcceptsOnlyTokensOrAPercentage() {
+        SettingCatalog.validate("ai.compaction.buffer", "15%");
+        SettingCatalog.validate("ai.compaction.buffer", "24000");
+        assertThatThrownBy(() -> SettingCatalog.validate("ai.compaction.buffer", "0%"))
+                .isInstanceOf(com.easyshell.server.common.exception.BusinessException.class);
+        assertThatThrownBy(() -> SettingCatalog.validate("ai.compaction.buffer", "many"))
+                .isInstanceOf(com.easyshell.server.common.exception.BusinessException.class);
+        assertThatThrownBy(() -> SettingCatalog.validate("ai.compaction.buffer", "101%"))
+                .isInstanceOf(com.easyshell.server.common.exception.BusinessException.class);
+    }
+
+    @Test
+    void legacyProviderSlotsAreCompatibilityOnly() {
+        for (String key : List.of("ai.default.provider", "ai.openai.model", "ai.openai.api-key",
+                "ai.anthropic.temperature", "ai.ollama.base-url", "ai.github-copilot.oauth-token")) {
+            assertThat(SettingCatalog.definition(key).visibility()).as(key).isEqualTo("diagnostic");
+        }
+    }
+
+    @Test
+    void everyVisibleSettingHasAConcreteDefault() {
+        for (var definition : SettingCatalog.definitions()) {
+            if ("diagnostic".equals(definition.visibility())) continue;
+            assertThat(definition.defaultValue()).as(definition.key()).isNotNull();
+        }
     }
 
     @Test
@@ -65,9 +125,10 @@ class SettingCatalogPresentationTest {
         var rows = service.findAll();
 
         assertThat(rows).anySatisfy(row -> {
-            assertThat(row.getConfigKey()).isEqualTo("ai.memory.retrieval-top-k");
-            assertThat(row.getConfigValue()).isEqualTo("5");
+            assertThat(row.getConfigKey()).isEqualTo("ai.compaction.keep-tokens");
+            assertThat(row.getConfigValue()).isEqualTo("15000");
         });
+        assertThat(rows).noneMatch(row -> row.getConfigKey().equals("ai.memory.retrieval-top-k"));
         assertThat(rows).noneMatch(row -> row.getConfigKey().equals("ai.openai.api-key"));
         assertThat(rows).noneMatch(row -> row.getConfigKey().startsWith("ai.channel."));
     }

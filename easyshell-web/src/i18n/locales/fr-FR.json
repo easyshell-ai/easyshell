@@ -560,7 +560,13 @@
       "awaitingApproval": "En attente d'approbation",
       "unknown": "Inconnu",
       "recorded": "Enregistrement"
-    }
+    },
+    "aiDisabledTitle": "L’AI est désactivée",
+    "aiDisabledDescription": "Activez l’AI dans Réglages → Fournisseurs AI pour discuter, utiliser des outils ou lancer des embeddings.",
+    "aiNotConfiguredTitle": "Aucun modèle de chat prêt",
+    "aiNotConfiguredDescription": "Ajoutez une connexion de fournisseur, synchronisez ses modèles et choisissez un modèle de chat par défaut dans Réglages → Fournisseurs AI.",
+    "aiOpenSettings": "Ouvrir les réglages AI",
+    "aiBlockedPlaceholder": "Configurez les fournisseurs AI pour commencer"
   },
   "setup": {
     "tokenLength": "Le jeton de configuration doit être au plus 4096 caractères",
@@ -2100,7 +2106,8 @@
         "orchestration": "Planification et orchestration",
         "adaptive": "comportement adaptatif",
         "agentsRuntime": "Durée de l'agent",
-        "misc": "Autres"
+        "misc": "Autres",
+        "compaction": "Conversations longues"
       }
     },
     "supportAndTiming": "Soutien / calendrier de l'application",
@@ -2236,7 +2243,7 @@
       "ai_planning_min_message_length": "Longueur minimale du message pour déclencher la planification",
       "ai_planning_max_iterations": "Phase de planification itérations maximales",
       "ai_planning_confirmation_required_risk": "Niveau de risque minimal nécessitant une confirmation (faible/médium/HIGH)",
-      "ai_plan_failure_strategy": "Stratégie d'échec de l'étape: demand_user/retry/skip/abort",
+      "ai_plan_failure_strategy": "Gestion d’une étape échouée : ask_user arrête le plan et rend la main, retry réessaie puis continue, skip continue, abort arrête.",
       "ai_plan_max_step_retries": "Nombre de jours de repos par étape",
       "ai_plan_confirmation_timeout": "Délai de confirmation du plan (secondes)",
       "ai_plan_summary_enabled": "Générer un résumé après exécution",
@@ -2266,9 +2273,26 @@
       "ai_dag_enabled": "Activer l'exécution de DAG",
       "ai_dag_max_concurrent_steps": "Max étapes simultanées de la DAG",
       "ai_dag_step_timeout_sec": "Temps d'arrêt par défaut (secondes)",
-      "ai_dag_checkpoint_timeout_sec": "Temps de sortie du point de contrôle (secondes)"
+      "ai_dag_checkpoint_timeout_sec": "Temps de sortie du point de contrôle (secondes)",
+      "ai_compaction_enabled": "Résumer les longues conversations proches de la limite de contexte",
+      "ai_compaction_auto": "Compacter automatiquement avant une requête lorsque le contexte est tendu",
+      "ai_compaction_keep_tokens": "Contexte récent conservé tel quel (tokens)",
+      "ai_compaction_buffer": "Marge de contexte avant compaction (pourcentage ou tokens)",
+      "ai_plan_synthesis_enabled": "Exécute une synthèse finale après les étapes planifiées. Désactivez pour renvoyer les résultats bruts."
     },
-    "systemTitle": "Système & compte"
+    "systemTitle": "Système & compte",
+    "label": {
+      "ai_plan_synthesis_enabled": "Synthétiser la réponse finale",
+      "ai_plan_failure_strategy": "Stratégie en cas d’échec"
+    },
+    "enum": {
+      "ai_plan_failure_strategy": {
+        "ask_user": "Arrêter et rendre la main",
+        "retry": "Réessayer puis continuer",
+        "skip": "Ignorer et continuer",
+        "abort": "Arrêter le plan"
+      }
+    }
   },
   "risk": {
     "behavior": {
@@ -2324,7 +2348,7 @@
   "aiConfig": {
     "legacyPageTitle": "Page de compatibilité du fournisseur historique",
     "legacyPageHint": "Les paramètres normaux utilisent maintenant des instances de connexion. Cette page ne maintient la vieille configuration compatible; après la migration automatique gérer les connexions et les par défaut sous les fournisseurs d'IA.",
-    "pageHint": "Gérer les fournisseurs comme des instances de connexion : plusieurs URL et des identifiants par protocole, puis synchroniser les modèles et choisir par défaut des modèles de chat ou d'intégration. La page de l'ancien fournisseur fixe reste seulement une entrée de compatibilité.",
+    "pageHint": "Gérez les fournisseurs comme des connexions : plusieurs URL et identifiants par protocole, puis synchronisez les modèles et choisissez les modèles de chat ou d’embedding par défaut.",
     "providersTitle": "Connexions des fournisseurs d'IA",
     "providersHint": "Sélectionnez une connexion pour l'inspecter; la découverte ne met à jour que les candidats et ne modifie jamais le modèle par défaut.",
     "configured": "Configuré",
@@ -2523,7 +2547,7 @@
       "modelUpdateFailed": "Impossible de mettre à jour le modèle",
       "modelDeleteFailed": "Impossible de supprimer le modèle",
       "title": "Raccordements supplémentaires de modèles",
-      "hint": "Le même protocole peut avoir plusieurs paramètres et références; les cinq fournisseurs existants demeurent disponibles.",
+      "hint": "Un même protocole peut avoir plusieurs URL et identifiants. Synchronisez les modèles avant de choisir les valeurs par défaut.",
       "importFailed": "Impossible d'importer la configuration de l'héritage",
       "imported": "Fournisseurs d'héritage importés comme connexions",
       "importLegacy": "Importer les fournisseurs existants",
@@ -2558,13 +2582,24 @@
       "requiredModelHint": "Au moins un modèle activé est nécessaire pour utiliser cela comme la valeur par défaut. Une synchronisation ratée ne supprime pas l'ancien catalogue.",
       "embeddingDefault": "Embedage",
       "baseUrl": "URL de base",
-      "apiKey": "Clé de l'API"
+      "apiKey": "Clé de l'API",
+      "invalidDefaultTitle": "Le modèle par défaut enregistré est indisponible",
+      "invalidDefaultDescription": "Le modèle par défaut pointe vers une connexion ou un modèle désactivé, absent ou archivé. Choisissez-en un autre ; le chat ou les embeddings resteront indisponibles.",
+      "clearInvalidDefault": "Effacer les valeurs par défaut indisponibles",
+      "invalidDefaultCleared": "Valeurs par défaut indisponibles effacées",
+      "noConnections": "Ajoutez une connexion pour choisir un modèle",
+      "missingModel": "absent",
+      "chatUnavailableTitle": "Modèle de chat non prêt",
+      "chatUnavailableDescription": "Ajoutez une connexion de fournisseur, synchronisez ses modèles et choisissez un modèle de chat par défaut.",
+      "readinessUnavailable": "Impossible de vérifier la disponibilité du modèle. Réessayez dans Fournisseurs AI.",
+      "chooseDefault": "Choisir un modèle par défaut",
+      "embeddingHint": "Choisissez un modèle compatible avec les embeddings. Les modèles de chat uniquement échoueront."
     },
     "protocol": {
       "openaiCompatible": "Compatible OpenAI",
       "geminiCompatible": "Compatible avec les geminis"
     },
-    "masterSwitchHint": "Lorsque l’IA est désactivée, le chat, les embeddings et les tests de connexion sont refusés. Activez-la avant de configurer ou tester un modèle."
+    "masterSwitchHint": "Lorsque l’AI est désactivée, le chat, les embeddings et les tests de connexion sont refusés. Activez-la lorsque vous voulez utiliser un modèle."
   },
   "scheduled": {
     "executionAccount": "Compte d'exécution",
@@ -2956,7 +2991,9 @@
       "save": "Enregistrer",
       "cancel": "Annuler",
       "resetConfirm": "Restaurer cette identité est par défaut le nom, l'invite et le modèle? Cette disposition remplace le projet actuel.",
-      "reset": "Restaurer les valeurs par défaut"
+      "reset": "Restaurer les valeurs par défaut",
+      "legacyProvider": "{{provider}} (hérité)",
+      "unavailable": "indisponible"
     },
     "title": "Gestion des agents",
     "create": "Nouvel agent",

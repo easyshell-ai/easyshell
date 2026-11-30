@@ -560,7 +560,13 @@
       "awaitingApproval": "等待核准",
       "unknown": "未知",
       "recorded": "已錄製"
-    }
+    },
+    "aiDisabledTitle": "AI 功能已關閉",
+    "aiDisabledDescription": "請在「設定 → AI 供應商」中開啟 AI 功能，才能對話、使用工具或執行 Embedding。",
+    "aiNotConfiguredTitle": "尚無可用的對話模型",
+    "aiNotConfiguredDescription": "請在「設定 → AI 供應商」中新增連線、同步模型，並選擇預設對話模型。",
+    "aiOpenSettings": "開啟 AI 設定",
+    "aiBlockedPlaceholder": "設定 AI 供應商後開始對話"
   },
   "setup": {
     "tokenLength": "設定代號必須最多為 4096 個字元",
@@ -2100,7 +2106,8 @@
         "orchestration": "規劃和組織",
         "adaptive": "適應行為",
         "agentsRuntime": "代理執行時間",
-        "misc": "其他人員"
+        "misc": "其他人員",
+        "compaction": "長對話"
       }
     },
     "supportAndTiming": "支援/ 申請時間",
@@ -2236,7 +2243,7 @@
       "ai_planning_min_message_length": "啟動規劃的最小訊息長度",
       "ai_planning_max_iterations": "規劃階段 最大迭代",
       "ai_planning_confirmation_required_risk": "需要確認的最小風險水平(低/中等風險水平/高)",
-      "ai_plan_failure_strategy": "步步失敗策略: 詢問_ 使用者/ 重試/ skip/ bort",
+      "ai_plan_failure_strategy": "步驟失敗時的處理方式：ask_user 停止計畫並交還控制權，retry 重試後繼續，skip 跳過並繼續，abort 停止。",
       "ai_plan_max_step_retries": "每一步重試次數最多",
       "ai_plan_confirmation_timeout": "計劃確認超時( 秒)",
       "ai_plan_summary_enabled": "執行後生成摘要",
@@ -2266,9 +2273,26 @@
       "ai_dag_enabled": "啟用 DAG 執行",
       "ai_dag_max_concurrent_steps": "最大並行 DAG 步驟",
       "ai_dag_step_timeout_sec": "預設步驟超時( 秒)",
-      "ai_dag_checkpoint_timeout_sec": "檢查站超時( 秒)"
+      "ai_dag_checkpoint_timeout_sec": "檢查站超時( 秒)",
+      "ai_compaction_enabled": "當對話接近上下文上限時自動總結",
+      "ai_compaction_auto": "上下文緊張時在請求前自動壓縮",
+      "ai_compaction_keep_tokens": "原樣保留的最近上下文（Token 數）",
+      "ai_compaction_buffer": "壓縮前預留的上下文空間（百分比或 Token 數）",
+      "ai_plan_synthesis_enabled": "計畫步驟完成後執行最終綜合。關閉後直接回傳各步驟原始結果。"
     },
-    "systemTitle": "系統賬戶( A)"
+    "systemTitle": "系統賬戶( A)",
+    "label": {
+      "ai_plan_synthesis_enabled": "產生最終回答",
+      "ai_plan_failure_strategy": "步驟失敗策略"
+    },
+    "enum": {
+      "ai_plan_failure_strategy": {
+        "ask_user": "停止並交還控制權",
+        "retry": "重試後繼續",
+        "skip": "跳過並繼續",
+        "abort": "停止計畫"
+      }
+    }
   },
   "risk": {
     "behavior": {
@@ -2324,7 +2348,7 @@
   "aiConfig": {
     "legacyPageTitle": "遺產提供者相容頁面",
     "legacyPageHint": "正常設定現在使用連線例項 。 此頁面僅保持舊配置相容;在自動移位後,在AI提供者下管理連線和預設.",
-    "pageHint": "將提供者作為連線例項管理:每個協議的多個URL和證書,然後同步模型並選擇預設聊天或嵌入模型. 遺留的固定提供者頁面僅作為相容性條目。",
+    "pageHint": "以連線執行個體管理供應商：同一協議可設定多個位址和憑證；同步模型後選擇預設對話或 Embedding 模型。",
     "providersTitle": "AI 提供者連線",
     "providersHint": "選擇一個檢查它的連線; 發現只更新候選人, 並且絕不改變預設模式 。",
     "configured": "已配置",
@@ -2523,7 +2547,7 @@
       "modelUpdateFailed": "更新模型失敗",
       "modelDeleteFailed": "刪除模式失敗",
       "title": "其他模型連線",
-      "hint": "同一協議可以有多個終點和證書;五個遺留提供者仍然可以使用。",
+      "hint": "同一協議可以設定多個位址和憑證；請先同步模型，再選擇預設模型。",
       "importFailed": "匯入遺留配置失敗",
       "imported": "作為連線匯入的遺留供應商",
       "importLegacy": "匯入遺留提供者",
@@ -2558,13 +2582,24 @@
       "requiredModelHint": "需要至少一個啟用的模型來使用它作為預設值 。 同步失敗不會刪除舊目錄 。",
       "embeddingDefault": "嵌入",
       "baseUrl": "基礎 URL",
-      "apiKey": "API 金鑰"
+      "apiKey": "API 金鑰",
+      "invalidDefaultTitle": "已儲存的預設模型無法使用",
+      "invalidDefaultDescription": "預設模型指向的連線或模型已停用、缺失或封存。請重新選擇預設模型，否則對話或 Embedding 將無法使用。",
+      "clearInvalidDefault": "清除無法使用的預設項",
+      "invalidDefaultCleared": "已清除無法使用的預設項",
+      "noConnections": "請先新增連線，再選擇模型",
+      "missingModel": "缺失",
+      "chatUnavailableTitle": "對話模型尚未就緒",
+      "chatUnavailableDescription": "請先新增供應商連線、同步模型並選擇預設對話模型。",
+      "readinessUnavailable": "無法檢查模型就緒狀態，請在 AI 供應商頁面重試。",
+      "chooseDefault": "選擇預設模型",
+      "embeddingHint": "請選擇支援 Embedding 的模型；僅支援對話的模型會導致 Embedding 呼叫失敗。"
     },
     "protocol": {
       "openaiCompatible": "OpenAI 相容",
       "geminiCompatible": "雙子座相容性"
     },
-    "masterSwitchHint": "AI 關閉時，對話、Embedding 和連線測試都會被拒絕。設定或測試模型前請先開啟。"
+    "masterSwitchHint": "關閉 AI 後，對話、Embedding 和連線測試都會被拒絕；準備使用模型時再開啟。"
   },
   "scheduled": {
     "executionAccount": "執行賬戶",
@@ -2956,7 +2991,9 @@
       "save": "儲存",
       "cancel": "取消( E)",
       "resetConfirm": "恢復此身份的預設名稱、 即時和模式 ? 這取代了目前的草案。",
-      "reset": "恢復預設值"
+      "reset": "恢復預設值",
+      "legacyProvider": "{{provider}}（舊版）",
+      "unavailable": "無法使用"
     },
     "title": "代理管理",
     "create": "新建代理",

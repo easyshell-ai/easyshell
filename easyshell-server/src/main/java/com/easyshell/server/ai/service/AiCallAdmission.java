@@ -20,8 +20,10 @@ public final class AiCallAdmission {
     public AiCallAdmission(SystemConfigRepository repository) { this.repository = repository; }
 
     public void requireEnabled() {
-        if (!repository.findByConfigKey("ai.enabled").map(SystemConfig::getConfigValue)
-                .filter("true"::equals).isPresent()) {
+        // Missing rows mean the enabled default, not an implicit opt-out. Only an
+        // explicit false disables new calls.
+        if (repository.findByConfigKey("ai.enabled").map(SystemConfig::getConfigValue)
+                .filter("false"::equalsIgnoreCase).isPresent()) {
             throw new BusinessException(503, "AI is disabled (ai.enabled)");
         }
     }

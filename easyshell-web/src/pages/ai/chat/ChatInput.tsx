@@ -45,6 +45,9 @@ interface ChatInputProps {
   inputValue: string;
   loading: boolean;
   isStreaming: boolean;
+  /** AI is explicitly unavailable (disabled or no chat model); the parent shows why. */
+  blocked?: boolean;
+  blockedHint?: string;
   targetTreeData: TreeNode[];
   selectedTargetIds: string[];
   targetSelectionMode?: 'default' | 'explicit-empty' | 'selected';
@@ -71,7 +74,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   resourceScopeLocked = false, resourceScopeLoading = false,
   provider, model, reasoningEffort = '', onReasoningEffortChange,
   autoApprove, onAutoApproveChange,
-  inputValue, loading, isStreaming,
+  inputValue, loading, isStreaming, blocked = false, blockedHint,
   targetTreeData, selectedTargetIds, loadingTargets, inputRef,
   targetSelectionMode = selectedTargetIds.length ? 'selected' : 'default', defaultTargetScope = 'global',
   onResetTargetSelection,
@@ -88,7 +91,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const [preview, setPreview] = useState<AiChatAttachment | null>(null);
   const previewAttachment = preview && attachments.some(item => item.attachment?.id === preview.id) ? preview : null;
   const hasReadyAttachment = attachments.some(item => item.status === 'ready');
-  const sendDisabled = (!inputValue.trim() && !hasReadyAttachment) || loading || attachmentsUploading || attachments.some(item => item.status !== 'ready');
+  const sendDisabled = blocked || (!inputValue.trim() && !hasReadyAttachment) || loading || attachmentsUploading || attachments.some(item => item.status !== 'ready');
   const hasImageAttachment = attachments.some(item => item.attachment?.mediaType?.startsWith('image/'));
   const workspaceModels = useWorkspaceModels();
 
@@ -190,7 +193,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
             if (event.key === 'Enter' && !event.shiftKey && sendDisabled) { event.preventDefault(); return; }
             onKeyDown(event);
           }}
-          placeholder={t('workspace.inputPlaceholder')}
+          placeholder={blocked ? t('workspace.aiBlockedPlaceholder') : t('workspace.inputPlaceholder')}
           aria-label={t('workspace.messageInput')}
           autoSize={{ minRows: isMobile ? 1 : 2, maxRows: 8 }}
           variant="borderless"
@@ -420,6 +423,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                     aria-label={followUpMode === 'steer'
                       ? t('workspace.steerMessage')
                       : t('workspace.queueMessage')}
+                    title={blocked ? blockedHint : undefined}
                     icon={<ArrowUpOutlined />} onClick={onSend} disabled={sendDisabled} shape="circle"
                     className="workspace-send-button"
                     style={sendDisabled ? undefined : { background: token.colorText, color: token.colorBgContainer, borderColor: token.colorText }}
@@ -430,7 +434,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
             ) : (
               <Button
                 aria-label={t('workspace.sendMessage')}
-                title={t('workspace.sendMessage')}
+                title={blocked ? blockedHint : t('workspace.sendMessage')}
                 icon={<ArrowUpOutlined />} onClick={onSend} disabled={sendDisabled} shape="circle"
                 className="workspace-send-button"
                 style={sendDisabled ? undefined : { background: token.colorText, color: token.colorBgContainer, borderColor: token.colorText }}

@@ -66,6 +66,12 @@ export function getAiReadiness(): Promise<ApiResponse<AiReadiness>> {
   return request.get('/v1/ai/config/readiness');
 }
 
+export function isAiReadiness(value: unknown): value is AiReadiness {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Partial<AiReadiness>;
+  return typeof candidate.aiEnabled === 'boolean' && typeof candidate.chatReady === 'boolean';
+}
+
 export interface AiProviderConnection {
   id: string;
   displayName: string;

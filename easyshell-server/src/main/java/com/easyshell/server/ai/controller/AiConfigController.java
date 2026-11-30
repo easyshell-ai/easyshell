@@ -106,7 +106,7 @@ public class AiConfigController {
         providers.put("github-copilot", buildProviderConfig("github-copilot", false));
 
         AiConfigVO config = AiConfigVO.builder()
-                .enabled("true".equals(getConfigValue("ai.enabled")))
+                .enabled(!"false".equalsIgnoreCase(getConfigValue("ai.enabled")))
                 .defaultProvider(getConfigValue("ai.default.provider"))
                 .providers(providers)
                 .embedding(buildEmbeddingConfig())
@@ -303,7 +303,7 @@ public class AiConfigController {
     /** Value-free readiness facts for memory/SOP pages; never returns credentials. */
     @GetMapping("/readiness")
     public R<Map<String, Object>> readiness() {
-        boolean aiEnabled = "true".equals(getConfigValue("ai.enabled"));
+        boolean aiEnabled = !"false".equalsIgnoreCase(getConfigValue("ai.enabled"));
         String chatProvider = getConfigValue("ai.default.provider");
         if (chatProvider == null || chatProvider.isBlank()) chatProvider = "openai";
         String chatModel = getConfigValue("ai." + chatProvider + ".model");

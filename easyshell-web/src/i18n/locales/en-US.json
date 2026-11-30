@@ -560,7 +560,13 @@
       "awaitingApproval": "Awaiting approval",
       "unknown": "Unknown",
       "recorded": "Recorded"
-    }
+    },
+    "aiDisabledTitle": "AI is turned off",
+    "aiDisabledDescription": "Turn on AI features in Settings → AI providers to chat, use tools, or run embeddings.",
+    "aiNotConfiguredTitle": "No chat model is ready",
+    "aiNotConfiguredDescription": "Add a provider connection, sync its models, and choose a default chat model in Settings → AI providers.",
+    "aiOpenSettings": "Open AI settings",
+    "aiBlockedPlaceholder": "Configure AI providers to start chatting"
   },
   "setup": {
     "tokenLength": "Setup token must be at most 4096 characters",
@@ -2100,7 +2106,8 @@
         "orchestration": "Planning & orchestration",
         "adaptive": "Adaptive behaviour",
         "agentsRuntime": "Agent runtime",
-        "misc": "Other"
+        "misc": "Other",
+        "compaction": "Long conversations"
       }
     },
     "supportAndTiming": "Support / application timing",
@@ -2236,7 +2243,7 @@
       "ai_planning_min_message_length": "Min message length to trigger planning",
       "ai_planning_max_iterations": "Planning phase max iterations",
       "ai_planning_confirmation_required_risk": "Min risk level requiring confirmation (LOW/MEDIUM/HIGH)",
-      "ai_plan_failure_strategy": "Step failure strategy: ask_user/retry/skip/abort",
+      "ai_plan_failure_strategy": "How a failed step is handled: ask_user stops the plan and returns control to you, retry retries then continues, skip continues, abort stops.",
       "ai_plan_max_step_retries": "Max retries per step",
       "ai_plan_confirmation_timeout": "Plan confirmation timeout (seconds)",
       "ai_plan_summary_enabled": "Generate summary after execution",
@@ -2267,11 +2274,24 @@
       "ai_dag_max_concurrent_steps": "Max concurrent DAG steps",
       "ai_dag_step_timeout_sec": "Default step timeout (seconds)",
       "ai_dag_checkpoint_timeout_sec": "Checkpoint timeout (seconds)",
-      "ai_plan_synthesis_enabled": "Run a final synthesis pass after planned steps complete. Disable to return raw step results."
+      "ai_plan_synthesis_enabled": "Run a final synthesis pass after planned steps complete. Disable to return raw step results.",
+      "ai_compaction_enabled": "Summarize long conversations when they approach the context limit",
+      "ai_compaction_auto": "Compact automatically before a request when context is tight",
+      "ai_compaction_keep_tokens": "Recent context kept verbatim (tokens)",
+      "ai_compaction_buffer": "Context headroom before compaction (percent or tokens)"
     },
     "systemTitle": "System & account",
     "label": {
-      "ai_plan_synthesis_enabled": "Synthesize final answer"
+      "ai_plan_synthesis_enabled": "Synthesize final answer",
+      "ai_plan_failure_strategy": "Step failure strategy"
+    },
+    "enum": {
+      "ai_plan_failure_strategy": {
+        "ask_user": "Stop and return control",
+        "retry": "Retry, then continue",
+        "skip": "Skip and continue",
+        "abort": "Stop the plan"
+      }
     }
   },
   "risk": {
@@ -2328,7 +2348,7 @@
   "aiConfig": {
     "legacyPageTitle": "Legacy provider compatibility page",
     "legacyPageHint": "Normal settings now use connection instances. This page only keeps the old configuration compatible; after automatic migration manage connections and defaults under AI providers.",
-    "pageHint": "Manage providers as connection instances: multiple URLs and credentials per protocol, then sync models and choose default chat or embedding models. The legacy fixed-provider page remains only as a compatibility entry.",
+    "pageHint": "Manage providers as connections: multiple endpoints and credentials per protocol, then sync models and choose default chat or embedding models.",
     "providersTitle": "AI provider connections",
     "providersHint": "Select a connection to inspect it; discovery only updates candidates and never changes the default model.",
     "configured": "Configured",
@@ -2527,7 +2547,7 @@
       "modelUpdateFailed": "Failed to update model",
       "modelDeleteFailed": "Failed to delete model",
       "title": "Additional model connections",
-      "hint": "The same protocol can have multiple endpoints and credentials; the five legacy providers remain available.",
+      "hint": "The same protocol can have multiple endpoints and credentials. Sync models before choosing defaults.",
       "importFailed": "Failed to import legacy configuration",
       "imported": "Legacy providers imported as connections",
       "importLegacy": "Import legacy providers",
@@ -2562,13 +2582,24 @@
       "requiredModelHint": "At least one enabled model is required to use this as the default. A failed sync does not delete the old catalog.",
       "embeddingDefault": "Embedding",
       "baseUrl": "Base URL",
-      "apiKey": "API Key"
+      "apiKey": "API Key",
+      "invalidDefaultTitle": "Saved default is unavailable",
+      "invalidDefaultDescription": "The saved default points to a connection or model that is disabled, missing, or archived. Choose another default; chat or embeddings stay unavailable until you do.",
+      "clearInvalidDefault": "Clear unavailable defaults",
+      "invalidDefaultCleared": "Unavailable defaults cleared",
+      "noConnections": "Add a connection to choose a model",
+      "missingModel": "missing",
+      "chatUnavailableTitle": "Chat model not ready",
+      "chatUnavailableDescription": "Add a provider connection, sync its models, and choose a default chat model.",
+      "readinessUnavailable": "Could not check model readiness. Retry from AI providers.",
+      "chooseDefault": "Choose a default model",
+      "embeddingHint": "Choose a model that supports embeddings. Chat-only models will fail embedding calls."
     },
     "protocol": {
       "openaiCompatible": "OpenAI compatible",
       "geminiCompatible": "Gemini compatible"
     },
-    "masterSwitchHint": "When AI is off, chat, embeddings, and connection tests are rejected. Turn it on before configuring or testing a model."
+    "masterSwitchHint": "When AI is off, chat, embeddings, and connection tests are rejected. Turn it on when you are ready to use a model."
   },
   "scheduled": {
     "executionAccount": "Execution account",
@@ -2960,7 +2991,9 @@
       "save": "Save",
       "cancel": "Cancel",
       "resetConfirm": "Restore this identity’s default name, prompt and model? This replaces the current draft.",
-      "reset": "Restore defaults"
+      "reset": "Restore defaults",
+      "legacyProvider": "{{provider}} (legacy)",
+      "unavailable": "unavailable"
     },
     "title": "Agent Management",
     "create": "New Agent",

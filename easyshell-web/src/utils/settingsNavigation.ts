@@ -13,3 +13,10 @@ export function requestSettings(category: SettingsCategory = 'general'): void {
   }
   window.dispatchEvent(new CustomEvent(OPEN_SETTINGS_EVENT, { detail: { category } }));
 }
+
+/** Fired when provider connections or model defaults change, so chat can re-check readiness. */
+export const AI_READINESS_CHANGED_EVENT = 'easyshell:ai-readiness-changed';
+
+export function notifyAiReadinessChanged(): void {
+  window.dispatchEvent(new Event(AI_READINESS_CHANGED_EVENT));
+}

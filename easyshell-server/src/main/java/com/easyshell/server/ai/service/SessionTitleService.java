@@ -23,7 +23,7 @@ import java.util.Objects;
 @Slf4j
 @Service
 public class SessionTitleService {
-    public static final String DEFAULT_TITLE = "新会话";
+    public static final String DEFAULT_TITLE = "New chat";
     private static final int FALLBACK_CHARS = 30;
     private static final int MAX_TITLE_CHARS = 30;
     private static final int MAX_RAW_MODEL_TITLE_CHARS = 45;

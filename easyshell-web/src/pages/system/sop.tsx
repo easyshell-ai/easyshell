@@ -34,7 +34,7 @@ import { requestSettings } from '../../utils/settingsNavigation';
 const { Title } = Typography;
 const { TextArea } = Input;
 
-const SopManagement: React.FC = () => {
+const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const [embeddingConfigured, setEmbeddingConfigured] = useState(true);
@@ -48,6 +48,11 @@ const SopManagement: React.FC = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingSop, setEditingSop] = useState<AiSopTemplate | null>(null);
   const [form] = Form.useForm();
+  const [paramsOpen, setParamsOpen] = useState(() => !!highlightKey?.startsWith('ai.sop.'));
+
+  useEffect(() => {
+    if (highlightKey?.startsWith('ai.sop.')) setParamsOpen(true);
+  }, [highlightKey]);
 
   const fetchData = useCallback(() => {
     setLoading(true);
@@ -255,10 +260,13 @@ const SopManagement: React.FC = () => {
         size="small"
         className="settings-config-collapse"
         style={{ marginBottom: 16 }}
+        activeKey={paramsOpen ? ['sop-params'] : []}
+        onChange={keys => setParamsOpen(Array.isArray(keys) ? keys.includes('sop-params') : keys === 'sop-params')}
         items={[{
           key: 'sop-params',
           label: t('sop.parameters'),
-          children: <SystemConfig compact keys={['ai.sop.enabled', 'ai.sop.confidence-threshold', 'ai.sop.min-success-count', 'ai.sop.extraction-cron']} />,
+          children: <SystemConfig compact highlightKey={highlightKey}
+            keys={['ai.sop.enabled', 'ai.sop.confidence-threshold', 'ai.sop.min-success-count', 'ai.sop.extraction-cron']} />,
         }]}
       />
 

@@ -112,9 +112,9 @@ public final class SettingCatalog {
         for (String key : List.of("ai.planning.enabled", "ai.plan.summary-enabled", "ai.plan.synthesis-enabled", "ai.review.enabled", "ai.review.always", "ai.sop.enabled", "ai.iteration.persistence.enabled")) {
             live(key, "boolean", null, null, List.of(), "Agentic runtime consumer", "NEXT_EXECUTION_READ", "GENERIC");
         }
-        live("ai.plan.failure-strategy", "enum", null, null, List.of("ask_user", "abort", "skip"), "PlanExecutor", "NEXT_EXECUTION_READ", "GENERIC");
+        live("ai.plan.failure-strategy", "enum", null, null, List.of("ask_user", "retry", "skip", "abort"), "PlanExecutor", "NEXT_EXECUTION_READ", "GENERIC");
         live("ai.agent.background-pool-size", "integer", 1., 100., List.of(), "BackgroundTaskManager constructor", "SERVER_RESTART", "GENERIC");
-        live("ai.agent.task-timeout-sec", "integer", 1., 86400., List.of(), "BackgroundTaskManager constructor", "SERVER_RESTART", "GENERIC");
+        readOnly("ai.agent.task-timeout-sec", "integer", "120", "No runtime consumer; background tasks use their own timeout", "NOT_APPLIED");
         for (String key : List.of("ai.planning.confirmation-required-risk", "ai.plan.parallel-timeout-sec", "ai.iteration.persistence.retention-days")) {
             readOnly(key, "string", "", "No verified live consumer", "NOT_APPLIED");
         }
@@ -250,6 +250,14 @@ public final class SettingCatalog {
                         } catch (IllegalArgumentException invalid) {
                             fail(key, invalid.getMessage());
                         }
+                    }
+                    if (d.key().equals("ai.compaction.buffer")) {
+                        if (!value.matches("\\d{1,7}%?")) fail(key, "must be a token count or a percentage such as 15%");
+                        int amount = Integer.parseInt(value.replace("%", ""));
+                        if (amount <= 0 || (value.endsWith("%") && amount > 100)) fail(key, "must be a positive reserve within 100%");
+                    }
+                    if (d.key().equals("ai.memory.vector-store-path") && value.isBlank()) {
+                        fail(key, "must not be empty");
                     }
                 }
                 case "cron" -> org.springframework.scheduling.support.CronExpression.parse(value);

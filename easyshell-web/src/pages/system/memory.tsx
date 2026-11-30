@@ -28,7 +28,7 @@ const outcomeColorMap: Record<string, string> = {
   FAILED: 'red',
 };
 
-const MemoryManagement: React.FC = () => {
+const MemoryManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const [data, setData] = useState<AiSessionSummary[]>([]);
@@ -36,6 +36,11 @@ const MemoryManagement: React.FC = () => {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(10);
+  const [paramsOpen, setParamsOpen] = useState(() => !!highlightKey?.startsWith('ai.memory.'));
+
+  useEffect(() => {
+    if (highlightKey?.startsWith('ai.memory.')) setParamsOpen(true);
+  }, [highlightKey]);
 
   const fetchData = useCallback(() => {
     setLoading(true);
@@ -179,10 +184,13 @@ const MemoryManagement: React.FC = () => {
         size="small"
         className="settings-config-collapse"
         style={{ marginBottom: 16 }}
+        activeKey={paramsOpen ? ['memory-params'] : []}
+        onChange={keys => setParamsOpen(Array.isArray(keys) ? keys.includes('memory-params') : keys === 'memory-params')}
         items={[{
           key: 'memory-params',
           label: t('memory.parameters'),
-          children: <SystemConfig compact keys={['ai.memory.enabled', 'ai.memory.retrieval-top-k', 'ai.memory.similarity-threshold', 'ai.memory.token-budget-ratio']} />,
+          children: <SystemConfig compact highlightKey={highlightKey}
+            keys={['ai.memory.enabled', 'ai.memory.retrieval-top-k', 'ai.memory.similarity-threshold', 'ai.memory.token-budget-ratio', 'ai.memory.vector-store-path']} />,
         }]}
       />
 

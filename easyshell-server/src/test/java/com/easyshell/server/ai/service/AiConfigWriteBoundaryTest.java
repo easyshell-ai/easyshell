@@ -105,6 +105,9 @@ class AiConfigWriteBoundaryTest {
 
     @Test void disabledConnectionTestDoesNotConstructModelDecryptOrExchangeToken() {
         var repository = mock(SystemConfigRepository.class);
+        var disabled = new com.easyshell.server.model.entity.SystemConfig();
+        disabled.setConfigValue("false");
+        when(repository.findByConfigKey("ai.enabled")).thenReturn(java.util.Optional.of(disabled));
         var crypto = mock(CryptoUtils.class);
         var models = mock(ChatModelFactory.class);
         var copilot = mock(CopilotAuthService.class);

@@ -11,7 +11,7 @@ vi.mock('../../api/request', () => ({ getSessionEpoch: () => auth.epoch, subscri
 vi.mock('../../api/system', () => ({ getSettingCatalog: vi.fn(), getSystemConfigList: vi.fn(), saveSystemConfig: vi.fn() }));
 vi.mock('react-i18next', async () => {
   const { translateForTest } = await import('../../i18n/testTranslate');
-  return { useTranslation: () => ({ i18n: { language: 'en-US', resolvedLanguage: 'en-US' }, t: (key: string, options?: Record<string, unknown>) => translateForTest('en-US', key, options) }) };
+  return { useTranslation: () => ({ i18n: { language: 'en-US', resolvedLanguage: 'en-US', exists: () => false }, t: (key: string, options?: Record<string, unknown>) => translateForTest('en-US', key, options) }) };
 });
 
 const definition = (key: string, extra: Partial<SettingDefinitionVO> = {}): SettingDefinitionVO => ({ key, type: 'string', minimum: null, maximum: null, allowedValues: [], consumer: 'Test consumer', applicationTiming: 'NEXT_READ', secret: false, supportStatus: 'SUPPORTED', writeSurfaces: ['GENERIC'], applicability: null, ...extra });

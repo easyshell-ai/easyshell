@@ -161,7 +161,7 @@ public class PlanExecutor {
                     }
                     boolean success;
                     try {
-                        success = executeStepWithRetry(step, request, sink, cancelled, maxRetries);
+                        success = executeStepWithRetry(step, request, sink, cancelled, maxRetries, failureStrategy);
                     } catch (DelegationWaitException wait) {
                         request.setDelegationWait(new OrchestratorRequest.DelegationWait(step.getIndex(),
                                 wait.childSessionId(), wait.childRunId(), wait.childContinuationId()));
@@ -208,7 +208,7 @@ public class PlanExecutor {
 
         CompletableFuture<?>[] futures = steps.stream()
                 .map(step -> request.getRun().submit(parallelExecutor, () -> {
-                    boolean success = executeStepWithRetry(step, request, sink, cancelled, maxRetries);
+                    boolean success = executeStepWithRetry(step, request, sink, cancelled, maxRetries, failureStrategy);
                     int done = completed.incrementAndGet();
                     sink.next(AgentEvent.parallelProgress(group, done, steps.size()));
                     if (!success) anyFailed.set(true);
@@ -232,14 +232,16 @@ public class PlanExecutor {
     }
 
     private boolean executeStepWithRetry(ExecutionPlan.PlanStep step, OrchestratorRequest request,
-                                         FluxSink<AgentEvent> sink, AtomicBoolean cancelled, int maxRetries) {
+                                         FluxSink<AgentEvent> sink, AtomicBoolean cancelled, int maxRetries,
+                                         String failureStrategy) {
+        int allowedRetries = "skip".equals(failureStrategy) ? 0 : maxRetries;
         int attempts = 0;
-        while (attempts <= maxRetries) {
+        while (attempts <= allowedRetries) {
             if (request.getRun().isCancelled()) return false;
 
             if (attempts > 0) {
                 sink.next(AgentEvent.stepRetry(step.getIndex(),
-                        i18n("ai.step.retry", step.getIndex(), attempts, maxRetries)));
+                        i18n("ai.step.retry", step.getIndex(), attempts, allowedRetries)));
             }
 
             boolean success = executeSingleStep(step, request, sink, cancelled);
@@ -247,7 +249,7 @@ public class PlanExecutor {
             if (success) return true;
 
             attempts++;
-            if (attempts > maxRetries) {
+            if (attempts > allowedRetries) {
                 return false;
             }
 

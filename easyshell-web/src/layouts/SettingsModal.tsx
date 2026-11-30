@@ -67,7 +67,7 @@ export default function SettingsModal({ open, onClose }: {
   open: boolean;
   onClose: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [active, setActive] = useState<CategoryKey>(() => readCategory());
   const [query, setQuery] = useState('');
   const [focusKey, setFocusKey] = useState<string>();
@@ -111,20 +111,28 @@ export default function SettingsModal({ open, onClose }: {
   const selected = categories.some(item => item.key === active) ? active : 'general';
   const selectedLabel = categories.find(item => item.key === selected)?.label;
 
+  const labelFor = (definition: SettingDefinitionVO) => {
+    const label = definition.labelKey && i18n.exists(definition.labelKey) ? t(definition.labelKey) : '';
+    return label || (definition.descriptionKey && i18n.exists(definition.descriptionKey) ? t(definition.descriptionKey) : definition.key);
+  };
+
   const results = useMemo(() => {
     const term = query.trim().toLowerCase();
     if (!term) return [];
     const categoryLabel = (owner?: string) => categories.find(item => item.key === pageForOwner(owner))?.label ?? '';
     return catalog.filter(definition => {
       if (definition.supportStatus !== 'SUPPORTED' || definition.visibility === 'diagnostic') return false;
-      const label = definition.labelKey ? t(definition.labelKey) : '';
-      const description = definition.descriptionKey ? t(definition.descriptionKey) : '';
+      // Most settings use their short description as the visible label; only a few
+      // have a dedicated label key. Never show a raw config.label.* key in results.
+      const translated = (key?: string) => key && i18n.exists(key) ? t(key) : '';
+      const label = labelFor(definition);
+      const description = translated(definition.descriptionKey);
       const haystack = [definition.key, definition.ownerPage, definition.section, definition.labelKey,
         definition.descriptionKey, label, description, categoryLabel(definition.ownerPage),
         ...(definition.aliases || [])].filter(Boolean).join(' ').toLowerCase();
       return haystack.includes(term);
     }).slice(0, 8);
-  }, [catalog, query, categories, t]);
+  }, [catalog, query, categories, t, i18n, labelFor]);
 
   const chooseDefinition = (definition: SettingDefinitionVO) => {
     setActive(pageForOwner(definition.ownerPage));
@@ -142,9 +150,9 @@ export default function SettingsModal({ open, onClose }: {
       : selected === 'agents' ? <AgentConfig />
         : selected === 'security' ? <RiskConfig />
           : selected === 'channels' ? <BotConfig />
-            : selected === 'system' ? <SystemAndAccount />
+            : selected === 'system' ? <SystemAndAccount focusKey={focusKey} />
               : selected === 'advanced' ? <SystemConfig ownerPage="advanced" highlightKey={focusKey} />
-                : selected === 'memory' ? <KnowledgeSettings />
+                : selected === 'memory' ? <KnowledgeSettings focusKey={focusKey} />
                   : <UsageSettings />;
 
   return <Modal open={open} onCancel={close} footer={null} centered width="min(1120px, calc(100vw - 16px))"
@@ -164,7 +172,7 @@ export default function SettingsModal({ open, onClose }: {
           {!!results.length && <div className="settings-dialog-results" role="listbox">
             {results.map(definition => <button type="button" role="option" aria-selected={false} key={definition.key}
               className="settings-dialog-result" onClick={() => chooseDefinition(definition)}>
-              <span>{definition.labelKey ? t(definition.labelKey) : definition.key}</span>
+              <span>{labelFor(definition)}</span>
               <small>{categories.find(item => item.key === pageForOwner(definition.ownerPage))?.label}</small>
             </button>)}
           </div>}
@@ -190,18 +198,22 @@ export default function SettingsModal({ open, onClose }: {
   </Modal>;
 }
 
-function SystemAndAccount() {
+function SystemAndAccount({ focusKey }: { focusKey?: string }) {
   const { t } = useTranslation();
   return <Tabs size="small" items={[
-    { key: 'system', label: t('settingsDialog.systemSettings'), children: <SystemConfig ownerPage="system" /> },
+    { key: 'system', label: t('settingsDialog.systemSettings'), children: <SystemConfig ownerPage="system" highlightKey={focusKey} /> },
     { key: 'accounts', label: t('settingsDialog.accounts'), children: <Users /> },
   ]} />;
 }
 
-function KnowledgeSettings() {
+function KnowledgeSettings({ focusKey }: { focusKey?: string }) {
   const { t } = useTranslation();
-  return <Tabs size="small" items={[
-    { key: 'memory', label: t('settingsDialog.memoryEntries'), children: <MemoryManagement /> },
-    { key: 'sop', label: t('settingsDialog.sop'), children: <SopManagement /> },
+  const [tab, setTab] = useState(() => focusKey?.startsWith('ai.sop.') ? 'sop' : 'memory');
+  useEffect(() => {
+    if (focusKey) setTab(focusKey.startsWith('ai.sop.') ? 'sop' : 'memory');
+  }, [focusKey]);
+  return <Tabs size="small" activeKey={tab} onChange={setTab} items={[
+    { key: 'memory', label: t('settingsDialog.memoryEntries'), children: <MemoryManagement highlightKey={focusKey} /> },
+    { key: 'sop', label: t('settingsDialog.sop'), children: <SopManagement highlightKey={focusKey} /> },
   ]} />;
 }

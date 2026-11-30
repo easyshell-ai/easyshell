@@ -14,6 +14,7 @@ const SETTINGS_GROUP_KEYS = {
   sop: 'config.sections.groups.sop',
   embedding: 'config.sections.groups.embedding',
   context: 'config.sections.groups.context',
+  compaction: 'config.sections.groups.compaction',
   tools: 'config.sections.groups.tools',
   orchestration: 'config.sections.groups.orchestration',
   adaptive: 'config.sections.groups.adaptive',
@@ -33,7 +34,7 @@ interface Props {
 }
 
 export default function SettingsSections({ configs, catalog, drafts, writable, savingKey, highlightKey, onChange, onSave }: Props) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const text = (key: string, options?: Record<string, unknown>) => t(`config.sections.${key}`, options);
   const labels: Record<string, string> = { 'server.external-url': 'externalUrl', 'agent.heartbeat.interval': 'heartbeatLabel', 'ai.enabled': 'aiEnabled', 'ai.default.provider': 'defaultProvider' };
 
@@ -61,10 +62,12 @@ export default function SettingsSections({ configs, catalog, drafts, writable, s
     const value = drafts[key] ?? config.configValue;
     const translatedDescription = config.description
       ? (t(config.description, { defaultValue: config.description })) : '';
+    const translatedLabel = definition?.labelKey && i18n.exists(definition.labelKey)
+      ? t(definition.labelKey) : '';
     const label = labels[key] ? text(labels[key])
-      : translatedDescription && !translatedDescription.startsWith('config.desc.')
+      : translatedLabel || (translatedDescription && !translatedDescription.startsWith('config.desc.')
         ? translatedDescription
-        : key.split('.').slice(-2).join(' · ').replace(/-/g, ' ');
+        : key.split('.').slice(-2).join(' · ').replace(/-/g, ' '));
     const disabled = !editable || !!savingKey;
     const controlProps = { 'aria-label': label, disabled };
     const timing = definition?.applicationTiming;
@@ -75,15 +78,12 @@ export default function SettingsSections({ configs, catalog, drafts, writable, s
         <Typography.Text strong>{label}</Typography.Text>
         <HelpTip
           text={<>
+            {translatedLabel && translatedDescription && translatedLabel !== translatedDescription && <div>{translatedDescription}</div>}
             {secret && <div>{text('secret')}</div>}
             {!secret && !editable && <div>{text('readOnly')}</div>}
             {usingDefault && <div>{text('defaultValue')}</div>}
             {timing && timing !== 'NOT_APPLIED' && <div>{text('timing')}: {timing === 'SERVER_RESTART' ? text('restart') : timing === 'AGENT_POLL_10_SECONDS' ? text('heartbeat') : text('next')}</div>}
             <div style={{ marginTop: 6 }}><Typography.Text code>{key}</Typography.Text></div>
-            {definition && <div>{definition.supportStatus} · {definition.consumer} · {timing}
-              {definition.minimum != null && ` · min ${definition.minimum}`}{definition.maximum != null && ` · max ${definition.maximum}`}
-              {definition.applicability && <div>{definition.applicability.modelKey} · {definition.applicability.whenExcluded}</div>}
-            </div>}
           </>}
         />
       </div>
@@ -92,7 +92,10 @@ export default function SettingsSections({ configs, catalog, drafts, writable, s
           onClick={() => requestSettings(key.startsWith('ai.channel.') ? 'channels' : key.startsWith('ai.memory.embedding-') ? 'advanced' : 'ai')}>{text('dedicated')}</Button>
           : <>
             {definition?.type === 'boolean' ? <Switch {...controlProps} checked={value === 'true'} onChange={checked => onChange(key, String(checked))} />
-              : definition?.type === 'enum' ? <Select {...controlProps} value={value} options={(definition.allowedValues ?? []).map(item => ({ label: item, value: item }))} onChange={next => onChange(key, next)} />
+              : definition?.type === 'enum' ? <Select {...controlProps} value={value} options={(definition.allowedValues ?? []).map(item => {
+                const enumKey = `config.enum.${key.toLowerCase().replace(/[.-]/g, '_')}.${item}`;
+                return { label: i18n.exists(enumKey) ? t(enumKey) : item, value: item };
+              })} onChange={next => onChange(key, next)} />
                 : ['integer', 'number'].includes(definition?.type ?? '') ? <InputNumber {...controlProps} value={value === '' ? null : Number(value)} min={definition?.minimum ?? undefined} max={definition?.maximum ?? undefined} step={definition?.type === 'integer' ? 1 : 0.1} onChange={next => onChange(key, next == null ? '' : String(next))} />
                   : <Input {...controlProps} value={value} onChange={event => onChange(key, event.target.value)} />}
             {dirty && <div className="settings-row-actions">

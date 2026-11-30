@@ -43,6 +43,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
 }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
+  const displayTitle = (title: string) => title === 'New chat' ? t('ai.chat.new_chat') : title;
   const [search, setSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchResults, setSearchResults] = useState<ChatSessionSearchResult[]>([]);
@@ -183,7 +184,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
           </button>
         : <span className="workspace-child-toggle-spacer" aria-hidden="true" />}
       <button type="button" className="workspace-session-select" aria-current={currentSessionId === session.id ? 'page' : undefined} onClick={() => onSelectSession(session.id)} style={{ color: token.colorText }}>
-        <span className="workspace-session-title">{maskChatSecrets(session.title)}</span>{' '}
+        <span className="workspace-session-title">{maskChatSecrets(displayTitle(session.title))}</span>{' '}
         {running && <span className="workspace-session-running" title={t('workspace.runStatus.RUNNING')}>
           <span className="workspace-running-dot" aria-hidden="true" />
           {elapsed}

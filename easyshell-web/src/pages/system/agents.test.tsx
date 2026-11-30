@@ -2,10 +2,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { message } from 'antd';
 import AgentConfig from './agents';
-import { getAgentDefaults, getAvailableProviders, resetAgentDefault, saveAgentDefault, selectDefaultAgent } from '../../api/agent';
+import { getAgentDefaults, resetAgentDefault, saveAgentDefault, selectDefaultAgent } from '../../api/agent';
 import type { WorkspaceAgentSettings } from '../../api/agent';
+import { getProviderCatalog } from '../../api/ai';
 
-vi.mock('../../api/agent', () => ({ getAgentDefaults: vi.fn(), getAvailableProviders: vi.fn().mockResolvedValue({ code: 200, data: [] }), resetAgentDefault: vi.fn(), saveAgentDefault: vi.fn(), selectDefaultAgent: vi.fn() }));
+vi.mock('../../api/agent', () => ({ getAgentDefaults: vi.fn(), resetAgentDefault: vi.fn(), saveAgentDefault: vi.fn(), selectDefaultAgent: vi.fn() }));
+vi.mock('../../api/ai', () => ({ getProviderCatalog: vi.fn() }));
 vi.mock('react-i18next', async () => {
   const bundle = (await import('../../i18n/locales/en-US.json')).default as Record<string, unknown>;
   const translate = (key: string, options?: Record<string, unknown>) => {
@@ -29,7 +31,7 @@ beforeEach(() => {
   vi.spyOn(message, 'error').mockImplementation(() => undefined as never);
   vi.spyOn(message, 'success').mockImplementation(() => undefined as never);
   vi.mocked(getAgentDefaults).mockResolvedValue({ code: 200, data: structuredClone(settings) } as never);
-  vi.mocked(getAvailableProviders).mockResolvedValue({ code: 200, data: [] } as never);
+  vi.mocked(getProviderCatalog).mockResolvedValue({ code: 200, data: [] } as never);
 });
 afterEach(() => {
   cleanup();
@@ -103,7 +105,7 @@ it('saves an explicit provider/model pair using the fixed slot key', async () =>
   fireEvent.change(within(dialog).getByLabelText('Model', { exact: true }), { target: { value: 'new-model' } });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(saveAgentDefault).toHaveBeenCalledWith('expert', { displayName: 'expert', systemPrompt: 'expert responsibilities', modelProvider: 'github-copilot', modelName: 'new-model' }));
-  await screen.findByText('github-copilot / new-model');
+  await screen.findByText('GitHub Copilot / new-model');
 });
 
 it('preserves reset failure drafts then replaces fields and model overrides with returned defaults', async () => {
@@ -144,4 +146,25 @@ it('changes default only after success and prevents repeated selection', async (
   await waitFor(() => expect((choices[0] as HTMLButtonElement).disabled).toBe(false));
   expect((choices[1] as HTMLButtonElement).disabled).toBe(true);
   expect(selectDefaultAgent).toHaveBeenLastCalledWith('operations');
+});
+
+it('shows connection display names and restricts models to the selected connection', async () => {
+  const custom = { ...settings.slots[0], modelProvider: 'conn_a', modelName: 'model-a' };
+  vi.mocked(getAgentDefaults).mockResolvedValueOnce({ code: 200, data: { ...settings, slots: [custom, ...settings.slots.slice(1)] } } as never);
+  vi.mocked(getProviderCatalog).mockResolvedValueOnce({ code: 200, data: [{
+    connection: { id: 'conn_a', displayName: 'Company gateway', preset: null, protocol: 'OPENAI_CHAT_COMPATIBLE',
+      authType: 'API_KEY', baseUrl: 'https://gateway.example/v1', credentialPresent: true, enabled: true,
+      archived: false, revision: 1, discoveryStatus: 'SUCCESS', discoveryError: null,
+      lastDiscoveryAt: null, createdAt: null, updatedAt: null },
+    models: [{ id: 1, connectionId: 'conn_a', modelId: 'model-a', displayName: 'Model A', source: 'PROVIDER',
+      enabled: true, missing: false, capabilitiesJson: null, contextWindow: null, maxOutputTokens: null,
+      paramsJson: null, firstSeenAt: null, lastSeenAt: null }],
+  }] } as never);
+
+  render(<AgentConfig />);
+  await screen.findByText('Company gateway / model-a');
+  fireEvent.click(screen.getByRole('button', { name: 'Edit expert' }));
+  const dialog = screen.getByRole('dialog');
+  expect(within(dialog).getByText('Company gateway')).toBeTruthy();
+  expect(within(dialog).getByText('Model A')).toBeTruthy();
 });

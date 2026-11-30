@@ -560,7 +560,13 @@
       "awaitingApproval": "Wartet auf Genehmigung",
       "unknown": "Unbekannt",
       "recorded": "Erfasst"
-    }
+    },
+    "aiDisabledTitle": "AI ist ausgeschaltet",
+    "aiDisabledDescription": "Aktiviere AI unter Einstellungen → AI-Anbieter, um Chat, Tools oder Embeddings zu nutzen.",
+    "aiNotConfiguredTitle": "Kein Chat-Modell bereit",
+    "aiNotConfiguredDescription": "Füge unter Einstellungen → AI-Anbieter eine Verbindung hinzu, synchronisiere die Modelle und wähle ein Standard-Chatmodell.",
+    "aiOpenSettings": "AI-Einstellungen öffnen",
+    "aiBlockedPlaceholder": "AI-Anbieter konfigurieren, um zu chatten"
   },
   "setup": {
     "tokenLength": "Setup-Token müssen höchstens 4096 Zeichen haben",
@@ -2100,7 +2106,8 @@
         "orchestration": "Planung und Orchestrierung",
         "adaptive": "Adaptives Verhalten",
         "agentsRuntime": "Laufzeit des Agenten",
-        "misc": "Sonstige"
+        "misc": "Sonstige",
+        "compaction": "Lange Unterhaltungen"
       }
     },
     "supportAndTiming": "Support / Application Timing",
@@ -2236,7 +2243,7 @@
       "ai_planning_min_message_length": "Min. Nachrichtenlänge zum Auslösen der Planung",
       "ai_planning_max_iterations": "Planungsphase max Iterationen",
       "ai_planning_confirmation_required_risk": "Mindestrisikostufe, die bestätigt werden muss (LOW/MEDIUM/HIGH)",
-      "ai_plan_failure_strategy": "Step Failure Strategie: ask_user/retry/skip/abort",
+      "ai_plan_failure_strategy": "Umgang mit einem fehlgeschlagenen Schritt: ask_user stoppt den Plan und gibt die Kontrolle zurück, retry versucht es erneut und fährt fort, skip fährt fort, abort stoppt.",
       "ai_plan_max_step_retries": "Max Retries pro Schritt",
       "ai_plan_confirmation_timeout": "Planbestätigung Timeout (Sekunden)",
       "ai_plan_summary_enabled": "Zusammenfassung nach Ausführung generieren",
@@ -2266,9 +2273,26 @@
       "ai_dag_enabled": "DAG-Ausführung aktivieren",
       "ai_dag_max_concurrent_steps": "Max gleichzeitige DAG-Schritte",
       "ai_dag_step_timeout_sec": "Default Step Timeout (Sekunden)",
-      "ai_dag_checkpoint_timeout_sec": "Checkpoint Timeout (Sekunden)"
+      "ai_dag_checkpoint_timeout_sec": "Checkpoint Timeout (Sekunden)",
+      "ai_compaction_enabled": "Lange Unterhaltungen nahe dem Kontextlimit zusammenfassen",
+      "ai_compaction_auto": "Bei knappem Kontext vor der Anfrage automatisch komprimieren",
+      "ai_compaction_keep_tokens": "Unverändert behaltener letzter Kontext (Token)",
+      "ai_compaction_buffer": "Kontextreserve vor der Komprimierung (Prozent oder Token)",
+      "ai_plan_synthesis_enabled": "Führt nach den geplanten Schritten eine abschließende Synthese aus. Deaktiviert werden die Rohergebnisse der Schritte zurückgegeben."
     },
-    "systemTitle": "System und Konto"
+    "systemTitle": "System und Konto",
+    "label": {
+      "ai_plan_synthesis_enabled": "Endantwort synthetisieren",
+      "ai_plan_failure_strategy": "Strategie bei Schrittfehlern"
+    },
+    "enum": {
+      "ai_plan_failure_strategy": {
+        "ask_user": "Stoppen und Kontrolle zurückgeben",
+        "retry": "Erneut versuchen, dann fortfahren",
+        "skip": "Überspringen und fortfahren",
+        "abort": "Plan stoppen"
+      }
+    }
   },
   "risk": {
     "behavior": {
@@ -2324,7 +2348,7 @@
   "aiConfig": {
     "legacyPageTitle": "Kompatibilitätsseite von Legacy Providern",
     "legacyPageHint": "Normale Einstellungen verwenden jetzt Verbindungsinstanzen. Diese Seite hält nur die alte Konfiguration kompatibel; nach der automatischen Migration verwalten Sie Verbindungen und Standardwerte unter KI-Anbietern.",
-    "pageHint": "Verwalten Sie Provider als Verbindungsinstanzen: mehrere URLs und Anmeldeinformationen pro Protokoll, synchronisieren Sie dann Modelle und wählen Sie Standard-Chat- oder Einbettungsmodelle. Die Legacy Fixed-Provider-Seite bleibt nur als Kompatibilitätseintrag erhalten.",
+    "pageHint": "Verwalte Anbieter als Verbindungen: mehrere Endpunkte und Zugangsdaten pro Protokoll, dann Modelle synchronisieren und Standard-Chat- oder Embedding-Modelle wählen.",
     "providersTitle": "AI Provider-Verbindungen",
     "providersHint": "Wählen Sie eine Verbindung aus, um sie zu prüfen; Discovery aktualisiert nur Kandidaten und ändert niemals das Standardmodell.",
     "configured": "Konfiguriert",
@@ -2523,7 +2547,7 @@
       "modelUpdateFailed": "Das Modell konnte nicht aktualisiert werden",
       "modelDeleteFailed": "Modell nicht löschen",
       "title": "Zusätzliche Modellverbindungen",
-      "hint": "Das gleiche Protokoll kann mehrere Endpunkte und Anmeldeinformationen haben; die fünf Legacy-Anbieter bleiben verfügbar.",
+      "hint": "Dasselbe Protokoll kann mehrere Endpunkte und Zugangsdaten haben. Synchronisiere die Modelle, bevor du Standardwerte wählst.",
       "importFailed": "Fehler beim Importieren der Legacy-Konfiguration",
       "imported": "Legacy-Anbieter als Verbindungen importiert",
       "importLegacy": "Legacy-Einführer",
@@ -2558,13 +2582,24 @@
       "requiredModelHint": "Mindestens ein aktiviertes Modell ist erforderlich, um dies als Standard zu verwenden. Eine fehlgeschlagene Synchronisierung löscht den alten Katalog nicht.",
       "embeddingDefault": "Einbettung",
       "baseUrl": "Basis-URL",
-      "apiKey": "API-Schlüssel"
+      "apiKey": "API-Schlüssel",
+      "invalidDefaultTitle": "Gespeicherter Standard nicht verfügbar",
+      "invalidDefaultDescription": "Der gespeicherte Standard verweist auf eine deaktivierte, fehlende oder archivierte Verbindung bzw. ein solches Modell. Wähle einen anderen Standard.",
+      "clearInvalidDefault": "Nicht verfügbare Standards löschen",
+      "invalidDefaultCleared": "Nicht verfügbare Standards gelöscht",
+      "noConnections": "Verbindung hinzufügen, um ein Modell zu wählen",
+      "missingModel": "fehlt",
+      "chatUnavailableTitle": "Chat-Modell nicht bereit",
+      "chatUnavailableDescription": "Füge eine Anbieterverbindung hinzu, synchronisiere die Modelle und wähle ein Standard-Chatmodell.",
+      "readinessUnavailable": "Modellbereitschaft konnte nicht geprüft werden. Erneut unter AI-Anbieter versuchen.",
+      "chooseDefault": "Standardmodell wählen",
+      "embeddingHint": "Wähle ein Modell mit Embedding-Unterstützung. Reine Chat-Modelle lassen Embedding-Aufrufe scheitern."
     },
     "protocol": {
       "openaiCompatible": "OpenAI kompatibel",
       "geminiCompatible": "Zwillinge kompatibel"
     },
-    "masterSwitchHint": "Wenn AI ausgeschaltet ist, werden Chat, Embeddings und Verbindungstests abgelehnt. Schalte AI vor dem Konfigurieren oder Testen eines Modells ein."
+    "masterSwitchHint": "Ist AI aus, werden Chat, Embeddings und Verbindungstests abgelehnt. Schalte AI ein, wenn du ein Modell nutzen möchtest."
   },
   "scheduled": {
     "executionAccount": "Ausführungskonto",
@@ -2956,7 +2991,9 @@
       "save": "Speichern",
       "cancel": "Stornierung",
       "resetConfirm": "Stellen Sie den Standardnamen, die Eingabeaufforderung und das Modell dieser Identität wieder her? Dies ersetzt den aktuellen Entwurf.",
-      "reset": "Wiederherstellung von Ausfallwerten"
+      "reset": "Wiederherstellung von Ausfallwerten",
+      "legacyProvider": "{{provider}} (Legacy)",
+      "unavailable": "nicht verfügbar"
     },
     "title": "Agent-Verwaltung",
     "create": "Neuer Agent",

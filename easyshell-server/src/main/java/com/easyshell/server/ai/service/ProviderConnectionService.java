@@ -415,6 +415,7 @@ public class ProviderConnectionService {
         ModelRef defaultRef = defaultRef(DEFAULT_CHAT_KEY);
         if (key == null) {
             if (defaultRef == null) return null;
+            requireUsableModel(defaultRef);
             return runtime(defaultRef.connectionId(), modelOverride != null && !modelOverride.isBlank()
                     ? modelOverride : defaultRef.modelId());
         }
@@ -430,6 +431,7 @@ public class ProviderConnectionService {
         String key = provider == null || provider.isBlank() || "default".equals(provider) ? null : provider.trim();
         if (key == null) {
             if (defaultRef == null) return null;
+            requireUsableModel(defaultRef);
             return embeddingRuntime(defaultRef.connectionId(), modelOverride != null && !modelOverride.isBlank()
                     ? modelOverride : defaultRef.modelId());
         }
@@ -533,9 +535,10 @@ public class ProviderConnectionService {
     private void requireUsableModel(ModelRef ref) {
         var connection = requireConnection(ref.connectionId());
         if (!connection.enabled()) throw new BusinessException(409, "模型连接已禁用");
-        if (repository.findModel(ref.connectionId(), ref.modelId()).isEmpty()) {
-            throw new BusinessException(400, "模型不在该连接的目录中");
-        }
+        var model = repository.findModel(ref.connectionId(), ref.modelId())
+                .orElseThrow(() -> new BusinessException(400, "模型不在该连接的目录中"));
+        if (!model.enabled()) throw new BusinessException(409, "模型已停用");
+        if (model.missing()) throw new BusinessException(409, "模型已不在供应商目录中");
     }
 
     private ProviderConnectionRepository.ConnectionRow requireConnection(String id) {

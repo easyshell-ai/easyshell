@@ -560,7 +560,13 @@
       "awaitingApproval": "承認待ち",
       "unknown": "不明",
       "recorded": "記録された"
-    }
+    },
+    "aiDisabledTitle": "AI 機能はオフです",
+    "aiDisabledDescription": "「設定 → AI プロバイダー」で AI を有効にすると、チャット、ツール、Embedding を利用できます。",
+    "aiNotConfiguredTitle": "チャットモデルの準備ができていません",
+    "aiNotConfiguredDescription": "「設定 → AI プロバイダー」で接続を追加し、モデルを同期して既定のチャットモデルを選択してください。",
+    "aiOpenSettings": "AI 設定を開く",
+    "aiBlockedPlaceholder": "AI プロバイダーを設定してチャットを開始"
   },
   "setup": {
     "tokenLength": "セットアップトークンは、ほとんどの4096文字でなければなりません",
@@ -2100,7 +2106,8 @@
         "orchestration": "企画・監修",
         "adaptive": "適応行動",
         "agentsRuntime": "エージェントのランタイム",
-        "misc": "その他:"
+        "misc": "その他:",
+        "compaction": "長い会話"
       }
     },
     "supportAndTiming": "サポート・申込タイミング",
@@ -2236,7 +2243,7 @@
       "ai_planning_min_message_length": "計画をトリガーする最小メッセージの長さ",
       "ai_planning_max_iterations": "計画段階の最高の反復",
       "ai_planning_confirmation_required_risk": "確認が必要な最小リスクレベル(LOW/MEDIUM/HIGH)",
-      "ai_plan_failure_strategy": "ステップ失敗戦略: 依頼者/リトライ/スキップ/アソート",
+      "ai_plan_failure_strategy": "ステップ失敗時の処理: ask_user は計画を停止して制御を返し、retry は再試行後に続行、skip は続行、abort は停止します。",
       "ai_plan_max_step_retries": "ステップごとの最高のretries",
       "ai_plan_confirmation_timeout": "プラン確認のタイムアウト(秒)",
       "ai_plan_summary_enabled": "実行後に要約を生成",
@@ -2266,9 +2273,26 @@
       "ai_dag_enabled": "DAG の実行を有効にする",
       "ai_dag_max_concurrent_steps": "最高の同時 DAG のステップ",
       "ai_dag_step_timeout_sec": "デフォルトのステップタイムアウト(秒)",
-      "ai_dag_checkpoint_timeout_sec": "チェックポイントタイムアウト(秒)"
+      "ai_dag_checkpoint_timeout_sec": "チェックポイントタイムアウト(秒)",
+      "ai_compaction_enabled": "コンテキスト上限に近づいた長い会話を要約する",
+      "ai_compaction_auto": "コンテキストが逼迫したらリクエスト前に自動圧縮する",
+      "ai_compaction_keep_tokens": "そのまま保持する直近コンテキスト（トークン数）",
+      "ai_compaction_buffer": "圧縮前に確保するコンテキスト余白（% またはトークン数）",
+      "ai_plan_synthesis_enabled": "計画ステップ完了後に最終統合を実行します。無効にすると各ステップの生の結果を返します。"
     },
-    "systemTitle": "システムとアカウント"
+    "systemTitle": "システムとアカウント",
+    "label": {
+      "ai_plan_synthesis_enabled": "最終回答を統合",
+      "ai_plan_failure_strategy": "ステップ失敗時の戦略"
+    },
+    "enum": {
+      "ai_plan_failure_strategy": {
+        "ask_user": "停止して制御を返す",
+        "retry": "再試行して続行",
+        "skip": "スキップして続行",
+        "abort": "計画を停止"
+      }
+    }
   },
   "risk": {
     "behavior": {
@@ -2324,7 +2348,7 @@
   "aiConfig": {
     "legacyPageTitle": "レガシープロバイダの互換性ページ",
     "legacyPageHint": "通常の設定では、接続インスタンスを使用します。 このページは、古い設定を互換性のある状態に保つだけです。自動移行後、AIプロバイダの接続とデフォルトを管理します。",
-    "pageHint": "プロバイダーをコネクションインスタンスとして管理します。プロトコルごとに複数のURLと認証情報を入力し、モデルを同期し、デフォルトチャットまたは埋め込みモデルを選択します。 レガシーの固定式ページは、互換性のエントリとしてのみ残っています。",
+    "pageHint": "プロバイダーを接続単位で管理します。同じプロトコルに複数の URL と認証情報を設定し、モデルを同期して既定のチャット／Embedding モデルを選択します。",
     "providersTitle": "AI プロバイダーの接続",
     "providersHint": "チェックするコネクションを選択します。候補の更新だけを検知し、デフォルトモデルの変更は行いません。",
     "configured": "構成される",
@@ -2523,7 +2547,7 @@
       "modelUpdateFailed": "更新モデルに失敗",
       "modelDeleteFailed": "モデルを削除失敗",
       "title": "追加のモデル接続",
-      "hint": "同じプロトコルは複数のエンドポイントと認証情報を持つことができます。5つのレガシープロバイダーは利用できます。",
+      "hint": "同じプロトコルに複数の URL と認証情報を設定できます。既定モデルを選ぶ前にモデルを同期してください。",
       "importFailed": "従来の設定をインポートできなかった",
       "imported": "接続としてインポートされたレガシープロバイダ",
       "importLegacy": "輸入のレガシープロバイダ",
@@ -2558,13 +2582,24 @@
       "requiredModelHint": "デフォルトでは、このモデルを使用するには、少なくとも1つのモデルが有効になっています。 失敗した同期は古いカタログを削除しません。",
       "embeddingDefault": "エキビディング",
       "baseUrl": "ベースURL",
-      "apiKey": "APIキー"
+      "apiKey": "APIキー",
+      "invalidDefaultTitle": "保存された既定モデルを利用できません",
+      "invalidDefaultDescription": "既定モデルが、無効・欠落・アーカイブ済みの接続またはモデルを指しています。別の既定モデルを選択してください。",
+      "clearInvalidDefault": "利用できない既定値をクリア",
+      "invalidDefaultCleared": "利用できない既定値をクリアしました",
+      "noConnections": "接続を追加してモデルを選択してください",
+      "missingModel": "欠落",
+      "chatUnavailableTitle": "チャットモデルの準備ができていません",
+      "chatUnavailableDescription": "プロバイダー接続を追加し、モデルを同期して既定のチャットモデルを選択してください。",
+      "readinessUnavailable": "モデルの準備状態を確認できませんでした。AI プロバイダー画面で再試行してください。",
+      "chooseDefault": "既定モデルを選択",
+      "embeddingHint": "Embedding に対応したモデルを選択してください。チャット専用モデルでは Embedding 呼び出しが失敗します。"
     },
     "protocol": {
       "openaiCompatible": "OpenAI対応",
       "geminiCompatible": "Gemini 互換"
     },
-    "masterSwitchHint": "AI がオフの場合、チャット、Embedding、接続テストは拒否されます。モデルを設定・テストする前に有効にしてください。"
+    "masterSwitchHint": "AI をオフにすると、チャット、Embedding、接続テストは拒否されます。モデルを使う準備ができたらオンにしてください。"
   },
   "scheduled": {
     "executionAccount": "実行アカウント",
@@ -2956,7 +2991,9 @@
       "save": "保存",
       "cancel": "キャンセル",
       "resetConfirm": "このIDのデフォルト名、プロンプト、モデルを復元する? 現在の草案を置き換えます。",
-      "reset": "デフォルトを復元する"
+      "reset": "デフォルトを復元する",
+      "legacyProvider": "{{provider}}（レガシー）",
+      "unavailable": "利用不可"
     },
     "title": "エージェント管理",
     "create": "新規代理店",

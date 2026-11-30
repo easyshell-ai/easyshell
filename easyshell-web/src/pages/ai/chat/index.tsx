@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Alert, Drawer, Button, Input, Modal, Tag, Tooltip, message } from 'antd';
 import { ArrowLeftOutlined, BookOutlined, CloseOutlined, CodeOutlined, DesktopOutlined, HistoryOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { useAiChat } from '../../../hooks/useAiChat';
+import { useAiReadiness } from '../../../hooks/useAiReadiness';
 import { useResponsive } from '../../../hooks/useResponsive';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
 import WorkspaceSidebar from './WorkspaceSidebar';
@@ -40,6 +41,7 @@ import type { ApprovalRequest, ProcessData } from './types';
 import { getWorkspaceStatus } from '../../../api/workspaceStatus';
 import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
 import { useAutoApprovePolicy } from '../../../hooks/useAutoApprovePolicy';
+import { requestSettings } from '../../../utils/settingsNavigation';
 
 type ContextAction = { sessionId: string; epoch: number; chatView: number; revision: number; kind: 'revert' | 'restore' | 'commit' | 'fork'; messageId?: number; boundary?: ChatBranchBoundary; key?: string };
 
@@ -58,6 +60,10 @@ const AiChat: React.FC = () => {
   const routeSessionId = new URLSearchParams(location.search).get('session') || null;
   const admission = useResourceSessionAdmission(routeSessionId, location.key, renderEpoch);
   const chat = useAiChat({ resourceSession: admission });
+  const aiReadiness = useAiReadiness();
+  const aiBlocked = !aiReadiness.loading && !aiReadiness.error && !!aiReadiness.readiness
+    && (!aiReadiness.readiness.aiEnabled || !aiReadiness.readiness.chatReady);
+  const aiBlockedKey = aiReadiness.readiness?.aiEnabled === false ? 'aiDisabled' : 'aiNotConfigured';
   useFindingPrefill({
     search: location.search,
     inputValue: chat.inputValue,
@@ -804,8 +810,10 @@ const AiChat: React.FC = () => {
     resetToGlobalDraft();
   };
 
-  const sessionTitle = maskChatSecrets(admission.detail?.session.title
-    || chat.sessions.find(session => session.id === chat.currentSessionId)?.title || t('ai.chat.new_chat'));
+  const rawSessionTitle = admission.detail?.session.title
+    || chat.sessions.find(session => session.id === chat.currentSessionId)?.title;
+  const sessionTitle = rawSessionTitle === 'New chat'
+    ? t('ai.chat.new_chat') : maskChatSecrets(rawSessionTitle || t('ai.chat.new_chat'));
 
   const workspaceCluster = chat.targetTreeData.find(node => node.value === `cluster_${chat.activeWorkspaceClusterId}`);
   const activeClusterDetail = chat.activeWorkspaceClusterId != null
@@ -828,7 +836,7 @@ const AiChat: React.FC = () => {
 
   const currentSession = chat.sessions.find(session => session.id === chat.currentSessionId);
   const childReadOnly = !!currentSession?.parentSessionId;
-  const canSend = () => !contextMutation.current && !childReadOnly && renderEpoch === getSessionEpoch() && !synced.current.resetting && !targetBlocked
+  const canSend = () => !contextMutation.current && !childReadOnly && !aiBlocked && renderEpoch === getSessionEpoch() && !synced.current.resetting && !targetBlocked
     && !resourceBlocked && !chat.loadingMessages && (!routeSessionId || chat.currentSessionId === routeSessionId);
   const canUseLegacyActions = () => !contextMutation.current && !knownContext?.canRestore && !knownContext?.branchSourceSessionId
     && !resourceScopeLocked && renderEpoch === getSessionEpoch()
@@ -1039,6 +1047,10 @@ const AiChat: React.FC = () => {
     });
   };
   const sendOrQueue = () => {
+    if (aiBlocked) {
+      message.warning(t(aiBlockedKey === 'aiDisabled' ? 'workspace.aiDisabledTitle' : 'workspace.aiNotConfiguredTitle'));
+      return;
+    }
     if (!canSend()) return;
     const text = (chat.inputValue || '').trim();
     if (!text) {
@@ -1329,6 +1341,16 @@ const AiChat: React.FC = () => {
             </Button>
           </div>
         )}
+        {aiBlocked && (
+          <Alert
+            showIcon
+            type="warning"
+            style={{ margin: '12px 16px 0' }}
+            title={t(aiBlockedKey === 'aiDisabled' ? 'workspace.aiDisabledTitle' : 'workspace.aiNotConfiguredTitle')}
+            description={t(aiBlockedKey === 'aiDisabled' ? 'workspace.aiDisabledDescription' : 'workspace.aiNotConfiguredDescription')}
+            action={<Button size="small" onClick={() => requestSettings('ai')}>{t('workspace.aiOpenSettings')}</Button>}
+          />
+        )}
         {(hasTargetQuery || activeTargetContext) && targetBlocked && (
           <Alert
             showIcon
@@ -1402,7 +1424,10 @@ const AiChat: React.FC = () => {
           chatView={chat.chatView}
           onCopyMessage={chat.handleCopyMessage}
           onRetry={(...args) => { if (canSend()) chat.handleRetry(...args); }}
-          onSuggestedPrompt={(...args) => { if (canSend()) chat.handleSuggestedPrompt(...args); }}
+          onSuggestedPrompt={(...args) => {
+            if (aiBlocked) { requestSettings('ai'); return; }
+            if (canSend()) chat.handleSuggestedPrompt(...args);
+          }}
           onViewProcess={(msgId) => {
             if (chat.processDataMap[msgId]) {
               setTraceProcess(null);
@@ -1484,6 +1509,8 @@ const AiChat: React.FC = () => {
           inputValue={chat.inputValue}
           loading={(!chat.isStreaming && chat.loading) || contextBusy || chat.targetPreferencesLoading || targetBlocked || resourceBlocked}
           isStreaming={chat.isStreaming}
+          blocked={aiBlocked}
+          blockedHint={t(aiBlockedKey === 'aiDisabled' ? 'workspace.aiDisabledDescription' : 'workspace.aiNotConfiguredDescription')}
           followUpMode={followUpMode}
           onFollowUpModeChange={setFollowUpMode}
           targetTreeData={resourceScopeLocked ? [] : chat.targetTreeData}

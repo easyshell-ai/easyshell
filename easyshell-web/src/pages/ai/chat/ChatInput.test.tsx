@@ -69,6 +69,17 @@ describe('attachment composer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'chat.attachments.remove' }));
     expect(callbacks.onRemoveAttachment).toHaveBeenCalledWith('pending');
   });
+  it('blocks sending and explains why when AI is not ready', () => {
+    const callbacks = props();
+    render(<ChatInput {...callbacks} blocked blockedHint="Configure AI providers to start chatting" />);
+    const send = screen.getByRole('button', { name: 'workspace.sendMessage' }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    expect(screen.getByRole('textbox').getAttribute('placeholder')).toBe('workspace.aiBlockedPlaceholder');
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    expect(callbacks.onKeyDown).not.toHaveBeenCalled();
+    expect(callbacks.onSend).not.toHaveBeenCalled();
+  });
+
   it('keeps an empty message disabled without ready attachments and blocks failed files', () => {
     const callbacks = props();
     const view = render(<ChatInput {...callbacks} attachments={[{ key: 'bad', name: 'photo.png', status: 'failed', error: 'unsupported' }]} />);

@@ -16,6 +16,7 @@ import {
 import type {
   AiModelDefaults, AiProviderConnection, AiProviderDraft, AiProviderModel,
 } from '../../api/ai';
+import { notifyAiReadinessChanged } from '../../utils/settingsNavigation';
 
 const PROTOCOLS = [
   { value: 'OPENAI_CHAT_COMPATIBLE', labelKey: 'aiConfig.protocol.openaiCompatible', auth: 'API_KEY', base: 'https://api.openai.com/v1' },
@@ -99,6 +100,7 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
       }
       message.success(t('aiConfig.connections.created'));
       setAddOpen(false);
+      notifyAiReadinessChanged();
       await load();
     } catch {
       message.error(t('aiConfig.connections.createFailed'));
@@ -127,6 +129,7 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
       }
       message.success(t('aiConfig.connections.updated'));
       setEditing(null);
+      notifyAiReadinessChanged();
       await load();
     } catch {
       message.error(t('aiConfig.connections.updateFailed'));
@@ -140,7 +143,7 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
     try {
       const response = await syncProviderModels(connection.id);
       if (response.code !== 200) message.error(response.message || t('aiConfig.connections.syncFailed'));
-      else message.success(t('aiConfig.connections.synced'));
+      else { message.success(t('aiConfig.connections.synced')); notifyAiReadinessChanged(); }
       await load();
     } catch {
       message.error(t('aiConfig.connections.syncFailed'));
@@ -165,26 +168,26 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
   const archive = async (connection: AiProviderConnection) => {
     const response = await archiveProviderConnection(connection.id, connection.revision);
     if (response.code !== 200) message.error(response.message || t('aiConfig.connections.archiveFailed'));
-    else { message.success(t('aiConfig.connections.archived')); await load(); }
+    else { message.success(t('aiConfig.connections.archived')); notifyAiReadinessChanged(); await load(); }
   };
 
   const setDefault = async (connection: AiProviderConnection, model: AiProviderModel, kind: 'chat' | 'embedding') => {
     const value = `${connection.id}|${model.modelId}`;
     const response = await saveModelDefaults(kind === 'chat' ? { chat: value } : { embedding: value });
     if (response.code !== 200) message.error(response.message || t('aiConfig.connections.defaultFailed'));
-    else { setDefaults(response.data || defaults); message.success(t('aiConfig.connections.defaultSaved')); }
+    else { setDefaults(response.data || defaults); message.success(t('aiConfig.connections.defaultSaved')); notifyAiReadinessChanged(); }
   };
 
   const toggleModel = async (connection: AiProviderConnection, model: AiProviderModel, enabled: boolean) => {
     const response = await patchProviderModel(connection.id, model.id, { enabled });
     if (response.code !== 200) message.error(response.message || t('aiConfig.connections.modelUpdateFailed'));
-    else setModels(previous => ({ ...previous, [connection.id]: (previous[connection.id] || []).map(item => item.id === model.id ? response.data! : item) }));
+    else { setModels(previous => ({ ...previous, [connection.id]: (previous[connection.id] || []).map(item => item.id === model.id ? response.data! : item) })); notifyAiReadinessChanged(); }
   };
 
   const removeModel = async (connection: AiProviderConnection, model: AiProviderModel) => {
     const response = await deleteProviderModel(connection.id, model.id);
     if (response.code !== 200) message.error(response.message || t('aiConfig.connections.modelDeleteFailed'));
-    else setModels(previous => ({ ...previous, [connection.id]: (previous[connection.id] || []).filter(item => item.id !== model.id) }));
+    else { setModels(previous => ({ ...previous, [connection.id]: (previous[connection.id] || []).filter(item => item.id !== model.id) })); notifyAiReadinessChanged(); }
   };
 
   const activeConnections = connections.filter(item => !item.archived);
@@ -193,11 +196,36 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
   const defaultEmbedding = useMemo(() => parseRef(defaults.embedding), [defaults.embedding]);
 
   const [setDefaultBusy, setSetDefaultBusy] = useState(false);
-  const modelOptions = useMemo(() => activeConnections.flatMap(connection =>
-    (models[connection.id] || []).filter(model => model.enabled).map(model => ({
+  const modelOptions = useMemo(() => activeConnections.filter(connection => connection.enabled).flatMap(connection =>
+    (models[connection.id] || []).filter(model => model.enabled && !model.missing).map(model => ({
       value: `${connection.id}|${model.modelId}`,
       label: `${model.modelId} · ${connection.displayName}`,
     }))), [activeConnections, models]);
+  const chatDefaultValue = modelOptions.some(option => option.value === defaults.chat) ? defaults.chat : undefined;
+  const embeddingDefaultValue = modelOptions.some(option => option.value === defaults.embedding) ? defaults.embedding : undefined;
+  const invalidChatDefault = !!defaults.chat && !chatDefaultValue;
+  const invalidEmbeddingDefault = !!defaults.embedding && !embeddingDefaultValue;
+  const hasInvalidDefault = invalidChatDefault || invalidEmbeddingDefault;
+
+  const clearInvalidDefaults = async () => {
+    const patch: { chat?: string; embedding?: string } = {};
+    if (invalidChatDefault) patch.chat = '';
+    if (invalidEmbeddingDefault) patch.embedding = '';
+    setSetDefaultBusy(true);
+    try {
+      const response = await saveModelDefaults(patch);
+      if (response.code !== 200) message.error(response.message || t('aiConfig.connections.defaultFailed'));
+      else {
+        setDefaults(response.data || defaults);
+        message.success(t('aiConfig.connections.invalidDefaultCleared'));
+        notifyAiReadinessChanged();
+      }
+    } catch {
+      message.error(t('aiConfig.connections.defaultFailed'));
+    } finally {
+      setSetDefaultBusy(false);
+    }
+  };
 
   const saveDefaultRef = async (value: string | undefined, kind: 'chat' | 'embedding') => {
     const ref = parseRef(value);
@@ -205,7 +233,10 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
     const model = ref && (models[ref.connectionId] || []).find(item => item.modelId === ref.modelId);
     if (!connection || !model) {
       const response = await saveModelDefaults(kind === 'chat' ? { chat: '' } : { embedding: '' });
-      if (response.code === 200) setDefaults(response.data || { ...defaults, [kind]: '' });
+      if (response.code === 200) {
+        setDefaults(response.data || { ...defaults, [kind]: '' });
+        notifyAiReadinessChanged();
+      }
       return;
     }
     setSetDefaultBusy(true);
@@ -223,21 +254,21 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
               size="small"
               allowClear
               loading={setDefaultBusy}
-              value={defaults.chat || undefined}
-              placeholder={t('aiConfig.connections.noModels')}
+              value={chatDefaultValue}
+              placeholder={modelOptions.length ? t('aiConfig.connections.chooseDefault') : !activeConnections.length ? t('aiConfig.connections.noConnections') : t('aiConfig.connections.noModels')}
               options={modelOptions}
               style={{ minWidth: 220 }}
               onChange={value => void saveDefaultRef(value, 'chat')}
             />
           </label>
           <label>
-            <span>{t('aiConfig.connections.embeddingDefault')}</span>
+            <span>{t('aiConfig.connections.embeddingDefault')}<HelpTip text={t('aiConfig.connections.embeddingHint')} /></span>
             <Select
               size="small"
               allowClear
               loading={setDefaultBusy}
-              value={defaults.embedding || undefined}
-              placeholder={t('aiConfig.connections.noModels')}
+              value={embeddingDefaultValue}
+              placeholder={modelOptions.length ? t('aiConfig.connections.chooseDefault') : !activeConnections.length ? t('aiConfig.connections.noConnections') : t('aiConfig.connections.noModels')}
               options={modelOptions}
               style={{ minWidth: 220 }}
               onChange={value => void saveDefaultRef(value, 'embedding')}
@@ -250,7 +281,7 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
           try {
             const response = await importLegacyConnections();
             if (response.code !== 200) message.error(response.message || t('aiConfig.connections.importFailed'));
-            else { message.success(t('aiConfig.connections.imported')); await load(); }
+            else { message.success(t('aiConfig.connections.imported')); notifyAiReadinessChanged(); await load(); }
           } catch {
             message.error(t('aiConfig.connections.importFailed'));
           }
@@ -261,6 +292,15 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
     {loading ? <Spin /> : error ? <Alert type="error" showIcon
       title={t('aiConfig.connections.loadFailed')}
       action={<Button onClick={load}>{t('common.retry')}</Button>} /> : <>
+      {hasInvalidDefault && <Alert
+        type="warning"
+        showIcon
+        title={t('aiConfig.connections.invalidDefaultTitle')}
+        description={t('aiConfig.connections.invalidDefaultDescription')}
+        action={<Button size="small" loading={setDefaultBusy} onClick={() => void clearInvalidDefaults()}>
+          {t('aiConfig.connections.clearInvalidDefault')}
+        </Button>}
+      />}
       {!activeConnections.length && <Empty description={t('aiConfig.connections.empty')} />}
       <div className="provider-connection-list">
         {activeConnections.map(connection => {
@@ -306,7 +346,7 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
                 { title: t('aiConfig.connections.modelId'), dataIndex: 'modelId',
                   render: (value: string, row: AiProviderModel) => <Space>
                     <Typography.Text code>{value}</Typography.Text>
-                    {row.missing && <Tag color="warning">missing</Tag>}
+                    {row.missing && <Tag color="warning">{t('aiConfig.connections.missingModel')}</Tag>}
                     {row.source === 'MANUAL' && <Tag>manual</Tag>}
                   </Space> },
                 { title: t('aiConfig.connections.enabledColumn'), width: 76,
@@ -320,8 +360,10 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
                       {isChat && <Tag color="processing"><StarOutlined /> {t('aiConfig.connections.chatDefault')}</Tag>}
                       {isEmbedding && <Tag color="processing"><StarOutlined /> {t('aiConfig.connections.embeddingDefault')}</Tag>}
                       <Space size={2} className="provider-model-actions">
-                        {!isChat && <Button size="small" type="text" onClick={() => setDefault(connection, row, 'chat')}>{t('aiConfig.connections.chatDefault')}</Button>}
-                        {!isEmbedding && <Button size="small" type="text" onClick={() => setDefault(connection, row, 'embedding')}>{t('aiConfig.connections.embeddingDefault')}</Button>}
+                        {!isChat && <Button size="small" type="text" disabled={!connection.enabled || row.missing}
+                          onClick={() => setDefault(connection, row, 'chat')}>{t('aiConfig.connections.chatDefault')}</Button>}
+                        {!isEmbedding && <Button size="small" type="text" disabled={!connection.enabled || row.missing}
+                          onClick={() => setDefault(connection, row, 'embedding')}>{t('aiConfig.connections.embeddingDefault')}</Button>}
                       </Space>
                     </div>;
                   } },

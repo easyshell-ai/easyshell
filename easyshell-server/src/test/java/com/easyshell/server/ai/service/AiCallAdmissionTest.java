@@ -62,6 +62,16 @@ class AiCallAdmissionTest {
         verify(delegate, never()).call(any());
     }
 
+    @Test void missingSwitchRowUsesTheEnabledDefault() {
+        var repository = mock(SystemConfigRepository.class);
+        when(repository.findByConfigKey("ai.enabled")).thenReturn(Optional.empty());
+        var delegate = mock(ChatModel.class);
+        var response = new ChatResponse(List.of());
+        when(delegate.call(any(Prompt.class))).thenReturn(response);
+        var guarded = new AiCallAdmission(repository).guard(delegate);
+        assertSame(response, guarded.call(new Prompt("synthetic prompt")));
+    }
+
     static SystemConfigRepository repository(AtomicBoolean enabled) {
         var repository = mock(SystemConfigRepository.class);
         when(repository.findByConfigKey("ai.enabled")).thenAnswer(ignored -> {

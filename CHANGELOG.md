@@ -32,14 +32,40 @@ web UI and is served by `GET /api/v1/system/version`.
 
 ### AI settings and approvals
 
-- The AI master switch is now visible on the normal **AI providers** page.
-  Chat, embeddings and connection tests report a clear disabled state until it is
-  enabled.
+- The AI master switch is visible on the normal **AI providers** page and now
+  defaults to on for new installations. An explicit saved `false` still wins.
+  Chat, embeddings and connection tests explain the disabled state.
+- Opening **AI chat** without a usable configuration now shows a clear banner:
+  AI is off, or no default chat model is ready. Sending is disabled until the
+  operator opens AI settings; no raw provider error is required to discover it.
 - Advanced settings no longer duplicate the embedding provider/model already
-  selected under AI providers. Legacy embedding keys remain backend fallbacks.
+  selected under AI providers. Legacy provider slots and the legacy global
+  default are compatibility-only and no longer appear in normal settings or
+  search; the old configuration page still reads and writes them.
+- Default-model references are validated before use. A saved reference to a
+  disabled, missing or archived connection is flagged on AI providers, can be
+  cleared in one action, and no longer makes readiness report a false positive.
 - Diagnostics and retired entries are hidden from settings and search. The
-  context-budget editor now exposes only the tool-result character cap; planning
+  context-budget editor exposes only the tool-result character cap; planning
   keeps the operator-facing controls instead of runtime internals.
+- Long-conversation compaction now has an **Advanced → Long conversations**
+  editor for enabling summarization, automatic compaction, retained recent
+  context and context headroom. Recovery timing and summarizer budgets stay
+  backend-only.
+- Catalog defaults now match runtime defaults for planning, synthesis, context
+  budgeting, SOP confidence, background tasks and compaction. Previously several
+  read-only values displayed a different default from the one actually used.
+- Memory and SOP settings now route to the memory page from settings search and
+  open their parameter panel; the vector-store path is editable there.
+- The agent settings page resolves connection display names and offers the
+  selected connection's enabled models instead of exposing raw connection IDs
+  and a free-text legacy provider list. Default agent prompts are English.
+- Settings help no longer exposes internal consumer/timing diagnostics, search
+  results no longer show raw `config.label.*` keys, and a rejected value shows
+  the server's actual constraint message.
+- The plan failure strategy now offers the documented `ask_user`, `retry`,
+  `skip` and `abort` choices. `skip` bypasses retries; `retry` keeps the
+  configured retry count before continuing.
 - The approval **Confirm Execute** button uses a readable foreground in both
   themes, and unknown confirmation status tags are suppressed.
 

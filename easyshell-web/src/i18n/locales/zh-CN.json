@@ -560,7 +560,13 @@
       "awaitingApproval": "待确认",
       "unknown": "状态未知",
       "recorded": "已记录"
-    }
+    },
+    "aiDisabledTitle": "AI 功能已关闭",
+    "aiDisabledDescription": "请在“设置 → AI 提供商”中开启 AI 功能，才能对话、使用工具或执行 Embedding。",
+    "aiNotConfiguredTitle": "还没有可用的对话模型",
+    "aiNotConfiguredDescription": "请在“设置 → AI 提供商”中添加连接、同步模型，并选择默认对话模型。",
+    "aiOpenSettings": "打开 AI 设置",
+    "aiBlockedPlaceholder": "配置 AI 提供商后开始对话"
   },
   "setup": {
     "tokenLength": "初始化凭据最多 4096 个字符",
@@ -2100,7 +2106,8 @@
         "orchestration": "计划与编排",
         "adaptive": "自适应行为",
         "agentsRuntime": "Agent 运行时",
-        "misc": "其他"
+        "misc": "其他",
+        "compaction": "长对话"
       }
     },
     "supportAndTiming": "支持状态／生效时机",
@@ -2236,7 +2243,7 @@
       "ai_planning_min_message_length": "触发计划的最小消息长度",
       "ai_planning_max_iterations": "计划阶段最大迭代次数",
       "ai_planning_confirmation_required_risk": "需要确认的最低风险等级（LOW/MEDIUM/HIGH）",
-      "ai_plan_failure_strategy": "步骤失败策略：ask_user/retry/skip/abort",
+      "ai_plan_failure_strategy": "步骤失败时的处理方式：ask_user 停止计划并交还控制权，retry 重试后继续，skip 跳过并继续，abort 停止。",
       "ai_plan_max_step_retries": "每步最大重试次数",
       "ai_plan_confirmation_timeout": "计划确认超时（秒）",
       "ai_plan_summary_enabled": "执行完毕是否生成总结",
@@ -2267,11 +2274,24 @@
       "ai_dag_max_concurrent_steps": "DAG 最大并行步骤数",
       "ai_dag_step_timeout_sec": "单步骤默认超时（秒）",
       "ai_dag_checkpoint_timeout_sec": "检查点等待超时（秒）",
-      "ai_plan_synthesis_enabled": "计划步骤完成后执行一次综合总结；关闭则直接返回各步骤结果。"
+      "ai_plan_synthesis_enabled": "计划步骤完成后运行最终综合。关闭后直接返回各步骤原始结果。",
+      "ai_compaction_enabled": "当对话接近上下文上限时自动总结",
+      "ai_compaction_auto": "上下文紧张时在请求前自动压缩",
+      "ai_compaction_keep_tokens": "原样保留的最近上下文（Token 数）",
+      "ai_compaction_buffer": "压缩前预留的上下文空间（百分比或 Token 数）"
     },
     "systemTitle": "系统与账号",
     "label": {
-      "ai_plan_synthesis_enabled": "生成最终综合回答"
+      "ai_plan_synthesis_enabled": "生成最终回答",
+      "ai_plan_failure_strategy": "步骤失败策略"
+    },
+    "enum": {
+      "ai_plan_failure_strategy": {
+        "ask_user": "停止并交还控制权",
+        "retry": "重试后继续",
+        "skip": "跳过并继续",
+        "abort": "停止计划"
+      }
     }
   },
   "risk": {
@@ -2328,7 +2348,7 @@
   "aiConfig": {
     "legacyPageTitle": "旧版供应商兼容页面",
     "legacyPageHint": "普通设置页已改为连接实例管理。这里只保留旧配置兼容；自动迁移后请优先在“AI 供应商”页管理连接与默认模型。",
-    "pageHint": "以连接实例管理供应商：同一协议可以添加多个地址和凭据；模型同步后选择默认聊天或 Embedding 模型。旧版固定供应商页面仅保留为兼容入口。",
+    "pageHint": "以连接实例管理提供商：同一协议可配置多个地址和凭据；同步模型后选择默认对话或 Embedding 模型。",
     "providersTitle": "AI 供应商连接",
     "providersHint": "选择连接查看详情；模型发现只更新候选，不会自动切换默认模型。",
     "configured": "已配置",
@@ -2527,7 +2547,7 @@
       "modelUpdateFailed": "更新模型失败",
       "modelDeleteFailed": "删除模型失败",
       "title": "额外模型连接",
-      "hint": "同一协议可添加多个地址与凭据；旧版五个供应商仍保留。",
+      "hint": "同一协议可以配置多个地址和凭据；请先同步模型，再选择默认模型。",
       "importFailed": "导入旧配置失败",
       "imported": "旧版供应商已导入为连接",
       "importLegacy": "导入旧版供应商",
@@ -2562,13 +2582,24 @@
       "requiredModelHint": "需要至少一个启用模型才能作为默认模型；同步失败不会删除旧目录。",
       "embeddingDefault": "向量",
       "baseUrl": "基础 URL",
-      "apiKey": "API 密钥"
+      "apiKey": "API 密钥",
+      "invalidDefaultTitle": "已保存的默认模型不可用",
+      "invalidDefaultDescription": "默认模型指向的连接或模型已停用、缺失或归档。请重新选择默认模型，否则对话或 Embedding 将不可用。",
+      "clearInvalidDefault": "清除不可用的默认项",
+      "invalidDefaultCleared": "已清除不可用的默认项",
+      "noConnections": "请先添加连接，再选择模型",
+      "missingModel": "缺失",
+      "chatUnavailableTitle": "对话模型尚未就绪",
+      "chatUnavailableDescription": "请先添加提供商连接、同步模型并选择默认对话模型。",
+      "readinessUnavailable": "无法检查模型就绪状态，请在 AI 提供商页面重试。",
+      "chooseDefault": "选择默认模型",
+      "embeddingHint": "请选择支持 Embedding 的模型；仅支持对话的模型会导致 Embedding 调用失败。"
     },
     "protocol": {
       "openaiCompatible": "OpenAI 兼容",
       "geminiCompatible": "Gemini 兼容"
     },
-    "masterSwitchHint": "AI 关闭时，对话、Embedding 和连接测试都会被拒绝。配置或测试模型前请先打开。"
+    "masterSwitchHint": "关闭 AI 后，对话、Embedding 和连接测试都会被拒绝；准备使用模型时再开启。"
   },
   "scheduled": {
     "executionAccount": "执行账号",
@@ -2960,7 +2991,9 @@
       "save": "保存",
       "cancel": "取消",
       "resetConfirm": "恢复该身份的默认名称、职责提示词和模型？当前草稿将被替换。",
-      "reset": "恢复默认"
+      "reset": "恢复默认",
+      "legacyProvider": "{{provider}}（旧版）",
+      "unavailable": "不可用"
     },
     "title": "Agent 管理",
     "create": "新建 Agent",

@@ -1,31 +1,34 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Card, Form, Input, Modal, Popconfirm, Select, Space, Spin, Tag, Typography, message, theme } from 'antd';
 import { EditOutlined, RobotOutlined, SafetyOutlined, ToolOutlined } from '@ant-design/icons';
 import HelpTip from '../../components/HelpTip';
 import { useTranslation } from 'react-i18next';
-import { getAgentDefaults, getAvailableProviders, resetAgentDefault, saveAgentDefault, selectDefaultAgent } from '../../api/agent';
+import { getAgentDefaults, resetAgentDefault, saveAgentDefault, selectDefaultAgent } from '../../api/agent';
 import type { WorkspaceAgentEdit, WorkspaceAgentKey, WorkspaceAgentSettings, WorkspaceAgentSlot } from '../../api/agent';
+import { getProviderCatalog } from '../../api/ai';
+import type { AiProviderCatalog } from '../../api/ai';
 
 const IDENTITIES = [
   { key: 'expert', icon: <RobotOutlined /> },
   { key: 'operations', icon: <ToolOutlined /> },
   { key: 'security', icon: <SafetyOutlined /> },
 ] as const;
-const PROVIDERS = ['openai', 'anthropic', 'gemini', 'ollama', 'github-copilot'];
 const PROVIDER_LABELS: Record<string, string> = { openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini', ollama: 'Ollama', 'github-copilot': 'GitHub Copilot' };
 
 const AgentConfig: React.FC = () => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
-  const text = useCallback((key: string) => t(`agent.workspace.${key}`), [t]);
+  const text = useCallback((key: string, options?: Record<string, unknown>) => t(`agent.workspace.${key}`, options), [t]);
   const [settings, setSettings] = useState<WorkspaceAgentSettings | null>(null);
-  const [providerOptions, setProviderOptions] = useState(PROVIDERS.map(value => ({ value, label: PROVIDER_LABELS[value] })));
+  const [catalog, setCatalog] = useState<AiProviderCatalog[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [editing, setEditing] = useState<WorkspaceAgentSlot | null>(null);
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [form] = Form.useForm<WorkspaceAgentEdit>();
+  const editingProvider = Form.useWatch('modelProvider', form);
+  const editingModel = Form.useWatch('modelName', form);
 
   const load = useCallback(async () => {
     try {
@@ -44,11 +47,47 @@ const AgentConfig: React.FC = () => {
   useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
-    getAvailableProviders().then(response => {
-      if (response.code !== 200 || !Array.isArray(response.data) || !response.data.length) return;
-      setProviderOptions(response.data.map(item => ({ value: item.key, label: item.label || PROVIDER_LABELS[item.key] || item.key })));
+    getProviderCatalog().then(response => {
+      if (response.code === 200 && Array.isArray(response.data)) setCatalog(response.data);
     }).catch(() => {});
   }, []);
+
+  const providerLabel = useCallback((provider?: string | null) => {
+    if (!provider) return '';
+    const connection = catalog.find(entry => entry.connection.id === provider)?.connection;
+    if (connection) return connection.displayName;
+    if (PROVIDER_LABELS[provider]) return PROVIDER_LABELS[provider];
+    return provider.startsWith('conn_') ? `${provider} (${text('unavailable')})` : provider;
+  }, [catalog, text]);
+
+  const providerOptions = useMemo(() => {
+    const options = catalog
+      .filter(entry => entry.connection.enabled && !entry.connection.archived)
+      .map(entry => ({ value: entry.connection.id, label: entry.connection.displayName }));
+    const includeCurrent = (provider?: string | null) => {
+      if (!provider || options.some(option => option.value === provider)) return;
+      const legacy = PROVIDER_LABELS[provider];
+      const unavailable = provider.startsWith('conn_') ? `${provider} (${text('unavailable')})` : provider;
+      options.push({ value: provider, label: legacy ? text('legacyProvider', { provider: legacy }) : unavailable });
+    };
+    settings?.slots.forEach(slot => includeCurrent(slot.modelProvider));
+    includeCurrent(editing?.modelProvider);
+    return options;
+  }, [catalog, settings, editing, text]);
+
+  const activeProvider = editingProvider ?? editing?.modelProvider;
+  const activeModel = editingModel ?? editing?.modelName;
+  const selectedCatalog = catalog.find(entry => entry.connection.id === activeProvider);
+  const modelOptions = useMemo(() => {
+    if (!selectedCatalog) return [];
+    const options = selectedCatalog.models
+      .filter(model => model.enabled && !model.missing)
+      .map(model => ({ value: model.modelId, label: model.displayName || model.modelId }));
+    if (activeModel && !options.some(option => option.value === activeModel)) {
+      options.push({ value: activeModel, label: `${activeModel} (${text('unavailable')})` });
+    }
+    return options;
+  }, [selectedCatalog, activeModel, text]);
 
   const updateSlot = (slot: WorkspaceAgentSlot) => {
     setSettings(current => current && ({ ...current, slots: current.slots.map(value => value.key === slot.key ? slot : value) }));
@@ -121,7 +160,7 @@ const AgentConfig: React.FC = () => {
             return <Card key={slot.key} title={<Space><span style={{ color: token.colorPrimary }}>{identity.icon}</span>{text(`identity.${slot.key}`)}</Space>} extra={isDefault && <Tag color="blue">{text('default')}</Tag>}>
               <Typography.Title level={5} style={{ marginTop: 0, overflowWrap: 'anywhere' }}>{slot.displayName}</Typography.Title>
               <div className="agent-prompt-preview">{slot.systemPrompt}</div>
-              <Typography.Paragraph style={{ overflowWrap: 'anywhere', marginBottom: 12 }}>{slot.modelProvider && slot.modelName ? `${slot.modelProvider} / ${slot.modelName}` : text('inheritModel')}</Typography.Paragraph>
+              <Typography.Paragraph style={{ overflowWrap: 'anywhere', marginBottom: 12 }}>{slot.modelProvider && slot.modelName ? `${providerLabel(slot.modelProvider)} / ${slot.modelName}` : text('inheritModel')}</Typography.Paragraph>
               <Space wrap>
                 <Button aria-label={`${text('edit')} ${slot.displayName}`} icon={<EditOutlined />} disabled={busy} onClick={() => { form.resetFields(); form.setFieldsValue(slot); setEditing(slot); }}>{text('edit')}</Button>
                 <Button disabled={busy || isDefault || !slot.canBePrimary} onClick={() => select(slot.key)}>{text('setDefault')}</Button>
@@ -137,8 +176,17 @@ const AgentConfig: React.FC = () => {
           <Form.Item name="displayName" label={text('displayName')} rules={[{ required: true, whitespace: true, message: text('nameRequired') }, { max: 100 }]}><Input maxLength={100} /></Form.Item>
           <Form.Item name="systemPrompt" label={text('systemPrompt')} rules={[{ required: true, whitespace: true, message: text('promptRequired') }, { max: 100000 }]}><Input.TextArea rows={8} maxLength={100000} /></Form.Item>
           <Typography.Paragraph type="secondary">{text('modelHint')}</Typography.Paragraph>
-          <Form.Item name="modelProvider" label={text('provider')} dependencies={['modelName']} rules={[pairRule]}><Select allowClear options={providerOptions} /></Form.Item>
-          <Form.Item name="modelName" label={text('model')} dependencies={['modelProvider']} rules={[pairRule, { max: 256 }]}><Input maxLength={256} allowClear /></Form.Item>
+          <Form.Item name="modelProvider" label={text('provider')} dependencies={['modelName']} rules={[pairRule]}>
+            <Select allowClear options={providerOptions}
+              placeholder={providerOptions.length ? undefined : t('aiConfig.connections.noConnections')}
+              onChange={() => form.setFieldValue('modelName', undefined)} />
+          </Form.Item>
+          <Form.Item name="modelName" label={text('model')} dependencies={['modelProvider']} rules={[pairRule, { max: 256 }]}>
+            {selectedCatalog
+              ? <Select allowClear showSearch options={modelOptions}
+                placeholder={modelOptions.length ? undefined : t('aiConfig.connections.noModels')} />
+              : <Input maxLength={256} allowClear />}
+          </Form.Item>
           <Space wrap>
             <Button type="primary" htmlType="submit" loading={busy}>{text('save')}</Button>
             <Button onClick={() => setEditing(null)}>{text('cancel')}</Button>

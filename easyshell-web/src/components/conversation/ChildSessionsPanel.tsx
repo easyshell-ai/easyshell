@@ -108,10 +108,10 @@ export default function ChildSessionsPanel({ parentSessionId, running = false, w
         const state = status?.active ? 'RUNNING' : status?.runStatus || 'UNKNOWN';
         const key = statusLabelKeys[state as keyof typeof statusLabelKeys] || statusLabelKeys.UNKNOWN;
         return <button type="button" className="workspace-child-line-item" key={session.id}
-          title={`${maskChatSecrets(session.title || session.id)} · ${t(`workspace.${key}`)}`}
+          title={`${maskChatSecrets(session.title === 'New chat' ? t('ai.chat.new_chat') : (session.title || session.id))} · ${t(`workspace.${key}`)}`}
           onClick={() => onOpenSession(session.id)}>
           <span className="workspace-child-line-status" data-state={state} aria-hidden="true" />
-          <span>{maskChatSecrets(session.agentName || session.title || session.id)}</span>
+          <span>{maskChatSecrets(session.agentName || (session.title === 'New chat' ? t('ai.chat.new_chat') : session.title) || session.id)}</span>
           <Typography.Text type="secondary">{t(`workspace.${key}`)}</Typography.Text>
         </button>;
       })}

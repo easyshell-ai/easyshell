@@ -560,7 +560,13 @@
       "awaitingApproval": "승인 대기 중",
       "unknown": "알 수 없음",
       "recorded": "Recorded"
-    }
+    },
+    "aiDisabledTitle": "AI 기능이 꺼져 있습니다",
+    "aiDisabledDescription": "설정 → AI 공급자에서 AI 기능을 켜야 채팅, 도구, Embedding을 사용할 수 있습니다.",
+    "aiNotConfiguredTitle": "사용 가능한 채팅 모델이 없습니다",
+    "aiNotConfiguredDescription": "설정 → AI 공급자에서 연결을 추가하고 모델을 동기화한 뒤 기본 채팅 모델을 선택하세요.",
+    "aiOpenSettings": "AI 설정 열기",
+    "aiBlockedPlaceholder": "AI 공급자를 구성한 후 대화를 시작하세요"
   },
   "setup": {
     "tokenLength": "설정 토큰은 대부분의 4096 문자에 있어야 합니다.",
@@ -2100,7 +2106,8 @@
         "orchestration": "계획 및 관현",
         "adaptive": "Adaptive 동작",
         "agentsRuntime": "에이전트 런타임",
-        "misc": "기타 제품"
+        "misc": "기타 제품",
+        "compaction": "긴 대화"
       }
     },
     "supportAndTiming": "지원/신청 타이밍",
@@ -2236,7 +2243,7 @@
       "ai_planning_min_message_length": "계획 트리거에 최소 메시지 길이",
       "ai_planning_max_iterations": "계획 단계 최대 반복",
       "ai_planning_confirmation_required_risk": "확인을 필요로 하는 최소한도 위험 수준 (LOW/MEDIUM/HIGH)",
-      "ai_plan_failure_strategy": "단계 실패 전략: ask_user/retry/skip/abort",
+      "ai_plan_failure_strategy": "단계 실패 처리: ask_user는 계획을 중지하고 제어권을 반환하며, retry는 재시도 후 계속, skip은 계속, abort는 중지합니다.",
       "ai_plan_max_step_retries": "단계 당 최대 retries",
       "ai_plan_confirmation_timeout": "계획 확인 시간 (둘째)",
       "ai_plan_summary_enabled": "실행 후 요약 생성",
@@ -2266,9 +2273,26 @@
       "ai_dag_enabled": "DAG 실행 가능",
       "ai_dag_max_concurrent_steps": "최대 동시 DAG 단계",
       "ai_dag_step_timeout_sec": "과태 단계 timeout (둘째로)",
-      "ai_dag_checkpoint_timeout_sec": "체크포인트 타임아웃(seconds)"
+      "ai_dag_checkpoint_timeout_sec": "체크포인트 타임아웃(seconds)",
+      "ai_compaction_enabled": "대화가 컨텍스트 한도에 가까워지면 긴 대화를 요약합니다",
+      "ai_compaction_auto": "컨텍스트가 부족하면 요청 전에 자동으로 압축합니다",
+      "ai_compaction_keep_tokens": "그대로 유지할 최근 컨텍스트(토큰 수)",
+      "ai_compaction_buffer": "압축 전에 확보할 컨텍스트 여유(퍼센트 또는 토큰 수)",
+      "ai_plan_synthesis_enabled": "계획 단계가 끝난 뒤 최종 종합을 실행합니다. 끄면 각 단계의 원시 결과를 반환합니다."
     },
-    "systemTitle": "시스템 및 계정"
+    "systemTitle": "시스템 및 계정",
+    "label": {
+      "ai_plan_synthesis_enabled": "최종 답변 종합",
+      "ai_plan_failure_strategy": "단계 실패 전략"
+    },
+    "enum": {
+      "ai_plan_failure_strategy": {
+        "ask_user": "중지하고 제어권 반환",
+        "retry": "재시도 후 계속",
+        "skip": "건너뛰고 계속",
+        "abort": "계획 중지"
+      }
+    }
   },
   "risk": {
     "behavior": {
@@ -2324,7 +2348,7 @@
   "aiConfig": {
     "legacyPageTitle": "Legacy 공급자 겸용성 페이지",
     "legacyPageHint": "정상적인 설정은 이제 연결 인스턴스를 사용합니다. 이 페이지는 이전 구성을 호환 유지; 자동 마이그레이션 관리 연결 및 AI 제공 업체의 기본.",
-    "pageHint": "연결 인스턴스로 공급자 관리: 프로토콜당 여러 URL과 credentials, 다음 동기화 모델 및 기본 채팅 또는 embedding 모델을 선택하십시오. Legacy Fixed-provider 페이지는 호환성 항목으로만 남아 있습니다.",
+    "pageHint": "공급자를 연결 단위로 관리합니다. 같은 프로토콜에 여러 주소와 자격 증명을 설정하고 모델을 동기화한 뒤 기본 채팅 또는 Embedding 모델을 선택하세요.",
     "providersTitle": "AI 공급자 연결",
     "providersHint": "검사에 대한 연결을 선택; 발견 만 업데이트 후보자 및 기본 모델을 변경하지.",
     "configured": "제품 설명",
@@ -2523,7 +2547,7 @@
       "modelUpdateFailed": "모델 업데이트 실패",
       "modelDeleteFailed": "삭제 된 모델",
       "title": "추가 모델 연결",
-      "hint": "동일한 프로토콜은 여러 엔드포인트와 자격 증명을 가질 수 있습니다. 5 개의 레거시 제공 업체는 사용할 수 있습니다.",
+      "hint": "같은 프로토콜에 여러 주소와 자격 증명을 설정할 수 있습니다. 기본 모델을 선택하기 전에 모델을 동기화하세요.",
       "importFailed": "Legacy 구성을 가져 오기 실패",
       "imported": "Legacy 제공 업체는 연결로 수입",
       "importLegacy": "수입 Legacy 제공 업체",
@@ -2558,13 +2582,24 @@
       "requiredModelHint": "적어도 하나의 활성화 모델은 기본적으로 이것을 사용해야합니다. 실패한 동기화는 오래된 카탈로그를 삭제하지 않습니다.",
       "embeddingDefault": "관련 제품",
       "baseUrl": "기본 URL",
-      "apiKey": "API 키"
+      "apiKey": "API 키",
+      "invalidDefaultTitle": "저장된 기본 모델을 사용할 수 없습니다",
+      "invalidDefaultDescription": "기본 모델이 비활성화되었거나 누락 또는 보관된 연결/모델을 가리킵니다. 다른 기본 모델을 선택하세요.",
+      "clearInvalidDefault": "사용할 수 없는 기본값 지우기",
+      "invalidDefaultCleared": "사용할 수 없는 기본값을 지웠습니다",
+      "noConnections": "연결을 추가한 뒤 모델을 선택하세요",
+      "missingModel": "누락",
+      "chatUnavailableTitle": "채팅 모델이 준비되지 않았습니다",
+      "chatUnavailableDescription": "공급자 연결을 추가하고 모델을 동기화한 뒤 기본 채팅 모델을 선택하세요.",
+      "readinessUnavailable": "모델 준비 상태를 확인할 수 없습니다. AI 공급자 페이지에서 다시 시도하세요.",
+      "chooseDefault": "기본 모델 선택",
+      "embeddingHint": "Embedding을 지원하는 모델을 선택하세요. 채팅 전용 모델은 Embedding 호출에 실패합니다."
     },
     "protocol": {
       "openaiCompatible": "OpenAI 호환",
       "geminiCompatible": "Gemini 호환"
     },
-    "masterSwitchHint": "AI가 꺼져 있으면 채팅, 임베딩, 연결 테스트가 거부됩니다. 모델을 구성하거나 테스트하기 전에 AI를 켜세요."
+    "masterSwitchHint": "AI를 끄면 채팅, Embedding, 연결 테스트가 거부됩니다. 모델을 사용할 준비가 되면 켜세요."
   },
   "scheduled": {
     "executionAccount": "계정 실행",
@@ -2956,7 +2991,9 @@
       "save": "저장",
       "cancel": "취소",
       "resetConfirm": "이 정체성의 기본 이름, 프롬프트 및 모델 복원? 이것은 현재 초안을 대체합니다.",
-      "reset": "기본값 복원"
+      "reset": "기본값 복원",
+      "legacyProvider": "{{provider}}(레거시)",
+      "unavailable": "사용 불가"
     },
     "title": "에이전트 관리",
     "create": "새로운 에이전트",
