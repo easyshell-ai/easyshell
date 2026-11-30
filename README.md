@@ -1,4 +1,5 @@
 <p align="center">
+  <img src="docs/images/logo.png" alt="EasyShell Logo" width="200" />
 </p>
 
 # EasyShell
@@ -35,6 +36,7 @@ Traditional server management tools expect you to write every script, SSH into e
 The AI Script Workbench is a split-panel editor where you describe requirements in natural language, and AI generates (or modifies) shell scripts targeting your chosen OS. Real-time streaming shows the script being written. A built-in diff view highlights exactly what changed. A summary tab explains the modifications in your language.
 
 <p align="center">
+  <img src="docs/images/AI%20Script%20helper.png" alt="AI Script Assistant — live code generation with diff review" width="90%" />
 </p>
 
 **How it works:**
@@ -50,6 +52,7 @@ The AI Script Workbench is a split-panel editor where you describe requirements 
 The AI Chat interface lets you issue high-level operational goals. AI decomposes them into a multi-step execution plan (explore → analyze → report), dispatches scripts to target hosts, collects results, and delivers a structured analysis with risk assessment and actionable recommendations — all in a single conversation turn.
 
 <p align="center">
+  <img src="docs/images/AI%20task%20orchestration.png" alt="AI Task Orchestration — multi-step execution plan with analysis" width="90%" />
 </p>
 
 **How it works:**
@@ -65,6 +68,7 @@ The AI Chat interface lets you issue high-level operational goals. AI decomposes
 Schedule inspection tasks with cron expressions and select scripts from the built-in script library. EasyShell dispatches them to agents on schedule, collects output (disk, memory, services, logs), sends it to your AI model for intelligent analysis, and **lets AI decide whether the results warrant an alert** — pushing notifications only when they matter.
 
 <p align="center">
+  <img src="docs/images/schedule_task.png" alt="AI Scheduled Inspections — cron-based tasks with AI-powered output analysis and intelligent alerting" width="90%" />
 </p>
 
 **How it works:**
@@ -93,6 +97,7 @@ Schedule inspection tasks with cron expressions and select scripts from the buil
 A production-grade web terminal with multi-tab sessions, integrated file manager (upload, download, create, delete, navigate), full-text search within terminal buffer, and persistent connections via WebSocket. Manage files and run commands side by side.
 
 <p align="center">
+  <img src="docs/images/Fully%20functional%20web%20SSH.png" alt="Web SSH — terminal with file manager and multi-tab" width="90%" />
 </p>
 
 ### 5. Host Management & Monitoring
@@ -102,6 +107,7 @@ A production-grade web terminal with multi-tab sessions, integrated file manager
 Manage hosts individually or in bulk — add via form or CSV import, organize into clusters, monitor connection status, and deploy/upgrade agents with one click. The unified dashboard shows health metrics at a glance.
 
 <p align="center">
+  <img src="docs/images/host-management.png" alt="Host Management — unified server dashboard with batch operations" width="90%" />
 </p>
 
 ### 6. Real-Time Streaming Logs
@@ -111,6 +117,7 @@ Manage hosts individually or in bulk — add via form or CSV import, organize in
 When you dispatch a script, EasyShell streams output from every agent in real time. Color-coded logs, timestamps, and per-host filtering help you spot issues instantly — no more waiting for batch jobs to complete.
 
 <p align="center">
+  <img src="docs/images/realtime-logs.png" alt="Real-Time Logs — live streaming output from multiple hosts" width="90%" />
 </p>
 
 ### 7. Security & Risk Controls
@@ -120,6 +127,7 @@ When you dispatch a script, EasyShell streams output from every agent in real ti
 Configure which operations require approval before execution. All actions are logged for compliance. Every active account has the same business capabilities; accounts exist for authentication and audit, and sensitive commands can still be flagged or blocked entirely.
 
 <p align="center">
+  <img src="docs/images/security-controls.png" alt="Security Controls — approval workflows and audit logging" width="90%" />
 </p>
 
 ### 8. MCP Server & AI Skills
@@ -255,6 +263,7 @@ a run needs; the End node declares what a run produces. Execution uses the same 
 and log path as ordinary script tasks.
 
 <p align="center">
+  <img src="docs/images/workflow-canvas.png" alt="Workflow canvas with Start, Script, Condition, Approval, Notify and End nodes" width="90%" />
 </p>
 
 #### What a workflow looks like
@@ -301,6 +310,7 @@ grouped by "run inputs / upstream nodes / output aliases". It only lists ancesto
 actually read. Selecting an item inserts it:
 
 <p align="center">
+  <img src="docs/images/workflow-inspector.png" alt="Node inspector Data tab: upstream variables grouped by node, click to insert" width="90%" />
 </p>
 
 - **Template fields** (script parameters, notify templates, approval details, transform values, AI input,
@@ -360,6 +370,7 @@ action requires a human-written script and an `approval` node/risk gate; AI/LLM 
 as a script `raw` parameter.
 
 <p align="center">
+  <img src="docs/images/workflow-llm-structured.png" alt="LLM node structured JSON output: mode, JSON Schema and temperature" width="90%" />
 </p>
 
 Explicitly not supported: autonomous AI agents with tools, and AI-generated scripts executed directly.
