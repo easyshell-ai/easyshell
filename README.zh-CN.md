@@ -4,9 +4,9 @@
 
 # EasyShell
 
-**从意图到稳定运行。**
+**AI 的运维层。**
 
-面向服务器、脚本与事故的 AI 原生运维 Agent。
+主机、上下文、巡检与安全，集中在一个工作台——为 AI 而建，为人类所控。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Docs](https://img.shields.io/badge/Docs-docs.easyshell.ai-green.svg)](https://docs.easyshell.ai)

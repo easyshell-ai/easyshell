@@ -5,8 +5,8 @@
 <h1 align="center">EasyShell</h1>
 
 <p align="center">
-  <strong>From intent to uptime.</strong><br />
-  The AI-native operations agent for servers, scripts, and incidents.
+  <strong>The operations layer for AI.</strong><br />
+  Hosts, context, inspections, and security in one workspace — built for AI to operate, designed for humans to trust.
 </p>
 
 <p align="center">
@@ -22,38 +22,82 @@
 
 ---
 
+## Quick Start
+
+Install on a fresh Linux host with one command:
+
+```bash
+curl -fsSL https://easyshell.ai/install.sh | bash
+```
+
+The installer prepares Docker when needed, pulls the verified 2.0 release, creates the private secrets volume, starts the stack, and prints the setup URL.
+
+Open the setup page and create the first account:
+
+```text
+http://localhost:18880/setup
+```
+
+The setup token lives in the private secrets volume and is never printed in logs. There is no default account.
+
+**Requirements:** Ubuntu 22.04/24.04, Debian 12, or Rocky/Alma 9; x86_64 or aarch64; 2 GB RAM; 5 GB free disk. Docker is installed automatically when missing on supported systems.
+
+---
+
 <p align="center">
-  <img src="docs/images/easyshell-tour.gif" alt="EasyShell product tour: dashboard, game view, AI chat, hosts, terminal, files, scripts, tasks, workflows, inspections, security, clusters and audit" width="100%" />
+  <img src="docs/images/easyshell-tour.gif" alt="EasyShell product tour: dashboard, game view, AI chat, host security, hosts, terminal, files, workflows, inspections and audit" width="100%" />
 </p>
 
 <p align="center"><sub>Screenshots show a synthetic demo environment with documentation-range addresses.</sub></p>
 
 ## What's new in 2.0
 
+- **Host security as a first-class workspace** — a risk register with evidence, disposition history, remediation plans, and references.
 - **AI chat as the operations workspace** — live host context, plans, scripts, and approvals in one conversation.
 - **Multi-host terminal and file workspace** — up to ten hosts side by side, with per-host file browsers and transfer.
 - **Game View** — the fleet floorplan that turns health, cluster, and attention data into a spatial view.
 - **Workflow engine** — versioned runbooks with conditions, AI analysis, human approval gates, and auditable runs.
-- **Security and inspections** — AI inspection reports, a host risk register, and a complete audit trail.
 
 ## Why EasyShell?
 
-Most infrastructure tools still make you translate intent into shell commands, SSH windows, and dashboards by hand. EasyShell closes that loop:
+Most operations tools are built for a human clicking a dashboard. EasyShell is built for AI to operate.
 
-**Tell EasyShell what should be true. It gathers context, plans the work, runs it across the fleet, verifies the result, and leaves an audit trail.**
+It gives the agent a durable workspace — hosts, scripts, clusters, inspections, findings, approvals, and the memory of what happened — plus the tools to act on it. Humans keep the decisions, the risk gates, and the audit trail.
 
-AI is the operator. You remain the decision-maker.
+> Think of EasyShell as the agent's operations notebook and toolbelt: it remembers the fleet, writes and runs the runbook, investigates what changed, and records the proof.
 
-- **Ask instead of assemble.** Describe the outcome in chat; EasyShell connects it to live host context, scripts, tasks, and recent changes.
-- **Act with a safety envelope.** Risk classification, approval gates, versioned workflows, and a complete audit trail stay in the path of every action.
-- **Work across the fleet, not one box at a time.** Multi-host terminals, multi-host file workspaces, clusters, and parallel task execution.
-- **Prove what happened.** Every run, approval, security finding, and configuration change is inspectable.
+**AI is the operator. You remain the decision-maker.**
+
+- **For AI: a real operations surface.** Host inventory, command execution, live context, file access, security findings, and workflow steps are exposed as first-class tools.
+- **For humans: a reason to trust it.** Risk classification, approval gates, host identity generations, and a complete audit trail surround every action.
+- **For the team: one shared memory.** The agent and the on-call engineer see the same hosts, the same history, and the same evidence.
 
 ---
 
 ## Product Tour
 
-### 1. An operations agent, not a chat box
+### 1. Host security that explains itself
+
+Host security is not a scanner bolted onto a dashboard. It is a working risk register: every finding carries its host generation, evidence, severity rationale, disposition history, references, and a remediation path. AI can investigate, verify, and prepare a fix; humans decide what gets executed.
+
+<p align="center">
+  <img src="docs/images/security.png" alt="EasyShell host security risk register with severity, disposition and last-seen evidence" width="92%" />
+</p>
+
+<p align="center">
+  <img src="docs/images/security-finding.png" alt="EasyShell risk detail with target host, AI severity rationale, observed issue and remediation plan" width="92%" />
+</p>
+
+<p align="center">
+  <img src="docs/images/security-finding-evidence.png" alt="EasyShell risk evidence with command output, observations and disposition history" width="92%" />
+</p>
+
+- Risk detail keeps the target host, generation, and online state attached to the finding.
+- AI assessment separates observed fact from attack scenario and severity rationale.
+- Evidence preserves the command output and verification conclusion.
+- Disposition history records who acknowledged, reopened, accepted, or resolved the risk.
+
+### 2. An operations agent, not a chat box
 
 Ask a real operational question. EasyShell correlates fleet health, recent changes, task history, and security signals, then proposes the next safe action. The conversation keeps the host context and the reasoning trail together.
 
@@ -65,7 +109,7 @@ Ask a real operational question. EasyShell correlates fleet health, recent chang
 - Turn a goal into a plan, then into scripts, tasks, or approval requests.
 - Keep sensitive values filtered and high-risk actions behind human approval.
 
-### 2. See the fleet as a system
+### 3. See the fleet as a system
 
 The operations dashboard puts fleet health, task throughput, unresolved risk, and pending approvals on one screen. **Game View** turns the same live data into a spatial floorplan, so you can see which team, cluster, or host needs attention at a glance.
 
@@ -77,7 +121,7 @@ The operations dashboard puts fleet health, task throughput, unresolved risk, an
   <img src="docs/images/dashboard-game-view.png" alt="EasyShell Game View: live fleet floorplan with hosts, clusters and attention states" width="92%" />
 </p>
 
-### 3. Hosts with context, not just a list
+### 4. Hosts with context, not just a list
 
 Every host carries its identity, tags, cluster, heartbeat, and live resource trends. CPU, memory, and disk sparklines make drift and pressure visible before they become incidents.
 
@@ -85,11 +129,7 @@ Every host carries its identity, tags, cluster, heartbeat, and live resource tre
   <img src="docs/images/host-management.png" alt="EasyShell host management with CPU, memory and disk trends" width="92%" />
 </p>
 
-- Online / unstable / offline state with last heartbeat.
-- Cluster membership, tags, and host actions in the same view.
-- Resource history for fleet-wide and per-host analysis.
-
-### 4. Many hosts, one terminal — and one file workspace
+### 5. Many hosts, one terminal — and one file workspace
 
 Open up to ten hosts side by side. Run a change on several machines without losing the output of the one that matters. The file workspace gives every selected host its own browser, with batch selection and cross-host transfer.
 
@@ -101,7 +141,7 @@ Open up to ten hosts side by side. Run a change on several machines without losi
   <img src="docs/images/file-workspace.png" alt="EasyShell multi-host file workspace with per-host file managers and multi-file selection" width="92%" />
 </p>
 
-### 5. Automation with review, approvals, and receipts
+### 6. Automation with review, approvals, and receipts
 
 Scripts are reusable assets. Tasks are fleet-wide executions. Workflows turn a runbook into a versioned graph with human gates, conditions, AI analysis, and an auditable run history.
 
@@ -114,28 +154,16 @@ Scripts are reusable assets. Tasks are fleet-wide executions. Workflows turn a r
 - Workflow nodes for scripts, conditions, approvals, notifications, AI analysis, and structured output.
 - Every dispatch uses the same risk gate, streaming log path, and audit trail.
 
-### 6. Inspections and security that explain themselves
+### 7. Inspections and audit that leave a trail
 
-Scheduled AI inspections analyze host output and turn it into a report. The security workspace keeps a risk register with severity, disposition, host generation, evidence, and a recommended remediation path.
+Scheduled AI inspections analyze host output and turn it into a report. Audit events record who did what, to which resource, from where, and whether it succeeded.
 
 <p align="center">
   <img src="docs/images/ai-inspection.png" alt="EasyShell AI inspection reports with status, targets and post-processing results" width="92%" />
 </p>
 
 <p align="center">
-  <img src="docs/images/security.png" alt="EasyShell host security risk register with severity, disposition and last-seen evidence" width="92%" />
-</p>
-
-### 7. Every action has a trail
-
-Audit events record who did what, to which resource, from where, and whether it succeeded. Cluster and host identity views keep the fleet organized without losing the history behind a change.
-
-<p align="center">
   <img src="docs/images/audit-log.png" alt="EasyShell audit log with user, action, resource, IP address, result and time" width="92%" />
-</p>
-
-<p align="center">
-  <img src="docs/images/clusters.png" alt="EasyShell cluster management with member counts and live resource averages" width="92%" />
 </p>
 
 ---
@@ -184,27 +212,18 @@ The MCP server calls the same REST API as the web console. Risk classification, 
 
 ---
 
-## Quick Start
+## Deployment
 
-**Requirements:** Linux with Docker 24+ and Compose 2.20+. The installer supports Ubuntu 22.04/24.04, Debian 12, and Rocky/Alma 9.
-
-```bash
-git clone https://github.com/easyshell-ai/easyshell.git
-cd easyshell
-./install.sh --version 2.0.0
-```
-
-The installer pulls the release images, creates the private secrets volume, waits for the stack to become healthy, and prints the setup URL. On first boot, open:
-
-```text
-http://localhost:18880/setup
-```
-
-Enter the deployment setup token, create the first account, and sign in. The token is generated inside the private `easyshell_secrets` volume; it is never printed in logs or stored in ordinary configuration.
-
-Useful commands:
+The one-line installer is the recommended path. It downloads the release bundle, verifies its checksum, and installs into `~/easyshell`:
 
 ```bash
+curl -fsSL https://easyshell.ai/install.sh | bash
+```
+
+Useful commands after installation:
+
+```bash
+cd ~/easyshell
 ./install.sh --dry-run                          # read-only preflight and plan
 ./install.sh update --maintenance-confirmed    # backed-up update
 ./install.sh status                            # containers and health

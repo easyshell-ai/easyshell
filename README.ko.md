@@ -4,9 +4,9 @@
 
 # EasyShell
 
-**의도에서 가동까지.**
+**AI를 위한 운영 레이어.**
 
-서버, 스크립트, 인시던트를 위한 AI 네이티브 운영 에이전트.
+호스트, 컨텍스트, 점검, 보안을 하나의 워크스페이스에 — AI가 운영하고 인간이 신뢰하도록.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Docs](https://img.shields.io/badge/Docs-docs.easyshell.ai-green.svg)](https://docs.easyshell.ai)

@@ -4,9 +4,9 @@
 
 # EasyShell
 
-**От намерения к бесперебойной работе.**
+**Операционный слой для ИИ.**
 
-AI-нативный операционный агент для серверов, скриптов и инцидентов.
+Хосты, контекст, инспекции и безопасность в одном рабочем пространстве — для работы ИИ и доверия людей.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Docs](https://img.shields.io/badge/Docs-docs.easyshell.ai-green.svg)](https://docs.easyshell.ai)
