@@ -48,6 +48,9 @@ prompt() {
     *) printf '%s' "$2" ;;
   esac
 }
+is_semver() {
+  [[ "${1:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9_.-]+)?$ ]]
+}
 die() { say "$1" "$2" >&2; exit 1; }
 
 resolve_latest_2x_version() {
@@ -493,19 +496,20 @@ restore_volume() {
 
 old_version() {
   local port version
-  if [[ -n "${EASHELL_OLD_VERSION:-}" ]]; then printf '%s' "$EASHELL_OLD_VERSION"; return 0; fi
+  if [[ -n "${EASHELL_OLD_VERSION:-}" ]]; then printf '%s' "${EASHELL_OLD_VERSION#v}"; return 0; fi
   port=$(env_get SERVER_PORT); port=${port:-18080}
   version=$(curl -fsS -m 5 "http://127.0.0.1:${port}/api/v1/system/version" 2>/dev/null \
     | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("data") or {}).get("version",""))' 2>/dev/null || true)
-  if [[ -z "$version" || "$version" == "<no value>" ]]; then
-    version=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' easyshell-server 2>/dev/null || true)
-    [[ "$version" == "<no value>" ]] && version=""
-  fi
-  if [[ -z "$version" ]]; then
-    version=$(image_of easyshell-server | sed -n 's/.*:\([0-9][0-9.]*\).*/\1/p' || true)
-  fi
-  [[ -n "$version" ]] || return 1
-  printf '%s' "$version"
+  version=${version#v}
+  if is_semver "$version"; then printf '%s' "$version"; return 0; fi
+  version=$(env_get EASHELL_VERSION); version=${version#v}
+  if is_semver "$version"; then printf '%s' "$version"; return 0; fi
+  version=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' easyshell-server 2>/dev/null || true)
+  version=${version#v}
+  if is_semver "$version"; then printf '%s' "$version"; return 0; fi
+  version=$(image_of easyshell-server | sed -n 's/.*:\([0-9][0-9.]*\).*/\1/p' || true)
+  if is_semver "$version"; then printf '%s' "$version"; return 0; fi
+  return 1
 }
 
 backup_112() {
@@ -721,7 +725,8 @@ update_install() {
   check_resources
   local old
   old=$(old_version || true)
-  [[ -n "$old" ]] || die "无法识别旧版本；拒绝自动升级。" "Cannot identify the old version; refusing automatic upgrade."
+  [[ -n "$old" ]] || die "无法识别已安装的 EasyShell 版本。请设置 EASHELL_OLD_VERSION=2.0.x 后重试，例如：EASHELL_OLD_VERSION=2.0.2 ./install.sh update --maintenance-confirmed。" \
+       "Cannot identify the installed EasyShell version. Set EASHELL_OLD_VERSION to the installed 2.x version and retry, for example: EASHELL_OLD_VERSION=2.0.2 ./install.sh update --maintenance-confirmed."
   if ((DRY_RUN)); then
     say_plan
     say "dry-run：旧版本 $old，将备份并升级到 $PRODUCT_VERSION。" "dry-run: old version $old; would back up and upgrade to $PRODUCT_VERSION."
@@ -730,7 +735,8 @@ update_install() {
   case "$old" in
     1.1.2*) update_112 "$old" ;;
     1.2.*|2.*) update_12 "$old" ;;
-    *) die "不支持从 $old 自动升级。" "Automatic upgrade from $old is unsupported." ;;
+    *) die "不支持从 $old 自动升级。如果实际版本是 2.x，请设置 EASHELL_OLD_VERSION=2.0.2 后重试。" \
+         "Automatic upgrade from $old is unsupported. If the installed version is 2.x, set EASHELL_OLD_VERSION=2.0.2 and retry." ;;
   esac
 }
 
@@ -773,6 +779,9 @@ choose_action() {
     {
       say "" ""
       say "EasyShell 已安装在 $dir（版本 $installed）。" "EasyShell is already installed in $dir (version $installed)."
+      if [[ "$installed" == "unknown" ]]; then
+        say "未能识别已安装版本；更新前请设置 EASHELL_OLD_VERSION（例如 2.0.2）。" "Could not identify the installed version; set EASHELL_OLD_VERSION (for example 2.0.2) before updating."
+      fi
       say "  1) 更新" "  1) Update"
       say "  2) 状态" "  2) Status"
       say "  3) 卸载（保留数据）" "  3) Uninstall (keep data)"
@@ -783,7 +792,11 @@ choose_action() {
     choice=${choice:-1}
     case "$choice" in
       1)
-        prompt '更新会备份并重建容器；请确认已停止外部写入并检查运行中的任务。继续？[y/N] ' 'Update will back up and recreate containers; confirm writers are fenced and active work reviewed. Continue? [y/N] ' >/dev/tty
+        if [[ "$installed" == 1.1.2* ]]; then
+          prompt '这是 1.1.2 大版本升级：会备份数据库和数据卷，启动 MySQL 8.4 并恢复备份，旧数据卷保留用于回滚，不会把数据库重置为空。继续？[y/N] ' 'This is the 1.1.2 major upgrade: it backs up the database and volumes, starts MySQL 8.4, restores the backup, and keeps the old volumes for rollback. The database is not reset to empty. Continue? [y/N] ' >/dev/tty
+        else
+          prompt '更新会备份数据库和数据卷，保留现有数据，只重建应用容器（不会清空数据库）。请确认已停止外部写入并检查运行中的任务。继续？[y/N] ' 'Update backs up the database and volumes, keeps existing data, and recreates only application containers (the database is not reset). Confirm writers are fenced and active work reviewed. Continue? [y/N] ' >/dev/tty
+        fi
         read -r answer </dev/tty || answer=""
         [[ "$answer" =~ ^[Yy]$ ]] || { say "已取消。" "Cancelled."; exit 0; }
         MAINTENANCE=1
