@@ -775,6 +775,8 @@ choose_action() {
   fi
   installed=$(old_version || true)
   installed=${installed:-unknown}
+  local default_choice=1
+  [[ "$installed" == "unknown" ]] && default_choice=2
   while true; do
     {
       say "" ""
@@ -787,9 +789,9 @@ choose_action() {
       say "  3) 卸载（保留数据）" "  3) Uninstall (keep data)"
       say "  4) 退出" "  4) Exit"
     } >/dev/tty
-    prompt '选择 [1]: ' 'Choice [1]: ' >/dev/tty
+    prompt "选择 [$default_choice]: " "Choice [$default_choice]: " >/dev/tty
     read -r choice </dev/tty || choice="4"
-    choice=${choice:-1}
+    choice=${choice:-$default_choice}
     case "$choice" in
       1)
         if [[ "$installed" == 1.1.2* ]]; then
