@@ -32,6 +32,9 @@ OLD_SECRETS_VOLUME=""
 OLD_REDIS_VOLUME=""
 OLD_SANDBOX_SECRETS_VOLUME=""
 DB_NAME="easyshell"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/easyshell"
+STATE_FILE="$STATE_DIR/install-dir"
+INSTANCE_FOUND=0
 
 say() {
   case "${LANG:-en}" in
@@ -222,6 +225,32 @@ compose() {
 }
 
 volume_exists() { docker volume inspect "$1" >/dev/null 2>&1; }
+
+record_instance() {
+  mkdir -p "$STATE_DIR"
+  printf '%s\n' "$ROOT" > "$STATE_FILE"
+  chmod 600 "$STATE_FILE"
+}
+
+forget_instance() {
+  [[ -f "$STATE_FILE" ]] || return 0
+  local recorded
+  IFS= read -r recorded < "$STATE_FILE" || true
+  [[ "$recorded" == "$ROOT" ]] && rm -f "$STATE_FILE"
+}
+
+docker_instance_dir() {
+  command -v docker >/dev/null 2>&1 || return 1
+  local container dir
+  for container in easyshell-server easyshell-web; do
+    dir=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$container" 2>/dev/null || true)
+    if [[ -n "$dir" && "$dir" != "<no value>" && -f "$dir/.env" ]]; then
+      printf '%s' "$dir"
+      return 0
+    fi
+  done
+  return 1
+}
 container_exists() { docker inspect "$1" >/dev/null 2>&1; }
 container_running() { [[ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null || true)" == "true" ]]; }
 container_health() {
@@ -384,6 +413,7 @@ fresh_install() {
   compose up -d --remove-orphans
   wait_all || die "服务未在时限内健康；请检查 docker compose logs。" "Services did not become healthy; inspect docker compose logs."
   trap - EXIT
+  record_instance
   print_ready
 }
 
@@ -657,6 +687,7 @@ PY
   printf 'rollback_backup=%s\nold_mysql_volume=mysql_data\nold_containers=removed; recreate from the backed-up docker-compose.yml and dotenv\nmanual_rollback=restore database.sql, secrets.tar, dotenv and docker-compose.yml from this directory; then docker compose up -d --pull never\n' "$backup_dir" > "$backup_dir/ROLLBACK.txt"
   say "==> 1.1.2 → $PRODUCT_VERSION 升级完成；旧数据卷/镜像/备份保留，旧容器已移除，回滚信息：$backup_dir/ROLLBACK.txt" \
       "==> 1.1.2 → $PRODUCT_VERSION upgrade complete; old data volumes/images/backup retained, old containers removed; rollback: $backup_dir/ROLLBACK.txt"
+  record_instance
   print_ready
 }
 
@@ -675,11 +706,14 @@ update_12() {
     --sandbox-image "laolupaojiao/easyshell-code-sandbox:$PRODUCT_VERSION" \
     --health-timeout 300 --maintenance-confirmed
   pin_env_version
+  record_instance
   print_ready
 }
 
 update_install() {
-  [[ -f "$ROOT/.env" ]] || die "目录中没有 .env。" "The directory has no .env."
+  [[ -f "$ROOT/.env" ]] \
+    || die "未找到 EasyShell 安装（$ROOT 没有 .env）。请用 --dir 指定安装目录，或先运行 install。" \
+         "No EasyShell installation found at $ROOT (missing .env). Pass --dir <install-dir> or run install first."
   [[ -f "$ROOT/docker-compose.yml" ]] || die "目录中没有 docker-compose.yml。" "The directory has no docker-compose.yml."
   DB_NAME=$(env_get MYSQL_DATABASE)
   DB_NAME=${DB_NAME:-easyshell}
@@ -701,8 +735,14 @@ update_install() {
 }
 
 instance_dir() {
+  local recorded dir
   if [[ -n "$TARGET_DIR" && -f "$TARGET_DIR/.env" ]]; then printf '%s' "$TARGET_DIR"; return 0; fi
   if [[ -f "$ROOT/.env" ]]; then printf '%s' "$ROOT"; return 0; fi
+  if [[ -f "$STATE_FILE" ]]; then
+    IFS= read -r recorded < "$STATE_FILE" || true
+    if [[ -n "$recorded" && -f "$recorded/.env" ]]; then printf '%s' "$recorded"; return 0; fi
+  fi
+  if dir=$(docker_instance_dir); then printf '%s' "$dir"; return 0; fi
   if [[ -f "$HOME/easyshell/.env" ]]; then printf '%s' "$HOME/easyshell"; return 0; fi
   return 1
 }
@@ -714,9 +754,11 @@ interactive_shell() {
 choose_action() {
   local dir installed answer choice
   if ! dir=$(instance_dir); then
+    INSTANCE_FOUND=0
     if [[ "$REQUESTED_ACTION" == "auto" ]]; then ACTION="install"; fi
     return 0
   fi
+  INSTANCE_FOUND=1
   ROOT="$dir"
   if [[ "$REQUESTED_ACTION" != "auto" ]]; then return 0; fi
   if ! interactive_shell; then
@@ -854,6 +896,11 @@ require_commands
 check_docker
 choose_action
 
+if [[ "$INSTANCE_FOUND" == "0" && "$ACTION" != "install" ]]; then
+  die "未找到 EasyShell 安装。请先运行 install，或用 --dir 指定现有安装目录。" \
+       "No EasyShell installation found. Run install first or pass --dir <install-dir>."
+fi
+
 if [[ "$ACTION" == "install" || "$ACTION" == "update" ]]; then
   if [[ -z "$PRODUCT_VERSION" ]]; then
     PRODUCT_VERSION="$(resolve_latest_2x_version)"
@@ -870,12 +917,14 @@ if ((BUILD)) && [[ "$ACTION" != "install" ]]; then
 fi
 
 if [[ "$ACTION" == "status" || "$ACTION" == "uninstall" ]]; then
-  [[ -f "$ROOT/.env" ]] || die "尚未安装。" "EasyShell is not installed here."
+  [[ -f "$ROOT/.env" ]] \
+    || die "未找到 EasyShell 安装（已查找 --dir、当前目录、$STATE_FILE、Docker Compose 标签和 ~/easyshell）。" \
+         "No EasyShell installation found (checked --dir, the current directory, $STATE_FILE, Docker Compose labels and ~/easyshell)."
   case "$ACTION" in
     status)
       status_port=$(env_get SERVER_PORT); status_port=${status_port:-18080}
       status_version=$(old_version || echo "${PRODUCT_VERSION:-unknown}")
-      printf 'project=%s\nversion=%s\n' "$(project_name)" "$status_version"
+      printf 'directory=%s\nproject=%s\nversion=%s\n' "$ROOT" "$(project_name)" "$status_version"
       compose ps || true
       curl -fsS "http://127.0.0.1:${status_port}/actuator/health" 2>/dev/null || true
       echo ;;
@@ -886,6 +935,7 @@ if [[ "$ACTION" == "status" || "$ACTION" == "uninstall" ]]; then
         exit 0
       fi
       compose down
+      forget_instance
       say "已停止并删除容器，数据卷保留。" "Containers removed; data volumes are kept." ;;
   esac
   exit 0
