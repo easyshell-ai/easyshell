@@ -39,6 +39,12 @@ say() {
     *) printf '%s\n' "$2" ;;
   esac
 }
+prompt() {
+  case "${LANG:-en}" in
+    zh*) printf '%s' "$1" ;;
+    *) printf '%s' "$2" ;;
+  esac
+}
 die() { say "$1" "$2" >&2; exit 1; }
 
 resolve_latest_2x_version() {
@@ -689,9 +695,73 @@ update_install() {
   fi
   case "$old" in
     1.1.2*) update_112 "$old" ;;
-    1.2.*) update_12 "$old" ;;
+    1.2.*|2.*) update_12 "$old" ;;
     *) die "不支持从 $old 自动升级。" "Automatic upgrade from $old is unsupported." ;;
   esac
+}
+
+instance_dir() {
+  if [[ -n "$TARGET_DIR" && -f "$TARGET_DIR/.env" ]]; then printf '%s' "$TARGET_DIR"; return 0; fi
+  if [[ -f "$ROOT/.env" ]]; then printf '%s' "$ROOT"; return 0; fi
+  if [[ -f "$HOME/easyshell/.env" ]]; then printf '%s' "$HOME/easyshell"; return 0; fi
+  return 1
+}
+
+interactive_shell() {
+  [[ -t 1 && -r /dev/tty && -w /dev/tty ]]
+}
+
+choose_action() {
+  local dir installed answer choice
+  if ! dir=$(instance_dir); then
+    if [[ "$REQUESTED_ACTION" == "auto" ]]; then ACTION="install"; fi
+    return 0
+  fi
+  ROOT="$dir"
+  if [[ "$REQUESTED_ACTION" != "auto" ]]; then return 0; fi
+  if ! interactive_shell; then
+    # Non-interactive reruns keep the existing auto-update behavior, which still
+    # requires an explicit --maintenance-confirmed on the command line.
+    ACTION="update"
+    return 0
+  fi
+  installed=$(old_version || true)
+  installed=${installed:-unknown}
+  while true; do
+    {
+      say "" ""
+      say "EasyShell 已安装在 $dir（版本 $installed）。" "EasyShell is already installed in $dir (version $installed)."
+      say "  1) 更新" "  1) Update"
+      say "  2) 状态" "  2) Status"
+      say "  3) 卸载（保留数据）" "  3) Uninstall (keep data)"
+      say "  4) 退出" "  4) Exit"
+    } >/dev/tty
+    prompt '选择 [1]: ' 'Choice [1]: ' >/dev/tty
+    read -r choice </dev/tty || choice="4"
+    choice=${choice:-1}
+    case "$choice" in
+      1)
+        prompt '更新会备份并重建容器；请确认已停止外部写入并检查运行中的任务。继续？[y/N] ' 'Update will back up and recreate containers; confirm writers are fenced and active work reviewed. Continue? [y/N] ' >/dev/tty
+        read -r answer </dev/tty || answer=""
+        [[ "$answer" =~ ^[Yy]$ ]] || { say "已取消。" "Cancelled."; exit 0; }
+        MAINTENANCE=1
+        ACTION="update"
+        return 0 ;;
+      2)
+        ACTION="status"
+        return 0 ;;
+      3)
+        prompt '卸载会删除容器但保留数据卷；继续？[y/N] ' 'Uninstall removes containers but keeps data volumes; continue? [y/N] ' >/dev/tty
+        read -r answer </dev/tty || answer=""
+        [[ "$answer" =~ ^[Yy]$ ]] || { say "已取消。" "Cancelled."; exit 0; }
+        ACTION="uninstall"
+        return 0 ;;
+      4|"")
+        exit 0 ;;
+      *)
+        say "无效选择。" "Invalid choice." ;;
+    esac
+  done
 }
 
 # ---------- release bundle ----------
@@ -778,27 +848,22 @@ if ((BUILD)); then
   COMPOSE_FILE="docker-compose.build.yml"
   COMPOSE_FILES=(-f "$ROOT/$COMPOSE_FILE")
 fi
-if [[ -z "$PRODUCT_VERSION" ]]; then
-  if [[ "$ACTION" != "status" && "$ACTION" != "uninstall" ]]; then
-    PRODUCT_VERSION="$(resolve_latest_2x_version)"
-    [[ -n "$PRODUCT_VERSION" ]] || die "没有可用的 EasyShell 2.x 正式版本。" "No stable EasyShell 2.x release is available."
-  fi
-fi
-if [[ -n "$PRODUCT_VERSION" ]]; then
-  validate_product_version
-  export EASHELL_VERSION="$PRODUCT_VERSION"
-fi
 detect_os
 install_docker
 require_commands
 check_docker
+choose_action
 
-if [[ "$REQUESTED_ACTION" == "auto" ]]; then
-  if [[ -f "$ROOT/.env" ]] && volume_exists "$(project_name)_easyshell_secrets"; then
-    ACTION="update"
-  else
-    ACTION="install"
+if [[ "$ACTION" == "install" || "$ACTION" == "update" ]]; then
+  if [[ -z "$PRODUCT_VERSION" ]]; then
+    PRODUCT_VERSION="$(resolve_latest_2x_version)"
+    [[ -n "$PRODUCT_VERSION" ]] || die "没有可用的 EasyShell 2.x 正式版本。" "No stable EasyShell 2.x release is available."
   fi
+  validate_product_version
+  export EASHELL_VERSION="$PRODUCT_VERSION"
+elif [[ -n "$PRODUCT_VERSION" ]]; then
+  validate_product_version
+  export EASHELL_VERSION="$PRODUCT_VERSION"
 fi
 if ((BUILD)) && [[ "$ACTION" != "install" ]]; then
   die "--build 仅用于全新安装。" "--build is only valid for a fresh install."
