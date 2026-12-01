@@ -112,6 +112,8 @@ Supported distributions (Docker auto-install):
   x86_64 or aarch64, Docker Engine 24+ (current 28/29 recommended), Compose v2.20+.
   CentOS 7/8 and other end-of-life releases are best-effort; upstream mirrors may be gone.
   Other distributions work when Docker and Compose v2 are already installed.
+  Alpine note: install bash, curl and ca-certificates first:
+    apk add --no-cache bash curl ca-certificates
 
 Environment:
   EASHELL_VERSION            Fixed product version (same as --version)
