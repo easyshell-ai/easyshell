@@ -82,6 +82,9 @@ services:
       retries: 5
     networks: [data_internal]
     restart: unless-stopped
+    depends_on:
+      easyshell-secrets:
+        condition: service_completed_successfully
 
   # One-shot: existing data directories were created before the business account existed.
   # Idempotent; a brand-new database has already been initialised by the MySQL image.
