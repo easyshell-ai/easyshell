@@ -649,8 +649,13 @@ check_resources() {
   local free_kb mem_kb
   free_kb=$(df -Pk "$ROOT" | awk 'NR==2 {print $4}')
   (( free_kb >= 5 * 1024 * 1024 )) || die "安装目录可用空间不足 5GB。" "At least 5GB free space is required."
+  # 2GB is the tested/recommended baseline, but small VPSes often run with
+  # swap or a reduced JVM heap. Do not block the installation on RAM alone.
   mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
-  (( mem_kb >= 2 * 1024 * 1024 )) || die "内存不足 2GB。" "At least 2GB RAM is required."
+  if [[ "$mem_kb" =~ ^[0-9]+$ ]] && (( mem_kb < 2 * 1024 * 1024 )); then
+    say "警告：检测到内存低于 2GB，服务可能因内存不足被终止；安装将继续。" \
+        "Warning: less than 2GB RAM detected; services may be OOM-killed. Continuing."
+  fi
 }
 
 ensure_env() {
