@@ -622,7 +622,8 @@ active_compose() {
 volume_exists() { docker volume inspect "$1" >/dev/null 2>&1; }
 
 install_cli() {
-  local target="${EASHELL_CLI_TARGET:-}" tmp
+  local target="${EASHELL_CLI_TARGET:-}" source="$ROOT/scripts/easyshell-cli.sh"
+  [[ -f "$source" ]] || return 1
   if [[ -z "$target" ]]; then
     if [[ ${EUID:-$(id -u)} -eq 0 || -n "$SUDO" ]]; then
       target=/usr/local/bin/easyshell
@@ -630,39 +631,12 @@ install_cli() {
       target="$HOME/.local/bin/easyshell"
     fi
   fi
-  tmp=$(mktemp "${TMPDIR:-/tmp}/easyshell-cli.XXXXXX") || return 1
-  cat > "$tmp" <<'CLI'
-#!/bin/sh
-# EasyShell lifecycle wrapper. The installation directory is discovered from
-# the system/user state file, then from Docker Compose labels.
-set -eu
-if [ "$#" -eq 0 ]; then set -- --help; fi
-dir=
-for file in /etc/easyshell/install-dir "${XDG_STATE_HOME:-$HOME/.local/state}/easyshell/install-dir"; do
-  if [ -r "$file" ]; then
-    candidate=$(cat "$file")
-    if [ -n "$candidate" ] && [ -f "$candidate/install.sh" ]; then dir=$candidate; break; fi
-  fi
-done
-if [ -z "$dir" ] && command -v docker >/dev/null 2>&1; then
-  for container in easyshell-server easyshell-web; do
-    candidate=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$container" 2>/dev/null || true)
-    if [ -n "$candidate" ] && [ "$candidate" != "<no value>" ] && [ -f "$candidate/install.sh" ]; then dir=$candidate; break; fi
-  done
-fi
-if [ -z "$dir" ]; then
-  echo "EasyShell installation not found; run the official installer first." >&2
-  exit 1
-fi
-exec bash "$dir/install.sh" "$@"
-CLI
   if [[ "$target" == /usr/local/bin/* ]]; then
-    $SUDO install -m 0755 "$tmp" "$target" || { rm -f "$tmp"; return 1; }
+    $SUDO install -m 0755 "$source" "$target" || return 1
   else
-    mkdir -p "$(dirname "$target")" || { rm -f "$tmp"; return 1; }
-    install -m 0755 "$tmp" "$target" || { rm -f "$tmp"; return 1; }
+    mkdir -p "$(dirname "$target")" || return 1
+    install -m 0755 "$source" "$target" || return 1
   fi
-  rm -f "$tmp"
 }
 
 record_instance() {
@@ -959,15 +933,21 @@ start_fresh_stack() {
     compose logs --no-color --tail=120 easyshell-db-user || true
     die "数据库账号初始化失败；请检查上面的日志。" "Database account initialization failed; inspect the logs above."
   fi
-  say "==> 启动 Sandbox" "==> starting the Sandbox"
+  say "==> 启动 Sandbox（后台初始化，不阻塞 Server）" "==> starting the Sandbox (initializes in the background)"
   compose up -d --no-deps easyshell-code-sandbox || die "Sandbox 启动失败。" "Sandbox start failed."
-  wait_health easyshell-code-sandbox "$(wait_remaining "$deadline")" || die "Sandbox 未在等待上限内健康。" "Sandbox did not become healthy within the wait limit."
   say "==> 启动 Server" "==> starting the Server"
   compose up -d --no-deps easyshell-server || die "Server 启动失败。" "Server start failed."
   wait_health easyshell-server "$(wait_remaining "$deadline")" || die "Server 未在等待上限内健康；请检查 easyshell logs。" "Server did not become healthy within the wait limit; check easyshell logs."
   say "==> 启动 Web" "==> starting the Web"
   compose up -d --no-deps easyshell-web || die "Web 启动失败。" "Web start failed."
   wait_health easyshell-web "$(wait_remaining "$deadline")" || die "Web 未在等待上限内健康。" "Web did not become healthy within the wait limit."
+  local sandbox_id sandbox_state
+  sandbox_id=$(compose ps -q easyshell-code-sandbox 2>/dev/null || true)
+  sandbox_state=$(container_health "$sandbox_id" 2>/dev/null || true)
+  if [[ "$sandbox_state" != "healthy" ]]; then
+    say "提示：Sandbox 仍在初始化（$sandbox_state），不影响安装完成；稍后用 easyshell status 查看。" \
+        "Note: the Sandbox is still initializing ($sandbox_state); installation is complete. Check easyshell status later."
+  fi
 }
 
 cleanup_failed_install() {
@@ -1664,7 +1644,11 @@ lifecycle_action() {
       wait_all || die "服务未在时限内健康；请检查 docker compose logs。" "Services did not become healthy; inspect docker compose logs."
       print_ready ;;
     logs)
-      active_compose logs -f --tail=200 ;;
+      if [[ -n "${EASHELL_LOG_SERVICE:-}" ]]; then
+        active_compose logs -f --tail=200 "$EASHELL_LOG_SERVICE"
+      else
+        active_compose logs -f --tail=200
+      fi ;;
     url)
       local web server web_host web_port
       web=$(env_get WEB_PORT); web=${web:-18880}

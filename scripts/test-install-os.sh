@@ -81,9 +81,26 @@ printf 'PASS CPU and low-memory adaptation\n'
 EASHELL_CLI_TARGET="$work/easyshell"
 install_cli
 [[ -x "$EASHELL_CLI_TARGET" ]] || fail 'easyshell CLI was not installed'
-grep -q 'exec bash' "$EASHELL_CLI_TARGET" || fail 'easyshell CLI wrapper is incomplete'
-unset EASHELL_CLI_TARGET
-printf 'PASS easyshell CLI wrapper\n'
+mkdir -p "$work/cli-root"
+printf 'EASHELL_VERSION=2.0.2\n' > "$work/cli-root/.env"
+cat > "$work/cli-root/install.sh" <<'MOCK'
+#!/bin/sh
+printf '%s|%s\n' "$*" "${EASHELL_LOG_SERVICE:-}" >> "$MOCK_CLI_LOG"
+MOCK
+chmod +x "$work/cli-root/install.sh"
+export MOCK_CLI_LOG="$work/cli-calls"
+"$EASHELL_CLI_TARGET" --help | grep -q 'EasyShell command line interface' || fail 'CLI help'
+EASHELL_DIR="$work/cli-root" "$EASHELL_CLI_TARGET" --version | grep -qx 'easyshell 2.0.2' || fail 'CLI version'
+"$EASHELL_CLI_TARGET" --completions bash | grep -q '_easyshell' || fail 'CLI completion'
+if "$EASHELL_CLI_TARGET" no-such-command >/dev/null 2>&1; then fail 'CLI unknown command returned success'; fi
+EASHELL_DIR="$work/cli-root" "$EASHELL_CLI_TARGET" start
+EASHELL_DIR="$work/cli-root" "$EASHELL_CLI_TARGET" logs easyshell-server
+EASHELL_DIR="$work/cli-root" "$EASHELL_CLI_TARGET" upgrade --maintenance-confirmed
+grep -q '^start|' "$MOCK_CLI_LOG" || fail 'CLI start delegation'
+grep -q '^logs|easyshell-server$' "$MOCK_CLI_LOG" || fail 'CLI logs delegation'
+grep -q '^update --maintenance-confirmed|' "$MOCK_CLI_LOG" || fail 'CLI upgrade alias'
+unset EASHELL_CLI_TARGET MOCK_CLI_LOG
+printf 'PASS easyshell CLI help/version/completion/delegation\n'
 
 # Exercise the Debian and RHEL command paths with mocked package managers.
 mkdir -p "$work/bin" "$work/state"
