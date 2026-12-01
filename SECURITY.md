@@ -124,6 +124,7 @@ Logins, script and task dispatches, approvals, workflow events, security disposi
 - Deployment images are pinned by version and digest.
 - Updates create a private, checksummed backup before changing the stack.
 - The release pipeline runs server, web, agent and security gates; code scanning must be clean before release.
+- Lite Sandbox deep JS/Python/thread policy probes run in the release pipeline against the built image. Runtime starts always verify non-root PID 1, dropped capabilities, `NoNewPrivs`, Java 21 and the locked resource version; set `EASHELL_SANDBOX_DEEP_CHECKS=1` to re-enable the expensive probes for diagnostics.
 - The container runs with a read-only root filesystem and private writable volumes where supported.
 
 ## Deployment Hardening Checklist

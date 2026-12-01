@@ -666,7 +666,7 @@ def main(input):
     )
 
 
-def startup_checks(command=COMMAND):
+def startup_checks(command=COMMAND, deep=None):
     if os.getpid() != 1 or os.getuid() == 0 or os.geteuid() == 0:
         raise RuntimeError("nonroot PID 1 required")
     with open("/proc/self/status", encoding="ascii") as stream:
@@ -680,6 +680,14 @@ def startup_checks(command=COMMAND):
     with open("/opt/code-worker/resources/easyshell-resource-version.txt", encoding="ascii") as stream:
         if stream.readline(32).strip() != "25.2.4":
             raise RuntimeError("locked resources required")
+    if deep is None:
+        deep = os.environ.get("EASHELL_SANDBOX_DEEP_CHECKS", "0") == "1"
+    if not deep:
+        return
+    # Full JS/Python/thread policy probes are a release gate. They are intentionally
+    # opt-in at runtime because each probe starts a JVM and is expensive on small
+    # hosts; the cheap identity/capability/Java/resource checks above still run
+    # on every start.
     # A live parent-owned listener distinguishes permission denial from a refused
     # connection. Its CLOEXEC socket is never inherited by the guest JVM.
     with socket.socket() as listener:

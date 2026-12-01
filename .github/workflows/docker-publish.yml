@@ -180,6 +180,8 @@ jobs:
           python3 -B scripts/test-agent-reachability-report.py
           bash -n scripts/upgrade.sh scripts/backup.sh scripts/backup-common.sh scripts/test-docker-upgrade.sh
           bash scripts/test-docker-upgrade.sh
+      - name: Verify sandbox runtime deep probes
+        run: bash scripts/test-sandbox-runtime.sh
 
   build-and-push:
     needs: [verify, verify-code-worker]

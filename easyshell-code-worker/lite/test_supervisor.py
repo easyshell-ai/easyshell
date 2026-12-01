@@ -47,12 +47,34 @@ class ChildTests(unittest.TestCase):
                     {"status": "succeeded", "output": True},
                     {"status": "succeeded", "output": True},
                     {"status": "failed", "errorCode": "EXECUTION_FAILED"}]) as child:
-            startup_checks()
+            startup_checks(deep=True)
             self.assertEqual(child.call_count, 3)
             child.side_effect = None
             child.return_value = {"status": "succeeded", "output": False}
             with self.assertRaises(RuntimeError):
-                startup_checks()
+                startup_checks(deep=True)
+
+    def test_startup_skips_expensive_probes_by_default(self):
+        status = "CapEff:\t0\nCapPrm:\t0\nCapInh:\t0\nCapBnd:\t0\nNoNewPrivs:\t1\n"
+        def open_file(path, **kwargs):
+            import io
+            return io.StringIO(status if path == "/proc/self/status" else "25.2.4\njs\npython\n")
+        with mock.patch("lite.supervisor.os.getpid", return_value=1), \
+                mock.patch("lite.supervisor.os.getuid", return_value=65532), \
+                mock.patch("lite.supervisor.os.geteuid", return_value=65532), \
+                mock.patch("builtins.open", side_effect=open_file), \
+                mock.patch("lite.supervisor.subprocess.run", return_value=mock.Mock(stderr=b'openjdk version "21.0.9"')), \
+                mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch("lite.supervisor.run_child") as child:
+            startup_checks()
+            child.assert_not_called()
+            child.side_effect = [
+                {"status": "succeeded", "output": True},
+                {"status": "succeeded", "output": True},
+                {"status": "failed", "errorCode": "EXECUTION_FAILED"},
+            ]
+            startup_checks(deep=True)
+            self.assertEqual(child.call_count, 3)
 
     def test_network_probe_requires_permission_error_not_refusal(self):
         python_source = runtime_probes(12345)[1][1]
