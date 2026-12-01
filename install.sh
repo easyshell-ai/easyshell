@@ -34,6 +34,7 @@ OLD_REDIS_VOLUME=""
 OLD_SANDBOX_SECRETS_VOLUME=""
 DB_NAME="easyshell"
 HEALTH_TIMEOUT=300
+INSTALL_WAIT="${EASHELL_INSTALL_WAIT:-900}"
 OS_FAMILY=""
 OS_UBUNTU_CODENAME=""
 INIT_SYSTEM=""
@@ -143,6 +144,7 @@ Environment:
   EASHELL_VERSION            Fixed product version (same as --version)
   EASHELL_INSTALL_DOCKER     Set to 1 to allow Docker installation
   EASHELL_COMPOSE_VERSION    Compose plugin version for the fallback download (default: latest)
+  EASHELL_INSTALL_WAIT       Maximum seconds to wait for a fresh install to become healthy (default: 900)
 EOF
 }
 
@@ -569,6 +571,7 @@ env_get() {
 }
 
 port_only() { printf '%s' "${1##*:}"; }
+wait_remaining() { local left=$(( $1 - SECONDS )); ((left > 0)) && printf '%s' "$left" || printf '1'; }
 
 project_name() {
   if [[ -n "$PROJECT" ]]; then printf '%s' "$PROJECT"; return; fi
@@ -914,27 +917,6 @@ wait_health() {
   return 1
 }
 
-wait_health_soft() {
-  local service="$1" timeout="${2:-120}" id state elapsed=0
-  say "==> 检查 $service 健康（最多 ${timeout}s，超时后继续）" \
-      "==> checking $service health (up to ${timeout}s, continue on timeout)"
-  while ((elapsed < timeout)); do
-    id=$(compose ps -q "$service" 2>/dev/null || true)
-    if [[ -n "$id" ]]; then
-      state=$(container_health "$id")
-      [[ "$state" == "healthy" || "$state" == "running" ]] && return 0
-    fi
-    if ((elapsed > 0 && elapsed % 30 == 0)); then
-      say "    仍在等待 $service：${elapsed}s/${timeout}s（$state）" \
-          "    still waiting for $service: ${elapsed}s/${timeout}s ($state)"
-    fi
-    sleep 2; elapsed=$((elapsed + 2))
-  done
-  say "警告：$service 尚未健康，安装继续；使用 easyshell status/logs 查看。" \
-      "Warning: $service is not healthy yet; continuing. Use easyshell status/logs."
-  return 0
-}
-
 wait_all() {
   local web server web_port server_port
   web=$(grep -E '^WEB_PORT=' "$ROOT/.env" 2>/dev/null | tail -1 | cut -d= -f2- || true); web=${web:-18880}
@@ -953,25 +935,39 @@ wait_all() {
 }
 
 start_fresh_stack() {
+  local deadline
+  [[ "$INSTALL_WAIT" =~ ^[0-9]+$ ]] && ((INSTALL_WAIT >= 60)) || INSTALL_WAIT=900
+  deadline=$((SECONDS + INSTALL_WAIT))
   say "==> 启动 secrets 初始化" "==> starting the secrets initializer"
-  compose up -d --no-deps --remove-orphans easyshell-secrets || die "secrets 启动失败。" "secrets start failed."
-  wait_exited_ok easyshell-secrets 180 || die "secrets 初始化失败。" "secrets initialization failed."
+  compose up -d --no-deps --force-recreate --remove-orphans easyshell-secrets || die "secrets 启动失败。" "secrets start failed."
+  if ! wait_exited_ok easyshell-secrets 180; then
+    compose logs --no-color --tail=120 easyshell-secrets || true
+    die "secrets 初始化失败；请检查上面的日志。" "secrets initialization failed; inspect the logs above."
+  fi
   say "==> 启动 MySQL 和 Redis" "==> starting MySQL and Redis"
   compose up -d --no-deps easyshell-mysql easyshell-redis || die "MySQL/Redis 启动失败。" "MySQL/Redis start failed."
   wait_health easyshell-mysql 300 || die "MySQL 未健康。" "MySQL did not become healthy."
   wait_health easyshell-redis 120 || die "Redis 未健康。" "Redis did not become healthy."
+  if ! docker exec easyshell-mysql sh -ec 'export MYSQL_PWD="$(cat /secrets/db_password)"; mysql -uroot -Nse "SELECT 1"' >/dev/null 2>&1; then
+    compose logs --no-color --tail=80 easyshell-mysql || true
+    die "MySQL 数据卷与 db_root_secret 不匹配。请恢复原来的 db_root_secret 卷，或在确认无数据后删除 MySQL 数据卷重装。" \
+        "MySQL data does not match db_root_secret. Restore the original db_root_secret volume, or remove the MySQL data volume only if you accept data loss."
+  fi
   say "==> 初始化数据库账号" "==> initializing the database account"
-  compose up -d --no-deps easyshell-db-user || die "数据库账号初始化失败。" "Database account initialization failed."
-  wait_exited_ok easyshell-db-user 180 || die "数据库账号初始化失败。" "Database account initialization failed."
+  compose up -d --no-deps --force-recreate easyshell-db-user || die "数据库账号初始化失败。" "Database account initialization failed."
+  if ! wait_exited_ok easyshell-db-user 180; then
+    compose logs --no-color --tail=120 easyshell-db-user || true
+    die "数据库账号初始化失败；请检查上面的日志。" "Database account initialization failed; inspect the logs above."
+  fi
   say "==> 启动 Sandbox" "==> starting the Sandbox"
   compose up -d --no-deps easyshell-code-sandbox || die "Sandbox 启动失败。" "Sandbox start failed."
-  wait_health_soft easyshell-code-sandbox 90
+  wait_health easyshell-code-sandbox "$(wait_remaining "$deadline")" || die "Sandbox 未在等待上限内健康。" "Sandbox did not become healthy within the wait limit."
   say "==> 启动 Server" "==> starting the Server"
   compose up -d --no-deps easyshell-server || die "Server 启动失败。" "Server start failed."
-  wait_health_soft easyshell-server 120
+  wait_health easyshell-server "$(wait_remaining "$deadline")" || die "Server 未在等待上限内健康；请检查 easyshell logs。" "Server did not become healthy within the wait limit; check easyshell logs."
   say "==> 启动 Web" "==> starting the Web"
   compose up -d --no-deps easyshell-web || die "Web 启动失败。" "Web start failed."
-  wait_health_soft easyshell-web 60
+  wait_health easyshell-web "$(wait_remaining "$deadline")" || die "Web 未在等待上限内健康。" "Web did not become healthy within the wait limit."
 }
 
 cleanup_failed_install() {
@@ -980,6 +976,9 @@ cleanup_failed_install() {
   if ((rc != 0)); then
     say "安装未完成；输出容器状态并清理本次容器（保留数据卷）。" "Installation did not complete; showing state and removing this attempt's containers (volumes retained)."
     compose ps 2>/dev/null || true
+    for service in easyshell-secrets easyshell-db-user easyshell-server; do
+      compose logs --no-color --tail=100 "$service" 2>/dev/null || true
+    done
     compose down --remove-orphans >/dev/null 2>&1 || true
     if [[ "${ENV_CREATED:-0}" == "1" ]]; then rm -f "$ROOT/.env"; fi
   fi
@@ -1018,6 +1017,13 @@ fresh_install() {
   export EASYSHELL_SERVER_IMAGE="laolupaojiao/easyshell-server:$install_version"
   export EASYSHELL_WEB_IMAGE="laolupaojiao/easyshell-web:$install_version"
   export EASYSHELL_CODE_SANDBOX_IMAGE="laolupaojiao/easyshell-code-sandbox:$install_version"
+  local project
+  project=$(project_name)
+  if volume_exists "${project}_mysql84_data"; then
+    for volume in easyshell_secrets db_root_secret; do
+      volume_exists "${project}_${volume}"         || die "检测到 MySQL 数据卷，但缺少 ${project}_${volume}。请恢复原来的 secrets 卷，或在确认无数据后删除数据卷再重装。"              "MySQL data exists but ${project}_${volume} is missing. Restore the original secrets volume, or remove the data volume only if you accept data loss."
+    done
+  fi
   trap cleanup_failed_install EXIT
   say "==> 校验 Compose 配置" "==> validating Compose configuration"
   compose config --quiet
