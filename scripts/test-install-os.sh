@@ -76,6 +76,13 @@ unset -f nproc awk
 ROOT=$saved_root
 printf 'PASS CPU and low-memory adaptation\n'
 
+EASHELL_CLI_TARGET="$work/easyshell"
+install_cli
+[[ -x "$EASHELL_CLI_TARGET" ]] || fail 'easyshell CLI was not installed'
+grep -q 'exec bash' "$EASHELL_CLI_TARGET" || fail 'easyshell CLI wrapper is incomplete'
+unset EASHELL_CLI_TARGET
+printf 'PASS easyshell CLI wrapper\n'
+
 # Exercise the Debian and RHEL command paths with mocked package managers.
 mkdir -p "$work/bin" "$work/state"
 cat > "$work/bin/apt-get" <<'MOCK'

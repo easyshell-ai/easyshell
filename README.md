@@ -204,15 +204,28 @@ The one-line installer is the recommended path. It downloads the release bundle,
 curl -fsSL https://easyshell.ai/install.sh | bash
 ```
 
-Useful commands after installation:
+The installer registers an `easyshell` command (`/usr/local/bin/easyshell`, or
+`~/.local/bin/easyshell` for a non-root install):
+
+```bash
+easyshell --help
+easyshell status
+easyshell start
+easyshell stop
+easyshell restart
+easyshell logs
+easyshell update --maintenance-confirmed    # backed-up update
+easyshell uninstall                         # remove containers; keep data volumes
+```
+
+The installer is resumable: if a first install is interrupted, rerun the same
+command and it reuses the partial bundle/volumes and continues instead of
+refusing. From a source tree, the equivalent entry point is:
 
 ```bash
 cd ~/easyshell
-./install.sh --dry-run                          # read-only preflight and plan
-./install.sh update --maintenance-confirmed    # backed-up update
-./install.sh status                            # containers and health
-./install.sh uninstall                         # stop everything; keep data volumes
-./install.sh --build                           # build from this source tree
+./install.sh --dry-run
+./install.sh --build
 ```
 
 For production, terminate TLS in an operator-managed reverse proxy, expose only the TLS port, and keep MySQL, Redis, and the backend port on loopback. Set `PROVISION_SERVER_URL` or `server.external-url` so agents can reach the web endpoint.

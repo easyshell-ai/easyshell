@@ -93,7 +93,8 @@ validate_product_version() {
 usage() {
   cat <<'EOF'
 Usage:
-  install.sh [install|update|status|uninstall] [options]
+  install.sh [install|update|status|start|stop|restart|logs|uninstall|help] [options]
+  easyshell [install|update|status|start|stop|restart|logs|uninstall|help]
 
 Options:
   --version <2.x.y>          Fixed product image version (default: latest 2.x release)
@@ -104,6 +105,15 @@ Options:
   --print-os                 Print detected OS, architecture, init system and Docker plan
   --build                    Source tree only: use docker-compose.build.yml
   -h, --help                 Show this help
+
+Lifecycle (after installation):
+  install.sh start           Start the stack and wait for health
+  install.sh stop            Stop containers; volumes and data are kept
+  install.sh restart         Restart containers and wait for health
+  install.sh logs            Follow the Compose logs
+  install.sh status          Show version, containers and health
+  install.sh uninstall       Remove containers; volumes and data are kept
+  easyshell ...              Same commands from any directory after install
 
 Supported distributions (Docker auto-install):
   Ubuntu 22.04-26.04 and derivatives (Linux Mint, Pop!_OS, Kali, Raspbian)
@@ -126,7 +136,8 @@ EOF
 parse_args() {
   while (($#)); do
     case "$1" in
-      install|auto|update|status|uninstall) ACTION="$1"; REQUESTED_ACTION="$1"; shift ;;
+      install|auto|update|status|uninstall|start|stop|restart|logs) ACTION="$1"; REQUESTED_ACTION="$1"; shift ;;
+      help) usage; exit 0 ;;
       --version) (($# >= 2)) || die "缺少 --version 参数。" "Missing value for --version."; PRODUCT_VERSION="$2"; shift 2 ;;
       --dir) (($# >= 2)) || die "缺少 --dir 参数。" "Missing value for --dir."; TARGET_DIR="$2"; shift 2 ;;
       --dry-run) DRY_RUN=1; shift ;;
@@ -562,16 +573,19 @@ project_from_labels() {
 }
 
 active_compose_files() {
-  local raw file
+  local raw file printed=0
   raw=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' easyshell-server 2>/dev/null || true)
   if [[ -n "$raw" && "$raw" != "<no value>" ]]; then
     IFS=',' read -ra files <<< "$raw"
     for file in "${files[@]}"; do
       # A previous update may have recorded its temporary image override here.
       # That file is removed on success, so never pass a stale path to Compose.
-      [[ -n "$file" && -f "$file" ]] && printf '%s\n' "$file"
+      if [[ -n "$file" && -f "$file" ]]; then
+        printf '%s\n' "$file"
+        printed=1
+      fi
     done
-    return 0
+    ((printed)) && return 0
   fi
   printf '%s\n' "$ROOT/docker-compose.yml"
 }
@@ -580,19 +594,92 @@ compose() {
   docker compose --project-name "$(project_name)" --project-directory "$ROOT" "${COMPOSE_FILES[@]}" "$@"
 }
 
+active_compose() {
+  local -a args=()
+  local file
+  while IFS= read -r file; do
+    [[ -n "$file" ]] && args+=(-f "$file")
+  done < <(active_compose_files)
+  docker compose --project-name "$(project_name)" --project-directory "$ROOT" "${args[@]}" "$@"
+}
+
 volume_exists() { docker volume inspect "$1" >/dev/null 2>&1; }
+
+install_cli() {
+  local target="${EASHELL_CLI_TARGET:-}" tmp
+  if [[ -z "$target" ]]; then
+    if [[ ${EUID:-$(id -u)} -eq 0 || -n "$SUDO" ]]; then
+      target=/usr/local/bin/easyshell
+    else
+      target="$HOME/.local/bin/easyshell"
+    fi
+  fi
+  tmp=$(mktemp "${TMPDIR:-/tmp}/easyshell-cli.XXXXXX") || return 1
+  cat > "$tmp" <<'CLI'
+#!/bin/sh
+# EasyShell lifecycle wrapper. The installation directory is discovered from
+# the system/user state file, then from Docker Compose labels.
+set -eu
+if [ "$#" -eq 0 ]; then set -- --help; fi
+dir=
+for file in /etc/easyshell/install-dir "${XDG_STATE_HOME:-$HOME/.local/state}/easyshell/install-dir"; do
+  if [ -r "$file" ]; then
+    candidate=$(cat "$file")
+    if [ -n "$candidate" ] && [ -f "$candidate/install.sh" ]; then dir=$candidate; break; fi
+  fi
+done
+if [ -z "$dir" ] && command -v docker >/dev/null 2>&1; then
+  for container in easyshell-server easyshell-web; do
+    candidate=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$container" 2>/dev/null || true)
+    if [ -n "$candidate" ] && [ "$candidate" != "<no value>" ] && [ -f "$candidate/install.sh" ]; then dir=$candidate; break; fi
+  done
+fi
+if [ -z "$dir" ]; then
+  echo "EasyShell installation not found; run the official installer first." >&2
+  exit 1
+fi
+exec bash "$dir/install.sh" "$@"
+CLI
+  if [[ "$target" == /usr/local/bin/* ]]; then
+    $SUDO install -m 0755 "$tmp" "$target" || { rm -f "$tmp"; return 1; }
+  else
+    mkdir -p "$(dirname "$target")" || { rm -f "$tmp"; return 1; }
+    install -m 0755 "$tmp" "$target" || { rm -f "$tmp"; return 1; }
+  fi
+  rm -f "$tmp"
+}
 
 record_instance() {
   mkdir -p "$STATE_DIR"
   printf '%s\n' "$ROOT" > "$STATE_FILE"
   chmod 600 "$STATE_FILE"
+  if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+    mkdir -p /etc/easyshell 2>/dev/null || true
+    printf '%s\n' "$ROOT" > /etc/easyshell/install-dir 2>/dev/null || true
+    chmod 600 /etc/easyshell/install-dir 2>/dev/null || true
+  elif [[ -n "$SUDO" ]]; then
+    $SUDO mkdir -p /etc/easyshell 2>/dev/null || true
+    printf '%s\n' "$ROOT" | $SUDO tee /etc/easyshell/install-dir >/dev/null 2>&1 || true
+    $SUDO chmod 600 /etc/easyshell/install-dir 2>/dev/null || true
+  fi
+  printf '%s\n' "${PRODUCT_VERSION:-installed}" > "$ROOT/.easyshell-installed"
+  chmod 600 "$ROOT/.easyshell-installed"
+  install_cli || say "警告：无法安装 easyshell 命令；请重新运行安装器。" "Warning: could not install the easyshell command; rerun the installer."
 }
 
 forget_instance() {
-  [[ -f "$STATE_FILE" ]] || return 0
   local recorded
-  IFS= read -r recorded < "$STATE_FILE" || true
-  [[ "$recorded" == "$ROOT" ]] && rm -f "$STATE_FILE"
+  if [[ -f "$STATE_FILE" ]]; then
+    IFS= read -r recorded < "$STATE_FILE" || true
+    [[ "$recorded" == "$ROOT" ]] && rm -f "$STATE_FILE"
+  fi
+  if [[ -f /etc/easyshell/install-dir ]]; then
+    IFS= read -r recorded < /etc/easyshell/install-dir || true
+    if [[ "$recorded" == "$ROOT" ]]; then
+      $SUDO rm -f /etc/easyshell/install-dir 2>/dev/null || rm -f /etc/easyshell/install-dir 2>/dev/null || true
+    fi
+  fi
+  rm -f "$ROOT/.easyshell-installed" 2>/dev/null || true
 }
 
 docker_instance_dir() {
@@ -840,11 +927,14 @@ cleanup_failed_install() {
 
 fresh_install() {
   [[ -f "$ROOT/docker-compose.yml" ]] || die "缺少 docker-compose.yml。" "docker-compose.yml is missing."
-  if container_exists easyshell-server || container_exists easyshell-mysql || container_exists easyshell-web; then
-    die "检测到现有 EasyShell 容器；请使用 update，或先卸载旧安装。" "Existing EasyShell containers detected; use update or uninstall the old installation."
-  fi
-  if [[ -f "$ROOT/.env" ]] && volume_exists "$(project_name)_easyshell_secrets"; then
-    die "检测到现有安装；请使用 update。" "Existing installation detected; use update."
+  if [[ -f "$ROOT/.easyshell-installed" ]]; then
+    say "==> EasyShell 已安装；检查并启动现有服务（不会重置数据）" \
+        "==> EasyShell is installed; checking and starting the existing stack (data is not reset)"
+  elif [[ -f "$ROOT/.env" ]] \
+      || container_exists easyshell-server || container_exists easyshell-mysql || container_exists easyshell-web \
+      || volume_exists "$(project_name)_easyshell_secrets"; then
+    say "==> 检测到未完成的安装；继续执行（保留现有数据卷）" \
+        "==> interrupted installation detected; resuming (existing volumes are preserved)"
   fi
   check_ports
   check_resources
@@ -859,6 +949,14 @@ fresh_install() {
   fi
   ensure_env
   adapt_resources_env
+  local install_version="$PRODUCT_VERSION" env_version
+  if [[ -f "$ROOT/.env" ]]; then
+    env_version=$(env_get EASHELL_VERSION)
+    [[ -n "$env_version" ]] && install_version="${env_version#v}"
+  fi
+  export EASYSHELL_SERVER_IMAGE="laolupaojiao/easyshell-server:$install_version"
+  export EASYSHELL_WEB_IMAGE="laolupaojiao/easyshell-web:$install_version"
+  export EASYSHELL_CODE_SANDBOX_IMAGE="laolupaojiao/easyshell-code-sandbox:$install_version"
   trap cleanup_failed_install EXIT
   say "==> 校验 Compose 配置" "==> validating Compose configuration"
   compose config --quiet
@@ -892,7 +990,9 @@ EasyShell is up.
   First run:      open /setup only when no login account exists yet.
   Setup token:    read /secrets/setup_token inside easyshell-server.
   Health:         http://127.0.0.1:${server}/actuator/health
-  Stop:           ./install.sh uninstall
+  CLI:            easyshell --help
+  Stop:           easyshell stop
+  Remove:         easyshell uninstall
 TXT
 }
 
@@ -1308,6 +1408,7 @@ choose_action() {
   fi
   INSTANCE_FOUND=1
   ROOT="$dir"
+  if ((!BUILD)); then COMPOSE_FILES=(-f "$ROOT/docker-compose.yml"); fi
   if [[ "$REQUESTED_ACTION" != "auto" ]]; then return 0; fi
   if ! interactive_shell; then
     # Non-interactive reruns keep the existing auto-update behavior, which still
@@ -1423,7 +1524,20 @@ remote_bundle() {
   [[ "$ACTION" == "install" || "$ACTION" == "auto" ]] \
     || die "目标目录不是安装目录。" "Target directory is not an installation."
   if [[ -d "$dir" && -n "$(ls -A "$dir" 2>/dev/null || true)" ]]; then
-    die "目标目录非空且没有 .env；拒绝覆盖现有文件。" "Target directory is non-empty without .env; refusing to overwrite."
+    local unexpected=0 entry base
+    [[ -f "$dir/install.sh" && -f "$dir/docker-compose.yml" ]] || unexpected=1
+    while IFS= read -r -d '' entry; do
+      base=$(basename "$entry")
+      case "$base" in
+        install.sh|docker-compose.yml|docker-compose.build.yml|docker-compose.trial.yml|docker-compose.pre-upgrade.yml|.env.example|VERSION|scripts|.easyshell-installed) ;;
+        *) unexpected=1 ;;
+      esac
+    done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+    ((unexpected == 0)) \
+      || die "目标目录包含未知文件且没有 .env；拒绝覆盖。请使用 --dir 指定新目录。" \
+           "Target directory contains unknown files and no .env; refusing to overwrite. Use --dir for a new directory."
+    say "==> 检测到未完成的安装 bundle；复用目录并继续" \
+        "==> incomplete installation bundle found; reusing the directory and continuing"
   fi
   if ((DRY_RUN)); then
     probe=$(mktemp -d "${TMPDIR:-/tmp}/easyshell-dryrun.XXXXXX")
@@ -1440,6 +1554,31 @@ remote_bundle() {
   chmod +x "$dir/install.sh"
   rm -rf "$tmp"
   exec "$dir/install.sh" install --version "$PRODUCT_VERSION"
+}
+
+lifecycle_action() {
+  local action="$1"
+  PROJECT="$(project_from_labels || true)"
+  adapt_resources_env
+  case "$action" in
+    start)
+      say "==> 启动 EasyShell" "==> starting EasyShell"
+      active_compose up -d --remove-orphans || die "启动失败；请检查 docker compose logs。" "Start failed; check docker compose logs."
+      wait_all || die "服务未在时限内健康；请检查 docker compose logs。" "Services did not become healthy; inspect docker compose logs."
+      print_ready ;;
+    stop)
+      say "==> 停止 EasyShell（数据卷保留）" "==> stopping EasyShell (data volumes are kept)"
+      active_compose stop || die "停止失败。" "Stop failed."
+      say "已停止。使用 easyshell start 重新启动。" "Stopped. Use easyshell start to start it again." ;;
+    restart)
+      say "==> 重启 EasyShell" "==> restarting EasyShell"
+      active_compose up -d --remove-orphans || die "重启失败。" "Restart failed."
+      wait_all || die "服务未在时限内健康；请检查 docker compose logs。" "Services did not become healthy; inspect docker compose logs."
+      print_ready ;;
+    logs)
+      active_compose logs -f --tail=200 ;;
+    *) die "未知生命周期动作：$action" "Unknown lifecycle action: $action" ;;
+  esac
 }
 
 # ---------- main ----------
@@ -1468,6 +1607,13 @@ if [[ "$INSTANCE_FOUND" == "0" && "$ACTION" != "install" ]]; then
        "No EasyShell installation found. Run install first or pass --dir <install-dir>."
 fi
 
+case "$ACTION" in
+  start|stop|restart|logs)
+    [[ -f "$ROOT/.env" ]] || die "未找到 EasyShell 安装（缺少 $ROOT/.env）。" "No EasyShell installation found (missing $ROOT/.env)."
+    lifecycle_action "$ACTION"
+    exit 0 ;;
+esac
+
 if [[ "$ACTION" == "install" || "$ACTION" == "update" ]]; then
   if [[ -z "$PRODUCT_VERSION" ]]; then
     PRODUCT_VERSION="$(resolve_latest_2x_version)"
@@ -1487,13 +1633,14 @@ if [[ "$ACTION" == "status" || "$ACTION" == "uninstall" ]]; then
   [[ -f "$ROOT/.env" ]] \
     || die "未找到 EasyShell 安装（已查找 --dir、当前目录、$STATE_FILE、Docker Compose 标签和 ~/easyshell）。" \
          "No EasyShell installation found (checked --dir, the current directory, $STATE_FILE, Docker Compose labels and ~/easyshell)."
+  PROJECT="$(project_from_labels || true)"
   case "$ACTION" in
     status)
       status_port=$(env_get SERVER_PORT); status_port=${status_port:-18080}
       status_port=$(port_only "$status_port")
       status_version=$(old_version || echo "${PRODUCT_VERSION:-unknown}")
       printf 'directory=%s\nproject=%s\nversion=%s\n' "$ROOT" "$(project_name)" "$status_version"
-      compose ps || true
+      active_compose ps || true
       curl -fsS "http://127.0.0.1:${status_port}/actuator/health" 2>/dev/null || true
       echo ;;
     uninstall)
@@ -1502,9 +1649,9 @@ if [[ "$ACTION" == "status" || "$ACTION" == "uninstall" ]]; then
         say "dry-run：将停止并删除容器，保留数据卷。" "dry-run: would stop and remove containers, keeping data volumes."
         exit 0
       fi
-      compose down
-      forget_instance
-      say "已停止并删除容器，数据卷保留。" "Containers removed; data volumes are kept." ;;
+      active_compose down
+      say "已停止并删除容器，数据卷保留；可用 easyshell install 重新启动。" \
+          "Containers removed; data volumes are kept. Use easyshell install to bring it back." ;;
   esac
   exit 0
 fi

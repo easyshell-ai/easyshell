@@ -63,7 +63,7 @@ class DeliveryTests(unittest.TestCase):
             default = expand(declaration, {})
             defaults.add(default.rsplit(":", 1)[1])
             self.assertRegex(default, r"^laolupaojiao/easyshell-(server|web|code-sandbox):\d+\.\d+\.\d+[-.\w]*$")
-            self.assertTrue(expand(declaration, {"EASYSHELL_VERSION": "9.8.7"}).endswith(":9.8.7"))
+            self.assertTrue(expand(declaration, {"EASHELL_VERSION": "9.8.7"}).endswith(":9.8.7"))
         self.assertEqual(len(defaults), 1)
         self.assertEqual(defaults, {self.workflow["on" if "on" in self.workflow else True]["workflow_dispatch"]["inputs"]["tag"]["default"]})
 
@@ -73,7 +73,7 @@ class DeliveryTests(unittest.TestCase):
             self.assertIn(variable, script)
             image = f"other.registry/{service}@sha256:" + "a" * 64
             actual = expand(self.compose["services"][service]["image"], {
-                variable: image, "EASYSHELL_VERSION": "9.8.7"
+                variable: image, "EASHELL_VERSION": "9.8.7"
             })
             self.assertEqual(actual, image)
 
