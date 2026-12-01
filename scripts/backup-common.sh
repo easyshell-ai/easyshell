@@ -87,7 +87,7 @@ server=s["easyshell-server"].get("environment",{})
 assert server.get("MYSQL_HOST")=="easyshell-mysql", "external DB unsupported"
 assert server.get("MYSQL_DATABASE","easyshell")==db, "database mismatch"
 print(db)
-for key in ("mysql84_data","easyshell_secrets","redis_data","sandbox_secrets","sandbox_state","chat_attachments"):
+for key in ("mysql84_data","db_root_secret","easyshell_secrets","redis_data","sandbox_secrets","sandbox_state","chat_attachments"):
  print(c.get("volumes",{}).get(key,{}).get("name", "-"))
 '
   else
@@ -102,11 +102,11 @@ assert server.get("SPRING_FLYWAY_LOCATIONS")=="classpath:db/finalmigration"
 assert server.get("SPRING_PROFILES_ACTIVE")=="workspace-final", "final migration chain requires workspace-final profile"
 assert server.get("SPRING_JPA_HIBERNATE_DDL_AUTO")=="none"
 assert server.get("EASYSHELL_AI_ATTACHMENTS_DIRECTORY")=="/var/lib/easyshell/chat-attachments"
-for service,target,key in (("easyshell-mysql","/var/lib/mysql","mysql84_data"),("easyshell-mysql","/secrets","easyshell_secrets"),("easyshell-server","/secrets","easyshell_secrets"),("easyshell-redis","/data","redis_data"),("easyshell-server","/var/lib/easyshell/chat-attachments","chat_attachments")):
+for service,target,key in (("easyshell-mysql","/var/lib/mysql","mysql84_data"),("easyshell-mysql","/secrets","db_root_secret"),("easyshell-server","/secrets","easyshell_secrets"),("easyshell-redis","/data","redis_data"),("easyshell-server","/var/lib/easyshell/chat-attachments","chat_attachments")):
  mounts=[v for v in s[service].get("volumes",[]) if v.get("target")==target]
  assert len(mounts)==1 and mounts[0].get("type")=="volume" and mounts[0].get("source")==key
 print(db)
-for key in ("mysql84_data","easyshell_secrets","redis_data","sandbox_secrets","sandbox_state","chat_attachments"):
+for key in ("mysql84_data","db_root_secret","easyshell_secrets","redis_data","sandbox_secrets","sandbox_state","chat_attachments"):
  print(c.get("volumes",{}).get(key,{}).get("name", "-"))
 '
   fi
@@ -114,7 +114,7 @@ for key in ("mysql84_data","easyshell_secrets","redis_data","sandbox_secrets","s
   mapfile -t fields <<< "$config"
   db=${fields[0]}
   [[ "$db" =~ ^[A-Za-z0-9_]+$ ]] || die 'unsupported database name'
-  volume_keys=(mysql84_data easyshell_secrets redis_data sandbox_secrets sandbox_state chat_attachments)
+  volume_keys=(mysql84_data db_root_secret easyshell_secrets redis_data sandbox_secrets sandbox_state chat_attachments)
   volumes=("${fields[@]:1}")
   mysql=$(cid easyshell-mysql); server=$(cid easyshell-server); redis=$(cid easyshell-redis)
   [[ -n "$mysql" && -n "$server" && -n "$redis" && "$mysql$server$redis" != *$'\n'* ]] || die 'original single-instance mysql/server/redis containers required'
@@ -128,7 +128,7 @@ for key in ("mysql84_data","easyshell_secrets","redis_data","sandbox_secrets","s
   for i in "${!volumes[@]}"; do
     local vol=${volumes[$i]} key=${volume_keys[$i]}
     if [[ "$vol" == '-' ]] || ! quiet docker volume inspect "$vol"; then
-      ((i >= 3)) || die "missing original $key volume; refusing empty replacement"
+      ((i >= 4)) || die "missing original $key volume; refusing empty replacement"
       volumes[$i]='-'; continue
     fi
     [[ $(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$vol") == "$project" ]] || die "volume project mismatch: $key"
@@ -136,13 +136,13 @@ for key in ("mysql84_data","easyshell_secrets","redis_data","sandbox_secrets","s
   done
   [[ $(inspect '{{range .Mounts}}{{if eq .Destination "/var/lib/mysql"}}{{.Name}}{{end}}{{end}}' "$mysql") == "${volumes[0]}" ]] || die 'mysql mount differs from target Compose'
   [[ $(inspect '{{range .Mounts}}{{if eq .Destination "/secrets"}}{{.Name}}{{end}}{{end}}' "$mysql") == "${volumes[1]}" ]] || die 'mysql secrets mount differs'
-  [[ $(inspect '{{range .Mounts}}{{if eq .Destination "/secrets"}}{{.Name}}{{end}}{{end}}' "$server") == "${volumes[1]}" ]] || die 'server secrets mount differs'
-  [[ $(inspect '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$redis") == "${volumes[2]}" ]] || die 'redis mount differs'
+  [[ $(inspect '{{range .Mounts}}{{if eq .Destination "/secrets"}}{{.Name}}{{end}}{{end}}' "$server") == "${volumes[2]}" ]] || die 'server secrets mount differs'
+  [[ $(inspect '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$redis") == "${volumes[3]}" ]] || die 'redis mount differs'
   local attachment_mount attachment_directory
   attachment_mount=$(inspect '{{range .Mounts}}{{if eq .Destination "/var/lib/easyshell/chat-attachments"}}{{.Name}}{{end}}{{end}}' "$server")
   attachment_directory=$(inspect '{{json .Config.Env}}' "$server" | python3 -c 'import json,sys; print("\n".join(v for v in json.load(sys.stdin) if v.startswith("EASYSHELL_AI_ATTACHMENTS_DIRECTORY=")))')
   if [[ -n "$attachment_mount" ]]; then
-    [[ ${volumes[5]} != '-' && "$attachment_mount" == "${volumes[5]}" ]] || die 'existing attachment volume missing or mount differs'
+    [[ ${volumes[6]} != '-' && "$attachment_mount" == "${volumes[6]}" ]] || die 'existing attachment volume missing or mount differs'
     [[ "$attachment_directory" == 'EASYSHELL_AI_ATTACHMENTS_DIRECTORY=/var/lib/easyshell/chat-attachments' ]] || die 'existing attachment directory differs; migrate files before upgrade'
   else
     [[ -z "$attachment_directory" ]] || die 'unmanaged attachment directory configured; preserve and migrate files before upgrade'
@@ -156,12 +156,13 @@ for key in ("mysql84_data","easyshell_secrets","redis_data","sandbox_secrets","s
   fi
   sandbox=$(cid easyshell-code-sandbox)
   if [[ -n "$sandbox" ]]; then
-    [[ ${volumes[3]} != '-' && ${volumes[4]} != '-' ]] || die 'existing Sandbox volumes missing'
-    [[ $(inspect '{{range .Mounts}}{{if eq .Destination "/run/secrets"}}{{.Name}}{{end}}{{end}}' "$sandbox") == "${volumes[3]}" ]] || die 'Sandbox secrets mount differs'
-    [[ $(inspect '{{range .Mounts}}{{if eq .Destination "/var/lib/easyshell-code"}}{{.Name}}{{end}}{{end}}' "$sandbox") == "${volumes[4]}" ]] || die 'Sandbox state mount differs'
+    [[ ${volumes[4]} != '-' && ${volumes[5]} != '-' ]] || die 'existing Sandbox volumes missing'
+    [[ $(inspect '{{range .Mounts}}{{if eq .Destination "/run/secrets"}}{{.Name}}{{end}}{{end}}' "$sandbox") == "${volumes[4]}" ]] || die 'Sandbox secrets mount differs'
+    [[ $(inspect '{{range .Mounts}}{{if eq .Destination "/var/lib/easyshell-code"}}{{.Name}}{{end}}{{end}}' "$sandbox") == "${volumes[5]}" ]] || die 'Sandbox state mount differs'
   fi
   helper_image=$(inspect '{{.Image}}' "$mysql")
-  quiet docker exec "$mysql" sh -ec 'command -v mysql; command -v mysqldump; command -v tar; test -s /secrets/db_password; test -s /secrets/encryption_key; test -s /secrets/jwt_secret; test -d /var/lib/mysql/mysql' || die 'missing database tools, initialized data or original secrets'
+  quiet docker exec "$mysql" sh -ec 'command -v mysql; command -v mysqldump; command -v tar; test -s /secrets/db_password; test -s /secrets/db_app_password; test -d /var/lib/mysql/mysql' || die 'missing database tools, initialized data or original database secrets'
+  quiet docker exec "$server" sh -ec 'test -s /secrets/encryption_key; test -s /secrets/jwt_secret; test -s /secrets/setup_token' || die 'missing application encryption or authentication secrets'
   mysql_version=$(docker exec "$mysql" sh -ec 'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysql -uroot -Nse "SELECT VERSION()"' 2>/dev/null) || die 'MySQL authentication/version probe failed'
   [[ "$mysql_version" =~ ^8\.(0|4)\.[0-9]+ ]] || die 'only MySQL 8.0.x/8.4.x is supported; separate database-engine upgrades'
   if (( ! app_only )); then
