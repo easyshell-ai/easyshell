@@ -33,7 +33,7 @@ s['easyshell-server']['environment']['SPRING_PROFILES_ACTIVE']='legacy-team' if 
 for svc,target,key in [('easyshell-mysql','/var/lib/mysql','mysql84_data'),('easyshell-mysql','/secrets','db_root_secret'),('easyshell-server','/secrets','easyshell_secrets'),('easyshell-redis','/data','redis_data')]:
  s[svc].setdefault('volumes',[]).append({'type':'volume','source':key,'target':target})
 s['easyshell-server']['volumes'].append({'type':'volume','source':'chat_attachments','target':'/var/lib/easyshell/chat-attachments'})
-for svc,env in [('easyshell-server','EASYSHELL_SERVER_IMAGE'),('easyshell-secrets','EASYSHELL_SERVER_IMAGE'),('easyshell-web','EASYSHELL_WEB_IMAGE'),('easyshell-code-sandbox','EASYSHELL_CODE_SANDBOX_IMAGE')]:
+for svc,env in [('easyshell-server','EASHELL_SERVER_IMAGE'),('easyshell-secrets','EASHELL_SERVER_IMAGE'),('easyshell-web','EASHELL_WEB_IMAGE'),('easyshell-code-sandbox','EASHELL_CODE_SANDBOX_IMAGE')]:
  s[svc]['image']=os.environ.get(env,'old:1.1.2')
 print(json.dumps({'services':s,'volumes':{k:{'name':'original_'+k} for k in keys}}))
 PY
