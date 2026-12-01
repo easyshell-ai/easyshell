@@ -833,16 +833,19 @@ PY
 }
 
 download_bundle_to() {
-  local dir="$1" base asset_status
+  local dir="$1" base asset_status cache_bust
   base="${EASHELL_RELEASE_URL:-https://github.com/easyshell-ai/easyshell/releases/download/v$PRODUCT_VERSION}"
+  # Release assets can be replaced in place under the same tag; bypass CDN caches
+  # so a refreshed bundle and its checksum are always fetched together.
+  cache_bust=$(date +%s)
   mkdir -p "$dir/out"
-  asset_status=$(curl -sIL --max-time 20 -o /dev/null -w '%{http_code}' "$base/easyshell-deploy.tar.gz" || true)
+  asset_status=$(curl -sIL --max-time 20 -o /dev/null -w '%{http_code}' "$base/easyshell-deploy.tar.gz?cb=$cache_bust" || true)
   [[ "$asset_status" == "200" ]] \
     || die "EasyShell $PRODUCT_VERSION 的发布资产尚不可用（HTTP $asset_status），请稍后重试。" \
          "Release assets for EasyShell $PRODUCT_VERSION are not available yet (HTTP $asset_status); please try again shortly."
-  curl -fsSL "$base/easyshell-deploy.tar.gz" -o "$dir/easyshell-deploy.tar.gz" \
+  curl -fsSL "$base/easyshell-deploy.tar.gz?cb=$cache_bust" -o "$dir/easyshell-deploy.tar.gz" \
     || die "部署包下载失败：$base" "Deployment bundle download failed: $base"
-  curl -fsSL "$base/SHA256SUMS" -o "$dir/SHA256SUMS" \
+  curl -fsSL "$base/SHA256SUMS?cb=$cache_bust" -o "$dir/SHA256SUMS" \
     || die "SHA256SUMS 下载失败。" "SHA256SUMS download failed."
   (cd "$dir" && grep ' easyshell-deploy.tar.gz$' SHA256SUMS | sha256sum -c -) \
     || die "部署包校验失败。" "Deployment bundle checksum failed."
@@ -1012,20 +1015,23 @@ choose_action() {
 # ---------- release bundle ----------
 
 remote_bundle() {
-  local base dir tmp asset_status
+  local base dir tmp asset_status cache_bust
   base="${EASHELL_RELEASE_URL:-https://github.com/easyshell-ai/easyshell/releases/download/v$PRODUCT_VERSION}"
+  # Same-tag assets may be refreshed; a cache buster keeps the archive and
+  # SHA256SUMS in step even when a CDN still holds a previous copy.
+  cache_bust=$(date +%s)
   dir="${TARGET_DIR:-$HOME/easyshell}"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/easyshell-bundle.XXXXXX")
   trap 'rm -rf "${tmp:-}"' EXIT
   if ((BUILD)); then die "release bundle 不支持 --build。" "Release bundles do not support --build."; fi
-  asset_status=$(curl -sIL --max-time 20 -o /dev/null -w '%{http_code}' "$base/easyshell-deploy.tar.gz" || true)
+  asset_status=$(curl -sIL --max-time 20 -o /dev/null -w '%{http_code}' "$base/easyshell-deploy.tar.gz?cb=$cache_bust" || true)
   [[ "$asset_status" == "200" ]] \
     || die "EasyShell $PRODUCT_VERSION 的发布资产尚不可用（HTTP $asset_status），请稍后重试。" \
          "Release assets for EasyShell $PRODUCT_VERSION are not available yet (HTTP $asset_status); please try again shortly."
   say "==> 下载 EasyShell $PRODUCT_VERSION 部署包" "==> downloading EasyShell $PRODUCT_VERSION bundle"
-  curl -fsSL "$base/easyshell-deploy.tar.gz" -o "$tmp/easyshell-deploy.tar.gz" \
+  curl -fsSL "$base/easyshell-deploy.tar.gz?cb=$cache_bust" -o "$tmp/easyshell-deploy.tar.gz" \
     || die "部署包下载失败：$base" "Deployment bundle download failed: $base"
-  curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS" \
+  curl -fsSL "$base/SHA256SUMS?cb=$cache_bust" -o "$tmp/SHA256SUMS" \
     || die "SHA256SUMS 下载失败。" "SHA256SUMS download failed."
   (cd "$tmp" && grep ' easyshell-deploy.tar.gz$' SHA256SUMS | sha256sum -c -) \
     || die "部署包校验失败。" "Deployment bundle checksum failed."
