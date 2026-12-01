@@ -343,7 +343,9 @@ active_compose_files() {
   if [[ -n "$raw" && "$raw" != "<no value>" ]]; then
     IFS=',' read -ra files <<< "$raw"
     for file in "${files[@]}"; do
-      [[ -n "$file" ]] && printf '%s\n' "$file"
+      # A previous update may have recorded its temporary image override here.
+      # That file is removed on success, so never pass a stale path to Compose.
+      [[ -n "$file" && -f "$file" ]] && printf '%s\n' "$file"
     done
     return 0
   fi

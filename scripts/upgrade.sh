@@ -26,6 +26,15 @@ if ((dry_run)); then
   exit 0
 fi
 ((maintenance)) || die '--maintenance-confirmed required; fence external writers and review active/UNKNOWN work first'
+wait_healthy() {
+  local service=$1 id deadline=$((SECONDS + timeout))
+  while :; do
+    id=$(cid "$service")
+    [[ -n "$id" && $(health "$id") == 'running healthy' ]] && return 0
+    ((SECONDS < deadline)) || die "$service health timeout (candidate never became healthy)"
+    sleep 2
+  done
+}
 # Explicit service list avoids changing the MySQL/Redis engine images.
 quiet dc pull easyshell-secrets easyshell-server easyshell-web easyshell-code-sandbox || die 'fixed image pull failed (Sandbox must be published); services not stopped'
 stop_writers
@@ -41,18 +50,14 @@ while [[ $(inspect '{{.State.Status}}' "$initializer") != exited ]]; do
   sleep 2
 done
 [[ $(inspect '{{.State.ExitCode}}' "$initializer") == 0 ]] || die 'secret initializer failed'
-quiet dc up -d --no-deps --no-build --pull never easyshell-code-sandbox easyshell-server || die 'candidate start failed'
-deadline=$((SECONDS + timeout))
-while :; do
-  ready=1
-  for service in easyshell-mysql easyshell-redis easyshell-code-sandbox easyshell-server; do
-    id=$(cid "$service")
-    [[ -n "$id" && $(health "$id") == 'running healthy' ]] || ready=0
-  done
-  ((ready)) && break
-  ((SECONDS < deadline)) || die 'candidate health timeout (missing healthcheck is also failure)'
-  sleep 2
-done
+# Start the Sandbox before the server. Its startup policy probes run short-lived
+# JVMs; on a small host they fail under the CPU load of a simultaneous server boot.
+quiet dc up -d --no-deps --no-build --pull never easyshell-code-sandbox || die 'Sandbox candidate start failed'
+wait_healthy easyshell-code-sandbox
+quiet dc up -d --no-deps --no-build --pull never easyshell-server || die 'candidate start failed'
+wait_healthy easyshell-server
+[[ $(health "$(cid easyshell-mysql)") == 'running healthy' && $(health "$(cid easyshell-redis)") == 'running healthy' ]] \
+  || die 'infrastructure health lost during candidate start'
 quiet dc up -d --no-deps --no-build --pull never easyshell-web || die 'web start failed'
 web=$(cid easyshell-web)
 [[ -n "$web" && $(inspect '{{.State.Running}}' "$web") == true ]] || die 'web not running'
