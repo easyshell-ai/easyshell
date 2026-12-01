@@ -32,6 +32,9 @@ OLD_SECRETS_VOLUME=""
 OLD_REDIS_VOLUME=""
 OLD_SANDBOX_SECRETS_VOLUME=""
 DB_NAME="easyshell"
+OS_FAMILY=""
+INIT_SYSTEM=""
+if [[ ${EUID:-$(id -u)} -eq 0 ]]; then SUDO=""; elif command -v sudo >/dev/null 2>&1; then SUDO="sudo"; else SUDO=""; fi
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/easyshell"
 STATE_FILE="$STATE_DIR/install-dir"
 INSTANCE_FOUND=0
@@ -132,22 +135,33 @@ detect_os() {
   OS_ID="${ID:-unknown}"
   OS_LIKE="${ID_LIKE:-}"
   OS_VERSION="${VERSION_ID:-}"
-  ARCH="$(uname -m)"
-  [[ "$ARCH" == "x86_64" || "$ARCH" == "aarch64" ]] \
-    || die "仅支持 x86_64/aarch64，当前 $ARCH。" "Only x86_64/aarch64 are supported; found $ARCH."
-  case "$OS_ID:$OS_VERSION" in
-    ubuntu:22.04|ubuntu:24.04|debian:12|rocky:9*|almalinux:9*) ;;
-    *)
-      if [[ "$OS_LIKE" == *debian* && "$OS_VERSION" == "12" ]] || [[ "$OS_LIKE" == *rhel* && "$OS_VERSION" == 9* ]]; then
-        :
-      else
-        say "未在已验证矩阵中的系统：$OS_ID $OS_VERSION；要求 Docker 已预装。" \
-            "Unverified OS: $OS_ID $OS_VERSION; Docker must already be installed."
-      fi ;;
+  case "$(uname -m)" in
+    x86_64|amd64) ARCH=x86_64 ;;
+    aarch64|arm64) ARCH=aarch64 ;;
+    *) die "仅支持 x86_64/aarch64，当前 $(uname -m)。" "Only x86_64/aarch64 are supported; found $(uname -m)." ;;
   esac
-  command -v systemctl >/dev/null || die "需要 systemd。" "systemd is required."
-  [[ -d /run/systemd/system ]] || die "systemd 未运行。" "systemd is not running."
+  case " $OS_ID $OS_LIKE " in
+    *" ubuntu "*|*" debian "*|*" linuxmint "*|*" pop "*|*" elementary "*|*" kali "*|*" raspbian "*) OS_FAMILY=debian ;;
+    *" rhel "*|*" centos "*|*" rocky "*|*" almalinux "*|*" ol "*|*" fedora "*|*" amzn "*) OS_FAMILY=rhel ;;
+    *" opensuse "*|*" sles "*|*" suse "*) OS_FAMILY=suse ;;
+    *" alpine "*) OS_FAMILY=alpine ;;
+    *" arch "*|*" manjaro "*|*" endeavouros "*) OS_FAMILY=arch ;;
+    *) OS_FAMILY=generic ;;
+  esac
+  if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+    INIT_SYSTEM=systemd
+  elif command -v rc-service >/dev/null 2>&1 || [[ -x /sbin/openrc ]]; then
+    INIT_SYSTEM=openrc
+  elif command -v service >/dev/null 2>&1; then
+    INIT_SYSTEM=sysv
+  else
+    INIT_SYSTEM=none
+  fi
+  if [[ "$OS_FAMILY" == generic ]]; then
+    say "未识别的发行版：$OS_ID $OS_VERSION；如果 Docker 和 Compose 已安装可继续。" "Unrecognized distribution: $OS_ID $OS_VERSION; continue if Docker and Compose are installed."
+  fi
 }
+
 
 require_commands() {
   local tool
@@ -156,34 +170,124 @@ require_commands() {
   done
 }
 
+ensure_base_commands() {
+  local missing=0 tool
+  for tool in curl tar sha256sum python3 ss; do
+    command -v "$tool" >/dev/null 2>&1 || missing=1
+  done
+  ((missing)) || return 0
+  if [[ ${EUID:-$(id -u)} -ne 0 && -z "$SUDO" ]]; then
+    die "缺少基础命令，且当前用户没有 sudo。" "Base commands are missing and the current user has no sudo."
+  fi
+  say "==> 安装基础依赖" "==> installing base dependencies"
+  case "$OS_FAMILY" in
+    debian)
+      $SUDO apt-get update
+      $SUDO apt-get install -y ca-certificates curl tar coreutils python3 iproute2 gnupg
+      ;;
+    rhel)
+      local dnf_cmd=dnf
+      command -v dnf >/dev/null 2>&1 || dnf_cmd=yum
+      $SUDO "$dnf_cmd" install -y ca-certificates curl tar coreutils python3 iproute
+      ;;
+    suse)
+      $SUDO zypper --non-interactive install ca-certificates curl tar coreutils python3 iproute2
+      ;;
+    alpine)
+      $SUDO apk add --no-cache ca-certificates curl tar coreutils python3 iproute2
+      ;;
+    arch)
+      $SUDO pacman -Sy --noconfirm ca-certificates curl tar coreutils python iproute2
+      command -v python3 >/dev/null 2>&1 || $SUDO ln -sf "$(command -v python)" /usr/local/bin/python3
+      ;;
+    *)
+      die "缺少基础命令：$tool。请安装 curl、tar、coreutils、python3、iproute2。" "Missing base commands. Install curl, tar, coreutils, python3 and iproute2."
+      ;;
+  esac
+  for tool in curl tar sha256sum python3 ss; do
+    command -v "$tool" >/dev/null 2>&1 || die "缺少命令：$tool" "Missing command: $tool"
+  done
+}
+
+ensure_compose_plugin() {
+  docker compose version >/dev/null 2>&1 && return 0
+  local compose_arch
+  case "$ARCH" in
+    x86_64) compose_arch=x86_64 ;;
+    aarch64) compose_arch=aarch64 ;;
+    *) return 1 ;;
+  esac
+  say "==> 安装 Docker Compose v2" "==> installing Docker Compose v2"
+  $SUDO mkdir -p /usr/local/lib/docker/cli-plugins
+  curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$compose_arch" -o /tmp/easyshell-docker-compose
+  $SUDO install -m 0755 /tmp/easyshell-docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
+}
+
 install_docker() {
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then return 0; fi
   ((INSTALL_DOCKER)) || return 0
-  command -v docker >/dev/null && docker compose version >/dev/null 2>&1 && return 0
-  if ((DRY_RUN)); then say "dry-run：将安装 Docker。" "dry-run: would install Docker."; return 0; fi
+  if ((DRY_RUN)); then say "dry-run：将安装 Docker Engine 和 Compose v2。" "dry-run: would install Docker Engine and Compose v2."; return 0; fi
+  if [[ ${EUID:-$(id -u)} -ne 0 && -z "$SUDO" ]]; then
+    die "安装 Docker 需要 root 或 sudo。" "Installing Docker requires root or sudo."
+  fi
   say "==> 安装 Docker Engine 和 Compose plugin" "==> installing Docker Engine and Compose plugin"
-  case "$OS_ID" in
-    ubuntu|debian)
-      command -v apt-get >/dev/null || die "缺少 apt-get。" "apt-get is required."
-      apt-get update
-      apt-get install -y ca-certificates curl gnupg
-      install -m 0755 -d /etc/apt/keyrings
-      curl -fsSL "https://download.docker.com/linux/$OS_ID/gpg" -o /etc/apt/keyrings/docker.asc
-      chmod a+r /etc/apt/keyrings/docker.asc
-      printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n' \
-        "$(dpkg --print-architecture)" "$OS_ID" "$( . /etc/os-release; echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}" )" \
-        > /etc/apt/sources.list.d/docker.list
-      apt-get update
-      apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-      systemctl enable --now docker ;;
-    rocky|almalinux|rhel|centos)
-      command -v dnf >/dev/null || die "缺少 dnf。" "dnf is required."
-      dnf install -y dnf-plugins-core
-      dnf config-manager --add-repo "https://download.docker.com/linux/$OS_ID/docker-ce.repo"
-      dnf install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
-      systemctl enable --now docker ;;
-    *) die "不支持的自动 Docker 安装发行版：$OS_ID" "Unsupported Docker auto-install distro: $OS_ID" ;;
+  case "$OS_FAMILY" in
+    debian)
+      local base=debian codename
+      case "$OS_ID" in
+        ubuntu|linuxmint|pop|elementary) base=ubuntu ;;
+        debian|raspbian) base=debian ;;
+      esac
+      codename="${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}"
+      if [[ "$OS_ID" == "kali" || -z "$codename" ]]; then
+        curl -fsSL https://get.docker.com | $SUDO sh
+      else
+        $SUDO apt-get update
+        $SUDO apt-get install -y ca-certificates curl gnupg
+        $SUDO install -m 0755 -d /etc/apt/keyrings
+        curl -fsSL "https://download.docker.com/linux/$base/gpg" -o /tmp/easyshell-docker.asc
+        $SUDO install -m 0644 /tmp/easyshell-docker.asc /etc/apt/keyrings/docker.asc
+        echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$base $codename stable" | $SUDO tee /etc/apt/sources.list.d/docker.list >/dev/null
+        $SUDO apt-get update
+        $SUDO apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+      fi
+      ;;
+    rhel)
+      case "$OS_ID" in
+        rocky|almalinux|centos|rhel|ol)
+          local dnf_cmd=dnf
+          command -v dnf >/dev/null 2>&1 || dnf_cmd=yum
+          $SUDO "$dnf_cmd" install -y dnf-plugins-core
+          $SUDO "$dnf_cmd" config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
+          $SUDO "$dnf_cmd" install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+          ;;
+        *)
+          curl -fsSL https://get.docker.com | $SUDO sh
+          ;;
+      esac
+      ;;
+    suse)
+      $SUDO zypper --non-interactive install docker docker-compose
+      ;;
+    alpine)
+      $SUDO apk add --no-cache docker docker-cli-compose
+      ;;
+    arch)
+      $SUDO pacman -Sy --noconfirm docker docker-compose
+      ;;
+    *)
+      die "不支持自动安装 Docker 的发行版：$OS_ID。请预装 Docker 24+ 和 Compose v2.20+。" "Docker auto-install is unsupported on $OS_ID. Install Docker 24+ and Compose v2.20+ first."
+      ;;
+  esac
+  ensure_compose_plugin
+  case "$INIT_SYSTEM" in
+    systemd) $SUDO systemctl enable --now docker ;;
+    openrc) $SUDO rc-update add docker default >/dev/null 2>&1 || true; $SUDO service docker start ;;
+    sysv) $SUDO service docker start ;;
+    *) say "请手动启动 Docker daemon。" "Start the Docker daemon manually." ;;
   esac
 }
+
 
 check_docker() {
   if ! command -v docker >/dev/null; then
@@ -264,6 +368,16 @@ volume_mount() {
   docker inspect -f '{{range .Mounts}}{{if eq .Destination "'"$2"'"}}{{.Name}}{{end}}{{end}}' "$1" 2>/dev/null || true
 }
 
+port_in_use() {
+  if command -v ss >/dev/null 2>&1; then
+    ss -ltn 2>/dev/null
+  elif command -v netstat >/dev/null 2>&1; then
+    netstat -ltn 2>/dev/null
+  else
+    return 1
+  fi | awk '{print $4}' | grep -Eq "[:.]${1}$"
+}
+
 check_ports() {
   local web server mysql redis
   web=$(env_get WEB_PORT); web=${web:-18880}
@@ -272,7 +386,7 @@ check_ports() {
   redis=$(env_get REDIS_PORT); redis=${redis:-16379}
   for pair in "$web:WEB_PORT" "$server:SERVER_PORT" "$mysql:MYSQL_PORT" "$redis:REDIS_PORT"; do
     local port=${pair%%:*} label=${pair#*:}
-    if ss -ltn 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]${port}$"; then
+    if port_in_use "$port"; then
       if container_exists easyshell-server || container_exists easyshell-web || container_exists easyshell-mysql || container_exists easyshell-redis; then
         say "端口 $port（$label）已由现有 EasyShell 容器占用，更新时允许。" "Port $port ($label) is held by an existing EasyShell container; allowed for update."
       else
@@ -695,7 +809,9 @@ PY
   print_ready
 }
 
-update_12() {
+# Normal update for 1.2+/2.x: back up, pull fixed images, preserve MySQL/Redis
+# containers and volumes, then restart application services. No schema reset.
+update_guarded() {
   local old="$1" stamp backup_dir
   ((MAINTENANCE)) || die "更新需要 --maintenance-confirmed。" "Update requires --maintenance-confirmed."
   [[ -x "$ROOT/scripts/upgrade.sh" ]] || die "缺少 scripts/upgrade.sh。" "scripts/upgrade.sh is missing."
@@ -734,7 +850,7 @@ update_install() {
   fi
   case "$old" in
     1.1.2*) update_112 "$old" ;;
-    1.2.*|2.*) update_12 "$old" ;;
+    1.2.*|2.*) update_guarded "$old" ;;
     *) die "不支持从 $old 自动升级。如果实际版本是 2.x，请设置 EASHELL_OLD_VERSION=2.0.2 后重试。" \
          "Automatic upgrade from $old is unsupported. If the installed version is 2.x, set EASHELL_OLD_VERSION=2.0.2 and retry." ;;
   esac
@@ -906,6 +1022,7 @@ if ((BUILD)); then
   COMPOSE_FILES=(-f "$ROOT/$COMPOSE_FILE")
 fi
 detect_os
+ensure_base_commands
 install_docker
 require_commands
 check_docker
