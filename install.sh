@@ -1060,8 +1060,6 @@ ${headline}
 
   URL:            http://${web_host}:${web_port}
   Setup:          http://${web_host}:${web_port}/setup
-  Account:        no default account/password; create the first account at /setup
-  Setup token:    easyshell token
   Status:         ${health:-unknown}
   Health:         http://127.0.0.1:${server}/actuator/health
   CLI:            easyshell --help
@@ -1069,6 +1067,20 @@ ${headline}
   Logs:           easyshell logs
   Stop:           easyshell stop
   Remove:         easyshell uninstall
+
+Next steps / 下一步:
+
+  1. Open / 打开:  http://${web_host}:${web_port}/setup
+
+  2. Get the one-time setup token / 获取一次性 setup token:
+       easyshell token
+
+     If the command is unavailable / 如果命令不可用:
+       docker exec easyshell-server cat /secrets/setup_token
+
+  3. Create the first admin account / 创建第一个管理员账号:
+       no default username or password / 没有默认用户名和密码
+       enter your own username and password on /setup / 在 /setup 自行设置
 TXT
 }
 

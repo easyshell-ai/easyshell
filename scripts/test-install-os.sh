@@ -19,7 +19,9 @@ fi
 printf 'PASS syntax and shellcheck\n'
 grep -q 'At least 2GB RAM is required' "$root/install.sh" && fail 'hard 2GB RAM gate returned'
 grep -q 'adapt_resources_env' "$root/install.sh" || fail 'CPU limit adaptation missing'
-printf 'PASS advisory RAM and CPU adaptation contract\n'
+grep -q 'Next steps' "$root/install.sh" || fail 'setup guidance missing'
+grep -q 'easyshell token' "$root/install.sh" || fail 'setup token reminder missing'
+printf 'PASS advisory RAM, CPU and setup guidance contract\n'
 
 # shellcheck disable=SC1091
 EASHELL_INSTALLER_NO_MAIN=1 source "$root/install.sh"

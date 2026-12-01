@@ -52,13 +52,19 @@ curl -fsSL https://easyshell.ai/install.sh | bash
 
 The installer prepares Docker when needed, pulls the verified 2.0 release, creates the private secrets volume, starts the stack, and prints the setup URL.
 
-Open the setup page and create the first account:
+Open the setup page and create the first account. Read the one-time setup token with:
+
+```bash
+easyshell token
+```
+
+Then open the setup page and enter your own username/password:
 
 ```text
 http://localhost:18880/setup
 ```
 
-There is no default account. Follow the [setup instructions](https://docs.easyshell.ai/getting-started/quick-start/) to retrieve your private setup token. Connect a test host, configure an AI model, then select the host and try this prompt in **Plan** mode:
+There is no default account. If the CLI is not available yet, use `docker exec easyshell-server cat /secrets/setup_token`. Connect a test host, configure an AI model, then select the host and try this prompt in **Plan** mode:
 
 > Show the latest disk usage for the selected host. Flag filesystems above 85%. Do not make any changes.
 
