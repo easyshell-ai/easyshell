@@ -262,7 +262,10 @@ install_docker() {
           $SUDO "$dnf_cmd" install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
           ;;
         *)
-          curl -fsSL https://get.docker.com | $SUDO sh
+          local dnf_cmd=dnf
+          command -v dnf >/dev/null 2>&1 || dnf_cmd=yum
+          $SUDO "$dnf_cmd" install -y docker docker-compose \
+            || curl -fsSL https://get.docker.com | $SUDO sh
           ;;
       esac
       ;;
