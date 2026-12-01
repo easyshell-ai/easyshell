@@ -53,7 +53,9 @@ parse_args() {
   local i
   for i in "${!compose_files[@]}"; do
     [[ -f "${compose_files[$i]}" ]] || die "compose file not found: ${compose_files[$i]}"
-    compose_files[$i]="$compose_dir/$(basename "${compose_files[$i]}")"
+    if [[ "${compose_files[$i]}" != /* ]]; then
+      compose_files[$i]="$compose_dir/$(basename "${compose_files[$i]}")"
+    fi
   done
   for tool in docker python3 sha256sum tar; do command -v "$tool" >/dev/null || die "missing tool: $tool"; done
 }

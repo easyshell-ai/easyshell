@@ -864,11 +864,24 @@ update_guarded() {
   while IFS= read -r file; do
     [[ -n "$file" ]] && compose_args+=(--compose-file "$file")
   done < <(active_compose_files)
-  local extra=() updater_tmp rc=0
+  local extra=() updater_tmp rc=0 image_override
   ((app_only)) && extra+=(--app-only)
+  image_override=$(mktemp "${TMPDIR:-/tmp}/easyshell-images.XXXXXX.yml")
+  cat >"$image_override" <<EOF
+services:
+  easyshell-server:
+    image: laolupaojiao/easyshell-server:$PRODUCT_VERSION
+  easyshell-secrets:
+    image: laolupaojiao/easyshell-server:$PRODUCT_VERSION
+  easyshell-web:
+    image: laolupaojiao/easyshell-web:$PRODUCT_VERSION
+  easyshell-code-sandbox:
+    image: laolupaojiao/easyshell-code-sandbox:$PRODUCT_VERSION
+EOF
+  compose_args+=(--compose-file "$image_override")
   updater_tmp=$(mktemp -d "${TMPDIR:-/tmp}/easyshell-updater.XXXXXX")
   if ! download_bundle_to "$updater_tmp"; then
-    rm -rf "$updater_tmp"
+    rm -rf "$updater_tmp" "$image_override"
     return 1
   fi
   if ! bash "$updater_tmp/out/scripts/upgrade.sh" "${compose_args[@]}" \
@@ -879,10 +892,10 @@ update_guarded() {
     --sandbox-image "laolupaojiao/easyshell-code-sandbox:$PRODUCT_VERSION" \
     --health-timeout 300 --maintenance-confirmed "${extra[@]}"; then
     rc=$?
-    rm -rf "$updater_tmp"
+    rm -rf "$updater_tmp" "$image_override"
     return "$rc"
   fi
-  rm -rf "$updater_tmp"
+  rm -rf "$updater_tmp" "$image_override"
   pin_env_version
   record_instance
   print_ready
