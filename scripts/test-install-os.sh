@@ -45,6 +45,24 @@ test_plan generic unknown '' '' 'unsupported'
 [[ $(port_only 18080) == 18080 ]] || fail 'port_only: plain port'
 printf 'PASS Docker install plan matrix\n'
 
+saved_root=$ROOT
+ROOT=$work/cpu-root
+mkdir -p "$ROOT"
+printf 'EASYSHELL_CODE_CPUS=2.0\nEASYSHELL_SERVER_CPUS=2.0\nEASYSHELL_WEB_CPUS=0.5\n' > "$ROOT/.env"
+nproc() { echo 1; }
+adapt_resources_env
+grep -qx 'EASYSHELL_CODE_CPUS=1' "$ROOT/.env" || fail 'CPU cap: sandbox'
+grep -qx 'EASYSHELL_SERVER_CPUS=1' "$ROOT/.env" || fail 'CPU cap: server'
+grep -qx 'EASYSHELL_WEB_CPUS=0.5' "$ROOT/.env" || fail 'CPU cap: web'
+printf 'EASYSHELL_CODE_CPUS=2.0\nEASYSHELL_SERVER_CPUS=2.0\nEASYSHELL_WEB_CPUS=0.5\n' > "$ROOT/.env"
+nproc() { echo 4; }
+adapt_resources_env
+grep -qx 'EASYSHELL_CODE_CPUS=2' "$ROOT/.env" || fail 'CPU cap: multi-CPU sandbox'
+grep -qx 'EASYSHELL_SERVER_CPUS=2' "$ROOT/.env" || fail 'CPU cap: multi-CPU server'
+unset -f nproc
+ROOT=$saved_root
+printf 'PASS CPU limit adaptation\n'
+
 # Exercise the Debian and RHEL command paths with mocked package managers.
 mkdir -p "$work/bin" "$work/state"
 cat > "$work/bin/apt-get" <<'MOCK'

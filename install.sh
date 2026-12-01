@@ -675,6 +675,41 @@ ensure_env() {
   fi
 }
 
+adapt_resources_env() {
+  local env="$ROOT/.env" cpus
+  [[ -f "$env" ]] || return 0
+  cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+  [[ "$cpus" =~ ^[0-9]+$ ]] && ((cpus >= 1)) || cpus=1
+  # Never ask Docker for more CPUs than the host has: on a 1-CPU VPS a hard
+  # limit of 2.0 makes `compose up` fail before the container can start.
+  python3 - "$env" "$cpus" <<'PY'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+limit = float(sys.argv[2])
+defaults = {
+    "EASYSHELL_CODE_CPUS": 2.0,
+    "EASYSHELL_SERVER_CPUS": 2.0,
+    "EASYSHELL_WEB_CPUS": 0.5,
+}
+seen = {}
+out = []
+for line in path.read_text().splitlines():
+    key = line.split("=", 1)[0].strip() if "=" in line else ""
+    if key in defaults:
+        try:
+            seen[key] = float(line.split("=", 1)[1].strip())
+        except ValueError:
+            seen[key] = defaults[key]
+    else:
+        out.append(line)
+for key, default in defaults.items():
+    value = min(max(seen.get(key, default), 0.01), limit)
+    out.append(f"{key}={value:g}")
+path.write_text("\n".join(out) + "\n")
+PY
+}
+
 pin_env_version() {
   python3 - "$ROOT/.env" "$PRODUCT_VERSION" <<'PY'
 from pathlib import Path
@@ -772,6 +807,7 @@ fresh_install() {
     return 0
   fi
   ensure_env
+  adapt_resources_env
   trap cleanup_failed_install EXIT
   say "==> 校验 Compose 配置" "==> validating Compose configuration"
   compose config --quiet
@@ -1185,6 +1221,7 @@ update_install() {
     say "dry-run：旧版本 $old，将备份并升级到 $PRODUCT_VERSION。" "dry-run: old version $old; would back up and upgrade to $PRODUCT_VERSION."
     return 0
   fi
+  adapt_resources_env
   case "$old" in
     1.1.2*) update_112 "$old" ;;
     1.2.*) update_guarded "$old" 0 ;;
