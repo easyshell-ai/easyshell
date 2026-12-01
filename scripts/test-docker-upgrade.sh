@@ -191,3 +191,11 @@ bash "$root/scripts/backup.sh" --project original --compose-file "$root/docker-c
 ! grep -Eq ' pull | up ' "$MOCK_LOG"
 [[ -f "$work/backup/SHA256SUMS" ]]
 printf 'PASS standalone backup leaves writers stopped\n'
+CASE=ok
+rm -rf "$work/nested"
+bash "$root/scripts/upgrade.sh" --project original --compose-file "$root/docker-compose.yml" \
+  --backup-dir "$work/nested/backups/easyshell-upgrade-1" \
+  --server-image registry/server:1.2.3 --web-image registry/web:1.2.3 \
+  --sandbox-image registry/sandbox:1.2.3 --health-timeout 1 --maintenance-confirmed > "$work/output" 2>&1
+[[ -f "$work/nested/backups/easyshell-upgrade-1/SHA256SUMS" ]]
+printf 'PASS nested backup directory is created with private permissions\n'

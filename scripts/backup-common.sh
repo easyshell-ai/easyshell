@@ -187,7 +187,8 @@ stop_writers() {
   [[ $(inspect '{{.State.Running}}' "$redis") == false ]] || die 'Redis still running'
 }
 make_backup() {
-  mkdir -m 700 -- "$backup_dir"
+  mkdir -p -- "$backup_dir"
+  chmod 700 -- "$backup_dir"
   printf 'incomplete\n' > "$backup_dir/INCOMPLETE"
   # Password is read only inside the existing DB container; never a CLI argument or host log.
   docker exec "$mysql" sh -ec 'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysqldump -uroot --single-transaction --quick --routines --events --triggers --hex-blob --no-tablespaces --set-gtid-purged=OFF --databases "$1"' sh "$db" > "$backup_dir/database.sql" 2>/dev/null || die 'database dump failed'

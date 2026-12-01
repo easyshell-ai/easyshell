@@ -884,14 +884,14 @@ EOF
     rm -rf "$updater_tmp" "$image_override"
     return 1
   fi
-  if ! bash "$updater_tmp/out/scripts/upgrade.sh" "${compose_args[@]}" \
+  bash "$updater_tmp/out/scripts/upgrade.sh" "${compose_args[@]}" \
     --project "$(project_name)" \
     --backup-dir "$backup_dir" \
     --server-image "laolupaojiao/easyshell-server:$PRODUCT_VERSION" \
     --web-image "laolupaojiao/easyshell-web:$PRODUCT_VERSION" \
     --sandbox-image "laolupaojiao/easyshell-code-sandbox:$PRODUCT_VERSION" \
-    --health-timeout 300 --maintenance-confirmed "${extra[@]}"; then
-    rc=$?
+    --health-timeout 300 --maintenance-confirmed "${extra[@]}" || rc=$?
+  if ((rc != 0)); then
     rm -rf "$updater_tmp" "$image_override"
     return "$rc"
   fi
