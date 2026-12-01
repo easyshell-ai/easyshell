@@ -855,6 +855,28 @@ download_bundle_to() {
   [[ -f "$dir/out/scripts/upgrade.sh" ]] || die "部署包缺少升级脚本。" "Deployment bundle is missing the upgrade script."
 }
 
+# Keep the installed entry point, scripts and Compose file in step with the
+# release we just applied. The old Compose file is preserved for rollback, and
+# user overrides such as docker-compose.preview.yml are left untouched.
+refresh_installed_bundle() {
+  local src="$1" name
+  [[ -f "$src/install.sh" && -d "$src/scripts" ]] || return 1
+  if [[ -f "$ROOT/docker-compose.yml" && ! -f "$ROOT/docker-compose.pre-upgrade.yml" ]]; then
+    cp -a "$ROOT/docker-compose.yml" "$ROOT/docker-compose.pre-upgrade.yml"
+  fi
+  for name in docker-compose.yml VERSION; do
+    if [[ -f "$src/$name" ]]; then
+      cp -a "$src/$name" "$ROOT/$name.tmp.$$"
+      mv -f "$ROOT/$name.tmp.$$" "$ROOT/$name"
+    fi
+  done
+  cp -a "$src/install.sh" "$ROOT/install.sh.tmp.$$"
+  chmod +x "$ROOT/install.sh.tmp.$$"
+  mv -f "$ROOT/install.sh.tmp.$$" "$ROOT/install.sh"
+  mkdir -p "$ROOT/scripts"
+  cp -a "$src/scripts/." "$ROOT/scripts/"
+}
+
 # Normal update for 1.2+/2.x: back up, pull fixed images, preserve MySQL/Redis
 # containers and volumes, then restart application services. No schema reset.
 update_guarded() {
@@ -899,6 +921,10 @@ EOF
   if ((rc != 0)); then
     rm -rf "$updater_tmp" "$image_override"
     return "$rc"
+  fi
+  if ! refresh_installed_bundle "$updater_tmp/out"; then
+    say "警告：无法更新已安装的安装器和脚本；请重新运行官方安装命令。" \
+        "Warning: could not refresh the installed installer and scripts; rerun the official install command."
   fi
   rm -rf "$updater_tmp" "$image_override"
   pin_env_version
