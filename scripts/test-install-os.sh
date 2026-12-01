@@ -63,8 +63,18 @@ adapt_resources_env
 grep -qx 'EASYSHELL_CODE_CPUS=2' "$ROOT/.env" || fail 'CPU cap: multi-CPU sandbox'
 grep -qx 'EASYSHELL_SERVER_CPUS=2' "$ROOT/.env" || fail 'CPU cap: multi-CPU server'
 unset -f nproc
+printf 'EASYSHELL_CODE_CPUS=2.0\nEASYSHELL_SERVER_CPUS=2.0\nEASYSHELL_WEB_CPUS=0.5\nJAVA_OPTS=-Xms256m -Xmx1g -XX:+ExitOnOutOfMemoryError\nEASHELL_SERVER_MEMORY=2g\nEASHELL_CODE_MEMORY=2g\nEASHELL_CODE_CONCURRENCY=2\nEASHELL_CODE_QUEUE=8\n' > "$ROOT/.env"
+nproc() { echo 1; }
+awk() { echo 1048576; }
+adapt_resources_env
+grep -qx 'JAVA_OPTS=-Xms128m -Xmx512m -XX:+ExitOnOutOfMemoryError' "$ROOT/.env" || fail 'low memory: JVM heap'
+grep -qx 'EASHELL_SERVER_MEMORY=1g' "$ROOT/.env" || fail 'low memory: server limit'
+grep -qx 'EASHELL_CODE_MEMORY=1g' "$ROOT/.env" || fail 'low memory: sandbox limit'
+grep -qx 'EASYSHELL_SERVER_HEALTH_START=600s' "$ROOT/.env" || fail 'low memory: server health start'
+[[ $HEALTH_TIMEOUT == 900 ]] || fail 'low memory: health timeout'
+unset -f nproc awk
 ROOT=$saved_root
-printf 'PASS CPU limit adaptation\n'
+printf 'PASS CPU and low-memory adaptation\n'
 
 # Exercise the Debian and RHEL command paths with mocked package managers.
 mkdir -p "$work/bin" "$work/state"

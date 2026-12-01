@@ -128,6 +128,12 @@ services:
     memswap_limit: ${EASYSHELL_CODE_MEMORY:-2g}
     cpus: ${EASYSHELL_CODE_CPUS:-2.0}
     pids_limit: ${EASYSHELL_CODE_PIDS:-256}
+    healthcheck:
+      test: ["CMD", "/usr/bin/python3", "-I", "/opt/code-worker/lite/healthcheck.py"]
+      interval: 15s
+      timeout: 5s
+      start_period: ${EASYSHELL_SANDBOX_HEALTH_START:-60s}
+      retries: ${EASYSHELL_SANDBOX_HEALTH_RETRIES:-3}
     ulimits:
       nofile:
         soft: 1024
@@ -149,8 +155,8 @@ services:
       test: ["CMD-SHELL", "curl -sf http://localhost:18080/actuator/health || exit 1"]
       interval: 15s
       timeout: 5s
-      start_period: 180s
-      retries: 5
+      start_period: ${EASYSHELL_SERVER_HEALTH_START:-180s}
+      retries: ${EASYSHELL_SERVER_HEALTH_RETRIES:-5}
     ports:
       # Loopback by default. Remote agents should use the web entry (WEB_PORT/18880).
       # Only publish on all interfaces when an agent must connect directly, and then also

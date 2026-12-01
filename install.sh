@@ -33,6 +33,7 @@ OLD_SECRETS_VOLUME=""
 OLD_REDIS_VOLUME=""
 OLD_SANDBOX_SECRETS_VOLUME=""
 DB_NAME="easyshell"
+HEALTH_TIMEOUT=300
 OS_FAMILY=""
 OS_UBUNTU_CODENAME=""
 INIT_SYSTEM=""
@@ -676,36 +677,86 @@ ensure_env() {
 }
 
 adapt_resources_env() {
-  local env="$ROOT/.env" cpus
+  local env="$ROOT/.env" cpus mem_kb low_mem=0 low_resource=0
   [[ -f "$env" ]] || return 0
   cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
   [[ "$cpus" =~ ^[0-9]+$ ]] && ((cpus >= 1)) || cpus=1
+  mem_kb=$(awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null || true)
+  if [[ "$mem_kb" =~ ^[0-9]+$ ]] && ((mem_kb < 2 * 1024 * 1024)); then low_mem=1; fi
+  if ((low_mem || cpus < 2)); then
+    low_resource=1
+    HEALTH_TIMEOUT=900
+  else
+    HEALTH_TIMEOUT=300
+  fi
   # Never ask Docker for more CPUs than the host has: on a 1-CPU VPS a hard
   # limit of 2.0 makes `compose up` fail before the container can start.
-  python3 - "$env" "$cpus" <<'PY'
+  # On a small VPS also lower the JVM/sandbox footprint and widen the health
+  # window; first boot can take several minutes on one core.
+  python3 - "$env" "$cpus" "$low_mem" "$low_resource" <<'PY'
 from pathlib import Path
 import sys
 path = Path(sys.argv[1])
 limit = float(sys.argv[2])
-defaults = {
+low_mem = sys.argv[3] == "1"
+low_resource = sys.argv[4] == "1"
+
+cpu_defaults = {
     "EASYSHELL_CODE_CPUS": 2.0,
     "EASYSHELL_SERVER_CPUS": 2.0,
     "EASYSHELL_WEB_CPUS": 0.5,
 }
+health = {
+    "EASYSHELL_SERVER_HEALTH_START": "600s",
+    "EASYSHELL_SERVER_HEALTH_RETRIES": "12",
+    "EASYSHELL_SANDBOX_HEALTH_START": "300s",
+    "EASYSHELL_SANDBOX_HEALTH_RETRIES": "10",
+}
+low_mem_keys = {
+    "JAVA_OPTS",
+    "EASHELL_SERVER_MEMORY",
+    "EASHELL_CODE_MEMORY",
+    "EASHELL_CODE_CONCURRENCY",
+    "EASHELL_CODE_QUEUE",
+}
+
+intercept = set(cpu_defaults)
+if low_resource:
+    intercept |= set(health)
+if low_mem:
+    intercept |= low_mem_keys
+
 seen = {}
 out = []
 for line in path.read_text().splitlines():
-    key = line.split("=", 1)[0].strip() if "=" in line else ""
-    if key in defaults:
-        try:
-            seen[key] = float(line.split("=", 1)[1].strip())
-        except ValueError:
-            seen[key] = defaults[key]
+    key = line.split("=", 1)[0].strip() if "=" in line and not line.lstrip().startswith("#") else ""
+    if key in intercept:
+        seen[key] = line.split("=", 1)[1].strip()
     else:
         out.append(line)
-for key, default in defaults.items():
-    value = min(max(seen.get(key, default), 0.01), limit)
+
+for key, default in cpu_defaults.items():
+    try:
+        value = float(seen.get(key, default))
+    except ValueError:
+        value = default
+    value = min(max(value, 0.01), limit)
     out.append(f"{key}={value:g}")
+
+if low_resource:
+    for key, value in health.items():
+        out.append(f"{key}={seen.get(key) or value}")
+
+if low_mem:
+    java = seen.get("JAVA_OPTS", "")
+    if not java or "-Xmx1g" in java:
+        java = "-Xms128m -Xmx512m -XX:+ExitOnOutOfMemoryError"
+    out.append(f"JAVA_OPTS={java}")
+    out.append(f"EASHELL_SERVER_MEMORY={seen.get('EASHELL_SERVER_MEMORY', '1g') if seen.get('EASHELL_SERVER_MEMORY', '2g') != '2g' else '1g'}")
+    out.append(f"EASHELL_CODE_MEMORY={seen.get('EASHELL_CODE_MEMORY', '1g') if seen.get('EASHELL_CODE_MEMORY', '2g') != '2g' else '1g'}")
+    out.append(f"EASHELL_CODE_CONCURRENCY={seen.get('EASHELL_CODE_CONCURRENCY', '1') if seen.get('EASHELL_CODE_CONCURRENCY') not in (None, '', '2') else '1'}")
+    out.append(f"EASHELL_CODE_QUEUE={seen.get('EASHELL_CODE_QUEUE', '4') if seen.get('EASHELL_CODE_QUEUE') not in (None, '', '8') else '4'}")
+
 path.write_text("\n".join(out) + "\n")
 PY
 }
@@ -765,7 +816,7 @@ wait_all() {
   web_port=$(port_only "$web")
   server_port=$(port_only "$server")
   for service in easyshell-mysql easyshell-redis easyshell-code-sandbox easyshell-server easyshell-web; do
-    wait_health "$service" 300 || { compose ps; compose logs --tail=80 "$service" || true; return 1; }
+    wait_health "$service" "${HEALTH_TIMEOUT:-300}" || { compose ps; compose logs --tail=80 "$service" || true; return 1; }
   done
   for _ in $(seq 1 30); do
     curl -fsS -m 3 "http://127.0.0.1:${server_port}/actuator/health" 2>/dev/null | grep -q '"status":"UP"' \
@@ -1188,7 +1239,7 @@ EOF
     --server-image "laolupaojiao/easyshell-server:$PRODUCT_VERSION" \
     --web-image "laolupaojiao/easyshell-web:$PRODUCT_VERSION" \
     --sandbox-image "laolupaojiao/easyshell-code-sandbox:$PRODUCT_VERSION" \
-    --health-timeout 300 --maintenance-confirmed "${extra[@]}" || rc=$?
+    --health-timeout "${HEALTH_TIMEOUT:-300}" --maintenance-confirmed "${extra[@]}" || rc=$?
   if ((rc != 0)); then
     rm -rf "$updater_tmp" "$image_override"
     return "$rc"
