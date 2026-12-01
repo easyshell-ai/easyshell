@@ -101,9 +101,12 @@ Options:
   --build                    Source tree only: use docker-compose.build.yml
   -h, --help                 Show this help
 
-Supported fresh-install baselines: Ubuntu 22.04/24.04, Debian 12, Rocky/Alma 9
-with Docker Engine 24+ and Compose v2.20+. Other distributions require Docker
-pre-installed and are reported as unsupported rather than silently accepted.
+Supported distributions: Ubuntu 20.04-24.04, Debian 11/12 and derivatives
+(Linux Mint, Pop!_OS, Kali, Raspbian); RHEL/Rocky/Alma/CentOS/Oracle 8/9,
+Fedora and Amazon Linux; openSUSE/SLES; Alpine; Arch/Manjaro.
+x86_64/aarch64 with Docker Engine 24+ and Compose v2.20+. The installer can
+install Docker on supported package managers; other distributions work when
+Docker is already installed.
 EOF
 }
 
@@ -560,15 +563,18 @@ fresh_install() {
 }
 
 print_ready() {
-  local web server
+  local web server web_host web_port
   web=$(env_get WEB_PORT); web=${web:-18880}
   server=$(env_get SERVER_PORT); server=${server:-18080}
+  web_host=${web%:*}; web_port=${web##*:}
+  if [[ "$web" != *:* ]]; then web_host=localhost; web_port=$web; fi
+  [[ "$web_host" == 0.0.0.0 || "$web_host" == "::" || -z "$web_host" ]] && web_host=localhost
   cat <<TXT
 
 EasyShell is up.
 
-  URL:            http://localhost:${web}
-  First install:  open /setup and create your first login account.
+  URL:            http://${web_host}:${web_port}
+  First run:      open /setup only when no login account exists yet.
   Setup token:    read /secrets/setup_token inside easyshell-server.
   Health:         http://127.0.0.1:${server}/actuator/health
   Stop:           ./install.sh uninstall
