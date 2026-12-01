@@ -418,14 +418,16 @@ jobs:
           cp install.sh docker-compose.yml docker-compose.build.yml docker-compose.trial.yml .env.example "$stage/"
           cp scripts/*.sh "$stage/scripts/"
           printf '%s\n' "${GITHUB_REF_NAME#v}" > "$stage/VERSION"
+          cp install.sh "$RUNNER_TEMP/install.sh"
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/easyshell-deploy.tar.gz" easyshell
-          (cd "$RUNNER_TEMP" && sha256sum easyshell-deploy.tar.gz > SHA256SUMS)
+          (cd "$RUNNER_TEMP" && sha256sum easyshell-deploy.tar.gz install.sh > SHA256SUMS)
       - name: Upload deployment bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: easyshell-deploy-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/easyshell-deploy.tar.gz
+            ${{ runner.temp }}/install.sh
             ${{ runner.temp }}/SHA256SUMS
           retention-days: 90
           if-no-files-found: error
@@ -439,4 +441,4 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --title "EasyShell $GITHUB_REF_NAME" \
               --notes "EasyShell $GITHUB_REF_NAME. See SECURITY.md for the Lite trust model, operator-managed TLS and known deployment limits."
           gh release upload "$GITHUB_REF_NAME" \
-            "$RUNNER_TEMP/easyshell-deploy.tar.gz" "$RUNNER_TEMP/SHA256SUMS" --clobber
+            "$RUNNER_TEMP/easyshell-deploy.tar.gz" "$RUNNER_TEMP/install.sh" "$RUNNER_TEMP/SHA256SUMS" --clobber

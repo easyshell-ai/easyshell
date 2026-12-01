@@ -4,9 +4,37 @@ on:
   push:
     branches:
       - main
+    paths:
+      - "easyshell-server/**"
+      - "easyshell-agent/**"
+      - "easyshell-web/**"
+      - "easyshell-mcp/**"
+      - "easyshell-skill/**"
+      - "**/*.gradle"
+      - "**/*.gradle.kts"
+      - "gradle/**"
+      - "easyshell-agent/go.mod"
+      - "easyshell-agent/go.sum"
+      - "easyshell-web/package.json"
+      - "easyshell-web/package-lock.json"
+      - ".github/workflows/codeql.yml"
   pull_request:
     branches:
       - main
+    paths:
+      - "easyshell-server/**"
+      - "easyshell-agent/**"
+      - "easyshell-web/**"
+      - "easyshell-mcp/**"
+      - "easyshell-skill/**"
+      - "**/*.gradle"
+      - "**/*.gradle.kts"
+      - "gradle/**"
+      - "easyshell-agent/go.mod"
+      - "easyshell-agent/go.sum"
+      - "easyshell-web/package.json"
+      - "easyshell-web/package-lock.json"
+      - ".github/workflows/codeql.yml"
   schedule:
     - cron: "24 3 * * 1"
 

@@ -62,7 +62,7 @@ There is no default account. Follow the [setup instructions](https://docs.easysh
 
 > Show the latest disk usage for the selected host. Flag filesystems above 85%. Do not make any changes.
 
-**Requirements:** Ubuntu 20.04–24.04, Debian 11/12 and derivatives (Linux Mint, Pop!_OS, Kali, Raspbian); RHEL/Rocky/Alma/CentOS/Oracle 8/9, Fedora, Amazon Linux; openSUSE/SLES; Alpine; Arch/Manjaro; x86_64 or aarch64; 2 GB RAM; 5 GB free disk. The installer can install Docker Engine 24+ and Compose v2.20+ on supported package managers; other distributions need Docker pre-installed.
+**Requirements:** Ubuntu 22.04–26.04, Debian 12/13 and derivatives (Linux Mint, Pop!_OS, Kali, Raspbian); RHEL/Rocky/Alma/Oracle 8/9/10, CentOS Stream 9/10, Fedora, Amazon Linux 2/2023; openSUSE Leap 15.6/16, SLES 15/16; Alpine 3.20+; Arch/Manjaro; x86_64 or aarch64; 2 GB RAM; 5 GB free disk. The installer can install Docker Engine 24+ (current 28/29 recommended) and Compose v2.20+ on supported package managers; other distributions need Docker pre-installed. CentOS 7/8 and other end-of-life releases are best-effort because their upstream mirrors may be unavailable.
 
 ---
 

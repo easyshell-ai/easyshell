@@ -12,13 +12,13 @@ parse_args "$@"
 for image in "$server_image" "$web_image" "$sandbox_image"; do
   fixed_image "$image" || die 'explicit server/web/Sandbox semantic version tags or sha256 digests required (no latest)'
 done
-export EASHELL_SERVER_IMAGE="$server_image" EASHELL_WEB_IMAGE="$web_image" EASHELL_CODE_SANDBOX_IMAGE="$sandbox_image"
+export EASYSHELL_SERVER_IMAGE="$server_image" EASYSHELL_WEB_IMAGE="$web_image" EASYSHELL_CODE_SANDBOX_IMAGE="$sandbox_image"
 preflight
 # Ensure Compose actually uses the requested image overrides, including the one-shot initializer.
 dc config --format json 2>/dev/null | python3 -c '
 import json,os,sys
 s=json.load(sys.stdin)["services"]
-for service,env in (("easyshell-server","EASHELL_SERVER_IMAGE"),("easyshell-secrets","EASHELL_SERVER_IMAGE"),("easyshell-web","EASHELL_WEB_IMAGE"),("easyshell-code-sandbox","EASHELL_CODE_SANDBOX_IMAGE")):
+for service,env in (("easyshell-server","EASYSHELL_SERVER_IMAGE"),("easyshell-secrets","EASYSHELL_SERVER_IMAGE"),("easyshell-web","EASYSHELL_WEB_IMAGE"),("easyshell-code-sandbox","EASYSHELL_CODE_SANDBOX_IMAGE")):
  assert s[service]["image"]==os.environ[env]
 ' 2>/dev/null || die 'Compose does not honor all required target images'
 if ((dry_run)); then

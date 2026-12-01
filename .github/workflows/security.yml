@@ -3,8 +3,30 @@ name: security
 on:
   push:
     branches: [main]
+    paths:
+      - "easyshell-server/**"
+      - "easyshell-agent/**"
+      - "easyshell-web/**"
+      - "easyshell-code-worker/**"
+      - "easyshell-mcp/**"
+      - "easyshell-skill/**"
+      - "scripts/*.py"
+      - "docker-compose*.yml"
+      - ".trivyignore"
+      - ".github/workflows/**"
   pull_request:
     branches: [main]
+    paths:
+      - "easyshell-server/**"
+      - "easyshell-agent/**"
+      - "easyshell-web/**"
+      - "easyshell-code-worker/**"
+      - "easyshell-mcp/**"
+      - "easyshell-skill/**"
+      - "scripts/*.py"
+      - "docker-compose*.yml"
+      - ".trivyignore"
+      - ".github/workflows/**"
   schedule:
     - cron: "17 4 * * 1"
   workflow_dispatch:

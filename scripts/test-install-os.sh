@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# Installer OS/detection and fallback-path checks. No network or real package
+# manager is used by the default run. Set EASHELL_TEST_OS_MATRIX=1 to also run
+# --print-os inside real distribution containers (requires Docker and network).
+set -Eeuo pipefail
+umask 077
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+real_path=$PATH
+work=$(mktemp -d "${TMPDIR:-/tmp}/easyshell-installer-test.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+bash -n "$root/install.sh"
+if command -v shellcheck >/dev/null 2>&1; then
+  shellcheck -S warning "$root/install.sh"
+fi
+printf 'PASS syntax and shellcheck\n'
+
+# shellcheck disable=SC1091
+EASHELL_INSTALLER_NO_MAIN=1 source "$root/install.sh"
+
+test_plan() {
+  local family=$1 id=$2 codename=$3 ubuntu_codename=$4 expected=$5 actual
+  OS_FAMILY=$family
+  OS_ID=$id
+  OS_CODENAME=$codename
+  OS_UBUNTU_CODENAME=$ubuntu_codename
+  actual=$(docker_install_plan)
+  [[ "$actual" == *"$expected"* ]] || fail "plan for $id: expected '$expected' in '$actual'"
+}
+
+test_plan debian ubuntu noble noble 'ubuntu/noble'
+test_plan debian debian bookworm '' 'debian/bookworm'
+test_plan debian linuxmint vera '' 'get.docker.com'
+test_plan rhel rocky 9 '' 'centos'
+test_plan rhel fedora 43 '' 'fedora'
+test_plan rhel amzn 2023 '' 'distro docker'
+test_plan suse opensuse-leap 15.6 '' 'zypper'
+test_plan alpine alpine 3.22 '' 'apk'
+test_plan arch arch rolling '' 'pacman'
+test_plan generic unknown '' '' 'unsupported'
+[[ $(port_only 127.0.0.1:18880) == 18880 ]] || fail 'port_only: host:port'
+[[ $(port_only 18080) == 18080 ]] || fail 'port_only: plain port'
+printf 'PASS Docker install plan matrix\n'
+
+# Exercise the Debian and RHEL command paths with mocked package managers.
+mkdir -p "$work/bin" "$work/state"
+cat > "$work/bin/apt-get" <<'MOCK'
+#!/usr/bin/env bash
+printf 'apt-get %s\n' "$*" >> "$MOCK_LOG"
+if [[ -n "${MOCK_FAIL:-}" && "$*" == *"$MOCK_FAIL"* ]]; then exit 100; fi
+if [[ "$*" == *docker* ]]; then
+  touch "$MOCK_STATE/docker"
+  cp "$MOCK_BIN/docker-mock" "$MOCK_BIN/docker"
+  chmod +x "$MOCK_BIN/docker"
+fi
+exit 0
+MOCK
+cat > "$work/bin/dnf" <<'MOCK'
+#!/usr/bin/env bash
+printf 'dnf %s\n' "$*" >> "$MOCK_LOG"
+if [[ -n "${MOCK_FAIL:-}" && "$*" == *"$MOCK_FAIL"* ]]; then exit 100; fi
+if [[ "$*" == *docker* ]]; then
+  touch "$MOCK_STATE/docker"
+  cp "$MOCK_BIN/docker-mock" "$MOCK_BIN/docker"
+  chmod +x "$MOCK_BIN/docker"
+fi
+exit 0
+MOCK
+cat > "$work/bin/yum" <<'MOCK'
+#!/usr/bin/env bash
+printf 'yum %s\n' "$*" >> "$MOCK_LOG"
+if [[ -n "${MOCK_FAIL:-}" && "$*" == *"$MOCK_FAIL"* ]]; then exit 100; fi
+if [[ "$*" == *docker* ]]; then
+  touch "$MOCK_STATE/docker"
+  cp "$MOCK_BIN/docker-mock" "$MOCK_BIN/docker"
+  chmod +x "$MOCK_BIN/docker"
+fi
+exit 0
+MOCK
+cat > "$work/bin/dpkg" <<'MOCK'
+#!/usr/bin/env bash
+printf 'amd64\n'
+MOCK
+cat > "$work/bin/install" <<'MOCK'
+#!/usr/bin/env bash
+printf 'install %s\n' "$*" >> "$MOCK_LOG"
+exit 0
+MOCK
+cat > "$work/bin/tee" <<'MOCK'
+#!/usr/bin/env bash
+cat >/dev/null
+exit 0
+MOCK
+cat > "$work/bin/curl" <<'MOCK'
+#!/usr/bin/env bash
+printf 'curl %s\n' "$*" >> "$MOCK_LOG"
+out=
+previous=
+for arg in "$@"; do
+  [[ "$previous" == -o ]] && out=$arg
+  previous=$arg
+done
+case "$*" in
+  *download.docker.com*\/gpg*)
+    [[ -n "$out" ]] && printf 'mock-gpg\n' > "$out"
+    exit 0 ;;
+  *docker-ce.repo*)
+    [[ -n "$out" ]] && printf '[docker-ce]\nname=mock\nbaseurl=https://example.invalid\n' > "$out"
+    exit 0 ;;
+  *get.docker.com*)
+    exit 22 ;;
+esac
+exit 0
+MOCK
+cat > "$work/bin/docker-mock" <<'MOCK'
+#!/usr/bin/env bash
+if [[ "$1" == compose && "$2" == version ]]; then
+  [[ -f "$MOCK_STATE/docker" ]] && exit 0
+  exit 1
+fi
+if [[ "$1" == info ]]; then exit 0; fi
+if [[ "$1" == version ]]; then printf '29.0.0\n'; exit 0; fi
+exit 0
+MOCK
+chmod +x "$work/bin/"*
+for cmd in bash sh env cat grep sed awk cut tr head tail cp mv rm mkdir chmod touch sleep mktemp sha256sum; do
+  source_path=$(command -v "$cmd" || true)
+  [[ -n "$source_path" ]] && ln -sf "$source_path" "$work/bin/$cmd"
+done
+export PATH="$work/bin" MOCK_LOG="$work/log" MOCK_STATE="$work/state" MOCK_BIN="$work/bin"
+
+reset_mock() {
+  : > "$MOCK_LOG"
+  rm -f "$MOCK_STATE/docker" "$work/bin/docker"
+  export MOCK_FAIL=
+  OS_FAMILY=debian
+  OS_ID=ubuntu
+  OS_CODENAME=noble
+  OS_UBUNTU_CODENAME=noble
+  ARCH=x86_64
+  INIT_SYSTEM=none
+  INSTALL_DOCKER=1
+  DRY_RUN=0
+  SUDO=
+}
+
+reset_mock
+if ! ( install_docker >/dev/null 2>&1 ); then fail "Debian primary install path"; fi
+grep -q 'download.docker.com/linux/ubuntu/gpg' "$MOCK_LOG" || fail 'Debian Docker repo was not attempted'
+grep -q 'docker-ce' "$MOCK_LOG" || fail 'Debian Docker CE install was not attempted'
+printf 'PASS Debian Docker CE path\n'
+
+reset_mock
+MOCK_FAIL=docker-ce
+if ! ( install_docker >/dev/null 2>&1 ); then fail "Debian fallback path"; fi
+grep -q 'docker.io' "$MOCK_LOG" || fail 'Debian distro fallback was not attempted'
+printf 'PASS Debian fallback path\n'
+
+reset_mock
+OS_FAMILY=rhel
+OS_ID=rocky
+OS_CODENAME=
+OS_UBUNTU_CODENAME=
+export MOCK_FAIL=
+if ! ( install_docker >/dev/null 2>&1 ); then fail "RHEL primary install path"; fi
+grep -q 'docker-ce.repo' "$MOCK_LOG" || fail 'RHEL repository file was not fetched'
+grep -q 'dnf install -y docker-ce' "$MOCK_LOG" || fail 'RHEL Docker CE install was not attempted'
+printf 'PASS RHEL Docker CE path\n'
+
+reset_mock
+OS_FAMILY=rhel
+OS_ID=amzn
+OS_CODENAME=
+OS_UBUNTU_CODENAME=
+if ! ( install_docker >/dev/null 2>&1 ); then fail "Amazon Linux path"; fi
+grep -q 'dnf install -y docker' "$MOCK_LOG" || fail 'Amazon Linux distro package was not attempted'
+printf 'PASS Amazon Linux package path\n'
+
+if [[ "${EASHELL_TEST_OS_MATRIX:-0}" == 1 ]]; then
+  PATH="$real_path"
+  command -v docker >/dev/null 2>&1 || fail 'Docker is required for EASHELL_TEST_OS_MATRIX=1'
+  for spec in \
+    'ubuntu:22.04|debian' 'ubuntu:24.04|debian' 'debian:12|debian' 'debian:13|debian' \
+    'centos:7|rhel' 'quay.io/centos/centos:stream9|rhel' 'quay.io/centos/centos:stream10|rhel' \
+    'rockylinux:9|rhel' 'rockylinux:10|rhel' 'almalinux:9|rhel' 'almalinux:10|rhel' \
+    'oraclelinux:9|rhel' 'oraclelinux:10|rhel' \
+    'fedora:latest|rhel' 'amazonlinux:2|rhel' 'amazonlinux:2023|rhel' \
+    'opensuse/leap:15.6|suse' 'opensuse/leap:16.0|suse' 'archlinux:latest|arch'; do
+    image=${spec%%|*}
+    expected=${spec#*|}
+    docker pull -q "$image" >/dev/null 2>&1 || fail "could not pull $image"
+    out=$(docker run --rm --network none -v "$root/install.sh:/install.sh:ro" --entrypoint bash "$image" /install.sh --print-os 2>/dev/null) \
+      || fail "could not inspect $image"
+    grep -qx "os_family=$expected" <<<"$out" || fail "$image: expected os_family=$expected"
+  done
+  docker pull -q alpine:3.22 >/dev/null 2>&1 || fail 'could not pull alpine:3.22'
+  out=$(docker run --rm -v "$root/install.sh:/install.sh:ro" --entrypoint sh alpine:3.22 \
+    -c 'apk add --no-cache bash >/dev/null 2>&1 && bash /install.sh --print-os' 2>/dev/null) \
+    || fail 'could not inspect alpine:3.22'
+  grep -qx 'os_family=alpine' <<<"$out" || fail 'alpine: expected os_family=alpine'
+  printf 'PASS real distribution detection matrix\n'
+fi
+
+printf 'ALL INSTALLER TESTS PASSED\n'
