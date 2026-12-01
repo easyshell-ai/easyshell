@@ -5,13 +5,17 @@ set -Eeuo pipefail
 umask 077
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
-dc() { docker compose --project-name "$project" --project-directory "$compose_dir" -f "$compose_file" "$@"; }
+dc() {
+  local args=() file
+  for file in "${compose_files[@]}"; do args+=(-f "$file"); done
+  docker compose --project-name "$project" --project-directory "$compose_dir" "${args[@]}" "$@"
+}
 quiet() { "$@" >/dev/null 2>&1; }
 usage() {
   cat <<'EOF'
-Usage: bash scripts/upgrade.sh --project NAME --compose-file PATH --backup-dir NEW_PATH
+Usage: bash scripts/upgrade.sh --project NAME --compose-file PATH [--compose-file PATH...] --backup-dir NEW_PATH
        --server-image REPO:VERSION --web-image REPO:VERSION --sandbox-image REPO:VERSION
-       [--dry-run] [--maintenance-confirmed] [--health-timeout SECONDS]
+       [--app-only] [--dry-run] [--maintenance-confirmed] [--health-timeout SECONDS]
 Backup only: bash scripts/backup.sh --project NAME --compose-file PATH --backup-dir NEW_PATH
        [--dry-run] [--maintenance-confirmed]
 Image digests (REPO@sha256:...) are also accepted. No latest or implicit tags.
@@ -20,17 +24,19 @@ Image digests (REPO@sha256:...) are also accepted. No latest or implicit tags.
 EOF
 }
 parse_args() {
-  project= compose_file= backup_dir= dry_run=0 maintenance=0 timeout=240
+  project= backup_dir= dry_run=0 maintenance=0 timeout=240 app_only=0
+  compose_files=()
   server_image= web_image= sandbox_image=
   while (($#)); do
     case "$1" in
       --dry-run) dry_run=1; shift ;;
+      --app-only) app_only=1; shift ;;
       --maintenance-confirmed) maintenance=1; shift ;;
       --help|-h) usage; exit 0 ;;
       --project|--compose-file|--backup-dir|--server-image|--web-image|--sandbox-image|--health-timeout)
         (($# >= 2)) || die "missing value for $1"
         case "$1" in
-          --project) project=$2 ;; --compose-file) compose_file=$2 ;;
+          --project) project=$2 ;; --compose-file) compose_files+=("$2") ;;
           --backup-dir) backup_dir=$2 ;; --server-image) server_image=$2 ;;
           --web-image) web_image=$2 ;; --sandbox-image) sandbox_image=$2 ;;
           --health-timeout) timeout=$2 ;;
@@ -40,11 +46,15 @@ parse_args() {
     esac
   done
   [[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die 'explicit original Compose project required'
-  [[ -f "$compose_file" && -n "$backup_dir" ]] || die 'compose file and new backup directory required'
+  [[ ${#compose_files[@]} -gt 0 && -n "$backup_dir" ]] || die 'compose file and new backup directory required'
   [[ ! -e "$backup_dir" ]] || die 'backup directory must not already exist'
   [[ "$timeout" =~ ^[1-9][0-9]*$ && ${#timeout} -le 5 ]] || die 'invalid health timeout'
-  compose_dir=$(cd "$(dirname "$compose_file")" && pwd)
-  compose_file="$compose_dir/$(basename "$compose_file")"
+  compose_dir=$(cd "$(dirname "${compose_files[0]}")" && pwd)
+  local i
+  for i in "${!compose_files[@]}"; do
+    [[ -f "${compose_files[$i]}" ]] || die "compose file not found: ${compose_files[$i]}"
+    compose_files[$i]="$compose_dir/$(basename "${compose_files[$i]}")"
+  done
   for tool in docker python3 sha256sum tar; do command -v "$tool" >/dev/null || die "missing tool: $tool"; done
 }
 fixed_image() {
@@ -65,8 +75,21 @@ preflight() {
   quiet docker info || die 'Docker daemon unavailable'
   quiet docker compose version || die 'Docker Compose v2 required'
   # Parse in memory; never print/store resolved config (it can contain credentials).
-  local config
-  config=$(dc config --format json 2>/dev/null | python3 -c '
+  local config config_script
+  if ((app_only)); then
+    config_script='
+import json,sys
+c=json.load(sys.stdin); s=c["services"]
+db=s["easyshell-mysql"].get("environment",{}).get("MYSQL_DATABASE","easyshell")
+server=s["easyshell-server"].get("environment",{})
+assert server.get("MYSQL_HOST")=="easyshell-mysql", "external DB unsupported"
+assert server.get("MYSQL_DATABASE","easyshell")==db, "database mismatch"
+print(db)
+for key in ("mysql84_data","easyshell_secrets","redis_data","sandbox_secrets","sandbox_state","chat_attachments"):
+ print(c.get("volumes",{}).get(key,{}).get("name", "-"))
+'
+  else
+    config_script='
 import json,sys
 c=json.load(sys.stdin); s=c["services"]
 db=s["easyshell-mysql"].get("environment",{}).get("MYSQL_DATABASE","easyshell")
@@ -83,7 +106,9 @@ for service,target,key in (("easyshell-mysql","/var/lib/mysql","mysql84_data"),(
 print(db)
 for key in ("mysql84_data","easyshell_secrets","redis_data","sandbox_secrets","sandbox_state","chat_attachments"):
  print(c.get("volumes",{}).get(key,{}).get("name", "-"))
-' 2>/dev/null) || die 'cannot resolve supported Compose configuration'
+'
+  fi
+  config=$(dc config --format json 2>/dev/null | python3 -c "$config_script" 2>/dev/null) || die 'cannot resolve supported Compose configuration' 
   mapfile -t fields <<< "$config"
   db=${fields[0]}
   [[ "$db" =~ ^[A-Za-z0-9_]+$ ]] || die 'unsupported database name'
@@ -137,12 +162,14 @@ for key in ("mysql84_data","easyshell_secrets","redis_data","sandbox_secrets","s
   quiet docker exec "$mysql" sh -ec 'command -v mysql; command -v mysqldump; command -v tar; test -s /secrets/db_password; test -s /secrets/encryption_key; test -s /secrets/jwt_secret; test -d /var/lib/mysql/mysql' || die 'missing database tools, initialized data or original secrets'
   mysql_version=$(docker exec "$mysql" sh -ec 'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysql -uroot -Nse "SELECT VERSION()"' 2>/dev/null) || die 'MySQL authentication/version probe failed'
   [[ "$mysql_version" =~ ^8\.(0|4)\.[0-9]+ ]] || die 'only MySQL 8.0.x/8.4.x is supported; separate database-engine upgrades'
-  local count
-  count=$(docker exec "$mysql" sh -ec 'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysql -uroot --database "$1" -Nse "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type=0x42415345205441424c45"' sh "$db" 2>/dev/null) || die 'database census failed'
-  [[ "$count" =~ ^[0-9]+$ ]] && ((count >= 22)) || die 'database is empty/incomplete; refusing upgrade'
-  local intermediate
-  intermediate=$(docker exec "$mysql" sh -ec 'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysql -uroot --database "$1" -Nse "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND (table_name IN (0x686f73745f61636c5f7374617465,0x686f73745f61636c5f6772616e74,0x776f726b666c6f775f72756e5f76335f6269727468) OR table_name LIKE 0x61695f7465616d5f25)"' sh "$db" 2>/dev/null) || die 'development schema admission probe failed'
-  [[ "$intermediate" == 0 ]] || die 'unreleased development schema rejected; do not Flyway repair or install intermediate versions; use a separately reviewed data conversion'
+  if (( ! app_only )); then
+    local count
+    count=$(docker exec "$mysql" sh -ec 'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysql -uroot --database "$1" -Nse "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type=0x42415345205441424c45"' sh "$db" 2>/dev/null) || die 'database census failed'
+    [[ "$count" =~ ^[0-9]+$ ]] && ((count >= 22)) || die 'database is empty/incomplete; refusing upgrade'
+    local intermediate
+    intermediate=$(docker exec "$mysql" sh -ec 'export MYSQL_PWD="$(cat /secrets/db_password)"; exec mysql -uroot --database "$1" -Nse "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND (table_name IN (0x686f73745f61636c5f7374617465,0x686f73745f61636c5f6772616e74,0x776f726b666c6f775f72756e5f76335f6269727468) OR table_name LIKE 0x61695f7465616d5f25)"' sh "$db" 2>/dev/null) || die 'development schema admission probe failed'
+    [[ "$intermediate" == 0 ]] || die 'unreleased development schema rejected; do not Flyway repair or install intermediate versions; use a separately reviewed data conversion'
+  fi
   printf 'Preflight passed: project=%s MySQL=%s; schema admission remains the application baseline guard.\n' "$project" "$mysql_version"
 }
 stop_writers() {

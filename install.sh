@@ -330,6 +330,26 @@ project_name() {
   printf '%s' "$p"
 }
 
+project_from_labels() {
+  local p
+  p=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' easyshell-server 2>/dev/null || true)
+  if [[ -n "$p" && "$p" != "<no value>" ]]; then printf '%s' "$p"; return 0; fi
+  return 1
+}
+
+active_compose_files() {
+  local raw file
+  raw=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' easyshell-server 2>/dev/null || true)
+  if [[ -n "$raw" && "$raw" != "<no value>" ]]; then
+    IFS=',' read -ra files <<< "$raw"
+    for file in "${files[@]}"; do
+      [[ -n "$file" ]] && printf '%s\n' "$file"
+    done
+    return 0
+  fi
+  printf '%s\n' "$ROOT/docker-compose.yml"
+}
+
 compose() {
   docker compose --project-name "$(project_name)" --project-directory "$ROOT" "${COMPOSE_FILES[@]}" "$@"
 }
@@ -812,22 +832,57 @@ PY
   print_ready
 }
 
+download_bundle_to() {
+  local dir="$1" base asset_status
+  base="${EASHELL_RELEASE_URL:-https://github.com/easyshell-ai/easyshell/releases/download/v$PRODUCT_VERSION}"
+  mkdir -p "$dir/out"
+  asset_status=$(curl -sIL --max-time 20 -o /dev/null -w '%{http_code}' "$base/easyshell-deploy.tar.gz" || true)
+  [[ "$asset_status" == "200" ]] \
+    || die "EasyShell $PRODUCT_VERSION 的发布资产尚不可用（HTTP $asset_status），请稍后重试。" \
+         "Release assets for EasyShell $PRODUCT_VERSION are not available yet (HTTP $asset_status); please try again shortly."
+  curl -fsSL "$base/easyshell-deploy.tar.gz" -o "$dir/easyshell-deploy.tar.gz" \
+    || die "部署包下载失败：$base" "Deployment bundle download failed: $base"
+  curl -fsSL "$base/SHA256SUMS" -o "$dir/SHA256SUMS" \
+    || die "SHA256SUMS 下载失败。" "SHA256SUMS download failed."
+  (cd "$dir" && grep ' easyshell-deploy.tar.gz$' SHA256SUMS | sha256sum -c -) \
+    || die "部署包校验失败。" "Deployment bundle checksum failed."
+  tar -xzf "$dir/easyshell-deploy.tar.gz" -C "$dir/out" --strip-components=1
+  [[ -f "$dir/out/scripts/upgrade.sh" ]] || die "部署包缺少升级脚本。" "Deployment bundle is missing the upgrade script."
+}
+
 # Normal update for 1.2+/2.x: back up, pull fixed images, preserve MySQL/Redis
 # containers and volumes, then restart application services. No schema reset.
 update_guarded() {
-  local old="$1" stamp backup_dir
+  local old="$1" app_only="${2:-0}" stamp backup_dir file
+  local -a compose_args=()
   ((MAINTENANCE)) || die "更新需要 --maintenance-confirmed。" "Update requires --maintenance-confirmed."
   [[ -x "$ROOT/scripts/upgrade.sh" ]] || die "缺少 scripts/upgrade.sh。" "scripts/upgrade.sh is missing."
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   backup_dir="$ROOT/backups/easyshell-upgrade-$stamp"
   say "==> 使用守卫升级路径：$old → $PRODUCT_VERSION" "==> using guarded upgrade path: $old → $PRODUCT_VERSION"
-  bash "$ROOT/scripts/upgrade.sh" \
-    --project "$(project_name)" --compose-file "$ROOT/docker-compose.yml" \
+  PROJECT="$(project_from_labels || true)"
+  while IFS= read -r file; do
+    [[ -n "$file" ]] && compose_args+=(--compose-file "$file")
+  done < <(active_compose_files)
+  local extra=() updater_tmp rc=0
+  ((app_only)) && extra+=(--app-only)
+  updater_tmp=$(mktemp -d "${TMPDIR:-/tmp}/easyshell-updater.XXXXXX")
+  if ! download_bundle_to "$updater_tmp"; then
+    rm -rf "$updater_tmp"
+    return 1
+  fi
+  if ! bash "$updater_tmp/out/scripts/upgrade.sh" "${compose_args[@]}" \
+    --project "$(project_name)" \
     --backup-dir "$backup_dir" \
     --server-image "laolupaojiao/easyshell-server:$PRODUCT_VERSION" \
     --web-image "laolupaojiao/easyshell-web:$PRODUCT_VERSION" \
     --sandbox-image "laolupaojiao/easyshell-code-sandbox:$PRODUCT_VERSION" \
-    --health-timeout 300 --maintenance-confirmed
+    --health-timeout 300 --maintenance-confirmed "${extra[@]}"; then
+    rc=$?
+    rm -rf "$updater_tmp"
+    return "$rc"
+  fi
+  rm -rf "$updater_tmp"
   pin_env_version
   record_instance
   print_ready
@@ -853,7 +908,8 @@ update_install() {
   fi
   case "$old" in
     1.1.2*) update_112 "$old" ;;
-    1.2.*|2.*) update_guarded "$old" ;;
+    1.2.*) update_guarded "$old" 0 ;;
+    2.*) update_guarded "$old" 1 ;;
     *) die "不支持从 $old 自动升级。如果实际版本是 2.x，请设置 EASHELL_OLD_VERSION=2.0.2 后重试。" \
          "Automatic upgrade from $old is unsupported. If the installed version is 2.x, set EASHELL_OLD_VERSION=2.0.2 and retry." ;;
   esac

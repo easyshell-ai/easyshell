@@ -122,6 +122,13 @@ for CASE in config-fail profile-mismatch missing-volume wrong-project wrong-moun
   ! grep -Eq ' stop | up |^run ' "$MOCK_LOG"
   printf 'PASS pre-maintenance refusal: %s\n' "$CASE"
 done
+CASE=profile-mismatch
+reset
+run --app-only --dry-run
+assert_no_mutation
+grep -q 'DRY RUN' "$work/output"
+printf 'PASS app-only preflight bypasses legacy migration profile checks\n'
+
 CASE=ok
 reset
 if run; then exit 1; fi
