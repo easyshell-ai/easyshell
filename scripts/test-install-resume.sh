@@ -48,6 +48,8 @@ record_instance() { :; }
 ROOT="$work/root"
 COMPOSE_FILES=(-f "$ROOT/docker-compose.yml")
 HEALTH_TIMEOUT=1
+# Keep the test independent of the developer machine's free disk space.
+df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/fake 10000000 0 9000000 0%% /\n'; }
 
 ( fresh_install ) > "$work/output" 2>&1 || { cat "$work/output"; exit 1; }
 grep -q 'interrupted installation detected' "$work/output" || { cat "$work/output"; exit 1; }

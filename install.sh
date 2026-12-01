@@ -936,24 +936,21 @@ start_fresh_stack() {
   say "==> 启动 Server" "==> starting the Server"
   compose up -d --no-deps easyshell-server || die "Server 启动失败。" "Server start failed."
   wait_health easyshell-server "$(wait_remaining "$deadline")" || die "Server 未在等待上限内健康；请检查 easyshell logs。" "Server did not become healthy within the wait limit; check easyshell logs."
+  # Start the Sandbox after the Server is idle. Its startup policy probes run
+  # short-lived JVMs; on one CPU they are much less likely to time out now.
+  say "==> 启动 Sandbox（核心代码执行组件）" "==> starting the Sandbox (core code-execution component)"
+  compose up -d --no-deps easyshell-code-sandbox || die "Sandbox 启动失败。" "Sandbox start failed."
+  wait_health easyshell-code-sandbox "$(wait_remaining "$deadline")" || {
+    compose logs --no-color --tail=120 easyshell-code-sandbox || true
+    die "Sandbox 未在等待上限内健康；安装未完成。" "Sandbox did not become healthy within the wait limit; installation is incomplete."
+  }
   say "==> 启动 Web" "==> starting the Web"
   compose up -d --no-deps easyshell-web || die "Web 启动失败。" "Web start failed."
   wait_health easyshell-web "$(wait_remaining "$deadline")" || die "Web 未在等待上限内健康。" "Web did not become healthy within the wait limit."
-  # Start the Sandbox after the Server is idle. Its startup policy probes run
-  # short-lived JVMs; on one CPU they are much less likely to time out now.
-  say "==> 启动 Sandbox" "==> starting the Sandbox"
-  compose up -d --no-deps easyshell-code-sandbox || die "Sandbox 启动失败。" "Sandbox start failed."
-  local sandbox_id sandbox_state
-  sandbox_id=$(compose ps -q easyshell-code-sandbox 2>/dev/null || true)
-  sandbox_state=$(container_health "$sandbox_id" 2>/dev/null || true)
-  if [[ "$sandbox_state" != "healthy" ]]; then
-    say "提示：Sandbox 仍在初始化（$sandbox_state），不影响 Server/Web 启动；稍后用 easyshell status 查看。" \
-        "Note: the Sandbox is still initializing ($sandbox_state); Server/Web are up. Check easyshell status later."
-  fi
 }
 
 start_existing_stack() {
-  local deadline sandbox_id sandbox_state
+  local deadline
   [[ "$INSTALL_WAIT" =~ ^[0-9]+$ ]] && ((INSTALL_WAIT >= 60)) || INSTALL_WAIT=900
   deadline=$((SECONDS + INSTALL_WAIT))
   active_compose up -d --no-deps --force-recreate --remove-orphans easyshell-secrets || die "secrets 启动失败。" "secrets start failed."
@@ -965,15 +962,13 @@ start_existing_stack() {
   wait_exited_ok easyshell-db-user 180 || { active_compose logs --no-color --tail=80 easyshell-db-user || true; die "数据库账号初始化失败。" "Database account initialization failed."; }
   active_compose up -d --no-deps easyshell-server || die "Server 启动失败。" "Server start failed."
   wait_health easyshell-server "$(wait_remaining "$deadline")" || { active_compose logs --no-color --tail=100 easyshell-server || true; die "Server 未在等待上限内健康。" "Server did not become healthy within the wait limit."; }
+  active_compose up -d --no-deps easyshell-code-sandbox || die "Sandbox 启动失败。" "Sandbox start failed."
+  wait_health easyshell-code-sandbox "$(wait_remaining "$deadline")" || {
+    active_compose logs --no-color --tail=120 easyshell-code-sandbox || true
+    die "Sandbox 未在等待上限内健康；核心代码执行功能不可用。" "Sandbox did not become healthy within the wait limit; core code execution is unavailable."
+  }
   active_compose up -d --no-deps easyshell-web || die "Web 启动失败。" "Web start failed."
   wait_health easyshell-web "$(wait_remaining "$deadline")" || die "Web 未在等待上限内健康。" "Web did not become healthy within the wait limit."
-  active_compose up -d --no-deps easyshell-code-sandbox || die "Sandbox 启动失败。" "Sandbox start failed."
-  sandbox_id=$(compose ps -q easyshell-code-sandbox 2>/dev/null || true)
-  sandbox_state=$(container_health "$sandbox_id" 2>/dev/null || true)
-  if [[ "$sandbox_state" != "healthy" ]]; then
-    say "提示：Sandbox 仍在初始化（$sandbox_state），不影响 Server/Web；稍后用 easyshell status 查看。" \
-        "Note: the Sandbox is still initializing ($sandbox_state); Server/Web are up. Check easyshell status later."
-  fi
 }
 
 cleanup_failed_install() {
