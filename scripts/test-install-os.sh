@@ -17,6 +17,9 @@ if command -v shellcheck >/dev/null 2>&1; then
   shellcheck -S warning "$root/install.sh"
 fi
 printf 'PASS syntax and shellcheck\n'
+grep -q 'At least 2GB RAM is required' "$root/install.sh" && fail 'hard 2GB RAM gate returned'
+grep -q 'adapt_resources_env' "$root/install.sh" || fail 'CPU limit adaptation missing'
+printf 'PASS advisory RAM and CPU adaptation contract\n'
 
 # shellcheck disable=SC1091
 EASHELL_INSTALLER_NO_MAIN=1 source "$root/install.sh"

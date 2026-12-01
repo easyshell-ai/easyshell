@@ -77,6 +77,15 @@ class DeliveryTests(unittest.TestCase):
             })
             self.assertEqual(actual, image)
 
+    def test_secret_consumers_wait_for_initializer(self):
+        for compose in (self.compose, self.build):
+            redis = compose["services"]["easyshell-redis"]
+            self.assertEqual(
+                redis.get("depends_on", {}).get("easyshell-secrets", {}).get("condition"),
+                "service_completed_successfully",
+                "Redis must wait for the secrets volume to contain redis.conf",
+            )
+
     def test_source_build_and_secrets_preserved(self):
         sandbox = self.build["services"]["easyshell-code-sandbox"]["build"]
         self.assertEqual(sandbox, {"context": "./easyshell-code-worker", "dockerfile": "lite/Dockerfile"})
