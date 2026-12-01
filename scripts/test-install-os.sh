@@ -94,6 +94,10 @@ cat > "$work/bin/tee" <<'MOCK'
 cat >/dev/null
 exit 0
 MOCK
+cat > "$work/bin/sudo" <<'MOCK'
+#!/usr/bin/env bash
+exec "$@"
+MOCK
 cat > "$work/bin/curl" <<'MOCK'
 #!/usr/bin/env bash
 printf 'curl %s\n' "$*" >> "$MOCK_LOG"
@@ -144,7 +148,7 @@ reset_mock() {
   INIT_SYSTEM=none
   INSTALL_DOCKER=1
   DRY_RUN=0
-  SUDO=
+  SUDO=sudo
 }
 
 reset_mock
