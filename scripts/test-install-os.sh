@@ -67,7 +67,7 @@ printf 'EASYSHELL_CODE_CPUS=2.0\nEASYSHELL_SERVER_CPUS=2.0\nEASYSHELL_WEB_CPUS=0
 nproc() { echo 1; }
 awk() { echo 1048576; }
 adapt_resources_env
-grep -qx 'JAVA_OPTS=-Xms128m -Xmx512m -XX:+ExitOnOutOfMemoryError' "$ROOT/.env" || fail 'low memory: JVM heap'
+grep -qx 'JAVA_OPTS=-Xms128m -Xmx512m -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -XX:+ExitOnOutOfMemoryError' "$ROOT/.env" || fail 'low memory: JVM heap'
 grep -qx 'EASHELL_SERVER_MEMORY=1g' "$ROOT/.env" || fail 'low memory: server limit'
 grep -qx 'EASHELL_CODE_MEMORY=1g' "$ROOT/.env" || fail 'low memory: sandbox limit'
 grep -qx 'EASYSHELL_SERVER_HEALTH_START=600s' "$ROOT/.env" || fail 'low memory: server health start'

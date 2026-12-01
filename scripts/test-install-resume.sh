@@ -19,12 +19,16 @@ printf 'docker %s\n' "$*" >> "$MOCK_LOG"
 if [[ "$1" == inspect && "$2" == -f ]]; then
   case "$*" in
     *"ps -q"*) printf 'fake-container\n' ;;
-    *State.Health*|*State.Status*|*State.Running*|*State.ExitCode*) printf 'running\n' ;;
+    *"--all --quiet"*) printf 'fake-exited\n' ;;
+    *State.Status*) case "$*" in *fake-exited*) printf 'exited\n' ;; *) printf 'running\n' ;; esac ;;
+    *State.ExitCode*) printf '0\n' ;;
+    *State.Health*|*State.Running*) printf 'running\n' ;;
   esac
   exit 0
 fi
 if [[ "$1" == inspect || "$1" == volume ]]; then exit 1; fi
 case "$*" in
+  *"compose"*"ps"*"--all"*"--quiet"*) printf 'fake-exited\n' ;;
   *"compose"*"ps"*"-q"*) printf 'fake-container\n' ;;
 esac
 exit 0
@@ -45,7 +49,7 @@ ROOT="$work/root"
 COMPOSE_FILES=(-f "$ROOT/docker-compose.yml")
 HEALTH_TIMEOUT=1
 
-fresh_install > "$work/output" 2>&1
+( fresh_install ) > "$work/output" 2>&1 || { cat "$work/output"; exit 1; }
 grep -q 'interrupted installation detected' "$work/output" || { cat "$work/output"; exit 1; }
 grep -q 'compose.*pull' "$MOCK_LOG" || { cat "$MOCK_LOG"; exit 1; }
 grep -q 'compose.*up' "$MOCK_LOG" || { cat "$MOCK_LOG"; exit 1; }
@@ -53,7 +57,7 @@ printf 'PASS interrupted install resumes\n'
 
 : > "$MOCK_LOG"
 printf '2.0.2\n' > "$ROOT/.easyshell-installed"
-fresh_install > "$work/output" 2>&1
+( fresh_install ) > "$work/output" 2>&1 || { cat "$work/output"; exit 1; }
 grep -q 'EasyShell is installed; checking and starting' "$work/output" || { cat "$work/output"; exit 1; }
 grep -q 'compose.*up' "$MOCK_LOG" || { cat "$MOCK_LOG"; exit 1; }
 printf 'PASS completed install is idempotent\n'

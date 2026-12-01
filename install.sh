@@ -59,6 +59,17 @@ is_semver() {
 }
 die() { say "$1" "$2" >&2; exit 1; }
 
+banner() {
+  cat <<'BANNER'
+ _____                _____ __         ____
+/ ____/___ ________  _/ ___// /_  ___  / / /
+/ __/ / __ `/ ___/  / \__ \/ __ \/ _ \/ / / 
+/ /___/ /_/ (__  )  / ___/ / / /  __/ / /  
+\____/\__,_/____/  /_/  /_/ /_/\___/_/_/   
+EasyShell — self-hosted AI operations workspace
+BANNER
+}
+
 resolve_latest_2x_version() {
   local json
   command -v curl >/dev/null 2>&1 || die "缺少命令：curl" "Missing command: curl"
@@ -93,8 +104,8 @@ validate_product_version() {
 usage() {
   cat <<'EOF'
 Usage:
-  install.sh [install|update|status|start|stop|restart|logs|uninstall|help] [options]
-  easyshell [install|update|status|start|stop|restart|logs|uninstall|help]
+  install.sh [install|update|status|start|stop|restart|logs|url|token|uninstall|help] [options]
+  easyshell [install|update|status|start|stop|restart|logs|url|token|uninstall|help]
 
 Options:
   --version <2.x.y>          Fixed product image version (default: latest 2.x release)
@@ -111,6 +122,8 @@ Lifecycle (after installation):
   install.sh stop            Stop containers; volumes and data are kept
   install.sh restart         Restart containers and wait for health
   install.sh logs            Follow the Compose logs
+  install.sh url             Print the access and setup URLs
+  install.sh token           Print the one-time setup token
   install.sh status          Show version, containers and health
   install.sh uninstall       Remove containers; volumes and data are kept
   easyshell ...              Same commands from any directory after install
@@ -136,7 +149,7 @@ EOF
 parse_args() {
   while (($#)); do
     case "$1" in
-      install|auto|update|status|uninstall|start|stop|restart|logs) ACTION="$1"; REQUESTED_ACTION="$1"; shift ;;
+      install|auto|update|status|uninstall|start|stop|restart|logs|url|token) ACTION="$1"; REQUESTED_ACTION="$1"; shift ;;
       help) usage; exit 0 ;;
       --version) (($# >= 2)) || die "缺少 --version 参数。" "Missing value for --version."; PRODUCT_VERSION="$2"; shift 2 ;;
       --dir) (($# >= 2)) || die "缺少 --dir 参数。" "Missing value for --dir."; TARGET_DIR="$2"; shift 2 ;;
@@ -837,7 +850,7 @@ if low_resource:
 if low_mem:
     java = seen.get("JAVA_OPTS", "")
     if not java or "-Xmx1g" in java:
-        java = "-Xms128m -Xmx512m -XX:+ExitOnOutOfMemoryError"
+        java = "-Xms128m -Xmx512m -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -XX:+ExitOnOutOfMemoryError"
     out.append(f"JAVA_OPTS={java}")
     out.append(f"EASHELL_SERVER_MEMORY={seen.get('EASHELL_SERVER_MEMORY', '1g') if seen.get('EASHELL_SERVER_MEMORY', '2g') != '2g' else '1g'}")
     out.append(f"EASHELL_CODE_MEMORY={seen.get('EASHELL_CODE_MEMORY', '1g') if seen.get('EASHELL_CODE_MEMORY', '2g') != '2g' else '1g'}")
@@ -885,15 +898,41 @@ wait_exited_ok() {
 
 wait_health() {
   local service="$1" timeout="${2:-240}" id state elapsed=0
+  say "==> 等待 $service 健康（最多 ${timeout}s）" "==> waiting for $service health (up to ${timeout}s)"
   while ((elapsed < timeout)); do
     id=$(compose ps -q "$service" 2>/dev/null || true)
     if [[ -n "$id" ]]; then
       state=$(container_health "$id")
       [[ "$state" == "healthy" || "$state" == "running" ]] && return 0
     fi
+    if ((elapsed > 0 && elapsed % 30 == 0)); then
+      say "    仍在等待 $service：${elapsed}s/${timeout}s（$state）" \
+          "    still waiting for $service: ${elapsed}s/${timeout}s ($state)"
+    fi
     sleep 2; elapsed=$((elapsed + 2))
   done
   return 1
+}
+
+wait_health_soft() {
+  local service="$1" timeout="${2:-120}" id state elapsed=0
+  say "==> 检查 $service 健康（最多 ${timeout}s，超时后继续）" \
+      "==> checking $service health (up to ${timeout}s, continue on timeout)"
+  while ((elapsed < timeout)); do
+    id=$(compose ps -q "$service" 2>/dev/null || true)
+    if [[ -n "$id" ]]; then
+      state=$(container_health "$id")
+      [[ "$state" == "healthy" || "$state" == "running" ]] && return 0
+    fi
+    if ((elapsed > 0 && elapsed % 30 == 0)); then
+      say "    仍在等待 $service：${elapsed}s/${timeout}s（$state）" \
+          "    still waiting for $service: ${elapsed}s/${timeout}s ($state)"
+    fi
+    sleep 2; elapsed=$((elapsed + 2))
+  done
+  say "警告：$service 尚未健康，安装继续；使用 easyshell status/logs 查看。" \
+      "Warning: $service is not healthy yet; continuing. Use easyshell status/logs."
+  return 0
 }
 
 wait_all() {
@@ -911,6 +950,28 @@ wait_all() {
     sleep 2
   done
   compose ps; return 1
+}
+
+start_fresh_stack() {
+  say "==> 启动 secrets 初始化" "==> starting the secrets initializer"
+  compose up -d --no-deps --remove-orphans easyshell-secrets || die "secrets 启动失败。" "secrets start failed."
+  wait_exited_ok easyshell-secrets 180 || die "secrets 初始化失败。" "secrets initialization failed."
+  say "==> 启动 MySQL 和 Redis" "==> starting MySQL and Redis"
+  compose up -d --no-deps easyshell-mysql easyshell-redis || die "MySQL/Redis 启动失败。" "MySQL/Redis start failed."
+  wait_health easyshell-mysql 300 || die "MySQL 未健康。" "MySQL did not become healthy."
+  wait_health easyshell-redis 120 || die "Redis 未健康。" "Redis did not become healthy."
+  say "==> 初始化数据库账号" "==> initializing the database account"
+  compose up -d --no-deps easyshell-db-user || die "数据库账号初始化失败。" "Database account initialization failed."
+  wait_exited_ok easyshell-db-user 180 || die "数据库账号初始化失败。" "Database account initialization failed."
+  say "==> 启动 Sandbox" "==> starting the Sandbox"
+  compose up -d --no-deps easyshell-code-sandbox || die "Sandbox 启动失败。" "Sandbox start failed."
+  wait_health_soft easyshell-code-sandbox 90
+  say "==> 启动 Server" "==> starting the Server"
+  compose up -d --no-deps easyshell-server || die "Server 启动失败。" "Server start failed."
+  wait_health_soft easyshell-server 120
+  say "==> 启动 Web" "==> starting the Web"
+  compose up -d --no-deps easyshell-web || die "Web 启动失败。" "Web start failed."
+  wait_health_soft easyshell-web 60
 }
 
 cleanup_failed_install() {
@@ -968,29 +1029,38 @@ fresh_install() {
     compose pull
   fi
   say "==> 启动 EasyShell" "==> starting EasyShell"
-  compose up -d --remove-orphans
-  wait_all || die "服务未在时限内健康；请检查 docker compose logs。" "Services did not become healthy; inspect docker compose logs."
+  start_fresh_stack
   trap - EXIT
   record_instance
   print_ready
 }
 
 print_ready() {
-  local web server web_host web_port
+  local web server web_host web_port health headline
   web=$(env_get WEB_PORT); web=${web:-18880}
   server=$(env_get SERVER_PORT); server=${server:-18080}
   web_host=${web%:*}; web_port=${web##*:}
   if [[ "$web" != *:* ]]; then web_host=localhost; web_port=$web; fi
   [[ "$web_host" == 0.0.0.0 || "$web_host" == "::" || -z "$web_host" ]] && web_host=localhost
+  health=$(container_health easyshell-server 2>/dev/null || true)
+  if [[ "$health" == "healthy" ]]; then
+    headline="EasyShell is up."
+  else
+    headline="EasyShell is starting. First boot can take a few minutes on a small VPS."
+  fi
   cat <<TXT
 
-EasyShell is up.
+${headline}
 
   URL:            http://${web_host}:${web_port}
-  First run:      open /setup only when no login account exists yet.
-  Setup token:    read /secrets/setup_token inside easyshell-server.
+  Setup:          http://${web_host}:${web_port}/setup
+  Account:        no default account/password; create the first account at /setup
+  Setup token:    easyshell token
+  Status:         ${health:-unknown}
   Health:         http://127.0.0.1:${server}/actuator/health
   CLI:            easyshell --help
+  URL command:    easyshell url
+  Logs:           easyshell logs
   Stop:           easyshell stop
   Remove:         easyshell uninstall
 TXT
@@ -1577,6 +1647,18 @@ lifecycle_action() {
       print_ready ;;
     logs)
       active_compose logs -f --tail=200 ;;
+    url)
+      local web server web_host web_port
+      web=$(env_get WEB_PORT); web=${web:-18880}
+      server=$(env_get SERVER_PORT); server=${server:-18080}
+      web_host=${web%:*}; web_port=${web##*:}
+      if [[ "$web" != *:* ]]; then web_host=localhost; web_port=$web; fi
+      [[ "$web_host" == 0.0.0.0 || "$web_host" == "::" || -z "$web_host" ]] && web_host=localhost
+      printf 'URL=http://%s:%s\nSetup=http://%s:%s/setup\nHealth=http://127.0.0.1:%s/actuator/health\n' \
+        "$web_host" "$web_port" "$web_host" "$web_port" "$server" ;;
+    token)
+      active_compose exec -T easyshell-server cat /secrets/setup_token \
+        || die "无法读取 setup token；请确认 easyshell-server 正在运行。" "Could not read the setup token; make sure easyshell-server is running." ;;
     *) die "未知生命周期动作：$action" "Unknown lifecycle action: $action" ;;
   esac
 }
@@ -1589,6 +1671,7 @@ if [[ "${EASHELL_INSTALLER_NO_MAIN:-0}" == "1" ]]; then
 fi
 
 parse_args "$@"
+if ((!PRINT_OS)); then banner; fi
 if ((BUILD)); then
   [[ -f "$ROOT/docker-compose.build.yml" ]] || die "缺少 docker-compose.build.yml。" "docker-compose.build.yml is missing."
   COMPOSE_FILE="docker-compose.build.yml"
@@ -1608,7 +1691,7 @@ if [[ "$INSTANCE_FOUND" == "0" && "$ACTION" != "install" ]]; then
 fi
 
 case "$ACTION" in
-  start|stop|restart|logs)
+  start|stop|restart|logs|url|token)
     [[ -f "$ROOT/.env" ]] || die "未找到 EasyShell 安装（缺少 $ROOT/.env）。" "No EasyShell installation found (missing $ROOT/.env)."
     lifecycle_action "$ACTION"
     exit 0 ;;
