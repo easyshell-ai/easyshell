@@ -1,0 +1,11 @@
+# Hotfix overlay for the already-published 2.0.2 sandbox image.
+# The only change is the supervisor: deep policy probes are now a release gate
+# instead of a per-start cost. Reusing the published runtime avoids rebuilding
+# the JRE/GraalVM layer (and its apt network dependency) for this refresh.
+ARG BASE_IMAGE=laolupaojiao/easyshell-code-sandbox:2.0.2
+FROM ${BASE_IMAGE}
+USER root
+COPY lite/supervisor.py /opt/code-worker/lite/supervisor.py
+RUN chmod 0555 /opt/code-worker/lite/supervisor.py
+USER 65532:65532
+WORKDIR /tmp

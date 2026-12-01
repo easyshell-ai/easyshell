@@ -16,7 +16,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-docker build -t "$image" -f "$root/easyshell-code-worker/lite/Dockerfile" "$root/easyshell-code-worker" >/dev/null
+if [[ -z "${EASHELL_SANDBOX_TEST_IMAGE:-}" ]]; then
+  docker build -t "$image" -f "$root/easyshell-code-worker/lite/Dockerfile" "$root/easyshell-code-worker" >/dev/null
+fi
 docker volume create "$secrets" >/dev/null
 docker volume create "$state" >/dev/null
 docker run --rm --user 0 --entrypoint sh -v "$secrets:/secrets" "$image" -c \
