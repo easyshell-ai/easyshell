@@ -933,20 +933,46 @@ start_fresh_stack() {
     compose logs --no-color --tail=120 easyshell-db-user || true
     die "数据库账号初始化失败；请检查上面的日志。" "Database account initialization failed; inspect the logs above."
   fi
-  say "==> 启动 Sandbox（后台初始化，不阻塞 Server）" "==> starting the Sandbox (initializes in the background)"
-  compose up -d --no-deps easyshell-code-sandbox || die "Sandbox 启动失败。" "Sandbox start failed."
   say "==> 启动 Server" "==> starting the Server"
   compose up -d --no-deps easyshell-server || die "Server 启动失败。" "Server start failed."
   wait_health easyshell-server "$(wait_remaining "$deadline")" || die "Server 未在等待上限内健康；请检查 easyshell logs。" "Server did not become healthy within the wait limit; check easyshell logs."
   say "==> 启动 Web" "==> starting the Web"
   compose up -d --no-deps easyshell-web || die "Web 启动失败。" "Web start failed."
   wait_health easyshell-web "$(wait_remaining "$deadline")" || die "Web 未在等待上限内健康。" "Web did not become healthy within the wait limit."
+  # Start the Sandbox after the Server is idle. Its startup policy probes run
+  # short-lived JVMs; on one CPU they are much less likely to time out now.
+  say "==> 启动 Sandbox" "==> starting the Sandbox"
+  compose up -d --no-deps easyshell-code-sandbox || die "Sandbox 启动失败。" "Sandbox start failed."
   local sandbox_id sandbox_state
   sandbox_id=$(compose ps -q easyshell-code-sandbox 2>/dev/null || true)
   sandbox_state=$(container_health "$sandbox_id" 2>/dev/null || true)
   if [[ "$sandbox_state" != "healthy" ]]; then
-    say "提示：Sandbox 仍在初始化（$sandbox_state），不影响安装完成；稍后用 easyshell status 查看。" \
-        "Note: the Sandbox is still initializing ($sandbox_state); installation is complete. Check easyshell status later."
+    say "提示：Sandbox 仍在初始化（$sandbox_state），不影响 Server/Web 启动；稍后用 easyshell status 查看。" \
+        "Note: the Sandbox is still initializing ($sandbox_state); Server/Web are up. Check easyshell status later."
+  fi
+}
+
+start_existing_stack() {
+  local deadline sandbox_id sandbox_state
+  [[ "$INSTALL_WAIT" =~ ^[0-9]+$ ]] && ((INSTALL_WAIT >= 60)) || INSTALL_WAIT=900
+  deadline=$((SECONDS + INSTALL_WAIT))
+  active_compose up -d --no-deps --force-recreate --remove-orphans easyshell-secrets || die "secrets 启动失败。" "secrets start failed."
+  wait_exited_ok easyshell-secrets 180 || die "secrets 初始化失败。" "secrets initialization failed."
+  active_compose up -d --no-deps easyshell-mysql easyshell-redis || die "MySQL/Redis 启动失败。" "MySQL/Redis start failed."
+  wait_health easyshell-mysql 300 || die "MySQL 未健康。" "MySQL did not become healthy."
+  wait_health easyshell-redis 120 || die "Redis 未健康。" "Redis did not become healthy."
+  active_compose up -d --no-deps --force-recreate easyshell-db-user || die "数据库账号初始化失败。" "Database account initialization failed."
+  wait_exited_ok easyshell-db-user 180 || { active_compose logs --no-color --tail=80 easyshell-db-user || true; die "数据库账号初始化失败。" "Database account initialization failed."; }
+  active_compose up -d --no-deps easyshell-server || die "Server 启动失败。" "Server start failed."
+  wait_health easyshell-server "$(wait_remaining "$deadline")" || { active_compose logs --no-color --tail=100 easyshell-server || true; die "Server 未在等待上限内健康。" "Server did not become healthy within the wait limit."; }
+  active_compose up -d --no-deps easyshell-web || die "Web 启动失败。" "Web start failed."
+  wait_health easyshell-web "$(wait_remaining "$deadline")" || die "Web 未在等待上限内健康。" "Web did not become healthy within the wait limit."
+  active_compose up -d --no-deps easyshell-code-sandbox || die "Sandbox 启动失败。" "Sandbox start failed."
+  sandbox_id=$(compose ps -q easyshell-code-sandbox 2>/dev/null || true)
+  sandbox_state=$(container_health "$sandbox_id" 2>/dev/null || true)
+  if [[ "$sandbox_state" != "healthy" ]]; then
+    say "提示：Sandbox 仍在初始化（$sandbox_state），不影响 Server/Web；稍后用 easyshell status 查看。" \
+        "Note: the Sandbox is still initializing ($sandbox_state); Server/Web are up. Check easyshell status later."
   fi
 }
 
@@ -1631,8 +1657,7 @@ lifecycle_action() {
   case "$action" in
     start)
       say "==> 启动 EasyShell" "==> starting EasyShell"
-      active_compose up -d --remove-orphans || die "启动失败；请检查 docker compose logs。" "Start failed; check docker compose logs."
-      wait_all || die "服务未在时限内健康；请检查 docker compose logs。" "Services did not become healthy; inspect docker compose logs."
+      start_existing_stack
       print_ready ;;
     stop)
       say "==> 停止 EasyShell（数据卷保留）" "==> stopping EasyShell (data volumes are kept)"
@@ -1640,8 +1665,7 @@ lifecycle_action() {
       say "已停止。使用 easyshell start 重新启动。" "Stopped. Use easyshell start to start it again." ;;
     restart)
       say "==> 重启 EasyShell" "==> restarting EasyShell"
-      active_compose up -d --remove-orphans || die "重启失败。" "Restart failed."
-      wait_all || die "服务未在时限内健康；请检查 docker compose logs。" "Services did not become healthy; inspect docker compose logs."
+      start_existing_stack
       print_ready ;;
     logs)
       if [[ -n "${EASHELL_LOG_SERVICE:-}" ]]; then
