@@ -5720,6 +5720,10 @@
     "backToHosts": "返回主機列表"
   },
   "hostLifecycle": {
+    "warnings": {
+      "httpTransport": "Agent 回連使用 HTTP，流量未加密；生產環境請使用 HTTPS。",
+      "boundHttp": "bound 能證明主機持有私鑰，但 HTTP 不會加密傳輸，首次綁定仍可能被中間人劫持。"
+    },
     "menu": "主機操作",
     "menuAria": "{{host}} 的主機操作",
     "groups": {
@@ -5825,7 +5829,7 @@
       "httpBoundTitle": "HTTP 下的 bound 傳輸不安全",
       "httpBoundDescription": "bound 能證明主機持有私鑰，但 HTTP 不會加密傳輸，首次綁定可能被中間人劫持。此操作允許繼續，但只應臨時使用。",
       "commandTitle": "請在主機上執行此命令",
-      "commandHint": "命令包含一次性權杖，很快過期，首次使用後立即失效，並會出現在 shell 歷史記錄中。",
+      "commandHint": "命令包含一次性權杖，首次使用後立即失效，也會留在 shell 歷史中；請勿轉發。",
       "expiresAt": "工作階段過期時間",
       "serverUrl": "Agent 使用的伺服器位址",
       "pendingTitle": "安裝工作階段",

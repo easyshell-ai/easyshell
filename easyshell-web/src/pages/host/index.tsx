@@ -945,7 +945,7 @@ const Host: React.FC = () => {
       {dataset === 'agents' && agentState === 'error' && <Alert type="error" title={t('host.agentsLoadFailed')} action={<Button onClick={() => { void fetchHostData({ current: 1, pageSize: 20 }); }}>{t('common.refresh')}</Button>} />}
       {writeUncertain && <Alert type="warning" title={t('host.writeUncertain')} action={<Button onClick={() => void loadProvisionHistory()}>{t('common.refresh')}</Button>} />}
       {pollUnknown && <Alert type="warning" message={t('host.pollUnknown')} action={<Button onClick={() => { setPollUnknown(false); void loadProvisionHistory(); }}>{t('common.refresh')}</Button>} />}
-      {!serverUrlConfigured && (
+      {!serverUrlConfigured && !manualInstallVisible && (
         <Alert
           message={t('host.serverUrlNotConfiguredTitle')}
           description={t('host.serverUrlAdvisory')}

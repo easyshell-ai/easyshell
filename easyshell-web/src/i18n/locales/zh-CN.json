@@ -5720,6 +5720,10 @@
     "backToHosts": "返回主机列表"
   },
   "hostLifecycle": {
+    "warnings": {
+      "httpTransport": "Agent 回连使用 HTTP，流量未加密；生产环境请使用 HTTPS。",
+      "boundHttp": "bound 能证明主机持有私钥，但 HTTP 不会加密传输，首次绑定仍可能被中间人劫持。"
+    },
     "menu": "主机操作",
     "menuAria": "{{host}} 的主机操作",
     "groups": {
@@ -5825,7 +5829,7 @@
       "httpBoundTitle": "HTTP 下的 bound 传输不安全",
       "httpBoundDescription": "bound 能证明主机持有私钥，但 HTTP 不会加密传输，首次绑定可能被中间人劫持。此操作允许继续，但只应临时使用。",
       "commandTitle": "请在主机上执行此命令",
-      "commandHint": "命令包含一次性令牌，很快过期，首次使用后立即失效，并会出现在 shell 历史记录中。",
+      "commandHint": "命令包含一次性令牌，首次使用后立即失效，也会留在 shell 历史中；请勿转发。",
       "expiresAt": "会话过期时间",
       "serverUrl": "Agent 使用的服务端地址",
       "pendingTitle": "安装会话",

@@ -11,8 +11,15 @@ interface CommandResultProps {
   commandTitleKey?: string;
   commandHintKey?: string;
   oldCredentialsKey?: string;
+  showWarnings?: boolean;
   onRefresh?: () => void;
   refreshing?: boolean;
+}
+
+function warningLabel(t: (key: string) => string, warning: string): string {
+  if (warning.startsWith('HTTP_TRANSPORT_INSECURE')) return t('hostLifecycle.warnings.httpTransport');
+  if (warning.startsWith('BOUND_HTTP_INSECURE')) return t('hostLifecycle.warnings.boundHttp');
+  return warning;
 }
 
 export default function CommandResult({
@@ -20,11 +27,17 @@ export default function CommandResult({
   commandTitleKey = 'hostLifecycle.common.command',
   commandHintKey = 'hostLifecycle.common.tokenWarning',
   oldCredentialsKey,
+  showWarnings = true,
   onRefresh,
   refreshing,
 }: CommandResultProps) {
   const { t } = useTranslation();
   const expired = session.status === 'EXPIRED';
+  const rawWarnings = session.warnings ?? [];
+  // The bound warning already covers the HTTP transport concern.
+  const warnings = rawWarnings.filter(warning =>
+    !(warning.startsWith('HTTP_TRANSPORT_INSECURE')
+      && rawWarnings.some(item => item.startsWith('BOUND_HTTP_INSECURE'))));
 
   const copy = async () => {
     if (!session.command) return;
@@ -46,12 +59,12 @@ export default function CommandResult({
       { key: 'hostname', label: t('hostLifecycle.common.hostname'), children: session.hostname || '-' },
     ]} />
 
-    {(session.warnings?.length ?? 0) > 0 && <Alert
+    {showWarnings && warnings.length > 0 && <Alert
       type="warning"
       showIcon
       title={t('hostLifecycle.common.warnings')}
       description={<ul style={{ margin: 0, paddingInlineStart: 20 }}>
-        {session.warnings!.map(warning => <li key={warning}>{warning}</li>)}
+        {warnings.map(warning => <li key={warning}>{warningLabel(t, warning)}</li>)}
       </ul>}
     />}
 

@@ -5720,6 +5720,10 @@
     "backToHosts": "Volver a los hosts"
   },
   "hostLifecycle": {
+    "warnings": {
+      "httpTransport": "The Agent callback uses HTTP, so traffic is not encrypted. Use HTTPS in production.",
+      "boundHttp": "bound proves the host holds a private key, but HTTP does not encrypt transport; the first binding can still be intercepted."
+    },
     "menu": "Host actions",
     "menuAria": "Host actions for {{host}}",
     "groups": {
@@ -5825,7 +5829,7 @@
       "httpBoundTitle": "bound over HTTP is insecure",
       "httpBoundDescription": "bound proves that the host holds a private key, but HTTP does not encrypt transport. The first binding can be intercepted by a man-in-the-middle. This is allowed, but should be temporary.",
       "commandTitle": "Run this command on the host",
-      "commandHint": "The command contains a one-time token. It expires soon, is consumed on first use, and will be visible in shell history.",
+      "commandHint": "The command contains a one-time token. It is consumed on first use and stays in shell history; do not share it.",
       "expiresAt": "Session expires at",
       "serverUrl": "Server address used by the Agent",
       "pendingTitle": "Install sessions",

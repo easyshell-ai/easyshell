@@ -183,10 +183,13 @@ export default function ManualInstallModal({ open, onClose, onRefreshHosts }: Pr
         {t('hostLifecycle.manualInstall.description')}
       </Typography.Paragraph>
 
-      {missingUrl && <Alert type="warning" showIcon title={t('hostLifecycle.manualInstall.noServerUrl')} />}
-      {localOnly && <Alert type="warning" showIcon title={t('hostLifecycle.manualInstall.localOnly')} />}
-      {!missingUrl && insecure && <Alert type="warning" showIcon title={t('hostLifecycle.manualInstall.insecureTitle')} description={t('hostLifecycle.manualInstall.insecureDescription')} />}
-      {httpBound && <Alert type="error" showIcon title={t('hostLifecycle.manualInstall.httpBoundTitle')} description={t('hostLifecycle.manualInstall.httpBoundDescription')} />}
+      {missingUrl
+        ? <Alert type="warning" showIcon title={t('hostLifecycle.manualInstall.noServerUrl')} />
+        : localOnly
+          ? <Alert type="warning" showIcon title={t('hostLifecycle.manualInstall.localOnly')} />
+          : httpBound
+            ? <Alert type="error" showIcon title={t('hostLifecycle.manualInstall.httpBoundTitle')} description={t('hostLifecycle.manualInstall.httpBoundDescription')} />
+            : insecure && <Alert type="warning" showIcon title={t('hostLifecycle.manualInstall.insecureTitle')} description={t('hostLifecycle.manualInstall.insecureDescription')} />}
 
       {!created && <Space direction="vertical" size={12} style={{ width: '100%' }}>
         <div>
@@ -215,12 +218,9 @@ export default function ManualInstallModal({ open, onClose, onRefreshHosts }: Pr
             style={{ maxWidth: 420 }}
           />
         </div>
-        <Space wrap>
-          <Button type="primary" loading={creating} disabled={commandUnavailable} onClick={() => void create()}>
-            {creating ? t('hostLifecycle.manualInstall.creating') : t('hostLifecycle.manualInstall.create')}
-          </Button>
-          <Typography.Text type="secondary">{t('hostLifecycle.manualInstall.tokenWarning')}</Typography.Text>
-        </Space>
+        <Button type="primary" loading={creating} disabled={commandUnavailable} onClick={() => void create()}>
+          {creating ? t('hostLifecycle.manualInstall.creating') : t('hostLifecycle.manualInstall.create')}
+        </Button>
         {error && <Alert type="error" showIcon title={error} />}
       </Space>}
 
@@ -230,6 +230,7 @@ export default function ManualInstallModal({ open, onClose, onRefreshHosts }: Pr
           session={created}
           commandTitleKey="hostLifecycle.manualInstall.commandTitle"
           commandHintKey="hostLifecycle.manualInstall.commandHint"
+          showWarnings={false}
           onRefresh={() => void loadSessions()}
           refreshing={sessionsLoading}
         />

@@ -9,13 +9,43 @@ on:
         description: "Published app tag to refresh (e.g. 2.0.2)"
         required: true
         default: "2.0.2"
+      components:
+        description: "Components to refresh, comma separated: server,web"
+        required: true
+        default: "server,web"
 
 permissions:
   contents: read
 
 jobs:
+  prepare:
+    name: Prepare component matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.matrix.outputs.value }}
+    steps:
+      - name: Build matrix
+        id: matrix
+        env:
+          COMPONENTS: ${{ github.event.inputs.components }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          allowed = ["server", "web"]
+          wanted = [item.strip() for item in os.environ["COMPONENTS"].split(",") if item.strip()]
+          invalid = [item for item in wanted if item not in allowed]
+          if invalid:
+              raise SystemExit(f"invalid components: {invalid}")
+          if not wanted:
+              raise SystemExit("at least one component is required")
+          include = [{"component": item, "context": ".", "dockerfile": f"Dockerfile.{item}"} for item in wanted]
+          print("value=" + json.dumps({"include": include}, separators=(",", ":")))
+          PY
+
   refresh:
     name: Rebuild and verify ${{ matrix.component }}
+    needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -23,14 +53,7 @@ jobs:
       packages: write
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - component: server
-            context: .
-            dockerfile: Dockerfile.server
-          - component: web
-            context: .
-            dockerfile: Dockerfile.web
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
