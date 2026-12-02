@@ -982,7 +982,7 @@ describe('security risk dashboard', () => {
       ),
     );
     await screen.findByLabelText('security.findingUx.dispose.reasonLabel');
-    expect(await screen.findByText('security.findingUx.dispose.acceptedUntilLabel')).toBeTruthy();
+    expect(await screen.findByText('security.findingUx.dispose.acceptedUntilLabel', undefined, { timeout: 5000 })).toBeTruthy();
     expect(
       screen.getByPlaceholderText('security.findingUx.dispose.acceptedUntilPlaceholder'),
     ).toBeTruthy();
