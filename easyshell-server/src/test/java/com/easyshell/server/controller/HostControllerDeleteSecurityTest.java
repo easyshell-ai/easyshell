@@ -27,6 +27,7 @@ class HostControllerDeleteSecurityTest {
     @Mock HostProvisionService provision;
     @Mock HostIdentityService identities;
     @Mock HostLifecycleService lifecycle;
+    @Mock HostUninstallService uninstall;
     @Mock AgentRuntimeService runtimeService;
     @Mock AuditLogService audit;
     @InjectMocks HostController controller;
@@ -38,7 +39,7 @@ class HostControllerDeleteSecurityTest {
 
     @Test
     void bothEndpointsRequireMethodRoleAndResolvedUser() throws Exception {
-        for (var method : List.of(HostController.class.getMethod("deleteHost", String.class, boolean.class, ActiveUser.class),
+        for (var method : List.of(HostController.class.getMethod("deleteHost", String.class, boolean.class, boolean.class, ActiveUser.class),
                 HostController.class.getMethod("deleteCredential", Long.class, ActiveUser.class))) {
             assertEquals("hasRole('USER')", method.getAnnotation(PreAuthorize.class).value());
             assertTrue(java.util.Arrays.stream(method.getParameters())
@@ -49,7 +50,7 @@ class HostControllerDeleteSecurityTest {
 
     @Test
     void controllerNeverReloadsOrChecksTheAccountItself() {
-        controller.deleteHost("a", false, actor);
+        controller.deleteHost("a", false, false, actor);
         controller.deleteCredential(2L, actor);
         verifyNoInteractions(users);
         verify(lifecycle).removeHost("a", 7L, "operator", false);
@@ -62,7 +63,7 @@ class HostControllerDeleteSecurityTest {
         Agent agent = new Agent();
         agent.setId("a");
         when(lifecycle.removeHost("a", 7L, "operator", false)).thenReturn(agent);
-        controller.deleteHost("a", false, actor);
+        controller.deleteHost("a", false, false, actor);
         controller.deleteCredential(2L, actor);
         verify(lifecycle).removeHost("a", 7L, "operator", false);
         verifyNoInteractions(credentials, identities, agents);

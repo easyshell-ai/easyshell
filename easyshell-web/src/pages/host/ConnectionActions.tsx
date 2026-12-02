@@ -40,7 +40,7 @@ export default function ConnectionActions({ record, onDeploy, onArchive, onUpdat
     finally { if (request === generation.current) { lock.current = false; setBusy(false); } }
   };
   const available = !record.archived && !isActiveProvision(record) && typeof record.targetRevision === 'number' && record.targetRevision > 0;
-  const managedReviewAvailable = available && Boolean(record.inspectedAt);
+  const managedReviewAvailable = available && Boolean(record.managedInstallAvailable);
   const takeoverAvailable = available && ['EXISTING_INSTALLATION', 'BLOCKED_EXISTING_INSTALLATION', 'FAILED', 'INTERRUPTED_UNKNOWN'].includes(record.provisionStatus);
   const takeoverConfirmed = Boolean(record.ip) && takeoverIp.trim().toLowerCase() === record.ip.toLowerCase();
   const submitTakeover = async () => {
@@ -58,12 +58,18 @@ export default function ConnectionActions({ record, onDeploy, onArchive, onUpdat
       setTakeoverBusy(false);
     }
   };
+  if (record.archived) {
+    return <Space size={[6, 6]} wrap>
+      <Button size="small" disabled={!record.id} onClick={() => setHistory(true)}>{t('host.attemptHistory')}</Button>
+      {history && record.id && <ProvisionHistory credentialId={record.id} onClose={() => setHistory(false)} />}
+    </Space>;
+  }
   return <Space size={[6, 6]} wrap>
     <Button size="small" disabled={!record.id || busy || !available} onClick={() => void action('INSPECT')}>{t('host.inspectTarget')}</Button>
     <Button size="small" disabled={!record.id || busy || !canDeployProvision(record)} onClick={() => { if (record.id) onDeploy(record.id); }}>{t('host.deploy')}</Button>
     <Button size="small" disabled={!record.id} onClick={() => setHistory(true)}>{t('host.attemptHistory')}</Button>
-    <Button size="small" disabled={!managedReviewAvailable || busy} onClick={() => void action('REINSTALL')}>{t('host.reviewReinstall')}</Button>
-    <Button size="small" disabled={!managedReviewAvailable || busy} onClick={() => void action('UNINSTALL')}>{t('host.reviewUninstall')}</Button>
+    {managedReviewAvailable && <Button size="small" disabled={busy} onClick={() => void action('REINSTALL')}>{t('host.managedReinstall')}</Button>}
+    {managedReviewAvailable && <Button size="small" disabled={busy} onClick={() => void action('UNINSTALL')}>{t('host.managedUninstall')}</Button>}
     {takeoverAvailable && <Button danger size="small" disabled={busy} onClick={() => { setTakeoverError(null); setTakeoverIp(''); setTakeoverOpen(true); }}>{t('host.takeoverExisting')}</Button>}
     <Popconfirm title={t('host.archiveRecord')} onConfirm={() => { if (record.id) onArchive(record.id); }}>
       <Button size="small" disabled={!record.id || record.archived || isActiveProvision(record) || busy}>{t('host.archiveRecord')}</Button>

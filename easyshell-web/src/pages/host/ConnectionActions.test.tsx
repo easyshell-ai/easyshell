@@ -9,18 +9,24 @@ Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ ma
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 afterEach(cleanup);
 it('executes only the returned frozen confirmation ID after explicit review', async () => {
-  const record = { id: 12, provisionStatus: 'EXISTING_INSTALLATION', archived: false, targetRevision: 2, eligibleRevision: null, inspectedAt: '2026-11-12T00:00:00Z' } as HostCredentialVO;
+  const record = { id: 12, provisionStatus: 'EXISTING_INSTALLATION', archived: false, targetRevision: 2, eligibleRevision: null, inspectedAt: '2026-11-12T00:00:00Z', managedInstallAvailable: true } as HostCredentialVO;
   vi.mocked(prepareManagedOperation).mockResolvedValue({ code: 200, data: { id: 'confirmation-12', operation: 'REINSTALL', installId: 'install-12', installRevision: 3, targetRevision: 2, artifactSha256: 'approved-digest', expiresAt: '2099-11-12T00:00:00Z' } } as never);
   vi.mocked(executeManagedOperation).mockResolvedValue({ code: 200, data: { ...record, provisionStatus: 'QUEUED', latestAttemptId: 'attempt-12' } } as never);
   const updated = vi.fn();
   render(<ConnectionActions record={record} onDeploy={vi.fn()} onArchive={vi.fn()} onUpdated={updated} />);
-  fireEvent.click(screen.getByRole('button', { name: 'host.reviewReinstall' }));
+  fireEvent.click(screen.getByRole('button', { name: 'host.managedReinstall' }));
   const dialog = await screen.findByRole('dialog');
   expect(await screen.findByText('install-12')).toBeTruthy();
   expect(executeManagedOperation).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole('button', { name: /OK/ }));
   await waitFor(() => expect(executeManagedOperation).toHaveBeenCalledExactlyOnceWith(12, 'confirmation-12'));
   expect(updated).toHaveBeenCalledOnce();
+});
+it('hides managed operations unless a proven managed install exists', () => {
+  const record = { id: 12, ip: '10.0.0.9', provisionStatus: 'EXISTING_INSTALLATION', archived: false, targetRevision: 2, eligibleRevision: null, inspectedAt: '2026-11-12T00:00:00Z', managedInstallAvailable: false } as HostCredentialVO;
+  render(<ConnectionActions record={record} onDeploy={vi.fn()} onArchive={vi.fn()} />);
+  expect(screen.queryByRole('button', { name: 'host.managedReinstall' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'host.managedUninstall' })).toBeNull();
 });
 it('requires the exact host IP before taking over an existing installation', async () => {
   const record = { id: 12, ip: '10.0.0.9', provisionStatus: 'EXISTING_INSTALLATION', archived: false, targetRevision: 2, eligibleRevision: null, inspectedAt: '2026-11-12T00:00:00Z' } as HostCredentialVO;

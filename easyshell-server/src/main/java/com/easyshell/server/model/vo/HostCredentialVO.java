@@ -38,6 +38,8 @@ public class HostCredentialVO {
     private Long targetRevision;
     private Long eligibleRevision;
     private String inspectedAt;
+    /** True only when a unique, proven managed installation can be reinstalled/uninstalled. */
+    private Boolean managedInstallAvailable;
     private String bootstrapSessionId;
     /** SHA-256 hex of the pinned SSH host key; null until first connection or after reset. */
     private String hostKeySha256;

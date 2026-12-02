@@ -438,6 +438,8 @@ export interface HostCredentialVO {
   targetRevision?: number | null;
   eligibleRevision?: number | null;
   inspectedAt?: string | null;
+  /** True only when a unique proven managed installation can be reinstalled/uninstalled. */
+  managedInstallAvailable?: boolean;
   /** SHA-256 hex of the pinned SSH host key; null until first connection or after reset. */
   hostKeySha256?: string | null;
   hostname: string | null;

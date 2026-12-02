@@ -185,6 +185,7 @@ public class HostProvisionServiceImpl implements HostProvisionService {
                 .targetRevision(metadata.get("target_revision")==null?null:((Number)metadata.get("target_revision")).longValue())
                 .eligibleRevision(metadata.get("eligible_revision")==null?null:((Number)metadata.get("eligible_revision")).longValue())
                 .inspectedAt(metadata.get("inspected_at")==null?null:metadata.get("inspected_at").toString())
+                .managedInstallAvailable(entity.getId()!=null && attempts.hasInstalledManagedInstall(entity.getId()))
                 .bootstrapSessionId(entity.getBootstrapSessionId())
                 .hostKeySha256(entity.getHostKeySha256())
                 .createdAt(entity.getCreatedAt() == null ? null : entity.getCreatedAt().format(FMT))

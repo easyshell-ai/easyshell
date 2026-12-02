@@ -136,11 +136,16 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
                 +"; then printf unsupported; else printf clear; fi",10000);
         if(unsupported.exit()!=0)throw new IllegalStateException("INSPECTION_FAILED");
         if(!"clear".equals(unsupported.output().trim()))throw new ProvisionFailure("TAKEOVER_UNSUPPORTED_INSTALLATION");
+        // A managed uninstall intentionally retains /opt/easyshell residuals. Takeover must
+        // accept a residual directory without the binary/config; otherwise an uninstalled
+        // host can never be re-added. If the binary/config exist, validate their shape.
         String rootProof="if test -e "+ROOT+" || test -L "+ROOT+"; then test -d "+ROOT+" && test ! -L "+ROOT
                 +" && test \"$(stat -c %u:%a "+ROOT+")\" = 0:700"
-                +" && test -f "+ROOT+"/easyshell-agent && test ! -L "+ROOT+"/easyshell-agent"
-                +" && test \"$(stat -c %u:%a "+ROOT+"/easyshell-agent)\" = 0:700"
-                +" && test -f "+ROOT+"/configs/agent.yaml && test ! -L "+ROOT+"/configs/agent.yaml; fi";
+                +" && { test ! -e "+ROOT+"/easyshell-agent || { test -f "+ROOT+"/easyshell-agent"
+                +" && test ! -L "+ROOT+"/easyshell-agent"
+                +" && test \"$(stat -c %u:%a "+ROOT+"/easyshell-agent)\" = 0:700; }; }"
+                +" && { test ! -e "+ROOT+"/configs/agent.yaml || { test -f "+ROOT+"/configs/agent.yaml"
+                +" && test ! -L "+ROOT+"/configs/agent.yaml; }; }; fi";
         String unitProof="if test -e "+UNIT+" || test -L "+UNIT+"; then test -f "+UNIT+" && test ! -L "+UNIT
                 +" && test \"$(stat -c %u "+UNIT+")\" = 0"
                 +" && grep -qx 'Description=EasyShell Agent' "+UNIT

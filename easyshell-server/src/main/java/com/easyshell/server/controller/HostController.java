@@ -15,6 +15,7 @@ import com.easyshell.server.service.AgentService;
 import com.easyshell.server.service.DashboardStatisticsService;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.HostLifecycleService;
+import com.easyshell.server.service.HostUninstallService;
 import com.easyshell.server.service.HostProvisionService;
 import com.easyshell.server.service.TagService;
 import lombok.RequiredArgsConstructor;
@@ -37,6 +38,7 @@ public class HostController {
 
     private final HostProvisionService hostProvisionService;
     private final HostLifecycleService hostLifecycleService;
+    private final HostUninstallService hostUninstallService;
     private final HostAclService hostAclService;
     private final DashboardStatisticsService dashboardStatistics;
     @org.springframework.beans.factory.annotation.Autowired
@@ -69,10 +71,23 @@ public class HostController {
     @PreAuthorize("hasRole('USER')")
     public R<Void> deleteHost(@PathVariable String agentId,
                               @RequestParam(required = false, defaultValue = "false") boolean force,
+                              @RequestParam(required = false, defaultValue = "false") boolean uninstall,
                               @CurrentUser ActiveUser actor) {
-        hostLifecycleService.removeHost(agentId, actor.id(), actor.username(), force);
-        // Credentials are deliberately retained: IP is not proof of host identity.
+        if (uninstall) {
+            // Blocking by design: the platform record is deleted only after the remote
+            // managed uninstall reaches a terminal result.
+            hostUninstallService.uninstallAndDelete(agentId, actor.id(), actor.username(), force);
+        } else {
+            hostLifecycleService.removeHost(agentId, actor.id(), actor.username(), force);
+        }
         return R.ok();
+    }
+
+    /** Managed/unmanaged uninstall capability and the copyable manual command. */
+    @GetMapping("/{agentId}/uninstall-info")
+    @PreAuthorize("hasRole('USER')")
+    public R<HostUninstallService.Info> uninstallInfo(@PathVariable String agentId) {
+        return R.ok(hostUninstallService.info(agentId));
     }
 
     /**

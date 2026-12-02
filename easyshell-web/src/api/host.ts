@@ -62,6 +62,24 @@ export function deleteHost(agentId: string, force = false): Promise<ApiResponse<
   return request.delete(`/v1/host/${agentId}`, force ? { params: { force: true } } : undefined);
 }
 
+export interface HostUninstallInfo {
+  managed: boolean;
+  command: string | null;
+}
+
+/** Managed/unmanaged uninstall capability and the copyable manual command. */
+export function getHostUninstallInfo(agentId: string): Promise<ApiResponse<HostUninstallInfo>> {
+  return request.get(`/v1/host/${agentId}/uninstall-info`);
+}
+
+/** Blocking managed uninstall followed by platform retirement. */
+export function uninstallAndDeleteHost(agentId: string, force = false): Promise<ApiResponse<void>> {
+  return request.delete(`/v1/host/${agentId}`, {
+    params: { uninstall: true, ...(force ? { force: true } : {}) },
+    timeout: 300_000,
+  });
+}
+
 export function deleteCredential(id: number): Promise<ApiResponse<void>> {
   return request.delete(`/v1/host/credential/${id}`);
 }

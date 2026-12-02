@@ -75,6 +75,13 @@ public class HostLifecycleService {
         long activeJobs = activeJobs(agentId);
         if (activeJobs > 0 && !force) throw new ActiveTasksException(activeJobs);
 
+        // Keep the connection record for audit, but archive it so the same target can be
+        // added again. Remote agent files are still untouched by this platform-side path.
+        if (tableExists("host_managed_install") && tableHasColumn("host_credential", "archived_at")) {
+            jdbc.update("UPDATE host_credential SET archived_at=COALESCE(archived_at,CURRENT_TIMESTAMP(6)) "
+                    + "WHERE id IN (SELECT credential_id FROM host_managed_install WHERE agent_id=?)", agentId);
+        }
+
         // Agent-scoped credentials and pending lifecycle state are useless after retirement.
         jdbc.update("DELETE FROM agent_bound_key WHERE agent_id = ?", agentId);
         jdbc.update("DELETE FROM agent_key_challenge WHERE agent_id = ?", agentId);
@@ -97,10 +104,26 @@ public class HostLifecycleService {
         return agent;
     }
 
-    private long activeJobs(String agentId) {
+    public long activeJobs(String agentId) {
         Number count = jdbc.queryForObject("SELECT COUNT(*) FROM job WHERE agent_id = ? AND status IN (0,1)",
                 Number.class, agentId);
         return count == null ? 0 : count.longValue();
+    }
+
+    private boolean tableExists(String table) {
+        Boolean exists = jdbc.execute((ConnectionCallback<Boolean>) connection ->
+                JdbcSchemaSupport.tableExists(connection, table));
+        return Boolean.TRUE.equals(exists);
+    }
+
+    private boolean tableHasColumn(String table, String column) {
+        return Boolean.TRUE.equals(jdbc.execute((ConnectionCallback<Boolean>) connection -> {
+            try (var result = connection.getMetaData().getColumns(null, null, table, column)) {
+                return result.next();
+            } catch (java.sql.SQLException failure) {
+                return false;
+            }
+        }));
     }
 
     private void deleteIfTable(String table, String agentId) {

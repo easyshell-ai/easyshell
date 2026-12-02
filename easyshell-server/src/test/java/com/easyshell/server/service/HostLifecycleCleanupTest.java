@@ -57,7 +57,7 @@ class HostLifecycleCleanupTest {
                 + "config_json CLOB)");
         jdbc.execute("CREATE TABLE agent_bootstrap_session (id VARCHAR(36) PRIMARY KEY,"
                 + "agent_id VARCHAR(64))");
-        jdbc.execute("CREATE TABLE host_credential (id BIGINT PRIMARY KEY, ip VARCHAR(64))");
+        jdbc.execute("CREATE TABLE host_credential (id BIGINT PRIMARY KEY, ip VARCHAR(64), archived_at TIMESTAMP(6))");
         jdbc.execute("CREATE TABLE host_managed_install (id VARCHAR(36) PRIMARY KEY,"
                 + "credential_id BIGINT, agent_id VARCHAR(64))");
 
@@ -69,7 +69,7 @@ class HostLifecycleCleanupTest {
         jdbc.update("INSERT INTO agent_enrollment_token VALUES ('" + "b".repeat(64) + "','a',3)");
         jdbc.update("INSERT INTO agent_config_override VALUES ('a','{}')");
         jdbc.update("INSERT INTO agent_bootstrap_session VALUES ('s1','a')");
-        jdbc.update("INSERT INTO host_credential VALUES (9,'10.0.0.9')");
+        jdbc.update("INSERT INTO host_credential(id,ip) VALUES (9,'10.0.0.9')");
         jdbc.update("INSERT INTO host_managed_install VALUES ('i1',9,'a')");
 
         agents = mock(AgentRepository.class);
@@ -105,6 +105,8 @@ class HostLifecycleCleanupTest {
         assertThat(jdbc.queryForObject("SELECT active FROM host_identity WHERE agent_id='a'",
                 Boolean.class)).isFalse();
         assertThat(count("host_credential")).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT archived_at FROM host_credential WHERE id=9",
+                java.sql.Timestamp.class)).isNotNull();
         assertThat(count("host_managed_install")).isEqualTo(1);
         verify(agents).deleteById("a");
         verify(audit).logSync(7L, "operator", "DELETE_HOST", "agent", "a",

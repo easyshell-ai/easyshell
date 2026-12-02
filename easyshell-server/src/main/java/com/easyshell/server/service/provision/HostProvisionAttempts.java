@@ -303,7 +303,9 @@ public class HostProvisionAttempts {
         if (changed == 1) {
             pendingManagedSuccess.remove(id);
             if(outcome.equals("INTERRUPTED_UNKNOWN"))jdbc.update("UPDATE host_managed_install SET lifecycle='UNKNOWN',updated_at=CURRENT_TIMESTAMP(6) WHERE (attempt_id=? OR id IN (SELECT managed_install_id FROM host_provision_attempt WHERE id=?)) AND lifecycle IN ('PREPARED','OPERATING')",id,id);
-            jdbc.update("UPDATE host_credential SET provision_status=? WHERE active_attempt_id=?", outcome, id);
+            jdbc.update("UPDATE host_credential SET provision_status=?,archived_at=CASE WHEN ?='UNINSTALLED' "
+                    + "THEN COALESCE(archived_at,CURRENT_TIMESTAMP(6)) ELSE archived_at END WHERE active_attempt_id=?",
+                    outcome, outcome, id);
             jdbc.update("UPDATE host_credential SET eligible_revision=CASE WHEN ?='FRESH_INSTALL_ELIGIBLE' THEN target_revision ELSE NULL END,inspected_at=CURRENT_TIMESTAMP(6) WHERE active_attempt_id=?",outcome,id);
             if(!running.containsKey(id))jdbc.update("UPDATE host_credential SET active_attempt_id=NULL WHERE active_attempt_id=?",id);
         }
@@ -362,6 +364,47 @@ public class HostProvisionAttempts {
                         + "AND i.lifecycle IN ('INSTALLED','PREPARED') ORDER BY i.created_at DESC,i.id DESC LIMIT 1",
                 (rs, row) -> rs.getString(1), credential);
         return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** One installed managed installation owned by this credential, if unique. */
+    public boolean hasInstalledManagedInstall(Long credential) {
+        if (credential == null) return false;
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM host_managed_install "
+                + "WHERE credential_id=? AND lifecycle='INSTALLED'", Integer.class, credential);
+        return count != null && count == 1;
+    }
+
+    /** Resolve the one unarchived managed credential owned by an Agent. */
+    public Long managedCredentialForAgent(String agentId) {
+        if (agentId == null || agentId.isBlank()) return null;
+        var rows = jdbc.queryForList("SELECT i.credential_id FROM host_managed_install i "
+                + "JOIN host_credential c ON c.id=i.credential_id WHERE i.agent_id=? "
+                + "AND i.lifecycle='INSTALLED' AND c.archived_at IS NULL "
+                + "ORDER BY i.created_at DESC,i.id DESC LIMIT 2", agentId);
+        if (rows.size() != 1) return null;
+        return ((Number) rows.get(0).get("credential_id")).longValue();
+    }
+
+    /** Blocking terminal wait for a foreground uninstall request. */
+    public String awaitTerminal(String attemptId, long timeoutMillis) {
+        if (attemptId == null || attemptId.isBlank()) throw new BusinessException(404, "ATTEMPT_NOT_FOUND");
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        var terminal = Set.of("UNINSTALLED", "FAILED", "INTERRUPTED_UNKNOWN", "CANCELLED",
+                "INSTALLED_UNVERIFIED", "BLOCKED_EXISTING_INSTALLATION", "FRESH_INSTALL_ELIGIBLE",
+                "EXISTING_INSTALLATION", "RECONCILIATION_INCONCLUSIVE");
+        while (System.nanoTime() < deadline) {
+            var rows = jdbc.queryForList("SELECT status FROM host_provision_attempt WHERE id=?", attemptId);
+            if (rows.isEmpty()) throw new BusinessException(404, "ATTEMPT_NOT_FOUND");
+            String status = (String) rows.get(0).get("status");
+            if (terminal.contains(status)) return status;
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new BusinessException(503, "UNINSTALL_INTERRUPTED");
+            }
+        }
+        throw new BusinessException(504, "UNINSTALL_TIMEOUT");
     }
 
     public void archive(Long credential) {

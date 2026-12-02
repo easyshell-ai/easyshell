@@ -4,6 +4,7 @@ import com.easyshell.server.common.result.R;
 import com.easyshell.server.model.dto.HostProvisionRequest;
 import com.easyshell.server.model.vo.HostCredentialVO;
 import com.easyshell.server.service.HostProvisionService;
+import com.easyshell.server.service.HostUninstallService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
@@ -23,6 +24,7 @@ public class HostProvisionController {
     private final HostProvisionService hostProvisionService;
     private final com.easyshell.server.service.UnifiedHostQueryService unifiedHosts;
     private final com.easyshell.server.service.provision.HostProvisionAttempts attempts;
+    private final HostUninstallService hostUninstallService;
 
     @PostMapping
     @PreAuthorize("hasRole('USER')")
@@ -104,10 +106,15 @@ public class HostProvisionController {
 
     @PostMapping("/uninstall/{agentId}")
     @PreAuthorize("hasRole('USER')")
-    public R<HostCredentialVO> uninstall(@PathVariable String agentId) {
-        HostCredentialVO vo = hostProvisionService.uninstall(agentId);
-        hostProvisionService.startUninstallAsync(vo.getId());
-        return R.ok(vo);
+    public R<HostCredentialVO> uninstall(
+            @PathVariable String agentId,
+            @com.easyshell.server.security.CurrentUser com.easyshell.server.security.ActiveUser actor) {
+        Long credentialId = attempts.managedCredentialForAgent(agentId);
+        if (credentialId == null) {
+            throw new com.easyshell.server.common.exception.BusinessException(409, "UNINSTALL_NOT_MANAGED");
+        }
+        hostUninstallService.uninstallAndDelete(agentId, actor.id(), actor.username(), false);
+        return R.ok(hostProvisionService.getById(credentialId));
     }
 
     @PostMapping("/deploy/batch")
