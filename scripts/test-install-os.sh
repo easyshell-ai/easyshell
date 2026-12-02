@@ -44,6 +44,7 @@ parse_args uninstall --keep-data --yes
   || fail 'uninstall flags were not parsed'
 grep -q 'down --volumes --remove-orphans' "$root/install.sh" || fail 'full uninstall does not remove volumes'
 grep -Fq 'rm -rf -- "$ROOT"' "$root/install.sh" || fail 'full uninstall does not remove the install directory'
+grep -q 'force-recreate easyshell-code-sandbox' "$root/install.sh" || fail 'start does not reset the sandbox container'
 printf 'PASS full uninstall contract\n'
 
 test_plan() {
