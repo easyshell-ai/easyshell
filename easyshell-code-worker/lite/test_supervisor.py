@@ -17,7 +17,7 @@ import uuid
 from unittest import mock
 
 from lite.supervisor import (ApiError, COMMAND, MAX_PIPE, Server, Service, load_token, main,
-                             request, run_child, runtime_probes, startup_checks, wire)
+                             no_new_privs, request, run_child, runtime_probes, startup_checks, wire)
 
 
 def value(**updates):
@@ -75,6 +75,30 @@ class ChildTests(unittest.TestCase):
             ]
             startup_checks(deep=True)
             self.assertEqual(child.call_count, 3)
+
+    def test_old_proc_status_falls_back_to_prctl_for_no_new_privs(self):
+        status = "CapEff:\t0\nCapPrm:\t0\nCapInh:\t0\nCapBnd:\t0\n"
+        def open_file(path, **kwargs):
+            import io
+            return io.StringIO(status if path == "/proc/self/status" else "25.2.4\njs\npython\n")
+        with mock.patch("lite.supervisor.os.getpid", return_value=1), \
+                mock.patch("lite.supervisor.os.getuid", return_value=65532), \
+                mock.patch("lite.supervisor.os.geteuid", return_value=65532), \
+                mock.patch("builtins.open", side_effect=open_file), \
+                mock.patch("lite.supervisor.subprocess.run", return_value=mock.Mock(stderr=b'openjdk version "21.0.9"')), \
+                mock.patch("lite.supervisor.no_new_privs", return_value=True) as fallback:
+            startup_checks()
+            fallback.assert_called_once()
+
+    def test_no_new_privs_uses_prctl_when_proc_field_is_missing(self):
+        libc = mock.Mock()
+        libc.prctl.return_value = 1
+        with mock.patch("ctypes.CDLL", return_value=libc):
+            self.assertTrue(no_new_privs({}))
+            libc.prctl.assert_called_once_with(39, 0, 0, 0, 0)
+        libc.prctl.return_value = 0
+        with mock.patch("ctypes.CDLL", return_value=libc):
+            self.assertFalse(no_new_privs({}))
 
     def test_network_probe_requires_permission_error_not_refusal(self):
         python_source = runtime_probes(12345)[1][1]

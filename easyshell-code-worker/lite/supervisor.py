@@ -666,13 +666,31 @@ def main(input):
     )
 
 
+def no_new_privs(values):
+    """Kernels before 4.10 omit NoNewPrivs from /proc/status but still support prctl."""
+    if "NoNewPrivs" in values:
+        return values["NoNewPrivs"].strip() == "1"
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        # PR_GET_NO_NEW_PRIVS = 39, available since Linux 3.5.
+        return libc.prctl(39, 0, 0, 0, 0) == 1
+    except (ImportError, OSError, AttributeError):
+        return False
+
+
 def startup_checks(command=COMMAND, deep=None):
     if os.getpid() != 1 or os.getuid() == 0 or os.geteuid() == 0:
         raise RuntimeError("nonroot PID 1 required")
     with open("/proc/self/status", encoding="ascii") as stream:
         values = dict(line.split(":", 1) for line in stream if ":" in line)
-    if (any(int(values[key].strip(), 16) for key in ("CapEff", "CapPrm", "CapInh", "CapBnd"))
-            or values["NoNewPrivs"].strip() != "1"):
+    try:
+        capabilities_dropped = all(
+            int(values[key].strip(), 16) == 0
+            for key in ("CapEff", "CapPrm", "CapInh", "CapBnd"))
+    except (KeyError, ValueError):
+        capabilities_dropped = False
+    if not capabilities_dropped or not no_new_privs(values):
         raise RuntimeError("capabilities must be dropped and no-new-privileges set")
     java = subprocess.run([command[0], "-version"], env={}, capture_output=True, timeout=5, check=True)
     if not re.search(rb'version "21[.\"]', java.stderr):
