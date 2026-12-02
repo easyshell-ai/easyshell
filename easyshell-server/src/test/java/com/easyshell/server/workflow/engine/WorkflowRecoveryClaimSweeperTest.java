@@ -21,6 +21,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import com.easyshell.server.support.TemplateH2Database;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.util.AopTestUtils;
@@ -66,8 +67,7 @@ class WorkflowRecoveryClaimSweeperTest {
 
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry registry) {
-        String url = "jdbc:h2:mem:claim_sweeper_" + UUID.randomUUID().toString().replace("-", "")
-                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;LOCK_TIMEOUT=10000";
+        String url = TemplateH2Database.newUrl(";MODE=MySQL;LOCK_TIMEOUT=10000");
         registry.add("spring.datasource.url", () -> url);
     }
 

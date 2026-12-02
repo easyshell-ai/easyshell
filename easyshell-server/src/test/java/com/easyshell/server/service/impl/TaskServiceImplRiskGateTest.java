@@ -28,6 +28,9 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import com.easyshell.server.support.TemplateH2Database;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -59,14 +62,19 @@ import static org.mockito.Mockito.when;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ActiveProfiles("test")
-@TestPropertySource(properties = {"spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=warn",
-        "spring.datasource.url=jdbc:h2:mem:task_risk_gate;DB_CLOSE_DELAY=0;MODE=MySQL"})
+@TestPropertySource(properties = {"spring.jpa.show-sql=false", "logging.level.org.hibernate.SQL=warn"})
 @Import({TaskServiceImpl.class, TaskCounterService.class, CommandRiskEngine.class,
         TaskTargetSnapshotRepository.class})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @DisplayName("TaskServiceImpl — 咽喉要道的风险门禁（B1-b）")
 class TaskServiceImplRiskGateTest {
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) {
+        String url = TemplateH2Database.newUrl();
+        registry.add("spring.datasource.url", () -> url);
+    }
+
     @MockitoBean private com.easyshell.server.service.DispatchConfirmationService confirmations;
     @MockitoBean private com.easyshell.server.security.LiteUserAccess liteUsers;
     @MockitoBean private com.easyshell.server.service.JobSendLedger sendLedger;

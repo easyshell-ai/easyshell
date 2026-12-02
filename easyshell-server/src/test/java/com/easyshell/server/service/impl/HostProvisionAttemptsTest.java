@@ -6,7 +6,7 @@ import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.provision.HostProvisionAttempts;
 import com.easyshell.server.service.provision.HostProvisionTransport;
-import org.flywaydb.core.Flyway;
+import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -27,16 +27,16 @@ import static org.mockito.Mockito.*;
 class HostProvisionAttemptsTest {
     @TempDir Path temp;
 
-    private final DriverManagerDataSource source = new DriverManagerDataSource("jdbc:h2:mem:provision_" + UUID.randomUUID()
-            + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
+    private final DriverManagerDataSource source = new DriverManagerDataSource(
+            TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
     private final JdbcTemplate jdbc = new JdbcTemplate(source);
     private final AuditLogService audit = mock(AuditLogService.class);
     private final LiteUserAccess users = mock(LiteUserAccess.class);
     private final UserRepository accounts = mock(UserRepository.class);
     private final ObjectProvider<HostProvisionTransport> transport = mock(ObjectProvider.class);
 
-    private void migrate() {
-        Flyway.configure().dataSource(source).load().migrate();
+    private void seed() {
+        // The template already ran the complete db/migration chain once per test JVM.
         jdbc.update("INSERT INTO host_credential(ip,ssh_port,ssh_username,auth_type,provision_status) VALUES('example.test',22,'root','password','SAVED')");
         var user = new User(); user.setId(7L); user.setUsername("effective-account"); user.setStatus(1);
         when(users.requireActive(any(org.springframework.security.core.Authentication.class))).thenReturn(user);
@@ -57,7 +57,7 @@ class HostProvisionAttemptsTest {
     }
 
     @Test void missingProductionTransportTerminatesWithoutRemoteExecution() throws Exception {
-        migrate();
+        seed();
         try (var owner = new Closing(coordinator("owner"))) {
             String id = owner.value.queue(1L);
             awaitTerminal(id);
@@ -68,7 +68,7 @@ class HostProvisionAttemptsTest {
     }
 
     @Test void auditRollbackCreatesNoAttemptOrTransportCall() {
-        migrate();
+        seed();
         doThrow(new IllegalStateException("synthetic audit failure")).when(audit).logSync(any(), any(), eq("HOST_PROVISION_QUEUED"), any(), any(), any(), any(), any());
         try (var owner = new Closing(coordinator("owner"))) {
             assertThatThrownBy(() -> owner.value.queue(1L)).isInstanceOf(IllegalStateException.class);
@@ -79,7 +79,7 @@ class HostProvisionAttemptsTest {
     }
 
     @Test void linkedReferenceRollbackNeverStartsTransport() {
-        migrate();
+        seed();
         jdbc.execute("CREATE TABLE test_link(parent_call_id VARCHAR(64),tool_call_id VARCHAR(128),credential_id BIGINT,provision_attempt_id VARCHAR(36),operation VARCHAR(16),submitted_by BIGINT)");
         try(var owner=new Closing(coordinator("owner"))) {
             var transaction=new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(source));
@@ -94,7 +94,7 @@ class HostProvisionAttemptsTest {
     }
 
     @Test void linkedAttemptIsVisibleWithReferenceBeforeTransportAndSurvivesRecovery() throws Exception {
-        migrate();
+        seed();
         jdbc.execute("CREATE TABLE test_link(parent_call_id VARCHAR(64),tool_call_id VARCHAR(128),credential_id BIGINT,provision_attempt_id VARCHAR(36),operation VARCHAR(16),submitted_by BIGINT)");
         var seen=new CountDownLatch(1);
         when(transport.getIfAvailable()).thenReturn(context->{
@@ -118,7 +118,7 @@ class HostProvisionAttemptsTest {
     }
 
     @Test void fakeTransportSeesCommitAndConcurrentQueueIsRejected() throws Exception {
-        migrate();
+        seed();
         var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
         when(transport.getIfAvailable()).thenReturn(context -> {
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_provision_attempt WHERE claim_token IS NOT NULL", Integer.class)).isEqualTo(1);
@@ -138,7 +138,7 @@ class HostProvisionAttemptsTest {
     }
 
     @Test void startupExcludesSecondOwnerAndNeverRedeliversUnknownAttempt() throws Exception {
-        migrate();
+        seed();
         var first = coordinator("owner");
         try {
             assertThatThrownBy(() -> coordinator("owner")).hasMessageContaining("exclusive single-server");
@@ -155,7 +155,7 @@ class HostProvisionAttemptsTest {
     }
 
     @Test void takeoverRequiresExistingInspectionAndQueuesExplicitOperation() throws Exception {
-        migrate();
+        seed();
         var entered=new CountDownLatch(1);
         when(transport.getIfAvailable()).thenReturn(context->{
             assertThat(context.operation).isEqualTo("TAKEOVER");
@@ -175,7 +175,7 @@ class HostProvisionAttemptsTest {
     }
 
     @Test void terminalAuditFailureDoesNotUndoOutcomeOrRepeatTransport() throws Exception {
-        migrate();
+        seed();
         var calls = new java.util.concurrent.atomic.AtomicInteger();
         when(transport.getIfAvailable()).thenReturn(context -> {
             calls.incrementAndGet(); return new HostProvisionTransport.Result("INSTALLED_UNVERIFIED", "ignored");
@@ -202,7 +202,7 @@ class HostProvisionAttemptsTest {
             "INTERRUPTED_UNKNOWN, unknown"
     })
     void longTerminalStatusIsPreservedInAuditDetailAndRetried(String outcome, String result) {
-        migrate();
+        seed();
         try (var owner = new Closing(coordinator("owner"))) {
             jdbc.update("INSERT INTO host_provision_attempt(id,credential_id,initiated_by,actor_name,status,owner_id,summary,stage_log,created_at,updated_at,deadline_at,finished_at,audit_pending) VALUES('terminal',1,7,'account',?,'owner','FIXED_SUMMARY','',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,1)", outcome);
             doThrow(new IllegalStateException("synthetic audit failure")).doNothing().when(audit)
@@ -221,7 +221,7 @@ class HostProvisionAttemptsTest {
     }
 
     @Test void deadlineUnknownRejectsLateManagedSuccessAndBlocksArchiveUntilActualExit() throws Exception {
-        migrate();
+        seed();
         var entered=new CountDownLatch(1);var release=new CountDownLatch(1);
         var fenced=new java.util.concurrent.atomic.AtomicBoolean();
         when(transport.getIfAvailable()).thenReturn(context->{
@@ -258,7 +258,7 @@ class HostProvisionAttemptsTest {
         jdbc.update("INSERT INTO host_managed_install(id,credential_id,attempt_id,install_nonce,target_revision,agent_id,arch,host_key_sha256,binary_sha256,config_sha256,unit_sha256,unit_path,inventory_json,lifecycle,created_at,updated_at) VALUES('managed',1,'previous',?,1,'synthetic-agent','amd64',?,?,? ,?,'/etc/systemd/system/easyshell-agent.service','[]','INSTALLED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)","a".repeat(64),"b".repeat(64),"c".repeat(64),"d".repeat(64),"e".repeat(64));
     }
     @Test void concurrentConfirmationIndependentTransactionsConsumeExactlyOnce()throws Exception{
-        migrate();managedFixture();
+        seed();managedFixture();
         var entered=new CountDownLatch(1);var release=new CountDownLatch(1);
         var calls=new java.util.concurrent.atomic.AtomicInteger();
         when(transport.getIfAvailable()).thenReturn(context->{calls.incrementAndGet();entered.countDown();release.await(5,TimeUnit.SECONDS);return new HostProvisionTransport.Result("FAILED","ignored");});
@@ -279,7 +279,7 @@ class HostProvisionAttemptsTest {
     }
 
     @Test void zeroRowTerminalCasRollsBackLifecyclePromotion()throws Exception{
-        migrate();managedFixture();
+        seed();managedFixture();
         try(var owner=new Closing(coordinator("owner"))){
             jdbc.update("INSERT INTO host_provision_attempt(id,credential_id,initiated_by,actor_name,status,claim_token,owner_id,summary,stage_log,created_at,updated_at,deadline_at) VALUES('cas',1,7,'account','VERIFYING','claim','owner','VERIFYING','VERIFYING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,DATEADD('MINUTE',5,CURRENT_TIMESTAMP))");
             @SuppressWarnings("unchecked") var pending=(java.util.Map<String,com.easyshell.server.service.provision.AttemptContext.ManagedChange>)ReflectionTestUtils.getField(owner.value,"pendingManagedSuccess");
@@ -291,7 +291,7 @@ class HostProvisionAttemptsTest {
         }
     }
     @Test void terminalWriteFaultRollsBackPromotionThenSuccessfulRetryCommitsBoth()throws Exception{
-        migrate();managedFixture();
+        seed();managedFixture();
         try(var owner=new Closing(coordinator("owner"))){
             jdbc.update("INSERT INTO host_provision_attempt(id,credential_id,initiated_by,actor_name,status,claim_token,owner_id,summary,stage_log,created_at,updated_at,deadline_at) VALUES('fault',1,7,'account','VERIFYING','claim','owner','VERIFYING','VERIFYING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,DATEADD('MINUTE',5,CURRENT_TIMESTAMP))");
             @SuppressWarnings("unchecked") var pending=(java.util.Map<String,com.easyshell.server.service.provision.AttemptContext.ManagedChange>)ReflectionTestUtils.getField(owner.value,"pendingManagedSuccess");
@@ -309,7 +309,7 @@ class HostProvisionAttemptsTest {
         }
     }
     @Test void confirmationExpiryRevisionActorReplayAndAuditRollback()throws Exception{
-        migrate();managedFixture();
+        seed();managedFixture();
         try(var owner=new Closing(coordinator("owner"))){
             var expired=owner.value.prepareConfirmation(1L,"UNINSTALL");
             jdbc.update("UPDATE host_provision_confirmation SET expires_at=DATEADD('SECOND',-1,CURRENT_TIMESTAMP) WHERE id=?",expired.id());
@@ -335,7 +335,7 @@ class HostProvisionAttemptsTest {
     }
 
     @Test void managedPromotionRemainsIneligibleUntilAtomicTerminalCommit()throws Exception{
-        migrate();
+        seed();
         var observed=new CountDownLatch(1);var release=new CountDownLatch(1);
         when(transport.getIfAvailable()).thenReturn(context->{
             var p=new java.util.HashMap<String,Object>();

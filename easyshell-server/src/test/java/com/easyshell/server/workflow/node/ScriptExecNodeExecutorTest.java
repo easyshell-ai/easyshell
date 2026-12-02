@@ -42,6 +42,7 @@ import com.easyshell.server.workflow.model.WorkflowDefinition;
 import com.easyshell.server.workflow.model.WorkflowEdge;
 import com.easyshell.server.workflow.model.WorkflowNode;
 import com.easyshell.server.workflow.properties.WorkflowProperties;
+import com.easyshell.server.support.TemplateH2Database;
 import com.easyshell.server.workflow.service.WorkflowRunProvenanceService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -112,9 +113,9 @@ class ScriptExecNodeExecutorTest {
 
     @DynamicPropertySource
     static void isolatedDatabase(DynamicPropertyRegistry registry) {
-        // A new context gets a fresh database: immutable completed evidence is never deleted.
-        String url = "jdbc:h2:mem:script_exec_" + UUID.randomUUID()
-                + ";DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;MODE=MySQL";
+        // A new context gets a fresh clone of the fully migrated template: immutable
+        // completed evidence is never deleted, and the 83 migrations are not replayed.
+        String url = TemplateH2Database.newUrl();
         registry.add("spring.datasource.url", () -> url);
     }
 
