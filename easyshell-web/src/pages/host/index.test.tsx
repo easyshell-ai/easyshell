@@ -1,17 +1,28 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import Host from './index';
 import { getAgentMetrics, getHostList, recoverHostIdentity } from '../../api/host';
 import { getProvisionList, getProvisionById, retryProvision, resetProvisionHostKey } from '../../api/provision';
+import { getServerInfo } from '../../api/system';
 
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../api/host', () => ({ getHostList: vi.fn(), getAgentTags: vi.fn(), getAgentMetrics: vi.fn(), deleteHost: vi.fn(), deleteCredential: vi.fn(), recoverHostIdentity: vi.fn() }));
 vi.mock('../../api/cluster', () => ({ getClusterList: vi.fn().mockResolvedValue({ code: 200, data: [] }), getClusterDetail: vi.fn() }));
 vi.mock('../../api/provision', () => ({ getProvisionList: vi.fn(), getProvisionById: vi.fn(), provisionHost: vi.fn(), deleteProvision: vi.fn(), retryProvision: vi.fn(), resetProvisionHostKey: vi.fn(), batchDeploy: vi.fn(), importCsv: vi.fn(), downloadTemplate: vi.fn(), reinstallByCredentialId: vi.fn() }));
-vi.mock('../../api/system', () => ({ getSystemConfigList: vi.fn().mockResolvedValue({ code: 200, data: [{ configKey: 'server.external-url', configValue: 'url' }] }) }));
+vi.mock('../../api/system', () => ({ getServerInfo: vi.fn() }));
 vi.mocked(getAgentMetrics).mockResolvedValue({ code: 200, data: [] } as never);
 vi.mock('../../hooks/useVersion', () => ({ useVersion: () => undefined }));
+
+beforeEach(() => {
+  vi.mocked(getServerInfo).mockResolvedValue({ code: 200, data: {
+    configuredUrl: 'https://easyshell.example.com',
+    effectiveUrl: 'https://easyshell.example.com',
+    source: 'CONFIG',
+    effectiveUrlSecure: true,
+    localOnly: false,
+  } } as never);
+});
 Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() }) });
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 vi.mock('@ant-design/pro-components', async () => {
@@ -101,6 +112,26 @@ describe('deployment history', () => {
 afterEach(() => cleanup());
 
 describe('host list', () => {
+  it('uses the effective server address instead of a settings group filter', async () => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
+    render(<Host />);
+    await waitFor(() => expect(getServerInfo).toHaveBeenCalled());
+    expect(screen.queryByText('host.serverUrlNotConfiguredTitle')).toBeNull();
+  });
+
+  it('warns when no effective server address is available', async () => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
+    vi.mocked(getServerInfo).mockResolvedValue({ code: 200, data: {
+      configuredUrl: null,
+      effectiveUrl: null,
+      source: 'NONE',
+      effectiveUrlSecure: false,
+      localOnly: false,
+    } } as never);
+    render(<Host />);
+    expect(await screen.findByText('host.serverUrlNotConfiguredTitle')).toBeTruthy();
+  });
+
   it('does not poll historical or terminal unverified records', async () => {
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [] } as never);
     vi.mocked(getProvisionList).mockReset().mockResolvedValue({ code: 200, data: [

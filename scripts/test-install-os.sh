@@ -26,6 +26,19 @@ printf 'PASS advisory RAM, CPU and setup guidance contract\n'
 # shellcheck disable=SC1091
 EASHELL_INSTALLER_NO_MAIN=1 source "$root/install.sh"
 
+banner | grep -qx '| ____|__ _ ___ _   _/ ___|| |__   ___| | |' \
+  || fail 'banner logo is malformed'
+banner | grep -q 'self-hosted AI operations workspace' || fail 'banner tagline missing'
+for action in install update start restart auto; do
+  REQUESTED_ACTION=$action banner_enabled || fail "banner missing for $action"
+done
+for action in status uninstall stop logs url token; do
+  if REQUESTED_ACTION=$action banner_enabled; then fail "banner shown for $action"; fi
+done
+if EASHELL_NO_BANNER=1 REQUESTED_ACTION=install banner_enabled; then fail 'banner suppression ignored'; fi
+grep -q 'export EASHELL_NO_BANNER=1' "$root/install.sh" || fail 'bundle re-exec does not suppress the banner'
+printf 'PASS single banner and command gating\n'
+
 test_plan() {
   local family=$1 id=$2 codename=$3 ubuntu_codename=$4 expected=$5 actual
   OS_FAMILY=$family

@@ -62,13 +62,22 @@ die() { say "$1" "$2" >&2; exit 1; }
 
 banner() {
   cat <<'BANNER'
- _____                _____ __         ____
-/ ____/___ ________  _/ ___// /_  ___  / / /
-/ __/ / __ `/ ___/  / \__ \/ __ \/ _ \/ / / 
-/ /___/ /_/ (__  )  / ___/ / / /  __/ / /  
-\____/\__,_/____/  /_/  /_/ /_/\___/_/_/   
+ _____                ____  _          _ _
+| ____|__ _ ___ _   _/ ___|| |__   ___| | |
+|  _| / _` / __| | | \___ \| '_ \ / _ \ | |
+| |__| (_| \__ \ |_| |___) | | | |  __/ | |
+|_____\__,_|___/\__, |____/|_| |_|\___|_|_|
+                |___/
 EasyShell — self-hosted AI operations workspace
 BANNER
+}
+
+banner_enabled() {
+  [[ "${EASHELL_NO_BANNER:-0}" == "1" ]] && return 1
+  case "${REQUESTED_ACTION:-auto}" in
+    install|update|start|restart|auto) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 resolve_latest_2x_version() {
@@ -1557,6 +1566,8 @@ choose_action() {
 
 remote_bundle() {
   local base dir tmp asset_status cache_bust
+  # The outer installer already showed the banner; bundle re-execs stay quiet.
+  export EASHELL_NO_BANNER=1
   base="${EASHELL_RELEASE_URL:-https://github.com/easyshell-ai/easyshell/releases/download/v$PRODUCT_VERSION}"
   # Same-tag assets may be refreshed; a cache buster keeps the archive and
   # SHA256SUMS in step even when a CDN still holds a previous copy.
@@ -1692,7 +1703,7 @@ if [[ "${EASHELL_INSTALLER_NO_MAIN:-0}" == "1" ]]; then
 fi
 
 parse_args "$@"
-if ((!PRINT_OS)); then banner; fi
+if ((!PRINT_OS)) && banner_enabled; then banner; fi
 if ((BUILD)); then
   [[ -f "$ROOT/docker-compose.build.yml" ]] || die "缺少 docker-compose.build.yml。" "docker-compose.build.yml is missing."
   COMPOSE_FILE="docker-compose.build.yml"

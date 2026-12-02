@@ -74,6 +74,15 @@ class SetupServiceTest {
     }
 
     @Test
+    void externalUrlIsStoredInTheSystemSettingsGroup() {
+        complete(service(TOKEN), TOKEN);
+        var saved = org.mockito.ArgumentCaptor.forClass(com.easyshell.server.model.entity.SystemConfig.class);
+        verify(configs).save(saved.capture());
+        assertEquals("system", saved.getValue().getConfigGroup());
+        assertEquals("https://example.test", saved.getValue().getConfigValue());
+    }
+
+    @Test
     void blankExternalUrlCompletesSetupWithoutWritingAConfigurationRow() {
         SetupService service = service(TOKEN);
         service.complete(TOKEN, "first-user", "synthetic-password", null, "  ", "192.0.2.1");

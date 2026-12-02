@@ -1,0 +1,134 @@
+name: Refresh app images
+
+# Same-tag hotfix path for the Server and Web images when the full release
+# workflow is blocked by runner network failures. Sandbox has its own workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published app tag to refresh (e.g. 2.0.2)"
+        required: true
+        default: "2.0.2"
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    name: Rebuild and verify ${{ matrix.component }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: server
+            context: .
+            dockerfile: Dockerfile.server
+          - component: web
+            context: .
+            dockerfile: Dockerfile.web
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Validate version
+        env:
+          TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9_.-]+)?$ ]] || {
+            echo "A fixed semantic version is required: $TAG" >&2
+            exit 1
+          }
+      - name: Set reproducible build timestamp
+        id: build-timestamp
+        run: echo "source-date-epoch=$(git log -1 --format=%ct)" >> "$GITHUB_OUTPUT"
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Login to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Login to Docker Hub
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build image archive for scanning
+        id: build-archive
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: false
+          outputs: type=oci,dest=${{ runner.temp }}/easyshell-${{ matrix.component }}.tar
+          tags: |
+            ghcr.io/easyshell-ai/easyshell/easyshell-${{ matrix.component }}:${{ github.event.inputs.tag }}
+            laolupaojiao/easyshell-${{ matrix.component }}:${{ github.event.inputs.tag }}
+          cache-from: type=gha,scope=refresh-${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=refresh-${{ matrix.component }}
+          provenance: false
+          sbom: false
+          build-args: |
+            VERSION=${{ github.event.inputs.tag }}
+            SOURCE_DATE_EPOCH=${{ steps.build-timestamp.outputs.source-date-epoch }}
+      - name: Install Trivy
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.76.2
+      - name: Scan image before publishing
+        run: |
+          set -euo pipefail
+          layout="$RUNNER_TEMP/easyshell-${{ matrix.component }}-layout"
+          rm -rf "$layout"
+          mkdir -p "$layout"
+          tar -xf "$RUNNER_TEMP/easyshell-${{ matrix.component }}.tar" -C "$layout"
+          trivy image \
+            --input "$layout" \
+            --platform linux/amd64 \
+            --scanners vuln \
+            --severity CRITICAL,HIGH \
+            --ignore-unfixed \
+            --exit-code 1 \
+            --ignorefile .trivyignore
+      - name: Push image
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/easyshell-ai/easyshell/easyshell-${{ matrix.component }}:${{ github.event.inputs.tag }}
+            laolupaojiao/easyshell-${{ matrix.component }}:${{ github.event.inputs.tag }}
+          cache-from: type=gha,scope=refresh-${{ matrix.component }}
+          provenance: false
+          sbom: false
+          build-args: |
+            VERSION=${{ github.event.inputs.tag }}
+            SOURCE_DATE_EPOCH=${{ steps.build-timestamp.outputs.source-date-epoch }}
+      - name: Verify published digest
+        env:
+          PUSHED_DIGEST: ${{ steps.push.outputs.digest }}
+          TAG: ${{ github.event.inputs.tag }}
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          set -euo pipefail
+          test -n "$PUSHED_DIGEST"
+          for image in "ghcr.io/easyshell-ai/easyshell/easyshell-$COMPONENT:$TAG" \
+                       "laolupaojiao/easyshell-$COMPONENT:$TAG"; do
+            digest="sha256:$(docker buildx imagetools inspect "$image" --raw | sha256sum | cut -d' ' -f1)"
+            test "$digest" = "$PUSHED_DIGEST" || {
+              echo "$image resolved to $digest, expected $PUSHED_DIGEST" >&2
+              exit 1
+            }
+          done

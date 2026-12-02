@@ -70,7 +70,7 @@ public class SetupService {
                 normalizedExternalUrl = normalizedExternalUrl.substring(0, normalizedExternalUrl.length() - 1);
             }
             config.setConfigValue(normalizedExternalUrl);
-            config.setConfigGroup("server");
+            config.setConfigGroup("system");
             config.setDescription("Public URL used by agents and installation links");
             configs.save(config);
         }

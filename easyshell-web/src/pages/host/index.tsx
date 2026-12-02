@@ -18,7 +18,7 @@ import type { ProColumns, ActionType } from '@ant-design/pro-components';
 import dayjs from 'dayjs';
 import { getAgentTags, getAgentMetrics, getHostList, recoverHostIdentity } from '../../api/host';
 import type { HostRecoveryResult } from '../../api/host';
-import { getSystemConfigList } from '../../api/system';
+import { getServerInfo } from '../../api/system';
 import {
   provisionHost, getProvisionList, getProvisionById, deleteProvision, retryProvision,
    resetProvisionHostKey, batchDeploy, importCsv, downloadTemplate,
@@ -251,12 +251,11 @@ const Host: React.FC = () => {
     return () => clearInterval(timer);
   }, []);
 
-  // Check if server.external-url is configured
+  // Check the advertised address, including an environment-provided fallback.
   useEffect(() => {
-    getSystemConfigList('system').then((res) => {
+    getServerInfo().then((res) => {
       if (res.code === 200) {
-        const serverUrl = (res.data || []).find((c) => c.configKey === 'server.external-url');
-        setServerUrlConfigured(!!serverUrl?.configValue?.trim());
+        setServerUrlConfigured(!!res.data?.effectiveUrl?.trim());
       }
     }).catch(() => { /* ignore */ });
   }, []);
