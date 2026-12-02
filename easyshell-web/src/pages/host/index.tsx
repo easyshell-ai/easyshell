@@ -49,6 +49,8 @@ const PROVISION_CODE_KEYS: Record<string, string> = {
   SSH_HOST_KEY_UNTRUSTED: 'host.provisionCodes.hostKeyUntrusted',
   SSH_HOST_KEY_PIN_INVALID: 'host.provisionCodes.hostKeyPinInvalid',
   SSH_HOST_KEY_PERSIST_FAILED: 'host.provisionCodes.hostKeyPersistFailed',
+  AGENT_SERVICE_UNVERIFIED: 'host.provisionCodes.agentServiceUnverified',
+  PROVISION_STEP_FAILED: 'host.provisionCodes.stepFailed',
 };
 
 /* ── Agent version checking ── */

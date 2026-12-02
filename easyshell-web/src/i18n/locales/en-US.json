@@ -3420,7 +3420,9 @@
       "hostKeyChanged": "SSH host key changed; deployment rejected",
       "hostKeyUntrusted": "SSH host key is not present in the configured strict known_hosts file",
       "hostKeyPinInvalid": "The saved host key fingerprint is malformed",
-      "hostKeyPersistFailed": "Could not save the host key fingerprint; deployment was stopped"
+      "hostKeyPersistFailed": "Could not save the host key fingerprint; deployment was stopped",
+      "agentServiceUnverified": "The Agent is installed, but its service did not become stable in time. The host may register shortly; refresh to confirm.",
+      "stepFailed": "A deployment step was not confirmed. The host may still be starting; refresh to confirm."
     }
   },
   "script": {

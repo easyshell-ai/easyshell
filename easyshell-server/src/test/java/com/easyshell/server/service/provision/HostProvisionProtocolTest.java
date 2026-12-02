@@ -13,7 +13,7 @@ import static org.mockito.Mockito.*;
 class HostProvisionProtocolTest {
     static class Remote implements ProvisionSshConnection {
         boolean existing,closed,denyKey,privateConfig,unitPublished,configStaging,stopped;
-        int writes,uploads,links;
+        int writes,uploads,links,verifyFailures,verifyAttempts;
         String failAt;
         int unitExit;
         int loadExit;
@@ -26,6 +26,10 @@ class HostProvisionProtocolTest {
             if(closed)throw new IllegalStateException("CLOSED");
             if(timeout<=0||timeout>90000)throw new AssertionError("Invalid millisecond budget");
             if(failAt!=null&&cmd.contains(failAt))throw new IllegalStateException("SYNTHETIC_CHANNEL_INTERRUPTION");
+            if(cmd.contains("systemctl is-active --quiet easyshell-agent.service") && cmd.contains("sha256sum /proc/$pid/exe")){
+                verifyAttempts++;
+                if(verifyFailures>0){verifyFailures--;return new Reply(1,"");}
+            }
             if(cmd.equals("uname -m"))return new Reply(0,"x86_64");
             if(cmd.equals("systemctl show -p ActiveState --value easyshell-agent.service"))return new Reply(0,stopped?"inactive":"active");
             if(cmd.startsWith("systemctl list-unit-files"))return new Reply(unitExit,existing?"easyshell-agent.service enabled":"");
@@ -103,6 +107,12 @@ class HostProvisionProtocolTest {
         assertThat(lifecycle.get(1).nextLifecycle()).isEqualTo("INSTALLED");
         assertThat(remote.closed).isTrue();
     }
+    @Test void freshPublishRetriesTransientAgentServiceVerification() throws Exception {
+        var remote=new Remote();remote.verifyFailures=2;
+        assertThat(installer(remote).execute(context("INSTALL")).status()).isEqualTo("INSTALLED_UNVERIFIED");
+        assertThat(remote.verifyAttempts).isEqualTo(3);
+    }
+
     @Test void boundInstallWritesEnrollmentTokenAndInsecureHttpConfig() throws Exception {
         var remote=new Remote();
         assertThat(installer(remote).execute(boundContext("INSTALL")).status()).isEqualTo("INSTALLED_UNVERIFIED");

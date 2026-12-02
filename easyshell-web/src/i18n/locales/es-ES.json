@@ -3420,7 +3420,9 @@
       "hostKeyChanged": "La clave de host SSH cambió; despliegue rechazado",
       "hostKeyUntrusted": "La clave de host SSH no está en el known_hosts estricto configurado",
       "hostKeyPinInvalid": "La huella de clave de host guardada no es válida",
-      "hostKeyPersistFailed": "No se pudo guardar la huella; despliegue detenido"
+      "hostKeyPersistFailed": "No se pudo guardar la huella; despliegue detenido",
+      "agentServiceUnverified": "The Agent is installed, but its service did not become stable in time. The host may register shortly; refresh to confirm.",
+      "stepFailed": "A deployment step was not confirmed. The host may still be starting; refresh to confirm."
     }
   },
   "script": {

@@ -3420,7 +3420,9 @@
       "hostKeyChanged": "SSH ホストキーが変更されたためデプロイを拒否しました",
       "hostKeyUntrusted": "SSH ホストキーが設定済みの strict known_hosts にありません",
       "hostKeyPinInvalid": "保存済みホストキー指紋の形式が不正です",
-      "hostKeyPersistFailed": "ホストキー指紋を保存できず、処理を停止しました"
+      "hostKeyPersistFailed": "ホストキー指紋を保存できず、処理を停止しました",
+      "agentServiceUnverified": "The Agent is installed, but its service did not become stable in time. The host may register shortly; refresh to confirm.",
+      "stepFailed": "A deployment step was not confirmed. The host may still be starting; refresh to confirm."
     }
   },
   "script": {

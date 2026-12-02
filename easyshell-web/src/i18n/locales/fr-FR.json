@@ -3420,7 +3420,9 @@
       "hostKeyChanged": "Clé d’hôte SSH modifiée ; déploiement refusé",
       "hostKeyUntrusted": "La clé d’hôte SSH est absente du fichier known_hosts strict configuré",
       "hostKeyPinInvalid": "L’empreinte de clé d’hôte enregistrée est invalide",
-      "hostKeyPersistFailed": "Impossible d’enregistrer l’empreinte ; déploiement arrêté"
+      "hostKeyPersistFailed": "Impossible d’enregistrer l’empreinte ; déploiement arrêté",
+      "agentServiceUnverified": "The Agent is installed, but its service did not become stable in time. The host may register shortly; refresh to confirm.",
+      "stepFailed": "A deployment step was not confirmed. The host may still be starting; refresh to confirm."
     }
   },
   "script": {

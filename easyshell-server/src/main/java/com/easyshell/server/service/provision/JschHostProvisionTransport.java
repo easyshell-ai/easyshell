@@ -279,8 +279,18 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
 
     private void verifyService(ProvisionSshConnection session,AttemptContext c,String nonce,String sha)throws Exception {
         c.step("VERIFYING");
-        required(session,c,guard(nonce)+" && systemctl is-active --quiet easyshell-agent.service && test \"$(systemctl show -p FragmentPath --value easyshell-agent.service)\" = "+UNIT
-                +" && test -z \"$(systemctl show -p DropInPaths --value easyshell-agent.service)\" && pid=$(systemctl show -p MainPID --value easyshell-agent.service) && test \"$pid\" -gt 1 && test \"$(readlink /proc/$pid/exe)\" = "+ROOT+"/easyshell-agent && test \"$(sha256sum /proc/$pid/exe | cut -d' ' -f1)\" = '"+sha+"'",30000);
+        String probe=guard(nonce)+" && systemctl is-active --quiet easyshell-agent.service && test \"$(systemctl show -p FragmentPath --value easyshell-agent.service)\" = "+UNIT
+                +" && test -z \"$(systemctl show -p DropInPaths --value easyshell-agent.service)\" && pid=$(systemctl show -p MainPID --value easyshell-agent.service) && test \"$pid\" -gt 1 && test \"$(readlink /proc/$pid/exe)\" = "+ROOT+"/easyshell-agent && test \"$(sha256sum /proc/$pid/exe | cut -d' ' -f1)\" = '"+sha+"'";
+        // The Agent may register, fail transiently and be restarted by systemd
+        // (RestartSec=10), or need a moment to execfs. Do not turn that normal
+        // startup window into a terminal provision failure.
+        long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+        while(true){
+            var result=command(session,c,probe,5000);
+            if(result.exit()==0)return;
+            if(System.nanoTime()>=deadline)throw new ProvisionFailure("AGENT_SERVICE_UNVERIFIED");
+            Thread.sleep(1000);
+        }
     }
 
     private String required(ProvisionSshConnection session,AttemptContext c,String command,int budget)throws Exception {

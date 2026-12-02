@@ -3420,7 +3420,9 @@
       "hostKeyChanged": "SSH 호스트 키가 변경되어 배포를 거부했습니다",
       "hostKeyUntrusted": "SSH 호스트 키가 설정된 strict known_hosts에 없습니다",
       "hostKeyPinInvalid": "저장된 호스트 키 지문 형식이 잘못되었습니다",
-      "hostKeyPersistFailed": "호스트 키 지문을 저장하지 못해 중단했습니다"
+      "hostKeyPersistFailed": "호스트 키 지문을 저장하지 못해 중단했습니다",
+      "agentServiceUnverified": "The Agent is installed, but its service did not become stable in time. The host may register shortly; refresh to confirm.",
+      "stepFailed": "A deployment step was not confirmed. The host may still be starting; refresh to confirm."
     }
   },
   "script": {

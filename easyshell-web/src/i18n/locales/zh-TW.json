@@ -3420,7 +3420,9 @@
       "hostKeyChanged": "SSH 主機金鑰已變更，部署已拒絕",
       "hostKeyUntrusted": "SSH 主機金鑰不在已設定的嚴格 known_hosts 中",
       "hostKeyPinInvalid": "已儲存的主機金鑰指紋格式無效",
-      "hostKeyPersistFailed": "無法儲存主機金鑰指紋，已拒絕繼續"
+      "hostKeyPersistFailed": "無法儲存主機金鑰指紋，已拒絕繼續",
+      "agentServiceUnverified": "Agent 已安裝，但服務未在預期時間內穩定；主機可能稍後自動註冊，請重新整理確認。",
+      "stepFailed": "部署步驟未確認；主機可能仍在啟動，請稍後重新整理確認。"
     }
   },
   "script": {

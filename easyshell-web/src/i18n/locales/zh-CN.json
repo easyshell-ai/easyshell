@@ -3420,7 +3420,9 @@
       "hostKeyChanged": "SSH 主机键已变化，部署已拒绝",
       "hostKeyUntrusted": "SSH 主机键不在已配置的严格 known_hosts 中",
       "hostKeyPinInvalid": "已保存的主机键指纹格式无效",
-      "hostKeyPersistFailed": "无法保存主机键指纹，已拒绝继续"
+      "hostKeyPersistFailed": "无法保存主机键指纹，已拒绝继续",
+      "agentServiceUnverified": "Agent 已安装，但服务未在预期时间内稳定；主机可能稍后自动注册，请刷新确认。",
+      "stepFailed": "部署步骤未确认；主机可能仍在启动，请稍后刷新确认。"
     }
   },
   "script": {
