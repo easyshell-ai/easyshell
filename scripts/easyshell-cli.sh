@@ -69,7 +69,7 @@ COMMANDS
   logs [service] Follow Compose logs (optionally one service)
   url            Print the access and setup URLs
   token          Print the one-time setup token
-  uninstall      Remove containers; data volumes are kept
+  uninstall      Remove containers, data, images and the installation
   version        Show installed version
   help [command] Show help, optionally for one command
 
@@ -152,10 +152,15 @@ EOF
       ;;
     uninstall)
       cat <<'EOF'
-Usage: easyshell uninstall
+Usage: easyshell uninstall [--keep-data] [--yes]
 
-Remove EasyShell containers but keep data volumes and the installation.
-`easyshell install` or `easyshell start` can bring it back.
+Remove EasyShell completely: containers, networks, data volumes (including
+MySQL/Redis data), EasyShell images, the installation directory and the
+easyshell command.
+
+Use --keep-data to remove only containers and networks; volumes, images and
+the installation remain, so `easyshell start` can bring it back. Use --yes to
+skip the destructive confirmation prompt in non-interactive scripts.
 EOF
       ;;
     version)
@@ -198,7 +203,7 @@ _easyshell() {
     'logs:Follow logs'
     'url:Print access URLs'
     'token:Print setup token'
-    'uninstall:Remove containers, keep data'
+    'uninstall:Remove EasyShell completely'
     'version:Show version'
     'help:Show help'
   )

@@ -221,7 +221,8 @@ easyshell stop
 easyshell restart
 easyshell logs
 easyshell update --maintenance-confirmed    # backed-up update
-easyshell uninstall                         # remove containers; keep data volumes
+easyshell uninstall                         # remove containers, data, images and installation
+easyshell uninstall --keep-data             # remove containers only; keep data and installation
 ```
 
 The installer is resumable: if a first install is interrupted, rerun the same

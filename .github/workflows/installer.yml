@@ -38,3 +38,5 @@ jobs:
         run: bash scripts/test-install-os.sh
       - name: Run resume tests
         run: bash scripts/test-install-resume.sh
+      - name: Run uninstall tests
+        run: bash scripts/test-uninstall.sh

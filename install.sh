@@ -21,6 +21,8 @@ PRINT_OS=0
 INSTALL_DOCKER="${EASHELL_INSTALL_DOCKER:-0}"
 MAINTENANCE=0
 BUILD=0
+KEEP_DATA=0
+ASSUME_YES=0
 COMPOSE_FILE="docker-compose.yml"
 COMPOSE_FILES=(-f "$ROOT/docker-compose.yml")
 PROJECT=""
@@ -123,6 +125,8 @@ Options:
   --dry-run                  Read-only preflight and plan; no files/containers/volumes
   --install-docker           Allow Docker Engine/Compose installation
   --maintenance-confirmed    Update: confirm writers are fenced and active work reviewed
+  --keep-data                Uninstall: remove containers only; keep data, images and files
+  --yes                      Uninstall: skip the destructive confirmation prompt
   --print-os                 Print detected OS, architecture, init system and Docker plan
   --build                    Source tree only: use docker-compose.build.yml
   -h, --help                 Show this help
@@ -135,7 +139,9 @@ Lifecycle (after installation):
   install.sh url             Print the access and setup URLs
   install.sh token           Print the one-time setup token
   install.sh status          Show version, containers and health
-  install.sh uninstall       Remove containers; volumes and data are kept
+  install.sh uninstall       Remove containers, volumes, images, the installation and the CLI
+  install.sh uninstall --keep-data
+                             Remove containers only; keep data, images and files
   easyshell ...              Same commands from any directory after install
 
 Supported distributions (Docker auto-install):
@@ -167,6 +173,8 @@ parse_args() {
       --dry-run) DRY_RUN=1; shift ;;
       --install-docker) INSTALL_DOCKER=1; shift ;;
       --maintenance-confirmed) MAINTENANCE=1; shift ;;
+      --keep-data) KEEP_DATA=1; shift ;;
+      --yes|-y) ASSUME_YES=1; shift ;;
       --print-os) PRINT_OS=1; shift ;;
       --build) BUILD=1; shift ;;
       -h|--help) usage; exit 0 ;;
@@ -1527,7 +1535,7 @@ choose_action() {
       fi
       say "  1) 更新" "  1) Update"
       say "  2) 状态" "  2) Status"
-      say "  3) 卸载（保留数据）" "  3) Uninstall (keep data)"
+      say "  3) 卸载（删除数据、镜像和安装目录）" "  3) Uninstall (delete data, images and installation)"
       say "  4) 退出" "  4) Exit"
     } >/dev/tty
     prompt "选择 [$default_choice]: " "Choice [$default_choice]: " >/dev/tty
@@ -1549,9 +1557,10 @@ choose_action() {
         ACTION="status"
         return 0 ;;
       3)
-        prompt '卸载会删除容器但保留数据卷；继续？[y/N] ' 'Uninstall removes containers but keeps data volumes; continue? [y/N] ' >/dev/tty
+        prompt '完整卸载会永久删除容器、数据卷、镜像和安装目录；继续？[y/N] ' 'Full uninstall permanently removes containers, data volumes, images and the installation; continue? [y/N] ' >/dev/tty
         read -r answer </dev/tty || answer=""
         [[ "$answer" =~ ^[Yy]$ ]] || { say "已取消。" "Cancelled."; exit 0; }
+        ASSUME_YES=1
         ACTION="uninstall"
         return 0 ;;
       4|"")
@@ -1695,6 +1704,141 @@ lifecycle_action() {
   esac
 }
 
+confirm_full_uninstall() {
+  local answer
+  ((ASSUME_YES)) && return 0
+  interactive_shell \
+    || die "完整卸载会永久删除数据；非交互模式请加 --yes。" \
+         "Full uninstall is destructive; pass --yes in non-interactive mode."
+  {
+    say "" ""
+    say "完整卸载将永久删除：" "Full uninstall permanently removes:"
+    say "  - 容器和网络" "  - containers and networks"
+    say "  - MySQL/Redis、密钥和沙箱数据卷" "  - MySQL/Redis, secret and sandbox volumes"
+    say "  - EasyShell 应用镜像" "  - EasyShell application images"
+    say "  - 安装目录 $ROOT 和 easyshell 命令" "  - the installation at $ROOT and the easyshell command"
+  } >/dev/tty
+  prompt '确认完整卸载？[y/N] ' 'Confirm full uninstall? [y/N] ' >/dev/tty
+  read -r answer </dev/tty || answer=""
+  [[ "$answer" =~ ^[Yy]$ ]]
+}
+
+uninstall_guard() {
+  case "$ROOT" in
+    ""|"/"|"/root"|"/home"|"/usr"|"/etc"|"/var"|"$HOME")
+      die "拒绝删除系统目录：$ROOT" "Refusing to remove a system directory: $ROOT" ;;
+  esac
+  if [[ -d "$ROOT/.git" ]]; then
+    die "拒绝删除源码目录：$ROOT。请在发布安装目录中卸载，或使用 --keep-data。" \
+        "Refusing to remove a source checkout: $ROOT. Run uninstall from the release installation or use --keep-data."
+  fi
+  [[ -f "$ROOT/.env" && -f "$ROOT/docker-compose.yml" ]] \
+    || die "拒绝删除：$ROOT 不是完整的 EasyShell 安装目录。" \
+         "Refusing to remove $ROOT: it is not a complete EasyShell installation."
+}
+
+remove_installed_cli() {
+  local target
+  for target in "${EASHELL_CLI_TARGET:-}" /usr/local/bin/easyshell "$HOME/.local/bin/easyshell"; do
+    [[ -n "$target" && -f "$target" ]] || continue
+    grep -q 'EasyShell command line interface' "$target" 2>/dev/null || continue
+    if [[ "$target" == /usr/local/bin/* && ${EUID:-$(id -u)} -ne 0 && -n "$SUDO" ]]; then
+      $SUDO rm -f -- "$target" 2>/dev/null || true
+    else
+      rm -f -- "$target" 2>/dev/null || true
+    fi
+    say "已删除命令：$target" "Removed command: $target"
+  done
+}
+
+uninstall_full() {
+  local image image_id project volume network
+  local -a images=()
+  project="$(project_name)"
+
+  # Resolve the images before removing the compose file.
+  if [[ -f "$ROOT/docker-compose.yml" ]]; then
+    while IFS= read -r image; do
+      [[ -n "$image" ]] && images+=("$image")
+    done < <(active_compose config --images 2>/dev/null | sort -u)
+  fi
+  # Also catch EasyShell tags left by earlier releases, not just this compose file.
+  while IFS= read -r image; do
+    [[ -n "$image" ]] && images+=("$image")
+  done < <(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
+    | grep -E '(^|/)easyshell-(server|web|code-sandbox):' || true)
+
+  say "==> 停止并删除容器、网络和数据卷" "==> stopping and removing containers, networks and volumes"
+  active_compose down --volumes --remove-orphans \
+    || say "警告：Compose 未能完全清理，继续删除剩余资源。" \
+            "Warning: Compose cleanup was incomplete; removing remaining resources."
+
+  # Compose removes declared volumes; this also catches volumes left by older releases.
+  while IFS= read -r volume; do
+    [[ -n "$volume" ]] || continue
+    docker volume rm -f -- "$volume" >/dev/null 2>&1 || true
+  done < <(docker volume ls -q --filter "label=com.docker.compose.project=${project}" 2>/dev/null || true)
+
+  while IFS= read -r network; do
+    [[ -n "$network" ]] || continue
+    docker network rm "$network" >/dev/null 2>&1 || true
+  done < <(docker network ls -q --filter "label=com.docker.compose.project=${project}" 2>/dev/null || true)
+
+  for image in "${images[@]}"; do
+    image_id=$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)
+    [[ -n "$image_id" ]] || continue
+    # Never remove an image that another stack still references.
+    if [[ -n "$(docker ps -aq --filter "ancestor=${image_id}" 2>/dev/null || true)" ]]; then
+      say "保留仍被其他容器使用的镜像：$image" "Keeping image still used by another container: $image"
+      continue
+    fi
+    if docker image rm -f -- "$image_id" >/dev/null 2>&1; then
+      say "已删除镜像：$image" "Removed image: $image"
+    fi
+  done
+
+  remove_installed_cli
+  forget_instance || true
+  rmdir "$STATE_DIR" 2>/dev/null || true
+  if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+    rmdir /etc/easyshell 2>/dev/null || true
+  elif [[ -n "$SUDO" ]]; then
+    $SUDO rmdir /etc/easyshell 2>/dev/null || true
+  fi
+
+  say "已完整卸载 EasyShell：容器、网络、数据卷、镜像、安装目录和 easyshell 命令均已删除。" \
+      "EasyShell is fully uninstalled: containers, networks, volumes, images, the installation and the easyshell command were removed."
+  trap 'rm -rf -- "$ROOT" 2>/dev/null || true' EXIT
+}
+
+handle_uninstall() {
+  if ((DRY_RUN)); then
+    uninstall_guard
+    say_plan
+    if ((KEEP_DATA)); then
+      say "dry-run：将删除容器和网络，保留数据卷、镜像、安装目录和 easyshell 命令。" \
+          "dry-run: would remove containers and networks, keeping volumes, images, the installation and the easyshell command."
+    else
+      say "dry-run：将删除容器、网络、数据卷、EasyShell 镜像、安装目录和 easyshell 命令。" \
+          "dry-run: would remove containers, networks, volumes, EasyShell images, the installation and the easyshell command."
+    fi
+    exit 0
+  fi
+  if ((KEEP_DATA)); then
+    say "==> 删除容器和网络（保留数据）" "==> removing containers and networks (data is kept)"
+    active_compose down --remove-orphans || die "卸载失败。" "Uninstall failed."
+    say "已删除容器和网络；数据卷、镜像、安装目录和 easyshell 命令保留。使用 easyshell start 可重新启动。" \
+        "Containers and networks removed; volumes, images, the installation and the easyshell command are kept. Use easyshell start to bring it back."
+    exit 0
+  fi
+  uninstall_guard
+  if ! confirm_full_uninstall; then
+    say "已取消。" "Cancelled."
+    exit 0
+  fi
+  uninstall_full
+}
+
 # ---------- main ----------
 
 if [[ "${EASHELL_INSTALLER_NO_MAIN:-0}" == "1" ]]; then
@@ -1716,6 +1860,9 @@ install_docker
 require_commands
 check_docker
 choose_action
+if ((KEEP_DATA || ASSUME_YES)) && [[ "$ACTION" != "uninstall" ]]; then
+  die "--keep-data 和 --yes 仅用于 uninstall。" "--keep-data and --yes are only valid with uninstall."
+fi
 
 if [[ "$INSTANCE_FOUND" == "0" && "$ACTION" != "install" ]]; then
   die "未找到 EasyShell 安装。请先运行 install，或用 --dir 指定现有安装目录。" \
@@ -1759,14 +1906,7 @@ if [[ "$ACTION" == "status" || "$ACTION" == "uninstall" ]]; then
       curl -fsS "http://127.0.0.1:${status_port}/actuator/health" 2>/dev/null || true
       echo ;;
     uninstall)
-      if ((DRY_RUN)); then
-        say_plan
-        say "dry-run：将停止并删除容器，保留数据卷。" "dry-run: would stop and remove containers, keeping data volumes."
-        exit 0
-      fi
-      active_compose down
-      say "已停止并删除容器，数据卷保留；可用 easyshell install 重新启动。" \
-          "Containers removed; data volumes are kept. Use easyshell install to bring it back." ;;
+      handle_uninstall ;;
   esac
   exit 0
 fi

@@ -368,7 +368,8 @@ attempt、关联 Task，并对该节点做一次**试运行**（不重跑整条�
 cd ~/easyshell
 ./install.sh status     # 查看容器与健康状态
 ./install.sh update --maintenance-confirmed  # 备份后更新
-./install.sh uninstall  # 停止全部组件（保留数据卷）
+./install.sh uninstall  # 完整卸载：容器、数据卷、镜像、安装目录和 easyshell 命令
+./install.sh uninstall --keep-data  # 只删除容器，保留数据卷、镜像和安装目录
 ./install.sh --build    # 用当前源码构建镜像后启动
 ```
 

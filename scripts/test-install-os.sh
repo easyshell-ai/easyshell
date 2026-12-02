@@ -39,6 +39,13 @@ if EASHELL_NO_BANNER=1 REQUESTED_ACTION=install banner_enabled; then fail 'banne
 grep -q 'export EASHELL_NO_BANNER=1' "$root/install.sh" || fail 'bundle re-exec does not suppress the banner'
 printf 'PASS single banner and command gating\n'
 
+parse_args uninstall --keep-data --yes
+[[ "$ACTION" == uninstall && "$KEEP_DATA" == 1 && "$ASSUME_YES" == 1 ]] \
+  || fail 'uninstall flags were not parsed'
+grep -q 'down --volumes --remove-orphans' "$root/install.sh" || fail 'full uninstall does not remove volumes'
+grep -Fq 'rm -rf -- "$ROOT"' "$root/install.sh" || fail 'full uninstall does not remove the install directory'
+printf 'PASS full uninstall contract\n'
+
 test_plan() {
   local family=$1 id=$2 codename=$3 ubuntu_codename=$4 expected=$5 actual
   OS_FAMILY=$family
@@ -109,9 +116,11 @@ if "$EASHELL_CLI_TARGET" no-such-command >/dev/null 2>&1; then fail 'CLI unknown
 EASHELL_DIR="$work/cli-root" "$EASHELL_CLI_TARGET" start
 EASHELL_DIR="$work/cli-root" "$EASHELL_CLI_TARGET" logs easyshell-server
 EASHELL_DIR="$work/cli-root" "$EASHELL_CLI_TARGET" upgrade --maintenance-confirmed
+EASHELL_DIR="$work/cli-root" "$EASHELL_CLI_TARGET" uninstall --keep-data --yes
 grep -q '^start|' "$MOCK_CLI_LOG" || fail 'CLI start delegation'
 grep -q '^logs|easyshell-server$' "$MOCK_CLI_LOG" || fail 'CLI logs delegation'
 grep -q '^update --maintenance-confirmed|' "$MOCK_CLI_LOG" || fail 'CLI upgrade alias'
+grep -q '^uninstall --keep-data --yes|' "$MOCK_CLI_LOG" || fail 'CLI uninstall flags delegation'
 unset EASHELL_CLI_TARGET MOCK_CLI_LOG
 printf 'PASS easyshell CLI help/version/completion/delegation\n'
 
