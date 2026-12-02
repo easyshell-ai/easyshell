@@ -368,7 +368,11 @@ ensure_compose_plugin() {
   say "==> 安装 Docker Compose 插件（$compose_version）" "==> installing the Docker Compose plugin ($compose_version)"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/easyshell-compose.XXXXXX") || return 1
   asset="docker-compose-linux-$compose_arch"
-  if ! curl -fsSL "$base/$asset" -o "$tmp/$asset"; then rm -rf "$tmp"; return 1; fi
+  say "    正在下载 Compose 插件..." "    downloading the Compose plugin..."
+  if ! run_with_progress "下载 Compose 插件" "downloading the Compose plugin" \
+      curl -fsSL "$base/$asset" -o "$tmp/$asset"; then
+    rm -rf "$tmp"; return 1
+  fi
   if ! curl -fsSL "$base/$asset.sha256" -o "$tmp/$asset.sha256"; then rm -rf "$tmp"; return 1; fi
   if ! (cd "$tmp" && sha256sum -c "$asset.sha256"); then rm -rf "$tmp"; return 1; fi
   $SUDO mkdir -p /usr/local/lib/docker/cli-plugins
@@ -399,6 +403,36 @@ wait_docker_ready() {
   return 1
 }
 
+# Package-manager calls can sit silently on a lock or a slow mirror. Keep the
+# command attached to the terminal, but print an elapsed-time heartbeat.
+run_with_progress() {
+  local zh="$1" en="$2"; shift 2
+  if [[ ! -t 1 ]]; then
+    "$@"
+    return $?
+  fi
+  local start=$SECONDS pid elapsed=0 hinted=0
+  if [[ -t 0 ]]; then
+    "$@" &
+  else
+    "$@" </dev/null &
+  fi
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 1
+    elapsed=$((SECONDS - start))
+    if ((elapsed > 0 && elapsed % 15 == 0)); then
+      say "    ... $zh 仍在进行（${elapsed}s）" "    ... $en still running (${elapsed}s)"
+    fi
+    if ((elapsed >= 60 && hinted == 0)); then
+      say "    提示：如果长时间没有输出，可能是在等待 apt/dpkg 锁或软件源网络。" \
+          "    Hint: if this stalls, it may be waiting for an apt/dpkg lock or the package mirror."
+      hinted=1
+    fi
+  done
+  wait "$pid"
+}
+
 install_docker_debian() {
   local base=debian codename="$OS_CODENAME"
   case "$OS_ID" in
@@ -407,28 +441,47 @@ install_docker_debian() {
   esac
   if [[ "$OS_ID" != kali && -n "$codename" ]] \
       && [[ "$base" != ubuntu || "$OS_ID" == ubuntu || -n "$OS_UBUNTU_CODENAME" ]]; then
-    $SUDO apt-get update || true
-    $SUDO apt-get install -y ca-certificates curl gnupg || true
+    say "    正在更新 apt 软件源..." "    updating apt package metadata..."
+    run_with_progress "更新 apt 软件源" "updating apt package metadata" $SUDO apt-get update || true
+    run_with_progress "安装 Docker 源依赖" "installing Docker repository prerequisites" \
+      $SUDO apt-get install -y ca-certificates curl gnupg || true
     $SUDO install -m 0755 -d /etc/apt/keyrings
     if curl -fsSL "https://download.docker.com/linux/$base/gpg" -o /tmp/easyshell-docker.asc \
         && $SUDO install -m 0644 /tmp/easyshell-docker.asc /etc/apt/keyrings/docker.asc; then
       echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$base $codename stable" \
         | $SUDO tee /etc/apt/sources.list.d/docker.list >/dev/null
-      if ! $SUDO apt-get update; then
+      say "    正在刷新 Docker apt 源..." "    refreshing the Docker apt source..."
+      if ! run_with_progress "刷新 Docker apt 源" "refreshing the Docker apt source" $SUDO apt-get update; then
         $SUDO rm -f /etc/apt/sources.list.d/docker.list
       else
-        $SUDO apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin && return 0
-        $SUDO apt-get install -y docker-ce docker-ce-cli containerd.io && return 0
+        say "    正在下载并安装 Docker CE（apt 会显示下载进度）..." \
+            "    downloading and installing Docker CE (apt shows download progress)..."
+        if run_with_progress "安装 Docker CE" "installing Docker CE" \
+            $SUDO apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; then
+          return 0
+        fi
+        if run_with_progress "安装 Docker CE（不含 Compose 插件）" "installing Docker CE without the Compose plugin" \
+            $SUDO apt-get install -y docker-ce docker-ce-cli containerd.io; then
+          return 0
+        fi
       fi
     fi
   fi
   say "==> Docker 官方 apt 源不可用，尝试 get.docker.com" "==> official apt repo unavailable; trying get.docker.com"
-  if curl -fsSL https://get.docker.com -o /tmp/easyshell-get-docker.sh && $SUDO sh /tmp/easyshell-get-docker.sh; then return 0; fi
+  if run_with_progress "下载 get.docker.com 安装脚本" "downloading the get.docker.com installer" \
+      curl -fsSL https://get.docker.com -o /tmp/easyshell-get-docker.sh \
+      && run_with_progress "运行 get.docker.com 安装脚本" "running the get.docker.com installer" \
+        $SUDO sh /tmp/easyshell-get-docker.sh; then
+    return 0
+  fi
   say "==> 尝试发行版自带的 Docker 包" "==> trying the distribution Docker packages"
-  $SUDO apt-get update || true
-  $SUDO apt-get install -y docker.io docker-compose-v2 \
-    || $SUDO apt-get install -y docker.io docker-compose \
-    || $SUDO apt-get install -y docker.io \
+  run_with_progress "更新发行版软件源" "updating distribution package metadata" $SUDO apt-get update || true
+  run_with_progress "安装发行版 Docker 包" "installing distribution Docker packages" \
+      $SUDO apt-get install -y docker.io docker-compose-v2 \
+    || run_with_progress "安装发行版 Docker 包（备用）" "installing distribution Docker packages (fallback)" \
+      $SUDO apt-get install -y docker.io docker-compose \
+    || run_with_progress "安装发行版 Docker 包（仅 Docker）" "installing distribution Docker (Docker only)" \
+      $SUDO apt-get install -y docker.io \
     || return 1
 }
 
@@ -446,47 +499,79 @@ install_docker_rhel() {
     if curl -fsSL "$repo" -o /tmp/easyshell-docker.repo; then
       $SUDO mkdir -p /etc/yum.repos.d
       $SUDO install -m 0644 /tmp/easyshell-docker.repo /etc/yum.repos.d/docker-ce.repo
-      $SUDO "$dnf_cmd" makecache -y >/dev/null 2>&1 || true
+      say "    正在刷新 Docker 软件源..." "    refreshing the Docker package metadata..."
+      run_with_progress "刷新 Docker 软件源" "refreshing the Docker package metadata" \
+        $SUDO "$dnf_cmd" makecache -y || true
     fi
-    if $SUDO "$dnf_cmd" install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; then return 0; fi
-    if $SUDO "$dnf_cmd" install -y docker-ce docker-ce-cli containerd.io; then return 0; fi
+    say "    正在下载并安装 Docker CE..." "    downloading and installing Docker CE..."
+    if run_with_progress "安装 Docker CE" "installing Docker CE" \
+        $SUDO "$dnf_cmd" install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; then
+      return 0
+    fi
+    if run_with_progress "安装 Docker CE（不含 Compose 插件）" "installing Docker CE without the Compose plugin" \
+        $SUDO "$dnf_cmd" install -y docker-ce docker-ce-cli containerd.io; then
+      return 0
+    fi
   fi
   say "==> Docker 官方仓库不可用，尝试发行版 Docker 包" "==> official Docker repo unavailable; trying distribution packages"
   case "$OS_ID" in
     fedora)
-      $SUDO dnf install -y moby-engine docker-compose || $SUDO dnf install -y moby-engine || true ;;
+      run_with_progress "安装 moby-engine" "installing moby-engine" \
+        $SUDO dnf install -y moby-engine docker-compose \
+        || run_with_progress "安装 moby-engine（不含 Compose）" "installing moby-engine without Compose" \
+          $SUDO dnf install -y moby-engine || true ;;
     amzn)
-      $SUDO "$dnf_cmd" install -y docker || true
-      $SUDO "$dnf_cmd" install -y docker-compose || true ;;
+      run_with_progress "安装发行版 Docker" "installing the distribution Docker package" \
+        $SUDO "$dnf_cmd" install -y docker || true
+      run_with_progress "安装发行版 Docker Compose" "installing the distribution Docker Compose package" \
+        $SUDO "$dnf_cmd" install -y docker-compose || true ;;
     *)
-      $SUDO "$dnf_cmd" install -y docker || true ;;
+      run_with_progress "安装发行版 Docker" "installing the distribution Docker package" \
+        $SUDO "$dnf_cmd" install -y docker || true ;;
   esac
   if command -v docker >/dev/null 2>&1; then return 0; fi
   say "==> 尝试 get.docker.com" "==> trying get.docker.com"
-  if curl -fsSL https://get.docker.com -o /tmp/easyshell-get-docker.sh && $SUDO sh /tmp/easyshell-get-docker.sh; then return 0; fi
+  if run_with_progress "下载 get.docker.com 安装脚本" "downloading the get.docker.com installer" \
+      curl -fsSL https://get.docker.com -o /tmp/easyshell-get-docker.sh \
+      && run_with_progress "运行 get.docker.com 安装脚本" "running the get.docker.com installer" \
+        $SUDO sh /tmp/easyshell-get-docker.sh; then
+    return 0
+  fi
   return 1
 }
 
 install_docker_suse() {
-  $SUDO zypper --non-interactive install docker docker-compose && return 0
-  $SUDO zypper --non-interactive install docker && return 0
+  run_with_progress "安装 Docker（zypper）" "installing Docker via zypper" \
+    $SUDO zypper --non-interactive install docker docker-compose && return 0
+  run_with_progress "安装 Docker（zypper，不含 Compose）" "installing Docker via zypper without Compose" \
+    $SUDO zypper --non-interactive install docker && return 0
   if command -v SUSEConnect >/dev/null 2>&1; then
     say "SLES 可能需要先启用 containers 模块：SUSEConnect -p containers/..." \
         "SLES may need the containers module: SUSEConnect -p containers/..." >&2
   fi
-  if curl -fsSL https://get.docker.com -o /tmp/easyshell-get-docker.sh && $SUDO sh /tmp/easyshell-get-docker.sh; then return 0; fi
+  if run_with_progress "下载 get.docker.com 安装脚本" "downloading the get.docker.com installer" \
+      curl -fsSL https://get.docker.com -o /tmp/easyshell-get-docker.sh \
+      && run_with_progress "运行 get.docker.com 安装脚本" "running the get.docker.com installer" \
+        $SUDO sh /tmp/easyshell-get-docker.sh; then
+    return 0
+  fi
   return 1
 }
 
 install_docker_alpine() {
-  $SUDO apk add --no-cache docker || return 1
-  $SUDO apk add --no-cache docker-cli-compose || true
+  run_with_progress "安装 Docker（apk）" "installing Docker via apk" \
+    $SUDO apk add --no-cache docker || return 1
+  run_with_progress "安装 Docker Compose（apk）" "installing Docker Compose via apk" \
+    $SUDO apk add --no-cache docker-cli-compose || true
 }
 
 install_docker_arch() {
-  $SUDO pacman -S --needed --noconfirm docker docker-compose && return 0
-  $SUDO pacman -Sy --needed --noconfirm docker docker-compose && return 0
-  $SUDO pacman -S --needed --noconfirm docker && return 0
+  run_with_progress "安装 Docker（pacman）" "installing Docker via pacman" \
+    $SUDO pacman -S --needed --noconfirm docker docker-compose && return 0
+  run_with_progress "刷新软件源并安装 Docker（pacman）" "refreshing packages and installing Docker via pacman" \
+    $SUDO pacman -Sy --needed --noconfirm docker docker-compose && return 0
+  run_with_progress "安装 Docker（pacman，不含 Compose）" "installing Docker via pacman without Compose" \
+    $SUDO pacman -S --needed --noconfirm docker && return 0
   return 1
 }
 
@@ -507,6 +592,7 @@ install_docker() {
       if [[ ${EUID:-$(id -u)} -ne 0 && -z "$SUDO" ]]; then
         die "安装 Compose 插件需要 root 或 sudo。" "Installing the Compose plugin requires root or sudo."
       fi
+      say "==> 启动 Docker 服务" "==> starting the Docker service"
       start_docker_service
       wait_docker_ready || die "Docker daemon 未启动。" "The Docker daemon did not start."
       ensure_compose_plugin || die "Docker Compose v2 安装失败。" "Docker Compose v2 installation failed."
@@ -523,7 +609,8 @@ install_docker() {
   if [[ ${EUID:-$(id -u)} -ne 0 && -z "$SUDO" ]]; then
     die "安装 Docker 需要 root 或 sudo。" "Installing Docker requires root or sudo."
   fi
-  say "==> 安装 Docker Engine 和 Compose 插件" "==> installing Docker Engine and the Compose plugin"
+  say "==> 安装 Docker Engine 和 Compose 插件（$(docker_install_plan)）" \
+      "==> installing Docker Engine and the Compose plugin ($(docker_install_plan))"
   case "$OS_FAMILY" in
     debian) install_docker_debian || true ;;
     rhel) install_docker_rhel || true ;;
@@ -536,6 +623,7 @@ install_docker() {
     die "Docker 安装失败。请检查网络/软件源，或手动安装 Docker Engine 24+ 和 Compose v2.20+。" \
         "Docker installation failed. Check network/package sources, or install Docker Engine 24+ and Compose v2.20+ manually."
   fi
+  say "==> 启动 Docker 服务" "==> starting the Docker service"
   start_docker_service
   wait_docker_ready || die "Docker daemon 未启动；请检查 systemctl status docker / service docker status。" "The Docker daemon did not start; check systemctl status docker or service docker status."
   if ! ensure_compose_plugin; then
