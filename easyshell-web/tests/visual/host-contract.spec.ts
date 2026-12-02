@@ -13,7 +13,8 @@ test('host: connection records remain separate from Agents', async ({ page }, in
   await expect(page.getByRole('button', { name: /^部\s*署$/ }).first()).toBeEnabled();
   await expect(page.getByRole('button', { name: /^部\s*署$/ }).last()).toBeDisabled();
   await expect(page.getByRole('button', { name: '重装', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '核对重装资格', exact: true }).last()).toBeDisabled();
+  await expect(page.getByRole('button', { name: '重装 Agent', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '卸载 Agent', exact: true })).toHaveCount(0);
   await waitStable(page);
   await expect(page).toHaveScreenshot('host-connections.png');
   await page.getByText('卡片', { exact: true }).click();
