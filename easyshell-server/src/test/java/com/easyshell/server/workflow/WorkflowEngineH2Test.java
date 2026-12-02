@@ -2979,10 +2979,13 @@ class WorkflowEngineH2Test {
         lenient().when(agentHandler.isAgentConnected(anyString())).thenReturn(true);
         lenient().when(agentHandler.dispatchJob(any(), any(), any(), anyInt())).thenReturn(true);
         var sendLedger = new com.easyshell.server.service.JobSendLedger(jdbc, jobRepository, counterService, transactionManager);
-        when(agentHandler.dispatchJob(anyString(), any(Job.class), anyString(), anyInt(), org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyBoolean()))
+        when(agentHandler.dispatchJobDetailed(anyString(), any(Job.class), anyString(), anyInt(),
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyBoolean()))
                 .thenAnswer(inv -> sendLedger.start(((Job) inv.getArgument(1)).getId(), inv.getArgument(0), inv.getArgument(4),
                         "cancel-test-connection", "BOUND", inv.getArgument(5), inv.getArgument(3)) != null
-                        ? AgentWebSocketHandler.DispatchOutcome.SENT : AgentWebSocketHandler.DispatchOutcome.NOT_SENT);
+                        ? AgentWebSocketHandler.DispatchResult.sent()
+                        : AgentWebSocketHandler.DispatchResult.notSent(AgentWebSocketHandler.DispatchFailure.NOT_CONNECTED,
+                                inv.getArgument(4), inv.getArgument(4), "BOUND"));
         jdbc.execute("CREATE TABLE IF NOT EXISTS host_identity (agent_id VARCHAR(64) PRIMARY KEY, generation BIGINT NOT NULL, active TINYINT NOT NULL)");
         jdbc.execute("CREATE TABLE IF NOT EXISTS task_target_snapshot (task_id VARCHAR(64) PRIMARY KEY, target_count INT NOT NULL, completed TINYINT NOT NULL)");
         jdbc.execute("CREATE TABLE IF NOT EXISTS task_target_snapshot_item (task_id VARCHAR(64) NOT NULL, agent_id VARCHAR(64) NOT NULL, generation BIGINT NOT NULL, PRIMARY KEY (task_id, agent_id), FOREIGN KEY (task_id) REFERENCES task_target_snapshot(task_id))");
