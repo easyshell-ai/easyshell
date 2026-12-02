@@ -154,6 +154,26 @@ class HostProvisionAttemptsTest {
         }
     }
 
+    @Test void takeoverRequiresExistingInspectionAndQueuesExplicitOperation() throws Exception {
+        migrate();
+        var entered=new CountDownLatch(1);
+        when(transport.getIfAvailable()).thenReturn(context->{
+            assertThat(context.operation).isEqualTo("TAKEOVER");
+            entered.countDown();
+            return new HostProvisionTransport.Result("INSTALLED_UNVERIFIED","LOCAL_SERVICE_VERIFIED_REGISTRATION_UNBOUND");
+        });
+        try (var owner = new Closing(coordinator("owner"))) {
+            assertThatThrownBy(() -> owner.value.queue(1L, "TAKEOVER")).hasMessage("TAKEOVER_NOT_ELIGIBLE");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_provision_attempt", Integer.class)).isZero();
+            jdbc.update("UPDATE host_credential SET provision_status='EXISTING_INSTALLATION' WHERE id=1");
+            String id = owner.value.queue(1L, "TAKEOVER");
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            awaitTerminal(id);
+            assertThat(jdbc.queryForObject("SELECT operation FROM host_provision_attempt WHERE id=?", String.class, id)).isEqualTo("TAKEOVER");
+            assertThat(jdbc.queryForObject("SELECT status FROM host_provision_attempt WHERE id=?", String.class, id)).isEqualTo("INSTALLED_UNVERIFIED");
+        }
+    }
+
     @Test void terminalAuditFailureDoesNotUndoOutcomeOrRepeatTransport() throws Exception {
         migrate();
         var calls = new java.util.concurrent.atomic.AtomicInteger();

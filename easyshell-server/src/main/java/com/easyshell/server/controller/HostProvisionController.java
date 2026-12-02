@@ -66,6 +66,15 @@ public class HostProvisionController {
         return R.ok(vo);
     }
 
+    public record TakeoverConfirmation(String confirmIp){}
+
+    /** Operator-confirmed replacement of an unmanaged existing Agent installation. */
+    @PostMapping("/{id}/takeover")
+    @PreAuthorize("hasRole('USER')")
+    public R<HostCredentialVO> takeover(@PathVariable Long id, @RequestBody TakeoverConfirmation confirmation) {
+        return R.ok(hostProvisionService.takeover(id, confirmation.confirmIp()));
+    }
+
     /** Explicitly forget the pinned SSH host key; the next deploy is TOFU again. */
     @PostMapping("/{id}/host-key/reset")
     @PreAuthorize("hasRole('USER')")

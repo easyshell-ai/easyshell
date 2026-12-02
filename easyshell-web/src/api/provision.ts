@@ -21,6 +21,11 @@ export function provisionHost(data: HostProvisionRequest): Promise<ApiResponse<H
   return request.post('/v1/host/provision', data);
 }
 
+/** Explicitly replace an unmanaged existing Agent installation, preserving its files. */
+export function takeoverProvision(id: number, confirmIp: string): Promise<ApiResponse<HostCredentialVO>> {
+  return request.post(`/v1/host/provision/${id}/takeover`, { confirmIp });
+}
+
 export function getProvisionList(): Promise<ApiResponse<HostCredentialVO[]>> {
   return request.get('/v1/host/provision/list');
 }

@@ -241,6 +241,8 @@ class GlobalSubAgentStartupTest {
                 .map(cb -> cb.getToolDefinition().name())
                 .toList();
         assertThat(draftToolNames).containsExactlyInAnyOrderElementsOf(WORKFLOW_DRAFT_TOOLS);
+        assertThat(Arrays.stream(topCallbacks).map(callback -> callback.getToolDefinition().name()))
+                .contains("addHost", "requestRemoveHost");
 
         // 2. Calling executionCallbacks(child, true) directly still fails closed via requireUserWritable.
         AiToolContext buildChild = delegatedWriter.create(
@@ -256,6 +258,7 @@ class GlobalSubAgentStartupTest {
                 topLevelPlan, operationsDefinition(), "plan child", "analyze");
         List<String> planChildTools = engine.subAgentToolNames(planChild, operationsDefinition().getPermissions());
         assertThat(planChildTools).contains("calculate").doesNotContainAnyElementsOf(WORKFLOW_DRAFT_TOOLS);
+        assertThat(planChildTools.stream().filter("searchKnowledge"::equals)).hasSize(1);
 
         // 4. Bound resource scope child session does not regress.
         String resourceAgentId = "res_p0_" + UUID.randomUUID().toString().substring(0, 8);

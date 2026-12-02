@@ -29,6 +29,7 @@ const AiScheduled = lazy(() => import('../pages/ai/scheduled'));
 const AiReports = lazy(() => import('../pages/ai/reports'));
 const AiInspection = lazy(() => import('../pages/ai/inspection'));
 const Security = lazy(() => import('../pages/security/SecurityRoute'));
+const KnowledgePage = lazy(() => import('../pages/knowledge'));
 const Monitor = lazy(() => import('../pages/monitor'));
 const SecurityScanDetail = lazy(() => import('../pages/security/ScanDetailPage'));
 const AiApproval = lazy(() => import('../pages/ai/approval'));
@@ -72,6 +73,7 @@ export {
   AiInspection,
   Security,
   SecurityScanDetail,
+  KnowledgePage,
   Monitor,
   AiApproval,
   AiCapabilities,

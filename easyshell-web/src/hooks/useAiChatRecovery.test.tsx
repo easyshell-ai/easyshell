@@ -529,7 +529,7 @@ describe('chat run hook recovery', () => {
     await act(async () => {});
   });
 
-  it('waits for server stop and deduplicates clicks, then ignores late callbacks', async () => {
+  it('stops locally first, sends server stop once, and ignores late callbacks', async () => {
     let resolve!: (value: unknown) => void;
     mocks.stop.mockReturnValue(new Promise(done => { resolve = done; }));
     const controller = new AbortController();
@@ -538,11 +538,9 @@ describe('chat run hook recovery', () => {
     await act(async () => { hook.result.current.handleSelectSession('session'); });
     act(() => { hook.result.current.handleStop(); hook.result.current.handleStop(); });
     expect(mocks.stop).toHaveBeenCalledExactlyOnceWith('run');
-    expect(controller.signal.aborted).toBe(false);
-    expect(hook.result.current.isStreaming).toBe(true);
-    await act(async () => resolve({ code: 200 }));
     expect(controller.signal.aborted).toBe(true);
     expect(hook.result.current.isStreaming).toBe(false);
+    await act(async () => resolve({ code: 200 }));
     act(() => mocks.send.mock.calls[0][1]({ type: 'CONTENT', content: 'late' }));
     expect(hook.result.current.liveReply.getSnapshot().content).toBe('');
     expect(hook.result.current.messages.at(-1)?.content).toContain('chat.stopped');
@@ -583,30 +581,30 @@ describe('chat run hook recovery', () => {
     expect(mocks.error).toHaveBeenCalledWith('workspace.streamInterrupted');
   });
 
-  it('keeps the stream attached when server stop fails', async () => {
+  it('stops the local stream even when the best-effort server stop fails', async () => {
     mocks.stop.mockRejectedValue(new Error('offline'));
     const controller = new AbortController();
     mocks.send.mockReturnValue(controller);
     const hook = renderHook(() => useAiChat());
     await act(async () => { hook.result.current.handleSelectSession('session'); });
     await act(async () => { hook.result.current.handleStop(); });
-    expect(controller.signal.aborted).toBe(false);
-    expect(hook.result.current.isStreaming).toBe(true);
+    expect(controller.signal.aborted).toBe(true);
+    expect(hook.result.current.isStreaming).toBe(false);
+    await act(async () => {});
     expect(mocks.error).toHaveBeenCalledWith('common.error');
   });
 
-  it('remembers stop before run creation returns and waits for its server acknowledgement', async () => {
+  it('closes locally first and still sends the server stop when the run id arrives later', async () => {
     const controller = new AbortController();
     mocks.send.mockReturnValue(controller);
     const hook = renderHook(() => useAiChat());
     act(() => { hook.result.current.handleSuggestedPrompt('hello'); });
     act(() => { hook.result.current.handleStop(); hook.result.current.handleStop(); });
     expect(mocks.stop).not.toHaveBeenCalled();
-    expect(controller.signal.aborted).toBe(false);
-    await act(async () => { mocks.send.mock.calls[0][5](run); });
-    expect(mocks.stop).toHaveBeenCalledExactlyOnceWith('run');
     expect(controller.signal.aborted).toBe(true);
     expect(hook.result.current.isStreaming).toBe(false);
+    await act(async () => { mocks.send.mock.calls[0][6](run); });
+    expect(mocks.stop).toHaveBeenCalledExactlyOnceWith('run');
   });
 
   it('does not let a late stop acknowledgement replace the new account state', async () => {

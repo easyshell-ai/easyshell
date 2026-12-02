@@ -2110,6 +2110,11 @@
   border-radius: var(--security-radius);
 }
 
+.security-launch-bound-hint {
+  display: block;
+  margin-top: -8px;
+}
+
 .security-launch-target-actions {
   display: flex;
   align-items: center;

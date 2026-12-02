@@ -348,6 +348,17 @@ public class AiChatService {
         chatRuns.stop(runId);
     }
 
+    /**
+     * Stops the session's active run when the client has not yet received the runId.
+     * Authorization is checked against the stored session, not a client-supplied run id.
+     */
+    public void stopSessionRun(String sessionId, Long userId) {
+        if (sessionId == null || sessionId.isBlank()) throw new BusinessException(400, "sessionId is required");
+        sessionAccess.requireCancellation(sessionId, userId);
+        String runId = chatRuns.activeRunId(sessionId);
+        if (runId != null) chatRuns.stop(runId);
+    }
+
     private PreparedRun prepareChatRun(AiChatRequest request, Long userId, String sourceIp) {
         OrchestratorRequest lifetime = new OrchestratorRequest();
         var finalized = new java.util.concurrent.CompletableFuture<Void>();
@@ -510,8 +521,9 @@ public class AiChatService {
             AiToolContext context = payload.toolContext(row.sessionId(), row.userId());
             TaskType taskType = TaskType.valueOf(payload.taskType());
             List<String> toolNames = payload.subAgent() == null
-                    ? orchestratorEngine.filteredToolNames(context, payload.enableTools(), taskType)
-                    : orchestratorEngine.subAgentToolNames(context, payload.subAgent().permissions());
+                    ? orchestratorEngine.filteredToolNames(context, payload.enableTools(), taskType, payload.agentKey())
+                    : orchestratorEngine.subAgentToolNames(context, payload.subAgent().permissions(),
+                            payload.subAgent().name());
             String agentHash = payload.subAgent() == null
                     ? orchestratorEngine.agentHash(payload.agentKey()) : payload.subAgent().hash();
             var fingerprint = continuations.fingerprintParts(context, payload.agentKey(),

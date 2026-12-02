@@ -72,7 +72,8 @@ export interface UseWorkflowEditorResult {
   redo: () => void;
   /** 当前快照（回调里取最新值，避免把 snapshot 塞进 useCallback 依赖） */
   getSnapshot: () => EditorSnapshot;
-  saveNow: () => Promise<boolean>;
+  /** force=true creates/updates the draft even when the editor is already clean. */
+  saveNow: (force?: boolean) => Promise<boolean>;
   /**
    * 409 三选一①：覆盖保存（onConflict=overwrite，服务端记 WORKFLOW_OVERWRITE 审计）。
    * 只接受冲突弹窗展示过的目标令牌，服务端须原子校验。
@@ -441,7 +442,7 @@ export function useWorkflowEditor(options: UseWorkflowEditorOptions): UseWorkflo
   );
 
   /** 自动/手动保存：若已有请求在飞，等它结束后再按最新 dirty 状态重试一次 */
-  const saveNow = useCallback(async () => {
+  const saveNow = useCallback(async (force = false) => {
     if (discardRef.current) return false;
     const generation = editGenerationRef.current;
     const epoch = workflowEpochRef.current;
@@ -449,9 +450,9 @@ export function useWorkflowEditor(options: UseWorkflowEditorOptions): UseWorkflo
     const pending = saveInFlightRef.current;
     if (pending && !(await pending)) return false;
     if (epoch !== workflowEpochRef.current || generation !== editGenerationRef.current || queueGeneration !== queueGenerationRef.current || discardRef.current) return false;
-    if (!dirtyRef.current) return true;
+    if (!force && !dirtyRef.current) return true;
     const saved = await saveWithConflictPolicy('reject');
-    return saved && epoch === workflowEpochRef.current && generation === editGenerationRef.current && !dirtyRef.current;
+    return saved && epoch === workflowEpochRef.current && generation === editGenerationRef.current && (force || !dirtyRef.current);
   }, [saveWithConflictPolicy]);
 
   const redo = useCallback(() => {

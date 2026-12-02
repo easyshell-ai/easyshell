@@ -19,6 +19,8 @@ class AgentInstallScriptTest {
         assertTrue(script.contains("systemctl daemon-reload"));
         assertTrue(script.contains("Restart=always"));
         assertTrue(script.contains("existing installation was found"));
+        assertTrue(script.contains("local Agent ID mismatch"));
+        assertTrue(script.contains("cannot verify local Agent ID"));
         assertTrue(script.contains("backups/$STAMP"));
         assertFalse(script.contains("?token="));
         assertFalse(script.contains("registration-secret"));

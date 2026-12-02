@@ -331,8 +331,8 @@ class TaskServiceImplConcurrencyTest {
         agentRepository.save(online);
         // 循环里看起来在线（放行），真正派发时 agent 已经掉线
         when(agentWebSocketHandler.isAgentConnected("agent-dispatch-drop")).thenReturn(true);
-        when(agentWebSocketHandler.dispatchJob(any(), any(), any(), anyInt(),org.mockito.ArgumentMatchers.anyLong(),eq(false)))
-                .thenReturn(AgentWebSocketHandler.DispatchOutcome.NOT_SENT);
+        when(agentWebSocketHandler.dispatchJobDetailed(any(), any(), any(), anyInt(),org.mockito.ArgumentMatchers.anyLong(),eq(false)))
+                .thenReturn(AgentWebSocketHandler.DispatchResult.notSent(AgentWebSocketHandler.DispatchFailure.NOT_CONNECTED, null, null, null));
 
         TaskCreateRequest request = new TaskCreateRequest();
         request.setName("dispatch-agent-drops");
@@ -361,11 +361,11 @@ class TaskServiceImplConcurrencyTest {
         Agent agentDrop = newAgent("agent-dispatch-drop2");
         agentRepository.saveAll(List.of(agentOk, agentDrop));
         when(agentWebSocketHandler.isAgentConnected(anyString())).thenReturn(true);
-        when(agentWebSocketHandler.dispatchJob(eq("agent-dispatch-ok"), any(), any(), anyInt(),eq(1L),eq(false)))
-                .thenReturn(AgentWebSocketHandler.DispatchOutcome.SENT);
+        when(agentWebSocketHandler.dispatchJobDetailed(eq("agent-dispatch-ok"), any(), any(), anyInt(),eq(1L),eq(false)))
+                .thenReturn(AgentWebSocketHandler.DispatchResult.sent());
         // 只有这一个 agent 在派发瞬间掉线
-        when(agentWebSocketHandler.dispatchJob(eq("agent-dispatch-drop2"), any(), any(), anyInt(),eq(1L),eq(false)))
-                .thenReturn(AgentWebSocketHandler.DispatchOutcome.NOT_SENT);
+        when(agentWebSocketHandler.dispatchJobDetailed(eq("agent-dispatch-drop2"), any(), any(), anyInt(),eq(1L),eq(false)))
+                .thenReturn(AgentWebSocketHandler.DispatchResult.notSent(AgentWebSocketHandler.DispatchFailure.NOT_CONNECTED, null, null, null));
 
         TaskCreateRequest request = new TaskCreateRequest();
         request.setName("dispatch-partial-failure");

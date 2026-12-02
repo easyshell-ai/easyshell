@@ -16,6 +16,8 @@ import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.AgentRuntimeService;
+import com.easyshell.server.service.AgentConnectionProbe;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostIdentityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -43,6 +45,8 @@ class HostSecurityScanServiceTest {
     private final LiteUserAccess users = mock(LiteUserAccess.class);
     private final AuditLogService audit = mock(AuditLogService.class);
     private final AiChatSessionRepository sessions = mock(AiChatSessionRepository.class);
+    private final AgentRuntimeService agentRuntime = mock(AgentRuntimeService.class);
+    private final AgentConnectionProbe agentConnections = mock(AgentConnectionProbe.class);
     private final HostSecurityScanService service = new HostSecurityScanService(
             scans, targets, identities, writer, new ObjectMapper(), users, audit, sessions);
 
@@ -56,6 +60,10 @@ class HostSecurityScanServiceTest {
         user.setUsername("alice");
         user.setStatus(1);
         when(users.requireActive(7L)).thenReturn(user);
+        service.setAgentRuntime(agentRuntime);
+        service.setAgentConnections(agentConnections);
+        when(agentRuntime.mode(anyString())).thenReturn("bound");
+        when(agentConnections.isBoundConnected(anyString())).thenReturn(true);
         when(sessions.findById("session-1")).thenReturn(Optional.of(session("session-1", 7L)));
         when(identities.activeGeneration(anyString())).thenReturn(OptionalLong.of(3L));
         when(writer.admit(any(HostSecurityScan.class), anyList(), eq("alice"), any()))
@@ -178,6 +186,32 @@ class HostSecurityScanServiceTest {
     }
 
     @Test
+    @DisplayName("legacy target is rejected before admission with an actionable bound requirement")
+    void legacyTargetRequiresBoundBeforeAdmission() {
+        when(agentRuntime.mode("host-1")).thenReturn("legacy");
+
+        assertThatThrownBy(() -> service.create(request("host-1"), KEY, actor, null))
+                .isInstanceOfSatisfying(BusinessException.class, failure -> {
+                    assertThat(failure.getCode()).isEqualTo(409);
+                    assertThat(failure.getMessage()).contains("TARGET_REQUIRES_BOUND: host-1");
+                });
+        verifyNoInteractions(writer);
+    }
+
+    @Test
+    @DisplayName("an offline BOUND target is rejected before admission")
+    void offlineTargetRejected() {
+        when(agentConnections.isBoundConnected("host-1")).thenReturn(false);
+
+        assertThatThrownBy(() -> service.create(request("host-1"), KEY, actor, null))
+                .isInstanceOfSatisfying(BusinessException.class, failure -> {
+                    assertThat(failure.getCode()).isEqualTo(409);
+                    assertThat(failure.getMessage()).contains("TARGET_NOT_CONNECTED: host-1");
+                });
+        verifyNoInteractions(writer);
+    }
+
+    @Test
     @DisplayName("target without an active generation is rejected before persistence")
     void inactiveTargetRejected() {
         when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.empty());
@@ -279,7 +313,7 @@ class HostSecurityScanServiceTest {
         assertThat(second.getState()).isEqualTo(HostSecurityScanTargetState.COMPLETED);
         verify(targets).saveAll(List.of(first, second));
         verify(scans).saveAndFlush(scan);
-        verify(audit).logSync(eq(7L), eq("alice"), eq("SECURITY_SCAN_FINISH"),
+        verify(audit).log(eq(7L), eq("alice"), eq("SECURITY_SCAN_FINISH"),
                 eq("host_security_scan"), eq("42"), eq("from=PENDING;to=COMPLETED;targets=COMPLETED"),
                 eq("127.0.0.1"), eq("success"));
     }
@@ -298,7 +332,7 @@ class HostSecurityScanServiceTest {
         assertThat(finished.getActiveSessionId()).isNull();
         assertThat(target.getState()).isEqualTo(HostSecurityScanTargetState.CANCELLED);
         verify(targets).saveAll(List.of(target));
-        verify(audit).logSync(eq(7L), eq("alice"), eq("SECURITY_SCAN_FINISH"),
+        verify(audit).log(eq(7L), eq("alice"), eq("SECURITY_SCAN_FINISH"),
                 eq("host_security_scan"), eq("42"), eq("from=PENDING;to=CANCELLED;targets=CANCELLED"),
                 isNull(), eq("success"));
     }

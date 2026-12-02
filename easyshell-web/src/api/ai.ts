@@ -421,6 +421,11 @@ export function stopChatRun(runId: string): Promise<ApiResponse<null>> {
   return request.post(`/v1/ai/chat/runs/${encodeURIComponent(runId)}/stop`);
 }
 
+/** Stop the active run when the client has not received its runId yet. */
+export function stopChatSession(sessionId: string): Promise<ApiResponse<null>> {
+  return request.post(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/stop`);
+}
+
 export interface ChatSubmissionResult {
   status: 'ASSOCIATED' | 'UNKNOWN';
   retryable: false;

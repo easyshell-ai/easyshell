@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Published sandbox tag to refresh (e.g. 2.0.2)"
+        description: "Published sandbox tag to refresh (e.g. 2.0.3)"
         required: true
-        default: "2.0.2"
+        default: "2.0.3"
       base_image:
         description: "Existing sandbox image to overlay"
         required: true
-        default: "laolupaojiao/easyshell-code-sandbox:2.0.2"
+        default: "laolupaojiao/easyshell-code-sandbox:2.0.3"
 
 permissions:
   contents: read

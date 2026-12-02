@@ -13,6 +13,8 @@ import static org.mockito.Mockito.*;
 class HostProvisionProtocolTest {
     static class Remote implements ProvisionSshConnection {
         boolean existing,closed,denyKey,privateConfig,unitPublished,configStaging,stopped;
+        boolean takeoverMoved,unsupportedLayout;
+        String backupRoot,backupUnit;
         int writes,uploads,links,verifyFailures,verifyAttempts;
         String failAt;
         int unitExit;
@@ -30,10 +32,18 @@ class HostProvisionProtocolTest {
                 verifyAttempts++;
                 if(verifyFailures>0){verifyFailures--;return new Reply(1,"");}
             }
+            if(cmd.contains("printf unsupported; else printf clear; fi"))return new Reply(0,unsupportedLayout?"unsupported":"clear");
+            if(cmd.contains("stat -c %u:%a /opt/easyshell/easyshell-agent") || cmd.contains("Description=EasyShell Agent"))return new Reply(existing?0:1,"");
+            if(cmd.contains("test ! -e /opt/easyshell.pre-takeover-"))return new Reply(0,"");
+            if(cmd.contains("systemctl stop easyshell-agent.service || true") && cmd.contains("for proc in /proc/")){stopped=true;return new Reply(0,"");}
+            if(cmd.contains("mv -T -- /opt/easyshell ") && cmd.contains(".pre-takeover-")){
+                int at=cmd.indexOf("mv -T -- /opt/easyshell ");
+                takeoverMoved=true;backupRoot=cmd.substring(cmd.indexOf("/opt/easyshell.pre-takeover-",at),cmd.indexOf(";",at)).trim();existing=false;return new Reply(0,"");
+            }
             if(cmd.equals("uname -m"))return new Reply(0,"x86_64");
-            if(cmd.equals("systemctl show -p ActiveState --value easyshell-agent.service"))return new Reply(0,stopped?"inactive":"active");
+            if(cmd.startsWith("systemctl show -p ActiveState easyshell-agent.service"))return new Reply(0,stopped?"inactive":"active");
             if(cmd.startsWith("systemctl list-unit-files"))return new Reply(unitExit,existing?"easyshell-agent.service enabled":"");
-            if(cmd.equals("systemctl show --property=LoadState --value easyshell-agent.service"))return new Reply(loadExit,loadState);
+            if(cmd.startsWith("systemctl show -p LoadState easyshell-agent.service"))return new Reply(loadExit,loadState);
             if(cmd.startsWith("if test -e /opt/easyshell"))return new Reply(0,existing?"existing":"absent");
             if(cmd.startsWith("pgrep -x"))return new Reply(existing?0:1,"");
             if(cmd.contains("mkdir -m 700 -- /opt/easyshell &&")){writes++;if(existing)return new Reply(1,"");existing=true;}
@@ -68,6 +78,12 @@ class HostProvisionProtocolTest {
         try{when(artifacts.load(any(),anyString())).thenReturn(new HostAgentArtifacts.Binary(new byte[]{1,2},"b".repeat(64),"test"));}catch(Exception impossible){throw new AssertionError(impossible);}
         return new JschHostProvisionTransport(mock(CryptoUtils.class),artifacts,settings,mock(JdbcTemplate.class),new ObjectMapper(),c->remote);
     }
+    @Test void systemdPropertyReadsWorkWithoutTheValueFlag() throws Exception {
+        assertThat(JschHostProvisionTransport.sdShow("MainPID")).doesNotContain("--value").contains("sed -n");
+        var process=new ProcessBuilder("bash","-c","systemctl(){ printf 'MainPID=42\\n'; }; "+JschHostProvisionTransport.sdShow("MainPID")).start();
+        assertThat(new String(process.getInputStream().readAllBytes()).trim()).isEqualTo("42");
+        assertThat(process.waitFor()).isZero();
+    }
     @Test void existingHostInspectionNeverWritesAndInstallCannotAdoptIt() throws Exception {
         var remote=new Remote();remote.existing=true;
         assertThat(installer(remote).execute(context("INSPECT")).status()).isEqualTo("EXISTING_INSTALLATION");
@@ -75,6 +91,22 @@ class HostProvisionProtocolTest {
         remote=new Remote();remote.existing=true;
         assertThat(installer(remote).execute(context("INSTALL")).status()).isEqualTo("BLOCKED_EXISTING_INSTALLATION");
         assertThat(remote.writes).isZero();assertThat(lifecycle).isEmpty();
+    }
+    @Test void takeoverMovesExistingInstallationAsideBeforeFreshInstall()throws Exception{
+        var remote=new Remote();remote.existing=true;
+        var context=context("TAKEOVER");
+        assertThat(installer(remote).execute(context).status()).isEqualTo("INSTALLED_UNVERIFIED");
+        assertThat(remote.takeoverMoved).isTrue();
+        assertThat(remote.backupRoot).startsWith("/opt/easyshell.pre-takeover-");
+        assertThat(context.mutated()).isTrue();
+        assertThat(lifecycle).hasSize(2);assertThat(lifecycle.get(0).prepared()).isNotNull();
+    }
+    @Test void takeoverRefusesUnsupportedLayoutBeforeMutation()throws Exception{
+        var remote=new Remote();remote.existing=true;remote.unsupportedLayout=true;
+        var context=context("TAKEOVER");
+        assertThatThrownBy(()->installer(remote).execute(context)).isInstanceOf(ProvisionFailure.class)
+                .hasMessage("TAKEOVER_UNSUPPORTED_INSTALLATION");
+        assertThat(context.mutated()).isFalse();assertThat(remote.writes).isZero();
     }
     @Test void ubuntuAbsentUnitExitOneRequiresSuccessfulNotFoundCorroboration()throws Exception{
         var fresh=new Remote();fresh.unitExit=1;

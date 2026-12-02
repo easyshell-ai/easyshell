@@ -85,8 +85,8 @@ class PersonalConfirmationDispatchTest {
         when(filter.filter(anyString())).thenAnswer(i -> i.getArgument(0));
         when(identities.lock("personal-host")).thenReturn(new HostIdentityService.Identity("personal-host", 2L, true));
         when(hosts.isActiveGeneration(42L, "personal-host", 2L)).thenReturn(true);
-        when(agentSocket.dispatchJob(eq("personal-host"), any(), anyString(), anyInt(), eq(2L), eq(false)))
-                .thenReturn(AgentWebSocketHandler.DispatchOutcome.SENT);
+        when(agentSocket.dispatchJobDetailed(eq("personal-host"), any(), anyString(), anyInt(), eq(2L), eq(false)))
+                .thenReturn(AgentWebSocketHandler.DispatchResult.sent());
         Agent agent = new Agent(); agent.setId("personal-host"); agent.setHostname("personal-host");
         agent.setIp("127.0.0.1"); agent.setStatus(1); agents.saveAndFlush(agent);
     }
@@ -129,7 +129,7 @@ class PersonalConfirmationDispatchTest {
         assertThat(service.getTaskDetail(pending.getId()).getConfirmation().status()).isEqualTo("confirmed");
         assertThatThrownBy(() -> service.confirmExecution(pending.getId(), 42L))
                 .isInstanceOf(com.easyshell.server.common.exception.BusinessException.class);
-        verify(agentSocket, times(1)).dispatchJob(eq("personal-host"), any(), eq("systemctl restart example"), eq(60), eq(2L), eq(false));
+        verify(agentSocket, times(1)).dispatchJobDetailed(eq("personal-host"), any(), eq("systemctl restart example"), eq(60), eq(2L), eq(false));
     }
     @Test void auditFailureRollsBackRealTaskJobsAndEvidenceBeforeAnySend() {
         var pending = submit(); long count = tasks.count(); long jobCount = jobs.count();
@@ -139,7 +139,7 @@ class PersonalConfirmationDispatchTest {
         assertThat(tasks.count()).isEqualTo(count); assertThat(jobs.count()).isEqualTo(jobCount);
         var c = confirmations.findByPendingTaskId(pending.getId()).orElseThrow();
         assertThat(c.getStatus()).isEqualTo("pending"); assertThat(c.getConsumedAt()).isNull();
-        verify(agentSocket, never()).dispatchJob(anyString(), any(), anyString(), anyInt(), anyLong(), anyBoolean());
+        verify(agentSocket, never()).dispatchJobDetailed(anyString(), any(), anyString(), anyInt(), anyLong(), anyBoolean());
     }
 
     @Test void offlineConfirmationReturnsPersistedTerminalTaskStatus() {
@@ -151,7 +151,7 @@ class PersonalConfirmationDispatchTest {
         assertThat(actual.getStatus()).isEqualTo(persisted.getStatus());
         assertThat(actual.getFailedCount()).isEqualTo(1);
         assertThat(persisted.getFailedCount()).isEqualTo(1);
-        verify(agentSocket, never()).dispatchJob(anyString(), any(), anyString(), anyInt(), anyLong(), anyBoolean());
+        verify(agentSocket, never()).dispatchJobDetailed(anyString(), any(), anyString(), anyInt(), anyLong(), anyBoolean());
         assertThat(service.getTaskDetail(pending.getId()).getConfirmation().status()).isEqualTo("confirmed");
     }
 }

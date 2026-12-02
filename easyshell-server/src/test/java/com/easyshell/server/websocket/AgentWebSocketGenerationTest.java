@@ -77,13 +77,28 @@ class AgentWebSocketGenerationTest {
         order.verify(session).sendMessage(any());
     }
 
-    @Test void resourceRejectsLegacyAndGenerationMismatchBeforeClaim() throws Exception {
-        assertThat(handler.dispatchJob("host", job, "x", 30, 3, true))
-                .isEqualTo(AgentWebSocketHandler.DispatchOutcome.NOT_SENT);
-        assertThat(handler.dispatchJob("host", job, "x", 30, 4, false))
-                .isEqualTo(AgentWebSocketHandler.DispatchOutcome.NOT_SENT);
+    @Test void resourceRejectsLegacyAndGenerationMismatchBeforeClaimWithDistinctReasons() throws Exception {
+        var legacy = handler.dispatchJobDetailed("host", job, "x", 30, 3, true);
+        assertThat(legacy.outcome()).isEqualTo(AgentWebSocketHandler.DispatchOutcome.NOT_SENT);
+        assertThat(legacy.failure()).isEqualTo(AgentWebSocketHandler.DispatchFailure.LEGACY_BOUND_UNSUPPORTED);
+        assertThat(legacy.authMode()).isEqualTo("LEGACY");
+        assertThat(legacy.expectedGeneration()).isEqualTo(3);
+
+        var changed = handler.dispatchJobDetailed("host", job, "x", 30, 4, false);
+        assertThat(changed.outcome()).isEqualTo(AgentWebSocketHandler.DispatchOutcome.NOT_SENT);
+        assertThat(changed.failure()).isEqualTo(AgentWebSocketHandler.DispatchFailure.GENERATION_CHANGED);
+        assertThat(changed.expectedGeneration()).isEqualTo(4);
+        assertThat(changed.currentGeneration()).isEqualTo(3);
+
         verify(ledger, never()).start(any(), any(), anyLong(), any(), any(), anyBoolean(), anyInt());
         verify(session, never()).sendMessage(any());
+    }
+
+    @Test void disconnectedLegacySessionIsReportedAsNotConnectedNotAsModeMismatch() {
+        handler.afterConnectionClosed(session, CloseStatus.NORMAL);
+        var result = handler.dispatchJobDetailed("host", job, "x", 30, 3, false);
+        assertThat(result.outcome()).isEqualTo(AgentWebSocketHandler.DispatchOutcome.NOT_SENT);
+        assertThat(result.failure()).isEqualTo(AgentWebSocketHandler.DispatchFailure.NOT_CONNECTED);
     }
 
     @Test void sendExceptionIsUnknownAndNeverReportsSafeFailure() throws Exception {

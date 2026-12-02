@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { getAvailableProviders } from '../api/agent';
 import { copilotGetStatus, getAiConfig, getProviderCatalog, getProviderModels } from '../api/ai';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
+import { AI_READINESS_CHANGED_EVENT } from '../utils/settingsNavigation';
 
 export interface WorkspaceModelOption {
   provider: string;
@@ -34,6 +35,13 @@ export function useWorkspaceModels(enabled = true) {
     setState(initialState);
     setRevision(value => value + 1);
   }, []);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const onReadinessChanged = () => reload();
+    window.addEventListener(AI_READINESS_CHANGED_EVENT, onReadinessChanged);
+    return () => window.removeEventListener(AI_READINESS_CHANGED_EVENT, onReadinessChanged);
+  }, [enabled, reload]);
 
   useEffect(() => {
     if (!enabled) return;

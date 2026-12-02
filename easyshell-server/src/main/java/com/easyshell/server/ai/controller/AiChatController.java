@@ -187,6 +187,13 @@ public class AiChatController {
         return R.ok();
     }
 
+    /** Stop the active run before the client has received its runId (accepted stream). */
+    @PostMapping("/sessions/{sessionId}/stop")
+    public R<Void> stopSession(@PathVariable String sessionId, Authentication auth) {
+        aiChatService.stopSessionRun(sessionId, (Long) auth.getPrincipal());
+        return R.ok();
+    }
+
     @GetMapping("/sessions")
     public R<List<AiChatSessionVO>> listSessions(Authentication auth) {
         Long userId = (Long) auth.getPrincipal();

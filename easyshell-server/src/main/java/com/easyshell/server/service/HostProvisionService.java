@@ -14,6 +14,8 @@ public interface HostProvisionService {
     HostCredentialVO resetHostKey(Long id);
     void deleteById(Long id);
     HostCredentialVO retry(Long id);
+    /** Explicitly replace an unmanaged existing EasyShell installation, preserving its files. */
+    HostCredentialVO takeover(Long id, String confirmIp);
     void startProvisionAsync(Long credentialId);
     void startRetryAsync(Long credentialId);
     HostCredentialVO reinstall(String agentId);

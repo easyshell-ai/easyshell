@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Published app tag to refresh (e.g. 2.0.2)"
+        description: "Published app tag to refresh (e.g. 2.0.3)"
         required: true
-        default: "2.0.2"
+        default: "2.0.3"
       components:
         description: "Components to refresh, comma separated: server,web"
         required: true

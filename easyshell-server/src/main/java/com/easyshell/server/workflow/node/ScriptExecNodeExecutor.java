@@ -43,6 +43,7 @@ import com.easyshell.server.workflow.model.RenderResult;
 import com.easyshell.server.workflow.model.WorkflowNode;
 import com.easyshell.server.workflow.model.ValueType;
 import com.easyshell.server.workflow.properties.WorkflowProperties;
+import com.easyshell.server.websocket.AgentWebSocketHandler;
 import com.easyshell.server.workflow.service.WorkflowRunProvenanceService;
 import com.easyshell.server.service.HostIdentityService;
 import com.easyshell.server.service.HostAclService;
@@ -118,6 +119,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
     private HostIdentityService identities;
     private HostAclService hostAcl;
     private WorkflowDispatchApprovalSuspensionService dispatchSuspensions;
+    private AgentWebSocketHandler agentSocket;
 
     @Autowired
     void setDispatchApprovalDependencies(HostIdentityService identities, HostAclService hostAcl,
@@ -125,6 +127,11 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         this.identities = identities;
         this.hostAcl = hostAcl;
         this.dispatchSuspensions = dispatchSuspensions;
+    }
+
+    @Autowired(required = false)
+    void setAgentSocket(AgentWebSocketHandler agentSocket) {
+        this.agentSocket = agentSocket;
     }
 
     @Autowired
@@ -191,7 +198,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
             issues.error("SCRIPT_TIMEOUT_INVALID", "timeoutSeconds 必须是正整数", node.getKey());
         }
         if (node.configInt("timeoutSeconds", 3600) >= node.timeoutSecOrDefault(properties.getEngine().getDefaultNodeTimeoutSec())) {
-            issues.warning("SCRIPT_TIMEOUT_EXCEEDS_NODE", "任务超时不小于节点等待超时；节点超时不停止远程脚本", node.getKey());
+            issues.warning("SCRIPT_TIMEOUT_EXCEEDS_NODE", "任务超时不小于节点等待超时；节点超时会请求停止远程脚本，最终结果以任务中心为准", node.getKey());
         }
         String scriptType = node.configString("scriptType", "shell");
         if (!"shell".equals(scriptType) && !"bash".equals(scriptType)) {
@@ -279,7 +286,18 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
             return NodeOutcome.WAITING;
         }
         ctx.nodeRun().setTaskId(taskId);
-        pollTaskTerminal(ctx, taskId);
+        try {
+            pollTaskTerminal(ctx, taskId);
+        } catch (RuntimeException | Error failure) {
+            // The engine may time out a node before the polling loop reaches its own
+            // deadline. In that case the node-cancel flag is already set and the poll
+            // exits with NodeCancelledException; still request remote cancellation here
+            // so an engine-level timeout does not leave the script running.
+            if (ctx.isCancelled() || failure instanceof NodeCancelledException) {
+                cancelRemoteJobs(taskId);
+            }
+            throw failure;
+        }
         Object output = collectTaskOutput(taskId);
         ctx.variables().putNodeOutput(ctx.node().getKey(), ctx.node().getOutputVar(), output);
         return NodeOutcome.SUCCEEDED;
@@ -739,8 +757,12 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
                 }
             }
             if (System.currentTimeMillis() > deadline) {
+                // The node's wait is bounded; the remote task is not automatically stopped by
+                // TaskService. Ask the Agent to cancel each in-flight job, then let the normal
+                // result/ledger path record the terminal evidence. Cancellation is best-effort.
+                cancelRemoteJobs(taskId);
                 throw new NodeFailedException("NODE_TIMEOUT",
-                        "等待 task " + taskId + " 终态超时");
+                        "等待 task " + taskId + " 终态超时；已请求停止远程脚本，最终结果以任务中心为准");
             }
             long jittered = Math.round(baseInterval * (0.8 + 0.4 * ThreadLocalRandom.current().nextDouble()));
             try {
@@ -749,6 +771,20 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
                 Thread.currentThread().interrupt();
                 throw new NodeCancelledException("轮询被中断");
             }
+        }
+    }
+
+    private void cancelRemoteJobs(String taskId) {
+        if (agentSocket == null) return;
+        try {
+            for (Job job : jobRepository.findByTaskId(taskId)) {
+                Integer status = job.getStatus();
+                if (status != null && (status == 0 || status == 1)) {
+                    agentSocket.cancelJob(job.getAgentId(), job.getId());
+                }
+            }
+        } catch (RuntimeException unavailable) {
+            log.warn("Cannot request job cancellation for workflow task {}", taskId);
         }
     }
 

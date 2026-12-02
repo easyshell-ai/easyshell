@@ -50,6 +50,8 @@ type Client struct {
 	writeCh     chan outbound
 	writerDone  chan struct{}
 	jobsMu      sync.Mutex
+	cancelMu    sync.Mutex
+	jobCancels  map[string]context.CancelFunc
 	jobsWG      sync.WaitGroup
 	stopping    bool
 }
@@ -116,6 +118,7 @@ func NewClient(serverURL string, agentID string, httpClient *client.HTTPClient, 
 		fileHandler: fileHandler,
 		jobs:        make(chan struct{}, maxConcurrentJobs),
 		downloads:   make(chan struct{}, 2),
+		jobCancels:  make(map[string]context.CancelFunc),
 	}
 }
 
@@ -309,6 +312,21 @@ func (c *Client) handleMessage(ctx context.Context, data []byte) {
 
 	msgType, _ := msg["type"].(string)
 	switch msgType {
+	case "cancel":
+		var cancelMsg struct {
+			JobID string `json:"jobId"`
+		}
+		if err := json.Unmarshal(data, &cancelMsg); err != nil || cancelMsg.JobID == "" {
+			slog.Warn("failed to parse cancel message", "error", err)
+			return
+		}
+		c.cancelMu.Lock()
+		cancel := c.jobCancels[cancelMsg.JobID]
+		c.cancelMu.Unlock()
+		if cancel != nil {
+			cancel()
+			slog.Info("job cancellation requested", "job_id", cancelMsg.JobID)
+		}
 	case "execute":
 		var execMsg ExecuteMessage
 		if err := json.Unmarshal(data, &execMsg); err != nil {
@@ -408,7 +426,20 @@ func (c *Client) executeJob(ctx context.Context, msg ExecuteMessage) {
 	if timeout == 0 {
 		timeout = 10 * time.Minute
 	}
-	execCtx, cancel := context.WithTimeout(ctx, timeout)
+	jobCtx, cancelJob := context.WithCancel(ctx)
+	defer cancelJob()
+	c.cancelMu.Lock()
+	if c.jobCancels == nil {
+		c.jobCancels = make(map[string]context.CancelFunc)
+	}
+	c.jobCancels[msg.JobID] = cancelJob
+	c.cancelMu.Unlock()
+	defer func() {
+		c.cancelMu.Lock()
+		delete(c.jobCancels, msg.JobID)
+		c.cancelMu.Unlock()
+	}()
+	execCtx, cancel := context.WithTimeout(jobCtx, timeout)
 	defer cancel()
 
 	var output jobOutput
@@ -439,14 +470,21 @@ func (c *Client) executeJob(ctx context.Context, msg ExecuteMessage) {
 	fullOutput, truncated := output.result()
 
 	status := statusSuccess
+	cancelled := execCtx.Err() == context.Canceled || jobCtx.Err() == context.Canceled
 	if execCtx.Err() == context.DeadlineExceeded {
 		status = statusTimeout
-	} else if err != nil || exitCode != 0 {
+	} else if cancelled || err != nil || exitCode != 0 {
 		status = statusFailed
 	}
 	outputText := fullOutput
 	if truncated {
 		outputText = resultOutputTruncated
+	} else if cancelled {
+		if fullOutput != "" {
+			outputText = fullOutput + "\n[AGENT] execution cancelled by server"
+		} else {
+			outputText = "[AGENT] execution cancelled by server"
+		}
 	} else if err != nil {
 		if fullOutput != "" {
 			outputText = fullOutput + "\n" + err.Error()

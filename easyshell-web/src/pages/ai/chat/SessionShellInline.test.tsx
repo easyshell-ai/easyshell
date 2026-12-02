@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SessionShellInline from './SessionShellInline';
 
@@ -96,5 +96,46 @@ describe('SessionShellInline', () => {
     });
     expect(screen.queryByText('NOT_EXECUTED')).toBeNull();
     expect(screen.queryByText('DISPATCHED')).toBeNull();
+  });
+
+  it('keeps terminal approvals out of the pending dock', async () => {
+    getChildChatSessions.mockResolvedValue({ code: 200, data: [] });
+    getSessionApprovalHistory.mockResolvedValue({ code: 200, data: [] });
+    getChatTrace.mockResolvedValue({ code: 200, data: [] });
+    const pending = { id: 'task-pending', name: 'pending command', canConfirm: true, approvalStatus: 'pending' };
+    const terminal = { id: 'task-done', name: 'already approved', canConfirm: false, approvalStatus: 'approved' };
+    render(
+      <SessionShellInline
+        sessionId="parent-1"
+        approvals={[pending, terminal] as never}
+        approvalLoading={false}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+      />,
+    );
+    fireEvent.click(await screen.findByText('workspace.approvalsTab 1'));
+    await waitFor(() => expect(screen.getByText('pending command')).toBeTruthy());
+    expect(screen.queryByText('already approved')).toBeNull();
+  });
+
+  it('renders one pending approval card per task even when the server projection duplicates it', async () => {
+    getChildChatSessions.mockResolvedValue({ code: 200, data: [] });
+    getSessionApprovalHistory.mockResolvedValue({ code: 200, data: [] });
+    getChatTrace.mockResolvedValue({ code: 200, data: [] });
+    const approval = {
+      id: 'task-duplicate', name: 'echo duplicate', canConfirm: true,
+      approvalStatus: 'pending', confirmationStatus: 'PENDING',
+    };
+    render(
+      <SessionShellInline
+        sessionId="parent-1"
+        approvals={[approval, { ...approval }] as never}
+        approvalLoading={false}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+      />,
+    );
+    fireEvent.click(await screen.findByText('workspace.approvalsTab 1'));
+    await waitFor(() => expect(screen.getAllByText('echo duplicate')).toHaveLength(1));
   });
 });

@@ -138,7 +138,9 @@ public class ProviderConnectionRepository {
                         + "WHERE connection_id=? AND model_id=?",
                 displayName, capabilitiesJson, contextWindow, maxOutputTokens, connectionId, modelId);
         if (updated == 0) {
-            addModel(connectionId, modelId, displayName, "PROVIDER", false,
+            // A newly discovered model is usable by default. Existing rows keep their
+            // operator-selected enabled state; discovery never re-enables a disabled model.
+            addModel(connectionId, modelId, displayName, "PROVIDER", true,
                     capabilitiesJson, contextWindow, maxOutputTokens, null);
         }
     }

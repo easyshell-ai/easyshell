@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button, Card, Popconfirm, Select, Space, Table, Tag, Typography, message } from 'antd';
-import { EyeOutlined, FieldTimeOutlined, ReloadOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, EyeOutlined, FieldTimeOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { ColumnsType } from 'antd/es/table';
 import { cancelWorkflowRun, getWorkflowRuns } from '../api';
@@ -124,6 +124,9 @@ const WorkflowRunListPage: React.FC = () => {
       icon={<FieldTimeOutlined />}
       extra={
         <Space wrap>
+          <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/workflow')} aria-label={t('common.back')}>
+            {t('common.back')}
+          </Button>
           <Select value={statusFilter} onChange={value => { setStatusFilter(value); setPage(previous => ({ ...previous, number: 0 })); }} style={{ minWidth: 140, width: 'auto', maxWidth: '100%' }} popupMatchSelectWidth={false}
             aria-label={t('common.status')}
             options={[

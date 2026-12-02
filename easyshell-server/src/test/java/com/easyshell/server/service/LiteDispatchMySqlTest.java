@@ -114,7 +114,7 @@ class LiteDispatchMySqlTest {
         @Bean AtomicInteger sends() { return new AtomicInteger(); }
         @Bean AgentWebSocketHandler sender(AtomicInteger sends, DataSource source) {
             var sender = mock(AgentWebSocketHandler.class);
-            when(sender.dispatchJob(eq("mysql-proof-host"), any(), anyString(), anyInt(), eq(7L), eq(false))).thenAnswer(inv -> {
+            when(sender.dispatchJobDetailed(eq("mysql-proof-host"), any(), anyString(), anyInt(), eq(7L), eq(false))).thenAnswer(inv -> {
                 assertEquals("echo {{B}}", inv.getArgument(2));
                 assertEquals(60, (Integer) inv.getArgument(3));
                 var job = (com.easyshell.server.model.entity.Job) inv.getArgument(1);
@@ -125,7 +125,7 @@ class LiteDispatchMySqlTest {
                     statement.setString(1, job.getId());
                     try (var row = statement.executeQuery()) { assertTrue(row.next()); assertEquals(1, row.getInt(1)); }
                 }
-                sends.incrementAndGet(); return AgentWebSocketHandler.DispatchOutcome.SENT;
+                sends.incrementAndGet(); return AgentWebSocketHandler.DispatchResult.sent();
             }); return sender;
         }
     }

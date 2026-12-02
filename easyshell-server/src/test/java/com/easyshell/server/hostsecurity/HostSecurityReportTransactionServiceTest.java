@@ -166,6 +166,44 @@ class HostSecurityReportTransactionServiceTest {
     }
 
     @Test
+    @DisplayName("a failed terminal investigation can produce a status report without an AI summary")
+    void failedTerminalScanCanProduceStatusReport() {
+        HostSecurityScan scan = scan(42L);
+        scan.setStatus(com.easyshell.server.hostsecurity.model.HostSecurityScanStatus.FAILED);
+        when(scans.lockById(42L)).thenReturn(Optional.of(scan));
+        when(targets.findByScanId(42L)).thenReturn(List.of());
+        when(observations.findFindingIdsByScanId(42L)).thenReturn(List.of());
+        when(reports.findFirstByScanIdOrderByReportVersionDesc(42L)).thenReturn(Optional.empty());
+        when(snapshots.build(any(), any(), any(), any(), any(), any(), anyInt()))
+                .thenReturn(new HostSecurityReportSnapshot("{\"report\":{\"version\":1}}",
+                        "full-1", "source-1"));
+        when(reports.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        HostSecurityReport report = service.prepare(42L, 7L);
+
+        assertThat(report).isNotNull();
+        assertThat(scan.getStatus()).isEqualTo(
+                com.easyshell.server.hostsecurity.model.HostSecurityScanStatus.FAILED);
+    }
+
+    @Test
+    @DisplayName("a non-terminal investigation cannot produce a downloadable report")
+    void runningScanCannotProduceReport() {
+        HostSecurityScan scan = scan(42L);
+        scan.setStatus(com.easyshell.server.hostsecurity.model.HostSecurityScanStatus.RUNNING);
+        scan.setStartedAt(LocalDateTime.now());
+        scan.setAiRunId("run-42");
+        when(scans.lockById(42L)).thenReturn(Optional.of(scan));
+
+        assertThatThrownBy(() -> service.prepare(42L, 7L))
+                .isInstanceOfSatisfying(BusinessException.class, failure -> {
+                    assertThat(failure.getCode()).isEqualTo(409);
+                    assertThat(failure.getMessage()).contains("SCAN_NOT_TERMINAL");
+                });
+        verify(reports, never()).saveAndFlush(any());
+    }
+
+    @Test
     @DisplayName("a missing scan is 404 before any report work")
     void missingScanIs404() {
         when(scans.lockById(99L)).thenReturn(Optional.empty());

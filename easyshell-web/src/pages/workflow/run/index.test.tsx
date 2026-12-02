@@ -37,6 +37,13 @@ describe('workflow run list actions', () => {
     await waitFor(() => expect(screen.getByText('Monitor destination')).toBeTruthy());
   });
 
+  it('offers a back button to the workflow list', async () => {
+    vi.mocked(getWorkflowRuns).mockResolvedValue({ code: 200, data: { content: [], totalElements: 0, totalPages: 0, size: 20, number: 0 } } as never);
+    render(<MemoryRouter initialEntries={['/workflow/run']}><Routes><Route path="/workflow/run" element={<WorkflowRunListPage />} /><Route path="/workflow" element={<div>Workflow list destination</div>} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByLabelText(i18next.t('common.back')));
+    await waitFor(() => expect(screen.getByText('Workflow list destination')).toBeTruthy());
+  });
+
   it('requests cancellation and updates the safe summary', async () => {
     const run = { id: 'run-1', workflowId: 1, versionNo: 1, status: 'running', triggerType: 'manual', createdAt: '' };
     vi.mocked(getWorkflowRuns).mockResolvedValue({ code: 200, data: { content: [run], totalElements: 1, totalPages: 1, size: 20, number: 0 } } as never);

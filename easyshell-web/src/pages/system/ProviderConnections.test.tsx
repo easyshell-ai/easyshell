@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import ProviderConnections from './ProviderConnections';
-import { getConnectionModels, getModelDefaults, getProviderConnections, saveModelDefaults } from '../../api/ai';
+import { getConnectionModels, getModelDefaults, getProviderConnections, patchProviderModel, saveModelDefaults } from '../../api/ai';
 
 vi.mock('react-i18next', async () => {
   const { translateForTest } = await import('../../i18n/testTranslate');
@@ -42,6 +42,65 @@ describe('additional provider connections', () => {
     expect(await screen.findByText('Company gateway')).toBeTruthy();
     expect(await screen.findByText('model-a')).toBeTruthy();
     expect(screen.getByText('OpenAI compatible')).toBeTruthy();
+  });
+});
+
+describe('provider model bulk controls', () => {
+  it('enables all non-missing models and leaves missing rows untouched', async () => {
+    vi.mocked(getProviderConnections).mockResolvedValue({ code: 200, data: [{
+      id: 'conn_a', displayName: 'Company gateway', preset: 'openai', protocol: 'OPENAI_CHAT_COMPATIBLE',
+      authType: 'API_KEY', baseUrl: 'https://gateway.example/v1', credentialPresent: true,
+      enabled: true, archived: false, revision: 2, discoveryStatus: 'SUCCESS', discoveryError: null,
+      lastDiscoveryAt: null, createdAt: null, updatedAt: null,
+    }] } as never);
+    vi.mocked(getModelDefaults).mockResolvedValue({ code: 200, data: { chat: '', embedding: '' } } as never);
+    const disabledModel = {
+      id: 2, connectionId: 'conn_a', modelId: 'model-b', displayName: 'Model B', source: 'PROVIDER',
+      enabled: false, missing: false, capabilitiesJson: null, contextWindow: null,
+      maxOutputTokens: null, paramsJson: null, firstSeenAt: null, lastSeenAt: null,
+    };
+    vi.mocked(getConnectionModels).mockResolvedValue({ code: 200, data: [{
+      id: 1, connectionId: 'conn_a', modelId: 'model-a', displayName: 'Model A', source: 'PROVIDER',
+      enabled: true, missing: false, capabilitiesJson: null, contextWindow: null,
+      maxOutputTokens: null, paramsJson: null, firstSeenAt: null, lastSeenAt: null,
+    }, disabledModel, { ...disabledModel, id: 3, modelId: 'missing-model', missing: true }] } as never);
+    vi.mocked(patchProviderModel).mockResolvedValue({ code: 200, data: { ...disabledModel, enabled: true } } as never);
+
+    render(<ProviderConnections />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Enable all models' }));
+
+    await waitFor(() => expect(patchProviderModel).toHaveBeenCalledWith('conn_a', 2, { enabled: true }));
+    expect(patchProviderModel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('provider model bulk controls', () => {
+  it('keeps successful model updates when another request fails', async () => {
+    vi.mocked(getProviderConnections).mockResolvedValue({ code: 200, data: [{
+      id: 'conn_a', displayName: 'Company gateway', preset: 'openai', protocol: 'OPENAI_CHAT_COMPATIBLE',
+      authType: 'API_KEY', baseUrl: 'https://gateway.example/v1', credentialPresent: true,
+      enabled: true, archived: false, revision: 2, discoveryStatus: 'SUCCESS', discoveryError: null,
+      lastDiscoveryAt: null, createdAt: null, updatedAt: null,
+    }] } as never);
+    vi.mocked(getModelDefaults).mockResolvedValue({ code: 200, data: { chat: '', embedding: '' } } as never);
+    const modelA = {
+      id: 1, connectionId: 'conn_a', modelId: 'chat-a', displayName: 'Chat A', source: 'PROVIDER',
+      enabled: false, missing: false, capabilitiesJson: null, contextWindow: null,
+      maxOutputTokens: null, paramsJson: null, firstSeenAt: null, lastSeenAt: null,
+    };
+    const modelB = { ...modelA, id: 2, modelId: 'chat-b', displayName: 'Chat B' };
+    vi.mocked(getConnectionModels).mockResolvedValue({ code: 200, data: [modelA, modelB] } as never);
+    vi.mocked(patchProviderModel)
+      .mockResolvedValueOnce({ code: 200, data: { ...modelA, enabled: true } } as never)
+      .mockRejectedValueOnce(new Error('network'));
+
+    render(<ProviderConnections />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Enable all models' }));
+
+    await waitFor(() => expect(patchProviderModel).toHaveBeenCalledTimes(2));
+    const row = screen.getByText('chat-a').closest('tr');
+    expect(row).not.toBeNull();
+    expect(within(row!).getByRole('switch').getAttribute('aria-checked')).toBe('true');
   });
 });
 

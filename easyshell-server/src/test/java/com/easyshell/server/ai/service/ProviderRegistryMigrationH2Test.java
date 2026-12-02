@@ -56,7 +56,7 @@ class ProviderRegistryMigrationH2Test {
         assertThat(repository.findModel("conn_1", "model-a").orElseThrow().missing()).isTrue();
         var discovered = repository.findModel("conn_1", "model-b").orElseThrow();
         assertThat(discovered.missing()).isFalse();
-        assertThat(discovered.enabled()).isFalse();
+        assertThat(discovered.enabled()).isTrue();
         repository.updateModel(discovered.id(), true, null, null, null, null);
         assertThat(repository.listModels("conn_1", false))
                 .extracting(ProviderConnectionRepository.ModelRow::modelId).containsExactly("model-b");

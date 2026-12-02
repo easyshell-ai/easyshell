@@ -28,6 +28,14 @@ function sameSnapshotValue<T>(previous: T, next: T): boolean {
   }
 }
 
+/** One decision card per approval task, even if the server projection contains duplicates. */
+function uniqueApprovals(items: SessionApproval[]): SessionApproval[] {
+  const byId = new Map<string, SessionApproval>();
+  for (const item of items) byId.set(item.id, item);
+  return [...byId.values()];
+}
+
+
 /**
  * One visibility-aware poll for the chat page: approvals, questions and personal work state.
  * A draft has no session snapshot, so the sidebar keeps reading the all-session work list.
@@ -144,9 +152,9 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
           }
           retainedBridged.push(entry.item);
         }
-        const nextApprovals = retainedBridged.length > 0
+        const nextApprovals = uniqueApprovals(retainedBridged.length > 0
           ? [...serverApprovals, ...retainedBridged]
-          : serverApprovals;
+          : serverApprovals);
         setApprovals(previous => sameSnapshotValue(previous, nextApprovals) ? previous : nextApprovals);
         const nextQuestions = (snapshot.questions || []).filter(item => item.state === 'PENDING');
         setQuestions(previous => sameSnapshotValue(previous, nextQuestions) ? previous : nextQuestions);

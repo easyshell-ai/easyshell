@@ -154,12 +154,16 @@ public class AiSecurityScanRunListener {
             // event must never resurrect a PENDING scan that was not explicitly started.
             return;
         }
-        scanService.closeScan(scan.getId(), target, runId, turnId, reason, "chat-event");
+        HostSecurityScan closed = scanService.closeScan(scan.getId(), target, runId, turnId, reason, "chat-event");
         if (scan.getOccurrenceId() != null) {
-            String occurrenceState = target == HostSecurityScanStatus.COMPLETED ? "COMPLETED"
-                    : target == HostSecurityScanStatus.CANCELLED ? "CANCELLED" : "FAILED";
+            // The scan service may downgrade COMPLETED to PARTIAL/FAILED after per-target
+            // evidence validation. The scheduler must project the stored result, not the
+            // chat turn's optimistic status.
+            HostSecurityScanStatus actual = closed == null ? target : closed.getStatus();
+            String occurrenceState = actual == HostSecurityScanStatus.COMPLETED ? "COMPLETED"
+                    : actual == HostSecurityScanStatus.CANCELLED ? "CANCELLED" : "FAILED";
             String occurrenceReason = reason == null || reason.isBlank()
-                    ? "chat-run:" + target : reason;
+                    ? "chat-run:" + actual : reason;
             occurrences.finishScan(scan.getOccurrenceId(), occurrenceState, runId, occurrenceReason);
         }
     }

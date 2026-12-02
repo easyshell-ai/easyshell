@@ -72,6 +72,12 @@ describe('useWorkflowEditor', () => {
     vi.useRealTimers();
   });
 
+  it('force-saves a clean editor so a published workflow can create a draft', async () => {
+    const { result } = setup();
+    await act(async () => { expect(await result.current.saveNow(true)).toBe(true); });
+    expect(saveWorkflowDraft).toHaveBeenCalledTimes(1);
+  });
+
   it('starts clean and mirrors the draft definition', () => {
     const { result } = setup();
     expect(result.current.dirty).toBe(false);

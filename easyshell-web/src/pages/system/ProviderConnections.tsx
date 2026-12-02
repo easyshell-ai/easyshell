@@ -26,6 +26,8 @@ const PROTOCOLS = [
   { value: 'GITHUB_COPILOT', label: 'GitHub Copilot', auth: 'COPILOT_OAUTH', base: '' },
 ];
 
+const isEmbeddingModel = (modelId: string): boolean => /embed|bge-|e5-/i.test(modelId);
+
 const protocolLabel = (value: string, t: (key: string) => string) => {
   const protocol = PROTOCOLS.find(item => item.value === value);
   if (!protocol) return value;
@@ -184,6 +186,38 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
     else { setModels(previous => ({ ...previous, [connection.id]: (previous[connection.id] || []).map(item => item.id === model.id ? response.data! : item) })); notifyAiReadinessChanged(); }
   };
 
+  const toggleAllModels = async (connection: AiProviderConnection, enabled: boolean) => {
+    const candidates = (models[connection.id] || []).filter(model => !model.missing && model.enabled !== enabled);
+    if (!candidates.length) return;
+    setBusy(`bulk-${connection.id}`);
+    try {
+      // A network/5xx failure for one model must not discard successful updates already
+      // committed by the server. Apply every fulfilled 200 result, then report the rest.
+      const results = await Promise.allSettled(candidates.map(model =>
+        patchProviderModel(connection.id, model.id, { enabled })));
+      const updated = new Map<number, AiProviderModel>();
+      for (const result of results) {
+        if (result.status === 'fulfilled' && result.value.code === 200 && result.value.data) {
+          updated.set(result.value.data.id, result.value.data);
+        }
+      }
+      if (updated.size) {
+        setModels(previous => ({
+          ...previous,
+          [connection.id]: (previous[connection.id] || []).map(item => updated.get(item.id) ?? item),
+        }));
+        notifyAiReadinessChanged();
+      }
+      if (updated.size !== candidates.length) {
+        message.error(t('aiConfig.connections.modelBulkFailed'));
+      }
+    } catch {
+      message.error(t('aiConfig.connections.modelBulkFailed'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const removeModel = async (connection: AiProviderConnection, model: AiProviderModel) => {
     const response = await deleteProviderModel(connection.id, model.id);
     if (response.code !== 200) message.error(response.message || t('aiConfig.connections.modelDeleteFailed'));
@@ -200,8 +234,12 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
     (models[connection.id] || []).filter(model => model.enabled && !model.missing).map(model => ({
       value: `${connection.id}|${model.modelId}`,
       label: `${model.modelId} · ${connection.displayName}`,
+      embedding: isEmbeddingModel(model.modelId),
     }))), [activeConnections, models]);
-  const chatDefaultValue = modelOptions.some(option => option.value === defaults.chat) ? defaults.chat : undefined;
+  // Chat defaults must not silently select an embedding model. Embedding remains a manual
+  // choice because provider catalogs do not expose a reliable capability flag.
+  const chatOptions = useMemo(() => modelOptions.filter(option => !option.embedding), [modelOptions]);
+  const chatDefaultValue = chatOptions.some(option => option.value === defaults.chat) ? defaults.chat : undefined;
   const embeddingDefaultValue = modelOptions.some(option => option.value === defaults.embedding) ? defaults.embedding : undefined;
   const invalidChatDefault = !!defaults.chat && !chatDefaultValue;
   const invalidEmbeddingDefault = !!defaults.embedding && !embeddingDefaultValue;
@@ -255,8 +293,8 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
               allowClear
               loading={setDefaultBusy}
               value={chatDefaultValue}
-              placeholder={modelOptions.length ? t('aiConfig.connections.chooseDefault') : !activeConnections.length ? t('aiConfig.connections.noConnections') : t('aiConfig.connections.noModels')}
-              options={modelOptions}
+              placeholder={chatOptions.length ? t('aiConfig.connections.chooseDefault') : !activeConnections.length ? t('aiConfig.connections.noConnections') : t('aiConfig.connections.noModels')}
+              options={chatOptions}
               style={{ minWidth: 220 }}
               onChange={value => void saveDefaultRef(value, 'chat')}
             />
@@ -336,6 +374,18 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
               </Space>
             </header>
             {connection.discoveryError && <Alert type="warning" showIcon title={connection.discoveryError} />}
+            {modelList.length > 1 && <div className="provider-model-bulk">
+              <Space size={4}>
+                <Button size="small" type="link" loading={busy === `bulk-${connection.id}`}
+                  onClick={() => void toggleAllModels(connection, true)}>
+                  {t('aiConfig.connections.enableAllModels')}
+                </Button>
+                <Button size="small" type="link" loading={busy === `bulk-${connection.id}`}
+                  onClick={() => void toggleAllModels(connection, false)}>
+                  {t('aiConfig.connections.disableAllModels')}
+                </Button>
+              </Space>
+            </div>}
             <Table
               className="provider-models-table"
               size="small" rowKey="id" pagination={false}

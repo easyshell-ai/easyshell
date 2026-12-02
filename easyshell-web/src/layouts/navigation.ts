@@ -24,6 +24,7 @@ export const navigationSections: NavigationSection[] = [
     { ...destination('/workflow/run', 'nav.workflow_run'), hidden: true },
     destination('/ai/inspection', 'nav.ai_inspection'),
     destination('/security', 'nav.security'),
+    destination('/knowledge', 'nav.knowledge'),
     { ...destination('/ai-capabilities', 'header.ai_capabilities'), hidden: true },
     { ...destination('/system/agents', 'nav.system_agents'), hidden: true },
     { ...destination('/system/memory', 'nav.system_memory'), hidden: true },

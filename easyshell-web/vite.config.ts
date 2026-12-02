@@ -2,6 +2,9 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
+const apiTarget = process.env.VITE_API_PROXY ?? 'http://localhost:18080'
+const wsTarget = apiTarget.replace(/^http/, 'ws')
+
 export default defineConfig({
   plugins: [react()],
   build: {
@@ -26,11 +29,23 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://localhost:18080',
+        target: apiTarget,
         changeOrigin: true,
       },
       '/ws': {
-        target: 'ws://localhost:18080',
+        target: wsTarget,
+        ws: true,
+      },
+    },
+  },
+  preview: {
+    proxy: {
+      '/api': {
+        target: apiTarget,
+        changeOrigin: true,
+      },
+      '/ws': {
+        target: wsTarget,
         ws: true,
       },
     },

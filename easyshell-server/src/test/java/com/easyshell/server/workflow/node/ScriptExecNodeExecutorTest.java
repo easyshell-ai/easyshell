@@ -339,7 +339,7 @@ class ScriptExecNodeExecutorTest {
         assertThat(taskRepository.count()).isZero();
         assertThat(jobRepository.count()).isZero();
         assertThat(nodeRunRepository.findById(attempt.getId()).orElseThrow().getTaskId()).isNull();
-        verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
+        verify(agentHandler, never()).dispatchJobDetailed(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
     }
 
     @Test
@@ -376,7 +376,7 @@ class ScriptExecNodeExecutorTest {
             assertThat(taskRepository.count()).isZero();
             assertThat(jobRepository.count()).isZero();
             assertThat(nodeRunRepository.findById(attempt.getId()).orElseThrow().getTaskId()).isNull();
-            verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
+            verify(agentHandler, never()).dispatchJobDetailed(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
         } finally {
             release.countDown();
             pool.shutdownNow();
@@ -494,7 +494,7 @@ class ScriptExecNodeExecutorTest {
         assertThat(socketWrites.get()).isEqualTo(1);
         assertThat(task.getSuccessCount()).isEqualTo(1);
         assertThat(jobRepository.findByTaskId(task.getId()).get(0).getStatus()).isEqualTo(2);
-        verify(agentHandler).dispatchJob(eq("ag-gate"), any(), eq("df -h"), eq(60), eq(1L), eq(false));
+        verify(agentHandler).dispatchJobDetailed(eq("ag-gate"), any(), eq("df -h"), eq(60), eq(1L), eq(false));
     }
 
     @Test
@@ -514,7 +514,7 @@ class ScriptExecNodeExecutorTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM task_target_snapshot_item", Integer.class)).isZero();
         assertThat(nodeRunRepository.findById(nodeRun.getId()).orElseThrow().getTaskId()).isNull();
         assertThat(provenanceRepository.findComplete(run.getId()).orElseThrow().taskIds()).isEmpty();
-        verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
+        verify(agentHandler, never()).dispatchJobDetailed(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
     }
 
     @Test
@@ -576,7 +576,7 @@ class ScriptExecNodeExecutorTest {
                 .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(403));
         assertThat(taskRepository.count()).isZero();
         assertThat(jobRepository.count()).isZero();
-        verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
+        verify(agentHandler, never()).dispatchJobDetailed(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
     }
 
     @Test
@@ -653,7 +653,7 @@ class ScriptExecNodeExecutorTest {
         assertThat(task.getFailedCount()).isZero();
         assertThat(jobRepository.findByTaskId(taskId).get(0).getStatus()).isEqualTo(JobSendLedger.UNKNOWN);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM job_send_attempt WHERE state = 'UNKNOWN'", Integer.class)).isEqualTo(1);
-        verify(agentHandler).dispatchJob(eq("ag-gate"), any(), eq("df -h"), eq(60), eq(1L), eq(false));
+        verify(agentHandler).dispatchJobDetailed(eq("ag-gate"), any(), eq("df -h"), eq(60), eq(1L), eq(false));
     }
 
     @Test
@@ -724,7 +724,7 @@ class ScriptExecNodeExecutorTest {
         assertThat(nodeRun.getTaskId()).isNull();
         assertThat(taskRepository.count()).isZero();
         assertThat(jobRepository.count()).isZero();
-        verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
+        verify(agentHandler, never()).dispatchJobDetailed(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
     }
 
     @Test
@@ -744,7 +744,7 @@ class ScriptExecNodeExecutorTest {
         assertThat(nodeRun.getApprovalId()).isNull();
         assertThat(approvalRepository.count()).isEqualTo(existingApprovals);
         assertThat(taskRepository.count()).isZero();
-        verify(agentHandler, never()).dispatchJob(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
+        verify(agentHandler, never()).dispatchJobDetailed(any(), any(), any(), anyInt(), anyLong(), anyBoolean());
     }
 
     @Test

@@ -378,11 +378,12 @@ const WorkflowRunMonitorPage: React.FC = () => {
         {announcement}
       </div>
 
-      <Row gutter={[12, 12]} style={{ marginTop: 12 }}>
-        <Col xs={24} lg={12}>
+      <Row gutter={[12, 12]} style={{ marginTop: 12 }} className="wf-run-detail-row">
+        <Col xs={24} lg={12} className="wf-run-detail-col">
           <Card
             size="small"
             title={t('workflow.run.nodes')}
+            className="wf-run-detail-card"
             styles={{ body: { padding: 0 } }}
             extra={
               <Select
@@ -415,9 +416,9 @@ const WorkflowRunMonitorPage: React.FC = () => {
             />
           </Card>
         </Col>
-        <Col xs={24} lg={12}>
-          <Space direction="vertical" size={12} style={{ width: '100%' }}>
-            <Card size="small" title={t('workflow.run.info')}>
+        <Col xs={24} lg={12} className="wf-run-detail-col">
+          <div className="wf-run-detail-side">
+            <Card size="small" title={t('workflow.run.info')} className="wf-run-detail-card">
               <Descriptions size="small" column={1}>
                 <Descriptions.Item label={t('workflow.run.col.trigger')}>
                   {t(`workflow.run.trigger.${run.triggerType}`)}
@@ -443,10 +444,12 @@ const WorkflowRunMonitorPage: React.FC = () => {
                 )}
               </Descriptions>
             </Card>
-            <Card size="small" title={t('workflow.run.logs')}>
-              <RunLogPanel key={run.id} runId={run.id} active={!TERMINAL.includes(run.status)} />
+            <Card size="small" title={t('workflow.run.logs')} className="wf-run-detail-card wf-run-log-card">
+              <div className="wf-run-log-body">
+                <RunLogPanel key={run.id} runId={run.id} active={!TERMINAL.includes(run.status)} />
+              </div>
             </Card>
-          </Space>
+          </div>
         </Col>
       </Row>
 

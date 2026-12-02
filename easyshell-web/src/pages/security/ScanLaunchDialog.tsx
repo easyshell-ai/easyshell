@@ -15,6 +15,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { getHostList } from '../../api/host';
+import { getClusterDetail, getClusterList } from '../../api/cluster';
 import { createChatSession } from '../../api/ai';
 import { getAgentDefaults, type WorkspaceAgentSettings } from '../../api/agent';
 import {
@@ -25,7 +26,7 @@ import {
   type SecurityScan,
 } from '../../api/security';
 import { newIdempotencyKey } from '../../utils/idempotencyKey';
-import type { Agent, AiChatSession } from '../../types';
+import type { Agent, AiChatSession, ClusterVO } from '../../types';
 import HostIdentity from './HostIdentity';
 import {
   agentToPeer,
@@ -98,6 +99,9 @@ export default function ScanLaunchDialog({
   const [loadedHosts, setLoadedHosts] = useState<Agent[]>([]);
   const [hostsLoading, setHostsLoading] = useState(false);
   const [hostsError, setHostsError] = useState(false);
+  const [clusters, setClusters] = useState<ClusterVO[]>([]);
+  const [clusterIds, setClusterIds] = useState<number[]>([]);
+  const [clustersLoading, setClustersLoading] = useState(false);
   const [targetAgentIds, setTargetAgentIds] = useState<string[]>([]);
   const [objective, setObjective] = useState('');
   const [scope, setScope] = useState('');
@@ -118,6 +122,7 @@ export default function ScanLaunchDialog({
   const idempotencyKeyRef = useRef<string | null>(null);
   const createdSessionIdRef = useRef<string | null>(null);
   const openRef = useRef(open);
+  const clusterRequestRef = useRef(0);
 
   const loadHosts = useCallback(async () => {
     setHostsLoading(true);
@@ -133,6 +138,18 @@ export default function ScanLaunchDialog({
     }
   }, []);
 
+  const loadClusters = useCallback(async () => {
+    setClustersLoading(true);
+    try {
+      const response = await getClusterList();
+      if (response.code === 200) setClusters(response.data ?? []);
+    } catch {
+      // Cluster shortcuts are optional; host selection remains available.
+    } finally {
+      setClustersLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     openRef.current = open;
     return () => { openRef.current = false; };
@@ -141,6 +158,8 @@ export default function ScanLaunchDialog({
   useEffect(() => {
     if (!open) return;
     setTargetAgentIds([]);
+    setClusterIds([]);
+    clusterRequestRef.current++;
     setObjective('');
     setScope('');
     setAgentKey('');
@@ -185,6 +204,11 @@ export default function ScanLaunchDialog({
     void loadHosts();
   }, [open, hosts, loadHosts]);
 
+  useEffect(() => {
+    if (!open) return;
+    void loadClusters();
+  }, [open, loadClusters]);
+
   const hostChoices = useMemo(() => hosts ?? loadedHosts, [hosts, loadedHosts]);
   const hostPeerMap = useMemo(
     () => buildHostIdentityMap(hostChoices.map(agentToPeer)),
@@ -193,6 +217,10 @@ export default function ScanLaunchDialog({
   const onlineHosts = useMemo(
     () => hostChoices.filter((host) => host.status === 1),
     [hostChoices],
+  );
+  const boundOnlineHosts = useMemo(
+    () => onlineHosts.filter((host) => host.authMode === 'bound'),
+    [onlineHosts],
   );
 
   const resetKey = () => {
@@ -211,10 +239,61 @@ export default function ScanLaunchDialog({
   };
 
   const selectAllOnline = () => {
-    const ids = onlineHosts.slice(0, 50).map((host) => host.id);
+    const ids = boundOnlineHosts.slice(0, 50).map((host) => host.id);
     setTargetAgentIds(ids);
     launchForm.setFieldValue('targetAgentIds', ids);
     resetKey();
+  };
+
+  const applyClusterSelection = async (ids: number[]) => {
+    const request = ++clusterRequestRef.current;
+    setClusterIds(ids);
+    if (ids.length === 0) return;
+    try {
+      const details = await Promise.all(ids.map(id => getClusterDetail(id)));
+      if (request !== clusterRequestRef.current) return;
+      const selected = new Map<string, Agent>();
+      let skipped = 0;
+      for (const response of details) {
+        if (response.code !== 200 || !response.data) continue;
+        for (const member of response.data.agents ?? []) {
+          const rawHost = hostChoices.find(host => host.id === member.id);
+          if (rawHost && rawHost.status === 1 && rawHost.authMode === 'bound') {
+            selected.set(rawHost.id, rawHost);
+          } else {
+            skipped += 1;
+          }
+        }
+      }
+      const next = Array.from(selected.keys()).slice(0, 50);
+      if (selected.size > 50) skipped += selected.size - 50;
+      setTargetAgentIds(next);
+      launchForm.setFieldValue('targetAgentIds', next);
+      resetKey();
+      if (skipped > 0) {
+        message.warning(t('security.invest.launch.clusterSkipped', { count: skipped }));
+      }
+    } catch {
+      if (request === clusterRequestRef.current) {
+        message.error(t('security.invest.launch.clusterLoadFailed'));
+      }
+    }
+  };
+
+  const scanErrorMessage = (raw: string): string => {
+    if (raw.includes('TARGET_NOT_CONNECTED')) {
+      const agentId = /TARGET_NOT_CONNECTED:\s*(\S+)/.exec(raw)?.[1];
+      return agentId
+        ? t('security.scan.errors.targetNotConnected', { agentId })
+        : t('security.scan.errors.targetNotActiveGeneric');
+    }
+    if (raw.includes('TARGET_REQUIRES_BOUND')) {
+      const agentId = /TARGET_REQUIRES_BOUND:\s*(\S+)/.exec(raw)?.[1];
+      return agentId
+        ? t('security.scan.errors.targetRequiresBound', { agentId })
+        : t('security.scan.errors.targetRequiresBoundGeneric');
+    }
+    return raw;
   };
 
   const startAdmittedScan = async (admitted: SecurityScan) => {
@@ -241,7 +320,7 @@ export default function ScanLaunchDialog({
         return;
       }
 
-      const errMsg = startResponse.message || t('security.invest.detail.startFailed');
+      const errMsg = scanErrorMessage(startResponse.message || t('security.invest.detail.startFailed'));
       const unknownFlag = isUnknownStartOutcome(null, errMsg);
       let latest = admitted;
       try {
@@ -257,7 +336,7 @@ export default function ScanLaunchDialog({
       setRecoveryUnknown(unknownFlag || latest.launchState === 'UNKNOWN');
       setRecoveryError(errMsg);
     } catch (error) {
-      const errMsg = securityRequestError(error, t('security.invest.detail.startFailed'));
+      const errMsg = scanErrorMessage(securityRequestError(error, t('security.invest.detail.startFailed')));
       const unknownFlag = isUnknownStartOutcome(error, errMsg);
       let latest = admitted;
       try {
@@ -351,7 +430,7 @@ export default function ScanLaunchDialog({
           } else if (message.includes('IDEMPOTENCY_CONFLICT')) {
             setSubmitError(t('security.scan.errors.idempotencyConflict'));
           } else {
-            setSubmitError(message);
+            setSubmitError(scanErrorMessage(message));
           }
           return;
         }
@@ -601,6 +680,27 @@ export default function ScanLaunchDialog({
           )}
 
           <Form.Item
+            label={t('security.invest.launch.clustersLabel')}
+            extra={t('security.invest.launch.clustersHint')}
+          >
+            <Select
+              id="security-scan-clusters"
+              aria-label={t('security.invest.launch.clustersLabel')}
+              mode="multiple"
+              style={{ width: '100%' }}
+              loading={clustersLoading}
+              disabled={hostsLoading}
+              placeholder={t('security.invest.launch.clustersPlaceholder')}
+              value={clusterIds}
+              onChange={(value: number[]) => void applyClusterSelection(value)}
+              options={clusters.map(cluster => ({
+                value: cluster.id,
+                label: `${cluster.name} · ${t('security.invest.launch.clusterHostCount', { count: cluster.agentCount })}`,
+              }))}
+            />
+          </Form.Item>
+
+          <Form.Item
             name="targetAgentIds"
             label={t('security.invest.launch.targetsLabel')}
             rules={[{ required: true, message: t('security.scan.errors.required') }]}
@@ -623,21 +723,36 @@ export default function ScanLaunchDialog({
                 const identity = hostPeerMap.get(host.id) ?? resolveHostIdentity(agentToPeer(host));
                 const statusWord = host.status === 1
                   ? t('security.invest.host.online') : t('security.invest.host.offline');
-                return { value: host.id, disabled: host.status !== 1, label: `${identity.primaryText} · ${statusWord}` };
+                const modeWord = host.authMode === 'bound' ? 'bound' : 'legacy';
+                return {
+                  value: host.id,
+                  disabled: host.status !== 1 || host.authMode !== 'bound',
+                  label: `${identity.primaryText} · ${statusWord} · ${modeWord}`,
+                };
               })}
               optionRender={(option) => {
                 const rawHost = hostChoices.find((item) => item.id === option.value);
                 if (!rawHost) return option.label;
-                return <HostIdentity identity={hostPeerMap.get(rawHost.id) ?? resolveHostIdentity(agentToPeer(rawHost))} />;
+                return (
+                  <Space size={6} wrap>
+                    <HostIdentity identity={hostPeerMap.get(rawHost.id) ?? resolveHostIdentity(agentToPeer(rawHost))} />
+                    <Tag color={rawHost.authMode === 'bound' ? 'green' : 'default'}>
+                      {rawHost.authMode === 'bound' ? 'bound' : 'legacy'}
+                    </Tag>
+                  </Space>
+                );
               }}
             />
           </Form.Item>
+          <Typography.Text type="secondary" className="security-launch-bound-hint">
+            {t('security.invest.launch.boundRequiredHint')}
+          </Typography.Text>
           <div className="security-launch-field-head security-launch-target-actions">
             {targetAgentIds.length > 0 && <Typography.Text type="secondary">{t('security.invest.launch.selectedCount', { count: targetAgentIds.length })}</Typography.Text>}
-            {onlineHosts.length > 1 && <Button size="small" type="link" onClick={selectAllOnline} data-testid="security-select-all-online">
-              {t('security.invest.launch.selectAllOnline', { count: Math.min(onlineHosts.length, 50) })}
+            {boundOnlineHosts.length > 1 && <Button size="small" type="link" onClick={selectAllOnline} data-testid="security-select-all-online">
+              {t('security.invest.launch.selectAllOnline', { count: Math.min(boundOnlineHosts.length, 50) })}
             </Button>}
-            {targetAgentIds.length > 0 && <Button size="small" type="link" onClick={() => { setTargetAgentIds([]); launchForm.setFieldValue('targetAgentIds', []); resetKey(); }}>
+            {targetAgentIds.length > 0 && <Button size="small" type="link" onClick={() => { clusterRequestRef.current++; setTargetAgentIds([]); setClusterIds([]); launchForm.setFieldValue('targetAgentIds', []); resetKey(); }}>
               {t('security.invest.launch.clearSelectedHosts')}
             </Button>}
           </div>

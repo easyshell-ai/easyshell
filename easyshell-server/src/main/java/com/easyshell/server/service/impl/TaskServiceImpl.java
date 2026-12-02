@@ -447,18 +447,19 @@ public class TaskServiceImpl implements TaskService {
                     taskCounterService.applyJobResultInNewTransaction(capturedJob, 3);
                     return;
                 }
-                var outcome = agentWebSocketHandler.dispatchJob(capturedAgentId, capturedJob, capturedScript,
-                        capturedTimeout, target.generation(), provenance.resourceBound());
-                if (outcome == null || outcome == AgentWebSocketHandler.DispatchOutcome.UNKNOWN) {
+                var dispatch = agentWebSocketHandler.dispatchJobDetailed(capturedAgentId, capturedJob,
+                        capturedScript, capturedTimeout, target.generation(), provenance.resourceBound());
+                if (dispatch == null || dispatch.outcome() == AgentWebSocketHandler.DispatchOutcome.UNKNOWN) {
                     // Unresolved transport or lost commit acknowledgement cannot be counted as failure.
                     if (sendLedger != null) sendLedger.unknown(capturedJob.getId());
                     return;
                 }
-                if (outcome == AgentWebSocketHandler.DispatchOutcome.NOT_SENT) {
-                    log.warn("Agent {} not connected via WebSocket, marking job {} as failed",
-                            capturedAgentId, capturedJob.getId());
+                if (dispatch.outcome() == AgentWebSocketHandler.DispatchOutcome.NOT_SENT) {
+                    String output = dispatchFailureOutput(capturedAgentId, dispatch);
+                    log.warn("Agent {} dispatch rejected ({}), marking job {} as failed",
+                            capturedAgentId, dispatch.failure(), capturedJob.getId());
                     capturedJob.setStatus(3); // failed
-                    capturedJob.setOutput("Agent not connected via WebSocket, unable to dispatch");
+                    capturedJob.setOutput(output);
                     capturedJob.setFinishedAt(LocalDateTime.now());
                     // afterCommit 里外层事务已提交、线程上只剩一个用完的 EntityManager：
                     // 直接调仓库要么抛 "no transaction is in progress"（@Modifying），
@@ -690,6 +691,40 @@ public class TaskServiceImpl implements TaskService {
     }
 
     private record LockedTargets(Set<String> agentIds, List<TaskTargetSnapshot.Target> targets) {
+    }
+
+    /**
+     * Non-secret dispatch diagnostics. The stable DISPATCH_* prefix is consumed by the UI and
+     * AI tools; never append a credential or raw transport exception here.
+     */
+    static String dispatchFailureOutput(String agentId, AgentWebSocketHandler.DispatchResult dispatch) {
+        String expected = dispatch.expectedGeneration() == null ? "unknown"
+                : String.valueOf(dispatch.expectedGeneration());
+        String current = dispatch.currentGeneration() == null ? "unknown"
+                : String.valueOf(dispatch.currentGeneration());
+        return switch (dispatch.failure()) {
+            case LEGACY_BOUND_UNSUPPORTED -> "DISPATCH_LEGACY_BOUND_UNSUPPORTED: Agent " + agentId
+                    + " is connected with legacy authentication, but this operation requires a bound Agent. "
+                    + "Switch the host to bound mode and retry.";
+            case NOT_CONNECTED -> "DISPATCH_NOT_CONNECTED: Agent " + agentId
+                    + " is not connected via WebSocket. Check the Agent service and retry.";
+            case GENERATION_CHANGED -> "DISPATCH_GENERATION_CHANGED: Agent " + agentId
+                    + " identity generation changed (expected " + expected + ", current " + current
+                    + "). Refresh the host and retry.";
+            case IDENTITY_INACTIVE -> "DISPATCH_IDENTITY_INACTIVE: Agent " + agentId
+                    + " identity is inactive. Reinstall or rebind the Agent and retry.";
+            case SESSION_INVALID -> "DISPATCH_SESSION_INVALID: Agent " + agentId
+                    + " WebSocket session is no longer valid. Wait for it to reconnect and retry.";
+            case QUEUE_SATURATED -> "DISPATCH_QUEUE_SATURATED: Agent " + agentId
+                    + " dispatch queue is saturated. Retry shortly.";
+            case DUPLICATE_ATTEMPT -> "DISPATCH_DUPLICATE_ATTEMPT: Agent " + agentId
+                    + " already has a send attempt for this job. Do not retry automatically.";
+            case CLAIM_REJECTED -> "DISPATCH_CLAIM_REJECTED: Agent " + agentId
+                    + " did not accept the send claim. Retry after refreshing the host.";
+            case SEND_FAILED, SEND_TIMEOUT, FENCE_FAILED, DEADLINE_EXPIRED -> "DISPATCH_UNKNOWN: Agent "
+                    + agentId + " dispatch outcome is unknown; do not retry automatically.";
+            case NONE -> "DISPATCH_NOT_SENT: Agent " + agentId + " did not accept the job.";
+        };
     }
 
     private record PersistedJobs(Task task, List<Runnable> postCommitDispatches) {

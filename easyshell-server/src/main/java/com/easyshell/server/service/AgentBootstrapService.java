@@ -183,6 +183,14 @@ public class AgentBootstrapService {
                 serverUrl, agent.getHostname(), warnings);
     }
 
+    /** Read-only mode fact used by lifecycle fallbacks; dispatch still enforces the bound key. */
+    @Transactional(readOnly = true)
+    public boolean isBoundAgent(String agentId) {
+        if (agentId == null || agentId.isBlank()) return false;
+        var generation = identities.activeGeneration(agentId);
+        return generation.isPresent() && hasBoundKey(agentId, generation.getAsLong());
+    }
+
     @Transactional
     public Created createReinstall(String agentId, long actorId, String actorName) {
         Agent agent = requireAgent(agentId);

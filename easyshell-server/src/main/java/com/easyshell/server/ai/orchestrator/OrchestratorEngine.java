@@ -83,6 +83,7 @@ public class OrchestratorEngine {
     private final MessageSource messageSource;
     private final HostListTool hostListTool;
     private final HostTagTool hostTagTool;
+    private HostManageTool hostManageTool;
     private final ScriptExecuteTool scriptExecuteTool;
     private final SoftwareDetectTool softwareDetectTool;
     private final TaskManageTool taskManageTool;
@@ -122,6 +123,11 @@ public class OrchestratorEngine {
     private final CopilotAuthService copilotAuthService;
     private AgentExecutionResolver agentExecutionResolver;
     private com.easyshell.server.ai.service.AiDelegatedSessionService delegatedSessions;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setHostManageTool(HostManageTool hostManageTool) {
+        this.hostManageTool = hostManageTool;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setDelegatedSessions(@Lazy com.easyshell.server.ai.service.AiDelegatedSessionService service) {
@@ -432,7 +438,7 @@ public class OrchestratorEngine {
 
             boolean toolsEnabled = request.isEnableTools();
 
-            ToolCallback[] rawCallbacks = toolsEnabled ? executionCallbacks(request.getToolContext(), true) : new ToolCallback[0];
+            ToolCallback[] rawCallbacks = toolsEnabled ? executionCallbacks(request.getToolContext(), true, request.getAgentKey()) : new ToolCallback[0];
             ToolCallback[] filteredCallbacks = toolSetSelector.selectTools(taskType, rawCallbacks);
             Map<String, ToolCallback> toolMap = buildToolMap(filteredCallbacks);
             request.setContinuationTaskType(taskType);
@@ -664,10 +670,10 @@ public class OrchestratorEngine {
         if (!request.isEnableTools()) {
             filteredCallbacks = new ToolCallback[0];
         } else if (resume.subAgent() != null) {
-            filteredCallbacks = subAgentCallbacks(request.getToolContext(), resume.subAgent().permissions());
+            filteredCallbacks = subAgentCallbacks(request.getToolContext(), resume.subAgent().permissions(), resume.subAgent().name());
         } else {
             filteredCallbacks = toolSetSelector.selectTools(resume.taskType(),
-                    executionCallbacks(request.getToolContext(), true));
+                    executionCallbacks(request.getToolContext(), true, request.getAgentKey()));
         }
         Map<String, ToolCallback> toolMap = buildToolMap(filteredCallbacks);
         request.setContinuationTaskType(resume.taskType());
@@ -726,16 +732,29 @@ public class OrchestratorEngine {
     }
 
     private ToolCallback[] subAgentCallbacks(AiToolContext context, String permissions) {
-        return filterToolsByPermissions(executionCallbacks(context, false), permissions);
+        return subAgentCallbacks(context, permissions, null);
+    }
+
+    private ToolCallback[] subAgentCallbacks(AiToolContext context, String permissions, String agentKey) {
+        return filterToolsByPermissions(executionCallbacks(context, false, agentKey), permissions);
     }
 
     public List<String> subAgentToolNames(AiToolContext context, String permissions) {
-        return names(subAgentCallbacks(context, permissions));
+        return subAgentToolNames(context, permissions, null);
+    }
+
+    public List<String> subAgentToolNames(AiToolContext context, String permissions, String agentKey) {
+        return names(subAgentCallbacks(context, permissions, agentKey));
     }
 
     public List<String> filteredToolNames(AiToolContext context, boolean enableTools, TaskType taskType) {
+        return filteredToolNames(context, enableTools, taskType, null);
+    }
+
+    public List<String> filteredToolNames(AiToolContext context, boolean enableTools, TaskType taskType,
+                                          String agentKey) {
         if (!enableTools) return List.of();
-        return names(toolSetSelector.selectTools(taskType, executionCallbacks(context, true)));
+        return names(toolSetSelector.selectTools(taskType, executionCallbacks(context, true, agentKey)));
     }
 
     public String agentHash(String agentKey) {
@@ -1330,7 +1349,7 @@ public class OrchestratorEngine {
     }
 
     private Object[] getAllTools(Long userId, String sourceIp) {
-        return getAllTools(userId, sourceIp, null);
+        return getAllTools(userId, sourceIp, null, null);
     }
 
     private RepeatedToolCallGuard newRepeatedCallGuard() {
@@ -1349,6 +1368,10 @@ public class OrchestratorEngine {
     }
 
     public ToolCallback[] executionCallbacks(AiToolContext context, boolean workflow) {
+        return executionCallbacks(context, workflow, null);
+    }
+
+    public ToolCallback[] executionCallbacks(AiToolContext context, boolean workflow, String agentKey) {
         Objects.requireNonNull(context, "Trusted execution context required");
         if (ResourceScopes.isBound(context.scope())) {
             requireResourceScope(context);
@@ -1367,6 +1390,10 @@ public class OrchestratorEngine {
             register(callbacks, context, Origin.SECURITY_READ, securityReadCallbacks(context));
             register(callbacks, context, Origin.SECURITY_WRITE, securityWriteCallbacks(context));
             register(callbacks, context, Origin.SECURITY_WRITE, securityScriptCallbacks(context));
+            var scopedKnowledgeTool = knowledgeBaseTool == null ? null : knowledgeBaseTool.forContext(context.userId(), agentKey);
+            if (scopedKnowledgeTool != null) {
+                register(callbacks, context, Origin.KNOWLEDGE, ToolCallbacks.from(scopedKnowledgeTool));
+            }
             var scopedKnowledge = projectKnowledgeTool == null ? null : projectKnowledgeTool.forContext(context);
             if (scopedKnowledge != null) {
                 register(callbacks, context, Origin.PROJECT_KNOWLEDGE, ToolCallbacks.from(scopedKnowledge));
@@ -1377,9 +1404,9 @@ public class OrchestratorEngine {
             }
             return callbacks.toArray(ToolCallback[]::new);
         }
-        if (context.executionMode() == ChatExecutionMode.PLAN) return planCallbacks(context);
+        if (context.executionMode() == ChatExecutionMode.PLAN) return planCallbacks(context, agentKey);
         List<ToolCallback> callbacks = new ArrayList<>(Arrays.asList(
-                ToolCallbacks.from(getAllTools(context.userId(), context.sourceIp(), context))));
+                ToolCallbacks.from(getAllTools(context.userId(), context.sourceIp(), context, agentKey))));
         register(callbacks, context, Origin.SECURITY_READ, securityReadCallbacks(context));
         register(callbacks, context, Origin.SECURITY_WRITE, securityWriteCallbacks(context));
         register(callbacks, context, Origin.SECURITY_WRITE, securityScriptCallbacks(context));
@@ -1419,7 +1446,7 @@ public class OrchestratorEngine {
         target.addAll(Arrays.asList(PlanToolPolicy.register(context.executionMode(), origin, callbacks)));
     }
 
-    private ToolCallback[] planCallbacks(AiToolContext context) {
+    private ToolCallback[] planCallbacks(AiToolContext context, String agentKey) {
         List<ToolCallback> result = new ArrayList<>();
         Long user = context.userId(); String ip = context.sourceIp();
         register(result, context, Origin.HOSTS, ToolCallbacks.from(hostListTool.forUser(user, ip)));
@@ -1432,6 +1459,10 @@ public class OrchestratorEngine {
         register(result, context, Origin.CLUSTERS, ToolCallbacks.from(clusterManageTool.forUser(user, ip)));
         register(result, context, Origin.SCHEDULES, ToolCallbacks.from(scheduledTaskTool.forUser(user, ip)));
         register(result, context, Origin.SECURITY_READ, securityReadCallbacks(context));
+        var planKnowledge = knowledgeBaseTool == null ? null : knowledgeBaseTool.forContext(user, agentKey);
+        if (planKnowledge != null) {
+            register(result, context, Origin.KNOWLEDGE, ToolCallbacks.from(planKnowledge));
+        }
         if (!isSecurityScanSession(context)) {
             register(result, context, Origin.TRUSTED_DELEGATION, ToolCallbacks.from(delegateTaskTool.forContext(context)));
         }
@@ -1443,7 +1474,6 @@ public class OrchestratorEngine {
         register(result, context, Origin.ENCODING, ToolCallbacks.from(encodingTool));
         register(result, context, Origin.WEB_FETCH, ToolCallbacks.from(webFetchTool));
         register(result, context, Origin.WEB_SEARCH, ToolCallbacks.from(webSearchTool));
-        register(result, context, Origin.KNOWLEDGE, ToolCallbacks.from(knowledgeBaseTool));
         var scopedKnowledge = projectKnowledgeTool == null ? null : projectKnowledgeTool.forContext(context);
         if (scopedKnowledge != null) {
             register(result, context, Origin.PROJECT_KNOWLEDGE, ToolCallbacks.from(scopedKnowledge));
@@ -1478,7 +1508,7 @@ public class OrchestratorEngine {
         }
     }
 
-    private Object[] getAllTools(Long userId, String sourceIp, AiToolContext context) {
+    private Object[] getAllTools(Long userId, String sourceIp, AiToolContext context, String agentKey) {
         List<Object> tools = new java.util.ArrayList<>(List.of(
                 hostListTool.forUser(userId, sourceIp), hostTagTool.forUser(userId, sourceIp), context == null ? scriptExecuteTool.forUser(userId, sourceIp) : scriptExecuteTool.forContext(context), softwareDetectTool.forUser(userId, sourceIp),
                 context == null ? taskManageTool.forUser(userId, sourceIp) : taskManageTool.forContext(context),
@@ -1491,7 +1521,13 @@ public class OrchestratorEngine {
         if (!isSecurityScanSession(context)) {
             tools.add(context == null ? delegateTaskTool.forUser(userId, sourceIp) : delegateTaskTool.forContext(context));
         }
-        tools.add(knowledgeBaseTool);
+        if (hostManageTool != null) {
+            tools.add(hostManageTool.forUser(userId, sourceIp));
+        }
+        if (knowledgeBaseTool != null) {
+            var scopedKnowledge = knowledgeBaseTool.forContext(userId, agentKey);
+            if (scopedKnowledge != null) tools.add(scopedKnowledge);
+        }
         if (context != null) {
             var scopedAsk = askUserTool == null ? null : askUserTool.forContext(context);
             if (scopedAsk != null) tools.add(scopedAsk);
@@ -1595,7 +1631,7 @@ public class OrchestratorEngine {
         ChatModel chatModel = resolved.chatModel();
 
         if (run != null) run.stage("tool_registration");
-        ToolCallback[] filteredCallbacks = subAgentCallbacks(context, agent.getPermissions());
+        ToolCallback[] filteredCallbacks = subAgentCallbacks(context, agent.getPermissions(), agent.getName());
         Map<String, ToolCallback> toolMap = buildToolMap(filteredCallbacks);
 
         if (run != null) run.stage("context_init");

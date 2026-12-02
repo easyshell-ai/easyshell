@@ -55,6 +55,7 @@ import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.CurrentUserArgumentResolver;
 import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.AgentRuntimeService;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostIdentityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -67,6 +68,7 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -108,6 +110,7 @@ class HostSecurityUsabilityTest {
     private final AiChatService chatService = mock(AiChatService.class);
     private final AiChatRuns chatRuns = mock(AiChatRuns.class);
     private final ChatNotificationService chatNotifications = mock(ChatNotificationService.class);
+    private final AgentRuntimeService agentRuntime = mock(AgentRuntimeService.class);
 
     private HostSecurityScanService scanService;
     private HostSecurityQueryService queryService;
@@ -128,6 +131,8 @@ class HostSecurityUsabilityTest {
         scanService.setChatService(chatService);
         scanService.setChatRuns(chatRuns);
         scanService.setChatNotifications(chatNotifications);
+        scanService.setAgentRuntime(agentRuntime);
+        when(agentRuntime.mode(anyString())).thenReturn("bound");
 
         queryService = new HostSecurityQueryService(scans, targets, findings, observations, stateEvents, json);
         queryService.setAgents(agents);
@@ -190,6 +195,31 @@ class HostSecurityUsabilityTest {
     }
 
     @Test
+    @DisplayName("starting a scan whose target became legacy is rejected before chat submission")
+    void startRejectsLegacyTargetBeforeSubmission() {
+        HostSecurityScan scan = manualScan(11L, "chat_legacy");
+        HostSecurityScanTarget target = scanTarget(11L, "host-1", 3L);
+        when(scans.findById(11L)).thenReturn(Optional.of(scan));
+        when(targets.findByScanId(11L)).thenReturn(List.of(target));
+        when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.of(3L));
+        when(agentRuntime.mode("host-1")).thenReturn("legacy");
+        AiChatSession session = new AiChatSession();
+        session.setId("chat_legacy");
+        session.setUserId(7L);
+        session.setMessageCount(0);
+        when(sessions.findById("chat_legacy")).thenReturn(Optional.of(session));
+        when(chatSubmissions.lookup(7L, "security-scan-start:11"))
+                .thenThrow(new BusinessException(404, "not found"));
+
+        assertThatThrownBy(() -> scanService.start(11L, alice, "127.0.0.1"))
+                .isInstanceOfSatisfying(BusinessException.class, failure -> {
+                    assertThat(failure.getCode()).isEqualTo(409);
+                    assertThat(failure.getMessage()).contains("TARGET_REQUIRES_BOUND: host-1");
+                });
+        verify(chatSubmissions, never()).submit(any(), anyLong(), anyString(), any());
+    }
+
+    @Test
     @DisplayName("UNKNOWN submission outcome is never re-dispatched and sets launchState=UNKNOWN, canStart=false")
     void unknownSubmissionNeverRedispatches() {
         HostSecurityScan scan = manualScan(12L, "chat_918c931f7ce84782");
@@ -230,6 +260,73 @@ class HostSecurityUsabilityTest {
                     assertThat(ex.getMessage()).contains("TARGET_GENERATION_CHANGED");
                 });
         verify(chatSubmissions, never()).submit(any(), anyLong(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("a completed run with no assistant summary does not mark the scan completed")
+    void completedRunWithoutSummaryFailsScan() {
+        HostSecurityScan scan = manualScan(31L, "session-31");
+        scan.setStatus(HostSecurityScanStatus.RUNNING);
+        scan.setAiRunId("run-empty");
+        when(scans.findById(31L)).thenReturn(Optional.of(scan));
+        when(scans.saveAndFlush(any(HostSecurityScan.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(targets.findByScanId(31L)).thenReturn(List.of());
+        when(chatRuns.snapshot("run-empty")).thenReturn(new AiChatRuns.Snapshot(
+                "run-empty", "session-31", "COMPLETED", 0, 0, "", false, List.of(),
+                "PROCESS_LOCAL", 1L, true, List.of(), null));
+
+        HostSecurityScan closed = scanService.closeScan(31L, HostSecurityScanStatus.COMPLETED,
+                "run-empty", "chat-run:COMPLETED", "chat-event");
+
+        assertThat(closed.getStatus()).isEqualTo(HostSecurityScanStatus.FAILED);
+        verify(chatNotifications).securityScanLifecycle(eq(7L), eq("session-31"), eq(31L),
+                contains("未完成"), contains("执行失败"), eq("security:scan:31:failed"));
+    }
+
+    @Test
+    @DisplayName("a completed run with no successful host check and no finding evidence fails the scan")
+    void completedRunWithoutAnyCheckFailsScan() {
+        HostSecurityScan scan = manualScan(32L, "session-32");
+        scan.setStatus(HostSecurityScanStatus.RUNNING);
+        scan.setAiRunId("run-32");
+        scan.setStartedAt(LocalDateTime.now().minusMinutes(1));
+        when(scans.findById(32L)).thenReturn(Optional.of(scan));
+        when(scans.saveAndFlush(any(HostSecurityScan.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(targets.findByScanId(32L)).thenReturn(List.of(scanTarget(32L, "host-1", 3L)));
+        when(observations.countDistinctFindingIdsByScanId(32L)).thenReturn(0L);
+        JdbcTemplate checks = mock(JdbcTemplate.class);
+        when(checks.queryForObject(anyString(), eq(Long.class), eq("host-1"), any(), any(), anyString())).thenReturn(0L);
+        scanService.setJdbc(checks);
+
+        HostSecurityScan closed = scanService.closeScan(32L, HostSecurityScanStatus.COMPLETED,
+                "run-32", "chat-run:COMPLETED", "chat-event");
+
+        assertThat(closed.getStatus()).isEqualTo(HostSecurityScanStatus.FAILED);
+        verify(chatNotifications).securityScanLifecycle(eq(7L), eq("session-32"), eq(32L),
+                contains("未完成"), contains("执行失败"), eq("security:scan:32:failed"));
+    }
+
+    @Test
+    @DisplayName("one successful target makes the scan PARTIAL, never COMPLETED for all targets")
+    void perTargetCoveragePreventsFalseCompletion() {
+        HostSecurityScan scan = manualScan(33L, "session-33");
+        scan.setStatus(HostSecurityScanStatus.RUNNING);
+        scan.setAiRunId("run-33");
+        scan.setStartedAt(LocalDateTime.now().minusMinutes(1));
+        when(scans.findById(33L)).thenReturn(Optional.of(scan));
+        when(scans.saveAndFlush(any(HostSecurityScan.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(targets.findByScanId(33L)).thenReturn(List.of(
+                scanTarget(33L, "host-1", 3L), scanTarget(33L, "host-2", 3L)));
+        when(observations.countDistinctFindingIdsByScanId(33L)).thenReturn(0L);
+        JdbcTemplate checks = mock(JdbcTemplate.class);
+        when(checks.queryForObject(anyString(), eq(Long.class), eq("host-1"), any(), any(), anyString())).thenReturn(1L);
+        when(checks.queryForObject(anyString(), eq(Long.class), eq("host-2"), any(), any(), anyString())).thenReturn(0L);
+        scanService.setJdbc(checks);
+
+        HostSecurityScan closed = scanService.closeScan(33L, HostSecurityScanStatus.COMPLETED,
+                "run-33", "chat-run:COMPLETED", "chat-event");
+
+        assertThat(closed.getStatus()).isEqualTo(HostSecurityScanStatus.PARTIAL);
     }
 
     @Test
@@ -456,6 +553,10 @@ class HostSecurityUsabilityTest {
         var ctor = com.easyshell.server.ai.orchestrator.OrchestratorEngine.class.getDeclaredConstructors()[0];
         var engine = (com.easyshell.server.ai.orchestrator.OrchestratorEngine) ctor.newInstance(
                 Arrays.stream(ctor.getParameterTypes()).map(type -> mock(type)).toArray());
+        var knowledgeTool = new com.easyshell.server.ai.tool.KnowledgeBaseTool(
+                mock(org.springframework.beans.factory.ObjectProvider.class),
+                mock(com.easyshell.server.ai.knowledge.KnowledgeBaseService.class));
+        org.springframework.test.util.ReflectionTestUtils.setField(engine, "knowledgeBaseTool", knowledgeTool);
         var delegate = new com.easyshell.server.ai.agent.DelegateTaskTool(
                 mock(com.easyshell.server.ai.agent.AgentDefinitionRepository.class),
                 mock(com.easyshell.server.ai.agent.BackgroundTaskManager.class),

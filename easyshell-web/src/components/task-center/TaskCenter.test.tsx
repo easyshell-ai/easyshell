@@ -54,8 +54,9 @@ describe('task center notification panel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.title' }));
     expect(await screen.findByRole('dialog', { name: 'nav.taskCenter.title' })).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'nav.taskCenter.allHistory' })).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'nav.taskCenter.viewAll' })).toBeTruthy();
+    const taskCenterLink = screen.getByRole('link', { name: 'nav.taskCenter.title' });
+    expect(taskCenterLink.getAttribute('href')).toBe('/task');
+    expect(screen.queryByRole('link', { name: 'nav.taskCenter.viewAll' })).toBeNull();
 
     const overlay = document.querySelector('.task-center-overlay');
     expect(overlay).toBeTruthy();

@@ -96,3 +96,7 @@ monitor_probe_run
 monitor_metric_point
 agent_bootstrap_session
 agent_config_override
+
+ai_knowledge_base
+ai_knowledge_entry
+ai_knowledge_base_agent

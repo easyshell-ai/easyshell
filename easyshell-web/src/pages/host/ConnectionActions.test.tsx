@@ -2,8 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import ConnectionActions from './ConnectionActions';
 import type { HostCredentialVO } from '../../types';
-import { executeManagedOperation, prepareManagedOperation } from '../../api/provision';
-vi.mock('../../api/provision', () => ({ executeManagedOperation: vi.fn(), prepareManagedOperation: vi.fn(), reconcileProvision: vi.fn(), getProvisionAttempts: vi.fn(), getProvisionAttempt: vi.fn() }));
+import { executeManagedOperation, prepareManagedOperation, takeoverProvision } from '../../api/provision';
+vi.mock('../../api/provision', () => ({ executeManagedOperation: vi.fn(), prepareManagedOperation: vi.fn(), reconcileProvision: vi.fn(), takeoverProvision: vi.fn(), getProvisionAttempts: vi.fn(), getProvisionAttempt: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }) });
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
@@ -20,6 +20,21 @@ it('executes only the returned frozen confirmation ID after explicit review', as
   expect(executeManagedOperation).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole('button', { name: /OK/ }));
   await waitFor(() => expect(executeManagedOperation).toHaveBeenCalledExactlyOnceWith(12, 'confirmation-12'));
+  expect(updated).toHaveBeenCalledOnce();
+});
+it('requires the exact host IP before taking over an existing installation', async () => {
+  const record = { id: 12, ip: '10.0.0.9', provisionStatus: 'EXISTING_INSTALLATION', archived: false, targetRevision: 2, eligibleRevision: null, inspectedAt: '2026-11-12T00:00:00Z' } as HostCredentialVO;
+  vi.mocked(takeoverProvision).mockResolvedValue({ code: 200, data: { ...record, provisionStatus: 'QUEUED', latestAttemptId: 'attempt-12' } } as never);
+  const updated = vi.fn();
+  render(<ConnectionActions record={record} onDeploy={vi.fn()} onArchive={vi.fn()} onUpdated={updated} />);
+  fireEvent.click(screen.getByRole('button', { name: 'host.takeoverExisting' }));
+  const dialog = await screen.findByRole('dialog');
+  const ok = within(dialog).getByRole('button', { name: 'host.takeoverExisting' }) as HTMLButtonElement;
+  expect(ok.disabled).toBe(true);
+  fireEvent.change(within(dialog).getByPlaceholderText('10.0.0.9'), { target: { value: '10.0.0.9' } });
+  await waitFor(() => expect(ok.disabled).toBe(false));
+  fireEvent.click(ok);
+  await waitFor(() => expect(takeoverProvision).toHaveBeenCalledExactlyOnceWith(12, '10.0.0.9'));
   expect(updated).toHaveBeenCalledOnce();
 });
 it.each(['QUEUED', 'PREFLIGHT', 'INSTALLED_UNVERIFIED', 'BLOCKED_EXISTING_INSTALLATION', 'INTERRUPTED_UNKNOWN', 'SUCCESS', 'CONNECTING'])('never deploys %s without a safe eligible state', status => {

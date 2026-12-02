@@ -56,6 +56,45 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
     private final Map<WebSocketSession, Connection> connections = new ConcurrentHashMap<>();
     private record Connection(String id, long generation, WebSocketAuthInterceptor.AgentAuthKind kind, Instant expiry) {}
     public enum DispatchOutcome { SENT, NOT_SENT, UNKNOWN }
+    /**
+     * Why a dispatch was not sent. NOT_SENT alone is not diagnosable: it may mean the host is
+     * offline, the identity changed, or the connection mode cannot satisfy a bound operation.
+     */
+    public enum DispatchFailure {
+        NONE,
+        NOT_CONNECTED,
+        LEGACY_BOUND_UNSUPPORTED,
+        GENERATION_CHANGED,
+        IDENTITY_INACTIVE,
+        SESSION_INVALID,
+        QUEUE_SATURATED,
+        DUPLICATE_ATTEMPT,
+        CLAIM_REJECTED,
+        SEND_FAILED,
+        SEND_TIMEOUT,
+        FENCE_FAILED,
+        DEADLINE_EXPIRED
+    }
+    /** Outcome plus non-secret diagnostics safe to show to the user/AI. */
+    public record DispatchResult(DispatchOutcome outcome, DispatchFailure failure,
+                                 Long expectedGeneration, Long currentGeneration, String authMode) {
+        public static DispatchResult sent() {
+            return new DispatchResult(DispatchOutcome.SENT, DispatchFailure.NONE, null, null, null);
+        }
+        public static DispatchResult notSent(DispatchFailure failure, Long expectedGeneration,
+                                             Long currentGeneration, String authMode) {
+            return new DispatchResult(DispatchOutcome.NOT_SENT, failure, expectedGeneration,
+                    currentGeneration, authMode);
+        }
+        public static DispatchResult unknown(DispatchFailure failure, Long expectedGeneration,
+                                             Long currentGeneration, String authMode) {
+            return new DispatchResult(DispatchOutcome.UNKNOWN, failure, expectedGeneration,
+                    currentGeneration, authMode);
+        }
+        public static DispatchResult unknown(DispatchFailure failure) {
+            return unknown(failure, null, null, null);
+        }
+    }
     /** Host actions are at-most-once: only NOT_SENT proves that no frame was written. */
     public enum HostActionSendOutcome { SENT, NOT_SENT, UNKNOWN }
     private TerminalWebSocketHandler terminalHandler;
@@ -333,6 +372,13 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
 
     public DispatchOutcome dispatchJob(String agentId, Job job, String scriptContent, int timeoutSeconds,
                                        long expectedGeneration, boolean boundRequired) {
+        return dispatchJobDetailed(agentId, job, scriptContent, timeoutSeconds, expectedGeneration,
+                boundRequired).outcome();
+    }
+
+    /** Detailed dispatch preserves the historical outcome semantics and adds a safe reason. */
+    public DispatchResult dispatchJobDetailed(String agentId, Job job, String scriptContent, int timeoutSeconds,
+                                              long expectedGeneration, boolean boundRequired) {
         SendDeadline deadline = new SendDeadline();
         try {
             var send = socketWriters.submit(() -> dispatchFenced(agentId, job, scriptContent, timeoutSeconds,
@@ -344,62 +390,109 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
             // The worker never started, so there is no send attempt. Only a concurrent duplicate
             // dispatch could already own this job; TaskServiceImpl submits each job once.
             boolean alreadyAttempted = sendLedger != null && sendLedger.hasAttempt(job.getId());
-            return alreadyAttempted ? DispatchOutcome.UNKNOWN : DispatchOutcome.NOT_SENT;
+            return alreadyAttempted
+                    ? DispatchResult.unknown(DispatchFailure.DUPLICATE_ATTEMPT, expectedGeneration, null, null)
+                    : DispatchResult.notSent(DispatchFailure.QUEUE_SATURATED, expectedGeneration, null, null);
         } catch (Exception failure) {
             deadline.expire();
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
             // Never cancel: an interrupt-ignoring transport must keep its identity DB lock.
             // A timeout means the write may still be in flight, so it stays UNKNOWN.
-            return DispatchOutcome.UNKNOWN;
+            return DispatchResult.unknown(DispatchFailure.SEND_TIMEOUT, expectedGeneration, null, null);
         }
     }
 
-    private DispatchOutcome dispatchFenced(String agentId, Job job, String scriptContent, int timeoutSeconds,
-                                           long expectedGeneration, boolean boundRequired, SendDeadline deadline) {
+    private DispatchResult dispatchFenced(String agentId, Job job, String scriptContent, int timeoutSeconds,
+                                          long expectedGeneration, boolean boundRequired, SendDeadline deadline) {
         java.util.concurrent.atomic.AtomicBoolean marked = new java.util.concurrent.atomic.AtomicBoolean();
         try {
-            if (!deadline.open()) return DispatchOutcome.UNKNOWN;
+            if (!deadline.open()) return DispatchResult.unknown(DispatchFailure.DEADLINE_EXPIRED);
             return connectionFence.withIdentity(agentId, identity -> {
-                if (!deadline.open()) return DispatchOutcome.UNKNOWN;
-                if (sendLedger.hasAttempt(job.getId())) return DispatchOutcome.UNKNOWN;
+                if (!deadline.open()) return DispatchResult.unknown(DispatchFailure.DEADLINE_EXPIRED);
+                if (sendLedger.hasAttempt(job.getId())) {
+                    return DispatchResult.unknown(DispatchFailure.DUPLICATE_ATTEMPT,
+                            expectedGeneration, identity.generation(), null);
+                }
+                if (expectedGeneration <= 0 || identity.generation() != expectedGeneration) {
+                    return DispatchResult.notSent(DispatchFailure.GENERATION_CHANGED,
+                            expectedGeneration, identity.generation(), null);
+                }
+                if (!identity.active()) {
+                    return DispatchResult.notSent(DispatchFailure.IDENTITY_INACTIVE,
+                            expectedGeneration, identity.generation(), null);
+                }
                 WebSocketSession session = agentSessions.get(agentId);
-                if (expectedGeneration <= 0 || identity.generation() != expectedGeneration || !identity.active()
-                        || session == null || !validSessionLocked(session, agentId, identity)) return DispatchOutcome.NOT_SENT;
+                if (session == null) {
+                    return DispatchResult.notSent(DispatchFailure.NOT_CONNECTED,
+                            expectedGeneration, identity.generation(), null);
+                }
+                if (!validSessionLocked(session, agentId, identity)) {
+                    return DispatchResult.notSent(DispatchFailure.SESSION_INVALID,
+                            expectedGeneration, identity.generation(), null);
+                }
                 Connection connection = connections.get(session);
-                if (connection.generation() != expectedGeneration
-                        || (boundRequired && connection.kind() != WebSocketAuthInterceptor.AgentAuthKind.BOUND)) return DispatchOutcome.NOT_SENT;
+                if (connection == null) {
+                    return DispatchResult.notSent(DispatchFailure.NOT_CONNECTED,
+                            expectedGeneration, identity.generation(), null);
+                }
+                if (connection.generation() != expectedGeneration) {
+                    return DispatchResult.notSent(DispatchFailure.GENERATION_CHANGED,
+                            expectedGeneration, connection.generation(), connection.kind().name());
+                }
+                if (boundRequired && connection.kind() != WebSocketAuthInterceptor.AgentAuthKind.BOUND) {
+                    return DispatchResult.notSent(DispatchFailure.LEGACY_BOUND_UNSUPPORTED,
+                            expectedGeneration, connection.generation(), connection.kind().name());
+                }
                 try {
                     // Serialization is known-safe before claiming the irreversible send boundary.
                     String payload = objectMapper.writeValueAsString(Map.of("type", "execute", "jobId", job.getId(),
                             "taskId", job.getTaskId(), "script", scriptContent, "timeout", timeoutSeconds));
                     String attempt = sendLedger.start(job.getId(), agentId, expectedGeneration, connection.id(),
                             connection.kind().name(), boundRequired, timeoutSeconds);
-                    if (attempt == null) return sendLedger.hasAttempt(job.getId()) ? DispatchOutcome.UNKNOWN : DispatchOutcome.NOT_SENT;
+                    if (attempt == null) {
+                        return sendLedger.hasAttempt(job.getId())
+                                ? DispatchResult.unknown(DispatchFailure.DUPLICATE_ATTEMPT,
+                                        expectedGeneration, connection.generation(), connection.kind().name())
+                                : DispatchResult.notSent(DispatchFailure.CLAIM_REJECTED,
+                                        expectedGeneration, connection.generation(), connection.kind().name());
+                    }
                     marked.set(true);
                     // Timeout while waiting for identity/claim must not permit a future write.
                     // Passing this check is the write-entry boundary; the worker retains the
                     // fence through actual return even if the caller times out immediately after.
-                    if (!deadline.open()) { sendLedger.unknown(job.getId()); return DispatchOutcome.UNKNOWN; }
+                    if (!deadline.open()) {
+                        sendLedger.unknown(job.getId());
+                        return DispatchResult.unknown(DispatchFailure.DEADLINE_EXPIRED);
+                    }
                     session.sendMessage(new TextMessage(payload));
-                    if (!deadline.open()) { sendLedger.unknown(job.getId()); return DispatchOutcome.UNKNOWN; }
-                    return DispatchOutcome.SENT;
+                    if (!deadline.open()) {
+                        sendLedger.unknown(job.getId());
+                        return DispatchResult.unknown(DispatchFailure.DEADLINE_EXPIRED);
+                    }
+                    return DispatchResult.sent();
                 } catch (Exception failure) {
                     if (!marked.get()) throw new IllegalStateException("Send claim outcome unavailable", failure);
                     sendLedger.unknown(job.getId());
                     closeRejected(session);
-                    return DispatchOutcome.UNKNOWN;
+                    return DispatchResult.unknown(DispatchFailure.SEND_FAILED);
                 }
             });
         } catch (Exception failure) {
             // Commit acknowledgement may itself be lost. A DB exception cannot prove NOT_SENT.
             log.warn("Unresolved dispatch for job {}", job.getId(), failure);
-            return DispatchOutcome.UNKNOWN;
+            return DispatchResult.unknown(DispatchFailure.FENCE_FAILED);
         }
     }
 
     public boolean isAgentConnected(String agentId) {
         WebSocketSession session = agentSessions.get(agentId);
         return session != null && session.isOpen();
+    }
+
+    /** True only for a live, authenticated BOUND connection, not merely an open socket. */
+    public boolean isBoundConnected(String agentId) {
+        WebSocketSession session = agentSessions.get(agentId);
+        return session != null && validSessionInMemory(session, agentId);
     }
 
     public List<String> getConnectedAgentIds() {
@@ -463,6 +556,18 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         } catch (Exception failure) {
             log.warn("Unresolved host action send for agent {}", agentId, failure);
             return HostActionSendOutcome.UNKNOWN;
+        }
+    }
+
+    /** Best-effort cancellation of one already-dispatched job; result remains authoritative. */
+    public boolean cancelJob(String agentId, String jobId) {
+        if (agentId == null || agentId.isBlank() || jobId == null || jobId.isBlank()) return false;
+        try {
+            return sendToAgent(agentId, objectMapper.writeValueAsString(
+                    Map.of("type", "cancel", "jobId", jobId)));
+        } catch (Exception unavailable) {
+            log.warn("Cannot serialize cancel frame for agent {} job {}", agentId, jobId);
+            return false;
         }
     }
 

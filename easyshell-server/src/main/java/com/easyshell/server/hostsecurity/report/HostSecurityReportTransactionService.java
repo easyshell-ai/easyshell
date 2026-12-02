@@ -81,6 +81,11 @@ public class HostSecurityReportTransactionService {
                 && findingIds.isEmpty()) {
             throw new BusinessException(409, "SCAN_NOT_STARTED: 调查尚未启动，暂无可生成结论报告的调查材料");
         }
+        // A PDF is a conclusion artifact: only a terminal investigation may produce one.
+        // In-progress UI snapshots are not reports and must not be downloadable as final.
+        if (scan.getStatus() == null || !scan.getStatus().terminal()) {
+            throw new BusinessException(409, "SCAN_NOT_TERMINAL: 调查尚未结束，结束调查后才能生成正式报告");
+        }
         List<HostSecurityFinding> findingList = findingIds.isEmpty()
                 ? List.of() : findings.findAllById(findingIds);
         Map<Long, List<HostSecurityObservation>> observationMap = new LinkedHashMap<>();

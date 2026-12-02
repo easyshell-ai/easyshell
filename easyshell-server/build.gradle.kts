@@ -128,6 +128,11 @@ tasks.withType<Test> {
     // migration triggers exhaust the test JVM during the full suite.
     maxHeapSize = "1g"
     forkEvery = 20
+    // H2 2.3 compiles Java migration triggers in-process, and its javac file manager
+    // scans the entire test runtime classpath (including large provider SDK jars) for
+    // every trigger. Use the external javac process instead so migration tests stay
+    // minutes, not hours, on a full run.
+    systemProperty("h2.javaSystemCompiler", "true")
     testLogging {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
         showExceptions = true

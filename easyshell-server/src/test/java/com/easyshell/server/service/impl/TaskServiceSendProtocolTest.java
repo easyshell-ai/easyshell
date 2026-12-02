@@ -10,6 +10,7 @@ import com.easyshell.server.websocket.*;
 import org.junit.jupiter.api.*;
 import java.time.LocalDateTime;
 import java.util.*;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
@@ -26,6 +27,27 @@ class TaskServiceSendProtocolTest {
                 mock(CommandRiskEngine.class),mock(AuditLogService.class),List.of(),mock(HostAclService.class),mock(HostIdentityService.class),mock(TaskTargetSnapshotRepository.class));
         service.setSendLedger(ledger);
     }
+    @Test void dispatchFailureOutputKeepsLegacyBoundAndOfflineReasonsDistinct() {
+        var legacy = AgentWebSocketHandler.DispatchResult.notSent(
+                AgentWebSocketHandler.DispatchFailure.LEGACY_BOUND_UNSUPPORTED, 3L, 3L, "LEGACY");
+        assertThat(TaskServiceImpl.dispatchFailureOutput("ag_legacy", legacy))
+                .startsWith("DISPATCH_LEGACY_BOUND_UNSUPPORTED:")
+                .contains("bound Agent")
+                .doesNotContain("not connected");
+
+        var offline = AgentWebSocketHandler.DispatchResult.notSent(
+                AgentWebSocketHandler.DispatchFailure.NOT_CONNECTED, 3L, 3L, null);
+        assertThat(TaskServiceImpl.dispatchFailureOutput("ag_offline", offline))
+                .startsWith("DISPATCH_NOT_CONNECTED:");
+
+        var changed = AgentWebSocketHandler.DispatchResult.notSent(
+                AgentWebSocketHandler.DispatchFailure.GENERATION_CHANGED, 4L, 3L, null);
+        assertThat(TaskServiceImpl.dispatchFailureOutput("ag_changed", changed))
+                .startsWith("DISPATCH_GENERATION_CHANGED:")
+                .contains("expected 4")
+                .contains("current 3");
+    }
+
     @Test void httpResultsEnterAuthenticatedLedgerBeforeAnyJobLookupAndNeverFallback() {
         var result=new JobResultRequest(); result.setJobId("job"); result.setStatus(2);
         when(ledger.resultHttp(result,"host")).thenReturn(false);

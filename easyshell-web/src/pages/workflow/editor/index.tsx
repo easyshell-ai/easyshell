@@ -593,7 +593,7 @@ const WorkflowEditorPageContent: React.FC = () => {
     setPublishLoading(true);
     setPublishOpen(true);
     try {
-      if (!(await saveNow())) {
+      if (!(await saveNow(true))) {
         message.error(t('workflow.editor.saveFailed'));
         setPublishOpen(false);
         return;
@@ -829,9 +829,10 @@ const WorkflowEditorPageContent: React.FC = () => {
     [selectNode]
   );
 
-  const handleSaveDraft = useCallback(() => {
-    void saveNow();
-  }, [saveNow]);
+  const handleSaveDraft = useCallback(async () => {
+    const saved = await saveNow();
+    if (saved) message.success(t('workflow.editor.saved'));
+  }, [saveNow, t]);
 
   const handleSaveStartVariables = useCallback(
     (variables: Record<string, VariableSpec>, label = 'start-variables') => {

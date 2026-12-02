@@ -4,6 +4,44 @@ All notable changes to EasyShell are documented here. Versions follow
 `MAJOR.MINOR.PATCH`; the running version is shown in the bottom-left corner of the
 web UI and is served by `GET /api/v1/system/version`.
 
+## [2.0.3] - 2026-12-02
+
+### Knowledge bases
+
+- Added a standalone **Knowledge** page with a read-only system guide, user-owned
+  knowledge bases, Markdown editing, delimiter import, pagination and per-Agent
+  visibility.
+- AI search can use the system guide, all visible user knowledge, or only the
+  selected Agent's knowledge; vector fallback is filtered to the current owner.
+
+### AI workspace fixes
+
+- Security scans require a live BOUND WebSocket connection at create and start,
+  and `COMPLETED` now requires per-target evidence plus the AI summary. Partial
+  coverage is reported as `PARTIAL`; no coverage as `FAILED`.
+- Status reports can be generated for `PARTIAL`, `FAILED` and `CANCELLED` scans
+  without an AI summary; in-progress scans cannot produce a PDF.
+- Repaired stale default chat models automatically, deduplicated pending
+  approvals, made session-level stop work before a run ID is returned, and kept
+  successful provider updates when other updates fail.
+- Manual and scheduled scan completion now use the same terminal path.
+
+### Host provisioning recovery
+
+- Archived connection records no longer block adding the same target again.
+- Existing unmanaged EasyShell installations can be taken over explicitly. The
+  old service is stopped and disabled, then its files and unit are preserved
+  under `/opt/easyshell.pre-takeover-<attempt id>` before the new Agent starts.
+- Provisioning now reads systemd properties without `systemctl show --value`,
+  restoring support for systemd versions before 230 (for example CentOS 7).
+- User-facing provisioning errors and statuses are translated consistently.
+
+### Fixes
+
+- Corrected Agent installation checks, cluster response sequencing, executor
+  timeout cancellation and knowledge authorization edge cases.
+- Updated the 2.0.3 server, web and Agent assets.
+
 ## [2.0.2] - 2026-11-30
 
 ### Script market

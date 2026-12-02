@@ -54,9 +54,10 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
     @Override public Result execute(AttemptContext context) throws Exception {
         context.step("PREFLIGHT");
         boolean inspect=context.operation.equals("INSPECT");
+        boolean takeover=context.operation.equals("TAKEOVER");
         boolean needsArtifact=!inspect&&!context.operation.equals("UNINSTALL");
         boolean bound=context.bootstrap!=null;
-        HostProvisionSettings.validate(context.settings,context.operation.equals("INSTALL"),bound);
+        HostProvisionSettings.validate(context.settings,context.operation.equals("INSTALL")||takeover,bound);
         HostAgentArtifacts.Binary binary=null;
         // HTTP is allowed for both legacy and bound with the UI's transport warning;
         // bound identity still pins the advertised origin. No silent HTTPS-only split.
@@ -75,7 +76,10 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
             }
             boolean existing=existing(session,context);
             if(inspect)return new Result(existing?"EXISTING_INSTALLATION":"FRESH_INSTALL_ELIGIBLE","READ_ONLY_INSPECTION_COMPLETE");
-            if(existing)return new Result("BLOCKED_EXISTING_INSTALLATION","EXISTING_INSTALLATION");
+            if(takeover){
+                if(existing)takeoverExisting(session,context);
+                if(existing(session,context))throw new ProvisionFailure("TAKEOVER_INCOMPLETE");
+            }else if(existing)return new Result("BLOCKED_EXISTING_INSTALLATION","EXISTING_INSTALLATION");
             if(!arch.equals("amd64"))binary=artifacts.load(context.settings,arch);
             String installId=UUID.randomUUID().toString();
             String nonce=UUID.randomUUID().toString().replace("-","")+UUID.randomUUID().toString().replace("-","");
@@ -114,6 +118,49 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         }
     }
 
+    /**
+     * Explicit, operator-confirmed takeover of an unmanaged EasyShell installation.
+     * Only an EasyShell-shaped installation is touched. The old service is stopped and
+     * disabled, then its files and unit are moved aside (never deleted) before a fresh
+     * installation starts. The backup path is deterministic for the attempt.
+     */
+    private void takeoverExisting(ProvisionSshConnection session,AttemptContext c)throws Exception {
+        String id=c.id;
+        if(id==null||!id.matches("[a-f0-9-]{36}"))throw new IllegalArgumentException("INVALID_ATTEMPT_ID");
+        String backupRoot="/opt/easyshell.pre-takeover-"+id;
+        String backupUnit=UNIT+".pre-takeover-"+id;
+        String enable="/etc/systemd/system/multi-user.target.wants/easyshell-agent.service";
+        // Legacy init scripts and drop-ins make ownership ambiguous. Refuse instead of guessing.
+        var unsupported=command(session,c,"if test -e /etc/init.d/easyshell-agent || test -L /etc/init.d/easyshell-agent"
+                +" || test -e /etc/systemd/system/easyshell-agent.service.d || test -L /etc/systemd/system/easyshell-agent.service.d"
+                +"; then printf unsupported; else printf clear; fi",10000);
+        if(unsupported.exit()!=0)throw new IllegalStateException("INSPECTION_FAILED");
+        if(!"clear".equals(unsupported.output().trim()))throw new ProvisionFailure("TAKEOVER_UNSUPPORTED_INSTALLATION");
+        String rootProof="if test -e "+ROOT+" || test -L "+ROOT+"; then test -d "+ROOT+" && test ! -L "+ROOT
+                +" && test \"$(stat -c %u:%a "+ROOT+")\" = 0:700"
+                +" && test -f "+ROOT+"/easyshell-agent && test ! -L "+ROOT+"/easyshell-agent"
+                +" && test \"$(stat -c %u:%a "+ROOT+"/easyshell-agent)\" = 0:700"
+                +" && test -f "+ROOT+"/configs/agent.yaml && test ! -L "+ROOT+"/configs/agent.yaml; fi";
+        String unitProof="if test -e "+UNIT+" || test -L "+UNIT+"; then test -f "+UNIT+" && test ! -L "+UNIT
+                +" && test \"$(stat -c %u "+UNIT+")\" = 0"
+                +" && grep -qx 'Description=EasyShell Agent' "+UNIT
+                +" && grep -qx 'ExecStart=/opt/easyshell/easyshell-agent --config /opt/easyshell/configs/agent.yaml' "+UNIT+"; fi";
+        var shape=command(session,c,rootProof+" && "+unitProof,10000);
+        if(shape.exit()!=0)throw new ProvisionFailure("TAKEOVER_UNSUPPORTED_INSTALLATION");
+        required(session,c,"test ! -e "+backupRoot+" && test ! -L "+backupRoot
+                +" && test ! -e "+backupUnit+" && test ! -L "+backupUnit,10000);
+        c.beforeMutation();
+        required(session,c,"if systemctl list-unit-files --no-legend --no-pager easyshell-agent.service | grep -q .; then systemctl stop easyshell-agent.service || true; systemctl disable easyshell-agent.service >/dev/null 2>&1 || true; fi"
+                +" && pid="+sdValue("MainPID")+" && { test -z \"$pid\" || test \"$pid\" = 0; }"
+                +" && "+noOwnedProcess(),30000);
+        required(session,c,"if test -L "+enable+"; then test \"$(readlink "+enable+")\" = "+UNIT+" && unlink -- "+enable
+                +"; elif test -e "+enable+"; then exit 1; fi"
+                +" && if test -e "+ROOT+" || test -L "+ROOT+"; then mv -T -- "+ROOT+" "+backupRoot+"; fi"
+                +" && if test -e "+UNIT+" || test -L "+UNIT+"; then mv -T -- "+UNIT+" "+backupUnit+"; fi"
+                +" && systemctl daemon-reload",30000);
+        if(existing(session,c))throw new ProvisionFailure("TAKEOVER_INCOMPLETE");
+    }
+
     private Result managed(ProvisionSshConnection session,AttemptContext c,String key,HostAgentArtifacts.Binary binary)throws Exception {
         var rows=jdbc.queryForList("SELECT i.*,a.artifact_sha256 FROM host_managed_install i JOIN host_provision_attempt a ON a.managed_install_id=i.id WHERE a.id=? AND i.credential_id=? AND i.lifecycle='INSTALLED'",c.id,c.credentialId);
         if(rows.size()!=1)throw new IllegalStateException("PROVEN_MANAGED_INSTALL_REQUIRED");
@@ -131,8 +178,8 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         String proof=guard(nonce)+" && "+parents(true)+" && "+directoryProof(ROOT+"/configs","700")
                 + fileProof(ROOT+"/easyshell-agent",oldSha,"700")+fileProof(ROOT+"/configs/agent.yaml",(String)install.get("config_sha256"),"600")
                 +fileProof(UNIT,(String)install.get("unit_sha256"),"600")
-                +" && test \"$(systemctl show -p FragmentPath --value easyshell-agent.service)\" = "+UNIT
-                +" && test -z \"$(systemctl show -p DropInPaths --value easyshell-agent.service)\"";
+                +" && test \""+sdValue("FragmentPath")+"\" = "+UNIT
+                +" && test -z \""+sdValue("DropInPaths")+"\"";
         required(session,c,proof,10000);
         boolean active=activeOrProvenStopped(session,c,nonce,oldSha);
         // Persistent remote claim is intentionally not reclaimed after uncertainty.
@@ -175,6 +222,13 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         return new Result("UNINSTALLED","UNINSTALLED_WITH_RETAINED_RESIDUALS");
     }
 
+    /** systemd < 230 (for example CentOS 7) does not support {@code systemctl show --value}. */
+    static String sdShow(String property){
+        if(property==null||!property.matches("[A-Za-z]+"))throw new IllegalArgumentException("INVALID_SYSTEMD_PROPERTY");
+        return "systemctl show -p "+property+" easyshell-agent.service 2>/dev/null | sed -n 's/^"+property+"=//p' | head -n1";
+    }
+    static String sdValue(String property){return "$("+sdShow(property)+")";}
+
     private String fileProof(String path,String hash,String mode){
         if(!hash.matches("[a-f0-9]{64}"))throw new IllegalStateException("INVALID_MANAGED_DIGEST");
         return " && test -f "+path+" && test ! -L "+path+" && test \"$(stat -c %u:%a "+path+")\" = 0:"+mode+" && test \"$(sha256sum "+path+" | cut -d' ' -f1)\" = '"+hash+"'";
@@ -197,13 +251,13 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         required(s,c,guard(nonce)+" && "+parents(true)+" && if test -e "+path+" || test -L "+path+"; then true"+fileProof(path,digest,mode)+" && unlink -- "+path+"; fi",10000);
     }
     private boolean activeOrProvenStopped(ProvisionSshConnection s,AttemptContext c,String nonce,String sha)throws Exception {
-        String state=required(s,c,"systemctl show -p ActiveState --value easyshell-agent.service",10000).trim();
+        String state=required(s,c,sdShow("ActiveState"),10000).trim();
         if(state.equals("active")){verifyService(s,c,nonce,sha);return true;}
         if(!Set.of("inactive","failed").contains(state))throw new IllegalStateException("SERVICE_STATE_AMBIGUOUS");
         proveStopped(s,c,guard(nonce));return false;
     }
     private void proveStopped(ProvisionSshConnection s,AttemptContext c,String proof)throws Exception {
-        required(s,c,proof+" && test \"$(systemctl show -p MainPID --value easyshell-agent.service)\" = 0 && state=$(systemctl show -p ActiveState --value easyshell-agent.service) && { test \"$state\" = inactive || test \"$state\" = failed; } && "+noOwnedProcess(),10000);
+        required(s,c,proof+" && test \""+sdValue("MainPID")+"\" = 0 && state="+sdValue("ActiveState")+" && { test \"$state\" = inactive || test \"$state\" = failed; } && "+noOwnedProcess(),10000);
     }
     static String noOwnedProcess(){
         // exe is legitimately absent for kernel threads and zombies. Inspect the kernel PF_KTHREAD
@@ -211,7 +265,7 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         return "test -d /proc/1 && for proc in /proc/[0-9]*; do p=$proc/exe; target=$(readlink \"$p\" 2>/dev/null) || { test ! -d \"$proc\" && continue; statline=$(cat \"$proc/stat\" 2>/dev/null) || { test ! -d \"$proc\" && continue; exit 1; }; tail=${statline##*) }; set -- $tail; test $# -ge 7 || exit 1; state=$1; shift 6; flags=$1; case \"$flags\" in ''|*[!0-9]*) exit 1;; esac; if test \"$state\" = Z || test $((flags & 2097152)) -ne 0; then continue; fi; exit 1; }; case \"$target\" in /opt/easyshell/easyshell-agent|'/opt/easyshell/easyshell-agent (deleted)') exit 1;; esac; done";
     }
     private void stopExact(ProvisionSshConnection session,AttemptContext c,String proof)throws Exception {
-        required(session,c,proof+" && oldpid=$(systemctl show -p MainPID --value easyshell-agent.service) && test \"$oldpid\" -gt 1 && systemctl stop easyshell-agent.service && test \"$(systemctl show -p MainPID --value easyshell-agent.service)\" = 0 && ! systemctl is-active --quiet easyshell-agent.service && ! kill -0 \"$oldpid\" 2>/dev/null",30000);
+        required(session,c,proof+" && oldpid="+sdValue("MainPID")+" && test \"$oldpid\" -gt 1 && systemctl stop easyshell-agent.service && test \""+sdValue("MainPID")+"\" = 0 && ! systemctl is-active --quiet easyshell-agent.service && ! kill -0 \"$oldpid\" 2>/dev/null",30000);
         proveStopped(session,c,proof);
     }
 
@@ -222,7 +276,7 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
             // Ubuntu/systemd returns 1 for no matching files. Accept only that exact empty
             // result corroborated by a successful, explicit not-found LoadState query.
             if(units.exit()!=1 || !units.output().isBlank())throw new ProvisionFailure("UNIT_INSPECTION_FAILED");
-            var load=command(session,c,"systemctl show --property=LoadState --value easyshell-agent.service",10000);
+            var load=command(session,c,sdShow("LoadState"),10000);
             if(load.exit()!=0 || !load.output().trim().equals("not-found"))throw new ProvisionFailure("UNIT_ABSENCE_NOT_PROVEN");
         }
         var paths=command(session,c,"if test -e "+ROOT+" || test -L "+ROOT+" || test -e "+UNIT+" || test -L "+UNIT+" || test -e /etc/init.d/easyshell-agent || test -L /etc/init.d/easyshell-agent || test -e /etc/systemd/system/easyshell-agent.service.d || test -L /etc/systemd/system/easyshell-agent.service.d || test -e /etc/systemd/system/multi-user.target.wants/easyshell-agent.service || test -L /etc/systemd/system/multi-user.target.wants/easyshell-agent.service; then printf existing; else printf absent; fi",10000);
@@ -279,8 +333,8 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
 
     private void verifyService(ProvisionSshConnection session,AttemptContext c,String nonce,String sha)throws Exception {
         c.step("VERIFYING");
-        String probe=guard(nonce)+" && systemctl is-active --quiet easyshell-agent.service && test \"$(systemctl show -p FragmentPath --value easyshell-agent.service)\" = "+UNIT
-                +" && test -z \"$(systemctl show -p DropInPaths --value easyshell-agent.service)\" && pid=$(systemctl show -p MainPID --value easyshell-agent.service) && test \"$pid\" -gt 1 && test \"$(readlink /proc/$pid/exe)\" = "+ROOT+"/easyshell-agent && test \"$(sha256sum /proc/$pid/exe | cut -d' ' -f1)\" = '"+sha+"'";
+        String probe=guard(nonce)+" && systemctl is-active --quiet easyshell-agent.service && test \""+sdValue("FragmentPath")+"\" = "+UNIT
+                +" && test -z \""+sdValue("DropInPaths")+"\" && pid="+sdValue("MainPID")+" && test \"$pid\" -gt 1 && test \"$(readlink /proc/$pid/exe)\" = "+ROOT+"/easyshell-agent && test \"$(sha256sum /proc/$pid/exe | cut -d' ' -f1)\" = '"+sha+"'";
         // The Agent may register, fail transiently and be restarted by systemd
         // (RestartSec=10), or need a moment to execfs. Do not turn that normal
         // startup window into a terminal provision failure.

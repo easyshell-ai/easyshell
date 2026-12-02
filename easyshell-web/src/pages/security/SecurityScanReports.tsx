@@ -125,13 +125,14 @@ export default function SecurityScanReports({
 
   const notStartedWithoutMaterial =
     launchState === 'NOT_STARTED' && (observationCount ?? 0) === 0;
-  const isInterim =
-    scanStatus != null && !isTerminalScanStatus(scanStatus) && !notStartedWithoutMaterial;
+  const isInterim = scanStatus != null && !isTerminalScanStatus(scanStatus);
+  const generationBlockedByStatus = isInterim;
   const isIncompleteTerminal = scanStatus === 'PARTIAL' || scanStatus === 'FAILED' || scanStatus === 'CANCELLED';
   const isZeroRiskCompleted = scanStatus === 'COMPLETED' && (findingCount ?? 0) === 0;
 
   const generate = async () => {
-    if (generateRef.current || latestPending || notStartedWithoutMaterial) return;
+    if (generateRef.current || latestPending || notStartedWithoutMaterial
+        || generationBlockedByStatus) return;
     generateRef.current = true;
     setGenerating(true);
     setGenerateError(null);
@@ -182,7 +183,7 @@ export default function SecurityScanReports({
   };
 
   const generateLabel = generateError ? t('security.reports.retry') : isInterim
-    ? t('security.invest.reports.generateInterim')
+    ? t('security.invest.reports.generateAfterCompletion')
     : latest?.status === 'FAILED'
       ? t('security.invest.reports.retryPdfButton')
       : reports.length > 0
@@ -220,7 +221,8 @@ export default function SecurityScanReports({
             icon={<FilePdfOutlined />}
             data-testid="security-report-generate"
             loading={generating}
-            disabled={generating || latestPending || notStartedWithoutMaterial}
+            disabled={generating || latestPending || notStartedWithoutMaterial
+              || generationBlockedByStatus}
             onClick={() => void generate()}
           >
             {generateLabel}
@@ -238,8 +240,8 @@ export default function SecurityScanReports({
         <Alert
           type="warning"
           showIcon
-          title={t('security.invest.reports.interimBadge')}
-          description={t('security.invest.reports.interimHint')}
+          title={t('security.invest.reports.terminalOnlyTitle')}
+          description={t('security.invest.reports.terminalOnlyHint')}
         />
       ) : isIncompleteTerminal && scanStatus ? (
         <Alert

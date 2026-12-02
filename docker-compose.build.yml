@@ -9,7 +9,7 @@ services:
       context: .
       dockerfile: Dockerfile.server
       args:
-        VERSION: ${VERSION:-2.0.2}
+        VERSION: ${VERSION:-2.0.3}
     container_name: easyshell-secrets
     entrypoint: ["/opt/easyshell/scripts/init-secrets.sh"]
     environment:
@@ -146,7 +146,7 @@ services:
       context: .
       dockerfile: Dockerfile.server
       args:
-        VERSION: ${VERSION:-2.0.2}
+        VERSION: ${VERSION:-2.0.3}
     container_name: easyshell-server
     healthcheck:
       # A small host can need more than a minute for Flyway, JPA and Tomcat.

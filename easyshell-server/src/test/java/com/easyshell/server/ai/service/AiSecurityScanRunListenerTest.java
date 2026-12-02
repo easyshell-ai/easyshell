@@ -58,6 +58,19 @@ class AiSecurityScanRunListenerTest {
     }
 
     @Test
+    void occurrenceUsesTheScanServiceDowngradedTerminalStatus() {
+        when(scanService.closeScan(88L, HostSecurityScanStatus.COMPLETED, "run-1", null,
+                "chat-run:COMPLETED", "chat-event")).thenAnswer(invocation -> {
+            scan.setStatus(HostSecurityScanStatus.FAILED);
+            return scan;
+        });
+
+        listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-1", "COMPLETED", false, false));
+
+        verify(occurrences).finishScan("occ-1", "FAILED", "run-1", "chat-run:COMPLETED");
+    }
+
+    @Test
     void failedAndUnknownNeverBecomeCompletedOrRetry() {
         listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-1", "FAILED", false, false));
         verify(scanService).closeScan(88L, HostSecurityScanStatus.FAILED, "run-1", null,

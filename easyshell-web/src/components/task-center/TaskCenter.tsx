@@ -182,8 +182,7 @@ export default function TaskCenter() {
       ]}
     />
     <div className="task-center-footer">
-      <Link to="/task" onClick={() => setOpen(false)}>{t('nav.taskCenter.allHistory')}</Link>
-      <Link to="/approvals" onClick={() => setOpen(false)}>{t('nav.taskCenter.viewAll')}</Link>
+      <Link to="/task" onClick={() => setOpen(false)}>{t('nav.taskCenter.title')}</Link>
     </div>
   </div>;
   return <>

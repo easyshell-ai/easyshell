@@ -33,6 +33,7 @@ import {
   AiInspection,
   Security,
   SecurityScanDetail,
+  KnowledgePage,
   Monitor,
   AiApproval,
   AiCapabilities,
@@ -162,6 +163,10 @@ const router = createBrowserRouter([
           {
             path: 'security',
             element: <LazyLoad><Security /></LazyLoad>,
+          },
+          {
+            path: 'knowledge',
+            element: <LazyLoad><KnowledgePage /></LazyLoad>,
           },
           {
             path: 'security/scans/:scanId',

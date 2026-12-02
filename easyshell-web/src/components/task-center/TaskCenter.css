@@ -34,7 +34,7 @@
   font-size: 0.75rem;
 }
 .task-center-pending a { margin-inline-start: auto; color: inherit; font-weight: 600; }
-.task-center-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--es-color-border-secondary); padding-top: 8px; margin-top: 8px; }
+.task-center-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--es-color-border-secondary); padding-top: 8px; margin-top: 8px; }
 
 .task-center-panel > .ant-tabs { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .task-center-panel > .ant-tabs > .ant-tabs-nav { flex-shrink: 0; }

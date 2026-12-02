@@ -155,7 +155,8 @@ public class ProviderConnectionService {
     @Transactional
     public void archive(String id, long revision) {
         var connection = requireConnection(id);
-        if (defaultRef(DEFAULT_CHAT_KEY) != null && id.equals(defaultRef(DEFAULT_CHAT_KEY).connectionId())) {
+        ModelRef effectiveChat = effectiveChatDefault(false);
+        if (effectiveChat != null && id.equals(effectiveChat.connectionId())) {
             throw new BusinessException(409, "该连接是默认聊天模型，请先切换默认模型");
         }
         if (defaultRef(DEFAULT_EMBEDDING_KEY) != null && id.equals(defaultRef(DEFAULT_EMBEDDING_KEY).connectionId())) {
@@ -258,11 +259,14 @@ public class ProviderConnectionService {
             String apiKeyEncrypted = configRaw("ai." + provider + ".api-key");
             String baseUrl = configRaw("ai." + provider + ".base-url");
             String model = configRaw("ai." + provider + ".model");
-            boolean configured = "ollama".equals(provider)
-                    ? baseUrl != null && !baseUrl.isBlank()
-                    : "github-copilot".equals(provider)
-                    ? model != null && !model.isBlank()
-                    : apiKeyEncrypted != null;
+            boolean configured = switch (provider) {
+                // Default seed values are not evidence that an operator configured a provider.
+                case "ollama" -> baseUrl != null && !baseUrl.isBlank()
+                        && (!"http://localhost:11434".equals(baseUrl.replaceAll("/+$", ""))
+                            || (model != null && !model.isBlank() && !"llama3".equals(model)));
+                case "github-copilot" -> configRaw("ai.github-copilot.oauth-token") != null;
+                default -> apiKeyEncrypted != null;
+            };
             if (!configured) continue;
             String protocol = switch (provider) {
                 case "anthropic" -> "ANTHROPIC_MESSAGES";
@@ -390,8 +394,11 @@ public class ProviderConnectionService {
         return systemConfigRepository.findByConfigKey(MIGRATION_MARKER).isPresent();
     }
 
+    @Transactional
     public ModelDefault modelDefaults() {
-        return new ModelDefault(refString(DEFAULT_CHAT_KEY), refString(DEFAULT_EMBEDDING_KEY));
+        ModelRef chat = effectiveChatDefault(true);
+        return new ModelDefault(chat == null ? "" : chat.connectionId() + "|" + chat.modelId(),
+                refString(DEFAULT_EMBEDDING_KEY));
     }
 
     @Transactional
@@ -409,13 +416,55 @@ public class ProviderConnectionService {
         return modelDefaults();
     }
 
+    private ModelRef firstUsableChatModel() {
+        for (var connection : repository.listConnections(false)) {
+            if (!connection.enabled()) continue;
+            for (var model : repository.listModels(connection.id(), false)) {
+                if (model.enabled() && !model.missing() && !isEmbeddingModel(model.modelId())) {
+                    return new ModelRef(connection.id(), model.modelId());
+                }
+            }
+        }
+        return null;
+    }
+
+    private ModelRef effectiveChatDefault(boolean persist) {
+        ModelRef stored = defaultRef(DEFAULT_CHAT_KEY);
+        if (stored == null) return null;
+        if (usable(stored)) return stored;
+        ModelRef fallback = firstUsableChatModel();
+        if (fallback != null) {
+            if (persist) saveConfig(DEFAULT_CHAT_KEY, fallback.connectionId() + "|" + fallback.modelId());
+            return fallback;
+        }
+        return stored;
+    }
+
+    private boolean usable(ModelRef ref) {
+        if (ref == null) return false;
+        var connection = repository.findConnection(ref.connectionId()).orElse(null);
+        if (connection == null || !connection.enabled()) return false;
+        var model = repository.findModel(ref.connectionId(), ref.modelId()).orElse(null);
+        return model != null && model.enabled() && !model.missing()
+                && !isEmbeddingModel(model.modelId());
+    }
+
+    static boolean isEmbeddingModel(String modelId) {
+        if (modelId == null) return false;
+        String id = modelId.toLowerCase(java.util.Locale.ROOT);
+        return id.contains("embed") || id.startsWith("bge-") || id.startsWith("e5-");
+    }
+
     /** Returns null for a legacy provider alias, so existing factories keep working unchanged. */
     public Runtime resolveRuntime(String provider, String modelOverride) {
         String key = provider == null || provider.isBlank() || "default".equals(provider) ? null : provider.trim();
-        ModelRef defaultRef = defaultRef(DEFAULT_CHAT_KEY);
         if (key == null) {
-            if (defaultRef == null) return null;
-            requireUsableModel(defaultRef);
+            // An explicit default wins. A stale default is repaired to the first usable chat
+            // model so adding a provider does not leave chat blocked by an old reference.
+            // No explicit default is also allowed: use the first usable chat model.
+            ModelRef defaultRef = effectiveChatDefault(false);
+            if (defaultRef == null) defaultRef = firstUsableChatModel();
+            if (defaultRef == null || !usable(defaultRef)) return null;
             return runtime(defaultRef.connectionId(), modelOverride != null && !modelOverride.isBlank()
                     ? modelOverride : defaultRef.modelId());
         }
@@ -445,7 +494,7 @@ public class ProviderConnectionService {
         return embeddingRuntime(key, modelOverride);
     }
 
-    public ModelRef defaultChatRef() { return defaultRef(DEFAULT_CHAT_KEY); }
+    public ModelRef defaultChatRef() { return effectiveChatDefault(false); }
     public ModelRef defaultEmbeddingRef() { return defaultRef(DEFAULT_EMBEDDING_KEY); }
 
     public boolean isConnectionId(String provider) {
@@ -468,9 +517,11 @@ public class ProviderConnectionService {
         if (!connection.enabled()) throw new BusinessException(409, "模型连接已禁用");
         String modelId = modelOverride == null ? "" : modelOverride.trim();
         if (modelId.isBlank()) {
-            ModelRef defaultRef = defaultRef(DEFAULT_CHAT_KEY);
+            ModelRef defaultRef = defaultChatRef();
             if (defaultRef != null && connectionId.equals(defaultRef.connectionId())) modelId = defaultRef.modelId();
             else modelId = repository.listModels(connectionId, false).stream()
+                    .filter(candidate -> candidate.enabled() && !candidate.missing()
+                            && !isEmbeddingModel(candidate.modelId()))
                     .findFirst().map(ProviderConnectionRepository.ModelRow::modelId).orElse("");
         }
         if (modelId.isBlank()) throw new BusinessException(409, "该连接没有可用模型，请先同步并启用模型");
@@ -490,6 +541,7 @@ public class ProviderConnectionService {
             ModelRef defaultRef = defaultRef(DEFAULT_EMBEDDING_KEY);
             if (defaultRef != null && connectionId.equals(defaultRef.connectionId())) modelId = defaultRef.modelId();
             else modelId = repository.listModels(connectionId, false).stream()
+                    .filter(candidate -> candidate.enabled() && !candidate.missing())
                     .findFirst().map(ProviderConnectionRepository.ModelRow::modelId).orElse("");
         }
         if (modelId.isBlank()) throw new BusinessException(409, "该连接没有可用 Embedding 模型");

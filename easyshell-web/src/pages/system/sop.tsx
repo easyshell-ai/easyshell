@@ -294,6 +294,7 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
           dataSource={data}
           rowKey="id"
           loading={loading}
+          scroll={{ x: 920 }}
           pagination={{
             current: page + 1,
             pageSize,

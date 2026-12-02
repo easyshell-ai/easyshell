@@ -56,8 +56,10 @@ public class HostProvisionServiceImpl implements HostProvisionService {
         requireUser();
         validateTarget(request);
         attempts.lockForSave();
-        if (credentialRepository.existsByIpIgnoreCaseAndSshPort(request.getIp(), request.getSshPort()))
+        if (credentialRepository.existsByIpIgnoreCaseAndSshPortAndArchivedAtIsNull(
+                request.getIp(), request.getSshPort())) {
             throw new BusinessException(409, "TARGET_ALREADY_SAVED");
+        }
         String auth = request.getAuthType() == null ? "password" : request.getAuthType();
         if (!List.of("password", "key").contains(auth)) throw new BusinessException(400, "INVALID_AUTH_TYPE");
         String authMode = request.getAuthMode() == null ? "legacy" : request.getAuthMode().trim().toLowerCase(Locale.ROOT);
@@ -129,6 +131,19 @@ public class HostProvisionServiceImpl implements HostProvisionService {
         attempts.queue(id);
         return getById(id);
     }
+    @Override
+    public HostCredentialVO takeover(Long id, String confirmIp) {
+        requireUser();
+        HostCredential credential = credentialRepository.findById(id)
+                .orElseThrow(() -> new BusinessException(404, "TARGET_NOT_FOUND"));
+        if (credential.getArchivedAt() != null) throw new BusinessException(409, "TARGET_ARCHIVED");
+        if (confirmIp == null || !credential.getIp().equalsIgnoreCase(confirmIp.trim()))
+            throw new BusinessException(409, "CONFIRMATION_TARGET_CHANGED");
+        ensureBoundDeploySession(id);
+        attempts.queue(id, "TAKEOVER");
+        return getById(id);
+    }
+
     @Override public void startProvisionAsync(Long id) {
         requireUser();
         ensureBoundDeploySession(id);

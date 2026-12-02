@@ -24,6 +24,7 @@ class HostProvisionSavedTest {
         ReflectionTestUtils.setField(service, "users", mock(LiteUserAccess.class));
         ReflectionTestUtils.setField(service, "attempts", mock(com.easyshell.server.service.provision.HostProvisionAttempts.class));
         ReflectionTestUtils.setField(service,"audit",mock(com.easyshell.server.service.AuditLogService.class));
+        ReflectionTestUtils.setField(service,"bootstrap",mock(com.easyshell.server.service.AgentBootstrapService.class));
         var user=new com.easyshell.server.model.entity.User(); user.setId(7L);user.setUsername("test-account");
         var access=(LiteUserAccess)ReflectionTestUtils.getField(service,"users");
         when(access.requireActive((org.springframework.security.core.Authentication)isNull())).thenReturn(user);
@@ -43,11 +44,34 @@ class HostProvisionSavedTest {
         verify(credentials, never()).delete(any());
     }
     @Test void duplicatesAreConflictWithoutReplacement() {
-        when(credentials.existsByIpIgnoreCaseAndSshPort("example.com", 22)).thenReturn(true);
+        when(credentials.existsByIpIgnoreCaseAndSshPortAndArchivedAtIsNull("example.com", 22)).thenReturn(true);
         assertThatThrownBy(() -> service.provision(request())).hasMessage("TARGET_ALREADY_SAVED");
         verify(credentials, never()).save(any()); verify(credentials, never()).delete(any());
         verifyNoInteractions(crypto);
     }
+    @Test void takeoverRequiresMatchingHostConfirmationAndQueuesTakeover() {
+        var c = new HostCredential(); c.setId(9L); c.setIp("10.0.0.9");
+        when(credentials.findById(9L)).thenReturn(java.util.Optional.of(c));
+        var attempts = (com.easyshell.server.service.provision.HostProvisionAttempts)
+                ReflectionTestUtils.getField(service, "attempts");
+        when(attempts.metadata(9L)).thenReturn(java.util.Map.of());
+        when(attempts.linkedAgentId(9L)).thenReturn(null);
+
+        assertThatThrownBy(() -> service.takeover(9L, "10.0.0.10")).hasMessage("CONFIRMATION_TARGET_CHANGED");
+        verify(attempts, never()).queue(anyLong(), anyString());
+
+        assertThat(service.takeover(9L, " 10.0.0.9 ").getId()).isEqualTo(9L);
+        verify(attempts).queue(9L, "TAKEOVER");
+    }
+
+    @Test void archivedTargetDoesNotBlockANewRecord() {
+        when(credentials.existsByIpIgnoreCaseAndSshPortAndArchivedAtIsNull("example.com", 22)).thenReturn(false);
+        when(credentials.save(any())).thenAnswer(call -> { HostCredential c=call.getArgument(0);c.setId(3L);return c; });
+        var result = service.provision(request());
+        assertThat(result.getProvisionStatus()).isEqualTo("SAVED");
+        verify(credentials).save(any());
+    }
+
     @Test void legacyRawDiagnosticsAndUnverifiedIdentityAreNotMetadata() {
         var c = new HostCredential(); c.setAgentId("stale-agent"); c.setProvisionLog("private-key-content");
         c.setErrorMessage("remote-secret"); c.setProvisionStatus("STARTING");

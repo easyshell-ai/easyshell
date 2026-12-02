@@ -351,9 +351,25 @@ const SessionShellInline = React.memo(function SessionShellInline({
     };
   }, [sessionId, isStreaming, hasInFlightRows, load]);
 
+  const uniqueApprovals = useMemo(() => {
+    const byId = new Map<string, SessionApproval>();
+    for (const item of approvals) byId.set(item.id, item);
+    return [...byId.values()];
+  }, [approvals]);
+
+  // Reuse the same pending-authority rule as the main timeline: a terminal approval is
+  // history, not a card in the pending dock. Some older snapshots returned both.
+  const pendingApprovals = useMemo(() => uniqueApprovals.filter(item => {
+    const approval = (item.approvalStatus || '').toLowerCase();
+    const confirmation = (item.confirmationStatus || '').toLowerCase();
+    if (approval && approval !== 'pending') return false;
+    if (confirmation && confirmation !== 'pending' && confirmation !== 'pending_confirmation') return false;
+    return true;
+  }), [uniqueApprovals]);
+
   const approvalSignature = useMemo(
-    () => approvals.map(item => `${item.id}:${item.approvalStatus || ''}:${item.confirmationStatus || ''}:${item.dispatchedTaskId || ''}`).join('|'),
-    [approvals],
+    () => pendingApprovals.map(item => `${item.id}:${item.approvalStatus || ''}:${item.confirmationStatus || ''}:${item.dispatchedTaskId || ''}`).join('|'),
+    [pendingApprovals],
   );
   const prevApprovalSignatureRef = useRef(approvalSignature);
   useEffect(() => {
@@ -392,10 +408,10 @@ const SessionShellInline = React.memo(function SessionShellInline({
     const approvalsPane = <div className="workspace-shell-tab-body">
       <div className="workspace-shell-subhead">
         <span>{t('workspace.pendingApprovalsTitle')}</span>
-        <Tag>{approvals.length}</Tag>
+        <Tag>{pendingApprovals.length}</Tag>
       </div>
-      {!approvals.length ? <Typography.Text type="secondary">{t('workspace.noPendingApprovals')}</Typography.Text>
-        : <div className="workspace-approval-list">{approvals.map(approval => <div key={approval.id} className="workspace-approval-card">
+      {!pendingApprovals.length ? <Typography.Text type="secondary">{t('workspace.noPendingApprovals')}</Typography.Text>
+        : <div className="workspace-approval-list">{pendingApprovals.map(approval => <div key={approval.id} className="workspace-approval-card">
           <div style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{maskChatSecrets(approval.name)}</div>
           <div className="workspace-shell-meta" style={{ marginTop: 4 }}>
             {approval.riskLevel && <Tag color={riskLevelMap[approval.riskLevel]?.color || 'warning'}>{t(riskLevelMap[approval.riskLevel]?.text || approval.riskLevel)}</Tag>}
@@ -444,15 +460,15 @@ const SessionShellInline = React.memo(function SessionShellInline({
 
     return [
       { key: 'commands', label: `${t('workspace.commandsTab')} ${rows.length}`, children: commands },
-      { key: 'approvals', label: `${t('workspace.approvalsTab')} ${approvals.length + approved.length}`, children: approvalsPane },
+      { key: 'approvals', label: `${t('workspace.approvalsTab')} ${pendingApprovals.length + approved.length}`, children: approvalsPane },
       { key: 'children', label: `${t('workspace.childAgents')} ${childRows.length}`, children: childrenPane },
     ];
-  }, [rows, approvals, approved, childRows, approvalLoading, decidingTaskIds, onApprove, onReject, t]);
+  }, [rows, pendingApprovals, approved, childRows, approvalLoading, decidingTaskIds, onApprove, onReject, t]);
 
   return <aside className="workspace-info-panel workspace-shell-column" aria-label={t('workspace.shellExecution')}>
     <div className="workspace-info-heading">
       <Typography.Text strong>{t('workspace.shellExecution')}</Typography.Text>
-      <Tag>{rows.length + approvals.length}</Tag>
+      <Tag>{rows.length + pendingApprovals.length}</Tag>
     </div>
     {failed && <Alert type="warning" showIcon title={t('workspace.shellHistoryFailed')} />}
     <Tabs size="small" className="workspace-shell-tabs" defaultActiveKey="commands" items={tabItems} />

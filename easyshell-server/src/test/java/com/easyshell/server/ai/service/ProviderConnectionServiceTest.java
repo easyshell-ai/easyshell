@@ -99,13 +99,42 @@ class ProviderConnectionServiceTest {
     }
 
     @Test
-    void aDefaultRefToAMissingModelFailsInsteadOfPretendingReady() {
+    void staleChatDefaultIsRepairedToAUsableChatModelAndNeverAnEmbeddingModel() {
         when(systemConfigRepository.findByConfigKey("ai.model-defaults.chat"))
                 .thenReturn(Optional.of(config("ai.model-defaults.chat", "conn_a|removed-model")));
         when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
         when(repository.findModel("conn_a", "removed-model")).thenReturn(Optional.empty());
+        when(repository.listConnections(false)).thenReturn(List.of(
+                connection("conn_a", "A", 1, true), connection("conn_b", "B", 1, true)));
+        when(repository.listModels("conn_a", false)).thenReturn(List.of(
+                model(1, "conn_a", "text-embedding-3-small", null, null)));
+        when(repository.listModels("conn_b", false)).thenReturn(List.of(
+                model(2, "conn_b", "chat-model-a", null, null)));
+        when(repository.findConnection("conn_b")).thenReturn(Optional.of(connection("conn_b", "B", 1, true)));
+        when(repository.findModel("conn_b", "chat-model-a"))
+                .thenReturn(Optional.of(model(2, "conn_b", "chat-model-a", null, null)));
+        when(cryptoUtils.decrypt("cipher-b")).thenReturn("key-b");
 
-        assertThatThrownBy(() -> service.resolveRuntime(null, null)).hasMessageContaining("目录");
+        var runtime = service.resolveRuntime(null, null);
+
+        assertThat(runtime).isNotNull();
+        assertThat(runtime.connectionId()).isEqualTo("conn_b");
+        assertThat(runtime.modelId()).isEqualTo("chat-model-a");
+    }
+
+    @Test
+    void modelDefaultsPersistsTheRepairedChatDefaultButLeavesEmbeddingUntouched() {
+        when(systemConfigRepository.findByConfigKey("ai.model-defaults.chat"))
+                .thenReturn(Optional.of(config("ai.model-defaults.chat", "conn_a|removed-model")));
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
+        when(repository.findModel("conn_a", "removed-model")).thenReturn(Optional.empty());
+        when(repository.listConnections(false)).thenReturn(List.of(connection("conn_b", "B", 1, true)));
+        when(repository.listModels("conn_b", false)).thenReturn(List.of(model(2, "conn_b", "chat-model-a", null, null)));
+
+        var defaults = service.modelDefaults();
+
+        assertThat(defaults.chat()).isEqualTo("conn_b|chat-model-a");
+        verify(systemConfigRepository).save(any(SystemConfig.class));
     }
 
     @Test
@@ -207,6 +236,42 @@ class ProviderConnectionServiceTest {
                 org.mockito.ArgumentMatchers.eq("MANUAL"), org.mockito.ArgumentMatchers.eq(true),
                 org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(),
                 org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.contains("0.4"));
+    }
+
+    @Test
+    void defaultSeedValuesDoNotCreateFakeLegacyConnections() {
+        when(repository.findConnection(anyString())).thenReturn(Optional.empty());
+        when(systemConfigRepository.findByConfigKey(anyString())).thenAnswer(invocation -> {
+            String key = invocation.getArgument(0);
+            return Optional.ofNullable(switch (key) {
+                case "ai.ollama.base-url" -> config(key, "http://localhost:11434");
+                case "ai.ollama.model" -> config(key, "llama3");
+                case "ai.github-copilot.model" -> config(key, "gpt-4o");
+                default -> null;
+            });
+        });
+
+        assertThat(service.importLegacy(9L)).isEmpty();
+
+        verify(repository, org.mockito.Mockito.never()).insertConnection(
+                anyString(), anyString(), any(), anyString(), anyString(), any(), any(), any());
+    }
+
+    @Test
+    void runtimeFallsBackToTheFirstUsableModelWhenNoDefaultIsConfigured() {
+        when(systemConfigRepository.findByConfigKey("ai.model-defaults.chat")).thenReturn(Optional.empty());
+        when(repository.listConnections(false)).thenReturn(List.of(connection("conn_a", "A", 1, true)));
+        when(repository.listModels("conn_a", false)).thenReturn(List.of(model(1, "conn_a", "model-a", null, null)));
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
+        when(repository.findModel("conn_a", "model-a"))
+                .thenReturn(Optional.of(model(1, "conn_a", "model-a", null, null)));
+        when(cryptoUtils.decrypt("cipher-a")).thenReturn("key-a");
+
+        var runtime = service.resolveRuntime(null, null);
+
+        assertThat(runtime).isNotNull();
+        assertThat(runtime.connectionId()).isEqualTo("conn_a");
+        assertThat(runtime.modelId()).isEqualTo("model-a");
     }
 
     private ProviderConnectionRepository.ConnectionRow connection(String id, String name, long revision, boolean enabled) {

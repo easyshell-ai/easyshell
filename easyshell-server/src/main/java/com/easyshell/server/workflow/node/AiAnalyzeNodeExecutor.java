@@ -68,7 +68,7 @@ public class AiAnalyzeNodeExecutor implements NodeExecutor {
             1. 不得输出任何可执行命令、脚本片段、shell/SQL/PowerShell 语句，也不得给出可直接复制执行的命令行。
             2. 需要操作建议时，只能用自然语言描述目标与风险，并提示必须走人工审批流程。
             3. 不猜测未提供的数据；信息不足时明确说明。
-            4. 输出简洁的中文分析结论与风险等级（低/中/高）。
+            4. 使用与输入主要语言一致的语言，输出简洁的分析结论与风险等级（低/中/高）。
             """;
 
     private final ChatModelFactory chatModelFactory;

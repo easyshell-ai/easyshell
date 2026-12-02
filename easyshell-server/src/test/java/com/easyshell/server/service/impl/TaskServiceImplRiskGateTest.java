@@ -155,8 +155,8 @@ class TaskServiceImplRiskGateTest {
         lenient().when(hostIdentityService.lock(anyString())).thenAnswer(inv ->
                 new com.easyshell.server.service.HostIdentityService.Identity(inv.getArgument(0), 1L, true));
         lenient().when(hostAclService.isActiveGeneration(any(), anyString(), org.mockito.ArgumentMatchers.anyLong())).thenReturn(true);
-        lenient().when(agentWebSocketHandler.dispatchJob(any(), any(), any(), anyInt(),org.mockito.ArgumentMatchers.anyLong(),eq(false)))
-                .thenReturn(AgentWebSocketHandler.DispatchOutcome.SENT);
+        lenient().when(agentWebSocketHandler.dispatchJobDetailed(any(), any(), any(), anyInt(),org.mockito.ArgumentMatchers.anyLong(),eq(false)))
+                .thenReturn(AgentWebSocketHandler.DispatchResult.sent());
     }
 
     @Test

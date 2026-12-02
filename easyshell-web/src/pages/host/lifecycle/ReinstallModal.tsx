@@ -53,13 +53,25 @@ export default function ReinstallModal({ open, host, onClose, onChanged }: Props
       ]}
   >
     {session ? session.autoExecuted
-      ? <Alert type="success" showIcon title={t('hostLifecycle.reinstall.autoTitle')} description={t('hostLifecycle.reinstall.autoDescription')} />
+      ? <Alert
+          type="success"
+          showIcon
+          title={t(session.operation === 'SWITCH_MODE'
+            ? 'hostLifecycle.modeSwitch.autoTitle'
+            : 'hostLifecycle.reinstall.autoTitle')}
+          description={t(session.operation === 'SWITCH_MODE'
+            ? 'hostLifecycle.modeSwitch.autoDescription'
+            : 'hostLifecycle.reinstall.autoDescription')}
+        />
       : <CommandResult
         session={session}
         commandTitleKey="hostLifecycle.reinstall.commandTitle"
         oldCredentialsKey="hostLifecycle.reinstall.oldCredential"
       /> : <Space direction="vertical" size={16} style={{ width: '100%' }}>
       <Alert type="warning" showIcon title={t('hostLifecycle.reinstall.warning')} description={t('hostLifecycle.reinstall.description')} />
+      {host.mode === 'legacy' && (
+        <Alert type="info" showIcon description={t('hostLifecycle.mode.boundEnables')} />
+      )}
       <Typography.Text type="secondary">{t('hostLifecycle.common.mode')}: {t(`hostLifecycle.modes.${host.mode}`)} · {t('hostLifecycle.common.hostname')}: {host.hostname}</Typography.Text>
       {error && <Alert type="error" showIcon title={error} />}
     </Space>}

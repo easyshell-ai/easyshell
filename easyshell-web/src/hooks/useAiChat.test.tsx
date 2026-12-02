@@ -1320,6 +1320,23 @@ describe('chat stream view lifecycle', () => {
     await act(async () => {});
   });
 
+  it('marks unfinished tool calls cancelled on a local stop', () => {
+    const controller = new AbortController();
+    mocks.send.mockReturnValue(controller);
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('inspect'));
+    const [, event] = mocks.send.mock.calls[0];
+    act(() => {
+      event({ type: 'SESSION', sessionId: 'a' });
+      event({ type: 'TOOL_CALL', toolName: 'inspect', toolArgs: '{}', metadata: { callId: 'open-call' } });
+    });
+    act(() => hook.result.current.handleStop());
+    const assistant = hook.result.current.messages.at(-1);
+    expect(assistant?.role).toBe('assistant');
+    expect(hook.result.current.processDataMap[assistant!.id].toolCalls[0].partStatus).toBe('CANCELLED');
+    expect(controller.signal.aborted).toBe(true);
+  });
+
   it('stop aborts locally and ignores callbacks from the stopped stream', async () => {
     const controller = new AbortController();
     mocks.send.mockReturnValue(controller);

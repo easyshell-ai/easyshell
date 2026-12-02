@@ -75,8 +75,8 @@ class ResourceDispatchIntegrationTest {
         when(filter.filter(anyString())).thenAnswer(i -> i.getArgument(0));
         when(identities.lock(host)).thenReturn(new HostIdentityService.Identity(host, 7, true));
         when(hosts.isActiveGeneration(eq(42L), eq(host), eq(7L))).thenReturn(true);
-        when(socket.dispatchJob(eq(host),any(),anyString(),anyInt(),eq(7L),eq(true)))
-                .thenReturn(AgentWebSocketHandler.DispatchOutcome.SENT);
+        when(socket.dispatchJobDetailed(eq(host),any(),anyString(),anyInt(),eq(7L),eq(true)))
+                .thenReturn(AgentWebSocketHandler.DispatchResult.sent());
         jdbc.update("INSERT INTO agent(id,hostname,ip,status) VALUES(?,?,?,1)",host,host,"192.0.2.10");
         jdbc.update("INSERT INTO cluster(id,name,membership_revision) VALUES(?,?,9)",cluster,"synthetic_"+cluster);
         jdbc.update("INSERT INTO cluster_agent(cluster_id,agent_id) VALUES(?,?)",cluster,host);
@@ -104,7 +104,7 @@ class ResourceDispatchIntegrationTest {
         assertThat(jobs.findByTaskId(actual.getId()).get(0).getTargetGeneration()).isEqualTo(7);
         assertThat(jobs.findByTaskId(actual.getId()).get(0).isBoundRequired()).isTrue();
         org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() ->
-                verify(socket).dispatchJob(eq(host),any(),anyString(),eq(60),eq(7L),eq(true)));
+                verify(socket).dispatchJobDetailed(eq(host),any(),anyString(),eq(60),eq(7L),eq(true)));
         assertThat(confirmations.findByPendingTaskId(pending.getId()).orElseThrow().getConsumedAt()).isNotNull();
         assertThatThrownBy(() -> service.confirmExecution(pending.getId(),42L)).isInstanceOf(BusinessException.class);
     }
@@ -119,7 +119,7 @@ class ResourceDispatchIntegrationTest {
         long count=tasks.count();
         assertThatThrownBy(() -> service.createAndDispatch(request(),42L,source,scope())).isInstanceOf(BusinessException.class);
         assertThat(tasks.count()).isEqualTo(count);
-        verify(socket,never()).dispatchJob(anyString(),any(),anyString(),anyInt(),anyLong(),anyBoolean());
+        verify(socket,never()).dispatchJobDetailed(anyString(),any(),anyString(),anyInt(),anyLong(),anyBoolean());
     }
 
     @Test void abaAndGenerationChangeRejectNormalConfirmationWithoutConsumingEvidence() {
@@ -136,7 +136,7 @@ class ResourceDispatchIntegrationTest {
         assertThatThrownBy(() -> service.confirmExecution(pending.getId(),42L)).isInstanceOf(BusinessException.class);
         var c=confirmations.findByPendingTaskId(pending.getId()).orElseThrow();
         assertThat(c.getStatus()).isEqualTo("pending"); assertThat(c.getConsumedAt()).isNull();
-        verify(socket,never()).dispatchJob(anyString(),any(),anyString(),anyInt(),anyLong(),anyBoolean());
+        verify(socket,never()).dispatchJobDetailed(anyString(),any(),anyString(),anyInt(),anyLong(),anyBoolean());
     }
 
     private List<ResourceScope> hostProofs() {
@@ -172,7 +172,7 @@ class ResourceDispatchIntegrationTest {
         assertThat(jobs.findByTaskId(actual.getId()).get(0).isBoundRequired()).isTrue();
         assertThat(confirmations.findByPendingTaskId(pending.getId()).orElseThrow().getConsumedAt()).isNotNull();
         assertThatThrownBy(() -> service.confirmExecution(pending.getId(), 42L)).isInstanceOf(BusinessException.class);
-        verify(socket, times(1)).dispatchJob(eq(host), any(), anyString(), eq(60), eq(7L), eq(true));
+        verify(socket, times(1)).dispatchJobDetailed(eq(host), any(), anyString(), eq(60), eq(7L), eq(true));
     }
 
     @Test void changedUnexecutedSelectionGenerationDoesNotConsumeConfirmationOrSend() {
@@ -187,7 +187,7 @@ class ResourceDispatchIntegrationTest {
         var c = confirmations.findByPendingTaskId(pending.getId()).orElseThrow();
         assertThat(c.getStatus()).isEqualTo("pending");
         assertThat(c.getConsumedAt()).isNull();
-        verify(socket, never()).dispatchJob(anyString(), any(), anyString(), anyInt(), anyLong(), anyBoolean());
+        verify(socket, never()).dispatchJobDetailed(anyString(), any(), anyString(), anyInt(), anyLong(), anyBoolean());
     }
 
     @Test void resourceAuditFailureRollsBackEvidenceTaskJobsAndSends() {
@@ -197,6 +197,6 @@ class ResourceDispatchIntegrationTest {
         assertThatThrownBy(() -> service.confirmExecution(pending.getId(),42L)).isInstanceOf(IllegalStateException.class);
         assertThat(tasks.count()).isEqualTo(count); assertThat(jobs.count()).isEqualTo(jobCount);
         assertThat(confirmations.findByPendingTaskId(pending.getId()).orElseThrow().getConsumedAt()).isNull();
-        verify(socket,never()).dispatchJob(anyString(),any(),anyString(),anyInt(),anyLong(),anyBoolean());
+        verify(socket,never()).dispatchJobDetailed(anyString(),any(),anyString(),anyInt(),anyLong(),anyBoolean());
     }
 }

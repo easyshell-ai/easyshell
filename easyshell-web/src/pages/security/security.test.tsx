@@ -54,6 +54,7 @@ import {
 } from '../../api/ai';
 import { getAutoApprovePolicy, saveAutoApprovePolicy } from '../../api/autoApprove';
 import { getHostList } from '../../api/host';
+import { getClusterDetail, getClusterList } from '../../api/cluster';
 import { getAgentDefaults } from '../../api/agent';
 import type { Agent, AiChatSession, AiScheduledTask, ApiResponse } from '../../types';
 
@@ -85,6 +86,7 @@ vi.mock('../../api/security', async (importOriginal) => {
 });
 vi.mock('../../api/host', () => ({ getHostList: vi.fn() }));
 vi.mock('../../api/agent', () => ({ getAgentDefaults: vi.fn() }));
+vi.mock('../../api/cluster', () => ({ getClusterList: vi.fn(), getClusterDetail: vi.fn() }));
 vi.mock('../../api/autoApprove', () => ({
   getAutoApprovePolicy: vi.fn(),
   saveAutoApprovePolicy: vi.fn(),
@@ -233,6 +235,7 @@ const hostOne: Agent = {
   registeredAt: '2026-11-01T00:00:00',
   createdAt: '2026-11-01T00:00:00',
   updatedAt: '2026-11-22T01:00:00',
+  authMode: 'bound',
 };
 
 const hostTwo: Agent = { ...hostOne, id: 'h2', hostname: 'web-2', ip: '10.0.0.2' };
@@ -666,6 +669,12 @@ beforeEach(() => {
     ) as never,
   );
   vi.mocked(getHostList).mockResolvedValue(response([hostOne, hostTwo]));
+  vi.mocked(getClusterList).mockResolvedValue(response([
+    { id: 1, name: 'Cluster A', description: '', agentCount: 2, createdBy: 1, createdAt: '2026-11-01T00:00:00' },
+  ]));
+  vi.mocked(getClusterDetail).mockResolvedValue(response({
+    id: 1, name: 'Cluster A', description: '', createdBy: 1, agents: [hostOne, hostTwo], customFields: [],
+  }));
   vi.mocked(getChatSessions).mockResolvedValue(response([session]));
   vi.mocked(createChatSession).mockResolvedValue(
     response({ ...session, messageCount: 0, title: 'Host security investigation · Check SSH exposure' }),
@@ -1608,6 +1617,40 @@ describe('security scan launch', () => {
     await waitFor(() => expect(createSecurityScan).toHaveBeenCalledWith(
       expect.objectContaining({ agentKey: 'operations', targetAgentIds: ['h1', 'h2'] }), expect.any(String),
     ));
+  });
+
+  it('disables legacy targets and explains that security investigations require bound', async () => {
+    const legacyHost: Agent = { ...hostOne, id: 'h3', hostname: 'legacy-1', ip: '10.0.0.3', authMode: 'legacy' };
+    render(
+      <MemoryRouter>
+        <ScanLaunchDialog open onClose={() => undefined} hosts={[hostOne, legacyHost]} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('security.invest.launch.boundRequiredHint')).toBeTruthy();
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'security.invest.launch.targetsLabel' }));
+    const legacyName = await screen.findByText('legacy-1', { selector: '.security-host-name' });
+    const option = legacyName.closest('.ant-select-item-option');
+    expect(option?.className).toContain('ant-select-item-option-disabled');
+  });
+
+  it('fills targets from a cluster shortcut and skips legacy members', async () => {
+    const legacyHost: Agent = { ...hostOne, id: 'h3', hostname: 'legacy-1', ip: '10.0.0.3', authMode: 'legacy' };
+    vi.mocked(getClusterDetail).mockResolvedValue(response({
+      id: 1, name: 'Cluster A', description: '', createdBy: 1,
+      agents: [hostOne, legacyHost], customFields: [],
+    }));
+    render(
+      <MemoryRouter>
+        <ScanLaunchDialog open onClose={() => undefined} hosts={[hostOne, legacyHost]} />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(getClusterList).toHaveBeenCalled());
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'security.invest.launch.clustersLabel' }));
+    fireEvent.click(await screen.findByText(/Cluster A/));
+    await waitFor(() => expect(screen.getByText(
+      'security.invest.launch.selectedCount {"count":1}',
+    )).toBeTruthy());
+    expect(await screen.findByText(/security\.invest\.launch\.clusterSkipped/)).toBeTruthy();
   });
 
   it('reuses one idempotency key, sends once on double click, and freezes targets', async () => {

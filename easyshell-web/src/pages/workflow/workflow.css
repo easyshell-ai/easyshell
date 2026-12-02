@@ -701,3 +701,15 @@
 @media (max-width: 767px) {
   .react-flow__minimap { display: none !important; }
 }
+
+/* Run detail: nodes and run information/logs share the same row height. */
+.wf-run-detail-row { align-items: stretch; }
+.wf-run-detail-row > .wf-run-detail-col { display: flex; }
+.wf-run-detail-card { width: 100%; height: 100%; }
+.wf-run-detail-card > .ant-card-body { flex: 1; min-height: 0; }
+.wf-run-detail-side { display: flex; flex-direction: column; gap: 12px; width: 100%; }
+.wf-run-log-card { flex: 1; min-height: 0; }
+.wf-run-log-card > .ant-card-body { display: flex; flex-direction: column; min-height: 0; }
+.wf-run-log-body { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.wf-run-log-body > div { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.wf-run-log-body .wf-log-pane { height: auto; flex: 1; min-height: 300px; }

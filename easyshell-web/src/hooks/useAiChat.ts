@@ -2395,7 +2395,14 @@ export function useAiChat(options?: {
       },
       recovered,
       (run: ChatRunSnapshot) => {
-        if (!isCurrentEpoch() || activeStream !== singletonState) return;
+        if (!isCurrentEpoch()) return;
+        if (activeStream !== singletonState) {
+          // The local view may already be closed after a stop. The run ID can still arrive
+          // later; send the best-effort server stop then instead of losing it.
+          pendingRunStops.get(singletonState)?.();
+          pendingRunStops.delete(singletonState);
+          return;
+        }
         if (!recovered || pendingTargetSubmission?.sessionId === run.sessionId) acceptTargetSubmission(run.sessionId);
         // Display identity only: a snapshot question can replace pre-reply waiting
         // only when it belongs to the run attached to this view.
@@ -2411,7 +2418,16 @@ export function useAiChat(options?: {
         pendingRunStops.delete(singletonState);
       },
       (run: aiApi.RecoverableChatRun) => {
-        if (!isCurrentEpoch() || activeStream !== singletonState) return;
+        if (!isCurrentEpoch()) return;
+        // Bind the run identity before any view guard: a stop requested before run creation
+        // must still reach the server after the local UI has already closed.
+        singletonState.runId = run.runId;
+        singletonState.assistantMessageId = run.assistantMessageId;
+        if (activeStream !== singletonState) {
+          pendingRunStops.get(singletonState)?.();
+          pendingRunStops.delete(singletonState);
+          return;
+        }
         singletonState.content = '';
         singletonState.segments = [];
         singletonState.plan = null;
@@ -2577,46 +2593,70 @@ export function useAiChat(options?: {
     if (!activeStream || attachedStreamRef.current !== activeStream) return;
     const stoppedStream = activeStream;
     const epoch = getSessionEpoch();
+    const cancelOpenTools = () => {
+      // The server stop is best-effort: close the local UI immediately and never leave a
+      // spinner forever. Late server events for this stream are ignored by the finish path.
+      stoppedStream.toolCalls = stoppedStream.toolCalls.map(call =>
+        call.toolResult === undefined && call.partStatus !== 'COMPLETED' && call.partStatus !== 'FAILED'
+          ? { ...call, partStatus: 'CANCELLED' as const }
+          : call);
+      stoppedStream.segments = stoppedStream.segments.map(segment =>
+        segment.kind === 'tool' && segment.call.toolResult === undefined
+          && segment.call.partStatus !== 'COMPLETED' && segment.call.partStatus !== 'FAILED'
+          ? { ...segment, call: { ...segment.call, partStatus: 'CANCELLED' as const } }
+          : segment);
+    };
     const finishStop = () => {
-    if (epoch !== getSessionEpoch() || activeStream !== stoppedStream) return;
-    viewVersionRef.current++;
-    stoppedStream.isStreaming = false;
-    const msgId = Date.now() + 1;
-    const stoppedMessages = [...stoppedStream.messages];
-    const stoppedMessage: AiChatMessage | undefined = hasPersistedRunMessage(stoppedStream) ? undefined : {
+      if (epoch !== getSessionEpoch() || activeStream !== stoppedStream) return;
+      viewVersionRef.current++;
+      stoppedStream.isStreaming = false;
+      cancelOpenTools();
+      const msgId = Date.now() + 1;
+      const stoppedMessages = [...stoppedStream.messages];
+      const stoppedMessage: AiChatMessage | undefined = hasPersistedRunMessage(stoppedStream) ? undefined : {
         id: msgId, sessionId: stoppedStream.sessionId, role: 'assistant',
         toolResults: liveToolResults(stoppedStream.toolCalls),
         content: (stoppedStream.content || '') + '\n\n*[' + t('chat.stopped') + ']*',
         createdAt: nextOptimisticCreatedAt(stoppedStream.messages),
-    };
-    if (stoppedMessage) stoppedMessages.push(stoppedMessage);
-    const processDataMap: Record<number, ProcessData> = {};
-    if (stoppedStream.plan || stoppedStream.thinkingLog.length || stoppedStream.toolCalls.length) {
-      processDataMap[msgId] = { plan: stoppedStream.plan, thinkingLog: [...stoppedStream.thinkingLog], toolCalls: [...stoppedStream.toolCalls], toolResults: liveToolResults(stoppedStream.toolCalls) };
-    }
-    const result: CompletedStreamResult = { sessionId: stoppedStream.sessionId, messages: stoppedMessages, processDataMap,
-      terminalReply: terminalReplyFromStream(stoppedStream, stoppedMessage) };
-    streamResults.set(stoppedStream, result);
-    completedStreamResult = result;
-    completedStreamOwner = stoppedStream;
-    notifyStreamNow(stoppedStream);
-    activeStream = null;
-    stoppedStream.controller?.abort();
+      };
+      if (stoppedMessage) stoppedMessages.push(stoppedMessage);
+      const processDataMap: Record<number, ProcessData> = {};
+      if (stoppedStream.plan || stoppedStream.thinkingLog.length || stoppedStream.toolCalls.length) {
+        processDataMap[msgId] = { plan: stoppedStream.plan, thinkingLog: [...stoppedStream.thinkingLog], toolCalls: [...stoppedStream.toolCalls], toolResults: liveToolResults(stoppedStream.toolCalls) };
+      }
+      const result: CompletedStreamResult = { sessionId: stoppedStream.sessionId, messages: stoppedMessages, processDataMap,
+        terminalReply: terminalReplyFromStream(stoppedStream, stoppedMessage) };
+      streamResults.set(stoppedStream, result);
+      completedStreamResult = result;
+      completedStreamOwner = stoppedStream;
+      notifyStreamNow(stoppedStream);
+      activeStream = null;
+      stoppedStream.controller?.abort();
     };
     if (!('stopChatRun' in aiApi)) { finishStop(); return; }
     if (stoppingStreams.has(stoppedStream)) return;
     stoppingStreams.add(stoppedStream);
     const requestStop = () => {
-    if (!stoppedStream.runId || epoch !== getSessionEpoch() || activeStream !== stoppedStream) return;
-    void aiApi.stopChatRun(stoppedStream.runId).then(res => {
-      if (res.code !== 200) throw new Error(res.message);
-      finishStop();
-    }).catch(() => {
-      if (epoch === getSessionEpoch() && activeStream === stoppedStream) message.error(t('common.error'));
-    }).finally(() => stoppingStreams.delete(stoppedStream));
+      const runId = stoppedStream.runId;
+      if (!runId || epoch !== getSessionEpoch()) return;
+      void aiApi.stopChatRun(runId).then(res => {
+        if (res.code !== 200) throw new Error(res.message);
+      }).catch(() => {
+        if (epoch === getSessionEpoch()) message.error(t('common.error'));
+      }).finally(() => stoppingStreams.delete(stoppedStream));
     };
-    if (stoppedStream.runId) requestStop();
-    else pendingRunStops.set(stoppedStream, requestStop);
+    if (stoppedStream.runId) {
+      requestStop();
+    } else if ('stopChatSession' in aiApi && stoppedStream.sessionId) {
+      // The server may already have accepted the stream while the client has not received
+      // its runId. Aborting the transport drops that late response, so stop by session.
+      void aiApi.stopChatSession(stoppedStream.sessionId).catch(() => {
+        if (epoch === getSessionEpoch()) message.error(t('common.error'));
+      });
+    } else {
+      pendingRunStops.set(stoppedStream, requestStop);
+    }
+    finishStop();
   }, [currentSessionId, resetStreamingUI, t]);
 
   const handleSuggestedPrompt = useCallback((text: string) => {

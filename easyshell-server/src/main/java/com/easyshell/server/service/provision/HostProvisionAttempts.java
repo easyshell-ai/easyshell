@@ -118,11 +118,11 @@ public class HostProvisionAttempts {
 
     private String queue(Long credentialId,String operation,String confirmationId,TransactionTemplate transaction,
                          java.util.function.Consumer<String> persistReference) {
-        if (!Set.of("INSTALL","INSPECT","REINSTALL","UNINSTALL").contains(operation)) throw new BusinessException(400,"INVALID_OPERATION");
+        if (!Set.of("INSTALL","INSPECT","REINSTALL","UNINSTALL","TAKEOVER").contains(operation)) throw new BusinessException(400,"INVALID_OPERATION");
         if (!ready) throw new BusinessException(503, "PROVISION_OWNER_NOT_READY");
         Long actor = users.requireActive(SecurityContextHolder.getContext().getAuthentication()).getId();
         var frozen=settings.freeze();
-        if ("INSTALL".equals(operation)
+        if (("INSTALL".equals(operation) || "TAKEOVER".equals(operation))
                 && (frozen.url==null || frozen.url.isBlank())) {
             throw new BusinessException(503, "SERVER_URL_NOT_CONFIGURED: set server.external-url or PROVISION_SERVER_URL");
         }
@@ -140,6 +140,9 @@ public class HostProvisionAttempts {
             boolean eligible=target.get("eligible_revision")!=null && ((Number)target.get("eligible_revision")).longValue()==((Number)target.get("target_revision")).longValue();
             if (operation.equals("INSTALL") && !eligible && !previous.equals("SAVED"))
                 throw new BusinessException(409, "TARGET_RECONCILIATION_REQUIRED");
+            if (operation.equals("TAKEOVER")
+                    && !Set.of("EXISTING_INSTALLATION","BLOCKED_EXISTING_INSTALLATION","FAILED","INTERRUPTED_UNKNOWN").contains(previous))
+                throw new BusinessException(409, "TAKEOVER_NOT_ELIGIBLE");
             Map<String,Object> confirmation=null;
             if(operation.equals("REINSTALL")||operation.equals("UNINSTALL")){
                 var confirmations=jdbc.queryForList("SELECT * FROM host_provision_confirmation WHERE id=? AND actor_id=? AND credential_id=? AND consumed_at IS NULL AND expires_at>CURRENT_TIMESTAMP(6) FOR UPDATE",confirmationId,actor,credentialId);

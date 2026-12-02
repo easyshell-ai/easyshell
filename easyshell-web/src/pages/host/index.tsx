@@ -51,7 +51,45 @@ const PROVISION_CODE_KEYS: Record<string, string> = {
   SSH_HOST_KEY_PERSIST_FAILED: 'host.provisionCodes.hostKeyPersistFailed',
   AGENT_SERVICE_UNVERIFIED: 'host.provisionCodes.agentServiceUnverified',
   PROVISION_STEP_FAILED: 'host.provisionCodes.stepFailed',
+  EXISTING_INSTALLATION: 'host.provisionStates.EXISTING_INSTALLATION',
+  BLOCKED_EXISTING_INSTALLATION: 'host.provisionStates.BLOCKED_EXISTING_INSTALLATION',
+  FRESH_INSTALL_ELIGIBLE: 'host.provisionStates.FRESH_INSTALL_ELIGIBLE',
+  RECONCILIATION_INCONCLUSIVE: 'host.provisionStates.RECONCILIATION_INCONCLUSIVE',
+  INSTALLED_UNVERIFIED: 'host.provisionStates.INSTALLED_UNVERIFIED',
+  INTERRUPTED_UNKNOWN: 'host.provisionStates.INTERRUPTED_UNKNOWN',
 };
+
+const PROVISION_MESSAGE_KEYS: Record<string, string> = {
+  TARGET_ALREADY_SAVED: 'host.provisionMessages.targetAlreadySaved',
+  TARGET_ARCHIVED: 'host.provisionMessages.targetArchived',
+  TARGET_RECONCILIATION_REQUIRED: 'host.provisionMessages.targetReconciliationRequired',
+  PROVISION_ALREADY_ACTIVE: 'host.provisionMessages.provisionAlreadyActive',
+  PROVISION_ACTIVE: 'host.provisionMessages.provisionAlreadyActive',
+  SERVER_URL_NOT_CONFIGURED: 'host.provisionMessages.serverUrlNotConfigured',
+  TARGET_NOT_FOUND: 'host.provisionMessages.targetNotFound',
+  TAKEOVER_NOT_ELIGIBLE: 'host.provisionMessages.takeoverNotEligible',
+  TAKEOVER_INCOMPLETE: 'host.provisionMessages.takeoverIncomplete',
+  TAKEOVER_UNSUPPORTED_INSTALLATION: 'host.provisionMessages.takeoverUnsupported',
+};
+
+function provisionSummaryLabel(t: (key: string, options?: Record<string, unknown>) => string, raw: string | null | undefined): string {
+  if (!raw) return '—';
+  if (PROVISION_CODE_KEYS[raw]) return t(PROVISION_CODE_KEYS[raw]);
+  if (PROVISION_MESSAGE_KEYS[raw]) return t(PROVISION_MESSAGE_KEYS[raw]);
+  return raw;
+}
+
+function provisionMessage(t: (key: string, options?: Record<string, unknown>) => string, raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const code = raw.startsWith('DEPLOY_NOT_ACCEPTED_') ? raw.slice('DEPLOY_NOT_ACCEPTED_'.length) : raw;
+  const key = PROVISION_MESSAGE_KEYS[code];
+  if (key) return t(key);
+  if (raw.startsWith('DEPLOY_NOT_ACCEPTED_')) {
+    return `${t('host.provisionMessages.deployNotAccepted')} ${code}`;
+  }
+  if (/^[A-Z][A-Z0-9_]{3,}$/.test(code)) return t('host.provisionMessages.unknownCode', { code });
+  return raw;
+}
 
 /* ── Agent version checking ── */
 
@@ -394,7 +432,7 @@ const Host: React.FC = () => {
           setHistoryDrawerVisible(true);
         }
       } else {
-        message.error(res.message || t('common.submitFailed'));
+        message.error(provisionMessage(t, res.message) || t('common.submitFailed'));
       }
     } catch {
       if (posted) { setWriteUncertain(true); message.error(t('host.writeUncertain')); await loadProvisionHistory(); }
@@ -415,7 +453,7 @@ const Host: React.FC = () => {
         if (res.data.id) pollStatus(res.data.id, res.data.latestAttemptId);
         actionRef.current?.reload();
       } else {
-        message.error(res.message || t('host.retryFailed'));
+        message.error(provisionMessage(t, res.message) || t('host.retryFailed'));
       }
     } catch {
       message.error(t('host.retryFailed'));
@@ -434,7 +472,7 @@ const Host: React.FC = () => {
         mergeRecord(res.data);
         await loadProvisionHistory();
       } else {
-        message.error(res.message || t('host.hostKeyResetFailed'));
+        message.error(provisionMessage(t, res.message) || t('host.hostKeyResetFailed'));
       }
     } catch {
       message.error(t('host.hostKeyResetFailed'));
@@ -455,7 +493,7 @@ const Host: React.FC = () => {
           delete pollingTimers.current[id];
         }
       } else {
-        message.error(res.message || t('common.deleteFailed'));
+        message.error(provisionMessage(t, res.message) || t('common.deleteFailed'));
       }
     } catch {
       message.error(t('common.deleteFailed'));
@@ -484,7 +522,7 @@ const Host: React.FC = () => {
       if (res.code === 200 && res.data) {
         setRecoveryResult(res.data);
       } else {
-        setRecoveryError(res.message || t('host.recoverFailed'));
+        setRecoveryError(provisionMessage(t, res.message) || t('host.recoverFailed'));
       }
     } catch {
       setRecoveryError(t('host.recoverFailed'));
@@ -529,7 +567,7 @@ const Host: React.FC = () => {
         setHistoryDrawerVisible(true);
         void loadProvisionHistory();
       } else {
-        message.error(res.message || t('host.batchDeployFailed'));
+        message.error(provisionMessage(t, res.message) || t('host.batchDeployFailed'));
         void loadProvisionHistory();
       }
     } catch {
@@ -558,7 +596,7 @@ const Host: React.FC = () => {
         if (!res.data.errors.length) { setImportModalVisible(false); setImportFileList([]); }
         actionRef.current?.reload();
       } else {
-        message.error(res.message || t('host.importFailed'));
+        message.error(provisionMessage(t, res.message) || t('host.importFailed'));
       }
     } catch {
       setWriteUncertain(true);
@@ -1021,7 +1059,7 @@ const Host: React.FC = () => {
                <div className="host-card-metrics">{[['cpuUsage', 'CPU', record.cpuUsage, 'primary'], ['memUsage', t('host.memory'), record.memUsage, 'success'], ['diskUsage', t('host.disk'), record.diskUsage, 'warning']].map(([key, label, value, tone]) => <div className="host-card-metric" key={String(key)}><span title={String(label)}>{label}</span>{typeof value === 'number' ? <Progress percent={Number(value.toFixed(1))} size="small" strokeColor={getResourceColor(value)} style={{ margin: 0 }} /> : <Text type="secondary">—</Text>}<Sparkline values={(metricsByHost[record.agentId!] || []).map(point => point[key as 'cpuUsage' | 'memUsage' | 'diskUsage'])} width={54} height={18} tone={tone as 'primary' | 'success' | 'warning'} ariaLabel={`${label} ${t('hostDetail.resourceHistory')}`} /></div>)}</div>
                <Space size={[0, 4]} wrap>{(agentTags[record.agentId] || []).map(tag => <Tag key={tag.id} color={tag.color || 'blue'}>{tag.name}</Tag>)}</Space>
                <div className="host-card-meta">{t('host.lastHeartbeat')}: {record.lastHeartbeat ? dayjs(record.lastHeartbeat).format('MM-DD HH:mm:ss') : '—'}</div>
-             </> : <><div style={{ marginBottom: 12 }}><Checkbox disabled={!canDeployProvision(record)} checked={selectedCredentials.includes(record.id!)} onChange={event => setSelectedCredentials(previous => event.target.checked ? [...previous, record.id!] : previous.filter(id => id !== record.id))}>{t('host.batchDeploy')}</Checkbox></div><p style={{ overflowWrap: 'anywhere' }}>{t('host.attempt')}: {record.latestAttemptId || '—'}</p><p>{record.attemptSummary ? (PROVISION_CODE_KEYS[record.attemptSummary] ? t(PROVISION_CODE_KEYS[record.attemptSummary]) : record.attemptSummary) : '—'}</p></>}
+             </> : <><div style={{ marginBottom: 12 }}><Checkbox disabled={!canDeployProvision(record)} checked={selectedCredentials.includes(record.id!)} onChange={event => setSelectedCredentials(previous => event.target.checked ? [...previous, record.id!] : previous.filter(id => id !== record.id))}>{t('host.batchDeploy')}</Checkbox></div><p style={{ overflowWrap: 'anywhere' }}>{t('host.attempt')}: {record.latestAttemptId || '—'}</p><p>{provisionSummaryLabel(t, record.attemptSummary)}</p></>}
              <div className="host-card-footer">{actions(record)}</div>
            </Card></Col>)}</Row>
              : <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}><Table className="ops-table" rowKey="id" rowSelection={{ selectedRowKeys: selectedCredentials, onChange: setSelectedCredentials, getCheckboxProps: record => ({ disabled: !canDeployProvision(record) }) }} dataSource={records} loading={historyState === 'loading'} scroll={{ x: 960 }} columns={[
@@ -1029,7 +1067,7 @@ const Host: React.FC = () => {
                { title: t('host.ipAddress'), dataIndex: 'ip', width: 145, ellipsis: true },
                { title: t('host.status'), width: 150, render: (_, record) => status(record) },
                { title: t('host.attempt'), width: 150, ellipsis: true, render: (_, record) => record.latestAttemptId || '—' },
-               { title: t('host.attemptSummary'), ellipsis: true, render: (_, record) => record.attemptSummary ? (PROVISION_CODE_KEYS[record.attemptSummary] ? t(PROVISION_CODE_KEYS[record.attemptSummary]) : record.attemptSummary) : '—' },
+               { title: t('host.attemptSummary'), ellipsis: true, render: (_, record) => provisionSummaryLabel(t, record.attemptSummary) },
                { title: t('common.actions'), width: 360, render: (_, record) => actions(record) },
              ]} /></Card>;
         })()}
@@ -1233,7 +1271,7 @@ const Host: React.FC = () => {
                     />
                   </div>
 
-                  <p>{t('host.attempt')}: {record.latestAttemptId || '—'} · {record.attemptSummary ? (PROVISION_CODE_KEYS[record.attemptSummary] ? t(PROVISION_CODE_KEYS[record.attemptSummary]) : record.attemptSummary) : t('host.legacyUnverified')}</p>
+                  <p>{t('host.attempt')}: {record.latestAttemptId || '—'} · {provisionSummaryLabel(t, record.attemptSummary)}</p>
 
                   {record.hostKeySha256 && (
                     <div style={{ margin: '8px 0', overflowWrap: 'anywhere' }}>

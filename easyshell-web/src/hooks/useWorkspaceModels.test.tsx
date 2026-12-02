@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useWorkspaceModels } from './useWorkspaceModels';
+import { AI_READINESS_CHANGED_EVENT } from '../utils/settingsNavigation';
 
 const mocks = vi.hoisted(() => ({ available: vi.fn(), config: vi.fn(), models: vi.fn(), copilot: vi.fn(), catalog: vi.fn(),
   epoch: 0, listeners: new Set<() => void>() }));
@@ -126,6 +127,23 @@ describe('workspace model configuration', () => {
     await act(async () => {});
     expect(result.current.groups.find(group => group.provider === 'github-copilot')?.models[0].model).toBe('copilot-configured');
     expect(mocks.models).toHaveBeenCalledWith('github-copilot');
+  });
+
+  it('reloads when settings announce a provider or default-model change', async () => {
+    const { result } = renderHook(useWorkspaceModels);
+    await act(async () => {});
+    expect(result.current.status).toBe('ready');
+
+    mocks.catalog.mockResolvedValue({ code: 200, data: [{
+      connection: { id: 'conn_new', displayName: 'New provider', enabled: true },
+      models: [{ id: 1, connectionId: 'conn_new', modelId: 'model-new', displayName: 'New model', enabled: true, missing: false }],
+    }] });
+    act(() => { window.dispatchEvent(new Event(AI_READINESS_CHANGED_EVENT)); });
+    await act(async () => {});
+
+    expect(result.current.groups).toEqual([{ provider: 'conn_new', label: 'New provider', models: [
+      { provider: 'conn_new', model: 'model-new', label: 'New model' },
+    ] }]);
   });
 
   it('clears models on session change and ignores a pending old response', async () => {

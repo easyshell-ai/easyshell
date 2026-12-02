@@ -97,6 +97,20 @@ public final class AgentInstallScript {
                 fi
 
                 if [ "$OPERATION" != "INSTALL" ]; then
+                  # This command may have been chosen from a saved SSH credential whose
+                  # endpoint is correct but whose local Agent is not the selected identity.
+                  # Never stop or rewrite an installation before proving the expected ID.
+                  [ -f "$CONFIG" ] || fail "existing Agent config missing; refusing to modify an unverified host"
+                  EXISTING_AGENT_ID=$(awk '
+                    /^[[:space:]]*id:[[:space:]]*/ {
+                      sub(/^[[:space:]]*id:[[:space:]]*/, "", $0)
+                      gsub(/"/, "", $0)
+                      gsub(/[[:space:]]/, "", $0)
+                      print
+                      exit
+                    }' "$CONFIG")
+                  [ -n "$EXISTING_AGENT_ID" ] || fail "cannot verify local Agent ID; refusing to modify this host"
+                  [ "$EXISTING_AGENT_ID" = "$AGENT_ID" ] || fail "local Agent ID mismatch; refusing to modify this host"
                   STAMP=$(date -u +%%Y%%m%%dT%%H%%M%%SZ)
                   BACKUP="$ROOT/backups/$STAMP"
                   mkdir -p "$BACKUP"
