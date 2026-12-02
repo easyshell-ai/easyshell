@@ -145,3 +145,12 @@
     border-radius: 50% !important;
   }
 }
+
+/* Mobile drawer reuses the sidebar header outside .workspace-sider. */
+.mobile-nav-drawer .sidebar-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 0 20px;
+}
