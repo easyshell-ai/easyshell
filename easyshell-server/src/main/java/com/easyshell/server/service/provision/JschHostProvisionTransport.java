@@ -284,7 +284,7 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         // The Agent may register, fail transiently and be restarted by systemd
         // (RestartSec=10), or need a moment to execfs. Do not turn that normal
         // startup window into a terminal provision failure.
-        long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+        long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
         while(true){
             var result=command(session,c,probe,5000);
             if(result.exit()==0)return;
