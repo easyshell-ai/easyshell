@@ -1,0 +1,11 @@
+{
+  "code": 200,
+  "message": "ok",
+  "data": {
+    "configuredUrl": "https://easyshell.example.com",
+    "effectiveUrl": "https://easyshell.example.com",
+    "source": "CONFIG",
+    "effectiveUrlSecure": true,
+    "localOnly": false
+  }
+}
