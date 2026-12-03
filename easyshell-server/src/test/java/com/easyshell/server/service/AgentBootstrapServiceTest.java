@@ -12,7 +12,7 @@ import com.easyshell.server.security.AgentCredentialGenerationValidator;
 import com.easyshell.server.service.impl.AgentServiceImpl;
 import com.easyshell.server.util.CryptoUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.flywaydb.core.Flyway;
+import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -50,9 +50,7 @@ class AgentBootstrapServiceTest {
 
     @BeforeEach
     void setUp() {
-        String url = "jdbc:h2:mem:bootstrap_" + UUID.randomUUID()
-                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1";
-        Flyway.configure().dataSource(url, "sa", "").load().migrate();
+        String url = TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
         ds = new DriverManagerDataSource(url, "sa", "");
         jdbc = new JdbcTemplate(ds);
         tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
@@ -79,6 +77,95 @@ class AgentBootstrapServiceTest {
         bootstrap = new AgentBootstrapService(jdbc, agents, credentials, identities, enrollmentTokens, crypto,
                 serverUrls, artifacts, mock(AuditLogService.class));
         ReflectionTestUtils.setField(bootstrap, "allowInsecureHttp", true);
+    }
+
+    @Test
+    void recoveryPreservesAuthenticationModeAndIssuesTheMatchingOneTimeCredential() throws Exception {
+        seedHost("ag_legacy_recovery", 3, false, 0, null);
+        seedHost("ag_bound_recovery", 3, true, 0, null);
+        var pair = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        var keys = new AgentBoundKeyService(jdbc, enrollmentTokens);
+        var enrollment = new AgentIdentityEnrollmentService(identities, agents, null, enrollmentTokens,
+                keys, null, null, jdbc);
+        tx.executeWithoutResult(status -> {
+            var legacy = bootstrap.createRecovery("ag_legacy_recovery", 7L, "tester");
+            assertEquals("legacy", legacy.mode());
+            assertEquals(4L, legacy.generation());
+            assertEquals("REBIND", legacy.operation());
+            bootstrap.consumeForLegacyRegistration(legacy.token(), legacy.agentId());
+            assertEquals("WAITING", bootstrap.status(legacy.agentId(), legacy.id()).status());
+            assertThrows(BusinessException.class, () -> bootstrap.consumeForLegacyRegistration(legacy.token(), legacy.agentId()));
+            bootstrap.acceptAuthenticatedReconnect(legacy.agentId(), legacy.generation(), "legacy", AgentBootstrapService.hash(legacy.token()));
+            assertEquals("WAITING", bootstrap.status(legacy.agentId(), legacy.id()).status());
+            bootstrap.recordInstallerVerification(legacy.token(), null);
+            assertEquals("COMPLETED", bootstrap.status(legacy.agentId(), legacy.id()).status());
+
+            var bound = bootstrap.createRecovery("ag_bound_recovery", 7L, "tester");
+            assertEquals("bound", bound.mode());
+            assertEquals(4L, bound.generation());
+            assertEquals("REBIND", bound.operation());
+            assertFalse(new AgentCredentialGenerationValidator(null, jdbc).permitsLegacy(bound.agentId()));
+            assertThrows(IllegalArgumentException.class,
+                    () -> keys.challenge(bound.agentId(), 3L, Instant.now().plusSeconds(30)));
+            var bind = new com.easyshell.server.model.dto.AgentIdentityRequests.Bind();
+            bind.agentId = bound.agentId();
+            bind.generation = bound.generation();
+            bind.enrollmentToken = bootstrap.bootstrapConfig(bound.token(), "amd64").enrollmentToken();
+            byte[] publicKey = pair.getPublic().getEncoded();
+            bind.publicKey = java.util.Base64.getEncoder().encodeToString(publicKey);
+            try {
+                var signer = java.security.Signature.getInstance("Ed25519");
+                signer.initSign(pair.getPrivate());
+                signer.update(AgentBoundKeyService.bindingSigningInput(bind.agentId, bind.generation, bind.enrollmentToken, publicKey));
+                bind.signature = java.util.Base64.getEncoder().encodeToString(signer.sign());
+            } catch (java.security.GeneralSecurityException unexpected) {
+                throw new AssertionError(unexpected);
+            }
+            enrollment.bind(bind);
+            assertEquals("WAITING", bootstrap.status(bound.agentId(), bound.id()).status());
+            assertNotNull(keys.challenge(bound.agentId(), 4L, Instant.now().plusSeconds(30)));
+            assertThrows(BusinessException.class, () -> bootstrap.consumeForLegacyRegistration(bound.token(), bound.agentId()));
+        });
+    }
+
+    @Test
+    void migrationCompletionIsScopedToTheExpectedAgentModeAndGeneration() {
+        seedHost("ag_bound_move", 3, true, 0, null);
+        tx.executeWithoutResult(status -> {
+            var move = bootstrap.createConnectionMigration("ag_bound_move", "https://next.example.test", true, 7L, "tester");
+            assertEquals("bound", move.mode());
+            assertEquals(3L, move.generation());
+            assertEquals(bootstrap.migrationProof(move.id()), bootstrap.bootstrapConfig(move.token(), "amd64").migrationProof());
+            String proof = AgentBootstrapService.hash(move.token());
+            bootstrap.recordInstallerVerification(move.token(), null);
+            bootstrap.acceptAuthenticatedReconnect(move.agentId(), 2L, "bound", proof);
+            bootstrap.acceptAuthenticatedReconnect(move.agentId(), 3L, "legacy", proof);
+            bootstrap.acceptAuthenticatedReconnect(move.agentId(), 3L, "bound", "f".repeat(64));
+            assertEquals("WAITING", bootstrap.migrationStatusForInstaller(move.token()));
+            bootstrap.acceptAuthenticatedReconnect(move.agentId(), 3L, "bound", proof);
+            assertEquals("COMPLETED", bootstrap.failMigrationFromInstaller(move.token()));
+        });
+    }
+
+    @Test
+    void expiredMigrationDoesNotBlockOfflineReinstallWithDifferentDatabaseTimezone() {
+        seedHost("ag_edge", 2, false, 0, null);
+        var runtime = new AgentRuntimeService(new ObjectMapper(), jdbc);
+        tx.executeWithoutResult(status -> {
+            jdbc.execute("SET TIME ZONE '-08:00'");
+            var migration = bootstrap.createConnectionMigration("ag_edge", "http://new.example.test", true, 7L, "tester");
+            var agent = stored.get("ag_edge");
+            runtime.enrich(agent);
+            assertTrue(agent.getLifecyclePending());
+            assertThrows(BusinessException.class, () -> bootstrap.createReinstall("ag_edge", 7L, "tester"));
+
+            jdbc.update("UPDATE agent_bootstrap_session SET expires_at=? WHERE id=?",
+                    Timestamp.from(Instant.now().minusSeconds(10)), migration.id());
+            assertEquals("EXPIRED", bootstrap.status("ag_edge", migration.id()).status());
+            runtime.enrich(agent);
+            assertFalse(agent.getLifecyclePending());
+            assertEquals("REINSTALL", bootstrap.createReinstall("ag_edge", 7L, "tester").operation());
+        });
     }
 
     @Test

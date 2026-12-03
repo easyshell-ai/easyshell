@@ -52,17 +52,20 @@ describe('high-risk host actions', () => {
     expect(screen.getByText('There is no remote power-on. You must have console or physical access to start this host again.')).toBeTruthy();
   });
 
-  it('defaults to a blocking managed uninstall and retires the host', async () => {
+  it('opens the managed uninstall attempt after the server queues it', async () => {
     vi.mocked(getHostUninstallInfo).mockResolvedValue({ code: 200, data: { managed: true, command: null } } as never);
-    vi.mocked(uninstallAndDeleteHost).mockResolvedValue({ code: 200, data: undefined } as never);
+    vi.mocked(uninstallAndDeleteHost).mockResolvedValue({ code: 200, data: { credentialId: 46, attemptId: 'uninstall-1' } } as never);
     const onChanged = vi.fn();
-    render(<DeleteHostModal open host={host} onClose={vi.fn()} onChanged={onChanged} />);
-    const checkbox = await screen.findByRole('checkbox', { name: /Also uninstall/ }) as HTMLInputElement;
-    await waitFor(() => expect(checkbox.checked).toBe(true));
-    fireEvent.click(screen.getByRole('button', { name: 'Delete host' }));
+    const onUninstallQueued = vi.fn();
+    render(<DeleteHostModal open host={host} onClose={vi.fn()} onChanged={onChanged} onUninstallQueued={onUninstallQueued} />);
+    const remote = await screen.findByRole('radio', { name: 'Uninstall Agent and remove host' }) as HTMLInputElement;
+    expect(remote.checked).toBe(false);
+    fireEvent.click(remote);
+    fireEvent.click(screen.getByRole('button', { name: 'Uninstall Agent and remove host' }));
     await waitFor(() => expect(uninstallAndDeleteHost).toHaveBeenCalledWith('ag_power', false));
     expect(deleteHost).not.toHaveBeenCalled();
     expect(onChanged).toHaveBeenCalled();
+    expect(onUninstallQueued).toHaveBeenCalledWith(46, 'uninstall-1');
   });
 
   it('keeps platform-only deletion with a copyable command for manual installs', async () => {
@@ -70,11 +73,11 @@ describe('high-risk host actions', () => {
     vi.mocked(deleteHost).mockResolvedValue({ code: 200, data: undefined } as never);
     const onChanged = vi.fn();
     render(<DeleteHostModal open host={host} onClose={vi.fn()} onChanged={onChanged} />);
-    expect(await screen.findByText('Manual installation: copy the uninstall command')).toBeTruthy();
-    const checkbox = screen.getByRole('checkbox', { name: /Also uninstall/ }) as HTMLInputElement;
-    expect(checkbox.disabled).toBe(true);
+    expect(await screen.findByText('View manual uninstall command')).toBeTruthy();
+    expect(screen.queryByRole('radio', { name: 'Uninstall Agent and remove host' })).toBeNull();
+    fireEvent.click(screen.getByText('View manual uninstall command'));
     expect(screen.getByDisplayValue(/echo manual/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Delete host' }));
+    fireEvent.click(screen.getByRole('button', { name: /removes? the platform record only/i }));
     await waitFor(() => expect(deleteHost).toHaveBeenCalledWith('ag_power', false));
     expect(uninstallAndDeleteHost).not.toHaveBeenCalled();
     expect(onChanged).toHaveBeenCalled();

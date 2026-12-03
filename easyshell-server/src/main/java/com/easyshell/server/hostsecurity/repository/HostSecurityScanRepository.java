@@ -39,6 +39,8 @@ public interface HostSecurityScanRepository extends JpaRepository<HostSecuritySc
 
     Optional<HostSecurityScan> findByActiveSessionId(String activeSessionId);
 
+    Optional<HostSecurityScan> findFirstByAiSessionIdOrderByIdDesc(String aiSessionId);
+
     Optional<HostSecurityScan> findByAiTurnId(String aiTurnId);
 
     /** Latest investigation admitted for a chat session; used when a failed manual scan resumes. */

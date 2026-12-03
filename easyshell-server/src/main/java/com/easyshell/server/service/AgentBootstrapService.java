@@ -59,6 +59,10 @@ public class AgentBootstrapService {
     private final AuditLogService audit;
     private final SecureRandom random = new SecureRandom();
 
+    @org.springframework.beans.factory.annotation.Autowired
+    @org.springframework.context.annotation.Lazy
+    private AgentConnectionProbe connections;
+
     @Value("${easyshell.agent.bound.allow-insecure-http:true}")
     private boolean allowInsecureHttp;
 
@@ -118,6 +122,10 @@ public class AgentBootstrapService {
             // for the initial token. Manual bootstrap config fetches issue a short-lived one.
             String enrollment = enrollmentTokens.issue(agentId, generation, actorId, Instant.now().plus(SESSION_TTL));
             secretEncrypted = crypto.encrypt(enrollment);
+        } else {
+            // Legacy managed install uses the same one-time bootstrap registration primitive as
+            // the manual installer instead of writing the platform-wide shared secret.
+            secretEncrypted = crypto.encrypt(token);
         }
 
         insertSession(new Session(id, hash(token), agentId, normalizedMode, normalizedOperation, null,
@@ -132,16 +140,27 @@ public class AgentBootstrapService {
     @Transactional
     public Created createModeSwitch(String agentId, String targetMode, boolean confirm,
             long actorId, String actorName) {
+        return modeSwitch(agentId, targetMode, confirm, actorId, actorName, null);
+    }
+
+    @Transactional
+    public Created createManagedModeSwitch(String agentId, String targetMode, boolean confirm,
+            long actorId, String actorName, ManagedTarget target) {
+        return modeSwitch(agentId, targetMode, confirm, actorId, actorName, target);
+    }
+
+    private Created modeSwitch(String agentId, String targetMode, boolean confirm,
+            long actorId, String actorName, ManagedTarget managed) {
         if (!confirm) throw new BusinessException(400, "EXPLICIT_CONFIRMATION_REQUIRED");
         String target = requireMode(targetMode);
+        var identity = identities.lock(agentId);
         Agent agent = requireAgent(agentId);
         requireRegistered(agent);
         requireNoWaitingLifecycleSession(agentId);
-        var identity = identities.lock(agentId);
         if (!identity.active() || identity.generation() <= 0) {
             throw new BusinessException(409, "AGENT_IDENTITY_NOT_ACTIVE");
         }
-        boolean currentlyBound = hasBoundKey(agentId, identity.generation());
+        boolean currentlyBound = hasBoundIdentity(agentId);
         String fromMode = currentlyBound ? "bound" : "legacy";
         if (fromMode.equals(target)) {
             throw new BusinessException(409, "AGENT_ALREADY_IN_TARGET_MODE");
@@ -151,6 +170,7 @@ public class AgentBootstrapService {
         String operation = "SWITCH_MODE";
         String token = newToken();
         String id = UUID.randomUUID().toString();
+        reserveManagedTarget(agentId, id, managed);
         Long generation = identity.generation();
         String secretEncrypted = null;
 
@@ -175,6 +195,7 @@ public class AgentBootstrapService {
         insertSession(new Session(id, hash(token), agentId, target, operation, fromMode,
                 generation, serverUrl, agent.getHostname(), "WAITING", actorId, secretEncrypted,
                 Instant.now().plus(SESSION_TTL), null, Instant.now(), null, null));
+        setReconnectProof(id, token);
         List<String> warnings = new ArrayList<>(warnings(serverUrl, target));
         if ("legacy".equals(target)) {
             warnings.add("BOUND_IDENTITY_REMOVED: the old bound key and generation are invalid immediately");
@@ -188,21 +209,26 @@ public class AgentBootstrapService {
     public boolean isBoundAgent(String agentId) {
         if (agentId == null || agentId.isBlank()) return false;
         var generation = identities.activeGeneration(agentId);
-        return generation.isPresent() && hasBoundKey(agentId, generation.getAsLong());
+        return generation.isPresent() && hasBoundIdentity(agentId);
     }
 
     @Transactional
     public Created createReinstall(String agentId, long actorId, String actorName) {
+        var identity = identities.lock(agentId);
         Agent agent = requireAgent(agentId);
         requireRegistered(agent);
         requireNoWaitingLifecycleSession(agentId);
-        var identity = identities.lock(agentId);
+        if (hasManagedSshInstall(agentId)) throw new BusinessException(409, "MANAGED_REINSTALL_CONFIRMATION_REQUIRED");
         if (!identity.active() || identity.generation() <= 0) {
             throw new BusinessException(409, "AGENT_IDENTITY_NOT_ACTIVE");
         }
-        boolean bound = hasBoundKey(agentId, identity.generation());
+        boolean bound = hasBoundIdentity(agentId);
+        if (bound && !hasBoundKey(agentId, identity.generation())) {
+            throw new BusinessException(409, "AGENT_IDENTITY_CHANGED");
+        }
         String mode = bound ? "bound" : "legacy";
         String serverUrl = serverUrls.requireForInstall();
+        requireBoundTransport(serverUrl, bound);
         String token = newToken();
         String id = UUID.randomUUID().toString();
         String secretEncrypted = null;
@@ -210,6 +236,7 @@ public class AgentBootstrapService {
         insertSession(new Session(id, hash(token), agentId, mode, "REINSTALL", mode,
                 identity.generation(), serverUrl, agent.getHostname(), "WAITING", actorId,
                 secretEncrypted, Instant.now().plus(SESSION_TTL), null, Instant.now(), null, null));
+        setReconnectProof(id, token);
         audit(actorId, actorName, "AGENT_REINSTALL_PREPARED", id,
                 mode + " generation=" + identity.generation() + " agent=" + agentId);
         return created(id, token, agentId, mode, "REINSTALL", mode, identity.generation(),
@@ -217,48 +244,114 @@ public class AgentBootstrapService {
     }
 
     @Transactional
-    public Created createConnectionMigration(String agentId, String targetUrl, boolean confirm,
-            long actorId, String actorName) {
-        if (!confirm) throw new BusinessException(400, "EXPLICIT_CONFIRMATION_REQUIRED");
-        String target = AgentServerUrlService.trimUrl(targetUrl);
-        AgentServerUrlService.validateOrigin(target);
+    public Created createRecovery(String agentId, long actorId, String actorName) {
+        var identity = requireOfflineRecovery(agentId);
+        Agent agent = requireAgent(agentId);
+        // Old public keys cannot authenticate after rotation. Keep them as a durable
+        // bound-only fence, including after a cancelled or expired recovery command.
+        boolean bound = hasBoundIdentity(agentId);
+        String serverUrl = serverUrls.requireForInstall();
+        requireBoundTransport(serverUrl, bound);
+        String mode = bound ? "bound" : "legacy";
+        String token = newToken();
+        String id = UUID.randomUUID().toString();
+        reserveManagedTarget(agentId, id, null);
+        long generation = rotateForRecovery(identity);
+        Instant now = Instant.now();
+        insertSession(new Session(id, hash(token), agentId, mode, "REBIND", mode, generation,
+                serverUrl, agent.getHostname(), "WAITING", actorId, null, now.plus(SESSION_TTL), null, now, null, null));
+        setReconnectProof(id, token);
+        audit(actorId, actorName, "AGENT_IDENTITY_RECOVERY", id, mode + " generation=" + generation + " agent=" + agentId);
+        return created(id, token, agentId, mode, "REBIND", mode, generation, serverUrl, agent.getHostname(), warnings(serverUrl, mode));
+    }
+
+    @Transactional
+    public AgentIdentityEnrollmentService.RecoveryResult createRecoveryEnrollment(String agentId, long actorId,
+            String actorName) {
+        var identity = requireOfflineRecovery(agentId);
+        if (!hasBoundIdentity(agentId)) throw new BusinessException(409, "BOUND_RECOVERY_REQUIRED");
+        String id = UUID.randomUUID().toString();
+        reserveManagedTarget(agentId, id, null);
+        long generation = rotateForRecovery(identity);
+        Instant now = Instant.now();
+        Instant expires = now.plus(SESSION_TTL);
+        String enrollment = enrollmentTokens.issue(agentId, generation, actorId, expires);
+        var agent = requireAgent(agentId);
+        insertSession(new Session(id, hash(newToken()), agentId, "bound", "REBIND_ENROLLMENT", null,
+                generation, serverUrls.requireForInstall(), agent.getHostname(), "WAITING", actorId, null,
+                expires, null, now, null, null));
+        audit(actorId, actorName, "AGENT_IDENTITY_RECOVERY", id, "enrollment generation=" + generation + " agent=" + agentId);
+        return new AgentIdentityEnrollmentService.RecoveryResult(agentId, generation, enrollment, expires);
+    }
+
+    private HostIdentityService.Identity requireOfflineRecovery(String agentId) {
+        var identity = identities.lock(agentId);
         Agent agent = requireAgent(agentId);
         requireRegistered(agent);
         requireNoWaitingLifecycleSession(agentId);
+        if (!identity.active() || identity.generation() <= 0) {
+            throw new BusinessException(409, "AGENT_IDENTITY_NOT_ACTIVE");
+        }
+        if (connections != null && connections.isConnected(agentId)) {
+            throw new BusinessException(409, "Agent must be offline before identity recovery");
+        }
+        requireOffline(agent);
+        return identity;
+    }
+
+    private long rotateForRecovery(HostIdentityService.Identity identity) {
+        long generation = identities.rotate(identity).generation();
+        // Keep old generation keys as a durable fence against legacy authentication.
+        jdbc.update("DELETE FROM agent_key_challenge WHERE agent_id=?", identity.agentId());
+        jdbc.update("DELETE FROM agent_enrollment_token WHERE agent_id=?", identity.agentId());
+        return generation;
+    }
+
+    @Transactional
+    public Created createConnectionMigration(String agentId, String targetUrl, boolean confirm,
+            long actorId, String actorName) {
+        return connectionMigration(agentId, targetUrl, confirm, actorId, actorName, null);
+    }
+
+    @Transactional
+    public Created createManagedConnectionMigration(String agentId, String targetUrl, boolean confirm,
+            long actorId, String actorName, ManagedTarget managed) {
+        return connectionMigration(agentId, targetUrl, confirm, actorId, actorName, managed);
+    }
+
+    private Created connectionMigration(String agentId, String targetUrl, boolean confirm,
+            long actorId, String actorName, ManagedTarget managed) {
+        if (!confirm) throw new BusinessException(400, "EXPLICIT_CONFIRMATION_REQUIRED");
+        String target = AgentServerUrlService.trimUrl(targetUrl);
+        AgentServerUrlService.validateOrigin(target);
         var identity = identities.lock(agentId);
+        Agent agent = requireAgent(agentId);
+        requireRegistered(agent);
+        requireNoWaitingLifecycleSession(agentId);
         if (!identity.active() || identity.generation() <= 0) {
             throw new BusinessException(409, "AGENT_IDENTITY_NOT_ACTIVE");
         }
         String commandBase = serverUrls.requireForInstall();
-        boolean bound = hasBoundKey(agentId, identity.generation());
-        requireBoundTransport(bound ? target : commandBase, bound);
+        boolean bound = hasBoundIdentity(agentId);
+        if (bound && !hasBoundKey(agentId, identity.generation())) {
+            throw new BusinessException(409, "AGENT_IDENTITY_CHANGED");
+        }
+        requireBoundTransport(target, bound);
         String token = newToken();
         String id = UUID.randomUUID().toString();
+        reserveManagedTarget(agentId, id, managed);
         String mode = bound ? "bound" : "legacy";
-        String operation = bound ? "REBIND" : "MIGRATE_URL";
+        String operation = "MIGRATE_URL";
         Long generation = identity.generation();
-        String secretEncrypted = null;
-
-        if (bound) {
-            // Managed SSH execution can perform this online; the command stops the Agent
-            // and the old key/generation become invalid immediately.
-            generation = identities.rotate(identity).generation();
-            deleteBoundMaterial(agentId);
-            String enrollment = enrollmentTokens.issue(agentId, generation, actorId, Instant.now().plus(ENROLLMENT_TTL));
-            secretEncrypted = crypto.encrypt(enrollment);
-        }
         insertSession(new Session(id, hash(token), agentId, mode, operation,
-                bound ? "bound" : "legacy", generation, target, agent.getHostname(), "WAITING",
-                actorId, secretEncrypted, Instant.now().plus(SESSION_TTL), null, Instant.now(), null, null));
+                mode, generation, target, agent.getHostname(), "WAITING",
+                actorId, crypto.encrypt(newToken()), Instant.now().plus(SESSION_TTL), null, Instant.now(), null, null));
+        setReconnectProof(id, token);
         audit(actorId, actorName, "AGENT_CONNECTION_MIGRATION_PREPARED", id,
                 mode + "/" + operation + " generation=" + generation
                         + " from=" + commandBase + " to=" + target + " agent=" + agentId);
-        List<String> warnings = new ArrayList<>(warnings(target, mode));
-        if (bound) {
-            warnings.add("BOUND_IDENTITY_REBIND: the old key and server pin are invalid immediately");
-        }
-        return new Created(id, token, agentId, mode, operation, bound ? "bound" : "legacy",
-                generation, target, agent.getHostname(), command(commandBase, token), warnings);
+        return new Created(id, token, agentId, mode, operation, mode,
+                generation, target, agent.getHostname(), command(commandBase, token), warnings(target, mode));
     }
 
     // ---------- session reads/cancel ----------
@@ -278,8 +371,52 @@ public class AgentBootstrapService {
         return view(session);
     }
 
+    /** A random value specific to this pending move; no bootstrap credential is sent to the destination. */
+    @Transactional(readOnly = true)
+    public String migrationProof(String sessionId) {
+        Session session = findById(sessionId);
+        if (session == null || !"MIGRATE_URL".equals(session.operation()) || !"WAITING".equals(session.status())
+                || !session.expiresAt().isAfter(Instant.now()) || session.secretEncrypted() == null) {
+            throw new BusinessException(404, "MIGRATION_PROOF_NOT_FOUND");
+        }
+        String proof = crypto.decrypt(session.secretEncrypted());
+        if (!proof.matches("[A-Za-z0-9_-]{43}")) throw new BusinessException(404, "MIGRATION_PROOF_NOT_FOUND");
+        return proof;
+    }
+
+    @Transactional(readOnly = true)
+    public String migrationStatusForInstaller(String token) {
+        if (token == null || !token.matches("[A-Za-z0-9_-]{43}")) throw new BusinessException(404, "MIGRATION_NOT_FOUND");
+        var matches = jdbc.query("SELECT * FROM agent_bootstrap_session WHERE token_hash=? AND operation='MIGRATE_URL'",
+                (rs, row) -> row(rs), hash(token));
+        if (matches.size() != 1 || !matches.get(0).expiresAt().isAfter(Instant.now())) {
+            throw new BusinessException(404, "MIGRATION_NOT_FOUND");
+        }
+        return matches.get(0).status();
+    }
+
+    @Transactional
+    public String failMigrationFromInstaller(String token) {
+        if (token == null || !token.matches("[A-Za-z0-9_-]{43}")) throw new BusinessException(404, "MIGRATION_NOT_FOUND");
+        var candidates = jdbc.queryForList("SELECT agent_id FROM agent_bootstrap_session WHERE token_hash=? "
+                + "AND operation='MIGRATE_URL'", String.class, hash(token));
+        if (candidates.size() != 1) throw new BusinessException(404, "MIGRATION_NOT_FOUND");
+        identities.lock(candidates.get(0));
+        Session session = findByTokenForUpdate(token);
+        if (session == null || !session.expiresAt().isAfter(Instant.now())) {
+            throw new BusinessException(404, "MIGRATION_NOT_FOUND");
+        }
+        jdbc.update("UPDATE agent_bootstrap_session SET status='FAILED',error='AGENT_MIGRATION_FAILED',secret_encrypted=NULL "
+                        + "WHERE token_hash=? AND operation='MIGRATE_URL' AND status='WAITING'",
+                hash(token));
+        return "WAITING".equals(session.status()) ? "FAILED" : session.status();
+    }
+
     @Transactional
     public void cancel(String id, long actorId, String actorName) {
+        Session candidate = findById(id);
+        if (candidate == null) throw new BusinessException(404, "BOOTSTRAP_SESSION_NOT_FOUND");
+        identities.lock(candidate.agentId());
         Session session = findByIdForUpdate(id);
         if (session == null) throw new BusinessException(404, "BOOTSTRAP_SESSION_NOT_FOUND");
         if (!"WAITING".equals(session.status())) {
@@ -287,10 +424,17 @@ public class AgentBootstrapService {
         }
         Instant now = Instant.now();
         boolean expired = !session.expiresAt().isAfter(now);
-        jdbc.update("UPDATE agent_bootstrap_session SET status=?, error=? WHERE id=? AND status='WAITING'",
+        jdbc.update("UPDATE agent_bootstrap_session SET status=?,error=?,secret_encrypted=NULL WHERE id=? AND status='WAITING'",
                 expired ? "EXPIRED" : "CANCELLED",
                 expired ? "expired before cancellation" : null, id);
-        if ("bound".equals(session.mode()) && !hasBoundKey(session.agentId(), generationOrZero(session))) {
+        if (Set.of("INSTALL", "SWITCH_MODE", "REBIND", "REBIND_ENROLLMENT").contains(session.operation())
+                && "bound".equals(session.mode())) {
+            jdbc.update("DELETE FROM agent_enrollment_token WHERE agent_id=? AND generation=? AND consumed_at IS NULL",
+                    session.agentId(), session.generation());
+        }
+        if (Set.of("REBIND", "REBIND_ENROLLMENT").contains(session.operation())) releaseManagedTarget(id);
+        if ("INSTALL".equals(session.operation()) && "bound".equals(session.mode())
+                && !hasBoundKey(session.agentId(), generationOrZero(session))) {
             removePendingAgent(session.agentId());
         }
         audit(actorId, actorName, "AGENT_BOOTSTRAP_CANCELLED", id,
@@ -301,40 +445,73 @@ public class AgentBootstrapService {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void consumeForLegacyRegistration(String token, String agentId) {
+        String failure = consumeLegacyToken(token, agentId);
+        if (failure != null) throw new BusinessException(401, failure);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void tryConsumeForLegacyRegistration(String token, String agentId) {
+        // A stale companion file is expected after a lost registration response. An
+        // exception crossing the transaction proxy would roll back the bearer renewal.
+        consumeLegacyToken(token, agentId);
+    }
+
+    private String consumeLegacyToken(String token, String agentId) {
         if (token == null || !token.matches("[A-Za-z0-9_-]{43}")) {
-            throw new BusinessException(401, "BOOTSTRAP_TOKEN_INVALID");
+            return "BOOTSTRAP_TOKEN_INVALID";
         }
+        var identity = identities.lock(agentId);
         Session session = findByTokenForUpdate(token);
         if (session == null || !"WAITING".equals(session.status()) || !session.expiresAt().isAfter(Instant.now())) {
-            throw new BusinessException(401, "BOOTSTRAP_TOKEN_INVALID_OR_EXPIRED");
+            return "BOOTSTRAP_TOKEN_INVALID_OR_EXPIRED";
         }
         if (!"legacy".equals(session.mode()) || !session.agentId().equals(agentId)) {
-            throw new BusinessException(401, "BOOTSTRAP_TOKEN_AGENT_MISMATCH");
+            return "BOOTSTRAP_TOKEN_AGENT_MISMATCH";
         }
-        if (!Set.of("INSTALL", "REINSTALL", "SWITCH_MODE", "MIGRATE_URL").contains(session.operation())) {
-            throw new BusinessException(401, "BOOTSTRAP_TOKEN_OPERATION_MISMATCH");
+        if (!Set.of("INSTALL", "REINSTALL", "SWITCH_MODE", "REBIND", "MIGRATE_URL").contains(session.operation())) {
+            return "BOOTSTRAP_TOKEN_OPERATION_MISMATCH";
         }
-        int consumed = jdbc.update("UPDATE agent_bootstrap_session SET status='CONSUMED', consumed_at=CURRENT_TIMESTAMP(6) "
-                + "WHERE id=? AND status='WAITING' AND expires_at > CURRENT_TIMESTAMP(6)", session.id());
-        if (consumed != 1) throw new BusinessException(401, "BOOTSTRAP_TOKEN_ALREADY_CONSUMED");
+        if (!"INSTALL".equals(session.operation())
+                && (!identity.active() || identity.generation() != generationOrZero(session))) {
+            return "AGENT_IDENTITY_CHANGED";
+        }
+        Timestamp now = Timestamp.from(Instant.now());
+        int consumed = jdbc.update("UPDATE agent_bootstrap_session SET status=?,consumed_at=?,"
+                + "secret_encrypted=CASE WHEN operation='INSTALL' THEN NULL ELSE secret_encrypted END "
+                + "WHERE id=? AND status='WAITING' AND consumed_at IS NULL AND expires_at > ?",
+                "INSTALL".equals(session.operation()) ? "CONSUMED" : "WAITING", now, session.id(), now);
+        return consumed == 1 ? null : "BOOTSTRAP_TOKEN_ALREADY_CONSUMED";
     }
 
     @Transactional
     public BootstrapConfig bootstrapConfig(String token, String arch) {
-        Session session = requireWaitingSession(token);
+        if (token == null || !token.matches("[A-Za-z0-9_-]{43}")) {
+            throw new BusinessException(401, "BOOTSTRAP_TOKEN_INVALID");
+        }
+        var candidates = jdbc.query("SELECT agent_id FROM agent_bootstrap_session WHERE token_hash=?",
+                (rs, row) -> rs.getString(1), hash(token));
+        if (candidates.isEmpty()) throw new BusinessException(401, "BOOTSTRAP_TOKEN_INVALID_OR_EXPIRED");
+        var identity = identities.lock(candidates.get(0));
+        Session session = requireWaitingSessionLocked(token);
+        requireInstallerNotAcknowledged(session.id());
         String normalizedArch = arch == null || arch.isBlank() ? null : arch.trim().toLowerCase(Locale.ROOT);
         if (normalizedArch != null && !Set.of("amd64", "arm64").contains(normalizedArch)) {
             throw new BusinessException(400, "UNSUPPORTED_ARCHITECTURE");
         }
         String enrollmentToken = null;
         String currentServerUrl = serverUrls.requireForInstall();
+        if (!"INSTALL".equals(session.operation())
+                && (!identity.active() || identity.generation() != generationOrZero(session))) {
+            throw new BusinessException(409, "AGENT_IDENTITY_CHANGED");
+        }
         if ("bound".equals(session.mode())) {
-            var identity = identities.lock(session.agentId());
             long generation = generationOrZero(session);
             if (!identity.active() || identity.generation() != generation || generation <= 0) {
                 throw new BusinessException(409, "AGENT_IDENTITY_CHANGED");
             }
             if (!hasBoundKey(session.agentId(), generation)) {
+                if (Set.of("MIGRATE_URL", "REINSTALL").contains(session.operation()))
+                    throw new BusinessException(409, "AGENT_IDENTITY_CHANGED");
                 // Re-issue on every config fetch: the enrollment token itself is short-lived,
                 // while the bootstrap session keeps its 30-minute install window.
                 enrollmentToken = enrollmentTokens.issue(session.agentId(), generation,
@@ -348,11 +525,40 @@ public class AgentBootstrapService {
         return new BootstrapConfig(session.id(), session.agentId(), session.mode(), session.operation(),
                 session.fromMode(), session.generation(), session.serverUrl(), currentServerUrl,
                 session.hostname(), session.expiresAt(), allowInsecure, enrollmentToken,
-                artifactSha, warnings(session.serverUrl(), session.mode()));
+                artifactSha, "MIGRATE_URL".equals(session.operation()) ? migrationProof(session.id()) : null,
+                warnings(session.serverUrl(), session.mode()));
     }
 
     @Transactional
     public Session requireWaitingSession(String token) {
+        Session session = lockWaitingSession(token);
+        requireInstallerNotAcknowledged(session.id());
+        return session;
+    }
+
+    private void requireInstallerNotAcknowledged(String id) {
+        var acknowledged = jdbc.queryForList("SELECT id FROM agent_bootstrap_session "
+                + "WHERE id=? AND installer_verified_at IS NOT NULL FOR UPDATE", id);
+        if (!acknowledged.isEmpty()) throw new BusinessException(409, "INSTALLER_ALREADY_APPLIED");
+    }
+
+    private Session lockWaitingSession(String token) {
+        if (token == null || !token.matches("[A-Za-z0-9_-]{43}")) {
+            throw new BusinessException(401, "BOOTSTRAP_TOKEN_INVALID");
+        }
+        var candidates = jdbc.query("SELECT agent_id FROM agent_bootstrap_session WHERE token_hash=?",
+                (rs, row) -> rs.getString(1), hash(token));
+        if (candidates.isEmpty()) throw new BusinessException(401, "BOOTSTRAP_TOKEN_INVALID_OR_EXPIRED");
+        var identity = identities.lock(candidates.get(0));
+        Session session = requireWaitingSessionLocked(token);
+        if (!"INSTALL".equals(session.operation())
+                && (!identity.active() || identity.generation() != generationOrZero(session))) {
+            throw new BusinessException(409, "AGENT_IDENTITY_CHANGED");
+        }
+        return session;
+    }
+
+    private Session requireWaitingSessionLocked(String token) {
         if (token == null || !token.matches("[A-Za-z0-9_-]{43}")) {
             throw new BusinessException(401, "BOOTSTRAP_TOKEN_INVALID");
         }
@@ -363,13 +569,87 @@ public class AgentBootstrapService {
         return session;
     }
 
-    /** Called by install.sh after a reinstall starts; no credential is issued here. */
+    /** Local service verification is one gate; only authenticated proof can satisfy the other. */
     @Transactional
-    public void completeReinstallFromInstaller(String token) {
-        Session session = requireWaitingSession(token);
-        if (!"REINSTALL".equals(session.operation()) || !"bound".equals(session.mode())) return;
-        jdbc.update("UPDATE agent_bootstrap_session SET status='COMPLETED', completed_at=CURRENT_TIMESTAMP(6), "
-                + "secret_encrypted=NULL WHERE id=? AND status='WAITING'", session.id());
+    public void recordInstallerVerification(String token, InstallerHashes hashes) {
+        Session session = lockWaitingSession(token);
+        if ("INSTALL".equals(session.operation())) return;
+        Integer managed = jdbc.queryForObject("SELECT COUNT(*) FROM host_credential WHERE lifecycle_session_id=?",
+                Integer.class, session.id());
+        boolean hasManagedTarget = managed != null && managed > 0;
+        if (hasManagedTarget && (hashes == null || !hashes.valid())) {
+            throw new BusinessException(409, "MANAGED_INSTALL_HASHES_UNAVAILABLE");
+        }
+        if (hasManagedTarget && lockedHashTarget(session, hashes) == null) {
+            throw new BusinessException(409, "MANAGED_INSTALL_FENCED");
+        }
+        jdbc.update("UPDATE agent_bootstrap_session SET installer_verified_at=CURRENT_TIMESTAMP(6),secret_encrypted=? "
+                        + "WHERE id=? AND reconnect_proof_sha256 IS NOT NULL AND installer_verified_at IS NULL",
+                hasManagedTarget ? crypto.encrypt(hashes.binary() + ":" + hashes.config() + ":" + hashes.unit()) : null,
+                session.id());
+        reconcileBootstrap(session.agentId(), generationOrZero(session), session.mode());
+    }
+
+    private String lockedHashTarget(Session session, InstallerHashes hashes) {
+        var credentials = jdbc.queryForList("SELECT id,target_revision FROM host_credential WHERE lifecycle_session_id=? "
+                + "AND active_attempt_id IS NULL AND archived_at IS NULL FOR UPDATE", session.id());
+        if (credentials.size() != 1 || hashes == null || !hashes.valid()) return null;
+        var credential = credentials.get(0);
+        var installs = jdbc.queryForList("SELECT id FROM host_managed_install WHERE agent_id=? AND credential_id=? "
+                + "AND target_revision=? AND lifecycle='INSTALLED' AND unit_sha256=? FOR UPDATE", String.class, session.agentId(),
+                credential.get("id"), credential.get("target_revision"), hashes.unit());
+        return installs.size() == 1 ? installs.get(0) : null;
+    }
+
+    public record InstallerHashes(String binary, String config, String unit) {
+        boolean valid() { return digest(binary) && digest(config) && digest(unit); }
+        private static boolean digest(String value) { return value != null && value.matches("[a-f0-9]{64}"); }
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void acceptAuthenticatedReconnect(String agentId, long generation, String mode, String proof) {
+        if (proof != null && proof.matches("[a-f0-9]{64}")) {
+            jdbc.update("UPDATE agent_bootstrap_session SET reconnect_verified_at=COALESCE(reconnect_verified_at,"
+                    + "CURRENT_TIMESTAMP(6)) WHERE agent_id=? AND generation=? AND mode=? "
+                    + "AND reconnect_proof_sha256=? AND status='WAITING' AND expires_at>CURRENT_TIMESTAMP(6)",
+                    agentId, generation, mode, hash(proof));
+        }
+        reconcileBootstrap(agentId, generation, mode);
+    }
+
+    private void reconcileBootstrap(String agentId, long generation, String mode) {
+        var ready = jdbc.query("SELECT * FROM agent_bootstrap_session WHERE agent_id=? AND generation=? AND mode=? "
+                + "AND status='WAITING' AND expires_at>CURRENT_TIMESTAMP(6) "
+                + "AND ((mode='bound' AND operation IN ('INSTALL','REBIND_ENROLLMENT')) "
+                + "OR (installer_verified_at IS NOT NULL AND reconnect_verified_at IS NOT NULL)) FOR UPDATE",
+                (rs, row) -> row(rs), agentId, generation, mode);
+        for (Session session : ready) {
+            if (Set.of("REBIND", "SWITCH_MODE", "MIGRATE_URL", "REINSTALL").contains(session.operation())
+                    && session.secretEncrypted() != null) {
+                String[] hashes = crypto.decrypt(session.secretEncrypted()).split(":", -1);
+                if (hashes.length != 3) continue;
+                String install = lockedHashTarget(session, new InstallerHashes(hashes[0], hashes[1], hashes[2]));
+                if (install == null) continue;
+                jdbc.update("UPDATE host_managed_install SET binary_sha256=?,config_sha256=?,revision=revision+1,"
+                        + "updated_at=CURRENT_TIMESTAMP(6) WHERE id=?", hashes[0], hashes[1], install);
+            }
+            jdbc.update("UPDATE agent_bootstrap_session SET status='COMPLETED',completed_at=CURRENT_TIMESTAMP(6),"
+                    + "secret_encrypted=NULL WHERE id=? AND status='WAITING'", session.id());
+            releaseManagedTarget(session.id());
+        }
+    }
+
+    private void setReconnectProof(String id, String token) {
+        jdbc.update("UPDATE agent_bootstrap_session SET reconnect_proof_sha256=? WHERE id=?", hash(hash(token)), id);
+    }
+
+    /** A platform-wide secret must not replace the per-host recovery credential after rotation. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void rejectSharedSecretAfterRotation(String agentId, long generation) {
+        if (generation <= 1) return;
+        var rotations = jdbc.queryForList("SELECT id FROM agent_bootstrap_session WHERE agent_id=? AND generation=? "
+                + "AND mode='legacy' AND operation IN ('REBIND','SWITCH_MODE') FOR UPDATE", agentId, generation);
+        if (!rotations.isEmpty()) throw new BusinessException(403, "AGENT_RECOVERY_CREDENTIAL_REQUIRED");
     }
 
     // ---------- automatic SSH bound install ----------
@@ -377,13 +657,15 @@ public class AgentBootstrapService {
     /** Returns the material required to write a bound Agent config over SSH, or null for legacy. */
     @Transactional
     public AttemptContext.BoundBootstrap boundDeployMaterial(String sessionId) {
+        Session candidate = findById(sessionId);
+        if (candidate == null || !"bound".equals(candidate.mode())) return null;
+        var identity = identities.lock(candidate.agentId());
         Session session = findByIdForUpdate(sessionId);
         if (session == null || !"bound".equals(session.mode())) return null;
         if (!"WAITING".equals(session.status()) || !session.expiresAt().isAfter(Instant.now())) {
             throw new IllegalStateException("BOOTSTRAP_SESSION_EXPIRED");
         }
         long generation = generationOrZero(session);
-        var identity = identities.lock(session.agentId());
         if (!identity.active() || identity.generation() != generation || generation <= 0) {
             throw new IllegalStateException("AGENT_IDENTITY_CHANGED");
         }
@@ -397,6 +679,24 @@ public class AgentBootstrapService {
         boolean allowInsecure = AgentServerUrlService.isPlainHttp(session.serverUrl()) && allowInsecureHttp;
         return new AttemptContext.BoundBootstrap(session.id(), session.agentId(), generation,
                 enrollmentToken, session.serverUrl(), allowInsecure);
+    }
+
+    /** One-time legacy bootstrap material for managed SSH installs; never persisted in clear. */
+    @Transactional
+    public AttemptContext.LegacyBootstrap legacyDeployMaterial(String sessionId) {
+        Session candidate = findById(sessionId);
+        if (candidate == null || !"legacy".equals(candidate.mode())) return null;
+        identities.lock(candidate.agentId());
+        Session session = findByIdForUpdate(sessionId);
+        if (session == null || !"legacy".equals(session.mode())) return null;
+        if (!"WAITING".equals(session.status()) || !session.expiresAt().isAfter(Instant.now())) {
+            throw new IllegalStateException("BOOTSTRAP_SESSION_EXPIRED");
+        }
+        if (session.secretEncrypted() == null || session.secretEncrypted().isBlank()) {
+            throw new IllegalStateException("LEGACY_BOOTSTRAP_TOKEN_MISSING");
+        }
+        return new AttemptContext.LegacyBootstrap(session.id(), session.agentId(),
+                crypto.decrypt(session.secretEncrypted()), session.serverUrl());
     }
 
     /** Non-secret bound marker for managed reinstall/uninstall attempts that never rebuild config. */
@@ -416,6 +716,10 @@ public class AgentBootstrapService {
         String existingId = credential.getBootstrapSessionId();
         if (existingId == null || existingId.isBlank()) return null;
         Session existing = findById(existingId);
+        if (existing != null) {
+            identities.lock(existing.agentId());
+            existing = findByIdForUpdate(existingId);
+        }
         if (existing != null && "WAITING".equals(existing.status()) && existing.expiresAt().isAfter(Instant.now())) {
             return existing.id();
         }
@@ -430,7 +734,9 @@ public class AgentBootstrapService {
                 removePendingAgent(existing.agentId());
             }
         }
-        Created created = createInstallSession("bound", credential.getHostName(), "INSTALL", actorId, actorName);
+        String mode = existing != null && ("legacy".equals(existing.mode()) || "bound".equals(existing.mode()))
+                ? existing.mode() : "bound";
+        Created created = createInstallSession(mode, credential.getHostName(), "INSTALL", actorId, actorName);
         credential.setBootstrapSessionId(created.id());
         credentials.save(credential);
         return created.id();
@@ -443,8 +749,7 @@ public class AgentBootstrapService {
     /** Managed SSH installs keep the existing confirmation-based reinstall path. */
     public boolean hasManagedSshInstall(String agentId) {
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM host_managed_install i "
-                        + "JOIN host_credential c ON c.id=i.credential_id "
-                        + "WHERE i.agent_id=? AND i.lifecycle='INSTALLED' AND c.archived_at IS NULL",
+                        + "WHERE i.agent_id=? AND i.lifecycle IN ('PREPARED','INSTALLED','OPERATING','UNKNOWN')",
                 Integer.class, agentId);
         return count != null && count > 0;
     }
@@ -455,17 +760,25 @@ public class AgentBootstrapService {
     @Transactional
     public void expireStale() {
         Instant now = Instant.now();
-        var stale = jdbc.query("SELECT id, agent_id, mode, generation FROM agent_bootstrap_session "
-                        + "WHERE status='WAITING' AND expires_at <= ? LIMIT 100",
+        var stale = jdbc.query("SELECT id,agent_id,mode,generation,operation FROM agent_bootstrap_session "
+                        + "WHERE expires_at<=? AND (status='WAITING' OR id IN "
+                        + "(SELECT lifecycle_session_id FROM host_credential WHERE lifecycle_session_id IS NOT NULL)) "
+                        + "ORDER BY agent_id,id LIMIT 100",
                 (rs, row) -> new StaleSession(rs.getString(1), rs.getString(2), rs.getString(3),
-                        (Long) rs.getObject(4)), Timestamp.from(now));
+                        (Long) rs.getObject(4), rs.getString(5)), Timestamp.from(now));
         for (StaleSession session : stale) {
-            int updated = jdbc.update("UPDATE agent_bootstrap_session SET status='EXPIRED', error='expired' "
+            identities.lock(session.agentId());
+            int updated = jdbc.update("UPDATE agent_bootstrap_session SET status='EXPIRED', error='expired',secret_encrypted=NULL "
                     + "WHERE id=? AND status='WAITING'", session.id());
-            if (updated == 1 && "bound".equals(session.mode())
+            if (updated == 1 && "bound".equals(session.mode())) {
+                jdbc.update("DELETE FROM agent_enrollment_token WHERE agent_id=? AND generation=? AND consumed_at IS NULL",
+                        session.agentId(), session.generation());
+            }
+            if (updated == 1 && "INSTALL".equals(session.operation()) && "bound".equals(session.mode())
                     && !hasBoundKey(session.agentId(), generationOrZero(session.generation()))) {
                 removePendingAgent(session.agentId());
             }
+            releaseManagedTarget(session.id());
         }
     }
 
@@ -482,7 +795,7 @@ public class AgentBootstrapService {
     }
 
     private String command(String baseUrl, String token) {
-        return "curl -fsSL -H '" + TOKEN_HEADER + ": " + token + "' " + baseUrl
+        return "curl -q -fsS --connect-timeout 5 --max-time 20 -H '" + TOKEN_HEADER + ": " + token + "' " + baseUrl
                 + "/api/v1/agent/bootstrap/install.sh | sudo bash";
     }
 
@@ -494,11 +807,37 @@ public class AgentBootstrapService {
     }
 
     private static void requireOffline(Agent agent) {
-        if (Integer.valueOf(1).equals(agent.getStatus()) && agent.getLastHeartbeat() != null
-                && agent.getLastHeartbeat().isAfter(java.time.LocalDateTime.now().minusMinutes(2))) {
+        Long age = agent.getLastHeartbeatAgeSeconds();
+        if ((age != null && age < 120) || (age == null && Integer.valueOf(1).equals(agent.getStatus()))) {
             throw new BusinessException(409, "Agent must be offline before this operation");
         }
     }
+
+    public record ManagedTarget(String installId, long revision, long credentialId) { }
+
+    private void reserveManagedTarget(String agentId, String sessionId, ManagedTarget expected) {
+        var installs = jdbc.queryForList("SELECT i.id,i.revision,i.credential_id,i.target_revision,i.lifecycle "
+                + "FROM host_managed_install i WHERE i.agent_id=? "
+                + "AND i.lifecycle IN ('PREPARED','INSTALLED','OPERATING','UNKNOWN')", agentId);
+        if (installs.isEmpty() && expected == null) return;
+        if (installs.size() != 1) throw new BusinessException(409, "PROVEN_MANAGED_INSTALL_REQUIRED");
+        var install = installs.get(0);
+        long credential = ((Number) install.get("credential_id")).longValue();
+        if (!"INSTALLED".equals(install.get("lifecycle")) || (expected != null &&
+                (!expected.installId().equals(install.get("id")) || expected.credentialId() != credential
+                        || expected.revision() != ((Number) install.get("revision")).longValue()))) {
+            throw new BusinessException(409, "CONFIRMATION_TARGET_CHANGED");
+        }
+        int reserved = jdbc.update("UPDATE host_credential SET lifecycle_session_id=? WHERE id=? "
+                + "AND archived_at IS NULL AND target_revision=? AND active_attempt_id IS NULL "
+                + "AND lifecycle_session_id IS NULL", sessionId, credential, install.get("target_revision"));
+        if (reserved != 1) throw new BusinessException(409, "PROVISION_ALREADY_ACTIVE");
+    }
+
+    private void releaseManagedTarget(String id) {
+        jdbc.update("UPDATE host_credential SET lifecycle_session_id=NULL WHERE lifecycle_session_id=?", id);
+    }
+
 
     private void requireBoundTransport(String serverUrl, boolean bound) {
         if (bound && !allowInsecureHttp && AgentServerUrlService.isPlainHttp(serverUrl)) {
@@ -507,10 +846,11 @@ public class AgentBootstrapService {
     }
 
     private void requireNoWaitingLifecycleSession(String agentId) {
-        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM agent_bootstrap_session "
-                + "WHERE agent_id=? AND status='WAITING' AND expires_at > CURRENT_TIMESTAMP(6)",
-                Integer.class, agentId);
-        if (count != null && count > 0) {
+        // Bind the cutoff like expires_at on INSERT, using the same JDBC timezone conversion.
+        var waiting = jdbc.queryForList("SELECT id FROM agent_bootstrap_session "
+                + "WHERE agent_id=? AND status='WAITING' AND expires_at > ? FOR UPDATE",
+                agentId, Timestamp.from(Instant.now()));
+        if (!waiting.isEmpty()) {
             throw new BusinessException(409, "LIFECYCLE_SESSION_ACTIVE: finish or cancel the waiting lifecycle command first");
         }
     }
@@ -544,6 +884,11 @@ public class AgentBootstrapService {
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id=? AND generation=?",
                 Integer.class, agentId, generation);
         return count != null && count > 0;
+    }
+
+    private boolean hasBoundIdentity(String agentId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM agent_bound_key WHERE agent_id=?)", Boolean.class, agentId));
     }
 
     private void deleteBoundMaterial(String agentId) {
@@ -676,7 +1021,8 @@ public class AgentBootstrapService {
     private SessionView view(Session session) {
         String status = session.status();
         if ("WAITING".equals(status) && !session.expiresAt().isAfter(Instant.now())) status = "EXPIRED";
-        return new SessionView(session.id(), session.agentId(), session.mode(), session.operation(),
+        String operation = "REBIND_ENROLLMENT".equals(session.operation()) ? "REBIND" : session.operation();
+        return new SessionView(session.id(), session.agentId(), session.mode(), operation,
                 session.fromMode(), status, session.serverUrl(), session.hostname(), session.expiresAt(),
                 session.createdAt(), session.error(), session.generation());
     }
@@ -707,7 +1053,7 @@ public class AgentBootstrapService {
     public record BootstrapConfig(String sessionId, String agentId, String mode, String operation,
                                   String fromMode, Long generation, String serverUrl, String bootstrapServerUrl,
                                   String hostname, Instant expiresAt, boolean allowInsecureHttp,
-                                  String enrollmentToken, String artifactSha256, List<String> warnings) {
+                                  String enrollmentToken, String artifactSha256, String migrationProof, List<String> warnings) {
         @Override public String toString() {
             return "BootstrapConfig[sessionId=" + sessionId + ", agentId=" + agentId + ", mode=" + mode
                     + ", operation=" + operation + ", generation=" + generation + "]";
@@ -719,5 +1065,5 @@ public class AgentBootstrapService {
                            long initiatedBy, String secretEncrypted, Instant expiresAt, Instant consumedAt,
                            Instant createdAt, Instant completedAt, String error) { }
 
-    private record StaleSession(String id, String agentId, String mode, Long generation) { }
+    private record StaleSession(String id, String agentId, String mode, Long generation, String operation) { }
 }

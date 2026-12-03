@@ -9,7 +9,6 @@ import com.easyshell.server.hostsecurity.entity.HostSecurityStateEvent;
 import com.easyshell.server.hostsecurity.model.HostSecurityDisposition;
 import com.easyshell.server.hostsecurity.model.HostSecurityObservationSource;
 import com.easyshell.server.hostsecurity.model.HostSecurityScriptApplyState;
-import com.easyshell.server.hostsecurity.model.HostSecurityScriptCoverage;
 import com.easyshell.server.hostsecurity.model.HostSecurityScriptExecutionState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScriptKind;
 import com.easyshell.server.hostsecurity.notification.HostSecurityNotificationEvent;
@@ -164,7 +163,7 @@ public class HostSecurityScriptResultService {
         }
         if (attempt.getConfirmationId() != null) {
             DispatchConfirmation confirmation = confirmations.findById(attempt.getConfirmationId()).orElse(null);
-            if (confirmation == null) {
+            if (confirmation == null || !Objects.equals(attempt.getTaskId(), confirmation.getPendingTaskId())) {
                 fail(attempt, "Confirmation evidence is missing");
                 return true;
             }
@@ -178,11 +177,13 @@ public class HostSecurityScriptResultService {
                 fail(attempt, "Confirmation " + confirmation.getStatus());
                 return true;
             }
-            if (!"approved".equals(confirmation.getStatus()) || confirmation.getDispatchedTaskId() == null) {
+            if (!"approved".equals(confirmation.getStatus()) || confirmation.getDispatchedTaskId() == null
+                    || confirmation.getConsumedAt() == null) {
                 return false;
             }
             attempt.setTaskId(confirmation.getDispatchedTaskId());
-            captureJob(attempt);
+            attempt.setExecutionState(HostSecurityScriptExecutionState.DISPATCHED);
+            attempts.save(attempt);
             return true;
         }
         if (attempt.getTaskId() == null) return false;
@@ -193,6 +194,19 @@ public class HostSecurityScriptResultService {
     private void processDispatched(HostSecurityScriptAttempt attempt, HostSecurityFinding finding) {
         Job job = job(attempt);
         if (job == null) return;
+        HostSecurityScriptVersion version = versions.findById(attempt.getScriptVersionId()).orElse(null);
+        String conflict = conflict(attempt, finding, version, job);
+        if (conflict != null) {
+            if (attempt.getExecutionState() != HostSecurityScriptExecutionState.UNKNOWN) {
+                attempt.setExecutionState(HostSecurityScriptExecutionState.FAILED);
+            }
+            attempt.setApplyState(HostSecurityScriptApplyState.CONFLICT);
+            attempt.setResultSummary("CONFLICT: " + conflict);
+            attempt.setReceivedAt(LocalDateTime.now());
+            attempt.setAppliedAt(LocalDateTime.now());
+            attempts.save(attempt);
+            return;
+        }
         attempt.setJobId(job.getId());
         int status = job.getStatus() == null ? 0 : job.getStatus();
         if (status == 0 || status == 1) return;
@@ -236,21 +250,13 @@ public class HostSecurityScriptResultService {
             attempts.save(attempt);
             return;
         }
-        applyParsed(attempt, finding, job, parsed);
+        applyParsed(attempt, finding, version, job, parsed);
         attempts.save(attempt);
     }
 
     private void applyParsed(HostSecurityScriptAttempt attempt, HostSecurityFinding finding,
-                             Job job, ParsedResult parsed) {
+                             HostSecurityScriptVersion version, Job job, ParsedResult parsed) {
         attempt.setResultCode(parsed.code);
-        HostSecurityScriptVersion version = versions.findById(attempt.getScriptVersionId()).orElse(null);
-        String conflict = conflict(attempt, finding, version, job);
-        if (conflict != null) {
-            appendObservation(attempt, finding, parsed.code, "CONFLICT: " + parsed.summary, true);
-            finish(attempt, parsed, HostSecurityScriptApplyState.CONFLICT,
-                    "CONFLICT: " + parsed.summary + " (" + conflict + ")");
-            return;
-        }
         long revision = finding.getVersion() == null ? 0L : finding.getVersion();
         if (revision != attempt.getFindingRevision()) {
             appendObservation(attempt, finding, parsed.code, parsed.summary, true);
@@ -287,12 +293,13 @@ public class HostSecurityScriptResultService {
             return;
         }
         if (parsed.code == 1) {
-            appendObservation(attempt, finding, 1, parsed.summary, false);
             if (!trusted) {
-                finish(attempt, parsed, HostSecurityScriptApplyState.APPLIED,
-                        inconclusive(parsed.summary, "non-zero exit, timeout or truncated output"));
+                String summary = inconclusive(parsed.summary, "non-zero exit, timeout or truncated output");
+                appendObservation(attempt, finding, 1, summary, false);
+                finish(attempt, parsed, HostSecurityScriptApplyState.APPLIED, summary);
                 return;
             }
+            appendObservation(attempt, finding, 1, parsed.summary, false);
             if (version.getKind() != HostSecurityScriptKind.VERIFY) {
                 // Remediation success only means the operation completed; it does not prove
                 // the issue is gone. A later verification script or the user decides.
@@ -300,26 +307,10 @@ public class HostSecurityScriptResultService {
                         "REMEDIATE completed; verification required");
                 return;
             }
-            if (version.getCoverage() == HostSecurityScriptCoverage.SYMPTOM) {
-                if (finding.getDisposition().unresolved()) {
-                    transition(finding, HostSecurityDisposition.NEEDS_REVIEW, attempt,
-                            "Verification covered only a symptom; review required");
-                }
-                finish(attempt, parsed, HostSecurityScriptApplyState.APPLIED,
-                        "Verification covered only a symptom; review required");
-                return;
-            }
-            if (finding.getDisposition().unresolved()) {
-                transition(finding, HostSecurityDisposition.RESOLVED, attempt,
-                        "Verification did not find the issue (script review)");
-                finish(attempt, parsed, HostSecurityScriptApplyState.APPLIED,
-                        "Verification did not find the issue");
-            } else {
-                // A user's RESOLVED/ACCEPTED/FALSE_POSITIVE decision is preserved. A later
-                // verification cannot silently rewrite it back to a different state.
-                finish(attempt, parsed, HostSecurityScriptApplyState.APPLIED,
-                        "Verification did not find the issue; user disposition preserved");
-            }
+            // Coverage is declared by the script author. Execution approval does not attest
+            // that this pinned version is sufficient to support any disposition decision.
+            finish(attempt, parsed, HostSecurityScriptApplyState.APPLIED,
+                    "Verification did not find the issue; review the evidence and disposition manually");
             return;
         }
         appendObservation(attempt, finding, 2, parsed.summary, false);
@@ -427,8 +418,7 @@ public class HostSecurityScriptResultService {
 
     private Job job(HostSecurityScriptAttempt attempt) {
         if (attempt.getJobId() != null) {
-            Job job = jobs.findById(attempt.getJobId()).orElse(null);
-            if (job != null) return job;
+            return jobs.findById(attempt.getJobId()).orElse(null);
         }
         if (attempt.getTaskId() == null) return null;
         List<Job> taskJobs = jobs.findByTaskId(attempt.getTaskId());
@@ -438,7 +428,6 @@ public class HostSecurityScriptResultService {
     private void captureJob(HostSecurityScriptAttempt attempt) {
         Job job = job(attempt);
         if (job == null) return;
-        attempt.setJobId(job.getId());
         // Terminal job status is interpreted by processDispatched, which can see the payload,
         // exit code and truncation evidence. Keeping DISPATCHED lets 3/4/5/6 reach it.
         attempt.setExecutionState(HostSecurityScriptExecutionState.DISPATCHED);
@@ -458,9 +447,11 @@ public class HostSecurityScriptResultService {
                 || !Objects.equals(finding.getGeneration(), attempt.getGeneration())) {
             return "finding target changed";
         }
-        if (!Objects.equals(job.getAgentId(), attempt.getAgentId())
+        if (attempt.getTaskId() == null || !Objects.equals(job.getTaskId(), attempt.getTaskId())
+                || job.getId() == null || (attempt.getJobId() != null && !attempt.getJobId().equals(job.getId()))
+                || !Objects.equals(job.getAgentId(), attempt.getAgentId())
                 || !Objects.equals(job.getTargetGeneration(), attempt.getGeneration())) {
-            return "job target generation mismatch";
+            return "job task or target generation mismatch";
         }
         return null;
     }
@@ -493,8 +484,8 @@ public class HostSecurityScriptResultService {
             JsonNode result = root.get("result");
             JsonNode summary = root.get("summary");
             JsonNode evidence = root.get("evidence");
-            if (version == null || !version.isIntegralNumber() || version.asInt() != 1
-                    || code == null || !code.isIntegralNumber() || !RESULTS.containsKey(code.asInt())
+            if (version == null || !version.isIntegralNumber() || !version.canConvertToInt() || version.asInt() != 1
+                    || code == null || !code.isIntegralNumber() || !code.canConvertToInt() || !RESULTS.containsKey(code.asInt())
                     || result == null || !result.isTextual()
                     || !RESULTS.get(code.asInt()).equals(result.asText())
                     || summary == null || !summary.isTextual()

@@ -1619,21 +1619,29 @@ describe('security scan launch', () => {
     ));
   });
 
-  it('disables legacy targets and explains that security investigations require bound', async () => {
+  it('lets an online legacy Agent be selected for investigation', async () => {
     const legacyHost: Agent = { ...hostOne, id: 'h3', hostname: 'legacy-1', ip: '10.0.0.3', authMode: 'legacy' };
     render(
       <MemoryRouter>
         <ScanLaunchDialog open onClose={() => undefined} hosts={[hostOne, legacyHost]} />
       </MemoryRouter>,
     );
-    expect(screen.getByText('security.invest.launch.boundRequiredHint')).toBeTruthy();
     fireEvent.mouseDown(screen.getByRole('combobox', { name: 'security.invest.launch.targetsLabel' }));
     const legacyName = await screen.findByText('legacy-1', { selector: '.security-host-name' });
     const option = legacyName.closest('.ant-select-item-option');
-    expect(option?.className).toContain('ant-select-item-option-disabled');
+    expect(option).not.toBeNull();
+    expect(option?.className).not.toContain('ant-select-item-option-disabled');
+    fireEvent.click(legacyName);
+    fireEvent.change(screen.getByLabelText('security.invest.launch.objectiveLabel'), {
+      target: { value: 'Review host security settings' },
+    });
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(createSecurityScan).toHaveBeenCalledWith(
+      expect.objectContaining({ targetAgentIds: ['h3'] }), expect.any(String),
+    ));
   });
 
-  it('fills targets from a cluster shortcut and skips legacy members', async () => {
+  it('fills targets from a cluster shortcut regardless of Agent authentication mode', async () => {
     const legacyHost: Agent = { ...hostOne, id: 'h3', hostname: 'legacy-1', ip: '10.0.0.3', authMode: 'legacy' };
     vi.mocked(getClusterDetail).mockResolvedValue(response({
       id: 1, name: 'Cluster A', description: '', createdBy: 1,
@@ -1648,9 +1656,9 @@ describe('security scan launch', () => {
     fireEvent.mouseDown(screen.getByRole('combobox', { name: 'security.invest.launch.clustersLabel' }));
     fireEvent.click(await screen.findByText(/Cluster A/));
     await waitFor(() => expect(screen.getByText(
-      'security.invest.launch.selectedCount {"count":1}',
+      'security.invest.launch.selectedCount {"count":2}',
     )).toBeTruthy());
-    expect(await screen.findByText(/security\.invest\.launch\.clusterSkipped/)).toBeTruthy();
+    expect(screen.queryByText(/security\.invest\.launch\.clusterSkipped/)).toBeNull();
   });
 
   it('reuses one idempotency key, sends once on double click, and freezes targets', async () => {
@@ -1930,6 +1938,20 @@ describe('security scan launch', () => {
     expect(await screen.findByText('[Security VERIFY] finding 25 v1')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /components\.approval\.confirmExecute/ }));
     await waitFor(() => expect(approveExecution).toHaveBeenCalledWith('task-security-1'));
+  });
+
+  it('offers manual approval for a follow-up command created after completion', async () => {
+    vi.mocked(getSecurityScan).mockResolvedValue(response({ ...scanDetail, status: 'COMPLETED',
+      finishedAt: '2026-12-03T08:00:00' }));
+    vi.mocked(getSessionApprovals).mockResolvedValue(response([{
+      id: 'follow-up', name: 'Follow-up approval', riskLevel: 'MEDIUM', approvalStatus: 'pending',
+      sessionId: 'sess-1', canConfirm: true, createdAt: '2026-12-03T08:01:00',
+    }]));
+    mountInvestigation();
+    expect(await screen.findByText('Follow-up approval')).toBeTruthy();
+    expect(approveExecution).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /components\.approval\.confirmExecute/ }));
+    await waitFor(() => expect(approveExecution).toHaveBeenCalledWith('follow-up'));
   });
 
   it('auto-approves matching investigation commands on the detail page like chat', async () => {

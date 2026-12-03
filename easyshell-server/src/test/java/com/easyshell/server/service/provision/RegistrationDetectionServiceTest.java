@@ -24,7 +24,8 @@ class RegistrationDetectionServiceTest {
         jdbc.execute("CREATE TABLE job (id VARCHAR(64) PRIMARY KEY, task_id VARCHAR(64), status INT)");
         jdbc.execute("CREATE TABLE host_registration_detection (install_id VARCHAR(36) PRIMARY KEY, agent_id VARCHAR(64), actor_id BIGINT, task_id VARCHAR(64), parsed_at TIMESTAMP, created_at TIMESTAMP)");
         intelligence = mock(HostIntelligenceService.class);
-        service = new RegistrationDetectionService(jdbc, intelligence, mock(LiteUserAccess.class));
+        service = new RegistrationDetectionService(jdbc, intelligence, mock(LiteUserAccess.class),
+                mock(com.easyshell.server.service.HostLifecycleService.class));
     }
 
     @Test void ignoresJobsThatAreStillRunning() {

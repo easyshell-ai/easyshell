@@ -1,8 +1,10 @@
 package com.easyshell.server.ai.tool.scope;
 
 import com.easyshell.server.ai.resource.*;
+import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.hostsecurity.service.HostSecurityDispatchEvidence;
 import com.easyshell.server.model.dto.*;
 import com.easyshell.server.model.entity.*;
 import com.easyshell.server.model.vo.TaskDetailVO;
@@ -112,6 +114,25 @@ class ScopedOperationToolFactoryTest {
         assertTrue(invoke(tool(selected, "executeScript"), script()).contains("WAITING_CONFIRMATION"));
         verify(tasks).submitForConfirmationSelected(any(), eq(7L), eq("ai_auto"), eq("ip"),
                 eq(DispatchSource.chatSession("session", "ip")), eq(List.of(scope)));
+    }
+
+    @Test void investigationReceiptUsesExecutingRunAndExistingTask() {
+        var evidence = mock(HostSecurityDispatchEvidence.class);
+        factory.setInvestigationEvidence(evidence);
+        var binding = new HostSecurityDispatchEvidence.RunBinding(12L, "run-actual", "session", 7L);
+        when(evidence.boundRun("run-actual", "session", 7L)).thenReturn(binding);
+        var task = new Task(); task.setId("fixture-task");
+        when(tasks.createAndDispatch(any(TaskCreateRequest.class), eq(7L), any(DispatchSource.class), eq(scope)))
+                .thenReturn(task);
+
+        String result = new OrchestrationRun("run-actual").call(() -> ServerToolInvocation.call("fixture-invocation",
+                () -> tool("executeScript").call(script())));
+
+        assertTrue(result.contains("fixture-task"));
+        var ordered = inOrder(evidence, tasks);
+        ordered.verify(evidence).boundRun("run-actual", "session", 7L);
+        ordered.verify(tasks).createAndDispatch(any(TaskCreateRequest.class), eq(7L), any(DispatchSource.class), eq(scope));
+        ordered.verify(evidence).append(binding, "fixture-invocation", "fixture-task", false);
     }
 
     @Test void hostSelectionResultsRequireExactProofSetAndSessionAndMaskOutput() {

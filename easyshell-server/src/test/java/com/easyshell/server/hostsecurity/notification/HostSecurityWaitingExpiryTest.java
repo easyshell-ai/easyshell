@@ -80,6 +80,7 @@ class HostSecurityWaitingExpiryTest {
         scan.setOccurrenceId("occ-1");
         scan.setScheduledTaskId(5L);
         when(scans.findById(11L)).thenReturn(Optional.of(scan));
+        when(scans.lockById(11L)).thenReturn(Optional.of(scan));
         when(scans.findTop50ByStatusOrderByUpdatedAtAsc(HostSecurityScanStatus.WAITING))
                 .thenReturn(List.of(scan));
         when(targets.findByScanId(11L)).thenReturn(List.of());
@@ -177,7 +178,7 @@ class HostSecurityWaitingExpiryTest {
     }
 
     @Test
-    @DisplayName("an answered READY continuation is not expired; its run end completes the scan")
+    @DisplayName("an answered READY continuation is not expired; its run end still needs evidence")
     void answeredContinuationIsNotExpired() {
         continuation("READY", "QUESTION", "q1", LocalDateTime.now().minusMinutes(1));
 
@@ -189,9 +190,9 @@ class HostSecurityWaitingExpiryTest {
         scanService.closeScheduled(11L, HostSecurityScanStatus.COMPLETED,
                 "chat-run:COMPLETED", "chat-event");
 
-        assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.COMPLETED);
+        assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.FAILED);
         assertThat(published).extracting(HostSecurityNotificationEvent::eventType)
-                .containsExactly(HostSecurityNotificationEvent.SCAN_COMPLETED);
+                .containsExactly(HostSecurityNotificationEvent.SCAN_FAILED);
     }
 
     @Test

@@ -41,8 +41,10 @@ public final class FinalSchemaContract {
                 Map.entry("ai_chat_run_attempt",Set.of("run_id","turn_id","session_id","attempt_no","status","assistant_message_id","last_error","started_at","finished_at")),
                 Map.entry("cluster_custom_field",Set.of("id","cluster_id","label","field_type","options_json","required","sort_order","created_at")),
                 Map.entry("cluster_agent_field",Set.of("cluster_id","agent_id","field_id","value_json","updated_at")),
-                Map.entry("agent_bootstrap_session",Set.of("id","token_hash","agent_id","mode","operation","from_mode","generation","server_url","hostname","status","initiated_by","secret_encrypted","expires_at","consumed_at","created_at","completed_at","error")),
-                Map.entry("agent_config_override",Set.of("agent_id","config_json","updated_by","updated_at")),
+                 Map.entry("agent_bootstrap_session",Set.of("id","token_hash","agent_id","mode","operation","from_mode","generation","server_url","hostname","status","initiated_by","secret_encrypted","expires_at","consumed_at","created_at","completed_at","error","reconnect_proof_sha256","installer_verified_at","reconnect_verified_at")),
+                 Map.entry("agent_config_override",Set.of("agent_id","config_json","updated_by","updated_at")),
+                 Map.entry("host_security_dispatch_evidence",Set.of("invocation_id","scan_id","run_id","session_id","actor_user_id","task_id","pending_confirmation")),
+                 Map.entry("host_registration_post_process",Set.of("id","agent_id","installation_proof","state","attempts","last_error","created_at","updated_at")),
                 Map.entry("host_action",Set.of("id","agent_id","generation","action","status","requested_by","reason","created_at","sent_at","completed_at","error")),
                 Map.entry("monitor_probe",Set.of("id","name","kind","enabled","target","config_json","interval_seconds","timeout_seconds","next_run_at","last_run_at","last_status","target_agent_id","target_generation","script_content","result_contract_json","alert_json","alert_state","created_by","created_at","updated_at","version")),
                 Map.entry("monitor_probe_run",Set.of("id","probe_id","status","started_at","finished_at","duration_ms","error_code","message","result_json","created_at")),
@@ -56,9 +58,23 @@ public final class FinalSchemaContract {
         for (String name : new String[]{"runtime_json", "runtime_updated_at"}) {
             if (!columns.getOrDefault("agent", Set.of()).contains(name)) failures.add("MISSING_COLUMN:agent." + name);
         }
-        for (String column : new String[]{"bootstrap_session_id", "host_key_sha256"}) {
+        for (String column : new String[]{"bootstrap_session_id", "host_key_sha256", "lifecycle_session_id"}) {
             if (!columns.getOrDefault("host_credential", Set.of()).contains(column)) {
                 failures.add("MISSING_COLUMN:host_credential." + column);
+            }
+        }
+        for (String column : new String[]{"reconnect_proof_sha256", "reconnect_verified_at", "reconnect_generation"}) {
+            if (!columns.getOrDefault("host_provision_attempt", Set.of()).contains(column)) {
+                failures.add("MISSING_COLUMN:host_provision_attempt." + column);
+            }
+        }
+        if (!columns.getOrDefault("host_managed_install", Set.of()).contains("registration_verified_at")) {
+            failures.add("MISSING_COLUMN:host_managed_install.registration_verified_at");
+        }
+        for (String index : List.of("uk_host_registration_post_process", "idx_host_registration_post_process_state")) {
+            if (actual.contains("host_registration_post_process")
+                    && !JdbcSchemaSupport.indexExists(c, "host_registration_post_process", index)) {
+                failures.add("MISSING_INDEX:host_registration_post_process." + index);
             }
         }
         Map<String,Set<String>> forbidden=Map.of(

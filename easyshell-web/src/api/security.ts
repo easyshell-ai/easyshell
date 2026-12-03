@@ -310,6 +310,7 @@ export interface SecurityScan {
   aiSessionId: string;
   status: SecurityScanStatus;
   coverage: string | null;
+  aiSummary?: string | null;
   requestSnapshot: unknown;
   definitionSnapshot: unknown;
   targets: SecurityScanTarget[];
@@ -457,6 +458,25 @@ export function createSecurityScan(
 
 export function getSecurityScan(id: number): Promise<ApiResponse<SecurityScan>> {
   return request.get(`/v1/security/scans/${id}`);
+}
+
+export interface SecurityInvestigationEdit {
+  id: number;
+  findingId: number | null;
+  actorUserId: number;
+  sessionId: string;
+  toolCallId: string | null;
+  kind: 'SUMMARY' | 'FINDING' | 'SCRIPT';
+  previousVersion: number | null;
+  currentVersion: number | null;
+  reason: string;
+  before: Record<string, string | number | null> | null;
+  after: Record<string, string | number | null>;
+  createdAt: string;
+}
+
+export function getSecurityInvestigationEdits(id: number, beforeId?: number): Promise<ApiResponse<SecurityInvestigationEdit[]>> {
+  return request.get(`/v1/security/scans/${id}/edits`, { params: { beforeId } });
 }
 
 /** Paged scan history; the server sorts newest first and validates the status filter. */

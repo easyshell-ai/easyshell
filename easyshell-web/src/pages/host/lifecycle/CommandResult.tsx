@@ -90,7 +90,7 @@ export default function CommandResult({
           {onRefresh && <Button icon={<ReloadOutlined />} loading={refreshing} onClick={onRefresh}>{t('hostLifecycle.common.refresh')}</Button>}
         </Space>
       </div>
-    </> : <Alert type="warning" showIcon title={t('hostLifecycle.common.commandUnavailable')} />}
+    </> : session.status === 'WAITING' && <Alert type="warning" showIcon title={t('hostLifecycle.common.commandUnavailable')} />}
 
     {session.error && <Alert type="error" showIcon title={session.error} />}
   </Space>;

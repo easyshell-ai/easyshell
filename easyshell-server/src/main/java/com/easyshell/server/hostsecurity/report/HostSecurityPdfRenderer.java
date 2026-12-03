@@ -42,7 +42,7 @@ public class HostSecurityPdfRenderer {
     private static final DateTimeFormatter OUTPUT_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final int MAX_PAGES = 250;
     private static final String FONT_DEFAULT =
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc";
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc";
 
     private final String fontPath;
 
@@ -125,6 +125,9 @@ public class HostSecurityPdfRenderer {
         canvas.blank(8);
 
         canvas.heading("一、执行摘要");
+        if (scan.hasNonNull("aiSummary")) {
+            canvas.label("AI 调查总结", scan.path("aiSummary").asText());
+        }
         long high = summary.path("bySeverity").path("HIGH").asLong();
         long medium = summary.path("bySeverity").path("MEDIUM").asLong();
         long low = summary.path("bySeverity").path("LOW").asLong();

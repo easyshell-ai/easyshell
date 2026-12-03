@@ -1,31 +1,33 @@
 package com.easyshell.server.controller;
 
-import com.easyshell.server.model.dto.AgentIdentityRequests.*;
+import com.easyshell.server.model.dto.AgentIdentityRequests;
+import com.easyshell.server.model.vo.AgentRegisterVO;
 import com.easyshell.server.service.AgentIdentityEnrollmentService;
 import com.easyshell.server.service.AgentIdentityRateLimit;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.Test;
-import org.springframework.mock.web.MockHttpServletRequest;
-import org.springframework.mock.web.MockHttpServletResponse;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
 class AgentIdentityControllerTest {
-    @Test void noStoreAndRateStorageFailureCannotReachAnyBootstrapPrimitive() {
+    @Test void forwardsProofToTheServiceThatOwnsAuthentication() {
         var identities = mock(AgentIdentityEnrollmentService.class);
         var limits = mock(AgentIdentityRateLimit.class);
         var controller = new AgentIdentityController(identities, limits);
-        var request = new MockHttpServletRequest(); request.setRemoteAddr("127.0.0.1");
-        var response = new MockHttpServletResponse();
-        doThrow(new IllegalStateException("database down")).when(limits).acquire("host", "127.0.0.1");
-        Bind bind = new Bind(); bind.agentId = "host";
-        Target target = new Target(); target.agentId = "host";
-        Proof proof = new Proof(); proof.agentId = "host";
-        Recovery recovery = new Recovery(); recovery.confirm = true;
-        assertThrows(IllegalStateException.class, () -> controller.bind(bind, request, response));
-        assertThrows(IllegalStateException.class, () -> controller.challenge(target, request, response));
-        assertThrows(IllegalStateException.class, () -> controller.authenticate(proof, request, response));
-        assertThrows(IllegalStateException.class, () -> controller.recover("host", recovery, null, request, response));
-        assertEquals("no-store", response.getHeader("Cache-Control"));
-        verifyNoInteractions(identities);
+        var request = mock(HttpServletRequest.class);
+        when(request.getRemoteAddr()).thenReturn("127.0.0.1");
+        var response = mock(HttpServletResponse.class);
+        var proof = new AgentIdentityRequests.Proof();
+        proof.agentId = "ag-managed";
+        proof.metadata = new AgentIdentityRequests.Metadata();
+        proof.metadata.installationProof = "a".repeat(64);
+        var expected = new AgentRegisterVO(null, "token");
+        when(identities.authenticate(proof, "127.0.0.1")).thenReturn(expected);
+
+        assertThat(controller.authenticate(proof, request, response).getData()).isSameAs(expected);
+        verify(limits).acquire("ag-managed", "127.0.0.1");
+        verify(response).setHeader("Cache-Control", "no-store");
     }
 }

@@ -18,4 +18,8 @@ public class AgentConnectionProbe {
     public boolean isBoundConnected(String agentId) {
         return handler.isBoundConnected(agentId);
     }
+
+    public boolean isConnected(String agentId) {
+        return handler.isAgentConnected(agentId);
+    }
 }

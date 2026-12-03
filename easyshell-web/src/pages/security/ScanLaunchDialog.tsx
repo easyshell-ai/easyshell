@@ -215,12 +215,8 @@ export default function ScanLaunchDialog({
     [hostChoices],
   );
   const onlineHosts = useMemo(
-    () => hostChoices.filter((host) => host.status === 1),
+    () => hostChoices.filter((host) => host.connected ?? host.status === 1),
     [hostChoices],
-  );
-  const boundOnlineHosts = useMemo(
-    () => onlineHosts.filter((host) => host.authMode === 'bound'),
-    [onlineHosts],
   );
 
   const resetKey = () => {
@@ -239,7 +235,7 @@ export default function ScanLaunchDialog({
   };
 
   const selectAllOnline = () => {
-    const ids = boundOnlineHosts.slice(0, 50).map((host) => host.id);
+    const ids = onlineHosts.slice(0, 50).map((host) => host.id);
     setTargetAgentIds(ids);
     launchForm.setFieldValue('targetAgentIds', ids);
     resetKey();
@@ -258,7 +254,7 @@ export default function ScanLaunchDialog({
         if (response.code !== 200 || !response.data) continue;
         for (const member of response.data.agents ?? []) {
           const rawHost = hostChoices.find(host => host.id === member.id);
-          if (rawHost && rawHost.status === 1 && rawHost.authMode === 'bound') {
+          if (rawHost && (rawHost.connected ?? rawHost.status === 1)) {
             selected.set(rawHost.id, rawHost);
           } else {
             skipped += 1;
@@ -286,12 +282,6 @@ export default function ScanLaunchDialog({
       return agentId
         ? t('security.scan.errors.targetNotConnected', { agentId })
         : t('security.scan.errors.targetNotActiveGeneric');
-    }
-    if (raw.includes('TARGET_REQUIRES_BOUND')) {
-      const agentId = /TARGET_REQUIRES_BOUND:\s*(\S+)/.exec(raw)?.[1];
-      return agentId
-        ? t('security.scan.errors.targetRequiresBound', { agentId })
-        : t('security.scan.errors.targetRequiresBoundGeneric');
     }
     return raw;
   };
@@ -721,12 +711,13 @@ export default function ScanLaunchDialog({
               }}
               options={hostChoices.map((host) => {
                 const identity = hostPeerMap.get(host.id) ?? resolveHostIdentity(agentToPeer(host));
-                const statusWord = host.status === 1
+                const connected = host.connected ?? host.status === 1;
+                const statusWord = connected
                   ? t('security.invest.host.online') : t('security.invest.host.offline');
                 const modeWord = host.authMode === 'bound' ? 'bound' : 'legacy';
                 return {
                   value: host.id,
-                  disabled: host.status !== 1 || host.authMode !== 'bound',
+                  disabled: !connected,
                   label: `${identity.primaryText} · ${statusWord} · ${modeWord}`,
                 };
               })}
@@ -744,13 +735,10 @@ export default function ScanLaunchDialog({
               }}
             />
           </Form.Item>
-          <Typography.Text type="secondary" className="security-launch-bound-hint">
-            {t('security.invest.launch.boundRequiredHint')}
-          </Typography.Text>
           <div className="security-launch-field-head security-launch-target-actions">
             {targetAgentIds.length > 0 && <Typography.Text type="secondary">{t('security.invest.launch.selectedCount', { count: targetAgentIds.length })}</Typography.Text>}
-            {boundOnlineHosts.length > 1 && <Button size="small" type="link" onClick={selectAllOnline} data-testid="security-select-all-online">
-              {t('security.invest.launch.selectAllOnline', { count: Math.min(boundOnlineHosts.length, 50) })}
+            {onlineHosts.length > 1 && <Button size="small" type="link" onClick={selectAllOnline} data-testid="security-select-all-online">
+              {t('security.invest.launch.selectAllOnline', { count: Math.min(onlineHosts.length, 50) })}
             </Button>}
             {targetAgentIds.length > 0 && <Button size="small" type="link" onClick={() => { clusterRequestRef.current++; setTargetAgentIds([]); setClusterIds([]); launchForm.setFieldValue('targetAgentIds', []); resetKey(); }}>
               {t('security.invest.launch.clearSelectedHosts')}

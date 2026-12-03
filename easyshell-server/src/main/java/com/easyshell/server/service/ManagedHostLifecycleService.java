@@ -1,8 +1,6 @@
 package com.easyshell.server.service;
 
 import com.easyshell.server.common.exception.BusinessException;
-import com.easyshell.server.model.entity.Agent;
-import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.service.provision.AttemptContext;
 import com.easyshell.server.service.provision.HostProvisionSettings;
 import com.easyshell.server.service.provision.JschHostProvisionTransport;
@@ -29,84 +27,102 @@ public class ManagedHostLifecycleService {
     private final HostProvisionSettings provisionSettings;
     private final JschHostProvisionTransport transport;
     private final AgentBootstrapService bootstrap;
-    private final AgentRepository agents;
-
-    public AgentBootstrapService.Created reinstall(String agentId, long actorId, String actorName) {
-        Managed managed = managed(agentId);
-        if (managed == null) managed = savedCredential(agentId);
-        if (managed == null) return null;
-        // A manual legacy install has no managed-install proof. If a unique saved credential and
-        // a pinned host key exist, the explicit reinstall action can switch it to bound instead
-        // of emitting another command the user must run by hand.
-        AgentBootstrapService.Created created = bootstrap.isBoundAgent(agentId)
-                ? bootstrap.createReinstall(agentId, actorId, actorName)
-                : bootstrap.createModeSwitch(agentId, "bound", true, actorId, actorName);
-        execute(managed, created, actorId,
-                "SWITCH_MODE".equals(created.operation()) ? "SWITCH_MODE" : "REINSTALL");
-        return auto(created, "COMPLETED");
-    }
 
     public AgentBootstrapService.Created switchMode(String agentId, String targetMode, boolean confirm,
                                                     long actorId, String actorName) {
+        return switchMode(agentId, targetMode, confirm, actorId, actorName, null);
+    }
+
+    public boolean canSwitchModeAutomatically(String agentId) {
+        return modeSwitchTarget(agentId) != null;
+    }
+
+    private Managed modeSwitchTarget(String agentId) {
         Managed managed = managed(agentId);
+        return managed != null && managed.hasCredential() ? managed : null;
+    }
+
+    public AgentBootstrapService.Created switchMode(String agentId, String targetMode, boolean confirm,
+                                                    long actorId, String actorName, Boolean expectedAutomatic) {
+        Managed managed = modeSwitchTarget(agentId);
+        if (expectedAutomatic != null && expectedAutomatic != (managed != null)) {
+            throw new BusinessException(409, "MODE_SWITCH_METHOD_CHANGED");
+        }
         if (managed == null) return null;
-        AgentBootstrapService.Created created = bootstrap.createModeSwitch(agentId, targetMode, confirm,
-                actorId, actorName);
-        execute(managed, created, actorId, "SWITCH_MODE");
-        return auto(created, "COMPLETED");
+        AgentBootstrapService.Created created = bootstrap.createManagedModeSwitch(agentId, targetMode, confirm,
+                actorId, actorName, managed.target());
+        return execute(managed, created, actorId, "SWITCH_MODE");
     }
 
     public AgentBootstrapService.Created migrate(String agentId, String targetUrl, boolean confirm,
                                                  long actorId, String actorName) {
         Managed managed = managed(agentId);
-        if (managed == null) return null;
-        AgentBootstrapService.Created created = bootstrap.createConnectionMigration(agentId, targetUrl, confirm,
-                actorId, actorName);
-        execute(managed, created, actorId, "MIGRATE_URL");
-        return auto(created, "COMPLETED");
+        if (managed == null || !managed.hasCredential()) return null;
+        if (!confirm) throw new BusinessException(400, "EXPLICIT_CONFIRMATION_REQUIRED");
+        String target = AgentServerUrlService.trimUrl(targetUrl);
+        AgentServerUrlService.validateOrigin(target);
+        var preflight = context(managed, actorId, "MIGRATE_PREFLIGHT");
+        try {
+            transport.runShell(preflight, AgentInstallScript.checkServerCommand(target), 20_000, managed.hostKey());
+        } catch (Exception unavailable) {
+            throw new BusinessException(409, "AGENT_MIGRATION_TARGET_UNVERIFIED");
+        }
+        AgentBootstrapService.Created created = bootstrap.createManagedConnectionMigration(agentId, target, confirm,
+                actorId, actorName, managed.target());
+        return execute(managed, created, actorId, "MIGRATE_URL");
     }
 
-    private void execute(Managed managed, AgentBootstrapService.Created created, long actorId, String operation) {
+    private AgentBootstrapService.Created execute(Managed managed, AgentBootstrapService.Created created, long actorId,
+            String operation) {
         if (created.command() == null || created.command().isBlank()) {
             throw new BusinessException(503, "MANAGED_COMMAND_UNAVAILABLE");
         }
         AttemptContext context = context(managed, actorId, operation);
+        boolean transportUncertain = false;
         try {
-            transport.runShell(context, created.command(), 120_000);
-            updateInstallHashes(managed, context);
-        } catch (BusinessException failure) {
-            throw failure;
+            // A failed download must not be reported as a successful empty installer run.
+            transport.runShell(context, JschHostProvisionTransport.guard(managed.nonce())
+                    + " && bash -o pipefail -c '" + created.command().replace("'", "'\"'\"'") + "'",
+                    120_000, managed.hostKey());
         } catch (Exception failure) {
+            transportUncertain = true;
             log.warn("Managed {} failed for agent {}: {}", operation, created.agentId(), failure.getClass().getSimpleName());
-            throw new BusinessException(502, "MANAGED_AUTO_EXECUTION_FAILED: " + operation);
+            // The connection can fail after dispatch. Return the existing session so the
+            // caller can follow the installer decision or authenticated reconnect.
         }
+        String status = bootstrap.status(created.agentId(), created.id()).status();
+        return auto(created, transportUncertain && "WAITING".equals(status) ? "UNKNOWN" : status);
     }
 
-    private void updateInstallHashes(Managed managed, AttemptContext context) {
-        if (managed.installId() == null || managed.installId().isBlank()) return;
+    /**
+     * Removes the deterministic takeover backup after the replacement is connected.
+     * The path is derived from the validated attempt id and must be a root-owned 0700
+     * directory (or a root-owned unit file); no other tree is touched.
+     */
+    public boolean cleanupTakeoverBackup(String agentId, String attemptId, long actorId) {
+        if (attemptId == null || !attemptId.matches("[a-f0-9-]{36}")) return false;
+        Managed managed = managed(agentId);
+        if (managed == null || !managed.hasCredential()) return false;
+        AttemptContext context = context(managed, actorId, "CLEANUP_TAKEOVER_BACKUP");
+        String backupRoot = "/opt/easyshell.pre-takeover-" + attemptId;
+        String backupUnit = "/etc/systemd/system/easyshell-agent.service.pre-takeover-" + attemptId;
+        String command = "if test -e " + backupRoot + " || test -L " + backupRoot
+                + "; then test -d " + backupRoot + " && test ! -L " + backupRoot
+                + " && test \"$(stat -c %u:%a " + backupRoot + ")\" = 0:700"
+                + " && rm -rf -- " + backupRoot + "; fi"
+                + " && if test -e " + backupUnit + " || test -L " + backupUnit
+                + "; then test -f " + backupUnit + " && test ! -L " + backupUnit
+                + " && { test \"$(stat -c %u:%a " + backupUnit + ")\" = 0:600"
+                + " || test \"$(stat -c %u:%a " + backupUnit + ")\" = 0:644; }"
+                + " && unlink -- " + backupUnit + "; fi";
         try {
-            String output = transport.runShell(context,
-                    "sha256sum /opt/easyshell/configs/agent.yaml /etc/systemd/system/easyshell-agent.service", 20_000);
-            String config = null;
-            String unit = null;
-            for (String line : output.lines().toList()) {
-                String[] parts = line.trim().split("\\s+");
-                if (parts.length < 2 || !parts[0].matches("[a-f0-9]{64}")) continue;
-                if (parts[1].equals("/opt/easyshell/configs/agent.yaml")) config = parts[0];
-                if (parts[1].equals("/etc/systemd/system/easyshell-agent.service")) unit = parts[0];
-            }
-            if (config == null || unit == null) {
-                log.warn("Managed install hashes unavailable after lifecycle command for {}", managed.credentialId());
-                return;
-            }
-            int changed = jdbc.update("UPDATE host_managed_install SET config_sha256=?,unit_sha256=?,"
-                            + "revision=revision+1,updated_at=CURRENT_TIMESTAMP(6) "
-                            + "WHERE id=? AND revision=? AND lifecycle='INSTALLED'",
-                    config, unit, managed.installId(), managed.revision());
-            if (changed != 1) log.warn("Managed install record changed while updating {}", managed.credentialId());
+            transport.runShell(context, JschHostProvisionTransport.guard(managed.nonce()) + " && { " + command + "; }",
+                    20_000, managed.hostKey());
+            return true;
         } catch (Exception failure) {
-            log.warn("Managed install proof refresh failed for {}: {}", managed.credentialId(),
+            log.warn("Takeover backup cleanup failed for agent {} attempt {}: {}", agentId, attemptId,
                     failure.getClass().getSimpleName());
+            return false;
         }
     }
 
@@ -130,58 +146,31 @@ public class ManagedHostLifecycleService {
         if (agentId == null || agentId.isBlank()) return null;
         List<Managed> rows = jdbc.query("SELECT i.id install_id,i.revision,c.id credential_id,c.ip,c.ssh_port,"
                         + "c.ssh_username,c.auth_type,c.ssh_password_encrypted,c.ssh_private_key_encrypted,"
-                        + "c.target_revision FROM host_managed_install i JOIN host_credential c "
+                        + "c.target_revision,i.install_nonce,i.host_key_sha256 FROM host_managed_install i JOIN host_credential c "
                         + "ON c.id=i.credential_id WHERE i.agent_id=? AND i.lifecycle='INSTALLED' "
-                        + "AND c.archived_at IS NULL ORDER BY i.created_at DESC,i.id DESC LIMIT 1",
+                        + "AND c.archived_at IS NULL AND i.target_revision=c.target_revision "
+                        + "ORDER BY i.created_at DESC,i.id DESC LIMIT 2",
                 (rs, row) -> new Managed(rs.getString(1), rs.getLong(2), rs.getLong(3), rs.getString(4),
                         rs.getInt(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9),
-                        String.valueOf(rs.getLong(10))), agentId);
-        return rows.isEmpty() ? null : rows.get(0);
-    }
-
-    /**
-     * Conservative fallback for a manually installed Agent with one saved SSH credential.
-     * Matching by IP alone is not identity proof, so the credential must already carry a
-     * pinned host key and no other Agent may claim the same address. The explicit reinstall
-     * action is still required before this runs.
-     */
-    private Managed savedCredential(String agentId) {
-        if (agentId == null || agentId.isBlank()) return null;
-        Agent agent = agents.findById(agentId).orElse(null);
-        String ip = effectiveIp(agent);
-        if (ip == null) return null;
-        Integer others = jdbc.queryForObject("SELECT COUNT(*) FROM agent WHERE id<>? "
-                + "AND (ip=? OR reported_ip=? OR connection_ip=?)", Integer.class, agentId, ip, ip, ip);
-        if (others != null && others > 0) return null;
-        List<Managed> rows = jdbc.query("SELECT c.id,c.ip,c.ssh_port,c.ssh_username,c.auth_type,"
-                        + "c.ssh_password_encrypted,c.ssh_private_key_encrypted,c.target_revision "
-                        + "FROM host_credential c WHERE c.ip=? AND c.archived_at IS NULL "
-                        + "AND c.host_key_sha256 IS NOT NULL AND c.host_key_sha256<>'' "
-                        + "AND (c.ssh_password_encrypted IS NOT NULL OR c.ssh_private_key_encrypted IS NOT NULL) "
-                        + "ORDER BY c.id DESC LIMIT 2",
-                (rs, row) -> new Managed(null, 0, rs.getLong(1), rs.getString(2), rs.getInt(3),
-                        rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7),
-                        rs.getObject(8) == null ? null : String.valueOf(rs.getObject(8))), ip);
+                        String.valueOf(rs.getLong(10)), rs.getString(11), rs.getString(12)), agentId);
         return rows.size() == 1 ? rows.get(0) : null;
-    }
-
-    private static String effectiveIp(Agent agent) {
-        if (agent == null) return null;
-        for (String value : new String[]{agent.getIp(), agent.getReportedIp(), agent.getConnectionIp()}) {
-            if (value != null && !value.isBlank() && !"0.0.0.0".equals(value.trim())) {
-                return value.trim();
-            }
-        }
-        return null;
     }
 
     private AgentBootstrapService.Created auto(AgentBootstrapService.Created created, String status) {
         return new AgentBootstrapService.Created(created.id(), created.token(), created.agentId(),
                 created.mode(), created.operation(), created.fromMode(), created.generation(),
-                created.serverUrl(), created.hostname(), created.command(), created.warnings(), true, status);
+                created.serverUrl(), created.hostname(), null, created.warnings(), true, status);
     }
 
     private record Managed(String installId, long revision, long credentialId, String ip, int port,
                            String username, String authType, String passwordEncrypted, String privateKeyEncrypted,
-                           String targetRevision) { }
+                           String targetRevision, String nonce, String hostKey) {
+        boolean hasCredential() {
+            String secret = "key".equals(authType) ? privateKeyEncrypted : passwordEncrypted;
+            return secret != null && !secret.isBlank() && hostKey != null && !hostKey.isBlank();
+        }
+        AgentBootstrapService.ManagedTarget target() {
+            return new AgentBootstrapService.ManagedTarget(installId, revision, credentialId);
+        }
+    }
 }

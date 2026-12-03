@@ -77,6 +77,10 @@ public class HostSecurityScan extends BaseEntity {
     private String coverage = "NOT_STARTED";
 
     @Lob
+    @Column(name = "ai_summary", columnDefinition = "MEDIUMTEXT")
+    private String aiSummary;
+
+    @Lob
     @Column(name = "request_snapshot_json", nullable = false, columnDefinition = "MEDIUMTEXT", updatable = false)
     private String requestSnapshotJson;
 

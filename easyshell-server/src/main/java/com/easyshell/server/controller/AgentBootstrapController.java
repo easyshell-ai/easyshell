@@ -34,6 +34,26 @@ public class AgentBootstrapController {
     private final AgentBootstrapArtifacts artifacts;
     private final AgentServerUrlService serverUrls;
 
+    @GetMapping(value = "/migration-proof", produces = MediaType.TEXT_PLAIN_VALUE)
+    public ResponseEntity<byte[]> migrationProof(@RequestParam String id) {
+        return migrationText(bootstrap.migrationProof(id));
+    }
+
+    @GetMapping(value = "/migration-status", produces = MediaType.TEXT_PLAIN_VALUE)
+    public ResponseEntity<byte[]> migrationStatus(@RequestHeader(name = AgentBootstrapService.TOKEN_HEADER) String token) {
+        return migrationText(bootstrap.migrationStatusForInstaller(token));
+    }
+
+    @PostMapping(value = "/migration-failed", produces = MediaType.TEXT_PLAIN_VALUE)
+    public ResponseEntity<byte[]> migrationFailed(@RequestHeader(name = AgentBootstrapService.TOKEN_HEADER) String token) {
+        return migrationText(bootstrap.failMigrationFromInstaller(token));
+    }
+
+    private static ResponseEntity<byte[]> migrationText(String value) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.TEXT_PLAIN)
+                .body(value.getBytes(StandardCharsets.US_ASCII));
+    }
+
     @GetMapping(value = "/install.sh", produces = "text/x-shellscript;charset=UTF-8")
     public ResponseEntity<byte[]> installScript(
             @RequestHeader(name = AgentBootstrapService.TOKEN_HEADER, required = false) String token) {
@@ -62,10 +82,13 @@ public class AgentBootstrapController {
 
     @PostMapping("/complete")
     public R<Void> complete(@RequestHeader(name = AgentBootstrapService.TOKEN_HEADER, required = false) String token,
+                            @RequestHeader(name = "X-EasyShell-Binary-Sha256", required = false) String binary,
+                            @RequestHeader(name = "X-EasyShell-Config-Sha256", required = false) String config,
+                            @RequestHeader(name = "X-EasyShell-Unit-Sha256", required = false) String unit,
                             HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
         response.setHeader("Pragma", "no-cache");
-        bootstrap.completeReinstallFromInstaller(token);
+        bootstrap.recordInstallerVerification(token, new AgentBootstrapService.InstallerHashes(binary, config, unit));
         return R.ok();
     }
 

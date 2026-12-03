@@ -152,7 +152,7 @@ class HostSecurityFindingToolTest {
                 {"title":"Suspicious process","description":"Process matched","severity":"HIGH",
                  "type":"SUSPICIOUS_BEHAVIOR","confidence":"LIKELY","agentId":"host-1",
                  "location":"/usr/bin/example","evidenceSummary":"ps output matched",
-                 "evidenceTaskId":"task-1","jobId":"job-1",
+                 "evidenceTaskId":"task-1","jobId":"job-1","findingKey":"process:example",
                  "verification":{"purpose":"check identity"},"remediation":{"action":"review"},
                  "references":[{"label":"CVE","url":"https://example.test/cve","note":"context"}]}
                 """);
@@ -166,7 +166,27 @@ class HostSecurityFindingToolTest {
         assertThat(command.getValue().toolCallId()).isEqualTo("call-1");
         assertThat(command.getValue().evidenceTaskId()).isEqualTo("task-1");
         assertThat(command.getValue().jobId()).isEqualTo("job-1");
+        assertThat(command.getValue().findingKey()).isEqualTo("process:example");
         assertThat(result).contains("\"findingId\":100", "\"created\":true", "\"observationId\":200");
+    }
+
+    @Test
+    void planningCanOnlySubmitTheActiveScheduledConclusion() {
+        var plan = context.withExecutionMode(com.easyshell.server.ai.context.ChatExecutionMode.PLAN);
+        assertThat(tool.planningSummaryCallbacks(plan)).isEmpty();
+        scan.setScanType(com.easyshell.server.hostsecurity.model.HostSecurityScanType.SCHEDULED);
+        scan.setDefinitionSnapshotJson("{\"securityPolicy\":{\"executionMode\":\"PLAN\"}}");
+        var callbacks = tool.planningSummaryCallbacks(plan);
+        assertThat(callbacks).extracting(callback -> callback.getToolDefinition().name())
+                .containsExactlyInAnyOrder("getInvestigationSummary", "summarizeSecurityInvestigation");
+        assertThat(tool.writeCallbacks(plan)).isEmpty();
+        assertThat(tool.scriptCallbacks(plan)).isEmpty();
+        scan.setStatus(HostSecurityScanStatus.PARTIAL);
+        var save = Arrays.stream(callbacks).filter(callback -> callback.getToolDefinition().name()
+                .equals("summarizeSecurityInvestigation")).findFirst().orElseThrow();
+        assertThatThrownBy(() -> invoke(save, "{\"summary\":\"Read-only conclusion\",\"reason\":\"PLAN assessment\"}"))
+                .hasMessageContaining("SCAN_NOT_FOUND");
+        verifyNoInteractions(findingService);
     }
 
     @Test
@@ -187,23 +207,13 @@ class HostSecurityFindingToolTest {
     }
 
     @Test
-    @DisplayName("no-script findings are limited to LOW+INFORMATION reminders")
-    void noScriptFindingRequiresLowInformation() {
-        HostSecurityFinding finding = finding(100L);
-        finding.setSeverity(HostSecuritySeverity.LOW);
-        finding.setType(HostSecurityFindingType.INFORMATION);
-        when(findingService.createOrUpdate(any())).thenReturn(
-                new HostSecurityFindingUpsertResult(finding, 200L, true));
-
-        String result = invoke(write("createOrUpdateSecurityFinding"),
-                createJson("LOW", "INFORMATION", null));
-        assertThat(result).contains("\"created\":true");
-
+    @DisplayName("even informational findings require evidence")
+    void informationalFindingsRequireEvidence() {
         assertThatThrownBy(() -> invoke(write("createOrUpdateSecurityFinding"),
-                createJson("HIGH", "SUSPICIOUS_BEHAVIOR", null)))
+                createJson("LOW", "INFORMATION", null)))
                 .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("EVIDENCE_TASK_REQUIRED");
-        verify(findingService, times(1)).createOrUpdate(any());
+        verifyNoInteractions(findingService);
     }
 
     @Test

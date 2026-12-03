@@ -73,7 +73,8 @@ export interface ProcessData {
 
 export type StreamSegment =
   | { kind: 'text'; text: string }
-  | { kind: 'tool'; call: AiToolCall; approvalTaskId?: string | null };
+  | { kind: 'tool'; call: AiToolCall; approvalTaskId?: string | null }
+  | { kind: 'platformOperation'; operationId: string };
 
 export interface ActiveStreamState {
   runId?: string;

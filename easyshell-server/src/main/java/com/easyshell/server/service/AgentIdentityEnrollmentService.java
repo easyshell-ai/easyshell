@@ -24,6 +24,12 @@ public class AgentIdentityEnrollmentService {
     private final AgentBoundCredentialService credentials;
     private final AuditLogService audit;
     private final JdbcTemplate jdbc;
+    @org.springframework.beans.factory.annotation.Autowired
+    private AgentBootstrapService bootstrap;
+    @org.springframework.beans.factory.annotation.Autowired
+    private HostAclService hostAcl;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.service.provision.RegistrationPostProcessService registrationPostProcess;
     public AgentIdentityEnrollmentService(HostIdentityService identities, AgentRepository agents,
             LiteUserAccess users, AgentEnrollmentTokenService tokens, AgentBoundKeyService keys,
             AgentBoundCredentialService credentials, AuditLogService audit, JdbcTemplate jdbc) {
@@ -45,12 +51,14 @@ public class AgentIdentityEnrollmentService {
     @Transactional
     public void bind(Bind request) {
         requireTarget(request.agentId, request.generation);
-        if (hasAnyKey(request.agentId)) throw new BusinessException(409, "Bound identity is immutable");
+        if (!jdbc.query("SELECT agent_id FROM agent_bound_key WHERE agent_id=? AND generation=?",
+                (rs, row) -> rs.getString(1), request.agentId, request.generation).isEmpty()) {
+            throw new BusinessException(409, "Bound identity is immutable");
+        }
         if (!keys.bind(request.agentId, request.generation, request.enrollmentToken,
                 decode(request.publicKey, 44), decode(request.signature, 64))) {
             throw new BusinessException(401, "Invalid agent binding proof");
         }
-        completeBootstrapSession(request.agentId, request.generation);
     }
     @Transactional
     public ChallengeResult challenge(Target request) {
@@ -74,33 +82,29 @@ public class AgentIdentityEnrollmentService {
                             agent.setOs(metadata.os); agent.setArch(metadata.arch); agent.setKernel(metadata.kernel);
                             agent.setCpuModel(metadata.cpuModel); agent.setCpuCores(metadata.cpuCores);
                             agent.setMemTotal(metadata.memTotal); agent.setAgentVersion(metadata.agentVersion);
-                            agent.setStatus(1); agent.setLastHeartbeat(java.time.LocalDateTime.now());
-                            if (agent.getRegisteredAt() == null) agent.setRegisteredAt(java.time.LocalDateTime.now());
+                            Instant receivedAt = Instant.now();
+                            agent.setStatus(1);
+                            agent.observeHeartbeat(receivedAt);
+                            agent.observeRegistration(receivedAt);
                             agents.saveAndFlush(agent);
+                            if (registrationPostProcess != null) {
+                                registrationPostProcess.enqueue(request.agentId, request.generation,
+                                        metadata.installationProof, metadata.reconnectProof);
+                            }
                         }
+                        if (bootstrap != null) bootstrap.acceptAuthenticatedReconnect(request.agentId, request.generation,
+                                "bound", metadata == null ? null : metadata.reconnectProof);
                         result[0] = agent;
                     });
-            completeBootstrapSession(request.agentId, request.generation);
             return new AgentRegisterVO(result[0], token);
         } catch (IllegalArgumentException e) { throw new BusinessException(401, "Invalid agent proof"); }
     }
 
-    /** A bound bind/authenticate completes any waiting install or mode-switch session. */
-    private void completeBootstrapSession(String agentId, long generation) {
-        // A generic token refresh only completes a session that actually established a
-        // new binding/install. A bound REINSTALL reuses the existing key and must not be
-        // reported complete merely because the Agent reconnected.
-        jdbc.update("UPDATE agent_bootstrap_session SET status='COMPLETED', completed_at=CURRENT_TIMESTAMP(6), "
-                + "secret_encrypted=NULL WHERE agent_id=? AND generation=? AND mode='bound' AND status='WAITING' "
-                + "AND operation IN ('INSTALL','SWITCH_MODE','REBIND')",
-                agentId, generation);
-    }
     /**
      * Offline-host recovery for a lost or expired bound key. This is deliberately narrower
      * than enrollment: the host must already have a live identity, it must be offline, and
      * the caller must explicitly confirm that the old key is being invalidated.
      */
-    @Transactional
     public RecoveryResult recover(String agentId, Recovery request, Authentication auth, String peer) {
         var actor = users.requireActive(auth);
         if (request == null || !request.confirm) {
@@ -109,35 +113,8 @@ public class AgentIdentityEnrollmentService {
         if (agentId == null || !agentId.matches("[A-Za-z0-9_.:-]{1,64}")) {
             throw new BusinessException(400, "Invalid agent identity");
         }
-        Agent agent = agents.findById(agentId).orElseThrow(() -> new BusinessException(404, "Agent not found"));
-        if (agent.getRegisteredAt() == null && agent.getLastHeartbeat() == null
-                && (agent.getAgentVersion() == null || agent.getAgentVersion().isBlank())) {
-            throw new BusinessException(409, "Agent has not completed first registration; use the pending install session");
-        }
-        requireOffline(agent);
-        var identity = identities.lock(agentId);
-        if (!identity.active() || identity.generation() <= 0) {
-            throw new BusinessException(409, "Agent identity is not active");
-        }
-        var next = identities.rotate(identity);
-        // The generation bump already invalidates old JWTs. Removing the old public keys and
-        // challenges makes the key rotation explicit and lets exactly one new key bind.
-        jdbc.update("DELETE FROM agent_bound_key WHERE agent_id = ?", agentId);
-        jdbc.update("DELETE FROM agent_key_challenge WHERE agent_id = ?", agentId);
-        Instant expires = Instant.now().plusSeconds(30 * 60);
-        String token = tokens.issue(agentId, next.generation(), actor.getId(), expires);
-        audit.logSync(actor.getId(), actor.getUsername(), "AGENT_IDENTITY_RECOVERY", "agent", agentId,
-                "generation=" + next.generation(), peer, "success");
-        return new RecoveryResult(agentId, next.generation(), token, expires);
-    }
-
-    private static void requireOffline(Agent agent) {
-        // A live WebSocket is authoritative. A stale status=1 row with an old heartbeat may
-        // still be recovered, because the heartbeat proves the host is no longer connected.
-        if (Integer.valueOf(1).equals(agent.getStatus()) && agent.getLastHeartbeat() != null
-                && agent.getLastHeartbeat().isAfter(java.time.LocalDateTime.now().minusMinutes(2))) {
-            throw new BusinessException(409, "Agent must be offline before identity recovery");
-        }
+        if (!hostAcl.canAccess(actor.getId(), agentId)) throw new BusinessException(404, "Agent not found");
+        return bootstrap.createRecoveryEnrollment(agentId, actor.getId(), actor.getUsername());
     }
 
     private Agent requireTarget(String agentId, long generation) {

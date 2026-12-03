@@ -8,6 +8,9 @@ import java.io.InputStream;
 
 public interface HostProvisionService {
     HostCredentialVO provision(HostProvisionRequest request);
+
+    /** Save first; a rejected deployment must not hide the saved connection. */
+    HostCredentialVO saveAndMaybeDeploy(HostProvisionRequest request);
     List<HostCredentialVO> listAll();
     HostCredentialVO getById(Long id);
     /** Forgets the per-host SSH key pin; the next connection is TOFU again. */

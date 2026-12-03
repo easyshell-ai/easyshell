@@ -110,7 +110,8 @@
   max-width: 100%;
   white-space: normal;
   height: auto;
-  min-height: 24px;
+  min-height: 32px;
+  padding-inline: 12px;
 }
 
 @media (max-width: 767px) {
@@ -136,7 +137,12 @@
   margin-inline-end: 0;
 }
 .host-filter-card { margin: 12px 0; }
-.host-filter-card .host-page-toolbar { margin: 0; }
+.host-inventory-pagination { margin-block: 16px; justify-content: flex-end; }
+.host-attempt-detail {
+  border-inline-start: 2px solid var(--es-color-border-secondary);
+  padding-inline-start: 12px;
+}
+.host-attempt-technical { color: var(--es-color-text-secondary); }
 
 /* Fleet resource history strip: small enough for list pages, still real trends. */
 .host-trend-card.ant-card {

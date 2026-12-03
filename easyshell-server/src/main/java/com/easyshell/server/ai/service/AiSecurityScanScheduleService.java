@@ -182,7 +182,10 @@ public class AiSecurityScanScheduleService {
 
         AiChatRequest chat = new AiChatRequest();
         chat.setSessionId(sessionId);
-        chat.setMessage(policy.message());
+        String conclusionInstruction = policy.executionMode() == com.easyshell.server.ai.context.ChatExecutionMode.PLAN
+                ? "PLAN 是只读评估。不要执行主机检查或修改风险记录；调用 summarizeSecurityInvestigation 保存评估结论，区分已读资料与尚未验证的主机范围。"
+                : HostSecurityScanService.SUMMARY_INSTRUCTION;
+        chat.setMessage(policy.message() + "\n\n" + conclusionInstruction);
         chat.setTargetAgentIds(resolution.activeAgentIds());
         chat.setProvider(policy.provider());
         chat.setModel(policy.model());
@@ -190,14 +193,13 @@ public class AiSecurityScanScheduleService {
         chat.setEnableTools(true);
 
         try {
-            var run = chatService.startRun(chat, actorId, "scheduler");
-            // The run is committed; bookkeeping failures must never rewrite it as FAILED.
-            try { scans.markScheduledRunning(scan.getId(), actorId, run.runId(), "scheduler"); }
+            var run = chatService.startRun(chat, actorId, "scheduler", (runId, registeredSession) ->
+                    scans.bindInitialRun(scan.getId(), actorId, registeredSession, runId, "scheduler"));
+            try { occurrences.attachRun(occurrenceId, run.runId()); }
             catch (RuntimeException bookkeeping) {
-                log.warn("Security scan running projection failed scan={} class={}",
+                log.warn("Security occurrence run projection failed scan={} class={}",
                         scan.getId(), bookkeeping.getClass().getSimpleName());
             }
-            occurrences.attachRun(occurrenceId, run.runId());
             try {
                 task.setLastRunAt(LocalDateTime.now());
                 scheduledTasks.updateLastRunAt(task.getId(), task.getLastRunAt());
@@ -301,6 +303,7 @@ public class AiSecurityScanScheduleService {
         snapshot.put("schemaVersion", 1);
         snapshot.put("scanType", "SCHEDULED");
         snapshot.put("toolPolicy", "HOST_SECURITY_H3");
+        snapshot.put("requiresAiSummary", true);
         snapshot.put("scheduledTaskId", task.getId());
         snapshot.put("definitionVersion", version);
         snapshot.put("occurrenceKey", occurrenceKey);

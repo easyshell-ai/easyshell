@@ -25,6 +25,7 @@ public record HostSecurityScanVO(
         String coverage,
         String objective,
         String scope,
+        String aiSummary,
         JsonNode requestSnapshot,
         JsonNode definitionSnapshot,
         List<HostSecurityScanTargetVO> targets,

@@ -2,7 +2,6 @@ package com.easyshell.server.ai.service;
 
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
-import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
 import lombok.extern.slf4j.Slf4j;
@@ -51,7 +50,7 @@ public class AiSecurityScanRunListener {
         try {
             if (target == HostSecurityScanStatus.RUNNING) {
                 if (event.turnId() == null || event.turnId().isBlank()) return;
-                Optional<HostSecurityScan> bound = scans.findByAiTurnId(event.turnId());
+                Optional<HostSecurityScan> bound = scanFor(event.turnId(), event.sessionId(), event.activeRunId());
                 if (bound.isPresent()) {
                     HostSecurityScan scan = bound.get();
                     scanService.markTurnRunning(scan.getId(), event.activeRunId(),
@@ -107,24 +106,14 @@ public class AiSecurityScanRunListener {
     private Optional<HostSecurityScan> scanFor(String turnId, String sessionId, String runId) {
         if (turnId != null && !turnId.isBlank()) {
             Optional<HostSecurityScan> bound = scans.findByAiTurnId(turnId);
-            if (bound.isPresent()) return bound;
+            if (bound.isPresent()) return bound.filter(scan -> sessionId.equals(scan.getAiSessionId()));
         }
         return scans.findByActiveSessionId(sessionId).filter(scan -> projectableFallback(scan, runId));
     }
 
-    /**
-     * A manually admitted scan owns its PENDING row before a run starts. An unrelated chat in
-     * the same session must not project that unused row; only an already-bound/started scan
-     * or a scheduled scan (dedicated scheduler session) may use the session fallback.
-     */
+    /** Initial admission binds the exact run before chat registers its turn. */
     private static boolean projectableFallback(HostSecurityScan scan, String runId) {
-        if (scan.getAiRunId() != null && !scan.getAiRunId().isBlank()
-                && runId != null && !runId.isBlank()) {
-            return scan.getAiRunId().equals(runId);
-        }
-        if (scan.getScanType() == HostSecurityScanType.SCHEDULED) return true;
-        return scan.getStatus() == HostSecurityScanStatus.RUNNING
-                || scan.getStatus() == HostSecurityScanStatus.WAITING;
+        return runId != null && runId.equals(scan.getAiRunId());
     }
 
     private static HostSecurityScanStatus map(String status) {
@@ -156,14 +145,17 @@ public class AiSecurityScanRunListener {
         }
         HostSecurityScan closed = scanService.closeScan(scan.getId(), target, runId, turnId, reason, "chat-event");
         if (scan.getOccurrenceId() != null) {
+            if (closed != null && !closed.getStatus().terminal()) return;
             // The scan service may downgrade COMPLETED to PARTIAL/FAILED after per-target
             // evidence validation. The scheduler must project the stored result, not the
             // chat turn's optimistic status.
             HostSecurityScanStatus actual = closed == null ? target : closed.getStatus();
-            String occurrenceState = actual == HostSecurityScanStatus.COMPLETED ? "COMPLETED"
-                    : actual == HostSecurityScanStatus.CANCELLED ? "CANCELLED" : "FAILED";
-            String occurrenceReason = reason == null || reason.isBlank()
-                    ? "chat-run:" + actual : reason;
+            String occurrenceState = switch (actual) {
+                case COMPLETED, PARTIAL, CANCELLED -> actual.name();
+                default -> "FAILED";
+            };
+            String occurrenceReason = actual != target || reason == null || reason.isBlank()
+                    ? "scan:" + actual : reason;
             occurrences.finishScan(scan.getOccurrenceId(), occurrenceState, runId, occurrenceReason);
         }
     }

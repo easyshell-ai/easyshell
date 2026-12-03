@@ -4,14 +4,11 @@ import com.easyshell.server.ai.model.vo.PendingApprovalVO;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /** One read projection for the chat page: approvals, questions and personal work state. */
@@ -42,7 +39,7 @@ public class AiChatSnapshotService {
     }
 
     public Snapshot snapshot(String sessionId, Long userId) {
-        Set<String> scope = sessionScope(sessionId);
+        Set<String> scope = sessionScope(sessionId, userId);
         return new Snapshot(
                 executions.getPendingApprovalsForSessions(scope),
                 questions.list(sessionId, userId, true),
@@ -51,25 +48,22 @@ public class AiChatSnapshotService {
                 securityScans.existsByAiSessionIdIn(scope));
     }
 
-    /** The session and every descendant; the visited set also contains parent cycles. */
-    Set<String> sessionScope(String sessionId) {
-        Map<String, List<String>> children = new HashMap<>();
-        for (var session : sessions.findAll()) {
-            if (session.getParentSessionId() != null) {
-                children.computeIfAbsent(session.getParentSessionId(), ignored -> new ArrayList<>())
-                        .add(session.getId());
-            }
-        }
+    public List<PendingApprovalVO> pendingApprovals(String sessionId, Long userId) {
+        return executions.getPendingApprovalsForSessions(sessionScope(sessionId, userId));
+    }
+
+    /** The session and its same-owner descendants; the visited set also contains parent cycles. */
+    private Set<String> sessionScope(String sessionId, Long userId) {
         var scope = new LinkedHashSet<String>();
-        var pending = new ArrayDeque<String>();
-        pending.add(sessionId);
-        while (!pending.isEmpty()) {
-            String next = pending.removeFirst();
-            if (!scope.add(next)) continue;
-            if (scope.size() > MAX_SCOPE_SESSIONS) {
+        scope.add(sessionId);
+        List<String> parents = List.of(sessionId);
+        while (!parents.isEmpty()) {
+            int remaining = MAX_SCOPE_SESSIONS - scope.size();
+            parents = sessions.findActiveChildIds(userId, parents, scope, PageRequest.of(0, remaining + 1));
+            if (parents.size() > remaining) {
                 throw new BusinessException(400, "CHAT_SNAPSHOT_SCOPE_TOO_LARGE");
             }
-            pending.addAll(children.getOrDefault(next, List.of()));
+            scope.addAll(parents);
         }
         return scope;
     }

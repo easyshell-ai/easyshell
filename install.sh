@@ -15,7 +15,7 @@ fi
 ACTION="auto"
 REQUESTED_ACTION="auto"
 TARGET_DIR=""
-PRODUCT_VERSION="${EASHELL_VERSION:-$BUNDLED_VERSION}"
+PRODUCT_VERSION="${EASHELL_VERSION:-}"
 DRY_RUN=0
 PRINT_OS=0
 INSTALL_DOCKER="${EASHELL_INSTALL_DOCKER:-0}"
@@ -83,25 +83,45 @@ banner_enabled() {
 }
 
 resolve_latest_2x_version() {
-  local json
   command -v curl >/dev/null 2>&1 || die "缺少命令：curl" "Missing command: curl"
   command -v python3 >/dev/null 2>&1 || die "缺少命令：python3" "Missing command: python3"
-  json="$(curl -fsSL --max-time 30 'https://api.github.com/repos/easyshell-ai/easyshell/releases?per_page=100')" \
-    || die "无法读取 EasyShell 最新版本。" "Could not read the latest EasyShell release."
   python3 -c '
-import json, re, sys
-try:
-    releases = json.load(sys.stdin)
-except Exception:
-    sys.exit(1)
-for release in releases:
-    if release.get("draft") or release.get("prerelease"):
-        continue
-    match = re.fullmatch(r"v(2\.\d+\.\d+)", release.get("tag_name", ""))
-    if match:
-        print(match.group(1))
+import json, re, subprocess
+page = 1
+latest = None
+while True:
+    endpoint = f"https://api.github.com/repos/easyshell-ai/easyshell/releases?per_page=100&page={page}"
+    releases = json.loads(subprocess.check_output(["curl", "-fsSL", "--max-time", "30", endpoint]))
+    if not isinstance(releases, list):
+        raise ValueError("unexpected GitHub releases response")
+    for release in releases:
+        if release["draft"] or release["prerelease"]:
+            continue
+        match = re.fullmatch(r"v(2\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))", release["tag_name"])
+        uploaded = {asset["name"] for asset in release["assets"] if asset["state"] == "uploaded"}
+        # Older installable releases did not also ship a standalone install.sh asset.
+        if match and {"easyshell-deploy.tar.gz", "SHA256SUMS"} <= uploaded:
+            version = tuple(map(int, match[1].split(".")))
+            latest = max(latest, version) if latest is not None else version
+    if len(releases) < 100:
         break
-' <<<"$json"
+    page += 1
+if latest is not None:
+    print(".".join(map(str, latest)))
+' || die "无法读取 EasyShell 最新版本。" "Could not read the latest EasyShell release."
+}
+
+select_install_version() {
+  if [[ -z "$PRODUCT_VERSION" ]]; then
+    if [[ "$ACTION" == "install" && -n "$BUNDLED_VERSION" ]]; then
+      PRODUCT_VERSION="$BUNDLED_VERSION"
+    else
+      PRODUCT_VERSION="$(resolve_latest_2x_version)"
+      [[ -n "$PRODUCT_VERSION" ]] || die "没有可用的 EasyShell 2.x 正式版本。" "No stable EasyShell 2.x release is available."
+    fi
+  fi
+  validate_product_version
+  export EASHELL_VERSION="$PRODUCT_VERSION"
 }
 
 validate_product_version() {
@@ -1457,8 +1477,7 @@ PY
 download_bundle_to() {
   local dir="$1" base asset_status cache_bust
   base="${EASHELL_RELEASE_URL:-https://github.com/easyshell-ai/easyshell/releases/download/v$PRODUCT_VERSION}"
-  # Release assets can be replaced in place under the same tag; bypass CDN caches
-  # so a refreshed bundle and its checksum are always fetched together.
+  # Avoid stale cache entries for historical releases that allowed same-tag refreshes.
   cache_bust=$(date +%s)
   mkdir -p "$dir/out"
   asset_status=$(curl -sIL --max-time 20 -o /dev/null -w '%{http_code}' "$base/easyshell-deploy.tar.gz?cb=$cache_bust" || true)
@@ -1670,8 +1689,7 @@ remote_bundle() {
   # The outer installer already showed the banner; bundle re-execs stay quiet.
   export EASHELL_NO_BANNER=1
   base="${EASHELL_RELEASE_URL:-https://github.com/easyshell-ai/easyshell/releases/download/v$PRODUCT_VERSION}"
-  # Same-tag assets may be refreshed; a cache buster keeps the archive and
-  # SHA256SUMS in step even when a CDN still holds a previous copy.
+  # Avoid stale cache entries for historical releases that allowed same-tag refreshes.
   cache_bust=$(date +%s)
   dir="${TARGET_DIR:-$HOME/easyshell}"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/easyshell-bundle.XXXXXX")
@@ -1969,12 +1987,7 @@ case "$ACTION" in
 esac
 
 if [[ "$ACTION" == "install" || "$ACTION" == "update" ]]; then
-  if [[ -z "$PRODUCT_VERSION" ]]; then
-    PRODUCT_VERSION="$(resolve_latest_2x_version)"
-    [[ -n "$PRODUCT_VERSION" ]] || die "没有可用的 EasyShell 2.x 正式版本。" "No stable EasyShell 2.x release is available."
-  fi
-  validate_product_version
-  export EASHELL_VERSION="$PRODUCT_VERSION"
+  select_install_version
 elif [[ -n "$PRODUCT_VERSION" ]]; then
   validate_product_version
   export EASHELL_VERSION="$PRODUCT_VERSION"

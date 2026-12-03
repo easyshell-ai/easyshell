@@ -3,7 +3,8 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { useAiChat } from './useAiChat';
 import { getMe } from '../api/auth';
 import { saveProcessData } from '../api/ai';
-import type { RecoverableChatRun } from '../api/ai';
+import { ChatSubmissionError, type RecoverableChatRun } from '../api/ai';
+import { uploadChatAttachment } from '../api/chatAttachments';
 import { CHAT_QUEUE_REFRESH_EVENT } from '../pages/ai/chat/queueSendNow';
 import type { AgentEvent } from '../types';
 vi.mock('../api/auth', () => ({ getMe: vi.fn().mockResolvedValue({ code: 200, data: { id: 1 } }) }));
@@ -11,12 +12,15 @@ vi.mock('../api/auth', () => ({ getMe: vi.fn().mockResolvedValue({ code: 200, da
 const mocks = vi.hoisted(() => ({
   epoch: 0, listeners: new Set<() => void>(), recovery: vi.fn(), send: vi.fn(), stop: vi.fn(), error: vi.fn(), agentDefaults: vi.fn(),
   decideOperation: vi.fn(), approveExecution: vi.fn(), approveCheckpoint: vi.fn(), confirmPlan: vi.fn(), rejectPlan: vi.fn(),
+  resolveSubmission: vi.fn(),
 }));
 vi.mock('../api/agent', () => ({ getAgentDefaults: mocks.agentDefaults }));
 vi.mock('../api/request', () => ({ getSessionEpoch: () => mocks.epoch, subscribeSessionEpoch: (listener: () => void) => {
   mocks.listeners.add(listener); return () => { mocks.listeners.delete(listener); };
 } }));
-vi.mock('../api/ai', () => ({
+vi.mock('../api/ai', async importOriginal => ({
+  ChatSubmissionError: (await importOriginal<typeof import('../api/ai')>()).ChatSubmissionError,
+  resolveChatSubmission: mocks.resolveSubmission,
   getChatSessions: vi.fn().mockResolvedValue({ code: 200, data: [] }),
   getChatMessages: vi.fn().mockResolvedValue({ code: 200, data: [] }),
   getChatRecovery: mocks.recovery, sendChatRunStream: mocks.send, stopChatRun: mocks.stop,
@@ -24,9 +28,13 @@ vi.mock('../api/ai', () => ({
   saveProcessData: vi.fn().mockResolvedValue({ code: 200 }), confirmPlan: mocks.confirmPlan, rejectPlan: mocks.rejectPlan,
   approveCheckpoint: mocks.approveCheckpoint, rejectCheckpoint: vi.fn(), decidePlatformOperation: mocks.decideOperation,
 }));
+vi.mock('../api/chatAttachments', async importOriginal => ({
+  ...await importOriginal<typeof import('../api/chatAttachments')>(), uploadChatAttachment: vi.fn(),
+}));
 vi.mock('../api/cluster', () => ({ getClusterList: vi.fn().mockResolvedValue({ code: 200, data: [] }), getClusterDetail: vi.fn() }));
 vi.mock('../api/host', () => ({ getHostList: vi.fn().mockResolvedValue({ code: 200, data: [] }) }));
-vi.mock('antd', () => ({ Input: { TextArea: () => null }, theme: { useToken: () => ({ token: {} }) }, message: { error: mocks.error, warning: vi.fn(), success: vi.fn() } }));
+vi.mock('antd', () => ({ Input: { TextArea: () => null }, theme: { useToken: () => ({ token: {} }) }, message: { error: mocks.error, warning: vi.fn(), success: vi.fn(), info: vi.fn() } }));
+vi.mock('../i18n', () => ({ default: { t: (key: string) => key } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 const run: RecoverableChatRun = { runId: 'run', sessionId: 'session', status: 'RUNNING', oldestSequence: 1, latestSequence: 0,
   content: '', contentTruncated: false, events: [], recoveryScope: 'PROCESS_LOCAL' };
@@ -44,6 +52,8 @@ beforeEach(() => {
   } });
   mocks.recovery.mockReset().mockResolvedValue({ code: 200, data: { sessionId: 'session', messages: [], run } });
   mocks.send.mockReset().mockReturnValue(new AbortController());
+  mocks.resolveSubmission.mockReset();
+  vi.mocked(uploadChatAttachment).mockReset();
   mocks.stop.mockReset().mockResolvedValue({ code: 200 });
   mocks.error.mockReset();
   for (const decide of [mocks.decideOperation, mocks.approveExecution, mocks.approveCheckpoint, mocks.confirmPlan, mocks.rejectPlan]) {
@@ -68,6 +78,21 @@ describe('chat run hook recovery', () => {
     await act(async () => mocks.send.mock.calls[0][3]());
     expect(hook.result.current.messages.at(-1)?.content).toBe('ABC');
     expect(saveProcessData).not.toHaveBeenCalled();
+  });
+
+  it('lets the user send a follow-up after the recovered run finishes', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('session'));
+    expect(hook.result.current.loadingMessages).toBe(false);
+    expect(mocks.send.mock.calls[0][0]).toBeNull();
+
+    await act(async () => mocks.send.mock.calls[0][3]());
+    act(() => hook.result.current.setInputValue('Next question'));
+    act(() => hook.result.current.handleSend());
+
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+    expect(mocks.send.mock.calls[1][0]).toMatchObject({ sessionId: 'session', message: 'Next question' });
+    expect(hook.result.current.inputValue).toBe('');
   });
 
   it('replaces the live body and segments together and appends the next delta to the new prefix', async () => {
@@ -179,12 +204,29 @@ describe('chat run hook recovery', () => {
       expect(reply.getSnapshot()).toEqual({ content: 'authoritative text', segments: [
         { kind: 'text', text: 'authoritative text' },
         { kind: 'tool', call: { toolName: 'compact-only', toolArgs: '' } },
+        { kind: 'platformOperation', operationId: 'present-in-reset' },
       ] });
       expect(hook.result.current.streamingPlan).toEqual(plan);
       expect(hook.result.current.pendingPlatformOperations.map(item => item.operationId)).toEqual(['present-in-reset']);
       unsubscribe();
     },
   );
+
+  it('restores text, tools and platform confirmations in event order after ring eviction', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('session'));
+    const [, , , , , , onSnapshot] = mocks.send.mock.calls[0];
+    act(() => onSnapshot({ ...run, oldestSequence: 6, latestSequence: 7, events: [], content: 'first middle last',
+      presentationEvents: [
+        { type: 'TOOL_CALL', toolName: 'listHosts', replyTextOffset: 6 },
+        { ...operation('middle-op'), replyTextOffset: 13 },
+      ],
+    }));
+    expect(hook.result.current.liveReply.getSnapshot().segments).toMatchObject([
+      { kind: 'text', text: 'first ' }, { kind: 'tool' }, { kind: 'text', text: 'middle ' },
+      { kind: 'platformOperation', operationId: 'middle-op' }, { kind: 'text', text: 'last' },
+    ]);
+  });
 
   it('applies a platform acknowledgement to the originating projection after reset and while off-view', async () => {
     let resolve!: (value: unknown) => void;
@@ -445,19 +487,65 @@ describe('chat run hook recovery', () => {
     await act(async () => {});
     act(() => { hook.result.current.setSelectedTargetIds(['host-a']); hook.result.current.setTargetPersistence('session'); });
     act(() => hook.result.current.handleSuggestedPrompt('inspect'));
-    act(() => mocks.send.mock.calls[0][2](new Error('UNKNOWN')));
+    act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('unresolved')));
     expect(hook.result.current.selectedTargetIds).toEqual(['host-a']);
     act(() => hook.result.current.setSelectedTargetIds([]));
     act(() => hook.result.current.handleSuggestedPrompt('recover'));
-    act(() => {
-      mocks.send.mock.calls[1][5](run);
-      mocks.send.mock.calls[1][1]({ type: 'SESSION', sessionId: 'session' });
-    });
+    expect(mocks.send).toHaveBeenCalledOnce();
+    mocks.resolveSubmission.mockResolvedValue(run);
+    await act(async () => hook.result.current.handleResolveSubmission());
+    expect(mocks.send.mock.calls[1][0]).toBeNull();
     expect(hook.result.current.selectedTargetIds).toEqual(['host-a']);
     expect(hook.result.current.targetPersistence).toBe('session');
     expect(mocks.send.mock.calls[0][0].targetAgentIds).toEqual(['host-a']);
     act(() => hook.result.current.handleNewChat());
     expect(hook.result.current.targetSelectionMode).toBe('default');
+  });
+
+  it('leaves expired unknown only on explicit retirement and restores the composer without sending', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    act(() => hook.result.current.setInputValue('  preserved draft  '));
+    act(() => hook.result.current.handleSend());
+    act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('unresolved', undefined, true)));
+    expect(hook.result.current.submissionCanRetire).toBe(true);
+    expect(hook.result.current.submissionPending).toBe(true);
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send).toHaveBeenCalledOnce();
+    mocks.resolveSubmission.mockImplementation(async (_signal, restore) => {
+      restore({ attachmentIds: [], retired: true });
+      return null;
+    });
+    await act(async () => hook.result.current.handleResolveSubmission('retire'));
+    expect(mocks.resolveSubmission).toHaveBeenCalledWith(expect.any(AbortSignal), expect.any(Function), true);
+    expect(hook.result.current.inputValue).toBe('  preserved draft  ');
+    expect(hook.result.current.submissionPending).toBe(false);
+    expect(mocks.send).toHaveBeenCalledOnce();
+  });
+
+  it('clears the composer immediately, restores rejected text, and preserves a newer draft', async () => {
+    vi.mocked(uploadChatAttachment).mockResolvedValue({ code: 200, data: {
+      id: 'opaque-id', name: 'notes.txt', parseStatus: 'TEXT_EXTRACTED',
+    } } as never);
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleAddAttachments([new File(['notes'], 'notes.txt')]));
+    act(() => hook.result.current.setInputValue('  first draft  '));
+    act(() => hook.result.current.handleSend());
+    expect(hook.result.current.inputValue).toBe('');
+    expect(hook.result.current.attachments).toHaveLength(1);
+    act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('rejected', 'Attachment not admitted')));
+    expect(hook.result.current.inputValue).toBe('  first draft  ');
+    expect(hook.result.current.attachments).toHaveLength(1);
+    expect(hook.result.current.messages).toEqual([]);
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send.mock.calls[1][0]).toMatchObject({ message: 'first draft', attachmentIds: ['opaque-id'] });
+    act(() => hook.result.current.setInputValue('new follow-up draft'));
+    act(() => {
+      mocks.send.mock.calls[1][1]({ type: 'SESSION', sessionId: run.sessionId });
+      mocks.send.mock.calls[1][5](run);
+    });
+    expect(hook.result.current.inputValue).toBe('new follow-up draft');
+    expect(hook.result.current.attachments).toEqual([]);
   });
 
   it('loads the actual default and all slot labels, leaving an unselected send to the server default', async () => {

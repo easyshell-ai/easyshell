@@ -137,7 +137,7 @@ public class AiChatService {
             Object lease=new Object();
             if(activeSessionActors.putIfAbsent(sid,lease)!=null)
                 return Flux.error(new BusinessException(409,"Session already has an active response"));
-            OrchestrationRun run = new OrchestrationRun();
+            OrchestrationRun run = new OrchestrationRun(recoveryRunIds.get(finalized));
             request.setRun(run);
             run.quiescence().whenComplete((ignored, error) -> {
                 try {
@@ -223,7 +223,7 @@ public class AiChatService {
         // Legacy POST transport starts at most once, even if its returned Flux is subscribed twice.
         var started = reactor.core.publisher.Mono.fromSupplier(() -> {
             sessionAccess.revalidateChatContext(admitted, userId, sourceIp);
-            return startPrepared(prepareChatRun(request, userId, sourceIp));
+            return startRun(request, userId, sourceIp);
         }).cache();
         return started.flatMapMany(run -> runEvents(run.runId(), userId, 0))
                 .map(event -> EVENT_JSON.convertValue(event.event(), AgentEvent.class));
@@ -255,10 +255,13 @@ public class AiChatService {
                                AiChatRuns.DeliverySettings deliverySettings) {}
 
     public AiChatRuns.Snapshot startRun(AiChatRequest request, Long userId, String sourceIp) {
-        return startPrepared(prepareChatRun(request, userId, sourceIp));
+        return startRun(request, userId, sourceIp, (runId, sessionId) -> {});
     }
 
-    private AiChatRuns.Snapshot startPrepared(PreparedRun prepared) {
+    /** A failed binding aborts the registered run before its source can be subscribed. */
+    public AiChatRuns.Snapshot startRun(AiChatRequest request, Long userId, String sourceIp,
+                                       java.util.function.BiConsumer<String, String> bindBeforeExecution) {
+        var prepared = prepareChatRun(request, userId, sourceIp);
         prepared.finalized().whenComplete((ignored, error) -> recoveryRunIds.remove(prepared.finalized()));
         Flux<AgentEvent> source = prepared.source().doOnError(error -> {
             // Revalidation and lease rejection can fail before withSessionActor installs a finalizer.
@@ -271,12 +274,14 @@ public class AiChatService {
         try {
             return chatRuns.start(prepared.sessionId(), source, prepared.finalized(),
                     () -> prepared.lifetime().getRun(), runId -> {
+                        bindBeforeExecution.accept(runId, prepared.sessionId());
+                        cancelWaitingForNewMessage(prepared.sessionId());
                         recoveryRunIds.put(prepared.finalized(), runId);
                         if (chatTurns != null) chatTurns.onRunStarted(prepared.sessionId(),
                                 prepared.userId(), runId,
                                 prepared.lifetime().getContinuationAuthorizationDigest(),
-                                prepared.lifetime().getContinuationRuntimeDigest(), true);
-                    }, prepared.deliverySettings());
+                                 prepared.lifetime().getContinuationRuntimeDigest(), true);
+                     }, prepared.deliverySettings());
         } catch (RuntimeException | Error failure) {
             if (prepared.lifetime().getRun() == null) prepared.finalized().completeExceptionally(failure);
             throw failure;
@@ -285,6 +290,12 @@ public class AiChatService {
 
     public AiChatRuns.Snapshot runSnapshot(String runId, Long userId) {
         sessionAccess.requireReadable(chatRuns.sessionId(runId), userId);
+        return chatRuns.snapshot(runId);
+    }
+
+    /** The user-scoped submission ledger supplies the session even when the run was evicted. */
+    AiChatRuns.Snapshot submittedRunSnapshot(String runId, String sessionId, Long userId) {
+        sessionAccess.requireReadable(sessionId, userId);
         return chatRuns.snapshot(runId);
     }
 
@@ -373,16 +384,25 @@ public class AiChatService {
     private PreparedRun prepareChatRun(AiChatRequest request, Long userId, String sourceIp,
             OrchestratorRequest lifetime, java.util.concurrent.CompletableFuture<Void> finalized) {
         if (userId == null || userId <= 0) throw new BusinessException(403, "无法确定当前用户身份");
-        var admission = sessionAccess.requireChatContext(request.getSessionId(), request.getResourceAgentId(),
-                request.getTargetAgentIds(), userId, sourceIp);
-        if (admission.session() != null) {
-            sessionWorkspaces.requireCompatible(admission.session(), request.getWorkspaceClusterId(), userId);
-        }
+        com.easyshell.server.ai.security.ChatAdmission admission;
         List<String> attachmentIds = attachmentIds(request);
-        attachments.resolveForChat(attachmentIds, normalizedSessionId(request.getSessionId()), userId);
+        try {
+            admission = sessionAccess.requireChatContext(request.getSessionId(), request.getResourceAgentId(),
+                    request.getTargetAgentIds(), userId, sourceIp);
+            if (admission.session() != null) {
+                sessionWorkspaces.requireCompatible(admission.session(), request.getWorkspaceClusterId(), userId);
+            }
+            attachments.resolveForChat(attachmentIds, normalizedSessionId(request.getSessionId()), userId);
+            if (admission instanceof com.easyshell.server.ai.security.ChatAdmission.GlobalChat) {
+                requireTargetAccess(request.getTargetAgentIds(), userId);
+            }
+        } catch (BusinessException rejection) {
+            if (rejection.getCode() < 400 || rejection.getCode() >= 500) throw rejection;
+            // These checks precede any session write, cancellation, lease or dispatch.
+            throw new com.easyshell.server.ai.security.ChatAdmissionRejection(rejection.getCode(), rejection.getMessage());
+        }
         String originalMessage = request.getMessage();
         if (admission instanceof com.easyshell.server.ai.security.ChatAdmission.BoundChat bound) {
-            cancelWaitingForNewMessage(bound.session().getId());
             sessionMutationLease.reserveUntilFinalized(bound.session().getId(), finalized);
             String message = sensitiveDataFilter.filter(request.getMessage());
             return new PreparedRun(bound.session().getId(), userId,
@@ -390,7 +410,6 @@ public class AiChatService {
                     lifetime, finalized, deliverySettings(request, bound.session()));
         }
         AiChatSession existingSession = admission.session();
-        requireTargetAccess(request.getTargetAgentIds(), userId);
 
         String filteredMessage = sensitiveDataFilter.filter(request.getMessage());
 
@@ -405,7 +424,6 @@ public class AiChatService {
             session = existingSession;
         }
 
-        cancelWaitingForNewMessage(sid);
         sessionMutationLease.reserveUntilFinalized(sid, finalized);
         String providerKey = request.getProvider() != null ? request.getProvider() : session.getProvider();
         boolean enableTools = request.getEnableTools() == null || request.getEnableTools();
@@ -677,6 +695,8 @@ public class AiChatService {
         PreparedRun prepared = prepareChatRun(request, userId, sourceIp);
         List<AgentEvent> events;
         try {
+            // Legacy synchronous admission has no idempotency ledger or run-registration callback.
+            cancelWaitingForNewMessage(prepared.sessionId());
             events = awaitChat(prepared.source(), syncTimeout, () -> {
                 var active = prepared.lifetime().getRun();
                 if (active != null) active.cancel();

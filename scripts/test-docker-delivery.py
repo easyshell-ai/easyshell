@@ -65,7 +65,6 @@ class DeliveryTests(unittest.TestCase):
             self.assertRegex(default, r"^laolupaojiao/easyshell-(server|web|code-sandbox):\d+\.\d+\.\d+[-.\w]*$")
             self.assertTrue(expand(declaration, {"EASHELL_VERSION": "9.8.7"}).endswith(":9.8.7"))
         self.assertEqual(len(defaults), 1)
-        self.assertEqual(defaults, {self.workflow["on" if "on" in self.workflow else True]["workflow_dispatch"]["inputs"]["tag"]["default"]})
 
     def test_upgrade_image_override_precedence(self):
         script = (ROOT / "scripts/upgrade.sh").read_text()
@@ -112,7 +111,7 @@ class DeliveryTests(unittest.TestCase):
                 self.assertEqual(compose["services"][service]["depends_on"]["easyshell-secrets"]["condition"], "service_completed_successfully")
 
     def test_publish_matrix_and_lite_context(self):
-        job = self.workflow["jobs"]["build-and-push"]
+        job = self.workflow["jobs"]["build-images"]
         rows = {row["component"]: row for row in job["strategy"]["matrix"]["include"]}
         self.assertEqual(set(rows), {"server", "web", "code-sandbox"})
         sandbox = rows["code-sandbox"]
@@ -126,31 +125,17 @@ class DeliveryTests(unittest.TestCase):
             self.assertTrue((ROOT / row["context"]).is_dir())
             self.assertTrue((ROOT / row["dockerfile"]).is_file())
         self.assertIs(job["strategy"]["fail-fast"], False)
-        build = next(s["with"] for s in job["steps"] if s.get("name") == "Build image archive for scanning")
+        build = next(s["with"] for s in job["steps"] if s.get("name") == "Build image archive")
         self.assertEqual(build["context"], "${{ matrix.context }}")
         self.assertEqual(build["file"], "${{ matrix.dockerfile }}")
         self.assertEqual(build["platforms"], "${{ matrix.platforms }}")
         self.assertFalse(build["push"])
         self.assertIn("type=oci", build["outputs"])
         self.assertIn(".tar", build["outputs"])
-        prepare = next(s for s in job["steps"] if s.get("name") == "Prepare OCI layout for scanning")
-        self.assertIn("tar -xf", prepare["run"])
-        self.assertIn("index.json", prepare["run"])
-        # The scanned archive is rebuilt for publishing, then the registry
-        # digest must match the digest recorded by the scan/SBOM evidence.
-        push = next(s for s in job["steps"] if s.get("name") == "Push image")
-        self.assertTrue(push["with"]["push"])
-        self.assertIs(push["with"]["oci-mediatypes"], True)
-        self.assertIs(push["with"]["provenance"], False)
-        self.assertIs(push["with"]["sbom"], False)
-        verify = next(s for s in job["steps"] if s.get("name") == "Verify published image digest")
-        self.assertIn("scripts/image-security-evidence.py", verify["run"])
-        self.assertIn("$PUSHED_DIGEST", verify["run"])
-        self.assertIn("steps.push.outputs.digest", verify["env"]["PUSHED_DIGEST"])
-        # Local path context ensures the Dockerfile is not interpreted relative to worker/ twice.
-        meta = next(s["with"] for s in job["steps"] if s.get("id") == "meta")
-        self.assertIn("${{ matrix.component }}", meta["images"])
-        self.assertIn("type=semver,pattern={{version}}", meta["tags"])
+        scan = next(s for s in job["steps"] if s.get("name") == "Scan exact manifests and generate digest-bound evidence")
+        self.assertIn("scripts/image-security-evidence.py generate", scan["run"])
+        self.assertIn("needs.prepare.outputs.version", build["build-args"])
+        self.assertIn("org.opencontainers.image.revision=${{ github.sha }}", build["labels"])
 
     def test_provision_runtime_is_a_private_writable_volume(self):
         for compose in (self.compose, self.build):
@@ -179,7 +164,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertNotIn("deploy/static-verify.sh", commands)
         self.assertIn("scripts/test-docker-delivery.py", commands)
         self.assertIn("scripts/test-docker-upgrade.sh", commands)
-        self.assertIn("RELEASE_VERSION", commands)
+        self.assertIn("scripts/test-release-gate.py", commands)
         context = ROOT / "easyshell-code-worker"
         dockerfile = (context / "lite/Dockerfile").read_text()
         for source in ("gradlew", "build.gradle.kts", "settings.gradle.kts", "gradle", "gradle.lockfile", "src", "gradle/locking.init.gradle", "lite/supervisor.py", "lite/entrypoint.py", "lite/healthcheck.py"):

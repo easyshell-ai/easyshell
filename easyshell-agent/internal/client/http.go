@@ -121,6 +121,7 @@ type RegisterRequest struct {
 	MemTotal          uint64 `json:"memTotal"`
 	AgentVersion      string `json:"agentVersion"`
 	InstallationProof string `json:"installationProof,omitempty"`
+	ReconnectProof    string `json:"reconnectProof,omitempty"`
 }
 
 // HeartbeatRequest matches AgentHeartbeatRequest on server
@@ -154,6 +155,7 @@ type RuntimeInfo struct {
 	ConfigHash         string   `json:"configHash,omitempty"`
 	ConfigAppliedAt    string   `json:"configAppliedAt,omitempty"`
 	UptimeSeconds      int64    `json:"uptimeSeconds,omitempty"`
+	HostUptimeSeconds  int64    `json:"hostUptimeSeconds,omitempty"`
 	Capabilities       []string `json:"capabilities,omitempty"`
 }
 

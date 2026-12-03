@@ -1,8 +1,10 @@
 package com.easyshell.server.ai.tool.scope;
 
 import com.easyshell.server.ai.resource.ResourceScope;
+import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.hostsecurity.service.HostSecurityDispatchEvidence;
 import com.easyshell.server.model.dto.DispatchProvenance;
 import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.model.dto.TaskCreateRequest;
@@ -38,6 +40,12 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
     private final ObjectMapper mapper;
     private final ScopedToolOutput output;
     private final DispatchProvenanceCodec provenance = new DispatchProvenanceCodec();
+    private HostSecurityDispatchEvidence investigationEvidence;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setInvestigationEvidence(HostSecurityDispatchEvidence investigationEvidence) {
+        this.investigationEvidence = investigationEvidence;
+    }
 
     public ScopedOperationToolFactory(ScopedToolAccess access, TaskService tasks,
             TaskTargetSnapshotRepository snapshots, ScopedOperationCallStore calls,
@@ -121,13 +129,15 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
             try {
                 String result = calls.execute(id, digest, () -> dispatch(request, source), denied -> {
                     access.requireBoundReadable(context);
+                    var binding = investigationBinding();
                     var pending = context.scope() instanceof AiToolContext.Hosts
                             ? tasks.submitForConfirmationSelected(request, context.userId(), "ai_auto",
                                 context.sourceIp(), source, ResourceScopes.parentProofs(context.scope()))
                             : tasks.submitForConfirmation(request, context.userId(), "ai_auto",
                                 context.sourceIp(), source, ResourceScopes.parentProof(context.scope()));
-                    return output.encode(Map.of("status", "WAITING_CONFIRMATION", "confirmationTaskId",
-                            Objects.requireNonNull(pending.getId())));
+                    String pendingId = Objects.requireNonNull(pending.getId());
+                    if (binding != null) investigationEvidence.append(binding, id, pendingId, true);
+                    return output.encode(Map.of("status", "WAITING_CONFIRMATION", "confirmationTaskId", pendingId));
                 });
                 return result;
             } catch (BusinessException failed) {
@@ -141,10 +151,19 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
 
         private String dispatch(TaskCreateRequest request, DispatchSource source) {
             access.requireBoundReadable(context);
+            var binding = investigationBinding();
             var task = context.scope() instanceof AiToolContext.Hosts
                     ? tasks.createAndDispatchSelected(request, context.userId(), source, ResourceScopes.parentProofs(context.scope()))
                     : tasks.createAndDispatch(request, context.userId(), source, ResourceScopes.parentProof(context.scope()));
-            return output.encode(Map.of("status", "DISPATCHED", "taskId", Objects.requireNonNull(task.getId())));
+            String taskId = Objects.requireNonNull(task.getId());
+            if (binding != null) investigationEvidence.append(binding, ServerToolInvocation.currentId(), taskId, false);
+            return output.encode(Map.of("status", "DISPATCHED", "taskId", taskId));
+        }
+
+        private HostSecurityDispatchEvidence.RunBinding investigationBinding() {
+            var run = OrchestrationRun.current();
+            return run == null || investigationEvidence == null ? null
+                    : investigationEvidence.boundRun(run.runId(), context.sessionId(), context.userId());
         }
 
         @Tool(description = "Read task status for a task from this resource session and fixed host generations.")

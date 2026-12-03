@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Button, Checkbox, Input, Modal, Space, Typography, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { HostAction, HostActionType } from '../../../types';
-import { performHostAction } from '../../../api/agentLifecycle';
+import { listHostActions, performHostAction } from '../../../api/agentLifecycle';
 import type { LifecycleHost } from './actionAvailability';
 import LifecycleStatusTag from './LifecycleStatusTag';
 
@@ -62,6 +62,18 @@ export default function HostActionConfirmModal({ open, host, action, onClose, on
     }
   };
 
+  useEffect(() => {
+    if (!result || !['QUEUED', 'SENT', 'ACCEPTED'].includes(result.status)) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const response = await listHostActions(host.agentId, 20);
+        const next = response.data?.find(action => action.id === result.id);
+        if (next) setResult(next);
+      } catch { /* keep polling; the next attempt may recover */ }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [host.agentId, result?.id, result?.status]);
+
   const footer = result
     ? [<Button key="close" type="primary" onClick={onClose}>{t('hostLifecycle.common.close')}</Button>]
     : [
@@ -87,6 +99,7 @@ export default function HostActionConfirmModal({ open, host, action, onClose, on
       </Space>
       {result.status === 'UNKNOWN' && <Alert type="warning" showIcon title={t('hostLifecycle.hostAction.unknownHint')} />}
       {result.status === 'ACCEPTED' && <Alert type="info" showIcon title={t('hostLifecycle.hostAction.acceptedHint')} />}
+      {['SENT','ACCEPTED','QUEUED'].includes(result.status) && <Alert type="info" showIcon title={t('hostLifecycle.hostAction.progressHint')} />}
       <Alert type="info" showIcon title={t('hostLifecycle.hostAction.statusHint')} />
       {result.error && <Alert type="error" showIcon title={result.error} />}
     </Space> : <>

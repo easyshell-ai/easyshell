@@ -174,7 +174,10 @@ export interface Agent {
   status: number;
   lastHeartbeat: string;
   lastHeartbeatAgeSeconds?: number | null;
+  lastHeartbeatEpochMs?: number | null;
+  registeredEpochMs?: number | null;
   heartbeatObservedAt?: number;
+  connected?: boolean;
   cpuUsage: number;
   memUsage: number;
   diskUsage: number;
@@ -184,6 +187,7 @@ export interface Agent {
   authMode?: 'legacy' | 'bound' | null;
   generation?: number | null;
   lifecyclePending?: boolean | null;
+  lifecycleState?: string | null;
   runtime?: AgentRuntimeInfo | null;
 }
 
@@ -432,6 +436,7 @@ export interface HostCredentialVO {
   updatedAt: string;
   // Agent-merged fields (from unified list)
   latestAttemptId?: string | null;
+  latestAttemptOperation?: string | null;
   attemptSummary?: string | null;
   archived?: boolean;
   queueErrorCode?: string | null;
@@ -452,6 +457,8 @@ export interface HostCredentialVO {
   agentVersion: string | null;
   agentStatus: number | null;
   lastHeartbeat: string | null;
+  lastHeartbeatEpochMs?: number | null;
+  registeredEpochMs?: number | null;
   cpuUsage: number | null;
   memUsage: number | null;
   diskUsage: number | null;
@@ -459,6 +466,7 @@ export interface HostCredentialVO {
   authMode?: 'legacy' | 'bound' | null;
   generation?: number | null;
   lifecyclePending?: boolean | null;
+  lifecycleState?: string | null;
   runtime?: AgentRuntimeInfo | null;
 }
 
@@ -484,6 +492,9 @@ export interface HostProvisionAttemptVO {
   targetRevision: number;
   status: string;
   summary: string | null;
+  finalizeState?: string | null;
+  finalizeAttempts?: number;
+  finalizeError?: string | null;
   createdAt: string;
   updatedAt: string;
   deadlineAt: string;
@@ -841,6 +852,8 @@ export interface AgentEvent {
   admittedSteers?: Array<{ messageId: number; content: string; createdAt?: string }>;
   approvalData?: Record<string, unknown>;
   platformOperationData?: Record<string, unknown>;
+  /** UTF-16 offset in the recovered assistant text, supplied on compact replay. */
+  replyTextOffset?: number;
   metadata?: Record<string, string>;
   maxIterations?: number;
   iterationNumber?: number;

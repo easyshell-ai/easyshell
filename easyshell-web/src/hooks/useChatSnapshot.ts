@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { approveExecution, rejectExecution, type SessionApproval } from '../api/ai';
 import { getChatSnapshot } from '../api/chatSnapshot';
 import { getSessionApprovalHistory, type ApprovalHistoryItem } from '../api/sessionApprovals';
@@ -18,6 +18,7 @@ export interface ChatApprovalDecisionResult {
 }
 
 const EMPTY_DECIDING_TASKS: ReadonlySet<string> = new Set();
+type ApprovalDecisionOwner = { epoch: number; taskId: string; viewSessionId: string | null };
 
 function sameSnapshotValue<T>(previous: T, next: T): boolean {
   if (Object.is(previous, next)) return true;
@@ -54,8 +55,8 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
   const [workStates, setWorkStates] = useState<Record<string, ChatWorkView>>({});
   const [answering, setAnswering] = useState<string | null>(null);
   const [runEnded, setRunEnded] = useState(false);
-  const [decidingTaskIds, setDecidingTaskIds] = useState<ReadonlySet<string>>(EMPTY_DECIDING_TASKS);
-  const decidingTaskIdsRef = useRef<Set<string>>(new Set());
+  const [decisionOwners, setDecisionOwners] = useState<ReadonlyMap<string, ApprovalDecisionOwner>>(() => new Map());
+  const decisionOwnersRef = useRef(new Map<string, ApprovalDecisionOwner>());
   const decidedApprovalsRef = useRef<Map<string, 'approved' | 'rejected'>>(new Map());
   /** Holds SSE-announced pending approvals across stream teardown until a causally newer snapshot completes. */
   const bridgedApprovalsRef = useRef<Map<string, { item: SessionApproval; minSeq: number; expiresAt: number }>>(new Map());
@@ -66,15 +67,17 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
     sessionRef.current = sessionId;
   }, [sessionId]);
 
+  const renderEpoch = getSessionEpoch();
+  const decidingTaskIds = useMemo(() => {
+    const visible = new Set<string>();
+    for (const owner of decisionOwners.values()) {
+      if (owner.epoch === renderEpoch && (owner.viewSessionId === sessionId || approvals.some(item => item.id === owner.taskId))) {
+        visible.add(owner.taskId);
+      }
+    }
+    return visible.size ? visible : EMPTY_DECIDING_TASKS;
+  }, [approvals, decisionOwners, renderEpoch, sessionId]);
   const loading = decidingTaskIds.size > 0;
-
-  const updateDeciding = useCallback((taskId: string, active: boolean) => {
-    const next = new Set(decidingTaskIdsRef.current);
-    if (active) next.add(taskId);
-    else next.delete(taskId);
-    decidingTaskIdsRef.current = next;
-    setDecidingTaskIds(next.size ? next : EMPTY_DECIDING_TASKS);
-  }, []);
 
   const markApprovalDecided = useCallback((
     taskId: string,
@@ -194,10 +197,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
   useEffect(() => {
     requestSeqRef.current++;
     appliedSeqRef.current = requestSeqRef.current;
-    decidedApprovalsRef.current.clear();
     bridgedApprovalsRef.current.clear();
-    decidingTaskIdsRef.current.clear();
-    setDecidingTaskIds(EMPTY_DECIDING_TASKS);
     setApprovals([]);
     setInvestigation(null);
     setQuestions([]);
@@ -256,8 +256,8 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
     appliedSeqRef.current = requestSeqRef.current;
     decidedApprovalsRef.current.clear();
     bridgedApprovalsRef.current.clear();
-    decidingTaskIdsRef.current.clear();
-    setDecidingTaskIds(EMPTY_DECIDING_TASKS);
+    decisionOwnersRef.current.clear();
+    setDecisionOwners(new Map());
     setApprovals([]);
     setInvestigation(null);
     setQuestions([]);
@@ -270,21 +270,32 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
   const decideApproval = useCallback(async (
     taskId: string,
     decision: 'approved' | 'rejected',
+    live?: { name: string; sessionId?: string | null; runId?: string | null },
   ): Promise<ChatApprovalDecisionResult> => {
-    if (decidingTaskIdsRef.current.has(taskId) || decidedApprovalsRef.current.has(taskId)) {
+    if (renderEpoch !== getSessionEpoch() || sessionRef.current !== sessionId) return { ok: false };
+    const decisionKey = `${renderEpoch}:${taskId}`;
+    const owners = decisionOwnersRef.current;
+    if (owners.has(decisionKey) || decidedApprovalsRef.current.has(taskId)) {
       return { ok: false, duplicate: true };
     }
-    const epoch = getSessionEpoch();
+    const epoch = renderEpoch;
     const targetSessionId = sessionId;
     const targetApproval = approvals.find(item => item.id === taskId);
-    const targetName = targetApproval?.name;
-    const targetApprovalSessionId = targetApproval?.sessionId ?? null;
-    updateDeciding(taskId, true);
+    const targetName = targetApproval?.name ?? live?.name;
+    const targetApprovalSessionId = targetApproval?.sessionId ?? live?.sessionId ?? null;
+    const owner = { epoch, taskId, viewSessionId: targetSessionId };
+    owners.set(decisionKey, owner);
+    setDecisionOwners(new Map(owners));
     try {
       const response = decision === 'approved'
         ? await approveExecution(taskId)
         : await rejectExecution(taskId);
-      if (epoch !== getSessionEpoch() || sessionRef.current !== targetSessionId) {
+      if (epoch !== getSessionEpoch()) return { ok: false };
+      if (sessionRef.current !== targetSessionId) {
+        if (response.code === 200) {
+          decidedApprovalsRef.current.set(taskId, decision);
+          window.dispatchEvent(new CustomEvent(CHAT_SNAPSHOT_REFRESH_EVENT));
+        }
         return { ok: false };
       }
       if (response.code !== 200) {
@@ -299,11 +310,11 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
           detail: {
             sessionId: targetSessionId,
             runId: response.data.resumedRunId ?? null,
-            afterRunId: response.data.suspendedRunId ?? null,
+            afterRunId: response.data.suspendedRunId ?? live?.runId ?? null,
           },
         }));
       }
-      await refresh();
+      void refresh();
       return {
         ok: true,
         suspended: !!response.data?.suspended,
@@ -316,12 +327,15 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
       }
       return { ok: false };
     } finally {
-      updateDeciding(taskId, false);
+      if (owners.get(decisionKey) === owner) {
+        owners.delete(decisionKey);
+        setDecisionOwners(new Map(owners));
+      }
     }
-  }, [approvals, markApprovalDecided, refresh, sessionId, updateDeciding]);
+  }, [approvals, markApprovalDecided, refresh, renderEpoch, sessionId]);
 
-  const approve = useCallback((taskId: string) => decideApproval(taskId, 'approved'), [decideApproval]);
-  const reject = useCallback((taskId: string) => decideApproval(taskId, 'rejected'), [decideApproval]);
+  const approve = useCallback((taskId: string, live?: Parameters<typeof decideApproval>[2]) => decideApproval(taskId, 'approved', live), [decideApproval]);
+  const reject = useCallback((taskId: string, live?: Parameters<typeof decideApproval>[2]) => decideApproval(taskId, 'rejected', live), [decideApproval]);
 
   const decide = useCallback(async (questionId: string, decision: ChatQuestionDecision) => {
     const targetSessionId = sessionId;

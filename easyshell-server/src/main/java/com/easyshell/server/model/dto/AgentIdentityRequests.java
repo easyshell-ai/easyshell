@@ -37,5 +37,9 @@ public final class AgentIdentityRequests {
         @Min(1) @Max(1048576) public Integer cpuCores;
         @PositiveOrZero public Long memTotal;
         @Size(max = 32) public String agentVersion;
+        // Optional. Missing/empty is valid for manual and legacy Bound Agents; only a
+        // 64-hex value is used by the post-authentication outbox.
+        @Size(max = 64) public String installationProof;
+        @Size(max = 64) public String reconnectProof;
     }
 }

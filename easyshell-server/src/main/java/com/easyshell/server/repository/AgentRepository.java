@@ -15,9 +15,10 @@ public interface AgentRepository extends JpaRepository<Agent, String> {
     List<Agent> findByStatus(Integer status);
 
     @Query("select a.id from Agent a where "
-            + "(a.status in (1, 2) and (a.lastHeartbeat is null or a.lastHeartbeat < :unstableThreshold)) "
-            + "or (a.status = 2 and a.lastHeartbeat >= :unstableThreshold)")
-    List<String> findStatusCandidates(@Param("unstableThreshold") LocalDateTime unstableThreshold);
+            + "a.status = 2 or (a.status = 1 and (a.lastHeartbeatEpochMs < :epochThreshold "
+            + "or (a.lastHeartbeatEpochMs is null and (a.lastHeartbeat is null or a.lastHeartbeat < :legacyThreshold))))")
+    List<String> findStatusCandidates(@Param("epochThreshold") long epochThreshold,
+                                      @Param("legacyThreshold") LocalDateTime legacyThreshold);
 
     @Query(value = "SELECT COUNT(*), "
             + "COALESCE(SUM(CASE WHEN a.status = 1 THEN 1 ELSE 0 END), 0), "

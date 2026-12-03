@@ -30,6 +30,8 @@ interface LiveReplyProps {
   streamingToolCalls: AiToolCall[];
   streamingResults: Map<string, unknown>;
   approvalsByCallId?: ReadonlyMap<string, ApprovalRequest>;
+  renderPlatformOperation?: (id: string) => ReactNode;
+  platformOperationIds?: string[];
   planConfirmationStatus?: 'awaiting' | 'confirmed' | 'rejected';
   reviewResult?: string;
   parallelProgress: Array<{ group: number; completed: number; total: number }>;
@@ -46,7 +48,7 @@ export default function LiveReply({
   active, reply, waitingForInput, childSessions, currentSessionId, streamingPlan, streamingStepIndex,
   streamingAgent, streamingStepDescription, streamingToolCalls, streamingResults, approvalsByCallId, planConfirmationStatus,
   reviewResult, parallelProgress, planConfirmLoading, onConfirmPlan, onRejectPlan, checkpointSteps,
-  onApproveCheckpoint, onRejectCheckpoint, checkpointLoading,
+  onApproveCheckpoint, onRejectCheckpoint, checkpointLoading, renderPlatformOperation, platformOperationIds,
 }: LiveReplyProps) {
   const { token } = theme.useToken();
   const { t } = useTranslation();
@@ -75,11 +77,14 @@ export default function LiveReply({
         {parallelProgress.length > 0 && <ParallelTaskPanel groups={parallelProgress} />}
         {reviewResult && <ReviewResultCard content={maskChatSecrets(reviewResult)} />}
         {useSegments
-          ? <StreamingSegments live segments={segments} results={streamingResults} childSessions={childSessions} approvalsByCallId={approvalsByCallId} />
+          ? <StreamingSegments live segments={segments} results={streamingResults} childSessions={childSessions} approvalsByCallId={approvalsByCallId}
+              renderPlatformOperation={renderPlatformOperation} />
           : <>
             <StreamingToolGroup calls={streamingToolCalls} results={streamingResults} approvalsByCallId={approvalsByCallId} />
             {fallbackContent && <MarkdownContent content={maskChatSecrets(fallbackContent)} deferHighlight />}
           </>}
+        {platformOperationIds?.filter(id => !segments.some(segment => segment.kind === 'platformOperation'
+          && segment.operationId === id)).map(id => renderPlatformOperation?.(id))}
       </div>
     )}
     {/* Keep the live region mounted and outside aria-busy, adjacent for the CSS selector. */}

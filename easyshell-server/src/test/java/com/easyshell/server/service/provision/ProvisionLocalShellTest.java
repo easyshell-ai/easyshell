@@ -35,4 +35,51 @@ class ProvisionLocalShellTest {
         Files.delete(proc.resolve("1/exe"));Files.createSymbolicLink(proc.resolve("1/exe"),Path.of("/usr/bin/other"));assertThat(shell(proof)).isZero();
         Files.createDirectories(proc.resolve("2"));Files.writeString(proc.resolve("2/stat"),"invalid");assertThat(shell(proof)).isNotZero();
     }
+
+    @Test void changedConfigIsMovedToPrivateBackupAndNeverOverwritesAnExistingBackup() throws Exception {
+        // Use the fixture owner's UID so this also runs in non-root CI.
+        String uid = Files.getAttribute(root, "unix:uid").toString();
+        String archive = "true" + JschHostProvisionTransport.archivePrivateConfig("agent.yaml", "saved")
+                .replace(" = 0:600:1", " = " + uid + ":600:1");
+        assertThat(shell("umask 077; printf changed > agent.yaml; " + archive)).isZero();
+        assertThat(Files.readString(root.resolve("saved/agent.yaml"))).isEqualTo("changed");
+        assertThat(Files.exists(root.resolve("agent.yaml"))).isFalse();
+        assertThat(shell("test \"$(stat -c %a saved)\" = 700 && test \"$(stat -c %a saved/agent.yaml)\" = 600")).isZero();
+
+        assertThat(shell("umask 077; printf newer > agent.yaml; " + archive)).isNotZero();
+        assertThat(Files.readString(root.resolve("agent.yaml"))).isEqualTo("newer");
+        assertThat(Files.readString(root.resolve("saved/agent.yaml"))).isEqualTo("changed");
+        assertThat(shell("ln -s agent.yaml other.yaml && true" + JschHostProvisionTransport.archivePrivateConfig("other.yaml", "other-backup")
+                .replace(" = 0:600:1", " = " + uid + ":600:1"))).isNotZero();
+        assertThat(Files.exists(root.resolve("other-backup"))).isFalse();
+    }
+
+    @Test void uninstallArchivesLegacyAndCurrentReinstallBackupsWithoutFollowingLinks() throws Exception {
+        String uid = Files.getAttribute(root, "unix:uid").toString();
+        String current = "fe000000-0000-0000-0000-000000000001";
+        String legacy = "fe000000-0000-0000-0000-000000000002";
+        String symlink = "fe000000-0000-0000-0000-000000000003";
+        assertThat(shell("umask 077; mkdir -m 700 install archive; printf current > install/easyshell-agent; "
+                + "chmod 700 install/easyshell-agent; true"
+                + JschHostProvisionTransport.stageReinstallBackup("install", current).replace(" = 0:", " = " + uid + ":"))).isZero();
+        assertThat(shell("umask 077; printf old > install/.backup-" + legacy + "; chmod 700 install/.backup-" + legacy
+                + "; ln -s easyshell-agent install/.backup-" + symlink + "; true"
+                + JschHostProvisionTransport.archiveReinstallBackups("install", "archive").replace("0:700", uid + ":700"))).isZero();
+        assertThat(Files.readString(root.resolve("archive/backups/reinstall-" + current + "/easyshell-agent"))).isEqualTo("current");
+        assertThat(Files.readString(root.resolve("archive/legacy-reinstall/.backup-" + legacy))).isEqualTo("old");
+        assertThat(Files.isSymbolicLink(root.resolve("install/.backup-" + symlink))).isTrue();
+        assertThat(Files.exists(root.resolve("install/backups"))).isFalse();
+        assertThat(Files.exists(root.resolve("install/.backup-" + legacy))).isFalse();
+    }
+
+    @Test void takeoverRecognizesOnlyAnEntireRootOfProvenLegacyReinstallBackups() throws Exception {
+        String uid = Files.getAttribute(root, "unix:uid").toString();
+        String proof = JschHostProvisionTransport.legacyBackupOnlyRootProof("install").replace("0:700", uid + ":700");
+        String backup = "install/.backup-fe000000-0000-0000-0000-000000000001";
+        assertThat(shell("umask 077; mkdir -m 700 install; " + proof)).isNotZero();
+        assertThat(shell("printf old > " + backup + "; chmod 700 " + backup + "; " + proof)).isZero();
+        assertThat(shell("mkdir -m 700 install/.operation-lock; " + proof)).isNotZero();
+        assertThat(shell("rmdir install/.operation-lock; ln -s " + backup + " install/.unexpected; " + proof)).isNotZero();
+        assertThat(Files.readString(root.resolve(backup))).isEqualTo("old");
+    }
 }

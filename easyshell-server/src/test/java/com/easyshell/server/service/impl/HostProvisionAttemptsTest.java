@@ -137,6 +137,38 @@ class HostProvisionAttemptsTest {
         } finally { release.countDown(); }
     }
 
+    @Test void boundRetryConsumesTheSessionFrozenAtQueueTime() throws Exception {
+        seed();
+        jdbc.update("UPDATE host_credential SET bootstrap_session_id='session-A' WHERE id=1");
+        jdbc.update("INSERT INTO agent_bootstrap_session(id,token_hash,agent_id,mode,operation,generation,"
+                + "server_url,hostname,status,initiated_by,expires_at,created_at) VALUES('session-A','hash',"
+                + "'ag-bound','bound','INSTALL',3,'https://example.test','host','WAITING',7,"
+                + "TIMESTAMPADD(MINUTE,30,CURRENT_TIMESTAMP),CURRENT_TIMESTAMP)");
+        var bootstrap = mock(com.easyshell.server.service.AgentBootstrapService.class);
+        when(bootstrap.boundDeployMaterial("session-A")).thenReturn(
+                new com.easyshell.server.service.provision.AttemptContext.BoundBootstrap(
+                        "session-A", "ag-bound", 3, "e".repeat(43), "https://example.test", false));
+        var entered = new CountDownLatch(1); var release = new CountDownLatch(1);
+        var captured = new java.util.concurrent.atomic.AtomicReference<String>();
+        when(transport.getIfAvailable()).thenReturn(context -> {
+            captured.set(context.bootstrap == null ? null : context.bootstrap.sessionId());
+            entered.countDown(); release.await(5, TimeUnit.SECONDS);
+            return new HostProvisionTransport.Result("INSTALLED_UNVERIFIED", "LOCAL_SERVICE_VERIFIED_REGISTRATION_UNBOUND");
+        });
+        try (var owner = new Closing(coordinator("owner"))) {
+            ReflectionTestUtils.setField(owner.value, "bootstrap", bootstrap);
+            String id = owner.value.queue(1L);
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            // A concurrent retry refreshes the mutable credential reference after enqueue.
+            jdbc.update("UPDATE host_credential SET bootstrap_session_id='session-B' WHERE id=1");
+            release.countDown();
+            awaitTerminal(id);
+            assertThat(captured.get()).isEqualTo("session-A");
+            assertThat(jdbc.queryForObject("SELECT bootstrap_session_id FROM host_provision_attempt WHERE id=?", String.class, id))
+                    .isEqualTo("session-A");
+        } finally { release.countDown(); }
+    }
+
     @Test void startupExcludesSecondOwnerAndNeverRedeliversUnknownAttempt() throws Exception {
         seed();
         var first = coordinator("owner");
@@ -256,6 +288,47 @@ class HostProvisionAttemptsTest {
     }
     private void managedFixture(){
         jdbc.update("INSERT INTO host_managed_install(id,credential_id,attempt_id,install_nonce,target_revision,agent_id,arch,host_key_sha256,binary_sha256,config_sha256,unit_sha256,unit_path,inventory_json,lifecycle,created_at,updated_at) VALUES('managed',1,'previous',?,1,'synthetic-agent','amd64',?,?,? ,?,'/etc/systemd/system/easyshell-agent.service','[]','INSTALLED',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)","a".repeat(64),"b".repeat(64),"c".repeat(64),"d".repeat(64),"e".repeat(64));
+        jdbc.update("INSERT INTO host_identity(agent_id,generation,active) VALUES('synthetic-agent',3,1)");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, UNINSTALLED", "false, INTERRUPTED_UNKNOWN"})
+    void uninstallStagePreservesHostLinkAndClearsDeletingOnFailure(boolean succeeds, String expected) throws Exception {
+        seed();
+        managedFixture();
+        jdbc.update("INSERT INTO agent(id,ip,hostname,status) VALUES('synthetic-agent','127.0.0.1','fixture',1)");
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(transport.getIfAvailable()).thenReturn(context -> {
+            context.step("UNINSTALLING");
+            context.beforeMutation();
+            context.managed(new com.easyshell.server.service.provision.AttemptContext.ManagedChange(
+                    "managed", 1, "INSTALLED", "OPERATING", null, null));
+            entered.countDown();
+            if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("fixture timed out");
+            if (!succeeds) throw new IllegalStateException("synthetic interruption");
+            context.managed(new com.easyshell.server.service.provision.AttemptContext.ManagedChange(
+                    "managed", 2, "OPERATING", "UNINSTALLED_RESIDUALS", null, null));
+            return new HostProvisionTransport.Result("UNINSTALLED", "UNINSTALLED_CLEAN");
+        });
+        try (var owner = new Closing(coordinator("owner"))) {
+            String id = owner.value.consumeConfirmation(1L, owner.value.prepareConfirmation(1L, "UNINSTALL").id());
+            try {
+                assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(owner.value.detail(1L, id).status()).isEqualTo("UNINSTALLING");
+                assertThat(owner.value.linkedAgentId(1L)).isEqualTo("synthetic-agent");
+                assertThat(jdbc.queryForObject("SELECT lifecycle_state FROM agent WHERE id='synthetic-agent'", String.class)).isEqualTo("DELETING");
+            } finally {
+                release.countDown();
+            }
+            awaitTerminal(id);
+            assertThat(owner.value.detail(1L, id).status()).isEqualTo(expected);
+            assertThat(owner.value.linkedAgentId(1L)).isEqualTo("synthetic-agent");
+            if (!succeeds) {
+                assertThat(owner.value.managedCredentialForAgent("synthetic-agent")).isNull();
+                assertThat(jdbc.queryForObject("SELECT lifecycle_state FROM agent WHERE id='synthetic-agent'", String.class)).isNull();
+            }
+        }
     }
     @Test void concurrentConfirmationIndependentTransactionsConsumeExactlyOnce()throws Exception{
         seed();managedFixture();
@@ -288,6 +361,38 @@ class HostProvisionAttemptsTest {
             assertThat(jdbc.queryForObject("SELECT revision FROM host_managed_install WHERE id='managed'",Long.class)).isEqualTo(1L);
             assertThat(jdbc.queryForObject("SELECT binary_sha256 FROM host_managed_install WHERE id='managed'",String.class)).isEqualTo("c".repeat(64));
             assertThat(jdbc.queryForObject("SELECT finished_at FROM host_provision_attempt WHERE id='cas'",java.sql.Timestamp.class)).isNull();
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void localVerificationAndAuthenticatedRegistrationReconcileInEitherOrder(boolean proofFirst) throws Exception {
+        seed();
+        var post = new com.easyshell.server.service.provision.RegistrationPostProcessService(jdbc,
+                mock(com.easyshell.server.service.provision.RegistrationDetectionService.class));
+        var transaction = new org.springframework.transaction.support.TransactionTemplate(new DataSourceTransactionManager(source));
+        String nonce = "a".repeat(64);
+        Runnable proof = () -> transaction.executeWithoutResult(status -> post.enqueue("synthetic-agent", 1, nonce, null));
+        when(transport.getIfAvailable()).thenReturn(context -> {
+            context.managed(new com.easyshell.server.service.provision.AttemptContext.ManagedChange(
+                    "proof-install", 0, null, "PREPARED", null, java.util.Map.of(
+                    "nonce", nonce, "agent", "synthetic-agent", "arch", "amd64", "key", "key", "binary", "binary",
+                    "config", "config", "unit", "unit", "unitPath", "unit-path", "inventory", "[]")));
+            if (proofFirst) proof.run();
+            context.managed(new com.easyshell.server.service.provision.AttemptContext.ManagedChange(
+                    "proof-install", 1, "PREPARED", "INSTALLED", null, null));
+            return new HostProvisionTransport.Result("INSTALLED_UNVERIFIED", "LOCAL_SERVICE_VERIFIED_REGISTRATION_UNBOUND");
+        });
+        try (var owner = new Closing(coordinator("owner"))) {
+            String id = owner.value.queue(1L);
+            awaitTerminal(id);
+            if (!proofFirst) {
+                assertThat(owner.value.detail(1L, id).status()).isEqualTo("INSTALLED_UNVERIFIED");
+                proof.run();
+            }
+            assertThat(owner.value.detail(1L, id).status()).isEqualTo("INSTALLED_VERIFIED");
+            assertThat(jdbc.queryForObject("SELECT provision_status FROM host_credential WHERE id=1", String.class))
+                    .isEqualTo("INSTALLED_VERIFIED");
         }
     }
     @Test void terminalWriteFaultRollsBackPromotionThenSuccessfulRetryCommitsBoth()throws Exception{

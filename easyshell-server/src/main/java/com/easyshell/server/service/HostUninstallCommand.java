@@ -20,7 +20,10 @@ public final class HostUninstallCommand {
                 EXPECT=__AGENT_ID__
                 CFG="$ROOT/configs/agent.yaml"
 
-                [ -f "$CFG" ] || { echo "Agent config not found; refusing to modify this host" >&2; exit 1; }
+                [ -d "$ROOT" ] && [ ! -L "$ROOT" ] && [ "$(stat -c %u:%a "$ROOT")" = 0:700 ] \
+                  || { echo "unexpected /opt/easyshell ownership or mode; refusing to modify this host" >&2; exit 1; }
+                [ -f "$CFG" ] && [ ! -L "$CFG" ] && [ "$(stat -c %u:%a "$CFG")" = 0:600 ] \
+                  || { echo "unexpected Agent config ownership or mode; refusing to modify this host" >&2; exit 1; }
                 ACTUAL=$(awk '
                   /^[[:space:]]*id:[[:space:]]*/ {
                     sub(/^[[:space:]]*id:[[:space:]]*/, "", $0)
@@ -45,7 +48,12 @@ public final class HostUninstallCommand {
                 BACKUP="/opt/easyshell.removed-$STAMP"
                 [ ! -e "$BACKUP" ] || { echo "backup path already exists: $BACKUP" >&2; exit 1; }
                 if [ -d "$ROOT" ] && [ ! -L "$ROOT" ]; then mv -T -- "$ROOT" "$BACKUP"; fi
-                if [ -f "$UNIT" ] && [ ! -L "$UNIT" ]; then mv -T -- "$UNIT" "$UNIT.removed-$STAMP"; fi
+                if [ -f "$UNIT" ] && [ ! -L "$UNIT" ]; then
+                  MODE=$(stat -c %a "$UNIT")
+                  [ "$(stat -c %u "$UNIT")" = 0 ] && { [ "$MODE" = 600 ] || [ "$MODE" = 644 ]; } \
+                    || { echo "unexpected unit ownership or mode; refusing to remove it" >&2; exit 1; }
+                  mv -T -- "$UNIT" "$UNIT.removed-$STAMP"
+                fi
                 systemctl daemon-reload
                 echo "Agent uninstalled. Files preserved at $BACKUP"
                 """.replace("__AGENT_ID__", shellQuote(agentId));

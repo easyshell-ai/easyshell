@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { sendChatRunStream, recoverChatSubmission, acknowledgeChatSubmission } from './ai';
+import { sendChatRunStream, recoverChatSubmission, resolveChatSubmission, acknowledgeChatSubmission } from './ai';
 import type { ChatRunSnapshot } from '../pages/ai/chat/types';
 
 const state = vi.hoisted(() => ({ epoch: 0, listeners: new Set<() => void>(), post: vi.fn(), get: vi.fn() }));
@@ -70,7 +70,7 @@ describe('process-local chat recovery', () => {
     const error = vi.fn(), done = vi.fn();
     sendChatRunStream({ message: 'first', targetAgentIds: [] }, vi.fn(), error, done);
     await flush();
-    expect(error.mock.calls[0][0].message).toContain('UNKNOWN');
+    expect(error.mock.calls[0][0].outcome).toBe('unresolved');
     const pending = JSON.parse(sessionStorage.getItem('easyshell-chat-submission')!);
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
     expect(pending.key).toMatch(uuid);
@@ -85,7 +85,7 @@ describe('process-local chat recovery', () => {
     expect(state.post.mock.calls[0][1]).toEqual({ message: 'first', targetAgentIds: [] });
     expect(state.get.mock.calls.filter(([url]) => url.endsWith('/runs/submission'))
       .every(([, config]) => config.headers['Idempotency-Key'] === pending.key)).toBe(true);
-    acknowledgeChatSubmission('session');
+    acknowledgeChatSubmission('session', 'run');
     state.post.mockResolvedValueOnce(associated);
     sendChatRunStream({ sessionId: 'session', message: 'second' }, vi.fn(), error, done);
     await flush();
@@ -175,7 +175,7 @@ describe('process-local chat recovery', () => {
     const error = vi.fn();
     sendChatRunStream({ message: 'private first intent' }, vi.fn(), error, vi.fn());
     await flush();
-    expect(error.mock.calls[0][0].message).toContain('UNKNOWN');
+    expect(error.mock.calls[0][0].outcome).toBe('unresolved');
     const stored = sessionStorage.getItem('easyshell-chat-submission')!;
     const key = JSON.parse(stored).key;
     expect(stored).not.toContain('private first intent');
@@ -183,13 +183,14 @@ describe('process-local chat recovery', () => {
       ? { code: 200, data: { id: 1 } } : { code: 200, data: { status: 'UNKNOWN', retryable: false, run: null } }));
     sendChatRunStream({ message: 'changed intent' }, vi.fn(), error, vi.fn());
     await flush();
+    await expect(recoverChatSubmission()).rejects.toMatchObject({ outcome: 'unresolved' });
     expect(state.post).toHaveBeenCalledOnce();
     expect(state.post.mock.calls[0][2].headers['Idempotency-Key']).toBe(key);
     expect(state.get.mock.calls.filter(([url]) => url.endsWith('/runs/submission'))).toHaveLength(6);
     expect(JSON.parse(sessionStorage.getItem('easyshell-chat-submission')!).key).toBe(key);
   });
 
-  it('clears a lost existing-session submission only after recovery proves no run answered it', async () => {
+  it('keeps an existing-session key when a 404 and the transcript cannot prove non-admission', async () => {
     state.post.mockRejectedValue(new Error('lost response'));
     state.get.mockImplementation((url: string) => Promise.resolve(
       url === '/v1/auth/me' ? { code: 200, data: { id: 1 } }
@@ -202,9 +203,96 @@ describe('process-local chat recovery', () => {
     const error = vi.fn();
     sendChatRunStream({ sessionId: 'existing', message: 'retry me' }, vi.fn(), error, vi.fn());
     await flush();
-    expect(error.mock.calls[0][0].message).toContain('SEND_NOT_STARTED');
-    expect(sessionStorage.getItem('easyshell-chat-submission')).toBeNull();
+    expect(error.mock.calls[0][0].outcome).toBe('unresolved');
+    expect(sessionStorage.getItem('easyshell-chat-submission')).not.toBeNull();
+    expect(state.get.mock.calls.some(([url]) => url.endsWith('/recovery'))).toBe(false);
     expect(state.post).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an old marker on unavailable or UNKNOWN lookup until the server fences its key', async () => {
+    const key = crypto.randomUUID();
+    sessionStorage.setItem('easyshell-chat-submission-generation', 'generation');
+    const pending = { key, accountId: '1', generation: 'generation', startedAt: Date.now() - 60_000 };
+    sessionStorage.setItem('easyshell-chat-submission', JSON.stringify(pending));
+    state.get.mockImplementation(async (path: string) => {
+      if (path === '/v1/auth/me') return { code: 200, data: { id: 1 } };
+      throw new Error('offline');
+    });
+    await expect(recoverChatSubmission()).rejects.toMatchObject({ outcome: 'unresolved' });
+    expect(JSON.parse(sessionStorage.getItem('easyshell-chat-submission')!)).toEqual(pending);
+    state.post.mockResolvedValueOnce({ code: 200, data: { status: 'UNKNOWN' } });
+    await expect(resolveChatSubmission()).rejects.toMatchObject({ outcome: 'unresolved' });
+    expect(JSON.parse(sessionStorage.getItem('easyshell-chat-submission')!)).toEqual(pending);
+    state.post.mockResolvedValueOnce({ code: 200, data: { status: 'ABANDONED' } });
+    await expect(resolveChatSubmission()).resolves.toBeNull();
+    expect(state.post.mock.calls.map(([url, data, config]) => [url, data, config.headers['Idempotency-Key']])).toEqual([
+      ['/v1/ai/chat/runs/submission/abandon', null, key], ['/v1/ai/chat/runs/submission/abandon', null, key],
+    ]);
+    expect(sessionStorage.getItem('easyshell-chat-submission')).toBeNull();
+  });
+
+  it('returns the original accepted run when checking an associated key, never posting a chat message', async () => {
+    const run = snapshot({ status: 'COMPLETED' });
+    sessionStorage.setItem('easyshell-chat-submission-generation', 'generation');
+    sessionStorage.setItem('easyshell-chat-submission', JSON.stringify({ key: crypto.randomUUID(), accountId: '1', generation: 'generation' }));
+    state.post.mockResolvedValueOnce({ code: 200, data: { status: 'ASSOCIATED', runId: run.runId, sessionId: run.sessionId, run } });
+    await expect(resolveChatSubmission()).resolves.toEqual(run);
+    const pending = JSON.parse(sessionStorage.getItem('easyshell-chat-submission')!);
+    expect(pending).toMatchObject({ sessionId: 'session', runId: 'run' });
+    expect(state.post).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/runs/submission/abandon', null, expect.any(Object));
+  });
+
+  it('only retires an expired unknown by explicit request with the original key', async () => {
+    const key = crypto.randomUUID();
+    sessionStorage.setItem('easyshell-chat-submission-generation', 'generation');
+    const pending = { key, accountId: '1', generation: 'generation', attachmentIds: ['file-1'] };
+    sessionStorage.setItem('easyshell-chat-submission', JSON.stringify(pending));
+    state.get.mockImplementation(async (path: string) => path === '/v1/auth/me'
+      ? { code: 200, data: { id: 1 } } : { code: 200, data: { status: 'UNKNOWN', canRetire: true } });
+    await expect(recoverChatSubmission()).rejects.toMatchObject({ outcome: 'unresolved', canRetire: true });
+    expect(state.post).not.toHaveBeenCalled();
+    expect(JSON.parse(sessionStorage.getItem('easyshell-chat-submission')!)).toEqual(pending);
+
+    state.post.mockResolvedValueOnce({ code: 200, data: { status: 'RETIRED' } });
+    const restore = vi.fn();
+    await expect(resolveChatSubmission(undefined, restore, true)).resolves.toBeNull();
+    expect(restore).toHaveBeenCalledWith({ sessionId: undefined, attachmentIds: ['file-1'], retired: true });
+    expect(state.post).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/runs/submission/retire', null,
+      expect.objectContaining({ headers: { 'Idempotency-Key': key } }));
+    expect(sessionStorage.getItem('easyshell-chat-submission')).toBeNull();
+
+    state.post.mockResolvedValueOnce({ code: 400 });
+    sendChatRunStream({ message: 'new deliberate send' }, vi.fn(), vi.fn(), vi.fn());
+    await flush();
+    expect(state.post.mock.calls[1][0]).toBe('/v1/ai/chat/runs');
+    expect(state.post.mock.calls[1][2].headers['Idempotency-Key']).not.toBe(key);
+  });
+
+  it('settles only the exact pending marker for a deleted-session receipt', async () => {
+    const key = crypto.randomUUID();
+    const original = { key, accountId: '1', generation: 'generation', requestedSessionId: 'deleted', draftRevision: 'draft-revision' };
+    sessionStorage.setItem('easyshell-chat-submission-generation', 'generation');
+    sessionStorage.setItem('easyshell-chat-submission', JSON.stringify(original));
+    const receipt = { status: 'ASSOCIATED', runId: 'run', sessionId: 'deleted', sessionUnavailable: true, run: null };
+    const newer = { ...original, key: crypto.randomUUID(), requestedSessionId: 'other' };
+    state.get.mockImplementation(async (path: string) => {
+      if (path === '/v1/auth/me') return { code: 200, data: { id: 1 } };
+      sessionStorage.setItem('easyshell-chat-submission', JSON.stringify(newer));
+      return { code: 200, data: receipt };
+    });
+    const restore = vi.fn();
+    await expect(recoverChatSubmission(undefined, restore)).rejects.toMatchObject({ outcome: 'unresolved' });
+    expect(restore).not.toHaveBeenCalled();
+    expect(JSON.parse(sessionStorage.getItem('easyshell-chat-submission')!)).toEqual(newer);
+
+    sessionStorage.setItem('easyshell-chat-submission', JSON.stringify(original));
+    state.get.mockImplementation(async (path: string) => path === '/v1/auth/me'
+      ? { code: 200, data: { id: 1 } } : { code: 200, data: receipt });
+    await expect(recoverChatSubmission(undefined, restore)).resolves.toBeNull();
+    expect(restore).toHaveBeenCalledWith({ sessionId: 'deleted', attachmentIds: [], retired: false,
+      unavailable: { draftRevision: 'draft-revision' } });
+    expect(sessionStorage.getItem('easyshell-chat-submission')).toBeNull();
+    expect(state.post).not.toHaveBeenCalled();
   });
 
   it.each(['session', 'second-session'])('persists association before onRun and protects the next pending key from old acknowledgements (next=%s)', async nextSession => {
@@ -221,9 +309,10 @@ describe('process-local chat recovery', () => {
     expect(onRun).toHaveBeenCalledOnce();
     expect(done).toHaveBeenCalledOnce();
     const firstKey = state.post.mock.calls[0][2].headers['Idempotency-Key'];
-    acknowledgeChatSubmission('wrong-session');
+    acknowledgeChatSubmission('wrong-session', 'run');
+    acknowledgeChatSubmission('session', 'wrong-run');
     expect(sessionStorage.getItem('easyshell-chat-submission')).not.toBeNull();
-    acknowledgeChatSubmission('session');
+    acknowledgeChatSubmission('session', 'run');
     expect(sessionStorage.getItem('easyshell-chat-submission')).toBeNull();
 
     let resolve!: (value: unknown) => void;
@@ -233,15 +322,14 @@ describe('process-local chat recovery', () => {
     const pending = JSON.parse(sessionStorage.getItem('easyshell-chat-submission')!);
     expect(pending.key).not.toBe(firstKey);
     expect(pending).not.toHaveProperty('sessionId');
-    acknowledgeChatSubmission('session');
-    acknowledgeChatSubmission('session');
+    acknowledgeChatSubmission('session', 'run');
     expect(JSON.parse(sessionStorage.getItem('easyshell-chat-submission')!).key).toBe(pending.key);
     resolve({ code: 200, data: { status: 'ASSOCIATED', retryable: false,
       runId: 'second-run', sessionId: nextSession, run: snapshot({ runId: 'second-run', sessionId: nextSession, status: 'COMPLETED' }) } });
     await flush();
-    if (nextSession !== 'session') acknowledgeChatSubmission('session');
+    acknowledgeChatSubmission('session', 'run');
     expect(JSON.parse(sessionStorage.getItem('easyshell-chat-submission')!).key).toBe(pending.key);
-    acknowledgeChatSubmission(nextSession);
+    acknowledgeChatSubmission(nextSession, 'second-run');
     expect(sessionStorage.getItem('easyshell-chat-submission')).toBeNull();
     expect(state.post).toHaveBeenCalledTimes(2);
     expect(error).not.toHaveBeenCalled();

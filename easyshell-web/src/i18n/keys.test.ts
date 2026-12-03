@@ -105,6 +105,21 @@ describe('i18n bundles', () => {
     expect(empty).toEqual([]);
   });
 
+  it('localizes host removal and operation history instead of copying English', () => {
+    const translatedKeys = [...en.keys()].filter(key => key.startsWith('hostLifecycle.delete.')
+      || key.startsWith('host.history.') || key.startsWith('host.provisionStates.')
+      || ['host.attemptHistory', 'host.attemptHistoryFailed', 'hostLifecycle.actions.deleteHost',
+        'hostLifecycle.menu', 'hostLifecycle.menuAria', 'hostLifecycle.common.cancel',
+        'hostLifecycle.hostAction.force', 'status.provision.uninstalling', 'status.provision.uninstalled',
+        'status.provision.uninstallFailed'].includes(key));
+    for (const [locale, entries] of Object.entries(localeEntries)) {
+      if (locale === 'en-US') continue;
+      for (const key of translatedKeys) {
+        expect(entries.get(key), `${locale}: ${key}`).not.toEqual(en.get(key));
+      }
+    }
+  });
+
   it('keeps placeholders identical for every key', () => {
     const mismatches: string[] = [];
     for (const [key, enValue] of en) {

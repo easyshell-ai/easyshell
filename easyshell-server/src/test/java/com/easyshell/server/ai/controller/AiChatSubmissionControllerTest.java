@@ -32,6 +32,10 @@ class AiChatSubmissionControllerTest {
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value(400));
         mvc.perform(get("/api/v1/ai/chat/runs/submission").principal(auth))
                 .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/v1/ai/chat/runs/submission/abandon").principal(auth))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/v1/ai/chat/runs/submission/retire").principal(auth))
+                .andExpect(status().isBadRequest());
         verifyNoInteractions(chat, repository);
     }
 
@@ -41,6 +45,10 @@ class AiChatSubmissionControllerTest {
         var result = new AiChatSubmissionService.Result("UNKNOWN", false, null, null, null);
         when(submissions.submit(any(), eq(12L), eq("submission-key-0001"), anyString())).thenReturn(result);
         when(submissions.lookup(12L, "submission-key-0001")).thenReturn(result);
+        when(submissions.abandon(12L, "submission-key-0001"))
+                .thenReturn(new AiChatSubmissionService.Result("ABANDONED", false, null, null, null));
+        when(submissions.retire(12L, "submission-key-0001"))
+                .thenReturn(new AiChatSubmissionService.Result("RETIRED", false, null, null, null));
         var mvc = MockMvcBuilders.standaloneSetup(controller(chat, submissions)).build();
         var auth = new UsernamePasswordAuthenticationToken(12L, null);
         mvc.perform(post("/api/v1/ai/chat/runs").principal(auth).header("Idempotency-Key", "submission-key-0001")
@@ -51,6 +59,14 @@ class AiChatSubmissionControllerTest {
                         .header("Idempotency-Key", "submission-key-0001"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("UNKNOWN"));
         verify(submissions).lookup(12L, "submission-key-0001");
+        mvc.perform(post("/api/v1/ai/chat/runs/submission/abandon").principal(auth)
+                        .header("Idempotency-Key", "submission-key-0001"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("ABANDONED"));
+        verify(submissions).abandon(12L, "submission-key-0001");
+        mvc.perform(post("/api/v1/ai/chat/runs/submission/retire").principal(auth)
+                        .header("Idempotency-Key", "submission-key-0001"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("RETIRED"));
+        verify(submissions).retire(12L, "submission-key-0001");
         verifyNoInteractions(chat);
     }
 

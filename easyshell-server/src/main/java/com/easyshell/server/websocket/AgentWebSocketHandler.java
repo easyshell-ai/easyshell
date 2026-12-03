@@ -506,12 +506,12 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
      * Writes one {@code host_action} frame on the authenticated, fenced connection.
      * Returns NOT_SENT only when no write was attempted; every possible write is UNKNOWN.
      */
-    public HostActionSendOutcome sendHostAction(String agentId, String actionId, String action) {
+    public HostActionSendOutcome sendHostAction(String agentId, String actionId, String action, long generation) {
         if (agentId == null || agentId.isBlank() || actionId == null || actionId.isBlank()
-                || action == null || action.isBlank()) return HostActionSendOutcome.NOT_SENT;
+                || action == null || action.isBlank() || generation <= 0) return HostActionSendOutcome.NOT_SENT;
         SendDeadline deadline = new SendDeadline();
         try {
-            var send = socketWriters.submit(() -> sendHostActionFenced(agentId, actionId, action, deadline));
+            var send = socketWriters.submit(() -> sendHostActionFenced(agentId, actionId, action, generation, deadline));
             return send.get(SEND_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
         } catch (java.util.concurrent.RejectedExecutionException rejected) {
             deadline.expire();
@@ -527,10 +527,13 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
     }
 
     private HostActionSendOutcome sendHostActionFenced(String agentId, String actionId, String action,
-                                                       SendDeadline deadline) {
+                                                       long expectedGeneration, SendDeadline deadline) {
         try {
             return connectionFence.withIdentity(agentId, identity -> {
+                // The request row froze this generation. If the identity rotated or was
+                // replaced before the frame left, the action must not reach the new Agent.
                 if (!deadline.open()) return HostActionSendOutcome.UNKNOWN;
+                if (identity.generation() != expectedGeneration) return HostActionSendOutcome.NOT_SENT;
                 WebSocketSession session = agentSessions.get(agentId);
                 if (session == null || !validSessionLocked(session, agentId, identity)) {
                     return HostActionSendOutcome.NOT_SENT;

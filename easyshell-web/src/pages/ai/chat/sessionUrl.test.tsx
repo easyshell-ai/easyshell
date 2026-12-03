@@ -29,7 +29,7 @@ const state = vi.hoisted(() => ({
 vi.mock('../../../hooks/useChatSnapshot', () => ({
   useChatSnapshot: () => ({
     approvals: [], questions: [], history: [], workStates: {}, answering: null, runEnded: false,
-    loading: false, refresh: vi.fn(), approve: vi.fn(), reject: vi.fn(), decide: vi.fn(), act: vi.fn(),
+    loading: false, refresh: vi.fn(), approve: state.approve, reject: state.reject, decide: vi.fn(), act: vi.fn(),
   }),
 }));
 vi.mock('../../../api/chatContext', () => ({
@@ -90,7 +90,7 @@ vi.mock('../../../hooks/useAiChat', () => ({
       setEnableTools: state.tools,
       handleConfirmPlan: state.confirmPlan, handleRejectPlan: state.rejectPlan,
       handleApproveCheckpoint: state.approveCheckpoint, handleRejectCheckpoint: state.rejectCheckpoint,
-      pendingApprovals: [{ taskId: 'pending-task' }], handleApprove: state.approve, handleReject: state.reject,
+      pendingApprovals: [{ taskId: 'pending-task' }],
       handleSelectSession: (id: string) => { state.select(id); if (state.rejectSelect) return false; setSession(id); },
       handleNewChat: () => { state.newChat(); setSession(null); },
     };
@@ -255,6 +255,8 @@ it('makes a server-identified child conversation read-only and returns to its pa
 });
 beforeEach(() => {
   vi.clearAllMocks();
+  state.approve.mockResolvedValue({ ok: true });
+  state.reject.mockResolvedValue({ ok: true });
   state.child = false;
   state.epoch = 0;
   state.mobile = false;
@@ -458,8 +460,8 @@ describe('resource session admission', () => {
     await waitFor(() => expect(screen.getByTestId('scope-locked').textContent).toBe('false'));
     fireEvent.click(screen.getByText('Approve pending task'));
     fireEvent.click(screen.getByText('Reject pending task'));
-    expect(state.approve).toHaveBeenCalledWith('pending-task');
-    expect(state.reject).toHaveBeenCalledWith('pending-task');
+    expect(state.approve).toHaveBeenCalledWith('pending-task', undefined);
+    expect(state.reject).toHaveBeenCalledWith('pending-task', undefined);
     act(() => state.setSession?.('mismatched'));
     fireEvent.click(screen.getByText('Approve pending task'));
     fireEvent.click(screen.getByText('Reject pending task'));

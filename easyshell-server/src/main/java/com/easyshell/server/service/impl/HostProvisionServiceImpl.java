@@ -20,6 +20,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.InputStream;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
@@ -48,6 +51,20 @@ public class HostProvisionServiceImpl implements HostProvisionService {
     private void ensureBoundDeploySession(Long credentialId) {
         var actor = users.requireActive(SecurityContextHolder.getContext().getAuthentication());
         bootstrap.ensureBoundDeploySession(credentialId, actor.getId(), actor.getUsername());
+    }
+
+    @Override
+    public HostCredentialVO saveAndMaybeDeploy(HostProvisionRequest request) {
+        HostCredentialVO saved = java.util.Objects.requireNonNull(
+                transactionTemplate.execute(status -> provision(request)));
+        if (!Boolean.TRUE.equals(request.getDeployNow())) return saved;
+        try {
+            startProvisionAsync(saved.getId());
+        } catch (BusinessException rejected) {
+            saved.setQueueErrorCode("DEPLOY_NOT_ACCEPTED_" + rejected.getCode());
+            return saved;
+        }
+        return getById(saved.getId());
     }
 
     @Override
@@ -89,16 +106,14 @@ public class HostProvisionServiceImpl implements HostProvisionService {
         else credential.setSshPasswordEncrypted(cryptoUtils.encrypt(secret));
         credential.setProvisionStatus("SAVED");
         credential.setProvisionLog("");
-        credential = credentialRepository.save(credential);
         var actor=users.requireActive(SecurityContextHolder.getContext().getAuthentication());
-        if ("bound".equals(authMode)) {
-            // Allocate the pending Agent and one-time enrollment now; the SSH attempt only
-            // consumes this allocation. Legacy keeps creating its Agent at registration time.
-            var session = bootstrap.createInstallSession("bound", request.getHostName(), "INSTALL",
-                    actor.getId(), actor.getUsername());
-            credential.setBootstrapSessionId(session.id());
-            credential = credentialRepository.save(credential);
-        }
+        // Both modes allocate a one-time registration session now. Legacy no longer writes
+        // the platform-wide shared secret for new managed installs. Create the session before
+        // the credential insert so the row is committed with its frozen session reference.
+        var session = bootstrap.createInstallSession(authMode, request.getHostName(), "INSTALL",
+                actor.getId(), actor.getUsername());
+        credential.setBootstrapSessionId(session.id());
+        credential = credentialRepository.save(credential);
         audit.logSync(actor.getId(),actor.getUsername(),"HOST_CREDENTIAL_SAVED","host_credential",credential.getId().toString(),"SAVED",null,"success");
         return toVO(credential);
     }
@@ -168,14 +183,23 @@ public class HostProvisionServiceImpl implements HostProvisionService {
         // No authenticated credential-to-Agent binding exists yet. IP is not identity.
         throw new BusinessException(409, "VERIFIED_AGENT_BINDING_REQUIRED");
     }
-    @Override public void startReinstallAsync(Long id) { startProvisionAsync(id); }
-    @Override public HostCredentialVO reinstallByCredentialId(Long id) { return retry(id); }
+    @Override public void startReinstallAsync(Long id) {
+        requireUser();
+        throw new BusinessException(409, "MANAGED_REINSTALL_CONFIRMATION_REQUIRED");
+    }
+    @Override public HostCredentialVO reinstallByCredentialId(Long id) {
+        requireUser();
+        throw new BusinessException(409, "MANAGED_REINSTALL_CONFIRMATION_REQUIRED");
+    }
     @Override public List<HostCredentialVO> batchReinstall(List<String> ids) { requireUser(); throw new BusinessException(409, "VERIFIED_AGENT_BINDING_REQUIRED"); }
     @Override public List<com.easyshell.server.model.vo.HostDeployResult> batchDeploy(List<Long> ids) {
         requireUser();
         if (ids == null || ids.isEmpty() || ids.size() > 100 || ids.stream().anyMatch(java.util.Objects::isNull))
             throw new BusinessException(400, "INVALID_TARGET_BATCH");
         return ids.stream().distinct().map(id->{
+            if (!attempts.hasWorkerCapacity()) {
+                return new com.easyshell.server.model.vo.HostDeployResult(id, false, null, "EXECUTOR_BUSY", null);
+            }
             try {
                 ensureBoundDeploySession(id);
                 String attempt=attempts.queue(id);
@@ -194,6 +218,7 @@ public class HostProvisionServiceImpl implements HostProvisionService {
                 .sshUsername(entity.getSshUsername()).authType(entity.getAuthType()).hostName(entity.getHostName())
                 .agentId(linkedAgentId).provisionStatus(entity.getProvisionStatus()).provisionLog("").errorMessage(null)
                 .latestAttemptId((String) metadata.get("id")).attemptSummary((String) metadata.get("summary"))
+                .latestAttemptOperation((String) metadata.get("operation"))
                 .archived(metadata.get("archived_at") != null)
                 .targetRevision(metadata.get("target_revision")==null?null:((Number)metadata.get("target_revision")).longValue())
                 .eligibleRevision(metadata.get("eligible_revision")==null?null:((Number)metadata.get("eligible_revision")).longValue())
@@ -215,15 +240,43 @@ public class HostProvisionServiceImpl implements HostProvisionService {
                         .lastHeartbeat(agent.getLastHeartbeat() == null ? null : agent.getLastHeartbeat().format(FMT))
                         .registeredAt(agent.getRegisteredAt() == null ? null : agent.getRegisteredAt().format(FMT))
                         .authMode(agent.getAuthMode()).generation(agent.getGeneration())
-                        .lifecyclePending(agent.getLifecyclePending()).runtime(agent.getRuntime());
+                        .lifecyclePending(agent.getLifecyclePending()).lifecycleState(agent.getLifecycleState())
+                        .runtime(agent.getRuntime());
             });
         }
         return builder.build();
     }
 
+    /** IPv4/IPv6 literal or a DNS name with valid labels; never a path or option string. */
+    private boolean validTargetAddress(String address) {
+        if (address.indexOf(':') >= 0) {
+            if (address.indexOf('[') >= 0 || address.indexOf(']') >= 0) return false;
+            try {
+                return InetAddress.getByName(address) instanceof Inet6Address;
+            } catch (Exception invalid) {
+                return false;
+            }
+        }
+        boolean numeric = address.chars().allMatch(value -> Character.isDigit(value) || value == '.');
+        if (numeric) {
+            try {
+                return InetAddress.getByName(address) instanceof Inet4Address;
+            } catch (Exception invalid) {
+                return false;
+            }
+        }
+        if (address.length() > 253) return false;
+        for (String label : address.split("\\.", -1)) {
+            if (label.isEmpty() || label.length() > 63
+                    || !label.matches("[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")) return false;
+        }
+        return true;
+    }
+
     private boolean replaceableTerminalRecord(HostCredential credential) {
         if (credential.getActiveAttemptId() != null || credential.getId() == null) return false;
-        if (!java.util.Set.of("FAILED", "INTERRUPTED_UNKNOWN", "UNINSTALLED", "RECONCILIATION_INCONCLUSIVE")
+        if (!java.util.Set.of("FAILED", "INTERRUPTED_UNKNOWN", "UNINSTALLED", "RECONCILIATION_INCONCLUSIVE",
+                        "BLOCKED_EXISTING_INSTALLATION")
                 .contains(credential.getProvisionStatus())) return false;
         if (attempts.linkedAgentId(credential.getId()) != null) return false;
         return !attempts.hasInstalledManagedInstall(credential.getId());
@@ -231,7 +284,7 @@ public class HostProvisionServiceImpl implements HostProvisionService {
 
     private void validateTarget(HostProvisionRequest request) {
         String address = request.getIp() == null ? "" : request.getIp().trim().toLowerCase(Locale.ROOT);
-        if (address.isEmpty() || address.length() > 64 || !address.matches("[a-z0-9][a-z0-9.:-]*"))
+        if (address.isEmpty() || address.length() > 64 || !validTargetAddress(address))
             throw new BusinessException(400, "INVALID_TARGET_ADDRESS");
         int port = request.getSshPort() == null ? 22 : request.getSshPort();
         if (port < 1 || port > 65535) throw new BusinessException(400, "INVALID_SSH_PORT");

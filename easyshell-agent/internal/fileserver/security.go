@@ -52,6 +52,11 @@ var DefaultBlacklist = []string{
 	`^/opt/easyshell/state(/|$)`,
 	`^/opt/easyshell/identity(/|$)`,
 	`^/opt/easyshell/backups(/|$)`,
+	// Takeover keeps the replaced installation under /opt until a later explicit
+	// cleanup; its config carries the old registration secret and bound keys.
+	`^/opt/easyshell\.pre-takeover-`,
+	`^/opt/easyshell\.uninstalled-`,
+	`^/opt/easyshell\.backups-`,
 	`^/opt/easyshell/state/agent-token$`,
 	`^/opt/easyshell/state/bootstrap-token$`,
 	`^/opt/easyshell/state/enrollment-token$`,

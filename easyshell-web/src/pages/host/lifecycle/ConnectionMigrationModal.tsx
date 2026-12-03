@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Descriptions, Input, Modal, Space, Spin, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { HostBootstrapSession } from '../../../types';
-import { migrateConnection } from '../../../api/agentLifecycle';
+import { getConnectionMigrationStatus, migrateConnection } from '../../../api/agentLifecycle';
 import { getServerInfo, type ServerInfo } from '../../../api/system';
 import type { LifecycleHost } from './actionAvailability';
 import CommandResult from './CommandResult';
@@ -34,8 +34,30 @@ export default function ConnectionMigrationModal({ open, host, onClose, onChange
   const [targetUrl, setTargetUrl] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [conflict, setConflict] = useState(false);
   const [session, setSession] = useState<HostBootstrapSession | null>(null);
+  const onChangedRef = useRef(onChanged);
+  useEffect(() => { onChangedRef.current = onChanged; }, [onChanged]);
+
+  useEffect(() => {
+    if (!session || session.status !== 'WAITING') return;
+    let active = true;
+    let timer: number;
+    const poll = async () => {
+      try {
+        const response = await getConnectionMigrationStatus(host.agentId, session.id);
+        if (active && response.code === 200 && response.data && response.data.status !== 'WAITING') {
+          setSession({ ...session, status: response.data.status });
+          onChangedRef.current?.();
+          return;
+        }
+      } catch {
+        // Keep the last confirmed state and retry after a transient error.
+      }
+      if (active) timer = window.setTimeout(poll, 5000);
+    };
+    timer = window.setTimeout(poll, 5000);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [host.agentId, session]);
 
   useEffect(() => {
     let active = true;
@@ -47,28 +69,30 @@ export default function ConnectionMigrationModal({ open, host, onClose, onChange
     return () => { active = false; };
   }, []);
 
-  const bound = host.mode === 'bound';
-  const boundOnline = bound && host.status === 1;
   const invalid = targetUrl.length > 0 && !validTarget(targetUrl);
   const insecure = targetUrl.startsWith('http://') || (!targetUrl && serverInfo?.effectiveUrl ? !serverInfo.effectiveUrlSecure : false);
   const canSubmit = validTarget(targetUrl) && !busy;
+  const registered = session?.status === 'COMPLETED';
+  const waiting = session?.status === 'WAITING';
 
   const submit = async () => {
     if (!canSubmit) return;
     setBusy(true);
     setError(null);
-    setConflict(false);
     try {
       const response = await migrateConnection(host.agentId, { targetUrl, confirm: true });
       if (response.code === 200 && response.data) {
         setSession(response.data);
         onChanged?.();
       } else {
-        setConflict(response.code === 409);
-        setError(response.message || t('hostLifecycle.migration.failed'));
+        const unverified = response.errorCode === 'AGENT_MIGRATION_TARGET_UNVERIFIED'
+          || response.message === 'AGENT_MIGRATION_TARGET_UNVERIFIED';
+        setError(t(unverified ? 'hostLifecycle.migration.targetUnverified' : 'hostLifecycle.migration.failed'));
+        onChanged?.();
       }
     } catch {
       setError(t('hostLifecycle.migration.failed'));
+      onChanged?.();
     } finally {
       setBusy(false);
     }
@@ -86,16 +110,17 @@ export default function ConnectionMigrationModal({ open, host, onClose, onChange
       : [
         <Button key="cancel" onClick={onClose} disabled={busy}>{t('hostLifecycle.common.cancel')}</Button>,
         <Button key="submit" type="primary" loading={busy} disabled={!canSubmit} onClick={() => void submit()}>
-          {t('hostLifecycle.migration.prepare')}
+          {t('hostLifecycle.migration.apply')}
         </Button>,
       ]}
   >
     {session ? session.autoExecuted
-      ? <Alert type="success" showIcon title={t('hostLifecycle.migration.autoTitle')} description={t('hostLifecycle.migration.autoDescription')} />
+      ? <Alert type={registered ? 'success' : waiting && session.executionStatus !== 'UNKNOWN' ? 'info' : 'warning'} showIcon
+          title={t(registered ? 'hostLifecycle.migration.registered'
+            : waiting && session.executionStatus !== 'UNKNOWN' ? 'hostLifecycle.migration.applied' : 'hostLifecycle.migration.unconfirmed')} />
       : <CommandResult
         session={session}
         commandTitleKey="hostLifecycle.migration.commandTitle"
-        oldCredentialsKey="hostLifecycle.migration.oldCredentials"
       /> : <Spin spinning={busy}>
       <Space direction="vertical" size={14} style={{ width: '100%' }}>
         <Typography.Paragraph type="secondary" style={{ margin: 0 }}>{t('hostLifecycle.migration.description')}</Typography.Paragraph>
@@ -119,14 +144,8 @@ export default function ConnectionMigrationModal({ open, host, onClose, onChange
             {t('hostLifecycle.migration.invalidUrl')}
           </Typography.Text>}
         </div>
-        <Alert type="info" showIcon title={bound ? t('hostLifecycle.migration.boundNote') : t('hostLifecycle.migration.legacyNote')} />
-        {boundOnline && <Alert type="warning" showIcon title={t('hostLifecycle.migration.boundOnlineTitle')} description={t('hostLifecycle.migration.boundOnlineDescription')} />}
         {insecure && <Alert type="error" showIcon title={t('hostLifecycle.migration.httpWarning')} />}
-        {conflict && <Alert type="error" showIcon title={t('hostLifecycle.migration.conflictTitle')} description={<>
-          {t('hostLifecycle.migration.conflictExplain')}
-          {error && <div style={{ marginTop: 8 }}>{error}</div>}
-        </>} />}
-        {error && !conflict && <Alert type="error" showIcon title={error} />}
+        {error && <Alert type="error" showIcon title={error} />}
       </Space>
     </Spin>}
   </Modal>;

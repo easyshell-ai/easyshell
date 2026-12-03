@@ -26,10 +26,20 @@ public interface HostSecurityObservationRepository extends Repository<HostSecuri
 
     Optional<HostSecurityObservation> findTopByScanIdOrderByReceivedAtDescIdDesc(Long scanId);
 
+    List<HostSecurityObservation> findTop2ByFindingIdAndScanIdAndSessionIdAndTaskIdAndSourceAndJobIdIsNotNullOrderByIdAsc(
+            Long findingId, Long scanId, String sessionId, String taskId,
+            com.easyshell.server.hostsecurity.model.HostSecurityObservationSource source);
+
+    Optional<HostSecurityObservation> findFirstByFindingIdAndScanIdAndSessionIdAndTaskIdAndSourceAndJobIdOrderByIdAsc(
+            Long findingId, Long scanId, String sessionId, String taskId,
+            com.easyshell.server.hostsecurity.model.HostSecurityObservationSource source, String jobId);
+
     /** Policy routing for late verify events: recover the scan that first observed the finding. */
     Optional<HostSecurityObservation> findTopByFindingIdAndScanIdIsNotNullOrderByIdDesc(Long findingId);
 
     long countByScanId(Long scanId);
+
+    boolean existsByScanIdAndFindingId(Long scanId, Long findingId);
 
     /** Findings that belong to a scan, without copying observations into the report row. */
     @Query("select distinct o.findingId from HostSecurityObservation o where o.scanId = :scanId")

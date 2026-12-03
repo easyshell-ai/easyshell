@@ -65,7 +65,12 @@ class AgentControllerTest {
     }
 
     @Test void agentRegistrationUsesTheActivatedGenerationForTheIssuedToken() {
-        ReflectionTestUtils.setField(controller, "registrationDetection", mock(RegistrationDetectionService.class));
+        var gate = mock(com.easyshell.server.service.AgentCredentialGate.class);
+        ReflectionTestUtils.setField(controller, "agentCredentialGate", gate);
+        var credential = new com.easyshell.server.security.AgentCredentialContext("host",
+                com.easyshell.server.security.AgentCredentialContext.Kind.LEGACY, 3L,
+                java.time.Instant.now().plusSeconds(60));
+        auth.setDetails(credential);
         var agent = new com.easyshell.server.model.entity.Agent();
         agent.setId("host");
         when(agentService.register(any(), anyString(), any()))
@@ -76,16 +81,20 @@ class AgentControllerTest {
         request.setAgentId("host");
         request.setHostname("host");
         request.setIp("192.0.2.10");
-        R<AgentRegisterVO> response = controller.register(request, null, auth, new MockHttpServletRequest());
+        var http = new MockHttpServletRequest();
+        http.addHeader(AgentBootstrapService.REGISTRATION_TOKEN_HEADER, "b".repeat(43));
+        R<AgentRegisterVO> response = controller.register(request, null, auth, http);
 
         assertEquals("issued-token", response.getData().getAgentToken());
         var authority = ArgumentCaptor.forClass(RegistrationAuthority.class);
         verify(agentService).register(eq(request), anyString(), authority.capture());
         assertEquals(RegistrationAuthority.Kind.LEGACY_TOKEN, authority.getValue().kind());
+        var order = inOrder(gate, bootstrap);
+        order.verify(gate).lockCurrent(credential);
+        order.verify(bootstrap).tryConsumeForLegacyRegistration("b".repeat(43), "host");
     }
 
     @Test void userRegistrationCarriesTheActingAccountIntoTheService() {
-        ReflectionTestUtils.setField(controller, "registrationDetection", mock(RegistrationDetectionService.class));
         var agent = new com.easyshell.server.model.entity.Agent();
         agent.setId("host");
         when(agentService.register(any(), anyString(), any()))
@@ -109,7 +118,6 @@ class AgentControllerTest {
     }
 
     @Test void bootstrapRegistrationHeaderIsConsumedAndUsesBootstrapAuthority() {
-        ReflectionTestUtils.setField(controller, "registrationDetection", mock(RegistrationDetectionService.class));
         var agent = new com.easyshell.server.model.entity.Agent();
         agent.setId("ag_new");
         when(agentService.register(any(), anyString(), any())).thenReturn(new AgentService.Registration(agent, 1));

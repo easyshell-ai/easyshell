@@ -36,7 +36,9 @@ class HostProvisionBoundSessionTest {
         when(users.requireActive((org.springframework.security.core.Authentication) isNull())).thenReturn(user);
         when(credentials.save(any())).thenAnswer(invocation -> {
             HostCredential credential = invocation.getArgument(0);
-            if (credential.getId() == null) credential.setId(11L);
+            assertNull(credential.getId());
+            assertEquals("session-1", credential.getBootstrapSessionId());
+            credential.setId(11L);
             return credential;
         });
         when(bootstrap.createInstallSession(eq("bound"), eq("edge-bound"), eq("INSTALL"), eq(7L), eq("tester")))
@@ -59,7 +61,8 @@ class HostProvisionBoundSessionTest {
         var result = service.provision(request);
 
         assertEquals("session-1", result.getBootstrapSessionId());
-        verify(credentials, times(2)).save(any(HostCredential.class));
-        verify(bootstrap).createInstallSession(eq("bound"), eq("edge-bound"), eq("INSTALL"), eq(7L), eq("tester"));
+        var creation = inOrder(bootstrap, credentials);
+        creation.verify(bootstrap).createInstallSession("bound", "edge-bound", "INSTALL", 7L, "tester");
+        creation.verify(credentials).save(any(HostCredential.class));
     }
 }

@@ -5,6 +5,17 @@ public final class AgentInstallScript {
 
     private AgentInstallScript() { }
 
+    static String checkServerCommand(String origin) {
+        return healthCheck(shellQuote(origin + "/api/health"));
+    }
+
+    private static String healthCheck(String quotedUrl) {
+        return "health=$(curl -q -fsS --max-redirs 0 --connect-timeout 5 --max-time 10 --max-filesize 16384"
+                + " --write-out ':%{http_code}' -- " + quotedUrl + ")"
+                + " && case \"$health\" in *:200) printf '%s\\n' \"${health%:200}\""
+                + " | grep -Eq '\"data\"[[:space:]]*:[[:space:]]*\"EasyShell Server is running\"' ;; *) false ;; esac";
+    }
+
     public static String render(String baseUrl, String token) {
         return """
                 #!/usr/bin/env bash
@@ -35,7 +46,7 @@ public final class AgentInstallScript {
                   *) fail "unsupported architecture: $(uname -m)" ;;
                 esac
 
-                api() { curl -fsS --max-time 60 -H "X-EasyShell-Bootstrap: $BOOTSTRAP_TOKEN" "$@"; }
+                api() { curl -q -fsS --max-time 60 -H "X-EasyShell-Bootstrap: $BOOTSTRAP_TOKEN" "$@"; }
                 json_string() {
                   printf '%%s' "$1" | sed -n 's/.*"'"$2"'":"\\([^"]*\\)".*/\\1/p' | head -n 1
                 }
@@ -57,6 +68,7 @@ public final class AgentInstallScript {
                 ENROLLMENT_TOKEN=$(json_string "$CONFIG_JSON" enrollmentToken)
                 ARTIFACT_SHA=$(json_string "$CONFIG_JSON" artifactSha256)
                 ALLOW_INSECURE=$(json_bool "$CONFIG_JSON" allowInsecureHttp)
+                SESSION_ID=$(json_string "$CONFIG_JSON" sessionId)
 
                 [ -n "$MODE" ] || fail "invalid bootstrap config: mode missing"
                 [ -n "$OPERATION" ] || fail "invalid bootstrap config: operation missing"
@@ -66,14 +78,30 @@ public final class AgentInstallScript {
                 case "$AGENT_ID" in *[!A-Za-z0-9_.:-]*) fail "invalid agent id" ;; esac
                 case "$SERVER_URL" in http://*|https://*) ;; *) fail "invalid server URL" ;; esac
 
+                if [ "$OPERATION" = "MIGRATE_URL" ]; then
+                  migration_decision() {
+                    curl -q -fsS --connect-timeout 2 --max-time 4 -X POST \\
+                      -H "X-EasyShell-Bootstrap: $BOOTSTRAP_TOKEN" "$BASE_URL/api/v1/agent/bootstrap/migration-failed"
+                  }
+                  migration_failed() { migration_decision >/dev/null 2>&1 || true; }
+                  trap migration_failed EXIT
+                  %s || fail "new address failed the EasyShell health check; existing configuration was kept"
+                  MIGRATION_PROOF=$(json_string "$CONFIG_JSON" migrationProof)
+                  [ -n "$MIGRATION_PROOF" ] || fail "missing address change proof"
+                  proof=$(curl -q -fsS --connect-timeout 5 --max-time 10 --max-filesize 4096 -- \
+                    "$SERVER_URL/api/v1/agent/bootstrap/migration-proof?id=$SESSION_ID") \
+                    || fail "new address does not reach the current EasyShell instance"
+                  [ "$proof" = "$MIGRATION_PROOF" ] || fail "new address does not reach the current EasyShell instance"
+                fi
+
                 if [ "$MODE" = "legacy" ]; then
-                  [ "$OPERATION" = "INSTALL" ] || [ "$OPERATION" = "REINSTALL" ] || [ "$OPERATION" = "SWITCH_MODE" ] || [ "$OPERATION" = "MIGRATE_URL" ] || fail "invalid operation"
+                  [ "$OPERATION" = "INSTALL" ] || [ "$OPERATION" = "REINSTALL" ] || [ "$OPERATION" = "SWITCH_MODE" ] || [ "$OPERATION" = "MIGRATE_URL" ] || [ "$OPERATION" = "REBIND" ] || fail "invalid operation"
                 elif [ "$MODE" = "bound" ]; then
                   [ -n "$GENERATION" ] || fail "invalid bound generation"
-                  if [ "$OPERATION" != "REINSTALL" ]; then
+                  if [ "$OPERATION" != "REINSTALL" ] && [ "$OPERATION" != "MIGRATE_URL" ]; then
                     [ -n "$ENROLLMENT_TOKEN" ] || fail "bound enrollment token missing; request a new command"
                   fi
-                  [ "$OPERATION" = "INSTALL" ] || [ "$OPERATION" = "REINSTALL" ] || [ "$OPERATION" = "SWITCH_MODE" ] || [ "$OPERATION" = "REBIND" ] || fail "invalid operation"
+                  [ "$OPERATION" = "INSTALL" ] || [ "$OPERATION" = "REINSTALL" ] || [ "$OPERATION" = "SWITCH_MODE" ] || [ "$OPERATION" = "REBIND" ] || [ "$OPERATION" = "MIGRATE_URL" ] || fail "invalid operation"
                 else
                   fail "invalid mode"
                 fi
@@ -87,6 +115,17 @@ public final class AgentInstallScript {
                     ;;
                 esac
 
+                TMP_DIR=$(mktemp -d)
+                if [ "$OPERATION" = MIGRATE_URL ]; then
+                  trap 'rm -rf -- "$TMP_DIR"; migration_failed' EXIT
+                else
+                  trap 'rm -rf "$TMP_DIR"' EXIT
+                fi
+                api -o "$TMP_DIR/easyshell-agent" "$BASE_URL/api/v1/agent/bootstrap/artifact?arch=$ARCH" \\
+                  || fail "agent binary download failed"
+                ACTUAL_SHA=$(sha256sum "$TMP_DIR/easyshell-agent" | cut -d' ' -f1)
+                [ "$ACTUAL_SHA" = "$ARTIFACT_SHA" ] || fail "agent binary checksum mismatch"
+
                 if [ "$OPERATION" = "INSTALL" ]; then
                   if [ -e "$ROOT/easyshell-agent" ] || [ -e "$CONFIG" ] || [ -e "$UNIT" ]; then
                     fail "an existing installation was found; use the reinstall command instead"
@@ -97,36 +136,163 @@ public final class AgentInstallScript {
                 fi
 
                 if [ "$OPERATION" != "INSTALL" ]; then
-                  # This command may have been chosen from a saved SSH credential whose
-                  # endpoint is correct but whose local Agent is not the selected identity.
-                  # Never stop or rewrite an installation before proving the expected ID.
-                  [ -f "$CONFIG" ] || fail "existing Agent config missing; refusing to modify an unverified host"
-                  EXISTING_AGENT_ID=$(awk '
-                    /^[[:space:]]*id:[[:space:]]*/ {
-                      sub(/^[[:space:]]*id:[[:space:]]*/, "", $0)
-                      gsub(/"/, "", $0)
-                      gsub(/[[:space:]]/, "", $0)
-                      print
-                      exit
-                    }' "$CONFIG")
-                  [ -n "$EXISTING_AGENT_ID" ] || fail "cannot verify local Agent ID; refusing to modify this host"
-                  [ "$EXISTING_AGENT_ID" = "$AGENT_ID" ] || fail "local Agent ID mismatch; refusing to modify this host"
-                  STAMP=$(date -u +%%Y%%m%%dT%%H%%M%%SZ)
-                  BACKUP="$ROOT/backups/$STAMP"
-                  mkdir -p "$BACKUP"
-                  chmod 700 "$ROOT/backups" "$BACKUP"
-                  if [ -f "$CONFIG" ]; then cp -a "$CONFIG" "$BACKUP/agent.yaml"; fi
-                  if [ -f "$UNIT" ]; then cp -a "$UNIT" "$BACKUP/unit"; fi
-                  if [ -f "$ROOT/easyshell-agent" ]; then cp -a "$ROOT/easyshell-agent" "$BACKUP/easyshell-agent"; fi
-                  if [ -f "$STATE/bootstrap-token" ]; then cp -a "$STATE/bootstrap-token" "$BACKUP/bootstrap-token"; fi
-                  if [ -f "$STATE/agent-token" ]; then cp -a "$STATE/agent-token" "$BACKUP/agent-token"; fi
-                  if [ -f "$STATE/enrollment-token" ]; then cp -a "$STATE/enrollment-token" "$BACKUP/enrollment-token"; fi
-                  if [ -d "$IDENTITY" ]; then cp -a "$IDENTITY" "$BACKUP/identity"; fi
-                  if [ "$OPERATION" = "REBIND" ] || { [ "$OPERATION" = "SWITCH_MODE" ] && [ "$FROM_MODE" = "bound" ]; }; then
-                    if [ -d "$IDENTITY" ]; then mv "$IDENTITY" "$BACKUP/identity-active"; fi
-                    rm -f "$STATE/enrollment-token"
+                  private_dir() {
+                    [ -d "$1" ] && [ "$(realpath -e -- "$1")" = "$1" ] \
+                      && [ "$(stat -c %%u "$1")" = 0 ] && [ $((0$(stat -c %%a "$1") & 022)) -eq 0 ]
+                  }
+                  private_file() {
+                    [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %%u:%%a:%%h "$1")" = 0:600:1 ]
+                  }
+                  replace_file() {
+                    local temporary
+                    temporary=$(mktemp "${2}.lifecycle.XXXXXX") || return
+                    cp -p -- "$1" "$temporary" && mv -fT -- "$temporary" "$2"
+                  }
+                  acknowledge_local_start() {
+                    local binary config unit reply pid running
+                    systemctl is-active --quiet "$SERVICE" || return
+                    pid=$(systemctl show -p MainPID "$SERVICE" | sed -n 's/^MainPID=//p') || return
+                    case "$pid" in ''|0|*[!0-9]*) return 1 ;; esac
+                    running=$(sha256sum -- "/proc/$pid/exe" | cut -d' ' -f1) || return
+                    [ "$running" = "$ARTIFACT_SHA" ] || return 1
+                    binary=$(sha256sum -- "$ROOT/easyshell-agent" | cut -d' ' -f1) || return
+                    [ "$binary" = "$ARTIFACT_SHA" ] || return 1
+                    config=$(sha256sum -- "$CONFIG" | cut -d' ' -f1) || return
+                    unit=$(sha256sum -- "$UNIT" | cut -d' ' -f1) || return
+                    reply=$(api -X POST -H "X-EasyShell-Binary-Sha256: $binary" -H "X-EasyShell-Config-Sha256: $config" \
+                      -H "X-EasyShell-Unit-Sha256: $unit" "$BASE_URL/api/v1/agent/bootstrap/complete") || return
+                    [ "$(json_number "$reply" code)" = 200 ]
+                  }
+                  private_dir "$ROOT" && private_dir "$ROOT/configs" && private_file "$CONFIG" \
+                    && [ -f "$ROOT/easyshell-agent" ] && [ ! -L "$ROOT/easyshell-agent" ] \
+                    && [ "$(stat -c %%u "$ROOT/easyshell-agent")" = 0 ] \
+                    && [ -f "$UNIT" ] && [ ! -L "$UNIT" ] && [ "$(stat -c %%u "$UNIT")" = 0 ] \
+                    && [ "$(systemctl show -p FragmentPath "$SERVICE" | sed -n 's/^FragmentPath=//p')" = "$UNIT" ] \
+                    || fail "unsafe existing Agent installation"
+                  chmod 700 "$TMP_DIR/easyshell-agent"
+                  http_args=()
+                  if [ "$ALLOW_INSECURE" = true ]; then http_args=(-migration-allow-http); fi
+                  "$TMP_DIR/easyshell-agent" -config "$CONFIG" -stage-lifecycle "$OPERATION" \
+                    -lifecycle-agent-id "$AGENT_ID" -lifecycle-from-mode "$FROM_MODE" -migration-mode "$MODE" \
+                    -lifecycle-generation "${GENERATION:-0}" -migration-stage "$TMP_DIR" "${http_args[@]}" \
+                    || fail "existing configuration does not match the confirmed operation"
+                  PROOF_FILE="$ROOT/configs/.lifecycle-reconnect"
+                  printf '%%s' "$BOOTSTRAP_TOKEN" | sha256sum | cut -d' ' -f1 > "$TMP_DIR/reconnect"
+                  if [ -e "$PROOF_FILE" ] || [ -L "$PROOF_FILE" ]; then
+                    private_file "$PROOF_FILE" || fail "unsafe reconnect marker"
+                    cp -p -- "$PROOF_FILE" "$TMP_DIR/previous-reconnect"
+                  fi
+                  LOCK="$ROOT/.operation-lock"
+                  mkdir -m 700 -- "$LOCK" || fail "another operation is active or needs reconciliation"
+                  release_lock() { rmdir -- "$LOCK"; }
+                  trap 'release_lock; rm -rf -- "$TMP_DIR"' EXIT
+
+                  if [ "$OPERATION" = "MIGRATE_URL" ]; then
+                    trap 'release_lock; rm -rf -- "$TMP_DIR"; migration_failed' EXIT
+                    "$TMP_DIR/easyshell-agent" -config "$CONFIG" -stage-migration-url "$SERVER_URL" -migration-mode "$MODE" \
+                      -migration-session "$SESSION_ID" -migration-stage "$TMP_DIR" "${http_args[@]}" \
+                      || fail "could not stage new configuration"
+                    PIN=
+                    if [ "$MODE" = bound ]; then
+                      PIN_DIR=$(<"$TMP_DIR/identity-dir")
+                      PIN="$PIN_DIR/ownership.json"
+                      private_dir "$PIN_DIR" && private_file "$PIN" \
+                        || fail "existing bound identity pin is not a private regular file"
+                      cp -p -- "$PIN" "$TMP_DIR/previous-pin"
+                    fi
+                    cp -p -- "$CONFIG" "$TMP_DIR/previous-config"
+                    cp -p -- "$ROOT/easyshell-agent" "$TMP_DIR/previous-agent"
+                    rollback() {
+                      trap - EXIT
+                      decision=$(migration_decision) || decision=
+                      if [ "$decision" = COMPLETED ]; then
+                        release_lock
+                        rm -rf -- "$TMP_DIR"
+                        exit 0
+                      fi
+                      if [ "$decision" != FAILED ] && [ "$decision" != CANCELLED ]; then
+                        printf 'easyshell install: result uncertain; backup retained at %%s\\n' "$TMP_DIR" >&2
+                        exit 1
+                      fi
+                      if systemctl stop "$SERVICE" \
+                        && replace_file "$TMP_DIR/previous-config" "$CONFIG" \
+                        && replace_file "$TMP_DIR/previous-agent" "$ROOT/easyshell-agent" \
+                        && { [ -z "$PIN" ] || replace_file "$TMP_DIR/previous-pin" "$PIN"; } \
+                        && { if [ -f "$TMP_DIR/previous-reconnect" ]; then
+                               replace_file "$TMP_DIR/previous-reconnect" "$PROOF_FILE"
+                             else rm -f -- "$PROOF_FILE"; fi; } \
+                        && systemctl start "$SERVICE"; then
+                        release_lock
+                        rm -rf -- "$TMP_DIR"
+                      else
+                        printf 'easyshell install: rollback failed; backup retained at %%s\\n' "$TMP_DIR" >&2
+                      fi
+                    }
+                    trap rollback EXIT
+                    trap 'exit 1' HUP INT TERM
+                    systemctl stop "$SERVICE" || fail "could not stop existing Agent"
+                    replace_file "$TMP_DIR/agent.yaml" "$CONFIG"
+                    replace_file "$TMP_DIR/easyshell-agent" "$ROOT/easyshell-agent"
+                    if [ -n "$PIN" ]; then replace_file "$TMP_DIR/ownership.json" "$PIN"; fi
+                    replace_file "$TMP_DIR/reconnect" "$PROOF_FILE"
+                    systemctl start "$SERVICE"
+                    systemctl is-active --quiet "$SERVICE" || fail "Agent service did not start"
+                    acknowledge_local_start || fail "local Agent start was not accepted by the server"
+                    for ((attempt=0; attempt<12; attempt++)); do
+                      status=$(curl -q -fsS --connect-timeout 2 --max-time 3 \
+                        -H "X-EasyShell-Bootstrap: $BOOTSTRAP_TOKEN" \
+                        "$BASE_URL/api/v1/agent/bootstrap/migration-status") || status=
+                      if [ "$status" = COMPLETED ]; then
+                        trap 'release_lock; rm -rf -- "$TMP_DIR"' EXIT
+                        printf 'easyshell install: Agent connected at the new address.\\n'
+                        exit 0
+                      fi
+                      [ "$status" != FAILED ] && [ "$status" != CANCELLED ] || break
+                      sleep 2
+                    done
+                    fail "Agent did not reconnect; restoring the previous address"
+                  fi
+                  if [ ! -e "$ROOT/backups" ]; then mkdir -m 700 -- "$ROOT/backups"; fi
+                  private_dir "$ROOT/backups" || fail "unsafe backup directory"
+                  BACKUP=$(mktemp -d "$ROOT/backups/lifecycle.XXXXXX")
+                  cp -p -- "$CONFIG" "$ROOT/easyshell-agent" "$BACKUP/"
+                  if [ "$MODE" = legacy ]; then
+                    SECRET_PATH=$(<"$TMP_DIR/bootstrap-path")
+                    printf '%%s' "$BOOTSTRAP_TOKEN" > "$TMP_DIR/bootstrap"
+                  elif [ -n "$ENROLLMENT_TOKEN" ]; then
+                    SECRET_PATH=$(<"$TMP_DIR/enrollment-path")
+                    printf '%%s' "$ENROLLMENT_TOKEN" > "$TMP_DIR/bootstrap"
+                    IDENTITY=$(<"$TMP_DIR/identity-dir")
+                    private_dir "$(dirname -- "$IDENTITY")" || fail "unsafe identity parent directory"
+                    if [ -e "$IDENTITY" ] || [ -L "$IDENTITY" ]; then
+                      private_dir "$IDENTITY" && [ "$(stat -c %%a "$IDENTITY")" = 700 ] \
+                        || fail "unsafe bound identity directory"
+                    fi
+                  else
+                    SECRET_PATH=
+                  fi
+                  if [ -n "$SECRET_PATH" ]; then
+                    private_dir "$(dirname -- "$SECRET_PATH")" || fail "unsafe credential file parent"
+                    if [ -e "$SECRET_PATH" ] || [ -L "$SECRET_PATH" ]; then
+                      private_file "$SECRET_PATH" || fail "unsafe credential file"
+                    fi
                   fi
                   printf 'easyshell install: previous Agent files backed up to %%s\\n' "$BACKUP" >&2
+                  systemctl stop "$SERVICE"
+                  if [ "$MODE" = bound ] && [ -n "$ENROLLMENT_TOKEN" ]; then
+                    if [ -d "$IDENTITY" ]; then mv -T -- "$IDENTITY" "$BACKUP/identity-active"; fi
+                    mkdir -m 700 -- "$IDENTITY"
+                  fi
+                  if [ -f "$TMP_DIR/agent.yaml" ]; then replace_file "$TMP_DIR/agent.yaml" "$CONFIG"; fi
+                  if [ -n "$SECRET_PATH" ]; then replace_file "$TMP_DIR/bootstrap" "$SECRET_PATH"; fi
+                  replace_file "$TMP_DIR/easyshell-agent" "$ROOT/easyshell-agent"
+                  replace_file "$TMP_DIR/reconnect" "$PROOF_FILE"
+                  systemctl start "$SERVICE"
+                  systemctl is-active --quiet "$SERVICE" || fail "Agent service did not start"
+                  acknowledge_local_start \
+                    || fail "local Agent started, but server acknowledgement was unavailable"
+                  printf 'easyshell install: local Agent started; check the session for authenticated reconnect.\\n'
+                  exit 0
                 fi
 
                 mkdir -p "$ROOT/configs" "$STATE" "$IDENTITY"
@@ -136,12 +302,6 @@ public final class AgentInstallScript {
                   systemctl stop "$SERVICE"
                 fi
 
-                TMP_DIR=$(mktemp -d)
-                trap 'rm -rf "$TMP_DIR"' EXIT
-                api -o "$TMP_DIR/easyshell-agent" "$BASE_URL/api/v1/agent/bootstrap/artifact?arch=$ARCH" \\
-                  || fail "agent binary download failed"
-                ACTUAL_SHA=$(sha256sum "$TMP_DIR/easyshell-agent" | cut -d' ' -f1)
-                [ "$ACTUAL_SHA" = "$ARTIFACT_SHA" ] || fail "agent binary checksum mismatch"
                 chmod 700 "$TMP_DIR/easyshell-agent"
                 mv -f "$TMP_DIR/easyshell-agent" "$ROOT/easyshell-agent"
                 chmod 700 "$ROOT/easyshell-agent"
@@ -205,7 +365,7 @@ public final class AgentInstallScript {
                 [Install]
                 WantedBy=multi-user.target
                 UNIT
-                chmod 644 "$UNIT"
+                chmod 600 "$UNIT"
 
                 systemctl daemon-reload
                 systemctl enable "$SERVICE"
@@ -213,11 +373,8 @@ public final class AgentInstallScript {
                 systemctl is-active --quiet "$SERVICE" \\
                   || fail "Agent service did not start; inspect: journalctl -u $SERVICE"
 
-                if [ "$OPERATION" = "REINSTALL" ]; then
-                  api -X POST "$BASE_URL/api/v1/agent/bootstrap/complete" >/dev/null 2>&1 || true
-                fi
                 printf 'easyshell install: Agent started (mode=%%s operation=%%s).\\n' "$MODE" "$OPERATION"
-                """.formatted(shellQuote(token), shellQuote(baseUrl));
+                """.formatted(shellQuote(token), shellQuote(baseUrl), healthCheck("\"$SERVER_URL/api/health\""));
     }
 
     private static String shellQuote(String value) {

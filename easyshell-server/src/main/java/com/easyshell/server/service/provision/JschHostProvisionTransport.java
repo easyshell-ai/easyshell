@@ -38,12 +38,19 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
      * bounded and never contains credentials.
      */
     public String runShell(AttemptContext context, String command, int timeoutMillis) throws Exception {
+        return runShell(context, command, timeoutMillis, null);
+    }
+
+    public String runShell(AttemptContext context, String command, int timeoutMillis, String expectedHostKey) throws Exception {
         if (command == null || command.isBlank()) throw new IllegalArgumentException("COMMAND_REQUIRED");
         HostProvisionSettings.validate(context.settings, false);
         try (ProvisionSshConnection session = connections.apply(context)) {
             context.registerCloser(session::close);
             context.step("CONNECTING");
             session.connect(context.budget(20000));
+            if (expectedHostKey != null && !expectedHostKey.equalsIgnoreCase(session.hostKeySha256())) {
+                throw new IllegalStateException("MANAGED_HOST_KEY_CHANGED");
+            }
             context.step("INSTALLING");
             var reply = session.command(command, context.budget(timeoutMillis), context);
             if (reply.exit() != 0) throw new IllegalStateException("MANAGED_COMMAND_FAILED");
@@ -57,7 +64,8 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         boolean takeover=context.operation.equals("TAKEOVER");
         boolean needsArtifact=!inspect&&!context.operation.equals("UNINSTALL");
         boolean bound=context.bootstrap!=null;
-        HostProvisionSettings.validate(context.settings,context.operation.equals("INSTALL")||takeover,bound);
+        boolean legacy=context.legacy!=null;
+        HostProvisionSettings.validate(context.settings,context.operation.equals("INSTALL")||takeover,bound||legacy);
         HostAgentArtifacts.Binary binary=null;
         // HTTP is allowed for both legacy and bound with the UI's transport warning;
         // bound identity still pins the advertised origin. No silent HTTPS-only split.
@@ -75,21 +83,33 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
                 return managed(session,context,hostKey,binary);
             }
             boolean existing=existing(session,context);
-            if(inspect)return new Result(existing?"EXISTING_INSTALLATION":"FRESH_INSTALL_ELIGIBLE","READ_ONLY_INSPECTION_COMPLETE");
-            if(takeover){
-                if(existing)takeoverExisting(session,context);
-                if(existing(session,context))throw new ProvisionFailure("TAKEOVER_INCOMPLETE");
-            }else if(existing)return new Result("BLOCKED_EXISTING_INSTALLATION","EXISTING_INSTALLATION");
+            if(inspect){
+                if(existing)return new Result("EXISTING_INSTALLATION","READ_ONLY_INSPECTION_COMPLETE");
+                if(residualPathPresent(session,context))
+                    return new Result("BLOCKED_EXISTING_INSTALLATION","RESIDUAL_PATH_REQUIRES_MANUAL_CLEANUP");
+                return new Result("FRESH_INSTALL_ELIGIBLE","READ_ONLY_INSPECTION_COMPLETE");
+            }
+            if(!takeover && existing)return new Result("BLOCKED_EXISTING_INSTALLATION","EXISTING_INSTALLATION");
             if(!arch.equals("amd64"))binary=artifacts.load(context.settings,arch);
             String installId=UUID.randomUUID().toString();
             String nonce=UUID.randomUUID().toString().replace("-","")+UUID.randomUUID().toString().replace("-","");
-            String agentId=bound?context.bootstrap.agentId():"ag_"+UUID.randomUUID().toString().replace("-","");
+            String agentId=bound?context.bootstrap.agentId()
+                    :legacy?context.legacy.agentId():"ag_"+UUID.randomUUID().toString().replace("-","");
             byte[] enrollmentToken=bound?context.bootstrap.enrollmentToken().getBytes(StandardCharsets.US_ASCII):null;
-            byte[] config=bound?boundConfig(context,agentId):config(context,agentId,nonce);
+            byte[] bootstrapToken=legacy?context.legacy.registrationToken().getBytes(StandardCharsets.US_ASCII):null;
+            byte[] config=bound?boundConfig(context,agentId,nonce)
+                    :legacy?legacyConfig(context,agentId,nonce,context.legacy.registrationToken()):config(context,agentId,nonce);
             byte[] unit=unit().getBytes(StandardCharsets.UTF_8);
-            prepareRecord(context,installId,nonce,agentId,arch,hostKey,binary.sha256(),HostAgentArtifacts.sha(config),HostAgentArtifacts.sha(unit));
-            // Repeat read-only guard immediately before the exclusive mkdir; no existing path is removed.
+            if (takeover && existing) takeoverExisting(session, context);
+            if (takeover && !existing && residualPathPresent(session, context)) {
+                archiveLegacyBackupOnlyRoot(session, context);
+            }
+            // Repeat read-only guard immediately before the exclusive mkdir. A path that
+            // is not a provable EasyShell installation is never removed here: report it
+            // for manual review and leave the host untouched.
             if(existing(session,context))return new Result("BLOCKED_EXISTING_INSTALLATION","EXISTING_INSTALLATION");
+            if(residualPathPresent(session,context))return new Result("BLOCKED_EXISTING_INSTALLATION","RESIDUAL_PATH_REQUIRES_MANUAL_CLEANUP");
+            prepareRecord(context,installId,nonce,agentId,arch,hostKey,binary.sha256(),HostAgentArtifacts.sha(config),HostAgentArtifacts.sha(unit));
             context.beforeMutation();
             required(session,context,parents(false)+" && umask 077 && mkdir -m 700 -- "+ROOT+" && mkdir -m 700 -- "+ROOT+"/configs && mkdir -m 700 -- "+ROOT+"/state"
                     +(bound?" && mkdir -m 700 -- "+ROOT+"/identity":"")
@@ -99,9 +119,11 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
             upload(session,context,guard,binary.bytes(),ROOT+"/.binary-new", "700");
             upload(session,context,guard,config,ROOT+"/configs/.agent-new", "600");
             if(bound)upload(session,context,guard,enrollmentToken,ROOT+"/state/enrollment-token","600");
+            if(legacy)upload(session,context,guard,bootstrapToken,ROOT+"/state/bootstrap-token","600");
             String unitStage=unitStage(installId);
             required(session,context,guard+" && "+parents(false)+" && mkdir -m 700 -- "+unitStage,10000);
             upload(session,context,guard+" && "+directoryProof(unitStage,"700"),unit,unitStage+"/unit", "600");
+            context.step("INSTALLING");
             required(session,context,guard+" && "+parents(false)+" && test \"$(sha256sum "+ROOT+"/.binary-new | cut -d' ' -f1)\" = '"+binary.sha256()+"' && ln -T -- "+ROOT+"/.binary-new "+ROOT+"/easyshell-agent && ln -T -- "+ROOT+"/configs/.agent-new "+ROOT+"/configs/agent.yaml && ln -T -- "+unitStage+"/unit "+UNIT,30000);
             // Remove every temporary config link before reporting installation completion.
             required(session,context,guard+fileProof(ROOT+"/configs/.agent-new",HostAgentArtifacts.sha(config),"600")
@@ -111,11 +133,26 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
             required(session,context,guard+fileProof(ROOT+"/easyshell-agent",binary.sha256(),"700")
                     +fileProof(ROOT+"/configs/agent.yaml",HostAgentArtifacts.sha(config),"600")+fileProof(UNIT,HostAgentArtifacts.sha(unit),"600")
                     +(bound?fileProof(ROOT+"/state/enrollment-token",HostAgentArtifacts.sha(enrollmentToken),"600"):"")
+                    +(legacy?fileProof(ROOT+"/state/bootstrap-token",HostAgentArtifacts.sha(bootstrapToken),"600"):"")
                     +" && "+parents(true)+" && systemctl daemon-reload && systemctl enable easyshell-agent.service && systemctl start easyshell-agent.service",30000);
             verifyService(session,context,nonce,binary.sha256());
+            // The previous installation stays in its pre-takeover backup until the new
+            // Agent has actually registered. Local process verification is not enough.
             context.managed(new AttemptContext.ManagedChange(installId,1,"PREPARED","INSTALLED",null,null));
             return new Result("INSTALLED_UNVERIFIED","LOCAL_SERVICE_VERIFIED_REGISTRATION_UNBOUND");
         }
+    }
+
+    private void archiveLegacyBackupOnlyRoot(ProvisionSshConnection session, AttemptContext context) throws Exception {
+        if (!context.id.matches("[a-f0-9-]{36}")) throw new IllegalArgumentException("INVALID_ATTEMPT_ID");
+        String backup = "/opt/easyshell.backups-" + context.id;
+        String enable = "/etc/systemd/system/multi-user.target.wants/easyshell-agent.service";
+        String proof = parents(true) + " && test ! -e " + UNIT + " && test ! -L " + UNIT
+                + " && test ! -e " + enable + " && test ! -L " + enable + " && " + legacyBackupOnlyRootProof(ROOT)
+                + " && test ! -e " + backup + " && test ! -L " + backup;
+        if (command(session, context, proof, 10_000).exit() != 0) return;
+        context.beforeMutation();
+        required(session, context, proof + " && mv -T -- " + ROOT + " " + backup, 10_000);
     }
 
     /**
@@ -136,9 +173,9 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
                 +"; then printf unsupported; else printf clear; fi",10000);
         if(unsupported.exit()!=0)throw new IllegalStateException("INSPECTION_FAILED");
         if(!"clear".equals(unsupported.output().trim()))throw new ProvisionFailure("TAKEOVER_UNSUPPORTED_INSTALLATION");
-        // A managed uninstall intentionally retains /opt/easyshell residuals. Takeover must
-        // accept a residual directory without the binary/config; otherwise an uninstalled
-        // host can never be re-added. If the binary/config exist, validate their shape.
+        // A failed or legacy uninstall can leave /opt/easyshell residuals. Takeover must
+        // accept a residual directory without the binary/config; otherwise a stale host can
+        // never be re-added. If the binary/config exist, validate their shape.
         String rootProof="if test -e "+ROOT+" || test -L "+ROOT+"; then test -d "+ROOT+" && test ! -L "+ROOT
                 +" && test \"$(stat -c %u:%a "+ROOT+")\" = 0:700"
                 +" && { test ! -e "+ROOT+"/easyshell-agent || { test -f "+ROOT+"/easyshell-agent"
@@ -152,6 +189,10 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
                 +" && grep -qx 'ExecStart=/opt/easyshell/easyshell-agent --config /opt/easyshell/configs/agent.yaml' "+UNIT+"; fi";
         var shape=command(session,c,rootProof+" && "+unitProof,10000);
         if(shape.exit()!=0)throw new ProvisionFailure("TAKEOVER_UNSUPPORTED_INSTALLATION");
+        // Record only an Agent identity proven to point at this exact platform origin.
+        // Retirement happens after the replacement registers, never before it succeeds.
+        String oldAgentId=provenOldAgentId(session,c);
+        if(oldAgentId!=null)jdbc.update("UPDATE host_provision_attempt SET takeover_old_agent_id=? WHERE id=?",oldAgentId,c.id);
         required(session,c,"test ! -e "+backupRoot+" && test ! -L "+backupRoot
                 +" && test ! -e "+backupUnit+" && test ! -L "+backupUnit,10000);
         c.beforeMutation();
@@ -166,8 +207,26 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         if(existing(session,c))throw new ProvisionFailure("TAKEOVER_INCOMPLETE");
     }
 
+    /** Reads the old Agent id only when its config points at this platform origin. */
+    private String provenOldAgentId(ProvisionSshConnection session,AttemptContext c)throws Exception {
+        String config=ROOT+"/configs/agent.yaml";
+        var reply=command(session,c,"if test -f "+config+"; then "
+                +"url=$(sed -n 's/^  url: \"\\(.*\\)\"$/\\1/p' "+config+" | head -n1); "
+                +"id=$(sed -n 's/^  id: \"\\(.*\\)\"$/\\1/p' "+config+" | head -n1); "
+                +"printf '%s\\n%s\\n' \"$url\" \"$id\"; fi",10000);
+        if(reply.exit()!=0)return null;
+        String[] lines=reply.output().trim().split("\\R",-1);
+        if(lines.length<2)return null;
+        if(!c.settings.url.equals(lines[0].trim()))return null;
+        String id=lines[1].trim();
+        return id.matches("[A-Za-z0-9_-]{1,64}")?id:null;
+    }
+
     private Result managed(ProvisionSshConnection session,AttemptContext c,String key,HostAgentArtifacts.Binary binary)throws Exception {
-        var rows=jdbc.queryForList("SELECT i.*,a.artifact_sha256 FROM host_managed_install i JOIN host_provision_attempt a ON a.managed_install_id=i.id WHERE a.id=? AND i.credential_id=? AND i.lifecycle='INSTALLED'",c.id,c.credentialId);
+        var rows=jdbc.queryForList("SELECT i.*,a.artifact_sha256,a.reconnect_generation,"
+                + "CASE WHEN EXISTS (SELECT 1 FROM agent_bound_key k WHERE k.agent_id=i.agent_id) THEN 'bound' ELSE 'legacy' END AS agent_mode "
+                + "FROM host_managed_install i JOIN host_provision_attempt a ON a.managed_install_id=i.id "
+                + "WHERE a.id=? AND i.credential_id=? AND i.lifecycle='INSTALLED'",c.id,c.credentialId);
         if(rows.size()!=1)throw new IllegalStateException("PROVEN_MANAGED_INSTALL_REQUIRED");
         var install=rows.get(0);
         String installedKey=(String)install.get("host_key_sha256");
@@ -180,13 +239,38 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         String nonce=(String)install.get("install_nonce");
         String oldSha=(String)install.get("binary_sha256");
         if(c.operation.equals("REINSTALL")&&!binary.sha256().equals(install.get("artifact_sha256")))throw new IllegalStateException("CONFIRMED_ARTIFACT_CHANGED");
-        String proof=guard(nonce)+" && "+parents(true)+" && "+directoryProof(ROOT+"/configs","700")
-                + fileProof(ROOT+"/easyshell-agent",oldSha,"700")+fileProof(ROOT+"/configs/agent.yaml",(String)install.get("config_sha256"),"600")
-                +fileProof(UNIT,(String)install.get("unit_sha256"),"600")
+        boolean uninstall = "UNINSTALL".equals(c.operation);
+        String configPath = ROOT + "/configs/agent.yaml";
+        String recordedConfigSha = (String) install.get("config_sha256");
+        String installationProof = guard(nonce) + " && " + parents(true) + " && " + directoryProof(ROOT+"/configs","700")
+                + fileProof(ROOT+"/easyshell-agent",oldSha,"700")
+                +unitProof(UNIT,(String)install.get("unit_sha256"))
                 +" && test \""+sdValue("FragmentPath")+"\" = "+UNIT
                 +" && test -z \""+sdValue("DropInPaths")+"\"";
-        required(session,c,proof,10000);
-        boolean active=activeOrProvenStopped(session,c,nonce,oldSha);
+        if (command(session,c,installationProof,10000).exit()!=0) {
+            throw new ProvisionFailure("MANAGED_INSTALL_PROOF_FAILED");
+        }
+        String configSha = recordedConfigSha;
+        if (command(session,c,installationProof + fileProof(configPath, configSha, "600"),10000).exit()!=0) {
+            // Prove the independent installation files and private path before inspecting local edits.
+            var digest = command(session, c, installationProof + privateConfigProof(configPath)
+                    + " && sha256sum -- " + configPath + " | cut -d ' ' -f1", 10000);
+            configSha = digest.output().trim();
+            if (digest.exit() != 0 || !configSha.matches("[a-f0-9]{64}")) {
+                throw new ProvisionFailure("MANAGED_AGENT_CONFIG_CHANGED");
+            }
+        }
+        boolean preserveConfig = !recordedConfigSha.equals(configSha);
+        String configProof = fileProof(configPath, configSha, "600")
+                + (uninstall || preserveConfig ? privateConfigProof(configPath) : "");
+        String proof = installationProof + configProof;
+        String savedConfigDir = "/opt/easyshell.uninstalled-config-" + c.id;
+        if (uninstall) {
+            if (!c.id.matches("[a-f0-9-]{36}")) throw new IllegalStateException("INVALID_ATTEMPT_ID");
+            required(session, c, proof + " && test ! -e " + savedConfigDir + " && test ! -L " + savedConfigDir, 10000);
+        }
+        boolean active = !uninstall && activeOrProvenStopped(session,c,nonce,oldSha);
+        if (uninstall) c.step("UNINSTALLING");
         // Persistent remote claim is intentionally not reclaimed after uncertainty.
         c.beforeMutation();
         required(session,c,proof+" && mkdir -m 700 -- "+ROOT+"/.operation-lock",10000);
@@ -196,44 +280,76 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         if(c.operation.equals("REINSTALL")){
             String staged=ROOT+"/.replacement-"+c.id;
             upload(session,c,owned,binary.bytes(),staged,"700");
-            required(session,c,owned+" && ln -T -- "+ROOT+"/easyshell-agent "+ROOT+"/.backup-"+c.id,10000);
+            if (preserveConfig) {
+                String agentId = String.valueOf(install.get("agent_id"));
+                String mode = String.valueOf(install.get("agent_mode"));
+                if (!agentId.matches("[A-Za-z0-9_.:-]{1,64}") || !(install.get("reconnect_generation") instanceof Number gen))
+                    throw new ProvisionFailure("MANAGED_AGENT_CONFIG_CHANGED");
+                required(session, c, owned + " && test \"$(sha256sum -- " + staged + " | cut -d' ' -f1)\" = '"
+                        + binary.sha256() + "' && " + staged + " -config " + configPath
+                        + " -stage-lifecycle VALIDATE_REINSTALL -lifecycle-agent-id '" + agentId + "' -lifecycle-from-mode " + mode
+                        + " -migration-mode " + mode + " -lifecycle-generation " + gen.longValue()
+                        + " -migration-stage " + ROOT + "/.operation-lock", 10000);
+            }
+            required(session, c, owned + stageReinstallBackup(ROOT, c.id), 10000);
             if(active)stopExact(session,c,owned);else proveStopped(session,c,owned);
             // Replacement is explicitly confirmed; fresh publication remains no-clobber.
-            required(session,c,owned+" && test \"$(sha256sum "+staged+" | cut -d' ' -f1)\" = '"+binary.sha256()+"' && mv -T -- "+staged+" "+ROOT+"/easyshell-agent && systemctl start easyshell-agent.service",30000);
+            c.step("INSTALLING");
+            String challenge = ROOT + "/configs/.lifecycle-reconnect-" + c.id;
+            upload(session, c, owned, AttemptContext.reconnectProof(c.claim).getBytes(java.nio.charset.StandardCharsets.US_ASCII), challenge, "600");
+            required(session,c,owned+" && test \"$(sha256sum "+staged+" | cut -d' ' -f1)\" = '"+binary.sha256()
+                    + "' && mv -T -- "+staged+" "+ROOT+"/easyshell-agent && mv -fT -- " + challenge + " "
+                    + ROOT + "/configs/.lifecycle-reconnect && systemctl start easyshell-agent.service",30000);
             verifyService(session,c,nonce,binary.sha256());
-            required(session,c,guard(nonce)+" && rmdir -- "+ROOT+"/.operation-lock",10000);
-            c.managed(new AttemptContext.ManagedChange((String)install.get("id"),revision+1,"OPERATING","INSTALLED",binary.sha256(),null));
+            required(session,c,guard(nonce)+configProof+" && rmdir -- "+ROOT+"/.operation-lock",10000);
+            c.managed(new AttemptContext.ManagedChange((String)install.get("id"),revision+1,"OPERATING","INSTALLED",
+                    binary.sha256(),null,configSha));
             return new Result("INSTALLED_UNVERIFIED","REINSTALL_LOCALLY_VERIFIED");
         }
-        if(active)stopExact(session,c,owned);else proveStopped(session,c,owned);
+        stopManagedForUninstall(session, c, owned, oldSha);
         String enable="/etc/systemd/system/multi-user.target.wants/easyshell-agent.service";
         required(session,c,owned+" && "+parents(true)+" && if test -L "+enable+"; then test \"$(readlink "+enable+")\" = "+UNIT+" && unlink -- "+enable+"; elif test -e "+enable+"; then exit 1; fi",10000);
+        // The last observed hash is not a deletion baseline. Reinstall and other lifecycle
+        // operations can make edited YAML match it, so preserve every proven private config.
+        required(session, c, owned + archivePrivateConfig(configPath, savedConfigDir), 10000);
         // Compatibility with interrupted/earlier staging: never leave another owned secret link.
-        optionalUnlink(session,c,nonce,ROOT+"/configs/.agent-new",(String)install.get("config_sha256"),"600");
+        optionalUnlink(session,c,nonce,ROOT+"/configs/.agent-new",recordedConfigSha,"600");
+        optionalOwnedUnlink(session, c, nonce, ROOT + "/configs/.lifecycle-reconnect");
         // Each file is individually revalidated. No recursive removal and no symlink following.
-        for(var entry:List.of(new String[]{ROOT+"/easyshell-agent",oldSha,"700"},new String[]{ROOT+"/configs/agent.yaml",(String)install.get("config_sha256"),"600"},new String[]{UNIT,(String)install.get("unit_sha256"),"600"})){
-            required(session,c,guard(nonce)+" && "+parents(true)+fileProof(entry[0],entry[1],entry[2])+" && unlink -- "+entry[0],10000);
+        for(var entry:List.of(new String[]{ROOT+"/easyshell-agent",oldSha,"700"},new String[]{UNIT,(String)install.get("unit_sha256"),"unit"})){
+            String proven="unit".equals(entry[2])?unitProof(entry[0],entry[1]):fileProof(entry[0],entry[1],entry[2]);
+            required(session,c,guard(nonce)+" && "+parents(true)+proven+" && unlink -- "+entry[0],10000);
         }
-        required(session,c,guard(nonce)+" && systemctl daemon-reload && rmdir -- "+ROOT+"/.operation-lock",10000);
-        // Token and bound-private-key state must not survive a managed uninstall. Every
-        // path is fixed and explicitly checked as a real directory, never a symlink.
-        for (String directory : List.of(ROOT + "/state", ROOT + "/identity")) {
-            required(session, c, guard(nonce) + " && if test -e " + directory + " || test -L " + directory
-                    + "; then test -d " + directory + " && test ! -L " + directory
-                    + " && rm -rf -- " + directory + "; fi", 10000);
+        required(session,c,guard(nonce)+" && systemctl daemon-reload",10000);
+        // Token and bound-private-key state must not survive a managed uninstall. Only
+        // known, root-owned regular files are unlinked; unknown files are preserved.
+        for (String file : List.of(ROOT + "/state/enrollment-token", ROOT + "/state/agent-token",
+                ROOT + "/state/bootstrap-token", ROOT + "/identity/identity.json",
+                ROOT + "/identity/ownership.json", ROOT + "/identity/enrolled")) {
+            optionalOwnedUnlink(session, c, nonce, file);
         }
-        // Leave no /opt/easyshell behind: a successful uninstall must make a later add a
-        // genuine fresh install, not another EXISTING_INSTALLATION/takeover dead end.
-        // Retain the remaining tree outside the managed root for recovery/audit.
-        String retiredRoot = "/opt/easyshell.uninstalled-" + c.id;
-        required(session, c, guard(nonce) + " && if test -e " + ROOT + " || test -L " + ROOT
-                + "; then test -d " + ROOT + " && test ! -L " + ROOT
-                + " && test ! -e " + retiredRoot + " && test ! -L " + retiredRoot
-                + " && mv -T -- " + ROOT + " " + retiredRoot + "; fi", 10000);
+        // Backups are EasyShell-owned but must survive uninstall for recovery. Move them
+        // outside the managed root instead of deleting them, so a clean re-add is possible.
+        required(session,c,guard(nonce)+archiveReinstallBackups(ROOT, savedConfigDir),10000);
+        // Empty directories are removed with rmdir, which is a no-op when a directory
+        // contains anything we did not create. No recursive deletion is used.
+        for (String directory : List.of(ROOT + "/configs", ROOT + "/state", ROOT + "/identity")) {
+            required(session, c, guard(nonce) + " && if test -d " + directory + " && test ! -L " + directory
+                    + "; then rmdir -- " + directory + " || true; fi", 10000);
+        }
+        required(session, c, guard(nonce) + " && unlink -- " + ROOT + "/.install-marker"
+                + " && rmdir -- " + ROOT + "/.operation-lock", 10000);
+        required(session, c, "if test -d " + ROOT + " && test ! -L " + ROOT
+                + "; then rmdir -- " + ROOT + " || true; fi", 10000);
         c.managed(new AttemptContext.ManagedChange((String)install.get("id"),revision+1,"OPERATING","UNINSTALLED_RESIDUALS",null,null));
-        // Staging and diagnostics are preserved at /opt/easyshell.uninstalled-<attempt>;
-        // the managed root itself is gone, so the next add follows the fresh path.
-        return new Result("UNINSTALLED","UNINSTALLED_WITH_RETAINED_BACKUP");
+        c.step("VERIFYING");
+        var residual = command(session, c, "if test -e " + ROOT + " || test -L " + ROOT
+                + "; then printf residual; else printf clean; fi", 10000);
+        if (residual.exit() != 0 || !Set.of("residual", "clean").contains(residual.output().trim())) {
+            throw new IllegalStateException("UNINSTALL_VERIFICATION_FAILED");
+        }
+        return new Result("UNINSTALLED", residual.output().trim().equals("clean")
+                ? "UNINSTALLED_WITH_CONFIG_BACKUP" : "UNINSTALLED_WITH_RETAINED_RESIDUALS");
     }
 
     /** systemd < 230 (for example CentOS 7) does not support {@code systemctl show --value}. */
@@ -247,6 +363,59 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         if(!hash.matches("[a-f0-9]{64}"))throw new IllegalStateException("INVALID_MANAGED_DIGEST");
         return " && test -f "+path+" && test ! -L "+path+" && test \"$(stat -c %u:%a "+path+")\" = 0:"+mode+" && test \"$(sha256sum "+path+" | cut -d' ' -f1)\" = '"+hash+"'";
     }
+
+    private static String privateConfigProof(String path) {
+        return " && test -f " + path + " && test ! -L " + path
+                + " && test \"$(stat -c %u:%a:%h " + path + ")\" = 0:600:1";
+    }
+
+    static String archivePrivateConfig(String configPath, String backupDirectory) {
+        return privateConfigProof(configPath) + " && mkdir -m 700 -- " + backupDirectory
+                + " && mv -T -- " + configPath + " " + backupDirectory + "/agent.yaml";
+    }
+
+    static String stageReinstallBackup(String root, String attemptId) {
+        if (!attemptId.matches("[a-f0-9-]{36}")) throw new IllegalArgumentException("INVALID_ATTEMPT_ID");
+        String backups = root + "/backups";
+        String destination = backups + "/reinstall-" + attemptId;
+        return " && { test -e " + backups + " || mkdir -m 700 -- " + backups + "; } && "
+                + directoryProof(backups, "700") + " && mkdir -m 700 -- " + destination
+                + " && ln -T -- " + root + "/easyshell-agent " + destination + "/easyshell-agent";
+    }
+
+    static String archiveReinstallBackups(String root, String archive) {
+        String backups = root + "/backups";
+        String legacy = archive + "/legacy-reinstall";
+        return " && " + directoryProof(archive, "700")
+                + " && { if test -e " + backups + " || test -L " + backups + "; then "
+                + directoryProof(backups, "700") + " && test ! -e " + archive + "/backups && test ! -L " + archive + "/backups"
+                + " && mv -T -- " + backups + " " + archive + "/backups; fi; }"
+                + " && for file in " + root + "/.backup-*; do "
+                + "if ! test -e \"$file\" && ! test -L \"$file\"; then continue; fi; "
+                + "name=${file##*/}; if ! " + legacyBackupFileProof() + "; then continue; fi; "
+                + "{ test -d " + legacy + " || mkdir -m 700 -- " + legacy + "; } && "
+                + directoryProof(legacy, "700") + " && test ! -e " + legacy + "/\"$name\" && test ! -L " + legacy + "/\"$name\""
+                + " && mv -T -- \"$file\" " + legacy + "/\"$name\" || exit 1; done";
+    }
+
+    static String legacyBackupOnlyRootProof(String root) {
+        // Include hidden entries so unknown files, symlinks and operation locks cannot be moved.
+        return directoryProof(root, "700") + " && ( seen=0; for file in " + root + "/* " + root + "/.[!.]* " + root + "/..?*; do "
+                + "if ! test -e \"$file\" && ! test -L \"$file\"; then continue; fi; "
+                + "name=${file##*/}; " + legacyBackupFileProof() + " || exit 1; seen=1; done; test \"$seen\" = 1 )";
+    }
+
+    private static String legacyBackupFileProof() {
+        return "{ test \"${#name}\" = 44 && printf '%s\\n' \"$name\" | grep -Eq '^\\.backup-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'"
+                + " && test -f \"$file\" && test ! -L \"$file\" && test \"$(stat -c %u:%a:%h -- \"$file\")\" = 0:700:1; }";
+    }
+    private String unitProof(String path,String hash){
+        if(!hash.matches("[a-f0-9]{64}"))throw new IllegalStateException("INVALID_MANAGED_DIGEST");
+        return " && test -f "+path+" && test ! -L "+path
+                +" && { test \"$(stat -c %u:%a "+path+")\" = 0:600 || test \"$(stat -c %u:%a "+path+")\" = 0:644; }"
+                +" && test \"$(sha256sum "+path+" | cut -d' ' -f1)\" = '"+hash+"'";
+    }
+
     private static String unitStage(String installId){
         if(!installId.matches("[a-f0-9-]{36}"))throw new IllegalArgumentException("INVALID_INSTALL_ID");
         return "/etc/systemd/system/.easyshell-stage-"+installId;
@@ -261,12 +430,21 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         if(wants)checks.add("if test -e /etc/systemd/system/multi-user.target.wants || test -L /etc/systemd/system/multi-user.target.wants; then test -d /etc/systemd/system/multi-user.target.wants && test ! -L /etc/systemd/system/multi-user.target.wants && test \"$(stat -c %u /etc/systemd/system/multi-user.target.wants)\" = 0 && test $((0$(stat -c %a /etc/systemd/system/multi-user.target.wants) & 022)) -eq 0; else true; fi");
         return String.join(" && ",checks);
     }
+    private void optionalOwnedUnlink(ProvisionSshConnection s,AttemptContext c,String nonce,String path)throws Exception{
+        String parent=path.substring(0,path.lastIndexOf('/'));
+        required(s,c,guard(nonce)+" && if test -e "+path+" || test -L "+path+"; then "
+                +"test -d "+parent+" && test ! -L "+parent
+                +" && test \"$(stat -c %u:%a "+parent+")\" = 0:700"
+                +" && test -f "+path+" && test ! -L "+path
+                +" && test \"$(stat -c %u:%a "+path+")\" = 0:600 && unlink -- "+path+"; fi",10000);
+    }
+
     private void optionalUnlink(ProvisionSshConnection s,AttemptContext c,String nonce,String path,String digest,String mode)throws Exception{
         required(s,c,guard(nonce)+" && "+parents(true)+" && if test -e "+path+" || test -L "+path+"; then true"+fileProof(path,digest,mode)+" && unlink -- "+path+"; fi",10000);
     }
     private boolean activeOrProvenStopped(ProvisionSshConnection s,AttemptContext c,String nonce,String sha)throws Exception {
         String state=required(s,c,sdShow("ActiveState"),10000).trim();
-        if(state.equals("active")){verifyService(s,c,nonce,sha);return true;}
+        if(state.equals("active")){verifyServiceEvidence(s,c,nonce,sha);return true;}
         if(!Set.of("inactive","failed").contains(state))throw new IllegalStateException("SERVICE_STATE_AMBIGUOUS");
         proveStopped(s,c,guard(nonce));return false;
     }
@@ -283,8 +461,22 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         proveStopped(session,c,proof);
     }
 
+    private void stopManagedForUninstall(ProvisionSshConnection session, AttemptContext context, String proof, String binarySha) throws Exception {
+        // A crash-looping unit can be between restarts with MainPID=0. Stop the proven unit
+        // to cancel the restart; where a process exists, prove its executable first.
+        required(session, context, proof + " && pid=" + sdValue("MainPID")
+                + " && case \"$pid\" in ''|*[!0-9]*) exit 1 ;; esac"
+                + " && { test \"$pid\" = 0 || { test \"$pid\" -gt 1"
+                + " && test \"$(readlink /proc/$pid/exe)\" = " + ROOT + "/easyshell-agent"
+                + " && test \"$(sha256sum /proc/$pid/exe | cut -d ' ' -f1)\" = '" + binarySha + "'; }; }"
+                + " && systemctl stop easyshell-agent.service", 30000);
+        proveStopped(session, context, proof);
+    }
+
     private boolean existing(ProvisionSshConnection session,AttemptContext c)throws Exception {
-        // Inspection ambiguity is an exception, never a fresh result. Query systemd separately.
+        // Inspection is about an actual EasyShell installation, not the mere presence of
+        // /opt/easyshell. Backups/staging directories are residuals and must not turn a
+        // clean add into EXISTING_INSTALLATION.
         var units=command(session,c,"systemctl list-unit-files --no-legend --no-pager easyshell-agent.service",10000);
         if(units.exit()!=0){
             // Ubuntu/systemd returns 1 for no matching files. Accept only that exact empty
@@ -293,12 +485,26 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
             var load=command(session,c,sdShow("LoadState"),10000);
             if(load.exit()!=0 || !load.output().trim().equals("not-found"))throw new ProvisionFailure("UNIT_ABSENCE_NOT_PROVEN");
         }
-        var paths=command(session,c,"if test -e "+ROOT+" || test -L "+ROOT+" || test -e "+UNIT+" || test -L "+UNIT+" || test -e /etc/init.d/easyshell-agent || test -L /etc/init.d/easyshell-agent || test -e /etc/systemd/system/easyshell-agent.service.d || test -L /etc/systemd/system/easyshell-agent.service.d || test -e /etc/systemd/system/multi-user.target.wants/easyshell-agent.service || test -L /etc/systemd/system/multi-user.target.wants/easyshell-agent.service; then printf existing; else printf absent; fi",10000);
-        if(paths.exit()!=0)throw new IllegalStateException("INSPECTION_FAILED");
+        var signals=command(session,c,"if test -e "+ROOT+"/easyshell-agent || test -L "+ROOT+"/easyshell-agent"
+                +" || test -e "+ROOT+"/configs/agent.yaml || test -L "+ROOT+"/configs/agent.yaml"
+                +" || test -e /etc/init.d/easyshell-agent || test -L /etc/init.d/easyshell-agent"
+                +" || test -e /etc/systemd/system/easyshell-agent.service.d || test -L /etc/systemd/system/easyshell-agent.service.d"
+                +"; then printf existing; else printf absent; fi",10000);
+        if(signals.exit()!=0)throw new IllegalStateException("INSPECTION_FAILED");
+        if(!Set.of("existing","absent").contains(signals.output()))throw new IllegalStateException("INSPECTION_FAILED");
         var processes=command(session,c,"pgrep -x easyshell-agent >/dev/null",10000);
         if(processes.exit()!=0&&processes.exit()!=1)throw new IllegalStateException("INSPECTION_FAILED");
-        if(!Set.of("existing","absent").contains(paths.output()))throw new IllegalStateException("INSPECTION_FAILED");
-        return !units.output().isBlank()||paths.output().equals("existing")||processes.exit()==0;
+        return !units.output().isBlank()||signals.output().equals("existing")||processes.exit()==0;
+    }
+
+    /** Any path that would collide with a fresh install but is not a proven install. */
+    private boolean residualPathPresent(ProvisionSshConnection session,AttemptContext c)throws Exception {
+        String enable="/etc/systemd/system/multi-user.target.wants/easyshell-agent.service";
+        var result=command(session,c,"if test -e "+ROOT+" || test -L "+ROOT+" || test -e "+enable+" || test -L "+enable
+                +"; then printf residual; else printf clean; fi",10000);
+        if(result.exit()!=0)throw new IllegalStateException("INSPECTION_FAILED");
+        if(!Set.of("residual","clean").contains(result.output()))throw new IllegalStateException("INSPECTION_FAILED");
+        return result.output().equals("residual");
     }
 
     private void prepareRecord(AttemptContext c,String id,String nonce,String agent,String arch,String key,String binary,String config,String unit)throws Exception {
@@ -310,7 +516,7 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         c.managed(new AttemptContext.ManagedChange(id,0,null,"PREPARED",null,Map.copyOf(prepared)));
     }
 
-    static String guard(String nonce){
+    public static String guard(String nonce){
         if(!nonce.matches("[a-f0-9]{64}"))throw new IllegalArgumentException("Invalid install nonce");
         return "test -d "+ROOT+" && test ! -L "+ROOT+" && test \"$(stat -c %u:%a "+ROOT+")\" = 0:700 && test -f "+ROOT+"/.install-marker && test ! -L "+ROOT+"/.install-marker && test \"$(stat -c %u:%a "+ROOT+"/.install-marker)\" = 0:600 && test \"$(cat "+ROOT+"/.install-marker)\" = '"+nonce+"'";
     }
@@ -322,19 +528,32 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         required(session,c,guard+" && test ! -L "+destination+" && test \"$(stat -c %a "+destination+")\" = "+mode+" && test \"$(sha256sum "+destination+" | cut -d' ' -f1)\" = '"+HostAgentArtifacts.sha(bytes)+"'",10000);
     }
 
+    private byte[] legacyConfig(AttemptContext c,String agent,String installationProof,String registrationToken)throws Exception {
+        // The one-time bootstrap token is uploaded separately as /state/bootstrap-token.
+        // No platform-wide registration secret is written for a new managed install.
+        return ("server:\n  url: "+json.writeValueAsString(c.settings.url)
+                +"\nagent:\n  id: "+json.writeValueAsString(agent)
+                +"\n  installation-proof: "+json.writeValueAsString(installationProof)
+                +"\n  token-file: "+json.writeValueAsString(ROOT+"/state/agent-token")
+                +"\n  bootstrap-token-file: "+json.writeValueAsString(ROOT+"/state/bootstrap-token")
+                +"\n  file:\n    enabled: true\n    root: /\n    allow-system-root: true\n    readonly: false"
+                +"\nheartbeat:\n  interval: 30\nmetrics:\n  interval: 60\nlog:\n  level: info\n").getBytes(StandardCharsets.UTF_8);
+    }
+
     private byte[] config(AttemptContext c,String agent,String installationProof)throws Exception {
         // JSON string scalars are valid YAML scalars. Secret bytes travel only through SFTP.
         return ("server:\n  url: "+json.writeValueAsString(c.settings.url)+"\n  registration-secret: "+json.writeValueAsString(c.settings.bootstrap)
                 +"\nagent:\n  id: "+json.writeValueAsString(agent)+"\n  installation-proof: "+json.writeValueAsString(installationProof)+"\n  file:\n    enabled: true\n    root: /\n    allow-system-root: true\n    readonly: false\nheartbeat:\n  interval: 30\nmetrics:\n  interval: 60\nlog:\n  level: info\n").getBytes(StandardCharsets.UTF_8);
     }
 
-    private byte[] boundConfig(AttemptContext c,String agent)throws Exception {
+    private byte[] boundConfig(AttemptContext c,String agent,String installationProof)throws Exception {
         AttemptContext.BoundBootstrap bound=c.bootstrap;
         if(bound==null || bound.enrollmentToken()==null)throw new IllegalStateException("BOUND_ENROLLMENT_REQUIRED");
         // No shared registration secret is written. The private enrollment file is uploaded
         // separately with mode 0600 and is removed by the Agent after a successful bind.
         return ("server:\n  url: "+json.writeValueAsString(bound.serverUrl())
                 +"\nagent:\n  id: "+json.writeValueAsString(agent)
+                +"\n  installation-proof: "+json.writeValueAsString(installationProof)
                 +"\n  auth-mode: bound\n  identity-dir: "+json.writeValueAsString(ROOT+"/identity")
                 +"\n  identity-server-url: "+json.writeValueAsString(bound.serverUrl())
                 +"\n  generation: "+bound.generation()
@@ -347,6 +566,10 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
 
     private void verifyService(ProvisionSshConnection session,AttemptContext c,String nonce,String sha)throws Exception {
         c.step("VERIFYING");
+        verifyServiceEvidence(session,c,nonce,sha);
+    }
+
+    private void verifyServiceEvidence(ProvisionSshConnection session,AttemptContext c,String nonce,String sha)throws Exception {
         String probe=guard(nonce)+" && systemctl is-active --quiet easyshell-agent.service && test \""+sdValue("FragmentPath")+"\" = "+UNIT
                 +" && test -z \""+sdValue("DropInPaths")+"\" && pid="+sdValue("MainPID")+" && test \"$pid\" -gt 1 && test \"$(readlink /proc/$pid/exe)\" = "+ROOT+"/easyshell-agent && test \"$(sha256sum /proc/$pid/exe | cut -d' ' -f1)\" = '"+sha+"'";
         // The Agent may register, fail transiently and be restarted by systemd
@@ -408,7 +631,7 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
                         channel.connect(Math.min(timeout,20000));
                         channel.put(new ByteArrayInputStream(bytes),destination,new SftpProgressMonitor(){
                             public void init(int op,String src,String dest,long max){}
-                            public boolean count(long count){if(System.nanoTime()>=until)return false;try{c.step("UPLOADING");return true;}catch(Exception failed){return false;}}
+                            public boolean count(long count){if(System.nanoTime()>=until)return false;try{c.checkpoint();return true;}catch(Exception failed){return false;}}
                             public void end(){}
                         },ChannelSftp.OVERWRITE);
                         if(System.nanoTime()>=until)throw new IllegalStateException("UPLOAD_TIMEOUT");
@@ -459,7 +682,7 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         try {
             channel.connect(milliseconds);
             while(!channel.isClosed()){
-                c.step("CHECKING_TARGET");
+                c.checkpoint();
                 if(System.nanoTime()>=until)throw new IllegalStateException("REMOTE_COMMAND_TIMEOUT");
                 Thread.sleep(50);
             }

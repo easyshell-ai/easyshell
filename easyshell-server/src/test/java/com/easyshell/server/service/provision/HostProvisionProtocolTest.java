@@ -12,8 +12,8 @@ import static org.mockito.Mockito.*;
 /** Run the production orchestrator through a stateful fake channel. No sockets or hosts. */
 class HostProvisionProtocolTest {
     static class Remote implements ProvisionSshConnection {
-        boolean existing,closed,denyKey,privateConfig,unitPublished,configStaging,stopped;
-        boolean takeoverMoved,unsupportedLayout;
+        boolean existing,residual,closed,denyKey,privateConfig,unitPublished,configStaging,stopped;
+        boolean takeoverMoved,unsupportedLayout,recursiveDelete,backupDeleteAttempt;
         String backupRoot,backupUnit;
         int writes,uploads,links,verifyFailures,verifyAttempts;
         String failAt;
@@ -21,10 +21,12 @@ class HostProvisionProtocolTest {
         int loadExit;
         String loadState="not-found";
         final Set<String> files=new HashSet<>();
+        final List<String> commands = new ArrayList<>();
         final Map<String,byte[]> uploaded=new HashMap<>();
         public void connect(int timeout){if(denyKey)throw new IllegalStateException("HOST_KEY_REJECTED");}
         public String hostKeySha256(){return "a".repeat(64);}
         public Reply command(String cmd,int timeout,AttemptContext context){
+            commands.add(cmd);
             if(closed)throw new IllegalStateException("CLOSED");
             if(timeout<=0||timeout>90000)throw new AssertionError("Invalid millisecond budget");
             if(failAt!=null&&cmd.contains(failAt))throw new IllegalStateException("SYNTHETIC_CHANNEL_INTERRUPTION");
@@ -44,8 +46,10 @@ class HostProvisionProtocolTest {
             if(cmd.startsWith("systemctl show -p ActiveState easyshell-agent.service"))return new Reply(0,stopped?"inactive":"active");
             if(cmd.startsWith("systemctl list-unit-files"))return new Reply(unitExit,existing?"easyshell-agent.service enabled":"");
             if(cmd.startsWith("systemctl show -p LoadState easyshell-agent.service"))return new Reply(loadExit,loadState);
-            if(cmd.startsWith("if test -e /opt/easyshell"))return new Reply(0,existing?"existing":"absent");
+            if(cmd.contains("printf residual"))return new Reply(0,(existing||residual)?"residual":"clean");
+            if(cmd.contains("printf existing"))return new Reply(0,existing?"existing":"absent");
             if(cmd.startsWith("pgrep -x"))return new Reply(existing?0:1,"");
+            if(cmd.contains("rm -rf")){recursiveDelete=true;if(cmd.contains(".pre-takeover-"))backupDeleteAttempt=true;}
             if(cmd.contains("mkdir -m 700 -- /opt/easyshell &&")){writes++;if(existing)return new Reply(1,"");existing=true;}
             if(cmd.contains("set -C; : > /opt/easyshell/configs/.agent-new")){privateConfig=true;configStaging=true;writes++;}
             if(cmd.contains("ln -T --")){
@@ -74,6 +78,11 @@ class HostProvisionProtocolTest {
         var bound=new AttemptContext.BoundBootstrap("session","ag_bound",3,"e".repeat(43),"http://example.test",true);
         return new AttemptContext(UUID.randomUUID().toString(),UUID.randomUUID().toString(),operation,1,7,"example.test",22,"root","password","encrypted","1",Instant.now().plusSeconds(300),snapshot,stage->{},lifecycle::add,bound);
     }
+    private AttemptContext legacyContext(String operation){
+        var snapshot=new HostProvisionSettings.Snapshot("https://example.test","","unused","unused","","","","test","go1.26.0",new byte[]{1});
+        var legacy=new AttemptContext.LegacyBootstrap("session","ag_legacy","t".repeat(43),"https://example.test");
+        return new AttemptContext(UUID.randomUUID().toString(),UUID.randomUUID().toString(),operation,1,7,"example.test",22,"root","password","encrypted","1",Instant.now().plusSeconds(300),snapshot,stage->{},lifecycle::add,null,legacy);
+    }
     private JschHostProvisionTransport installer(Remote remote){
         try{when(artifacts.load(any(),anyString())).thenReturn(new HostAgentArtifacts.Binary(new byte[]{1,2},"b".repeat(64),"test"));}catch(Exception impossible){throw new AssertionError(impossible);}
         return new JschHostProvisionTransport(mock(CryptoUtils.class),artifacts,settings,mock(JdbcTemplate.class),new ObjectMapper(),c->remote);
@@ -92,15 +101,95 @@ class HostProvisionProtocolTest {
         assertThat(installer(remote).execute(context("INSTALL")).status()).isEqualTo("BLOCKED_EXISTING_INSTALLATION");
         assertThat(remote.writes).isZero();assertThat(lifecycle).isEmpty();
     }
+    @Test void unprovenResidualPathIsBlockedAndNeverDeleted() throws Exception {
+        var inspectRemote=new Remote();inspectRemote.residual=true;
+        var inspected=installer(inspectRemote).execute(context("INSPECT"));
+        assertThat(inspected.status()).isEqualTo("BLOCKED_EXISTING_INSTALLATION");
+        assertThat(inspected.code()).isEqualTo("RESIDUAL_PATH_REQUIRES_MANUAL_CLEANUP");
+        assertThat(inspectRemote.recursiveDelete).isFalse();
+        assertThat(inspectRemote.writes).isZero();
+        var remote=new Remote();remote.residual=true;
+        var result=installer(remote).execute(context("INSTALL"));
+        assertThat(result.status()).isEqualTo("BLOCKED_EXISTING_INSTALLATION");
+        assertThat(result.code()).isEqualTo("RESIDUAL_PATH_REQUIRES_MANUAL_CLEANUP");
+        assertThat(remote.recursiveDelete).isFalse();
+        assertThat(remote.writes).isZero();assertThat(remote.uploads).isZero();assertThat(lifecycle).isEmpty();
+    }
+
     @Test void takeoverMovesExistingInstallationAsideBeforeFreshInstall()throws Exception{
         var remote=new Remote();remote.existing=true;
         var context=context("TAKEOVER");
         assertThat(installer(remote).execute(context).status()).isEqualTo("INSTALLED_UNVERIFIED");
         assertThat(remote.takeoverMoved).isTrue();
         assertThat(remote.backupRoot).startsWith("/opt/easyshell.pre-takeover-");
+        assertThat(remote.backupDeleteAttempt).isFalse();
         assertThat(context.mutated()).isTrue();
         assertThat(lifecycle).hasSize(2);assertThat(lifecycle.get(0).prepared()).isNotNull();
     }
+
+    @Test void confirmedTakeoverArchivesBackupOnlyResidualsBeforeFreshInstallation() throws Exception {
+        var remote = new Remote() {
+            @Override
+            public Reply command(String cmd, int timeout, AttemptContext context) {
+                if (cmd.contains("seen=0")) {
+                    commands.add(cmd);
+                    if (cmd.contains("mv -T -- /opt/easyshell /opt/easyshell.backups-")) residual = false;
+                    return new Reply(0, "");
+                }
+                return super.command(cmd, timeout, context);
+            }
+        };
+        remote.residual = true;
+        var attempt = context("TAKEOVER");
+        assertThat(installer(remote).execute(attempt).status()).isEqualTo("INSTALLED_UNVERIFIED");
+        assertThat(remote.commands).anyMatch(cmd -> cmd.contains("/opt/easyshell.backups-" + attempt.id));
+        assertThat(remote.recursiveDelete).isFalse();
+    }
+
+    @Test void confirmedTakeoverLeavesAmbiguousResidualsUntouched() throws Exception {
+        var remote = new Remote() {
+            @Override
+            public Reply command(String cmd, int timeout, AttemptContext context) {
+                if (cmd.contains("seen=0")) return new Reply(1, "");
+                return super.command(cmd, timeout, context);
+            }
+        };
+        remote.residual = true;
+        var attempt = context("TAKEOVER");
+        assertThat(installer(remote).execute(attempt).code()).isEqualTo("RESIDUAL_PATH_REQUIRES_MANUAL_CLEANUP");
+        assertThat(attempt.mutated()).isFalse();
+    }
+
+    @Test void missingArtifactsPreventInstallAndTakeoverFromOpeningSsh() throws Exception {
+        when(artifacts.load(any(), eq("amd64"))).thenThrow(new ProvisionFailure("AGENT_ARTIFACT_MISSING"));
+        var transport = new JschHostProvisionTransport(mock(CryptoUtils.class), artifacts, settings,
+                mock(JdbcTemplate.class), new ObjectMapper(), ignored -> {
+                    throw new AssertionError("Must not open SSH without an Agent package");
+                });
+        for (String operation : List.of("INSTALL", "TAKEOVER")) {
+            var attempt = context(operation);
+            assertThatThrownBy(() -> transport.execute(attempt)).hasMessage("AGENT_ARTIFACT_MISSING");
+            assertThat(attempt.mutated()).isFalse();
+        }
+    }
+
+    @Test void arm64ArtifactFailureLeavesExistingInstallationRunning() throws Exception {
+        var remote = new Remote() {
+            @Override
+            public Reply command(String command, int timeout, AttemptContext context) {
+                return "uname -m".equals(command) ? new Reply(0, "aarch64") : super.command(command, timeout, context);
+            }
+        };
+        remote.existing = true;
+        var transport = installer(remote);
+        when(artifacts.load(any(), eq("arm64"))).thenThrow(new IllegalStateException("ARTIFACT_DIGEST_MISMATCH"));
+        var attempt = context("TAKEOVER");
+        assertThatThrownBy(() -> transport.execute(attempt)).hasMessage("ARTIFACT_DIGEST_MISMATCH");
+        assertThat(remote.stopped).isFalse();
+        assertThat(remote.takeoverMoved).isFalse();
+        assertThat(attempt.mutated()).isFalse();
+    }
+
     @Test void takeoverRefusesUnsupportedLayoutBeforeMutation()throws Exception{
         var remote=new Remote();remote.existing=true;remote.unsupportedLayout=true;
         var context=context("TAKEOVER");
@@ -145,6 +234,18 @@ class HostProvisionProtocolTest {
         assertThat(remote.verifyAttempts).isEqualTo(3);
     }
 
+    @Test void legacyManagedInstallUsesOneTimeBootstrapToken() throws Exception {
+        var remote=new Remote();
+        assertThat(installer(remote).execute(legacyContext("INSTALL")).status()).isEqualTo("INSTALLED_UNVERIFIED");
+        assertThat(remote.uploads).isEqualTo(4);
+        assertThat(remote.files).contains("/opt/easyshell/state/bootstrap-token");
+        String config=new String(remote.uploaded.get("/opt/easyshell/configs/.agent-new"), java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(config).contains("bootstrap-token-file: \"/opt/easyshell/state/bootstrap-token\"");
+        assertThat(config).doesNotContain("registration-secret");
+        assertThat(new String(remote.uploaded.get("/opt/easyshell/state/bootstrap-token"), java.nio.charset.StandardCharsets.UTF_8))
+                .isEqualTo("t".repeat(43));
+    }
+
     @Test void boundInstallWritesEnrollmentTokenAndInsecureHttpConfig() throws Exception {
         var remote=new Remote();
         assertThat(installer(remote).execute(boundContext("INSTALL")).status()).isEqualTo("INSTALLED_UNVERIFIED");
@@ -181,16 +282,78 @@ class HostProvisionProtocolTest {
 
     @Test void conclusivelyStoppedManagedServiceCanUninstallAndRemovesAllSecretNames()throws Exception{
         var remote=new Remote();remote.existing=true;remote.stopped=true;remote.configStaging=true;
+        var result = managedInstaller(remote).execute(context("UNINSTALL"));
+        assertThat(result.status()).isEqualTo("UNINSTALLED");
+        assertThat(result.code()).isEqualTo("UNINSTALLED_WITH_RETAINED_RESIDUALS");
+        assertThat(remote.recursiveDelete).isFalse();
+        assertThat(remote.configStaging).isFalse();
+        assertThat(lifecycle).extracting(AttemptContext.ManagedChange::nextLifecycle).containsExactly("OPERATING","UNINSTALLED_RESIDUALS");
+    }
+
+    @Test void uninstallStopsACrashLoopAndArchivesEditedPrivateConfig() throws Exception {
+        var remote = driftedConfigRemote(false);
+        var attempt = context("UNINSTALL");
+        var result = managedInstaller(remote).execute(attempt);
+        assertThat(result.status()).isEqualTo("UNINSTALLED");
+        assertThat(result.code()).isEqualTo("UNINSTALLED_WITH_RETAINED_RESIDUALS");
+        assertThat(remote.stopped).isTrue();
+        assertThat(remote.commands).anySatisfy(command -> assertThat(command)
+                .contains("systemctl stop easyshell-agent.service", "test \"$pid\" = 0", "sha256sum /proc/$pid/exe"));
+        assertThat(remote.commands).anySatisfy(command -> assertThat(command)
+                .contains("mv -T -- /opt/easyshell/configs/agent.yaml /opt/easyshell.uninstalled-config-" + attempt.id + "/agent.yaml",
+                          "0:600:1", "f".repeat(64), "mkdir -m 700"));
+        assertThat(remote.commands).noneMatch(command -> command.contains("unlink -- /opt/easyshell/configs/agent.yaml"));
+    }
+
+    @Test void uninstallArchivesTheConfigEvenWhenReinstallAlreadyRecordedItsHash() throws Exception {
+        var remote = new Remote(); remote.existing = true; remote.stopped = true;
+        assertThat(managedInstaller(remote).execute(context("UNINSTALL")).status()).isEqualTo("UNINSTALLED");
+        assertThat(remote.commands).anySatisfy(command -> assertThat(command)
+                .contains("mv -T -- /opt/easyshell/configs/agent.yaml", "d".repeat(64), "0:600:1"));
+        assertThat(remote.commands).noneMatch(command -> command.contains("unlink -- /opt/easyshell/configs/agent.yaml"));
+    }
+
+    @Test void uninstallRefusesToTouchAnUnprovenConfigOrService() {
+        for (var remote : List.of(driftedConfigRemote(true), new Remote() {
+            @Override
+            public Reply command(String cmd, int timeout, AttemptContext context) {
+                if (cmd.contains("-p FragmentPath")) return new Reply(1, "");
+                return super.command(cmd, timeout, context);
+            }
+        })) {
+            remote.existing = true;
+            var attempt = context("UNINSTALL");
+            assertThatThrownBy(() -> managedInstaller(remote).execute(attempt)).isInstanceOf(ProvisionFailure.class);
+            assertThat(attempt.mutated()).isFalse();
+            assertThat(remote.commands).noneMatch(command -> command.contains("systemctl stop") || command.contains("mv -T --"));
+        }
+    }
+
+    private Remote driftedConfigRemote(boolean unsafeConfig) {
+        var remote = new Remote() {
+            @Override
+            public Reply command(String cmd, int timeout, AttemptContext context) {
+                if (cmd.contains("sha256sum -- /opt/easyshell/configs/agent.yaml")) {
+                    return new Reply(unsafeConfig ? 1 : 0, unsafeConfig ? "" : "f".repeat(64));
+                }
+                if (cmd.contains("sha256sum /opt/easyshell/configs/agent.yaml") && cmd.contains("d".repeat(64))) {
+                    return new Reply(1, "");
+                }
+                if (cmd.contains("systemctl stop easyshell-agent.service")) stopped = true;
+                return super.command(cmd, timeout, context);
+            }
+        };
+        remote.existing = true;
+        return remote;
+    }
+
+    private JschHostProvisionTransport managedInstaller(Remote remote) {
         var db=mock(JdbcTemplate.class);
         var install=new HashMap<String,Object>();
         install.put("id",UUID.randomUUID().toString());install.put("revision",2L);
         install.put("install_nonce","c".repeat(64));install.put("host_key_sha256","a".repeat(64));
         install.put("binary_sha256","b".repeat(64));install.put("config_sha256","d".repeat(64));install.put("unit_sha256","e".repeat(64));
         when(db.queryForList(anyString(),anyString(),anyLong())).thenReturn(List.of(install));
-        var transport=new JschHostProvisionTransport(mock(CryptoUtils.class),artifacts,settings,db,new ObjectMapper(),c->remote);
-        assertThat(transport.execute(context("UNINSTALL")).status()).isEqualTo("UNINSTALLED");
-        assertThat(remote.configStaging).isFalse();
-        assertThat(lifecycle).extracting(AttemptContext.ManagedChange::nextLifecycle).containsExactly("OPERATING","UNINSTALLED_RESIDUALS");
-        verify(db,never()).update(anyString(),any(Object[].class));
+        return new JschHostProvisionTransport(mock(CryptoUtils.class),artifacts,settings,db,new ObjectMapper(),c->remote);
     }
 }

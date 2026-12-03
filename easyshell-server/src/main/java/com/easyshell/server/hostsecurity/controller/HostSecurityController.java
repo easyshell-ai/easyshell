@@ -65,6 +65,9 @@ public class HostSecurityController {
     private final HostSecurityScriptService scriptService;
     private final HostSecurityReportService reportService;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.hostsecurity.service.HostSecurityEditHistory editHistory;
+
     public HostSecurityController(HostSecurityScanService scanService,
                                   HostSecurityFindingService findingService,
                                   HostSecurityQueryService queryService,
@@ -106,6 +109,13 @@ public class HostSecurityController {
     public R<HostSecurityScanVO> scan(@PathVariable Long id, @CurrentUser ActiveUser actor) {
         HostSecurityScan scan = access.requireScan(id, actor);
         return R.ok(queryService.scanDetail(scan));
+    }
+
+    @GetMapping("/scans/{id}/edits")
+    public R<List<com.easyshell.server.hostsecurity.service.HostSecurityEditHistory.Entry>> edits(
+            @PathVariable Long id, @RequestParam(required = false) Long beforeId, @CurrentUser ActiveUser actor) {
+        access.requireScan(id, actor);
+        return R.ok(editHistory.list(id, beforeId == null ? Long.MAX_VALUE : beforeId, 25));
     }
 
     @PostMapping("/scans/{id}/start")

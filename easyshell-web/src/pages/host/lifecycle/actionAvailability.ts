@@ -20,8 +20,10 @@ export interface LifecycleHost {
   runtime: AgentRuntimeInfo | null;
   capabilities: string[] | null;
   generation?: number | null;
-  /** A pending bound install has no completed registration yet. */
+  /** A pending install has no completed registration yet. */
   pending?: boolean;
+  lifecyclePending?: boolean;
+  deleting?: boolean;
 }
 
 export interface ActionAvailability {
@@ -47,12 +49,14 @@ export function lifecycleHostFromAgent(agent: Agent): LifecycleHost {
   return {
     agentId: agent.id,
     hostname: agent.hostname || agent.ip || agent.id,
-    status: agent.status,
+    status: agent.connected === false ? 0 : agent.status,
     mode: agent.authMode === 'bound' ? 'bound' : 'legacy',
     runtime: agent.runtime ?? null,
     capabilities: agent.runtime?.capabilities ?? null,
     generation: agent.generation ?? null,
-    pending: Boolean(agent.lifecyclePending) || (agent.authMode === 'bound' && !agent.registeredAt && !agent.lastHeartbeat && !agent.agentVersion),
+    deleting: agent.lifecycleState === 'DELETING',
+    lifecyclePending: !!agent.lifecyclePending,
+    pending: agent.status === 0 && !agent.registeredAt && !agent.lastHeartbeat && !agent.agentVersion,
   };
 }
 
@@ -66,7 +70,9 @@ export function lifecycleHostFromRecord(record: HostCredentialVO): LifecycleHost
     runtime: record.runtime ?? null,
     capabilities: record.runtime?.capabilities ?? null,
     generation: record.generation ?? null,
-    pending: Boolean(record.lifecyclePending) || (record.agentStatus === 0 && record.authMode === 'bound' && !record.registeredAt && !record.lastHeartbeat && !record.agentVersion),
+    deleting: record.lifecycleState === 'DELETING',
+    lifecyclePending: !!record.lifecyclePending,
+    pending: record.agentStatus === 0 && !record.registeredAt && !record.lastHeartbeat && !record.agentVersion,
   };
 }
 
@@ -94,7 +100,13 @@ function capability(host: LifecycleHost, name: string): ActionAvailability {
  */
 export function getActionAvailability(host: LifecycleHost, action: LifecycleAction): ActionAvailability {
   const isOnline = host.status === 1;
-  // A pending bound install has an Agent row for identity allocation only. It must be
+  if (host.deleting && action !== 'details') {
+    return { enabled: false, reasonKey: 'host.deleting' };
+  }
+  if (host.lifecyclePending && action !== 'details' && action !== 'deleteHost') {
+    return { enabled: false, reasonKey: 'host.lifecycleInProgress' };
+  }
+  // A pending install can have an Agent row for identity allocation only. It must be
   // finished through its install command; live operations and identity rotation would
   // invalidate the pending session.
   if (host.pending && action !== 'details' && action !== 'deleteHost') {
@@ -116,8 +128,6 @@ export function getActionAvailability(host: LifecycleHost, action: LifecycleActi
       // Configuration can be written while offline and applies on the next contact.
       return capability(host, 'config_v2');
     case 'updateServerUrl':
-      // Both modes can prepare the migration; bound online rotates immediately and the
-      // modal requires the operator to acknowledge the brief disconnect.
       return { enabled: true };
     case 'switchMode':
       // bound->legacy rotates the identity and briefly disconnects the Agent. Keep the

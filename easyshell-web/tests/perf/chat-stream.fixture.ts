@@ -164,6 +164,11 @@ export async function startChatFixture(context: BrowserContext, scenario: Scenar
       const url = new URL(request.url ?? '/', 'http://127.0.0.1');
       if (request.method === 'GET' && url.pathname === eventsPath) {
         const after = url.searchParams.get('after');
+        // A transport retry that reaches the server after a successful stop has no live body.
+        if (cancelled && request.headers.accept === 'text/event-stream') {
+          response.writeHead(204).end();
+          return;
+        }
         connections.push({ after, accept: request.headers.accept });
         if (submissions === 1 && connections.length === 1 && url.search === '?after=0'
           && request.headers.accept === 'text/event-stream') return serveStream(response);
@@ -218,9 +223,12 @@ export async function startChatFixture(context: BrowserContext, scenario: Scenar
     '/api/v1/setup/status': { initialized: true },
     '/api/v1/auth/me': { id: 1, username: 'chat-perf' },
     '/api/v1/system/version': { version: 'synthetic', agentVersion: 'synthetic' },
+    '/api/v1/system/server-info': null,
     '/api/agents/defaults': settings,
     '/api/agents/available-providers': [],
     '/api/v1/ai/config': { defaultProvider: 'openai', providers: {} },
+    '/api/v1/ai/config/readiness': { aiEnabled: true, chatReady: true },
+    '/api/v1/ai/auto-approve': { enabled: false },
     '/api/v1/ai/config/models': [],
     '/api/v1/ai/providers/catalog': [],
     '/api/v1/cluster/list': [],
@@ -238,6 +246,7 @@ export async function startChatFixture(context: BrowserContext, scenario: Scenar
     [`${sessionPath}/approval-history`]: [],
     [`${sessionPath}/todos`]: [],
     [`${sessionPath}/turn-stats`]: null,
+    [`${sessionPath}/compaction`]: null,
   };
   try {
     await context.addInitScript(() => {
@@ -296,6 +305,9 @@ export async function startChatFixture(context: BrowserContext, scenario: Scenar
           const messages = historyNow();
           if (finalized) persistedMessageReads.push(messages.map(message => message.id));
           return ok(messages);
+        }
+        if (path === `${sessionPath}/messages/page`) {
+          return ok({ items: historyNow(), hasMore: false, nextBeforeId: null });
         }
         if (path === `${chat}/context/${sessionId}`) {
           return ok({ sessionId, revision: 0, branchSourceSessionId: null, branchFromMessageId: null,

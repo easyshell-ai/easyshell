@@ -96,6 +96,22 @@ public class ChatNotificationService {
                 body == null ? "" : body, dedupeKey);
     }
 
+    /** Host lifecycle fact in the same durable bell/task center. Title/body are stable codes. */
+    public boolean hostOperation(Long userId, String kind, String body, String dedupe, String requestId) {
+        if (userId == null || userId <= 0 || kind == null || !kind.startsWith("HOST_")
+                || dedupe == null || dedupe.isBlank()) return false;
+        try {
+            int updated = jdbc.update("UPDATE ai_chat_notification SET title=?,body=?,kind=?,request_id=?,"
+                            + "state='UNREAD',read_at=NULL,created_at=NOW(6) WHERE user_id=? AND dedupe_key=?",
+                    kind, excerpt(body == null ? "" : body, 500), kind, requestId, userId, dedupe);
+            if (updated == 1) return true;
+        } catch (RuntimeException unavailable) {
+            log.warn("HOST_NOTIFICATION_UPDATE_FAILED kind={} exceptionClass={}", kind,
+                    unavailable.getClass().getSimpleName());
+        }
+        return create(userId, null, null, null, requestId, kind, kind, body == null ? "" : body, dedupe);
+    }
+
     public boolean securityEvent(Long userId, String sessionId, String title, String body,
                                  String dedupeKey) {
         if (userId == null || userId <= 0 || dedupeKey == null || dedupeKey.isBlank()) return false;

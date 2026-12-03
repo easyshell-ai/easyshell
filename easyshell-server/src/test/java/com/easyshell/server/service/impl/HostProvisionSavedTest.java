@@ -24,7 +24,12 @@ class HostProvisionSavedTest {
         ReflectionTestUtils.setField(service, "users", mock(LiteUserAccess.class));
         ReflectionTestUtils.setField(service, "attempts", mock(com.easyshell.server.service.provision.HostProvisionAttempts.class));
         ReflectionTestUtils.setField(service,"audit",mock(com.easyshell.server.service.AuditLogService.class));
-        ReflectionTestUtils.setField(service,"bootstrap",mock(com.easyshell.server.service.AgentBootstrapService.class));
+        var bootstrap = mock(com.easyshell.server.service.AgentBootstrapService.class);
+        when(bootstrap.createInstallSession(anyString(), any(), eq("INSTALL"), anyLong(), anyString()))
+                .thenReturn(new com.easyshell.server.service.AgentBootstrapService.Created(
+                        "session-1", "token", "ag-test", "legacy", "INSTALL", null, null,
+                        "https://example.test", null, null, List.of()));
+        ReflectionTestUtils.setField(service,"bootstrap",bootstrap);
         var user=new com.easyshell.server.model.entity.User(); user.setId(7L);user.setUsername("test-account");
         var access=(LiteUserAccess)ReflectionTestUtils.getField(service,"users");
         when(access.requireActive((org.springframework.security.core.Authentication)isNull())).thenReturn(user);
@@ -43,6 +48,22 @@ class HostProvisionSavedTest {
         verify(crypto).encrypt("synthetic-test-only");
         verify(credentials, never()).delete(any());
     }
+    @Test void rejectsMalformedTargetAddresses() {
+        for (String ip : List.of("a..b", "-bad.example", "bad-.example", "999.999.999.999", "bad host", "[::1]", "2001:::1")) {
+            var candidate = request();
+            candidate.setIp(ip);
+            assertThatThrownBy(() -> service.provision(candidate)).hasMessage("INVALID_TARGET_ADDRESS");
+        }
+        var ipv6 = request();
+        ipv6.setIp("2001:db8::1");
+        when(credentials.save(any())).thenAnswer(call -> {
+            HostCredential saved = call.getArgument(0);
+            saved.setId(9L);
+            return saved;
+        });
+        assertThat(service.provision(ipv6).getIp()).isEqualTo("2001:db8::1");
+    }
+
     @Test void liveDuplicatesAreConflictWithoutReplacement() {
         var active = new HostCredential(); active.setId(2L); active.setIp("example.com");
         active.setProvisionStatus("SAVED");

@@ -42,6 +42,7 @@ type AgentConfig struct {
 	AllowInsecureHTTP bool       `yaml:"allow-insecure-http"`
 	ID                string     `yaml:"id"`
 	InstallationProof string     `yaml:"installation-proof"`
+	MigrationSession  string     `yaml:"migration-session,omitempty"`
 	File              FileConfig `yaml:"file"`
 }
 

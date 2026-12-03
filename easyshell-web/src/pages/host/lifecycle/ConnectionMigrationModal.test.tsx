@@ -9,7 +9,7 @@ vi.mock('react-i18next', async () => {
   const { translateForTest } = await import('../../../i18n/testTranslate');
   return { useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => translateForTest('en-US', key, options) }) };
 });
-vi.mock('../../../api/agentLifecycle', () => ({ migrateConnection: vi.fn() }));
+vi.mock('../../../api/agentLifecycle', () => ({ migrateConnection: vi.fn(), getConnectionMigrationStatus: vi.fn() }));
 vi.mock('../../../api/system', () => ({ getServerInfo: vi.fn() }));
 
 const writeText = vi.fn();
@@ -45,7 +45,7 @@ describe('Agent server address migration', () => {
     const input = await screen.findByLabelText('New address');
     expect((input as HTMLInputElement).value).toBe('https://old.example.com');
     fireEvent.change(input, { target: { value: 'https://new.example.com' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Generate migration command' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm address update' }));
 
     await waitFor(() => expect(migrateConnection).toHaveBeenCalledWith('ag_url', { targetUrl: 'https://new.example.com', confirm: true }));
     expect(await screen.findByDisplayValue(/X-EasyShell-Bootstrap/)).toBeTruthy();
@@ -53,27 +53,42 @@ describe('Agent server address migration', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalled());
   });
 
-  it('allows managed bound migration while online and shows the automatic result', async () => {
-    vi.mocked(migrateConnection).mockResolvedValue({
-      code: 200,
-      data: { id: 'migrate-auto', autoExecuted: true, executionStatus: 'COMPLETED' },
-    } as never);
-    render(<ConnectionMigrationModal open host={{ ...host, mode: 'bound' }} onClose={vi.fn()} />);
-    expect(await screen.findByText('Online bound host rotates identity immediately')).toBeTruthy();
+  it.each([0, 1])('allows a bound host to request a migration while status is %s', async (status) => {
+    vi.mocked(migrateConnection).mockResolvedValue({ code: 409 } as never);
+    render(<ConnectionMigrationModal open host={{ ...host, mode: 'bound', status }} onClose={vi.fn()} />);
     const input = await screen.findByLabelText('New address');
     fireEvent.change(input, { target: { value: 'https://new.example.com' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Generate migration command' }));
+    const submit = screen.getByRole('button', { name: 'Confirm address update' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(submit);
     await waitFor(() => expect(migrateConnection).toHaveBeenCalledWith('ag_url', { targetUrl: 'https://new.example.com', confirm: true }));
-    expect(await screen.findByText('Managed address migration executed')).toBeTruthy();
   });
 
-  it('explains a 409 conflict for an offline bound rebind', async () => {
-    vi.mocked(migrateConnection).mockResolvedValue({ code: 409, message: 'Host generation changed' } as never);
-    render(<ConnectionMigrationModal open host={{ ...host, mode: 'bound', status: 0 }} onClose={vi.fn()} />);
+  it('shows that the address was not changed when the target check fails', async () => {
+    vi.mocked(migrateConnection).mockResolvedValue({ code: 409, errorCode: 'AGENT_MIGRATION_TARGET_UNVERIFIED' } as never);
+    const changed = vi.fn();
+    render(<ConnectionMigrationModal open host={host} onClose={vi.fn()} onChanged={changed} />);
+    const input = await screen.findByLabelText('New address');
+    fireEvent.change(input, { target: { value: 'https://unreachable.example.test' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm address update' }));
+    expect(await screen.findByText(/The address was not changed/)).toBeTruthy();
+    expect(changed).toHaveBeenCalledOnce();
+  });
+
+  it('does not claim the address changed when SSH lost the operation outcome', async () => {
+    vi.mocked(migrateConnection).mockResolvedValue({
+      code: 200,
+      message: 'success',
+      data: {
+        id: 'migrate-uncertain', agentId: 'ag_url', mode: 'legacy', operation: 'MIGRATE_URL', status: 'WAITING',
+        expiresAt: '2026-12-05T00:00:00Z', autoExecuted: true, executionStatus: 'UNKNOWN',
+      },
+    });
+    render(<ConnectionMigrationModal open host={host} onClose={vi.fn()} />);
     const input = await screen.findByLabelText('New address');
     fireEvent.change(input, { target: { value: 'https://new.example.com' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Generate migration command' }));
-    expect(await screen.findByText('Address migration rejected')).toBeTruthy();
-    expect(screen.getByText(/For bound hosts, the host must be offline/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm address update' }));
+    expect(await screen.findByText(/Registration through the new address could not be confirmed/)).toBeTruthy();
+    expect(screen.queryByText(/New address applied/)).toBeNull();
   });
 });

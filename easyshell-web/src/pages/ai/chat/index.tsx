@@ -60,6 +60,7 @@ const AiChat: React.FC = () => {
   const routeSessionId = new URLSearchParams(location.search).get('session') || null;
   const admission = useResourceSessionAdmission(routeSessionId, location.key, renderEpoch);
   const chat = useAiChat({ resourceSession: admission });
+  const [retireSubmissionEpoch, setRetireSubmissionEpoch] = useState<number | null>(null);
   const aiReadiness = useAiReadiness();
   const aiBlocked = !aiReadiness.loading && !aiReadiness.error && !!aiReadiness.readiness
     && (!aiReadiness.readiness.aiEnabled || !aiReadiness.readiness.chatReady);
@@ -570,34 +571,26 @@ const AiChat: React.FC = () => {
   const approvalActionRef = useRef<{
     canUseLegacyActions: () => boolean;
     pendingApprovals: ApprovalRequest[];
-    snapshotApprovals: typeof chatSnapshot.approvals;
-    handleApprove: (taskId: string) => unknown;
-    handleReject: (taskId: string) => unknown;
+    recordLiveApproval: typeof chat.recordLiveApproval;
     approve: typeof chatSnapshot.approve;
     reject: typeof chatSnapshot.reject;
-    refresh: typeof chatSnapshot.refresh;
   } | null>(null);
-  const handleApproveTask = useCallback((taskId: string, onSettled?: (ok: boolean) => void) => {
+  const decideApprovalTask = useCallback((taskId: string, decision: 'approved' | 'rejected', onSettled?: (ok: boolean) => void) => {
     const current = approvalActionRef.current;
     if (!current || !current.canUseLegacyActions()) {
       onSettled?.(false);
       return;
     }
-    const inSnapshot = current.snapshotApprovals.some(approval => approval.id === taskId);
-    if (!inSnapshot && current.pendingApprovals.some(approval => approval.taskId === taskId)) {
-      void Promise.resolve(current.handleApprove(taskId))
-        .then(() => { onSettled?.(true); })
-        .catch(() => { onSettled?.(false); })
-        .finally(() => { void current.refresh(); });
-      return;
-    }
-    void current.approve(taskId).then(result => {
+    const live = current.pendingApprovals.find(approval => approval.taskId === taskId && approval.status === 'pending');
+    const decide = decision === 'approved' ? current.approve : current.reject;
+    void decide(taskId, live && { name: live.description, sessionId: live.sessionId, runId: live.runId }).then(result => {
       if (result.duplicate) {
         onSettled?.(true);
         return;
       }
       if (result.ok) {
-        message.success(t('chat.executionConfirmed'));
+        if (live) current.recordLiveApproval(taskId, decision, live);
+        message.success(t(decision === 'approved' ? 'chat.executionConfirmed' : 'chat.executionCancelled'));
         onSettled?.(true);
       } else {
         message.error(result.message || t('common.error'));
@@ -608,20 +601,10 @@ const AiChat: React.FC = () => {
       onSettled?.(false);
     });
   }, [t]);
-  const handleRejectTask = useCallback((taskId: string) => {
-    const current = approvalActionRef.current;
-    if (!current || !current.canUseLegacyActions()) return;
-    const inSnapshot = current.snapshotApprovals.some(approval => approval.id === taskId);
-    if (!inSnapshot && current.pendingApprovals.some(approval => approval.taskId === taskId)) {
-      void Promise.resolve(current.handleReject(taskId)).finally(() => { void current.refresh(); });
-      return;
-    }
-    void current.reject(taskId).then(result => {
-      if (result.duplicate) return;
-      if (result.ok) message.success(t('chat.executionCancelled'));
-      else message.error(result.message || t('common.error'));
-    }).catch(() => message.error(t('common.error')));
-  }, [t]);
+  const handleApproveTask = useCallback((taskId: string, onSettled?: (ok: boolean) => void) => {
+    decideApprovalTask(taskId, 'approved', onSettled);
+  }, [decideApprovalTask]);
+  const handleRejectTask = useCallback((taskId: string) => decideApprovalTask(taskId, 'rejected'), [decideApprovalTask]);
   const liveApprovals = chat.pendingApprovals;
   const snapshotApprovals = chatSnapshot.approvals;
   const snapshotApprovalHistory = chatSnapshot.approvalHistory;
@@ -677,14 +660,7 @@ const AiChat: React.FC = () => {
     }
     return merged;
   }, [liveApprovals, snapshotApprovals, snapshotApprovalHistory]);
-  const liveDecidingTasks = chat.decidingApprovalTaskIds;
-  const snapshotDecidingTasks = chatSnapshot.decidingTaskIds;
-  const decidingApprovalTaskIds = useMemo(() => {
-    if (!liveDecidingTasks?.size && !snapshotDecidingTasks?.size) return snapshotDecidingTasks ?? EMPTY_DECIDING_TASKS;
-    if (!liveDecidingTasks?.size) return snapshotDecidingTasks!;
-    if (!snapshotDecidingTasks?.size) return liveDecidingTasks;
-    return new Set([...liveDecidingTasks, ...snapshotDecidingTasks]);
-  }, [liveDecidingTasks, snapshotDecidingTasks]);
+  const decidingApprovalTaskIds = chatSnapshot.decidingTaskIds;
 
   const onAutoApproveSaveError = useCallback(() => {
     message.error(t('workspace.autoApprove.saveFailed'));
@@ -845,12 +821,9 @@ const AiChat: React.FC = () => {
     approvalActionRef.current = {
       canUseLegacyActions,
       pendingApprovals: chat.pendingApprovals,
-      snapshotApprovals: chatSnapshot.approvals,
-      handleApprove: chat.handleApprove,
-      handleReject: chat.handleReject,
+      recordLiveApproval: chat.recordLiveApproval,
       approve: chatSnapshot.approve,
       reject: chatSnapshot.reject,
-      refresh: chatSnapshot.refresh,
     };
   });
   const handleTargetChange = (ids: string[]) => {
@@ -1052,6 +1025,7 @@ const AiChat: React.FC = () => {
       return;
     }
     if (!canSend()) return;
+    if (chat.submitting || chat.submissionPending || chat.submissionChecking) return;
     const text = (chat.inputValue || '').trim();
     if (!text) {
       if (!chat.isStreaming) chat.handleSend();
@@ -1081,6 +1055,7 @@ const AiChat: React.FC = () => {
   }, [currentQueuedMessages, queueSessionId, chat.isStreaming, chat.loading]);
 
   const contextActionsDisabled = contextBusy || childReadOnly || !chat.currentSessionId || chat.loading || chat.isStreaming
+    || chat.submissionPending || chat.submissionChecking
     || sessionExecutionActive || targetBlocked || resourceBlocked || !activeContext || activeContextError === 'unavailable'
     || (!!routeSessionId && routeSessionId !== chat.currentSessionId);
   const isContextActionAvailable = (kind: ContextAction['kind'], messageId?: number, boundary?: ChatBranchBoundary) => {
@@ -1376,6 +1351,19 @@ const AiChat: React.FC = () => {
             </> : undefined}
           />
         )}
+        {chat.submissionPending && <Alert
+          className="workspace-submission-status"
+          showIcon
+          type="warning"
+          title={t('workspace.submission.title')}
+          description={t('workspace.submission.unresolved')}
+          action={<div className="workspace-submission-actions">
+            <Button size="small" loading={chat.submissionChecking} disabled={chat.isStreaming}
+              onClick={() => chat.handleResolveSubmission()}>{t('workspace.submission.check')}</Button>
+            {chat.submissionCanRetire && <Button size="small" disabled={chat.submissionChecking || chat.isStreaming}
+              onClick={() => setRetireSubmissionEpoch(renderEpoch)}>{t('workspace.submission.retire')}</Button>}
+          </div>}
+        />}
         <ChatMessages
           contextActionsDisabled={contextActionsDisabled}
           trustedContextMessages={trustedContextMessages}
@@ -1507,7 +1495,9 @@ const AiChat: React.FC = () => {
           onAutoApproveChange={setAutoApprove}
           enableTools={chat.enableTools}
           inputValue={chat.inputValue}
-          loading={(!chat.isStreaming && chat.loading) || contextBusy || chat.targetPreferencesLoading || targetBlocked || resourceBlocked}
+           loading={(!chat.isStreaming && chat.loading) || chat.loadingMessages || contextBusy || chat.targetPreferencesLoading || targetBlocked || resourceBlocked
+             || chat.submissionPending || chat.submissionChecking}
+           submitting={chat.submitting}
           isStreaming={chat.isStreaming}
           blocked={aiBlocked}
           blockedHint={t(aiBlockedKey === 'aiDisabled' ? 'workspace.aiDisabledDescription' : 'workspace.aiNotConfiguredDescription')}
@@ -1531,7 +1521,11 @@ const AiChat: React.FC = () => {
           onSelectedTargetIdsChange={handleTargetChange}
           onSend={sendOrQueue}
           onStop={chat.handleStop}
-          onKeyDown={(event) => {
+           onKeyDown={(event) => {
+             if (event.key === 'Enter' && !event.shiftKey && (chat.submitting || chat.submissionPending || chat.submissionChecking)) {
+               event.preventDefault();
+               return;
+             }
             if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
               event.preventDefault();
               const text = (chat.inputValue || '').trim();
@@ -1607,7 +1601,15 @@ const AiChat: React.FC = () => {
         }}
         processData={traceProcess ?? (chat.viewingProcessMsgId !== null ? chat.processDataMap[chat.viewingProcessMsgId] || null : null)}
       />
-      <Modal open={!!activeContextAction} title={t(`workspace.context.${activeContextAction?.kind || 'revert'}Title`)}
+       <Modal open={retireSubmissionEpoch === renderEpoch && chat.submissionPending && chat.submissionCanRetire}
+         title={t('workspace.submission.retire')} okText={t('workspace.submission.retire')}
+         onCancel={() => setRetireSubmissionEpoch(null)} onOk={() => {
+           setRetireSubmissionEpoch(null);
+           if (retireSubmissionEpoch === getSessionEpoch()) chat.handleResolveSubmission('retire');
+         }}>
+         {t('workspace.submission.retireWarning')}
+       </Modal>
+       <Modal open={!!activeContextAction} title={t(`workspace.context.${activeContextAction?.kind || 'revert'}Title`)}
         onCancel={() => { if (!contextBusy) setContextAction(null); }} onOk={confirmContextAction}
         confirmLoading={contextBusy} cancelButtonProps={{ disabled: contextBusy }}
         okButtonProps={{ disabled: !activeContextAction || !isContextActionAvailable(activeContextAction.kind, activeContextAction.messageId, activeContextAction.boundary)

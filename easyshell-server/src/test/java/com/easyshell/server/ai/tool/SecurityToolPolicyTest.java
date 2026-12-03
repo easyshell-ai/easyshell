@@ -119,7 +119,7 @@ class SecurityToolPolicyTest {
 
         when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.of(scan));
         assertThat(names(securityTool.writeCallbacks(global)))
-                .containsExactly("createOrUpdateSecurityFinding");
+                .containsExactlyInAnyOrder("createOrUpdateSecurityFinding", "summarizeSecurityInvestigation", "getInvestigationSummary");
     }
 
     @Test

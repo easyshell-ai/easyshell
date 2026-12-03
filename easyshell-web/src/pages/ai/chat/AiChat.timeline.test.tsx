@@ -365,8 +365,8 @@ it.each(['STOP', 'interrupt', 'off-view completion'] as const)('retains %s until
   await advance(1_500);
   expect(screen.queryByText(body)).toBeNull();
   expect(screen.getAllByText(stored.content)).toHaveLength(1);
-  await menuFor(user.content);
-  fireEvent.click(screen.getByRole('menuitem', { name: 'workspace.context.revert' }));
+  const userRow = screen.getByText(user.content).closest<HTMLElement>('article')!;
+  fireEvent.click(within(userRow).getByRole('button', { name: 'workspace.context.revert' }));
   await act(async () => {});
   expect(post).toHaveBeenCalledWith(`${contextPath}/revert`, { messageId: user.id, expectedRevision: 8 });
   await select('Show other');
@@ -377,6 +377,69 @@ it.each(['STOP', 'interrupt', 'off-view completion'] as const)('retains %s until
   expect(post.mock.calls.map(([path]) => path)).toEqual(ending === 'STOP'
     ? [`${runPath}/stop`, `${contextPath}/revert`] : [`${contextPath}/revert`]);
 }, 20_000);
+
+it.each([false, true])('settles slow deleted-session recovery without navigating (new draft: %s)', async newerDraft => {
+  const { reads } = setupTimeline();
+  const key = crypto.randomUUID();
+  const draftRevision = crypto.randomUUID();
+  sessionStorage.setItem('easyshell-chat-submission-generation', 'generation');
+  sessionStorage.setItem('easyshell-chat-submission', JSON.stringify({ key, accountId: '1', generation: 'generation', draftRevision }));
+  localStorage.setItem('easyshell.chat.draft', 'Previously submitted');
+  localStorage.setItem('easyshell.chat.draft-revision', draftRevision);
+  let finishLookup!: (value: unknown) => void;
+  const lookup = new Promise(resolve => { finishLookup = resolve; });
+  const get = vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (path === '/v1/ai/chat/runs/submission') return await lookup as never;
+    return Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 };
+  });
+  const post = vi.spyOn(request, 'post');
+  await act(async () => { render(<MemoryRouter><AiChat /></MemoryRouter>); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(localStorage.getItem('easyshell.chat.draft-revision')).toBe(draftRevision);
+  if (newerDraft) {
+    fireEvent.change(screen.getByDisplayValue('Previously submitted'), { target: { value: 'New draft' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(localStorage.getItem('easyshell.chat.draft-revision')).toBeNull();
+  }
+  await act(async () => {
+    finishLookup({ code: 200, data: { status: 'ASSOCIATED', sessionUnavailable: true, runId: 'run', sessionId: 'deleted', run: null } });
+  });
+  expect(get.mock.calls.some(([path]) => path.includes('/sessions/deleted'))).toBe(false);
+  expect(post).not.toHaveBeenCalled();
+  expect(sendChatRunStream).not.toHaveBeenCalled();
+  expect(sessionStorage.getItem('easyshell-chat-submission')).toBeNull();
+  expect(localStorage.getItem('easyshell.chat.draft')).toBe(newerDraft ? 'New draft' : null);
+  if (newerDraft) expect(screen.getByDisplayValue('New draft')).toBeTruthy();
+});
+
+it('confirms leaving an expired submission and keeps the original draft without sending', async () => {
+  const { reads } = setupTimeline();
+  const key = crypto.randomUUID();
+  sessionStorage.setItem('easyshell-chat-submission-generation', 'generation');
+  sessionStorage.setItem('easyshell-chat-submission', JSON.stringify({ key, accountId: '1', generation: 'generation' }));
+  localStorage.setItem('easyshell.chat.draft', 'Preserve this draft');
+  reads['/v1/ai/chat/runs/submission'] = { status: 'UNKNOWN', canRetire: true };
+  vi.spyOn(request, 'get').mockImplementation(async path => (
+    Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
+  ));
+  const post = vi.spyOn(request, 'post').mockResolvedValue({ code: 200, data: { status: 'RETIRED' } });
+  await act(async () => { render(<MemoryRouter><AiChat /></MemoryRouter>); });
+  const leave = () => within(screen.getByText('workspace.submission.title').closest('.workspace-submission-status')!)
+    .getByRole('button', { name: 'workspace.submission.retire' });
+  await act(async () => { fireEvent.click(leave()); });
+  expect(screen.getByText('workspace.submission.retireWarning')).toBeTruthy();
+  await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' })); });
+  expect(post).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(leave()); });
+  await act(async () => {
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'workspace.submission.retire' }));
+  });
+  expect(post).toHaveBeenCalledExactlyOnceWith('/v1/ai/chat/runs/submission/retire', null,
+    expect.objectContaining({ headers: { 'Idempotency-Key': key } }));
+  expect(screen.queryByText('workspace.submission.title')).toBeNull();
+  expect(screen.getByDisplayValue('Preserve this draft')).toBeTruthy();
+  expect(sendChatRunStream).not.toHaveBeenCalled();
+});
 
 it('projects AWAITING_INPUT risk confirmation onto the dock and matching tool row, and never sends a synthetic prompt on snapshot approval', async () => {
   const { reads, sessionId, sessionPath } = setupTimeline();
@@ -479,7 +542,7 @@ it('keeps optimistic sent messages at the bottom even when server LocalDateTime 
   });
 
   const earlier = screen.getByText('Earlier server answer');
-  const fresh = screen.getByText('Fresh bottom prompt');
+  const fresh = within(document.querySelector<HTMLElement>('.ai-chat-messages')!).getByText('Fresh bottom prompt');
   expect(earlier.compareDocumentPosition(fresh) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 

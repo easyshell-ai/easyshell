@@ -91,36 +91,49 @@ class SecurityWorkflowTests(unittest.TestCase):
                     unpinned.append(f"{path.name}: {value!r}")
         self.assertEqual(unpinned, [], "unpinned or malformed uses: entries")
 
-    def test_build_only_is_scoped_to_dispatch_and_never_release_tags(self) -> None:
+    def test_only_new_tag_workflow_has_publication_paths(self) -> None:
         on = self.publish.get("on") or self.publish.get(True)
-        self.assertIn("build_only", on["workflow_dispatch"]["inputs"])
-        for job in ("verify", "verify-code-worker"):
-            self.assertIn("inputs.build_only", self.publish["jobs"][job]["if"])
-        build = self.publish["jobs"]["build-and-push"]
-        self.assertIn("always()", build["if"])
-        self.assertIn("needs.verify.result == 'success'", build["if"])
-        self.assertIn("inputs.build_only", build["if"])
+        self.assertEqual(set(on), {"push", "workflow_dispatch"})
+        jobs = self.publish["jobs"]
+        self.assertEqual(self.publish["permissions"], {"contents": "read"})
+        for name in ("prepare", "build-images", "verify", "verify-code-worker", "verify-compose"):
+            self.assertEqual(jobs[name].get("permissions", self.publish["permissions"]), {"contents": "read"})
+            self.assertNotIn("secrets.", str(jobs[name]))
+            self.assertNotIn("docker/login-action", str(jobs[name]))
+        for name in ("verify", "verify-code-worker"):
+            self.assertEqual(jobs[name]["if"], "needs.prepare.outputs.mode != 'build-only'")
+        self.assertEqual(set(jobs["verify-compose"]["needs"]), {"prepare", "build-images", "verify", "verify-code-worker"})
+        self.assertEqual(set(jobs["publish"]["needs"]), {"prepare", "verify-compose"})
+        self.assertEqual(jobs["publish"]["if"],
+                         "github.event_name == 'push' && github.ref_type == 'tag' && needs.prepare.outputs.mode == 'release'")
+        self.assertEqual(jobs["deploy-bundle"]["needs"], "publish")
+        for name in ("promote-release-tags.yml", "refresh-app.yml", "refresh-sandbox.yml"):
+            self.assertFalse((WORKFLOWS / name).exists())
+        for gate in ("verify-compose", "publish", "deploy-bundle"):
+            self.assertNotIn("always()", jobs[gate].get("if", ""))
+
+    def test_chat_correctness_is_explicit_and_required(self) -> None:
+        steps = self.publish["jobs"]["verify"]["steps"]
+        correctness = named_step(steps, "Verify chat browser correctness")
+        self.assertIn("playwright test --config playwright.chat-correctness.config.ts", correctness["run"])
+        self.assertIn("set -euo pipefail", correctness["run"])
+        gate = named_step(steps, "Fail if any verification gate failed")
+        self.assertIn(f'steps.{correctness["id"]}.outcome }}' + '}" != "success"', gate["run"])
 
     def test_release_binds_scan_and_sbom_to_published_digest(self) -> None:
-        job = self.publish["jobs"]["build-and-push"]
+        job = self.publish["jobs"]["build-images"]
         steps = job["steps"]
         self.assertIs(job["strategy"]["fail-fast"], False)
 
-        archive = named_step(steps, "Build image archive for scanning")
-        prepare = named_step(steps, "Prepare OCI layout for scanning")
-        scan = named_step(steps, "Scan image before publishing")
-        evidence = named_step(steps, "Generate image SBOM and digest-bound evidence")
-        push = named_step(steps, "Push image")
-        verify = named_step(steps, "Verify published image digest")
-        upload = named_step(steps, "Upload image SBOM and security evidence")
+        archive = named_step(steps, "Build image archive")
+        install_scanner = named_step(steps, "Install Trivy")
+        evidence = named_step(steps, "Scan exact manifests and generate digest-bound evidence")
+        upload = named_step(steps, "Upload OCI archive and available evidence")
 
         archive_with = archive["with"]
         self.assertIs(archive_with["push"], False)
         self.assertIn("type=oci", archive_with["outputs"])
         self.assertIn(".tar", archive_with["outputs"])
-        self.assertIn("tar -xf", prepare["run"])
-        self.assertIn("easyshell-${{ matrix.component }}-layout", prepare["run"])
-        self.assertIn("index.json", prepare["run"])
         self.assertIs(archive_with["provenance"], False)
         self.assertIs(archive_with["sbom"], False)
         self.assertIn("SOURCE_DATE_EPOCH=", archive_with["build-args"])
@@ -128,57 +141,42 @@ class SecurityWorkflowTests(unittest.TestCase):
         timestamp = named_step(steps, "Set reproducible build timestamp")
         self.assertIn("git log -1 --format=%ct", timestamp["run"])
 
-        scan_run = scan["run"]
-        self.assertIn("trivy image", scan_run)
-        self.assertIn('--input "$RUNNER_TEMP/easyshell-${{ matrix.component }}-layout"', scan_run)
-        self.assertIn("--format json", scan_run)
-        self.assertIn("--exit-code 1", scan_run)
-        self.assertIn("security-scan-${{ matrix.component }}.json", scan_run)
-
         evidence_run = evidence["run"]
         self.assertIn("scripts/image-security-evidence.py", evidence_run)
-        self.assertIn('--archive "$RUNNER_TEMP/easyshell-${{ matrix.component }}-layout"', evidence_run)
+        self.assertIn('--archive "$RUNNER_TEMP/image-${{ matrix.component }}/image.tar"', evidence_run)
         self.assertIn("generate", evidence_run)
         self.assertIn("--archive", evidence_run)
         self.assertIn("--platforms", evidence_run)
         self.assertIn("--image-digest", evidence_run)
         self.assertIn("steps.build-archive.outputs.digest", evidence_run)
-        self.assertIn("--scan-report", evidence_run)
+        self.assertIn("--scan-platform linux/amd64", evidence_run)
+        self.assertNotIn("--scan-report", evidence_run)
         self.assertIn("--output-dir", evidence_run)
 
-        push_with = push["with"]
-        self.assertTrue(push["uses"].startswith("docker/build-push-action@"))
-        self.assertIs(push_with["push"], True)
-        self.assertIs(push_with["oci-mediatypes"], True)
-        self.assertIs(push_with["provenance"], False)
-        self.assertIs(push_with["sbom"], False)
-        self.assertIn("SOURCE_DATE_EPOCH=", push_with["build-args"])
-        self.assertNotIn("outputs", push_with)
-
-        verify_run = verify["run"]
-        self.assertIn("scripts/image-security-evidence.py", verify_run)
-        self.assertIn("verify", verify_run)
-        self.assertIn("skopeo inspect", verify_run)
-        self.assertIn("$PUSHED_DIGEST", verify_run)
-        self.assertIn("--tag-digest", verify_run)
-        self.assertIn("steps.push.outputs.digest", verify["env"]["PUSHED_DIGEST"])
-
         upload_with = upload["with"]
-        self.assertIn("security-evidence-${{ matrix.component }}", upload_with["name"])
-        self.assertIn("security-evidence", upload_with["path"])
+        self.assertEqual(upload_with["name"], "image-${{ matrix.component }}")
+        self.assertIn("image-${{ matrix.component }}", upload_with["path"])
+        for step in (install_scanner, evidence):
+            self.assertEqual(step["if"], "needs.prepare.outputs.mode != 'build-only'")
 
-        order = [step_index(steps, step["name"]) for step in (archive, scan, evidence, push, verify, upload)]
-        self.assertEqual(order, sorted(order), "release steps are not ordered scan-before-push")
+        order = [step_index(steps, step["name"]) for step in (archive, install_scanner, evidence, upload)]
+        self.assertEqual(order, sorted(order), "release steps are not ordered scan-before-upload")
         self.assertEqual(len(order), len(set(order)))
 
-        # Only the scanned archive may be built before the gate; the pushed
-        # image is rebuilt but must resolve to the same digest afterwards.
-        pushed_steps = [
-            step.get("name")
-            for step in steps
-            if (step.get("with") or {}).get("push") is True
-        ]
-        self.assertEqual(pushed_steps, ["Push image"])
+        self.assertNotIn("cache-to", archive_with)
+        for name in ("verify-compose", "publish"):
+            self.assertNotIn("docker/build-push-action", str(self.publish["jobs"][name]))
+        verify_compose = named_step(self.publish["jobs"]["verify-compose"]["steps"], "Verify fresh and 2.0.3 upgrade deployments")
+        self.assertIn("scripts/verify-release-compose.py", verify_compose["run"])
+        publish = named_step(self.publish["jobs"]["publish"]["steps"], "Publish and verify registry digests")
+        self.assertIn("scripts/release-images.py publish", publish["run"])
+        for step in (verify_compose, publish):
+            self.assertIn("verified-release-set.json", step["run"])
+
+        bundle = self.publish["jobs"]["deploy-bundle"]
+        self.assertEqual(bundle["environment"], self.publish["jobs"]["publish"]["environment"])
+        finalize = named_step(bundle["steps"], "Publish deployment bundle to the GitHub release")
+        self.assertIn("scripts/release-images.py publish-bundle", finalize["run"])
 
     def test_agent_reachability_report_is_generated_and_uploaded(self) -> None:
         job = self.security["jobs"]["go-vulnerabilities"]

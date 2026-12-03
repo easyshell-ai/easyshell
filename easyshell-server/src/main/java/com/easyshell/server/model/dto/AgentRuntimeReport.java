@@ -40,6 +40,8 @@ public class AgentRuntimeReport {
     @Pattern(regexp = "[a-f0-9]{64}") private String configHash;
     @Size(max = 64) private String configAppliedAt;
     @Min(0) private Long uptimeSeconds;
+    /** Linux host uptime; used only as reboot evidence, never for authorization. */
+    @Min(0) private Long hostUptimeSeconds;
 
     @Size(max = 32) private List<@Size(max = 64) String> capabilities;
 }

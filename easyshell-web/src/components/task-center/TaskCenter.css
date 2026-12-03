@@ -20,6 +20,7 @@
 .task-center-notification.is-unread strong { font-weight: 600; }
 .task-center-notification .task-center-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .task-center-notification .task-center-main small { color: var(--es-color-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-center-notification .task-center-main small.notification-detail { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.45; }
 .task-center-unread-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--es-color-primary); margin-top: 6px; flex: none; }
 .task-center-items { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; }
 .task-center-panel .ant-tabs { flex-shrink: 0; }

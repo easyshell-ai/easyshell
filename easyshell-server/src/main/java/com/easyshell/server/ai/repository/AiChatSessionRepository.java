@@ -11,6 +11,7 @@ import org.springframework.stereotype.Repository;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Collection;
 
 @Repository
 public interface AiChatSessionRepository extends JpaRepository<AiChatSession, String> {
@@ -23,6 +24,11 @@ public interface AiChatSessionRepository extends JpaRepository<AiChatSession, St
     List<AiChatSession> findByUserIdOrderByUpdatedAtDesc(Long userId);
     List<AiChatSession> findByWorkspaceClusterIdOrderByUpdatedAtDesc(Long workspaceClusterId);
     List<AiChatSession> findByResourceAgentIdOrderByUpdatedAtDesc(String resourceAgentId);
+
+    @Query("select s.id from AiChatSession s where s.userId = :owner and s.archivedAt is null "
+            + "and s.parentSessionId in :parents and s.id not in :seen order by s.id")
+    List<String> findActiveChildIds(@Param("owner") Long owner, @Param("parents") Collection<String> parents,
+                                    @Param("seen") Collection<String> seen, Pageable limit);
 
     /** Keyset page of unwritten summaries; skips completed rows without offset drift while marking them. */
     @Query("select s from AiChatSession s where (s.summaryGenerated is null or s.summaryGenerated = false) "

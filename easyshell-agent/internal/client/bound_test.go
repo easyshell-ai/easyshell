@@ -125,7 +125,7 @@ func TestBoundLifecycleRealSignatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err = c.StartBound(ctx, file, &RegisterRequest{Hostname: "host", IP: "127.0.0.1", InstallationProof: "must-not-send"}); err != nil {
+	if err = c.StartBound(ctx, file, &RegisterRequest{Hostname: "host", IP: "127.0.0.1"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = os.Stat(file); !os.IsNotExist(err) {
@@ -431,5 +431,20 @@ func TestBoundEnrollmentTokenSurvivesFailedProof(t *testing.T) {
 	}
 	if _, err := os.Stat(tokenFile); err != nil {
 		t.Fatalf("enrollment token was removed after an ambiguous failure: %v", err)
+	}
+}
+
+func TestProofMetadataOmitsEmptyInstallationProof(t *testing.T) {
+	meta := proofMetadata(&RegisterRequest{Hostname: "host", IP: "127.0.0.1"})
+	if _, exists := meta["installationProof"]; exists {
+		t.Fatal("empty installation proof must be omitted")
+	}
+}
+
+func TestProofMetadataCarriesManagedInstallationProof(t *testing.T) {
+	proof := strings.Repeat("a", 64)
+	meta := proofMetadata(&RegisterRequest{Hostname: "host", IP: "127.0.0.1", InstallationProof: proof})
+	if meta["installationProof"] != proof {
+		t.Fatal("managed installation proof was not carried in proof metadata")
 	}
 }

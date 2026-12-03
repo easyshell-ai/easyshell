@@ -357,7 +357,7 @@ describe('stream segment order', () => {
     expect(afterReply.content).toBe('reply');
     expect(afterReply.segments).not.toBe(beforeReply.segments);
     expect(beforeReply.content).toBe('');
-    expect(beforeReply.segments).toHaveLength(1);
+    expect(beforeReply.segments.map(segment => segment.kind)).toEqual(['platformOperation', 'tool']);
     expect(publish).toHaveBeenCalledOnce();
     expect(after.checkpointSteps).toBe(before.checkpointSteps);
     expect(after.streamingThinkingLog).toBe(before.streamingThinkingLog);
@@ -375,8 +375,8 @@ describe('stream segment order', () => {
     act(() => event({ type: 'TOOL_RESULT', callId: 'read', toolName: 'listHosts', toolResult: 'hosts' }));
     expect(hook.result.current.streamingToolCalls[0].toolResult).toBe('hosts');
     expect(before.streamingToolCalls[0].toolResult).toBeUndefined();
-    const originalTool = afterReply.segments[0];
-    expect(originalTool.kind === 'tool' && originalTool.call.toolResult).toBeUndefined();
+    const originalTool = afterReply.segments.find(segment => segment.kind === 'tool');
+    expect(originalTool?.call.toolResult).toBeUndefined();
     unsubscribe();
     act(() => event({ type: 'CONTENT', content: ' tail' }));
     expect(publish).toHaveBeenCalledTimes(2);

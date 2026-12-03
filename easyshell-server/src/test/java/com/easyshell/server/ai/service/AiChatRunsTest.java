@@ -18,6 +18,21 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.*;
 
 class AiChatRunsTest {
+    @Test void registrationFailureFinalizesWithoutEverSchedulingTheSource() throws Exception {
+        var runs = new AiChatRuns();
+        var registered = new java.util.concurrent.atomic.AtomicReference<String>();
+        var subscribed = new CountDownLatch(1);
+        var failure = new IllegalStateException("Binding was not committed");
+        assertThatThrownBy(() -> runs.start("session", Flux.<AgentEvent>never()
+                .doOnSubscribe(ignored -> subscribed.countDown()), new CompletableFuture<>(), () -> null, runId -> {
+                    registered.set(runId);
+                    throw failure;
+                })).isSameAs(failure);
+        assertThat(runs.snapshot(registered.get()).status()).isEqualTo("FAILED");
+        assertThat(runs.snapshot(registered.get()).finalized()).isTrue();
+        assertThat(subscribed.await(150, TimeUnit.MILLISECONDS)).isFalse();
+    }
+
     @Test void finalizedReplayDrainsDoneUnderBackpressureBeforeTerminalPollCanComplete() throws Exception {
         var runs = new AiChatRuns();
         var source = Sinks.many().unicast().<AgentEvent>onBackpressureBuffer();

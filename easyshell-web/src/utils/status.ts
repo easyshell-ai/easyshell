@@ -62,6 +62,7 @@ export const provisionStatusMap: Record<string, StatusEntry> = {
   EXISTING_INSTALLATION: { color: 'warning', text: 'host.provisionStates.EXISTING_INSTALLATION' },
   RECONCILIATION_INCONCLUSIVE: { color: 'warning', text: 'host.provisionStates.RECONCILIATION_INCONCLUSIVE' },
   INSTALLED_UNVERIFIED: { color: 'warning', text: 'host.provisionStates.INSTALLED_UNVERIFIED' },
+  INSTALLED_VERIFIED: { color: 'success', text: 'host.provisionStates.INSTALLED_VERIFIED' },
   BLOCKED_EXISTING_INSTALLATION: { color: 'warning', text: 'host.provisionStates.BLOCKED_EXISTING_INSTALLATION' },
   INTERRUPTED_UNKNOWN: { color: 'warning', text: 'host.provisionStates.INTERRUPTED_UNKNOWN' },
   PENDING: { color: 'default', text: 'status.provision.pending', icon: React.createElement(SyncOutlined, { spin: true }) },
@@ -69,6 +70,7 @@ export const provisionStatusMap: Record<string, StatusEntry> = {
   UPLOADING: { color: 'processing', text: 'status.provision.uploading', icon: React.createElement(LoadingOutlined) },
   INSTALLING: { color: 'processing', text: 'status.provision.installing', icon: React.createElement(LoadingOutlined) },
   STARTING: { color: 'processing', text: 'status.provision.starting', icon: React.createElement(LoadingOutlined) },
+  VERIFYING: { color: 'processing', text: 'status.provision.verifying', icon: React.createElement(LoadingOutlined) },
   SUCCESS: { color: 'success', text: 'status.provision.success', icon: React.createElement(CheckCircleOutlined) },
   FAILED: { color: 'error', text: 'status.provision.failed', icon: React.createElement(CloseCircleOutlined) },
   UNINSTALLING: { color: 'processing', text: 'status.provision.uninstalling', icon: React.createElement(LoadingOutlined) },
@@ -152,12 +154,13 @@ export const provisionStepIndex: Record<string, number> = {
   UPLOADING: 1,
   INSTALLING: 2,
   STARTING: 3,
-  SUCCESS: 4,
+  VERIFYING: 4,
+  SUCCESS: 5,
   FAILED: -1,
 };
 
 export function getProvisionStep(status: string): { current: number; status: 'process' | 'finish' | 'error' | 'wait' } {
-  if (status === 'SUCCESS') return { current: 4, status: 'finish' };
+  if (status === 'SUCCESS') return { current: 5, status: 'finish' };
   if (status === 'FAILED') return { current: 0, status: 'error' };
   const idx = provisionStepIndex[status] ?? -1;
   if (idx < 0) return { current: 0, status: 'wait' };

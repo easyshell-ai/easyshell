@@ -7,7 +7,10 @@ export type ChatNotificationKind =
   | 'QUESTION_PENDING'
   | 'APPROVAL_PENDING'
   | 'SECURITY_ALERT'
-  | 'MONITOR_ALERT';
+  | 'MONITOR_ALERT'
+  | 'HOST_DEPLOY'
+  | 'HOST_ACTION'
+  | 'HOST_UNINSTALL';
 
 export interface ChatNotification {
   id: string;
@@ -49,6 +52,16 @@ export function resolveSecurityNotificationPath(
   const monitorMatch = /^monitor-probe:(\d+)$/.exec(req);
   if (monitorMatch) {
     return `/monitor?probeId=${monitorMatch[1]}`;
+  }
+  if (req.startsWith('host-action:')) {
+    const action = /^host-action:([\w.:-]+):([\w-]+)$/.exec(req);
+    if (action) return `/host/${encodeURIComponent(action[1])}`;
+    return '/host';
+  }
+  if (req.startsWith('host-provision:') || req.startsWith('hp:')) {
+    const attempt = /^(?:host-provision|hp):(\d+)(?::([\w-]+))?$/.exec(req);
+    if (attempt) return `/host?credentialId=${attempt[1]}${attempt[2] ? `&attemptId=${encodeURIComponent(attempt[2])}` : ''}`;
+    return '/host';
   }
   if (item.kind === 'SECURITY_ALERT') {
     return '/security';

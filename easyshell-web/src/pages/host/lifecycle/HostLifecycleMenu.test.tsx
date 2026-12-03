@@ -1,9 +1,14 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import HostLifecycleMenu from './HostLifecycleMenu';
+import { queueHostReinstall } from '../../../api/agentLifecycle';
 import type { LifecycleHost } from './actionAvailability';
 
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
+vi.mock('../../../api/agentLifecycle', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../api/agentLifecycle')>()),
+  queueHostReinstall: vi.fn(),
+}));
 vi.mock('react-i18next', async () => {
   const { translateForTest } = await import('../../../i18n/testTranslate');
   return { useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => translateForTest('en-US', key, options) }) };
@@ -29,6 +34,18 @@ async function openMenu() {
 }
 
 describe('host lifecycle menu', () => {
+  it('passes the durable reinstall attempt to the history drawer link', async () => {
+    vi.mocked(queueHostReinstall).mockResolvedValue({ code: 200, message: 'success',
+      data: { ticket: { credentialId: 51, attemptId: 'reinstall-1' } } });
+    const openHistory = vi.fn();
+    render(<HostLifecycleMenu host={host({ status: 0 })} onUninstallQueued={openHistory} />);
+    await openMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: /Reinstall\/update Agent/ }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /Reinstall\/update Agent/ }));
+    await waitFor(() => expect(openHistory).toHaveBeenCalledWith(51, 'reinstall-1'));
+  });
+
   it('keeps command actions available but explains missing runtime capabilities', async () => {
     render(<HostLifecycleMenu host={host()} />);
     await openMenu();

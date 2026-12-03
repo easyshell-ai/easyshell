@@ -45,6 +45,7 @@ class HostSecurityHttpSecurityTest {
     @MockitoBean HostSecurityAccess access;
     @MockitoBean HostSecurityScriptService scriptService;
     @MockitoBean HostSecurityReportService reportService;
+    @MockitoBean com.easyshell.server.hostsecurity.service.HostSecurityEditHistory editHistory;
     @MockitoBean CurrentUserArgumentResolver currentUserArgumentResolver;
 
     @MockitoBean HostAclStartupBarrier barrier;

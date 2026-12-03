@@ -248,6 +248,58 @@ describe('useChatSnapshot stability, generation guard, and shell approval decisi
     expect(mocks.snapshot.mock.calls.length).toBe(beforeHint + 1);
   });
 
+  it('shares one decision between a live-only approval and the later snapshot card', async () => {
+    let accepted!: (value: unknown) => void;
+    mocks.approve.mockReturnValueOnce(new Promise(resolve => { accepted = resolve; }));
+    const hook = renderHook(() => useChatSnapshot('chat', true));
+    await act(async () => {});
+    let initial!: Promise<unknown>;
+    act(() => { initial = hook.result.current.approve('live', { name: 'Live approval', sessionId: 'chat', runId: 'run' }); });
+    mocks.snapshot.mockResolvedValue({ code: 200, data: {
+      approvals: [{ id: 'live', sessionId: 'chat', name: 'Snapshot approval', approvalStatus: 'pending', canConfirm: true }],
+      questions: [], history: [], workStates: [],
+    } });
+    await act(async () => { await hook.result.current.refresh(); });
+    await expect(hook.result.current.reject('live')).resolves.toMatchObject({ duplicate: true });
+    expect(mocks.approve).toHaveBeenCalledOnce();
+    expect(mocks.reject).not.toHaveBeenCalled();
+    await act(async () => {
+      accepted({ code: 200 });
+      await initial;
+    });
+    expect(hook.result.current.approvals.some(item => item.id === 'live')).toBe(false);
+    expect(hook.result.current.approvalHistory).toContainEqual(expect.objectContaining({ taskId: 'live', approvalStatus: 'approved' }));
+  });
+
+  it('keeps task ownership through A/B/A and prevents a prior account from clearing a new decision', async () => {
+    let finishA!: (value: unknown) => void;
+    let finishNewAccount!: (value: unknown) => void;
+    mocks.approve
+      .mockReturnValueOnce(new Promise(resolve => { finishA = resolve; }))
+      .mockReturnValueOnce(new Promise(resolve => { finishNewAccount = resolve; }));
+    const hook = renderHook(({ id }) => useChatSnapshot(id, true), { initialProps: { id: 'a' } });
+    await act(async () => {});
+    let original!: Promise<unknown>;
+    act(() => { original = hook.result.current.approve('task-a'); });
+    hook.rerender({ id: 'b' });
+    expect(hook.result.current.decidingTaskIds.has('task-a')).toBe(false);
+    hook.rerender({ id: 'a' });
+    expect(hook.result.current.decidingTaskIds.has('task-a')).toBe(true);
+    await expect(hook.result.current.reject('task-a')).resolves.toMatchObject({ duplicate: true });
+    expect(mocks.reject).not.toHaveBeenCalled();
+
+    act(() => { mocks.epoch++; mocks.listeners.forEach(listener => listener()); });
+    expect(hook.result.current.decidingTaskIds.size).toBe(0);
+    let replacement!: Promise<unknown>;
+    act(() => { replacement = hook.result.current.approve('task-a'); });
+    await act(async () => { finishA({ code: 200 }); await original; });
+    expect(hook.result.current.decidingTaskIds.has('task-a')).toBe(true);
+    await expect(hook.result.current.reject('task-a')).resolves.toMatchObject({ duplicate: true });
+    await act(async () => { finishNewAccount({ code: 200 }); await replacement; });
+    expect(hook.result.current.decidingTaskIds.size).toBe(0);
+    expect(mocks.approve).toHaveBeenCalledTimes(2);
+  });
+
   it('does not append child-session approval decisions into the parent session approvalHistory', async () => {
     mocks.snapshot.mockResolvedValue({ code: 200, data: {
       approvals: [

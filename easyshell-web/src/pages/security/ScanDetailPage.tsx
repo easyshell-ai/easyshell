@@ -53,6 +53,7 @@ import FindingDetail from './FindingDetail';
 import FindingList, { type FindingEmptyKind, type FindingSort } from './FindingList';
 import HostIdentity from './HostIdentity';
 import SecurityScanReports from './SecurityScanReports';
+import InvestigationEdits from './InvestigationEdits';
 import {
   buildHostIdentityMap,
   describeTargetSnapshot,
@@ -236,7 +237,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
     }
     const req = ++approvalsReqRef.current;
     try {
-      const res = await getSessionApprovals(scanSessionId);
+      const res = await getSessionApprovals(scanSessionId, true);
       if (req !== approvalsReqRef.current) return;
       if (res.code === 200) {
         const resolved = resolvedApprovalIdsRef.current;
@@ -454,16 +455,15 @@ function ScanDetail({ scanId }: { scanId?: string }) {
     return buildHostIdentityMap(scan.targets.map(targetToPeer));
   }, [scan]);
 
-  // Verification scripts may finish after the investigation itself. Their personal
-  // confirmation stays actionable, while stale commands from a missing run do not.
-  const visibleApprovals = useMemo(() => {
-    if (!scan || !isTerminalScanStatus(scan.status)) return approvals;
-    return approvals.filter(
-      (approval) =>
-        approval.source === 'security_script' ||
-        (approval.name || '').startsWith('[Security '),
-    );
-  }, [approvals, scan]);
+  const visibleApprovals = approvals.filter(approval => {
+    if (!scan || !isTerminalScanStatus(scan.status)) return true;
+    if (approval.source === 'security_script') return true;
+    // Both timestamps come from the server. An undated or pre-finish approval is
+    // not evidence of a follow-up command, especially after cancellation.
+    const finishedAt = scan.finishedAt && Date.parse(scan.finishedAt.replace(' ', 'T'));
+    const createdAt = approval.createdAt && Date.parse(approval.createdAt.replace(' ', 'T'));
+    return typeof finishedAt === 'number' && typeof createdAt === 'number' && createdAt > finishedAt;
+  });
 
   const targetStats = useMemo(() => {
     const list = scan?.targets ?? [];
@@ -709,6 +709,14 @@ function ScanDetail({ scanId }: { scanId?: string }) {
               </div>
             </section>
 
+            <section className="security-panel">
+              <h2 className="security-panel-title">{t('security.invest.detail.aiSummary')}</h2>
+              <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                {scan.aiSummary || t('security.invest.detail.noAiSummary')}
+              </Typography.Paragraph>
+              <InvestigationEdits key={scan.id} scanId={scan.id} version={scan.version} />
+            </section>
+
             {scan.status === 'WAITING' && approvals.length === 0 && (
               <Alert
                 type="warning"
@@ -717,7 +725,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
               />
             )}
 
-            {approvalError && !isTerminalScanStatus(scan.status) && (
+            {approvalError && (
               <Alert type="error" showIcon title={approvalError} />
             )}
 

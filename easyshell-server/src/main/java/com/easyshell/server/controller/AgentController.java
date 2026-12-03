@@ -58,8 +58,8 @@ public class AgentController {
     private final HostAclService hostAclService;
     private final com.easyshell.server.service.AgentBootstrapService agentBootstrapService;
     private final com.easyshell.server.service.AgentConfigService agentConfigService;
-    @org.springframework.beans.factory.annotation.Autowired
-    private com.easyshell.server.service.provision.RegistrationDetectionService registrationDetection;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.easyshell.server.service.provision.RegistrationPostProcessService registrationPostProcess;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.service.JobSendLedger jobSendLedger;
     @org.springframework.beans.factory.annotation.Autowired
@@ -90,15 +90,15 @@ public class AgentController {
         RegistrationAuthority authority;
         String bootstrapToken = httpRequest.getHeader(com.easyshell.server.service.AgentBootstrapService.REGISTRATION_TOKEN_HEADER);
         if (isAgentCredential) {
+            if (!principalAgentId.equals(request.getAgentId())) {
+                throw new BusinessException(403, "Agent token does not match agentId");
+            }
+            agentCredentialGate.lockCurrent(com.easyshell.server.security.AgentCredentialContext.require(auth));
             // A valid persisted bearer is authoritative. If the Agent also presents a
             // bootstrap file (reinstall/migration), consume the session so it cannot be
             // replayed later, but never let a stale invalid file block a working bearer.
             if (bootstrapToken != null && !bootstrapToken.isBlank()) {
-                try {
-                    agentBootstrapService.consumeForLegacyRegistration(bootstrapToken, request.getAgentId());
-                } catch (BusinessException staleBootstrap) {
-                    log.debug("Ignoring stale bootstrap credential for {}", request.getAgentId());
-                }
+                agentBootstrapService.tryConsumeForLegacyRegistration(bootstrapToken, request.getAgentId());
             }
             authority = RegistrationAuthority.legacyToken();
         } else if (bootstrapToken != null && !bootstrapToken.isBlank()) {
@@ -113,13 +113,16 @@ public class AgentController {
         } else {
             throw new BusinessException(401, "Agent credentials required");
         }
-        if (isAgentCredential && !principalAgentId.equals(request.getAgentId())) {
-            throw new BusinessException(403, "Agent token does not match agentId");
-        }
-
         String clientIp = extractClientIp(httpRequest);
         AgentService.Registration registration = agentService.register(request, clientIp, authority);
-        registrationDetection.registered(request.getAgentId(), request.getInstallationProof());
+        if (isAgentCredential || authority.kind() == RegistrationAuthority.Kind.BOOTSTRAP) {
+            agentBootstrapService.acceptAuthenticatedReconnect(request.getAgentId(), registration.generation(),
+                    "legacy", request.getReconnectProof());
+            if (registrationPostProcess != null) {
+                registrationPostProcess.enqueue(request.getAgentId(), registration.generation(),
+                        request.getInstallationProof(), request.getReconnectProof());
+            }
+        }
         String agentToken = jwtUtils.generateAgentToken(request.getAgentId(), registration.generation());
         log.info("Issued agent token for {}", request.getAgentId());
         return R.ok(new AgentRegisterVO(registration.agent(), agentToken));

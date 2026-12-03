@@ -1,6 +1,5 @@
 package com.easyshell.server.hostsecurity;
 
-import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
@@ -23,13 +22,9 @@ import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanTargetRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityStateEventRepository;
 import com.easyshell.server.hostsecurity.service.HostSecurityFindingService;
-import com.easyshell.server.hostsecurity.service.HostSecurityScanAdmissionWriter;
-import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
-import com.easyshell.server.model.dto.TaskTargetSnapshot;
-import com.easyshell.server.model.entity.Job;
+import com.easyshell.server.hostsecurity.service.HostSecurityEvidence;
+import com.easyshell.server.hostsecurity.service.HostSecurityEditHistory;
 import com.easyshell.server.model.entity.User;
-import com.easyshell.server.repository.JobRepository;
-import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
@@ -60,18 +55,14 @@ class HostSecurityFindingServiceTest {
     private final HostSecurityFindingRepository findings = mock(HostSecurityFindingRepository.class);
     private final HostSecurityObservationRepository observations = mock(HostSecurityObservationRepository.class);
     private final HostSecurityStateEventRepository stateEvents = mock(HostSecurityStateEventRepository.class);
-    private final TaskTargetSnapshotRepository taskSnapshots = mock(TaskTargetSnapshotRepository.class);
-    private final JobRepository jobs = mock(JobRepository.class);
+    private final HostSecurityEvidence scopedEvidence = mock(HostSecurityEvidence.class);
+    private final HostSecurityEditHistory history = mock(HostSecurityEditHistory.class);
     private final HostIdentityService identities = mock(HostIdentityService.class);
     private final LiteUserAccess users = mock(LiteUserAccess.class);
     private final SensitiveDataFilter sensitive = mock(SensitiveDataFilter.class);
     private final AuditLogService audit = mock(AuditLogService.class);
-    private final HostSecurityScanService scanLifecycle = new HostSecurityScanService(scans,
-            mock(HostSecurityScanTargetRepository.class), identities, mock(HostSecurityScanAdmissionWriter.class),
-            new ObjectMapper(), users, audit, mock(AiChatSessionRepository.class));
-
-    private final HostSecurityFindingService service = new HostSecurityFindingService(scans, scanLifecycle, targets,
-            findings, observations, stateEvents, taskSnapshots, jobs, identities, users, sensitive, audit,
+    private final HostSecurityFindingService service = new HostSecurityFindingService(scans, targets,
+            findings, observations, stateEvents, scopedEvidence, identities, users, sensitive, audit,
             new ObjectMapper());
 
     private final AtomicLong observationIds = new AtomicLong(200);
@@ -82,6 +73,7 @@ class HostSecurityFindingServiceTest {
     @BeforeEach
     void setup() {
         service.setEvents(event -> published.add((HostSecurityNotificationEvent) event));
+        service.setEditHistory(history);
         User user = new User();
         user.setId(7L);
         user.setUsername("alice");
@@ -92,13 +84,17 @@ class HostSecurityFindingServiceTest {
         scan.setId(11L);
         scan.setActorUserId(7L);
         scan.setAiSessionId("session-1");
+        scan.setActiveSessionId("session-1");
+        scan.setAiRunId("run-1");
         scan.setStatus(HostSecurityScanStatus.RUNNING);
         when(scans.findById(11L)).thenReturn(Optional.of(scan));
+        when(scans.lockById(11L)).thenReturn(Optional.of(scan));
 
         target = new HostSecurityScanTarget(11L, "host-1", 3L);
         when(targets.findFrozenTarget(11L, "host-1")).thenReturn(Optional.of(target));
-        when(taskSnapshots.findComplete("task-1")).thenReturn(Optional.of(
-                new TaskTargetSnapshot("task-1", List.of(new TaskTargetSnapshot.Target("host-1", 3L)))));
+        when(targets.findByScanId(11L)).thenReturn(List.of(target));
+        when(scopedEvidence.find(scan, List.of(target), target.getId(), "task-1", null)).thenReturn(Optional.of(
+                new HostSecurityEvidence.Evidence("task-1", "job-1", target.getId())));
         when(identities.lock("host-1")).thenReturn(new HostIdentityService.Identity("host-1", 3L, true));
         when(sensitive.filter(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
         when(findings.saveAndFlush(any(HostSecurityFinding.class))).thenAnswer(invocation -> {
@@ -119,8 +115,65 @@ class HostSecurityFindingServiceTest {
     }
 
     @Test
+    void summaryUpdatesPreserveBothVersionsAndRejectStaleEdits() {
+        var history = mock(com.easyshell.server.hostsecurity.service.HostSecurityEditHistory.class);
+        service.setEditHistory(history);
+        scan.setVersion(5L);
+        scan.setStatus(HostSecurityScanStatus.COMPLETED);
+        scan.setAiSummary("Original conclusion");
+        when(scans.lockById(11L)).thenReturn(Optional.of(scan));
+        when(scans.saveAndFlush(scan)).thenAnswer(invocation -> { scan.setVersion(6L); return scan; });
+
+        assertThatThrownBy(() -> service.saveInvestigationSummary(11L, "session-1", 7L, 4L,
+                "Revised conclusion", "Additional evidence", "call-2")).hasMessage("SCAN_VERSION_CONFLICT");
+        var saved = service.saveInvestigationSummary(11L, "session-1", 7L, 5L,
+                "Revised conclusion", "Additional evidence", "call-2");
+        assertThat(saved.getAiSummary()).isEqualTo("Revised conclusion");
+        assertThat(saved.getStatus()).isEqualTo(HostSecurityScanStatus.COMPLETED);
+        var json = new ObjectMapper();
+        verify(history).append(11L, null, 7L, "session-1", "call-2", "SUMMARY", 5L, 6L,
+                "Additional evidence", json.createObjectNode().put("aiSummary", "Original conclusion"),
+                json.createObjectNode().put("aiSummary", "Revised conclusion"));
+    }
+
+    @Test
+    void completedInvestigationCanReviseAnExistingFindingAndKeepItsPreviousValue() {
+        scan.setStatus(HostSecurityScanStatus.COMPLETED);
+        when(scans.findFirstByAiSessionIdOrderByIdDesc("session-1")).thenReturn(Optional.of(scan));
+        when(observations.existsByScanIdAndFindingId(11L, 100L)).thenReturn(true);
+        var finding = new HostSecurityFinding();
+        finding.setId(100L);
+        finding.setVersion(2L);
+        finding.setTitle("Previous title");
+        when(findings.findById(100L)).thenReturn(Optional.of(finding));
+
+        assertThatThrownBy(() -> service.reviseFromInvestigation("session-1", 7L, 101L, 2L,
+                "New title", null, null, "Correction")).hasMessage("FINDING_NOT_FOUND");
+        assertThatThrownBy(() -> service.reviseFromInvestigation("session-1", 7L, 100L, 1L,
+                "New title", null, null, "Correction")).hasMessage("FINDING_VERSION_CONFLICT");
+        assertThat(service.reviseFromInvestigation("session-1", 7L, 100L, 2L,
+                "New title", null, null, "Correction").getTitle()).isEqualTo("New title");
+        verify(observations, never()).save(any());
+        verify(history).append(eq(11L), eq(100L), eq(7L), eq("session-1"), isNull(), eq("FINDING"),
+                eq(2L), eq(2L), eq("Correction"), argThat(before -> "Previous title".equals(before.path("title").asText())),
+                argThat(after -> "New title".equals(after.path("title").asText())));
+        assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.COMPLETED);
+    }
+
+    @Test
+    void investigationRevisionCannotDisposeFinding() {
+        assertThatThrownBy(() -> service.reviseFromInvestigation("session-1", 7L, 100L, 2L,
+                null, null, null, null, null, HostSecurityDisposition.RESOLVED, null, null,
+                "Verification did not find the issue", "call-2"))
+                .hasMessage("FINDING_DISPOSITION_REQUIRES_HUMAN_REVIEW");
+        verifyNoInteractions(observations, stateEvents, history);
+    }
+
+    @Test
     @DisplayName("first observation creates one OPEN finding and one history row")
     void firstObservationCreatesFinding() {
+        var history = mock(com.easyshell.server.hostsecurity.service.HostSecurityEditHistory.class);
+        service.setEditHistory(history);
         var result = service.createOrUpdate(command());
 
         assertThat(result.created()).isTrue();
@@ -131,11 +184,14 @@ class HostSecurityFindingServiceTest {
         assertThat(result.finding().getCreatedBy()).isEqualTo(7L);
         assertThat(result.finding().getFingerprint()).hasSize(64);
         assertThat(result.observationId()).isEqualTo(200L);
+        verify(history).append(eq(11L), eq(100L), eq(7L), eq("session-1"), any(), eq("FINDING"),
+                isNull(), any(), eq("Finding registered"), isNull(), argThat(after -> after.hasNonNull("title")));
 
         ArgumentCaptor<HostSecurityObservation> observation = ArgumentCaptor.forClass(HostSecurityObservation.class);
         verify(observations).save(observation.capture());
         assertThat(observation.getValue().getFindingRevision()).isZero();
         assertThat(observation.getValue().getTaskId()).isEqualTo("task-1");
+        assertThat(observation.getValue().getJobId()).isEqualTo("job-1");
         assertThat(observation.getValue().getSessionId()).isEqualTo("session-1");
         assertThat(observation.getValue().isLate()).isFalse();
 
@@ -157,17 +213,12 @@ class HostSecurityFindingServiceTest {
     }
 
     @Test
-    @DisplayName("the first accepted finding write starts the scan with an audit event")
-    void firstWriteMarksScanRunning() {
+    @DisplayName("a finding cannot implicitly start an investigation")
+    void findingCannotStartScan() {
         scan.setStatus(HostSecurityScanStatus.PENDING);
-
-        service.createOrUpdate(command());
-
-        assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.RUNNING);
-        assertThat(scan.getStartedAt()).isNotNull();
-        verify(scans).save(scan);
-        verify(audit).logSync(eq(7L), eq("alice"), eq("SECURITY_SCAN_START"),
-                eq("host_security_scan"), eq("11"), eq("from=PENDING"), isNull(), eq("success"));
+        assertThatThrownBy(() -> service.createOrUpdate(command())).hasMessage("SCAN_NOT_RUNNING");
+        verify(scans, never()).save(any());
+        verify(observations, never()).save(any());
     }
 
     @Test
@@ -227,8 +278,7 @@ class HostSecurityFindingServiceTest {
     @Test
     @DisplayName("evidence task must contain the frozen scan target generation")
     void evidenceTaskGenerationMismatchRejected() {
-        when(taskSnapshots.findComplete("task-1")).thenReturn(Optional.of(
-                new TaskTargetSnapshot("task-1", List.of(new TaskTargetSnapshot.Target("host-1", 4L)))));
+        when(scopedEvidence.find(scan, List.of(target), target.getId(), "task-1", null)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.createOrUpdate(command()))
                 .isInstanceOf(BusinessException.class)
@@ -241,13 +291,6 @@ class HostSecurityFindingServiceTest {
     @Test
     @DisplayName("a job must belong to the evidence task and exact target generation")
     void evidenceJobMismatchRejected() {
-        Job job = new Job();
-        job.setId("job-1");
-        job.setTaskId("other-task");
-        job.setAgentId("host-1");
-        job.setTargetGeneration(3L);
-        when(jobs.findById("job-1")).thenReturn(Optional.of(job));
-
         assertThatThrownBy(() -> service.createOrUpdate(commandWithJob()))
                 .isInstanceOf(BusinessException.class)
                 .extracting(failure -> ((BusinessException) failure).getCode())
@@ -257,17 +300,30 @@ class HostSecurityFindingServiceTest {
 
 
     @Test
-    @DisplayName("an unknown job id is dropped while the evidence task still validates the finding")
-    void unknownJobIdIsDroppedButFindingIsRecorded() {
-        when(jobs.findById("host-1")).thenReturn(Optional.empty());
-
-        var result = service.createOrUpdate(commandWithJob());
-
-        assertThat(result.created()).isTrue();
-        ArgumentCaptor<HostSecurityObservation> saved = ArgumentCaptor.forClass(HostSecurityObservation.class);
-        verify(observations).save(saved.capture());
-        assertThat(saved.getValue().getTaskId()).isEqualTo("task-1");
-        assertThat(saved.getValue().getJobId()).isNull();
+    @DisplayName("replaying the same job preserves the earlier observation and disposition")
+    void repeatedJobDoesNotReopen() {
+        var first = service.createOrUpdate(command());
+        var finding = first.finding();
+        finding.setDisposition(HostSecurityDisposition.RESOLVED);
+        scan.setStatus(HostSecurityScanStatus.FAILED);
+        scan.setActiveSessionId(null);
+        when(findings.findByAgentIdAndGenerationAndFingerprint(eq("host-1"), eq(3L), anyString()))
+                .thenReturn(Optional.of(finding));
+        var previous = new HostSecurityObservation();
+        previous.setId(first.observationId());
+        when(observations.findTop2ByFindingIdAndScanIdAndSessionIdAndTaskIdAndSourceAndJobIdIsNotNullOrderByIdAsc(
+                100L, 11L, "session-1", "task-1", HostSecurityObservationSource.AI)).thenReturn(List.of(previous));
+        var replay = service.createOrUpdate(command());
+        assertThat(replay.replayed()).isTrue();
+        assertThat(replay.observationId()).isEqualTo(first.observationId());
+        assertThat(replay.finding().getDisposition()).isEqualTo(HostSecurityDisposition.RESOLVED);
+        verify(observations).save(any());
+        verify(scopedEvidence, times(1)).find(any(), any(), any(), any(), any());
+        scan.setActorUserId(8L);
+        assertThatThrownBy(() -> service.createOrUpdate(command())).hasMessage("SCAN_ACTOR_MISMATCH");
+        scan.setActorUserId(7L);
+        when(targets.findFrozenTarget(11L, "host-1")).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.createOrUpdate(command())).hasMessage("SCAN_TARGET_NOT_FOUND");
     }
 
     @Test
@@ -355,42 +411,28 @@ class HostSecurityFindingServiceTest {
     }
 
     @Test
-    @DisplayName("LOW + INFORMATION without task, scripts or links is a valid finding")
-    void lowInformationNeedsNoEvidenceTaskOrScripts() {
-        var result = service.createOrUpdate(informationalCommand());
-
-        assertThat(result.created()).isTrue();
-        assertThat(result.finding().getSeverity()).isEqualTo(HostSecuritySeverity.LOW);
-        assertThat(result.finding().getType()).isEqualTo(HostSecurityFindingType.INFORMATION);
-        assertThat(result.finding().getVerificationJson()).isNull();
-        assertThat(result.finding().getRemediationJson()).isNull();
-        assertThat(result.finding().getReferencesJson()).isNull();
-        ArgumentCaptor<HostSecurityObservation> observation = ArgumentCaptor.forClass(HostSecurityObservation.class);
-        verify(observations).save(observation.capture());
-        assertThat(observation.getValue().getTaskId()).isNull();
-        assertThat(observation.getValue().getJobId()).isNull();
-        assertThat(observation.getValue().getResultCode()).isNull();
-        assertThat(observation.getValue().getSource()).isEqualTo(HostSecurityObservationSource.AI);
-        verifyNoInteractions(taskSnapshots, jobs);
-        assertThat(target.getLastTaskId()).isNull();
-        assertThat(target.getLastSeenAt()).isNotNull();
+    @DisplayName("informational notes without host evidence cannot create an observation")
+    void lowInformationStillNeedsEvidence() {
+        assertThatThrownBy(() -> service.createOrUpdate(informationalCommand())).hasMessage("EVIDENCE_TASK_REQUIRED");
+        verifyNoInteractions(scopedEvidence, observations);
     }
 
     @Test
-    @DisplayName("no-task informational finding can be observed again without creating a duplicate")
-    void noTaskFindingCanBeObservedAgain() {
-        var first = service.createOrUpdate(informationalCommand());
-        when(findings.findByAgentIdAndGenerationAndFingerprint(anyString(), anyLong(), anyString()))
+    @DisplayName("the stable key survives changes to the finding labels")
+    void keySurvivesLabelChanges() {
+        var first = service.createOrUpdate(command());
+        when(findings.findByAgentIdAndGenerationAndFingerprint("host-1", 3L, first.finding().getFingerprint()))
                 .thenReturn(Optional.of(first.finding()));
-
-        var second = service.createOrUpdate(informationalCommand());
+        var second = service.createOrUpdate(new HostSecurityFindingCommand(7L, 11L, "host-1",
+                "Corrected title", "Reclassified finding", HostSecuritySeverity.LOW, HostSecurityFindingType.INFORMATION,
+                HostSecurityConfidence.CONFIRMED, "different", "different", null, null, null, null, null,
+                "task-1", null, "Observed", "call-2", null, HostSecurityObservationSource.AI, "process:example", null));
 
         assertThat(second.created()).isFalse();
         assertThat(second.finding().getId()).isEqualTo(first.finding().getId());
         verify(observations, times(2)).save(any(HostSecurityObservation.class));
         verify(stateEvents, times(1)).save(any(HostSecurityStateEvent.class));
-        verifyNoInteractions(taskSnapshots, jobs);
-        assertThat(target.getLastTaskId()).isNull();
+        assertThat(second.finding().getTitle()).isEqualTo("Corrected title");
     }
 
     @Test
@@ -416,16 +458,16 @@ class HostSecurityFindingServiceTest {
         return new HostSecurityFindingCommand(7L, 11L, "host-1", "Suspicious process",
                 "A process is running", HostSecuritySeverity.HIGH,
                 HostSecurityFindingType.SUSPICIOUS_BEHAVIOR, HostSecurityConfidence.LIKELY,
-                "process:4242", "/usr/bin/example", "Possible persistence", null, null, null,
-                "task-1", null, "ps output matched", "call-1", null, HostSecurityObservationSource.AI);
+                "process:4242", "/usr/bin/example", "Possible persistence", null, null, null, null,
+                "task-1", null, "ps output matched", "call-1", null, HostSecurityObservationSource.AI, "process:example", null);
     }
 
     private HostSecurityFindingCommand commandWithJob() {
         return new HostSecurityFindingCommand(7L, 11L, "host-1", "Suspicious process",
                 "A process is running", HostSecuritySeverity.HIGH,
                 HostSecurityFindingType.SUSPICIOUS_BEHAVIOR, HostSecurityConfidence.LIKELY,
-                "process:4242", "/usr/bin/example", "Possible persistence", null, null, null,
-                "task-1", "job-1", "ps output matched", "call-1", null, HostSecurityObservationSource.AI);
+                "process:4242", "/usr/bin/example", "Possible persistence", null, null, null, null,
+                "task-1", "job-1", "ps output matched", "call-1", null, HostSecurityObservationSource.AI, "process:example", null);
     }
 
     private static HostSecurityFinding finding(Long id, Long version, HostSecurityDisposition disposition,

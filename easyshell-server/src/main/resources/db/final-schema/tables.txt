@@ -100,3 +100,7 @@ agent_config_override
 ai_knowledge_base
 ai_knowledge_entry
 ai_knowledge_base_agent
+
+host_registration_post_process
+host_security_edit
+host_security_dispatch_evidence

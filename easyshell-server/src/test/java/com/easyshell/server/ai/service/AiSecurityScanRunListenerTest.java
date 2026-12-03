@@ -33,7 +33,9 @@ class AiSecurityScanRunListenerTest {
         scan.setId(88L);
         scan.setScanType(HostSecurityScanType.SCHEDULED);
         scan.setStatus(HostSecurityScanStatus.RUNNING);
+        scan.setAiSessionId("scan_5_7");
         scan.setActiveSessionId("scan_5_7");
+        scan.setAiRunId("run-1");
         scan.setOccurrenceId("occ-1");
         when(scans.findByActiveSessionId("scan_5_7")).thenReturn(Optional.of(scan));
         when(scans.findByAiTurnId("turn-1")).thenReturn(Optional.of(scan));
@@ -67,7 +69,20 @@ class AiSecurityScanRunListenerTest {
 
         listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-1", "COMPLETED", false, false));
 
-        verify(occurrences).finishScan("occ-1", "FAILED", "run-1", "chat-run:COMPLETED");
+        verify(occurrences).finishScan("occ-1", "FAILED", "run-1", "scan:FAILED");
+    }
+
+    @Test
+    void partialInvestigationRemainsPartialInScheduleHistory() {
+        when(scanService.closeScan(88L, HostSecurityScanStatus.COMPLETED, "run-1", null,
+                "chat-run:COMPLETED", "chat-event")).thenAnswer(invocation -> {
+            scan.setStatus(HostSecurityScanStatus.PARTIAL);
+            return scan;
+        });
+
+        listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-1", "COMPLETED", false, false));
+
+        verify(occurrences).finishScan("occ-1", "PARTIAL", "run-1", "scan:PARTIAL");
     }
 
     @Test
@@ -78,6 +93,7 @@ class AiSecurityScanRunListenerTest {
         verify(occurrences).finishScan("occ-1", "FAILED", "run-1", "chat-run:FAILED");
 
         reset(scanService, occurrences);
+        scan.setAiRunId("run-2");
         listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-2", "UNKNOWN", false, false));
         verify(scanService).closeScan(88L, HostSecurityScanStatus.FAILED, "run-2", null,
                 "chat-run:UNKNOWN", "chat-event");
@@ -143,6 +159,13 @@ class AiSecurityScanRunListenerTest {
         verifyNoInteractions(scanService, occurrences);
     }
 
+    @Test
+    void scheduledScanWithoutAnExactRunBindingIgnoresUnrelatedRun() {
+        scan.setAiRunId(null);
+        listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-other", "COMPLETED", false, false));
+        verifyNoInteractions(scanService, occurrences);
+    }
+
 
     @Test
     void runningTurnResumesTheMostRecentFailedManualScan() {
@@ -165,6 +188,15 @@ class AiSecurityScanRunListenerTest {
                 "RUNNING", "run-1", null, null, null));
 
         verify(scanService).markTurnRunning(88L, "run-1", "turn-1", "chat-event");
+        verify(scanService, never()).resumeFromSession(any(), any(), any(), any());
+    }
+
+    @Test
+    void initialTurnUsesExactRunBindingBeforeSubscription() {
+        when(scans.findByAiTurnId("turn-initial")).thenReturn(Optional.empty());
+        listener.onTurnChanged(new ChatTurnChangedEvent("turn-initial", "scan_5_7",
+                "RUNNING", "run-1", null, null, null));
+        verify(scanService).markTurnRunning(88L, "run-1", "turn-initial", "chat-event");
         verify(scanService, never()).resumeFromSession(any(), any(), any(), any());
     }
 

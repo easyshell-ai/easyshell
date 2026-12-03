@@ -101,6 +101,8 @@ func TestValidatePath_DefaultBlacklistProtectsEasyShellPrivateState(t *testing.T
 		"/opt/easyshell/identity/identity.json",
 		"/opt/easyshell/identity/ownership.json",
 		"/opt/easyshell/backups/20261127T000000Z/agent.yaml",
+		"/opt/easyshell.pre-takeover-44444444-4444-4444-4444-444444444444/configs/agent.yaml",
+		"/opt/easyshell.uninstalled-44444444-4444-4444-4444-444444444444/configs/agent.yaml",
 	} {
 		if _, err := sc.ValidatePath(path); err == nil {
 			t.Errorf("expected %q to be blocked even with root=/", path)

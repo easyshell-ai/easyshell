@@ -39,6 +39,7 @@ class HostControllerAclTest {
     @Mock TaskRepository tasks;
     @Mock ScriptRepository scripts;
     @Mock com.easyshell.server.service.DashboardStatisticsService dashboardStatistics;
+    @Mock com.easyshell.server.websocket.AgentWebSocketHandler agentSockets;
     @InjectMocks HostController controller;
 
     private final ActiveUser user = new ActiveUser(7L, "operator");
@@ -72,7 +73,9 @@ class HostControllerAclTest {
         Agent host = agent("visible", 0, 0.0);
         when(acl.canAccess(7L, "visible")).thenReturn(true);
         when(agents.findById("visible")).thenReturn(Optional.of(host));
+        when(agentSockets.isAgentConnected("visible")).thenReturn(true);
         assertSame(host, controller.detail("visible", user).getData());
+        assertEquals(Boolean.TRUE, host.getConnected());
     }
 
     @Test

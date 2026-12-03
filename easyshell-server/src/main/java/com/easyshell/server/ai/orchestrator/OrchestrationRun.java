@@ -31,9 +31,16 @@ public final class OrchestrationRun {
     private final java.util.Map<String, TrustedWorkflowDraftResult> trustedToolResults = new java.util.LinkedHashMap<>();
     private final java.util.Map<String, java.util.Map<String, Object>> platformConfirmations = new java.util.LinkedHashMap<>();
     private volatile String sessionId;
+    private final String runId;
     private volatile String executionStage;
     private volatile com.easyshell.server.ai.context.ChatExecutionMode executionMode;
     private volatile java.util.function.Consumer<AgentEvent> eventEmitter;
+
+    public OrchestrationRun() { this(null); }
+
+    public OrchestrationRun(String runId) { this.runId = runId; }
+
+    public String runId() { return runId; }
 
     /** Application invocation identity; provider call IDs belong only to the model protocol. */
     public String newToolInvocationId() {

@@ -132,8 +132,8 @@ public class ChatWorkStateService {
     }
 
     public List<WorkView> list(Long userId) {
-        List<Session> sessions = jdbc.query("SELECT id,parent_session_id FROM ai_chat_session",
-                (rs, n) -> new Session(rs.getString(1), rs.getString(2)));
+        List<Session> sessions = jdbc.query("SELECT id,parent_session_id FROM ai_chat_session WHERE user_id=?",
+                (rs, n) -> new Session(rs.getString(1), rs.getString(2)), userId);
         Map<String, List<String>> children = new HashMap<>();
         for (Session session : sessions) {
             if (session.parentId() != null) children.computeIfAbsent(session.parentId(), ignored -> new ArrayList<>()).add(session.id());
@@ -152,13 +152,12 @@ public class ChatWorkStateService {
             int aggUnread = unread, aggFailed = failed;
             int activeDescendants = 0;
             Set<String> seen = new HashSet<>();
+            seen.add(row.sessionId());
             ArrayDeque<String> queue = new ArrayDeque<>(children.getOrDefault(row.sessionId(), List.of()));
             List<String> descendants = new ArrayList<>();
             while (!queue.isEmpty() && descendants.size() < MAX_DESCENDANT_SESSIONS) {
                 String id = queue.removeFirst();
                 if (!seen.add(id)) continue;
-                Session session = sessions.stream().filter(item -> item.id().equals(id)).findFirst().orElse(null);
-                if (session == null) continue;
                 descendants.add(id);
                 StateRow child = states.get(id);
                 Long watermark = child == null ? row.lastViewedMessageId() : child.lastViewedMessageId();

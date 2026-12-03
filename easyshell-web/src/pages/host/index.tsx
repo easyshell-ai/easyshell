@@ -1,38 +1,42 @@
 import { useRef, useState, useCallback, useEffect, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Tag, Progress, Space, Button, message, theme, Alert,
-  Modal, Form, Input, InputNumber, Drawer, Badge, Popconfirm, Typography, Empty,
-  Radio, Checkbox, Tooltip, Upload, Spin, Tabs, Table, Card, Segmented, Row, Col, Select, Dropdown,
+  Modal, Form, Input, InputNumber, Typography, Empty,
+  Radio, Checkbox, Tooltip, Upload, Card, Segmented, Row, Col, Select, Dropdown, Pagination,
 } from 'antd';
 import type { UploadFile } from 'antd';
 import {
   DesktopOutlined, EyeOutlined, CodeOutlined, DownloadOutlined,
-  PlusOutlined, HistoryOutlined, ReloadOutlined, DeleteOutlined, SettingOutlined, EllipsisOutlined,
-  ImportOutlined, CloudUploadOutlined, WarningOutlined, KeyOutlined, CopyOutlined,
+  PlusOutlined, ReloadOutlined, SettingOutlined, EllipsisOutlined,
+  ImportOutlined, CloudUploadOutlined, WarningOutlined, KeyOutlined,
   SearchOutlined, FilterOutlined, LineChartOutlined,
 } from '@ant-design/icons';
 import { ProTable } from '@ant-design/pro-components';
-import type { ProColumns, ActionType } from '@ant-design/pro-components';
+import type { ProColumns } from '@ant-design/pro-components';
 import dayjs from 'dayjs';
-import { getAgentTags, getAgentMetrics, getHostList, recoverHostIdentity } from '../../api/host';
-import type { HostRecoveryResult } from '../../api/host';
+import { getAgentTags, getAgentMetrics, getHostList } from '../../api/host';
+import { prepareHostRecovery } from '../../api/agentLifecycle';
 import { getServerInfo } from '../../api/system';
 import {
   provisionHost, getProvisionList, getProvisionById, deleteProvision, retryProvision,
-   resetProvisionHostKey, batchDeploy, importCsv, downloadTemplate,
+   batchDeploy, importCsv, downloadTemplate,
 } from '../../api/provision';
 import { hostStatusMap, provisionStatusMap, getResourceColor } from '../../utils/status';
 import { formatBytes } from '../../utils/format';
-import type { TagVO, HostCredentialVO, MetricSnapshot } from '../../types';
+import type { TagVO, HostCredentialVO, HostBootstrapSession, MetricSnapshot } from '../../types';
 import { useVersion } from '../../hooks/useVersion';
 import { useClusterFilter } from '../../hooks/useClusterFilter';
 import { Sparkline } from '../../components/common/MiniCharts';
 import { buildFleetTrend, currentFleetAverage } from './hostTrend';
+import { buildHostInventory, isRegisteredHost } from './hostInventory';
 import ConnectionActions from './ConnectionActions';
+import ProvisionHistory from './ProvisionHistory';
+import { provisionSummaryKey } from './provisionHistoryPresentation';
 import HostLifecycleMenu from './lifecycle/HostLifecycleMenu';
 import ManualInstallModal from './lifecycle/ManualInstallModal';
+import CommandResult from './lifecycle/CommandResult';
 import { lifecycleHostFromRecord } from './lifecycle/actionAvailability';
 import { ACTIVE_PROVISION_STATES, CURRENT_PROVISION_STATES, isActiveProvision, canDeployProvision } from './provisionState';
 import PageShell from '../../layouts/PageShell';
@@ -50,12 +54,15 @@ const PROVISION_CODE_KEYS: Record<string, string> = {
   SSH_HOST_KEY_PIN_INVALID: 'host.provisionCodes.hostKeyPinInvalid',
   SSH_HOST_KEY_PERSIST_FAILED: 'host.provisionCodes.hostKeyPersistFailed',
   AGENT_SERVICE_UNVERIFIED: 'host.provisionCodes.agentServiceUnverified',
+  MANAGED_AGENT_CONFIG_CHANGED: 'host.provisionCodes.managedConfigChanged',
+  MANAGED_INSTALL_PROOF_FAILED: 'host.provisionCodes.managedProofFailed',
   PROVISION_STEP_FAILED: 'host.provisionCodes.stepFailed',
   EXISTING_INSTALLATION: 'host.provisionStates.EXISTING_INSTALLATION',
   BLOCKED_EXISTING_INSTALLATION: 'host.provisionStates.BLOCKED_EXISTING_INSTALLATION',
   FRESH_INSTALL_ELIGIBLE: 'host.provisionStates.FRESH_INSTALL_ELIGIBLE',
   RECONCILIATION_INCONCLUSIVE: 'host.provisionStates.RECONCILIATION_INCONCLUSIVE',
   INSTALLED_UNVERIFIED: 'host.provisionStates.INSTALLED_UNVERIFIED',
+  INSTALLED_VERIFIED: 'host.provisionStates.INSTALLED_VERIFIED',
   INTERRUPTED_UNKNOWN: 'host.provisionStates.INTERRUPTED_UNKNOWN',
 };
 
@@ -70,13 +77,17 @@ const PROVISION_MESSAGE_KEYS: Record<string, string> = {
   TAKEOVER_NOT_ELIGIBLE: 'host.provisionMessages.takeoverNotEligible',
   TAKEOVER_INCOMPLETE: 'host.provisionMessages.takeoverIncomplete',
   TAKEOVER_UNSUPPORTED_INSTALLATION: 'host.provisionMessages.takeoverUnsupported',
+  RESIDUAL_PATH_REQUIRES_MANUAL_CLEANUP: 'host.provisionMessages.residualPathRequiresManualCleanup',
+  UNINSTALLED_CLEAN: 'host.provisionMessages.uninstalledClean',
+  UNINSTALLED_WITH_RETAINED_RESIDUALS: 'host.provisionMessages.uninstalledRetainedResiduals',
 };
 
 function provisionSummaryLabel(t: (key: string, options?: Record<string, unknown>) => string, raw: string | null | undefined): string {
   if (!raw) return '—';
-  if (PROVISION_CODE_KEYS[raw]) return t(PROVISION_CODE_KEYS[raw]);
-  if (PROVISION_MESSAGE_KEYS[raw]) return t(PROVISION_MESSAGE_KEYS[raw]);
-  return raw;
+  const key = provisionSummaryKey(raw) ?? PROVISION_CODE_KEYS[raw] ?? PROVISION_MESSAGE_KEYS[raw];
+  if (key) return t(key);
+  if (Object.hasOwn(provisionStatusMap, raw)) return t(provisionStatusMap[raw].text);
+  return '';
 }
 
 function provisionMessage(t: (key: string, options?: Record<string, unknown>) => string, raw: string | null | undefined): string | null {
@@ -129,11 +140,17 @@ function exportCSV(hosts: HostCredentialVO[], agentTags: Record<string, TagVO[]>
     a.diskUsage != null ? a.diskUsage.toFixed(1) : '',
     a.memTotal ? (a.memTotal / (1024 * 1024 * 1024)).toFixed(1) : '',
     a.agentVersion || '',
-    a.lastHeartbeat ? dayjs(a.lastHeartbeat).format('YYYY-MM-DD HH:mm:ss') : '',
+    (a.lastHeartbeatEpochMs ?? a.lastHeartbeat) != null ? dayjs(a.lastHeartbeatEpochMs ?? a.lastHeartbeat).format('YYYY-MM-DD HH:mm:ss') : '',
   ]);
 
   const BOM = '\uFEFF';
-  const csv = BOM + [headers, ...rows].map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+  const cell = (value: unknown) => {
+    const text = String(value ?? '');
+    // Spreadsheet formula injection: quote the value and neutralize leading formula chars.
+    const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
+  const csv = BOM + [headers, ...rows].map((r) => r.map(cell).join(',')).join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -145,26 +162,44 @@ function exportCSV(hosts: HostCredentialVO[], agentTags: Record<string, TagVO[]>
 
 /** Compute a stable row key for unified list entries */
 function getRowKey(record: HostCredentialVO): string {
-  return record.id ? `c-${record.id}` : `a-${record.agentId}`;
+  return isRegisteredHost(record) ? `a-${record.agentId}` : `c-${record.id}`;
 }
 
 /* ── Component ── */
 const Host: React.FC = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const [query, setQuery] = useSearchParams();
   const { token } = theme.useToken();
-  const actionRef = useRef<ActionType>(null);
   const versionInfo = useVersion();
   const latestAgentVersion = versionInfo?.agentVersion;
   const [agentTags, setAgentTags] = useState<Record<string, TagVO[]>>({});
   const [dataSource, setDataSource] = useState<HostCredentialVO[]>([]);
   const [metricsByHost, setMetricsByHost] = useState<Record<string, MetricSnapshot[]>>({});
-  const [dataset, setDataset] = useState('agents');
   const [cardView, setCardView] = useState(true);
   const [hostSearch, setHostSearch] = useState('');
-  const [hostFilter, setHostFilter] = useState<'all' | 'online' | 'offline' | 'attention'>('all');
+  const [hostFilter, setHostFilter] = useState<'all' | 'online' | 'offline' | 'attention' | 'setup' | 'archived'>('all');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const credentialParam = Number(query.get('credentialId'));
+  const historyCredential = Number.isSafeInteger(credentialParam) && credentialParam > 0 ? credentialParam : null;
+  const attemptParam = query.get('attemptId');
+  const openHistory = (id: number, attemptId?: string) => {
+    setQuery(previous => {
+      const next = new URLSearchParams(previous);
+      next.set('credentialId', String(id));
+      if (attemptId) next.set('attemptId', attemptId);
+      else next.delete('attemptId');
+      return next;
+    });
+  };
+  const closeHistory = () => setQuery(previous => {
+    const next = new URLSearchParams(previous);
+    next.delete('credentialId');
+    next.delete('attemptId');
+    return next;
+  }, { replace: true });
   const clusterFilter = useClusterFilter();
-  const clusterFilterReady = useRef(false);
   const recordsRef = useRef<HostCredentialVO[]>([]);
   const hostRequest = useRef(0);
   const recordRevisions = useRef(new Map<number, number>());
@@ -176,12 +211,14 @@ const Host: React.FC = () => {
   const [importSavedCount, setImportSavedCount] = useState(0);
   const importPending = useRef(false);
   const [agentState, setAgentState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [inventoryRefreshing, setInventoryRefreshing] = useState(false);
+  const inventoryRefresh = useRef<Promise<boolean> | null>(null);
   const [writeUncertain, setWriteUncertain] = useState(false);
   const [selectedCredentials, setSelectedCredentials] = useState<React.Key[]>([]);
   const batchPending = useRef(false);
   const [serverUrlConfigured, setServerUrlConfigured] = useState(true);
   const [recoveryTarget, setRecoveryTarget] = useState<HostCredentialVO | null>(null);
-  const [recoveryResult, setRecoveryResult] = useState<HostRecoveryResult | null>(null);
+  const [recoveryResult, setRecoveryResult] = useState<HostBootstrapSession | null>(null);
   const [recoveryLoading, setRecoveryLoading] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const hostSummary = useMemo(() => {
@@ -233,32 +270,35 @@ const Host: React.FC = () => {
   }, [onlineMetricsHostKey]);
 
   const matchesHost = useCallback((record: HostCredentialVO) => {
-    const search = hostSearch.trim().toLowerCase();
-    if (search && !`${record.hostname || record.hostName || ''} ${record.ip || ''} ${record.agentId || ''}`.toLowerCase().includes(search)) {
-      return false;
-    }
-    if (!clusterFilter.matches(record.agentId)) return false;
+    const registered = isRegisteredHost(record);
+    const terms = hostSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const fields = [record.hostname, record.hostName, record.ip, record.agentId, record.id,
+      record.sshUsername, record.sshPort || null, record.os, record.arch, record.agentVersion,
+      record.authMode, ...(registered ? (agentTags[record.agentId!] ?? []).map(tag => tag.name) : [])];
+    if (!terms.every(term => fields.some(field => field != null && String(field).toLowerCase().includes(term)))) return false;
+    if (hostFilter !== 'setup' && hostFilter !== 'archived' && clusterFilter.clusterId != null
+      && (!registered || clusterFilter.loading || !clusterFilter.matches(record.agentId))) return false;
+    if (hostFilter === 'archived') return Boolean(record.archived);
+    if (record.archived) return false;
     if (hostFilter === 'all') return true;
+    if (hostFilter === 'setup') return !registered;
     if (hostFilter === 'online') return record.agentStatus === 1;
-    if (hostFilter === 'offline') return Boolean(record.agentId) && record.agentStatus !== 1;
-    return Boolean(record.agentId) && (
+    if (hostFilter === 'offline') return registered && record.agentStatus !== 1;
+    return registered ? (
       record.agentStatus !== 1
+      || (record.latestAttemptOperation === 'UNINSTALL' && ['FAILED', 'INTERRUPTED_UNKNOWN', 'CANCELLED'].includes(record.provisionStatus))
       || (record.cpuUsage ?? 0) >= 85 || (record.memUsage ?? 0) >= 85 || (record.diskUsage ?? 0) >= 90
-    );
-  }, [clusterFilter.matches, hostFilter, hostSearch]);
+    ) : ['FAILED', 'INTERRUPTED_UNKNOWN', 'BLOCKED_EXISTING_INSTALLATION', 'EXISTING_INSTALLATION', 'RECONCILIATION_INCONCLUSIVE'].includes(record.provisionStatus);
+  }, [agentTags, clusterFilter.clusterId, clusterFilter.loading, clusterFilter.matches, hostFilter, hostSearch]);
 
   useEffect(() => {
-    if (!clusterFilterReady.current) {
-      clusterFilterReady.current = true;
-      return;
-    }
-    actionRef.current?.reload();
-  }, [clusterFilter.clusterId, clusterFilter.memberIds]);
+    setPage(1);
+    setSelectedCredentials([]);
+  }, [clusterFilter.clusterId, hostFilter, hostSearch]);
 
   // Provision states
   const [addModalVisible, setAddModalVisible] = useState(false);
   const [manualInstallVisible, setManualInstallVisible] = useState(false);
-  const [historyDrawerVisible, setHistoryDrawerVisible] = useState(false);
   const [provisionRecords, setProvisionRecords] = useState<HostCredentialVO[]>([]);
   const [historyState, setHistoryState] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   const historyRequest = useRef(0);
@@ -266,7 +306,6 @@ const Host: React.FC = () => {
   const pollingTimers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
   const pollingAttempts = useRef<Record<number, string>>({});
   const [form] = Form.useForm();
-  const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
 
   // Import states
   const [importModalVisible, setImportModalVisible] = useState(false);
@@ -281,14 +320,6 @@ const Host: React.FC = () => {
     if (record.id != null) recordRevisions.current.set(record.id, (recordRevisions.current.get(record.id) || 0) + 1);
     recordsRef.current = [record, ...recordsRef.current.filter(item => item.id !== record.id)];
     setProvisionRecords(recordsRef.current);
-  }, []);
-
-  // Auto-refresh every 30s
-  useEffect(() => {
-    const timer = setInterval(() => {
-      actionRef.current?.reload();
-    }, 30000);
-    return () => clearInterval(timer);
   }, []);
 
   // Check the advertised address, including an environment-provided fallback.
@@ -307,6 +338,8 @@ const Host: React.FC = () => {
       historyRequest.current += 1;
       ++hostRequest.current;
       Object.values(pollingTimers.current).forEach(clearTimeout);
+      pollingTimers.current = {};
+      pollingAttempts.current = {};
     };
   }, []);
 
@@ -343,7 +376,7 @@ const Host: React.FC = () => {
           }
         } else throw new Error('poll');
       } catch {
-        if (!mounted.current) return;
+        if (!mounted.current || pollingAttempts.current[id] !== attemptId) return;
         setPollUnknown(true);
         delete pollingTimers.current[id];
         delete pollingAttempts.current[id];
@@ -380,16 +413,68 @@ const Host: React.FC = () => {
             clearTimeout(pollingTimers.current[r.id]); delete pollingTimers.current[r.id]; delete pollingAttempts.current[r.id];
           }
         });
-      } else {
-        setProvisionRecords([]);
-        setHistoryState('error');
+        return true;
       }
+      setHistoryState('error');
     } catch {
       if (request !== historyRequest.current) return;
-      setProvisionRecords([]);
       setHistoryState('error');
     }
+    return false;
   }, [pollStatus]);
+
+  const loadAgents = useCallback(async () => {
+    const request = ++hostRequest.current;
+    try {
+      const response = await getHostList();
+      if (request !== hostRequest.current) return;
+      if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('agents');
+      const entries: HostCredentialVO[] = response.data.map(agent => ({
+        ...agent, id: null, agentId: agent.id, agentStatus: agent.connected === false ? 0 : agent.status ?? 0,
+        sshPort: 0, sshUsername: '', authType: '', hostName: null,
+        provisionStatus: '', provisionLog: '', errorMessage: null,
+      }));
+      setDataSource(entries);
+      setAgentState('ready');
+      void Promise.allSettled(entries.flatMap(({ agentId }) => agentId ? [Promise.resolve().then(async () => {
+        const tags = await getAgentTags(agentId);
+        return [agentId, tags.code === 200 ? tags.data ?? [] : []] as const;
+      })] : [])).then(results => {
+        if (request !== hostRequest.current) return;
+        setAgentTags(Object.fromEntries(results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])));
+      });
+      return true;
+    } catch {
+      if (request === hostRequest.current) setAgentState('error');
+    }
+    return false;
+  }, []);
+
+  const refreshInventory = useCallback(() => {
+    inventoryRefresh.current ??= Promise.all([loadAgents(), loadProvisionHistory()])
+      .then(results => results.every(Boolean))
+      .finally(() => { inventoryRefresh.current = null; });
+    return inventoryRefresh.current;
+  }, [loadAgents, loadProvisionHistory]);
+
+  const refreshFromButton = async () => {
+    if (inventoryRefreshing) return;
+    setInventoryRefreshing(true);
+    try {
+      const ok = await refreshInventory();
+      if (!mounted.current) return;
+      if (ok) message.success(t('host.refreshHostsDone'));
+      else message.error(t('common.requestFailed'));
+    } finally {
+      if (mounted.current) setInventoryRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
+    refreshInventory();
+    const timer = window.setInterval(() => refreshInventory(), 30000);
+    return () => window.clearInterval(timer);
+  }, [refreshInventory]);
 
   const handleAddServer = useCallback(async () => {
     if (createPending.current || writeUncertain) return;
@@ -415,7 +500,10 @@ const Host: React.FC = () => {
         message.info(res.data.queueErrorCode ? `${t('host.addHostSuccess')} · ${res.data.queueErrorCode}` : values.deployNow && res.data.latestAttemptId ? t('host.deployTaskSubmitted') : t('host.addHostSuccess'));
         mergeRecord(res.data);
         setHistoryState('success');
-        setDataset('provision');
+        setHostFilter('all');
+        setHostSearch('');
+        clusterFilter.setClusterId(undefined);
+        setPage(1);
         // A successful create must never remain a resubmittable creation draft.
         setAddModalVisible(false);
         form.resetFields();
@@ -427,10 +515,7 @@ const Host: React.FC = () => {
         }
         setAddModalVisible(false);
         form.resetFields();
-        actionRef.current?.reload();
-        if (values.deployNow) {
-          setHistoryDrawerVisible(true);
-        }
+        void loadAgents();
       } else {
         message.error(provisionMessage(t, res.message) || t('common.submitFailed'));
       }
@@ -440,7 +525,7 @@ const Host: React.FC = () => {
       createPending.current = false;
       setSubmitting(false);
     }
-  }, [form, pollStatus, mergeRecord, t, writeUncertain, loadProvisionHistory]);
+  }, [form, pollStatus, mergeRecord, t, writeUncertain, loadProvisionHistory, loadAgents, clusterFilter.setClusterId]);
 
   const handleRetry = useCallback(async (id: number) => {
     if (pendingWrites.current.has(id)) return;
@@ -451,7 +536,7 @@ const Host: React.FC = () => {
         message.success(t('host.retrySubmitted'));
         mergeRecord(res.data);
         if (res.data.id) pollStatus(res.data.id, res.data.latestAttemptId);
-        actionRef.current?.reload();
+        void loadAgents();
       } else {
         message.error(provisionMessage(t, res.message) || t('host.retryFailed'));
       }
@@ -460,26 +545,7 @@ const Host: React.FC = () => {
     } finally {
       pendingWrites.current.delete(id);
     }
-  }, [pollStatus, mergeRecord, t]);
-
-  const handleResetHostKey = useCallback(async (id: number) => {
-    if (pendingWrites.current.has(id)) return;
-    pendingWrites.current.add(id);
-    try {
-      const res = await resetProvisionHostKey(id);
-      if (res.code === 200 && res.data) {
-        message.success(t('host.hostKeyResetSuccess'));
-        mergeRecord(res.data);
-        await loadProvisionHistory();
-      } else {
-        message.error(provisionMessage(t, res.message) || t('host.hostKeyResetFailed'));
-      }
-    } catch {
-      message.error(t('host.hostKeyResetFailed'));
-    } finally {
-      pendingWrites.current.delete(id);
-    }
-  }, [loadProvisionHistory, mergeRecord, t]);
+  }, [pollStatus, mergeRecord, t, loadAgents]);
 
   const handleDelete = useCallback(async (id: number) => {
     try {
@@ -518,7 +584,7 @@ const Host: React.FC = () => {
     setRecoveryLoading(true);
     setRecoveryError(null);
     try {
-      const res = await recoverHostIdentity(recoveryTarget.agentId);
+      const res = await prepareHostRecovery(recoveryTarget.agentId);
       if (res.code === 200 && res.data) {
         setRecoveryResult(res.data);
       } else {
@@ -531,23 +597,13 @@ const Host: React.FC = () => {
     }
   }, [recoveryLoading, recoveryTarget, t]);
 
-  const copyRecoveryToken = useCallback(async () => {
-    if (!recoveryResult?.enrollmentToken) return;
-    try {
-      await navigator.clipboard.writeText(recoveryResult.enrollmentToken);
-      message.success(t('host.tokenCopied'));
-    } catch {
-      message.error(t('common.copyFailed'));
-    }
-  }, [recoveryResult, t]);
-
   const handleBatchDeploy = useCallback(async () => {
     if (batchPending.current) return;
     // Filter selected rows to get credential IDs where status is PENDING, FAILED, or UNINSTALLED
     const credentialIds = selectedCredentials.map(Number)
       .filter((id) => {
         const record = provisionRecords.find((r) => r.id === id);
-        return record && canDeployProvision(record);
+        return record && !record.agentId && canDeployProvision(record);
       });
     if (credentialIds.length === 0) return;
     batchPending.current = true;
@@ -556,15 +612,13 @@ const Host: React.FC = () => {
       if (res.code === 200 && res.data) {
         const accepted = res.data.filter(result => result.accepted === true);
         message.info(t('host.batchResult', { accepted: accepted.length, rejected: res.data.length - accepted.length }));
-        setSelectedRowKeys([]);
         setSelectedCredentials([]);
         res.data.forEach(result => {
           if (result.target?.id !== result.credentialId) return;
           mergeRecord(result.target);
           if (result.accepted && isActiveProvision(result.target)) pollStatus(result.credentialId, result.attemptId);
         });
-        actionRef.current?.reload();
-        setHistoryDrawerVisible(true);
+        void loadAgents();
         void loadProvisionHistory();
       } else {
         message.error(provisionMessage(t, res.message) || t('host.batchDeployFailed'));
@@ -577,7 +631,7 @@ const Host: React.FC = () => {
     } finally {
       batchPending.current = false;
     }
-  }, [selectedCredentials, provisionRecords, pollStatus, loadProvisionHistory, mergeRecord, t]);
+  }, [selectedCredentials, provisionRecords, pollStatus, loadProvisionHistory, mergeRecord, t, loadAgents]);
 
   const handleImportCsv = useCallback(async () => {
     if (importPending.current || writeUncertain || importFileList.length === 0 || !importFileList[0].originFileObj) return;
@@ -591,10 +645,12 @@ const Host: React.FC = () => {
         setImportSavedCount(res.data.saved.length);
         setImportFileList([]);
         setHistoryState('success');
-        setDataset('provision');
+        setHostFilter('setup');
+        setHostSearch('');
+        setPage(1);
         message.info(t('host.importSaved', { count: res.data.saved.length, errors: res.data.errors.length }));
         if (!res.data.errors.length) { setImportModalVisible(false); setImportFileList([]); }
-        actionRef.current?.reload();
+        void loadAgents();
       } else {
         message.error(provisionMessage(t, res.message) || t('host.importFailed'));
       }
@@ -607,8 +663,38 @@ const Host: React.FC = () => {
       importPending.current = false;
       setImporting(false);
     }
-  }, [importFileList, t, mergeRecord, writeUncertain, loadProvisionHistory]);
+  }, [importFileList, t, mergeRecord, writeUncertain, loadProvisionHistory, loadAgents]);
 
+  const records = useMemo(() => buildHostInventory(dataSource, provisionRecords).filter(matchesHost), [dataSource, provisionRecords, matchesHost]);
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(records.length / pageSize)));
+  const selectPage = (next: number, size: number) => {
+    setPage(size === pageSize ? next : 1);
+    setPageSize(size);
+  };
+  const selectable = (record: HostCredentialVO) => !record.agentId && canDeployProvision(record);
+  const loadingInventory = agentState === 'loading' || (historyState === 'loading' && !provisionRecords.length);
+  const emptyDescription = t(loadingInventory ? 'common.loading' : 'host.noMatchingRecords');
+  const uninstallNeedsAttention = (record: HostCredentialVO) => record.latestAttemptOperation === 'UNINSTALL'
+    && ['FAILED', 'INTERRUPTED_UNKNOWN', 'CANCELLED'].includes(record.provisionStatus);
+  const renderActions = (record: HostCredentialVO, compact = false) => {
+    if (!isRegisteredHost(record)) {
+      return <ConnectionActions record={record} onDeploy={handleRetry} onArchive={handleDelete} onUpdated={handleUpdatedRecord}
+        onHistory={openHistory} />;
+    }
+    const lifecycleHost = lifecycleHostFromRecord(record);
+    const blocked = record.lifecycleState === 'DELETING' || isActiveProvision(record);
+    return <Space size={compact ? 4 : 8} wrap>
+      <Button size={compact ? 'small' : 'middle'} icon={<EyeOutlined />} onClick={() => navigate(`/host/${record.agentId}`)}>{t('common.detail')}</Button>
+      <Button size={compact ? 'small' : 'middle'} icon={<CodeOutlined />} disabled={blocked || !!record.lifecyclePending || record.agentStatus !== 1} onClick={() => navigate(`/terminal/${record.agentId}`)}>{t('host.terminal')}</Button>
+      {!blocked && !record.lifecyclePending && record.agentStatus === 0 && Boolean(record.registeredAt || record.lastHeartbeat || record.agentVersion) && (
+        <Button size={compact ? 'small' : 'middle'} icon={<KeyOutlined />} onClick={() => openRecovery(record)}>{t('host.updateAgent')}</Button>
+      )}
+      {lifecycleHost && <HostLifecycleMenu compact={compact} host={{ ...lifecycleHost, pending: lifecycleHost.pending || blocked }} onChanged={refreshInventory} onUninstallQueued={openHistory} />}
+      {record.id != null && <Button size={compact ? 'small' : 'middle'} type="link" onClick={() => {
+        if (record.id != null) openHistory(record.id, (uninstallNeedsAttention(record) || record.lifecycleState === 'DELETING') ? record.latestAttemptId ?? undefined : undefined);
+      }}>{t('host.attemptHistory')}</Button>}
+    </Space>;
+  };
   const columns: ProColumns<HostCredentialVO>[] = [
     {
       title: t('host.hostname'),
@@ -620,7 +706,7 @@ const Host: React.FC = () => {
       sorter: (a, b) => (a.hostname || a.hostName || '').localeCompare(b.hostname || b.hostName || ''),
       render: (_, record) => {
         const displayName = record.hostName || record.hostname || record.ip || '—';
-        if (record.agentId) {
+        if (isRegisteredHost(record)) {
           return (
             <Tooltip title={displayName}>
               <a className="es-table-anchor-link" onClick={() => navigate(`/host/${record.agentId}`)} style={{ fontWeight: 500 }}>
@@ -653,22 +739,20 @@ const Host: React.FC = () => {
       key: 'status',
       width: 170,
       render: (_, record) => {
+        if (record.archived) return <Tag>{t('host.archived')}</Tag>;
+        const operation = record.lifecycleState === 'DELETING'
+          ? <Tag color="warning">{t('host.deleting')}</Tag>
+          : uninstallNeedsAttention(record)
+            ? <Tag color="warning">{t('hostLifecycle.delete.uninstallFailedTitle')}</Tag>
+            : record.lifecyclePending && <Tag color="processing">{t('host.lifecycleInProgress')}</Tag>;
         if (record.agentStatus != null) {
           const s = hostStatusMap[record.agentStatus] || hostStatusMap[0];
           const mode = <Tag color={record.authMode === 'bound' ? 'green' : 'default'}>{record.authMode === 'bound' ? 'bound' : 'legacy'}</Tag>;
-          if (record.agentStatus === 0) {
-            return (
-              <Space direction="vertical" size={0}>
-                <Space size={4} wrap><Tag color={s.color}>{t(s.text)}</Tag>{mode}</Space>
-                {record.authMode === 'bound' && Boolean(record.registeredAt || record.lastHeartbeat || record.agentVersion) && <Tooltip title={t('host.keyExpiredTooltip')}>
-                  <Text type="warning" style={{ fontSize: 12 }}>{t('host.keyExpiredReinstall')}</Text>
-                </Tooltip>}
-              </Space>
-            );
-          }
-          return <Space size={4} wrap><Tag color={s.color}>{t(s.text)}</Tag>{mode}</Space>;
+          return <Space size={4} wrap><Tag color={s.color}>{t(s.text)}</Tag>{mode}{operation}</Space>;
         }
-        const ps = provisionStatusMap[record.provisionStatus] || provisionStatusMap.PENDING;
+        if (operation) return operation;
+        const ps = CURRENT_PROVISION_STATES.has(record.provisionStatus) ? provisionStatusMap[record.provisionStatus] : undefined;
+        if (!ps) return <Tag>{t('host.legacyUnverified')}</Tag>;
         return (
           <Tag color={ps.color} icon={ps.icon}>
             {t(ps.text)}
@@ -681,15 +765,10 @@ const Host: React.FC = () => {
       dataIndex: 'provisionStatus',
       key: 'provisionStatus',
       width: 110,
-      filters: [
-        { text: t('host.statusPending'), value: 'PENDING' },
-        { text: t('host.statusDeployed'), value: 'SUCCESS' },
-        { text: t('host.statusFailed'), value: 'FAILED' },
-      ],
-      onFilter: (value, record) => record.provisionStatus === value,
       render: (_, record) => {
         if (!record.provisionStatus) return '-';
-        const ps = provisionStatusMap[record.provisionStatus] || provisionStatusMap.PENDING;
+        const ps = CURRENT_PROVISION_STATES.has(record.provisionStatus) ? provisionStatusMap[record.provisionStatus] : undefined;
+        if (!ps) return <Tag>{t('host.legacyUnverified')}</Tag>;
         return (
           <Tag color={ps.color} icon={ps.icon}>
             {t(ps.text)}
@@ -805,8 +884,8 @@ const Host: React.FC = () => {
       key: 'lastHeartbeat',
       width: 170,
       search: false,
-      sorter: (a, b) => new Date(a.lastHeartbeat || 0).getTime() - new Date(b.lastHeartbeat || 0).getTime(),
-      render: (_, record) => record.lastHeartbeat ? dayjs(record.lastHeartbeat).format('YYYY-MM-DD HH:mm:ss') : '-',
+      sorter: (a, b) => dayjs(a.lastHeartbeatEpochMs ?? a.lastHeartbeat ?? 0).valueOf() - dayjs(b.lastHeartbeatEpochMs ?? b.lastHeartbeat ?? 0).valueOf(),
+      render: (_, record) => (record.lastHeartbeatEpochMs ?? record.lastHeartbeat) != null ? dayjs(record.lastHeartbeatEpochMs ?? record.lastHeartbeat).format('YYYY-MM-DD HH:mm:ss') : '-',
     },
     {
       title: t('common.actions'),
@@ -814,68 +893,9 @@ const Host: React.FC = () => {
       width: 220,
       fixed: 'right',
       search: false,
-      render: (_, record) => {
-        // 1. Deployed host (has agent) — always show full actions
-        if (record.agentId) {
-          const lifecycleHost = lifecycleHostFromRecord(record);
-          return (
-            <Space size={4} wrap>
-              <Button type="link" size="small" icon={<CodeOutlined />} onClick={() => navigate(`/terminal/${record.agentId}`)} disabled={record.agentStatus !== 1}>{t('host.terminal')}</Button>
-              <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => navigate(`/host/${record.agentId}`)}>{t('common.detail')}</Button>
-              {record.agentStatus === 0 && record.authMode === 'bound' && Boolean(record.registeredAt || record.lastHeartbeat || record.agentVersion) && (
-                <Button type="link" size="small" icon={<KeyOutlined />} onClick={() => openRecovery(record)}>{t('host.updateAgent')}</Button>
-              )}
-              {lifecycleHost && <HostLifecycleMenu
-                compact
-                host={lifecycleHost}
-                onChanged={() => actionRef.current?.reload()}
-              />}
-            </Space>
-          );
-        }
-
-        return '—';
-      },
+      render: (_, record) => renderActions(record, true),
     },
   ];
-
-  const fetchHostData = useCallback(async (params: { current?: number; pageSize?: number }) => {
-    const request = ++hostRequest.current;
-    setAgentState('loading');
-    try {
-    const res = await getHostList();
-    if (request !== hostRequest.current) return { data: [], success: false, total: 0 };
-    if (res.code === 200) {
-      const entries: HostCredentialVO[] = (res.data || []).map((agent) => ({
-        ...agent, id: null, agentId: agent.id, agentStatus: agent.status,
-        sshPort: 0, sshUsername: '', authType: '', hostName: null,
-        provisionStatus: '', provisionLog: '', errorMessage: null,
-      }));
-      setDataSource(entries);
-      setAgentState('ready');
-      // Fetch tags for entries that have agents
-      entries.forEach((entry) => {
-        if (entry.agentId) {
-          getAgentTags(entry.agentId).then((tagRes) => {
-            if (tagRes.code === 200) {
-              setAgentTags((prev) => ({ ...prev, [entry.agentId!]: tagRes.data || [] }));
-            }
-          }).catch(() => {});
-        }
-      });
-      const filtered = entries.filter(matchesHost);
-      return {
-        data: filtered.slice(((params.current || 1) - 1) * (params.pageSize || 20), (params.current || 1) * (params.pageSize || 20)),
-        success: true,
-        total: filtered.length,
-      };
-    }
-    throw new Error('agents');
-    } catch {
-      if (request === hostRequest.current) setAgentState('error');
-      return { data: [], success: false, total: 0 };
-    }
-  }, [matchesHost]);
 
   return (
     <PageShell
@@ -888,7 +908,6 @@ const Host: React.FC = () => {
           <Button icon={<ImportOutlined />} onClick={() => setImportModalVisible(true)}>{t('host.importCSV')}</Button>
           <Dropdown trigger={['click']} menu={{
             items: [
-              { key: 'history', icon: <HistoryOutlined />, label: t('host.deployHistory'), onClick: () => { setHistoryDrawerVisible(true); void loadProvisionHistory(); } },
               { key: 'export', icon: <DownloadOutlined />, label: t('host.exportCSV'), disabled: !dataSource.length, onClick: () => exportCSV(dataSource, agentTags, t) },
             ],
           }}>
@@ -903,45 +922,6 @@ const Host: React.FC = () => {
         { key: 'offline', label: t('host.summaryOffline'), value: hostSummary.offline, tone: 'error', hint: t('host.summaryOfflineHint') },
         { key: 'attention', label: t('host.summaryAttention'), value: hostSummary.attention, tone: 'warning', hint: t('host.summaryAttentionHint') },
       ]} />
-      <Card size="small" className="host-filter-card" styles={{ body: { padding: 12 } }}>
-        <div className="host-page-toolbar">
-          <div className="host-page-toolbar-main">
-            <Input allowClear prefix={<SearchOutlined />} value={hostSearch} onChange={event => setHostSearch(event.target.value)} placeholder={t('host.searchRecords')} style={{ width: 260 }} />
-            <Select
-              value={hostFilter}
-              onChange={setHostFilter}
-              style={{ minWidth: 140, width: 'auto', maxWidth: '100%' }} popupMatchSelectWidth={false}
-              prefix={<FilterOutlined />}
-              options={[
-                { value: 'all', label: t('host.filterAll') },
-                { value: 'online', label: t('host.filterOnline') },
-                { value: 'offline', label: t('host.filterOffline') },
-                { value: 'attention', label: t('host.filterAttention') },
-              ]}
-            />
-            <Select<number>
-              allowClear
-              value={clusterFilter.clusterId}
-              onChange={(value) => {
-                clusterFilter.setClusterId(value);
-                actionRef.current?.reload();
-              }}
-              loading={clusterFilter.loading}
-              style={{ width: 190 }}
-              placeholder={t('host.filterCluster')}
-              aria-label={t('host.filterCluster')}
-              options={clusterFilter.clusters.map(cluster => ({
-                value: cluster.id,
-                label: cluster.name,
-              }))}
-            />
-            <Segmented value={cardView ? 'cards' : 'table'} onChange={value => setCardView(value === 'cards')} options={[{ value: 'table', label: t('cluster.tableView') }, { value: 'cards', label: t('cluster.cardView') }]} />
-          </div>
-          <div className="host-page-toolbar-side">
-            <Button icon={<ReloadOutlined />} onClick={() => { actionRef.current?.reload(); if (dataset === 'provision') void loadProvisionHistory(); }}>{t('host.refreshHosts')}</Button>
-          </div>
-        </div>
-      </Card>
       <Card
         size="small"
         className="host-trend-card"
@@ -981,8 +961,35 @@ const Host: React.FC = () => {
         </Row>
         )}
       </Card>
-      <Tabs activeKey={dataset} onChange={key => { setDataset(key); if (key === 'provision') void loadProvisionHistory(); }} items={[{ key: 'agents', label: t('host.registeredAgents') }, { key: 'provision', label: t('host.connectionRecords') }]} />
-      {dataset === 'agents' && agentState === 'error' && <Alert type="error" title={t('host.agentsLoadFailed')} action={<Button onClick={() => { void fetchHostData({ current: 1, pageSize: 20 }); }}>{t('common.refresh')}</Button>} />}
+      <div className="host-page-toolbar host-filter-card">
+        <div className="host-page-toolbar-main">
+          <Input allowClear prefix={<SearchOutlined />} value={hostSearch}
+            onChange={event => setHostSearch(event.target.value)} aria-label={t('host.searchRecords')}
+            placeholder={t('host.searchRecords')} style={{ width: 330 }} />
+          <Select value={hostFilter} onChange={setHostFilter} aria-label={t('host.status')}
+            style={{ minWidth: 130 }} popupMatchSelectWidth={false} prefix={<FilterOutlined />}
+            options={[
+              { value: 'all', label: t('host.filterAll') },
+              { value: 'online', label: t('host.filterOnline') },
+              { value: 'offline', label: t('host.filterOffline') },
+              { value: 'setup', label: t('host.filterSetup') },
+              { value: 'attention', label: t('host.filterAttention') },
+              { value: 'archived', label: t('host.archived') },
+            ]} />
+          <Select<number> allowClear value={clusterFilter.clusterId} onChange={clusterFilter.setClusterId}
+            disabled={hostFilter === 'archived' || hostFilter === 'setup'} loading={clusterFilter.loading}
+            style={{ width: 150 }} placeholder={t('host.filterCluster')} aria-label={t('host.filterCluster')}
+            options={clusterFilter.clusters.map(cluster => ({ value: cluster.id, label: cluster.name }))} />
+          <Segmented value={cardView ? 'cards' : 'table'} onChange={value => setCardView(value === 'cards')}
+            options={[{ value: 'table', label: t('cluster.tableView') }, { value: 'cards', label: t('cluster.cardView') }]} />
+        </div>
+        <div className="host-page-toolbar-side">
+          {selectedCredentials.length > 0 && <Button onClick={() => void handleBatchDeploy()}>{t('host.batchDeploy')} ({selectedCredentials.length})</Button>}
+          <Button icon={<ReloadOutlined />} loading={inventoryRefreshing} disabled={inventoryRefreshing} onClick={() => void refreshFromButton()}>{t('host.refreshHosts')}</Button>
+        </div>
+      </div>
+      {agentState === 'error' && <Alert type="error" title={t('host.agentsLoadFailed')} action={<Button onClick={() => void loadAgents()}>{t('common.refresh')}</Button>} />}
+      {historyState === 'error' && <Alert type="warning" title={t('host.loadHistoryFailed')} action={<Button onClick={() => void loadProvisionHistory()}>{t('common.refresh')}</Button>} />}
       {writeUncertain && <Alert type="warning" title={t('host.writeUncertain')} action={<Button onClick={() => void loadProvisionHistory()}>{t('common.refresh')}</Button>} />}
       {pollUnknown && <Alert type="warning" message={t('host.pollUnknown')} action={<Button onClick={() => { setPollUnknown(false); void loadProvisionHistory(); }}>{t('common.refresh')}</Button>} />}
       {!serverUrlConfigured && !manualInstallVisible && (
@@ -1000,20 +1007,20 @@ const Host: React.FC = () => {
           style={{ marginBottom: 16 }}
         />
       )}
-      <div style={{ display: dataset === 'agents' && !cardView ? undefined : 'none' }}><ProTable<HostCredentialVO>
+      {!cardView && <ProTable<HostCredentialVO>
       columns={columns}
-      actionRef={actionRef}
-      request={fetchHostData}
+      dataSource={records}
+      loading={loadingInventory}
       rowKey={getRowKey}
       search={false}
       scroll={{ x: 1100 }}
-      rowSelection={{
-        selectedRowKeys,
-        onChange: (keys) => setSelectedRowKeys(keys),
-      }}
+      rowSelection={records.some(selectable) ? {
+        selectedRowKeys: selectedCredentials.map(id => `c-${id}`),
+        onChange: keys => setSelectedCredentials(keys.map(key => Number(String(key).slice(2)))),
+        getCheckboxProps: record => ({ disabled: !selectable(record) }),
+      } : undefined}
       headerTitle={false}
       toolBarRender={() => []}
-      postData={(records: HostCredentialVO[]) => records.filter(matchesHost)}
       options={{
         density: true,
         setting: {
@@ -1027,51 +1034,50 @@ const Host: React.FC = () => {
         persistenceType: 'localStorage',
       }}
       pagination={{
-        pageSize: 20,
+        current: currentPage,
+        pageSize,
+        onChange: selectPage,
         showSizeChanger: true,
         pageSizeOptions: ['10', '20', '50', '100'],
         showTotal: (total, range) => `${range[0]}-${range[1]} / ${total} ${t('host.units')}`,
       }}
       cardBordered
-      /></div>
-      {(dataset === 'provision' || cardView) && <>
-        {dataset === 'provision' && <Space wrap style={{ marginBottom: 16 }}><Button disabled={!selectedCredentials.length} onClick={() => void handleBatchDeploy()}>{t('host.batchDeploy')}</Button></Space>}
-        {dataset === 'provision' && historyState === 'error' ? <Alert type="error" message={t('host.loadHistoryFailed')} /> : (() => {
-          const records = (dataset === 'provision' ? provisionRecords : dataSource).filter(matchesHost);
-          const actions = (record: HostCredentialVO) => record.agentId ? (() => {
-            const lifecycleHost = lifecycleHostFromRecord(record);
-            return <Space wrap>
-              <Button onClick={() => navigate(`/host/${record.agentId}`)}>{t('common.detail')}</Button>
-              <Button disabled={record.agentStatus !== 1} onClick={() => navigate(`/terminal/${record.agentId}`)}>{t('host.terminal')}</Button>
-              {record.agentStatus === 0 && record.authMode === 'bound' && Boolean(record.registeredAt || record.lastHeartbeat || record.agentVersion) && <Button icon={<KeyOutlined />} onClick={() => openRecovery(record)}>{t('host.updateAgent')}</Button>}
-              {lifecycleHost && <HostLifecycleMenu host={lifecycleHost} onChanged={() => actionRef.current?.reload()} />}
-            </Space>;
-          })() : <ConnectionActions record={record} onDeploy={handleRetry} onArchive={handleDelete} onUpdated={handleUpdatedRecord} />;
-          const status = (record: HostCredentialVO) => record.agentId ? t((hostStatusMap[record.agentStatus ?? 0] || hostStatusMap[0]).text) : record.provisionStatus === 'UNINSTALLED' ? t('status.provision.uninstalled') : record.archived ? t('host.archived') : t(CURRENT_PROVISION_STATES.has(record.provisionStatus) ? provisionStatusMap[record.provisionStatus].text : 'host.legacyUnverified');
-           return cardView ? <Row gutter={[16, 16]}>{!records.length && <Col span={24}><Empty description={t(dataset === 'agents' && agentState === 'loading' ? 'common.loading' : 'host.noMatchingRecords')} /></Col>}{records.map(record => <Col xs={24} md={12} xl={8} key={getRowKey(record)}><Card className="host-card" styles={{ body: { padding: 20 } }}>
-             <div className="host-card-head"><span className="host-card-icon"><DesktopOutlined /></span><div className="host-card-title"><strong>{record.hostname || record.hostName || record.ip || '—'}</strong>{(record.hostname || record.hostName) && <span>{record.ip || '—'}</span>}</div><Space size={4} wrap><Tag color={record.agentStatus === 1 ? 'success' : record.agentId ? 'error' : 'default'}>{status(record)}</Tag>{record.agentId && <Tag color={record.authMode === 'bound' ? 'green' : 'default'}>{record.authMode === 'bound' ? 'bound' : 'legacy'}</Tag>}</Space></div>
-             {record.agentId && record.agentStatus === 0 && record.authMode === 'bound' && Boolean(record.registeredAt || record.lastHeartbeat || record.agentVersion) && (
-               <Alert type="warning" showIcon style={{ marginBottom: 12 }}
-                 message={t('host.keyExpiredReinstall')} description={t('host.keyExpiredTooltip')} />
-             )}
-             {record.agentId ? <>
+      />}
+      {cardView && <>
+        <Row gutter={[16, 16]}>{!records.length && <Col span={24}><Empty description={emptyDescription} /></Col>}
+          {records.slice((currentPage - 1) * pageSize, currentPage * pageSize).map(record => {
+            const registered = isRegisteredHost(record);
+            const summary = record.attemptSummary !== record.provisionStatus
+              ? provisionSummaryLabel(t, record.attemptSummary) : '';
+             const status = record.archived ? { text: 'host.archived', color: 'default' }
+               : registered ? (hostStatusMap[record.agentStatus ?? 0] || hostStatusMap[0])
+               : provisionStatusMap[record.provisionStatus] ?? { text: 'host.legacyUnverified', color: 'default' };
+            return <Col xs={24} md={12} xl={8} key={getRowKey(record)}><Card className="host-card" styles={{ body: { padding: 20 } }}>
+             <div className="host-card-head"><span className="host-card-icon"><DesktopOutlined /></span><div className="host-card-title"><strong>{record.hostName || record.hostname || record.ip || '—'}</strong>{(record.hostname || record.hostName) && <span>{record.ip || '—'}</span>}</div><Space size={4} wrap>
+               {!registered && !record.archived && <Tag>{t('host.filterSetup')}</Tag>}
+               <Tag color={status.color}>{t(status.text)}</Tag>
+               {record.lifecycleState === 'DELETING' && <Tag color="warning">{t('host.deleting')}</Tag>}
+               {uninstallNeedsAttention(record) && <Tag color="warning">{t('hostLifecycle.delete.uninstallFailedTitle')}</Tag>}
+               {registered && record.lifecyclePending && <Tag color="processing">{t('host.lifecycleInProgress')}</Tag>}
+               {registered && <Tag color={record.authMode === 'bound' ? 'green' : 'default'}>{record.authMode === 'bound' ? 'bound' : 'legacy'}</Tag>}
+             </Space></div>
+             {registered && record.agentId ? <>
                <Text type="secondary">{[record.os, record.arch, record.memTotal ? formatBytes(record.memTotal) : null].filter(Boolean).join(' · ') || '—'}</Text>
                <div className="host-card-metrics">{[['cpuUsage', 'CPU', record.cpuUsage, 'primary'], ['memUsage', t('host.memory'), record.memUsage, 'success'], ['diskUsage', t('host.disk'), record.diskUsage, 'warning']].map(([key, label, value, tone]) => <div className="host-card-metric" key={String(key)}><span title={String(label)}>{label}</span>{typeof value === 'number' ? <Progress percent={Number(value.toFixed(1))} size="small" strokeColor={getResourceColor(value)} style={{ margin: 0 }} /> : <Text type="secondary">—</Text>}<Sparkline values={(metricsByHost[record.agentId!] || []).map(point => point[key as 'cpuUsage' | 'memUsage' | 'diskUsage'])} width={54} height={18} tone={tone as 'primary' | 'success' | 'warning'} ariaLabel={`${label} ${t('hostDetail.resourceHistory')}`} /></div>)}</div>
                <Space size={[0, 4]} wrap>{(agentTags[record.agentId] || []).map(tag => <Tag key={tag.id} color={tag.color || 'blue'}>{tag.name}</Tag>)}</Space>
-               <div className="host-card-meta">{t('host.lastHeartbeat')}: {record.lastHeartbeat ? dayjs(record.lastHeartbeat).format('MM-DD HH:mm:ss') : '—'}</div>
-             </> : <><div style={{ marginBottom: 12 }}><Checkbox disabled={!canDeployProvision(record)} checked={selectedCredentials.includes(record.id!)} onChange={event => setSelectedCredentials(previous => event.target.checked ? [...previous, record.id!] : previous.filter(id => id !== record.id))}>{t('host.batchDeploy')}</Checkbox></div><p style={{ overflowWrap: 'anywhere' }}>{t('host.attempt')}: {record.latestAttemptId || '—'}</p><p>{provisionSummaryLabel(t, record.attemptSummary)}</p></>}
-             <div className="host-card-footer">{actions(record)}</div>
-           </Card></Col>)}</Row>
-             : <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}><Table className="ops-table" rowKey="id" rowSelection={{ selectedRowKeys: selectedCredentials, onChange: setSelectedCredentials, getCheckboxProps: record => ({ disabled: !canDeployProvision(record) }) }} dataSource={records} loading={historyState === 'loading'} scroll={{ x: 960 }} columns={[
-               { title: t('host.hostname'), width: 190, ellipsis: true, render: (_, record) => record.hostName || '—' },
-               { title: t('host.ipAddress'), dataIndex: 'ip', width: 145, ellipsis: true },
-               { title: t('host.status'), width: 150, render: (_, record) => status(record) },
-               { title: t('host.attempt'), width: 150, ellipsis: true, render: (_, record) => record.latestAttemptId || '—' },
-               { title: t('host.attemptSummary'), ellipsis: true, render: (_, record) => provisionSummaryLabel(t, record.attemptSummary) },
-               { title: t('common.actions'), width: 360, render: (_, record) => actions(record) },
-             ]} /></Card>;
-        })()}
+                <div className="host-card-meta">{t('host.lastHeartbeat')}: {(record.lastHeartbeatEpochMs ?? record.lastHeartbeat) != null ? dayjs(record.lastHeartbeatEpochMs ?? record.lastHeartbeat).format('MM-DD HH:mm:ss') : '—'}</div>
+               {isActiveProvision(record) && <div className="host-card-meta">{provisionSummaryLabel(t, record.attemptSummary || record.provisionStatus)}</div>}
+             </> : <>{selectable(record) && <div style={{ marginBottom: 12 }}><Checkbox checked={selectedCredentials.includes(record.id!)} onChange={event => setSelectedCredentials(previous => event.target.checked ? [...previous, record.id!] : previous.filter(id => id !== record.id))}>{t('host.batchDeploy')}</Checkbox></div>}{summary && <Text type="secondary">{summary}</Text>}
+               {record.hostKeySha256 && <div className="host-card-meta" style={{ marginTop: 8, overflowWrap: 'anywhere' }}><Text type="secondary">{t('host.hostKeyFingerprint')}: </Text><HelpTip title={t('host.hostKeyFingerprintHelp')} ariaLabel={t('host.hostKeyFingerprintHelp')} />{' '}<Text code copyable={{ text: record.hostKeySha256 }}>{record.hostKeySha256}</Text></div>}
+             </>}
+             <div className="host-card-footer">{renderActions(record)}</div>
+           </Card></Col>;
+          })}
+        </Row>
+        {records.length > 10 && <Pagination className="host-inventory-pagination" current={currentPage} pageSize={pageSize}
+          total={records.length} showSizeChanger pageSizeOptions={[10, 20, 50, 100]} onChange={selectPage} />}
       </>}
+      {historyCredential != null && <ProvisionHistory credentialId={historyCredential} initialAttemptId={attemptParam} onClose={closeHistory} />}
 
       {/* Add Server Modal */}
       <Modal
@@ -1215,152 +1221,8 @@ const Host: React.FC = () => {
       <ManualInstallModal
         open={manualInstallVisible}
         onClose={() => setManualInstallVisible(false)}
-        onRefreshHosts={() => actionRef.current?.reload()}
+        onRefreshHosts={refreshInventory}
       />
-
-      {/* Deploy History Drawer */}
-      <Drawer
-        title={t('host.deployHistory')}
-        open={historyDrawerVisible}
-        onClose={() => setHistoryDrawerVisible(false)}
-        width="min(640px, 100vw)"
-        extra={
-          <Button
-            icon={<ReloadOutlined />}
-            onClick={loadProvisionHistory}
-            size="small"
-          >
-            {t('common.refresh')}
-          </Button>
-        }
-      >
-        <Alert type="warning" showIcon style={{ marginBottom: 16 }} message={t('host.credentialOwnershipUnknown')} />
-        {historyState === 'loading' ? (
-          <Spin tip={t('host.loadingHistory')}><div style={{ minHeight: 80 }} /></Spin>
-        ) : historyState === 'error' ? (
-          <Alert type="error" showIcon message={t('host.loadHistoryFailed')} action={<Button size="small" onClick={loadProvisionHistory}>{t('common.retry')}</Button>} />
-        ) : historyState === 'success' && provisionRecords.length === 0 ? (
-          <Empty description={t('host.noDeployRecords')} />
-        ) : historyState === 'success' ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            {provisionRecords.map((record) => {
-                const statusInfo = CURRENT_PROVISION_STATES.has(record.provisionStatus) ? provisionStatusMap[record.provisionStatus] : { color: 'default', text: 'host.legacyUnverified', icon: undefined };
-              return (
-                <div
-                  key={record.id}
-                  style={{
-                    border: `1px solid ${token.colorBorderSecondary}`,
-                    borderRadius: token.borderRadiusLG,
-                    padding: 16,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                    <Space>
-                      <Text strong>{record.ip}</Text>
-                      <Text type="secondary">:{record.sshPort}</Text>
-                      <Text type="secondary">({record.sshUsername})</Text>
-                    </Space>
-                    <Badge
-                      status={statusInfo.color as 'default' | 'processing' | 'success' | 'error'}
-                      text={
-                        <Space size={4}>
-                          {statusInfo.icon}
-                          <span>{t(statusInfo.text)}</span>
-                        </Space>
-                      }
-                    />
-                  </div>
-
-                  <p>{t('host.attempt')}: {record.latestAttemptId || '—'} · {provisionSummaryLabel(t, record.attemptSummary)}</p>
-
-                  {record.hostKeySha256 && (
-                    <div style={{ margin: '8px 0', overflowWrap: 'anywhere' }}>
-                      <Text type="secondary">{t('host.hostKeyFingerprint')}: </Text>
-                      <Text code copyable={{ text: record.hostKeySha256 }}>{record.hostKeySha256}</Text>
-                    </div>
-                  )}
-
-                  {record.attemptSummary === 'SSH_HOST_KEY_CHANGED' && (
-                    <Alert
-                      type="warning"
-                      showIcon
-                      style={{ margin: '8px 0' }}
-                      message={t('host.provisionCodes.hostKeyChanged')}
-                      description={t('host.hostKeyChangedHint')}
-                    />
-                  )}
-
-                  {record.provisionLog && (
-                    <pre
-                      style={{
-                        background: token.colorBgLayout,
-                        padding: 12,
-                        borderRadius: token.borderRadius,
-                        fontSize: 12,
-                        lineHeight: 1.6,
-                        maxHeight: 200,
-                        overflow: 'auto',
-                        whiteSpace: 'pre-wrap',
-                        wordBreak: 'break-all',
-                        margin: '8px 0',
-                      }}
-                    >
-                      {record.provisionLog}
-                    </pre>
-                  )}
-
-                  {record.errorMessage && (
-                    <Text type="danger" style={{ fontSize: 12, display: 'block', margin: '8px 0' }}>
-                      {record.errorMessage}
-                    </Text>
-                  )}
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      {record.createdAt}
-                    </Text>
-                    <Space size={8}>
-                      {canDeployProvision(record) && record.id && (
-                        <Button
-                          type="link"
-                          size="small"
-                          icon={<ReloadOutlined />}
-                          onClick={() => handleRetry(record.id!)}
-                        >
-                          {t('common.retry')}
-                        </Button>
-                      )}
-                      {record.id && record.hostKeySha256 && !record.archived && !ACTIVE_PROVISION_STATES.has(record.provisionStatus) && (
-                        <Popconfirm
-                          title={t('host.hostKeyResetConfirm')}
-                          onConfirm={() => void handleResetHostKey(record.id!)}
-                          okText={t('common.confirm')}
-                          cancelText={t('common.cancel')}
-                        >
-                          <Button type="link" size="small" icon={<KeyOutlined />}>{t('host.hostKeyReset')}</Button>
-                        </Popconfirm>
-                      )}
-                      {!record.archived && !ACTIVE_PROVISION_STATES.has(record.provisionStatus) && record.id && (
-                        <Popconfirm
-                          title={t('host.confirmDeleteRecord')}
-                          description={t('host.deleteDoesNotUninstall')}
-                          onConfirm={() => handleDelete(record.id!)}
-                          okText={t('common.confirm')}
-                          cancelText={t('common.cancel')}
-                        >
-                          <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-                            {t('common.delete')}
-                          </Button>
-                        </Popconfirm>
-                      )}
-                    </Space>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
-      </Drawer>
 
       <Modal
         title={t('host.updateAgentTitle')}
@@ -1371,26 +1233,15 @@ const Host: React.FC = () => {
         ] : [
           <Button key="cancel" onClick={closeRecovery} disabled={recoveryLoading}>{t('common.cancel')}</Button>,
           <Button key="recover" type="primary" loading={recoveryLoading}
-            onClick={() => void handleRecoverIdentity()}>{t('host.generateReinstallToken')}</Button>,
+            onClick={() => void handleRecoverIdentity()}>{t('hostLifecycle.reinstall.prepare')}</Button>,
         ]}
         destroyOnClose
       >
         {!recoveryResult ? <>
-          <Alert type="warning" showIcon message={t('host.keyExpiredReinstall')}
-            description={t('host.updateAgentWarning')} style={{ marginBottom: 16 }} />
-          <p>{t('host.updateAgentDescription')}</p>
+          <Alert type="warning" showIcon message={t('host.updateAgentWarning')} style={{ marginBottom: 16 }} />
           <Text type="secondary">{t('host.recoveryTarget')}: {recoveryTarget?.hostname || recoveryTarget?.ip || recoveryTarget?.agentId}</Text>
           {recoveryError && <Alert type="error" showIcon message={recoveryError} style={{ marginTop: 12 }} />}
-        </> : <>
-          <Alert type="success" showIcon message={t('host.reinstallTokenGenerated')}
-            description={t('host.reinstallTokenWarning')} style={{ marginBottom: 16 }} />
-          <Text strong>{t('host.reinstallGeneration')}: {recoveryResult.generation}</Text>
-          <div style={{ marginTop: 4 }}><Text type="secondary">{t('host.reinstallExpiresAt')}: {dayjs(recoveryResult.expiresAt).format('YYYY-MM-DD HH:mm:ss')}</Text></div>
-          <Input.TextArea readOnly value={recoveryResult.enrollmentToken} autoSize={{ minRows: 2, maxRows: 4 }}
-            style={{ marginTop: 12, fontFamily: 'monospace' }} />
-          <Button icon={<CopyOutlined />} onClick={() => void copyRecoveryToken()} style={{ marginTop: 8 }}>{t('host.copyToken')}</Button>
-          <p style={{ marginTop: 12 }}>{t('host.reinstallInstructions')}</p>
-        </>}
+        </> : <CommandResult session={recoveryResult} />}
       </Modal>
     </PageShell>
   );

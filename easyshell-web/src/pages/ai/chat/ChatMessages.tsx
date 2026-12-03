@@ -29,6 +29,7 @@ const PLATFORM_ACTION_KEYS: Record<string, string> = {
   DELETE_CLUSTER: 'delete',
   ADD_HOST: 'addHost',
   REMOVE_HOST: 'removeHost',
+  TAKEOVER_HOST: 'takeoverHost',
   ADD_HOST_TAG: 'addTag',
   REMOVE_HOST_TAG: 'removeTag',
   CREATE_SCRIPT: 'createScript',
@@ -280,17 +281,23 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
     const liveToolCallIds = new Set(streamingToolCalls
       .map(call => call.toolCallId)
       .filter((callId): callId is string => !!callId));
+    const liveAnchorsByTaskId = new Map((liveApprovals ?? [])
+      .filter(approval => !approval.sessionId || approval.sessionId === currentSessionId)
+      .map(approval => [approval.taskId, approval]));
     for (const entry of timelineEntries) {
       if (entry.kind === 'approval') {
         const { approval } = entry;
         const belongsToCurrentSession = !approval.sessionId || approval.sessionId === currentSessionId;
         let liveAnchoredMatch = false;
-        if (belongsToCurrentSession && approval.toolCallId && (
-          (!!streamingRunId && approval.runId === streamingRunId)
-          || liveToolCallIds.has(approval.toolCallId)
+        const liveAnchor = liveAnchorsByTaskId.get(approval.taskId);
+        const toolCallId = approval.toolCallId ?? liveAnchor?.toolCallId;
+        const runId = approval.runId ?? liveAnchor?.runId;
+        if (belongsToCurrentSession && toolCallId && (
+          (!!streamingRunId && runId === streamingRunId)
+          || liveToolCallIds.has(toolCallId)
         )) {
           if (!liveAnchored) liveAnchored = new Map();
-          liveAnchored.set(approval.toolCallId, approval);
+          liveAnchored.set(toolCallId, approval);
           liveAnchoredMatch = true;
         }
         let historicalAnchor: { messageId: number; toolCallId: string } | undefined;
@@ -325,7 +332,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
       liveApprovalsByCallId: liveAnchored,
       historicalApprovalsByMessage: historicalAnchored,
     };
-  }, [currentSessionId, storedAnchorByApprovalTaskId, storedToolCallIdsByMessage, streamingRunId, streamingToolCalls, timelineEntries]);
+  }, [currentSessionId, liveApprovals, storedAnchorByApprovalTaskId, storedToolCallIdsByMessage, streamingRunId, streamingToolCalls, timelineEntries]);
   const streamingResults = useMemo(() => new Map<string, unknown>(
     uniqueWorkflowDraftResults(streamingToolCalls.map(tc => tc.workflowDraftResult))
       .filter(result => !shownCallIds.has(result.callId))
@@ -375,6 +382,42 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
     });
   }, [canMatchQuestion, currentSessionId, liveApprovals, streamingRunId, timelineEntries]);
   const waitingForInput = !!(onPlatformOperation && pendingPlatformOperations.length > 0) || hasCurrentRunWait;
+
+  const renderPlatformOperation = (id: string) => {
+    const operation = pendingPlatformOperations.find(item => item.operationId === id);
+    if (!operation) return null;
+    return <div key={id} className="workspace-timeline-card" aria-label={t('workspace.platformOperation.pendingAria')}>
+      <Alert type="warning" showIcon title={t('workspace.platformOperation.title')} description={<>
+        <div>{t(`workspace.platformOperation.action.${PLATFORM_ACTION_KEYS[operation.action] || 'update'}`)}: {operation.target}</div>
+        {operation.action === 'ADD_HOST' && <div>
+          {t(`workspace.platformOperation.auth.${operation.authMethod === 'key' ? 'key' : 'password'}`)}
+          {operation.attachmentName ? ` · ${operation.attachmentName}` : ''}
+        </div>}
+        {operation.detail === 'managed-uninstall' && <div>{t('workspace.platformOperation.managedUninstall')}</div>}
+        {operation.detail === 'platform-record-only' && <div>{t('workspace.platformOperation.recordOnly')}</div>}
+        {operation.action === 'TAKEOVER_HOST' && <div>{t('workspace.platformOperation.replaceExisting')}</div>}
+        {operation.tagName && <div>{operation.tagName}</div>}
+        {operation.action === 'CREATE_SCRIPT' && operation.description && <div>{operation.description}</div>}
+        {(operation.agentIds?.length || operation.hostname || operation.agentId) ? <div>
+          {operation.agentIds?.join(', ') || operation.hostname || operation.agentId}
+        </div> : null}
+        <div>{t(operation.action === 'DELETE_CLUSTER' ? 'workspace.platformOperation.riskDelete'
+          : operation.action === 'REMOVE_HOST' ? (operation.detail === 'managed-uninstall'
+            ? 'workspace.platformOperation.riskManagedUninstall' : 'workspace.platformOperation.riskRemoveHost')
+          : operation.action === 'ADD_HOST' ? 'workspace.platformOperation.riskAddHost'
+          : operation.action === 'TAKEOVER_HOST' ? 'workspace.platformOperation.riskTakeoverHost'
+          : 'workspace.platformOperation.risk')}</div>
+        <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+          <Button type="primary" onClick={() => onPlatformOperation?.(id, 'confirm')} loading={approvalLoading}>
+            {t('workspace.platformOperation.confirm')}
+          </Button>
+          <Button danger onClick={() => onPlatformOperation?.(id, 'reject')} loading={approvalLoading}>
+            {t('workspace.platformOperation.cancel')}
+          </Button>
+        </div>
+      </>} />
+    </div>;
+  };
 
   return (
     <div className="workspace-messages-shell" style={{ color: token.colorText }}>
@@ -468,39 +511,6 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                 {showHistoricalChildren && childSessions}
               </React.Fragment>;
             })}
-            {!!pendingPlatformOperations.length && <div className="workspace-approval-dock" aria-label={t('workspace.platformOperation.pendingAria')}>
-              {pendingPlatformOperations.map(operation => <Alert key={operation.operationId} type="warning" showIcon
-                message={t('workspace.platformOperation.title')} description={<div>
-                  <div>{t(`workspace.platformOperation.action.${PLATFORM_ACTION_KEYS[operation.action] || 'update'}`)}: {operation.target}</div>
-                  {operation.action === 'ADD_HOST' ? <div>
-                    {t(`workspace.platformOperation.auth.${operation.authMethod === 'key' ? 'key' : 'password'}`)}
-                    {operation.attachmentName ? ` · ${operation.attachmentName}` : ''}
-                  </div> : operation.detail === 'platform-record-only' ? <div>
-                    {t('workspace.platformOperation.recordOnly')}
-                  </div> : (operation.action === 'ADD_HOST_TAG' || operation.action === 'REMOVE_HOST_TAG')
-                    ? <div>{operation.tagName}</div>
-                    : operation.action === 'CREATE_SCRIPT' && operation.description
-                      ? <div>{operation.description}</div>
-                      : (operation.agentIds?.length || operation.hostname || operation.agentId) ? <div>
-                        {operation.agentIds?.join(', ') || operation.hostname || operation.agentId}
-                      </div> : null}
-                  <div>{operation.action === 'DELETE_CLUSTER'
-                    ? t('workspace.platformOperation.riskDelete')
-                    : operation.action === 'REMOVE_HOST'
-                      ? t('workspace.platformOperation.riskRemoveHost')
-                      : operation.action === 'ADD_HOST'
-                        ? t('workspace.platformOperation.riskAddHost')
-                        : t('workspace.platformOperation.risk')}</div>
-                  <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                    <Button type="primary" onClick={() => onPlatformOperation?.(operation.operationId, 'confirm')} loading={approvalLoading}>
-                      {t('workspace.platformOperation.confirm')}
-                    </Button>
-                    <Button danger onClick={() => onPlatformOperation?.(operation.operationId, 'reject')} loading={approvalLoading}>
-                      {t('workspace.platformOperation.cancel')}
-                    </Button>
-                  </div>
-                </div>} />)}
-            </div>}
           </>}
           <LiveReply active={liveActive} reply={liveReply} waitingForInput={waitingForInput}
             childSessions={liveOwnsChildren ? childSessions : undefined} currentSessionId={currentSessionId}
@@ -508,11 +518,14 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
             streamingAgent={streamingAgent} streamingStepDescription={streamingStepDescription}
             streamingToolCalls={streamingToolCalls} streamingResults={streamingResults}
             approvalsByCallId={liveApprovalsByCallId}
+            renderPlatformOperation={renderPlatformOperation}
+            platformOperationIds={pendingPlatformOperations.map(operation => operation.operationId)}
             planConfirmationStatus={planConfirmationStatus} reviewResult={reviewResult}
             parallelProgress={parallelProgress} planConfirmLoading={planConfirmLoading}
             onConfirmPlan={onConfirmPlan} onRejectPlan={onRejectPlan} checkpointSteps={checkpointSteps}
             onApproveCheckpoint={onApproveCheckpoint} onRejectCheckpoint={onRejectCheckpoint}
             checkpointLoading={checkpointLoading} />
+          {!liveActive && pendingPlatformOperations.map(operation => renderPlatformOperation(operation.operationId))}
           {afterLivePending.map(pendingMsg => (
             <MessageRow
               key={`pending-after-${pendingMsg.id}`}

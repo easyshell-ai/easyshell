@@ -16,6 +16,14 @@ public class HostAgentArtifacts {
         @Override public byte[] bytes(){return bytes.clone();}
     }
     public Binary load(HostProvisionSettings.Snapshot settings,String arch) throws Exception {
+        try {
+            return loadVerified(settings, arch);
+        } catch (NoSuchFileException missing) {
+            throw new ProvisionFailure("AGENT_ARTIFACT_MISSING");
+        }
+    }
+
+    private Binary loadVerified(HostProvisionSettings.Snapshot settings, String arch) throws Exception {
         Path root=ProvisionTrustedPaths.canonicalInput(Path.of(settings.artifacts));
         ProvisionTrustedPaths.validate(root,false);
         byte[] manifest=read(root.resolve("manifest.json"),65536);

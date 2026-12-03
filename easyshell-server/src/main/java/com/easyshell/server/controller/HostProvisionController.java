@@ -29,17 +29,7 @@ public class HostProvisionController {
     @PostMapping
     @PreAuthorize("hasRole('USER')")
     public R<HostCredentialVO> provision(@Valid @RequestBody HostProvisionRequest request) {
-        HostCredentialVO vo = hostProvisionService.provision(request);
-        // Only start async deploy if deployNow is true (default)
-        if (Boolean.TRUE.equals(request.getDeployNow())) {
-            try { hostProvisionService.startProvisionAsync(vo.getId()); }
-            catch(com.easyshell.server.common.exception.BusinessException rejected){
-                vo.setQueueErrorCode("DEPLOY_NOT_ACCEPTED_"+rejected.getCode());
-                return R.ok(vo);
-            }
-            vo=hostProvisionService.getById(vo.getId());
-        }
-        return R.ok(vo);
+        return R.ok(hostProvisionService.saveAndMaybeDeploy(request));
     }
 
     @GetMapping("/list")
@@ -113,7 +103,7 @@ public class HostProvisionController {
         if (credentialId == null) {
             throw new com.easyshell.server.common.exception.BusinessException(409, "UNINSTALL_NOT_MANAGED");
         }
-        hostUninstallService.uninstallAndDelete(agentId, actor.id(), actor.username(), false);
+        hostUninstallService.requestUninstall(agentId, actor.id(), actor.username(), false);
         return R.ok(hostProvisionService.getById(credentialId));
     }
 

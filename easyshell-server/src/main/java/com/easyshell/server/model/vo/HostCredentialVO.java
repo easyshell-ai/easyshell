@@ -32,6 +32,7 @@ public class HostCredentialVO {
     private String createdAt;
     private String updatedAt;
     private String latestAttemptId;
+    private String latestAttemptOperation;
     private String attemptSummary;
     private Boolean archived;
     private String queueErrorCode;
@@ -77,5 +78,6 @@ public class HostCredentialVO {
     private String authMode;
     private Long generation;
     private Boolean lifecyclePending;
+    private String lifecycleState;
     private com.easyshell.server.model.dto.AgentRuntimeReport runtime;
 }

@@ -145,17 +145,17 @@ test.describe('workspace runtime browser contracts (mock provider)', () => {
     await page.getByRole('textbox', { name: '消息输入' }).fill('private mock intent must not persist');
     await page.getByRole('button', { name: '发送消息' }).click();
     await expect.poll(() => mock.requests.filter(req => req.path.endsWith('/runs/submission')).length).toBe(3);
-    await expect(page.getByText(/UNKNOWN: submission outcome/).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: '核对上次发送' })).toBeVisible();
+    await expect(page.getByRole('textbox', { name: '消息输入' })).toHaveValue('');
     expect(new URL(page.url()).searchParams.has('session')).toBe(false);
     const key = mock.state.submissionKey;
     const stored = await page.evaluate(() => sessionStorage.getItem('easyshell-chat-submission'));
     expect(stored).toContain(key);
     expect(stored).not.toContain('private mock intent');
     expect(stored).not.toContain('stub-token');
-    // A further send queries the original uncertain submission, never a new intent.
+    // Keep new drafts editable without allowing a second submission while outcome is unknown.
     await page.getByRole('textbox', { name: '消息输入' }).fill('do not create another run');
-    await page.getByRole('button', { name: '发送消息' }).click();
-    await expect.poll(() => mock.requests.filter(req => req.path.endsWith('/runs/submission')).length).toBe(6);
+    await expect(page.getByRole('button', { name: '发送消息' })).toBeDisabled();
     mock.state.unknown = false;
     const beforeReload = mock.requests.length;
     await page.reload();

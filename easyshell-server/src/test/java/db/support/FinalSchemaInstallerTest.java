@@ -59,6 +59,43 @@ class FinalSchemaInstallerTest {
         assertTrue(Arrays.stream(production).noneMatch(m->m.getDescription().equals("workspace final schema")));
     }
 
+    @Test void demoHistoryWithNullChecksumsUpgradesWithoutRewritingAppliedMigrations() throws Exception {
+        String database = url();
+        var previous = Flyway.configure().dataSource(database, "sa", "")
+                .locations("classpath:db/finalmigration").target("1.2.48").cleanDisabled(true).load();
+        previous.migrate();
+        var history = new org.springframework.jdbc.core.JdbcTemplate(
+                new org.springframework.jdbc.datasource.DriverManagerDataSource(database, "sa", ""));
+        String oldMigrations = "SELECT * FROM flyway_schema_history WHERE version IN ('1.2.47','1.2.48') ORDER BY version";
+        var previousRows = history.queryForList(oldMigrations);
+        assertEquals(2, previousRows.size());
+        assertTrue(previousRows.stream().allMatch(row -> row.get("checksum") == null));
+        var current = Flyway.configure().dataSource(database, "sa", "")
+                .locations("classpath:db/finalmigration").cleanDisabled(true).load();
+        assertTrue(current.migrate().migrationsExecuted > 0);
+        current.validate();
+        assertEquals(0, current.migrate().migrationsExecuted);
+        assertEquals(previousRows, history.queryForList(oldMigrations));
+        try (var connection = DriverManager.getConnection(database, "sa", "")) {
+            assertEquals("1", scalar(connection, "SELECT COUNT(*) FROM flyway_schema_history "
+                    + "WHERE version='1.2.51' AND checksum IS NOT NULL AND success=TRUE"));
+        }
+    }
+
+    @Test void finalValidationRejectsColumnWithSimilarName() throws Exception {
+        String database = url();
+        var chain = Flyway.configure().dataSource(database, "sa", "").locations("classpath:db/finalmigration");
+        chain.target("1.2.48").load().migrate();
+        try (var connection = DriverManager.getConnection(database, "sa", "")) {
+            sql(connection, "ALTER TABLE host_security_scan RENAME COLUMN ai_summary TO aiXsummary");
+        }
+        var validator = Flyway.configure().dataSource(database, "sa", "")
+                .locations("classpath:db/finalmigration").load();
+        var failure = assertThrows(org.flywaydb.core.api.FlywayException.class, validator::migrate);
+        org.assertj.core.api.Assertions.assertThat(failure)
+                .hasStackTraceContaining("HOST_INVESTIGATION_SCHEMA_MISSING_COLUMN: host_security_scan.ai_summary");
+    }
+
     @Test void finalResourceAndSendEvidenceCannotBeReopenedOrDeleted() throws Exception {
         String url=url();migrate(url,false);
         try(var c=DriverManager.getConnection(url,"sa","")) {

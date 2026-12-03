@@ -1388,6 +1388,7 @@ public class OrchestratorEngine {
             }
             if (workspaceOperations != null) register(callbacks, context, Origin.SCOPED_OPERATIONS, workspaceOperations.callbacks(context));
             register(callbacks, context, Origin.SECURITY_READ, securityReadCallbacks(context));
+            registerPlanningSummary(callbacks, context);
             register(callbacks, context, Origin.SECURITY_WRITE, securityWriteCallbacks(context));
             register(callbacks, context, Origin.SECURITY_WRITE, securityScriptCallbacks(context));
             var scopedKnowledgeTool = knowledgeBaseTool == null ? null : knowledgeBaseTool.forContext(context.userId(), agentKey);
@@ -1420,6 +1421,13 @@ public class OrchestratorEngine {
     private ToolCallback[] securityReadCallbacks(AiToolContext context) {
         return hostSecurityFindingTool == null
                 ? new ToolCallback[0] : hostSecurityFindingTool.readCallbacks(context);
+    }
+
+    private void registerPlanningSummary(List<ToolCallback> callbacks, AiToolContext context) {
+        if (context.executionMode() == ChatExecutionMode.PLAN && hostSecurityFindingTool != null) {
+            register(callbacks, context, Origin.SECURITY_PLAN_SUMMARY,
+                    hostSecurityFindingTool.planningSummaryCallbacks(context));
+        }
     }
 
     private ToolCallback[] securityWriteCallbacks(AiToolContext context) {
@@ -1459,6 +1467,7 @@ public class OrchestratorEngine {
         register(result, context, Origin.CLUSTERS, ToolCallbacks.from(clusterManageTool.forUser(user, ip)));
         register(result, context, Origin.SCHEDULES, ToolCallbacks.from(scheduledTaskTool.forUser(user, ip)));
         register(result, context, Origin.SECURITY_READ, securityReadCallbacks(context));
+        registerPlanningSummary(result, context);
         var planKnowledge = knowledgeBaseTool == null ? null : knowledgeBaseTool.forContext(user, agentKey);
         if (planKnowledge != null) {
             register(result, context, Origin.KNOWLEDGE, ToolCallbacks.from(planKnowledge));

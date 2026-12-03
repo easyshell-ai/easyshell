@@ -221,12 +221,27 @@ func (c *HTTPClient) StartBound(ctx context.Context, enrollmentFile string, meta
 	return nil
 }
 
+// proofMetadata is deliberately optional: manual/legacy Bound Agents have no
+// installation proof and must not send an empty string that fails validation.
+func proofMetadata(metadata *RegisterRequest) map[string]any {
+	meta := map[string]any{"hostname": metadata.Hostname, "ip": metadata.IP, "os": metadata.OS,
+		"arch": metadata.Arch, "kernel": metadata.Kernel, "cpuModel": metadata.CPUModel,
+		"cpuCores": metadata.CPUCores, "memTotal": metadata.MemTotal, "agentVersion": metadata.AgentVersion}
+	if metadata.InstallationProof != "" {
+		meta["installationProof"] = metadata.InstallationProof
+	}
+	if metadata.ReconnectProof != "" {
+		meta["reconnectProof"] = metadata.ReconnectProof
+	}
+	return meta
+}
+
 func (c *HTTPClient) prove(ctx context.Context, challenge string, metadata *RegisterRequest) error {
 	b := c.bound
 	input := fmt.Sprintf("easyshell-agent-proof-v1\n%s\n%d\n%s", b.id.AgentID, b.generation, challenge)
 	body := map[string]any{"agentId": b.id.AgentID, "generation": b.generation, "challenge": challenge, "signature": base64.StdEncoding.EncodeToString(ed25519.Sign(b.id.PrivateKey, []byte(input)))}
 	if metadata != nil {
-		body["metadata"] = map[string]any{"hostname": metadata.Hostname, "ip": metadata.IP, "os": metadata.OS, "arch": metadata.Arch, "kernel": metadata.Kernel, "cpuModel": metadata.CPUModel, "cpuCores": metadata.CPUCores, "memTotal": metadata.MemTotal, "agentVersion": metadata.AgentVersion}
+		body["metadata"] = proofMetadata(metadata)
 	}
 	var result struct {
 		Token string `json:"agentToken"`

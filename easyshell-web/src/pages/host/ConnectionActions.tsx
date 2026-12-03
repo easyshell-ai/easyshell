@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Descriptions, Input, Modal, Popconfirm, Space, message } from 'antd';
+import { Alert, Button, Descriptions, Dropdown, Input, Modal, Space, Tooltip, message } from 'antd';
+import type { MenuProps } from 'antd';
+import { EllipsisOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { HostCredentialVO, HostManagedConfirmation } from '../../types';
 import { isActiveProvision, canDeployProvision } from './provisionState';
 import { executeManagedOperation, prepareManagedOperation, reconcileProvision, takeoverProvision } from '../../api/provision';
 import ProvisionHistory from './ProvisionHistory';
-export default function ConnectionActions({ record, onDeploy, onArchive, onUpdated }: { record: HostCredentialVO; onDeploy: (id: number) => void; onArchive: (id: number) => void; onUpdated?: (record: HostCredentialVO) => void }) {
+
+export default function ConnectionActions({ record, onDeploy, onArchive, onUpdated, onHistory }: { record: HostCredentialVO; onDeploy: (id: number) => void; onArchive: (id: number) => void; onUpdated?: (record: HostCredentialVO) => void; onHistory?: (id: number, attemptId?: string) => void }) {
   const { t } = useTranslation();
   const [history, setHistory] = useState(false);
   const [confirmation, setConfirmation] = useState<HostManagedConfirmation | null>(null);
@@ -42,7 +45,10 @@ export default function ConnectionActions({ record, onDeploy, onArchive, onUpdat
   const available = !record.archived && !isActiveProvision(record) && typeof record.targetRevision === 'number' && record.targetRevision > 0;
   const managedReviewAvailable = available && Boolean(record.managedInstallAvailable);
   const takeoverAvailable = available && ['EXISTING_INSTALLATION', 'BLOCKED_EXISTING_INSTALLATION', 'FAILED', 'INTERRUPTED_UNKNOWN'].includes(record.provisionStatus);
+  const takeoverPrimary = available && ['EXISTING_INSTALLATION', 'BLOCKED_EXISTING_INSTALLATION'].includes(record.provisionStatus);
+  const deployAvailable = canDeployProvision(record);
   const takeoverConfirmed = Boolean(record.ip) && takeoverIp.trim().toLowerCase() === record.ip.toLowerCase();
+  const openTakeover = () => { setTakeoverError(null); setTakeoverIp(''); setTakeoverOpen(true); };
   const submitTakeover = async () => {
     if (!record.id || takeoverBusy || !takeoverConfirmed) return;
     setTakeoverBusy(true); setTakeoverError(null);
@@ -52,36 +58,80 @@ export default function ConnectionActions({ record, onDeploy, onArchive, onUpdat
       onUpdated?.(response.data);
       setTakeoverOpen(false); setTakeoverIp('');
       message.success(t('host.takeoverQueued'));
+      if (response.data.latestAttemptId) onHistory?.(record.id, response.data.latestAttemptId);
     } catch {
       setTakeoverError(t('host.takeoverFailed'));
     } finally {
       setTakeoverBusy(false);
     }
   };
-  if (record.archived) {
-    return <Space size={[6, 6]} wrap>
-      <Button size="small" disabled={!record.id} onClick={() => setHistory(true)}>{t('host.attemptHistory')}</Button>
+  const confirmArchive = () => {
+    if (!record.id) return;
+    Modal.confirm({
+      title: t('host.archiveRecord'),
+      okText: t('common.confirm'),
+      cancelText: t('common.cancel'),
+      onOk: () => onArchive(record.id!),
+    });
+  };
+  const openHistory = () => {
+    if (record.id == null) return;
+    if (onHistory) onHistory(record.id);
+    else setHistory(true);
+  };
+  if (record.archived || record.agentId) {
+    return <Space size={[8, 8]} wrap>
+      <Button disabled={!record.id} onClick={openHistory}>{t('host.attemptHistory')}</Button>
       {history && record.id && <ProvisionHistory credentialId={record.id} onClose={() => setHistory(false)} />}
     </Space>;
   }
-  return <Space size={[6, 6]} wrap>
-    <Button size="small" disabled={!record.id || busy || !available} onClick={() => void action('INSPECT')}>{t('host.inspectTarget')}</Button>
-    <Button size="small" disabled={!record.id || busy || !canDeployProvision(record)} onClick={() => { if (record.id) onDeploy(record.id); }}>{t('host.deploy')}</Button>
-    <Button size="small" disabled={!record.id} onClick={() => setHistory(true)}>{t('host.attemptHistory')}</Button>
-    {managedReviewAvailable && <Button size="small" disabled={busy} onClick={() => void action('REINSTALL')}>{t('host.managedReinstall')}</Button>}
-    {managedReviewAvailable && <Button size="small" disabled={busy} onClick={() => void action('UNINSTALL')}>{t('host.managedUninstall')}</Button>}
-    {takeoverAvailable && <Button danger size="small" disabled={busy} onClick={() => { setTakeoverError(null); setTakeoverIp(''); setTakeoverOpen(true); }}>{t('host.takeoverExisting')}</Button>}
-    <Popconfirm title={t('host.archiveRecord')} onConfirm={() => { if (record.id) onArchive(record.id); }}>
-      <Button size="small" disabled={!record.id || record.archived || isActiveProvision(record) || busy}>{t('host.archiveRecord')}</Button>
-    </Popconfirm>
-    {!available && <span style={{ maxWidth: '100%', fontSize: 12, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{t('host.eligibilityUnavailable')}</span>}
-    {(record.provisionStatus === 'EXISTING_INSTALLATION'
-      || record.provisionStatus === 'BLOCKED_EXISTING_INSTALLATION') && (
-      <span style={{ maxWidth: '100%', fontSize: 12, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-        {t('host.existingInstallationHint')}
-      </span>
-    )}
-    {error && <Alert type="warning" title={error} />}
+
+  const menuItems: MenuProps['items'] = [];
+  if (!deployAvailable && !takeoverPrimary) {
+    menuItems.push({ key: 'inspect', label: t('host.inspectTarget'), disabled: !record.id || busy || !available });
+  }
+  if (deployAvailable && !takeoverPrimary) {
+    menuItems.push({ key: 'deploy', label: t('host.deploy'), disabled: !record.id || busy });
+  }
+  if (managedReviewAvailable) {
+    menuItems.push(
+      { key: 'reinstall', label: t('host.managedReinstall'), disabled: !record.id || busy },
+      { key: 'uninstall', label: t('host.managedUninstall'), disabled: !record.id || busy, danger: true },
+    );
+  }
+  if (takeoverAvailable && !takeoverPrimary) {
+    menuItems.push({ key: 'takeover', label: t('host.takeoverExisting'), disabled: !record.id || busy, danger: true });
+  }
+  if (menuItems.length) menuItems.push({ type: 'divider' });
+  menuItems.push({ key: 'archive', label: t('host.archiveRecord'), disabled: !record.id || busy, danger: true });
+
+  const onMenuClick: MenuProps['onClick'] = ({ key }) => {
+    switch (key) {
+      case 'inspect': void action('INSPECT'); break;
+      case 'deploy': if (record.id) onDeploy(record.id); break;
+      case 'reinstall': void action('REINSTALL'); break;
+      case 'uninstall': void action('UNINSTALL'); break;
+      case 'takeover': openTakeover(); break;
+      case 'history': openHistory(); break;
+      case 'archive': confirmArchive(); break;
+    }
+  };
+
+  const primary = takeoverPrimary
+    ? <Button danger loading={busy} disabled={!record.id || busy} onClick={openTakeover}>{t('host.takeoverExisting')}</Button>
+    : deployAvailable
+      ? <Button type="primary" loading={busy} disabled={!record.id || busy} onClick={() => { if (record.id) onDeploy(record.id); }}>{t('host.deploy')}</Button>
+      : <Tooltip title={!available ? t('host.eligibilityUnavailable') : undefined}>
+        <Button loading={busy} disabled={!record.id || busy || !available} onClick={() => void action('INSPECT')}>{t('host.inspectTarget')}</Button>
+      </Tooltip>;
+
+  return <Space size={[8, 8]} wrap>
+    {primary}
+    <Button disabled={!record.id} onClick={openHistory}>{t('host.attemptHistory')}</Button>
+    <Dropdown menu={{ items: menuItems, onClick: onMenuClick }} trigger={['click']} disabled={!record.id}>
+      <Button icon={<EllipsisOutlined />}>{t('common.actions')}</Button>
+    </Dropdown>
+    {error && <Alert type="warning" showIcon title={error} style={{ width: '100%' }} />}
     {history && record.id && <ProvisionHistory credentialId={record.id} onClose={() => setHistory(false)} />}
     <Modal open={!!confirmation} title={t('host.managedReview')} onCancel={() => { if (!busy) setConfirmation(null); }} onOk={() => void action('EXECUTE')} confirmLoading={busy}
       width="min(560px, calc(100vw - 24px))"
@@ -92,7 +142,10 @@ export default function ConnectionActions({ record, onDeploy, onArchive, onUpdat
       onOk={() => void submitTakeover()} confirmLoading={takeoverBusy}
       okText={t('host.takeoverExisting')} okButtonProps={{ danger: true, disabled: takeoverBusy || !takeoverConfirmed }}
       width="min(560px, calc(100vw - 24px))">
-      <Alert type="warning" showIcon title={t('host.takeoverWarning')} style={{ marginBottom: 16 }} />
+      <Alert type="warning" showIcon title={t('host.takeoverWarning')} style={{ marginBottom: 12 }} />
+      {['EXISTING_INSTALLATION', 'BLOCKED_EXISTING_INSTALLATION'].includes(record.provisionStatus) && (
+        <Alert type="info" showIcon title={t('host.existingInstallationHint')} style={{ marginBottom: 12 }} />
+      )}
       <div style={{ marginBottom: 8 }}>{t('host.takeoverConfirmLabel', { ip: record.ip })}</div>
       <Input value={takeoverIp} onChange={event => setTakeoverIp(event.target.value)} placeholder={record.ip} autoComplete="off" />
       {takeoverError && <Alert type="error" showIcon title={takeoverError} style={{ marginTop: 12 }} />}

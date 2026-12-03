@@ -19,6 +19,7 @@ export interface CreateInstallSessionRequest {
 export interface PrepareModeSwitchRequest {
   targetMode: AgentAuthMode;
   confirm: true;
+  expectedAutomatic?: boolean;
 }
 
 export interface ConnectionMigrationRequest {
@@ -86,13 +87,33 @@ export function cancelInstallSession(id: string): Promise<ApiResponse<void>> {
   return request.delete(`/v1/host/install-sessions/${id}`);
 }
 
-/** Manual-host reinstall command. Managed SSH credentials keep using the provision confirmation flow. */
-export function reinstallHostAgent(agentId: string): Promise<ApiResponse<HostBootstrapSession>> {
-  return normalizeCreated(request.post(`/v1/host/${agentId}/reinstall`, { confirm: true }));
+export function prepareHostRecovery(agentId: string): Promise<ApiResponse<HostBootstrapSession>> {
+  return normalizeCreated(request.post(`/v1/host/${agentId}/recovery-command`, { confirm: true }));
+}
+
+export async function queueHostReinstall(agentId: string): Promise<ApiResponse<{
+  ticket?: { attemptId: string; credentialId: number } | null;
+  session?: HostBootstrapSession | null;
+}>> {
+  const response: ApiResponse<{ ticket?: { attemptId: string; credentialId: number } | null; session?: HostBootstrapSession | null }> =
+    await request.post(`/v1/host/${agentId}/reinstall-attempt`, { confirm: true });
+  if (response.code === 200 && response.data?.session) {
+    return { ...response, data: { ...response.data, session: normalizeSession(response.data.session) } };
+  }
+  return response;
 }
 
 export function prepareModeSwitch(agentId: string, data: PrepareModeSwitchRequest): Promise<ApiResponse<HostBootstrapSession>> {
-  return normalizeCreated(request.post(`/v1/host/${agentId}/mode-switch`, data));
+  return normalizeCreated(request.post(`/v1/host/${agentId}/mode-switch`, data, { timeout: 150_000 }));
+}
+
+export async function getReinstallSessionStatus(agentId: string, id: string): Promise<ApiResponse<HostBootstrapSession>> {
+  const response = await request.get(`/v1/host/${agentId}/reinstall-attempt/${id}`) as ApiResponse<HostBootstrapSession>;
+  return response.code === 200 && response.data ? { ...response, data: normalizeSession(response.data) } : response;
+}
+
+export function getModeSwitchOptions(agentId: string): Promise<ApiResponse<{ automatic: boolean }>> {
+  return request.get(`/v1/host/${agentId}/mode-switch`);
 }
 
 export async function getModeSwitchStatus(agentId: string, id: string): Promise<ApiResponse<HostBootstrapSession>> {
@@ -102,9 +123,16 @@ export async function getModeSwitchStatus(agentId: string, id: string): Promise<
     : response;
 }
 
-/** legacy creates an online/migration command; bound requires an offline rebind (server may answer 409). */
+/** Prepare Legacy address migration, executing automatically when managed SSH is available. */
 export function migrateConnection(agentId: string, data: ConnectionMigrationRequest): Promise<ApiResponse<HostBootstrapSession>> {
-  return normalizeCreated(request.post(`/v1/host/${agentId}/connection-migration`, data));
+  return normalizeCreated(request.post(`/v1/host/${agentId}/connection-migration`, data, { timeout: 180_000 }));
+}
+
+export async function getConnectionMigrationStatus(agentId: string, id: string): Promise<ApiResponse<HostBootstrapSession>> {
+  const response = await request.get(`/v1/host/${agentId}/connection-migration/${id}`) as ApiResponse<HostBootstrapSession>;
+  return response.code === 200 && response.data
+    ? { ...response, data: normalizeSession(response.data) }
+    : response;
 }
 
 export function getAgentConfig(agentId: string): Promise<ApiResponse<AgentConfigState>> {

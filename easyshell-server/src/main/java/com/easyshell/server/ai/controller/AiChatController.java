@@ -133,6 +133,18 @@ public class AiChatController {
         return R.ok(aiChatSubmissionService.lookup((Long) auth.getPrincipal(), idempotencyKey));
     }
 
+    @PostMapping("/runs/submission/abandon")
+    public R<AiChatSubmissionService.Result> abandonSubmission(
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey, Authentication auth) {
+        return R.ok(aiChatSubmissionService.abandon((Long) auth.getPrincipal(), idempotencyKey));
+    }
+
+    @PostMapping("/runs/submission/retire")
+    public R<AiChatSubmissionService.Result> retireSubmission(
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey, Authentication auth) {
+        return R.ok(aiChatSubmissionService.retire((Long) auth.getPrincipal(), idempotencyKey));
+    }
+
     @GetMapping("/runs/{runId}")
     public R<com.easyshell.server.ai.service.AiChatRuns.Snapshot> runSnapshot(
             @PathVariable String runId, Authentication auth) {
@@ -274,10 +286,12 @@ public class AiChatController {
     @GetMapping("/sessions/{sessionId}/approvals")
     @PreAuthorize("hasRole('USER')")
     public R<List<com.easyshell.server.ai.model.vo.PendingApprovalVO>> getSessionApprovals(
-            @PathVariable String sessionId, Authentication auth) {
+            @PathVariable String sessionId,
+            @RequestParam(defaultValue = "false") boolean includeDescendants, Authentication auth) {
         Long userId = (Long) auth.getPrincipal();
         aiChatService.requireSessionOwner(sessionId, userId);
-        return R.ok(aiExecutionService.getPendingApprovalsForSession(sessionId));
+        return R.ok(includeDescendants ? aiChatSnapshotService.pendingApprovals(sessionId, userId)
+                : aiExecutionService.getPendingApprovalsForSession(sessionId));
     }
 
     /** One polling projection for the chat page: approvals, questions and personal work state. */

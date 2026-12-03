@@ -78,7 +78,7 @@ async function checkWaitUntilVisible(page: Page, context: BrowserContext, progre
     });
     const busy = page.locator(busySelector);
     await sendPrompt(page, fixture.origin);
-    await expect(page.getByText(prompt, { exact: true })).toBeVisible();
+    await expect(page.locator('.workspace-user-message').getByText(prompt, { exact: true })).toBeVisible();
     await expect.poll(() => fixture.state().submissions).toBe(1);
     await expect(waiting(page)).toBeVisible();
     await expect(busy).toBeVisible();
@@ -145,7 +145,7 @@ for (const progress of firstProgress) {
     ({ page, context }) => checkWaitUntilVisible(page, context, progress));
 }
 
-test('clears the wait after the run POST is rejected and read-only reconciliation finds no run', async ({ page, context }) => {
+test('clears the wait and preserves the draft after pre-admission rejection', async ({ page, context }) => {
   const post = gate();
   const fixture = await startChatFixture(context, scenario);
   let submissions = 0;
@@ -167,17 +167,81 @@ test('clears the wait after the run POST is rejected and read-only reconciliatio
     await expect(waiting(page)).toBeVisible();
     expect(lookups).toBe(0);
     post.release();
-    await expect(page.getByText(/SEND_NOT_STARTED/)).toBeVisible();
+    await expect(page.getByText('Synthetic rejected submission', { exact: true })).toBeVisible();
     await expect(waiting(page)).toHaveCount(0);
     await expect(page.locator(busySelector)).toHaveCount(0);
-    await expect(send(page)).toBeVisible();
+    await expect(send(page)).toBeEnabled();
+    await expect(page.getByRole('textbox', { name: '消息输入' })).toHaveValue(prompt);
+    await expect(page.locator('.workspace-user-message').getByText(prompt, { exact: true })).toHaveCount(0);
     expect(submissions).toBe(1);
-    expect(lookups).toBeGreaterThan(0);
-    expect(fixture.recoveryReads.length).toBeGreaterThan(1); // Initial read and reconciliation.
+    expect(lookups).toBe(0);
     expect(fixture.connections).toEqual([]);
     expect(fixture.unexpected).toEqual([]);
   } finally {
     post.release();
+    await fixture.close();
+  }
+});
+
+test('checks a lost submission without sending the draft again, then unblocks an unused key', async ({ page, context }) => {
+  const fixture = await startChatFixture(context, scenario);
+  let submissions = 0;
+  let key: string | undefined;
+  let checks = 0;
+  let attachmentReads = 0;
+  const attachment = { id: 'synthetic-attachment', name: 'recovery.txt', mediaType: 'text/plain', sizeBytes: 4,
+    sessionId, messageId: null, parseStatus: 'TEXT_EXTRACTED', text: 'test', truncated: false, createdAt: persistedAt };
+  try {
+    await page.route(fixture.origin + '/api/v1/ai/chat/attachments', route =>
+      route.fulfill({ json: { code: 200, data: attachment } }));
+    await page.route(fixture.origin + `/api/v1/ai/chat/attachments/${attachment.id}`, route => {
+      attachmentReads++;
+      return route.fulfill({ json: { code: 200, data: attachment } });
+    });
+    await page.route(fixture.origin + runsPath, route => {
+      submissions++;
+      key = route.request().headers()['idempotency-key'];
+      expect(route.request().postDataJSON().attachmentIds).toEqual([attachment.id]);
+      return route.abort('failed');
+    });
+    await page.route(fixture.origin + `${runsPath}/submission`, route =>
+      route.fulfill({ status: 404, json: { code: 404, message: 'No submission', data: null } }));
+    await page.route(fixture.origin + `${runsPath}/submission/abandon`, route => {
+      expect(route.request().method()).toBe('POST');
+      expect(route.request().headers()['idempotency-key']).toBe(key);
+      expect(route.request().postData()).toBeNull();
+      checks++;
+      return route.fulfill({ json: { code: 200, data: { status: checks === 1 ? 'UNKNOWN' : 'ABANDONED' } } });
+    });
+    await page.goto(fixture.origin + chatUrl);
+    await expect(page.getByText(`Synthetic history row ${scenario.historyRows}`, { exact: true })).toBeVisible();
+    const composer = page.getByRole('textbox', { name: '消息输入' });
+    const check = page.getByRole('button', { name: '核对上次发送' });
+    await page.locator('input[type="file"]').setInputFiles({ name: attachment.name, mimeType: attachment.mediaType, buffer: Buffer.from('test') });
+    await composer.fill(prompt);
+    await send(page).click();
+    await expect(check).toBeVisible();
+    await expect(composer).toHaveValue('');
+    await expect(send(page)).toBeDisabled();
+    expect(submissions).toBe(1);
+    await page.reload();
+    await expect(check).toBeVisible();
+    await expect(composer).toHaveValue(prompt);
+    await check.click();
+    await expect(check).toBeEnabled();
+    await expect(send(page)).toBeDisabled();
+    expect(attachmentReads).toBe(0);
+    await check.click();
+    await expect(check).toHaveCount(0);
+    await expect(send(page)).toBeEnabled();
+    await expect(composer).toHaveValue(prompt);
+    await expect(page.getByText(attachment.name, { exact: true })).toBeVisible();
+    expect(attachmentReads).toBe(1);
+    expect(checks).toBe(2);
+    expect(submissions).toBe(1);
+    expect(fixture.connections).toEqual([]);
+    expect(fixture.unexpected).toEqual([]);
+  } finally {
     await fixture.close();
   }
 });
@@ -196,10 +260,10 @@ test('clears the wait after the user stops an open stream before its first text'
     await expect(waiting(page)).toBeVisible();
     await page.getByRole('button', { name: '停止响应' }).click();
     await expect.poll(stopRequests).toHaveLength(1);
-    await expect(waiting(page)).toBeVisible();
-    stop.release();
     await expect(waiting(page)).toHaveCount(0);
     await expect(page.locator(busySelector)).toHaveCount(0);
+    expect(fixture.connections).toHaveLength(1);
+    stop.release();
     await expect(send(page)).toBeVisible();
     await expect.poll(() => fixture.state().streamProblem).toBe('SSE closed before normal EOF');
     expect(fixture.written.map(frame => frame.type)).toEqual(['ITERATION_START']);

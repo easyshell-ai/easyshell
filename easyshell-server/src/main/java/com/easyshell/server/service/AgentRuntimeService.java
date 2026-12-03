@@ -10,6 +10,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.time.Instant;
+import java.sql.Timestamp;
 import java.util.List;
 
 /**
@@ -49,9 +51,9 @@ public class AgentRuntimeService {
         String mode = identity.mode();
         String pending = waitingLifecycleMode(agent.getId());
         agent.setLifecyclePending(pending != null);
-        // A waiting session owns the lifecycle. This covers pending bound installs,
-        // legacy->bound switches and bound rebind/migration after the old key was removed.
-        if (pending != null) mode = pending;
+        // A never-registered allocation has no active mode to show yet.
+        if (pending != null && agent.getRegisteredAt() == null && agent.getLastHeartbeat() == null
+                && (agent.getAgentVersion() == null || agent.getAgentVersion().isBlank())) mode = pending;
         agent.setAuthMode(mode);
         agent.setGeneration(identity.generation());
         if (agent.getRuntimeJson() == null || agent.getRuntimeJson().isBlank()) {
@@ -77,8 +79,8 @@ public class AgentRuntimeService {
         try {
             var rows = jdbc.query(
                     "SELECT mode FROM agent_bootstrap_session WHERE agent_id = ? AND status = 'WAITING' "
-                            + "AND expires_at > CURRENT_TIMESTAMP(6) ORDER BY created_at DESC LIMIT 1",
-                    (rs, row) -> rs.getString(1), agentId);
+                            + "AND expires_at > ? ORDER BY created_at DESC LIMIT 1",
+                    (rs, row) -> rs.getString(1), agentId, Timestamp.from(Instant.now()));
             return rows.size() == 1 ? rows.get(0) : null;
         } catch (RuntimeException unavailable) {
             return null;
@@ -90,8 +92,7 @@ public class AgentRuntimeService {
         try {
             var rows = jdbc.query(
                     "SELECT i.generation, "
-                            + "EXISTS(SELECT 1 FROM agent_bound_key k WHERE k.agent_id = i.agent_id "
-                            + "AND k.generation = i.generation) AS bound "
+                            + "EXISTS(SELECT 1 FROM agent_bound_key k WHERE k.agent_id = i.agent_id) AS bound "
                             + "FROM host_identity i WHERE i.agent_id = ? AND i.active = 1 AND i.generation > 0",
                     (rs, row) -> new Identity(rs.getBoolean(2) ? "bound" : "legacy",
                             rs.getLong(1)), agentId);

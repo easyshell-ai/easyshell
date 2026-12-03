@@ -131,40 +131,36 @@ class HostSecurityScriptResultServiceTest {
     }
 
     @Test
-    @DisplayName("code 1 with FINDING coverage resolves an unresolved finding")
-    void codeOneFindingResolves() {
+    @DisplayName("code 1 with claimed FINDING coverage records evidence for human review")
+    void codeOneFindingRequiresManualReview() {
         job(2, 0, "not found", payload(1));
 
         service.process(44L);
 
-        assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.RESOLVED);
-        assertThat(finding.getResolvedAt()).isNotNull();
+        assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.OPEN);
+        assertThat(finding.getResolvedAt()).isNull();
         assertThat(attempt.getApplyState()).isEqualTo(HostSecurityScriptApplyState.APPLIED);
         assertThat(attempt.getResultCode()).isEqualTo(1);
         ArgumentCaptor<HostSecurityObservation> observation = ArgumentCaptor.forClass(HostSecurityObservation.class);
         verify(observations).save(observation.capture());
         assertThat(observation.getValue().getResultCode()).isEqualTo(1);
-        ArgumentCaptor<HostSecurityStateEvent> event = ArgumentCaptor.forClass(HostSecurityStateEvent.class);
-        verify(stateEvents).save(event.capture());
-        assertThat(event.getValue().getToDisposition()).isEqualTo(HostSecurityDisposition.RESOLVED);
-        assertThat(event.getValue().getSource()).isEqualTo(HostSecurityObservationSource.VERIFY);
-        assertThat(published).hasSize(1);
-        assertThat(published.get(0).eventType()).isEqualTo(HostSecurityNotificationEvent.FINDING_RESOLVED);
-        assertThat(published.get(0).findingId()).isEqualTo(100L);
-        assertThat(published.get(0).summary()).contains("风险已解决");
+        assertThat(attempt.getResultSummary()).contains("manually");
+        verifyNoInteractions(stateEvents);
+        assertThat(published).isEmpty();
     }
 
     @Test
-    @DisplayName("code 1 with SYMPTOM coverage only requests NEEDS_REVIEW")
+    @DisplayName("code 1 with SYMPTOM coverage preserves disposition and requests manual review")
     void codeOneSymptomRequestsReview() {
         version.setCoverage(HostSecurityScriptCoverage.SYMPTOM);
         job(2, 0, "symptom gone", payload(1));
 
         service.process(44L);
 
-        assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.NEEDS_REVIEW);
+        assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.OPEN);
         assertThat(attempt.getApplyState()).isEqualTo(HostSecurityScriptApplyState.APPLIED);
-        verify(stateEvents).save(argThat(event -> event.getToDisposition() == HostSecurityDisposition.NEEDS_REVIEW));
+        assertThat(attempt.getResultSummary()).contains("manually");
+        verifyNoInteractions(stateEvents);
     }
 
     @Test
@@ -338,8 +334,22 @@ class HostSecurityScriptResultServiceTest {
 
         assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.OPEN);
         assertThat(attempt.getApplyState()).isEqualTo(HostSecurityScriptApplyState.CONFLICT);
-        verify(observations).save(any(HostSecurityObservation.class));
+        verifyNoInteractions(observations);
         verify(stateEvents, never()).save(any());
+    }
+
+    @Test
+    void jobWithSameGenerationButDifferentTaskIsNotRecorded() {
+        Job unrelated = newJob(2, 0, "not found", payload(1));
+        unrelated.setTaskId("unrelated-task");
+        when(jobs.findById("job-1")).thenReturn(Optional.of(unrelated));
+
+        service.process(44L);
+
+        assertThat(attempt.getApplyState()).isEqualTo(HostSecurityScriptApplyState.CONFLICT);
+        assertThat(attempt.getResultCode()).isNull();
+        assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.OPEN);
+        verifyNoInteractions(observations, stateEvents);
     }
 
     @Test
@@ -381,7 +391,7 @@ class HostSecurityScriptResultServiceTest {
 
         assertThat(attempt.getExecutionState()).isEqualTo(HostSecurityScriptExecutionState.COMPLETED);
         assertThat(attempt.getApplyState()).isEqualTo(HostSecurityScriptApplyState.APPLIED);
-        assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.RESOLVED);
+        assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.OPEN);
     }
 
     @Test
@@ -392,6 +402,7 @@ class HostSecurityScriptResultServiceTest {
         attempt.setConfirmationId("confirmation-1");
         DispatchConfirmation confirmation = new DispatchConfirmation();
         confirmation.setId("confirmation-1");
+        confirmation.setPendingTaskId("task-pending");
         confirmation.setStatus("rejected");
         when(confirmations.findById("confirmation-1")).thenReturn(Optional.of(confirmation));
 
@@ -409,9 +420,11 @@ class HostSecurityScriptResultServiceTest {
     void pendingConfirmationWaitsThenFollowsDispatchedTask() {
         attempt.setExecutionState(HostSecurityScriptExecutionState.PREPARED);
         attempt.setTaskId("task-pending");
+        attempt.setJobId(null);
         attempt.setConfirmationId("confirmation-1");
         DispatchConfirmation pending = new DispatchConfirmation();
         pending.setId("confirmation-1");
+        pending.setPendingTaskId("task-pending");
         pending.setStatus("pending");
         pending.setExpiresAt(LocalDateTime.now().plusMinutes(5));
         when(confirmations.findById("confirmation-1")).thenReturn(Optional.of(pending));
@@ -424,12 +437,13 @@ class HostSecurityScriptResultServiceTest {
 
         pending.setStatus("approved");
         pending.setDispatchedTaskId("task-1");
+        pending.setConsumedAt(LocalDateTime.now());
         when(jobs.findByTaskId("task-1")).thenReturn(List.of(newJob(2, 0, "not found", payload(1))));
         service.process(44L);
 
         assertThat(attempt.getTaskId()).isEqualTo("task-1");
         assertThat(attempt.getApplyState()).isEqualTo(HostSecurityScriptApplyState.APPLIED);
-        assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.RESOLVED);
+        assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.OPEN);
     }
 
     @Test
@@ -452,8 +466,10 @@ class HostSecurityScriptResultServiceTest {
         attempt.setConfirmationId("confirmation-1");
         DispatchConfirmation confirmation = new DispatchConfirmation();
         confirmation.setId("confirmation-1");
+        confirmation.setPendingTaskId("task-pending");
         confirmation.setStatus("approved");
         confirmation.setDispatchedTaskId("task-1");
+        confirmation.setConsumedAt(LocalDateTime.now());
         when(confirmations.findById("confirmation-1")).thenReturn(Optional.of(confirmation));
     }
 

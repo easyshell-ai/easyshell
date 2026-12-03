@@ -9,6 +9,12 @@ import static org.assertj.core.api.Assertions.*;
 
 class HostAgentArtifactsTest {
     @TempDir Path directory;
+    @Test void missingCatalogReportsAnArtifactError() {
+        var settings = new HostProvisionSettings.Snapshot("https://example.test", "synthetic", "unused",
+                directory.toString(), "", "", "", "", "");
+        assertThatThrownBy(() -> new HostAgentArtifacts(new ObjectMapper()).load(settings, "amd64"))
+                .isInstanceOf(ProvisionFailure.class).hasMessage("AGENT_ARTIFACT_MISSING");
+    }
     @Test void validatedBytesRemainImmutableAndProvenanceMismatchFails() throws Exception {
         var json=new ObjectMapper();
         var entries=new ArrayList<Map<String,Object>>();

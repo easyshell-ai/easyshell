@@ -9,6 +9,8 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.time.LocalDateTime;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.time.Duration;
 
 @Getter
@@ -69,10 +71,22 @@ public class Agent extends BaseEntity {
     @Column(name = "last_heartbeat")
     private LocalDateTime lastHeartbeat;
 
+    @Column(name = "last_heartbeat_epoch_ms")
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    private Long lastHeartbeatEpochMs;
+
+    public void observeHeartbeat(Instant receivedAt) {
+        lastHeartbeatEpochMs = receivedAt.toEpochMilli();
+        lastHeartbeat = LocalDateTime.ofInstant(receivedAt, ZoneId.systemDefault());
+    }
+
     @Transient
     @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public Long getLastHeartbeatAgeSeconds() {
+        if (lastHeartbeatEpochMs != null) {
+            return Duration.between(Instant.ofEpochMilli(lastHeartbeatEpochMs), Instant.now()).getSeconds();
+        }
         return lastHeartbeat == null ? null : Duration.between(lastHeartbeat, LocalDateTime.now()).getSeconds();
     }
 
@@ -87,6 +101,16 @@ public class Agent extends BaseEntity {
 
     @Column(name = "registered_at")
     private LocalDateTime registeredAt;
+
+    @Column(name = "registered_epoch_ms")
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    private Long registeredEpochMs;
+
+    public void observeRegistration(Instant receivedAt) {
+        if (registeredAt != null) return;
+        registeredEpochMs = receivedAt.toEpochMilli();
+        registeredAt = LocalDateTime.ofInstant(receivedAt, ZoneId.systemDefault());
+    }
 
     /** Last bounded diagnostic snapshot from the Agent; never contains credentials. */
     @JsonIgnore
@@ -112,6 +136,14 @@ public class Agent extends BaseEntity {
     @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     @JsonInclude(JsonInclude.Include.ALWAYS)
     private Boolean lifecyclePending;
+
+    @Transient
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    private Boolean connected;
+
+    /** DELETING while a managed uninstall ticket is still being finalized. */
+    @Column(name = "lifecycle_state", length = 32)
+    private String lifecycleState;
 
     /** Parsed runtime_json for API responses; null for older Agents. */
     @Transient

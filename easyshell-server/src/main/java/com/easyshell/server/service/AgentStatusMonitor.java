@@ -12,6 +12,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.List;
 
 @Slf4j
@@ -33,8 +35,9 @@ public class AgentStatusMonitor {
     public void checkAgentStatus() {
         // Scanned entities are only candidates. Never save them after acquiring the lock:
         // deletion, re-registration or a heartbeat may have occurred in the meantime.
-        List<String> candidates = agentRepository.findStatusCandidates(
-                LocalDateTime.now().minusSeconds(UNSTABLE_THRESHOLD_SECONDS));
+        Instant threshold = Instant.now().minusSeconds(UNSTABLE_THRESHOLD_SECONDS);
+        List<String> candidates = agentRepository.findStatusCandidates(threshold.toEpochMilli(),
+                LocalDateTime.ofInstant(threshold, ZoneId.systemDefault()));
         for (String id : candidates) {
             transactionTemplate.executeWithoutResult(status -> updateCurrentStatus(id));
         }
@@ -45,22 +48,19 @@ public class AgentStatusMonitor {
         Agent agent = agentRepository.findById(id).orElse(null);
         if (agent == null || agent.getStatus() == null) return;
 
-        LocalDateTime now = LocalDateTime.now();
-        LocalDateTime offlineThreshold = now.minusSeconds(HEARTBEAT_TIMEOUT_SECONDS);
-        LocalDateTime unstableThreshold = now.minusSeconds(UNSTABLE_THRESHOLD_SECONDS);
-        LocalDateTime heartbeat = agent.getLastHeartbeat();
+        Long age = agent.getLastHeartbeatAgeSeconds();
         int current = agent.getStatus();
         int next = current;
         if (current == 1) {
-            if (heartbeat == null || heartbeat.isBefore(offlineThreshold)) {
+            if (age == null || age >= HEARTBEAT_TIMEOUT_SECONDS) {
                 if (!agentWebSocketHandler.isAgentConnected(id)) next = 0;
-            } else if (heartbeat.isBefore(unstableThreshold)) {
+            } else if (age >= UNSTABLE_THRESHOLD_SECONDS) {
                 next = 2;
             }
         } else if (current == 2) {
-            if (heartbeat != null && heartbeat.isAfter(unstableThreshold)) {
+            if (age != null && age < UNSTABLE_THRESHOLD_SECONDS) {
                 next = 1;
-            } else if (heartbeat == null || heartbeat.isBefore(offlineThreshold)) {
+            } else if (age == null || age >= HEARTBEAT_TIMEOUT_SECONDS) {
                 next = agentWebSocketHandler.isAgentConnected(id) ? 1 : 0;
             }
         }

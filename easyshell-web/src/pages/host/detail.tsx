@@ -240,9 +240,10 @@ const HostDetail: React.FC = () => {
     return <div style={{ textAlign: 'center', padding: 16, color: token.colorTextTertiary }}>{t('hostDetail.notFound')}</div>;
   }
 
-  const s = statusMap[agent.status] || statusMap[0];
-  const terminalEnabled = agent.id === agentId && agent.status === 1;
-  const terminalHint = agent.status !== 1 ? t('hostDetail.terminalOffline') : undefined;
+  const status = agent.connected === false ? 0 : agent.status;
+  const s = statusMap[status] || statusMap[0];
+  const terminalEnabled = agent.id === agentId && status === 1 && !agent.lifecyclePending && agent.lifecycleState !== 'DELETING';
+  const terminalHint = status !== 1 ? t('hostDetail.terminalOffline') : undefined;
 
   const jobColumns: ColumnsType<Job> = [
     { title: t('hostDetail.taskId'), dataIndex: 'taskId', key: 'taskId', width: 200, ellipsis: true, render: (id: string) => <Typography.Link href={`/task?taskId=${encodeURIComponent(id)}`}>{id}</Typography.Link> },
@@ -346,6 +347,7 @@ const HostDetail: React.FC = () => {
         <DesktopOutlined style={{ marginRight: 8, color: token.colorPrimary }} />
         <span style={{ overflowWrap: 'anywhere' }}>{agent.hostname}</span>
         <Tag color={s.color} style={{ marginLeft: 10 }}>{t(`host.${s.text}`)}</Tag>
+        {agent.lifecyclePending && <Tag color="processing">{t('host.lifecycleInProgress')}</Tag>}
         {clusters.map(cluster => (
           <Tag
             key={cluster.id}
@@ -380,6 +382,7 @@ const HostDetail: React.FC = () => {
         )}
         <HostLifecycleMenu
           host={lifecycleHostFromAgent(agent)}
+          onUninstallQueued={(credentialId, attemptId) => navigate(`/host?credentialId=${credentialId}&attemptId=${encodeURIComponent(attemptId)}`)}
           onChanged={() => {
             setActionsRefresh(value => value + 1);
             fetchData(true);
@@ -480,10 +483,10 @@ const HostDetail: React.FC = () => {
           <Descriptions.Item label={t('host.totalMemory')}>{formatBytes(agent.memTotal)}</Descriptions.Item>
           <Descriptions.Item label={t('host.agentVersion')}>{agent.agentVersion || '-'}</Descriptions.Item>
           <Descriptions.Item label={t('hostDetail.registeredAt')}>
-            {agent.registeredAt ? dayjs(agent.registeredAt).format('YYYY-MM-DD HH:mm:ss') : '-'}
+            {(agent.registeredEpochMs ?? agent.registeredAt) != null ? dayjs(agent.registeredEpochMs ?? agent.registeredAt).format('YYYY-MM-DD HH:mm:ss') : '-'}
           </Descriptions.Item>
           <Descriptions.Item label={t('host.lastHeartbeat')}>
-            {agent.lastHeartbeat ? dayjs(agent.lastHeartbeat).format('YYYY-MM-DD HH:mm:ss') : '-'}
+            {(agent.lastHeartbeatEpochMs ?? agent.lastHeartbeat) != null ? dayjs(agent.lastHeartbeatEpochMs ?? agent.lastHeartbeat).format('YYYY-MM-DD HH:mm:ss') : '-'}
           </Descriptions.Item>
           <Descriptions.Item label={t('host.tags')}>
             {tags.length > 0 ? tags.map((t) => (
@@ -547,7 +550,7 @@ const HostDetail: React.FC = () => {
               size="small"
               loading={detecting}
               onClick={handleDetect}
-              disabled={agent.status !== 1}
+              disabled={!terminalEnabled}
             >
               {detecting ? t('hostDetail.detecting') : t('hostDetail.startDetect')}
             </Button>

@@ -65,6 +65,7 @@ const occurrenceColor: Record<string, string> = {
   SENT: 'blue',
   WAITING: 'gold',
   COMPLETED: 'green',
+  PARTIAL: 'orange',
   FAILED: 'red',
   CANCELLED: 'default',
   SKIPPED: 'default',
@@ -315,7 +316,7 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
         <Space size={4} wrap>
           <Tooltip title={reason || undefined}>
             <Tag color={occurrenceColor[occurrence.state] || 'default'}>
-              {t(`security.occurrenceState.${occurrence.state}`, {
+              {occurrence.state === 'PARTIAL' ? t('security.scanStatus.PARTIAL') : t(`security.occurrenceState.${occurrence.state}`, {
                 defaultValue: t('common.unknown'),
               })}
             </Tag>

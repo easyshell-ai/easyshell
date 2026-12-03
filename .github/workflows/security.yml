@@ -153,5 +153,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B scripts/test-security-workflows.py
+          python3 -B scripts/test-release-gate.py
+          bash scripts/test-release-discovery.sh
           python3 -B scripts/test-image-security-evidence.py
           python3 -B scripts/test-agent-reachability-report.py

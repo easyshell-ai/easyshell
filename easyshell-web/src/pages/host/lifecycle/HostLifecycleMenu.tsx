@@ -21,6 +21,7 @@ interface Props {
   host: LifecycleHost;
   compact?: boolean;
   onChanged?: () => void;
+  onUninstallQueued?: (credentialId: number, attemptId: string) => void;
 }
 
 type ModalName = 'config' | 'migration' | 'mode' | 'reinstall' | 'restart' | 'reboot' | 'shutdown' | 'delete';
@@ -38,7 +39,7 @@ const ICONS: Record<LifecycleAction, React.ReactNode> = {
   deleteHost: <DeleteOutlined />,
 };
 
-export default function HostLifecycleMenu({ host, compact = false, onChanged }: Props) {
+export default function HostLifecycleMenu({ host, compact = false, onChanged, onUninstallQueued }: Props) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [modal, setModal] = useState<ModalName | null>(null);
@@ -86,6 +87,7 @@ export default function HostLifecycleMenu({ host, compact = false, onChanged }: 
 
   const onClick: MenuProps['onClick'] = ({ key }) => {
     const action = key as LifecycleAction;
+    if (!getActionAvailability(host, action).enabled) return;
     const modals: Partial<Record<LifecycleAction, ModalName>> = {
       sendConfig: 'config',
       updateServerUrl: 'migration',
@@ -118,10 +120,10 @@ export default function HostLifecycleMenu({ host, compact = false, onChanged }: 
     {modal === 'config' && <AgentConfigDrawer open host={host} onClose={() => setModal(null)} onChanged={onChanged} />}
     {modal === 'migration' && <ConnectionMigrationModal open host={host} onClose={() => setModal(null)} onChanged={onChanged} />}
     {modal === 'mode' && <ModeSwitchModal open host={host} onClose={() => setModal(null)} onChanged={onChanged} />}
-    {modal === 'reinstall' && <ReinstallModal open host={host} onClose={() => setModal(null)} onChanged={onChanged} />}
+    {modal === 'reinstall' && <ReinstallModal open host={host} onClose={() => setModal(null)} onChanged={onChanged} onQueued={onUninstallQueued} />}
     {modal === 'restart' && <HostActionConfirmModal open host={host} action="RESTART_AGENT" onClose={() => setModal(null)} onChanged={onChanged} />}
     {modal === 'reboot' && <HostActionConfirmModal open host={host} action="REBOOT_HOST" onClose={() => setModal(null)} onChanged={onChanged} />}
     {modal === 'shutdown' && <HostActionConfirmModal open host={host} action="SHUTDOWN_HOST" onClose={() => setModal(null)} onChanged={onChanged} />}
-    {modal === 'delete' && <DeleteHostModal open host={host} onClose={() => setModal(null)} onChanged={onChanged} />}
+    {modal === 'delete' && <DeleteHostModal open host={host} onClose={() => setModal(null)} onChanged={onChanged} onUninstallQueued={onUninstallQueued} />}
   </>;
 }

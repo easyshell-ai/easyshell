@@ -36,24 +36,25 @@ const (
 )
 
 type Client struct {
-	ServerURL   string
-	AgentID     string
-	httpClient  *client.HTTPClient
-	executor    *executor.Executor
-	termManager *terminal.Manager
-	fileHandler *fileserver.Handler
-	hostActions *hostaction.Handler
-	conn        *websocket.Conn
-	mu          sync.Mutex
-	jobs        chan struct{}
-	downloads   chan struct{}
-	writeCh     chan outbound
-	writerDone  chan struct{}
-	jobsMu      sync.Mutex
-	cancelMu    sync.Mutex
-	jobCancels  map[string]context.CancelFunc
-	jobsWG      sync.WaitGroup
-	stopping    bool
+	MigrationSession string
+	ServerURL        string
+	AgentID          string
+	httpClient       *client.HTTPClient
+	executor         *executor.Executor
+	termManager      *terminal.Manager
+	fileHandler      *fileserver.Handler
+	hostActions      *hostaction.Handler
+	conn             *websocket.Conn
+	mu               sync.Mutex
+	jobs             chan struct{}
+	downloads        chan struct{}
+	writeCh          chan outbound
+	writerDone       chan struct{}
+	jobsMu           sync.Mutex
+	cancelMu         sync.Mutex
+	jobCancels       map[string]context.CancelFunc
+	jobsWG           sync.WaitGroup
+	stopping         bool
 }
 
 type outbound struct {
@@ -209,6 +210,9 @@ func (c *Client) connectAndListen(ctx context.Context) error {
 	header := http.Header{}
 	if token := c.httpClient.AgentToken(); token != "" {
 		header.Set("Authorization", "Bearer "+token)
+	}
+	if c.MigrationSession != "" {
+		header.Set("X-EasyShell-Migration", c.MigrationSession)
 	}
 
 	conn, _, err := websocket.DefaultDialer.Dial(wsURL, header)

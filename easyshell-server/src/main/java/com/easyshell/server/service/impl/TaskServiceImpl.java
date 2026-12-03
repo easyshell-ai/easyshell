@@ -404,7 +404,7 @@ public class TaskServiceImpl implements TaskService {
             Agent agent = agentRepository.findById(agentId).orElse(null);
             if (agent == null) {
                 log.warn("Skipping unknown agent: {}", agentId);
-                saveFailedJob(task, target, provenance.resourceBound(), "Agent not found");
+                saveFailedJob(task, target, false, "Agent not found");
                 taskCounterService.applyJobResult(task.getId(), 3);
                 continue;
             }
@@ -412,7 +412,7 @@ public class TaskServiceImpl implements TaskService {
             // Agent may be marked offline by heartbeat monitor but still have active WebSocket.
             if (agent.getStatus() == 0 && !agentWebSocketHandler.isAgentConnected(agentId)) {
                 log.warn("Skipping offline agent (no DB status, no WebSocket): {}", agentId);
-                saveFailedJob(task, target, provenance.resourceBound(), "Agent is offline or not found");
+                saveFailedJob(task, target, false, "Agent is offline or not found");
                 taskCounterService.applyJobResult(task.getId(), 3);
                 continue;
             }
@@ -422,7 +422,8 @@ public class TaskServiceImpl implements TaskService {
             job.setTaskId(task.getId());
             job.setAgentId(agentId);
             job.setTargetGeneration(target.generation());
-            job.setBoundRequired(provenance.resourceBound());
+            // Provenance fences the target, independent of the authentication mechanism.
+            job.setBoundRequired(false);
             job.setStatus(0);
             jobRepository.save(job);
 
@@ -448,7 +449,7 @@ public class TaskServiceImpl implements TaskService {
                     return;
                 }
                 var dispatch = agentWebSocketHandler.dispatchJobDetailed(capturedAgentId, capturedJob,
-                        capturedScript, capturedTimeout, target.generation(), provenance.resourceBound());
+                        capturedScript, capturedTimeout, target.generation(), capturedJob.isBoundRequired());
                 if (dispatch == null || dispatch.outcome() == AgentWebSocketHandler.DispatchOutcome.UNKNOWN) {
                     // Unresolved transport or lost commit acknowledgement cannot be counted as failure.
                     if (sendLedger != null) sendLedger.unknown(capturedJob.getId());

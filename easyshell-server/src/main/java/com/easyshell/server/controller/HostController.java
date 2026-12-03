@@ -41,6 +41,7 @@ public class HostController {
     private final HostUninstallService hostUninstallService;
     private final HostAclService hostAclService;
     private final DashboardStatisticsService dashboardStatistics;
+    private final com.easyshell.server.websocket.AgentWebSocketHandler agentSockets;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.service.AuditLogService audit;
 
@@ -56,6 +57,7 @@ public class HostController {
         return agentService.findById(agentId)
                 .map(agent -> {
                     runtimeService.enrich(agent);
+                    agent.setConnected(agentSockets.isAgentConnected(agent.getId()));
                     return R.ok(agent);
                 })
                 .orElse(R.fail(404, "Agent not found"));
@@ -69,17 +71,16 @@ public class HostController {
      */
     @DeleteMapping("/{agentId}")
     @PreAuthorize("hasRole('USER')")
-    public R<Void> deleteHost(@PathVariable String agentId,
-                              @RequestParam(required = false, defaultValue = "false") boolean force,
-                              @RequestParam(required = false, defaultValue = "false") boolean uninstall,
-                              @CurrentUser ActiveUser actor) {
+    public R<?> deleteHost(@PathVariable String agentId,
+                           @RequestParam(required = false, defaultValue = "false") boolean force,
+                           @RequestParam(required = false, defaultValue = "false") boolean uninstall,
+                           @CurrentUser ActiveUser actor) {
         if (uninstall) {
-            // Blocking by design: the platform record is deleted only after the remote
-            // managed uninstall reaches a terminal result.
-            hostUninstallService.uninstallAndDelete(agentId, actor.id(), actor.username(), force);
-        } else {
-            hostLifecycleService.removeHost(agentId, actor.id(), actor.username(), force);
+            // Returns the durable task id immediately; the scheduled finalizer retires the
+            // platform identity after the remote attempt proves UNINSTALLED.
+            return R.ok(hostUninstallService.requestUninstall(agentId, actor.id(), actor.username(), force));
         }
+        hostLifecycleService.removeHost(agentId, actor.id(), actor.username(), force);
         return R.ok();
     }
 
@@ -142,6 +143,7 @@ public class HostController {
                 .filter(agent -> ids.contains(agent.getId()))
                 .toList();
         runtimeService.enrich(agents);
+        agents.forEach(agent -> agent.setConnected(agentSockets.isAgentConnected(agent.getId())));
         return agents;
     }
 }

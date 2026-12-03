@@ -106,13 +106,15 @@ class HostSecurityScheduledScanServiceTest {
         scan.setId(88L);
         scan.setActorUserId(7L);
         scan.setStatus(HostSecurityScanStatus.PENDING);
+        scan.setAiSessionId("scan_5_7");
         scan.setActiveSessionId("scan_5_7");
         scan.setActiveScheduleKey("scheduled_task:5");
         when(scans.findById(88L)).thenReturn(Optional.of(scan));
+        when(scans.lockById(88L)).thenReturn(Optional.of(scan));
         HostSecurityScanTarget target = new HostSecurityScanTarget(88L, "host-1", 9L);
         when(targets.findByScanId(88L)).thenReturn(List.of(target));
 
-        service.markScheduledRunning(88L, 7L, "scheduler");
+        service.bindInitialRun(88L, 7L, "scan_5_7", "run-1", "scheduler");
         assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.RUNNING);
         assertThat(target.getState()).isEqualTo(HostSecurityScanTargetState.RUNNING);
 
@@ -124,11 +126,11 @@ class HostSecurityScheduledScanServiceTest {
         assertThat(target.getState()).isEqualTo(HostSecurityScanTargetState.WAITING);
 
         service.closeScheduled(88L, HostSecurityScanStatus.COMPLETED, "chat-run:COMPLETED", "chat-event");
-        assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.COMPLETED);
+        assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.FAILED);
         assertThat(scan.getActiveSessionId()).isNull();
         assertThat(scan.getActiveScheduleKey()).isNull();
         assertThat(scan.getFinishedAt()).isNotNull();
-        assertThat(target.getState()).isEqualTo(HostSecurityScanTargetState.COMPLETED);
+        assertThat(target.getState()).isEqualTo(HostSecurityScanTargetState.FAILED);
         verify(audit).log(eq(7L), eq("alice"), eq("SECURITY_SCAN_WAITING"), eq("host_security_scan"),
                 eq("88"), anyString(), eq("chat-event"), eq("success"));
     }
@@ -141,7 +143,7 @@ class HostSecurityScheduledScanServiceTest {
         scan.setActorUserId(7L);
         scan.setStatus(HostSecurityScanStatus.COMPLETED);
         scan.setFinishedAt(java.time.LocalDateTime.now());
-        when(scans.findById(88L)).thenReturn(Optional.of(scan));
+        when(scans.lockById(88L)).thenReturn(Optional.of(scan));
 
         service.closeScheduled(88L, HostSecurityScanStatus.FAILED, "late", "chat-event");
 

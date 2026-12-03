@@ -71,7 +71,7 @@ class AgentWebSocketHandlerHostActionTest {
     void sendsExactHostActionFrameOnTheAuthenticatedFencedConnection() throws Exception {
         String actionId = "123e4567-e89b-12d3-a456-426614174000";
 
-        var outcome = handler.sendHostAction("host", actionId, "REBOOT_HOST");
+        var outcome = handler.sendHostAction("host", actionId, "REBOOT_HOST", 3L);
 
         assertThat(outcome).isEqualTo(AgentWebSocketHandler.HostActionSendOutcome.SENT);
         var message = ArgumentCaptor.forClass(TextMessage.class);
@@ -87,7 +87,7 @@ class AgentWebSocketHandlerHostActionTest {
     void noLiveConnectionIsProvenNotSent() {
         handler.afterConnectionClosed(session, CloseStatus.NORMAL);
 
-        assertThat(handler.sendHostAction("host", "123e4567-e89b-12d3-a456-426614174000", "SHUTDOWN_HOST"))
+        assertThat(handler.sendHostAction("host", "123e4567-e89b-12d3-a456-426614174000", "SHUTDOWN_HOST", 3L))
                 .isEqualTo(AgentWebSocketHandler.HostActionSendOutcome.NOT_SENT);
     }
 
@@ -96,7 +96,7 @@ class AgentWebSocketHandlerHostActionTest {
         doThrow(new java.io.IOException("write acknowledgement lost"))
                 .when(session).sendMessage(any());
 
-        assertThat(handler.sendHostAction("host", "123e4567-e89b-12d3-a456-426614174000", "REBOOT_HOST"))
+        assertThat(handler.sendHostAction("host", "123e4567-e89b-12d3-a456-426614174000", "REBOOT_HOST", 3L))
                 .isEqualTo(AgentWebSocketHandler.HostActionSendOutcome.UNKNOWN);
     }
 

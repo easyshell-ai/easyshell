@@ -45,6 +45,7 @@ interface ChatInputProps {
   inputValue: string;
   loading: boolean;
   isStreaming: boolean;
+  submitting?: boolean;
   /** AI is explicitly unavailable (disabled or no chat model); the parent shows why. */
   blocked?: boolean;
   blockedHint?: string;
@@ -74,7 +75,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   resourceScopeLocked = false, resourceScopeLoading = false,
   provider, model, reasoningEffort = '', onReasoningEffortChange,
   autoApprove, onAutoApproveChange,
-  inputValue, loading, isStreaming, blocked = false, blockedHint,
+  inputValue, loading, isStreaming, submitting = false, blocked = false, blockedHint,
   targetTreeData, selectedTargetIds, loadingTargets, inputRef,
   targetSelectionMode = selectedTargetIds.length ? 'selected' : 'default', defaultTargetScope = 'global',
   onResetTargetSelection,
@@ -405,7 +406,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
             )}
           </div>
           <div className="workspace-composer-actions">
-            {isStreaming && onFollowUpModeChange && (
+            {isStreaming && !submitting && onFollowUpModeChange && (
               <Segmented className="workspace-followup-mode" size="small" value={followUpMode}
                 aria-label={t('workspace.followUpMode')}
                 options={[
@@ -416,7 +417,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
             )}
             {isStreaming ? (
               <>
-                <Tooltip title={followUpMode === 'steer'
+                 {!submitting && <Tooltip title={followUpMode === 'steer'
                   ? t('workspace.steerMessageHint')
                   : t('workspace.queueMessageHint')}>
                   <Button
@@ -428,7 +429,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                     className="workspace-send-button"
                     style={sendDisabled ? undefined : { background: token.colorText, color: token.colorBgContainer, borderColor: token.colorText }}
                   />
-                </Tooltip>
+                 </Tooltip>}
                 <Button aria-label={t('ai.chat.stop')} title={t('ai.chat.stop')} icon={<StopOutlined />} onClick={onStop} shape="circle" />
               </>
             ) : (

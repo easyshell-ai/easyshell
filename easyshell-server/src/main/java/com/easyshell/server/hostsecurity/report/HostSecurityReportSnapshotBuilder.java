@@ -137,6 +137,7 @@ public class HostSecurityReportSnapshotBuilder {
         node.put("type", name(scan.getScanType()));
         node.put("status", name(scan.getStatus()));
         node.put("coverage", scan.getCoverage() == null ? "NOT_STARTED" : scan.getCoverage());
+        if (scan.getAiSummary() != null) node.put("aiSummary", text(scan.getAiSummary(), 8000));
         node.put("actorUserId", scan.getActorUserId());
         node.put("aiSessionId", scan.getAiSessionId());
         putNullable(node, "scheduledTaskId", scan.getScheduledTaskId());

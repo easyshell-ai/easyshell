@@ -68,6 +68,7 @@ const actionIcon = (icon: React.ReactNode) => <span aria-hidden="true">{icon}</s
 type SegmentGroup =
   | { kind: 'text'; text: string }
   | { kind: 'tools'; calls: AiToolCall[] }
+  | { kind: 'platformOperation'; operationId: string }
   | { kind: 'delegate' };
 
 function toolCallActive(call: AiToolCall): boolean {
@@ -77,6 +78,10 @@ function toolCallActive(call: AiToolCall): boolean {
 function groupStreamSegments(segments: readonly StreamSegment[]): SegmentGroup[] {
   const groups: SegmentGroup[] = [];
   for (const segment of segments) {
+    if (segment.kind === 'platformOperation') {
+      groups.push(segment);
+      continue;
+    }
     if (segment.kind === 'text') {
       if (segment.text.trim()) groups.push({ kind: 'text', text: segment.text });
       continue;
@@ -99,7 +104,8 @@ export const StreamingSegments: React.FC<{
   childSessions?: React.ReactNode;
   live?: boolean;
   approvalsByCallId?: ReadonlyMap<string, ApprovalRequest>;
-}> = ({ segments, results, childSessions, live, approvalsByCallId }) => {
+  renderPlatformOperation?: (id: string) => React.ReactNode;
+}> = ({ segments, results, childSessions, live, approvalsByCallId, renderPlatformOperation }) => {
   const groups = groupStreamSegments(segments);
   const lastDelegate = groups.reduce((last, group, index) => group.kind === 'delegate' ? index : last, -1);
   return <>
@@ -112,7 +118,7 @@ export const StreamingSegments: React.FC<{
               trustedWorkflowDraftResult={group.calls[0].toolCallId ? results.get(group.calls[0].toolCallId) : undefined}
               approval={group.calls[0].toolCallId ? approvalsByCallId?.get(group.calls[0].toolCallId) : undefined} />
           : <StreamingToolGroup calls={group.calls} results={results} approvalsByCallId={approvalsByCallId} />)
-        : null}
+        : group.kind === 'platformOperation' ? renderPlatformOperation?.(group.operationId) : null}
       {index === lastDelegate && childSessions}
     </React.Fragment>)}
   </>;
@@ -170,9 +176,12 @@ const MessageRow: React.FC<MessageRowProps> = ({
   const storedResults = useMemo(() => new Map<string, unknown>(
     draftResults.map(result => [result.callId, result])), [draftResults]);
   const time = formatMessageTime(message.createdAt);
-  const actions = <div className="workspace-message-actions">
+  const canRevert = isUser && onRevert && !pendingLabel && !actionsDisabled;
+  const actions = <div className={`workspace-message-actions${canRevert ? ' has-revert' : ''}`}>
     {time && <time className="workspace-message-time" dateTime={message.createdAt}
       title={new Date(message.createdAt).toLocaleString(normalizeLanguage(i18next.resolvedLanguage || i18next.language))}>{time}</time>}
+    {canRevert && <Button type="text" size="small" aria-label={t('workspace.context.revert')}
+      title={t('workspace.context.revert')} icon={<UndoOutlined />} onClick={() => onRevert(message.id)} />}
     <Dropdown menu={menu} trigger={['click']} placement={isUser ? 'bottomRight' : 'bottomLeft'}>
       <Button type="text" size="small" aria-label={t('workspace.messageMore')}
         title={t('workspace.messageMore')} icon={<MoreOutlined />} />

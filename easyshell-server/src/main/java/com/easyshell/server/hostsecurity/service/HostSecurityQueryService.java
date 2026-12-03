@@ -259,6 +259,7 @@ public class HostSecurityQueryService {
                 .coverage(scan.getCoverage())
                 .objective(textField(reqNode, "objective"))
                 .scope(textField(reqNode, "scope"))
+                .aiSummary(scan.getAiSummary())
                 .requestSnapshot(reqNode)
                 .definitionSnapshot(defNode)
                 .targets(targetViews)

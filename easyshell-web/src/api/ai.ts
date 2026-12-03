@@ -386,8 +386,9 @@ export interface SessionApproval {
 }
 
 /** Session-scoped pending approvals; the server derives them from frozen provenance. */
-export function getSessionApprovals(sessionId: string): Promise<ApiResponse<SessionApproval[]>> {
-  return request.get(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/approvals`);
+export function getSessionApprovals(sessionId: string, includeDescendants = false): Promise<ApiResponse<SessionApproval[]>> {
+  return request.get(`/v1/ai/chat/sessions/${encodeURIComponent(sessionId)}/approvals`,
+    includeDescendants ? { params: { includeDescendants } } : undefined);
 }
 
 const STREAM_TIMEOUT_MS = 180_000;
@@ -427,7 +428,9 @@ export function stopChatSession(sessionId: string): Promise<ApiResponse<null>> {
 }
 
 export interface ChatSubmissionResult {
-  status: 'ASSOCIATED' | 'UNKNOWN';
+  status: 'ASSOCIATED' | 'UNKNOWN' | 'ABANDONED' | 'RETIRED';
+  canRetire?: boolean;
+  sessionUnavailable?: boolean;
   retryable: false;
   runId: string | null;
   sessionId: string | null;
@@ -440,21 +443,24 @@ interface PendingSubmission {
   key: string;
   accountId: string;
   generation: string;
+  requestedSessionId?: string;
   sessionId?: string;
-  startedAt?: number;
-  messageHash?: string;
+  runId?: string;
+  draftRevision?: string;
+  attachmentIds?: string[];
 }
 
-/** Non-reversible local fingerprint; never store the message text in the pending marker. */
-function messageFingerprint(value?: string): string | undefined {
-  if (!value) return undefined;
-  let hash = 2166136261;
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
+export class ChatSubmissionError extends Error {
+  readonly outcome: 'unresolved' | 'rejected' | 'unavailable';
+  readonly canRetire: boolean;
+
+  constructor(outcome: ChatSubmissionError['outcome'], detail?: string, canRetire = false) {
+    super(detail || i18n.t(outcome === 'unavailable' ? 'workspace.resourceSessionUnavailable' : `workspace.submission.${outcome}`));
+    this.outcome = outcome;
+    this.canRetire = canRetire;
   }
-  return (hash >>> 0).toString(16);
 }
+
 subscribeSessionEpoch(() => {
   try {
     sessionStorage.removeItem(SUBMISSION_KEY);
@@ -476,20 +482,70 @@ async function submissionOwner(epoch: number): Promise<{ accountId: string; gene
   return { accountId: String(id), generation };
 }
 
-function pendingSubmission(owner: { accountId: string; generation: string }): PendingSubmission | null {
+function readSubmissionMarker(): PendingSubmission | null {
   try {
-    const value = JSON.parse(sessionStorage.getItem(SUBMISSION_KEY) || 'null') as PendingSubmission | null;
-    if (value && value.accountId === owner.accountId && value.generation === owner.generation
-      && typeof value.key === 'string' && /^[\da-f-]{36}$/i.test(value.key)) return value;
+    return JSON.parse(sessionStorage.getItem(SUBMISSION_KEY) || 'null') as PendingSubmission | null;
   } catch { /* Corrupt metadata must never become an execution request. */ }
+  return null;
+}
+
+function pendingSubmission(owner: { accountId: string; generation: string }): PendingSubmission | null {
+  const value = readSubmissionMarker();
+  if (value && value.accountId === owner.accountId && value.generation === owner.generation
+    && typeof value.key === 'string' && /^[\da-f-]{36}$/i.test(value.key)) return value;
   sessionStorage.removeItem(SUBMISSION_KEY);
   return null;
 }
 
-const submissionUnknown = () => new Error('UNKNOWN: submission outcome is unresolved. Reload to query the same submission; it will not be sent again.');
-const submissionNotStarted = () => new Error('SEND_NOT_STARTED: The previous submission did not start. You can send again.');
+function isCurrentSubmission(pending: PendingSubmission): boolean {
+  const current = readSubmissionMarker();
+  return current?.key === pending.key && current.accountId === pending.accountId && current.generation === pending.generation;
+}
 
-async function lookupSubmission(pending: PendingSubmission, epoch: number, signal?: AbortSignal): Promise<ChatRunSnapshot> {
+function matchesAssociation(pending: PendingSubmission, result: ChatSubmissionResult | null): result is ChatSubmissionResult & { runId: string; sessionId: string } {
+  return result?.status === 'ASSOCIATED' && !!result.runId && !!result.sessionId
+    && (!pending.requestedSessionId || pending.requestedSessionId === result.sessionId)
+    && (!pending.sessionId || pending.sessionId === result.sessionId)
+    && (!pending.runId || pending.runId === result.runId) && isCurrentSubmission(pending);
+}
+
+function rememberAssociation(pending: PendingSubmission, result: ChatSubmissionResult | null): ChatRunSnapshot | null {
+  if (!matchesAssociation(pending, result) || result.sessionUnavailable || !result.run
+    || result.run.runId !== result.runId || result.run.sessionId !== result.sessionId) return null;
+  sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify({ ...pending, sessionId: result.sessionId, runId: result.runId }));
+  return result.run;
+}
+
+function clearSubmission(pending: PendingSubmission) {
+  if (isCurrentSubmission(pending)) sessionStorage.removeItem(SUBMISSION_KEY);
+}
+
+export type ReleasedChatSubmission = { sessionId?: string; attachmentIds: string[]; retired: boolean; unavailable?: { draftRevision?: string } };
+type RestoreSubmissionDraft = (draft: ReleasedChatSubmission) => void;
+
+function releaseSubmission(pending: PendingSubmission, result: ChatSubmissionResult, restore?: RestoreSubmissionDraft) {
+  clearSubmission(pending);
+  restore?.({ sessionId: pending.requestedSessionId,
+    attachmentIds: Array.isArray(pending.attachmentIds) ? pending.attachmentIds : [], retired: result.status === 'RETIRED' });
+}
+
+/** An accepted receipt with no readable session settles only the exact pending request. */
+function settleUnavailableSession(pending: PendingSubmission, result: ChatSubmissionResult | null, restore?: RestoreSubmissionDraft): boolean {
+  if (!matchesAssociation(pending, result) || result.sessionUnavailable !== true || result.run != null) return false;
+  clearSubmission(pending);
+  if (!restore) throw new ChatSubmissionError('unavailable');
+  restore({ sessionId: result.sessionId, attachmentIds: [], retired: false, unavailable: { draftRevision: pending.draftRevision } });
+  return true;
+}
+
+export function associatedChatDraftRevision(run: ChatRunSnapshot): string | undefined {
+  try {
+    const pending = JSON.parse(sessionStorage.getItem(SUBMISSION_KEY) || 'null') as PendingSubmission | null;
+    return pending?.runId === run.runId && pending.sessionId === run.sessionId ? pending.draftRevision : undefined;
+  } catch { return undefined; }
+}
+
+async function lookupSubmission(pending: PendingSubmission, epoch: number, signal?: AbortSignal, restore?: RestoreSubmissionDraft): Promise<ChatRunSnapshot | null> {
   // Bounded reads only. A 404 can race admission/association and is not permission to POST.
   for (let attempt = 0; attempt < 3; attempt++) {
     if (epoch !== getSessionEpoch() || signal?.aborted) throw new Error('Submission reader detached');
@@ -499,46 +555,92 @@ async function lookupSubmission(pending: PendingSubmission, epoch: number, signa
       });
       if (epoch !== getSessionEpoch() || signal?.aborted) throw new Error('Submission reader detached');
       const result = response.code === 200 ? response.data : null;
-      if (result?.status === 'ASSOCIATED' && result.run && result.run.runId === result.runId && result.run.sessionId === result.sessionId) {
-        sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify({ ...pending, sessionId: result.sessionId }));
-        return result.run;
+      if (settleUnavailableSession(pending, result, restore)) return null;
+      if (result?.status === 'ABANDONED' || result?.status === 'RETIRED') {
+        // A submission reader has no draft-restoration owner; leave terminal metadata
+        // for the explicit check or reload to consume.
+        if (!restore && result.status === 'RETIRED') throw new ChatSubmissionError('unresolved');
+        releaseSubmission(pending, result, restore);
+        return null;
+      }
+      const run = rememberAssociation(pending, result);
+      if (run) return run;
+      if (result?.status === 'UNKNOWN' && result.canRetire === true) {
+        throw new ChatSubmissionError('unresolved', undefined, true);
       }
       if ([400, 401, 403, 409].includes(response.code)) break;
-    } catch {
-      if (epoch !== getSessionEpoch() || signal?.aborted) throw new Error('Submission reader detached');
+    } catch (error) {
+      if (epoch !== getSessionEpoch() || signal?.aborted) throw new Error('Submission reader detached', { cause: error });
+      if (error instanceof ChatSubmissionError) throw error;
     }
   }
-  throw submissionUnknown();
+  throw new ChatSubmissionError('unresolved');
 }
 
 /** A reload without a session locator can still find a lost new-session POST. */
-export async function recoverChatSubmission(): Promise<ChatRunSnapshot | null> {
+export async function recoverChatSubmission(signal?: AbortSignal, restore?: RestoreSubmissionDraft): Promise<ChatRunSnapshot | null> {
   if (!sessionStorage.getItem(SUBMISSION_KEY)) return null;
   const epoch = getSessionEpoch();
   const owner = await submissionOwner(epoch);
+  if (signal?.aborted) throw new Error('Submission reader detached');
   const pending = pendingSubmission(owner);
-  return pending ? lookupSubmission(pending, epoch) : null;
+  return pending ? lookupSubmission(pending, epoch, signal, restore) : null;
+}
+
+/** An explicit resolution never resends chat data. Only the server can fence an unused key. */
+export async function resolveChatSubmission(signal?: AbortSignal, restore?: RestoreSubmissionDraft, retire = false): Promise<ChatRunSnapshot | null> {
+  if (!sessionStorage.getItem(SUBMISSION_KEY)) return null;
+  const epoch = getSessionEpoch();
+  const owner = await submissionOwner(epoch);
+  if (signal?.aborted) return null;
+  const pending = pendingSubmission(owner);
+  if (!pending) return null;
+  try {
+    const response = await request.post<never, ApiResponse<ChatSubmissionResult>>(`/v1/ai/chat/runs/submission/${retire ? 'retire' : 'abandon'}`, null, {
+      headers: { 'Idempotency-Key': pending.key }, signal,
+    });
+    if (epoch !== getSessionEpoch() || signal?.aborted) throw new Error('Submission reader detached');
+    const result = response.code === 200 ? response.data : null;
+    if (settleUnavailableSession(pending, result, restore)) return null;
+    if (result?.status === 'ABANDONED' || result?.status === 'RETIRED') {
+      releaseSubmission(pending, result, restore);
+      return null;
+    }
+    const run = rememberAssociation(pending, result);
+    if (run) return run;
+    if (result?.status === 'UNKNOWN' && result.canRetire === true) {
+      throw new ChatSubmissionError('unresolved', undefined, true);
+    }
+  } catch (error) {
+    if (epoch !== getSessionEpoch() || signal?.aborted) throw new Error('Submission reader detached', { cause: error });
+    if (error instanceof ChatSubmissionError) throw error;
+  }
+  // An older server may not expose abandon. Association can still be recovered by GET.
+  return lookupSubmission(pending, epoch, signal, restore);
 }
 
 /** Clear only after React has committed the associated session locator. */
-export function acknowledgeChatSubmission(sessionId: string): void {
+export function acknowledgeChatSubmission(sessionId: string, runId: string): void {
   try {
     const pending = JSON.parse(sessionStorage.getItem(SUBMISSION_KEY) || 'null') as PendingSubmission | null;
-    if (pending?.sessionId === sessionId) sessionStorage.removeItem(SUBMISSION_KEY);
+    if (pending?.sessionId === sessionId && pending.runId === runId) sessionStorage.removeItem(SUBMISSION_KEY);
   } catch { /* Leave uncertain metadata for the authenticated recovery path. */ }
 }
 
-async function submitChatRun(data: AiChatRequest | null, epoch: number, signal: AbortSignal): Promise<ChatRunSnapshot> {
+async function submitChatRun(data: AiChatRequest | null, epoch: number, signal: AbortSignal, draftRevision?: string): Promise<ChatRunSnapshot> {
   const owner = await submissionOwner(epoch);
   if (signal.aborted || epoch !== getSessionEpoch()) throw new Error('Submission reader detached');
-  let pending = pendingSubmission(owner);
-  if (pending) {
-    // The stored marker deliberately carries no session id until association. Use the
-    // current request's locator only for the read-side reconciliation below.
-    return lookupOrReconcile(data?.sessionId ? { ...pending, sessionId: data.sessionId } : pending, epoch, signal);
+  const prior = pendingSubmission(owner);
+  if (prior) {
+    // A new composer intent must not be consumed by an earlier submission.
+    if (data) throw new ChatSubmissionError('unresolved');
+    const run = await lookupSubmission(prior, epoch, signal);
+    if (!run) throw new ChatSubmissionError('rejected');
+    return run;
   }
-  if (!data) throw submissionUnknown();
-  pending = { ...owner, key: newIdempotencyKey(), startedAt: Date.now(), messageHash: messageFingerprint(data.message) };
+  if (!data) throw new ChatSubmissionError('unresolved');
+  const pending = { ...owner, key: newIdempotencyKey(), requestedSessionId: data.sessionId, draftRevision,
+    attachmentIds: data.attachmentIds?.length ? data.attachmentIds : undefined };
   // Save before POST. Storage failure fails closed before any execution request.
   sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify(pending));
   try {
@@ -547,63 +649,23 @@ async function submitChatRun(data: AiChatRequest | null, epoch: number, signal: 
     });
     if (epoch !== getSessionEpoch() || signal.aborted) throw new Error('Submission reader detached');
     const result = response.code === 200 ? response.data : null;
-    if (result?.status === 'ASSOCIATED' && result.run && result.run.runId === result.runId && result.run.sessionId === result.sessionId) {
-      sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify({ ...pending, sessionId: result.sessionId }));
-      return result.run;
+    settleUnavailableSession(pending, result);
+    const run = rememberAssociation(pending, result);
+    if (run) return run;
+    // This endpoint returns UNKNOWN for failures after admission. The first POST's
+    // validation/admission rejection can be retried explicitly with a new key.
+    if (response.code === 400 || response.errorCode === 'CHAT_ADMISSION_REJECTED'
+      || (response.code === 200 && response.data?.status === 'ABANDONED')) {
+      clearSubmission(pending);
+      throw new ChatSubmissionError('rejected', response.code === 200 ? undefined : response.message);
     }
-  } catch {
-    if (epoch !== getSessionEpoch() || signal.aborted) throw new Error('Submission reader detached');
-  }
-  return lookupOrReconcile(data.sessionId ? { ...pending, sessionId: data.sessionId } : pending, epoch, signal);
-}
-
-/**
- * A 404 on the submission ledger is normally UNKNOWN, but for an existing session we can
- * inspect the rehearsal facts. If the new user turn never became a run, or the only run for
- * it failed before writing an assistant message, the pending marker was orphaned by a
- * transient DB failure; clear it so the user can send again. If a run does exist, attach to it.
- */
-async function lookupOrReconcile(pending: PendingSubmission, epoch: number, signal: AbortSignal): Promise<ChatRunSnapshot> {
-  try {
-    return await lookupSubmission(pending, epoch, signal);
   } catch (error) {
-    if (!(error instanceof Error) || !error.message.startsWith('UNKNOWN:') || !pending.sessionId) throw error;
-    const reconciled = await reconcileLostSubmission(pending, epoch, signal);
-    if (reconciled) return reconciled;
-    throw error;
+    if (epoch !== getSessionEpoch() || signal.aborted) throw new Error('Submission reader detached', { cause: error });
+    if (error instanceof ChatSubmissionError) throw error;
   }
-}
-
-async function reconcileLostSubmission(pending: PendingSubmission, epoch: number, signal: AbortSignal): Promise<ChatRunSnapshot | null> {
-  const response = await getChatRecovery(pending.sessionId!);
-  if (epoch !== getSessionEpoch() || signal.aborted) throw new Error('Submission reader detached');
-  if (response.code !== 200 || !response.data?.sessionId || response.data.sessionId !== pending.sessionId) return null;
-  const run = response.data.run;
-  const messages = response.data.messages || [];
-  const lastUser = [...messages].reverse().find(message => message.role === 'user');
-  const lastAssistant = [...messages].reverse().find(message => message.role === 'assistant');
-  const sameTurn = !pending.messageHash || (!!lastUser && messageFingerprint(lastUser.content) === pending.messageHash);
-  const unansweredTurn = !!lastUser && (!lastAssistant || lastUser.id > lastAssistant.id);
-  const persisted = run?.assistantMessageId != null && messages.some(message =>
-    message.id === run.assistantMessageId && message.role === 'assistant');
-  const answersLastUser = persisted && !!lastUser && run?.assistantMessageId != null
-    && run.assistantMessageId > lastUser.id;
-
-  if (run && sameTurn && unansweredTurn && ['RUNNING', 'STOPPING', 'WAITING_INPUT'].includes(run.status)) {
-    sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify({ ...pending, sessionId: run.sessionId }));
-    return run;
-  }
-  // A completed run can only be adopted when the marker carries a fingerprint of the
-  // exact user turn. Legacy markers without one are cleared instead of showing an old answer.
-  if (run && pending.messageHash && sameTurn && answersLastUser) {
-    sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify({ ...pending, sessionId: run.sessionId }));
-    return run;
-  }
-
-  // No ledger row and no run answer for this turn. The new send either never reached the
-  // conversation or failed before writing an answer; unstick the client without rePOSTing.
-  sessionStorage.removeItem(SUBMISSION_KEY);
-  throw submissionNotStarted();
+  const run = await lookupSubmission(pending, epoch, signal);
+  if (!run) throw new ChatSubmissionError('rejected');
+  return run;
 }
 
 /** Starts once; every recovery request is a GET. Aborting only detaches the reader. */
@@ -615,6 +677,7 @@ export function sendChatRunStream(
   recovered?: ChatRunSnapshot,
   onRun?: (run: RecoverableChatRun) => void,
   onSnapshot?: (run: RecoverableChatRun) => void,
+  draftRevision?: string,
 ): AbortController {
   const controller = new AbortController();
   const epoch = getSessionEpoch();
@@ -630,12 +693,13 @@ export function sendChatRunStream(
   });
   void (async () => {
     try {
-      const run = recovered ?? await submitChatRun(data, epoch, controller.signal);
+      const run = recovered ?? await submitChatRun(data, epoch, controller.signal, draftRevision);
       if (!valid()) return;
-      const pending = JSON.parse(sessionStorage.getItem(SUBMISSION_KEY) || 'null') as PendingSubmission | null;
-      if (pending && !recovered) sessionStorage.setItem(SUBMISSION_KEY, JSON.stringify({ ...pending, sessionId: run.sessionId }));
       onEvent({ type: 'SESSION', sessionId: run.sessionId });
-      if (['INTERRUPTED', 'UNKNOWN'].includes(run.status)) throw new Error(i18n.t('workspace.streamInterrupted'));
+      if (['INTERRUPTED', 'UNKNOWN'].includes(run.status)) {
+        onRun?.(run); // Association is known even if the run itself was interrupted.
+        throw new Error(i18n.t('workspace.streamInterrupted'));
+      }
       let cursor = 0;
       let snapshot: RecoverableChatRun = run;
       const rebuild = (next: RecoverableChatRun) => {

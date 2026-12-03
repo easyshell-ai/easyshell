@@ -14,6 +14,8 @@ import { Link, useLocation } from 'react-router-dom';
 import './TaskCenter.css';
 import { useChatNotifications } from '../../hooks/useChatNotifications';
 import { resolveSecurityNotificationPath, type ChatNotification } from '../../api/notifications';
+import { attemptOperationKey } from '../../pages/host/provisionHistoryPresentation';
+import { provisionStatusMap } from '../../utils/status';
 
 type View = 'active' | 'completed' | 'history';
 type MainView = 'notifications' | 'tasks';
@@ -228,6 +230,18 @@ function requestStateKey(state?: string | null): string | null {
 
 type NotificationTranslate = (key: string, options?: Record<string, unknown>) => string;
 
+function hostOperationBody(item: ChatNotification, t: NotificationTranslate): string {
+  const match = /^action=([A-Z_]+) target=(.+) status=([A-Z_]+)$/.exec((item.body || '').trim());
+  if (!match) return item.body || '';
+  const [, operation, target, status] = match;
+  const hostActions = { RESTART_AGENT: 'restartAgent', REBOOT_HOST: 'rebootHost', SHUTDOWN_HOST: 'shutdownHost' } as const;
+  const action = hostActions[operation as keyof typeof hostActions];
+  const operationKey = action ? `hostLifecycle.actions.${action}` : attemptOperationKey(operation === 'DEPLOY' ? 'INSTALL' : operation);
+  const actionStatus = ({ DONE: 'host.history.finalized', COMPLETED: 'status.task.success', SENT: 'status.task.running', ACCEPTED: 'status.task.running', UNKNOWN: 'host.history.unknownResult' } as Record<string, string>)[status];
+  const statusKey = actionStatus ?? (Object.hasOwn(provisionStatusMap, status) ? provisionStatusMap[status].text : 'host.history.unknownResult');
+  return `${t(operationKey)} · ${target} · ${t(statusKey)}`;
+}
+
 function localizedNotification(item: ChatNotification, t: NotificationTranslate): { title: string; body: string | null } {
   if (item.kind === 'RUN_COMPLETED') {
     return { title: t('notifications.runCompleted.title'), body: t('notifications.runCompleted.body') };
@@ -240,6 +254,15 @@ function localizedNotification(item: ChatNotification, t: NotificationTranslate)
   }
   if (item.kind === 'APPROVAL_PENDING') {
     return { title: t('notifications.approvalPending.title'), body: t('notifications.approvalPending.body') };
+  }
+  if (item.kind === 'HOST_DEPLOY') {
+    return { title: t('notifications.hostDeploy.title'), body: hostOperationBody(item, t) };
+  }
+  if (item.kind === 'HOST_ACTION') {
+    return { title: t('notifications.hostAction.title'), body: hostOperationBody(item, t) };
+  }
+  if (item.kind === 'HOST_UNINSTALL') {
+    return { title: t('notifications.hostUninstall.title'), body: hostOperationBody(item, t) };
   }
   if (item.kind === 'SECURITY_ALERT') {
     const requestId = item.requestId || '';
@@ -283,8 +306,8 @@ function NotificationRow({ item, onClose, onRead }: { item: ChatNotification; on
     {icon}
     <span className="task-center-main">
       <strong>{copy.title}{state ? ` · ${state}` : ''}</strong>
-      <small>{copy.body || ''}</small>
-      <small>{dayjs(item.createdAtEpochMs ?? item.createdAt).format('MM-DD HH:mm')}</small>
+      <small className="notification-detail">{copy.body || ''}</small>
+      <small className="notification-time">{dayjs(item.createdAtEpochMs ?? item.createdAt).format('MM-DD HH:mm')}</small>
     </span>
     {unread && <span className="task-center-unread-dot" aria-hidden="true" />}
   </Link>;

@@ -69,7 +69,7 @@ class HostActionServiceTest {
         when(agents.findById("a")).thenReturn(Optional.of(agent));
         socket = mock(AgentWebSocketHandler.class);
         when(socket.isAgentConnected("a")).thenReturn(true);
-        when(socket.sendHostAction(eq("a"), anyString(), anyString()))
+        when(socket.sendHostAction(eq("a"), anyString(), anyString(), anyLong()))
                 .thenReturn(AgentWebSocketHandler.HostActionSendOutcome.SENT);
         audit = mock(AuditLogService.class);
         service = new HostActionService(jdbc, new DataSourceTransactionManager(dataSource), users, agents,
@@ -85,7 +85,7 @@ class HostActionServiceTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_action", Integer.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
                 String.class, result.id())).isEqualTo("SENT");
-        verify(socket, times(1)).sendHostAction("a", result.id(), "REBOOT_HOST");
+        verify(socket, times(1)).sendHostAction("a", result.id(), "REBOOT_HOST", 3L);
         verify(audit).logSync(eq(7L), eq("operator"), eq("HOST_ACTION_REQUESTED"), eq("host_action"),
                 eq(result.id()), anyString(), isNull(), eq("success"));
         verify(audit).logSync(eq(7L), eq("operator"), eq("HOST_ACTION_RESULT"), eq("host_action"),
@@ -102,7 +102,7 @@ class HostActionServiceTest {
                     assertThat(failure.getErrorCode()).isEqualTo("AGENT_OFFLINE");
                 });
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_action", Integer.class)).isZero();
-        verify(socket, never()).sendHostAction(anyString(), anyString(), anyString());
+        verify(socket, never()).sendHostAction(anyString(), anyString(), anyString(), anyLong());
     }
 
     @Test
@@ -117,7 +117,7 @@ class HostActionServiceTest {
                     assertThat(failure.getCount()).isEqualTo(2);
                 });
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_action", Integer.class)).isZero();
-        verify(socket, never()).sendHostAction(anyString(), anyString(), anyString());
+        verify(socket, never()).sendHostAction(anyString(), anyString(), anyString(), anyLong());
 
         var forced = service.request("a", request("REBOOT_HOST", true), ACTOR);
         assertThat(forced.status()).isEqualTo("SENT");
@@ -139,7 +139,7 @@ class HostActionServiceTest {
     }
 
     @Test
-    void reconnectingAgentCompletesRestartAndRebootButNotShutdown() {
+    void reconnectAloneDoesNotCompleteRestartOrReboot() {
         var restart = service.request("a", request("RESTART_AGENT", false), ACTOR);
         var reboot = service.request("a", request("REBOOT_HOST", false), ACTOR);
         var shutdown = service.request("a", request("SHUTDOWN_HOST", false), ACTOR);
@@ -147,18 +147,36 @@ class HostActionServiceTest {
         service.agentReconnected("a", 3);
 
         assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
+                String.class, restart.id())).isEqualTo("SENT");
+        assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
+                String.class, reboot.id())).isEqualTo("SENT");
+        assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
+                String.class, shutdown.id())).isEqualTo("SENT");
+
+        // Process uptime proves the Agent process started after the restart request.
+        service.agentProcessObserved("a", 3, 5L);
+        assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
                 String.class, restart.id())).isEqualTo("COMPLETED");
+        // Host uptime proves the host itself booted after the reboot request.
+        service.agentBootObserved("a", 3, 5L);
         assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
                 String.class, reboot.id())).isEqualTo("COMPLETED");
         assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
                 String.class, shutdown.id())).isEqualTo("SENT");
-        assertThat(jdbc.queryForObject("SELECT completed_at FROM host_action WHERE id=?",
-                java.sql.Timestamp.class, restart.id())).isNotNull();
+
         // A reconnect for another generation can never complete the old identity's actions.
         var nextRestart = service.request("a", request("RESTART_AGENT", false), ACTOR);
         service.agentReconnected("a", 4);
         assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
                 String.class, nextRestart.id())).isEqualTo("SENT");
+    }
+
+    @Test
+    void aLongProcessUptimeCannotCompleteAReconnectAsARestart() {
+        var restart = service.request("a", request("RESTART_AGENT", false), ACTOR);
+        service.agentProcessObserved("a", 3, 3600L);
+        assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
+                String.class, restart.id())).isEqualTo("SENT");
     }
 
     @Test
@@ -187,12 +205,12 @@ class HostActionServiceTest {
                     assertThat(failure.getCode()).isEqualTo(409);
                     assertThat(failure.getErrorCode()).isEqualTo("AGENT_IDENTITY_INACTIVE");
                 });
-        verify(socket, never()).sendHostAction(anyString(), anyString(), anyString());
+        verify(socket, never()).sendHostAction(anyString(), anyString(), anyString(), anyLong());
     }
 
     @Test
     void unknownSendOutcomeIsTerminalAndNeverAutomaticallyReplayed() {
-        when(socket.sendHostAction(eq("a"), anyString(), anyString()))
+        when(socket.sendHostAction(eq("a"), anyString(), anyString(), anyLong()))
                 .thenReturn(AgentWebSocketHandler.HostActionSendOutcome.UNKNOWN);
 
         var unknown = service.request("a", request("REBOOT_HOST", false), ACTOR);
@@ -200,12 +218,12 @@ class HostActionServiceTest {
         assertThat(unknown.status()).isEqualTo("UNKNOWN");
         assertThat(jdbc.queryForObject("SELECT error FROM host_action WHERE id=?",
                 String.class, unknown.id())).isEqualTo("SEND_OUTCOME_UNKNOWN");
-        verify(socket, times(1)).sendHostAction("a", unknown.id(), "REBOOT_HOST");
+        verify(socket, times(1)).sendHostAction("a", unknown.id(), "REBOOT_HOST", 3L);
         // A late authoritative acknowledgement may resolve UNKNOWN; it never causes a resend.
         assertThat(service.applyResult("a", 3, unknown.id(), "ACCEPTED", "systemd")).isTrue();
         assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
                 String.class, unknown.id())).isEqualTo("ACCEPTED");
-        verify(socket, times(1)).sendHostAction(anyString(), anyString(), anyString());
+        verify(socket, times(1)).sendHostAction(anyString(), anyString(), anyString(), anyLong());
     }
 
     @Test
@@ -231,7 +249,7 @@ class HostActionServiceTest {
         assertThatThrownBy(() -> service.request("a", noConfirm, ACTOR))
                 .isInstanceOfSatisfying(BusinessException.class, failure ->
                         assertThat(failure.getErrorCode()).isEqualTo("CONFIRMATION_REQUIRED"));
-        verify(socket, never()).sendHostAction(anyString(), anyString(), anyString());
+        verify(socket, never()).sendHostAction(anyString(), anyString(), anyString(), anyLong());
 
         when(users.requireActive(7L)).thenThrow(new BusinessException(403, "Active user account required"));
         assertThatThrownBy(() -> service.request("a", request("REBOOT_HOST", false), ACTOR))

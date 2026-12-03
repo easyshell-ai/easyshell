@@ -72,11 +72,16 @@ export function getHostUninstallInfo(agentId: string): Promise<ApiResponse<HostU
   return request.get(`/v1/host/${agentId}/uninstall-info`);
 }
 
-/** Blocking managed uninstall followed by platform retirement. */
-export function uninstallAndDeleteHost(agentId: string, force = false): Promise<ApiResponse<void>> {
+export interface HostUninstallTicket {
+  attemptId: string;
+  credentialId: number;
+}
+
+/** Queues managed uninstall; a background finalizer retires the platform record. */
+export function uninstallAndDeleteHost(agentId: string, force = false): Promise<ApiResponse<HostUninstallTicket>> {
   return request.delete(`/v1/host/${agentId}`, {
     params: { uninstall: true, ...(force ? { force: true } : {}) },
-    timeout: 300_000,
+    timeout: 30_000,
   });
 }
 

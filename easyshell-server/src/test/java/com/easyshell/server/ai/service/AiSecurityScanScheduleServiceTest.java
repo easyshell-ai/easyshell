@@ -79,9 +79,14 @@ class AiSecurityScanScheduleServiceTest {
         when(scans.admitScheduled(anyLong(), anyString(), anyString(), anyLong(), anyString(), anyString(),
                 anyString(), anyString(), anyList(), anyString()))
                 .thenReturn(new HostSecurityScanService.ScheduledAdmission(scan, true));
-        when(chatService.startRun(any(AiChatRequest.class), eq(7L), eq("scheduler")))
-                .thenReturn(new AiChatRuns.Snapshot("run-1", "scan_occ-1", "RUNNING", 0, 0,
-                        "", false, List.of(), "RUN"));
+        when(chatService.startRun(any(AiChatRequest.class), eq(7L), eq("scheduler"), any()))
+                .thenAnswer(invocation -> {
+                    invocation.<java.util.function.BiConsumer<String, String>>getArgument(3)
+                            .accept("run-1", "scan_occ-1");
+                    verify(scans).bindInitialRun(88L, 7L, "scan_occ-1", "run-1", "scheduler");
+                    return new AiChatRuns.Snapshot("run-1", "scan_occ-1", "RUNNING", 0, 0,
+                            "", false, List.of(), "RUN");
+                });
     }
 
     @Test
@@ -112,14 +117,14 @@ class AiSecurityScanScheduleServiceTest {
                 .containsExactly(9L);
 
         ArgumentCaptor<AiChatRequest> chat = ArgumentCaptor.forClass(AiChatRequest.class);
-        verify(chatService).startRun(chat.capture(), eq(7L), eq("scheduler"));
+        verify(chatService).startRun(chat.capture(), eq(7L), eq("scheduler"), any());
         assertThat(chat.getValue().getSessionId()).isEqualTo("scan_occ-1");
         assertThat(chat.getValue().getTargetAgentIds()).containsExactly("host-1");
         assertThat(chat.getValue().getProvider()).isEqualTo("provider-a");
         assertThat(chat.getValue().getModel()).isEqualTo("model-a");
         assertThat(chat.getValue().getMessage()).contains("check ssh", "Scope: linux");
         verify(occurrences).sentScan("occ-1", 88L, null);
-        verify(scans).markScheduledRunning(88L, 7L, "run-1", "scheduler");
+        verify(scans).bindInitialRun(88L, 7L, "scan_occ-1", "run-1", "scheduler");
         verify(occurrences).attachRun("occ-1", "run-1");
         assertThat(task.getLastRunAt()).isNotNull();
     }

@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -34,6 +35,11 @@ public class AgentServiceImpl implements AgentService {
     private final com.easyshell.server.service.AgentCredentialGate credentialGate;
     private final com.easyshell.server.service.AuditLogService auditLogService;
     private final com.easyshell.server.service.AgentRuntimeService runtimeService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.easyshell.server.service.HostActionService hostActions;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.easyshell.server.service.AgentBootstrapService bootstrap;
 
     /** Bounded by host count; prevents one metric row per heartbeat on a 30s cadence. */
     private final ConcurrentHashMap<String, LocalDateTime> lastSnapshot = new ConcurrentHashMap<>();
@@ -55,6 +61,9 @@ public class AgentServiceImpl implements AgentService {
         if (!credentialValidator.permitsLegacyLocked(request.getAgentId())) {
             throw new BusinessException(403, "Bound agent identity cannot register with legacy credentials");
         }
+        if (bootstrap != null && authority.kind() == RegistrationAuthority.Kind.REGISTER_SECRET) {
+            bootstrap.rejectSharedSecretAfterRotation(request.getAgentId(), identity.generation());
+        }
 
         boolean retired = hostIdentityService.retired(identity);
         if (retired) {
@@ -71,7 +80,6 @@ public class AgentServiceImpl implements AgentService {
         if (agent == null) {
             agent = new Agent();
             agent.setId(request.getAgentId());
-            agent.setRegisteredAt(LocalDateTime.now());
             log.info("New agent registered: {} ({})", request.getAgentId(), request.getHostname());
         } else {
             log.info("Agent re-registered: {} ({})", request.getAgentId(), request.getHostname());
@@ -90,7 +98,9 @@ public class AgentServiceImpl implements AgentService {
         agent.setMemTotal(request.getMemTotal());
         agent.setAgentVersion(request.getAgentVersion());
         agent.setStatus(1);
-        agent.setLastHeartbeat(LocalDateTime.now());
+        Instant receivedAt = Instant.now();
+        agent.observeRegistration(receivedAt);
+        agent.observeHeartbeat(receivedAt);
 
         return new AgentService.Registration(agentRepository.save(agent), activated.generation());
     }
@@ -108,11 +118,22 @@ public class AgentServiceImpl implements AgentService {
 
         agent.setStatus(1);
         agent.setConnectionIp(remoteIp);
-        agent.setLastHeartbeat(LocalDateTime.now());
+        agent.observeHeartbeat(Instant.now());
         agent.setCpuUsage(request.getCpuUsage());
         agent.setMemUsage(request.getMemUsage());
         agent.setDiskUsage(request.getDiskUsage());
         runtimeService.record(agent, request.getRuntime());
+        if (hostActions != null && request.getRuntime() != null) {
+            Long credentialGeneration = credential.expectedGeneration();
+            long generation = credentialGeneration != null ? credentialGeneration
+                    : hostIdentityService.activeGeneration(request.getAgentId()).orElse(-1);
+            if (generation > 0) {
+                hostActions.agentBootObserved(request.getAgentId(), generation,
+                        request.getRuntime().getHostUptimeSeconds());
+                hostActions.agentProcessObserved(request.getAgentId(), generation,
+                        request.getRuntime().getUptimeSeconds());
+            }
+        }
 
         agentRepository.save(agent);
 

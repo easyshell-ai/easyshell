@@ -71,6 +71,8 @@ public class HostActionService {
     private final AgentWebSocketHandler socket;
     private final AuditLogService audit;
     private final ObjectMapper json;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.easyshell.server.ai.service.ChatNotificationService notifications;
 
     public HostActionService(JdbcTemplate jdbc, PlatformTransactionManager manager, LiteUserAccess users,
                              AgentRepository agents, HostIdentityService identities,
@@ -125,7 +127,8 @@ public class HostActionService {
 
         // Fencing re-checks the live identity/generation/session; a retired identity or replaced
         // connection yields NOT_SENT and the durable row becomes FAILED without any retry.
-        AgentWebSocketHandler.HostActionSendOutcome outcome = socket.sendHostAction(agentId, id, action);
+        AgentWebSocketHandler.HostActionSendOutcome outcome = socket.sendHostAction(
+                agentId, id, action, queued.generation());
         tx.executeWithoutResult(status -> recordSendOutcome(queued, user, outcome));
         return find(id).orElse(queued);
     }
@@ -156,6 +159,13 @@ public class HostActionService {
                     + "error='SEND_OUTCOME_UNKNOWN' WHERE id=? AND status='QUEUED'", now, queued.id());
         }
         if (changed > 0) {
+            if (notifications != null) {
+                String target = agents.findById(queued.agentId()).map(a -> a.getHostname() == null ? a.getId() : a.getHostname()).orElse(queued.agentId());
+                notifications.hostOperation(user.getId(), "HOST_ACTION",
+                        "action=" + queued.action() + " target=" + target + " status=" + status,
+                        "host-action:" + queued.id(),
+                        "host-action:" + queued.id());
+            }
             // The frame may already be on the wire. An audit outage must not roll back the
             // durable send outcome or invite a duplicate action on retry.
             try {
@@ -189,32 +199,84 @@ public class HostActionService {
      * the reconnect is the authoritative success signal. SHUTDOWN_HOST never reconnects.
      */
     public void agentReconnected(String agentId, long generation) {
-        if (agentId == null || agentId.isBlank() || agentId.length() > 64 || generation <= 0) return;
-        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
-        Timestamp cutoff = Timestamp.valueOf(now.toLocalDateTime().minusMinutes(15));
+        // A reconnect is not proof that a process/host restart completed. The Agent reports
+        // process and host uptime in its next heartbeat; only those observations may close a
+        // pending action. Keep this hook for call-site compatibility.
+    }
+
+    /**
+     * RESTART_AGENT is proven by a process instance change: the process start derived from
+     * uptime must be after the request was sent. A normal network reconnect has a long
+     * process uptime and therefore cannot complete the action.
+     */
+    public void agentProcessObserved(String agentId, long generation, Long processUptimeSeconds) {
+        if (agentId == null || agentId.isBlank() || generation <= 0
+                || processUptimeSeconds == null || processUptimeSeconds < 0) return;
+        LocalDateTime startedAt = LocalDateTime.now().minusSeconds(processUptimeSeconds);
+        Timestamp cutoff = Timestamp.valueOf(LocalDateTime.now().minusMinutes(15));
         try {
             tx.executeWithoutResult(status -> {
-                var rows = jdbc.query("SELECT id,action,requested_by FROM host_action "
-                                + "WHERE agent_id=? AND generation=? AND action IN ('RESTART_AGENT','REBOOT_HOST') "
-                                + "AND status IN ('SENT','ACCEPTED') AND created_at >= ?",
-                        (rs, row) -> new ReconcileRow(rs.getString("id"), rs.getString("action"),
-                                rs.getLong("requested_by")), agentId, generation, cutoff);
-                for (ReconcileRow row : rows) {
-                    int changed = jdbc.update("UPDATE host_action SET status='COMPLETED',completed_at=?,error=NULL "
-                                    + "WHERE id=? AND agent_id=? AND generation=? AND status IN ('SENT','ACCEPTED')",
-                            now, row.id(), agentId, generation);
-                    if (changed == 0) continue;
-                    try {
-                        audit.logSync(row.requestedBy(), username(row.requestedBy()),
-                                "HOST_ACTION_RESULT", "host_action", row.id(),
-                                "action=" + row.action() + ",status=COMPLETED", null, "success");
-                    } catch (RuntimeException auditFailure) {
-                        log.warn("Host action reconnect audit deferred for {}", row.id());
-                    }
+                var rows = jdbc.query("SELECT id,requested_by,sent_at FROM host_action "
+                                + "WHERE agent_id=? AND generation=? AND action='RESTART_AGENT' "
+                                + "AND status IN ('SENT','ACCEPTED') AND sent_at >= ?",
+                        (rs, row) -> new BootRow(rs.getString("id"), rs.getLong("requested_by"),
+                                rs.getTimestamp("sent_at")), agentId, generation, cutoff);
+                for (BootRow row : rows) {
+                    if (row.sentAt() == null || startedAt.isBefore(row.sentAt().toLocalDateTime().minusSeconds(60))) continue;
+                    completeFromObservation(row, agentId, generation, "RESTART_AGENT");
                 }
             });
         } catch (RuntimeException unavailable) {
-            log.warn("Host action reconnect reconciliation deferred for {}", agentId);
+            log.warn("Host action process reconciliation deferred for {}", agentId);
+        }
+    }
+
+    /**
+     * A host reboot is proven by host uptime, not by a WebSocket reconnect. The host must
+     * have booted after the frame was sent; small clock skew is tolerated.
+     */
+    public void agentBootObserved(String agentId, long generation, Long hostUptimeSeconds) {
+        if (agentId == null || agentId.isBlank() || generation <= 0
+                || hostUptimeSeconds == null || hostUptimeSeconds < 0 || hostUptimeSeconds > 86400) return;
+        LocalDateTime bootedAt = LocalDateTime.now().minusSeconds(hostUptimeSeconds);
+        Timestamp cutoff = Timestamp.valueOf(LocalDateTime.now().minusMinutes(15));
+        try {
+            tx.executeWithoutResult(status -> {
+                var rows = jdbc.query("SELECT id,requested_by,sent_at FROM host_action "
+                                + "WHERE agent_id=? AND generation=? AND action='REBOOT_HOST' "
+                                + "AND status IN ('SENT','ACCEPTED') AND sent_at >= ?",
+                        (rs, row) -> new BootRow(rs.getString("id"), rs.getLong("requested_by"),
+                                rs.getTimestamp("sent_at")), agentId, generation, cutoff);
+                for (BootRow row : rows) {
+                    if (row.sentAt() == null
+                            || bootedAt.isBefore(row.sentAt().toLocalDateTime().minusSeconds(30))) continue;
+                    completeFromObservation(row, agentId, generation, "REBOOT_HOST");
+                }
+            });
+        } catch (RuntimeException unavailable) {
+            log.warn("Host action boot reconciliation deferred for {}", agentId);
+        }
+    }
+
+    private record BootRow(String id, long requestedBy, Timestamp sentAt) { }
+
+    private void completeFromObservation(BootRow row, String agentId, long generation, String action) {
+        int changed = jdbc.update("UPDATE host_action SET status='COMPLETED',completed_at=?,error=NULL "
+                        + "WHERE id=? AND agent_id=? AND generation=? AND status IN ('SENT','ACCEPTED')",
+                Timestamp.valueOf(LocalDateTime.now()), row.id(), agentId, generation);
+        if (changed == 0) return;
+        if (notifications != null) {
+            String target = agents.findById(agentId).map(a -> a.getHostname() == null ? a.getId() : a.getHostname()).orElse(agentId);
+            notifications.hostOperation(row.requestedBy(), "HOST_ACTION",
+                    "action=" + action + " target=" + target + " status=COMPLETED",
+                    "host-action:" + row.id(),
+                    "host-action:" + agentId + ":" + row.id());
+        }
+        try {
+            audit.logSync(row.requestedBy(), username(row.requestedBy()), "HOST_ACTION_RESULT",
+                    "host_action", row.id(), "action=" + action + ",status=COMPLETED", null, "success");
+        } catch (RuntimeException auditFailure) {
+            log.warn("Host action observation audit deferred for {}", row.id());
         }
     }
 

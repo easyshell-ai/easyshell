@@ -9,6 +9,9 @@ import com.easyshell.server.hostsecurity.entity.HostSecurityScanTarget;
 import com.easyshell.server.hostsecurity.entity.HostSecurityStateEvent;
 import com.easyshell.server.hostsecurity.model.HostSecurityConfidence;
 import com.easyshell.server.hostsecurity.model.HostSecurityDisposition;
+import com.easyshell.server.hostsecurity.model.HostSecurityFindingType;
+import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
+import com.easyshell.server.hostsecurity.model.HostSecuritySeverity;
 import com.easyshell.server.hostsecurity.model.HostSecurityObservationSource;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityFindingCommand;
 import com.easyshell.server.hostsecurity.model.dto.HostSecurityFindingDispositionRequest;
@@ -18,9 +21,6 @@ import com.easyshell.server.hostsecurity.repository.HostSecurityObservationRepos
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanTargetRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityStateEventRepository;
-import com.easyshell.server.model.dto.TaskTargetSnapshot;
-import com.easyshell.server.repository.JobRepository;
-import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
@@ -30,9 +30,12 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 
 import java.time.LocalDateTime;
 import java.util.Locale;
+import java.util.Objects;
 
 /**
  * Server-owned finding writes. The AI tool may describe a finding, but actor, scan, frozen
@@ -43,41 +46,41 @@ public class HostSecurityFindingService {
     private static final int MAX_EVIDENCE_SUMMARY = 16_000;
 
     private final HostSecurityScanRepository scans;
-    private final HostSecurityScanService scanLifecycle;
     private final HostSecurityScanTargetRepository targets;
     private final HostSecurityFindingRepository findings;
     private final HostSecurityObservationRepository observations;
     private final HostSecurityStateEventRepository stateEvents;
-    private final TaskTargetSnapshotRepository taskSnapshots;
-    private final JobRepository jobs;
+    private final HostSecurityEvidence scopedEvidence;
     private final HostIdentityService identities;
     private final LiteUserAccess users;
     private final SensitiveDataFilter sensitive;
     private final AuditLogService audit;
     private final ObjectMapper json;
     private ApplicationEventPublisher events;
+    private HostSecurityEditHistory editHistory;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setEditHistory(HostSecurityEditHistory editHistory) {
+        this.editHistory = editHistory;
+    }
 
     public HostSecurityFindingService(HostSecurityScanRepository scans,
-                                      HostSecurityScanService scanLifecycle,
                                       HostSecurityScanTargetRepository targets,
                                       HostSecurityFindingRepository findings,
                                       HostSecurityObservationRepository observations,
                                       HostSecurityStateEventRepository stateEvents,
-                                      TaskTargetSnapshotRepository taskSnapshots,
-                                      JobRepository jobs,
+                                      HostSecurityEvidence scopedEvidence,
                                       HostIdentityService identities,
                                       LiteUserAccess users,
                                       SensitiveDataFilter sensitive,
                                       AuditLogService audit,
                                       ObjectMapper json) {
         this.scans = scans;
-        this.scanLifecycle = scanLifecycle;
         this.targets = targets;
         this.findings = findings;
         this.observations = observations;
         this.stateEvents = stateEvents;
-        this.taskSnapshots = taskSnapshots;
-        this.jobs = jobs;
+        this.scopedEvidence = scopedEvidence;
         this.identities = identities;
         this.users = users;
         this.sensitive = sensitive;
@@ -90,10 +93,12 @@ public class HostSecurityFindingService {
         this.events = events;
     }
 
-    @Transactional
+    // The scan lock does not serialize different scans on the same Agent. Under MySQL's
+    // default repeatable read, a snapshot opened before the Agent lock can miss its winner.
+    @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
     public HostSecurityFindingUpsertResult createOrUpdate(HostSecurityFindingCommand command) {
         validateCommand(command);
-        HostSecurityScan scan = scans.findById(command.scanId())
+        HostSecurityScan scan = scans.lockById(command.scanId())
                 .orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
         if (!java.util.Objects.equals(scan.getActorUserId(), command.actorUserId())) {
             throw new BusinessException(403, "SCAN_ACTOR_MISMATCH");
@@ -101,18 +106,31 @@ public class HostSecurityFindingService {
         var actor = users.requireActive(command.actorUserId());
         HostSecurityScanTarget target = targets.findFrozenTarget(scan.getId(), command.agentId())
                 .orElseThrow(() -> new BusinessException(404, "SCAN_TARGET_NOT_FOUND"));
-        validateEvidence(command, target);
-        // The first accepted write starts the investigation; a failed write rolls this back.
-        scanLifecycle.markRunning(scan, command.actorUserId(), null);
-
         // Serialize finding upserts for this installation identity. The unique key remains the
         // final guard, but the lock keeps firstSeen/lastSeen and revision ordering deterministic.
-        identities.lock(target.getId().getAgentId());
+        boolean active = scan.getStatus() == HostSecurityScanStatus.RUNNING && scan.getAiRunId() != null
+                && scan.getAiSessionId() != null && Objects.equals(scan.getActiveSessionId(), scan.getAiSessionId());
+        var identity = active ? identities.lock(target.getId().getAgentId()) : null;
 
-        String fingerprint = fingerprint(command, target);
-        HostSecurityFinding finding = findings
-                .findByAgentIdAndGenerationAndFingerprint(command.agentId(), target.getId().getGeneration(), fingerprint)
-                .orElse(null);
+        String fingerprint = command.findingKey() == null ? null : HostSecurityJson.sha256("v2\n" + command.findingKey());
+        HostSecurityFinding finding = command.existingFindingId() == null
+                ? findings.findByAgentIdAndGenerationAndFingerprint(command.agentId(), target.getId().getGeneration(), fingerprint)
+                        .orElse(null)
+                : findings.findById(command.existingFindingId())
+                        .filter(row -> command.agentId().equals(row.getAgentId())
+                                && target.getId().getGeneration().equals(row.getGeneration()))
+                        .orElseThrow(() -> new BusinessException(404, "FINDING_NOT_FOUND"));
+        if (finding != null) {
+            var previous = committedObservation(finding, scan, evidenceTaskId(command), clean(command.jobId(), 64));
+            if (previous.isPresent()) return new HostSecurityFindingUpsertResult(finding, previous.get().getId(), false, true);
+        }
+        if (!active) throw new BusinessException(409, "SCAN_NOT_RUNNING");
+        if (!identity.active() || identity.generation() != target.getId().getGeneration()) {
+            throw new BusinessException(409, "TARGET_GENERATION_CHANGED");
+        }
+        var binding = scopedEvidence.find(scan, targets.findByScanId(scan.getId()), target.getId(),
+                        evidenceTaskId(command), clean(command.jobId(), 64))
+                .orElseThrow(() -> new BusinessException(400, "EVIDENCE_NOT_SCOPED"));
         LocalDateTime now = LocalDateTime.now();
         String evidence = boundedEvidence(command.evidenceSummary());
 
@@ -139,11 +157,15 @@ public class HostSecurityFindingService {
             finding.setCreatedBy(command.actorUserId());
             findings.saveAndFlush(finding);
 
-            HostSecurityObservation observation = observation(command, scan, finding.getId(), evidence, now, 0L);
+            HostSecurityObservation observation = observation(command, scan, finding.getId(), evidence, now, 0L, binding);
             observations.save(observation);
+            if (source(command) == HostSecurityObservationSource.AI) {
+                recordEdit(scan, finding, command.actorUserId(), command.toolCallId(), null,
+                        "Finding registered", null);
+            }
             stateEvents.save(event(finding.getId(), null, HostSecurityDisposition.OPEN,
                     command.actorUserId(), source(command), "Finding registered", null));
-            touchTarget(target, command.evidenceTaskId(), now);
+            touchTarget(target, binding.taskId(), now);
             audit.logSync(command.actorUserId(), actor.getUsername(), "SECURITY_FINDING_CREATED",
                     "host_security_finding", String.valueOf(finding.getId()),
                     "scan=" + scan.getId() + ";severity=" + finding.getSeverity()
@@ -157,9 +179,10 @@ public class HostSecurityFindingService {
         }
 
         long revision = finding.getVersion() == null ? 0L : finding.getVersion();
+        var beforeEdit = snapshot(finding);
         // Observation is appended before any finding state change; it records the revision it
         // observed. The finding's optimistic version later identifies whether that state won.
-        HostSecurityObservation observation = observation(command, scan, finding.getId(), evidence, now, revision);
+        HostSecurityObservation observation = observation(command, scan, finding.getId(), evidence, now, revision, binding);
         observations.save(observation);
 
         finding.setTitle(command.title().trim());
@@ -172,6 +195,7 @@ public class HostSecurityFindingService {
         finding.setRemediationJson(HostSecurityJson.toJson(json, command.remediation()));
         finding.setReferencesJson(HostSecurityJson.toJson(json, command.references()));
         finding.setSeverity(command.severity());
+        finding.setType(command.type());
         finding.setConfidence(command.confidence() == null ? HostSecurityConfidence.NEEDS_REVIEW : command.confidence());
         finding.setLastSeenAt(now);
         HostSecurityDisposition before = finding.getDisposition();
@@ -183,7 +207,8 @@ public class HostSecurityFindingService {
             stateEvents.save(event(finding.getId(), before,
                     HostSecurityDisposition.REOPENED, command.actorUserId(), source(command),
                     "Re-observed by scan", revision));
-            reopened = true;            publishFinding(scan, finding, HostSecurityNotificationEvent.FINDING_REOPENED,
+            reopened = true;
+            publishFinding(scan, finding, HostSecurityNotificationEvent.FINDING_REOPENED,
                     "finding:" + finding.getId() + ":reopened:" + revision,
                     "finding:" + finding.getId() + ":reopened:" + revision,
                     "风险复发 " + finding.getSeverity() + ": " + finding.getTitle(),
@@ -194,7 +219,11 @@ public class HostSecurityFindingService {
         } catch (OptimisticLockingFailureException conflict) {
             throw new BusinessException(409, "FINDING_VERSION_CONFLICT");
         }
-        touchTarget(target, command.evidenceTaskId(), now);
+        if (source(command) == HostSecurityObservationSource.AI) {
+            recordEdit(scan, finding, command.actorUserId(), command.toolCallId(), revision,
+                    "Scan observation", beforeEdit);
+        }
+        touchTarget(target, binding.taskId(), now);
         audit.logSync(command.actorUserId(), actor.getUsername(), "SECURITY_FINDING_OBSERVED",
                 "host_security_finding", String.valueOf(finding.getId()),
                 "scan=" + scan.getId() + ";severity=" + finding.getSeverity()
@@ -209,6 +238,152 @@ public class HostSecurityFindingService {
                     command.actorUserId());
         }
         return new HostSecurityFindingUpsertResult(finding, observation.getId(), false);
+    }
+
+    private java.util.Optional<HostSecurityObservation> committedObservation(HostSecurityFinding finding,
+            HostSecurityScan scan, String taskId, String jobId) {
+        if (jobId != null) {
+            return observations.findFirstByFindingIdAndScanIdAndSessionIdAndTaskIdAndSourceAndJobIdOrderByIdAsc(
+                    finding.getId(), scan.getId(), scan.getAiSessionId(), taskId, HostSecurityObservationSource.AI, jobId);
+        }
+        var matches = observations.findTop2ByFindingIdAndScanIdAndSessionIdAndTaskIdAndSourceAndJobIdIsNotNullOrderByIdAsc(
+                finding.getId(), scan.getId(), scan.getAiSessionId(), taskId, HostSecurityObservationSource.AI);
+        return matches.size() == 1 ? java.util.Optional.of(matches.get(0)) : java.util.Optional.empty();
+    }
+
+    @Transactional
+    public HostSecurityFinding reviseFromInvestigation(String sessionId, Long actorId, Long findingId,
+            Long expectedVersion, String title, String description, String severityRationale, String reason) {
+        return reviseFromInvestigation(sessionId, actorId, findingId, expectedVersion, title, description,
+                severityRationale, null, null, null, null, null, reason, null);
+    }
+
+    @Transactional
+    public HostSecurityFinding reviseFromInvestigation(String sessionId, Long actorId, Long findingId,
+            Long expectedVersion, String title, String description, String severityRationale,
+            HostSecuritySeverity severity, HostSecurityConfidence confidence, HostSecurityDisposition disposition,
+            HostSecurityFindingType type, String attackScenario, String reason, String toolCallId) {
+        var actor = users.requireActive(actorId);
+        if (disposition != null) throw new BusinessException(400, "FINDING_DISPOSITION_REQUIRES_HUMAN_REVIEW");
+        if (findingId == null || findingId <= 0 || expectedVersion == null || expectedVersion < 0
+                || reason == null || reason.isBlank() || reason.length() > 1000
+                || (title == null && description == null && severityRationale == null && severity == null
+                && confidence == null && type == null && attackScenario == null)) {
+            throw new BusinessException(400, "Invalid finding revision");
+        }
+        var scan = scans.findFirstByAiSessionIdOrderByIdDesc(sessionId)
+                .filter(row -> java.util.Objects.equals(row.getActorUserId(), actorId))
+                .orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
+        if (scan.getStatus() == null || !scan.getStatus().terminal()
+                || !observations.existsByScanIdAndFindingId(scan.getId(), findingId)) {
+            throw new BusinessException(404, "FINDING_NOT_FOUND");
+        }
+        var finding = findings.findById(findingId)
+                .orElseThrow(() -> new BusinessException(404, "FINDING_NOT_FOUND"));
+        if (!expectedVersion.equals(finding.getVersion())) {
+            throw new BusinessException(409, "FINDING_VERSION_CONFLICT");
+        }
+        if (title != null && (title.isBlank() || title.length() > 255)
+                || description != null && description.length() > HostSecurityJson.MAX_TEXT_LENGTH
+                || severityRationale != null && severityRationale.length() > HostSecurityJson.MAX_TEXT_LENGTH
+                || attackScenario != null && attackScenario.length() > HostSecurityJson.MAX_TEXT_LENGTH) {
+            throw new BusinessException(400, "Invalid finding revision text");
+        }
+        var beforeEdit = snapshot(finding);
+        if (title != null) {
+            finding.setTitle(sensitive.filter(title.trim()));
+        }
+        if (description != null) {
+            finding.setDescription(sensitive.filter(description));
+        }
+        if (severityRationale != null) {
+            finding.setSeverityRationale(sensitive.filter(severityRationale));
+        }
+        if (severity != null) finding.setSeverity(severity);
+        if (confidence != null) finding.setConfidence(confidence);
+        if (type != null) finding.setType(type);
+        if (attackScenario != null) finding.setAttackScenario(sensitive.filter(attackScenario));
+        if (beforeEdit.equals(snapshot(finding))) return finding;
+        try {
+            findings.saveAndFlush(finding);
+        } catch (OptimisticLockingFailureException conflict) {
+            throw new BusinessException(409, "FINDING_VERSION_CONFLICT");
+        }
+        recordEdit(scan, finding, actorId, toolCallId, expectedVersion, sensitive.filter(reason), beforeEdit);
+        audit.logSync(actorId, actor.getUsername(), "SECURITY_FINDING_REVISED", "host_security_finding",
+                findingId.toString(), "scan=" + scan.getId() + ";previousVersion=" + expectedVersion, null, "success");
+        return finding;
+    }
+
+    @Transactional
+    public HostSecurityScan saveInvestigationSummary(Long scanId, String sessionId, Long actorId,
+            Long expectedVersion, String summary, String reason, String toolCallId) {
+        return saveInvestigationSummary(scanId, sessionId, actorId, expectedVersion, summary, reason, toolCallId, false);
+    }
+
+    @Transactional
+    public HostSecurityScan saveInvestigationSummary(Long scanId, String sessionId, Long actorId,
+            Long expectedVersion, String summary, String reason, String toolCallId, boolean planning) {
+        var actor = users.requireActive(actorId);
+        if (summary == null || summary.isBlank() || summary.length() > 8000 || reason == null
+                || reason.isBlank() || reason.length() > 1000) {
+            throw new BusinessException(400, "Invalid investigation summary");
+        }
+        var scan = scans.lockById(scanId)
+                .filter(row -> java.util.Objects.equals(row.getActorUserId(), actorId)
+                        && sessionId.equals(row.getAiSessionId()))
+                .orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
+        if (planning && (!sessionId.equals(scan.getActiveSessionId()) || scan.getStatus() == null
+                || scan.getStatus().terminal() || !HostSecurityScanService.isPlanningOnly(scan, json))) {
+            throw new BusinessException(409, "SCAN_NOT_ACTIVE");
+        }
+        if (expectedVersion != null && !expectedVersion.equals(scan.getVersion())
+                || scan.getStatus() != null && scan.getStatus().terminal() && expectedVersion == null) {
+            throw new BusinessException(409, "SCAN_VERSION_CONFLICT");
+        }
+        var newSummary = sensitive.filter(summary.trim());
+        if (java.util.Objects.equals(scan.getAiSummary(), newSummary)) return scan;
+        var before = json.createObjectNode().put("aiSummary", scan.getAiSummary());
+        Long previousVersion = scan.getVersion();
+        scan.setAiSummary(newSummary);
+        scans.saveAndFlush(scan);
+        if (editHistory != null) {
+            editHistory.append(scanId, null, actorId, sessionId, clean(toolCallId, 128), "SUMMARY",
+                    previousVersion, scan.getVersion(), sensitive.filter(reason), before,
+                    json.createObjectNode().put("aiSummary", newSummary));
+        }
+        audit.logSync(actorId, actor.getUsername(), "SECURITY_SCAN_SUMMARY_EDITED", "host_security_scan",
+                scanId.toString(), "previousVersion=" + previousVersion, null, "success");
+        return scan;
+    }
+
+    private void recordEdit(HostSecurityScan scan, HostSecurityFinding finding, Long actorId,
+            String toolCallId, Long previousVersion, String reason, com.fasterxml.jackson.databind.JsonNode before) {
+        var after = snapshot(finding);
+        if (editHistory != null && !after.equals(before)) {
+            editHistory.append(scan.getId(), finding.getId(), actorId, scan.getAiSessionId(), clean(toolCallId, 128),
+                    "FINDING", previousVersion, finding.getVersion(), reason, before, after);
+        }
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode snapshot(HostSecurityFinding finding) {
+        var value = json.createObjectNode();
+        value.put("title", sensitive.filter(finding.getTitle()));
+        value.put("description", sensitive.filter(finding.getDescription()));
+        value.put("attackScenario", sensitive.filter(finding.getAttackScenario()));
+        value.put("severityRationale", sensitive.filter(finding.getSeverityRationale()));
+        value.put("assetKey", sensitive.filter(finding.getAssetKey()));
+        value.put("location", sensitive.filter(finding.getLocation()));
+        value.put("verification", sensitive.filter(finding.getVerificationJson()));
+        value.put("remediation", sensitive.filter(finding.getRemediationJson()));
+        value.put("references", sensitive.filter(finding.getReferencesJson()));
+        value.put("severity", java.util.Objects.toString(finding.getSeverity(), null));
+        value.put("type", java.util.Objects.toString(finding.getType(), null));
+        value.put("confidence", java.util.Objects.toString(finding.getConfidence(), null));
+        value.put("disposition", java.util.Objects.toString(finding.getDisposition(), null));
+        value.put("resolvedAt", java.util.Objects.toString(finding.getResolvedAt(), null));
+        value.put("acceptedUntil", java.util.Objects.toString(finding.getAcceptedUntil(), null));
+        return value;
     }
 
     @Transactional
@@ -304,17 +479,22 @@ public class HostSecurityFindingService {
         if (command.severity() == null) throw new BusinessException(400, "severity is required");
         if (command.type() == null) throw new BusinessException(400, "type is required");
         String evidenceTaskId = evidenceTaskId(command);
-        if (evidenceTaskId != null && evidenceTaskId.length() > 64) {
-            throw new BusinessException(400, "evidenceTaskId is too long");
+        if (evidenceTaskId == null || evidenceTaskId.length() > 64) {
+            throw new BusinessException(400, "EVIDENCE_TASK_REQUIRED");
         }
-        if (command.jobId() != null && command.jobId().length() > 64) {
-            throw new BusinessException(400, "jobId is too long");
+        if (command.jobId() != null && (command.jobId().isBlank() || command.jobId().length() > 64)) {
+            throw new BusinessException(400, "Invalid jobId");
+        }
+        if ((command.existingFindingId() == null) == (command.findingKey() == null)
+                || command.existingFindingId() != null && command.existingFindingId() <= 0
+                || command.findingKey() != null && !command.findingKey().matches("[a-z0-9][a-z0-9._:/-]{1,190}")) {
+            throw new BusinessException(400, "Supply exactly one valid findingKey or findingId");
         }
         if (command.evidenceSummary() == null || command.evidenceSummary().isBlank()) {
             throw new BusinessException(400, "evidenceSummary is required");
         }
-        if (command.resultCode() != null && (command.resultCode() < 0 || command.resultCode() > 2)) {
-            throw new BusinessException(400, "resultCode must be 0, 1 or 2");
+        if (command.resultCode() != null || source(command) != HostSecurityObservationSource.AI) {
+            throw new BusinessException(400, "Only AI observations of scoped investigation jobs are accepted");
         }
         if (command.description() != null && command.description().length() > HostSecurityJson.MAX_TEXT_LENGTH) {
             throw new BusinessException(400, "description is too long");
@@ -327,55 +507,16 @@ public class HostSecurityFindingService {
         }
     }
 
-    private void validateEvidence(HostSecurityFindingCommand command, HostSecurityScanTarget target) {
-        String evidenceTaskId = evidenceTaskId(command);
-        // Informational findings may have no Shell evidence at all. In that case there is no
-        // task target to validate and no job may be attached implicitly.
-        if (evidenceTaskId == null) return;
-        TaskTargetSnapshot snapshot = taskSnapshots.findComplete(evidenceTaskId)
-                .orElseThrow(() -> new BusinessException(400, "EVIDENCE_TASK_NOT_ELIGIBLE"));
-        boolean targetMatches = snapshot.targets().stream().anyMatch(candidate ->
-                target.getId().getAgentId().equals(candidate.agentId())
-                        && target.getId().getGeneration() == candidate.generation());
-        if (!targetMatches) {
-            throw new BusinessException(400, "EVIDENCE_TARGET_MISMATCH");
-        }
-        if (command.jobId() != null && !command.jobId().isBlank()) {
-            // Job ids are optional enrichment. Models sometimes echo an agent id here; the
-            // authoritative binding is evidenceTaskId + frozen target generation. Keep a
-            // referenced job only when it really belongs to that task and target.
-            var job = jobs.findById(command.jobId()).orElse(null);
-            if (job != null && (!evidenceTaskId.equals(job.getTaskId())
-                    || !target.getId().getAgentId().equals(job.getAgentId())
-                    || job.getTargetGeneration() == null
-                    || !job.getTargetGeneration().equals(target.getId().getGeneration()))) {
-                throw new BusinessException(400, "EVIDENCE_JOB_MISMATCH");
-            }
-        }
-    }
-
-    private static String fingerprint(HostSecurityFindingCommand command, HostSecurityScanTarget target) {
-        String basis = "v1\n"
-                + target.getId().getAgentId() + "\n"
-                + target.getId().getGeneration() + "\n"
-                + command.type() + "\n"
-                + HostSecurityJson.normalize(command.assetKey()) + "\n"
-                + HostSecurityJson.normalize(command.location()) + "\n"
-                + HostSecurityJson.normalize(command.title());
-        return HostSecurityJson.sha256(basis);
-    }
-
     private HostSecurityObservation observation(HostSecurityFindingCommand command, HostSecurityScan scan,
                                                 Long findingId, String evidence,
-                                                LocalDateTime now, long revision) {
-        String evidenceTaskId = evidenceTaskId(command);
+                                                LocalDateTime now, long revision,
+                                                HostSecurityEvidence.Evidence binding) {
         HostSecurityObservation observation = new HostSecurityObservation();
         observation.setFindingId(findingId);
         observation.setScanId(scan.getId());
         observation.setSource(source(command));
-        observation.setTaskId(evidenceTaskId);
-        observation.setJobId(evidenceTaskId == null || command.jobId() == null || command.jobId().isBlank()
-                || jobs.findById(command.jobId()).isEmpty() ? null : command.jobId());
+        observation.setTaskId(binding.taskId());
+        observation.setJobId(binding.jobId());
         observation.setSessionId(scan.getAiSessionId());
         observation.setToolCallId(clean(command.toolCallId(), 128));
         observation.setEvidenceSummary(evidence);

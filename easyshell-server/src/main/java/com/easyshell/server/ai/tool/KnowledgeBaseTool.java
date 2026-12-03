@@ -40,8 +40,7 @@ public class KnowledgeBaseTool {
             new BuiltinDoc("Hosts, Agents and clusters", List.of("host", "agent", "cluster", "ssh", "reinstall", "bound", "legacy", "主机", "集群"),
                     "Use addHost for a new SSH host (password or uploaded private-key attachment; never paste key bytes "
                             + "into chat), requestRemoveHost for a platform-record removal, and the lifecycle APIs for "
-                            + "reinstall/mode switch. Security investigations and selected-host/resource-bound dispatch "
-                            + "require a bound Agent; legacy Agents are rejected before the scan is created. Cluster "
+                             + "reinstall/mode switch. Security investigations and scoped tasks support both Agent authentication modes. Cluster "
                             + "membership changes use the platform confirmation card and never bypass per-host identity."),
             new BuiltinDoc("Workflows, tasks and approvals", List.of("workflow", "task", "approval", "publish", "run", "工作流", "任务", "审批"),
                     "Create workflow drafts, validate, save, then publish. A published workflow with no draft gets a "
@@ -50,8 +49,8 @@ public class KnowledgeBaseTool {
                             + "cards are deduplicated by task id. Interrupt stops the local view first and marks unfinished "
                             + "tools CANCELLED; the server stop is best-effort."),
             new BuiltinDoc("Security investigations", List.of("security", "scan", "investigation", "pdf", "report", "安全", "调查", "报告"),
-                    "Security investigations require active bound target hosts. createSecurityScan freezes target "
-                            + "generations; startSecurityScan submits the run. Completion requires an AI summary and at "
+                     "Security investigations accept active targets in either authentication mode. createSecurityScan freezes target "
+                             + "generations; startSecurityScan submits the run. Submit the conclusion using summarizeSecurityInvestigation. Completion also requires at "
                             + "least one successful check or finding evidence. A final PDF is generated only after a "
                             + "terminal scan status; running or waiting scans never expose a final report."),
             new BuiltinDoc("Knowledge bases and model providers", List.of("knowledge", "model", "provider", "default", "embedding", "知识库", "模型"),

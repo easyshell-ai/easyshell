@@ -355,8 +355,13 @@ it('renders a platform operation card with exact targets and forwards both decis
     clusterName: 'prod', agentIds: ['b', 'c'], risk: 'membership changes',
   }];
   callbacks.onPlatformOperation = onPlatformOperation;
-  render(<ChatMessages {...callbacks} />);
-  expect(screen.getByText(/workspace\.platformOperation\.action\.add/)).toBeTruthy();
+  render(<ChatMessages {...callbacks} loading streamingSegments={[
+    { kind: 'text', text: 'Before approval' }, { kind: 'platformOperation', operationId: 'op-1' },
+    { kind: 'text', text: 'After approval' },
+  ]} />);
+  const card = screen.getByText(/workspace\.platformOperation\.action\.add/);
+  expect(screen.getByText('Before approval').compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(card.compareDocumentPosition(screen.getByText('After approval')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.getByText('b, c')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'workspace.platformOperation.confirm' }));
   expect(onPlatformOperation).toHaveBeenCalledWith('op-1', 'confirm');

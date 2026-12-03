@@ -76,8 +76,8 @@ class HostManageToolConfirmationTest {
     @Test
     void passwordHostIsCreatedOnlyAfterConfirmationAndNeverExposesThePassword() throws Exception {
         setUp();
-        when(provision.provision(any())).thenReturn(HostCredentialVO.builder().id(3L).ip("10.0.0.5")
-                .sshPort(22).provisionStatus("SAVED").build());
+        when(provision.saveAndMaybeDeploy(any())).thenReturn(HostCredentialVO.builder().id(3L).ip("10.0.0.5")
+                .sshPort(22).latestAttemptId("attempt-3").provisionStatus("QUEUED").build());
         var events = new LinkedBlockingQueue<AgentEvent>();
         OrchestrationRun run = run(events);
         ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -96,11 +96,11 @@ class HostManageToolConfirmationTest {
             assertThat(result.get(5, TimeUnit.SECONDS)).contains("已提交主机部署任务");
 
             ArgumentCaptor<HostProvisionRequest> request = ArgumentCaptor.forClass(HostProvisionRequest.class);
-            verify(provision).provision(request.capture());
+            verify(provision).saveAndMaybeDeploy(request.capture());
             assertThat(request.getValue().getAuthType()).isEqualTo("password");
             assertThat(request.getValue().getSshPassword()).isEqualTo("super-secret");
             assertThat(request.getValue().getSshPrivateKey()).isNull();
-            verify(provision).startProvisionAsync(3L);
+            assertThat(request.getValue().getDeployNow()).isTrue();
         } finally {
             executor.shutdownNow();
         }
@@ -111,7 +111,7 @@ class HostManageToolConfirmationTest {
         setUp();
         var sshKey = new AttachmentService.SshKey("id_rsa", PRIVATE_KEY);
         when(attachments.readSshPrivateKey("attachment-1", "session", 1L)).thenReturn(sshKey);
-        when(provision.provision(any())).thenReturn(HostCredentialVO.builder().id(4L).ip("10.0.0.6")
+        when(provision.saveAndMaybeDeploy(any())).thenReturn(HostCredentialVO.builder().id(4L).ip("10.0.0.6")
                 .sshPort(22).provisionStatus("SAVED").build());
         var events = new LinkedBlockingQueue<AgentEvent>();
         OrchestrationRun run = run(events);
@@ -132,7 +132,7 @@ class HostManageToolConfirmationTest {
             assertThat(result.get(5, TimeUnit.SECONDS)).contains("SSH 私钥");
 
             ArgumentCaptor<HostProvisionRequest> request = ArgumentCaptor.forClass(HostProvisionRequest.class);
-            verify(provision).provision(request.capture());
+            verify(provision).saveAndMaybeDeploy(request.capture());
             assertThat(request.getValue().getAuthType()).isEqualTo("key");
             assertThat(request.getValue().getSshPrivateKey()).isEqualTo(PRIVATE_KEY);
             assertThat(request.getValue().getSshPassword()).isNull();
@@ -173,6 +173,44 @@ class HostManageToolConfirmationTest {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void takeoverNeedsConfirmationAndQueuesWithMatchingIp() throws Exception {
+        setUp();
+        when(provision.getById(9L)).thenReturn(HostCredentialVO.builder().id(9L).ip("10.0.0.9")
+                .sshPort(22).sshUsername("root").provisionStatus("EXISTING_INSTALLATION").build());
+        when(provision.takeover(9L, "10.0.0.9")).thenReturn(HostCredentialVO.builder().id(9L)
+                .ip("10.0.0.9").sshPort(22).sshUsername("root").provisionStatus("QUEUED").build());
+        var events = new LinkedBlockingQueue<AgentEvent>();
+        OrchestrationRun run = run(events);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<String> result = executor.submit(() -> run.call(() -> tool.takeoverHost(9L, "10.0.0.9")));
+            AgentEvent card = events.poll(5, TimeUnit.SECONDS);
+            assertThat(card).isNotNull();
+            assertThat(card.getPlatformOperationData())
+                    .containsEntry("action", "TAKEOVER_HOST")
+                    .containsEntry("credentialId", 9L)
+                    .containsEntry("target", "root@10.0.0.9:22");
+            assertThat(confirmations.decide(operationId(card), "session", 1L, true, "127.0.0.1")).isTrue();
+            assertThat(result.get(5, TimeUnit.SECONDS)).contains("已提交接管任务");
+            verify(provision).takeover(9L, "10.0.0.9");
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void takeoverRejectsMismatchedIpBeforeShowingACard() {
+        setUp();
+        when(provision.getById(9L)).thenReturn(HostCredentialVO.builder().id(9L).ip("10.0.0.9")
+                .sshPort(22).sshUsername("root").build());
+        var events = new LinkedBlockingQueue<AgentEvent>();
+        OrchestrationRun run = run(events);
+        assertThat(run.call(() -> tool.takeoverHost(9L, "10.0.0.10"))).contains("确认 IP 与部署记录不一致");
+        assertThat(events).isEmpty();
+        verify(provision, never()).takeover(anyLong(), anyString());
     }
 
     @Test

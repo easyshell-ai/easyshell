@@ -9,6 +9,6 @@ import com.easyshell.server.common.exception.BusinessException;
  */
 public class ChatAdmissionRejection extends BusinessException {
     public ChatAdmissionRejection(int code, String message) {
-        super(code, message);
+        super(code, "CHAT_ADMISSION_REJECTED", message);
     }
 }

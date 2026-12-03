@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, Descriptions, Modal, Radio, Space, Spin, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { AgentAuthMode, HostBootstrapSession } from '../../../types';
-import { getModeSwitchStatus, prepareModeSwitch } from '../../../api/agentLifecycle';
+import { getModeSwitchOptions, getModeSwitchStatus, prepareModeSwitch } from '../../../api/agentLifecycle';
 import { getServerInfo, type ServerInfo } from '../../../api/system';
 import type { LifecycleHost } from './actionAvailability';
 import CommandResult from './CommandResult';
@@ -24,6 +24,9 @@ export default function ModeSwitchModal({ open, host, onClose, onChanged }: Prop
   const [error, setError] = useState<string | null>(null);
   const [session, setSession] = useState<HostBootstrapSession | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [automatic, setAutomatic] = useState<boolean>();
+  const [optionsFailed, setOptionsFailed] = useState(false);
+  const [optionsRequest, retryOptions] = useState(0);
   const notified = useRef(false);
 
   useEffect(() => {
@@ -34,11 +37,24 @@ export default function ModeSwitchModal({ open, host, onClose, onChanged }: Prop
     return () => { active = false; };
   }, []);
 
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    getModeSwitchOptions(host.agentId).then(response => {
+      if (!active) return;
+      if (response.code === 200 && typeof response.data?.automatic === 'boolean') {
+        setAutomatic(response.data.automatic);
+      } else setOptionsFailed(true);
+    }).catch(() => { if (active) setOptionsFailed(true); });
+    return () => { active = false; };
+  }, [open, host.agentId, optionsRequest]);
+
   const pageSecure = typeof window === 'undefined' || window.location.protocol === 'https:';
   const insecure = serverInfo?.effectiveUrl ? !serverInfo.effectiveUrlSecure : !pageSecure;
   const boundToLegacy = currentMode === 'bound' && targetMode === 'legacy';
   const onlineWarning = boundToLegacy && host.status === 1;
-  const canSubmit = targetMode !== currentMode && acknowledged && !busy;
+  const canSubmit = automatic !== undefined && targetMode !== currentMode && acknowledged && !busy;
+  const completed = session?.status === 'COMPLETED';
 
   const refreshStatus = async () => {
     if (!session || refreshing) return;
@@ -65,10 +81,8 @@ export default function ModeSwitchModal({ open, host, onClose, onChanged }: Prop
 
   useEffect(() => {
     if (!session || session.status === 'WAITING' || notified.current) return;
-    if (session.status === 'COMPLETED' || session.status === 'CONSUMED') {
-      notified.current = true;
-      onChanged?.();
-    }
+    notified.current = true;
+    onChanged?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.status]);
 
@@ -77,15 +91,22 @@ export default function ModeSwitchModal({ open, host, onClose, onChanged }: Prop
     setBusy(true);
     setError(null);
     try {
-      const response = await prepareModeSwitch(host.agentId, { targetMode, confirm: true });
+      const response = await prepareModeSwitch(host.agentId, { targetMode, confirm: true, expectedAutomatic: automatic });
       if (response.code === 200 && response.data) {
         setSession(response.data);
         onChanged?.();
       } else {
-        setError(response.message || t('hostLifecycle.mode.failed'));
+        if (response.errorCode === 'MODE_SWITCH_METHOD_CHANGED' || response.message === 'MODE_SWITCH_METHOD_CHANGED') {
+          setAutomatic(undefined);
+          setAcknowledged(false);
+          retryOptions(n => n + 1);
+          setError(t('hostLifecycle.mode.methodChanged'));
+        } else setError(t('hostLifecycle.mode.failed'));
+        onChanged?.();
       }
     } catch {
       setError(t('hostLifecycle.mode.failed'));
+      onChanged?.();
     } finally {
       setBusy(false);
     }
@@ -103,25 +124,28 @@ export default function ModeSwitchModal({ open, host, onClose, onChanged }: Prop
       : [
         <Button key="cancel" onClick={onClose} disabled={busy}>{t('hostLifecycle.common.cancel')}</Button>,
         <Button key="submit" type="primary" loading={busy} disabled={!canSubmit} onClick={() => void submit()}>
-          {t('hostLifecycle.mode.prepare')}
+          {t(automatic === undefined ? 'common.loading' : automatic ? 'hostLifecycle.mode.executeNow' : 'hostLifecycle.mode.prepare')}
         </Button>,
       ]}
   >
     {session ? session.autoExecuted
-      ? <Alert type="success" showIcon title={t('hostLifecycle.mode.autoTitle')} description={t('hostLifecycle.mode.autoDescription')} />
+      ? <Alert type={completed ? 'success' : session.status === 'WAITING' ? 'info' : 'warning'} showIcon
+          title={t(completed ? 'hostLifecycle.mode.completed' : session.status === 'WAITING' ? 'hostLifecycle.mode.waiting' : 'hostLifecycle.mode.failed')} />
       : <Space direction="vertical" size={12} style={{ width: '100%' }}>
       {session.status === 'COMPLETED' && <Alert type="success" showIcon title={t('hostLifecycle.mode.completed')} />}
       {session.status === 'WAITING' && <Alert type="info" showIcon title={t('hostLifecycle.mode.waiting')} />}
       <CommandResult
         session={session}
         commandTitleKey="hostLifecycle.mode.commandTitle"
-        oldCredentialsKey="hostLifecycle.mode.oldCredentials"
+        oldCredentialsKey={session.fromMode === 'bound' && session.mode === 'legacy' ? 'hostLifecycle.mode.oldCredentials' : undefined}
         onRefresh={() => void refreshStatus()}
         refreshing={refreshing}
       />
     </Space> : <Spin spinning={busy}>
       <Space direction="vertical" size={14} style={{ width: '100%' }}>
-        <Typography.Paragraph type="secondary" style={{ margin: 0 }}>{t('hostLifecycle.mode.description')}</Typography.Paragraph>
+        {optionsFailed && <Alert type="warning" showIcon title={t('hostLifecycle.mode.failed')} action={
+          <Button size="small" onClick={() => { setOptionsFailed(false); retryOptions(n => n + 1); }}>{t('common.refresh')}</Button>
+        } />}
         <Descriptions size="small" column={{ xs: 1, sm: 2 }} items={[
           { key: 'current', label: t('hostLifecycle.mode.currentMode'), children: <Tag color={currentMode === 'bound' ? 'green' : 'default'}>{t(`hostLifecycle.modes.${currentMode}`)}</Tag> },
           { key: 'target', label: t('hostLifecycle.mode.targetMode'), children: <Tag color={targetMode === 'bound' ? 'green' : 'default'}>{t(`hostLifecycle.modes.${targetMode}`)}</Tag> },
@@ -137,13 +161,8 @@ export default function ModeSwitchModal({ open, host, onClose, onChanged }: Prop
           buttonStyle="solid"
         />
         {targetMode === currentMode && <Alert type="info" showIcon title={t('hostLifecycle.mode.modeUnchanged')} />}
-        <Alert
-          type="info"
-          showIcon
-          title={t('hostLifecycle.mode.resourceBound')}
-          description={targetMode === 'bound' ? t('hostLifecycle.mode.boundEnables') : t('hostLifecycle.mode.legacyLoses')}
-        />
-        {boundToLegacy && <Alert
+        <Typography.Text type="secondary">{t('hostLifecycle.manualInstall.modeLegacyHint')} {t('hostLifecycle.manualInstall.modeBoundHint')}</Typography.Text>
+        {boundToLegacy && automatic === false && <Alert
           type={onlineWarning ? 'warning' : 'info'}
           showIcon
           title={t('hostLifecycle.mode.boundSwitchWarning')}
@@ -151,7 +170,7 @@ export default function ModeSwitchModal({ open, host, onClose, onChanged }: Prop
         />}
         {insecure && <Alert type="error" showIcon title={t('hostLifecycle.mode.httpWarning')} />}
         <Checkbox checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)}>
-          {t('hostLifecycle.mode.confirmNote')}
+          {t(boundToLegacy ? automatic === false ? 'hostLifecycle.mode.confirmNote' : 'hostLifecycle.mode.confirmLegacyManaged' : 'hostLifecycle.mode.restartConsent')}
         </Checkbox>
         {error && <Alert type="error" showIcon title={error} />}
       </Space>

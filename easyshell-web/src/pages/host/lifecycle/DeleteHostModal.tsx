@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Checkbox, Input, Modal, Space, Typography, message } from 'antd';
+import { Alert, Button, Checkbox, Divider, Flex, Input, Modal, Radio, Space, Typography, message } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { deleteHost, getHostUninstallInfo, uninstallAndDeleteHost, type HostUninstallInfo } from '../../../api/host';
+import { deleteHost, getHostUninstallInfo, uninstallAndDeleteHost, type HostUninstallInfo, type HostUninstallTicket } from '../../../api/host';
 import type { LifecycleHost } from './actionAvailability';
 
 const DELETE_ERROR_KEYS: Record<string, string> = {
@@ -24,9 +24,10 @@ interface Props {
   host: LifecycleHost;
   onClose: () => void;
   onChanged?: () => void;
+  onUninstallQueued?: (credentialId: number, attemptId: string) => void;
 }
 
-export default function DeleteHostModal({ open, host, onClose, onChanged }: Props) {
+export default function DeleteHostModal({ open, host, onClose, onChanged, onUninstallQueued }: Props) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [force, setForce] = useState(false);
@@ -51,8 +52,6 @@ export default function DeleteHostModal({ open, host, onClose, onChanged }: Prop
         if (!active) return;
         if (response.code === 200 && response.data) {
           setInfo(response.data);
-          // Default checked only when automatic remote uninstall is actually available.
-          setUninstall(Boolean(response.data.managed));
         } else {
           setInfoError(response.message || t('hostLifecycle.delete.uninstallInfoFailed'));
         }
@@ -71,9 +70,13 @@ export default function DeleteHostModal({ open, host, onClose, onChanged }: Prop
         ? await uninstallAndDeleteHost(host.agentId, force)
         : await deleteHost(host.agentId, force);
       if (response.code === 200) {
-        message.success(uninstall && info?.managed
-          ? t('hostLifecycle.delete.uninstalled')
-          : t('hostLifecycle.delete.deleted'));
+        if (uninstall && info?.managed) {
+          message.success(t('hostLifecycle.delete.uninstallQueued'));
+          const ticket = response.data as HostUninstallTicket | undefined;
+          if (ticket?.attemptId) onUninstallQueued?.(ticket.credentialId, ticket.attemptId);
+        } else {
+          message.success(t('hostLifecycle.delete.deleted'));
+        }
         onChanged?.();
         onClose();
       } else {
@@ -98,66 +101,46 @@ export default function DeleteHostModal({ open, host, onClose, onChanged }: Prop
 
   return <Modal
     open={open}
-    title={t('hostLifecycle.delete.title')}
+    title={<Flex vertical gap={2}>
+      <span>{t('hostLifecycle.delete.title')}</span>
+      <Typography.Text type="secondary" style={{ fontWeight: 400, overflowWrap: 'anywhere' }}>{host.hostname}</Typography.Text>
+    </Flex>}
     onCancel={onClose}
     mask={{ closable: !busy }}
     closable={!busy}
-    okText={t('hostLifecycle.delete.confirm')}
+    okText={t(uninstall ? 'hostLifecycle.delete.uninstallManagedTitle' : 'workspace.platformOperation.recordOnly')}
     cancelText={t('hostLifecycle.common.cancel')}
     okButtonProps={{ danger: true, loading: busy, disabled: infoLoading }}
     onOk={() => void submit()}
-    width="min(640px, calc(100vw - 24px))"
+    width="min(540px, calc(100vw - 24px))"
   >
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
-      <Typography.Text>{t('hostLifecycle.delete.description')}</Typography.Text>
-
       {infoLoading && <Typography.Text type="secondary">{t('hostLifecycle.delete.uninstallInfoLoading')}</Typography.Text>}
       {infoError && <Alert type="warning" showIcon title={infoError} />}
-
-      <Checkbox
-        checked={uninstall}
-        disabled={infoLoading || !info?.managed}
-        onChange={event => setUninstall(event.target.checked)}
-      >
-        {t('hostLifecycle.delete.uninstallAgent')}
-      </Checkbox>
-
-      {info?.managed && (
-        <Alert
-          type="warning"
-          showIcon
-          title={t('hostLifecycle.delete.uninstallManagedTitle')}
-          description={t('hostLifecycle.delete.uninstallManagedWarning')}
-        />
-      )}
-
-      {!infoLoading && info && !info.managed && (
-        <>
-          <Alert
-            type="info"
-            showIcon
-            title={t('hostLifecycle.delete.uninstallManualTitle')}
-            description={t('hostLifecycle.delete.uninstallManualWarning')}
-          />
-          {info.command && (
-            <Space direction="vertical" size={6} style={{ width: '100%' }}>
-              <Input.TextArea value={info.command} readOnly autoSize={{ minRows: 8, maxRows: 18 }} spellCheck={false} />
-              <Button size="small" onClick={() => void copyCommand()}>{t('hostLifecycle.delete.copyCommand')}</Button>
-            </Space>
-          )}
-        </>
-      )}
-
-      {!info?.managed && (
-        <Alert type="error" showIcon title={t('hostLifecycle.delete.localAgentTitle')} description={t('hostLifecycle.delete.localAgentWarning')} />
-      )}
-      <Alert type="warning" showIcon title={t('hostLifecycle.delete.credentials')} />
-      <Typography.Text type="secondary">{t('hostLifecycle.delete.runningTasks')}</Typography.Text>
-      <Checkbox checked={force} onChange={event => setForce(event.target.checked)}>
-        {t('hostLifecycle.hostAction.force')}
-      </Checkbox>
-      <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('hostLifecycle.hostAction.forceHint')}</Typography.Text>
-      <Typography.Text>{t('hostLifecycle.common.hostname')}: <Typography.Text strong>{host.hostname}</Typography.Text></Typography.Text>
+      <Radio.Group value={uninstall ? 'remote' : 'platform'} onChange={event => setUninstall(event.target.value === 'remote')}
+        disabled={busy || infoLoading} style={{ display: 'grid', gap: 12 }}>
+        <Flex vertical gap={2}>
+          <Radio value="platform">{t('workspace.platformOperation.recordOnly')}</Radio>
+          <Typography.Text type="secondary" style={{ marginInlineStart: 24 }}>{t('hostLifecycle.delete.credentials')}</Typography.Text>
+        </Flex>
+        {info?.managed && <Flex vertical gap={2}>
+          <Radio value="remote">{t('hostLifecycle.delete.uninstallManagedTitle')}</Radio>
+          <Typography.Text type="secondary" style={{ marginInlineStart: 24 }}>{t('hostLifecycle.delete.uninstallManagedWarning')}</Typography.Text>
+        </Flex>}
+      </Radio.Group>
+      {info && !info.managed && <details>
+        <summary style={{ cursor: 'pointer' }}>{t('hostLifecycle.delete.uninstallManualTitle')}</summary>
+        <Flex vertical gap={8} style={{ marginTop: 8 }}>
+          <Typography.Text type="secondary">{t('hostLifecycle.delete.uninstallManualWarning')}</Typography.Text>
+          {info.command && <>
+            <Input.TextArea value={info.command} readOnly autoSize={{ minRows: 4, maxRows: 12 }} spellCheck={false} />
+            <Button size="small" onClick={() => void copyCommand()} style={{ alignSelf: 'start' }}>{t('hostLifecycle.delete.copyCommand')}</Button>
+          </>}
+        </Flex>
+      </details>}
+      <Divider style={{ margin: 0 }} />
+      <Checkbox checked={force} disabled={busy} onChange={event => setForce(event.target.checked)}>{t('hostLifecycle.hostAction.force')}</Checkbox>
+      {force && <Typography.Text type="secondary">{t('hostLifecycle.delete.runningTasks')}</Typography.Text>}
       {error && <Alert type="error" showIcon title={error} />}
     </Space>
   </Modal>;

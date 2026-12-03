@@ -70,6 +70,9 @@ public class HostSecurityScriptService {
     private final ObjectMapper json;
     private final WebFetchTool webFetch;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private HostSecurityEditHistory editHistory;
+
     public HostSecurityScriptService(HostSecurityFindingRepository findings,
                                      HostSecurityScriptVersionRepository versions,
                                      HostSecurityScriptAttemptRepository attempts,
@@ -121,6 +124,15 @@ public class HostSecurityScriptService {
     public HostSecurityScriptVersionVO createVersion(Long findingId,
                                                      HostSecurityScriptVersionCreateRequest request,
                                                      ActiveUser actor, String clientIp) {
+        return createVersion(findingId, request, actor, clientIp, null, null);
+    }
+
+    @Transactional
+    public HostSecurityScriptVersionVO createVersion(Long findingId,
+                                                     HostSecurityScriptVersionCreateRequest request,
+                                                     ActiveUser actor, String clientIp,
+                                                     com.easyshell.server.hostsecurity.entity.HostSecurityScan investigation,
+                                                     String toolCallId) {
         if (actor == null || actor.id() == null || actor.id() <= 0) {
             throw new BusinessException(401, "User authentication required");
         }
@@ -160,6 +172,13 @@ public class HostSecurityScriptService {
         version.setActive(true);
         versions.saveAndFlush(version);
 
+        if (investigation != null) {
+            var before = previous.isEmpty() ? null : scriptReference(previous.get(0));
+            editHistory.append(investigation.getId(), finding.getId(), actor.id(), investigation.getAiSessionId(),
+                    toolCallId, "SCRIPT", previous.isEmpty() ? null : previous.get(0).getVersion().longValue(),
+                    (long) next, "Script version saved", before, scriptReference(version));
+        }
+
         audit.logSync(actor.id(), user.getUsername(), "SECURITY_SCRIPT_VERSION_CREATED",
                 "host_security_script_version", String.valueOf(version.getId()),
                 "finding=" + finding.getId() + ";kind=" + version.getKind()
@@ -167,6 +186,11 @@ public class HostSecurityScriptService {
                 clientIp, "success");
         return HostSecurityScriptVersionVO.from(version,
                 HostSecurityJson.readTree(json, version.getResultContractJson()));
+    }
+
+    private JsonNode scriptReference(HostSecurityScriptVersion version) {
+        return json.createObjectNode().put("versionId", version.getId()).put("kind", version.getKind().name())
+                .put("version", version.getVersion()).put("sha256", version.getSha256());
     }
 
     @Transactional(readOnly = true)

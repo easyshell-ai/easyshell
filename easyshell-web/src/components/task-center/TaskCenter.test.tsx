@@ -4,6 +4,9 @@ import { MemoryRouter } from 'react-router-dom';
 import TaskCenter from './TaskCenter';
 import { getTaskPage } from '../../api/task';
 import { getPendingWorkflowApprovals, getWorkflowRuns } from '../../pages/workflow/api';
+import type { ChatNotification } from '../../api/notifications';
+
+const notificationState = vi.hoisted(() => ({ items: [] as ChatNotification[] }));
 
 vi.mock('../../api/task', () => ({ getTaskPage: vi.fn() }));
 vi.mock('../../pages/workflow/api', () => ({
@@ -12,17 +15,13 @@ vi.mock('../../pages/workflow/api', () => ({
 }));
 vi.mock('../../hooks/useChatNotifications', () => ({
   useChatNotifications: () => ({
-    items: [],
-    unread: 0,
+    items: notificationState.items,
+    unread: notificationState.items.length,
     refresh: vi.fn(),
     markAllRead: vi.fn(),
     markRead: vi.fn(),
   }),
 }));
-vi.mock('../../api/notifications', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../api/notifications')>();
-  return { ...actual, resolveSecurityNotificationPath: () => null };
-});
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
@@ -42,10 +41,22 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup();
+  notificationState.items = [];
   vi.resetAllMocks();
 });
 
 describe('task center notification panel', () => {
+  it('links a localized uninstall notification to the exact attempt', async () => {
+    notificationState.items = [{
+      id: 'notice-1', kind: 'HOST_UNINSTALL', title: 'HOST_UNINSTALL',
+      body: 'action=UNINSTALL target=Test host status=DONE', state: 'UNREAD',
+      createdAt: '2026-12-03T05:10:28Z', requestId: 'hp:46:uninstall-1',
+    }];
+    render(<MemoryRouter><TaskCenter /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.title' }));
+    const link = await screen.findByRole('link', { name: /host\.history\.uninstall.*Test host.*host\.history\.finalized/ });
+    expect(link.getAttribute('href')).toBe('/host?credentialId=46&attemptId=uninstall-1');
+  });
   it('keeps the footer actions reachable and closes only on an explicit outside click', async () => {
     vi.mocked(getTaskPage).mockResolvedValue({ code: 200, data: emptyTaskPage } as never);
     vi.mocked(getWorkflowRuns).mockResolvedValue({ code: 200, data: emptyRunPage } as never);

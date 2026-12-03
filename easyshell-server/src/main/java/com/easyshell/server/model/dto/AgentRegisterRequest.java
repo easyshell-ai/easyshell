@@ -27,6 +27,9 @@ public class AgentRegisterRequest {
     @lombok.ToString.Exclude
     private String installationProof;
 
+    @lombok.ToString.Exclude
+    private String reconnectProof;
+
     /**
      * Only honoured when the caller is an authenticated user account. Agent credentials must
      * not be able to resurrect a host that was deleted from the console.

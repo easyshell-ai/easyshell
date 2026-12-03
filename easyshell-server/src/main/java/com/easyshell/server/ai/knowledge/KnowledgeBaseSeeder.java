@@ -65,9 +65,9 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                     - listHosts / listHostsByStatus / getHostTags: read-only inventory.
 
                     Identity modes:
-                    - legacy: agent token authentication. Terminal and global scripts work.
-                    - bound: per-generation public key. Selected-host/resource-scoped dispatches
-                      and security investigations require bound.
+                    - legacy: bearer-token authentication for Agent compatibility.
+                    - bound: per-installation key proof. Both modes use the same host permissions,
+                      task approvals, target scoping and investigation features.
 
                     Reinstall:
                     - A managed host with a stored, pinned SSH credential can reinstall or switch
@@ -92,9 +92,8 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                     targeting convenience, not an authorization bypass: every member still has
                     its own Agent identity, generation and ACL.
 
-                    Security investigations currently require explicit bound hosts; selecting a
-                    cluster on the launch page expands its online bound members and skips legacy
-                    or offline members with a visible warning.
+                    Selecting a cluster for an investigation includes its connected members in
+                    either authentication mode. Unavailable members are reported in the UI.
 
                     Few-shot:
                     User: "Put web-1 and web-2 into the production cluster."
@@ -136,11 +135,11 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                     2. createSecurityScan freezes target agent ids and generations.
                     3. startSecurityScan submits the AI investigation.
                     4. Record findings with evidence; do not invent severity.
-                    5. A report is generated only after a terminal scan status.
+                    5. Call summarizeSecurityInvestigation with the conclusion. Reports are
+                       generated only after the investigation reaches a terminal status.
 
                     Requirements and truthfulness:
-                    - Targets must be active and bound. Legacy targets are rejected before a scan
-                      row or chat run exists.
+                    - Targets must be active. Both Agent authentication modes are supported.
                     - A scan completion requires an AI summary and at least one successful check
                       or finding evidence. A finished chat run alone is not enough.
                     - PDF is a final artifact. Do not offer or generate it while the scan is
@@ -149,7 +148,7 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
 
                     Few-shot:
                     User: "Scan web-1 for SSH exposure."
-                    Assistant: verify the host is bound/online, launch the investigation, report
+                    Assistant: verify the host is online, launch the investigation, report
                     the scan id, and wait for evidence before summarizing.
                     """),
             new Seed("kbe_system_tasks", "Tasks, approvals and interruption",
@@ -159,7 +158,7 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                     - A task targets one or more hosts; each host gets one job.
                     - Job status is the source of truth. Terminal evidence is not rewritten by a
                       later disconnect hint.
-                    - Dispatch failures are classified (not connected, legacy bound unsupported,
+                    - Dispatch failures are classified (not connected,
                       generation changed, identity inactive, queue saturated, unknown).
 
                     Approvals:
@@ -176,7 +175,7 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                     Few-shot:
                     User: "Why did this task fail?"
                     Assistant: read the task/job detail, quote the dispatch failure code, and give
-                    the matching next action (reconnect, switch to bound, refresh generation, etc.).
+                    the matching next action (reconnect, refresh generation, etc.).
                     """),
             new Seed("kbe_system_models", "Model providers and defaults",
                     "Use for provider/model selection, discovery and readiness questions.",
@@ -248,6 +247,11 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                                     """,
                             seed.id(), SYSTEM_BASE_ID, seed.title(), seed.whenToUse(),
                             seed.content(), order);
+                } else {
+                    // Refresh shipped entries without touching operator-owned content.
+                    jdbc.update("UPDATE ai_knowledge_entry SET content=?,version=version+1,updated_at=CURRENT_TIMESTAMP(6) "
+                                    + "WHERE id=? AND knowledge_base_id=? AND content<>?",
+                            seed.content(), seed.id(), SYSTEM_BASE_ID, seed.content());
                 }
                 order++;
             }

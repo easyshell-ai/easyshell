@@ -55,7 +55,6 @@ import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.CurrentUserArgumentResolver;
 import com.easyshell.server.security.LiteUserAccess;
-import com.easyshell.server.service.AgentRuntimeService;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostIdentityService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -68,7 +67,7 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.easyshell.server.hostsecurity.service.HostSecurityEvidence;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -110,7 +109,6 @@ class HostSecurityUsabilityTest {
     private final AiChatService chatService = mock(AiChatService.class);
     private final AiChatRuns chatRuns = mock(AiChatRuns.class);
     private final ChatNotificationService chatNotifications = mock(ChatNotificationService.class);
-    private final AgentRuntimeService agentRuntime = mock(AgentRuntimeService.class);
 
     private HostSecurityScanService scanService;
     private HostSecurityQueryService queryService;
@@ -131,8 +129,6 @@ class HostSecurityUsabilityTest {
         scanService.setChatService(chatService);
         scanService.setChatRuns(chatRuns);
         scanService.setChatNotifications(chatNotifications);
-        scanService.setAgentRuntime(agentRuntime);
-        when(agentRuntime.mode(anyString())).thenReturn("bound");
 
         queryService = new HostSecurityQueryService(scans, targets, findings, observations, stateEvents, json);
         queryService.setAgents(agents);
@@ -154,6 +150,7 @@ class HostSecurityUsabilityTest {
         scan.setDefinitionSnapshotJson("{\"agentKey\":\"operations\",\"agentDisplayName\":\"My Operations\"}");
         HostSecurityScanTarget target = scanTarget(11L, "host-1", 3L);
         when(scans.findById(11L)).thenReturn(Optional.of(scan));
+        when(scans.lockById(11L)).thenReturn(Optional.of(scan));
         when(scans.save(any(HostSecurityScan.class))).thenAnswer(inv -> inv.getArgument(0));
         when(scans.saveAndFlush(any(HostSecurityScan.class))).thenAnswer(inv -> inv.getArgument(0));
         when(targets.findByScanId(11L)).thenReturn(List.of(target));
@@ -165,9 +162,15 @@ class HostSecurityUsabilityTest {
         when(sessions.findById("chat_ca531cc0d4d5476d")).thenReturn(Optional.of(session));
         when(chatSubmissions.lookup(7L, "security-scan-start:11"))
                 .thenThrow(new BusinessException(404, "Chat submission not found"));
-        when(chatSubmissions.submit(any(), eq(7L), eq("security-scan-start:11"), any()))
-                .thenReturn(new AiChatSubmissionService.Result("ASSOCIATED", false, "run-11",
-                        "chat_ca531cc0d4d5476d", null));
+        when(chatSubmissions.submit(any(), eq(7L), eq("security-scan-start:11"), any(), any()))
+                .thenAnswer(invocation -> {
+                    invocation.<java.util.function.BiConsumer<String, String>>getArgument(4)
+                            .accept("run-11", "chat_ca531cc0d4d5476d");
+                    assertThat(scan.getAiRunId()).isEqualTo("run-11");
+                    assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.RUNNING);
+                    return new AiChatSubmissionService.Result("ASSOCIATED", false, "run-11",
+                            "chat_ca531cc0d4d5476d", null);
+                });
 
         // Before start: query service reports NOT_STARTED and canStart=true
         HostSecurityScanVO beforeStart = queryService.scanDetail(scan);
@@ -180,11 +183,15 @@ class HostSecurityUsabilityTest {
         assertThat(started.getAiRunId()).isEqualTo("run-11");
         assertThat(target.getState()).isEqualTo(HostSecurityScanTargetState.RUNNING);
         var request = ArgumentCaptor.forClass(com.easyshell.server.ai.model.dto.AiChatRequest.class);
-        verify(chatSubmissions).submit(request.capture(), eq(7L), eq("security-scan-start:11"), any());
+        verify(chatSubmissions).submit(request.capture(), eq(7L), eq("security-scan-start:11"), any(), any());
         assertThat(request.getValue().getAgentKey()).isEqualTo("operations");
 
         // Zero-finding completion via closeScan
         when(observations.countDistinctFindingIdsByScanId(11L)).thenReturn(0L);
+        var evidence = mock(HostSecurityEvidence.class);
+        when(evidence.evidence(scan, List.of(target))).thenReturn(List.of(
+                new HostSecurityEvidence.Evidence("task-1", "job-1", target.getId())));
+        scanService.setScopedEvidence(evidence);
         HostSecurityScan completed = scanService.closeScan(11L, HostSecurityScanStatus.COMPLETED,
                 "run-11", "chat-run:COMPLETED", "chat-event");
         assertThat(completed.getStatus()).isEqualTo(HostSecurityScanStatus.COMPLETED);
@@ -195,14 +202,13 @@ class HostSecurityUsabilityTest {
     }
 
     @Test
-    @DisplayName("starting a scan whose target became legacy is rejected before chat submission")
-    void startRejectsLegacyTargetBeforeSubmission() {
+    @DisplayName("starting a scan whose target generation changed stops before submission")
+    void startRejectsChangedGenerationBeforeSubmission() {
         HostSecurityScan scan = manualScan(11L, "chat_legacy");
         HostSecurityScanTarget target = scanTarget(11L, "host-1", 3L);
         when(scans.findById(11L)).thenReturn(Optional.of(scan));
         when(targets.findByScanId(11L)).thenReturn(List.of(target));
-        when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.of(3L));
-        when(agentRuntime.mode("host-1")).thenReturn("legacy");
+        when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.of(4L));
         AiChatSession session = new AiChatSession();
         session.setId("chat_legacy");
         session.setUserId(7L);
@@ -214,7 +220,7 @@ class HostSecurityUsabilityTest {
         assertThatThrownBy(() -> scanService.start(11L, alice, "127.0.0.1"))
                 .isInstanceOfSatisfying(BusinessException.class, failure -> {
                     assertThat(failure.getCode()).isEqualTo(409);
-                    assertThat(failure.getMessage()).contains("TARGET_REQUIRES_BOUND: host-1");
+                    assertThat(failure.getMessage()).contains("TARGET_GENERATION_CHANGED: host-1");
                 });
         verify(chatSubmissions, never()).submit(any(), anyLong(), anyString(), any());
     }
@@ -268,7 +274,7 @@ class HostSecurityUsabilityTest {
         HostSecurityScan scan = manualScan(31L, "session-31");
         scan.setStatus(HostSecurityScanStatus.RUNNING);
         scan.setAiRunId("run-empty");
-        when(scans.findById(31L)).thenReturn(Optional.of(scan));
+        when(scans.lockById(31L)).thenReturn(Optional.of(scan));
         when(scans.saveAndFlush(any(HostSecurityScan.class))).thenAnswer(inv -> inv.getArgument(0));
         when(targets.findByScanId(31L)).thenReturn(List.of());
         when(chatRuns.snapshot("run-empty")).thenReturn(new AiChatRuns.Snapshot(
@@ -290,13 +296,13 @@ class HostSecurityUsabilityTest {
         scan.setStatus(HostSecurityScanStatus.RUNNING);
         scan.setAiRunId("run-32");
         scan.setStartedAt(LocalDateTime.now().minusMinutes(1));
-        when(scans.findById(32L)).thenReturn(Optional.of(scan));
+        when(scans.lockById(32L)).thenReturn(Optional.of(scan));
         when(scans.saveAndFlush(any(HostSecurityScan.class))).thenAnswer(inv -> inv.getArgument(0));
         when(targets.findByScanId(32L)).thenReturn(List.of(scanTarget(32L, "host-1", 3L)));
         when(observations.countDistinctFindingIdsByScanId(32L)).thenReturn(0L);
-        JdbcTemplate checks = mock(JdbcTemplate.class);
-        when(checks.queryForObject(anyString(), eq(Long.class), eq("host-1"), any(), any(), anyString())).thenReturn(0L);
-        scanService.setJdbc(checks);
+        var evidence = mock(HostSecurityEvidence.class);
+        when(evidence.evidence(eq(scan), anyList())).thenThrow(new IllegalStateException("evidence unavailable"));
+        scanService.setScopedEvidence(evidence);
 
         HostSecurityScan closed = scanService.closeScan(32L, HostSecurityScanStatus.COMPLETED,
                 "run-32", "chat-run:COMPLETED", "chat-event");
@@ -307,26 +313,94 @@ class HostSecurityUsabilityTest {
     }
 
     @Test
+    void scheduledPlanningWithASummaryDoesNotClaimHostCoverage() {
+        HostSecurityScan scan = manualScan(34L, "session-34");
+        scan.setScanType(HostSecurityScanType.SCHEDULED);
+        scan.setDefinitionSnapshotJson("{\"requiresAiSummary\":true,\"securityPolicy\":{\"executionMode\":\"PLAN\"}}");
+        scan.setStatus(HostSecurityScanStatus.RUNNING);
+        scan.setAiRunId("run-34");
+        scan.setAiSummary("Read the inventory; host checks were not run.");
+        when(scans.lockById(34L)).thenReturn(Optional.of(scan));
+        var target = scanTarget(34L, "host-1", 3L);
+        when(targets.findByScanId(34L)).thenReturn(List.of(target));
+
+        var result = scanService.closeScan(34L, HostSecurityScanStatus.COMPLETED, "run-34", "chat-run:COMPLETED", "chat-event");
+
+        assertThat(result.getStatus()).isEqualTo(HostSecurityScanStatus.PARTIAL);
+        assertThat(result.getAiSummary()).contains("host checks were not run");
+        assertThat(target.getState().name()).isEqualTo("PARTIAL");
+    }
+
+    @Test
+    void unrelatedActiveRunIsNotAdoptedAsInvestigationEvidence() {
+        HostSecurityScan scan = manualScan(36L, "session-36");
+        when(scans.findById(36L)).thenReturn(Optional.of(scan));
+        when(chatSubmissions.lookup(7L, "security-scan-start:36"))
+                .thenThrow(new BusinessException(404, "not found"));
+        when(chatRuns.activeRunId("session-36")).thenReturn("unrelated-run");
+
+        assertThatThrownBy(() -> scanService.start(36L, alice, null))
+                .hasMessage("SCAN_SESSION_ALREADY_HAS_ACTIVITY");
+        assertThat(scan.getAiRunId()).isNull();
+        verify(chatSubmissions, never()).submit(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void associatedSubmissionWithoutPreStartBindingCannotBeAdopted() {
+        HostSecurityScan scan = manualScan(37L, "session-37");
+        when(scans.findById(37L)).thenReturn(Optional.of(scan));
+        when(chatSubmissions.lookup(7L, "security-scan-start:37")).thenReturn(
+                new AiChatSubmissionService.Result("ASSOCIATED", false, "unrelated-run", "session-37", null));
+
+        assertThatThrownBy(() -> scanService.start(37L, alice, null)).hasMessage("SCAN_SUBMISSION_NOT_BOUND");
+        verify(chatSubmissions, never()).submit(any(), any(), any(), any(), any());
+        assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.PENDING);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = HostSecurityScanStatus.class, names = {"FAILED", "CANCELLED", "PARTIAL"})
+    void terminalPathsKeepCoveredTargets(HostSecurityScanStatus terminal) {
+        var scan = manualScan(38L, "session-38");
+        scan.setStatus(HostSecurityScanStatus.RUNNING);
+        scan.setAiRunId("run-38");
+        var first = scanTarget(38L, "host-1", 3L);
+        var second = scanTarget(38L, "host-2", 3L);
+        when(scans.lockById(38L)).thenReturn(Optional.of(scan));
+        when(targets.findByScanId(38L)).thenReturn(List.of(first, second));
+        var evidence = mock(HostSecurityEvidence.class);
+        when(evidence.evidence(scan, List.of(first, second))).thenReturn(List.of(
+                new HostSecurityEvidence.Evidence("task-1", "job-1", first.getId())));
+        scanService.setScopedEvidence(evidence);
+
+        assertThat(scanService.closeScan(38L, terminal, "run-38", "fixture", null).getStatus()).isEqualTo(terminal);
+        assertThat(first.getState()).isEqualTo(HostSecurityScanTargetState.COMPLETED);
+        assertThat(second.getState()).isEqualTo(HostSecurityScanTargetState.valueOf(terminal.name()));
+    }
+
+    @Test
     @DisplayName("one successful target makes the scan PARTIAL, never COMPLETED for all targets")
     void perTargetCoveragePreventsFalseCompletion() {
         HostSecurityScan scan = manualScan(33L, "session-33");
         scan.setStatus(HostSecurityScanStatus.RUNNING);
         scan.setAiRunId("run-33");
         scan.setStartedAt(LocalDateTime.now().minusMinutes(1));
-        when(scans.findById(33L)).thenReturn(Optional.of(scan));
+        when(scans.lockById(33L)).thenReturn(Optional.of(scan));
         when(scans.saveAndFlush(any(HostSecurityScan.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(targets.findByScanId(33L)).thenReturn(List.of(
-                scanTarget(33L, "host-1", 3L), scanTarget(33L, "host-2", 3L)));
+        var first = scanTarget(33L, "host-1", 3L);
+        var second = scanTarget(33L, "host-2", 3L);
+        when(targets.findByScanId(33L)).thenReturn(List.of(first, second));
         when(observations.countDistinctFindingIdsByScanId(33L)).thenReturn(0L);
-        JdbcTemplate checks = mock(JdbcTemplate.class);
-        when(checks.queryForObject(anyString(), eq(Long.class), eq("host-1"), any(), any(), anyString())).thenReturn(1L);
-        when(checks.queryForObject(anyString(), eq(Long.class), eq("host-2"), any(), any(), anyString())).thenReturn(0L);
-        scanService.setJdbc(checks);
+        var evidence = mock(HostSecurityEvidence.class);
+        when(evidence.evidence(scan, List.of(first, second))).thenReturn(List.of(
+                new HostSecurityEvidence.Evidence("task-1", "job-1", first.getId())));
+        scanService.setScopedEvidence(evidence);
 
         HostSecurityScan closed = scanService.closeScan(33L, HostSecurityScanStatus.COMPLETED,
                 "run-33", "chat-run:COMPLETED", "chat-event");
 
         assertThat(closed.getStatus()).isEqualTo(HostSecurityScanStatus.PARTIAL);
+        assertThat(first.getState()).isEqualTo(HostSecurityScanTargetState.COMPLETED);
+        assertThat(second.getState()).isEqualTo(HostSecurityScanTargetState.PARTIAL);
     }
 
     @Test
@@ -336,6 +410,7 @@ class HostSecurityUsabilityTest {
         scan.setStatus(HostSecurityScanStatus.RUNNING);
         scan.setAiRunId("run-20");
         when(scans.findById(20L)).thenReturn(Optional.of(scan));
+        when(scans.lockById(20L)).thenReturn(Optional.of(scan));
         when(chatRuns.activeRunId("session-20")).thenReturn("run-20");
 
         HostSecurityScan result = scanService.stop(20L, alice, "127.0.0.1");
@@ -343,7 +418,7 @@ class HostSecurityUsabilityTest {
         assertThat(result.getStatus()).isEqualTo(HostSecurityScanStatus.RUNNING);
 
         // Once activeRunId clears, stop closes as CANCELLED immediately
-        when(chatRuns.activeRunId("session-20")).thenReturn("run-20", (String) null);
+        when(chatRuns.activeRunId("session-20")).thenReturn(null);
         when(scans.saveAndFlush(any(HostSecurityScan.class))).thenAnswer(inv -> inv.getArgument(0));
         when(targets.findByScanId(20L)).thenReturn(List.of(scanTarget(20L, "host-1", 3L)));
         HostSecurityScan closed = scanService.stop(20L, alice, "127.0.0.1");
@@ -456,7 +531,7 @@ class HostSecurityUsabilityTest {
         verify(scriptSvc).createVersion(eq(301L), argThat(r ->
                 r.getKind() == HostSecurityScriptKind.VERIFY
                         && r.getCoverage() == HostSecurityScriptCoverage.FINDING
-                        && r.getContent().contains("sshd -T")), any(), eq("127.0.0.1"));
+                        && r.getContent().contains("sshd -T")), any(), eq("127.0.0.1"), eq(activeScan), eq("tc-1"));
 
         // Post-scan session (no active scan) still exposes saveSecurityFindingScript for user-requested AI script generation
         when(scans.findByActiveSessionId("session-1")).thenReturn(Optional.empty());

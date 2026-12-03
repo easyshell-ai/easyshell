@@ -464,6 +464,41 @@ class AiChatServiceResourceBindingTest {
     }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})
+    void waitingContinuationIsCancelledOnlyAfterNewRunBinds(boolean bound) {
+        if (bound) readyBound();
+        else {
+            stored(null);
+            User actor = new User(); actor.setUsername("other-user");
+            when(users.requireActive(2L)).thenReturn(actor);
+            when(dependency(SensitiveDataFilter.class).filter("hello")).thenReturn("hello");
+        }
+        var continuations = mock(AiChatContinuationService.class);
+        ReflectionTestUtils.setField(service, "continuations", continuations);
+        var engine = dependency(OrchestratorEngine.class);
+        var failure = new IllegalStateException("Binding failed");
+        assertThatThrownBy(() -> service.startRun(request(null), 2L, "ip", (runId, sessionId) -> {
+            verifyNoInteractions(continuations, engine);
+            throw failure;
+        })).isSameAs(failure);
+        verifyNoInteractions(continuations, engine);
+
+        when(engine.process(any(), any())).thenReturn(Flux.empty());
+        var run = service.startRun(request(null), 2L, "ip", (runId, sessionId) -> {
+            assertThat(sessionId).isEqualTo("s");
+            verifyNoInteractions(continuations);
+        });
+        service.runEvents(run.runId(), 2L, 0).blockLast(java.time.Duration.ofSeconds(5));
+        var order = inOrder(continuations, engine);
+        order.verify(continuations).cancelActiveBySession("s");
+        order.verify(engine).process(any(), any());
+    }
+
+    @Test void submittedRunChecksDeletedSessionEvenWhenProjectionWasEvicted() {
+        assertThatThrownBy(() -> service.submittedRunSnapshot("evicted", "deleted", 2L))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(404));
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
     void subscriptionRechecksParentBeforePersistingAnyUserMessage(boolean bound) {
         if (bound) readyBound();
         else {

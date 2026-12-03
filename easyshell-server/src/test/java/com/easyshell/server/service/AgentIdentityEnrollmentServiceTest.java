@@ -30,9 +30,14 @@ class AgentIdentityEnrollmentServiceTest {
     AuditLogService audit = mock(AuditLogService.class);
     JdbcTemplate jdbc = mock(JdbcTemplate.class);
     AgentIdentityEnrollmentService service;
+    AgentBootstrapService bootstrap = mock(AgentBootstrapService.class);
+    HostAclService hostAcl = mock(HostAclService.class);
     Enrollment request;
     @BeforeEach void setup() {
         service = new AgentIdentityEnrollmentService(identity, agents, new LiteUserAccess(users), tokens, keys, credentials, audit, jdbc);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "bootstrap", bootstrap);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "hostAcl", hostAcl);
+        when(hostAcl.canAccess(1L, "host")).thenReturn(true);
         request = new Enrollment(); request.generation = 7; request.confirm = true;
         when(identity.lock("host")).thenReturn(new HostIdentityService.Identity("host", 7, true));
         Agent agent = new Agent(); agent.setId("host");
@@ -105,13 +110,8 @@ class AgentIdentityEnrollmentServiceTest {
         verify(agents, times(1)).saveAndFlush(agent);
     }
     @Test void offlineRecoveryRotatesGenerationInvalidatesOldKeysAndAudits() {
-        Agent agent = new Agent(); agent.setId("host"); agent.setStatus(0);
-        agent.setRegisteredAt(LocalDateTime.now().minusDays(1));
-        agent.setLastHeartbeat(LocalDateTime.now().minusHours(1));
-        when(agents.findById("host")).thenReturn(Optional.of(agent));
-        when(identity.rotate(new HostIdentityService.Identity("host", 7, true)))
-                .thenReturn(new HostIdentityService.Identity("host", 8, true));
-        when(tokens.issue(eq("host"), eq(8L), anyLong(), any())).thenReturn("NEW_TOKEN");
+        when(bootstrap.createRecoveryEnrollment("host", 1L, "user1")).thenReturn(
+                new AgentIdentityEnrollmentService.RecoveryResult("host", 8L, "NEW_TOKEN", java.time.Instant.now()));
         Recovery request = new Recovery(); request.confirm = true;
 
         var result = service.recover("host", request, account(1), "peer");
@@ -119,11 +119,7 @@ class AgentIdentityEnrollmentServiceTest {
         assertEquals("host", result.agentId);
         assertEquals(8, result.generation);
         assertEquals("NEW_TOKEN", result.enrollmentToken);
-        verify(jdbc).update("DELETE FROM agent_bound_key WHERE agent_id = ?", "host");
-        verify(jdbc).update("DELETE FROM agent_key_challenge WHERE agent_id = ?", "host");
-        verify(tokens).issue(eq("host"), eq(8L), eq(1L), any());
-        verify(audit).logSync(1L, "user1", "AGENT_IDENTITY_RECOVERY", "agent", "host",
-                "generation=8", "peer", "success");
+        verify(bootstrap).createRecoveryEnrollment("host", 1L, "user1");
     }
 
     @Test void recoveryRequiresConfirmationOfflineHostAndLiveIdentity() {
@@ -132,15 +128,11 @@ class AgentIdentityEnrollmentServiceTest {
         assertThrows(BusinessException.class, () -> service.recover("host", request, auth, "peer"));
 
         request.confirm = true;
-        Agent online = new Agent(); online.setId("host"); online.setStatus(1);
-        online.setLastHeartbeat(LocalDateTime.now());
-        when(agents.findById("host")).thenReturn(Optional.of(online));
+        when(bootstrap.createRecoveryEnrollment("host", 1L, "user1"))
+                .thenThrow(new BusinessException(409, "Agent must be offline before identity recovery"));
         assertThrows(BusinessException.class, () -> service.recover("host", request, auth, "peer"));
 
-        Agent offline = new Agent(); offline.setId("host"); offline.setStatus(0);
-        offline.setRegisteredAt(LocalDateTime.now().minusDays(1));
-        when(agents.findById("host")).thenReturn(Optional.of(offline));
-        when(identity.lock("host")).thenReturn(new HostIdentityService.Identity("host", 0, false));
+        when(hostAcl.canAccess(1L, "host")).thenReturn(false);
         assertThrows(BusinessException.class, () -> service.recover("host", request, auth, "peer"));
 
         verify(identity, never()).rotate(any());

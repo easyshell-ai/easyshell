@@ -18,11 +18,10 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-/** Offline recovery must rotate the generation, remove old keys and leave exactly one new binding. */
+/** Offline recovery rotates the generation and preserves the bound-only fence. */
 class AgentIdentityRecoveryDatabaseTest {
-    @Test void recoveryRotatesGenerationDeletesOldKeysAndRollsBackOnAuditFailure() throws Exception {
-        String url = "jdbc:h2:mem:identity_recovery_" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1";
-        Flyway.configure().dataSource(url, "sa", "").load().migrate();
+    @Test void recoveryRotatesGenerationKeepsLegacyFenceAndRollsBackOnAuditFailure() throws Exception {
+        String url = com.easyshell.server.support.TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
         var ds = new DriverManagerDataSource(url, "sa", "");
         var jdbc = new JdbcTemplate(ds);
         var manager = new DataSourceTransactionManager(ds);
@@ -43,6 +42,14 @@ class AgentIdentityRecoveryDatabaseTest {
         var audit = mock(AuditLogService.class);
         var service = new AgentIdentityEnrollmentService(identity, agents, new LiteUserAccess(users), tokens,
                 keys, credentials, audit, jdbc);
+        var urls = mock(AgentServerUrlService.class);
+        when(urls.requireForInstall()).thenReturn("https://shell.example.test");
+        var bootstrap = new AgentBootstrapService(jdbc, agents, mock(HostCredentialRepository.class), identity,
+                tokens, null, urls, null, audit);
+        var acl = mock(HostAclService.class);
+        when(acl.canAccess(1L, "host")).thenReturn(true);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "bootstrap", bootstrap);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "hostAcl", acl);
         var auth = new UsernamePasswordAuthenticationToken(1L, null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
 
         jdbc.update("INSERT INTO host_identity (agent_id, generation, active) VALUES ('host', 7, 1)");
@@ -52,7 +59,7 @@ class AgentIdentityRecoveryDatabaseTest {
 
         Recovery request = new Recovery(); request.confirm = true;
         doThrow(new IllegalStateException("audit down")).when(audit).logSync(anyLong(), anyString(), anyString(),
-                anyString(), anyString(), anyString(), anyString(), anyString());
+                anyString(), anyString(), anyString(), isNull(), anyString());
         assertThrows(IllegalStateException.class, () -> tx.execute(s -> service.recover("host", request, auth, "peer")));
         assertEquals(7L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id = 'host'", Long.class));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id = 'host'", Integer.class));
@@ -62,11 +69,13 @@ class AgentIdentityRecoveryDatabaseTest {
         var recovered = tx.execute(s -> service.recover("host", request, auth, "peer"));
         assertEquals(8, recovered.generation);
         assertEquals(8L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id = 'host'", Long.class));
-        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id = 'host'", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id = 'host'", Integer.class));
+        assertFalse(new AgentCredentialGenerationValidator(null, jdbc).permitsLegacy("host"));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_key_challenge WHERE agent_id = 'host'", Integer.class));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM agent_enrollment_token WHERE consumed_at IS NULL", Integer.class));
         assertEquals(8L, jdbc.queryForObject("SELECT generation FROM agent_enrollment_token", Long.class));
-        verify(audit).logSync(1L, "human", "AGENT_IDENTITY_RECOVERY", "agent", "host", "generation=8", "peer", "success");
+        verify(audit).logSync(eq(1L), eq("human"), eq("AGENT_IDENTITY_RECOVERY"), eq("agent_bootstrap_session"),
+                anyString(), eq("enrollment generation=8 agent=host"), isNull(), eq("success"));
 
         KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         Bind bind = new Bind(); bind.agentId = "host"; bind.generation = 8; bind.enrollmentToken = recovered.enrollmentToken;

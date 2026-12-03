@@ -75,7 +75,7 @@ class ResourceDispatchIntegrationTest {
         when(filter.filter(anyString())).thenAnswer(i -> i.getArgument(0));
         when(identities.lock(host)).thenReturn(new HostIdentityService.Identity(host, 7, true));
         when(hosts.isActiveGeneration(eq(42L), eq(host), eq(7L))).thenReturn(true);
-        when(socket.dispatchJobDetailed(eq(host),any(),anyString(),anyInt(),eq(7L),eq(true)))
+        when(socket.dispatchJobDetailed(eq(host),any(),anyString(),anyInt(),eq(7L),eq(false)))
                 .thenReturn(AgentWebSocketHandler.DispatchResult.sent());
         jdbc.update("INSERT INTO agent(id,hostname,ip,status) VALUES(?,?,?,1)",host,host,"192.0.2.10");
         jdbc.update("INSERT INTO cluster(id,name,membership_revision) VALUES(?,?,9)",cluster,"synthetic_"+cluster);
@@ -102,9 +102,9 @@ class ResourceDispatchIntegrationTest {
         assertThat(actual.getProvenanceJson()).isEqualTo(c.getProvenanceJson());
         assertThat(jobs.findByTaskId(actual.getId())).hasSize(1);
         assertThat(jobs.findByTaskId(actual.getId()).get(0).getTargetGeneration()).isEqualTo(7);
-        assertThat(jobs.findByTaskId(actual.getId()).get(0).isBoundRequired()).isTrue();
+        assertThat(jobs.findByTaskId(actual.getId()).get(0).isBoundRequired()).isFalse();
         org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() ->
-                verify(socket).dispatchJobDetailed(eq(host),any(),anyString(),eq(60),eq(7L),eq(true)));
+                verify(socket).dispatchJobDetailed(eq(host),any(),anyString(),eq(60),eq(7L),eq(false)));
         assertThat(confirmations.findByPendingTaskId(pending.getId()).orElseThrow().getConsumedAt()).isNotNull();
         assertThatThrownBy(() -> service.confirmExecution(pending.getId(),42L)).isInstanceOf(BusinessException.class);
     }
@@ -169,10 +169,10 @@ class ResourceDispatchIntegrationTest {
         assertThat(saved.mode()).isEqualTo(DispatchProvenance.Mode.HOST_SELECTION);
         assertThat(saved.resourceProofs()).containsExactlyInAnyOrderElementsOf(proofs);
         assertThat(jobs.findByTaskId(actual.getId())).hasSize(1);
-        assertThat(jobs.findByTaskId(actual.getId()).get(0).isBoundRequired()).isTrue();
+        assertThat(jobs.findByTaskId(actual.getId()).get(0).isBoundRequired()).isFalse();
         assertThat(confirmations.findByPendingTaskId(pending.getId()).orElseThrow().getConsumedAt()).isNotNull();
         assertThatThrownBy(() -> service.confirmExecution(pending.getId(), 42L)).isInstanceOf(BusinessException.class);
-        verify(socket, times(1)).dispatchJobDetailed(eq(host), any(), anyString(), eq(60), eq(7L), eq(true));
+        verify(socket, times(1)).dispatchJobDetailed(eq(host), any(), anyString(), eq(60), eq(7L), eq(false));
     }
 
     @Test void changedUnexecutedSelectionGenerationDoesNotConsumeConfirmationOrSend() {

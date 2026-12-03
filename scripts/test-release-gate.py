@@ -1,0 +1,299 @@
+"""Exercise admission, evidence binding, publication order and Compose isolation without Docker."""
+
+import copy
+from contextlib import redirect_stdout
+import hashlib
+import importlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+release = importlib.import_module("release-images")
+compose = importlib.import_module("verify-release-compose")
+ENV = {
+    "GITHUB_EVENT_NAME": "push",
+    "GITHUB_REF": "refs/tags/v2.0.4",
+    "GITHUB_REPOSITORY": release.CANONICAL_REPO,
+    "GITHUB_SHA": "a" * 40,
+    "GITHUB_RUN_ID": "100",
+    "RELEASE_VERSION": "2.0.4",
+}
+EVENT = {"ref": ENV["GITHUB_REF"], "created": True, "deleted": False, "forced": False}
+
+
+class AdmissionTest(unittest.TestCase):
+    def test_manual_cannot_publish_from_any_ref_even_using_a_release_version(self):
+        for ref in (ENV["GITHUB_REF"], "refs/heads/main", "refs/heads/custom"):
+            for flag, lane in (("true", "build-only"), ("false", "candidate")):
+                with self.subTest(ref=ref, flag=flag):
+                    env = dict(ENV, GITHUB_REF=ref, GITHUB_EVENT_NAME="workflow_dispatch",
+                               BUILD_ONLY=flag, CANDIDATE_VERSION="v2.0.4")
+                    self.assertEqual(release.mode(env, EVENT), (lane, "2.0.4"))
+
+    def test_only_new_canonical_fixed_version_tag_can_publish(self):
+        self.assertEqual(release.mode(ENV, EVENT), ("release", "2.0.4"))
+        for ref in ("refs/heads/main", "refs/tags/v2.0", "refs/tags/vlatest", "refs/tags/v2.0.4-rc.1"):
+            with self.subTest(ref=ref), self.assertRaises(ValueError):
+                release.mode(dict(ENV, GITHUB_REF=ref), dict(EVENT, ref=ref))
+        for change in ({"created": False}, {"forced": True}, {"deleted": True}, {"ref": "refs/heads/main"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                release.mode(ENV, dict(EVENT, **change))
+        with self.assertRaises(ValueError):
+            release.mode(dict(ENV, GITHUB_REPOSITORY="fork/easyshell"), EVENT)
+
+
+class PublicationTest(unittest.TestCase):
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(temp)
+        self.root = path / "images"
+        self.proof = path / "verified-release-set.json"
+        event = path / "event.json"
+        event.write_text(json.dumps(EVENT))
+        self.enterContext(patch.dict(release.os.environ, dict(ENV, GITHUB_EVENT_PATH=str(event))))
+        evidence = importlib.import_module("image-security-evidence")
+        for index, (name, platforms) in enumerate(release.COMPONENTS.items(), start=1):
+            directory = self.root / f"image-{name}"
+            evidence_dir = directory / "security-evidence" / "test"
+            evidence_dir.mkdir(parents=True)
+            archive = name.encode()
+            (directory / "image.tar").write_bytes(archive)
+            digest = "sha256:" + str(index) * 64
+            sample = evidence_dir / "sample.json"
+            sample.write_bytes(b"{}")
+            file_record = evidence.file_record(sample, evidence_dir)
+            document = {
+                "schema": evidence.SCHEMA,
+                "component": name,
+                "imageDigest": digest,
+                "source": release.source(),
+                "platforms": {platform: {"manifestDigest": digest, "sbom": file_record} for platform in platforms},
+                "archive": {"sha256": "sha256:" + hashlib.sha256(archive).hexdigest()},
+                "scan": {**file_record, "platform": "linux/amd64", "manifestDigest": digest},
+            }
+            (evidence_dir / "evidence.json").write_text(json.dumps(document))
+        self.build, self.records = release.load_images(self.root, ENV["RELEASE_VERSION"])
+        self.proof.write_text(json.dumps(self.build))
+        self.enterContext(patch.object(release, "assert_current_tag"))
+        self.registry = {}
+        self.operations = []
+        self.enterContext(patch.object(release, "registry_digest", side_effect=self.inspect))
+        self.copy = self.enterContext(patch.object(release, "copy", side_effect=self.transfer))
+
+    def inspect(self, ref, **kwargs):
+        self.operations.append(("inspect", ref, kwargs))
+        return self.registry.get(ref)
+
+    def transfer(self, source, target):
+        self.operations.append(("copy", target, source))
+        self.assertTrue(source.startswith("oci-archive:"))
+        component = Path(source.removeprefix("oci-archive:")).parent.name.removeprefix("image-")
+        self.registry[target] = self.build["images"][component]["digest"]
+
+    def test_only_fixed_version_tags_are_written_and_verified(self):
+        with redirect_stdout(io.StringIO()):
+            release.publish(self.root, self.proof)
+        self.assertEqual(sum(op == "inspect" and not flags for op, _, flags in self.operations), 6)
+        self.assertEqual(len(self.registry), 6)
+        self.assertTrue(all(tag.endswith(":2.0.4") for tag in self.registry))
+        for _, evidence in self.records.values():
+            self.assertTrue(json.loads(evidence.read_text())["digestVerified"])
+
+    def test_existing_version_conflict_checks_whole_set_before_any_write(self):
+        self.registry[release.HUB + "code-sandbox:2.0.4"] = "sha256:" + "0" * 64
+        with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
+            release.publish(self.root, self.proof)
+        self.assertEqual(len(self.operations), 6)
+        self.copy.assert_not_called()
+
+    def test_incomplete_or_different_artifact_cannot_publish(self):
+        wrong_proof = copy.deepcopy(self.build)
+        wrong_proof["images"]["web"]["digest"] = "sha256:" + "0" * 64
+        self.proof.write_text(json.dumps(wrong_proof))
+        with self.assertRaisesRegex(ValueError, "same-run Compose-verified"):
+            release.publish(self.root, self.proof)
+        self.records["server"][0].write_bytes(b"different archive")
+        with self.assertRaisesRegex(ValueError, "incorrect source, archive or evidence"):
+            release.publish(self.root, self.proof)
+        (self.root / "extra-artifact").mkdir()
+        with self.assertRaisesRegex(ValueError, "unexpected OCI artifact set"):
+            release.publish(self.root, self.proof)
+        self.assertEqual(self.operations, [])
+
+    def test_tampered_scan_or_sbom_cannot_publish(self):
+        _, evidence = self.records["server"]
+        evidence.with_name("sample.json").write_bytes(b"tampered")
+        with self.assertRaisesRegex(release.security_evidence.EvidenceError, "hash mismatch"):
+            release.publish(self.root, self.proof)
+        self.assertEqual(self.operations, [])
+
+    def test_bad_fixed_digest_fails_before_verifying_any_evidence(self):
+        def broken_copy(source, target):
+            self.transfer(source, target)
+            self.registry[target] = "sha256:" + "0" * 64
+
+        self.copy.side_effect = broken_copy
+        with self.assertRaisesRegex(ValueError, "fixed tag verification failed"):
+            release.publish(self.root, self.proof)
+        for _, evidence in self.records.values():
+            self.assertNotIn("digestVerified", json.loads(evidence.read_text()))
+
+    def test_digest_identical_fixed_tags_resume_without_writing_them_again(self):
+        for component, values in self.build["images"].items():
+            for namespace in (release.GHCR, release.HUB):
+                self.registry[f"{namespace}{component}:2.0.4"] = values["digest"]
+        with redirect_stdout(io.StringIO()):
+            release.publish(self.root, self.proof)
+        self.copy.assert_not_called()
+
+
+class BundleTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(release, "release_version", return_value="2.0.4"))
+        self.enterContext(patch.object(release, "assert_current_tag"))
+        self.enterContext(patch.object(release, "gh", side_effect=self.github))
+        self.assets = {}
+        self.operations = []
+        self.exists = False
+        self.draft = False
+        self.bad_download = False
+        self.upload_failure = None
+        self.leave_placeholder = False
+        self.starters = set()
+        lines = []
+        for name in release.BUNDLE_ASSETS[:-1]:
+            (self.directory / name).write_text(name)
+            lines.append(f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n")
+        (self.directory / "SHA256SUMS").write_text("".join(lines))
+
+    def github(self, *args):
+        if args[0] == "api":
+            if "--paginate" in args:
+                return b"1\n" if self.exists else b""
+            if "DELETE" in args:
+                self.assertTrue(self.draft)
+                self.assertEqual(len(self.starters), 1)
+                self.operations.append("delete-starter")
+                name = self.starters.pop()
+                self.assertTrue(args[-1].endswith(f"/assets/{release.BUNDLE_ASSETS.index(name) + 1}"))
+                del self.assets[name]
+                return b""
+            self.assertTrue(args[-1].endswith("/releases/1"))
+            self.operations.append("view")
+            return json.dumps({"tag_name": "v2.0.4", "draft": self.draft, "prerelease": False,
+                               "assets": [{"id": release.BUNDLE_ASSETS.index(name) + 1, "name": name,
+                                           "state": "starter" if name in self.starters else "uploaded",
+                                           "size": len(content)} for name, content in self.assets.items()]}).encode()
+        command = args[1]
+        self.operations.append(command)
+        if command == "create":
+            self.assertIn("--draft", args)
+            self.exists = self.draft = True
+        elif command == "upload":
+            self.assertTrue(self.draft)
+            self.assertNotIn("--clobber", args)
+            path = Path(args[-1])
+            if self.upload_failure == path.name:
+                if self.leave_placeholder:
+                    self.assets[path.name] = b""
+                    self.starters.add(path.name)
+                raise subprocess.CalledProcessError(1, args)
+            self.assets[path.name] = path.read_bytes()
+        elif command == "download":
+            for name, content in self.assets.items():
+                (Path(args[-1]) / name).write_bytes(content if not self.bad_download else b"wrong")
+        elif command == "edit":
+            self.assertIn("--draft=false", args)
+            self.assertIn("--latest=false", args)
+            self.draft = False
+
+    def test_failed_upload_stays_draft_and_retry_only_uploads_missing_assets(self):
+        self.upload_failure = "install.sh"
+        with self.assertRaises(subprocess.CalledProcessError):
+            release.publish_bundle(self.directory)
+        self.assertTrue(self.draft)
+        self.assertNotIn("edit", self.operations)
+        self.upload_failure = None
+        self.operations.clear()
+        release.publish_bundle(self.directory)
+        self.assertEqual(self.operations, ["view", "upload", "upload", "view", "download", "edit"])
+        self.assertFalse(self.draft)
+
+    def test_retry_replaces_only_a_confirmed_empty_starter_on_a_draft(self):
+        self.upload_failure = "install.sh"
+        self.leave_placeholder = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            release.publish_bundle(self.directory)
+        self.assertEqual(self.starters, {"install.sh"})
+        self.upload_failure = None
+        self.operations.clear()
+        release.publish_bundle(self.directory)
+        self.assertEqual(self.operations, ["view", "view", "delete-starter", "upload", "upload", "view", "download", "edit"])
+        self.assertFalse(self.draft)
+
+    def test_public_release_never_deletes_a_starter(self):
+        self.exists = True
+        self.assets = {name: (self.directory / name).read_bytes() for name in release.BUNDLE_ASSETS}
+        self.assets["install.sh"] = b""
+        self.starters = {"install.sh"}
+        with self.assertRaisesRegex(ValueError, "unexpected asset state"):
+            release.publish_bundle(self.directory)
+        self.assertEqual(self.operations, ["view"])
+
+    def test_wrong_download_never_publishes(self):
+        self.bad_download = True
+        with self.assertRaisesRegex(ValueError, "downloaded GitHub release assets do not match"):
+            release.publish_bundle(self.directory)
+        self.assertTrue(self.draft)
+        self.assertNotIn("edit", self.operations)
+
+    def test_existing_public_release_cannot_acquire_missing_assets(self):
+        self.exists = True
+        with self.assertRaisesRegex(ValueError, "unexpected asset set"):
+            release.publish_bundle(self.directory)
+        self.assertEqual(self.operations, ["view"])
+
+    def test_existing_public_release_is_read_only_even_on_retry(self):
+        self.exists = True
+        self.assets = {name: (self.directory / name).read_bytes() for name in release.BUNDLE_ASSETS}
+        release.publish_bundle(self.directory)
+        self.assertEqual(self.operations, ["view", "view", "download"])
+
+
+class ComposeTest(unittest.TestCase):
+    def test_history_target_is_latest_numeric_java_migration(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(compose, "ROOT", Path(temp)):
+            path = Path(temp) / compose.MIGRATIONS
+            path.mkdir(parents=True)
+            for name in ("V1_2_9__older.java", "V1_2_91__large.java", "V1_3_0__latest.java", "V1_3_1__ignore.sql"):
+                (path / name).touch()
+            self.assertEqual(compose.migration_version(), "1.3.0")
+
+    def test_official_stack_is_isolated_and_images_cannot_be_substituted(self):
+        project = "es-release-test"
+        directory = Path("/tmp/es-release-test")
+        candidate = {component: f"127.0.0.1:5000/{component}@sha256:" + "a" * 64 for component in release.COMPONENTS}
+        services = {}
+        for name, component in compose.SERVICES.items():
+            services[name] = {"image": candidate.get(component, f"{component}:8@sha256:" + "b" * 64),
+                              "container_name": name, "ports": ["18080:18080"], "environment": {}}
+        config = {"name": project, "services": services,
+                  "volumes": {"data": {"name": project + "_data"}},
+                  "networks": {"data_internal": {"name": project + "_data_internal", "internal": True, "ipam": {}}}}
+        isolated = compose.isolated(copy.deepcopy(config), directory, project, candidate)
+        self.assertTrue(all("ports" not in service and "container_name" not in service
+                            for service in isolated["services"].values()))
+        self.assertEqual(isolated["services"]["easyshell-code-sandbox"]["environment"]["EASHELL_SANDBOX_DEEP_CHECKS"], "1")
+        config["services"]["easyshell-server"]["image"] = "easyshell-server:latest"
+        with self.assertRaisesRegex(ValueError, "unverified image"):
+            compose.isolated(config, directory, project, candidate)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

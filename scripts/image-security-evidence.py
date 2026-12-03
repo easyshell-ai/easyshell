@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
 """Generate and verify digest-bound SBOM/scan evidence for release images.
 
-The release workflow builds the image once into an OCI archive and scans that
-archive.  It then rebuilds the same inputs for publishing and requires the
-registry digest to equal the digest reported by the scanned build.  If the
-digest differs, the release fails and the evidence is not uploaded.  SBOMs
-and the scan report are stored next to the digest they describe, so the
-published image and the security evidence cannot drift silently.
+Trivy receives an extracted view with only the exact manifest for its target
+platform. The original OCI archive is hashed and retained for publication.
 
 Only the Python standard library is required.  SBOM generation uses the
 Trivy binary that the release workflow already pins for image scanning.
@@ -22,6 +18,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -32,6 +30,10 @@ PLATFORM_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*(?:/[a-z0-9
 INDEX_MEDIA_TYPES = {
     "application/vnd.oci.image.index.v1+json",
     "application/vnd.docker.distribution.manifest.list.v2+json",
+}
+IMAGE_MEDIA_TYPES = {
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
 }
 
 
@@ -76,20 +78,27 @@ class OciArchive:
         else:
             raise EvidenceError(f"OCI archive not found: {path}")
 
-    def read(self, name: str) -> bytes:
+    @contextmanager
+    def open(self, name: str):
         if self._tar is None:
             target = self.path / name
             if not target.is_file():
                 raise EvidenceError(f"OCI archive entry not found: {name}")
-            return target.read_bytes()
-        try:
-            member = self._tar.getmember(name)
-        except KeyError as exc:
-            raise EvidenceError(f"OCI archive entry not found: {name}") from exc
-        handle = self._tar.extractfile(member)
-        if handle is None:
-            raise EvidenceError(f"OCI archive entry is not a file: {name}")
-        return handle.read()
+            with target.open("rb") as handle:
+                yield handle
+        else:
+            try:
+                member = self._tar.getmember(name)
+            except KeyError as exc:
+                raise EvidenceError(f"OCI archive entry not found: {name}") from exc
+            if not member.isfile():
+                raise EvidenceError(f"OCI archive entry is not a regular file: {name}")
+            with self._tar.extractfile(member) as handle:
+                yield handle
+
+    def read(self, name: str) -> bytes:
+        with self.open(name) as handle:
+            return handle.read()
 
     def close(self) -> None:
         if self._tar is not None:
@@ -111,53 +120,17 @@ def parse_tags(value: str) -> list[str]:
     return [line.strip() for line in value.splitlines() if line.strip()]
 
 
-def select_manifest(index: dict[str, Any], platform: str) -> dict[str, Any]:
-    os_name, architecture, variant = parse_platform(platform)
-    manifests = index.get("manifests")
-    if not isinstance(manifests, list) or not manifests:
-        raise EvidenceError("OCI index has no manifests")
-
-    matches: list[dict[str, Any]] = []
-    for manifest in manifests:
-        descriptor = manifest.get("platform") or {}
-        if descriptor.get("os") != os_name or descriptor.get("architecture") != architecture:
-            continue
-        if variant and descriptor.get("variant", "") != variant:
-            continue
-        if (manifest.get("annotations") or {}).get("vnd.docker.reference.type") == "attestation-manifest":
-            continue
-        if descriptor.get("os") == "unknown" or descriptor.get("architecture") == "unknown":
-            continue
-        matches.append(manifest)
-
-    if not matches and len(manifests) == 1 and not manifests[0].get("platform"):
-        # Some single-platform exporters omit the platform object.
-        matches = [manifests[0]]
-
-    if not matches:
-        raise EvidenceError(f"OCI index has no manifest for {platform}")
-    if len(matches) > 1:
-        raise EvidenceError(f"OCI index has multiple manifests for {platform}")
-    return matches[0]
-
-
-def verify_manifest_blob(archive: OciArchive, manifest: dict[str, Any]) -> None:
-    digest = manifest.get("digest", "")
-    if not DIGEST_RE.match(digest):
-        raise EvidenceError(f"invalid manifest digest in OCI index: {digest!r}")
-    expected_size = manifest.get("size")
-    if not isinstance(expected_size, int) or expected_size < 0:
-        raise EvidenceError("OCI index manifest is missing a valid size")
-    data = archive.read("blobs/sha256/" + digest.split(":", 1)[1])
-    if len(data) != expected_size:
-        raise EvidenceError(f"manifest {digest} size mismatch: {len(data)} != {expected_size}")
-    if sha256_bytes(data) != digest:
-        raise EvidenceError(f"manifest {digest} content hash mismatch")
+def blob_name(descriptor: dict[str, Any]) -> str:
+    digest, size = descriptor.get("digest"), descriptor.get("size")
+    if not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest) or type(size) is not int or size < 0:
+        raise EvidenceError(f"invalid OCI blob descriptor: {descriptor}")
+    return "blobs/sha256/" + digest.split(":", 1)[1]
 
 
 def read_manifest_document(archive: OciArchive, manifest: dict[str, Any]) -> dict[str, Any]:
-    verify_manifest_blob(archive, manifest)
-    data = archive.read("blobs/sha256/" + manifest["digest"].split(":", 1)[1])
+    data = archive.read(blob_name(manifest))
+    if len(data) != manifest["size"] or sha256_bytes(data) != manifest["digest"]:
+        raise EvidenceError(f"blob {manifest['digest']} size or content hash mismatch")
     try:
         document = json.loads(data)
     except json.JSONDecodeError as exc:
@@ -181,35 +154,8 @@ def dedupe_manifests(manifests: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return unique
 
 
-def config_platform(archive: OciArchive, manifest: dict[str, Any]) -> str | None:
-    """Read os/architecture from an image config when the index omits platform."""
-    if manifest.get("mediaType") in INDEX_MEDIA_TYPES:
-        return None
-    try:
-        document = read_manifest_document(archive, manifest)
-        config = document.get("config") or {}
-        digest = config.get("digest")
-        if not isinstance(digest, str) or not DIGEST_RE.match(digest):
-            return None
-        data = archive.read("blobs/sha256/" + digest.split(":", 1)[1])
-        parsed = json.loads(data)
-        if not isinstance(parsed, dict):
-            return None
-        operating_system = parsed.get("os")
-        architecture = parsed.get("architecture")
-        if isinstance(operating_system, str) and isinstance(architecture, str):
-            return f"{operating_system}/{architecture}"
-    except (EvidenceError, json.JSONDecodeError, UnicodeDecodeError):
-        return None
-    return None
-
-
-def select_platform_manifest(
-    archive: OciArchive, index: dict[str, Any], platform: str
-) -> dict[str, Any]:
-    """Select by descriptor platform, preferring image manifests; then by config."""
-    os_name, architecture, variant = parse_platform(platform)
-    candidates = dedupe_manifests([
+def image_descriptors(index: dict[str, Any]) -> list[dict[str, Any]]:
+    return dedupe_manifests([
         manifest
         for manifest in index.get("manifests") or []
         if isinstance(manifest, dict)
@@ -218,73 +164,54 @@ def select_platform_manifest(
         and (manifest.get("platform") or {}).get("os") != "unknown"
         and (manifest.get("platform") or {}).get("architecture") != "unknown"
     ])
-    if not candidates:
-        raise EvidenceError("OCI index has no image manifests")
-    exact = []
-    for manifest in candidates:
-        descriptor = manifest.get("platform") or {}
-        if descriptor.get("os") != os_name or descriptor.get("architecture") != architecture:
-            continue
-        if variant and descriptor.get("variant", "") != variant:
-            continue
-        exact.append(manifest)
-    if len(exact) == 1:
-        return exact[0]
-    if len(exact) > 1:
-        images = [m for m in exact if m.get("mediaType") not in INDEX_MEDIA_TYPES]
-        if len(images) == 1:
-            return images[0]
-    by_config = [m for m in candidates if config_platform(archive, m) == platform]
-    if len(by_config) == 1:
-        return by_config[0]
-    if len(candidates) == 1:
-        return candidates[0]
-    if exact:
-        raise EvidenceError(f"OCI index has multiple manifests for {platform}")
-    raise EvidenceError(f"OCI index has no manifest for {platform}")
 
 
-def resolve_platform_manifest(
-    archive: OciArchive, manifest: dict[str, Any], platform: str
-) -> dict[str, Any]:
-    """Follow a buildx-style nested index down to the platform manifest."""
-    if manifest.get("mediaType") not in INDEX_MEDIA_TYPES:
-        return manifest
-    nested = read_manifest_document(archive, manifest)
-    nested_manifest = select_platform_manifest(archive, nested, platform)
-    verify_manifest_blob(archive, nested_manifest)
-    return nested_manifest
+def image_manifests(archive, descriptors):
+    for descriptor in descriptors:
+        document = read_manifest_document(archive, descriptor)
+        if descriptor.get("mediaType") in INDEX_MEDIA_TYPES:
+            yield from image_manifests(archive, image_descriptors(document))
+        elif descriptor.get("mediaType") in IMAGE_MEDIA_TYPES:
+            config = read_manifest_document(archive, document["config"])
+            declared = descriptor.get("platform") or {}
+            if any(key in declared and declared[key] != config.get(key) for key in ("os", "architecture")):
+                raise EvidenceError(f"OCI manifest {descriptor['digest']} platform differs from its config")
+            yield descriptor, document, config
+        else:
+            raise EvidenceError(f"unsupported OCI media type: {descriptor.get('mediaType')}")
 
 
-def archive_digests(archive: OciArchive, index: dict[str, Any], index_bytes: bytes) -> set[str]:
-    digests = {sha256_bytes(index_bytes)}
-    manifests = index.get("manifests")
-    if not isinstance(manifests, list):
-        return digests
-    for manifest in manifests:
-        if not isinstance(manifest, dict) or not isinstance(manifest.get("digest"), str):
-            continue
-        if (manifest.get("annotations") or {}).get("vnd.docker.reference.type") == "attestation-manifest":
-            continue
-        digests.add(manifest["digest"])
-        if manifest.get("mediaType") in INDEX_MEDIA_TYPES:
-            try:
-                nested = read_manifest_document(archive, manifest)
-            except EvidenceError:
-                continue
-            for nested_manifest in nested.get("manifests") or []:
-                if not isinstance(nested_manifest, dict):
-                    continue
-                if (nested_manifest.get("annotations") or {}).get(
-                        "vnd.docker.reference.type") == "attestation-manifest":
-                    continue
-                if (nested_manifest.get("platform") or {}).get("os") == "unknown":
-                    continue
-                if (nested_manifest.get("platform") or {}).get("architecture") == "unknown":
-                    continue
-                if isinstance(nested_manifest.get("digest"), str):
-                    digests.add(nested_manifest["digest"])
-    return digests
+def select_platform(manifests, platform):
+    operating_system, architecture, variant = parse_platform(platform)
+    matches = {descriptor["digest"]: (descriptor, document)
+               for descriptor, document, config in manifests
+               if config.get("os") == operating_system and config.get("architecture") == architecture
+               and (not variant or config.get("variant", (descriptor.get("platform") or {}).get("variant")) == variant)}
+    if len(matches) != 1:
+        raise EvidenceError(f"OCI index has {'multiple manifests' if matches else 'no manifest'} for {platform}")
+    return next(iter(matches.values()))
+
+
+def write_platform_view(archive, path, descriptor, document):
+    """Expose one exact manifest and its verified blobs as an OCI layout directory."""
+    (path / "blobs/sha256").mkdir(parents=True)
+    for blob in dedupe_manifests([descriptor, document["config"], *document["layers"]]):
+        name = blob_name(blob)
+        digest = hashlib.sha256()
+        size = 0
+        with archive.open(name) as source, (path / name).open("wb") as target:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                target.write(chunk)
+                digest.update(chunk)
+                size += len(chunk)
+        if size != blob["size"] or "sha256:" + digest.hexdigest() != blob["digest"]:
+            raise EvidenceError(f"blob {blob['digest']} size or content hash mismatch")
+    write_json(path / "oci-layout", {"imageLayoutVersion": "1.0.0"})
+    write_json(path / "index.json", {
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "manifests": [descriptor],
+    })
 
 
 def trivy_version(trivy: str) -> str:
@@ -308,8 +235,6 @@ def generate_sbom(trivy: str, archive: Path, platform: str, output: Path) -> dic
         platform,
         "--format",
         "cyclonedx",
-        "--scanners",
-        "vuln",
         "--output",
         str(output),
     ]
@@ -334,6 +259,22 @@ def generate_sbom(trivy: str, archive: Path, platform: str, output: Path) -> dic
         "specVersion": document.get("specVersion", "unknown"),
         "componentCount": len(components) if isinstance(components, list) else 0,
     }
+
+
+def scan_image(args, layout, output):
+    subprocess.run([
+        args.trivy, "image", "--input", str(layout), "--platform", args.scan_platform,
+        "--scanners", "vuln", "--severity", "CRITICAL,HIGH", "--ignore-unfixed",
+        "--exit-code", "1", "--ignorefile", args.ignorefile,
+        "--format", "json", "--output", str(output),
+    ], check=True)
+    try:
+        document = json.loads(output.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise EvidenceError("Trivy did not write a valid JSON scan report") from exc
+    if not isinstance(document, dict):
+        raise EvidenceError("scan report is not a JSON object")
+    return document
 
 
 def scan_summary(report: dict[str, Any]) -> dict[str, int]:
@@ -376,8 +317,8 @@ def generate(args: argparse.Namespace) -> int:
     output_root = Path(args.output_dir)
     tags = parse_tags(args.image_tags)
     platforms = [item.strip() for item in args.platforms.split(",") if item.strip()]
-    if not platforms:
-        raise EvidenceError("at least one --platforms entry is required")
+    if not platforms or len(set(platforms)) != len(platforms) or args.scan_platform not in platforms:
+        raise EvidenceError("unique --platforms entries must include --scan-platform")
 
     archive = OciArchive(archive_path)
     try:
@@ -387,35 +328,16 @@ def generate(args: argparse.Namespace) -> int:
         except json.JSONDecodeError as exc:
             raise EvidenceError("OCI index.json is not valid JSON") from exc
         index_digest = sha256_bytes(index_bytes)
-        top_level = dedupe_manifests([
-            manifest
-            for manifest in index.get("manifests", [])
-            if isinstance(manifest, dict)
-            and (manifest.get("annotations") or {}).get("vnd.docker.reference.type")
-            != "attestation-manifest"
-            and (manifest.get("platform") or {}).get("os") != "unknown"
-            and (manifest.get("platform") or {}).get("architecture") != "unknown"
-        ])
-        if args.image_digest:
-            if not DIGEST_RE.match(args.image_digest):
-                raise EvidenceError(f"invalid --image-digest: {args.image_digest!r}")
-            if args.image_digest not in archive_digests(archive, index, index_bytes):
-                raise EvidenceError(
-                    f"--image-digest {args.image_digest} is not present in the OCI archive"
-                )
-            image_digest = args.image_digest
-        elif len(top_level) == 1:
-            image_digest = top_level[0]["digest"]
-        else:
-            # A top-level index (multiple platform manifests) is the image.
-            image_digest = index_digest
-
-        selected = []
-        for platform in platforms:
-            manifest = select_platform_manifest(archive, {"manifests": top_level}, platform)
-            resolved = resolve_platform_manifest(archive, manifest, platform)
-            verify_manifest_blob(archive, resolved)
-            selected.append((platform, resolved))
+        descriptors = image_descriptors(index)
+        roots = {item["digest"]: [item] for item in descriptors}
+        roots[index_digest] = descriptors
+        image_digest = args.image_digest or (descriptors[0]["digest"] if len(descriptors) == 1 else index_digest)
+        if image_digest not in roots:
+            raise EvidenceError(f"--image-digest {image_digest} is not present as an OCI archive root")
+        manifests = list(image_manifests(archive, roots[image_digest]))
+        selected = {platform: select_platform(manifests, platform) for platform in platforms}
+        if {item[0]["digest"] for item in selected.values()} != {item[0]["digest"] for item in manifests}:
+            raise EvidenceError("OCI image has additional platforms outside --platforms")
 
         run_dir = output_root / f"{re.sub(r'[^A-Za-z0-9_.-]+', '-', args.component)}-{image_digest.split(':', 1)[1]}"
         if run_dir.exists():
@@ -424,10 +346,18 @@ def generate(args: argparse.Namespace) -> int:
 
         scanner = {"name": "trivy", "version": trivy_version(args.trivy)}
         platform_records: dict[str, Any] = {}
-        for platform, manifest in selected:
+        scan_path = run_dir / f"scan-{platform_slug(args.scan_platform)}.json"
+        for platform, (manifest, document) in selected.items():
             slug = platform_slug(platform)
             sbom_path = run_dir / f"sbom-{slug}.cdx.json"
-            sbom_info = generate_sbom(args.trivy, archive_path, platform, sbom_path)
+            # Trivy's OCI directory transport uses the first descriptor, regardless of
+            # --platform. Both reports therefore consume the identical single-manifest view.
+            with tempfile.TemporaryDirectory(prefix="trivy-oci-", dir=output_root) as tmp:
+                layout = Path(tmp) / "layout"
+                write_platform_view(archive, layout, manifest, document)
+                if platform == args.scan_platform:
+                    scan_document = scan_image(args, layout, scan_path)
+                sbom_info = generate_sbom(args.trivy, layout, platform, sbom_path)
             sbom_info.update(file_record(sbom_path, run_dir))
             platform_records[platform] = {
                 "manifestDigest": manifest["digest"],
@@ -435,20 +365,9 @@ def generate(args: argparse.Namespace) -> int:
                 "sbom": sbom_info,
             }
 
-        scan_source = Path(args.scan_report)
-        if not scan_source.is_file():
-            raise EvidenceError(f"scan report not found: {scan_source}")
-        try:
-            scan_document = json.loads(scan_source.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
-            raise EvidenceError(f"scan report is not valid JSON: {scan_source}") from exc
-        if not isinstance(scan_document, dict):
-            raise EvidenceError(f"scan report is not a JSON object: {scan_source}")
-
-        scan_path = run_dir / f"scan-{platform_slug(args.scan_platform)}.json"
-        shutil.copyfile(scan_source, scan_path)
         scan_info = {
             "platform": args.scan_platform,
+            "manifestDigest": selected[args.scan_platform][0]["digest"],
             "scanner": scanner,
             "summary": scan_summary(scan_document),
         }
@@ -511,8 +430,7 @@ def check_record(base: Path, record: dict[str, Any], label: str) -> None:
         raise EvidenceError(f"{label} hash mismatch: {target} is {actual}, expected {expected}")
 
 
-def verify(args: argparse.Namespace) -> int:
-    evidence_path = Path(args.evidence)
+def read_evidence(evidence_path: Path) -> dict[str, Any]:
     try:
         evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -540,8 +458,16 @@ def verify(args: argparse.Namespace) -> int:
     scan = evidence.get("scan")
     if not isinstance(scan, dict):
         raise EvidenceError("evidence has no scan record")
+    if scan.get("platform") not in platforms or scan.get("manifestDigest") != platforms[scan["platform"]]["manifestDigest"]:
+        raise EvidenceError("scan and SBOM manifest digests do not match")
     check_record(base, scan, "scan report")
+    return evidence
 
+
+def verify(args: argparse.Namespace) -> int:
+    evidence_path = Path(args.evidence)
+    evidence = read_evidence(evidence_path)
+    image_digest = evidence["imageDigest"]
     tag_digests = parse_tag_digests(args.tag_digest)
     mismatches = {
         tag: digest for tag, digest in tag_digests.items() if digest != image_digest
@@ -575,7 +501,7 @@ def build_parser() -> argparse.ArgumentParser:
     generator.add_argument("--platforms", required=True, help="comma-separated os/arch[/variant] list")
     generator.add_argument("--image-digest", default="", help="image/index digest reported by the builder")
     generator.add_argument("--image-tags", default="", help="newline-separated published image tags")
-    generator.add_argument("--scan-report", required=True, help="Trivy JSON report for the gated platform")
+    generator.add_argument("--ignorefile", default=".trivyignore")
     generator.add_argument("--scan-platform", default="linux/amd64")
     generator.add_argument("--output-dir", required=True)
     generator.add_argument("--trivy", default=os.environ.get("TRIVY", "trivy"))
@@ -592,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.handler(args)
-    except EvidenceError as exc:
+    except (EvidenceError, OSError, subprocess.CalledProcessError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

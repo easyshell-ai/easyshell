@@ -29,6 +29,8 @@ public final class PlanToolPolicy {
         SCOPED_READ("listHosts", "listHostsByStatus", "getHostTags", "getDashboardStats", "listClusters", "getClusterDetail"),
         SCOPED_OPERATIONS("getTaskStatus", "getTaskOutput"),
         SECURITY_READ("listSecurityFindings", "getSecurityFinding"),
+        // Only registered by the owner-bound scheduled PLAN summary callback factory.
+        SECURITY_PLAN_SUMMARY("getInvestigationSummary", "summarizeSecurityInvestigation"),
         /** Writes are BUILD-only and registered only for a session with an active scan. */
         SECURITY_WRITE("createOrUpdateSecurityFinding"),
         // This origin must only wrap DelegateTaskTool.forContext: children inherit the ceiling.

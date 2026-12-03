@@ -7,6 +7,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
@@ -20,12 +21,15 @@ public class RegistrationDetectionService {
     private final JdbcTemplate jdbc;
     private final HostIntelligenceService intelligence;
     private final LiteUserAccess users;
+    private final com.easyshell.server.service.HostLifecycleService lifecycle;
+    @org.springframework.beans.factory.annotation.Value("${easyshell.host.takeover-auto-retire-enabled:false}")
+    private boolean takeoverAutoRetireEnabled;
 
-    @Transactional
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void registered(String agentId, String proof) {
         // Older/manual registration has no installation actor and grants no user capability.
         if (proof == null || !proof.matches("[a-f0-9]{64}")) return;
-        var rows = jdbc.queryForList("SELECT i.id,i.install_nonce,a.initiated_by FROM host_managed_install i JOIN host_provision_attempt a ON a.id=i.attempt_id JOIN host_credential c ON c.id=i.credential_id WHERE i.agent_id=? AND i.lifecycle IN ('PREPARED','INSTALLED') AND c.target_revision=i.target_revision AND c.archived_at IS NULL FOR UPDATE", agentId);
+        var rows = jdbc.queryForList("SELECT i.id,i.install_nonce,a.initiated_by FROM host_managed_install i JOIN host_provision_attempt a ON a.id=i.attempt_id JOIN host_credential c ON c.id=i.credential_id WHERE i.agent_id=? AND i.install_nonce=? AND i.lifecycle='INSTALLED' AND i.registration_verified_at IS NOT NULL AND a.status='INSTALLED_VERIFIED' AND c.target_revision=i.target_revision AND c.archived_at IS NULL", agentId, proof);
         if (rows.size() != 1) return;
         var row = rows.get(0);
         if (!MessageDigest.isEqual(proof.getBytes(StandardCharsets.US_ASCII),
@@ -35,8 +39,45 @@ public class RegistrationDetectionService {
         Long actor = ((Number) row.get("initiated_by")).longValue();
         users.requireActive(actor);
         // This method retains the fixed script verifier and the sole TaskService risk gate.
+        // Let the post-process outbox retry a dispatch failure; the Agent auth response is
+        // already committed and never depends on this call.
         String task = intelligence.triggerDetection(agentId, actor);
         jdbc.update("INSERT INTO host_registration_detection(install_id,agent_id,actor_id,task_id,created_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP(6))", install, agentId, actor, task);
+        if (takeoverAutoRetireEnabled) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() { retireProvenTakeoverIdentity(install, agentId, actor); }
+                    });
+        }
+    }
+
+    /**
+     * The replacement has registered, so a takeover's proven old identity can now be
+     * retired. Never retire an identity that shares the replacement's credential: that
+     * would archive the live connection record during its own registration.
+     */
+    private void retireProvenTakeoverIdentity(String install, String newAgentId, long actor) {
+        try {
+            var rows = jdbc.queryForList("SELECT a.takeover_old_agent_id,i.credential_id "
+                    + "FROM host_managed_install i JOIN host_provision_attempt a ON a.id=i.attempt_id "
+                    + "WHERE i.id=?", install);
+            if (rows.size() != 1) return;
+            Object oldValue = rows.get(0).get("takeover_old_agent_id");
+            if (oldValue == null) return;
+            String oldAgentId = String.valueOf(oldValue);
+            if (oldAgentId.equals(newAgentId)) return;
+            Object credential = rows.get(0).get("credential_id");
+            if (credential != null) {
+                Integer shared = jdbc.queryForObject("SELECT COUNT(*) FROM host_managed_install "
+                        + "WHERE agent_id=? AND credential_id=?", Integer.class, oldAgentId,
+                        ((Number) credential).longValue());
+                if (shared != null && shared > 0) return;
+            }
+            lifecycle.removeHost(oldAgentId, actor, "TAKEOVER", true);
+        } catch (RuntimeException failure) {
+            log.warn("Takeover identity retirement deferred for install {}: {}", install,
+                    failure.getClass().getSimpleName());
+        }
     }
 
     @Scheduled(fixedDelay = 5000)

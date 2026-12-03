@@ -135,9 +135,8 @@ easyshell:
   security:
     encryption-key: ${ENCRYPTION_KEY}
     report:
-      # PDFBox 2.0 embeds TrueType outlines only. The default is the documented Noto path;
-      # a CFF/OpenType collection fails with FONT_UNSUPPORTED instead of producing a fake PDF.
-      font: ${EASYSHELL_SECURITY_REPORT_FONT:/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc}
+      # Use the same TrueType CJK font in direct JAR and container deployments.
+      font: ${EASYSHELL_SECURITY_REPORT_FONT:/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc}
     # Immutable report PDFs. In the container this must be a writable volume, not the rootfs.
     report-dir: ${EASYSHELL_SECURITY_REPORT_DIR:/var/lib/easyshell/security-reports}
   file:

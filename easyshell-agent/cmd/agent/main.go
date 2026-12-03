@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,11 +46,35 @@ func main() {
 	startedAt := time.Now()
 	configPath := flag.String("config", "configs/agent.yaml", "path to config file")
 	showVersion := flag.Bool("version", false, "show version")
+	migrationURL := flag.String("stage-migration-url", "", "prepare a replacement local configuration for a confirmed address change")
+	migrationSession := flag.String("migration-session", "", "address change session ID")
+	migrationStage := flag.String("migration-stage", "", "private directory for staged migration files")
+	migrationMode := flag.String("migration-mode", "", "expected authentication mode for this address change")
+	migrationHTTP := flag.Bool("migration-allow-http", false, "allow plaintext HTTP for this address change")
+	lifecycleOp := flag.String("stage-lifecycle", "", "prepare a confirmed change to an existing installation")
+	lifecycleID := flag.String("lifecycle-agent-id", "", "expected installed agent ID")
+	lifecycleFrom := flag.String("lifecycle-from-mode", "", "expected installed authentication mode")
+	lifecycleGeneration := flag.Int64("lifecycle-generation", 0, "target bound identity generation")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("easyshell-agent %s\n", version)
 		os.Exit(0)
+	}
+	if *lifecycleOp != "" {
+		if err := stageLifecycle(*configPath, *migrationStage, *lifecycleID, *lifecycleFrom, *migrationMode,
+			*lifecycleOp, *lifecycleGeneration, *migrationHTTP); err != nil {
+			slog.Error("cannot stage lifecycle operation", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *migrationURL != "" {
+		if err := stageMigration(*configPath, *migrationStage, *migrationURL, *migrationSession, *migrationMode, *migrationHTTP); err != nil {
+			slog.Error("cannot stage address change", "error", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	cfg, err := config.Load(*configPath)
@@ -82,6 +107,16 @@ func main() {
 		"version", version,
 		"agent_id", agentID,
 	)
+	fileCfg := cfg.Agent.File
+	if err := ensureFileRoot(fileCfg.Root, fileCfg.AllowSystemRoot); err != nil {
+		slog.Error("refusing to start: unsafe or unavailable file root", "error", err)
+		os.Exit(1)
+	}
+	secCfg, err := fileserver.NewSecurityConfig(&fileCfg)
+	if err != nil {
+		slog.Error("refusing to start: unsafe file server configuration", "error", err)
+		os.Exit(1)
+	}
 
 	httpClient := client.NewHTTPClient(cfg.Server.URL, cfg.Server.RegistrationSecret)
 	httpClient.SetTokenFile(cfg.Agent.TokenFile)
@@ -112,13 +147,10 @@ func main() {
 		MemTotal:          sysInfo.MemTotal,
 		AgentVersion:      version,
 		InstallationProof: cfg.Agent.InstallationProof,
+		ReconnectProof:    localReconnectProof(*configPath),
 	}
 
 	if cfg.Agent.AuthMode == "bound" {
-		if err := ensureFileRoot(cfg.Agent.File.Root, cfg.Agent.File.AllowSystemRoot); err != nil {
-			slog.Error("unsafe file root", "error", err)
-			os.Exit(1)
-		}
 		err = identity.PrepareDirectory(cfg.Agent.IdentityDir)
 		if err == nil {
 			err = identity.ValidateDirectorySeparation(cfg.Agent.IdentityDir, cfg.Agent.File.Root)
@@ -161,23 +193,13 @@ func main() {
 			ConfigHash:         configHash,
 			ConfigAppliedAt:    configAppliedAt,
 			UptimeSeconds:      int64(time.Since(startedAt).Seconds()),
+			HostUptimeSeconds:  hostUptimeSeconds(),
 			Capabilities:       runtimeCapabilities(),
 		}
 	})
 
 	exec := executor.New()
 
-	// Initialize file server handler
-	fileCfg := cfg.Agent.File
-	if err := ensureFileRoot(fileCfg.Root, fileCfg.AllowSystemRoot); err != nil {
-		slog.Error("refusing to start: unsafe or unavailable file root", "error", err)
-		os.Exit(1)
-	}
-	secCfg, err := fileserver.NewSecurityConfig(&fileCfg)
-	if err != nil {
-		slog.Error("refusing to start: unsafe file server configuration", "error", err)
-		os.Exit(1)
-	}
 	fileHandler := fileserver.NewHandler(secCfg)
 	fileHandler.CleanupStaleTempFiles()
 	fileHandler.StartUploadReaper(ctx)
@@ -186,6 +208,7 @@ func main() {
 	background.Add(3)
 
 	wsClient := ws.NewClient(cfg.Server.URL, agentID, httpClient, exec, fileHandler)
+	wsClient.MigrationSession = cfg.Agent.MigrationSession
 	wsClient.SetHostActionHandler(hostaction.New(0))
 	go func() {
 		defer background.Done()
@@ -351,4 +374,22 @@ func parseLogLevel(level string) (string, slog.Level, bool) {
 	default:
 		return "", 0, false
 	}
+}
+
+// hostUptimeSeconds is a reboot marker, not process uptime. It is reported as
+// diagnostic evidence only; the server never uses it for authorization.
+func hostUptimeSeconds() int64 {
+	data, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return 0
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) == 0 {
+		return 0
+	}
+	seconds, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil || seconds < 0 {
+		return 0
+	}
+	return int64(seconds)
 }
