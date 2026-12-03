@@ -4,6 +4,7 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
+import lombok.extern.slf4j.Slf4j;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
@@ -27,6 +28,7 @@ import java.util.UUID;
 import java.util.concurrent.*;
 
 /** Provision-specific durable coordinator. Never executes the removed legacy SSH installer. */
+@Slf4j
 @Service
 public class HostProvisionAttempts {
     private final JdbcTemplate jdbc;
@@ -203,7 +205,10 @@ public class HostProvisionAttempts {
             AttemptContext.BoundBootstrap bound=null;
             if (row.get("bootstrap_session_id")!=null) {
                 String sessionId=(String)row.get("bootstrap_session_id");
-                bound="INSTALL".equals(row.get("operation"))
+                // TAKEOVER rebuilds the Agent config just like INSTALL, so it must consume
+                // the one-time bound enrollment material rather than the marker used by
+                // managed REINSTALL/UNINSTALL operations.
+                bound=Set.of("INSTALL","TAKEOVER").contains(row.get("operation"))
                         ? bootstrap.boundDeployMaterial(sessionId)
                         : bootstrap.boundDeployMarker(sessionId);
                 if (bound==null) throw new IllegalStateException("BOOTSTRAP_SESSION_NOT_BOUND");
@@ -231,6 +236,8 @@ public class HostProvisionAttempts {
             finishCurrent(id,token,outcome,code);
         } catch (Exception ex) {
             String outcome=context!=null && context.operation.equals("INSPECT")?"RECONCILIATION_INCONCLUSIVE":context!=null&&!context.mutated()?"FAILED":"INTERRUPTED_UNKNOWN";
+            log.warn("Provision attempt {} ({}) failed: {} {}", id,
+                    context == null ? "unknown" : context.operation, ex.getClass().getSimpleName(), ex.getMessage());
             finishCurrent(id,token,outcome,ProvisionFailure.classify(ex));
         } finally {
             if(context!=null)context.cancel();

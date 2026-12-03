@@ -56,9 +56,22 @@ public class HostProvisionServiceImpl implements HostProvisionService {
         requireUser();
         validateTarget(request);
         attempts.lockForSave();
-        if (credentialRepository.existsByIpIgnoreCaseAndSshPortAndArchivedAtIsNull(
-                request.getIp(), request.getSshPort())) {
-            throw new BusinessException(409, "TARGET_ALREADY_SAVED");
+        var duplicates = credentialRepository.findByIpIgnoreCaseAndSshPortAndArchivedAtIsNull(
+                request.getIp(), request.getSshPort());
+        if (!duplicates.isEmpty()) {
+            // A terminal record with no live Agent is a dead end after a failed or
+            // interrupted attempt. Archive it (retain it for audit) so the operator can
+            // add the target again; an active/live target still blocks replacement.
+            if (!duplicates.stream().allMatch(this::replaceableTerminalRecord)) {
+                throw new BusinessException(409, "TARGET_ALREADY_SAVED");
+            }
+            var duplicateActor = users.requireActive(SecurityContextHolder.getContext().getAuthentication());
+            for (HostCredential duplicate : duplicates) {
+                duplicate.setArchivedAt(java.time.LocalDateTime.now());
+                credentialRepository.save(duplicate);
+                audit.logSync(duplicateActor.getId(), duplicateActor.getUsername(), "HOST_CREDENTIAL_ARCHIVED",
+                        "host_credential", duplicate.getId().toString(), "REPLACED_BY_NEW_TARGET", null, "success");
+            }
         }
         String auth = request.getAuthType() == null ? "password" : request.getAuthType();
         if (!List.of("password", "key").contains(auth)) throw new BusinessException(400, "INVALID_AUTH_TYPE");
@@ -206,6 +219,14 @@ public class HostProvisionServiceImpl implements HostProvisionService {
             });
         }
         return builder.build();
+    }
+
+    private boolean replaceableTerminalRecord(HostCredential credential) {
+        if (credential.getActiveAttemptId() != null || credential.getId() == null) return false;
+        if (!java.util.Set.of("FAILED", "INTERRUPTED_UNKNOWN", "UNINSTALLED", "RECONCILIATION_INCONCLUSIVE")
+                .contains(credential.getProvisionStatus())) return false;
+        if (attempts.linkedAgentId(credential.getId()) != null) return false;
+        return !attempts.hasInstalledManagedInstall(credential.getId());
     }
 
     private void validateTarget(HostProvisionRequest request) {

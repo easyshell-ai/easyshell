@@ -222,9 +222,18 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
                     + "; then test -d " + directory + " && test ! -L " + directory
                     + " && rm -rf -- " + directory + "; fi", 10000);
         }
+        // Leave no /opt/easyshell behind: a successful uninstall must make a later add a
+        // genuine fresh install, not another EXISTING_INSTALLATION/takeover dead end.
+        // Retain the remaining tree outside the managed root for recovery/audit.
+        String retiredRoot = "/opt/easyshell.uninstalled-" + c.id;
+        required(session, c, guard(nonce) + " && if test -e " + ROOT + " || test -L " + ROOT
+                + "; then test -d " + ROOT + " && test ! -L " + ROOT
+                + " && test ! -e " + retiredRoot + " && test ! -L " + retiredRoot
+                + " && mv -T -- " + ROOT + " " + retiredRoot + "; fi", 10000);
         c.managed(new AttemptContext.ManagedChange((String)install.get("id"),revision+1,"OPERATING","UNINSTALLED_RESIDUALS",null,null));
-        // Staging, backups, marker and diagnostics retained honestly; no claim of a clean directory.
-        return new Result("UNINSTALLED","UNINSTALLED_WITH_RETAINED_RESIDUALS");
+        // Staging and diagnostics are preserved at /opt/easyshell.uninstalled-<attempt>;
+        // the managed root itself is gone, so the next add follows the fresh path.
+        return new Result("UNINSTALLED","UNINSTALLED_WITH_RETAINED_BACKUP");
     }
 
     /** systemd < 230 (for example CentOS 7) does not support {@code systemctl show --value}. */

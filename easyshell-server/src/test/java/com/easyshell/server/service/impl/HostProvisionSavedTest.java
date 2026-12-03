@@ -43,11 +43,28 @@ class HostProvisionSavedTest {
         verify(crypto).encrypt("synthetic-test-only");
         verify(credentials, never()).delete(any());
     }
-    @Test void duplicatesAreConflictWithoutReplacement() {
-        when(credentials.existsByIpIgnoreCaseAndSshPortAndArchivedAtIsNull("example.com", 22)).thenReturn(true);
+    @Test void liveDuplicatesAreConflictWithoutReplacement() {
+        var active = new HostCredential(); active.setId(2L); active.setIp("example.com");
+        active.setProvisionStatus("SAVED");
+        when(credentials.findByIpIgnoreCaseAndSshPortAndArchivedAtIsNull("example.com", 22)).thenReturn(List.of(active));
         assertThatThrownBy(() -> service.provision(request())).hasMessage("TARGET_ALREADY_SAVED");
         verify(credentials, never()).save(any()); verify(credentials, never()).delete(any());
         verifyNoInteractions(crypto);
+    }
+
+    @Test void staleTerminalDuplicateIsArchivedAndReplaced() {
+        var stale = new HostCredential(); stale.setId(2L); stale.setIp("example.com");
+        stale.setProvisionStatus("INTERRUPTED_UNKNOWN");
+        when(credentials.findByIpIgnoreCaseAndSshPortAndArchivedAtIsNull("example.com", 22)).thenReturn(List.of(stale));
+        when(credentials.save(any())).thenAnswer(call -> {
+            HostCredential c = call.getArgument(0);
+            if (c.getId() == null) c.setId(4L);
+            return c;
+        });
+        var result = service.provision(request());
+        assertThat(result.getProvisionStatus()).isEqualTo("SAVED");
+        assertThat(stale.getArchivedAt()).isNotNull();
+        verify(credentials, times(2)).save(any());
     }
     @Test void takeoverRequiresMatchingHostConfirmationAndQueuesTakeover() {
         var c = new HostCredential(); c.setId(9L); c.setIp("10.0.0.9");
@@ -65,7 +82,7 @@ class HostProvisionSavedTest {
     }
 
     @Test void archivedTargetDoesNotBlockANewRecord() {
-        when(credentials.existsByIpIgnoreCaseAndSshPortAndArchivedAtIsNull("example.com", 22)).thenReturn(false);
+        when(credentials.findByIpIgnoreCaseAndSshPortAndArchivedAtIsNull("example.com", 22)).thenReturn(List.of());
         when(credentials.save(any())).thenAnswer(call -> { HostCredential c=call.getArgument(0);c.setId(3L);return c; });
         var result = service.provision(request());
         assertThat(result.getProvisionStatus()).isEqualTo("SAVED");
