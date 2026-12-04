@@ -10,7 +10,6 @@ export interface Extension {
   approvalMode: 'EACH_CALL' | 'AUTO';
   revision: number;
   definitionJson: string | null;
-  assigned: boolean;
 }
 
 export interface SkillInput {
@@ -58,10 +57,6 @@ export function getExtensions(): Promise<ApiResponse<Extension[]>> {
   return request.get(root);
 }
 
-export function getExtensionCapabilities(): Promise<ApiResponse<{ manage: boolean }>> {
-  return request.get(`${root}/capabilities`);
-}
-
 export function installSkill(input: SkillInput): Promise<ApiResponse<Extension>> {
   return request.post(`${root}/skills`, input);
 }
@@ -88,10 +83,6 @@ export function setExtensionEnabled(id: string, enabled: boolean): Promise<ApiRe
 
 export function publishSkill(id: string): Promise<ApiResponse<null>> {
   return request.post(`${extensionPath(id)}/publish`);
-}
-
-export function assignExtension(id: string, userId: number, assigned: boolean): Promise<ApiResponse<null>> {
-  return request.put(`${extensionPath(id)}/grants/${userId}`, { assigned });
 }
 
 export function getMcpTools(id: string): Promise<ApiResponse<McpTool[]>> {

@@ -51,7 +51,7 @@ class SkillLifecycleServiceTest {
             return user;
         });
         registry = new ExtensionService(jdbc, users, new ObjectMapper(), mock(AuditLogService.class),
-                mock(McpRemoteClient.class), transactions, "1,3", "");
+                mock(McpRemoteClient.class), transactions, "");
         imports = mock(SkillImportService.class);
         lifecycle = new SkillLifecycleService(registry, imports);
     }
@@ -64,11 +64,12 @@ class SkillLifecycleServiceTest {
         registry.setSkillPublished(ADMIN, id, 1, true);
         registry.setSkillDiscovery(ADMIN, id, 1, true);
         assertCode(409, () -> registry.uninstallSkill(ADMIN, id, 1));
-        assertCode(403, () -> registry.skillSnapshot(READER, id, 1));
+        assertThat(registry.skillSnapshot(READER, id, 1)).isEqualTo(first);
 
         var next = atomic(() -> registry.updateManualSkill(ADMIN, id, 1, manual("Reviewed draft", "2")));
         assertThat(next.revision()).isEqualTo(2);
         assertThat(next.enabled()).isFalse();
+        assertThat(registry.skillSnapshot(READER, id, 2).definitionJson()).contains("Reviewed draft");
         assertThat(next.approvalMode()).isEqualTo("EACH_CALL");
         assertThat(registry.skillSnapshot(ADMIN, id, 1)).isEqualTo(first);
         assertCode(409, () -> registry.setSkillPublished(ADMIN, id, 1, true));
@@ -85,7 +86,6 @@ class SkillLifecycleServiceTest {
         atomic(() -> { registry.uninstallSkill(ADMIN, id, 3); return null; });
         assertThat(registry.list(ADMIN)).isEmpty();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_extension_revision WHERE extension_id=?", Long.class, id)).isZero();
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_extension_grant WHERE extension_id=?", Long.class, id)).isZero();
         assertThat(atomic(() -> registry.installSkill(ADMIN, manual("First draft", "1"))).id()).isNotEqualTo(id);
     }
 
@@ -97,7 +97,6 @@ class SkillLifecycleServiceTest {
         session("another", ADMIN, null);
         session("child", READER, "mine");
         session("scan_test", READER, null);
-        registry.assign(ADMIN, id, READER, true);
         registry.setSkillPublished(ADMIN, id, 1, true);
         assertThat(registry.discoverSkills(READER, "mine")).isEmpty(); // The imported hint is not opt-in.
         assertCode(404, () -> registry.loadDiscoveredSkill(READER, "mine", id, 1, null));
@@ -117,10 +116,10 @@ class SkillLifecycleServiceTest {
             assertCode(403, () -> registry.discoverSkills(READER, unavailable));
             assertCode(403, () -> registry.loadDiscoveredSkill(READER, unavailable, id, 1, REF));
         }
-        registry.assign(ADMIN, id, READER, false);
+        registry.setSkillPublished(ADMIN, id, 1, false);
         assertThat(registry.discoverSkills(READER, "mine")).isEmpty();
         assertCode(404, () -> registry.loadDiscoveredSkill(READER, "mine", id, 1, REF));
-        registry.assign(ADMIN, id, READER, true);
+        registry.setSkillPublished(ADMIN, id, 1, true);
         registry.setSkillDiscovery(ADMIN, id, 1, false);
         assertCode(404, () -> registry.loadDiscoveredSkill(READER, "mine", id, 1, null));
         assertThat(registry.useSkill(READER, id, "mine", REF)).isEqualTo("Stored reference");

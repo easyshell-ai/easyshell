@@ -45,8 +45,9 @@ public class AgentBootstrapController {
     }
 
     @PostMapping(value = "/migration-failed", produces = MediaType.TEXT_PLAIN_VALUE)
-    public ResponseEntity<byte[]> migrationFailed(@RequestHeader(name = AgentBootstrapService.TOKEN_HEADER) String token) {
-        return migrationText(bootstrap.failMigrationFromInstaller(token));
+    public ResponseEntity<byte[]> migrationFailed(@RequestHeader(name = AgentBootstrapService.TOKEN_HEADER) String token,
+            @RequestParam(defaultValue = "false") boolean settled) {
+        return migrationText(bootstrap.failMigrationFromInstaller(token, settled));
     }
 
     private static ResponseEntity<byte[]> migrationText(String value) {

@@ -202,30 +202,30 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                     a default.
                     """, List.of("model", "provider", "default", "embedding", "模型")),
             new GuideEntry("kbe_system_knowledge", "Knowledge libraries, project notes and search",
-                    "Use when saving a project note, importing Markdown or searching system or personal knowledge.",
+                    "Use when saving a project note, importing Markdown or searching system or shared knowledge.",
                     """
                     The Knowledge page has:
                     - a read-only English system guide (this content);
-                    - user-owned knowledge bases with title, when-to-use and Markdown content;
-                     - Markdown import: split on level-two headings by default (not inside code
-                       fences), or set a custom delimiter and preview before importing;
-                    - per-Agent visibility: no selected Agent means all Agents, otherwise only
-                      selected Agent keys.
+                    - shared knowledge bases with titles, when-to-use notes and Markdown content,
+                      available to signed-in users and Agent profiles;
+                    - Markdown import: split on level-two headings by default (not inside code
+                      fences), or set a custom delimiter and preview before importing;
+                    - separate sections for reviewed Experience, document Skills and MCP connections.
 
                     Project notes remain in their session or cluster notebook. A user can review
-                    a note and copy it into their personal library. The copy is independent; there
+                    a note and copy it into a shared library. The copy is independent; there
                     is no automatic synchronization.
 
                     AI search:
-                    - searchKnowledge(query, topK, knowledgeBaseId?) searches accessible bases.
+                    - searchKnowledge(query, topK, knowledgeBaseId?) searches enabled bases.
                     - Omit knowledgeBaseId for a global search; provide it to search one base.
-                    - System and user bases are keyword-searchable without an embedding provider.
+                    - System and shared bases are keyword-searchable without an embedding provider.
                     - Results are keyword snippets with entry sources. Session summaries are
                       separate and are not searched by this tool.
 
                     Few-shot:
                     User: "Split this Markdown into knowledge entries by ##."
-                    Assistant: open the user base import, keep the default level-two heading
+                    Assistant: open the shared base import, keep the default level-two heading
                     split, preview the blocks, import, then verify titles and contents.
                     """, List.of("knowledge", "project note", "library", "markdown", "知识库", "项目笔记"))
     );

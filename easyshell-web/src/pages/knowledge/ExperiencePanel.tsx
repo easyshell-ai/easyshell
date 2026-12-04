@@ -13,7 +13,6 @@ interface Props {
   bases: KnowledgeBase[];
   basesLoading: boolean;
   basesError: string | null;
-  manage: boolean;
   onDraft: (draft: SkillInput) => void;
   onReloadBases: () => void;
   onSavedEntry: (baseId: string) => Promise<void>;
@@ -37,7 +36,7 @@ function legacySteps(stepsJson: string): string {
   return stepsJson;
 }
 
-export default function ExperiencePanel({ bases, basesLoading, basesError, manage, onDraft, onReloadBases, onSavedEntry, onOpenLibrary }: Props) {
+export default function ExperiencePanel({ bases, basesLoading, basesError, onDraft, onReloadBases, onSavedEntry, onOpenLibrary }: Props) {
   const { t } = useTranslation();
   const loadMemories = useCallback(async () => checked(await getMemoryList(0, 100), t('knowledge.experienceLoadFailed'))?.content ?? [], [t]);
   const loadProcedures = useCallback(async () => checked(await getSopList(0, 100), t('knowledge.proceduresLoadFailed'))?.content ?? [], [t]);
@@ -135,8 +134,8 @@ export default function ExperiencePanel({ bases, basesLoading, basesError, manag
         </div>
         <Space wrap size={6}>
           <Button size="small" icon={<SaveOutlined aria-hidden />} onClick={() => openSummary(item)}>{t('knowledge.saveToLibrary')}</Button>
-          {manage && <Button size="small" icon={<EditOutlined aria-hidden />} disabled={!!busy} loading={busy === `draft:${item.id}`}
-            onClick={() => void prepareDraft(item.id)}>{t('knowledge.prepareSkillDraft')}</Button>}
+          <Button size="small" icon={<EditOutlined aria-hidden />} disabled={!!busy} loading={busy === `draft:${item.id}`}
+            onClick={() => void prepareDraft(item.id)}>{t('knowledge.prepareSkillDraft')}</Button>
           <Popconfirm title={t('memory.confirmDelete')} onConfirm={() => remove('memory', item.id)}>
             <Button size="small" danger icon={<DeleteOutlined />} disabled={!!busy}>{t('common.delete')}</Button>
           </Popconfirm>
@@ -185,7 +184,7 @@ export default function ExperiencePanel({ bases, basesLoading, basesError, manag
     <Modal open={!!reviewProcedure} title={reviewProcedure?.title} onCancel={() => setReviewProcedure(null)} destroyOnHidden
       footer={<Space wrap>
         <Button onClick={() => setReviewProcedure(null)}>{t('common.close')}</Button>
-        {manage && reviewProcedure && <Button type="primary" icon={<EditOutlined aria-hidden />} onClick={() => openProcedureDraft(reviewProcedure)}>{t('knowledge.prepareSkillDraft')}</Button>}
+        {reviewProcedure && <Button type="primary" icon={<EditOutlined aria-hidden />} onClick={() => openProcedureDraft(reviewProcedure)}>{t('knowledge.prepareSkillDraft')}</Button>}
       </Space>}>
       {reviewProcedure && <>
         <Alert showIcon type="warning" title={t('knowledge.legacyProcedureHint')} />

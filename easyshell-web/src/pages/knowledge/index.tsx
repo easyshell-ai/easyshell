@@ -12,7 +12,6 @@ import {
   Pagination,
   Popconfirm,
   Row,
-  Select,
   Space,
   Spin,
   Switch,
@@ -33,7 +32,6 @@ import {
 import { useTranslation } from 'react-i18next';
 import ReactMarkdown from 'react-markdown';
 import PageShell from '../../layouts/PageShell';
-import { getAgentDefaults, type WorkspaceAgentSettings } from '../../api/agent';
 import {
   createKnowledgeBase,
   createKnowledgeEntry,
@@ -66,7 +64,6 @@ interface BaseFormValues {
   name: string;
   description?: string;
   enabled: boolean;
-  agentKeys?: string[];
 }
 
 interface EntryFormValues {
@@ -100,7 +97,6 @@ export default function KnowledgePage() {
   const [entryQuery, setEntryQuery] = useState('');
   const entryRequest = useRef(0);
   const [preview, setPreview] = useState<{ key: string; titles: string[]; error?: string }>();
-  const [agents, setAgents] = useState<WorkspaceAgentSettings | null>(null);
   const [baseModal, setBaseModal] = useState<{ open: boolean; base: KnowledgeBase | null }>({ open: false, base: null });
   const [entryModal, setEntryModal] = useState<{ open: boolean; entry: KnowledgeEntry | null; readonly: boolean }>({
     open: false, entry: null, readonly: false,
@@ -178,11 +174,6 @@ export default function KnowledgePage() {
     void loadBases(new URLSearchParams(window.location.search).get('base') ?? undefined);
   }, [loadBases]);
   useEffect(() => { void loadEntries(selectedId, 0); }, [selectedId, loadEntries]);
-  useEffect(() => {
-    getAgentDefaults().then(response => {
-      if (response.code === 200 && response.data) setAgents(response.data);
-    }).catch(() => {});
-  }, []);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -217,7 +208,7 @@ export default function KnowledgePage() {
   const currentPreview = preview?.key === previewKey ? preview : undefined;
 
   const openCreateBase = () => {
-    baseForm.setFieldsValue({ name: '', description: '', enabled: true, agentKeys: [] });
+    baseForm.setFieldsValue({ name: '', description: '', enabled: true });
     setBaseModal({ open: true, base: null });
   };
 
@@ -227,7 +218,6 @@ export default function KnowledgePage() {
       name: selectedBase.name,
       description: selectedBase.description ?? '',
       enabled: selectedBase.enabled,
-      agentKeys: selectedBase.agentKeys,
     });
     setBaseModal({ open: true, base: selectedBase });
   };
@@ -237,7 +227,6 @@ export default function KnowledgePage() {
       name: values.name.trim(),
       description: values.description?.trim() || null,
       enabled: values.enabled,
-      agentKeys: values.agentKeys ?? [],
     };
     setSaving(true);
     try {
@@ -358,7 +347,6 @@ export default function KnowledgePage() {
     }
   };
 
-  const agentOptions = (agents?.slots ?? []).map(slot => ({ value: slot.key, label: slot.displayName }));
 
   return (
     <PageShell
@@ -415,7 +403,6 @@ export default function KnowledgePage() {
                       {base.description && <Typography.Text type="secondary" ellipsis>{base.description}</Typography.Text>}
                       <Space size={6} wrap className="knowledge-base-meta">
                         <span>{t('knowledge.entryCount', { count: base.entryCount })}</span>
-                        <span>{base.agentKeys.length ? t('knowledge.selectedAgents', { count: base.agentKeys.length }) : t('knowledge.allAgents')}</span>
                       </Space>
                     </div>
                   </List.Item>
@@ -534,9 +521,6 @@ export default function KnowledgePage() {
           </Form.Item>
           <Form.Item name="enabled" label={t('common.enabled')} valuePropName="checked">
             <Switch />
-          </Form.Item>
-          <Form.Item name="agentKeys" label={t('knowledge.agentVisibility')} extra={t('knowledge.agentVisibilityHint')}>
-            <Select mode="multiple" allowClear options={agentOptions} placeholder={t('knowledge.allAgents')} />
           </Form.Item>
         </Form>
       </Modal>

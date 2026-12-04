@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import ModeSwitchModal from './ModeSwitchModal';
 import { getModeSwitchOptions, getModeSwitchStatus, prepareModeSwitch } from '../../../api/agentLifecycle';
 import { getServerInfo } from '../../../api/system';
@@ -93,13 +93,42 @@ describe('Agent mode switch', () => {
     render(<ModeSwitchModal open host={{ ...host, mode: 'bound' }} onClose={vi.fn()} />);
 
     expect(await screen.findByText('The current connection is HTTP. Identity binding still works, but transport is not encrypted and the first bind may be intercepted.')).toBeTruthy();
-    expect(await screen.findByText(/old bound private key and generation are invalid immediately/)).toBeTruthy();
+    expect(await screen.findByText(/old bound credentials remain valid until the new Agent registers/)).toBeTruthy();
     expect(screen.getByText(/make sure you can log in through SSH or the host console/)).toBeTruthy();
-    fireEvent.click(screen.getByLabelText(/old credentials are invalidated immediately/));
+    fireEvent.click(screen.getByLabelText(/I must run the command on the host/));
     const prepare = screen.getByRole('button', { name: 'Generate switch command' }) as HTMLButtonElement;
     expect(prepare.disabled).toBe(false);
     fireEvent.click(prepare);
     await waitFor(() => expect(prepareModeSwitch).toHaveBeenCalledWith('ag_mode', { targetMode: 'legacy', confirm: true, expectedAutomatic: false }));
+  });
+
+  it('keeps polling after an uncertain SSH result and refreshes the host on completion', async () => {
+    vi.mocked(getModeSwitchOptions).mockResolvedValue({ code: 200, data: { automatic: true } } as never);
+    vi.mocked(prepareModeSwitch).mockResolvedValue({ code: 200, data: {
+      id: 'switch-auto', autoExecuted: true, status: 'WAITING', executionStatus: 'UNKNOWN',
+    } } as never);
+    vi.mocked(getModeSwitchStatus).mockResolvedValueOnce({ code: 200, data: { status: 'WAITING' } } as never)
+      .mockResolvedValueOnce({ code: 200, data: { status: 'COMPLETED' } } as never);
+    const onChanged = vi.fn();
+    render(<ModeSwitchModal open host={host} onClose={vi.fn()} onChanged={onChanged} />);
+    const run = await screen.findByRole('button', { name: 'Run now' });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByLabelText(/I confirm the switch/));
+      await act(async () => { fireEvent.click(run); });
+      expect(screen.getByText(/SSH did not confirm the outcome/)).toBeTruthy();
+      expect(onChanged).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(getModeSwitchStatus).toHaveBeenCalledWith('ag_mode', 'switch-auto');
+      expect(screen.getByText(/SSH did not confirm the outcome/)).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(screen.getByText('Mode switch completed.')).toBeTruthy();
+      expect(onChanged).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(getModeSwitchStatus).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
 });

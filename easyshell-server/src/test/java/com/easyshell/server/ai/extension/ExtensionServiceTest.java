@@ -41,7 +41,7 @@ class ExtensionServiceTest {
         });
         jdbc = new JdbcTemplate(source);
         service = new ExtensionService(jdbc, users, new ObjectMapper(), mock(AuditLogService.class),
-                remote, new DataSourceTransactionManager(source), "1", ENDPOINT + "|" + TOOL + "|" + DIGEST);
+                remote, new DataSourceTransactionManager(source), ENDPOINT + "|" + TOOL + "|" + DIGEST);
         var crypto = new com.easyshell.server.util.CryptoUtils();
         org.springframework.test.util.ReflectionTestUtils.setField(crypto, "encryptionKey", "test-only-encryption-key");
         crypto.init();
@@ -97,19 +97,18 @@ class ExtensionServiceTest {
     }
 
     @Test
-    void documentSkillRequiresPublicationAndAssignment() {
+    void publishedSkillIsSharedWithoutAnAccountGrant() {
         var input = new ExtensionService.SkillInput("demo-checklist", "Review a catalog handoff", null,
                 "# Review\nCheck the public catalog status.", List.of(), null);
-        assertThatThrownBy(() -> service.installSkill(2L, input)).isInstanceOfSatisfying(BusinessException.class,
-                error -> assertThat(error.getCode()).isEqualTo(403));
-        var skill = service.installSkill(1L, input);
-        assertThatThrownBy(() -> service.loadSkill(1L, skill.id(), null)).isInstanceOf(BusinessException.class);
+        var skill = service.installSkill(2L, input);
+        assertThat(service.list(1L)).contains(skill);
+        assertThatThrownBy(() -> service.loadSkill(2L, skill.id(), null)).isInstanceOf(BusinessException.class);
         service.publishSkill(1L, skill.id());
         assertThat(service.loadSkill(1L, skill.id(), null)).contains("# Review");
-        assertThatThrownBy(() -> service.loadSkill(2L, skill.id(), null)).isInstanceOf(BusinessException.class);
-        service.assign(1L, skill.id(), 2L, true);
+        assertThat(service.list(1L)).extracting(ExtensionService.Extension::id).contains(skill.id());
         assertThat(service.loadSkill(2L, skill.id(), null)).contains("# Review");
-        service.assign(1L, skill.id(), 2L, false);
-        assertThatThrownBy(() -> service.loadSkill(2L, skill.id(), null)).isInstanceOf(BusinessException.class);
+        service.setSkillDiscovery(1L, skill.id(), skill.revision(), true);
+        service.setSkillPublished(1L, skill.id(), skill.revision(), false);
+        assertThatThrownBy(() -> service.loadSkill(1L, skill.id(), null)).isInstanceOf(BusinessException.class);
     }
 }

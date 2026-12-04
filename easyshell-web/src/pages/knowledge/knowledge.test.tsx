@@ -35,11 +35,10 @@ vi.mock('../../api/customKnowledge', () => ({
 }));
 vi.mock('../../api/agent', () => ({ getAgentDefaults: vi.fn() }));
 vi.mock('../../api/extensions', () => ({
-  getExtensionCapabilities: vi.fn(), getExtensions: vi.fn(), installSkill: vi.fn(),
+  getExtensions: vi.fn(), installSkill: vi.fn(),
   prepareSkillDraft: vi.fn(), previewSkillImport: vi.fn(), importSkill: vi.fn(), publishSkill: vi.fn(),
   getMcpTools: vi.fn(), getMcpActivity: vi.fn(), recoverMcpLookup: vi.fn(), runMcpLookup: vi.fn(), installMcp: vi.fn(),
   discoverMcpTools: vi.fn(), setMcpToolEnabled: vi.fn(), setExtensionEnabled: vi.fn(),
-  assignExtension: vi.fn(),
 }));
 vi.mock('../../api/skillLifecycle', () => ({ updateSkill: vi.fn(), setSkillPublication: vi.fn() }));
 vi.mock('../../api/memory', () => ({ getMemoryList: vi.fn(), deleteMemory: vi.fn() }));
@@ -53,7 +52,7 @@ const systemBase: KnowledgeBase = {
   version: 0, createdAt: null, updatedAt: null,
 };
 const userBase: KnowledgeBase = {
-  ...systemBase, id: 'kb_user', scope: 'USER', ownerUserId: 7, name: 'Team runbook',
+  ...systemBase, id: 'kb_user', scope: 'SHARED', ownerUserId: null, name: 'Team runbook',
   description: 'Operations notes', readonly: false, agentKeys: ['operations'], entryCount: 0,
 };
 const systemEntry: KnowledgeEntry = {
@@ -156,7 +155,6 @@ const skill: extensions.Extension = {
   id: 'skill/example', kind: 'SKILL', name: 'example', enabled: true, approvalMode: 'EACH_CALL',
   revision: 1, sourceUrl: null, definitionJson: JSON.stringify({ description: 'Reviewable description', content: '# Actual Skill body',
     files: { 'references/checks.md': '<img src="https://example.com/beacon">' } }),
-  assigned: true,
 };
 
 const connection: extensions.Extension = {
@@ -182,9 +180,7 @@ function visit(section: string) {
 }
 
 describe('knowledge workspace', () => {
-  it('hides management until permission is known, while letting a reader view the actual Skill and open it in chat', async () => {
-    let resolveCapabilities!: (value: Awaited<ReturnType<typeof extensions.getExtensionCapabilities>>) => void;
-    vi.mocked(extensions.getExtensionCapabilities).mockImplementation(() => new Promise(resolve => { resolveCapabilities = resolve; }));
+  it('shows shared Skill actions without an account access settings entry', async () => {
     visit('skills');
 
     fireEvent.click(await screen.findByRole('button', { name: 'knowledge.viewSkill' }));
@@ -193,15 +189,12 @@ describe('knowledge workspace', () => {
     expect(await screen.findByText('<img src="https://example.com/beacon">')).toBeTruthy();
     expect(document.querySelector('img[src="https://example.com/beacon"]')).toBeNull();
     expect(screen.getByRole('link', { name: 'knowledge.openSkillInChat' }).getAttribute('href')).toBe('/ai/chat?skill=skill%2Fexample');
-    expect(screen.queryByRole('button', { name: 'knowledge.newSkill' })).toBeNull();
-    resolveCapabilities(response({ manage: false }));
-    await waitFor(() => expect(screen.queryByLabelText('knowledge.loadingCapabilities')).toBeNull());
     expect(screen.queryByRole('button', { name: 'knowledge.manageAccess' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'knowledge.skillHistory' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'knowledge.skillHistory' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'knowledge.skillUpdate' })).toBeTruthy();
   });
 
   it('saves a manual update against its reviewed revision without publishing it', async () => {
-    vi.mocked(extensions.getExtensionCapabilities).mockResolvedValue(response({ manage: true }));
     vi.mocked(updateSkill).mockResolvedValue(response({ ...skill, revision: 2, enabled: false }));
     visit('skills');
 
@@ -218,7 +211,6 @@ describe('knowledge workspace', () => {
   });
 
   it('saves the reviewed summary only to the user-selected writable base', async () => {
-    vi.mocked(extensions.getExtensionCapabilities).mockResolvedValue(response({ manage: false }));
     vi.mocked(createKnowledgeEntry).mockResolvedValue(response(systemEntry));
     visit('experience');
 
@@ -238,7 +230,6 @@ describe('knowledge workspace', () => {
   });
 
   it('opens the server-prepared draft for editing before saving; never publishes it automatically', async () => {
-    vi.mocked(extensions.getExtensionCapabilities).mockResolvedValue(response({ manage: true }));
     vi.mocked(extensions.prepareSkillDraft).mockResolvedValue(response({ name: 'new-draft', description: 'Checklist', content: 'Generated body' }));
     vi.mocked(extensions.installSkill).mockResolvedValue(response(skill));
     visit('experience');
@@ -255,7 +246,6 @@ describe('knowledge workspace', () => {
   });
 
   it('shows legacy procedure steps in a review dialog before opening an unsaved draft', async () => {
-    vi.mocked(extensions.getExtensionCapabilities).mockResolvedValue(response({ manage: true }));
     visit('experience');
 
     fireEvent.click(await screen.findByRole('button', { name: 'knowledge.reviewProcedure' }));
@@ -268,7 +258,6 @@ describe('knowledge workspace', () => {
   });
 
   it('requires an explicit catalog choice and a reviewed body before importing a Skill token', async () => {
-    vi.mocked(extensions.getExtensionCapabilities).mockResolvedValue(response({ manage: true }));
     vi.mocked(extensions.previewSkillImport)
       .mockResolvedValueOnce(response({ token: null, choices: [{ name: 'safety-check', version: '2' }], skill: null }))
       .mockResolvedValueOnce(response({ token: 'review-token', choices: [], skill: { name: 'safety-check', description: 'Check', content: 'Imported checklist' } }));
@@ -292,7 +281,6 @@ describe('knowledge workspace', () => {
   });
 
   it('requires a human lookup confirmation and uses the same request ID when the outcome is unknown', async () => {
-    vi.mocked(extensions.getExtensionCapabilities).mockResolvedValue(response({ manage: false }));
     vi.mocked(extensions.getMcpTools).mockResolvedValue(response([tool, { ...tool, name: 'unvetted', eligible: false }]));
     vi.mocked(extensions.getMcpActivity).mockResolvedValue(response([]));
     vi.mocked(extensions.runMcpLookup).mockRejectedValueOnce(new Error('Timeout'));
@@ -305,7 +293,7 @@ describe('knowledge workspace', () => {
     const details = within(await screen.findByRole('dialog', { name: connection.name }));
     const run = await details.findByRole('button', { name: 'knowledge.runLookup' });
     expect(details.getByRole('button', { name: 'knowledge.mcpTestConnection' })).toBeTruthy();
-    expect(extensions.getExtensionCapabilities).not.toHaveBeenCalled();
+    expect(details.queryByRole('button', { name: 'knowledge.manageAccess' })).toBeNull();
     fireEvent.click(run);
     const dialog = within(await details.findByRole('group', { name: tool.name }));
     expect(extensions.runMcpLookup).not.toHaveBeenCalled();

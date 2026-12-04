@@ -70,7 +70,7 @@ class McpChatApprovalTest {
         ReflectionTestUtils.setField(questions, "mcpAutoApproval", preference);
         continuations = new AiChatContinuationService(jdbc, json, tx);
         ReflectionTestUtils.setField(questions, "continuations", continuations);
-        extensions = new ExtensionService(jdbc, users, json, audit, remote, tx, "1", ENDPOINT + "|" + TOOL + "|" + DIGEST);
+        extensions = new ExtensionService(jdbc, users, json, audit, remote, tx, ENDPOINT + "|" + TOOL + "|" + DIGEST);
         ReflectionTestUtils.setField(extensions, "mcpAutoApproval", preference);
         when(remote.permitsEndpoint(ENDPOINT)).thenReturn(true);
         when(remote.permitsLookup(ENDPOINT, TOOL, Map.of())).thenReturn(true);

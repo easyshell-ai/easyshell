@@ -39,8 +39,7 @@ import java.util.stream.Collectors;
 @Service
 public class ExtensionService {
     private static final String VISIBLE = """
-            SELECT e.*,r.definition_json,EXISTS(SELECT 1 FROM ai_extension_grant g
-              WHERE g.extension_id=e.id AND g.user_id=?) AS assigned
+            SELECT e.*,r.definition_json
             FROM ai_extension e JOIN ai_extension_revision r ON r.extension_id=e.id AND r.revision=e.revision
             """;
     private final JdbcTemplate jdbc;
@@ -50,7 +49,6 @@ public class ExtensionService {
     private final McpRemoteClient remote;
     private final TransactionTemplate tx;
     private final TransactionTemplate dispatchTx;
-    private final Set<String> administrators;
     private final Set<String> approvedLookups;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -61,7 +59,6 @@ public class ExtensionService {
 
     public ExtensionService(JdbcTemplate jdbc, LiteUserAccess users, ObjectMapper json, AuditLogService audit,
             McpRemoteClient remote, PlatformTransactionManager transactions,
-            @Value("${easyshell.extension.admin-user-ids:}") String administrators,
             @Value("${easyshell.extension.mcp-approved-lookups:}") String approvedLookups) {
         this.jdbc = jdbc;
         this.users = users;
@@ -71,12 +68,11 @@ public class ExtensionService {
         this.tx = new TransactionTemplate(transactions);
         this.dispatchTx = new TransactionTemplate(transactions);
         this.dispatchTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-        this.administrators = values(administrators);
         this.approvedLookups = values(approvedLookups);
     }
 
     public record Extension(String id, String kind, String name, String sourceUrl, boolean enabled,
-                            String approvalMode, long revision, String definitionJson, boolean assigned) { }
+                            String approvalMode, long revision, String definitionJson) { }
     public record SkillInput(String name, String description, String sourceUrl, String content,
                              List<String> references, String version) { }
     public record McpInput(String name, String sourceUrl, Map<String, String> headers) {
@@ -110,48 +106,40 @@ public class ExtensionService {
                 AND s.workspace_cluster_id IS NULL)
             """;
 
-    public boolean canManage(Long userId) {
-        users.requireActive(userId);
-        return isAdmin(userId);
-    }
-
     public List<Extension> list(Long userId) {
         users.requireActive(userId);
-        return query(VISIBLE + " WHERE e.kind='MCP' OR ? OR (e.enabled=TRUE AND EXISTS(SELECT 1 FROM ai_extension_grant g "
-                + "WHERE g.extension_id=e.id AND g.user_id=?)) ORDER BY e.kind,e.name,e.id LIMIT 200",
-                userId, isAdmin(userId), userId);
+        return query(VISIBLE + " ORDER BY e.kind,e.name,e.id LIMIT 200");
     }
 
     private List<Extension> query(String sql, Object... args) {
         return jdbc.query(sql, (rs, row) -> new Extension(rs.getString("id"), rs.getString("kind"),
                 rs.getString("name"), rs.getString("source_url"), rs.getBoolean("enabled"),
-                rs.getString("approval_mode"), rs.getLong("revision"), rs.getString("definition_json"),
-                "MCP".equals(rs.getString("kind")) || rs.getBoolean("assigned")), args);
+                rs.getString("approval_mode"), rs.getLong("revision"), rs.getString("definition_json")), args);
     }
 
-    private Extension get(Long actor, String id) {
-        return query(VISIBLE + " WHERE e.id=?", actor, id).stream().findFirst()
+    private Extension get(String id) {
+        return query(VISIBLE + " WHERE e.id=?", id).stream().findFirst()
                 .orElseThrow(() -> new BusinessException(404, "EXTENSION_NOT_FOUND"));
     }
 
     private Extension visible(Long actor, String id, String kind) {
         users.requireActive(actor);
-        Extension item = get(actor, id);
-        if (!kind.equals(item.kind()) || (!"MCP".equals(kind) && !isAdmin(actor) && !(item.assigned() && item.enabled()))) {
+        Extension item = get(id);
+        if (!kind.equals(item.kind())) {
             throw new BusinessException(404, "EXTENSION_NOT_FOUND");
         }
         return item;
     }
 
     public Extension previewSkill(Long actor, SkillInput input) {
-        requireAdmin(actor);
+        users.requireActive(actor);
         return new Extension("", "SKILL", input == null ? "" : input.name(), null, false, "EACH_CALL", 0,
-                encode(manualSkill(input)), false);
+                encode(manualSkill(input)));
     }
 
     @Transactional
     public Extension installSkill(Long actor, SkillInput input) {
-        requireAdmin(actor);
+        users.requireActive(actor);
         var definition = manualSkill(input);
         return createSkill(actor, input.name(), null, input.version(), definition);
     }
@@ -159,28 +147,27 @@ public class ExtensionService {
     @Transactional
     public Extension installSkillSnapshot(Long actor, String name, String source, String version,
                                            Map<String, Object> definition) {
-        requireAdmin(actor);
+        users.requireActive(actor);
         return createSkill(actor, name, source, version, definition);
     }
 
     private Extension createSkill(Long actor, String name, String source, String version, Map<String, Object> definition) {
         String payload = encode(new TreeMap<>(definition));
         String contentDigest = digest(payload);
-        // Serialize installations for this administrator. A reinstall gets a new ID so old chat
+        // Serialize installations for this account. A reinstall gets a new ID so old chat
         // selectors and update-preview tokens cannot address a different installation.
         jdbc.queryForList("SELECT id FROM sys_user WHERE id=? FOR UPDATE", Long.class, actor);
         var existing = jdbc.queryForList("""
-                SELECT e.id FROM ai_extension e JOIN ai_extension_revision r ON r.extension_id=e.id AND r.revision=1
-                WHERE e.kind='SKILL' AND e.created_by=? AND r.content_digest=? ORDER BY e.id LIMIT 1 FOR UPDATE
+                SELECT e.id FROM ai_extension e JOIN ai_extension_revision r ON r.extension_id=e.id AND r.revision=e.revision
+                WHERE e.kind='SKILL' AND r.created_by=? AND r.content_digest=? ORDER BY e.id LIMIT 1 FOR UPDATE
                 """, String.class, actor, contentDigest);
-        if (!existing.isEmpty()) return get(actor, existing.get(0));
+        if (!existing.isEmpty()) return get(existing.get(0));
         String id = "ext_" + digest(UUID.randomUUID().toString()).substring(0, 40);
         jdbc.update("INSERT INTO ai_extension(id,kind,name,source_url,created_by) VALUES(?,'SKILL',?,?,?)",
                 id, bounded(name, 128), source, actor);
         insertSkillRevision(actor, id, 1, version, contentDigest, payload);
-        jdbc.update("INSERT INTO ai_extension_grant(extension_id,user_id,created_by) VALUES(?,?,?)", id, actor, actor);
         audit(actor, "AI_EXTENSION_INSTALL", id, "SKILL");
-        return get(actor, id);
+        return get(id);
     }
 
     @Transactional
@@ -213,13 +200,13 @@ public class ExtensionService {
             jdbc.update("INSERT INTO ai_extension_credential(extension_id,user_id,ciphertext) VALUES(?,0,?)", id, crypto.encrypt(secret));
         }
         audit(actor, "AI_EXTENSION_INSTALL", id, "MCP");
-        return get(actor, id);
+        return get(id);
     }
 
     @Transactional
     public void setEnabled(Long actor, String id, boolean enabled) {
         users.requireActive(actor);
-        if (!"MCP".equals(get(actor, id).kind())) requireAdmin(actor);
+        lockExtension(id);
         if (jdbc.update("UPDATE ai_extension SET enabled=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?", enabled, id) != 1) {
             throw new BusinessException(404, "EXTENSION_NOT_FOUND");
         }
@@ -228,13 +215,11 @@ public class ExtensionService {
 
     @Transactional
     public void publishSkill(Long actor, String id) {
-        requireAdmin(actor);
         visible(actor, id, "SKILL");
         setEnabled(actor, id, true);
     }
 
     public Extension managedSkill(Long actor, String id) {
-        requireAdmin(actor);
         return visible(actor, id, "SKILL");
     }
 
@@ -301,7 +286,7 @@ public class ExtensionService {
                         + "updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND kind='SKILL'",
                 next, source, current.id());
         audit(actor, action, current.id(), "revision=" + next + detail);
-        return get(actor, current.id());
+        return get(current.id());
     }
 
     private void insertSkillRevision(Long actor, String id, long revision, String version, String contentDigest, String payload) {
@@ -333,28 +318,13 @@ public class ExtensionService {
     }
 
     private Extension lockSkill(Long actor, String id, long expectedRevision) {
-        requireAdmin(actor);
+        users.requireActive(actor);
         if (jdbc.queryForList("SELECT id FROM ai_extension WHERE id=? AND kind='SKILL' FOR UPDATE", String.class, id).isEmpty()) {
             throw new BusinessException(404, "EXTENSION_NOT_FOUND");
         }
-        Extension current = get(actor, id);
+        Extension current = get(id);
         if (current.revision() != expectedRevision) throw new BusinessException(409, "SKILL_REVISION_CHANGED");
         return current;
-    }
-
-    @Transactional
-    public void assign(Long actor, String id, Long recipient, boolean assigned) {
-        requireAdmin(actor);
-        lockExtension(id);
-        if (!"SKILL".equals(get(actor, id).kind())) throw invalid("MCP_CONNECTION_IS_SHARED");
-        if (assigned) {
-            users.requireActive(recipient);
-            jdbc.update("INSERT INTO ai_extension_grant(extension_id,user_id,created_by) VALUES(?,?,?) "
-                    + "ON DUPLICATE KEY UPDATE user_id=VALUES(user_id)", id, recipient, actor);
-        } else {
-            jdbc.update("DELETE FROM ai_extension_grant WHERE extension_id=? AND user_id=?", id, recipient);
-        }
-        audit(actor, assigned ? "AI_EXTENSION_GRANT" : "AI_EXTENSION_REVOKE", id, "account=" + recipient);
     }
 
     public List<McpTool> discoverTools(Long actor, String id) {
@@ -412,7 +382,7 @@ public class ExtensionService {
 
     public List<Activity> activity(Long actor, String id) {
         users.requireActive(actor);
-        get(actor, id);
+        visible(actor, id, "MCP");
         return activities("extension_id=? AND user_id=? ORDER BY created_at DESC LIMIT 50", id, actor);
     }
 
@@ -678,7 +648,7 @@ public class ExtensionService {
 
     public String loadSkill(Long actor, String id, String path) {
         Extension item = visible(actor, id, "SKILL");
-        if (!item.enabled() || !item.assigned()) throw new BusinessException(404, "SKILL_NOT_AVAILABLE");
+        if (!item.enabled()) throw new BusinessException(404, "SKILL_NOT_AVAILABLE");
         JsonNode definition = read(item.definitionJson());
         String content = path == null || path.isBlank() ? definition.path("content").asText(null)
                 : definition.path("files").path(path).asText(null);
@@ -693,7 +663,7 @@ public class ExtensionService {
     /** Bounded metadata only. An import's discovery hint never grants automatic access. */
     public List<SkillMetadata> discoverSkills(Long actor, String sessionId) {
         requireSkillSession(actor, sessionId);
-        return query(VISIBLE + autoSkillFilter() + " ORDER BY e.name,e.id LIMIT 8", actor, actor, sessionId, actor)
+        return query(VISIBLE + autoSkillFilter() + " ORDER BY e.name,e.id LIMIT 8", sessionId, actor)
                 .stream().map(item -> {
                     String description = read(item.definitionJson()).path("description").asText("");
                     String shortDescription = description.replaceAll("[\\p{C}\\p{Z}\\s]+", " ").strip();
@@ -701,11 +671,11 @@ public class ExtensionService {
                 }).toList();
     }
 
-    /** Load only the currently published, opted-in revision, after rechecking assignment and session. */
+    /** Load only the currently published, opted-in revision, after rechecking the session. */
     public String loadDiscoveredSkill(Long actor, String sessionId, String id, long revision, String path) {
         requireSkillSession(actor, sessionId);
         Extension item = query(VISIBLE + autoSkillFilter() + " AND e.id=? AND e.revision=?",
-                actor, actor, sessionId, actor, id, revision).stream().findFirst()
+                sessionId, actor, id, revision).stream().findFirst()
                 .orElseThrow(() -> new BusinessException(404, "SKILL_NOT_AVAILABLE"));
         JsonNode definition = read(item.definitionJson());
         String content = (path == null ? definition.path("content") : definition.path("files").path(path)).textValue();
@@ -720,14 +690,13 @@ public class ExtensionService {
 
     private static String autoSkillFilter() {
         return " WHERE e.kind='SKILL' AND e.enabled=TRUE AND e.approval_mode='AUTO' "
-                + "AND EXISTS (SELECT 1 FROM ai_extension_grant g WHERE g.extension_id=e.id AND g.user_id=?)"
                 + SKILL_SESSION_FILTER;
     }
 
     public String useSkill(Long actor, String id, String sessionId, String path) {
         requireSkillSession(actor, sessionId);
         Extension item = visible(actor, id, "SKILL");
-        if (!item.enabled() || !item.assigned()) throw new BusinessException(404, "SKILL_NOT_AVAILABLE");
+        if (!item.enabled()) throw new BusinessException(404, "SKILL_NOT_AVAILABLE");
         JsonNode definition = read(item.definitionJson());
         if (path != null) {
             String content = definition.path("files").path(path).textValue();
@@ -759,12 +728,6 @@ public class ExtensionService {
         int end = Character.isHighSurrogate(text.charAt(limit - 1)) ? limit - 1 : limit;
         return text.substring(0, end);
     }
-
-    public void requireAdmin(Long actor) {
-        if (!canManage(actor)) throw new BusinessException(403, "EXTENSION_ADMIN_REQUIRED");
-    }
-
-    private boolean isAdmin(Long actor) { return actor != null && administrators.contains(actor.toString()); }
 
     private boolean allowed(String endpoint, String name, String digest, String schema) {
         if (!approvedLookups.contains(endpoint + "|" + name + "|" + digest)

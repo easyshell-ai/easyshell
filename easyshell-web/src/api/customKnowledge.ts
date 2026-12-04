@@ -1,6 +1,7 @@
 import request from './request';
 import type { ApiResponse } from '../types';
 
+/** USER remains readable for clients connected to a server before the shared-library migration. */
 export type KnowledgeBaseScope = 'SYSTEM' | 'USER' | 'SHARED';
 
 export interface KnowledgeBase {
@@ -11,6 +12,7 @@ export interface KnowledgeBase {
   description: string | null;
   enabled: boolean;
   readonly: boolean;
+  /** Retained in the API type for wire compatibility; shared libraries ignore visibility assignments. */
   agentKeys: string[];
   entryCount: number;
   version: number;
@@ -35,6 +37,7 @@ export interface KnowledgeBaseInput {
   name: string;
   description?: string | null;
   enabled?: boolean;
+  /** Retained in the API type for wire compatibility; shared libraries ignore visibility assignments. */
   agentKeys?: string[];
 }
 

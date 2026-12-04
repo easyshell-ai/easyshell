@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { Alert, Button, Collapse, Empty, Form, Input, Modal, Popconfirm, Select, Space, Tag, Typography, message } from 'antd';
-import { CommentOutlined, EyeOutlined, ImportOutlined, PlusOutlined, ReloadOutlined, TeamOutlined } from '@ant-design/icons';
+import { CommentOutlined, EyeOutlined, ImportOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import {
   importSkill, installSkill, previewSkillImport,
@@ -10,7 +10,6 @@ import {
   confirmSkillUpdate, getSkillHistory, getSkillSnapshot, previewSkillUpdate, rollbackSkill, setSkillDiscovery,
   setSkillPublication, uninstallSkill, updateSkill,
 } from '../../api/skillLifecycle';
-import ExtensionGrant from './ExtensionGrant';
 import { checked, failureMessage, useRemote, type Remote } from './remote';
 import type { ApiResponse } from '../../types';
 
@@ -268,12 +267,11 @@ function SkillHistory({ extension, onRollback, busy }: {
   </>;
 }
 
-export default function SkillsPanel({ extensions, manage, onDraft }: {
-  extensions: Remote<Extension[]>; manage: boolean; onDraft: (draft: SkillInput) => void;
+export default function SkillsPanel({ extensions, onDraft }: {
+  extensions: Remote<Extension[]>; onDraft: (draft: SkillInput) => void;
 }) {
   const { t } = useTranslation();
   const [viewId, setViewId] = useState<string>();
-  const [grant, setGrant] = useState<Extension>();
   const [update, setUpdate] = useState<Extension>();
   const [historyOpen, setHistoryOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -319,10 +317,8 @@ export default function SkillsPanel({ extensions, manage, onDraft }: {
       <Typography.Title level={5}>{t('knowledge.sectionSkills')}</Typography.Title>
       <Space wrap size={6}>
         <Button size="small" icon={<ReloadOutlined />} loading={extensions.loading} onClick={() => void extensions.reload()}>{t('common.refresh')}</Button>
-        {manage && <>
-          <Button size="small" icon={<ImportOutlined aria-hidden />} onClick={() => setImportOpen(true)}>{t('knowledge.importSkill')}</Button>
-          <Button size="small" type="primary" icon={<PlusOutlined aria-hidden />} onClick={() => onDraft({ name: '', description: '', content: '', version: '1' })}>{t('knowledge.newSkill')}</Button>
-        </>}
+        <Button size="small" icon={<ImportOutlined aria-hidden />} onClick={() => setImportOpen(true)}>{t('knowledge.importSkill')}</Button>
+        <Button size="small" type="primary" icon={<PlusOutlined aria-hidden />} onClick={() => onDraft({ name: '', description: '', content: '', version: '1' })}>{t('knowledge.newSkill')}</Button>
       </Space>
     </div>
     {extensions.error && <Alert showIcon type="error" title={extensions.error} />}
@@ -336,16 +332,15 @@ export default function SkillsPanel({ extensions, manage, onDraft }: {
       </div>
       <Space wrap size={6}>
         <Button size="small" icon={<EyeOutlined aria-hidden />} onClick={() => openSkill(extension.id)}>{t('knowledge.viewSkill')}</Button>
-        {extension.enabled && extension.assigned && <Button size="small" icon={<CommentOutlined aria-hidden />}
+        {extension.enabled && <Button size="small" icon={<CommentOutlined aria-hidden />}
           href={`/ai/chat?skill=${encodeURIComponent(extension.id)}`}>{t('knowledge.openSkillInChat')}</Button>}
-        {manage && <Button size="small" icon={<TeamOutlined aria-hidden />} onClick={() => setGrant(extension)}>{t('knowledge.manageAccess')}</Button>}
       </Space>
     </article>)}
     {!extensions.loading && !extensions.error && !skills.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('knowledge.noSkills')} />}
     {viewed && !update && <Modal open title={viewed.name} width={760} onCancel={() => !busy && setViewId(undefined)}
       footer={<Space wrap>
         <Button disabled={busy} onClick={() => setViewId(undefined)}>{t('common.close')}</Button>
-        {manage && (viewed.enabled || definition) && <Popconfirm title={t(viewed.enabled ? 'knowledge.unpublishConfirm' : 'knowledge.publishConfirm')}
+        {(viewed.enabled || definition) && <Popconfirm title={t(viewed.enabled ? 'knowledge.unpublishConfirm' : 'knowledge.publishConfirm')}
           onConfirm={() => act(() => setSkillPublication(viewed.id, viewed.revision, !viewed.enabled))}>
           <Button type={viewed.enabled ? 'default' : 'primary'} loading={busy} disabled={controlsDisabled}>
             {t(viewed.enabled ? 'knowledge.unpublish' : 'knowledge.publish')}
@@ -358,38 +353,34 @@ export default function SkillsPanel({ extensions, manage, onDraft }: {
         {viewed.approvalMode === 'AUTO' && <Tag color="blue">{t('knowledge.skillAutoDiscovery', 'Automatic discovery')}</Tag>}
       </Space>
       {definition ? <SkillReview definition={{ ...definition, source: definition.source ?? viewed.sourceUrl }}
-        extensionId={viewed.enabled && viewed.assigned ? viewed.id : undefined} />
+        extensionId={viewed.enabled ? viewed.id : undefined} />
         : <Alert showIcon type="warning" title={t('knowledge.skillBodyUnavailable')} />}
-      {manage && <>
+      <>
         <Space wrap>
           <Button disabled={controlsDisabled || !definition} onClick={() => setUpdate(viewed)}>{t('knowledge.skillUpdate', 'Update Skill')}</Button>
           <Button disabled={busy} aria-expanded={historyOpen} onClick={() => setHistoryOpen(!historyOpen)}>{t('knowledge.skillHistory', 'Revision history')}</Button>
           <Popconfirm title={viewed.approvalMode === 'AUTO' ? t('knowledge.skillDisableDiscovery', 'Disable automatic discovery?')
-            : t('knowledge.skillEnableDiscoveryConfirm', 'Let the AI discover this revision in assigned users’ eligible chats?')}
+            : t('knowledge.skillEnableDiscoveryConfirm', 'Let the AI discover this revision in eligible chats?')}
             onConfirm={() => act(() => setSkillDiscovery(viewed.id, viewed.revision, viewed.approvalMode !== 'AUTO'))}>
             <Button disabled={controlsDisabled || !definition}>{viewed.approvalMode === 'AUTO'
               ? t('knowledge.skillDisableDiscoveryAction', 'Disable discovery') : t('knowledge.skillEnableDiscovery', 'Enable discovery')}</Button>
           </Popconfirm>
-          {!viewed.enabled && <Popconfirm title={t('knowledge.skillUninstallConfirm', 'Permanently remove this Skill, its revisions, and its grants?')}
+          {!viewed.enabled && <Popconfirm title={t('knowledge.skillUninstallConfirm', 'Permanently remove this Skill and its revisions?')}
             onConfirm={() => act(() => uninstallSkill(viewed.id, viewed.revision), () => setViewId(undefined))}>
             <Button danger disabled={controlsDisabled}>{t('knowledge.skillUninstall', 'Uninstall')}</Button>
           </Popconfirm>}
         </Space>
         {historyOpen && <SkillHistory key={`${viewed.id}:${viewed.revision}`} extension={viewed} busy={controlsDisabled}
           onRollback={revision => act(() => rollbackSkill(viewed.id, viewed.revision, revision), () => setHistoryOpen(false))} />}
-      </>}
+      </>
     </Modal>}
-    {manage && update && updateDefinition && (update.sourceUrl
+    {update && updateDefinition && (update.sourceUrl
       ? <ImportedSkillUpdate extension={update} onClose={() => setUpdate(undefined)} onSaved={updated} />
       : <SkillEditor draft={{ name: update.name, description: updateDefinition.description, content: updateDefinition.content,
           version: updateDefinition.version }} revisionOf={update} onClose={() => setUpdate(undefined)} onSaved={updated} />)}
-    {manage && importOpen && <SkillImport onClose={() => setImportOpen(false)} onSaved={() => {
+    {importOpen && <SkillImport onClose={() => setImportOpen(false)} onSaved={() => {
       setImportOpen(false);
       message.success(t('knowledge.skillSaved'));
-      void extensions.reload();
-    }} />}
-    {manage && grant && <ExtensionGrant extension={grant} onClose={() => setGrant(undefined)} onSaved={() => {
-      setGrant(undefined);
       void extensions.reload();
     }} />}
   </section>;

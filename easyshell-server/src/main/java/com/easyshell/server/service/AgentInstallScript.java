@@ -81,9 +81,9 @@ public final class AgentInstallScript {
                 if [ "$OPERATION" = "MIGRATE_URL" ]; then
                   migration_decision() {
                     curl -q -fsS --connect-timeout 2 --max-time 4 -X POST \\
-                      -H "X-EasyShell-Bootstrap: $BOOTSTRAP_TOKEN" "$BASE_URL/api/v1/agent/bootstrap/migration-failed"
+                      -H "X-EasyShell-Bootstrap: $BOOTSTRAP_TOKEN" "$BASE_URL/api/v1/agent/bootstrap/migration-failed?settled=${1:-false}"
                   }
-                  migration_failed() { migration_decision >/dev/null 2>&1 || true; }
+                  migration_failed() { migration_decision "${1:-false}" >/dev/null 2>&1 || true; }
                   trap migration_failed EXIT
                   %s || fail "new address failed the EasyShell health check; existing configuration was kept"
                   MIGRATION_PROOF=$(json_string "$CONFIG_JSON" migrationProof)
@@ -117,7 +117,7 @@ public final class AgentInstallScript {
 
                 TMP_DIR=$(mktemp -d)
                 if [ "$OPERATION" = MIGRATE_URL ]; then
-                  trap 'rm -rf -- "$TMP_DIR"; migration_failed' EXIT
+                  trap 'rm -rf -- "$TMP_DIR"; migration_failed true' EXIT
                 else
                   trap 'rm -rf "$TMP_DIR"' EXIT
                 fi
@@ -183,9 +183,13 @@ public final class AgentInstallScript {
                     cp -p -- "$PROOF_FILE" "$TMP_DIR/previous-reconnect"
                   fi
                   LOCK="$ROOT/.operation-lock"
-                  mkdir -m 700 -- "$LOCK" || fail "another operation is active or needs reconciliation"
+                  if ! mkdir -m 700 -- "$LOCK"; then
+                    trap 'rm -rf -- "$TMP_DIR"; migration_failed false' EXIT
+                    migration_failed false
+                    fail "another operation is active or needs reconciliation"
+                  fi
                   release_lock() { rmdir -- "$LOCK"; }
-                  trap 'release_lock; rm -rf -- "$TMP_DIR"' EXIT
+                  trap 'release_lock; rm -rf -- "$TMP_DIR"; migration_failed true' EXIT
 
                   if [ "$OPERATION" = "MIGRATE_URL" ]; then
                     trap 'release_lock; rm -rf -- "$TMP_DIR"; migration_failed' EXIT
@@ -221,9 +225,12 @@ public final class AgentInstallScript {
                         && { if [ -f "$TMP_DIR/previous-reconnect" ]; then
                                replace_file "$TMP_DIR/previous-reconnect" "$PROOF_FILE"
                              else rm -f -- "$PROOF_FILE"; fi; } \
-                        && systemctl start "$SERVICE"; then
-                        release_lock
-                        rm -rf -- "$TMP_DIR"
+                        && systemctl start "$SERVICE" \
+                        && systemctl is-active --quiet "$SERVICE"; then
+                        if release_lock; then
+                          rm -rf -- "$TMP_DIR"
+                          migration_failed true
+                        fi
                       else
                         printf 'easyshell install: rollback failed; backup retained at %%s\\n' "$TMP_DIR" >&2
                       fi

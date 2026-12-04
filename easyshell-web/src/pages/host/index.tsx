@@ -1238,7 +1238,7 @@ const Host: React.FC = () => {
         destroyOnClose
       >
         {!recoveryResult ? <>
-          <Alert type="warning" showIcon message={t('host.updateAgentWarning')} style={{ marginBottom: 16 }} />
+          <Alert type="warning" showIcon message={t('hostLifecycle.reinstall.prepare')} style={{ marginBottom: 16 }} />
           <Text type="secondary">{t('host.recoveryTarget')}: {recoveryTarget?.hostname || recoveryTarget?.ip || recoveryTarget?.agentId}</Text>
           {recoveryError && <Alert type="error" showIcon message={recoveryError} style={{ marginTop: 12 }} />}
         </> : <CommandResult session={recoveryResult} />}

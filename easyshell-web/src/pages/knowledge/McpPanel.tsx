@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import { Alert, Button, Empty, Form, Input, Modal, Popconfirm, Segmented, Select, Space, Switch, Tag, Typography, message } from 'antd';
+import { Alert, Button, Empty, Form, Input, Modal, Segmented, Select, Space, Switch, Tag, Typography, message } from 'antd';
 import { ApiOutlined, EyeOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import {
@@ -185,12 +185,9 @@ function McpDetails({ extension, healthy, onClose, pendingLookups, onToggle, tog
           {tool.description && <Typography.Paragraph type="secondary">{tool.description}</Typography.Paragraph>}
         </div>
         <Space wrap size={6}>
-          {(tool.eligible || tool.enabled) && <Popconfirm title={t(tool.enabled ? 'knowledge.revokeToolConfirm' : 'knowledge.grantToolConfirm')}
-            onConfirm={() => updateTools(tool)}>
-            <Button size="small" loading={toolBusy === tool.name} disabled={!!toolBusy || tools.loading || !!tools.error || !healthy}>
-              {t(tool.enabled ? 'knowledge.revokeTool' : 'knowledge.grantTool')}
-            </Button>
-          </Popconfirm>}
+          {(tool.eligible || tool.enabled) && <Switch size="small" checked={tool.enabled}
+            aria-label={`${tool.name} · ${t('common.enabled')}`} loading={toolBusy === tool.name}
+            disabled={!!toolBusy || tools.loading || !!tools.error || !healthy} onChange={() => void updateTools(tool)} />}
           {canLookup && tool.eligible && tool.enabled && <Button size="small" type="primary" disabled={lookupBusy} onClick={() => {
             setLookupError('');
             setSelectedLookup(tool);

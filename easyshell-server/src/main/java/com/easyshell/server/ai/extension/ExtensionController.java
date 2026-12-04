@@ -53,12 +53,6 @@ public class ExtensionController {
         return R.ok(extensions.list(users.requireActive(auth).getId()));
     }
 
-    @GetMapping("/capabilities")
-    public R<Map<String, Boolean>> capabilities(Authentication auth) {
-        Long id = users.requireActive(auth).getId();
-        return R.ok(Map.of("manage", extensions.canManage(id)));
-    }
-
     @PostMapping("/skills/preview")
     public R<ExtensionService.Extension> previewSkill(@RequestBody ExtensionService.SkillInput input, Authentication auth) {
         return R.ok(extensions.previewSkill(users.requireActive(auth).getId(), input));
@@ -72,7 +66,6 @@ public class ExtensionController {
     @PostMapping("/skills/import-preview")
     public R<ImportPreview> importPreview(@RequestBody ImportRequest request, Authentication auth) {
         Long actor = users.requireActive(auth).getId();
-        extensions.requireAdmin(actor);
         SkillImportService.Snapshot snapshot;
         try {
             snapshot = imports.preview(request.url(), request.selectedSkill());
@@ -91,7 +84,6 @@ public class ExtensionController {
     @PostMapping("/skills/import")
     public R<ExtensionService.Extension> confirmImport(@RequestBody ConfirmImport request, Authentication auth) {
         Long actor = users.requireActive(auth).getId();
-        extensions.requireAdmin(actor);
         Prepared prepared = request.token() == null ? null : previews.getIfPresent(request.token());
         if (prepared == null || !actor.equals(prepared.actor())) throw new BusinessException(410, "SKILL_PREVIEW_EXPIRED");
         var snapshot = prepared.snapshot();
@@ -101,7 +93,6 @@ public class ExtensionController {
     @PostMapping("/skills/draft")
     public R<ExtensionService.SkillInput> draft(@RequestBody DraftRequest request, Authentication auth) {
         Long actor = users.requireActive(auth).getId();
-        extensions.requireAdmin(actor);
         if (request.memoryId() == null) throw new BusinessException(400, "MEMORY_ID_REQUIRED");
         var memory = memories.findByIdAndUserId(request.memoryId(), actor)
                 .orElseThrow(() -> new BusinessException(404, "MEMORY_NOT_FOUND"));
@@ -151,13 +142,6 @@ public class ExtensionController {
     @PatchMapping("/{id}")
     public R<Void> setEnabled(@PathVariable String id, @RequestBody Map<String, Boolean> request, Authentication auth) {
         extensions.setEnabled(users.requireActive(auth).getId(), id, Boolean.TRUE.equals(request.get("enabled")));
-        return R.ok();
-    }
-
-    @PutMapping("/{id}/grants/{userId}")
-    public R<Void> grant(@PathVariable String id, @PathVariable Long userId,
-            @RequestBody Map<String, Boolean> request, Authentication auth) {
-        extensions.assign(users.requireActive(auth).getId(), id, userId, Boolean.TRUE.equals(request.get("assigned")));
         return R.ok();
     }
 

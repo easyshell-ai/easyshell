@@ -37,7 +37,6 @@ public class SkillLifecycleService {
     }
 
     public ExtensionService.Extension confirmUpdate(Long actor, String id, String token) {
-        registry.requireAdmin(actor);
         var prepared = token == null ? null : previews.getIfPresent(token);
         if (prepared == null || !actor.equals(prepared.actor()) || !id.equals(prepared.id())
                 || !previews.asMap().remove(token, prepared)) {

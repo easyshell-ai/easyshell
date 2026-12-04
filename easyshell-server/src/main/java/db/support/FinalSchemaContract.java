@@ -15,6 +15,9 @@ public final class FinalSchemaContract {
         } catch(IOException failure){throw new IllegalStateException("Cannot read final table manifest",failure);}
     }
     public static List<String> verify(Connection c)throws SQLException {
+        return verify(c, false);
+    }
+    public static List<String> verify(Connection c, boolean preview55)throws SQLException {
         List<String> failures=new ArrayList<>();
         Set<String> actual=new TreeSet<>();
         Map<String,Set<String>> columns=new HashMap<>();
@@ -26,8 +29,10 @@ public final class FinalSchemaContract {
                 columns.computeIfAbsent(table,k->new HashSet<>()).add(r.getString(2).toLowerCase(Locale.ROOT));
             }
         }
-        for(String table:tables())if(!actual.contains(table))failures.add("MISSING_TABLE:"+table);
-        for(String table:actual)if(!tables().contains(table))failures.add("UNEXPECTED_TABLE:"+table);
+        Set<String> expected = new TreeSet<>(tables());
+        if (preview55) expected.addAll(Set.of("ai_extension_grant", "ai_knowledge_base_agent"));
+        for(String table:expected)if(!actual.contains(table))failures.add("MISSING_TABLE:"+table);
+        for(String table:actual)if(!expected.contains(table))failures.add("UNEXPECTED_TABLE:"+table);
         Map<String,Set<String>> chatColumns=Map.ofEntries(
                 Map.entry("ai_chat_session",Set.of("id","user_id","title","provider","message_count","parent_session_id","agent_name","summary_generated","created_at","updated_at","workspace_cluster_id","resource_agent_id","archived_at")),
                 Map.entry("ai_chat_message",Set.of("id","session_id","role","content","tool_call_id","tool_name","process_data","server_tool_results_json","server_target_refs_json","created_at","updated_at")),
@@ -53,7 +58,6 @@ public final class FinalSchemaContract {
                 Map.entry("ai_mcp_invocation",Set.of("id","extension_id","revision","tool_name","tool_digest","session_id","user_id","run_id","tool_call_id","arguments_json","arguments_digest","arguments_preview","state","approval_mode","resolved_by","result_summary","error_code","expires_at","created_at","resolved_at","endpoint")),
                 Map.entry("ai_chat_question",Set.of("id","session_id","run_id","request_type","question_text","schema_json","state","request_version","created_at","expires_at","resolved_at","resolved_by","answer_json","requested_by")),
                 Map.entry("ai_extension_revision",Set.of("id","extension_id","revision","version_label","content_digest","definition_json","created_by","created_at")),
-                Map.entry("ai_extension_grant",Set.of("extension_id","user_id","created_by","created_at")),
                 Map.entry("ai_mcp_tool_grant",Set.of("extension_id","tool_name","definition_digest","description","input_schema","enabled")),
                 Map.entry("ai_extension_credential",Set.of("extension_id","user_id","ciphertext","updated_at")),
                 Map.entry("ai_chat_continuation",Set.of("id","session_id","user_id","suspended_run_id","loop_kind","wait_kind","wait_ref","pending_tool_call_id","pending_tool_name","state","version","payload_version","payload_json","context_fingerprint","authorization_digest","runtime_digest","answer_json","parent_continuation_id","created_at","expires_at","resolved_at")));

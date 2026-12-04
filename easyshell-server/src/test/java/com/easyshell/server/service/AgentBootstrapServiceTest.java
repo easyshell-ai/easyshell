@@ -143,8 +143,38 @@ class AgentBootstrapServiceTest {
             bootstrap.acceptAuthenticatedReconnect(move.agentId(), 3L, "bound", "f".repeat(64));
             assertEquals("WAITING", bootstrap.migrationStatusForInstaller(move.token()));
             bootstrap.acceptAuthenticatedReconnect(move.agentId(), 3L, "bound", proof);
-            assertEquals("COMPLETED", bootstrap.failMigrationFromInstaller(move.token()));
+            assertEquals("COMPLETED", bootstrap.failMigrationFromInstaller(move.token(), true));
         });
+    }
+
+    @Test
+    void managedMigrationKeepsReservationUntilRollbackIsSettledOrSessionExpires() {
+        String agentId = "ag_managed_move";
+        seedHost(agentId, 3, true, 0, null);
+        jdbc.update("INSERT INTO host_credential(id,ip,ssh_port,ssh_username,auth_type,provision_status,target_revision) "
+                + "VALUES(71,'192.0.2.10',22,'root','password','SAVED',1)");
+        jdbc.update("INSERT INTO host_managed_install(id,credential_id,attempt_id,install_nonce,target_revision,agent_id,arch,"
+                        + "host_key_sha256,binary_sha256,config_sha256,unit_sha256,unit_path,inventory_json,lifecycle,revision,created_at,updated_at) "
+                        + "VALUES('managed-move',71,'attempt',?,1,?,'amd64',?,?,?,?, '/etc/systemd/system/easyshell-agent.service',"
+                        + "'{}','INSTALLED',1,CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))",
+                "a".repeat(64), agentId, "b".repeat(64), "c".repeat(64), "d".repeat(64), "e".repeat(64));
+        var target = new AgentBootstrapService.ManagedTarget("managed-move", 1L, 71L);
+        var move = tx.execute(status -> bootstrap.createManagedConnectionMigration(agentId,
+                "https://next.example.test", true, 7L, "tester", target));
+        assertEquals("FAILED", tx.execute(status -> bootstrap.failMigrationFromInstaller(move.token(), false)));
+        assertEquals(move.id(), jdbc.queryForObject("SELECT lifecycle_session_id FROM host_credential WHERE id=71", String.class));
+        assertEquals("FAILED", tx.execute(status -> bootstrap.failMigrationFromInstaller(move.token(), true)));
+        assertNull(jdbc.queryForObject("SELECT lifecycle_session_id FROM host_credential WHERE id=71", String.class));
+
+        var retry = tx.execute(status -> bootstrap.createManagedConnectionMigration(agentId,
+                "https://next.example.test", true, 7L, "tester", target));
+        assertEquals("FAILED", tx.execute(status -> bootstrap.failMigrationFromInstaller(move.token(), true)));
+        assertEquals(retry.id(), jdbc.queryForObject("SELECT lifecycle_session_id FROM host_credential WHERE id=71", String.class));
+        assertEquals("FAILED", tx.execute(status -> bootstrap.failMigrationFromInstaller(retry.token(), false)));
+        jdbc.update("UPDATE agent_bootstrap_session SET expires_at=? WHERE id=?", Timestamp.from(Instant.now().minusSeconds(1)), retry.id());
+        tx.executeWithoutResult(status -> bootstrap.expireStale());
+        assertNull(jdbc.queryForObject("SELECT lifecycle_session_id FROM host_credential WHERE id=71", String.class));
+        assertEquals("FAILED", bootstrap.status(agentId, retry.id()).status());
     }
 
     @Test
@@ -245,11 +275,19 @@ class AgentBootstrapServiceTest {
     }
 
     @Test
-    void modeSwitchRotatesAndDeletesBoundMaterial() {
+    void modeSwitchRetiresTheBoundIdentityOnlyWhenTheNewAgentRegisters() {
         seedHost("ag_bound", 2, true, 0, null);
         var created = tx.execute(status -> bootstrap.createModeSwitch("ag_bound", "legacy", true, 7L, "tester"));
         assertEquals("legacy", created.mode());
         assertEquals("SWITCH_MODE", created.operation());
+        assertEquals(2L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_bound'", Long.class));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id='ag_bound'", Integer.class));
+        tx.executeWithoutResult(status -> {
+            bootstrap.consumeForLegacyRegistration(created.token(), created.agentId());
+            status.setRollbackOnly();
+        });
+        assertEquals(2L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_bound'", Long.class));
+        tx.executeWithoutResult(status -> bootstrap.consumeForLegacyRegistration(created.token(), created.agentId()));
         assertEquals(3L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_bound'", Long.class));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id='ag_bound'", Integer.class));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_key_challenge WHERE agent_id='ag_bound'", Integer.class));
@@ -258,9 +296,11 @@ class AgentBootstrapServiceTest {
         seedHost("ag_online", 4, true, 1, java.time.LocalDateTime.now());
         var online = tx.execute(status -> bootstrap.createModeSwitch("ag_online", "legacy", true, 7L, "tester"));
         assertEquals("legacy", online.mode());
-        assertEquals(5L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_online'", Long.class));
-        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id='ag_online'", Integer.class));
-        assertTrue(online.warnings().stream().anyMatch(w -> w.startsWith("BOUND_IDENTITY_REMOVED")));
+        tx.executeWithoutResult(status -> bootstrap.cancel(online.id(), 7L, "tester"));
+        assertEquals(4L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_online'", Long.class));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id='ag_online'", Integer.class));
+        assertThrows(BusinessException.class, () -> tx.executeWithoutResult(status ->
+                bootstrap.consumeForLegacyRegistration(online.token(), online.agentId())));
 
         seedHost("ag_legacy", 2, false, 0, null);
         var up = tx.execute(status -> bootstrap.createModeSwitch("ag_legacy", "bound", true, 7L, "tester"));
@@ -269,6 +309,17 @@ class AgentBootstrapServiceTest {
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id='ag_legacy'", Integer.class));
         assertTrue(jdbc.queryForObject("SELECT secret_encrypted FROM agent_bootstrap_session WHERE id=?",
                 String.class, up.id()).startsWith("v2:"));
+    }
+
+    @Test
+    void unverifiableArtifactsDoNotChangeTheIdentityOrCreateASwitchSession() {
+        seedHost("ag_artifact", 2, true, 1, java.time.LocalDateTime.now());
+        when(artifacts.sha256("amd64")).thenThrow(new BusinessException(503, "AGENT_ARTIFACT_UNAVAILABLE"));
+        assertThrows(BusinessException.class, () -> tx.execute(status ->
+                bootstrap.createModeSwitch("ag_artifact", "legacy", true, 7L, "tester")));
+        assertEquals(2L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_artifact'", Long.class));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id='ag_artifact'", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bootstrap_session WHERE agent_id='ag_artifact'", Integer.class));
     }
 
     @Test

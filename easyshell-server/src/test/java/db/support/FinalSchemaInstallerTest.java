@@ -20,13 +20,15 @@ class FinalSchemaInstallerTest {
                     + "VALUES('question','history','ASK','Retained question','{}','PENDING',CURRENT_TIMESTAMP)");
         }
         var current = Flyway.configure().dataSource(database, "sa", "").locations(FINAL_LOCATION).load();
-        assertEquals(List.of("1.2.55"), Arrays.stream(current.info().pending())
+        assertEquals(List.of("1.2.56"), Arrays.stream(current.info().pending())
                 .map(migration -> migration.getVersion().getVersion()).toList());
         assertEquals(1, current.migrate().migrationsExecuted);
         current.validate();
         assertEquals(0, current.migrate().migrationsExecuted);
         try (var c = DriverManager.getConnection(database, "sa", "")) {
-            assertEquals("USER", scalar(c, "SELECT scope FROM ai_knowledge_base WHERE id='personal'"));
+            assertEquals("SHARED", scalar(c, "SELECT scope FROM ai_knowledge_base WHERE id='personal'"));
+            assertFalse(JdbcSchemaSupport.tableExists(c, "ai_extension_grant"));
+            assertFalse(JdbcSchemaSupport.tableExists(c, "ai_knowledge_base_agent"));
             assertEquals("Retained text", scalar(c, "SELECT content FROM ai_knowledge_entry WHERE id='entry'"));
             assertEquals("Retained question", scalar(c, "SELECT question_text FROM ai_chat_question WHERE id='question'"));
             assertNull(scalar(c, "SELECT requested_by FROM ai_chat_question WHERE id='question'"));

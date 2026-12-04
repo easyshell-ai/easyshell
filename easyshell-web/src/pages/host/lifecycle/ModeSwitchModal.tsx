@@ -28,6 +28,7 @@ export default function ModeSwitchModal({ open, host, onClose, onChanged }: Prop
   const [optionsFailed, setOptionsFailed] = useState(false);
   const [optionsRequest, retryOptions] = useState(0);
   const notified = useRef(false);
+  const refreshInFlight = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -55,29 +56,40 @@ export default function ModeSwitchModal({ open, host, onClose, onChanged }: Prop
   const onlineWarning = boundToLegacy && host.status === 1;
   const canSubmit = automatic !== undefined && targetMode !== currentMode && acknowledged && !busy;
   const completed = session?.status === 'COMPLETED';
+  const waiting = session?.status === 'WAITING';
+  const uncertain = waiting && session.executionStatus === 'UNKNOWN';
+  const sessionId = session?.id;
 
   const refreshStatus = async () => {
-    if (!session || refreshing) return;
+    if (!sessionId || refreshInFlight.current) return;
+    refreshInFlight.current = true;
     setRefreshing(true);
     try {
-      const response = await getModeSwitchStatus(host.agentId, session.id);
+      const response = await getModeSwitchStatus(host.agentId, sessionId);
       if (response.code === 200 && response.data) {
-        setSession(current => current ? { ...current, ...response.data, command: response.data.command || current.command } : response.data);
+        const next = response.data;
+        setSession(current => current?.id === sessionId
+          ? { ...current, ...next, executionStatus: next.executionStatus || current.executionStatus,
+              command: next.command || current.command }
+          : current);
       }
     } catch {
       // Status remains the last confirmed value; the operator can refresh again.
     } finally {
+      refreshInFlight.current = false;
       setRefreshing(false);
     }
   };
 
   useEffect(() => {
-    if (!session || session.status !== 'WAITING') return undefined;
+    // UNKNOWN is the SSH outcome (executionStatus); the session stays WAITING
+    // until the server records the installer and reconnect result or expires it.
+    if (!open || !sessionId || !waiting) return undefined;
     const timer = window.setInterval(() => { void refreshStatus(); }, 5000);
     return () => window.clearInterval(timer);
     // refreshStatus depends on the latest session id/status.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.id, session?.status]);
+  }, [open, host.agentId, sessionId, waiting]);
 
   useEffect(() => {
     if (!session || session.status === 'WAITING' || notified.current) return;
@@ -94,7 +106,7 @@ export default function ModeSwitchModal({ open, host, onClose, onChanged }: Prop
       const response = await prepareModeSwitch(host.agentId, { targetMode, confirm: true, expectedAutomatic: automatic });
       if (response.code === 200 && response.data) {
         setSession(response.data);
-        onChanged?.();
+        if (response.data.status === 'WAITING') onChanged?.();
       } else {
         if (response.errorCode === 'MODE_SWITCH_METHOD_CHANGED' || response.message === 'MODE_SWITCH_METHOD_CHANGED') {
           setAutomatic(undefined);
@@ -129,8 +141,11 @@ export default function ModeSwitchModal({ open, host, onClose, onChanged }: Prop
       ]}
   >
     {session ? session.autoExecuted
-      ? <Alert type={completed ? 'success' : session.status === 'WAITING' ? 'info' : 'warning'} showIcon
-          title={t(completed ? 'hostLifecycle.mode.completed' : session.status === 'WAITING' ? 'hostLifecycle.mode.waiting' : 'hostLifecycle.mode.failed')} />
+      ? <Alert type={completed ? 'success' : waiting && !uncertain ? 'info' : 'warning'} showIcon
+          title={t(completed ? 'hostLifecycle.mode.completed' : uncertain ? 'hostLifecycle.mode.unconfirmed'
+            : waiting ? 'hostLifecycle.mode.waiting' : 'hostLifecycle.mode.notCompleted')}
+          description={!completed && !waiting ? t(`hostLifecycle.status.${session.status}`, { defaultValue: session.status }) : undefined}
+          action={waiting && <Button size="small" loading={refreshing} onClick={() => void refreshStatus()}>{t('hostLifecycle.common.refresh')}</Button>} />
       : <Space direction="vertical" size={12} style={{ width: '100%' }}>
       {session.status === 'COMPLETED' && <Alert type="success" showIcon title={t('hostLifecycle.mode.completed')} />}
       {session.status === 'WAITING' && <Alert type="info" showIcon title={t('hostLifecycle.mode.waiting')} />}

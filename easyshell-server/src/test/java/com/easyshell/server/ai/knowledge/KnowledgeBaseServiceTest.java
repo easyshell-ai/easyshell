@@ -47,7 +47,7 @@ class KnowledgeBaseServiceTest {
     }
 
     @Test
-    void sharedBaseIsVisibleAcrossAccountsAndStillHonorsAgentVisibility() {
+    void sharedBaseIsVisibleAcrossAccountsAndAgentProfiles() {
         var base = service.createBase(7L, new KnowledgeBaseService.BaseRequest(
                 "Team runbook", "Operations notes", true, List.of("operations")));
         service.createEntry(7L, base.id(), new KnowledgeBaseService.EntryRequest(
@@ -56,33 +56,33 @@ class KnowledgeBaseServiceTest {
         assertThat(service.search(7L, "operations", "uploaded key", null, 5))
                 .extracting(KnowledgeBaseService.SearchHit::title)
                 .contains("Host onboarding");
-        assertThat(service.search(7L, "security", "uploaded key", null, 5)).isEmpty();
+        assertThat(service.search(7L, "security", "uploaded key", base.id(), 5)).hasSize(1);
         assertThat(base.scope()).isEqualTo("SHARED");
         assertThat(service.listBases(8L)).extracting(KnowledgeBaseService.BaseView::id).contains(base.id());
         assertThat(service.search(8L, "operations", "uploaded key", base.id(), 5)).hasSize(1);
         var rename = new KnowledgeBaseService.BasePatch();
         rename.setName("Shared runbook");
         assertThat(service.updateBase(8L, base.id(), rename).name()).isEqualTo("Shared runbook");
-        assertThat(service.search(7L, null, "uploaded key", base.id(), 5)).isEmpty();
-        assertThat(service.search(7L, "  ", "uploaded key", base.id(), 5)).isEmpty();
-        assertThat(service.search(7L, "unknown", "uploaded key", base.id(), 5)).isEmpty();
+        assertThat(service.search(7L, null, "uploaded key", base.id(), 5)).hasSize(1);
+        assertThat(service.search(7L, "unknown", "uploaded key", base.id(), 5)).hasSize(1);
         assertThat(service.search(7L, "operations", "workflow", null, 5))
                 .extracting(KnowledgeBaseService.SearchHit::knowledgeBaseName)
                 .contains("System guide");
     }
 
     @Test
-    void legacyPersonalBasesRemainPrivate() {
+    void legacyOwnerMetadataDoesNotRestrictLibraryAccess() {
         jdbc.update("INSERT INTO ai_knowledge_base VALUES('kb_private','USER',7,'Personal notes',"
                 + "NULL,TRUE,0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)");
         service.createEntry(7L, "kb_private", new KnowledgeBaseService.EntryRequest("Personal", null, "private marker", true, 0));
-        assertThat(service.listBases(8L)).extracting(KnowledgeBaseService.BaseView::id).doesNotContain("kb_private");
-        assertThat(service.search(8L, null, "private marker", null, 5)).isEmpty();
-        assertThatThrownBy(() -> service.deleteBase(8L, "kb_private")).isInstanceOf(BusinessException.class);
+        assertThat(service.listBases(8L)).extracting(KnowledgeBaseService.BaseView::id).contains("kb_private");
+        assertThat(service.search(8L, null, "private marker", "kb_private", 5)).hasSize(1);
+        service.deleteBase(8L, "kb_private");
+        assertThat(service.listBases(7L)).extracting(KnowledgeBaseService.BaseView::id).doesNotContain("kb_private");
     }
 
     @Test
-    void basePatchKeepsOmittedValuesAndRequiresAnExplicitEmptyAllowListToClear() {
+    void basePatchKeepsOmittedValuesAndIgnoresLegacyAgentSettings() {
         var base = service.createBase(7L, new KnowledgeBaseService.BaseRequest(
                 "Old name", "Keep me", false, List.of("operations")));
         var rename = new KnowledgeBaseService.BasePatch();
@@ -92,7 +92,7 @@ class KnowledgeBaseServiceTest {
         assertThat(updated.name()).isEqualTo("New name");
         assertThat(updated.description()).isEqualTo("Keep me");
         assertThat(updated.enabled()).isFalse();
-        assertThat(updated.agentKeys()).containsExactly("operations");
+        assertThat(updated.agentKeys()).isEmpty();
         assertThatThrownBy(() -> tx.execute(status -> service.updateBase(7L, base.id(), rename)))
                 .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getCode()).isEqualTo(409));
         assertThatThrownBy(() -> service.updateBase(8L, base.id(), rename))
@@ -100,9 +100,7 @@ class KnowledgeBaseServiceTest {
 
         var invalid = new KnowledgeBaseService.BasePatch();
         invalid.setAgentKeys(List.of(" ", "unknown"));
-        assertThatThrownBy(() -> tx.execute(status -> service.updateBase(7L, base.id(), invalid)))
-                .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getCode()).isEqualTo(400));
-        assertThat(service.agentKeys(base.id())).containsExactly("operations");
+        assertThat(tx.execute(status -> service.updateBase(7L, base.id(), invalid)).agentKeys()).isEmpty();
 
         service.createEntry(7L, base.id(), new KnowledgeBaseService.EntryRequest(
                 "Unique phrase", null, "Useful content", true, 0));

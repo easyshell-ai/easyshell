@@ -1,6 +1,5 @@
 package com.easyshell.server.ai.knowledge;
 
-import com.easyshell.server.ai.agent.AgentDefinitionCatalog;
 import com.easyshell.server.common.exception.BusinessException;
 import lombok.AccessLevel;
 import lombok.Setter;
@@ -24,11 +23,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * Shared custom bases, legacy owner-scoped bases, and a read-only system guide.
- *
- * <p>System bases are seeded in English and always visible. User bases are visible only to
- * their owner; an optional Agent allow-list narrows which Agent profiles may retrieve them.
- * Keyword search works without an embedding provider.</p>
+ * Shared custom bases and a read-only system guide. Keyword search does not require embeddings.
  */
 @Service
 public class KnowledgeBaseService {
@@ -77,8 +72,10 @@ public class KnowledgeBaseService {
         @Setter(AccessLevel.NONE)
         private boolean descriptionPresent;
         private Boolean enabled;
-        private List<String> agentKeys;
         private Long expectedVersion;
+
+        /** Accepted for older clients; the library is shared across Agents. */
+        public void setAgentKeys(List<String> ignored) { }
 
         public void setDescription(String description) {
             this.description = description;
@@ -121,11 +118,10 @@ public class KnowledgeBaseService {
                                (SELECT COUNT(*) FROM ai_knowledge_entry e
                                 WHERE e.knowledge_base_id=b.id) AS entry_count
                         FROM ai_knowledge_base b
-                        WHERE b.scope IN ('SYSTEM','SHARED') OR (b.scope='USER' AND b.owner_user_id=?)
                         ORDER BY CASE WHEN b.scope='SYSTEM' THEN 0 ELSE 1 END,
                                  b.updated_at DESC,b.id
                         """,
-                (rs, row) -> baseView(rs), userId);
+                (rs, row) -> baseView(rs));
     }
 
     public List<EntryView> listEntries(Long userId, String baseId) {
@@ -174,7 +170,6 @@ public class KnowledgeBaseService {
                         VALUES(?,'SHARED',?,?,?,?,0,CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
                         """,
                 id, userId, name, description, request == null || !Boolean.FALSE.equals(request.enabled()));
-        replaceAgentKeys(id, request == null ? null : request.agentKeys());
         return base(userId, id);
     }
 
@@ -187,17 +182,16 @@ public class KnowledgeBaseService {
         String description = patch.descriptionPresent ? bounded(patch.description, MAX_DESCRIPTION)
                 : current.description();
         boolean enabled = patch.enabled == null ? current.enabled() : patch.enabled;
-        if (patch.name == null && !patch.descriptionPresent && patch.enabled == null && patch.agentKeys == null) {
+        if (patch.name == null && !patch.descriptionPresent && patch.enabled == null) {
             return base(userId, baseId);
         }
         int updated = jdbc.update("""
                         UPDATE ai_knowledge_base
                         SET name=?,description=?,enabled=?,version=version+1,updated_at=CURRENT_TIMESTAMP(6)
-                        WHERE id=? AND (scope='SHARED' OR (scope='USER' AND owner_user_id=?))
+                        WHERE id=? AND scope<>'SYSTEM'
                         """,
-                name, description, enabled, baseId, userId);
+                name, description, enabled, baseId);
         if (updated != 1) throw new BusinessException(404, "KNOWLEDGE_BASE_NOT_FOUND");
-        if (patch.agentKeys != null) replaceAgentKeys(baseId, patch.agentKeys);
         return base(userId, baseId);
     }
 
@@ -205,8 +199,7 @@ public class KnowledgeBaseService {
     public void deleteBase(Long userId, String baseId) {
         requireUser(userId);
         requireBase(userId, baseId, true);
-        jdbc.update("DELETE FROM ai_knowledge_base WHERE id=? AND (scope='SHARED' OR (scope='USER' AND owner_user_id=?))",
-                baseId, userId);
+        jdbc.update("DELETE FROM ai_knowledge_base WHERE id=? AND scope<>'SYSTEM'", baseId);
     }
 
     @Transactional
@@ -402,8 +395,7 @@ public class KnowledgeBaseService {
     }
 
     /**
-     * Keyword search used by the AI tool. System, shared and actor-owned bases are eligible;
-     * a base with no Agent rows is available to all Agents, otherwise only to listed keys.
+     * Keyword search over the enabled shared library, regardless of Agent profile.
      */
     public List<SearchHit> search(Long userId, String agentKey, String query,
                                   String knowledgeBaseId, int requestedLimit) {
@@ -411,9 +403,7 @@ public class KnowledgeBaseService {
         String normalized = normalizeQuery(query);
         if (normalized.isEmpty()) return List.of();
         int limit = Math.max(1, Math.min(requestedLimit <= 0 ? 5 : requestedLimit, 10));
-        String key = agentKey == null ? "" : agentKey.strip();
-        var args = new MapSqlParameterSource("userId", userId)
-                .addValue("agentKey", AgentDefinitionCatalog.KEYS.contains(key) ? key : "")
+        var args = new MapSqlParameterSource()
                 .addValue("limit", limit)
                 .addValue("snippetLength", SNIPPET_LENGTH)
                 .addValue("snippetLeadIn", SNIPPET_LEAD_IN);
@@ -437,12 +427,7 @@ public class KnowledgeBaseService {
                     FROM (
                         SELECT e.id,e.updated_at,%s AS relevance,%s AS content_match
                         FROM ai_knowledge_entry e JOIN ai_knowledge_base b ON b.id=e.knowledge_base_id
-                        WHERE e.enabled=1 AND b.enabled=1
-                          AND (b.scope IN ('SYSTEM','SHARED') OR (b.scope='USER' AND b.owner_user_id=:userId))
-                          AND (NOT EXISTS (SELECT 1 FROM ai_knowledge_base_agent a
-                                           WHERE a.knowledge_base_id=b.id)
-                               OR (:agentKey <> '' AND EXISTS (SELECT 1 FROM ai_knowledge_base_agent a
-                                          WHERE a.knowledge_base_id=b.id AND a.agent_key=:agentKey)))%s
+                        WHERE e.enabled=1 AND b.enabled=1%s
                     ) ranked
                     WHERE ranked.relevance > 0
                     ORDER BY ranked.relevance DESC,ranked.updated_at DESC,ranked.id
@@ -454,13 +439,6 @@ public class KnowledgeBaseService {
         return namedJdbc.query(sql, args, (rs, row) -> new SearchHit(rs.getString("knowledge_base_id"),
                 rs.getString("base_name"), rs.getString("id"), rs.getString("title"),
                 rs.getString("when_to_use"), rs.getString("snippet"), rs.getInt("relevance")));
-    }
-
-    /** Agent keys allowed to see a base; an empty list means all Agents. */
-    public List<String> agentKeys(String baseId) {
-        return jdbc.query("SELECT agent_key FROM ai_knowledge_base_agent "
-                        + "WHERE knowledge_base_id=? ORDER BY agent_key",
-                (rs, row) -> rs.getString(1), baseId);
     }
 
     private static String normalizeQuery(String query) {
@@ -508,7 +486,7 @@ public class KnowledgeBaseService {
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ai_knowledge_entry "
                 + "WHERE knowledge_base_id=?", Integer.class, baseId);
         return new BaseView(row.id(), row.scope(), row.ownerUserId(), row.name(), row.description(),
-                row.enabled(), "SYSTEM".equals(row.scope()), agentKeys(baseId), count == null ? 0 : count,
+                row.enabled(), "SYSTEM".equals(row.scope()), List.of(), count == null ? 0 : count,
                 row.version(), timestamp(baseId, "created_at"), timestamp(baseId, "updated_at"));
     }
 
@@ -519,9 +497,8 @@ public class KnowledgeBaseService {
     private BaseRow requireBase(Long userId, String baseId, boolean write, boolean lock) {
         if (baseId == null || baseId.isBlank()) throw new BusinessException(404, "KNOWLEDGE_BASE_NOT_FOUND");
         List<BaseRow> rows = jdbc.query("SELECT id,scope,owner_user_id,name,description,enabled,version "
-                        + "FROM ai_knowledge_base WHERE id=? "
-                        + "AND (scope IN ('SYSTEM','SHARED') OR (scope='USER' AND owner_user_id=?))" + (lock ? " FOR UPDATE" : ""),
-                (rs, row) -> baseRow(rs), baseId, userId);
+                        + "FROM ai_knowledge_base WHERE id=?" + (lock ? " FOR UPDATE" : ""),
+                (rs, row) -> baseRow(rs), baseId);
         if (rows.isEmpty()) throw new BusinessException(404, "KNOWLEDGE_BASE_NOT_FOUND");
         BaseRow row = rows.get(0);
         if ("SYSTEM".equals(row.scope())) {
@@ -529,27 +506,6 @@ public class KnowledgeBaseService {
             return row;
         }
         return row;
-    }
-
-    private void replaceAgentKeys(String baseId, List<String> agentKeys) {
-        jdbc.update("DELETE FROM ai_knowledge_base_agent WHERE knowledge_base_id=?", baseId);
-        for (String key : normalizedAgentKeys(agentKeys)) {
-            jdbc.update("INSERT INTO ai_knowledge_base_agent(knowledge_base_id,agent_key) VALUES(?,?)",
-                    baseId, key);
-        }
-    }
-
-    private List<String> normalizedAgentKeys(List<String> agentKeys) {
-        if (agentKeys == null || agentKeys.isEmpty()) return List.of();
-        Set<String> result = new LinkedHashSet<>();
-        for (String raw : agentKeys) {
-            String key = raw == null ? "" : raw.strip();
-            if (!AgentDefinitionCatalog.KEYS.contains(key)) {
-                throw new BusinessException(400, "INVALID_AGENT_KEY");
-            }
-            result.add(key);
-        }
-        return List.copyOf(result);
     }
 
     private int nextSortOrder(String baseId, int count) {
@@ -590,7 +546,7 @@ public class KnowledgeBaseService {
         return new BaseView(id, rs.getString("scope"),
                 rs.getObject("owner_user_id", Long.class), rs.getString("name"),
                 rs.getString("description"), rs.getBoolean("enabled"),
-                "SYSTEM".equals(rs.getString("scope")), agentKeys(id),
+                "SYSTEM".equals(rs.getString("scope")), List.of(),
                 rs.getInt("entry_count"), rs.getLong("version"),
                 instant(rs.getTimestamp("created_at")), instant(rs.getTimestamp("updated_at")));
     }
