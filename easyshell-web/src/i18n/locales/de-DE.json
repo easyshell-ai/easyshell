@@ -582,7 +582,21 @@
     "aiNotConfiguredTitle": "Kein Chat-Modell bereit",
     "aiNotConfiguredDescription": "Füge unter Einstellungen → AI-Anbieter eine Verbindung hinzu, synchronisiere die Modelle und wähle ein Standard-Chatmodell.",
     "aiOpenSettings": "AI-Einstellungen öffnen",
-    "aiBlockedPlaceholder": "AI-Anbieter konfigurieren, um zu chatten"
+    "aiBlockedPlaceholder": "AI-Anbieter konfigurieren, um zu chatten",
+    "composer": {
+      "addContext": "Zur Nachricht hinzufügen",
+      "upload": "Anhänge hochladen",
+      "useMcp": "MCP verwenden",
+      "useSkill": "Skill verwenden",
+      "useKnowledge": "Wissensdatenbank verwenden",
+      "selectResource": "Eintrag auswählen",
+      "noResources": "Keine aktivierten Einträge verfügbar",
+      "loadFailed": "Einträge konnten nicht geladen werden",
+      "unavailableSelection": "Entferne nicht verfügbare Auswahlen oder wechsle zurück zu einem kompatiblen Chatmodus und Umfang.",
+      "mcpApprovalHint": "Wähle eine Verbindung mit einem geprüften schreibgeschützten Tool. Die bestehenden Genehmigungsregeln gelten.",
+      "skillHint": "Wähle einen veröffentlichten Dokument-Skill als Leitfaden für diese Antwort.",
+      "knowledgeHint": "Begrenze die Wissenssuche dieser Nachricht auf die ausgewählte Bibliothek."
+    }
   },
   "setup": {
     "tokenLength": "Setup-Token müssen höchstens 4096 Zeichen haben",
@@ -6211,6 +6225,8 @@
       "oldCredentials": "Alte Anmeldedaten werden nach dem Erzeugen des Befehls sofort ungültig und der Agent wird kurz getrennt. Führen Sie den Befehl zeitnah aus; bei einem Fehler über SSH oder Host-Konsole wiederherstellen.",
       "waiting": "Es wird auf die erneute Verbindung des Agent gewartet.",
       "completed": "Authentifizierungsmodus gewechselt.",
+      "unconfirmed": "SSH konnte das Ergebnis nicht bestätigen. Es wird auf Rückmeldungen von Agent und Installer gewartet.",
+      "notCompleted": "Der Wechsel des Authentifizierungsmodus wurde nicht abgeschlossen.",
       "boundSwitchWarning": "Nach dem Erzeugen des Befehls sind der alte bound-Schlüssel und die Generation sofort ungültig; der Agent wird kurz getrennt. Führen Sie den Befehl zeitnah auf dem Host aus.",
       "boundSwitchOnline": "Der Host ist online. Stellen Sie vor dem Erzeugen sicher, dass Sie sich per SSH oder Host-Konsole anmelden können; bei verzögerter Ausführung kann die alte Agent-Verbindung nicht wiederherstellen.",
       "autoTitle": "Verwalteter Moduswechsel ausgeführt",

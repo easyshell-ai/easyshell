@@ -4,6 +4,7 @@ import { CloseOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { AiChatQueueItem } from '../../../api/ai';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
+import { splitDraftResources } from '../../../utils/chatResources';
 
 export interface ChatQueueGroups {
   steer: AiChatQueueItem[];
@@ -42,7 +43,7 @@ const ChatQueueStrip: React.FC<ChatQueueStripProps> = ({
   const renderItem = (item: AiChatQueueItem) => {
     const steer = item.delivery === 'steer';
     return <div className="workspace-queued-item" key={item.id} data-delivery={steer ? 'steer' : 'queue'}>
-      <span className="workspace-queued-text">{maskChatSecrets(item.message)}</span>
+      <span className="workspace-queued-text">{maskChatSecrets(splitDraftResources(item.message).body)}</span>
       {item.state === 'FAILED' && <span className="workspace-queued-state">{t('workspace.queue.failedState')}</span>}
       {item.state === 'FAILED' && <Button type="text" size="small" onClick={() => onRetry(item.id)}>
         {t('common.retry')}

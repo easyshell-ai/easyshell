@@ -72,6 +72,8 @@
 .workspace-composer .workspace-textarea { padding: 9px 6px 6px; resize: none; font-size: 0.98rem; line-height: 1.65; box-shadow: none; background: transparent; border: 0; outline: none !important; }
 .workspace-composer .workspace-textarea:focus,
 .workspace-composer .workspace-textarea:focus-visible { box-shadow: none !important; border: 0; outline: none !important; }
+.workspace-composer-resource-tags { display: flex; flex-wrap: wrap; gap: 4px; padding-inline: 6px; }
+.workspace-composer-resource-tags .ant-tag { margin: 0; border-radius: 999px; }
 .workspace-composer-toolbar { display: flex; align-items: center; gap: 6px; min-height: 32px; padding-top: 2px; }
 .workspace-composer-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .workspace-followup-mode.ant-segmented { background: var(--es-color-fill-secondary); border-radius: 8px; padding: 1px; }

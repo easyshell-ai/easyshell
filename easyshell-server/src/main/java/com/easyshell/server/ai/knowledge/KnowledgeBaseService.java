@@ -441,6 +441,13 @@ public class KnowledgeBaseService {
                 rs.getString("when_to_use"), rs.getString("snippet"), rs.getInt("relevance")));
     }
 
+    public void requireEnabledBase(Long userId, String baseId) {
+        requireUser(userId);
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ai_knowledge_base "
+                + "WHERE id=? AND enabled=TRUE", Integer.class, baseId);
+        if (count == null || count != 1) throw new BusinessException(404, "KNOWLEDGE_BASE_NOT_FOUND");
+    }
+
     private static String normalizeQuery(String query) {
         String normalized = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
         if (normalized.length() > MAX_QUERY_LENGTH) throw new BusinessException(400, "KNOWLEDGE_QUERY_TOO_LONG");

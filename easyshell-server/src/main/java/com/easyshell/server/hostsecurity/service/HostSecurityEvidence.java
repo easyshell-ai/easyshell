@@ -8,7 +8,6 @@ import com.easyshell.server.model.dto.TaskTargetSnapshot;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.repository.DispatchConfirmationRepository;
 import com.easyshell.server.repository.JobRepository;
-import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.service.DispatchProvenanceCodec;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -24,19 +23,17 @@ import java.util.Optional;
 public class HostSecurityEvidence {
     private final HostSecurityDispatchEvidence dispatchEvidence;
     private final JdbcTemplate jdbc;
-    private final TaskRepository tasks;
     private final TaskTargetSnapshotRepository snapshots;
     private final JobRepository jobs;
     private final DispatchConfirmationRepository confirmations;
     private final DispatchProvenanceCodec provenance;
 
-    public HostSecurityEvidence(HostSecurityDispatchEvidence dispatchEvidence, JdbcTemplate jdbc, TaskRepository tasks,
+    public HostSecurityEvidence(HostSecurityDispatchEvidence dispatchEvidence, JdbcTemplate jdbc,
                                 TaskTargetSnapshotRepository snapshots, JobRepository jobs,
                                 DispatchConfirmationRepository confirmations,
                                 DispatchProvenanceCodec provenance) {
         this.dispatchEvidence = dispatchEvidence;
         this.jdbc = jdbc;
-        this.tasks = tasks;
         this.snapshots = snapshots;
         this.jobs = jobs;
         this.confirmations = confirmations;
@@ -80,14 +77,14 @@ public class HostSecurityEvidence {
     }
 
     private List<Evidence> taskEvidence(HostSecurityScan scan, List<HostSecurityScanTarget> frozen, String taskId) {
-        var task = tasks.findById(taskId).orElse(null);
-        if (task == null || !taskId.equals(task.getId()) || !Objects.equals(scan.getActorUserId(), task.getCreatedBy())
-                || !"shell".equals(task.getScriptType())) return List.of();
+        var task = dispatchEvidence.taskMetadata(taskId).orElse(null);
+        if (task == null || !taskId.equals(task.id()) || !Objects.equals(scan.getActorUserId(), task.createdBy())
+                || !"shell".equals(task.scriptType())) return List.of();
         var snapshot = snapshots.findComplete(taskId).orElse(null);
         if (snapshot == null || !taskId.equals(snapshot.taskId())) return List.of();
         List<TaskTargetSnapshot.Target> allowed;
         try {
-            var origin = provenance.decode(task.getProvenanceJson());
+            var origin = provenance.decode(task.provenanceJson());
             if (!origin.resourceBound() || origin.source().type() != DispatchSource.Type.CHAT_SESSION
                     || !scan.getAiSessionId().equals(origin.sessionId())
                     || !Objects.equals(scan.getActorUserId(), origin.actorUserId())) return List.of();

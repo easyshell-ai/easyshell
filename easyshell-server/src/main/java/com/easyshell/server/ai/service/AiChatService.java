@@ -402,22 +402,36 @@ public class AiChatService {
             throw new com.easyshell.server.ai.security.ChatAdmissionRejection(rejection.getCode(), rejection.getMessage());
         }
         String originalMessage = request.getMessage();
+        String filteredMessage = sensitiveDataFilter.filter(originalMessage);
+        var selection = com.easyshell.server.ai.orchestrator.ChatResourceSelection.parse(filteredMessage);
+        if (selection.selected() && selection.query().isBlank()) {
+            throw new com.easyshell.server.ai.security.ChatAdmissionRejection(400, "Enter a message to use the selected resources");
+        }
+        boolean extensionSelection = selection.skillId() != null || selection.mcpId() != null;
+        if (extensionSelection && (!(admission instanceof com.easyshell.server.ai.security.ChatAdmission.GlobalChat)
+                || executionMode(request) != com.easyshell.server.ai.context.ChatExecutionMode.BUILD
+                || request.getTargetAgentIds() != null
+                || request.getWorkspaceClusterId() != null
+                || (admission.session() != null && admission.session().getWorkspaceClusterId() != null))) {
+            throw new com.easyshell.server.ai.security.ChatAdmissionRejection(403, "MCP and Skill selection require a global Build conversation");
+        }
+        if (Boolean.FALSE.equals(request.getEnableTools()) && (selection.mcpId() != null || selection.knowledgeId() != null)) {
+            throw new com.easyshell.server.ai.security.ChatAdmissionRejection(403, "Enable chat tools to use the selected MCP connection or knowledge base");
+        }
         if (admission instanceof com.easyshell.server.ai.security.ChatAdmission.BoundChat bound) {
             sessionMutationLease.reserveUntilFinalized(bound.session().getId(), finalized);
-            String message = sensitiveDataFilter.filter(request.getMessage());
             return new PreparedRun(bound.session().getId(), userId,
-                    boundChatFlux(request, bound, userId, sourceIp, message, lifetime, finalized),
+                    boundChatFlux(request, bound, userId, sourceIp, filteredMessage, lifetime, finalized),
                     lifetime, finalized, deliverySettings(request, bound.session()));
         }
         AiChatSession existingSession = admission.session();
-
-        String filteredMessage = sensitiveDataFilter.filter(request.getMessage());
 
         final String sid;
         AiChatSession session;
 
         if (request.getSessionId() == null || request.getSessionId().isBlank()) {
-            session = createSession(userId, filteredMessage, request.getProvider(), request.getWorkspaceClusterId());
+            session = createSession(userId, selection.query(),
+                    request.getProvider(), request.getWorkspaceClusterId());
             sid = session.getId();
         } else {
             sid = request.getSessionId();
@@ -539,7 +553,10 @@ public class AiChatService {
             AiToolContext context = payload.toolContext(row.sessionId(), row.userId());
             TaskType taskType = TaskType.valueOf(payload.taskType());
             List<String> toolNames = payload.subAgent() == null
-                    ? orchestratorEngine.filteredToolNames(context, payload.enableTools(), taskType, payload.agentKey())
+                    ? payload.selectedMcpId() == null && payload.selectedKnowledgeBaseId() == null
+                            ? orchestratorEngine.filteredToolNames(context, payload.enableTools(), taskType, payload.agentKey())
+                            : orchestratorEngine.filteredToolNames(context, payload.enableTools(), taskType, payload.agentKey(),
+                                    payload.selectedMcpId(), payload.selectedKnowledgeBaseId())
                     : orchestratorEngine.subAgentToolNames(context, payload.subAgent().permissions(),
                             payload.subAgent().name());
             String agentHash = payload.subAgent() == null
@@ -588,6 +605,8 @@ public class AiChatService {
             request.setProvider(payload.provider());
             request.setModel(payload.model());
             request.setEnableTools(payload.enableTools());
+            request.setSelectedMcpId(payload.selectedMcpId());
+            request.setSelectedKnowledgeBaseId(payload.selectedKnowledgeBaseId());
             request.setSkipPlanning(true);
             request.setContinuationTaskType(taskType);
             request.setContinuationFingerprint(fingerprint.combined());
@@ -749,6 +768,7 @@ public class AiChatService {
             lifetime.setUserId(userId);
             lifetime.setSourceIp(sourceIp);
             lifetime.setSessionId(sid);
+            lifetime.setUserMessage(message);
             lifetime.setExecutionMode(mode);
             lifetime.setAgentKey(agentKey);
             lifetime.setProvider(provider);
@@ -1036,7 +1056,8 @@ public class AiChatService {
             switch (msg.getRole()) {
                 case "user" -> {
                     addAttachmentMaterials(allMessages, msg, userId);
-                    allMessages.add(userMessageWithAttachments(msg, content, userId));
+                    allMessages.add(userMessageWithAttachments(msg,
+                            com.easyshell.server.ai.orchestrator.ChatResourceSelection.parse(content).query(), userId));
                 }
                 case "assistant" -> allMessages.add(new AssistantMessage(content));
                 case "system" -> allMessages.add(new SystemMessage(content));
@@ -1102,7 +1123,8 @@ public class AiChatService {
             String text = sensitiveDataFilter.filter(stored.getContent() == null ? "" : stored.getContent());
             if ("user".equals(stored.getRole())) {
                 addAttachmentMaterials(messages, stored, userId);
-                messages.add(userMessageWithAttachments(stored, text, userId));
+                messages.add(userMessageWithAttachments(stored,
+                        com.easyshell.server.ai.orchestrator.ChatResourceSelection.parse(text).query(), userId));
             } else if ("assistant".equals(stored.getRole())) {
                 messages.add(new AssistantMessage(text));
             }

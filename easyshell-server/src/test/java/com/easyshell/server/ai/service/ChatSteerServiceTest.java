@@ -153,6 +153,19 @@ class ChatSteerServiceTest {
     }
 
     @Test
+    void resourceSelectionQueuesANewTurnWithoutInheritingTheActiveRunScope() {
+        when(gate.evaluateLocked(SESSION)).thenReturn(
+                new SessionDeliveryGate.Decision(session, true, false, true, false, false));
+        String message = "@knowledge:kb_team Check the handbook";
+        var offered = service.offer(SESSION, request(message), USER, "127.0.0.1");
+
+        assertThat(offered.delivery()).isEqualTo("queue");
+        assertThat(offered.message()).isEqualTo(message);
+        verify(runs, never()).deliverySettings(SESSION);
+        verifyNoInteractions(writer);
+    }
+
+    @Test
     void finishedRunFallbackKeepsRecentPlanSettings() {
         useFinishedRun(planSettings(), false);
         when(gate.evaluateLocked(SESSION)).thenReturn(

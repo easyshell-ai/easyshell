@@ -582,7 +582,21 @@
     "aiNotConfiguredTitle": "尚無可用的對話模型",
     "aiNotConfiguredDescription": "請在「設定 → AI 供應商」中新增連線、同步模型，並選擇預設對話模型。",
     "aiOpenSettings": "開啟 AI 設定",
-    "aiBlockedPlaceholder": "設定 AI 供應商後開始對話"
+    "aiBlockedPlaceholder": "設定 AI 供應商後開始對話",
+    "composer": {
+      "addContext": "加入訊息",
+      "upload": "上傳附件",
+      "useMcp": "使用 MCP",
+      "useSkill": "使用 Skill",
+      "useKnowledge": "使用知識庫",
+      "selectResource": "選取項目",
+      "noResources": "沒有可用的已啟用項目",
+      "loadFailed": "無法載入項目",
+      "unavailableSelection": "請移除目前無法使用的資源，或切回支援這些資源的聊天模式和範圍。",
+      "mcpApprovalHint": "選取具有已審核唯讀工具的連線，呼叫仍遵循現有核准規則。",
+      "skillHint": "選取已發布的文件 Skill，作為本次回覆的參考。",
+      "knowledgeHint": "此訊息只會搜尋所選的知識庫。"
+    }
   },
   "setup": {
     "tokenLength": "設定代號必須最多為 4096 個字元",

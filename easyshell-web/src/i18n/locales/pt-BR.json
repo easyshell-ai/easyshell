@@ -582,7 +582,21 @@
     "aiNotConfiguredTitle": "Nenhum modelo de chat pronto",
     "aiNotConfiguredDescription": "Adicione uma conexão de provedor, sincronize os modelos e escolha um modelo de chat padrão em Configurações → Provedores de AI.",
     "aiOpenSettings": "Abrir configurações de AI",
-    "aiBlockedPlaceholder": "Configure os provedores de AI para começar"
+    "aiBlockedPlaceholder": "Configure os provedores de AI para começar",
+    "composer": {
+      "addContext": "Adicionar à mensagem",
+      "upload": "Enviar anexos",
+      "useMcp": "Usar MCP",
+      "useSkill": "Usar Skill",
+      "useKnowledge": "Usar base de conhecimento",
+      "selectResource": "Selecione um item",
+      "noResources": "Nenhum item habilitado disponível",
+      "loadFailed": "Não foi possível carregar os itens",
+      "unavailableSelection": "Remova as seleções indisponíveis ou volte para um modo e escopo de chat compatíveis.",
+      "mcpApprovalHint": "Escolha uma conexão com uma ferramenta somente leitura revisada. As regras de aprovação existentes continuam valendo.",
+      "skillHint": "Escolha um Skill documental publicado para orientar esta resposta.",
+      "knowledgeHint": "Limite a busca de conhecimento desta mensagem à biblioteca selecionada."
+    }
   },
   "setup": {
     "tokenLength": "O token de configuração deve ter no máximo 4096 caracteres",
@@ -6211,6 +6225,8 @@
       "oldCredentials": "As credenciais antigas são invalidadas ao gerar o comando e o Agent fica brevemente desconectado. Execute o comando logo; se falhar, recupere por SSH ou pelo console do host.",
       "waiting": "Aguardando a reconexão do agente.",
       "completed": "Modo de autenticação alterado.",
+      "unconfirmed": "O SSH não confirmou o resultado. Aguardando os relatos do Agent e do instalador.",
+      "notCompleted": "A troca do modo de autenticação não foi concluída.",
       "boundSwitchWarning": "Após gerar o comando, a chave privada bound e a geração antigas são invalidadas imediatamente, e o Agent ficará brevemente desconectado. Execute o comando no host o quanto antes.",
       "boundSwitchOnline": "O host está online. Antes de gerar o comando, confirme que consegue entrar por SSH ou pelo console do host; se o comando não for executado a tempo, a conexão antiga do Agent não poderá recuperá-lo.",
       "autoTitle": "Troca de modo gerenciada executada",

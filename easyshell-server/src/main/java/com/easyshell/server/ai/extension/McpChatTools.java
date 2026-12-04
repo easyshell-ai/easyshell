@@ -25,7 +25,11 @@ public class McpChatTools {
     }
 
     public ToolCallback[] callbacks(AiToolContext context) {
-        return extensions.chatLookups(context).stream().map(lookup -> new Lookup(this, context, lookup))
+        return callbacks(context, null);
+    }
+
+    public ToolCallback[] callbacks(AiToolContext context, String extensionId) {
+        return extensions.chatLookups(context, extensionId).stream().map(lookup -> new Lookup(this, context, lookup))
                 .toArray(ToolCallback[]::new);
     }
 

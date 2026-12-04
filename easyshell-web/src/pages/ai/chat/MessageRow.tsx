@@ -7,6 +7,7 @@ import MarkdownContent from '../../../components/MarkdownContent';
 import MessageAttachments from '../../../components/conversation/MessageAttachments';
 import MessageTargetRefs from '../../../components/conversation/MessageTargetRefs';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
+import { splitDraftResources } from '../../../utils/chatResources';
 import { ToolCallView } from './components';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import type { AiToolCall } from '../../../types';
@@ -192,7 +193,7 @@ const MessageRow: React.FC<MessageRowProps> = ({
         <div className="workspace-user-row">
           <div className="workspace-user-bubble" style={{ background: userBubbleBackground }}>
             <div className="workspace-message-body">
-              <span style={{ whiteSpace: 'pre-wrap' }}>{maskChatSecrets(message.content)}</span>
+              <span style={{ whiteSpace: 'pre-wrap' }}>{maskChatSecrets(splitDraftResources(message.content).body)}</span>
             </div>
             {(!message.sessionId || message.sessionId === currentSessionId) && <MessageAttachments
               attachments={message.attachments} sessionId={message.sourceSessionId || currentSessionId} />}

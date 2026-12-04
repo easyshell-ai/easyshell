@@ -35,7 +35,9 @@ public record ContinuationPayload(
         GuardPayload repeatedGuard,
         ExecutionPlan plan,
         SubAgentSpec subAgent,
-        int delegationStep) {
+        int delegationStep,
+        String selectedMcpId,
+        String selectedKnowledgeBaseId) {
 
     public static final int CURRENT_VERSION = 1;
 

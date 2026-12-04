@@ -210,7 +210,7 @@ public class AiChatQueueService implements DisposableBean {
 
         if (decision.unfinishedRun()) {
             boolean attachments = hasAttachments(row);
-            if (decision.canSteer() && !attachments) {
+            if (decision.canSteer() && !attachments && !hasResourceSelection(row)) {
                 if (queue.promoteToSteer(id, userId) == 0) {
                     return AiChatQueueSendNowResult.rejected(id, "该消息已被发送或正在发送");
                 }
@@ -436,6 +436,10 @@ public class AiChatQueueService implements DisposableBean {
         } catch (Exception invalid) {
             return false;
         }
+    }
+
+    private boolean hasResourceSelection(AiChatQueueRepository.Row row) {
+        return com.easyshell.server.ai.orchestrator.ChatResourceSelection.parse(toVO(row).message()).selected();
     }
 
     private AiChatQueueItemVO toVO(AiChatQueueRepository.Row row) {

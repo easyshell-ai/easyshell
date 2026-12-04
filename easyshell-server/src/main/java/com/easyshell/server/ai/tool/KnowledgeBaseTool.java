@@ -23,6 +23,7 @@ public class KnowledgeBaseTool {
     private final KnowledgeBaseService knowledge;
     private final Long userId;
     private final String agentKey;
+    private final String selectedKnowledgeBaseId;
 
     @org.springframework.beans.factory.annotation.Autowired
     public KnowledgeBaseTool(KnowledgeBaseService knowledge) {
@@ -30,14 +31,28 @@ public class KnowledgeBaseTool {
     }
 
     private KnowledgeBaseTool(KnowledgeBaseService knowledge, Long userId, String agentKey) {
+        this(knowledge, userId, agentKey, null);
+    }
+
+    private KnowledgeBaseTool(KnowledgeBaseService knowledge, Long userId, String agentKey,
+                              String selectedKnowledgeBaseId) {
         this.knowledge = knowledge;
         this.userId = userId;
         this.agentKey = agentKey;
+        this.selectedKnowledgeBaseId = selectedKnowledgeBaseId;
     }
 
     /** Server-created scoped instance; never accept the user or Agent key from model arguments. */
     public KnowledgeBaseTool forContext(Long userId, String agentKey) {
         return new KnowledgeBaseTool(knowledge, userId, agentKey);
+    }
+
+    public KnowledgeBaseTool forContext(Long userId, String agentKey, String selectedKnowledgeBaseId) {
+        return new KnowledgeBaseTool(knowledge, userId, agentKey, selectedKnowledgeBaseId);
+    }
+
+    public void requireEnabledBase(Long actor, String baseId) {
+        knowledge.requireEnabledBase(actor, baseId);
     }
 
     public String searchKnowledge(String query, int topK) {
@@ -52,6 +67,11 @@ public class KnowledgeBaseTool {
             @ToolParam(description = "Maximum results, default 5, max 10") int topK,
             @ToolParam(description = "Optional knowledge base id; omit for global search", required = false)
             String knowledgeBaseId) {
+        if (selectedKnowledgeBaseId != null && knowledgeBaseId != null
+                && !selectedKnowledgeBaseId.equals(knowledgeBaseId)) {
+            return "This turn is scoped to the selected knowledge base; omit knowledgeBaseId to search it.";
+        }
+        if (selectedKnowledgeBaseId != null) knowledgeBaseId = selectedKnowledgeBaseId;
         if (query == null || query.isBlank()) return "Search query is required";
         query = query.strip();
         if (query.length() > KnowledgeBaseService.MAX_QUERY_LENGTH) {

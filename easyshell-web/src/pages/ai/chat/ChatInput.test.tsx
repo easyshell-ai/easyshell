@@ -1,9 +1,11 @@
 import { createRef, useState } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentRef } from 'react';
 import { Input } from 'antd';
 import ChatInput from './ChatInput';
+import { getChatMcpConnections, getExtensions } from '../../../api/extensions';
+import { getKnowledgeBases } from '../../../api/customKnowledge';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../../hooks/useWorkspaceModels', () => ({ useWorkspaceModels: () => ({
@@ -14,6 +16,8 @@ vi.mock('../../../hooks/useWorkspaceModels', () => ({ useWorkspaceModels: () => 
   ],
 }) }));
 vi.mock('../../../components/conversation/AttachmentPreview', () => ({ default: () => null }));
+vi.mock('../../../api/extensions', () => ({ getExtensions: vi.fn(), getChatMcpConnections: vi.fn() }));
+vi.mock('../../../api/customKnowledge', () => ({ getKnowledgeBases: vi.fn() }));
 beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const props = () => ({ provider: 'default', model: '', enableTools: true, inputValue: 'review', loading: false,
@@ -22,7 +26,96 @@ const props = () => ({ provider: 'default', model: '', enableTools: true, inputV
   onEnableToolsChange: vi.fn(), onInputChange: vi.fn(), onSelectedTargetIdsChange: vi.fn(), onSend: vi.fn(),
   onStop: vi.fn(), onKeyDown: vi.fn(), onAddAttachments: vi.fn(), onRemoveAttachment: vi.fn() });
 
+async function openResourceSelect() {
+  const select = await screen.findByRole('combobox', { name: 'workspace.composer.selectResource' });
+  await waitFor(() => expect((select as HTMLInputElement).disabled).toBe(false));
+  fireEvent.mouseDown(select);
+}
+
+function renderDraft(callbacks: ReturnType<typeof props>) {
+  function Composer() {
+    const [value, setValue] = useState(callbacks.inputValue);
+    return <ChatInput {...callbacks} inputValue={value} onInputChange={next => {
+      setValue(next);
+      callbacks.onInputChange(next);
+    }} />;
+  }
+  return render(<Composer />);
+}
+
 describe('attachment composer', () => {
+  it('groups attachment upload and MCP, Skill, and knowledge choices in the plus menu', async () => {
+    const callbacks = props();
+    const view = render(<ChatInput {...callbacks} />);
+    fireEvent.click(screen.getByRole('button', { name: 'workspace.composer.addContext' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'workspace.composer.upload' }));
+    fireEvent.change(screen.getByLabelText('chat.attachments.add', { selector: 'input' }), {
+      target: { files: [new File(['log'], 'server.log')] },
+    });
+    expect(callbacks.onAddAttachments).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole('button', { name: 'workspace.composer.addContext' }));
+    expect(await screen.findByRole('menuitem', { name: 'workspace.composer.useMcp' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'workspace.composer.useSkill' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'workspace.composer.useKnowledge' })).toBeTruthy();
+    view.unmount();
+  });
+
+  it('uses a selected Skill directive in the current draft', async () => {
+    vi.mocked(getExtensions).mockResolvedValue({ code: 200, data: [
+      { id: `ext_${'a'.repeat(40)}`, kind: 'SKILL', name: 'handoff', sourceUrl: null,
+        enabled: true, approvalMode: 'EACH_CALL', revision: 1, definitionJson: null },
+    ], message: '' });
+    const callbacks = props();
+    const view = renderDraft(callbacks);
+    fireEvent.click(screen.getByRole('button', { name: 'workspace.composer.addContext' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'workspace.composer.useSkill' }));
+    await openResourceSelect();
+    fireEvent.click(await screen.findByText('handoff'));
+    fireEvent.click(screen.getByRole('button', { name: 'common.confirm' }));
+    expect(callbacks.onInputChange).toHaveBeenCalledWith(`@skill:ext_${'a'.repeat(40)} review`);
+    const composer = within(view.container);
+    expect(composer.getByText('handoff', { selector: '.ant-tag' })).toBeTruthy();
+    const input = composer.getByRole('textbox', { name: 'workspace.messageInput' }) as HTMLTextAreaElement;
+    expect(input.value).toBe('review');
+    fireEvent.change(input, { target: { value: 'review next shift' } });
+    expect(callbacks.onInputChange).toHaveBeenLastCalledWith(`@skill:ext_${'a'.repeat(40)} review next shift`);
+    fireEvent.click(composer.getByLabelText('common.remove: handoff'));
+    expect(callbacks.onInputChange).toHaveBeenLastCalledWith('review next shift');
+    expect(composer.queryByText('handoff')).toBeNull();
+  });
+
+  it('adds only a chat-eligible MCP connection and preserves the tool preference', async () => {
+    const id = `ext_${'b'.repeat(40)}`;
+    vi.mocked(getChatMcpConnections).mockResolvedValue({ code: 200, data: [{ id, name: 'Public catalog' }], message: '' });
+    const callbacks = props();
+    const view = renderDraft(callbacks);
+    fireEvent.click(screen.getByRole('button', { name: 'workspace.composer.addContext' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'workspace.composer.useMcp' }));
+    await openResourceSelect();
+    fireEvent.click(await screen.findByText('Public catalog'));
+    fireEvent.click(screen.getByRole('button', { name: 'common.confirm' }));
+    expect(callbacks.onEnableToolsChange).not.toHaveBeenCalled();
+    expect(callbacks.onInputChange).toHaveBeenCalledWith(`@mcp:${id} review`);
+    expect(within(view.container).getByText('Public catalog', { selector: '.ant-tag' })).toBeTruthy();
+  });
+
+  it('adds a selected knowledge base and explicit search-by-id guidance', async () => {
+    vi.mocked(getKnowledgeBases).mockResolvedValue({ code: 200, data: [
+      { id: 'kb_team', scope: 'SHARED', ownerUserId: null, name: 'Team handbook', description: null,
+        enabled: true, readonly: false, agentKeys: [], entryCount: 2, version: 1, createdAt: null, updatedAt: null },
+    ], message: '' });
+    const callbacks = props();
+    const view = renderDraft(callbacks);
+    fireEvent.click(screen.getByRole('button', { name: 'workspace.composer.addContext' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'workspace.composer.useKnowledge' }));
+    await openResourceSelect();
+    fireEvent.click(await screen.findByText('Team handbook'));
+    fireEvent.click(screen.getByRole('button', { name: 'common.confirm' }));
+    expect(callbacks.onInputChange).toHaveBeenCalledWith('@knowledge:kb_team review');
+    expect(within(view.container).getByText('Team handbook', { selector: '.ant-tag' })).toBeTruthy();
+  });
+
   it('keeps one host entry with a clear global or cluster default and a selected count', () => {
     const callbacks = props();
     const view = render(<ChatInput {...callbacks} />);

@@ -106,9 +106,13 @@ public class ChatSteerService {
 
         request.setSessionId(sessionId);
         request.setMessage(message);
-        completeFromRun(request, session, runs == null ? null : runs.deliverySettings(sessionId));
+        boolean resourceSelection = com.easyshell.server.ai.orchestrator.ChatResourceSelection.parse(message).selected();
+        // A selected resource belongs to a new turn, not the active run's mode or host scope.
+        if (!resourceSelection) {
+            completeFromRun(request, session, runs == null ? null : runs.deliverySettings(sessionId));
+        }
         boolean attachments = hasAttachments(request);
-        boolean steer = decision.canSteer() && !attachments;
+        boolean steer = decision.canSteer() && !attachments && !resourceSelection;
         String delivery = steer ? AiChatQueueRepository.DELIVERY_STEER : AiChatQueueRepository.DELIVERY_QUEUE;
         String requestJson = writeRequest(request);
         if (requestJson.getBytes(java.nio.charset.StandardCharsets.UTF_8).length

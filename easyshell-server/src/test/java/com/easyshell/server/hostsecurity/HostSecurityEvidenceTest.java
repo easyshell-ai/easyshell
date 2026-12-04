@@ -14,7 +14,6 @@ import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.repository.DispatchConfirmationRepository;
 import com.easyshell.server.repository.JobRepository;
-import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.service.DispatchProvenanceCodec;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,12 +31,11 @@ import static org.mockito.Mockito.*;
 class HostSecurityEvidenceTest {
     private final HostSecurityDispatchEvidence dispatchEvidence = mock(HostSecurityDispatchEvidence.class);
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
-    private final TaskRepository tasks = mock(TaskRepository.class);
     private final TaskTargetSnapshotRepository snapshots = mock(TaskTargetSnapshotRepository.class);
     private final JobRepository jobs = mock(JobRepository.class);
     private final DispatchConfirmationRepository confirmations = mock(DispatchConfirmationRepository.class);
     private final DispatchProvenanceCodec codec = new DispatchProvenanceCodec();
-    private final HostSecurityEvidence evidence = new HostSecurityEvidence(dispatchEvidence, jdbc, tasks, snapshots, jobs,
+    private final HostSecurityEvidence evidence = new HostSecurityEvidence(dispatchEvidence, jdbc, snapshots, jobs,
             confirmations, codec);
     private final HostSecurityScan scan = new HostSecurityScan();
     private final HostSecurityScanTarget target = new HostSecurityScanTarget(11L, "host-1", 3L);
@@ -61,7 +59,8 @@ class HostSecurityEvidenceTest {
         task.setProvenanceJson(codec.encode(new DispatchProvenance(2, DispatchProvenance.Mode.HOST_SELECTION,
                 7L, DispatchSource.chatSession("session-1", "local"), "session-1", null, null, null, null,
                 0, 0, null, List.of(hostProof))));
-        when(tasks.findById("task-1")).thenReturn(Optional.of(task));
+        when(dispatchEvidence.taskMetadata("task-1")).thenReturn(Optional.of(new HostSecurityDispatchEvidence.TaskMetadata(
+                task.getId(), task.getCreatedBy(), task.getScriptType(), task.getProvenanceJson())));
         when(snapshots.findComplete("task-1")).thenReturn(Optional.of(new TaskTargetSnapshot("task-1",
                 List.of(new TaskTargetSnapshot.Target("host-1", 3L)))));
         job.setId("job-1");
@@ -103,8 +102,12 @@ class HostSecurityEvidenceTest {
     @Test
     void provenanceSnapshotAndJobMustIndependentlyMatch() {
         task.setCreatedBy(8L);
+        when(dispatchEvidence.taskMetadata("task-1")).thenReturn(Optional.of(new HostSecurityDispatchEvidence.TaskMetadata(
+                task.getId(), task.getCreatedBy(), task.getScriptType(), task.getProvenanceJson())));
         assertThat(evidence.evidence(scan, List.of(target))).isEmpty();
         task.setCreatedBy(7L);
+        when(dispatchEvidence.taskMetadata("task-1")).thenReturn(Optional.of(new HostSecurityDispatchEvidence.TaskMetadata(
+                task.getId(), task.getCreatedBy(), task.getScriptType(), task.getProvenanceJson())));
         assertThat(evidence.evidence(scan, List.of(new HostSecurityScanTarget(11L, "host-1", 4L)))).isEmpty();
         job.setTaskId("other-task");
         assertThat(evidence.evidence(scan, List.of(target))).isEmpty();

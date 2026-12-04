@@ -57,6 +57,10 @@ export function getExtensions(): Promise<ApiResponse<Extension[]>> {
   return request.get(root);
 }
 
+export function getChatMcpConnections(): Promise<ApiResponse<Pick<Extension, 'id' | 'name'>[]>> {
+  return request.get(`${root}/chat-mcp`);
+}
+
 export function installSkill(input: SkillInput): Promise<ApiResponse<Extension>> {
   return request.post(`${root}/skills`, input);
 }

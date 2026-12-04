@@ -42,6 +42,7 @@ import { getWorkspaceStatus } from '../../../api/workspaceStatus';
 import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
 import { useAutoApprovePolicy } from '../../../hooks/useAutoApprovePolicy';
 import { requestSettings } from '../../../utils/settingsNavigation';
+import { composeResourceDraft, splitDraftResources } from '../../../utils/chatResources';
 
 type ContextAction = { sessionId: string; epoch: number; chatView: number; revision: number; kind: 'revert' | 'restore' | 'commit' | 'fork'; messageId?: number; boundary?: ChatBranchBoundary; key?: string };
 
@@ -916,7 +917,8 @@ const AiChat: React.FC = () => {
       model: chat.model || undefined,
       ...(chat.reasoningEffort ? { reasoningEffort: chat.reasoningEffort } : {}),
       enableTools: chat.executionMode === 'PLAN' ? true : chat.enableTools,
-      ...(admission.status === 'bound' ? {} : { targetAgentIds: actualTargetIds }),
+      ...(admission.status === 'bound' || (chat.targetSelectionMode === 'default' && splitDraftResources(text).selected.size)
+        ? {} : { targetAgentIds: actualTargetIds }),
     };
   };
   const enqueueMessage = async (text: string) => {
@@ -949,12 +951,13 @@ const AiChat: React.FC = () => {
   };
   const openQueueEdit = (item: AiChatQueueItem) => {
     setEditingQueue(item);
-    setQueueDraft(item.message);
+    setQueueDraft(splitDraftResources(item.message).body);
   };
   const saveQueueEdit = async () => {
     if (!editingQueue || !queueDraft.trim()) return;
     try {
-      const response = await editChatQueue(editingQueue.id, queueDraft.trim());
+      const response = await editChatQueue(editingQueue.id,
+        composeResourceDraft(splitDraftResources(editingQueue.message).selected, queueDraft.trim()));
       if (response.code === 200 && response.data) {
         setQueuedMessages(previous => previous.map(item => item.id === response.data!.id ? response.data! : item));
         setEditingQueue(null);
@@ -1495,6 +1498,8 @@ const AiChat: React.FC = () => {
           }}
           resourceScopeLocked={resourceScopeLocked}
           resourceScopeLoading={admission.status === 'loading'}
+          extensionsAllowed={chat.activeWorkspaceClusterId == null && !chat.currentSessionId?.startsWith('scan_')
+            && chat.targetSelectionMode === 'default'}
           provider={chat.provider}
           model={chat.model}
           reasoningEffort={chat.reasoningEffort}

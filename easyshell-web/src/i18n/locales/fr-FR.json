@@ -582,7 +582,21 @@
     "aiNotConfiguredTitle": "Aucun modèle de chat prêt",
     "aiNotConfiguredDescription": "Ajoutez une connexion de fournisseur, synchronisez ses modèles et choisissez un modèle de chat par défaut dans Réglages → Fournisseurs AI.",
     "aiOpenSettings": "Ouvrir les réglages AI",
-    "aiBlockedPlaceholder": "Configurez les fournisseurs AI pour commencer"
+    "aiBlockedPlaceholder": "Configurez les fournisseurs AI pour commencer",
+    "composer": {
+      "addContext": "Ajouter au message",
+      "upload": "Importer des pièces jointes",
+      "useMcp": "Utiliser MCP",
+      "useSkill": "Utiliser Skill",
+      "useKnowledge": "Utiliser une base de connaissances",
+      "selectResource": "Sélectionner un élément",
+      "noResources": "Aucun élément actif disponible",
+      "loadFailed": "Impossible de charger les éléments",
+      "unavailableSelection": "Supprimez les sélections indisponibles ou revenez à un mode et un périmètre de chat compatibles.",
+      "mcpApprovalHint": "Choisissez une connexion avec un outil en lecture seule vérifié. Les règles d’approbation existantes s’appliquent.",
+      "skillHint": "Choisissez un Skill documentaire publié pour guider cette réponse.",
+      "knowledgeHint": "Limitez la recherche de connaissances de ce message à la bibliothèque sélectionnée."
+    }
   },
   "setup": {
     "tokenLength": "Le jeton de configuration doit être au plus 4096 caractères",
@@ -6211,6 +6225,8 @@
       "oldCredentials": "Les anciens identifiants sont invalidés dès la génération de la commande et l'Agent sera brièvement déconnecté. Exécutez-la rapidement ; en cas d'échec, récupérez via SSH ou la console de l'hôte.",
       "waiting": "En attente de la reconnexion de l’agent.",
       "completed": "Mode d’authentification modifié.",
+      "unconfirmed": "SSH n’a pas confirmé le résultat. En attente des rapports de l’Agent et de l’installateur.",
+      "notCompleted": "Le changement de mode d’authentification n’est pas terminé.",
       "boundSwitchWarning": "Après la génération, l'ancienne clé privée bound et la génération sont immédiatement invalidées ; l'Agent sera brièvement déconnecté. Exécutez la commande rapidement sur l'hôte.",
       "boundSwitchOnline": "L'hôte est en ligne. Avant de générer la commande, vérifiez que vous pouvez vous connecter en SSH ou via la console de l'hôte ; si la commande n'est pas exécutée rapidement, l'ancienne connexion Agent ne pourra pas rétablir.",
       "autoTitle": "Changement de mode géré exécuté",

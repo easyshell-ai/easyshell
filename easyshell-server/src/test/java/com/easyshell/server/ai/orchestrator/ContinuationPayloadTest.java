@@ -35,7 +35,8 @@ class ContinuationPayloadTest {
                 "call-1",
                 List.of(new ContinuationPayload.ToolCallPayload("call-2", "function", "listHosts", "{}")),
                 new ContinuationPayload.LoopPayload(3, 1, 2, "answer"),
-                new ContinuationPayload.GuardPayload(Map.of("k", 2), List.of("k")), null, null, -1);
+                new ContinuationPayload.GuardPayload(Map.of("k", 2), List.of("k")), null, null, -1,
+                "ext_" + "a".repeat(40), "kb_system_platform");
     }
 
     @Test void serializesMessagesWithoutSpringAiObjectsAndRoundTrips() throws Exception {
@@ -43,6 +44,8 @@ class ContinuationPayloadTest {
         ContinuationPayload original = payload(context);
         String encoded = json.writeValueAsString(original);
         ContinuationPayload decoded = json.readValue(encoded, ContinuationPayload.class);
+        assertThat(decoded.selectedMcpId()).isEqualTo(original.selectedMcpId());
+        assertThat(decoded.selectedKnowledgeBaseId()).isEqualTo(original.selectedKnowledgeBaseId());
 
         assertThat(decoded.messages()).extracting(ContinuationPayload.MessagePayload::role)
                 .containsExactly("system", "user", "assistant", "tool");

@@ -582,7 +582,21 @@
     "aiNotConfiguredTitle": "チャットモデルの準備ができていません",
     "aiNotConfiguredDescription": "「設定 → AI プロバイダー」で接続を追加し、モデルを同期して既定のチャットモデルを選択してください。",
     "aiOpenSettings": "AI 設定を開く",
-    "aiBlockedPlaceholder": "AI プロバイダーを設定してチャットを開始"
+    "aiBlockedPlaceholder": "AI プロバイダーを設定してチャットを開始",
+    "composer": {
+      "addContext": "メッセージに追加",
+      "upload": "添付ファイルをアップロード",
+      "useMcp": "MCP を使用",
+      "useSkill": "Skill を使用",
+      "useKnowledge": "ナレッジベースを使用",
+      "selectResource": "項目を選択",
+      "noResources": "有効な項目がありません",
+      "loadFailed": "項目を読み込めませんでした",
+      "unavailableSelection": "利用できない選択を削除するか、互換性のあるチャットモードとスコープに戻してください。",
+      "mcpApprovalHint": "確認済みの読み取り専用ツールがある接続を選択します。既存の承認ルールが適用されます。",
+      "skillHint": "この回答のガイドとして公開済みドキュメント Skill を選択します。",
+      "knowledgeHint": "このメッセージのナレッジ検索を選択したライブラリに限定します。"
+    }
   },
   "setup": {
     "tokenLength": "セットアップトークンは、ほとんどの4096文字でなければなりません",
@@ -6211,6 +6225,8 @@
       "oldCredentials": "コマンド生成後、旧認証情報は直ちに無効になり、Agent は短時間切断されます。ホスト上で速やかに実行してください。失敗した場合は SSH またはホストコンソールで復旧してください。",
       "waiting": "エージェントの再接続を待っています。",
       "completed": "認証モードの切り替えが完了しました。",
+      "unconfirmed": "SSH で結果を確認できませんでした。Agent とインストーラーからの報告を待っています。",
+      "notCompleted": "認証モードの切り替えは完了しませんでした。",
       "boundSwitchWarning": "コマンド生成後、旧 bound 秘密鍵と世代は直ちに無効になり、Agent は短時間切断されます。ホスト上で速やかに実行してください。",
       "boundSwitchOnline": "ホストはオンラインです。コマンド生成前に SSH またはホストコンソールでログインできることを確認してください。実行が遅れると旧 Agent 接続では復旧できません。",
       "autoTitle": "マネージドモード切替を実行しました",

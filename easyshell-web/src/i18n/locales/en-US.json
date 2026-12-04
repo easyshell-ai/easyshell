@@ -582,7 +582,21 @@
     "aiNotConfiguredTitle": "No chat model is ready",
     "aiNotConfiguredDescription": "Add a provider connection, sync its models, and choose a default chat model in Settings → AI providers.",
     "aiOpenSettings": "Open AI settings",
-    "aiBlockedPlaceholder": "Configure AI providers to start chatting"
+    "aiBlockedPlaceholder": "Configure AI providers to start chatting",
+    "composer": {
+      "addContext": "Add to message",
+      "upload": "Upload attachments",
+      "useMcp": "Use MCP",
+      "useSkill": "Use Skill",
+      "useKnowledge": "Use knowledge base",
+      "selectResource": "Select an item",
+      "noResources": "No enabled items available",
+      "loadFailed": "Could not load items",
+      "unavailableSelection": "Remove unavailable selections or switch back to a compatible chat mode and scope.",
+      "mcpApprovalHint": "Choose a connection with a reviewed read-only tool. Existing approval rules apply.",
+      "skillHint": "Choose a published document Skill to guide this reply.",
+      "knowledgeHint": "Limit this message’s knowledge search to the selected library."
+    }
   },
   "setup": {
     "tokenLength": "Setup token must be at most 4096 characters",

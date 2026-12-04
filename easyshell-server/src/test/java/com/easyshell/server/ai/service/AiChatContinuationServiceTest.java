@@ -43,7 +43,7 @@ class AiChatContinuationServiceTest {
                 new ContinuationPayload.ScopePayload("GLOBAL", null, List.of(), null, List.of()),
                 List.of(), List.of(), List.of(), "call-1", List.of(),
                 new ContinuationPayload.LoopPayload(2, 0, 1, "text"),
-                new ContinuationPayload.GuardPayload(Map.of(), List.of()), null, null, -1);
+                new ContinuationPayload.GuardPayload(Map.of(), List.of()), null, null, -1, null, null);
     }
 
     private String create(String session, String ref) {

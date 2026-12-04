@@ -582,7 +582,21 @@
     "aiNotConfiguredTitle": "还没有可用的对话模型",
     "aiNotConfiguredDescription": "请在“设置 → AI 提供商”中添加连接、同步模型，并选择默认对话模型。",
     "aiOpenSettings": "打开 AI 设置",
-    "aiBlockedPlaceholder": "配置 AI 提供商后开始对话"
+    "aiBlockedPlaceholder": "配置 AI 提供商后开始对话",
+    "composer": {
+      "addContext": "添加到消息",
+      "upload": "上传附件",
+      "useMcp": "使用 MCP",
+      "useSkill": "使用 Skill",
+      "useKnowledge": "使用知识库",
+      "selectResource": "选择项目",
+      "noResources": "没有可用的已启用项目",
+      "loadFailed": "无法加载项目",
+      "unavailableSelection": "请移除当前不可用的资源，或切回支持这些资源的聊天模式和范围。",
+      "mcpApprovalHint": "选择具有已审核只读工具的连接，调用仍遵循现有审批规则。",
+      "skillHint": "选择已发布的文档 Skill，作为本次回复的参考。",
+      "knowledgeHint": "本条消息的知识检索仅在所选知识库中进行。"
+    }
   },
   "setup": {
     "tokenLength": "初始化凭据最多 4096 个字符",

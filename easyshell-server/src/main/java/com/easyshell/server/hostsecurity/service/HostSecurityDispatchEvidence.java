@@ -7,6 +7,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Optional;
 
 /** Durable invocation attribution; this service does not admit or dispatch work. */
 @Repository
@@ -19,6 +20,7 @@ public class HostSecurityDispatchEvidence {
 
     public record RunBinding(long scanId, String runId, String sessionId, long actorUserId) { }
     public record TaskBinding(String taskId, boolean pendingConfirmation) { }
+    public record TaskMetadata(String id, Long createdBy, String scriptType, String provenanceJson) { }
 
     /** The caller supplies the ID of its executing server run, never the session's latest run. */
     @Transactional(propagation = Propagation.MANDATORY)
@@ -51,5 +53,12 @@ public class HostSecurityDispatchEvidence {
                 (rs, row) -> new TaskBinding(rs.getString(1), rs.getBoolean(2)),
                 requestedTaskId == null ? new Object[]{scanId, sessionId, actorUserId}
                         : new Object[]{scanId, sessionId, actorUserId, requestedTaskId, requestedTaskId});
+    }
+
+    public Optional<TaskMetadata> taskMetadata(String taskId) {
+        return jdbc.query("SELECT id,created_by,script_type,provenance_json FROM task WHERE id=?", (rs, row) ->
+                new TaskMetadata(rs.getString("id"), rs.getObject("created_by", Long.class),
+                        rs.getString("script_type"), rs.getString("provenance_json")), taskId)
+                .stream().findFirst();
     }
 }

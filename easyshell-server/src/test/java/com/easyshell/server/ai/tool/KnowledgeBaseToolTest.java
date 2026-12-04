@@ -24,6 +24,16 @@ import static org.mockito.Mockito.when;
 class KnowledgeBaseToolTest {
 
     @Test
+    void selectedLibraryIsUsedWithoutAParameterAndCannotBeOverridden() {
+        var service = mock(KnowledgeBaseService.class);
+        var tool = new KnowledgeBaseTool(service).forContext(7L, "operations", "kb_team");
+        assertThat(tool.searchKnowledge("hosts", 5, "kb_other")).contains("selected knowledge base");
+        verifyNoInteractions(service);
+        assertThat(tool.searchKnowledge("hosts", 5)).contains("specified knowledge base");
+        org.mockito.Mockito.verify(service).search(7L, "operations", "hosts", "kb_team", 5);
+    }
+
+    @Test
     void answersPlatformQuestionsWithoutEmbeddingConfiguration() {
         var tool = new KnowledgeBaseTool(mock(KnowledgeBaseService.class));
 

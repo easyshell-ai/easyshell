@@ -1,10 +1,12 @@
-import React, { useRef, useState } from 'react';
-import { Input, Select, TreeSelect, Button, Tooltip, Dropdown, Popover, Segmented, Switch, Checkbox, Tag, Modal, theme } from 'antd';
-import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, RobotOutlined, DownOutlined, SafetyCertificateOutlined, SettingOutlined } from '@ant-design/icons';
+import React, { useEffect, useRef, useState } from 'react';
+import { Input, Select, TreeSelect, Button, Tooltip, Dropdown, Popover, Segmented, Switch, Checkbox, Tag, Modal, theme, Space, Typography, type MenuProps } from 'antd';
+import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, RobotOutlined, DownOutlined, SafetyCertificateOutlined, SettingOutlined, PlusOutlined, ApiOutlined, BookOutlined } from '@ant-design/icons';
 import type { ReasoningEffort } from '../../../hooks/useAiChat';
 import { CHAT_ATTACHMENT_ACCEPT } from '../../../api/chatAttachments';
 import type { PendingChatAttachment } from '../../../api/chatAttachments';
 import type { AiChatAttachment } from '../../../types';
+import { getChatMcpConnections, getExtensions } from '../../../api/extensions';
+import { getKnowledgeBases } from '../../../api/customKnowledge';
 import AttachmentPreview from '../../../components/conversation/AttachmentPreview';
 import { useTranslation } from 'react-i18next';
 import { useWorkspaceModels } from '../../../hooks/useWorkspaceModels';
@@ -13,6 +15,7 @@ import WorkspaceModelSelect from './WorkspaceModelSelect';
 import McpAutoApprovalSwitch from './McpAutoApprovalSwitch';
 import type { TreeNode } from './types';
 import { requestSettings } from '../../../utils/settingsNavigation';
+import { composeResourceDraft, splitDraftResources, type ComposerResource } from '../../../utils/chatResources';
 import {
   ALL_AUTO_APPROVE_LEVELS,
   type AutoApprovePolicy,
@@ -36,6 +39,7 @@ interface ChatInputProps {
   onExecutionModeChange?: (mode: 'PLAN' | 'BUILD') => void;
   resourceScopeLocked?: boolean;
   resourceScopeLoading?: boolean;
+  extensionsAllowed?: boolean;
   provider: string;
   model: string;
   reasoningEffort?: ReasoningEffort;
@@ -73,10 +77,10 @@ const ChatInput: React.FC<ChatInputProps> = ({
   attachments = [], attachmentsUploading = false, onAddAttachments, onRemoveAttachment,
   agentKey, agentOptions, onAgentChange,
   executionMode = 'BUILD', onExecutionModeChange,
-  resourceScopeLocked = false, resourceScopeLoading = false,
+  resourceScopeLocked = false, resourceScopeLoading = false, extensionsAllowed = true,
   provider, model, reasoningEffort = '', onReasoningEffortChange,
   autoApprove, onAutoApproveChange,
-  inputValue, loading, isStreaming, submitting = false, blocked = false, blockedHint,
+  inputValue, enableTools, loading, isStreaming, submitting = false, blocked = false, blockedHint,
   targetTreeData, selectedTargetIds, loadingTargets, inputRef,
   targetSelectionMode = selectedTargetIds.length ? 'selected' : 'default', defaultTargetScope = 'global',
   onResetTargetSelection,
@@ -89,13 +93,93 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const { isMobile } = useResponsive();
   const [targetsOpen, setTargetsOpen] = useState(false);
   const [autoApproveOpen, setAutoApproveOpen] = useState(false);
+  const [resourceMenuOpen, setResourceMenuOpen] = useState(false);
+  const [resourcePicker, setResourcePicker] = useState<ComposerResource | null>(null);
+  const [resourceOptions, setResourceOptions] = useState<{ value: string; label: string }[]>([]);
+  const [resourceLabels, setResourceLabels] = useState<Record<string, string>>({});
+  const [resourcesLoading, setResourcesLoading] = useState(false);
+  const [resourcesError, setResourcesError] = useState(false);
+  const [selectedResourceId, setSelectedResourceId] = useState<string>();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<AiChatAttachment | null>(null);
   const previewAttachment = preview && attachments.some(item => item.attachment?.id === preview.id) ? preview : null;
   const hasReadyAttachment = attachments.some(item => item.status === 'ready');
-  const sendDisabled = blocked || (!inputValue.trim() && !hasReadyAttachment) || loading || attachmentsUploading || attachments.some(item => item.status !== 'ready');
+  const draft = splitDraftResources(inputValue);
+  const canSelectExtensions = extensionsAllowed && !resourceScopeLocked && executionMode === 'BUILD';
+  const canSelectKnowledge = !resourceScopeLocked && targetSelectionMode !== 'explicit-empty'
+    && (enableTools || executionMode === 'PLAN');
+  const unavailableSelection = [...draft.selected.keys()].some(kind => kind === 'knowledge'
+    ? !canSelectKnowledge : !canSelectExtensions || (kind === 'mcp' && !enableTools));
+  const sendDisabled = blocked || (!inputValue.trim() && !hasReadyAttachment)
+    || (draft.selected.size > 0 && !draft.body.trim())
+    || unavailableSelection || loading || attachmentsUploading || attachments.some(item => item.status !== 'ready');
   const hasImageAttachment = attachments.some(item => item.attachment?.mediaType?.startsWith('image/'));
   const workspaceModels = useWorkspaceModels();
+
+  useEffect(() => {
+    if (!resourcePicker) return;
+    let active = true;
+    const load = async () => {
+      const response = resourcePicker === 'knowledge' ? await getKnowledgeBases()
+        : resourcePicker === 'mcp' ? await getChatMcpConnections() : await getExtensions();
+      if (response.code !== 200 || !response.data) throw new Error('Resources unavailable');
+      return response.data.filter(item => (!('enabled' in item) || item.enabled)
+        && (!('kind' in item) || item.kind === 'SKILL'))
+        .map(item => ({ value: item.id, label: item.name }));
+    };
+    void load().then(options => { if (active) setResourceOptions(options); })
+      .catch(() => { if (active) setResourcesError(true); })
+      .finally(() => { if (active) setResourcesLoading(false); });
+    return () => { active = false; };
+  }, [resourcePicker]);
+
+  const closeResourcePicker = () => {
+    setResourcePicker(null);
+    setSelectedResourceId(undefined);
+  };
+
+  const canSelectResource = (kind: ComposerResource) => !blocked && !loading && !isStreaming
+    && (kind === 'knowledge' ? canSelectKnowledge : canSelectExtensions && (kind === 'skill' || enableTools));
+
+  const openResourcePicker = (kind: ComposerResource) => {
+    if (!canSelectResource(kind)) return;
+    setResourcePicker(kind);
+    setResourcesLoading(true);
+    setResourcesError(false);
+    setResourceOptions([]);
+    setSelectedResourceId(undefined);
+  };
+
+  const useSelectedResource = () => {
+    if (!selectedResourceId || !resourcePicker || !canSelectResource(resourcePicker)) return;
+    const selected = new Map(draft.selected);
+    selected.set(resourcePicker, selectedResourceId);
+    const option = resourceOptions.find(item => item.value === selectedResourceId);
+    if (!option) return;
+    setResourceLabels(current => ({ ...current, [selectedResourceId]: option.label }));
+    onInputChange(composeResourceDraft(selected, draft.body));
+    closeResourcePicker();
+  };
+
+  const removeSelectedResource = (kind: ComposerResource) => {
+    const selected = new Map(draft.selected);
+    selected.delete(kind);
+    onInputChange(composeResourceDraft(selected, draft.body));
+  };
+
+  const selectedResourceTags = (['mcp', 'skill', 'knowledge'] as const)
+    .filter(kind => draft.selected.has(kind))
+    .map(kind => ({ kind, label: resourceLabels[draft.selected.get(kind)!] || t(`workspace.composer.use${kind === 'mcp' ? 'Mcp' : kind === 'skill' ? 'Skill' : 'Knowledge'}`) }));
+
+  const resourceTitle = resourcePicker === 'mcp' ? t('workspace.composer.useMcp')
+    : resourcePicker === 'skill' ? t('workspace.composer.useSkill') : t('workspace.composer.useKnowledge');
+  const resourceMenu: MenuProps['items'] = [
+    ...(onAddAttachments ? [{ key: 'attachment', icon: <PaperClipOutlined aria-hidden />,
+      label: t('workspace.composer.upload'), disabled: attachments.length >= 6 }] : []),
+    { key: 'mcp', icon: <ApiOutlined aria-hidden />, label: t('workspace.composer.useMcp'), disabled: !canSelectResource('mcp') },
+    { key: 'skill', icon: <RobotOutlined aria-hidden />, label: t('workspace.composer.useSkill'), disabled: !canSelectResource('skill') },
+    { key: 'knowledge', icon: <BookOutlined aria-hidden />, label: t('workspace.composer.useKnowledge'), disabled: !canSelectResource('knowledge') },
+  ];
 
   const riskLevelItems: Array<{ level: AutoApproveRiskLevel; label: string; short: string; desc: string; tagColor: string }> = [
     {
@@ -187,10 +271,15 @@ const ChatInput: React.FC<ChatInputProps> = ({
             {t('chat.attachments.imageModelHint')}
           </div>}
         </div>}
+        {selectedResourceTags.length > 0 && <div className="workspace-composer-resource-tags">
+          {selectedResourceTags.map(resource => <Tag key={resource.kind} closable={{ 'aria-label': t('common.remove') + ': ' + resource.label }}
+            onClose={() => removeSelectedResource(resource.kind)}>{resource.label}</Tag>)}
+        </div>}
+        {unavailableSelection && <div className="workspace-attachment-hint">{t('workspace.composer.unavailableSelection')}</div>}
         <TextArea
           ref={inputRef}
-          value={inputValue}
-          onChange={(e) => onInputChange(e.target.value)}
+          value={draft.body}
+          onChange={(e) => onInputChange(composeResourceDraft(draft.selected, e.target.value))}
           onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && sendDisabled) { event.preventDefault(); return; }
             onKeyDown(event);
@@ -234,10 +323,15 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 />
               </Tooltip>
             </div>
-            {onAddAttachments && <Tooltip title={t('chat.attachments.help')}>
-              <Button type="text" size="small" icon={<PaperClipOutlined />} aria-label={t('chat.attachments.add')}
-                disabled={loading || isStreaming || attachments.length >= 6} onClick={() => fileInputRef.current?.click()} />
-            </Tooltip>}
+            <Dropdown trigger={['click']} placement="topLeft" open={resourceMenuOpen && !loading && !isStreaming}
+              onOpenChange={setResourceMenuOpen} menu={{ items: resourceMenu, onClick: ({ key }) => {
+                setResourceMenuOpen(false);
+                if (key === 'attachment') fileInputRef.current?.click();
+                else if (key === 'mcp' || key === 'skill' || key === 'knowledge') openResourcePicker(key);
+              } }}>
+              <Button type="text" size="small" icon={<PlusOutlined aria-hidden />} aria-label={t('workspace.composer.addContext')}
+                aria-expanded={resourceMenuOpen && !loading && !isStreaming} aria-haspopup="menu" disabled={loading || isStreaming} />
+            </Dropdown>
             {!!agentOptions?.length && onAgentChange && (isMobile
               ? <Dropdown trigger={['click']} menu={{
                   items: agentOptions.map(option => ({ key: option.value, label: option.label })),
@@ -446,6 +540,22 @@ const ChatInput: React.FC<ChatInputProps> = ({
           </div>
         </div>
       </div>
+      <Modal open={!!resourcePicker} title={resourceTitle} onCancel={closeResourcePicker}
+        onOk={useSelectedResource} okText={t('common.confirm')} cancelText={t('common.cancel')}
+        okButtonProps={{ disabled: resourcesLoading || resourcesError || !selectedResourceId
+          || !resourcePicker || !canSelectResource(resourcePicker) }} destroyOnHidden>
+        <Space orientation="vertical" size={8} style={{ width: '100%' }}>
+          <Typography.Text type="secondary">{resourcePicker === 'mcp'
+            ? t('workspace.composer.mcpApprovalHint')
+            : resourcePicker === 'skill' ? t('workspace.composer.skillHint') : t('workspace.composer.knowledgeHint')}</Typography.Text>
+          {resourcesError
+            ? <Typography.Text type="danger">{t('workspace.composer.loadFailed')}</Typography.Text>
+            : <Select aria-label={t('workspace.composer.selectResource')} showSearch optionFilterProp="label"
+                style={{ width: '100%' }} loading={resourcesLoading} disabled={resourcesLoading}
+                value={selectedResourceId} options={resourceOptions} onChange={setSelectedResourceId}
+                placeholder={t('workspace.composer.selectResource')} notFoundContent={t('workspace.composer.noResources')} />}
+        </Space>
+      </Modal>
       <AttachmentPreview attachment={previewAttachment} onClose={() => setPreview(null)} />
     </div>
   );

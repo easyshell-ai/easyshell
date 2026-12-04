@@ -400,7 +400,7 @@ public class ExtensionService {
     }
 
     private static final String CHAT_LOOKUPS = """
-            SELECT e.id,e.source_url,e.revision,t.tool_name,t.definition_digest,t.input_schema
+            SELECT e.id,e.name,e.source_url,e.revision,t.tool_name,t.definition_digest,t.input_schema
             FROM ai_extension e
             JOIN ai_mcp_tool_grant t ON t.extension_id=e.id
             WHERE e.kind='MCP' AND e.enabled=TRUE AND t.enabled=TRUE AND e.approval_mode='EACH_CALL'
@@ -419,9 +419,29 @@ public class ExtensionService {
     }
 
     public List<ChatLookup> chatLookups(AiToolContext context) {
+        return chatLookups(context, null);
+    }
+
+    public List<ChatLookup> chatLookups(AiToolContext context, String extensionId) {
         if (approvedLookups.isEmpty() || !chatMcpSession(context)) return List.of();
         users.requireActive(context.userId());
+        if (extensionId != null) {
+            return chatLookups(" AND e.id=? ORDER BY t.tool_name LIMIT 200", extensionId).stream().limit(12).toList();
+        }
         return chatLookups(" ORDER BY e.id,t.tool_name LIMIT 200").stream().limit(12).toList();
+    }
+
+    public record ChatConnection(String id, String name) { }
+
+    public List<ChatConnection> chatConnections(Long actor) {
+        users.requireActive(actor);
+        if (approvedLookups.isEmpty()) return List.of();
+        return jdbc.query(CHAT_LOOKUPS + " ORDER BY e.name,e.id,t.tool_name LIMIT 200", (rs, row) -> {
+            String endpoint = rs.getString("source_url");
+            return endpoint != null && endpoint.length() <= 1650 && allowed(endpoint, rs.getString("tool_name"),
+                    rs.getString("definition_digest"), rs.getString("input_schema"))
+                    ? new ChatConnection(rs.getString("id"), rs.getString("name")) : null;
+        }).stream().filter(Objects::nonNull).distinct().toList();
     }
 
     private boolean currentChatLookup(AiToolContext context, ChatLookup lookup) {

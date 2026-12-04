@@ -22,6 +22,8 @@ public class OrchestratorRequest {
     @com.fasterxml.jackson.annotation.JsonIgnore
     private com.easyshell.server.ai.tool.scope.AiToolContext toolContext;
     private String userMessage;
+    private String selectedMcpId;
+    private String selectedKnowledgeBaseId;
     private Long userId;
     private String sourceIp;
     private String agentKey;

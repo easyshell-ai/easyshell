@@ -208,6 +208,18 @@ class McpChatApprovalTest {
         verify(remote, never()).callFixedLookup(anyString(), anyString(), anyString(), any());
     }
 
+    @Test void composerListsAndRegistersOnlyEligibleConnections() {
+        var tools = new McpChatTools(extensions, questions, filter);
+        assertThat(extensions.chatConnections(1L))
+                .containsExactly(new ExtensionService.ChatConnection(extensionId, "Public status"));
+        assertThat(tools.callbacks(ACTOR, extensionId)).hasSize(1);
+        assertThat(tools.callbacks(ACTOR, "ext_" + "0".repeat(40))).isEmpty();
+        extensions.grantTool(1L, extensionId, TOOL, DIGEST, false);
+        assertThat(extensions.chatConnections(1L)).isEmpty();
+        assertThat(tools.callbacks(ACTOR, extensionId)).isEmpty();
+        verify(remote, never()).callFixedLookup(anyString(), anyString(), anyString(), any());
+    }
+
     @Test void concurrentResumeAndAmbiguousTransportFailureNeverResend() throws Exception {
         String questionId = callback.requestApproval("{}", RUN, CALL);
         String continuationId = createContinuation(questionId);

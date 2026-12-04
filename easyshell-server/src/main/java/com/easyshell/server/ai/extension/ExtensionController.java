@@ -53,6 +53,11 @@ public class ExtensionController {
         return R.ok(extensions.list(users.requireActive(auth).getId()));
     }
 
+    @GetMapping("/chat-mcp")
+    public R<List<ExtensionService.ChatConnection>> chatConnections(Authentication auth) {
+        return R.ok(extensions.chatConnections(users.requireActive(auth).getId()));
+    }
+
     @PostMapping("/skills/preview")
     public R<ExtensionService.Extension> previewSkill(@RequestBody ExtensionService.SkillInput input, Authentication auth) {
         return R.ok(extensions.previewSkill(users.requireActive(auth).getId(), input));
