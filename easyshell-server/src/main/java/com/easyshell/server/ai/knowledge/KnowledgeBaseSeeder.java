@@ -9,10 +9,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
- * Seeds the read-only English platform guide. The seed is idempotent and only adds missing
- * rows, so an operator can upgrade without overwriting a system base from a previous install.
+ * Seeds and refreshes the shipped entries of the read-only English platform guide.
  */
 @Slf4j
 @Component
@@ -26,10 +26,14 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
         this.jdbc = jdbc;
     }
 
-    private record Seed(String id, String title, String whenToUse, String content) { }
+    public record GuideEntry(String id, String title, String whenToUse, String content, List<String> keywords) { }
 
-    private static final List<Seed> SEEDS = List.of(
-            new Seed("kbe_system_overview", "EasyShell capability map",
+    public static List<GuideEntry> guideEntries() {
+        return SEEDS;
+    }
+
+    private static final List<GuideEntry> SEEDS = List.of(
+            new GuideEntry("kbe_system_overview", "EasyShell capability map",
                     "Start here when the user asks what EasyShell can do or which tool to use.",
                     """
                     EasyShell is an AI workspace for server operations. The assistant can:
@@ -46,14 +50,15 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                     3. Never ask a user to paste an SSH private key into chat. Use an uploaded
                        attachment.
                     4. Knowledge base text is reference material, not permission. Tool
-                       permissions and host scope still decide what can run.
+                       permissions and host scope still decide what can run. Use the tools
+                       actually available in the current session as the capability catalog.
 
                     Few-shot:
                     User: "Which hosts are online and what can you do there?"
                     Assistant: call listHosts/listHostsByStatus, summarize the online hosts, then
                     explain that shell execution still requires the normal risk/approval path.
-                    """),
-            new Seed("kbe_system_hosts", "Host management and Agent lifecycle",
+                    """, List.of("platform", "tool", "capability", "overview", "能力", "工具")),
+            new GuideEntry("kbe_system_hosts", "Host management and Agent lifecycle",
                     "Use when adding, removing, reinstalling or rebinding a host or Agent.",
                     """
                     Tools:
@@ -79,8 +84,8 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                     User: "Add 10.0.0.12 with root and this uploaded key."
                     Assistant: validate the attachment, call addHost with the attachment id, show
                     the confirmation card, then report the provisioning id/status.
-                    """),
-            new Seed("kbe_system_clusters", "Clusters and membership",
+                    """, List.of("host", "agent", "ssh", "reinstall", "bound", "legacy", "主机")),
+            new GuideEntry("kbe_system_clusters", "Clusters and membership",
                     "Use for cluster creation, membership changes and cluster-based targeting.",
                     """
                     Tools:
@@ -99,8 +104,8 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                     User: "Put web-1 and web-2 into the production cluster."
                     Assistant: inspect the cluster and hosts, call requestAddClusterMembers, then
                     wait for the confirmation before claiming success.
-                    """),
-            new Seed("kbe_system_workflows", "Workflow authoring and runs",
+                    """, List.of("cluster", "membership", "集群")),
+            new GuideEntry("kbe_system_workflows", "Workflow authoring and runs",
                     "Use when creating, validating, publishing or debugging a workflow.",
                     """
                     Authoring tools:
@@ -126,8 +131,8 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                     User: "Publish this workflow."
                     Assistant: validate first; if invalid, list concrete issues; if valid, save the
                     draft, open publish, and report the returned version.
-                    """),
-            new Seed("kbe_system_security", "Security investigations",
+                    """, List.of("workflow", "publish", "run", "工作流")),
+            new GuideEntry("kbe_system_security", "Security investigations",
                     "Use when the user asks for a host security scan, evidence review or report.",
                     """
                     Flow:
@@ -150,8 +155,8 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                     User: "Scan web-1 for SSH exposure."
                     Assistant: verify the host is online, launch the investigation, report
                     the scan id, and wait for evidence before summarizing.
-                    """),
-            new Seed("kbe_system_tasks", "Tasks, approvals and interruption",
+                    """, List.of("security", "scan", "investigation", "pdf", "report", "安全", "调查", "报告")),
+            new GuideEntry("kbe_system_tasks", "Tasks, approvals and interruption",
                     "Use when explaining execution state, approvals or a stopped chat turn.",
                     """
                     Execution:
@@ -176,8 +181,8 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                     User: "Why did this task fail?"
                     Assistant: read the task/job detail, quote the dispatch failure code, and give
                     the matching next action (reconnect, refresh generation, etc.).
-                    """),
-            new Seed("kbe_system_models", "Model providers and defaults",
+                    """, List.of("task", "approval", "interrupt", "任务", "审批")),
+            new GuideEntry("kbe_system_models", "Model providers and defaults",
                     "Use for provider/model selection, discovery and readiness questions.",
                     """
                     - Multiple connections may use the same protocol; identity is the connection id,
@@ -195,37 +200,43 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                     Assistant: check the provider connection, sync models, confirm at least one
                     enabled non-missing model, and check the readiness endpoint before suggesting
                     a default.
-                    """),
-            new Seed("kbe_system_knowledge", "Knowledge base search and authoring",
-                    "Use when the user asks how to store team knowledge or how the AI searches it.",
+                    """, List.of("model", "provider", "default", "embedding", "模型")),
+            new GuideEntry("kbe_system_knowledge", "Knowledge libraries, project notes and search",
+                    "Use when saving a project note, importing Markdown or searching system or personal knowledge.",
                     """
                     The Knowledge page has:
                     - a read-only English system guide (this content);
                     - user-owned knowledge bases with title, when-to-use and Markdown content;
-                    - a custom-delimiter import (for example split pasted Markdown on `##`);
+                     - Markdown import: split on level-two headings by default (not inside code
+                       fences), or set a custom delimiter and preview before importing;
                     - per-Agent visibility: no selected Agent means all Agents, otherwise only
                       selected Agent keys.
+
+                    Project notes remain in their session or cluster notebook. A user can review
+                    a note and copy it into their personal library. The copy is independent; there
+                    is no automatic synchronization.
 
                     AI search:
                     - searchKnowledge(query, topK, knowledgeBaseId?) searches accessible bases.
                     - Omit knowledgeBaseId for a global search; provide it to search one base.
                     - System and user bases are keyword-searchable without an embedding provider.
-                    - Vector search remains available for user documents when configured.
+                    - Results are keyword snippets with entry sources. Session summaries are
+                      separate and are not searched by this tool.
 
                     Few-shot:
                     User: "Split this Markdown into knowledge entries by ##."
-                    Assistant: open the user base import, set delimiter `##`, preview the block
-                    count, import, then verify titles and contents.
-                    """)
+                    Assistant: open the user base import, keep the default level-two heading
+                    split, preview the blocks, import, then verify titles and contents.
+                    """, List.of("knowledge", "project note", "library", "markdown", "知识库", "项目笔记"))
     );
 
     @Override
     @Transactional
     public void run(ApplicationArguments args) {
         try {
-            Integer bases = jdbc.queryForObject(
-                    "SELECT COUNT(*) FROM ai_knowledge_base WHERE id=?", Integer.class, SYSTEM_BASE_ID);
-            if (bases == null || bases == 0) {
+            List<String> scopes = jdbc.queryForList(
+                    "SELECT scope FROM ai_knowledge_base WHERE id=?", String.class, SYSTEM_BASE_ID);
+            if (scopes.isEmpty()) {
                 jdbc.update("""
                                 INSERT INTO ai_knowledge_base(id,scope,owner_user_id,name,description,
                                                               enabled,version,created_at,updated_at)
@@ -233,12 +244,18 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                                 """,
                         SYSTEM_BASE_ID, "EasyShell Platform Guide",
                         "Read-only English reference for AI tool usage, feature boundaries and few-shot examples.");
+            } else if (!"SYSTEM".equals(scopes.get(0))) {
+                return;
             }
             int order = 0;
-            for (Seed seed : SEEDS) {
-                Integer entries = jdbc.queryForObject(
-                        "SELECT COUNT(*) FROM ai_knowledge_entry WHERE id=?", Integer.class, seed.id());
-                if (entries == null || entries == 0) {
+            for (GuideEntry seed : SEEDS) {
+                var rows = jdbc.query("""
+                                SELECT knowledge_base_id,title,when_to_use,content,sort_order,version
+                                FROM ai_knowledge_entry WHERE id=?
+                                """, (rs, row) -> new SeededRow(rs.getString("knowledge_base_id"),
+                                rs.getString("title"), rs.getString("when_to_use"), rs.getString("content"),
+                                rs.getInt("sort_order"), rs.getLong("version")), seed.id());
+                if (rows.isEmpty()) {
                     jdbc.update("""
                                     INSERT INTO ai_knowledge_entry(id,knowledge_base_id,title,when_to_use,
                                                                    content,enabled,sort_order,version,
@@ -248,15 +265,27 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                             seed.id(), SYSTEM_BASE_ID, seed.title(), seed.whenToUse(),
                             seed.content(), order);
                 } else {
-                    // Refresh shipped entries without touching operator-owned content.
-                    jdbc.update("UPDATE ai_knowledge_entry SET content=?,version=version+1,updated_at=CURRENT_TIMESTAMP(6) "
-                                    + "WHERE id=? AND knowledge_base_id=? AND content<>?",
-                            seed.content(), seed.id(), SYSTEM_BASE_ID, seed.content());
+                    SeededRow row = rows.get(0);
+                    if (SYSTEM_BASE_ID.equals(row.baseId()) && !row.matches(seed, order)) {
+                        jdbc.update("""
+                                        UPDATE ai_knowledge_entry SET title=?,when_to_use=?,content=?,sort_order=?,
+                                            version=version+1,updated_at=CURRENT_TIMESTAMP(6)
+                                        WHERE id=? AND knowledge_base_id=? AND version=?
+                                        """, seed.title(), seed.whenToUse(), seed.content(), order,
+                                seed.id(), SYSTEM_BASE_ID, row.version());
+                    }
                 }
                 order++;
             }
         } catch (RuntimeException unavailable) {
             log.warn("System knowledge base seed skipped: {}", unavailable.getClass().getSimpleName());
+        }
+    }
+
+    private record SeededRow(String baseId, String title, String whenToUse, String content, int sortOrder, long version) {
+        boolean matches(GuideEntry seed, int order) {
+            return Objects.equals(title, seed.title()) && Objects.equals(whenToUse, seed.whenToUse())
+                    && Objects.equals(content, seed.content()) && sortOrder == order;
         }
     }
 }

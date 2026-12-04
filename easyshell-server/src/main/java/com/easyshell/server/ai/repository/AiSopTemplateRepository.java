@@ -19,6 +19,8 @@ public interface AiSopTemplateRepository extends JpaRepository<AiSopTemplate, Lo
     /** Global SOPs (userId is null) + user-private SOPs */
     List<AiSopTemplate> findByUserIdIsNullOrUserId(Long userId);
 
+    List<AiSopTemplate> findByUserId(Long userId);
+
     Optional<AiSopTemplate> findFirstByUserIdAndTitleOrderByIdAsc(Long userId, String title);
 
     Page<AiSopTemplate> findByEnabledTrue(Pageable pageable);

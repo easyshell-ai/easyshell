@@ -94,7 +94,7 @@ public class SessionSummarizer {
                 return;
             }
 
-            if (summaryRepository.existsBySessionId(sessionId)) {
+            if (Boolean.TRUE.equals(sourceSession.getSummaryGenerated()) || summaryRepository.existsBySessionId(sessionId)) {
                 log.info("[Memory] Session {} already summarized, skipping", sessionId);
                 return;
             }
@@ -160,12 +160,14 @@ public class SessionSummarizer {
                 metadata.put("tags", summary.getTags());
             }
 
-            legacyWriter.commitBackground(sessionId, current -> {
+            boolean stored = legacyWriter.commitBackground(sessionId, current -> {
+                if (!userId.equals(current.getUserId()) || Boolean.TRUE.equals(current.getSummaryGenerated())) return false;
                 summaryRepository.save(summary);
                 current.setSummaryGenerated(true);
                 sessionRepository.save(current);
-                return null;
+                return true;
             });
+            if (!stored) return;
             // External vector writes are not atomic with the committed database summary.
             sessionAccess.requireBackgroundRunnable(sessionId);
             Document doc = new Document(embeddingId, embeddingText, metadata);
@@ -182,11 +184,9 @@ public class SessionSummarizer {
 
             log.info("Generated summary for session {} (embedding: {})", sessionId, embeddingId);
 
-            try {
-                sopExtractor.tryExtractFromSession(sessionId);
-            } catch (Exception sopEx) {
-                AiBackgroundTasks.logFailure("sop-submit", sessionId, sopEx);
-            }
+            // A successful summary is retained as Experience. Legacy SOP extraction is
+            // deliberately no longer automatic: generated procedures require review before
+            // they can become a Skill or reusable knowledge.
 
         } catch (Exception e) {
             AiBackgroundTasks.logFailure("summary", sessionId, e);

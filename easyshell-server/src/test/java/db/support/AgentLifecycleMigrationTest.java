@@ -46,7 +46,7 @@ class AgentLifecycleMigrationTest {
                     + "WHERE table_schema=SCHEMA() AND table_name='agent_config_override'"));
             assertEquals(1, count(statement, "SELECT COUNT(*) FROM information_schema.columns "
                     + "WHERE table_schema=SCHEMA() AND table_name='host_credential' AND column_name='bootstrap_session_id'"));
-            assertEquals(17, count(statement, "SELECT COUNT(*) FROM information_schema.columns "
+            assertEquals(20, count(statement, "SELECT COUNT(*) FROM information_schema.columns "
                     + "WHERE table_schema=SCHEMA() AND table_name='agent_bootstrap_session'"));
             assertEquals(4, count(statement, "SELECT COUNT(*) FROM information_schema.columns "
                     + "WHERE table_schema=SCHEMA() AND table_name='agent_config_override'"));

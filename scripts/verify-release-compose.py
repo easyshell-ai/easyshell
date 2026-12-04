@@ -201,6 +201,8 @@ def exercise(project, candidate, release=None):
         check_history(after, migration_version())
         if after[:len(before)] != before or sql(active, user_query) != user:
             raise ValueError("2.0.3 history or setup account did not survive the upgrade")
+        if len(after) != len(before) + 1:
+            raise ValueError("2.0.3 must upgrade with exactly one release migration")
         setup_status(active, True)
         print("PASS official Compose 2.0.3 upgrade", flush=True)
     except Exception:

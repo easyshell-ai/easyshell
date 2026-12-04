@@ -32,61 +32,9 @@ public class SopRetriever {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     public Optional<AiSopTemplate> findMatchingSop(String userMessage, Long userId) {
-        try {
-            if (!configService.getBoolean("ai.sop.enabled", true)) return Optional.empty();
-            if (userMessage == null || userMessage.isBlank()) return Optional.empty();
-            if (vectorStore == null) {
-                log.debug("VectorStore not available, skipping SOP retrieval");
-                return Optional.empty();
-            }
-            // Avoid a provider embedding request when no SOP can possibly match.
-            if (sopTemplateRepository.count() == 0) return Optional.empty();
-
-            double threshold = configService.getDouble("ai.sop.confidence-threshold", 0.7);
-            int minSuccess = configService.getInt("ai.sop.min-success-count", 3);
-
-            SearchRequest searchRequest = SearchRequest.builder()
-                    .query(userMessage)
-                    .topK(5)
-                    .similarityThreshold(0.75)
-                    .build();
-
-            List<Document> docs = vectorStore.similaritySearch(searchRequest);
-            if (docs == null || docs.isEmpty()) return Optional.empty();
-
-            for (Document doc : docs) {
-                Map<String, Object> metadata = doc.getMetadata();
-                if (metadata == null) continue;
-
-                Object sopIdObj = metadata.get("sopId");
-                if (sopIdObj == null) continue;
-
-                Long sopId;
-                try {
-                    sopId = Long.parseLong(sopIdObj.toString());
-                } catch (NumberFormatException e) {
-                    continue;
-                }
-
-                Optional<AiSopTemplate> sopOpt = sopTemplateRepository.findById(sopId);
-                if (sopOpt.isEmpty()) continue;
-
-                AiSopTemplate sop = sopOpt.get();
-                if (!sop.getEnabled()) continue;
-                if (sop.getConfidence() < threshold) continue;
-                if (sop.getSuccessCount() < minSuccess) continue;
-
-
-                log.info("Found matching SOP '{}' (id={}, confidence={}) for user message",
-                        sop.getTitle(), sop.getId(), sop.getConfidence());
-                return Optional.of(sop);
-            }
-
-            return Optional.empty();
-        } catch (Exception e) {
-            com.easyshell.server.ai.memory.AiBackgroundTasks.logFailure("sop-embedding-search", null, e);
-            return Optional.empty();
-        }
+        // Legacy SOP vectors are no longer a runtime source. A reviewed Skill or Knowledge
+        // entry is selected through its own authorization and retrieval path.
+        return Optional.empty();
     }
 
     public ExecutionPlan sopToPlan(AiSopTemplate sop) {

@@ -42,7 +42,7 @@ function uniqueApprovals(items: SessionApproval[]): SessionApproval[] {
  * A draft has no session snapshot, so the sidebar keeps reading the all-session work list.
  * Approval history rides the same poll so timeline cards never issue an N+1 request.
  */
-export function useChatSnapshot(sessionId: string | null, running: boolean) {
+export function useChatSnapshot(sessionId: string | null, running: boolean, streamingRunId?: string | null) {
   const [investigation, setInvestigation] = useState<{
     sessionId: string;
     epoch: number;
@@ -63,6 +63,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
   const requestSeqRef = useRef(0);
   const appliedSeqRef = useRef(0);
   const sessionRef = useRef(sessionId);
+  const observedRun = useRef<{ sessionId: string; epoch: number; runId: string; signalled: boolean } | null>(null);
   useLayoutEffect(() => {
     sessionRef.current = sessionId;
   }, [sessionId]);
@@ -210,6 +211,22 @@ export function useChatSnapshot(sessionId: string | null, running: boolean) {
   useEffect(() => {
     if (running) setRunEnded(false);
   }, [running]);
+
+  useEffect(() => {
+    const current = observedRun.current;
+    if (sessionId && streamingRunId && (current?.sessionId !== sessionId
+        || current.epoch !== renderEpoch || current.runId !== streamingRunId)) {
+      observedRun.current = { sessionId, epoch: renderEpoch, runId: streamingRunId, signalled: false };
+    }
+    const original = observedRun.current;
+    if (running || !original || original.signalled || original.sessionId !== sessionId || original.epoch !== renderEpoch) return;
+    if (!history.some(item => item.sessionId === sessionId && item.runId === original.runId
+        && item.requestType === 'MCP_APPROVAL' && item.state === 'ANSWERED' && item.automaticallyApproved)) return;
+    original.signalled = true;
+    window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
+      detail: { sessionId, afterRunId: original.runId },
+    }));
+  }, [history, renderEpoch, running, sessionId, streamingRunId]);
 
   useEffect(() => {
     let disposed = false;

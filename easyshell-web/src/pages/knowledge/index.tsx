@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -16,6 +16,7 @@ import {
   Space,
   Spin,
   Switch,
+  Tabs,
   Tag,
   Typography,
   message,
@@ -41,6 +42,7 @@ import {
   getKnowledgeBases,
   getKnowledgeEntries,
   importKnowledgeEntries,
+  previewKnowledgeImport,
   updateKnowledgeBase,
   updateKnowledgeEntry,
   type KnowledgeBase,
@@ -49,6 +51,14 @@ import {
   type KnowledgeEntryInput,
 } from '../../api/customKnowledge';
 import './knowledge.css';
+import KnowledgeWorkspace from './KnowledgeWorkspace';
+
+const sections = ['library', 'experience', 'skills', 'mcp'] as const;
+type Section = typeof sections[number];
+
+function initialSection(): Section {
+  return sections.find(section => section === new URLSearchParams(window.location.search).get('section')) ?? 'library';
+}
 
 const { TextArea } = Input;
 
@@ -64,19 +74,6 @@ interface EntryFormValues {
   whenToUse?: string;
   content: string;
   enabled: boolean;
-}
-
-function splitBlocks(content: string, delimiter: string): { title: string; body: string }[] {
-  const marker = delimiter.trim();
-  if (!marker || !content.trim()) return [];
-  return content.split(marker)
-    .map(block => block.trim())
-    .filter(Boolean)
-    .map((block, index) => {
-      const [first, ...rest] = block.split(/\r?\n/);
-      const title = first.replace(/^#+\s*/, '').trim() || `Block ${index + 1}`;
-      return { title, body: rest.join('\n').trim() || block };
-    });
 }
 
 function excerpt(content: string): string {
@@ -100,6 +97,9 @@ export default function KnowledgePage() {
   const [error, setError] = useState<string | null>(null);
   const [baseSearch, setBaseSearch] = useState('');
   const [entrySearch, setEntrySearch] = useState('');
+  const [entryQuery, setEntryQuery] = useState('');
+  const entryRequest = useRef(0);
+  const [preview, setPreview] = useState<{ key: string; titles: string[]; error?: string }>();
   const [agents, setAgents] = useState<WorkspaceAgentSettings | null>(null);
   const [baseModal, setBaseModal] = useState<{ open: boolean; base: KnowledgeBase | null }>({ open: false, base: null });
   const [entryModal, setEntryModal] = useState<{ open: boolean; entry: KnowledgeEntry | null; readonly: boolean }>({
@@ -107,12 +107,15 @@ export default function KnowledgePage() {
   });
   const [importOpen, setImportOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [section, setSection] = useState(initialSection);
   const [baseForm] = Form.useForm<BaseFormValues>();
   const [entryForm] = Form.useForm<EntryFormValues>();
   const [importForm] = Form.useForm<{ content: string; delimiter: string; whenToUse?: string }>();
   const entryContent = Form.useWatch('content', entryForm);
   const importContent = Form.useWatch('content', importForm);
   const importDelimiter = Form.useWatch('delimiter', importForm) ?? '##';
+  const importUsage = Form.useWatch('whenToUse', importForm);
+  const previewKey = JSON.stringify([selectedId, importContent, importDelimiter, importUsage]);
 
   const selectedBase = bases.find(base => base.id === selectedId) ?? null;
   const readonly = selectedBase?.readonly === true;
@@ -141,6 +144,7 @@ export default function KnowledgePage() {
   }, [t]);
 
   const loadEntries = useCallback(async (baseId: string | null, page = 0) => {
+    const request = ++entryRequest.current;
     if (!baseId) {
       setEntries([]);
       setEntryTotal(0);
@@ -150,7 +154,8 @@ export default function KnowledgePage() {
     setLoadingEntries(true);
     setEntryPage(page);
     try {
-      const response = await getKnowledgeEntries(baseId, page, entryPageSize);
+      const response = await getKnowledgeEntries(baseId, page, entryPageSize, entryQuery || undefined);
+      if (request !== entryRequest.current) return;
       if (response.code === 200 && response.data) {
         setEntries(response.data.items ?? []);
         setEntryTotal(response.data.total ?? 0);
@@ -158,19 +163,33 @@ export default function KnowledgePage() {
         message.error(response.message || t('knowledge.loadFailed'));
       }
     } catch {
-      message.error(t('knowledge.loadFailed'));
+      if (request === entryRequest.current) message.error(t('knowledge.loadFailed'));
     } finally {
-      setLoadingEntries(false);
+      if (request === entryRequest.current) setLoadingEntries(false);
     }
-  }, [entryPageSize, t]);
+  }, [entryPageSize, entryQuery, t]);
 
-  useEffect(() => { void loadBases(); }, [loadBases]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setEntryQuery(entrySearch.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [entrySearch]);
+
+  useEffect(() => {
+    void loadBases(new URLSearchParams(window.location.search).get('base') ?? undefined);
+  }, [loadBases]);
   useEffect(() => { void loadEntries(selectedId, 0); }, [selectedId, loadEntries]);
   useEffect(() => {
     getAgentDefaults().then(response => {
       if (response.code === 200 && response.data) setAgents(response.data);
     }).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (section === 'library') url.searchParams.delete('section');
+    else url.searchParams.set('section', section);
+    window.history.replaceState(window.history.state, '', url.toString());
+  }, [section]);
 
   const filteredBases = useMemo(() => {
     const query = baseSearch.trim().toLowerCase();
@@ -179,19 +198,23 @@ export default function KnowledgePage() {
       base.name.toLowerCase().includes(query) || (base.description ?? '').toLowerCase().includes(query));
   }, [baseSearch, bases]);
 
-  const filteredEntries = useMemo(() => {
-    const query = entrySearch.trim().toLowerCase();
-    if (!query) return entries;
-    return entries.filter(entry =>
-      entry.title.toLowerCase().includes(query)
-      || (entry.whenToUse ?? '').toLowerCase().includes(query)
-      || entry.content.toLowerCase().includes(query));
-  }, [entries, entrySearch]);
-
-  const importPreview = useMemo(
-    () => splitBlocks(importContent ?? '', importDelimiter ?? '##'),
-    [importContent, importDelimiter],
-  );
+  useEffect(() => {
+    if (!importOpen || !selectedId || !importContent?.trim()) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await previewKnowledgeImport(selectedId, {
+          content: importContent, delimiter: importDelimiter.trim() || '##', whenToUse: importUsage?.trim() || null,
+        });
+        if (response.code !== 200) throw new Error(t('knowledge.loadFailed'));
+        if (!cancelled) setPreview({ key: previewKey, titles: response.data.map(block => block.title) });
+      } catch {
+        if (!cancelled) setPreview({ key: previewKey, titles: [], error: t('knowledge.loadFailed') });
+      }
+    }, 250);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [importOpen, selectedId, importContent, importDelimiter, importUsage, previewKey, t]);
+  const currentPreview = preview?.key === previewKey ? preview : undefined;
 
   const openCreateBase = () => {
     baseForm.setFieldsValue({ name: '', description: '', enabled: true, agentKeys: [] });
@@ -219,7 +242,7 @@ export default function KnowledgePage() {
     setSaving(true);
     try {
       const response = baseModal.base
-        ? await updateKnowledgeBase(baseModal.base.id, payload)
+        ? await updateKnowledgeBase(baseModal.base.id, { ...payload, expectedVersion: baseModal.base.version })
         : await createKnowledgeBase(payload);
       if (response.code !== 200 || !response.data) {
         message.error(response.message || t('knowledge.saveFailed'));
@@ -277,7 +300,7 @@ export default function KnowledgePage() {
     setSaving(true);
     try {
       const response = entryModal.entry
-        ? await updateKnowledgeEntry(selectedBase.id, entryModal.entry.id, payload)
+        ? await updateKnowledgeEntry(selectedBase.id, entryModal.entry.id, { ...payload, expectedVersion: entryModal.entry.version })
         : await createKnowledgeEntry(selectedBase.id, payload);
       if (response.code !== 200 || !response.data) {
         message.error(response.message || t('knowledge.saveFailed'));
@@ -311,7 +334,7 @@ export default function KnowledgePage() {
   };
 
   const saveImport = async (values: { content: string; delimiter: string; whenToUse?: string }) => {
-    if (!selectedBase) return;
+    if (!selectedBase || !currentPreview?.titles.length) return;
     setSaving(true);
     try {
       const response = await importKnowledgeEntries(selectedBase.id, {
@@ -341,15 +364,26 @@ export default function KnowledgePage() {
     <PageShell
       title={t('knowledge.title')}
       icon={<BookOutlined />}
-      extra={<Space wrap>
+      extra={section === 'library' ? <Space wrap>
         <Button icon={<ReloadOutlined />} loading={loadingBases} onClick={() => void loadBases(selectedId ?? undefined)}>
           {t('common.refresh')}
         </Button>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreateBase}>
           {t('knowledge.newBase')}
         </Button>
-      </Space>}
+      </Space> : undefined}
     >
+      <Tabs
+        activeKey={section}
+        onChange={key => setSection(key as Section)}
+        items={[
+          { key: 'library', label: t('knowledge.sectionLibrary') },
+          { key: 'experience', label: t('knowledge.sectionExperience') },
+          { key: 'skills', label: t('knowledge.sectionSkills') },
+          { key: 'mcp', label: 'MCP' },
+        ]}
+      />
+      {section === 'library' && <>
       {error && <Alert type="error" showIcon title={error} action={<Button size="small" onClick={() => void loadBases()}>{t('common.retry')}</Button>} />}
       <Row gutter={[16, 16]} className="knowledge-layout">
         <Col xs={24} lg={7}>
@@ -375,6 +409,7 @@ export default function KnowledgePage() {
                       <Space size={6} wrap>
                         <Typography.Text strong ellipsis>{base.name}</Typography.Text>
                         {base.scope === 'SYSTEM' && <Tag color="blue">{t('knowledge.systemBase')}</Tag>}
+                        {base.scope === 'SHARED' && <Tag>{t('knowledge.sharedBase')}</Tag>}
                         {!base.enabled && <Tag>{t('common.disabled')}</Tag>}
                       </Space>
                       {base.description && <Typography.Text type="secondary" ellipsis>{base.description}</Typography.Text>}
@@ -429,7 +464,7 @@ export default function KnowledgePage() {
                 />
                 {loadingEntries ? <div className="knowledge-loading"><Spin /></div> : (
                   <List
-                    dataSource={filteredEntries}
+                    dataSource={entries}
                     locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('knowledge.emptyEntries')} /> }}
                     renderItem={entry => (
                       <List.Item
@@ -490,6 +525,7 @@ export default function KnowledgePage() {
         destroyOnHidden
       >
         <Form form={baseForm} layout="vertical" onFinish={values => void saveBase(values)}>
+          {!baseModal.base && <Typography.Paragraph type="secondary">{t('knowledge.sharedBaseHint')}</Typography.Paragraph>}
           <Form.Item name="name" label={t('knowledge.name')} rules={[{ required: true, whitespace: true }, { max: 128 }]}>
             <Input maxLength={128} />
           </Form.Item>
@@ -504,6 +540,13 @@ export default function KnowledgePage() {
           </Form.Item>
         </Form>
       </Modal>
+      </>}
+
+      <KnowledgeWorkspace section={section} bases={bases} basesLoading={loadingBases} basesError={error}
+        onReloadBases={() => void loadBases()} onSavedEntry={async baseId => {
+          if (selectedId === baseId) await loadEntries(baseId, entryPage);
+          await loadBases(baseId);
+        }} onOpenLibrary={() => setSection('library')} onOpenSkills={() => setSection('skills')} />
 
       <Modal
         open={entryModal.open}
@@ -552,8 +595,9 @@ export default function KnowledgePage() {
         open={importOpen}
         className="knowledge-page-modal"
         title={t('knowledge.importTitle')}
-        onCancel={() => setImportOpen(false)}
+        onCancel={() => { setImportOpen(false); setPreview(undefined); }}
         onOk={() => importForm.submit()}
+        okButtonProps={{ disabled: !currentPreview?.titles.length }}
         confirmLoading={saving}
         width="min(900px, calc(100vw - 24px))"
         destroyOnHidden
@@ -575,10 +619,11 @@ export default function KnowledgePage() {
             <TextArea rows={14} />
           </Form.Item>
           <div className="knowledge-import-preview">
-            <Typography.Text strong>{t('knowledge.importPreview', { count: importPreview.length })}</Typography.Text>
-            {importPreview.length ? (
+            <Typography.Text strong>{t('knowledge.importPreview', { count: currentPreview?.titles.length ?? 0 })}</Typography.Text>
+            {currentPreview?.error && <Alert type="error" title={currentPreview.error} />}
+            {currentPreview?.titles.length ? (
               <ol>
-                {importPreview.slice(0, 8).map((block, index) => <li key={`${block.title}-${index}`}>{block.title}</li>)}
+                {currentPreview.titles.slice(0, 8).map((title, index) => <li key={`${title}-${index}`}>{title}</li>)}
               </ol>
             ) : <Typography.Text type="secondary">{t('knowledge.noBlocks')}</Typography.Text>}
           </div>

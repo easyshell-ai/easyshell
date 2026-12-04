@@ -30,6 +30,15 @@ public class KnowledgeBaseController {
         return R.ok(knowledge.listBases(users.requireActive(auth).getId()));
     }
 
+    @GetMapping("/search")
+    public R<List<KnowledgeBaseService.SearchHit>> search(@RequestParam("query") String query,
+                                                          @RequestParam(required = false) String knowledgeBaseId,
+                                                          @RequestParam(defaultValue = "5") int topK,
+                                                          Authentication auth) {
+        // External callers have no trusted Agent context and cannot select an Agent role.
+        return R.ok(knowledge.search(users.requireActive(auth).getId(), null, query, knowledgeBaseId, topK));
+    }
+
     @PostMapping("/bases")
     public R<KnowledgeBaseService.BaseView> createBase(@RequestBody KnowledgeBaseService.BaseRequest request,
                                                        Authentication auth) {
@@ -38,7 +47,7 @@ public class KnowledgeBaseController {
 
     @PatchMapping("/bases/{baseId}")
     public R<KnowledgeBaseService.BaseView> updateBase(@PathVariable String baseId,
-                                                       @RequestBody KnowledgeBaseService.BaseRequest request,
+                                                       @RequestBody KnowledgeBaseService.BasePatch request,
                                                        Authentication auth) {
         return R.ok(knowledge.updateBase(users.requireActive(auth).getId(), baseId, request));
     }
@@ -51,10 +60,11 @@ public class KnowledgeBaseController {
 
     @GetMapping("/bases/{baseId}/entries")
     public R<KnowledgeBaseService.EntryPage> entries(@PathVariable String baseId,
-                                                     @RequestParam(defaultValue = "0") int page,
-                                                     @RequestParam(defaultValue = "50") int size,
-                                                     Authentication auth) {
-        return R.ok(knowledge.listEntriesPage(users.requireActive(auth).getId(), baseId, page, size));
+                                                      @RequestParam(defaultValue = "0") int page,
+                                                      @RequestParam(defaultValue = "50") int size,
+                                                      @RequestParam(required = false) String query,
+                                                      Authentication auth) {
+        return R.ok(knowledge.listEntriesPage(users.requireActive(auth).getId(), baseId, page, size, query));
     }
 
     @PostMapping("/bases/{baseId}/entries")
@@ -67,7 +77,7 @@ public class KnowledgeBaseController {
     @PatchMapping("/bases/{baseId}/entries/{entryId}")
     public R<KnowledgeBaseService.EntryView> updateEntry(@PathVariable String baseId,
                                                          @PathVariable String entryId,
-                                                         @RequestBody KnowledgeBaseService.EntryRequest request,
+                                                         @RequestBody KnowledgeBaseService.EntryPatch request,
                                                          Authentication auth) {
         return R.ok(knowledge.updateEntry(users.requireActive(auth).getId(), baseId, entryId, request));
     }
@@ -85,5 +95,13 @@ public class KnowledgeBaseController {
             @RequestBody KnowledgeBaseService.ImportRequest request,
             Authentication auth) {
         return R.ok(knowledge.importEntries(users.requireActive(auth).getId(), baseId, request));
+    }
+
+    @PostMapping("/bases/{baseId}/import/preview")
+    public R<List<KnowledgeBaseService.ImportBlock>> previewImport(
+            @PathVariable String baseId,
+            @RequestBody KnowledgeBaseService.ImportRequest request,
+            Authentication auth) {
+        return R.ok(knowledge.previewImport(users.requireActive(auth).getId(), baseId, request));
     }
 }

@@ -21,31 +21,6 @@ public class ProjectKnowledgeController {
         this.users = users;
     }
 
-    @GetMapping
-    public R<List<ProjectKnowledgeService.KnowledgeView>> list(
-            @RequestParam(value = "workspaceClusterId", defaultValue = "0") long workspaceClusterId) {
-        return R.ok(knowledge.list(workspaceClusterId));
-    }
-
-    @PostMapping
-    public R<ProjectKnowledgeService.KnowledgeView> create(
-            @RequestBody ProjectKnowledgeService.CreateRequest request, Authentication auth) {
-        return R.ok(knowledge.create(request, users.requireActive(auth).getId()));
-    }
-
-    @PatchMapping("/{id}")
-    public R<ProjectKnowledgeService.KnowledgeView> update(@PathVariable String id,
-            @RequestBody ProjectKnowledgeService.UpdateRequest request, Authentication auth) {
-        return R.ok(knowledge.update(id, request, users.requireActive(auth).getId()));
-    }
-
-    @DeleteMapping("/{id}")
-    public R<Void> delete(@PathVariable String id,
-            @RequestParam(value = "expectedVersion", defaultValue = "0") long expectedVersion) {
-        knowledge.delete(id, expectedVersion);
-        return R.ok();
-    }
-
     @GetMapping("/session/{sessionId}")
     public R<List<ProjectKnowledgeService.KnowledgeView>> pins(@PathVariable String sessionId,
             Authentication auth) {

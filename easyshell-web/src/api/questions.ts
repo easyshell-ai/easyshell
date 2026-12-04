@@ -6,6 +6,8 @@ export interface ChatQuestion {
   sessionId: string;
   runId?: string | null;
   question: string;
+  requestType?: string;
+  automaticallyApproved?: boolean;
   options: string[];
   multiple: boolean;
   allowText: boolean;

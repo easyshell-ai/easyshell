@@ -1256,7 +1256,7 @@ public class AiChatService {
             for (AiChatSession s : page) {
                 if (!com.easyshell.server.ai.security.AiSessionAccess.isLegacyWritable(s)) continue;
                 if (s.getResourceAgentId() != null) continue;
-                if (s.getUserId() == null || s.getUserId() <= 0) continue;
+                if (!userId.equals(s.getUserId())) continue;
                 if (Boolean.TRUE.equals(s.getSummaryGenerated())) continue;
                 if (s.getMessageCount() != null && s.getMessageCount() >= 3) {
                     log.info("[Memory] Manual trigger: summarizing session {} (user={}, msgCount={})",
@@ -1273,6 +1273,9 @@ public class AiChatService {
 
     public void triggerSessionSummarization(String sessionId, Long userId) {
         var session=requireSessionRunnable(sessionId,userId);
-        sessionSummarizer.summarizeSession(sessionId, session.getUserId());
+        if (!userId.equals(session.getUserId())) throw new BusinessException(404, "Session not found");
+        if (!Boolean.TRUE.equals(session.getSummaryGenerated())) {
+            sessionSummarizer.summarizeSession(sessionId, userId);
+        }
     }
 }

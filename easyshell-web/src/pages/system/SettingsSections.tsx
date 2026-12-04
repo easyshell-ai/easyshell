@@ -38,21 +38,22 @@ export default function SettingsSections({ configs, catalog, drafts, writable, s
   const text = (key: string, options?: Record<string, unknown>) => t(`config.sections.${key}`, options);
   const labels: Record<string, string> = { 'server.external-url': 'externalUrl', 'agent.heartbeat.interval': 'heartbeatLabel', 'ai.enabled': 'aiEnabled', 'ai.default.provider': 'defaultProvider' };
 
+  const active = configs.filter(config => {
+    const definition = catalog.find(item => item.key === config.configKey);
+    return definition && definition.supportStatus === 'SUPPORTED' && definition.visibility !== 'diagnostic';
+  });
+  const visibleHighlightKey = active.some(config => config.configKey === highlightKey) ? highlightKey : undefined;
+
   useEffect(() => {
-    if (!highlightKey) return;
-    const selector = `[data-setting-key="${highlightKey.replace(/["\\]/g, '')}"]`;
+    if (!visibleHighlightKey) return;
+    const selector = `[data-setting-key="${visibleHighlightKey.replace(/["\\]/g, '')}"]`;
     const node = document.querySelector<HTMLElement>(selector);
     if (!node) return;
     node.scrollIntoView({ block: 'center', behavior: 'smooth' });
     node.classList.add('settings-row-focus');
     const timer = window.setTimeout(() => node.classList.remove('settings-row-focus'), 2400);
     return () => { window.clearTimeout(timer); node.classList.remove('settings-row-focus'); };
-  }, [highlightKey]);
-
-  const active = configs.filter(config => {
-    const definition = catalog.find(item => item.key === config.configKey);
-    return definition && definition.supportStatus === 'SUPPORTED' && definition.visibility !== 'diagnostic';
-  });
+  }, [visibleHighlightKey]);
 
   const renderRow = (config: SystemConfigVO) => {
     const key = config.configKey;

@@ -27,8 +27,6 @@ export const navigationSections: NavigationSection[] = [
     destination('/knowledge', 'nav.knowledge'),
     { ...destination('/ai-capabilities', 'header.ai_capabilities'), hidden: true },
     { ...destination('/system/agents', 'nav.system_agents'), hidden: true },
-    { ...destination('/system/memory', 'nav.system_memory'), hidden: true },
-    { ...destination('/system/sop', 'nav.system_sop'), hidden: true },
   ] },
   { key: 'common_tools', label: 'nav.group.common_tools', showGroupCrumb: true, destinations: [
     destination('/terminal', 'nav.terminal'), destination('/files', 'nav.files'), destination('/monitor', 'nav.monitor'),
@@ -66,6 +64,8 @@ function matches(pattern: string, pathname: string): boolean {
 const NAVIGATION_ALIASES: Record<string, string> = {
   '/ai/scheduled': '/ai/inspection',
   '/ai/reports': '/ai/inspection',
+  '/system/memory': '/knowledge',
+  '/system/sop': '/knowledge',
 };
 
 export function resolveNavigation(url: string) {

@@ -1,8 +1,6 @@
 package com.easyshell.server.ai.controller;
 
-import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.model.entity.AiSessionSummary;
-import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.repository.AiSessionSummaryRepository;
 import com.easyshell.server.ai.service.AiChatService;
 import com.easyshell.server.common.exception.BusinessException;
@@ -28,7 +26,6 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class MemoryControllerTest {
     @Mock private AiSessionSummaryRepository summaries;
-    @Mock private AiChatSessionRepository sessions;
     @Mock private AiChatService chatService;
     @Mock private com.easyshell.server.security.LiteUserAccess users;
     private MemoryController controller;
@@ -58,59 +55,45 @@ class MemoryControllerTest {
     }
 
     @BeforeEach void setUp() {
-        controller = new MemoryController(summaries, sessions, chatService);
+        controller = new MemoryController(summaries, chatService);
         org.springframework.test.util.ReflectionTestUtils.setField(controller,"users",users);
     }
 
-    @Test void listUsesDatabasePagingForBothUsersAndAdmins() {
+    @Test void listUsesDatabasePagingForCurrentUser() {
         AiSessionSummary first = summary(1L, 1L, "a");
         AiSessionSummary second = summary(2L, 1L, "b");
-        when(summaries.findAll(any(Pageable.class))).thenAnswer(invocation -> {
-            Pageable pageable = invocation.getArgument(0);
+        when(summaries.findByUserId(eq(1L), any(Pageable.class))).thenAnswer(invocation -> {
+            Pageable pageable = invocation.getArgument(1);
             return new PageImpl<>(List.of(first, second), pageable, 2);
         });
         assertThat(controller.list(1, 10, owner).getData().getContent()).containsExactly(first, second);
-        assertThat(controller.list(0, 500, admin).getData().getSize()).isEqualTo(100);
-        verify(summaries, times(2)).findAll(argThat((Pageable p) -> p.getSort().getOrderFor("createdAt").getDirection() == Sort.Direction.DESC));
-        verify(summaries, never()).findAll(any(Sort.class));
+        verify(summaries).findByUserId(eq(1L), argThat((Pageable p) -> p.getSort().getOrderFor("createdAt").getDirection() == Sort.Direction.DESC));
+        verify(summaries, never()).findAll(any(Pageable.class));
     }
 
     @Test void detailAndDeleteRequireOwnerEvenForAdminAndMissingOwner() {
-        when(summaries.findById(1L)).thenReturn(Optional.of(summary(1L, 1L, "a")));
-        when(summaries.findById(2L)).thenReturn(Optional.of(summary(2L, null, "b")));
+        when(summaries.findByIdAndUserId(1L, 1L)).thenReturn(Optional.of(summary(1L, 1L, "a")));
+        when(summaries.findByIdAndUserId(2L, 2L)).thenReturn(Optional.empty());
         assertThat(controller.getById(1L, owner).getCode()).isEqualTo(200);
         Authentication other = auth(2L, "ROLE_USER");
-        assertThat(controller.getById(1L,other).getCode()).isEqualTo(200);
-        assertThat(controller.delete(1L,other).getCode()).isEqualTo(200);
-        assertThat(controller.getById(2L,admin).getCode()).isEqualTo(200);
-        verify(summaries).deleteById(1L);
+        when(summaries.findByIdAndUserId(1L, 2L)).thenReturn(Optional.empty());
+        assertThat(controller.getById(1L,other).getCode()).isNotEqualTo(200);
+        assertThat(controller.delete(1L,other).getCode()).isNotEqualTo(200);
+        assertThat(controller.getById(2L,admin).getCode()).isNotEqualTo(200);
+        verify(summaries, never()).deleteById(anyLong());
     }
 
-    @Test void deleteDoesNotResetAnotherUsersSession() {
-        when(summaries.findById(1L)).thenReturn(Optional.of(summary(1L, 1L, "a")));
-        AiChatSession other = new AiChatSession();
-        other.setUserId(2L);
-        other.setSummaryGenerated(true);
-        when(sessions.findById("a")).thenReturn(Optional.of(other));
+    @Test void deletingMemoryDoesNotResetTheSessionForAutomaticRegeneration() {
+        when(summaries.findByIdAndUserId(1L, 1L)).thenReturn(Optional.of(summary(1L, 1L, "a")));
         assertThat(controller.delete(1L, owner).getCode()).isEqualTo(200);
         verify(summaries).deleteById(1L);
-        verify(sessions).save(other);
-        assertThat(other.getSummaryGenerated()).isFalse();
     }
 
-    @Test void clearOnlyDeletesAndResetsOwnData() {
+    @Test void clearOnlyDeletesTheCurrentUsersMemories() {
         AiSessionSummary own = summary(1L, 1L, "a");
-        AiChatSession session = new AiChatSession();
-        session.setUserId(1L);
-        session.setSummaryGenerated(true);
-        when(summaries.findAll()).thenReturn(List.of(own));
-        when(sessions.findAll()).thenReturn(List.of(session));
+        when(summaries.findByUserId(1L)).thenReturn(List.of(own));
         assertThat(controller.clearAll(owner).getCode()).isEqualTo(200);
-        verify(summaries).delete(own);
-        verify(summaries, never()).deleteAll();
-        verify(sessions).save(session);
-        verify(sessions).findAll();
-        assertThat(session.getSummaryGenerated()).isFalse();
+        verify(summaries).deleteAll(List.of(own));
     }
 
     @Test void missingOrUnauthenticatedIdentityIsRejectedBeforeAccess() {
@@ -119,18 +102,18 @@ class MemoryControllerTest {
         unauthorized(() -> controller.getById(1L, unauthenticated));
         unauthorized(() -> controller.delete(1L, null));
         unauthorized(() -> controller.clearAll(null));
-        verifyNoInteractions(summaries, sessions);
+        verifyNoInteractions(summaries);
     }
 
     @Test void disabledOrMissingAccountIsForbidden() {
         doThrow(new BusinessException(403, "Active user account required"))
                 .when(users).requireActive(1L);
         forbidden(() -> controller.list(0, 20, owner));
-        verifyNoInteractions(summaries, sessions);
+        verifyNoInteractions(summaries);
     }
 
     @Test void absentMemoryRetainsOriginalResponse() {
-        when(summaries.findById(99L)).thenReturn(Optional.empty());
+        when(summaries.findByIdAndUserId(99L, 1L)).thenReturn(Optional.empty());
         assertThat(controller.getById(99L, owner).getCode()).isNotEqualTo(200);
         assertThat(controller.delete(99L, owner).getCode()).isNotEqualTo(200);
     }
@@ -150,6 +133,6 @@ class MemoryControllerTest {
         unauthorized(() -> controller.triggerSummarization(new UsernamePasswordAuthenticationToken("1", null, List.of())));
         unauthorized(() -> controller.triggerSummarization(auth(0L, "ROLE_USER")));
         unauthorized(() -> controller.triggerSummarization(auth(-1L, "ROLE_USER")));
-        verifyNoInteractions(chatService, summaries, sessions);
+        verifyNoInteractions(chatService, summaries);
     }
 }

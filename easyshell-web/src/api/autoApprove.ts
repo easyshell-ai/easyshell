@@ -14,6 +14,14 @@ export function getAutoApprovePolicy(): Promise<ApiResponse<AutoApprovePolicyVO>
   return request.get('/v1/ai/auto-approve');
 }
 
+export function getMcpAutoApproval(): Promise<ApiResponse<{ enabled: boolean }>> {
+  return request.get('/v1/ai/auto-approve/external-mcp');
+}
+
+export function saveMcpAutoApproval(enabled: boolean): Promise<ApiResponse<{ enabled: boolean }>> {
+  return request.put('/v1/ai/auto-approve/external-mcp', { enabled });
+}
+
 export function saveAutoApprovePolicy(
   mode: AutoApproveMode,
   levels: AutoApproveLevel[],

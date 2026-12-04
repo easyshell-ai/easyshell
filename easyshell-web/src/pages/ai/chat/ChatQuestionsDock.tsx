@@ -23,6 +23,7 @@ export function PendingQuestionCard({ question, currentSessionId, busy, onDecide
     }
   };
   const canSubmit = selected.length > 0 || text.trim().length > 0;
+  const isMcpApproval = question.requestType === 'MCP_APPROVAL';
   const decide = (action: 'ANSWER' | 'SKIP' | 'REJECT') => {
     void onDecide(question.id, {
       action, values: action === 'ANSWER' ? selected : undefined,
@@ -30,6 +31,19 @@ export function PendingQuestionCard({ question, currentSessionId, busy, onDecide
       expectedVersion: question.version,
     });
   };
+  if (isMcpApproval) {
+    const approval = question.options.length === 1 ? question.options[0] : undefined;
+    return <div className="workspace-question-card">
+      <div className="workspace-question-head"><span>MCP</span></div>
+      <div className="workspace-question-text" style={{ whiteSpace: 'pre-line' }}>{maskChatSecrets(question.question)}</div>
+      <div className="workspace-question-actions">
+        <Button type="primary" size="small" loading={busy} disabled={!approval} onClick={() => {
+          if (approval) void onDecide(question.id, { action: 'ANSWER', values: [approval], expectedVersion: question.version });
+        }}>{t('approval.approve')}</Button>
+        <Button size="small" danger loading={busy} onClick={() => decide('REJECT')}>{t('questions.reject')}</Button>
+      </div>
+    </div>;
+  }
   return <div className="workspace-question-card">
     <div className="workspace-question-head">
       <span>{question.sessionId === currentSessionId

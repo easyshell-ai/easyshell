@@ -6,6 +6,7 @@ import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -18,22 +19,27 @@ public class ProjectKnowledgeTool {
     private final SensitiveDataFilter filter;
     private final ObjectMapper json;
 
-    private AiToolContext context;
+    private final AiToolContext context;
 
+    @Autowired
     public ProjectKnowledgeTool(ProjectKnowledgeService knowledge, SensitiveDataFilter filter, ObjectMapper json) {
+        this(knowledge, filter, json, null);
+    }
+
+    private ProjectKnowledgeTool(ProjectKnowledgeService knowledge, SensitiveDataFilter filter, ObjectMapper json,
+                                 AiToolContext context) {
         this.knowledge = knowledge;
         this.filter = filter;
         this.json = json;
+        this.context = context;
     }
 
     public ProjectKnowledgeTool forContext(AiToolContext context) {
-        ProjectKnowledgeTool scoped = new ProjectKnowledgeTool(knowledge, filter, json);
-        scoped.context = context;
-        return scoped;
+        return new ProjectKnowledgeTool(knowledge, filter, json, context);
     }
 
     private boolean available() {
-        return context != null && context.userId() != null && context.sessionId() != null;
+        return context != null;
     }
 
     private String result(Object value) {

@@ -48,11 +48,11 @@ class SopControllerTest {
         AiSopTemplate own = sop(1L); own.setCategory("ops"); own.setConfidence(0.8);
         AiSopTemplate global = sop(null); global.setCategory("ops");
         AiSopTemplate other = sop(2L); other.setCategory("ops"); other.setConfidence(1.0);
-        when(repository.findAll()).thenReturn(List.of(global, other, own));
+        when(repository.findByUserIdIsNullOrUserId(1L)).thenReturn(List.of(global, own));
         var page = controller.list("ops", 0, 1, auth).getData();
-        assertThat(page.getTotalElements()).isEqualTo(3);
-        assertThat(page.getContent()).containsExactly(other);
-        assertThat(controller.list("ops", 1, 1, auth).getData().getContent()).containsExactly(own);
+        assertThat(page.getTotalElements()).isEqualTo(2);
+        assertThat(page.getContent()).containsExactly(own);
+        assertThat(controller.list("ops", 1, 1, auth).getData().getContent()).containsExactly(global);
     }
 
     @Test
@@ -75,12 +75,11 @@ class SopControllerTest {
         user.setRole("super_admin"); validUser();
         AiSopTemplate other = sop(2L);
         when(repository.findById(7L)).thenReturn(Optional.of(other));
-        when(repository.save(any())).thenAnswer(i->i.getArgument(0));
-        assertThat(controller.getById(7L,auth).getData()).isSameAs(other);
-        controller.update(7L,sop(1L),auth);controller.delete(7L,auth);
-        verify(repository).save(other);verify(repository).deleteById(7L);
-        assertThat(other.getUserId()).isEqualTo(2L);
-        assertThat(other.getTitle()).isEqualTo("old");
+        assertThatThrownBy(() -> controller.getById(7L,auth)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> controller.update(7L,sop(1L),auth)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> controller.delete(7L,auth)).isInstanceOf(BusinessException.class);
+        verify(repository, never()).save(any());
+        verify(repository, never()).deleteById(anyLong());
     }
 
     @Test
@@ -89,12 +88,11 @@ class SopControllerTest {
         AiSopTemplate global = sop(null);
         when(repository.findById(7L)).thenReturn(Optional.of(global));
         assertThat(controller.getById(7L, auth).getData()).isSameAs(global);
-        when(repository.save(any())).thenAnswer(inv -> inv.getArgument(0));
-        controller.update(7L, sop(1L), auth);
-        controller.delete(7L, auth);
-        controller.triggerExtraction(auth);
-        verify(extractor).extractSopPatterns();
-        verify(repository).deleteById(7L);
+        assertThatThrownBy(() -> controller.update(7L, sop(1L), auth)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> controller.delete(7L, auth)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> controller.triggerExtraction(auth)).isInstanceOf(BusinessException.class);
+        verifyNoInteractions(extractor);
+        verify(repository, never()).deleteById(7L);
     }
 
     @Test

@@ -1,7 +1,12 @@
 package com.easyshell.server.ai.knowledge;
 
+import com.easyshell.server.ai.agent.AgentDefinitionCatalog;
 import com.easyshell.server.common.exception.BusinessException;
+import lombok.AccessLevel;
+import lombok.Setter;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -11,25 +16,19 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * Owner-scoped custom knowledge bases plus a read-only system base.
+ * Shared custom bases, legacy owner-scoped bases, and a read-only system guide.
  *
  * <p>System bases are seeded in English and always visible. User bases are visible only to
  * their owner; an optional Agent allow-list narrows which Agent profiles may retrieve them.
- * Search is keyword based so it works without an embedding provider; the existing vector
- * knowledge tool remains available for user documents when configured.</p>
+ * Keyword search works without an embedding provider.</p>
  */
 @Service
 public class KnowledgeBaseService {
@@ -40,12 +39,20 @@ public class KnowledgeBaseService {
     private static final int MAX_WHEN = 1000;
     private static final int MAX_CONTENT = 2_000_000;
     private static final int MAX_IMPORT_BLOCKS = 200;
-    private static final int MAX_AGENT_KEYS = 20;
+    public static final int MAX_QUERY_LENGTH = 256;
+    private static final int MAX_QUERY_TOKENS = 8;
+    private static final int SNIPPET_LENGTH = 994;
+    private static final int SNIPPET_LEAD_IN = 120;
+    private static final Pattern SEARCH_SEPARATOR = Pattern.compile("[\\s,，。.;；:：!?！？/\\\\|()（）\\[\\]{}]+");
+    private static final Pattern MARKDOWN_HEADING = Pattern.compile("^ {0,3}##(?:[\\t ]+|$)(.*)$");
+    private static final Pattern MARKDOWN_FENCE = Pattern.compile("^ {0,3}(`{3,}|~{3,})(.*)$");
 
     private final JdbcTemplate jdbc;
+    private final NamedParameterJdbcTemplate namedJdbc;
 
     public KnowledgeBaseService(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
+        this.namedJdbc = new NamedParameterJdbcTemplate(jdbc);
     }
 
     public record BaseView(String id, String scope, Long ownerUserId, String name, String description,
@@ -63,10 +70,45 @@ public class KnowledgeBaseService {
     public record EntryRequest(String title, String whenToUse, String content, Boolean enabled,
                                Integer sortOrder) { }
 
+    @Setter
+    public static class BasePatch {
+        private String name;
+        private String description;
+        @Setter(AccessLevel.NONE)
+        private boolean descriptionPresent;
+        private Boolean enabled;
+        private List<String> agentKeys;
+        private Long expectedVersion;
+
+        public void setDescription(String description) {
+            this.description = description;
+            this.descriptionPresent = true;
+        }
+    }
+
+    @Setter
+    public static class EntryPatch {
+        private String title;
+        private String whenToUse;
+        @Setter(AccessLevel.NONE)
+        private boolean whenToUsePresent;
+        private String content;
+        private Boolean enabled;
+        private Integer sortOrder;
+        private Long expectedVersion;
+
+        public void setWhenToUse(String whenToUse) {
+            this.whenToUse = whenToUse;
+            this.whenToUsePresent = true;
+        }
+    }
+
     public record ImportRequest(String content, String delimiter, String whenToUse) { }
 
+    public record ImportBlock(String title, String whenToUse, String content) { }
+
     public record SearchHit(String knowledgeBaseId, String knowledgeBaseName, String entryId,
-                            String title, String whenToUse, String content, int score) { }
+                            String title, String whenToUse, String snippet, int score) { }
 
     private record BaseRow(String id, String scope, Long ownerUserId, String name, String description,
                            boolean enabled, long version) { }
@@ -79,7 +121,7 @@ public class KnowledgeBaseService {
                                (SELECT COUNT(*) FROM ai_knowledge_entry e
                                 WHERE e.knowledge_base_id=b.id) AS entry_count
                         FROM ai_knowledge_base b
-                        WHERE b.scope='SYSTEM' OR (b.scope='USER' AND b.owner_user_id=?)
+                        WHERE b.scope IN ('SYSTEM','SHARED') OR (b.scope='USER' AND b.owner_user_id=?)
                         ORDER BY CASE WHEN b.scope='SYSTEM' THEN 0 ELSE 1 END,
                                  b.updated_at DESC,b.id
                         """,
@@ -91,22 +133,31 @@ public class KnowledgeBaseService {
     }
 
     public EntryPage listEntriesPage(Long userId, String baseId, int page, int size) {
+        return listEntriesPage(userId, baseId, page, size, null);
+    }
+
+    public EntryPage listEntriesPage(Long userId, String baseId, int page, int size, String query) {
         requireUser(userId);
         requireBase(userId, baseId, false);
         int safePage = Math.max(0, page);
         int safeSize = Math.max(1, Math.min(size <= 0 ? 50 : size, 200));
-        Long total = jdbc.queryForObject("SELECT COUNT(*) FROM ai_knowledge_entry "
-                + "WHERE knowledge_base_id=?", Long.class, baseId);
+        String filter = normalizeQuery(query);
+        var args = new MapSqlParameterSource("baseId", baseId);
+        String from = " FROM ai_knowledge_entry WHERE knowledge_base_id=:baseId";
+        if (!filter.isEmpty()) {
+            from += " AND (" + matchPosition("title", "query") + " > 0 OR "
+                    + matchPosition("when_to_use", "query") + " > 0 OR "
+                    + matchPosition("content", "query") + " > 0)";
+            args.addValue("query", filter);
+        }
+        Long total = namedJdbc.queryForObject("SELECT COUNT(*)" + from, args, Long.class);
         long count = total == null ? 0L : total;
-        List<EntryView> items = jdbc.query("""
+        args.addValue("size", safeSize).addValue("offset", (long) safePage * safeSize);
+        List<EntryView> items = namedJdbc.query("""
                         SELECT id,knowledge_base_id,title,when_to_use,content,enabled,sort_order,
                                version,created_at,updated_at
-                        FROM ai_knowledge_entry
-                        WHERE knowledge_base_id=?
-                        ORDER BY sort_order,id
-                        LIMIT ? OFFSET ?
-                        """,
-                (rs, row) -> entryView(rs), baseId, safeSize, safePage * safeSize);
+                        """ + from + " ORDER BY sort_order,id LIMIT :size OFFSET :offset",
+                args, (rs, row) -> entryView(rs));
         int pages = count == 0 ? 0 : (int) ((count + safeSize - 1) / safeSize);
         return new EntryPage(items, safePage, safeSize, count, pages);
     }
@@ -120,7 +171,7 @@ public class KnowledgeBaseService {
         jdbc.update("""
                         INSERT INTO ai_knowledge_base(id,scope,owner_user_id,name,description,enabled,version,
                                                       created_at,updated_at)
-                        VALUES(?,'USER',?,?,?,?,0,CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
+                        VALUES(?,'SHARED',?,?,?,?,0,CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
                         """,
                 id, userId, name, description, request == null || !Boolean.FALSE.equals(request.enabled()));
         replaceAgentKeys(id, request == null ? null : request.agentKeys());
@@ -128,20 +179,25 @@ public class KnowledgeBaseService {
     }
 
     @Transactional
-    public BaseView updateBase(Long userId, String baseId, BaseRequest request) {
+    public BaseView updateBase(Long userId, String baseId, BasePatch patch) {
         requireUser(userId);
-        requireBase(userId, baseId, true);
-        String name = requiredName(request == null ? null : request.name());
-        String description = bounded(request == null ? null : request.description(), MAX_DESCRIPTION);
-        boolean enabled = request == null || !Boolean.FALSE.equals(request.enabled());
+        BaseRow current = requireBase(userId, baseId, true);
+        checkVersion(patch.expectedVersion, current.version(), "KNOWLEDGE_BASE_VERSION_CONFLICT");
+        String name = patch.name == null ? current.name() : requiredName(patch.name);
+        String description = patch.descriptionPresent ? bounded(patch.description, MAX_DESCRIPTION)
+                : current.description();
+        boolean enabled = patch.enabled == null ? current.enabled() : patch.enabled;
+        if (patch.name == null && !patch.descriptionPresent && patch.enabled == null && patch.agentKeys == null) {
+            return base(userId, baseId);
+        }
         int updated = jdbc.update("""
                         UPDATE ai_knowledge_base
                         SET name=?,description=?,enabled=?,version=version+1,updated_at=CURRENT_TIMESTAMP(6)
-                        WHERE id=? AND scope='USER' AND owner_user_id=?
+                        WHERE id=? AND (scope='SHARED' OR (scope='USER' AND owner_user_id=?))
                         """,
                 name, description, enabled, baseId, userId);
         if (updated != 1) throw new BusinessException(404, "KNOWLEDGE_BASE_NOT_FOUND");
-        if (request != null) replaceAgentKeys(baseId, request.agentKeys());
+        if (patch.agentKeys != null) replaceAgentKeys(baseId, patch.agentKeys);
         return base(userId, baseId);
     }
 
@@ -149,7 +205,7 @@ public class KnowledgeBaseService {
     public void deleteBase(Long userId, String baseId) {
         requireUser(userId);
         requireBase(userId, baseId, true);
-        jdbc.update("DELETE FROM ai_knowledge_base WHERE id=? AND scope='USER' AND owner_user_id=?",
+        jdbc.update("DELETE FROM ai_knowledge_base WHERE id=? AND (scope='SHARED' OR (scope='USER' AND owner_user_id=?))",
                 baseId, userId);
     }
 
@@ -161,7 +217,7 @@ public class KnowledgeBaseService {
         String when = bounded(request == null ? null : request.whenToUse(), MAX_WHEN);
         String content = requiredContent(request == null ? null : request.content());
         int sortOrder = request != null && request.sortOrder() != null
-                ? Math.max(0, request.sortOrder()) : nextSortOrder(baseId);
+                ? Math.max(0, request.sortOrder()) : nextSortOrder(baseId, 1);
         String id = "kbe_" + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
         jdbc.update("""
                         INSERT INTO ai_knowledge_entry(id,knowledge_base_id,title,when_to_use,content,
@@ -175,15 +231,20 @@ public class KnowledgeBaseService {
     }
 
     @Transactional
-    public EntryView updateEntry(Long userId, String baseId, String entryId, EntryRequest request) {
+    public EntryView updateEntry(Long userId, String baseId, String entryId, EntryPatch patch) {
         requireUser(userId);
         requireBase(userId, baseId, true);
-        String title = requiredTitle(request == null ? null : request.title());
-        String when = bounded(request == null ? null : request.whenToUse(), MAX_WHEN);
-        String content = requiredContent(request == null ? null : request.content());
-        boolean enabled = request == null || !Boolean.FALSE.equals(request.enabled());
-        int sortOrder = request != null && request.sortOrder() != null
-                ? Math.max(0, request.sortOrder()) : 0;
+        EntryView current = entry(baseId, entryId, true);
+        checkVersion(patch.expectedVersion, current.version(), "KNOWLEDGE_ENTRY_VERSION_CONFLICT");
+        if (patch.title == null && !patch.whenToUsePresent && patch.content == null
+                && patch.enabled == null && patch.sortOrder == null) {
+            return current;
+        }
+        String title = patch.title == null ? current.title() : requiredTitle(patch.title);
+        String when = patch.whenToUsePresent ? bounded(patch.whenToUse, MAX_WHEN) : current.whenToUse();
+        String content = patch.content == null ? current.content() : requiredContent(patch.content);
+        boolean enabled = patch.enabled == null ? current.enabled() : patch.enabled;
+        int sortOrder = patch.sortOrder == null ? current.sortOrder() : Math.max(0, patch.sortOrder);
         int updated = jdbc.update("""
                         UPDATE ai_knowledge_entry
                         SET title=?,when_to_use=?,content=?,enabled=?,sort_order=?,version=version+1,
@@ -208,93 +269,191 @@ public class KnowledgeBaseService {
     public List<EntryView> importEntries(Long userId, String baseId, ImportRequest request) {
         requireUser(userId);
         requireBase(userId, baseId, true);
-        String content = requiredContent(request == null ? null : request.content());
-        String delimiter = request == null ? null : request.delimiter();
-        if (delimiter == null || delimiter.isBlank()) delimiter = "##";
-        delimiter = delimiter.trim();
-        if (delimiter.length() > 32) throw new BusinessException(400, "DELIMITER_TOO_LONG");
-        String when = bounded(request == null ? null : request.whenToUse(), MAX_WHEN);
-        String[] blocks = content.split(Pattern.quote(delimiter));
-        int sortOrder = nextSortOrder(baseId);
+        List<ImportBlock> blocks = parseImport(request);
+        int sortOrder = nextSortOrder(baseId, blocks.size());
         List<EntryView> created = new ArrayList<>();
-        for (String raw : blocks) {
-            String block = raw == null ? "" : raw.strip();
-            if (block.isBlank()) continue;
-            if (created.size() >= MAX_IMPORT_BLOCKS) {
-                throw new BusinessException(400, "TOO_MANY_IMPORT_BLOCKS");
-            }
-            String[] lines = block.split("\\R", 2);
-            String title = lines[0].replaceFirst("^#+\\s*", "").strip();
-            if (title.isBlank()) title = "Imported block " + (created.size() + 1);
-            if (title.length() > MAX_TITLE) title = title.substring(0, MAX_TITLE);
-            String body = lines.length > 1 ? lines[1].strip() : block;
-            if (body.isBlank()) body = block;
+        for (ImportBlock block : blocks) {
             String id = "kbe_" + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
             jdbc.update("""
                             INSERT INTO ai_knowledge_entry(id,knowledge_base_id,title,when_to_use,content,
                                                            enabled,sort_order,version,created_at,updated_at)
                             VALUES(?,?,?,?,?,1,?,0,CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
                             """,
-                    id, baseId, title, when, body, sortOrder++);
+                    id, baseId, block.title(), block.whenToUse(), block.content(), sortOrder++);
             created.add(entry(baseId, id));
         }
-        if (created.isEmpty()) throw new BusinessException(400, "NO_KNOWLEDGE_BLOCKS");
         touchBase(baseId);
         return created;
     }
 
+    public List<ImportBlock> previewImport(Long userId, String baseId, ImportRequest request) {
+        requireUser(userId);
+        requireBase(userId, baseId, true, false);
+        return parseImport(request);
+    }
+
+    private static List<ImportBlock> parseImport(ImportRequest request) {
+        String content = request == null ? null : request.content();
+        if (content == null || content.isBlank()) {
+            throw new BusinessException(400, "KNOWLEDGE_ENTRY_CONTENT_REQUIRED");
+        }
+        if (content.length() > MAX_CONTENT) {
+            throw new BusinessException(400, "KNOWLEDGE_ENTRY_CONTENT_TOO_LONG");
+        }
+        String delimiter = request == null ? null : request.delimiter();
+        if (delimiter == null || delimiter.isBlank()) delimiter = "##";
+        delimiter = delimiter.strip();
+        if (delimiter.length() > 32) throw new BusinessException(400, "DELIMITER_TOO_LONG");
+        String when = bounded(request == null ? null : request.whenToUse(), MAX_WHEN);
+        List<ImportBlock> blocks = new ArrayList<>();
+        if (delimiter.equals("##")) {
+            parseMarkdownBlocks(content, when, blocks);
+        } else {
+            // Custom delimiters are literal, including within a line or a code fence.
+            int start = 0;
+            for (int end = content.indexOf(delimiter); end >= 0; end = content.indexOf(delimiter, start)) {
+                addImportBlock(blocks, null, content.substring(start, end), when, true);
+                start = end + delimiter.length();
+            }
+            addImportBlock(blocks, null, content.substring(start), when, true);
+        }
+        if (blocks.isEmpty()) throw new BusinessException(400, "NO_KNOWLEDGE_BLOCKS");
+        return List.copyOf(blocks);
+    }
+
+    private static void parseMarkdownBlocks(String content, String when, List<ImportBlock> blocks) {
+        String heading = null;
+        StringBuilder body = new StringBuilder();
+        String fence = null;
+        for (String line : (Iterable<String>) content.lines()::iterator) {
+            var marker = MARKDOWN_FENCE.matcher(line);
+            if (marker.matches()) {
+                String run = marker.group(1);
+                String rest = marker.group(2);
+                if (fence == null && (run.charAt(0) == '~' || !rest.contains("`"))) {
+                    fence = run;
+                } else if (fence != null && run.startsWith(fence) && rest.isBlank()) {
+                    fence = null;
+                }
+                body.append(line).append('\n');
+                continue;
+            }
+            var nextHeading = MARKDOWN_HEADING.matcher(line);
+            if (fence == null && nextHeading.matches()) {
+                addImportBlock(blocks, heading, body.toString(), when, false);
+                heading = headingTitle(nextHeading.group(1));
+                body.setLength(0);
+            } else {
+                body.append(line).append('\n');
+            }
+        }
+        addImportBlock(blocks, heading, body.toString(), when, false);
+    }
+
+    private static String headingTitle(String text) {
+        String heading = text.strip();
+        int end = heading.length();
+        while (end > 0 && heading.charAt(end - 1) == '#') end--;
+        if (end == 0 || (end < heading.length() && Character.isWhitespace(heading.charAt(end - 1)))) {
+            return heading.substring(0, end).stripTrailing();
+        }
+        return heading;
+    }
+
+    private static void addImportBlock(List<ImportBlock> blocks, String heading, String raw, String when,
+                                       boolean customDelimiter) {
+        if (heading == null && raw.isBlank()) return;
+        if (blocks.size() >= MAX_IMPORT_BLOCKS) throw new BusinessException(400, "TOO_MANY_IMPORT_BLOCKS");
+        String body = customDelimiter ? raw.strip() : trimBlankLines(raw);
+        String title = heading;
+        if (title == null) {
+            String[] lines = body.split("\\R", 2);
+            title = lines[0].strip().replaceFirst("^#+\\s*", "");
+            if (lines.length > 1) {
+                if (customDelimiter) {
+                    body = lines[1].strip();
+                } else if (lines[0].matches("^ {0,3}#{1,6}(?:[\\t ]+|$).*")) {
+                    body = trimBlankLines(lines[1]);
+                }
+            }
+        }
+        if (title.isBlank()) title = "Imported block " + (blocks.size() + 1);
+        if (title.length() > MAX_TITLE) title = title.substring(0, MAX_TITLE);
+        if (body.isBlank()) body = heading == null || heading.isBlank() ? title : heading;
+        blocks.add(new ImportBlock(title, when, body));
+    }
+
+    /** Default Markdown parsing normalizes newlines; preserve indentation and trailing hard breaks. */
+    private static String trimBlankLines(String text) {
+        int start = 0;
+        while (start < text.length()) {
+            int newline = text.indexOf('\n', start);
+            if (newline < 0 || !text.substring(start, newline).isBlank()) break;
+            start = newline + 1;
+        }
+        int end = text.length();
+        while (end > start && text.charAt(end - 1) == '\n') {
+            end--;
+            int previous = text.lastIndexOf('\n', end - 1) + 1;
+            if (previous < start || !text.substring(previous, end).isBlank()) break;
+            end = previous;
+        }
+        return text.substring(start, end);
+    }
+
     /**
-     * Keyword search used by the AI tool. System bases and the owner's bases are eligible;
+     * Keyword search used by the AI tool. System, shared and actor-owned bases are eligible;
      * a base with no Agent rows is available to all Agents, otherwise only to listed keys.
      */
     public List<SearchHit> search(Long userId, String agentKey, String query,
                                   String knowledgeBaseId, int requestedLimit) {
         requireUser(userId);
-        String normalized = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
-        if (normalized.isBlank()) return List.of();
+        String normalized = normalizeQuery(query);
+        if (normalized.isEmpty()) return List.of();
         int limit = Math.max(1, Math.min(requestedLimit <= 0 ? 5 : requestedLimit, 10));
-        List<BaseRow> bases = accessibleBases(userId, agentKey, knowledgeBaseId);
-        if (bases.isEmpty()) return List.of();
-        Map<String, String> names = new LinkedHashMap<>();
-        List<Object> args = new ArrayList<>();
-        StringBuilder placeholders = new StringBuilder();
-        for (BaseRow base : bases) {
-            if (placeholders.length() > 0) placeholders.append(',');
-            placeholders.append('?');
-            args.add(base.id());
-            names.put(base.id(), base.name());
+        String key = agentKey == null ? "" : agentKey.strip();
+        var args = new MapSqlParameterSource("userId", userId)
+                .addValue("agentKey", AgentDefinitionCatalog.KEYS.contains(key) ? key : "")
+                .addValue("limit", limit)
+                .addValue("snippetLength", SNIPPET_LENGTH)
+                .addValue("snippetLeadIn", SNIPPET_LEAD_IN);
+        String baseFilter = "";
+        if (knowledgeBaseId != null && !knowledgeBaseId.isBlank()) {
+            baseFilter = " AND b.id=:baseId";
+            args.addValue("baseId", knowledgeBaseId);
         }
-        StringBuilder sql = new StringBuilder(
-                "SELECT id,knowledge_base_id,title,when_to_use,content,updated_at "
-                        + "FROM ai_knowledge_entry WHERE enabled=1 AND knowledge_base_id IN (")
-                .append(placeholders).append(')');
-        List<String> tokens = searchTokens(normalized);
-        if (!tokens.isEmpty()) {
-            sql.append(" AND (");
-            for (int i = 0; i < tokens.size(); i++) {
-                if (i > 0) sql.append(" OR ");
-                sql.append("LOWER(title) LIKE ? OR LOWER(COALESCE(when_to_use,'')) LIKE ? "
-                        + "OR LOWER(content) LIKE ?");
-                String like = "%" + tokens.get(i) + "%";
-                args.add(like); args.add(like); args.add(like);
-            }
-            sql.append(')');
-        }
-        sql.append(" ORDER BY updated_at DESC,id");
-        List<SearchHit> candidates = jdbc.query(sql.toString(), (rs, row) -> {
-            String content = rs.getString("content");
-            int score = score(normalized, rs.getString("title"), rs.getString("when_to_use"), content);
-            if (score <= 0) return null;
-            return new SearchHit(rs.getString("knowledge_base_id"),
-                    names.getOrDefault(rs.getString("knowledge_base_id"), ""),
-                    rs.getString("id"), rs.getString("title"),
-                    rs.getString("when_to_use"), content, score);
-        }, args.toArray());
-        return candidates.stream()
-                .filter(Objects::nonNull)
-                .sorted(Comparator.comparingInt(SearchHit::score).reversed())
-                .limit(limit)
-                .toList();
+
+        // Rank in the database, then extract an excerpt from only the winning rows.
+        ScoreQuery terms = scoreQuery(normalized, args);
+        String sql = """
+                SELECT e.knowledge_base_id,b.name AS base_name,e.id,e.title,e.when_to_use,h.relevance,
+                       CONCAT(CASE WHEN h.snippet_start > 1 THEN '...' ELSE '' END,
+                              SUBSTRING(e.content, h.snippet_start, :snippetLength),
+                              CASE WHEN CHAR_LENGTH(e.content) >= h.snippet_start + :snippetLength
+                                   THEN '...' ELSE '' END) AS snippet
+                FROM (
+                    SELECT ranked.id,ranked.relevance,ranked.updated_at,
+                           GREATEST(1, ranked.content_match - :snippetLeadIn) AS snippet_start
+                    FROM (
+                        SELECT e.id,e.updated_at,%s AS relevance,%s AS content_match
+                        FROM ai_knowledge_entry e JOIN ai_knowledge_base b ON b.id=e.knowledge_base_id
+                        WHERE e.enabled=1 AND b.enabled=1
+                          AND (b.scope IN ('SYSTEM','SHARED') OR (b.scope='USER' AND b.owner_user_id=:userId))
+                          AND (NOT EXISTS (SELECT 1 FROM ai_knowledge_base_agent a
+                                           WHERE a.knowledge_base_id=b.id)
+                               OR (:agentKey <> '' AND EXISTS (SELECT 1 FROM ai_knowledge_base_agent a
+                                          WHERE a.knowledge_base_id=b.id AND a.agent_key=:agentKey)))%s
+                    ) ranked
+                    WHERE ranked.relevance > 0
+                    ORDER BY ranked.relevance DESC,ranked.updated_at DESC,ranked.id
+                    LIMIT :limit
+                ) h JOIN ai_knowledge_entry e ON e.id=h.id
+                    JOIN ai_knowledge_base b ON b.id=e.knowledge_base_id
+                ORDER BY h.relevance DESC,h.updated_at DESC,h.id
+                """.formatted(terms.score(), terms.contentMatch(), baseFilter);
+        return namedJdbc.query(sql, args, (rs, row) -> new SearchHit(rs.getString("knowledge_base_id"),
+                rs.getString("base_name"), rs.getString("id"), rs.getString("title"),
+                rs.getString("when_to_use"), rs.getString("snippet"), rs.getInt("relevance")));
     }
 
     /** Agent keys allowed to see a base; an empty list means all Agents. */
@@ -304,48 +463,44 @@ public class KnowledgeBaseService {
                 (rs, row) -> rs.getString(1), baseId);
     }
 
-    private List<BaseRow> accessibleBases(Long userId, String agentKey, String baseId) {
-        String sql = """
-                SELECT b.id,b.scope,b.owner_user_id,b.name,b.description,b.enabled,b.version
-                FROM ai_knowledge_base b
-                WHERE b.enabled=1
-                  AND (b.scope='SYSTEM' OR (b.scope='USER' AND b.owner_user_id=?))
-                  AND (? IS NULL OR b.id=?)
-                  AND (NOT EXISTS (SELECT 1 FROM ai_knowledge_base_agent a
-                                   WHERE a.knowledge_base_id=b.id)
-                       OR ? IS NULL
-                       OR EXISTS (SELECT 1 FROM ai_knowledge_base_agent a
-                                  WHERE a.knowledge_base_id=b.id AND a.agent_key=?))
-                ORDER BY CASE WHEN b.scope='SYSTEM' THEN 0 ELSE 1 END,b.name
-                """;
-        String filter = baseId == null || baseId.isBlank() ? null : baseId;
-        return jdbc.query(sql, (rs, row) -> baseRow(rs), userId, filter, filter, agentKey, agentKey);
+    private static String normalizeQuery(String query) {
+        String normalized = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
+        if (normalized.length() > MAX_QUERY_LENGTH) throw new BusinessException(400, "KNOWLEDGE_QUERY_TOO_LONG");
+        return normalized;
     }
 
-    private static List<String> searchTokens(String query) {
+    private record ScoreQuery(String score, String contentMatch) { }
+
+    private static ScoreQuery scoreQuery(String query, MapSqlParameterSource args) {
         Set<String> tokens = new LinkedHashSet<>();
-        if (query.length() <= 128) tokens.add(query);
-        for (String token : query.split("[\\s,，。.;；:：!?！？/\\\\|()（）\\[\\]{}]+")) {
-            if (token.length() >= 2 && tokens.size() < 8) tokens.add(token);
+        tokens.add(query);
+        for (String token : SEARCH_SEPARATOR.split(query)) {
+            if (tokens.size() >= MAX_QUERY_TOKENS) break;
+            if (token.length() >= 2) tokens.add(token);
         }
-        return List.copyOf(tokens);
+        List<String> scores = new ArrayList<>();
+        List<String> positions = new ArrayList<>();
+        int index = 0;
+        for (String term : tokens) {
+            String param = "term" + index;
+            args.addValue(param, term);
+            int weight = index == 0 ? 2 : 1;
+            scores.add(matchScore("e.title", param, 6 * weight));
+            scores.add(matchScore("e.when_to_use", param, 3 * weight));
+            scores.add(matchScore("e.content", param, weight));
+            positions.add("NULLIF(" + matchPosition("e.content", param) + ",0)");
+            index++;
+        }
+        positions.add("1");
+        return new ScoreQuery(String.join(" + ", scores), "COALESCE(" + String.join(",", positions) + ")");
     }
 
-    private static int score(String query, String title, String whenToUse, String content) {
-        String t = title == null ? "" : title.toLowerCase(Locale.ROOT);
-        String w = whenToUse == null ? "" : whenToUse.toLowerCase(Locale.ROOT);
-        String c = content == null ? "" : content.toLowerCase(Locale.ROOT);
-        int score = 0;
-        if (t.contains(query)) score += 12;
-        if (w.contains(query)) score += 6;
-        if (c.contains(query)) score += 2;
-        for (String token : query.split("[\\s,，。.;；:：!?！？/\\\\|()（）\\[\\]{}]+")) {
-            if (token.isBlank()) continue;
-            if (t.contains(token)) score += 6;
-            if (w.contains(token)) score += 3;
-            if (c.contains(token)) score += 1;
-        }
-        return score;
+    private static String matchScore(String column, String param, int weight) {
+        return "CASE WHEN " + matchPosition(column, param) + " > 0 THEN " + weight + " ELSE 0 END";
+    }
+
+    private static String matchPosition(String column, String param) {
+        return "LOCATE(:" + param + ", LOWER(" + column + "))";
     }
 
     private BaseView base(Long userId, String baseId) {
@@ -358,17 +513,20 @@ public class KnowledgeBaseService {
     }
 
     private BaseRow requireBase(Long userId, String baseId, boolean write) {
+        return requireBase(userId, baseId, write, write);
+    }
+
+    private BaseRow requireBase(Long userId, String baseId, boolean write, boolean lock) {
         if (baseId == null || baseId.isBlank()) throw new BusinessException(404, "KNOWLEDGE_BASE_NOT_FOUND");
         List<BaseRow> rows = jdbc.query("SELECT id,scope,owner_user_id,name,description,enabled,version "
-                        + "FROM ai_knowledge_base WHERE id=?", (rs, row) -> baseRow(rs), baseId);
+                        + "FROM ai_knowledge_base WHERE id=? "
+                        + "AND (scope IN ('SYSTEM','SHARED') OR (scope='USER' AND owner_user_id=?))" + (lock ? " FOR UPDATE" : ""),
+                (rs, row) -> baseRow(rs), baseId, userId);
         if (rows.isEmpty()) throw new BusinessException(404, "KNOWLEDGE_BASE_NOT_FOUND");
         BaseRow row = rows.get(0);
         if ("SYSTEM".equals(row.scope())) {
             if (write) throw new BusinessException(403, "SYSTEM_KNOWLEDGE_READ_ONLY");
             return row;
-        }
-        if (!Objects.equals(row.ownerUserId(), userId)) {
-            throw new BusinessException(404, "KNOWLEDGE_BASE_NOT_FOUND");
         }
         return row;
     }
@@ -385,22 +543,29 @@ public class KnowledgeBaseService {
         if (agentKeys == null || agentKeys.isEmpty()) return List.of();
         Set<String> result = new LinkedHashSet<>();
         for (String raw : agentKeys) {
-            if (raw == null) continue;
-            String key = raw.strip();
-            if (key.isBlank()) continue;
-            if (!key.matches("[A-Za-z0-9_-]{1,64}")) {
+            String key = raw == null ? "" : raw.strip();
+            if (!AgentDefinitionCatalog.KEYS.contains(key)) {
                 throw new BusinessException(400, "INVALID_AGENT_KEY");
             }
             result.add(key);
-            if (result.size() > MAX_AGENT_KEYS) throw new BusinessException(400, "TOO_MANY_AGENT_KEYS");
         }
         return List.copyOf(result);
     }
 
-    private int nextSortOrder(String baseId) {
-        Integer value = jdbc.queryForObject("SELECT COALESCE(MAX(sort_order),-1)+1 "
-                + "FROM ai_knowledge_entry WHERE knowledge_base_id=?", Integer.class, baseId);
-        return value == null ? 0 : value;
+    private int nextSortOrder(String baseId, int count) {
+        Integer max = jdbc.queryForObject("SELECT MAX(sort_order) FROM ai_knowledge_entry WHERE knowledge_base_id=?",
+                Integer.class, baseId);
+        int last = max == null ? -1 : max;
+        if ((long) last + count > Integer.MAX_VALUE) {
+            throw new BusinessException(409, "KNOWLEDGE_SORT_ORDER_EXHAUSTED");
+        }
+        return last + 1;
+    }
+
+    private static void checkVersion(Long expected, long current, String conflict) {
+        if (expected == null) return;
+        if (expected < 0) throw new BusinessException(400, "KNOWLEDGE_INVALID_VERSION");
+        if (expected != current) throw new BusinessException(409, conflict);
     }
 
     private void touchBase(String baseId) {
@@ -409,9 +574,13 @@ public class KnowledgeBaseService {
     }
 
     private EntryView entry(String baseId, String entryId) {
+        return entry(baseId, entryId, false);
+    }
+
+    private EntryView entry(String baseId, String entryId, boolean lock) {
         return jdbc.query("SELECT id,knowledge_base_id,title,when_to_use,content,enabled,sort_order,"
                         + "version,created_at,updated_at FROM ai_knowledge_entry "
-                        + "WHERE id=? AND knowledge_base_id=?",
+                        + "WHERE id=? AND knowledge_base_id=?" + (lock ? " FOR UPDATE" : ""),
                 (rs, row) -> entryView(rs), entryId, baseId).stream().findFirst()
                 .orElseThrow(() -> new BusinessException(404, "KNOWLEDGE_ENTRY_NOT_FOUND"));
     }

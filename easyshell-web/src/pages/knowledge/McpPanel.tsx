@@ -1,0 +1,289 @@
+import { useCallback, useRef, useState } from 'react';
+import { Alert, Button, Empty, Form, Input, Modal, Popconfirm, Segmented, Select, Space, Switch, Tag, Typography, message } from 'antd';
+import { ApiOutlined, EyeOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
+import { useTranslation } from 'react-i18next';
+import {
+  discoverMcpTools, getMcpActivity, getMcpTools, installMcp, recoverMcpLookup, runMcpLookup, setExtensionEnabled, setMcpToolEnabled,
+  type Extension, type McpActivity, type McpInput, type McpTool,
+} from '../../api/extensions';
+import { newIdempotencyKey } from '../../utils/idempotencyKey';
+import { parseMcpConfig } from './mcpConfig';
+import { checked, failureMessage, useRemote, type Remote } from './remote';
+
+function McpConnection({ onClose, onSaved }: { onClose: () => void; onSaved: (id: string) => void }) {
+  const { t } = useTranslation();
+  const [form] = Form.useForm<McpInput>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [mode, setMode] = useState<'url' | 'json'>('url');
+  const [config, setConfig] = useState('');
+  const [choices, setChoices] = useState<McpInput[]>([]);
+  const [choice, setChoice] = useState<number>();
+
+  async function save(values: McpInput) {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await installMcp({ ...values, name: values.name.trim(), sourceUrl: values.sourceUrl.trim() });
+      if (result.code !== 200 || !result.data) {
+        const code = result.errorCode || result.message;
+        const key = code === 'MCP_CONNECTION_ALREADY_EXISTS' ? 'knowledge.mcpDuplicate'
+          : code === 'MCP_HEADERS_UNSUPPORTED' ? 'knowledge.mcpHeadersUnsupported'
+            : code === 'MCP_ENDPOINT_INVALID' ? 'knowledge.mcpInvalidAddress' : 'knowledge.mcpSaveFailed';
+        setError(t(key));
+        return;
+      }
+      onSaved(result.data.id);
+    } catch {
+      setError(t('knowledge.mcpSaveFailed'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function submit() {
+    if (mode === 'url') { form.submit(); return; }
+    if (choices.length) {
+      if (choice != null) void save(choices[choice]);
+      return;
+    }
+    try {
+      const entries = parseMcpConfig(config);
+      if (!entries.length) { setError(t('knowledge.mcpNoHttpConfig')); return; }
+      setChoices(entries);
+      setChoice(entries.length === 1 ? 0 : undefined);
+      setConfig('');
+      setError('');
+    } catch { setError(t('knowledge.mcpInvalidConfig')); }
+  }
+
+  return <Modal open title={t('knowledge.addMcp')} confirmLoading={busy} onCancel={() => !busy && onClose()}
+    onOk={submit} okButtonProps={{ disabled: mode === 'json' && choices.length > 0 && choice == null }}
+    okText={t(mode === 'json' && !choices.length ? 'knowledge.mcpReadConfig' : 'common.save')}>
+    <Space direction="vertical" size="middle" style={{ width: '100%', marginBottom: 16 }}>
+      <Segmented block value={mode} disabled={busy} options={[
+        { value: 'url', label: 'Streamable HTTP' }, { value: 'json', label: 'JSON' },
+      ]} onChange={value => { setMode(value === 'json' ? 'json' : 'url'); setError(''); setConfig(''); setChoices([]); setChoice(undefined); form.resetFields(); }} />
+      <Typography.Text type="secondary">{t('knowledge.mcpSharedHint')}</Typography.Text>
+    </Space>
+    {error && <Alert showIcon type="error" title={error} />}
+    {mode === 'url' ? <Form form={form} layout="vertical" disabled={busy} onFinish={values => void save(values)}>
+      <Form.Item name="name" label={t('knowledge.mcpName')} rules={[{ required: true, whitespace: true, max: 128 }]}><Input /></Form.Item>
+      <Form.Item name="sourceUrl" label={t('knowledge.mcpUrl')} rules={[{ required: true }]}>
+        <Input.Password placeholder="https://example.com/mcp" autoComplete="off" />
+      </Form.Item>
+    </Form> : choices.length ? <Select value={choice} onChange={setChoice} disabled={busy}
+      style={{ width: '100%' }} aria-label={t('knowledge.mcpChooseServer')} placeholder={t('knowledge.mcpChooseServer')}
+      options={choices.map((entry, index) => ({ value: index, label: entry.name }))} /> : <Input.TextArea
+      value={config} onChange={event => setConfig(event.target.value)} rows={7} maxLength={64_000}
+      autoComplete="off" spellCheck={false} aria-label={t('knowledge.mcpJsonConfig')}
+      placeholder={'{"mcpServers":{"Catalog":{"type":"streamable-http","url":"https://example.com/mcp"}}}'} />}
+  </Modal>;
+}
+
+function lookupKey(extensionId: string, toolName: string) {
+  return JSON.stringify([extensionId, toolName]);
+}
+
+function McpDetails({ extension, healthy, onClose, pendingLookups, onToggle, toggling }: {
+  extension: Extension; healthy: boolean; onClose: () => void; pendingLookups: Map<string, string>;
+  onToggle: () => void; toggling: boolean;
+}) {
+  const { t } = useTranslation();
+  const loadTools = useCallback(async () => checked(await getMcpTools(extension.id), t('knowledge.mcpToolsLoadFailed')), [extension.id, t]);
+  const loadActivity = useCallback(async () => checked(await getMcpActivity(extension.id), t('knowledge.mcpActivityLoadFailed')), [extension.id, t]);
+  const tools = useRemote(loadTools, true, t('knowledge.mcpToolsLoadFailed'));
+  const activity = useRemote(loadActivity, true, t('knowledge.mcpActivityLoadFailed'));
+  const [toolBusy, setToolBusy] = useState('');
+  const [toolError, setToolError] = useState('');
+  const [selectedLookup, setSelectedLookup] = useState<McpTool>();
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupError, setLookupError] = useState('');
+  const [latestActivity, setLatestActivity] = useState<McpActivity>();
+  const inFlight = useRef(false);
+  const selectedKey = selectedLookup && lookupKey(extension.id, selectedLookup.name);
+  const recovering = !!selectedKey && pendingLookups.has(selectedKey);
+  const canLookup = healthy && extension.enabled && !tools.loading && !tools.error && !toolBusy;
+  const selectedIsCurrent = tools.data?.some(tool => tool.name === selectedLookup?.name && tool.digest === selectedLookup.digest
+    && tool.enabled && tool.eligible);
+  const recentActivity = activity.data ?? [];
+  const activityRows = latestActivity && !recentActivity.some(event => event.id === latestActivity.id)
+    ? [latestActivity, ...recentActivity] : recentActivity;
+  const [tested, setTested] = useState(false);
+
+  async function updateTools(tool?: McpTool) {
+    const fallback = t(tool ? 'knowledge.mcpToolGrantFailed' : 'knowledge.mcpDiscoveryFailed');
+    setToolBusy(tool ? tool.name : ':discover');
+    setToolError('');
+    try {
+      if (tool) checked(await setMcpToolEnabled(extension.id, tool.name, tool.digest, !tool.enabled), fallback);
+      else {
+        checked(await discoverMcpTools(extension.id), fallback);
+        setTested(true);
+      }
+      await tools.reload();
+    } catch (failure) {
+      setToolError(failureMessage(failure, fallback));
+      if (!tool) setTested(false);
+      if (tool) await tools.reload();
+    } finally {
+      setToolBusy('');
+    }
+  }
+
+  async function confirmLookup() {
+    if (!selectedLookup || !selectedKey || !canLookup || !selectedIsCurrent || inFlight.current) return;
+    const requestId = pendingLookups.get(selectedKey) ?? newIdempotencyKey();
+    pendingLookups.set(selectedKey, requestId);
+    inFlight.current = true;
+    setLookupBusy(true);
+    setLookupError('');
+    try {
+      const response = recovering
+        ? await recoverMcpLookup(extension.id, selectedLookup.name, requestId)
+        : await runMcpLookup(extension.id, selectedLookup.name, requestId);
+      if (response.code >= 400 && response.code < 500 && response.code !== 408 && !recovering) pendingLookups.delete(selectedKey);
+      const result = checked(response, t('knowledge.mcpLookupFailed'));
+      if (!result) throw new Error(t('knowledge.mcpLookupFailed'));
+      if (result.state !== 'DISPATCHING') pendingLookups.delete(selectedKey);
+      setLatestActivity(result);
+      setSelectedLookup(undefined);
+    } catch (failure) {
+      setLookupError(failureMessage(failure, t('knowledge.mcpLookupFailed')));
+    } finally {
+      inFlight.current = false;
+      setLookupBusy(false);
+    }
+  }
+
+  return (
+    <Modal open title={extension.name} width={760} onCancel={() => !lookupBusy && !toolBusy && onClose()}
+      footer={<Button disabled={lookupBusy || !!toolBusy} onClick={onClose}>{t('common.close')}</Button>}>
+      <Space wrap size={6} className="knowledge-mcp-meta">
+        <Tag color={extension.enabled ? 'green' : 'default'}>{t(extension.enabled ? 'common.enabled' : 'common.disabled')}</Tag>
+        <Typography.Text type="secondary">{extension.sourceUrl}</Typography.Text>
+        <Switch size="small" checked={extension.enabled} loading={toggling} disabled={!healthy || toggling || !!toolBusy || lookupBusy}
+          aria-label={t('knowledge.mcpUseInChat')} onChange={onToggle} />
+        <Typography.Text>{t('knowledge.mcpUseInChat')}</Typography.Text>
+      </Space>
+      <div className="knowledge-section-header">
+        <Typography.Title level={5}>{t('knowledge.mcpTools')}</Typography.Title>
+        <Button size="small" icon={<ApiOutlined aria-hidden />} loading={toolBusy === ':discover'} disabled={!!toolBusy || tools.loading || !healthy}
+          onClick={() => void updateTools()}>{t('knowledge.mcpTestConnection')}</Button>
+      </div>
+      <Typography.Paragraph type="secondary">{t('knowledge.mcpLookupHint')}</Typography.Paragraph>
+      {tested && !toolError && <Typography.Text type="success">{t('knowledge.mcpConnectionOk')}</Typography.Text>}
+      {(toolError || tools.error) && <Alert showIcon type="error" title={toolError || tools.error} />}
+      {tools.data?.map(tool => <div key={tool.name} className="knowledge-workspace-row">
+        <div className="knowledge-workspace-main">
+          <Space wrap size={6}>
+            <Typography.Text strong>{tool.name}</Typography.Text>
+            <Tag color={!tool.eligible ? 'default' : tool.enabled ? 'green' : 'blue'}>
+              {t(!tool.eligible ? 'knowledge.toolNotEligible' : tool.enabled ? 'knowledge.toolGranted' : 'knowledge.toolEligible')}
+            </Tag>
+          </Space>
+          {tool.description && <Typography.Paragraph type="secondary">{tool.description}</Typography.Paragraph>}
+        </div>
+        <Space wrap size={6}>
+          {(tool.eligible || tool.enabled) && <Popconfirm title={t(tool.enabled ? 'knowledge.revokeToolConfirm' : 'knowledge.grantToolConfirm')}
+            onConfirm={() => updateTools(tool)}>
+            <Button size="small" loading={toolBusy === tool.name} disabled={!!toolBusy || tools.loading || !!tools.error || !healthy}>
+              {t(tool.enabled ? 'knowledge.revokeTool' : 'knowledge.grantTool')}
+            </Button>
+          </Popconfirm>}
+          {canLookup && tool.eligible && tool.enabled && <Button size="small" type="primary" disabled={lookupBusy} onClick={() => {
+            setLookupError('');
+            setSelectedLookup(tool);
+          }}>{t(pendingLookups.has(lookupKey(extension.id, tool.name)) ? 'knowledge.checkLookup' : 'knowledge.runLookup')}</Button>}
+        </Space>
+        {selectedLookup?.name === tool.name && <div role="group" aria-label={tool.name} className="knowledge-lookup-confirm">
+          <Typography.Paragraph>{t(recovering ? 'knowledge.recoverLookupConfirm' : 'knowledge.runLookupConfirm')}</Typography.Paragraph>
+          {lookupError && <Alert showIcon type="error" title={lookupError} />}
+          <Space wrap size={6}>
+            <Button size="small" disabled={lookupBusy} onClick={() => setSelectedLookup(undefined)}>{t('common.cancel')}</Button>
+            <Button size="small" type="primary" loading={lookupBusy} disabled={lookupBusy || !canLookup || !selectedIsCurrent}
+              aria-label={t(recovering ? 'knowledge.checkLookup' : 'knowledge.runLookup')}
+              onClick={() => void confirmLookup()}>{t(recovering ? 'knowledge.checkLookup' : 'knowledge.runLookup')}</Button>
+          </Space>
+        </div>}
+      </div>)}
+      {!tools.loading && !tools.error && !tools.data?.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('knowledge.noMcpTools')} />}
+      <div className="knowledge-section-header knowledge-activity-heading">
+        <Typography.Title level={5}>{t('knowledge.mcpActivity')}</Typography.Title>
+        <Button size="small" icon={<ReloadOutlined />} loading={activity.loading} onClick={() => void activity.reload()}>{t('knowledge.refreshActivity')}</Button>
+      </div>
+      {activity.error && <Alert showIcon type="error" title={activity.error} />}
+      {activityRows.map(event => <div key={event.id} className="knowledge-workspace-row">
+        <div className="knowledge-workspace-main">
+          <Space wrap size={6}>
+            <Typography.Text strong>{event.toolName}</Typography.Text>
+            <Tag color={event.state === 'SUCCEEDED' ? 'green' : 'gold'}>{t(`knowledge.lookupState.${event.state}`, event.state)}</Tag>
+            <Typography.Text type="secondary">{event.createdAt && new Date(event.createdAt).toLocaleString()}</Typography.Text>
+          </Space>
+          {event.resultSummary && <pre className="knowledge-review-body">{event.resultSummary}</pre>}
+        </div>
+      </div>)}
+      {!activity.loading && !activity.error && !activityRows.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('knowledge.noMcpActivity')} />}
+    </Modal>
+  );
+}
+
+export default function McpPanel({ extensions, pendingLookups }: {
+  extensions: Remote<Extension[]>; pendingLookups: Map<string, string>;
+}) {
+  const { t } = useTranslation();
+  const [addOpen, setAddOpen] = useState(false);
+  const [viewId, setViewId] = useState<string>();
+  const [busy, setBusy] = useState<string>();
+  const [error, setError] = useState('');
+  const connections = extensions.data?.filter(extension => extension.kind === 'MCP') ?? [];
+  const viewed = connections.find(extension => extension.id === viewId);
+  const healthy = !extensions.loading && !extensions.error;
+
+  async function changeStatus(extension: Extension) {
+    setBusy(extension.id);
+    setError('');
+    try {
+      checked(await setExtensionEnabled(extension.id, !extension.enabled), t('knowledge.mcpStatusFailed'));
+      await extensions.reload();
+      message.success(t('common.success'));
+    } catch (failure) {
+      setError(failureMessage(failure, t('knowledge.mcpStatusFailed')));
+    } finally {
+      setBusy(undefined);
+    }
+  }
+
+  return <section className="knowledge-section">
+    <div className="knowledge-section-header">
+      <Typography.Title level={5}>MCP</Typography.Title>
+      <Space wrap size={6}>
+        <Button size="small" icon={<ReloadOutlined />} loading={extensions.loading} onClick={() => void extensions.reload()}>{t('common.refresh')}</Button>
+        <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>{t('knowledge.addMcp')}</Button>
+      </Space>
+    </div>
+    {(extensions.error || error) && <Alert showIcon type="error" title={extensions.error || error} />}
+    {connections.map(extension => <article className="knowledge-workspace-row" key={extension.id}>
+      <div className="knowledge-workspace-main">
+        <Space wrap size={6}>
+          <Typography.Text strong>{extension.name}</Typography.Text>
+          <Tag color={extension.enabled ? 'green' : 'default'}>{t(extension.enabled ? 'common.enabled' : 'common.disabled')}</Tag>
+        </Space>
+        <Typography.Paragraph type="secondary">{extension.sourceUrl}</Typography.Paragraph>
+      </div>
+      <Space wrap size={6}>
+        <Button size="small" icon={<EyeOutlined aria-hidden />} onClick={() => setViewId(extension.id)}>{t('knowledge.viewMcp')}</Button>
+      </Space>
+    </article>)}
+    {!extensions.loading && !extensions.error && !connections.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('knowledge.noMcp')} />}
+    {viewed && <McpDetails key={viewed.id} extension={viewed} healthy={healthy}
+      toggling={busy === viewed.id} onToggle={() => void changeStatus(viewed)}
+      pendingLookups={pendingLookups} onClose={() => setViewId(undefined)} />}
+    {addOpen && <McpConnection onClose={() => setAddOpen(false)} onSaved={id => {
+      setAddOpen(false);
+      setViewId(id);
+      message.success(t('knowledge.mcpSaved'));
+      void extensions.reload();
+    }} />}
+  </section>;
+}

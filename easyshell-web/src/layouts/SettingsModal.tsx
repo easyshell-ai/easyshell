@@ -1,11 +1,13 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { Input, Modal, Spin, Tabs, Typography } from 'antd';
 import {
-  ApiOutlined, ApartmentOutlined, BulbOutlined, DatabaseOutlined, FileTextOutlined, RobotOutlined,
+  ApiOutlined, ApartmentOutlined, ArrowRightOutlined, BulbOutlined, DatabaseOutlined, FileTextOutlined, RobotOutlined,
   SafetyCertificateOutlined, SearchOutlined, TeamOutlined, ToolOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { getSettingCatalog } from '../api/system';
+import { KNOWLEDGE_EXPERIENCE_PATH } from '../router/paths';
 import type { SettingDefinitionVO } from '../types';
 import { OPEN_SETTINGS_EVENT, type SettingsCategory } from '../utils/settingsNavigation';
 import './SettingsModal.css';
@@ -17,12 +19,18 @@ const AiConfig = lazy(() => import('../pages/system/AiProviderSettings'));
 const BotConfig = lazy(() => import('../pages/system/bot'));
 const RiskConfig = lazy(() => import('../pages/system/risk'));
 const AgentConfig = lazy(() => import('../pages/system/agents'));
-const MemoryManagement = lazy(() => import('../pages/system/memory'));
-const SopManagement = lazy(() => import('../pages/system/sop'));
 const Users = lazy(() => import('../pages/system/users'));
 
 const CATEGORY_KEYS = ['general', 'ai', 'agents', 'security', 'channels', 'system', 'advanced', 'memory', 'usage'] as const;
 type CategoryKey = typeof CATEGORY_KEYS[number];
+
+const MEMORY_SETTING_KEYS = [
+  'ai.memory.enabled',
+  'ai.memory.retrieval-top-k',
+  'ai.memory.similarity-threshold',
+  'ai.memory.token-budget-ratio',
+  'ai.memory.vector-store-path',
+];
 
 const LEGACY_CATEGORIES: Record<string, CategoryKey> = {
   appearance: 'general', config: 'advanced', risk: 'security', bot: 'channels',
@@ -56,8 +64,7 @@ function pageForOwner(owner?: string): CategoryKey {
     case 'channels': return 'channels';
     case 'security': return 'security';
     case 'system': return 'system';
-    case 'memory':
-    case 'sop': return 'memory';
+    case 'memory': return 'memory';
     default: return 'advanced';
   }
 }
@@ -122,6 +129,8 @@ export default function SettingsModal({ open, onClose }: {
     const categoryLabel = (owner?: string) => categories.find(item => item.key === pageForOwner(owner))?.label ?? '';
     return catalog.filter(definition => {
       if (definition.supportStatus !== 'SUPPORTED' || definition.visibility === 'diagnostic') return false;
+      if (definition.key.startsWith('ai.sop.') || definition.key.startsWith('ai.memory.embedding-')) return false;
+      if (definition.ownerPage === 'memory' && !MEMORY_SETTING_KEYS.includes(definition.key)) return false;
       // Most settings use their short description as the visible label; only a few
       // have a dedicated label key. Never show a raw config.label.* key in results.
       const translated = (key?: string) => key && i18n.exists(key) ? t(key) : '';
@@ -152,7 +161,7 @@ export default function SettingsModal({ open, onClose }: {
           : selected === 'channels' ? <BotConfig />
             : selected === 'system' ? <SystemAndAccount focusKey={focusKey} />
               : selected === 'advanced' ? <SystemConfig ownerPage="advanced" highlightKey={focusKey} />
-                : selected === 'memory' ? <KnowledgeSettings focusKey={focusKey} />
+                 : selected === 'memory' ? <MemorySettings focusKey={focusKey} onNavigate={close} />
                   : <UsageSettings />;
 
   return <Modal open={open} onCancel={close} footer={null} centered width="min(1120px, calc(100vw - 16px))"
@@ -206,14 +215,17 @@ function SystemAndAccount({ focusKey }: { focusKey?: string }) {
   ]} />;
 }
 
-function KnowledgeSettings({ focusKey }: { focusKey?: string }) {
+function MemorySettings({ focusKey, onNavigate }: { focusKey?: string; onNavigate: () => void }) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState(() => focusKey?.startsWith('ai.sop.') ? 'sop' : 'memory');
-  useEffect(() => {
-    if (focusKey) setTab(focusKey.startsWith('ai.sop.') ? 'sop' : 'memory');
-  }, [focusKey]);
-  return <Tabs size="small" activeKey={tab} onChange={setTab} items={[
-    { key: 'memory', label: t('settingsDialog.memoryEntries'), children: <MemoryManagement highlightKey={focusKey} /> },
-    { key: 'sop', label: t('settingsDialog.sop'), children: <SopManagement highlightKey={focusKey} /> },
-  ]} />;
+  return <>
+    <div className="settings-inline-head">
+      <h2 className="settings-section-title">{t('memory.parameters')}</h2>
+      <Link to={KNOWLEDGE_EXPERIENCE_PATH} onClick={event => {
+        if (event.button === 0 && !event.defaultPrevented && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) onNavigate();
+      }}>
+        {t('knowledge.sectionExperience')} <ArrowRightOutlined aria-hidden="true" />
+      </Link>
+    </div>
+    <SystemConfig compact highlightKey={focusKey} keys={MEMORY_SETTING_KEYS} />
+  </>;
 }

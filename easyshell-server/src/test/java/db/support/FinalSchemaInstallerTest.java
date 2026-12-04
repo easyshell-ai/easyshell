@@ -7,6 +7,36 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class FinalSchemaInstallerTest {
+    private static final String FINAL_LOCATION = "classpath:db/finalmigration";
+    private static final String PREVIEW_LOCATION = "classpath:db/previewmigration";
+
+    @Test void released203UpgradesInOneMigrationAndKeepsExistingData() throws Exception {
+        String database = url();
+        Flyway.configure().dataSource(database, "sa", "").locations(FINAL_LOCATION).target("1.2.42").load().migrate();
+        try (var c = DriverManager.getConnection(database, "sa", "")) {
+            sql(c, "INSERT INTO ai_knowledge_base(id,scope,owner_user_id,name) VALUES('personal','USER',41,'Personal notes')");
+            sql(c, "INSERT INTO ai_knowledge_entry(id,knowledge_base_id,title,content) VALUES('entry','personal','Note','Retained text')");
+            sql(c, "INSERT INTO ai_chat_question(id,session_id,request_type,question_text,schema_json,state,expires_at) "
+                    + "VALUES('question','history','ASK','Retained question','{}','PENDING',CURRENT_TIMESTAMP)");
+        }
+        var current = Flyway.configure().dataSource(database, "sa", "").locations(FINAL_LOCATION).load();
+        assertEquals(List.of("1.2.55"), Arrays.stream(current.info().pending())
+                .map(migration -> migration.getVersion().getVersion()).toList());
+        assertEquals(1, current.migrate().migrationsExecuted);
+        current.validate();
+        assertEquals(0, current.migrate().migrationsExecuted);
+        try (var c = DriverManager.getConnection(database, "sa", "")) {
+            assertEquals("USER", scalar(c, "SELECT scope FROM ai_knowledge_base WHERE id='personal'"));
+            assertEquals("Retained text", scalar(c, "SELECT content FROM ai_knowledge_entry WHERE id='entry'"));
+            assertEquals("Retained question", scalar(c, "SELECT question_text FROM ai_chat_question WHERE id='question'"));
+            assertNull(scalar(c, "SELECT requested_by FROM ai_chat_question WHERE id='question'"));
+            sql(c, "INSERT INTO ai_knowledge_base(id,scope,owner_user_id,name) VALUES('shared','SHARED',41,'Shared notes')");
+            reject(c, "UPDATE ai_knowledge_base SET scope='unexpected' WHERE id='shared'");
+            assertEquals("1", scalar(c, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=SCHEMA() "
+                    + "AND table_name='ai_mcp_invocation' AND column_name='endpoint'"));
+        }
+    }
+
     @Test void emptyAndReleasedUpgradeProduceSameSchemaWithoutTeamOrBudgets() throws Exception {
         String empty=url(), released=url();
         migrate(empty,false);
@@ -62,7 +92,7 @@ class FinalSchemaInstallerTest {
     @Test void demoHistoryWithNullChecksumsUpgradesWithoutRewritingAppliedMigrations() throws Exception {
         String database = url();
         var previous = Flyway.configure().dataSource(database, "sa", "")
-                .locations("classpath:db/finalmigration").target("1.2.48").cleanDisabled(true).load();
+                .locations(FINAL_LOCATION, PREVIEW_LOCATION).target("1.2.48").cleanDisabled(true).load();
         previous.migrate();
         var history = new org.springframework.jdbc.core.JdbcTemplate(
                 new org.springframework.jdbc.datasource.DriverManagerDataSource(database, "sa", ""));
@@ -71,7 +101,7 @@ class FinalSchemaInstallerTest {
         assertEquals(2, previousRows.size());
         assertTrue(previousRows.stream().allMatch(row -> row.get("checksum") == null));
         var current = Flyway.configure().dataSource(database, "sa", "")
-                .locations("classpath:db/finalmigration").cleanDisabled(true).load();
+                .locations(FINAL_LOCATION, PREVIEW_LOCATION).cleanDisabled(true).load();
         assertTrue(current.migrate().migrationsExecuted > 0);
         current.validate();
         assertEquals(0, current.migrate().migrationsExecuted);
@@ -84,13 +114,13 @@ class FinalSchemaInstallerTest {
 
     @Test void finalValidationRejectsColumnWithSimilarName() throws Exception {
         String database = url();
-        var chain = Flyway.configure().dataSource(database, "sa", "").locations("classpath:db/finalmigration");
+        var chain = Flyway.configure().dataSource(database, "sa", "").locations(FINAL_LOCATION, PREVIEW_LOCATION);
         chain.target("1.2.48").load().migrate();
         try (var connection = DriverManager.getConnection(database, "sa", "")) {
             sql(connection, "ALTER TABLE host_security_scan RENAME COLUMN ai_summary TO aiXsummary");
         }
         var validator = Flyway.configure().dataSource(database, "sa", "")
-                .locations("classpath:db/finalmigration").load();
+                .locations(FINAL_LOCATION, PREVIEW_LOCATION).load();
         var failure = assertThrows(org.flywaydb.core.api.FlywayException.class, validator::migrate);
         org.assertj.core.api.Assertions.assertThat(failure)
                 .hasStackTraceContaining("HOST_INVESTIGATION_SCHEMA_MISSING_COLUMN: host_security_scan.ai_summary");

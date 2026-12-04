@@ -3,6 +3,7 @@ import MainLayout from '../layouts/MainLayout';
 import LazyLoad from './LazyLoad';
 import SetupGate from './SetupGate';
 import RouteErrorPage from './RouteErrorPage';
+import { KNOWLEDGE_EXPERIENCE_PATH } from './paths';
 import Setup from '../pages/setup';
 import {
   Login,
@@ -27,8 +28,6 @@ import {
   BotConfig,
   RiskConfig,
   AgentConfig,
-  MemoryManagement,
-  SopManagement,
   AiChat,
   AiInspection,
   Security,
@@ -210,11 +209,11 @@ const router = createBrowserRouter([
           },
           {
             path: 'system/memory',
-            element: <LazyLoad><MemoryManagement /></LazyLoad>,
+            element: <Navigate to={KNOWLEDGE_EXPERIENCE_PATH} replace />,
           },
           {
             path: 'system/sop',
-            element: <LazyLoad><SopManagement /></LazyLoad>,
+            element: <Navigate to={KNOWLEDGE_EXPERIENCE_PATH} replace />,
           },
         ],
       },

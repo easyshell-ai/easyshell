@@ -34,6 +34,7 @@ describe('authenticated navigation metadata', () => {
     ['/script/edit/12', '/script'], ['/workflow/editor/12', '/workflow'], ['/workflow/run/run-1', '/workflow/run'],
     ['/workflow/view/12/versions/34?expectBaseVersion=2', '/workflow'],
     ['/task?taskId=t1', '/task'], ['/workflow/approvals', '/workflow/approvals'], ['/ai/approval', '/ai/approval'],
+    ['/system/memory', '/knowledge'], ['/system/sop', '/knowledge'],
   ])('%s selects its exact destination %s', (path, selected) => expect(resolveNavigation(path).selected?.path).toBe(selected));
   it.each(['/hostile', '/host/a/extra', '/workflow/running', '/workflow/editor', '/workflow/run/r/extra', '/workflow/view/12/versions', '/workflow/view/12/versions/34/extra', '/ai', '/system'])('does not prefix-match %s', path => {
     expect(resolveNavigation(path).selected).toBeUndefined();

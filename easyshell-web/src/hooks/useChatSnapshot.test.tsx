@@ -95,6 +95,31 @@ describe('useChatSnapshot approval history', () => {
 });
 
 describe('useChatSnapshot question decisions', () => {
+  it('reattaches once after the streamed MCP lookup is approved automatically', async () => {
+    const decision = { ...pendingQuestion, runId: 'original-run', requestType: 'MCP_APPROVAL',
+      state: 'ANSWERED', automaticallyApproved: true };
+    mocks.snapshot.mockResolvedValue({ code: 200, data: {
+      approvals: [], questions: [], history: [decision], workStates: [],
+    } });
+    const resume = vi.fn();
+    window.addEventListener('easyshell:chat-resumed', resume);
+    try {
+      const initialProps: { running: boolean; runId: string | null } = { running: true, runId: 'original-run' };
+      const hook = renderHook(({ running, runId }) => useChatSnapshot('chat', running, runId), { initialProps });
+      await act(async () => {});
+      expect(resume).not.toHaveBeenCalled();
+
+      hook.rerender({ running: false, runId: null });
+      await act(async () => { await hook.result.current.refresh(); });
+      expect(resume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        detail: { sessionId: 'chat', afterRunId: 'original-run' },
+      }));
+      expect(mocks.decide).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('easyshell:chat-resumed', resume);
+    }
+  });
+
   it('moves a decided question into history immediately and keeps the poll authoritative', async () => {
     const decided = {
       ...pendingQuestion, state: 'ANSWERED' as const, answerValues: ['yes'], version: 2,

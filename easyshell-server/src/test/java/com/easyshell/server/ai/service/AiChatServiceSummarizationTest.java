@@ -38,7 +38,7 @@ class AiChatServiceSummarizationTest {
         return session;
     }
 
-    @Test void queuesAndCountsEligibleSessionsAcrossActiveAccounts() {
+    @Test void queuesAndCountsOnlyEligibleOwnedSessions() {
         AiChatSession bound = session("bound", 1L, 5, false);
         bound.setResourceAgentId("resource-1");
         AiChatSession archived = session("archived", 1L, 5, false);
@@ -52,9 +52,8 @@ class AiChatServiceSummarizationTest {
                         session("missing-owner", null, 5, false), session("short", 1L, 2, false),
                         session("no-count", 1L, null, false), session("done", 1L, 5, true)));
 
-        assertThat(service.triggerAllSessionSummarization(1L)).isEqualTo(2);
+        assertThat(service.triggerAllSessionSummarization(1L)).isEqualTo(1);
         verify(summarizer).summarizeSession("own", 1L);
-        verify(summarizer).summarizeSession("other", 2L);
         verifyNoMoreInteractions(summarizer);
         verify(sessions, never()).findAll();
         verify(sessions, times(2)).findSummarizationCandidatesAfter(
@@ -91,11 +90,12 @@ class AiChatServiceSummarizationTest {
         verifyNoInteractions(sessions, summarizer);
     }
 
-    @Test void singleTriggerAllowsCrossUserAttributionButRejectsBoundSession() {
+    @Test void singleTriggerRejectsCrossUserAndBoundSessions() {
         AiChatSession ordinary = session("other", 2L, 5, false);
         when(sessions.findById("other")).thenReturn(java.util.Optional.of(ordinary));
-        service.triggerSessionSummarization("other", 1L);
-        verify(summarizer).summarizeSession("other", 2L);
+        assertThatThrownBy(() -> service.triggerSessionSummarization("other", 1L))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(404));
+        ordinary.setUserId(1L);
         ordinary.setResourceAgentId("resource-1");
         assertThatThrownBy(() -> service.triggerSessionSummarization("other", 1L))
                 .isInstanceOf(BusinessException.class);

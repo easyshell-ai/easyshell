@@ -82,170 +82,18 @@ public class SopExtractor {
             """;
 
     public void tryExtractFromSession(String sessionId) {
-        backgroundTasks.submit("sop-extract", sessionId, () -> extractInBackground(sessionId));
+        // Kept as a compatibility no-op while legacy SOP rows remain available for review.
     }
 
     private void extractInBackground(String sessionId) {
-        try {
-            if (!configService.getBoolean("ai.sop.enabled", true)) return;
-
-            AiChatSession sourceSession = sessionAccess.requireBackgroundRunnable(sessionId);
-
-            Optional<AiSessionSummary> summaryOpt = sessionSummaryRepository.findBySessionId(sessionId);
-            if (summaryOpt.isEmpty()) return;
-
-            AiSessionSummary summary = summaryOpt.get();
-            if (!"SUCCESS".equals(summary.getOutcome())) return;
-            Long ownerId = sourceSession.getUserId();
-            if (ownerId == null || ownerId <= 0 || !ownerId.equals(summary.getUserId())) {
-                log.warn("Skipping SOP extraction for session {} with missing or inconsistent owner", sessionId);
-                return;
-            }
-
-            List<AiIterationMessage> iterations = iterationMessageRepository.findBySessionIdOrderByCreatedAtAsc(sessionId);
-            if (iterations.size() < 2) return;
-
-            if (iterations.stream().noneMatch(m -> "tool_result".equals(m.getRole()))) return;
-
-            boolean allToolsSucceeded = iterations.stream()
-                    .filter(m -> "tool_result".equals(m.getRole()))
-                    .noneMatch(m -> m.getContent() != null && m.getContent().startsWith("[Error"));
-
-            if (!allToolsSucceeded) return;
-
-            StringBuilder trace = new StringBuilder();
-            trace.append("Session Summary: ").append(summary.getSummary()).append("\n\n");
-            for (AiIterationMessage msg : iterations) {
-                trace.append("[").append(msg.getRole().toUpperCase()).append("]");
-                if (msg.getToolName() != null) trace.append(" tool=").append(msg.getToolName());
-                if (msg.getContent() != null) {
-                    String content = msg.getContent().length() > 500
-                            ? msg.getContent().substring(0, 500) + "..."
-                            : msg.getContent();
-                    trace.append(" ").append(content);
-                }
-                trace.append("\n");
-            }
-
-            int maxChars = configService.getInt("ai.sop.extraction-input-max-chars", 6000);
-            String input = trace.toString();
-            if (input.length() > maxChars) {
-                input = input.substring(0, maxChars) + "\n...[truncated]";
-            }
-
-            ChatModel chatModel = chatModelFactory.getChatModel(null);
-            List<org.springframework.ai.chat.messages.Message> promptMessages = List.of(
-                    new SystemMessage(EXTRACT_SOP_PROMPT),
-                    new UserMessage("Session trace:\n\n" + input)
-            );
-            ChatResponse response = chatModel.call(new Prompt(promptMessages));
-            String responseText = response.getResult().getOutput().getText();
-
-            if (responseText == null || responseText.isBlank()) return;
-
-            String json = extractJson(responseText);
-            JsonNode node = MAPPER.readTree(json);
-
-            if (!node.has("found") || !node.get("found").asBoolean()) return;
-
-            String title = node.has("title") ? node.get("title").asText() : null;
-            if (title == null || title.isBlank()) return;
-
-            // Without a database unique constraint, concurrent extractions may create duplicates.
-            Optional<AiSopTemplate> existing = sopTemplateRepository.findFirstByUserIdAndTitleOrderByIdAsc(ownerId, title);
-            if (existing.isPresent()) {
-                if (!ownerId.equals(existing.get().getUserId())) {
-                    log.warn("Skipping SOP extraction for session {}: owner mismatch", sessionId);
-                    return;
-                }
-                legacyWriter.commitBackground(sessionId, current -> {
-                    AiSopTemplate existingSop = existing.get();
-                    existingSop.setTotalCount(existingSop.getTotalCount() + 1);
-                    existingSop.setSuccessCount(existingSop.getSuccessCount() + 1);
-                    existingSop.setConfidence(
-                            (double) existingSop.getSuccessCount() / existingSop.getTotalCount());
-                    String ids = existingSop.getSourceSessionIds();
-                    existingSop.setSourceSessionIds(
-                            ids != null ? ids + "," + sessionId : sessionId);
-                    sopTemplateRepository.save(existingSop);
-                    return null;
-                });
-                log.info("Updated existing SOP '{}' with session {}", title, sessionId);
-                return;
-            }
-
-            JsonNode stepsNode = node.get("steps");
-            if (stepsNode == null || !stepsNode.isArray() || stepsNode.isEmpty()) return;
-
-            Map<String, Object> stepsMap = new LinkedHashMap<>();
-            stepsMap.put("steps", MAPPER.treeToValue(stepsNode, List.class));
-            if (node.has("estimated_risk")) {
-                stepsMap.put("estimated_risk", node.get("estimated_risk").asText());
-            }
-
-            AiSopTemplate sop = AiSopTemplate.builder()
-                    .title(title)
-                    .description(node.has("description") ? node.get("description").asText() : null)
-                    .stepsJson(MAPPER.writeValueAsString(stepsMap))
-                    .triggerPattern(node.has("trigger_pattern") ? node.get("trigger_pattern").asText() : null)
-                    .category(node.has("category") ? node.get("category").asText() : "other")
-                    .successCount(1)
-                    .totalCount(1)
-                    .confidence(1.0)
-                    .sourceSessionIds(sessionId)
-                    .userId(ownerId)
-                    .enabled(true)
-                    .build();
-
-            String embeddingId = UUID.randomUUID().toString();
-            sop.setEmbeddingId(embeddingId);
-
-            String embeddingText = buildEmbeddingText(sop);
-            Map<String, Object> metadata = new HashMap<>();
-            metadata.put("sopId", "pending");
-            metadata.put("category", sop.getCategory());
-            if (sop.getTriggerPattern() != null) {
-                metadata.put("triggerPattern", sop.getTriggerPattern());
-            }
-
-            legacyWriter.commitBackground(sessionId, current -> sopTemplateRepository.save(sop));
-
-            metadata.put("sopId", sop.getId().toString());
-            Document doc = new Document(embeddingId, embeddingText, metadata);
-            // Vector writes are external and cannot share the database commit's atomicity.
-            sessionAccess.requireBackgroundRunnable(sessionId);
-            if (vectorStore != null) {
-                vectorStore.add(List.of(doc));
-            } else {
-                log.warn("VectorStore not available, skipping embedding for SOP '{}'", title);
-            }
-
-            log.info("Extracted new SOP '{}' (id={}) from session {}", title, sop.getId(), sessionId);
-
-        } catch (Exception e) {
-            AiBackgroundTasks.logFailure("sop-extract", sessionId, e);
-        }
+        // Legacy SOP extraction is retained as a no-op for compatibility.
     }
 
     @Scheduled(cron = "#{@agenticConfigService.get('ai.sop.extraction-cron', '0 0 3 * * ?')}")
     public void extractSopPatterns() {
-        if (!configService.getBoolean("ai.sop.enabled", true)) return;
-
-        log.info("Starting scheduled SOP extraction");
-        List<AiSessionSummary> summaries = sessionSummaryRepository.findAll();
-
-        int extracted = 0;
-        for (AiSessionSummary summary : summaries) {
-            if (!"SUCCESS".equals(summary.getOutcome())) continue;
-            try {
-                sessionAccess.requireBackgroundRunnable(summary.getSessionId());
-                tryExtractFromSession(summary.getSessionId());
-                extracted++;
-            } catch (Exception e) {
-                AiBackgroundTasks.logFailure("sop-schedule", summary.getSessionId(), e);
-            }
-        }
-        log.info("Scheduled SOP extraction completed: processed {} sessions", extracted);
+        // Legacy SOP generation created enabled procedures that could be injected directly
+        // into Build plans. New experience curation is an explicit review/promotion flow.
+        log.info("Legacy SOP extraction is disabled; review existing procedures in Knowledge");
     }
 
     private String extractJson(String text) {

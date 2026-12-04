@@ -629,7 +629,6 @@ class HostSecurityUsabilityTest {
         var engine = (com.easyshell.server.ai.orchestrator.OrchestratorEngine) ctor.newInstance(
                 Arrays.stream(ctor.getParameterTypes()).map(type -> mock(type)).toArray());
         var knowledgeTool = new com.easyshell.server.ai.tool.KnowledgeBaseTool(
-                mock(org.springframework.beans.factory.ObjectProvider.class),
                 mock(com.easyshell.server.ai.knowledge.KnowledgeBaseService.class));
         org.springframework.test.util.ReflectionTestUtils.setField(engine, "knowledgeBaseTool", knowledgeTool);
         var delegate = new com.easyshell.server.ai.agent.DelegateTaskTool(

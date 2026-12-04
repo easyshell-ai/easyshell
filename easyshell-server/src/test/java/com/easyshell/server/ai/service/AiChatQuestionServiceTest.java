@@ -39,6 +39,7 @@ class AiChatQuestionServiceTest {
         jdbc.execute("CREATE TABLE ai_chat_session(id varchar PRIMARY KEY, parent_session_id varchar)");
         jdbc.execute("CREATE TABLE ai_chat_run_snapshot(session_id varchar, run_id varchar, finished boolean, created_at timestamp)");
         db.support.ChatQuestionSchema.DDL.forEach(jdbc::execute);
+        jdbc.execute("ALTER TABLE ai_chat_question ADD COLUMN requested_by BIGINT NULL");
         db.support.ChatContinuationSchema.DDL.forEach(jdbc::execute);
         var user = new User(); user.setId(1L); user.setUsername("operator"); user.setStatus(1);
         when(users.requireActive(1L)).thenReturn(user);

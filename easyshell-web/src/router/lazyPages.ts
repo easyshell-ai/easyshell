@@ -22,8 +22,6 @@ const AiConfig = lazy(() => import('../pages/system/ai'));
 const BotConfig = lazy(() => import('../pages/system/bot'));
 const RiskConfig = lazy(() => import('../pages/system/risk'));
 const AgentConfig = lazy(() => import('../pages/system/agents'));
-const MemoryManagement = lazy(() => import('../pages/system/memory'));
-const SopManagement = lazy(() => import('../pages/system/sop'));
 const AiChat = lazy(() => import('../pages/ai/chat'));
 const AiScheduled = lazy(() => import('../pages/ai/scheduled'));
 const AiReports = lazy(() => import('../pages/ai/reports'));
@@ -65,8 +63,6 @@ export {
   BotConfig,
   RiskConfig,
   AgentConfig,
-  MemoryManagement,
-  SopManagement,
   AiChat,
   AiScheduled,
   AiReports,

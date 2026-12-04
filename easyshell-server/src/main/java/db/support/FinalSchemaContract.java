@@ -49,6 +49,13 @@ public final class FinalSchemaContract {
                 Map.entry("monitor_probe",Set.of("id","name","kind","enabled","target","config_json","interval_seconds","timeout_seconds","next_run_at","last_run_at","last_status","target_agent_id","target_generation","script_content","result_contract_json","alert_json","alert_state","created_by","created_at","updated_at","version")),
                 Map.entry("monitor_probe_run",Set.of("id","probe_id","status","started_at","finished_at","duration_ms","error_code","message","result_json","created_at")),
                 Map.entry("monitor_metric_point",Set.of("id","probe_id","run_id","metric_key","value_double","value_text","unit","recorded_at")),
+                Map.entry("ai_extension",Set.of("id","kind","name","source_url","enabled","approval_mode","created_by","created_at","updated_at","revision")),
+                Map.entry("ai_mcp_invocation",Set.of("id","extension_id","revision","tool_name","tool_digest","session_id","user_id","run_id","tool_call_id","arguments_json","arguments_digest","arguments_preview","state","approval_mode","resolved_by","result_summary","error_code","expires_at","created_at","resolved_at","endpoint")),
+                Map.entry("ai_chat_question",Set.of("id","session_id","run_id","request_type","question_text","schema_json","state","request_version","created_at","expires_at","resolved_at","resolved_by","answer_json","requested_by")),
+                Map.entry("ai_extension_revision",Set.of("id","extension_id","revision","version_label","content_digest","definition_json","created_by","created_at")),
+                Map.entry("ai_extension_grant",Set.of("extension_id","user_id","created_by","created_at")),
+                Map.entry("ai_mcp_tool_grant",Set.of("extension_id","tool_name","definition_digest","description","input_schema","enabled")),
+                Map.entry("ai_extension_credential",Set.of("extension_id","user_id","ciphertext","updated_at")),
                 Map.entry("ai_chat_continuation",Set.of("id","session_id","user_id","suspended_run_id","loop_kind","wait_kind","wait_ref","pending_tool_call_id","pending_tool_name","state","version","payload_version","payload_json","context_fingerprint","authorization_digest","runtime_digest","answer_json","parent_continuation_id","created_at","expires_at","resolved_at")));
         chatColumns.forEach((table,names)->{
             var found=columns.getOrDefault(table,Set.of());

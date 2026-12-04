@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { useWorkspaceModels } from '../../../hooks/useWorkspaceModels';
 import { useResponsive } from '../../../hooks/useResponsive';
 import WorkspaceModelSelect from './WorkspaceModelSelect';
+import McpAutoApprovalSwitch from './McpAutoApprovalSwitch';
 import type { TreeNode } from './types';
 import { requestSettings } from '../../../utils/settingsNavigation';
 import {
@@ -374,6 +375,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                         </label>
                       ))}
                     </div>
+                    {autoApproveOpen && !resourceScopeLocked && executionMode === 'BUILD' && <McpAutoApprovalSwitch />}
                     <div className="workspace-auto-approve-footer">
                       <span className="workspace-auto-approve-banned-note">
                         {t('workspace.autoApprove.bannedNote')}

@@ -70,7 +70,15 @@ const AiChat: React.FC = () => {
     inputValue: chat.inputValue,
     setInputValue: chat.setInputValue,
   });
-  const chatSnapshot = useChatSnapshot(chat.currentSessionId, chat.isStreaming);
+  const skillSelection = new URLSearchParams(location.search).get('skill');
+  const appliedSkill = useRef<string | null>(null);
+  useEffect(() => {
+    if (!skillSelection || !/^ext_[a-f0-9]{40}$/.test(skillSelection) || routeSessionId
+      || admission.status === 'blocked' || chat.inputValue.trim() || appliedSkill.current === skillSelection) return;
+    appliedSkill.current = skillSelection;
+    chat.setInputValue(`@skill:${skillSelection} `);
+  }, [skillSelection, routeSessionId, admission.status, chat.inputValue, chat.setInputValue]);
+  const chatSnapshot = useChatSnapshot(chat.currentSessionId, chat.isStreaming, chat.streamingRunId);
   const refreshChatSnapshot = chatSnapshot.refresh;
   useEffect(() => { if (chat.isStreaming) void refreshChatSnapshot(); }, [chat.isStreaming, refreshChatSnapshot]);
   const childAnchorAt = useMemo(() => {

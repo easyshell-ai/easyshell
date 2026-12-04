@@ -22,46 +22,9 @@ export interface KnowledgeItem {
   updatedAtEpochMs?: number | null;
 }
 
-export interface KnowledgeCreate {
-  workspaceClusterId: number;
-  kind: KnowledgeKind;
-  title: string;
-  body?: string;
-  planId?: string | null;
-  dependsOn?: string[];
-  originSessionId?: string | null;
-  linkedSessionId?: string | null;
-}
-
-export interface KnowledgeUpdate {
-  title?: string;
-  body?: string;
-  completed?: boolean;
-  planId?: string | null;
-  dependsOn?: string[];
-  linkedSessionId?: string | null;
-  expectedVersion: number;
-}
-
-export function getProjectKnowledge(workspaceClusterId: number): Promise<ApiResponse<KnowledgeItem[]>> {
-  return request.get('/v1/ai/knowledge', { params: { workspaceClusterId } });
-}
-
 /** Cluster-wide when the session has a cluster, otherwise only this session's entries. */
-export function getSessionProjectKnowledge(sessionId: string): Promise<ApiResponse<KnowledgeItem[]>> {
-  return request.get(`/v1/ai/knowledge/session/${encodeURIComponent(sessionId)}/entries`);
-}
-
-export function createProjectKnowledge(data: KnowledgeCreate): Promise<ApiResponse<KnowledgeItem>> {
-  return request.post('/v1/ai/knowledge', data);
-}
-
-export function updateProjectKnowledge(id: string, data: KnowledgeUpdate): Promise<ApiResponse<KnowledgeItem>> {
-  return request.patch(`/v1/ai/knowledge/${encodeURIComponent(id)}`, data);
-}
-
-export function deleteProjectKnowledge(id: string, expectedVersion: number): Promise<ApiResponse<null>> {
-  return request.delete(`/v1/ai/knowledge/${encodeURIComponent(id)}`, { params: { expectedVersion } });
+export async function getSessionProjectKnowledge(sessionId: string, signal?: AbortSignal): Promise<ApiResponse<KnowledgeItem[]>> {
+  return request.get(`/v1/ai/knowledge/session/${encodeURIComponent(sessionId)}/entries`, { signal });
 }
 
 export interface SourceContext {

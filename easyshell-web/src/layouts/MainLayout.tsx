@@ -23,7 +23,7 @@ const icons: Record<string, React.ReactNode> = {
   '/script': <CodeOutlined />, '/market': <ShopOutlined />, '/task': <PlayCircleOutlined />, '/workflow': <PartitionOutlined />,
   '/workflow/run': <FieldTimeOutlined />, '/ai/scheduled': <ClockCircleOutlined />, '/ai/inspection': <FileProtectOutlined />,
   '/ai/chat': <MessageOutlined />, '/ai/reports': <FileTextOutlined />, '/security': <SecurityScanOutlined />, '/knowledge': <BookOutlined />, '/monitor': <SafetyOutlined />, '/terminal': <CodeOutlined />, '/files': <FolderOpenOutlined />, '/system/agents': <RobotOutlined />,
-  '/system/memory': <BulbOutlined />, '/system/sop': <FileProtectOutlined />, '/system/ai': <RobotOutlined />,
+  '/system/ai': <RobotOutlined />,
    '/approvals': <CheckSquareOutlined />, '/ai/approval': <CheckSquareOutlined />, '/workflow/approvals': <SafetyOutlined />, '/audit': <AuditOutlined />,
   '/system/users': <TeamOutlined />, '/system/config': <ToolOutlined />, '/system/bot': <ApiOutlined />, '/system/risk': <SafetyCertificateOutlined />,
 };

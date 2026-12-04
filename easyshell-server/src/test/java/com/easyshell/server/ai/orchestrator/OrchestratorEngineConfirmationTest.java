@@ -6,7 +6,6 @@ import com.easyshell.server.ai.adaptive.TaskType;
 import com.easyshell.server.ai.adaptive.ToolSetSelector;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.learning.SopRetriever;
-import com.easyshell.server.ai.model.entity.AiSopTemplate;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,7 +19,6 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.ArrayList;
@@ -62,22 +60,18 @@ class OrchestratorEngineConfirmationTest {
         when(((ChatModelFactory) dependencies.get(ChatModelFactory.class)).resolveModel(any(), any())).thenReturn(new ChatModelFactory.ResolvedModel(model, "openai", "test-model"));
         executor = (PlanExecutor) dependencies.get(PlanExecutor.class);
         AgenticConfigService config = (AgenticConfigService) dependencies.get(AgenticConfigService.class);
-        when(config.getBoolean(eq("ai.sop.enabled"), anyBoolean())).thenReturn(true);
         when(config.getInt(eq("ai.plan.confirmation-timeout"), anyInt())).thenReturn(1);
         when(((TaskClassifier) dependencies.get(TaskClassifier.class)).classify(anyString())).thenReturn(TaskType.EXECUTE);
         when(((AdaptivePromptBuilder) dependencies.get(AdaptivePromptBuilder.class)).buildPrompt(any(), nullable(String.class), nullable(String.class))).thenReturn("system");
         when(((ToolSetSelector) dependencies.get(ToolSetSelector.class)).selectTools(any(), any())).thenReturn(new ToolCallback[0]);
-        AiSopTemplate sop = new AiSopTemplate();
         ExecutionPlan plan = ExecutionPlan.builder().requiresConfirmation(true)
                 .steps(List.of(ExecutionPlan.PlanStep.builder().description("test").build())).build();
-        SopRetriever retriever = (SopRetriever) dependencies.get(SopRetriever.class);
-        when(retriever.findMatchingSop(anyString(), anyLong())).thenReturn(Optional.of(sop));
-        when(retriever.sopToPlan(sop)).thenReturn(plan);
         request = new OrchestratorRequest();
         request.setSessionId("session");
         request.setUserId(1L);
         request.setEnableTools(false);
         request.setHistory(List.of(new UserMessage("execute")));
+        request.setExecutionPlan(plan);
     }
 
     @Test
@@ -88,6 +82,7 @@ class OrchestratorEngineConfirmationTest {
         }).collectList().block(Duration.ofSeconds(5));
         assertThat(events).extracting(AgentEvent::getType).contains(AgentEvent.Type.PLAN, AgentEvent.Type.PLAN_CONFIRMED);
         verify(executor, times(1)).executePlan(any(), any(OrchestratorRequest.class), any(), any());
+        verifyNoInteractions(dependencies.get(SopRetriever.class));
         verifyNoInteractions(dependencies.get(com.easyshell.server.ai.tool.WorkflowDraftTool.class));
     }
 
@@ -125,8 +120,7 @@ class OrchestratorEngineConfirmationTest {
 
     @Test
     void cancellationDisposesMainProviderAndRetainsPartialText() throws Exception {
-        when(((AgenticConfigService) dependencies.get(AgenticConfigService.class))
-                .getBoolean(eq("ai.sop.enabled"), anyBoolean())).thenReturn(false);
+        request.setExecutionPlan(null);
         request.setSkipPlanning(true);
         request.setMaxIterations(1);
         CountDownLatch chunkSeen = new CountDownLatch(1);

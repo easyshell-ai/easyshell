@@ -1,7 +1,9 @@
 package com.easyshell.server.ai.orchestrator;
 
+import com.easyshell.server.ai.extension.McpChatTools;
 import com.easyshell.server.ai.service.AiChatQuestionService;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.common.exception.BusinessException;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.tool.ToolCallback;
@@ -33,6 +35,7 @@ final class ToolDispatchLoop {
 
     interface Host {
         boolean cancelled();
+        default String mcpRunId() { return null; }
         String newInvocationId();
         void beforeCall(AssistantMessage.ToolCall call, String invocationId);
         String execute(ToolCallback callback, String arguments, String invocationId) throws Exception;
@@ -83,6 +86,28 @@ final class ToolDispatchLoop {
                 continue;
             }
             host.beforeCall(call, invocationId);
+            if (callback instanceof McpChatTools.Lookup lookup) {
+                long started = System.currentTimeMillis();
+                try {
+                    String runId = host.mcpRunId();
+                    if (!allowSuspension || runId == null || host.cancelled()) {
+                        throw new BusinessException(409, "MCP_DURABLE_APPROVAL_REQUIRED");
+                    }
+                    String pendingId = lookup.requestApproval(call.arguments(), runId, call.id());
+                    if (host.cancelled()) break;
+                    host.onSuspended(call, invocationId, "QUESTION", pendingId);
+                    return new Batch(responses, errors, false,
+                            new Suspension("QUESTION", pendingId, call, invocationId,
+                                    List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
+                } catch (Exception failure) {
+                    if (host.cancelled()) break;
+                    String error = host.failureResponse(failure);
+                    host.afterFailure(call, invocationId, error, System.currentTimeMillis() - started);
+                    responses.add(new ToolResponseMessage.ToolResponse(call.id(), call.name(), error));
+                    errors++;
+                    continue;
+                }
+            }
             RepeatedToolCallGuard.Decision repeated = context == null
                     ? new RepeatedToolCallGuard.Decision(false, null)
                     : repeatedCalls.check(call.name(), call.arguments(), context, questions, allowSuspension);

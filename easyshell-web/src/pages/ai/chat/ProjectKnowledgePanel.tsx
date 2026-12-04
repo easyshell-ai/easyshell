@@ -1,13 +1,79 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Checkbox, Collapse, Empty, Progress, Spin, Tabs, Tag, Typography, message } from 'antd';
-import { ReloadOutlined, RobotOutlined } from '@ant-design/icons';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Button, Checkbox, Collapse, Empty, Form, Input, Modal, Progress, Select, Spin, Tabs, Tag, Typography, message } from 'antd';
+import { ReloadOutlined, RobotOutlined, SaveOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { getProjectKnowledge, getSessionProjectKnowledge, type KnowledgeItem } from '../../../api/knowledge';
+import { createKnowledgeEntry, getKnowledgeBases } from '../../../api/customKnowledge';
+import { getSessionProjectKnowledge, type KnowledgeItem } from '../../../api/knowledge';
 import MarkdownContent from '../../../components/MarkdownContent';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
+import { checked, failureMessage, useRemote } from '../../knowledge/remote';
 
 function todoReadyKey(item: KnowledgeItem) {
   return item.completed ? null : item.ready ? 'workspace.knowledge.todoReady' : 'workspace.knowledge.todoWaiting';
+}
+
+interface CopyValues { baseId: string; title: string; content: string }
+
+function NoteCopyReview({ note, onClose, onSaved }: {
+  note: KnowledgeItem;
+  onClose: () => void;
+  onSaved: (base: { id: string; name: string }) => void;
+}) {
+  const { t } = useTranslation();
+  const [form] = Form.useForm<CopyValues>();
+  const [saving, setSaving] = useState(false);
+  const inFlight = useRef(false);
+  const [saveError, setSaveError] = useState('');
+  const loadTargets = useCallback(async () => {
+    const bases = checked(await getKnowledgeBases(), t('knowledge.loadFailed')) ?? [];
+    return bases.filter(base => !base.readonly);
+  }, [t]);
+  const targets = useRemote(loadTargets, true, t('knowledge.loadFailed'));
+
+  async function save(values: CopyValues) {
+    if (inFlight.current) return;
+    const target = targets.data?.find(base => base.id === values.baseId);
+    if (!target || targets.loading || targets.error) {
+      setSaveError(t('knowledge.selectLibraryTarget'));
+      return;
+    }
+    inFlight.current = true;
+    setSaving(true);
+    setSaveError('');
+    try {
+      checked(await createKnowledgeEntry(target.id, {
+        title: values.title.trim(), content: values.content, enabled: true,
+      }), t('knowledge.entrySaveFailed'));
+      onSaved(target);
+    } catch (failure) {
+      setSaveError(failureMessage(failure, t('knowledge.entrySaveFailed')));
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }
+
+  return <Modal open title={t('workspace.knowledge.reviewNoteCopy')} onCancel={() => !saving && onClose()}
+    onOk={() => form.submit()} confirmLoading={saving} okText={t('knowledge.saveToLibrary')}
+    okButtonProps={{ disabled: targets.loading || !!targets.error || !targets.data?.length }}>
+    {targets.error && <Alert showIcon type="error" title={targets.error}
+      action={<Button size="small" onClick={() => void targets.reload()}>{t('common.retry')}</Button>} />}
+    {!targets.loading && !targets.error && !targets.data?.length && <Alert showIcon type="info" title={t('knowledge.createBaseFirst')}
+      action={<Button size="small" href="/knowledge">{t('knowledge.sectionLibrary')}</Button>} />}
+    {saveError && <Alert showIcon type="error" title={saveError} />}
+    {note.originSessionId && <Typography.Paragraph type="secondary">
+      {t('workspace.knowledge.fromSession')} {note.originSessionId.slice(0, 12)}…
+    </Typography.Paragraph>}
+    <Form form={form} layout="vertical" disabled={saving} onFinish={values => void save(values)}
+      initialValues={{ title: maskChatSecrets(note.title), content: maskChatSecrets(note.body ?? '') }}>
+      <Form.Item name="baseId" label={t('knowledge.libraryTarget')} rules={[{ required: true, message: t('knowledge.selectLibraryTarget') }]}>
+        <Select loading={targets.loading} disabled={targets.loading || !!targets.error}
+          options={targets.data?.map(base => ({ value: base.id, label: base.name }))} />
+      </Form.Item>
+      <Form.Item name="title" label={t('knowledge.entryTitle')} rules={[{ required: true, whitespace: true, max: 255 }]}><Input /></Form.Item>
+      <Form.Item name="content" label={t('knowledge.markdown')} rules={[{ required: true, whitespace: true }]}><Input.TextArea rows={8} /></Form.Item>
+    </Form>
+  </Modal>;
 }
 
 /** AI notebook: shared by a cluster, otherwise private to the current session. */
@@ -16,29 +82,56 @@ export default function ProjectKnowledgePanel({ active, sessionId, clusterId }: 
   sessionId: string | null;
   clusterId: number | null;
 }) {
+  // Reset the displayed entries and tab state before rendering a different session.
+  const visibleSessionId = active ? sessionId : null;
+  return <SessionNotebook key={visibleSessionId} sessionId={visibleSessionId} clusterId={clusterId} />;
+}
+
+function SessionNotebook({ sessionId, clusterId }: { sessionId: string | null; clusterId: number | null }) {
   const { t } = useTranslation();
   const [items, setItems] = useState<KnowledgeItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!!sessionId);
+  const [reviewNote, setReviewNote] = useState<KnowledgeItem | null>(null);
+  const [savedBase, setSavedBase] = useState<{ id: string; name: string } | null>(null);
+  const pending = useRef<AbortController | null>(null);
 
-  const refresh = useCallback(async () => {
-    if (!sessionId && clusterId == null) { setItems([]); setLoading(false); return; }
-    try {
-      const response = sessionId
-        ? await getSessionProjectKnowledge(sessionId)
-        : await getProjectKnowledge(clusterId!);
-      if (response.code === 200) setItems(response.data || []);
-    } catch {
-      message.error(t('workspace.knowledge.loadFailed'));
-    } finally { setLoading(false); }
-  }, [sessionId, clusterId, t]);
+  const refresh = useCallback(() => {
+    if (!sessionId) return;
+    pending.current?.abort();
+    const request = new AbortController();
+    pending.current = request;
+    void getSessionProjectKnowledge(sessionId, request.signal)
+      .then(response => {
+        if (request.signal.aborted) return;
+        if (response.code !== 200) {
+          setItems([]);
+          message.error(t('workspace.knowledge.loadFailed'));
+          return;
+        }
+        setItems(response.data || []);
+      })
+      .catch(() => {
+        if (!request.signal.aborted) message.error(t('workspace.knowledge.loadFailed'));
+      })
+      .finally(() => {
+        if (!request.signal.aborted) {
+          pending.current = null;
+          setLoading(false);
+        }
+      });
+  }, [sessionId, t]);
 
   useEffect(() => {
-    if (!active || (!sessionId && clusterId == null)) return;
-    setLoading(true);
-    void refresh();
-    const timer = window.setInterval(() => { void refresh(); }, 10000);
-    return () => window.clearInterval(timer);
-  }, [active, sessionId, clusterId, refresh]);
+    if (!sessionId) return;
+    refresh();
+    const timer = window.setInterval(() => {
+      if (!pending.current) refresh();
+    }, 10000);
+    return () => {
+      window.clearInterval(timer);
+      pending.current?.abort();
+    };
+  }, [sessionId, refresh]);
 
   const notes = useMemo(() => items.filter(item => item.kind === 'NOTE'), [items]);
   const plans = useMemo(() => items.filter(item => item.kind === 'PLAN'), [items]);
@@ -58,6 +151,9 @@ export default function ProjectKnowledgePanel({ active, sessionId, clusterId }: 
       {item.originSessionId && <div className="knowledge-item-meta">
         {t('workspace.knowledge.fromSession')} {item.originSessionId.slice(0, 12)}…
       </div>}
+      <Button size="small" icon={<SaveOutlined aria-hidden />} onClick={() => setReviewNote(item)}>
+        {t('knowledge.saveToLibrary')}
+      </Button>
     </div>,
   }));
 
@@ -97,15 +193,19 @@ export default function ProjectKnowledgePanel({ active, sessionId, clusterId }: 
     aria-label={t('workspace.knowledge.title')}>
     <div className="workspace-info-heading">
       <Typography.Text strong><RobotOutlined /> {t('workspace.knowledge.title')}</Typography.Text>
-      <Button size="small" type="text" icon={<ReloadOutlined />} onClick={() => void refresh()}
-        aria-label={t('common.refresh')} />
+      <Button size="small" type="text" icon={<ReloadOutlined />} onClick={refresh}
+        aria-label={t('common.refresh')} disabled={!sessionId} />
     </div>
     <p className="knowledge-intro">
-      {!sessionId && clusterId == null ? t('workspace.knowledge.noSession')
+      {!sessionId ? t('workspace.knowledge.noSession')
         : clusterId != null
           ? t('workspace.knowledge.clusterScope')
           : t('workspace.knowledge.sessionScope')}
     </p>
+    {savedBase && <Alert showIcon type="success" title={t('knowledge.savedToLibrary')} closable
+      onClose={() => setSavedBase(null)} action={<Button size="small" href={`/knowledge?base=${encodeURIComponent(savedBase.id)}`}>
+        {savedBase.name}
+      </Button>} />}
     <Spin spinning={loading}>
       <Tabs size="small" defaultActiveKey="notes" items={[
         { key: 'notes', label: `${t('workspace.knowledge.notes')} ${notes.length}`,
@@ -119,5 +219,9 @@ export default function ProjectKnowledgePanel({ active, sessionId, clusterId }: 
             : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.knowledge.noPlans')} /> },
       ]} />
     </Spin>
+    {reviewNote && <NoteCopyReview note={reviewNote} onClose={() => setReviewNote(null)} onSaved={base => {
+      setReviewNote(null);
+      setSavedBase(base);
+    }} />}
   </aside>;
 }

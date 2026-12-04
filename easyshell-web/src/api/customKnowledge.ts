@@ -1,7 +1,7 @@
 import request from './request';
 import type { ApiResponse } from '../types';
 
-export type KnowledgeBaseScope = 'SYSTEM' | 'USER';
+export type KnowledgeBaseScope = 'SYSTEM' | 'USER' | 'SHARED';
 
 export interface KnowledgeBase {
   id: string;
@@ -54,6 +54,9 @@ export interface KnowledgeEntryInput {
   sortOrder?: number;
 }
 
+export type KnowledgeBasePatch = Partial<KnowledgeBaseInput> & { expectedVersion?: number };
+export type KnowledgeEntryPatch = Partial<KnowledgeEntryInput> & { expectedVersion?: number };
+
 export interface KnowledgeImportInput {
   content: string;
   delimiter?: string;
@@ -70,7 +73,7 @@ export function createKnowledgeBase(data: KnowledgeBaseInput): Promise<ApiRespon
 
 export function updateKnowledgeBase(
   baseId: string,
-  data: KnowledgeBaseInput,
+  data: KnowledgeBasePatch,
 ): Promise<ApiResponse<KnowledgeBase>> {
   return request.patch(`/v1/knowledge/bases/${encodeURIComponent(baseId)}`, data);
 }
@@ -83,9 +86,10 @@ export function getKnowledgeEntries(
   baseId: string,
   page = 0,
   size = 50,
+  query?: string,
 ): Promise<ApiResponse<KnowledgeEntryPage>> {
   return request.get(`/v1/knowledge/bases/${encodeURIComponent(baseId)}/entries`, {
-    params: { page, size },
+    params: { page, size, query },
   });
 }
 
@@ -99,7 +103,7 @@ export function createKnowledgeEntry(
 export function updateKnowledgeEntry(
   baseId: string,
   entryId: string,
-  data: KnowledgeEntryInput,
+  data: KnowledgeEntryPatch,
 ): Promise<ApiResponse<KnowledgeEntry>> {
   return request.patch(
     `/v1/knowledge/bases/${encodeURIComponent(baseId)}/entries/${encodeURIComponent(entryId)}`,
@@ -121,4 +125,11 @@ export function importKnowledgeEntries(
   data: KnowledgeImportInput,
 ): Promise<ApiResponse<KnowledgeEntry[]>> {
   return request.post(`/v1/knowledge/bases/${encodeURIComponent(baseId)}/import`, data);
+}
+
+export function previewKnowledgeImport(
+  baseId: string,
+  data: KnowledgeImportInput,
+): Promise<ApiResponse<Pick<KnowledgeEntry, 'title' | 'whenToUse' | 'content'>[]>> {
+  return request.post(`/v1/knowledge/bases/${encodeURIComponent(baseId)}/import/preview`, data);
 }

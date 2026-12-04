@@ -13,7 +13,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.*;
@@ -45,120 +44,33 @@ public class ProjectKnowledgeService {
                                 String planId, boolean completed, List<String> dependsOn, boolean ready,
                                 String originSessionId, String linkedSessionId, long version,
                                 String createdAt, String updatedAt, Long createdAtEpochMs, Long updatedAtEpochMs) {}
-    public record CreateRequest(Long workspaceClusterId, String kind, String title, String body, String planId,
-                                List<String> dependsOn, String originSessionId, String linkedSessionId) {}
-    public record UpdateRequest(String title, String body, Boolean completed, String planId,
-                                List<String> dependsOn, String linkedSessionId, long expectedVersion) {}
     public record PinRequest(String knowledgeId) {}
     private record Row(String id, long workspace, String kind, String title, String body, String planId,
                        boolean completed, String dependsJson, String originSessionId, String linkedSessionId,
                        long version, LocalDateTime createdAt, LocalDateTime updatedAt) {}
     /** A cluster shares its notes; without a cluster the origin session is the isolation boundary. */
-    private record Scope(long workspace, String sessionId) {}
-
-    public List<KnowledgeView> list(long workspaceClusterId) {
-        Map<String, Row> rows = rows(workspaceClusterId);
-        return rows.values().stream().map(row -> view(row, rows)).toList();
-    }
-
-    public KnowledgeView create(CreateRequest request, Long userId) {
-        if (request == null) throw new BusinessException(400, "Knowledge body is required");
-        String kind = kind(request.kind());
-        long workspace = workspace(request.workspaceClusterId());
-        String title = title(request.title());
-        String body = body(request.body());
-        String planId = blank(request.planId());
-        List<String> dependsOn = kind.equals("TODO") ? dependsOn(request.dependsOn()) : List.of();
-        boolean completed = false;
-        if (kind.equals("TODO") && planId != null) requirePlan(new Scope(workspace, null), planId);
-        if (kind.equals("TODO")) validateDependencies(new Scope(workspace, null), null, planId, dependsOn);
-        String id = UUID.randomUUID().toString();
-        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-        transaction.executeWithoutResult(status -> jdbc.update(
-                "INSERT INTO ai_project_knowledge(id,workspace_cluster_id,kind,title,body,parent_plan_id,completed,"
-                        + "depends_on_json,origin_session_id,linked_session_id,version,created_by,created_at,updated_at) "
-                        + "VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
-                id, workspace, kind, title, body, "TODO".equals(kind) ? planId : null, completed,
-                "TODO".equals(kind) ? encode(dependsOn) : "[]", blank(request.originSessionId()),
-                "PLAN".equals(kind) ? blank(request.linkedSessionId()) : null, userId, now, now));
-        return get(id);
-    }
-
-    public KnowledgeView update(String id, UpdateRequest request, Long userId) {
-        if (request == null || request.expectedVersion() < 1)
-            throw new BusinessException(400, "KNOWLEDGE_VERSION_REQUIRED");
-        return transaction.execute(status -> {
-            Row current = locked(id);
-            if (current.version() != request.expectedVersion())
-                throw new BusinessException(409, "KNOWLEDGE_VERSION_CONFLICT");
-            String title = request.title() == null ? current.title() : title(request.title());
-            String body = request.body() == null ? current.body() : body(request.body());
-            boolean completed = request.completed() == null ? current.completed() : request.completed();
-            String planId = current.planId();
-            List<String> dependsOn = parseDependencies(current.dependsJson());
-            if ("TODO".equals(current.kind())) {
-                if (request.planId() != null) planId = blank(request.planId());
-                if (request.dependsOn() != null) dependsOn = dependsOn(request.dependsOn());
-                Scope scope = scopeForRow(current);
-                if (planId != null) requirePlan(scope, planId);
-                validateDependencies(scope, id, planId, dependsOn);
-            } else {
-                planId = null;
-                dependsOn = List.of();
-            }
-            String linked = "PLAN".equals(current.kind())
-                    ? (request.linkedSessionId() == null ? current.linkedSessionId() : blank(request.linkedSessionId()))
-                    : null;
-            int updated = jdbc.update("UPDATE ai_project_knowledge SET title=?,body=?,parent_plan_id=?,completed=?,"
-                            + "depends_on_json=?,linked_session_id=?,version=version+1,updated_at=? "
-                            + "WHERE id=? AND version=?",
-                    title, body, planId, completed, encode(dependsOn), linked,
-                    LocalDateTime.now(ZoneOffset.UTC), id, current.version());
-            if (updated != 1) throw new BusinessException(409, "KNOWLEDGE_VERSION_CONFLICT");
-            return get(id);
-        });
-    }
-
-    public void delete(String id, long expectedVersion) {
-        transaction.executeWithoutResult(status -> {
-            Row current = locked(id);
-            if (expectedVersion < 1 || current.version() != expectedVersion)
-                throw new BusinessException(409, "KNOWLEDGE_VERSION_CONFLICT");
-            if ("PLAN".equals(current.kind())) {
-                jdbc.update("UPDATE ai_project_knowledge SET parent_plan_id=NULL,version=version+1,updated_at=? "
-                        + "WHERE parent_plan_id=?", LocalDateTime.now(ZoneOffset.UTC), id);
-            } else if ("TODO".equals(current.kind())) {
-                for (Row todo : rows(scopeForRow(current)).values()) {
-                    if (!"TODO".equals(todo.kind())) continue;
-                    List<String> deps = parseDependencies(todo.dependsJson());
-                    if (deps.remove(id)) {
-                        jdbc.update("UPDATE ai_project_knowledge SET depends_on_json=?,version=version+1,"
-                                + "updated_at=? WHERE id=?", encode(deps), LocalDateTime.now(ZoneOffset.UTC), todo.id());
-                    }
-                }
-            }
-            jdbc.update("DELETE FROM ai_session_knowledge_pin WHERE knowledge_id=?", id);
-            jdbc.update("DELETE FROM ai_project_knowledge WHERE id=?", id);
-        });
+    private record Scope(long workspace, String sessionId) {
+        boolean contains(Row row) {
+            return workspace == row.workspace()
+                    && (sessionId == null || sessionId.equals(row.originSessionId()));
+        }
     }
 
     public List<KnowledgeView> pins(String sessionId, Long userId) {
-        sessions.requireReadable(sessionId, userId);
+        Scope scope = readableScope(sessionId, userId);
         List<String> ids = jdbc.query("SELECT knowledge_id FROM ai_session_knowledge_pin "
                         + "WHERE session_id=? AND user_id=? ORDER BY created_at ASC",
                 (rs, n) -> rs.getString(1), sessionId, userId);
         if (ids.isEmpty()) return List.of();
-        Map<String, Row> rows = rows(scopeForSession(sessionId));
+        Map<String, Row> rows = rows(scope);
         return ids.stream().map(rows::get).filter(Objects::nonNull)
                 .map(row -> view(row, rows)).toList();
     }
 
     public void pin(String sessionId, String knowledgeId, Long userId) {
-        sessions.requireReadable(sessionId, userId);
+        Scope scope = readableScope(sessionId, userId);
         Row row = byId(knowledgeId);
-        Scope scope = scopeForSession(sessionId);
-        if (row.workspace() != scope.workspace()
-                || (scope.sessionId() != null && !scope.sessionId().equals(row.originSessionId())))
+        if (!scope.contains(row))
             throw new BusinessException(409, "KNOWLEDGE_NOT_IN_SESSION_PROJECT");
         try {
             jdbc.update("INSERT INTO ai_session_knowledge_pin(user_id,session_id,knowledge_id,created_at) "
@@ -187,16 +99,15 @@ public class ProjectKnowledgeService {
 
     /** AI-maintained project memory: cluster-wide when bound, otherwise current-session only. */
     public List<KnowledgeView> listForSession(String sessionId, Long userId) {
-        sessions.requireReadable(sessionId, userId);
-        Map<String, Row> rows = rows(scopeForSession(sessionId));
+        Map<String, Row> rows = rows(readableScope(sessionId, userId));
         return rows.values().stream().map(row -> view(row, rows)).toList();
     }
 
+    /** AI write path; the stored session determines scope and provenance. */
     public KnowledgeView createForSession(String sessionId, Long userId, String rawKind, String rawTitle,
                                            String rawBody, String planId, List<String> dependsOn) {
-        sessions.requireReadable(sessionId, userId);
+        Scope scope = readableScope(sessionId, userId);
         String kind = kind(rawKind);
-        Scope scope = scopeForSession(sessionId);
         long workspace = scope.workspace();
         String title = title(rawTitle);
         String body = body(rawBody);
@@ -206,45 +117,59 @@ public class ProjectKnowledgeService {
         if ("TODO".equals(kind)) validateDependencies(scope, null, parent, deps);
         String id = UUID.randomUUID().toString();
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-        transaction.executeWithoutResult(status -> jdbc.update(
-                "INSERT INTO ai_project_knowledge(id,workspace_cluster_id,kind,title,body,parent_plan_id,completed,"
-                        + "depends_on_json,origin_session_id,linked_session_id,version,created_by,created_at,updated_at) "
-                        + "VALUES(?,?,?,?,?,?,FALSE,?,?,?,1,?,?,?)",
-                id, workspace, kind, title, body, "TODO".equals(kind) ? parent : null,
-                "TODO".equals(kind) ? encode(deps) : "[]", sessionId,
-                "PLAN".equals(kind) ? sessionId : null, userId, now, now));
-        return get(id);
+        return transaction.execute(status -> {
+            jdbc.update("INSERT INTO ai_project_knowledge(id,workspace_cluster_id,kind,title,body,parent_plan_id,completed,"
+                            + "depends_on_json,origin_session_id,linked_session_id,version,created_by,created_at,updated_at) "
+                            + "VALUES(?,?,?,?,?,?,FALSE,?,?,?,1,?,?,?)",
+                    id, workspace, kind, title, body, "TODO".equals(kind) ? parent : null,
+                    "TODO".equals(kind) ? encode(deps) : "[]", sessionId,
+                    "PLAN".equals(kind) ? sessionId : null, userId, now, now);
+            Map<String, Row> updated = rows(scope);
+            return view(updated.get(id), updated);
+        });
     }
 
     public KnowledgeView updateTodoForSession(String sessionId, Long userId, String id, String rawTitle,
                                                 Boolean completed, String planId, List<String> dependsOn) {
-        sessions.requireReadable(sessionId, userId);
-        Scope scope = scopeForSession(sessionId);
-        Row current = resolveRow(scope, id, "TODO");
-        return update(current.id(), new UpdateRequest(rawTitle, null, completed, planId, dependsOn, null,
-                current.version()), userId);
+        Scope scope = readableScope(sessionId, userId);
+        Row selected = resolveTodo(scope, id);
+        return transaction.execute(status -> {
+            Row current = locked(selected.id());
+            if (!scope.contains(current)) throw new BusinessException(404, "KNOWLEDGE_NOT_FOUND");
+            if (current.version() != selected.version())
+                throw new BusinessException(409, "KNOWLEDGE_VERSION_CONFLICT");
+            String newTitle = rawTitle == null ? current.title() : title(rawTitle);
+            boolean newCompleted = completed == null ? current.completed() : completed;
+            String newPlan = planId == null ? current.planId() : blank(planId);
+            List<String> deps = parseDependencies(current.dependsJson());
+            if (dependsOn != null) deps = dependsOn(dependsOn);
+            if (newPlan != null) requirePlan(scope, newPlan);
+            validateDependencies(scope, current.id(), newPlan, deps);
+            int updated = jdbc.update("UPDATE ai_project_knowledge SET title=?,parent_plan_id=?,completed=?,"
+                            + "depends_on_json=?,version=version+1,updated_at=? WHERE id=? AND version=?",
+                    newTitle, newPlan, newCompleted, encode(deps), LocalDateTime.now(ZoneOffset.UTC), current.id(),
+                    current.version());
+            if (updated != 1) throw new BusinessException(409, "KNOWLEDGE_VERSION_CONFLICT");
+            Map<String, Row> updatedRows = rows(scope);
+            return view(updatedRows.get(current.id()), updatedRows);
+        });
     }
 
-    /** UI/tool output may shorten a UUID; accept an unambiguous prefix for todo updates. */
-    private Row resolveRow(Scope scope, String rawId, String kind) {
+    /** Accept an unambiguous todo prefix, resolved only within this scope. */
+    private Row resolveTodo(Scope scope, String rawId) {
         String id = rawId == null ? "" : rawId.trim();
         if (id.isEmpty()) throw new BusinessException(404, "KNOWLEDGE_NOT_FOUND");
         Map<String, Row> rows = rows(scope);
         Row exact = rows.get(id);
         if (exact != null) {
-            if (!kind.equals(exact.kind())) throw new BusinessException(409, "KNOWLEDGE_NOT_TODO");
+            if (!"TODO".equals(exact.kind())) throw new BusinessException(409, "KNOWLEDGE_NOT_TODO");
             return exact;
         }
         if (id.length() < 4) throw new BusinessException(400, "KNOWLEDGE_ID_TOO_SHORT");
         List<Row> matches = rows.values().stream()
-                .filter(row -> kind.equals(row.kind()) && row.id().startsWith(id)).toList();
+                .filter(row -> "TODO".equals(row.kind()) && row.id().startsWith(id)).toList();
         if (matches.size() == 1) return matches.get(0);
         if (matches.size() > 1) throw new BusinessException(409, "KNOWLEDGE_ID_AMBIGUOUS");
-        // Preserve the existing distinction: an entry that exists outside this project/session
-        // is a scope conflict, not a missing id.
-        var outside = jdbc.query("SELECT kind FROM ai_project_knowledge WHERE id=?",
-                (rs, n) -> rs.getString(1), id);
-        if (!outside.isEmpty()) throw new BusinessException(409, "KNOWLEDGE_NOT_IN_SESSION_PROJECT");
         throw new BusinessException(404, "KNOWLEDGE_NOT_FOUND");
     }
 
@@ -310,10 +235,6 @@ public class ProjectKnowledgeService {
         return out.toString();
     }
 
-    public String contextForWorkspace(long workspace) {
-        return contextForScope(new Scope(workspace, null));
-    }
-
     private String contextForScope(Scope scope) {
         Map<String, Row> rows = rows(scope);
         if (rows.isEmpty()) return null;
@@ -334,11 +255,6 @@ public class ProjectKnowledgeService {
                 + out;
     }
 
-    private KnowledgeView get(String id) {
-        Row row = byId(id);
-        return view(row, rows(scopeForRow(row)));
-    }
-
     private KnowledgeView view(Row row, Map<String, Row> rows) {
         List<String> deps = parseDependencies(row.dependsJson());
         boolean ready = !row.completed() && deps.stream()
@@ -346,10 +262,6 @@ public class ProjectKnowledgeService {
         return new KnowledgeView(row.id(), row.workspace(), row.kind(), row.title(), row.body(),
                 row.planId(), row.completed(), deps, ready, row.originSessionId(), row.linkedSessionId(),
                 row.version(), text(row.createdAt()), text(row.updatedAt()), epoch(row.createdAt()), epoch(row.updatedAt()));
-    }
-
-    private Map<String, Row> rows(long workspace) {
-        return rows(new Scope(workspace, null));
     }
 
     private Map<String, Row> rows(Scope scope) {
@@ -385,7 +297,8 @@ public class ProjectKnowledgeService {
     }
 
     private void validateDependencies(Scope scope, String selfId, String planId, List<String> dependsOn) {
-        if (dependsOn.contains(selfId)) throw new BusinessException(409, "KNOWLEDGE_DEPENDENCY_CYCLE");
+        if (selfId != null && dependsOn.contains(selfId))
+            throw new BusinessException(409, "KNOWLEDGE_DEPENDENCY_CYCLE");
         Map<String, Row> rows = rows(scope);
         for (String dep : dependsOn) {
             Row target = rows.get(dep);
@@ -425,12 +338,18 @@ public class ProjectKnowledgeService {
     }
 
     private Scope scopeForSession(String sessionId) {
-        long workspace = workspaceForSession(sessionId);
-        return new Scope(workspace, workspace == 0L ? sessionId : null);
+        return scope(sessionId, workspaceForSession(sessionId));
     }
 
-    private Scope scopeForRow(Row row) {
-        return new Scope(row.workspace(), row.workspace() == 0L ? row.originSessionId() : null);
+    private Scope readableScope(String sessionId, Long userId) {
+        // Lite history access supplies the stored binding; it does not establish ownership.
+        var session = sessions.requireReadable(sessionId, userId);
+        return scope(session.getId(), session.getWorkspaceClusterId());
+    }
+
+    private static Scope scope(String sessionId, Long clusterId) {
+        long workspace = clusterId == null ? 0L : clusterId;
+        return new Scope(workspace, workspace == 0L ? sessionId : null);
     }
 
     private Row row(ResultSet rs) throws SQLException {
@@ -498,12 +417,6 @@ public class ProjectKnowledgeService {
         String body = value == null ? "" : value.trim();
         if (body.length() > MAX_BODY) throw new BusinessException(400, "KNOWLEDGE_BODY_TOO_LARGE");
         return body;
-    }
-
-    private static long workspace(Long value) {
-        if (value == null) return 0L;
-        if (value < 0) throw new BusinessException(400, "KNOWLEDGE_WORKSPACE_INVALID");
-        return value;
     }
 
     private static String shortBody(String value) {
