@@ -146,12 +146,26 @@ class HostSecurityReportSnapshotBuilderTest {
     void emptyScanCarriesLimitations() throws Exception {
         HostSecurityScan scan = scan(3L);
         scan.setCoverage("NOT_STARTED");
+        scan.setStatus(HostSecurityScanStatus.PENDING);
         HostSecurityReportSnapshot snapshot = builder.build(scan, List.of(), List.of(),
                 Map.of(), Map.of(), GENERATED, 1);
         JsonNode root = JSON.readTree(snapshot.json());
         assertThat(root.path("findings").isEmpty()).isTrue();
         assertThat(root.path("limitations").toString()).contains("未登记风险");
-        assertThat(root.path("limitations").toString()).contains("不能视为全覆盖");
+        assertThat(root.path("limitations").toString()).contains("固定检查清单覆盖率尚未测量")
+                .contains("不能视为全覆盖").contains("调查结束后");
+    }
+
+    @Test
+    @DisplayName("a completed free-form scan is not described as not started")
+    void completedFreeFormScanExplainsChecklistCoverageIsUnmeasured() throws Exception {
+        HostSecurityScan scan = scan(4L);
+        scan.setCoverage("NOT_STARTED");
+        HostSecurityReportSnapshot snapshot = builder.build(scan, List.of(target(4L, "agent-1", 2L)),
+                List.of(), Map.of(), Map.of(), GENERATED, 1);
+        String limitations = JSON.readTree(snapshot.json()).path("limitations").toString();
+        assertThat(limitations).contains("本次调查范围未对应固定检查清单的覆盖率")
+                .contains("不能视为全覆盖").doesNotContain("扫描尚未开始");
     }
 
     private static HostSecurityScan scan(long id) {

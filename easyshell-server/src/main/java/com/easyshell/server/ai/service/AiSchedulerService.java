@@ -13,6 +13,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.support.CronTrigger;
+import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -57,9 +58,7 @@ public class AiSchedulerService {
     public void scheduleTask(AiScheduledTask task) {
         cancelTask(task.getId());
         try {
-            // Spring CronTrigger uses standard 6-field cron and does NOT support '?'
-            // (Quartz-style). Replace '?' with '*' for compatibility.
-            String cronExpr = task.getCronExpression().replace('?', '*');
+            String cronExpr = normalizeCronExpression(task.getCronExpression());
             java.time.ZoneId zone;
             try { zone = java.time.ZoneId.of(task.getTimeZone() == null || task.getTimeZone().isBlank()
                     ? "Asia/Shanghai" : task.getTimeZone()); }
@@ -73,6 +72,20 @@ public class AiSchedulerService {
             log.info("Scheduled task [{}] id={} cron={}", task.getName(), task.getId(), task.getCronExpression());
         } catch (Exception e) {
             log.error("Failed to schedule task [{}]: {}", task.getName(), e.getMessage());
+        }
+    }
+
+    /** Validates the six-field Spring cron syntax before a schedule is persisted or enabled. */
+    public static String normalizeCronExpression(String value) {
+        if (value == null || value.isBlank()) {
+            throw new com.easyshell.server.common.exception.BusinessException(400, "CRON_EXPRESSION_INVALID");
+        }
+        String normalized = value.trim().replace('?', '*');
+        try {
+            CronExpression.parse(normalized);
+            return normalized;
+        } catch (IllegalArgumentException invalid) {
+            throw new com.easyshell.server.common.exception.BusinessException(400, "CRON_EXPRESSION_INVALID");
         }
     }
 

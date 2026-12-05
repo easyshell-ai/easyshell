@@ -369,7 +369,11 @@ public class HostSecurityReportSnapshotBuilder {
         }
         if (scan.getCoverage() == null || scan.getCoverage().isBlank()
                 || "NOT_STARTED".equalsIgnoreCase(scan.getCoverage())) {
-            array.add("扫描尚未开始或没有覆盖记录，不能视为全覆盖。");
+            if (scan.getStatus() != null && scan.getStatus().terminal()) {
+                array.add("本次调查范围未对应固定检查清单的覆盖率；请结合实际范围、目标状态和证据判断，不能视为全覆盖。");
+            } else {
+                array.add("固定检查清单覆盖率尚未测量；调查结束后请结合实际范围和证据判断，不能视为全覆盖。");
+            }
         }
         if (findings.isEmpty()) {
             array.add("本次扫描未登记风险；这不代表主机不存在风险，需结合调查范围判断。");

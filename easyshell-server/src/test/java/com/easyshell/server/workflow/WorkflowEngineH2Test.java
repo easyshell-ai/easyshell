@@ -549,7 +549,9 @@ class WorkflowEngineH2Test {
     }
 
     private WorkflowRun awaitTerminal(String runId) {
-        return awaitStatus(runId, "succeeded", "failed", "cancelled", "timeout");
+        WorkflowRun terminal = awaitStatus(runId, "succeeded", "failed", "cancelled", "timeout");
+        assertThat(terminal.getDurationMs()).as(dumpRun()).isNotNull().isGreaterThanOrEqualTo(0L);
+        return terminal;
     }
 
     private static void sleepQuietly(long millis) {

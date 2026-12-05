@@ -60,7 +60,15 @@ class AiScheduledTaskControllerTest {
     private void invoke(String action, Authentication auth) {
         switch (action) {
             case "view" -> controller.getById(7L, auth, request);
-            case "update" -> controller.update(7L, new AiScheduledTaskRequest(), auth, request);
+            case "update" -> {
+                AiScheduledTaskRequest body = new AiScheduledTaskRequest();
+                body.setName("updated");
+                body.setTaskType("SCRIPT");
+                body.setCronExpression("0 0 4 * * *");
+                body.setTargetType("agent");
+                body.setTargetIds("agent-1");
+                controller.update(7L, body, auth, request);
+            }
             case "delete" -> controller.delete(7L, auth, request);
             case "enable" -> controller.enable(7L, auth, request);
             case "disable" -> controller.disable(7L, auth, request);
@@ -117,8 +125,78 @@ class AiScheduledTaskControllerTest {
     void createUsesAuthenticatedPrincipal() {
         when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
         AiScheduledTaskRequest body = new AiScheduledTaskRequest();
+        body.setName("valid schedule");
+        body.setTaskType("SCRIPT");
+        body.setCronExpression("0 0 4 * * *");
+        body.setTargetType("agent");
+        body.setTargetIds("agent-1");
         body.setEnabled(false);
         assertThat(controller.create(body, auth(5L), request).getData().getCreatedBy()).isEqualTo(5L);
+    }
+
+    @Test
+    void createRejectsFiveFieldCronBeforePersisting() {
+        var user = new com.easyshell.server.model.entity.User();
+        user.setId(5L);
+        user.setUsername("tester");
+        user.setStatus(1);
+        when(users.requireActive(5L)).thenReturn(user);
+        AiScheduledTaskRequest body = new AiScheduledTaskRequest();
+        body.setName("invalid cron");
+        body.setTaskType("SCRIPT");
+        body.setCronExpression("0 0 1 1 *");
+        body.setTargetType("agent");
+        body.setTargetIds("agent-1");
+
+        assertThatThrownBy(() -> controller.create(body, auth(5L), request))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        failure -> assertThat(failure.getCode()).isEqualTo(400));
+        verify(repository, never()).save(any());
+        verifyNoInteractions(scheduler);
+    }
+
+    @Test
+    void createNormalizesSupportedQuestionMarkCron() {
+        var user = new com.easyshell.server.model.entity.User();
+        user.setId(5L);
+        user.setUsername("tester");
+        user.setStatus(1);
+        when(users.requireActive(5L)).thenReturn(user);
+        when(repository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        AiScheduledTaskRequest body = new AiScheduledTaskRequest();
+        body.setName("valid cron");
+        body.setTaskType("SCRIPT");
+        body.setCronExpression("0 0 1 ? * MON");
+        body.setTargetType("agent");
+        body.setTargetIds("agent-1");
+        body.setEnabled(false);
+
+        var created = controller.create(body, auth(5L), request).getData();
+
+        assertThat(created.getCronExpression()).isEqualTo("0 0 1 * * MON");
+        verify(repository).save(any());
+    }
+
+    @Test
+    void updateRejectsInvalidCronWithoutChangingStoredDefinition() {
+        AiScheduledTask task = task(1L);
+        task.setCronExpression("0 0 4 * * *");
+        task.setTargetType("agent");
+        task.setTargetIds("agent-1");
+        when(repository.findById(7L)).thenReturn(Optional.of(task));
+        AiScheduledTaskRequest body = new AiScheduledTaskRequest();
+        body.setName("updated");
+        body.setTaskType("SCRIPT");
+        body.setCronExpression("0 0 1 1 *");
+        body.setTargetType("agent");
+        body.setTargetIds("agent-1");
+
+        assertThatThrownBy(() -> controller.update(7L, body, auth(1L), request))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        failure -> assertThat(failure.getCode()).isEqualTo(400));
+        assertThat(task.getCronExpression()).isEqualTo("0 0 4 * * *");
+        verify(repository, never()).save(any());
+        verifyNoInteractions(scheduler);
     }
 
     @Test

@@ -70,12 +70,13 @@ public class AiScheduledTaskController {
     public R<AiScheduledTaskVO> create(@Valid @RequestBody AiScheduledTaskRequest request,
                                        Authentication auth, HttpServletRequest httpRequest) {
         Long userId = requireUserId(auth);
+        String cronExpression = AiSchedulerService.normalizeCronExpression(request.getCronExpression());
 
         AiScheduledTask task = new AiScheduledTask();
         task.setName(request.getName());
         task.setDescription(request.getDescription());
         task.setTaskType(request.getTaskType());
-        task.setCronExpression(request.getCronExpression());
+        task.setCronExpression(cronExpression);
         task.setTargetType(request.getTargetType());
         task.setTargetIds(request.getTargetIds());
         task.setScriptTemplate(request.getScriptTemplate());
@@ -112,8 +113,8 @@ public class AiScheduledTaskController {
                                        @Valid @RequestBody AiScheduledTaskRequest request,
                                        Authentication auth, HttpServletRequest httpRequest) {
         Long userId = requireUserId(auth);
-
         AiScheduledTask task = requireAccess(id, auth);
+        String cronExpression = AiSchedulerService.normalizeCronExpression(request.getCronExpression());
         if (request.getExecutionUserId()!=null) {
             users.requireActive(request.getExecutionUserId());
             task.setExecutionUserId(request.getExecutionUserId());
@@ -122,7 +123,7 @@ public class AiScheduledTaskController {
         task.setName(request.getName());
         task.setDescription(request.getDescription());
         task.setTaskType(request.getTaskType());
-        task.setCronExpression(request.getCronExpression());
+        task.setCronExpression(cronExpression);
         task.setTargetType(request.getTargetType());
         task.setTargetIds(request.getTargetIds());
         task.setScriptTemplate(request.getScriptTemplate());

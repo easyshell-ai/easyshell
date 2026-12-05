@@ -10,10 +10,19 @@ on:
         description: "Candidate image version for artifacts (e.g. 2.0.4)"
         required: true
       build_only:
-        description: "Only upload OCI build artifacts; skip verification. Manual runs never publish."
+        description: "Only upload OCI build artifacts and skip verification; manual runs publish only in explicitly confirmed repair mode."
         required: false
         type: boolean
         default: false
+      repair_release:
+        description: "Explicitly replace an existing fixed-version tag and public release assets after all verification gates pass."
+        required: false
+        type: boolean
+        default: false
+      repair_confirmation:
+        description: "Type the exact replacement confirmation, e.g. REPLACE v2.0.5."
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -33,9 +42,11 @@ jobs:
         env:
           CANDIDATE_VERSION: ${{ inputs.tag }}
           BUILD_ONLY: ${{ inputs.build_only }}
+          REPAIR_RELEASE: ${{ inputs.repair_release }}
+          REPAIR_CONFIRMATION: ${{ inputs.repair_confirmation }}
         run: python3 -B scripts/release-images.py mode
       - name: Verify the release commit is on main
-        if: steps.mode.outputs.mode == 'release'
+        if: contains(fromJSON('["release","repair"]'), steps.mode.outputs.mode)
         run: |
           set -euo pipefail
           if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
@@ -340,7 +351,7 @@ jobs:
   publish:
     name: Publish fixed-version tags for the verified digest set
     needs: [prepare, verify-compose]
-    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.prepare.outputs.mode == 'release'
+    if: (github.event_name == 'push' && github.ref_type == 'tag' && needs.prepare.outputs.mode == 'release') || (github.event_name == 'workflow_dispatch' && needs.prepare.outputs.mode == 'repair')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     concurrency:
@@ -378,8 +389,18 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Publish and verify registry digests
         run: |
-          python3 -B scripts/release-images.py publish "$RUNNER_TEMP/release-images" \
-            "$RUNNER_TEMP/verified-release-set.json"
+          if [[ "$RELEASE_MODE" == repair ]]; then
+            python3 -B scripts/release-images.py publish-repair "$RUNNER_TEMP/release-images" \
+              "$RUNNER_TEMP/verified-release-set.json"
+          else
+            python3 -B scripts/release-images.py publish "$RUNNER_TEMP/release-images" \
+              "$RUNNER_TEMP/verified-release-set.json"
+          fi
+        env:
+          RELEASE_MODE: ${{ needs.prepare.outputs.mode }}
+          REPAIR_RELEASE: ${{ inputs.repair_release }}
+          REPAIR_CONFIRMATION: ${{ inputs.repair_confirmation }}
+          CANDIDATE_VERSION: ${{ inputs.tag }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: published-security-evidence
@@ -390,9 +411,9 @@ jobs:
 
   deploy-bundle:
     name: Package deployment bundle
-    needs: publish
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && needs.prepare.outputs.mode == 'repair')
     runs-on: ubuntu-24.04
+    needs: [prepare, publish]
     environment: stable-release
     permissions:
       contents: write
@@ -413,7 +434,7 @@ jobs:
           cp install.sh docker-compose.yml docker-compose.build.yml docker-compose.trial.yml .env.example "$stage/"
           cp scripts/*.sh "$stage/scripts/"
           cp "$RUNNER_TEMP/release-proof/verified-release-set.json" "$stage/verified-release-set.json"
-          printf '%s\n' "${GITHUB_REF_NAME#v}" > "$stage/VERSION"
+          printf '%s\n' "${{ needs.prepare.outputs.version }}" > "$stage/VERSION"
           cp install.sh "$RUNNER_TEMP/install.sh"
           tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner \
             -C "$RUNNER_TEMP" -cf - easyshell | gzip -n > "$RUNNER_TEMP/easyshell-deploy.tar.gz"
@@ -432,6 +453,13 @@ jobs:
       - name: Publish deployment bundle to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          REPAIR_RELEASE: ${{ inputs.repair_release }}
+          REPAIR_CONFIRMATION: ${{ inputs.repair_confirmation }}
+          CANDIDATE_VERSION: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          python3 -B scripts/release-images.py publish-bundle "$RUNNER_TEMP"
+          if [[ "${{ needs.prepare.outputs.mode }}" == repair ]]; then
+            python3 -B scripts/release-images.py replace-bundle "$RUNNER_TEMP"
+          else
+            python3 -B scripts/release-images.py publish-bundle "$RUNNER_TEMP"
+          fi

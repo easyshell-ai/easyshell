@@ -34,7 +34,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.sql.SQLException;
@@ -121,6 +120,8 @@ public class WorkflowEngine {
     /** 固定分片，锁身份不会随终态清理改变；不同 run 可能争用同一分片。 */
     private final ReentrantLock[] runLocks = java.util.stream.IntStream.range(0, 256)
             .mapToObj(i -> new ReentrantLock()).toArray(ReentrantLock[]::new);
+    /** Monotonic per-process start times avoid wall-clock adjustments in fast run metrics. */
+    private final Map<String, Long> runStartNanos = new ConcurrentHashMap<>();
     private final Set<String> deferredCleanup = ConcurrentHashMap.newKeySet();
     private final ThreadLocal<Map<String, String>> claimedAttempts = new ThreadLocal<>();
 
@@ -196,6 +197,10 @@ public class WorkflowEngine {
 
     /** 提交到引擎池执行（触发端点/恢复路径都用它，绝不在 HTTP 线程上跑 drive） */
     public void submitDrive(WorkflowRun run) {
+        if (run.getStartedAt() != null
+                && WorkflowElapsedTime.nonNegativeMillis(run.getStartedAt(), LocalDateTime.now()) <= 5_000L) {
+            runStartNanos.putIfAbsent(run.getId(), System.nanoTime());
+        }
         enginePool.submit(() -> {
             try {
                 drive(run);
@@ -1296,9 +1301,9 @@ public class WorkflowEngine {
                 .filter(r -> NODE_FAILED.contains(r.getStatus()))
                 .map(WorkflowNodeRun::getErrorMessage)
                 .filter(Objects::nonNull).findFirst().orElse(null);
-        long duration = current.getStartedAt() == null ? 0L
-                : Duration.between(current.getStartedAt(), LocalDateTime.now()).toMillis();
-        int finished = runRepository.finishRunAtomically(runId, status, LocalDateTime.now(), duration,
+        LocalDateTime finishedAt = LocalDateTime.now();
+        long duration = elapsedMillis(runId, current.getStartedAt(), finishedAt);
+        int finished = runRepository.finishRunAtomically(runId, status, finishedAt, duration,
                 buildRunOutput(runId, def, latest), truncate(error, 1000), TERMINAL_RUN);
         afterCommit(() -> {
             try {
@@ -1370,9 +1375,9 @@ public class WorkflowEngine {
     private void failRun(WorkflowRun run, String reason) {
         String safeReason = sensitiveDataFilter.filter(reason);
         transactionTemplate.execute(status -> {
-            long duration = run.getStartedAt() == null ? 0L
-                    : Duration.between(run.getStartedAt(), LocalDateTime.now()).toMillis();
-            int finished = runRepository.finishRunAtomically(run.getId(), "failed", LocalDateTime.now(), duration,
+            LocalDateTime finishedAt = LocalDateTime.now();
+            long duration = elapsedMillis(run.getId(), run.getStartedAt(), finishedAt);
+            int finished = runRepository.finishRunAtomically(run.getId(), "failed", finishedAt, duration,
                     null, truncate(safeReason, 1000), TERMINAL_RUN);
             afterCommit(() -> {
                 try {
@@ -1452,9 +1457,9 @@ public class WorkflowEngine {
             afterCommit(() -> cleanup(runId));
             return;
         }
-        long duration = current.getStartedAt() == null ? 0L
-                : Duration.between(current.getStartedAt(), LocalDateTime.now()).toMillis();
-        int finished = runRepository.finishRunAtomically(runId, runStatus, LocalDateTime.now(), duration,
+        LocalDateTime finishedAt = LocalDateTime.now();
+        long duration = elapsedMillis(runId, current.getStartedAt(), finishedAt);
+        int finished = runRepository.finishRunAtomically(runId, runStatus, finishedAt, duration,
                 null, truncate(safeRunError, 1000), TERMINAL_RUN);
         if (finished == 0) {
             afterCommit(() -> cleanup(runId));
@@ -1574,8 +1579,7 @@ public class WorkflowEngine {
         }
         VariableStore.StoredOutput output = attemptStore == null ? null : attemptStore.nodeOutput(row.getNodeKey());
         String warning = warningMessage;
-        long duration = row.getStartedAt() == null ? 0L
-                : Duration.between(row.getStartedAt(), LocalDateTime.now()).toMillis();
+        long duration = WorkflowElapsedTime.nonNegativeMillis(row.getStartedAt(), LocalDateTime.now());
         String error = errorCode == null ? null
                 : truncate(errorCode + ": " + (errorMessage == null ? "" : errorMessage), 1000);
 
@@ -1745,12 +1749,24 @@ public class WorkflowEngine {
         try {
             deferredCleanup.remove(runId);
             cancelFlags.remove(runId);
+            runStartNanos.remove(runId);
             variableStores.remove(runId);
             retryDue.remove(runId);
             pendingWakeups.remove(runId);
         } finally {
             lock.unlock();
         }
+    }
+
+    private long elapsedMillis(String runId, LocalDateTime startedAt, LocalDateTime finishedAt) {
+        Long monotonicStart = runStartNanos.get(runId);
+        if (monotonicStart != null) {
+            return java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                    Math.max(0L, System.nanoTime() - monotonicStart));
+        }
+        // After a process restart the monotonic start is unavailable; retain the persisted
+        // wall-clock fallback, clamped in case the host clock moved backwards.
+        return WorkflowElapsedTime.nonNegativeMillis(startedAt, finishedAt);
     }
 
     /** 被 tryLock 拒绝而登记的 run（10s 扫描器消费） */

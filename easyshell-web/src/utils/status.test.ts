@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { jobStatusMap, taskStatusMap } from './status';
+import { jobStatusMap, taskStatusEntry, taskStatusMap } from './status';
 
 describe('backend task/job state contracts', () => {
   it('does not confuse failed, timeout and cancelled jobs with task statuses', () => {
@@ -12,5 +12,12 @@ describe('backend task/job state contracts', () => {
     expect(taskStatusMap[6].text).toBe('status.task.confirmation');
     expect(taskStatusMap[7]).toEqual({ color: 'warning', text: 'status.task.unknown' });
     expect(jobStatusMap[6]).toEqual({ color: 'warning', text: 'status.task.unknown' });
+  });
+
+  it('distinguishes rejected and expired approvals from execution timeouts', () => {
+    expect(taskStatusEntry({ status: 5, approvalStatus: 'rejected' }).text).toBe('status.task.rejected');
+    expect(taskStatusEntry({ status: 5, approvalStatus: 'expired' }).text).toBe('status.task.expired');
+    expect(taskStatusEntry({ status: 5 }).text).toBe('status.task.rejectedOrExpired');
+    expect(jobStatusMap[4].text).toBe('status.task.timeout');
   });
 });

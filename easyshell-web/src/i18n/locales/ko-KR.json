@@ -4309,7 +4309,10 @@
       "success": "지원하다",
       "partialFailed": "부분적인 실패",
       "failed": "실패",
-      "timeout": "시간 아웃"
+      "timeout": "시간 아웃",
+      "rejected": "거부됨",
+      "expired": "만료됨",
+      "rejectedOrExpired": "거부 또는 만료"
     },
     "host": {
       "offline": "Offline",

@@ -104,9 +104,13 @@ class SecurityWorkflowTests(unittest.TestCase):
             self.assertEqual(jobs[name]["if"], "needs.prepare.outputs.mode != 'build-only'")
         self.assertEqual(set(jobs["verify-compose"]["needs"]), {"prepare", "build-images", "verify", "verify-code-worker"})
         self.assertEqual(set(jobs["publish"]["needs"]), {"prepare", "verify-compose"})
-        self.assertEqual(jobs["publish"]["if"],
-                         "github.event_name == 'push' && github.ref_type == 'tag' && needs.prepare.outputs.mode == 'release'")
-        self.assertEqual(jobs["deploy-bundle"]["needs"], "publish")
+        self.assertIn("needs.prepare.outputs.mode == 'release'", jobs["publish"]["if"])
+        self.assertIn("needs.prepare.outputs.mode == 'repair'", jobs["publish"]["if"])
+        self.assertIn("github.event_name == 'workflow_dispatch'", jobs["publish"]["if"])
+        self.assertEqual(jobs["deploy-bundle"]["needs"], ["prepare", "publish"])
+        self.assertIn("needs.prepare.outputs.mode == 'repair'", jobs["deploy-bundle"]["if"])
+        self.assertIn("repair_confirmation", on["workflow_dispatch"]["inputs"])
+        self.assertIn("repair_release", on["workflow_dispatch"]["inputs"])
         for name in ("promote-release-tags.yml", "refresh-app.yml", "refresh-sandbox.yml"):
             self.assertFalse((WORKFLOWS / name).exists())
         for gate in ("verify-compose", "publish", "deploy-bundle"):

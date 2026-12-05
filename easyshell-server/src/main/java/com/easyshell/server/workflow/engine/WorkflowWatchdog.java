@@ -172,7 +172,7 @@ public class WorkflowWatchdog {
                     continue;
                 }
                 String rowId = row.getId();
-                long durationMs = Duration.between(row.getStartedAt(), now).toMillis();
+                long durationMs = WorkflowElapsedTime.nonNegativeMillis(row.getStartedAt(), now);
                 Integer marked = transactionTemplate.execute(tx -> {
                     WorkflowRun locked = runRepository.lockById(runId).orElse(null);
                     if (locked == null) return 0;

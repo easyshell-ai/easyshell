@@ -46,6 +46,34 @@ class AdmissionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.mode(dict(ENV, GITHUB_REPOSITORY="fork/easyshell"), EVENT)
 
+    def test_repair_requires_canonical_main_and_exact_replacement_confirmation(self):
+        env = dict(ENV, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
+                   REPAIR_RELEASE="true", REPAIR_CONFIRMATION="REPLACE v2.0.5", CANDIDATE_VERSION="2.0.5")
+        self.assertEqual(release.mode(env, EVENT), ("repair", "2.0.5"))
+        self.assertEqual(release.mode(dict(env, REPAIR_RELEASE="false"), EVENT), ("candidate", "2.0.5"))
+        for changes in (
+                {"GITHUB_REPOSITORY": "fork/easyshell"},
+                {"GITHUB_REF": "refs/heads/feature"},
+                {"REPAIR_CONFIRMATION": "REPLACE v2.0.4"},
+                {"CANDIDATE_VERSION": "2.0.5-rc.1", "REPAIR_CONFIRMATION": "REPLACE v2.0.5-rc.1"},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                release.mode(dict(env, **changes), EVENT)
+
+    def test_repair_publish_commands_require_the_exact_confirmation_too(self):
+        with patch.dict(release.os.environ, {
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_REPOSITORY": release.CANONICAL_REPO,
+            "GITHUB_REF": "refs/heads/main",
+            "REPAIR_RELEASE": "true",
+            "REPAIR_CONFIRMATION": "REPLACE v2.0.4",
+            "CANDIDATE_VERSION": "2.0.4",
+        }):
+            self.assertEqual(release.repair_version(), "2.0.4")
+            with patch.dict(release.os.environ, {"REPAIR_CONFIRMATION": "REPLACE v2.0.5"}), \
+                    self.assertRaisesRegex(ValueError, "explicit dispatch"):
+                release.repair_version()
+
 
 class PublicationTest(unittest.TestCase):
     def setUp(self):
@@ -151,6 +179,54 @@ class PublicationTest(unittest.TestCase):
             release.publish(self.root, self.proof)
         self.copy.assert_not_called()
 
+    def test_repair_mode_replaces_only_images_with_a_verified_new_digest(self):
+        event = Path(self.proof.parent / "event.json")
+        event.write_text(json.dumps(EVENT))
+        repair_env = dict(ENV, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
+                          GITHUB_REPOSITORY=release.CANONICAL_REPO,
+                          GITHUB_EVENT_PATH=str(event), GITHUB_RUN_ID="repair-200", REPAIR_RELEASE="true",
+                          REPAIR_CONFIRMATION="REPLACE v2.0.4", CANDIDATE_VERSION="2.0.4")
+        self.enterContext(patch.dict(release.os.environ, repair_env))
+        self.refresh_repair_evidence()
+        for component, repos in {name: (release.GHCR + name, release.HUB + name)
+                                 for name in release.COMPONENTS}.items():
+            for repo in repos:
+                self.registry[f"{repo}:2.0.4"] = "sha256:" + "f" * 64
+        self.enterContext(patch.object(release, "assert_repair_commit_on_main"))
+
+        with redirect_stdout(io.StringIO()):
+            release.publish(self.root, self.proof, replace_existing=True)
+
+        self.assertEqual(self.copy.call_count, len(release.COMPONENTS) * 2)
+        self.assertTrue(all(digest != "sha256:" + "f" * 64 for digest in self.registry.values()))
+
+    def test_repair_mode_does_not_rewrite_already_matching_digest(self):
+        event = Path(self.proof.parent / "event.json")
+        event.write_text(json.dumps(EVENT))
+        repair_env = dict(ENV, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
+                          GITHUB_REPOSITORY=release.CANONICAL_REPO,
+                          GITHUB_EVENT_PATH=str(event), GITHUB_RUN_ID="repair-201", REPAIR_RELEASE="true",
+                          REPAIR_CONFIRMATION="REPLACE v2.0.4", CANDIDATE_VERSION="2.0.4")
+        self.enterContext(patch.dict(release.os.environ, repair_env))
+        self.refresh_repair_evidence()
+        for component, values in self.build["images"].items():
+            for namespace in (release.GHCR, release.HUB):
+                self.registry[f"{namespace}{component}:2.0.4"] = values["digest"]
+        self.enterContext(patch.object(release, "assert_repair_commit_on_main"))
+
+        with redirect_stdout(io.StringIO()):
+            release.publish(self.root, self.proof, replace_existing=True)
+
+        self.copy.assert_not_called()
+
+    def refresh_repair_evidence(self):
+        for _, evidence_path in self.records.values():
+            document = json.loads(evidence_path.read_text())
+            document["source"] = release.source()
+            evidence_path.write_text(json.dumps(document))
+        self.build, self.records = release.load_images(self.root, "2.0.4")
+        self.proof.write_text(json.dumps(self.build))
+
 
 class BundleTest(unittest.TestCase):
     def setUp(self):
@@ -196,10 +272,10 @@ class BundleTest(unittest.TestCase):
             self.assertIn("--draft", args)
             self.exists = self.draft = True
         elif command == "upload":
-            self.assertTrue(self.draft)
-            self.assertNotIn("--clobber", args)
+            replacing_public = "--clobber" in args
+            self.assertEqual(replacing_public, not self.draft)
             path = Path(args[-1])
-            if self.upload_failure == path.name:
+            if self.upload_failure == path.name and not replacing_public:
                 if self.leave_placeholder:
                     self.assets[path.name] = b""
                     self.starters.add(path.name)
@@ -212,6 +288,33 @@ class BundleTest(unittest.TestCase):
             self.assertIn("--draft=false", args)
             self.assertIn("--latest=false", args)
             self.draft = False
+
+    def test_replace_bundle_updates_complete_public_release_and_verifies_download(self):
+        self.prepare_repair_bundle_mode()
+        self.exists = True
+        self.draft = False
+        self.assets = {name: (self.directory / name).read_bytes() for name in release.BUNDLE_ASSETS}
+        self.enterContext(patch.object(release, "repair_version", return_value="2.0.4"))
+        self.enterContext(patch.object(release, "assert_repair_commit_on_main"))
+
+        with redirect_stdout(io.StringIO()):
+            release.replace_bundle(self.directory)
+
+        self.assertEqual(self.operations.count("upload"), len(release.BUNDLE_ASSETS))
+        self.assertEqual(self.operations[-2:], ["view", "download"])
+        self.assertFalse(self.draft)
+
+    def test_replace_bundle_rejects_draft_release_before_any_upload(self):
+        self.prepare_repair_bundle_mode()
+        self.exists = True
+        self.draft = True
+        self.assets = {name: (self.directory / name).read_bytes() for name in release.BUNDLE_ASSETS}
+        self.enterContext(patch.object(release, "repair_version", return_value="2.0.4"))
+        self.enterContext(patch.object(release, "assert_repair_commit_on_main"))
+
+        with self.assertRaisesRegex(ValueError, "complete expected asset set"):
+            release.replace_bundle(self.directory)
+        self.assertEqual(self.operations, ["view"])
 
     def test_failed_upload_stays_draft_and_retry_only_uploads_missing_assets(self):
         self.upload_failure = "install.sh"
@@ -264,6 +367,16 @@ class BundleTest(unittest.TestCase):
         self.assets = {name: (self.directory / name).read_bytes() for name in release.BUNDLE_ASSETS}
         release.publish_bundle(self.directory)
         self.assertEqual(self.operations, ["view", "view", "download"])
+
+    def prepare_repair_bundle_mode(self):
+        self.enterContext(patch.dict(release.os.environ, {
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_REPOSITORY": release.CANONICAL_REPO,
+            "GITHUB_REF": "refs/heads/main",
+            "REPAIR_RELEASE": "true",
+            "REPAIR_CONFIRMATION": "REPLACE v2.0.4",
+            "CANDIDATE_VERSION": "2.0.4",
+        }))
 
 
 class ComposeTest(unittest.TestCase):

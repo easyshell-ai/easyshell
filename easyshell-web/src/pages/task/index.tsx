@@ -20,7 +20,7 @@ import { usePoller } from '../../hooks/usePolling';
 import { buildTaskLogWsUrl } from '../../utils/ws';
 import { formatTaskLogLines } from '../../utils/taskLog';
 import type { Task, TaskDetail, Job, PageResponse } from '../../types';
-import { taskStatusMap, jobStatusMap } from '../../utils/status';
+import { taskStatusEntry, taskStatusMap, jobStatusMap } from '../../utils/status';
 import PageShell from '../../layouts/PageShell';
 import PageStats from '../../components/common/PageStats';
 import TaskComposer from './TaskComposer';
@@ -316,8 +316,8 @@ const TaskPage: React.FC = () => {
     },
     {
       title: t('task.col.status'), dataIndex: 'status', key: 'status', width: 110,
-      render: (status: number) => {
-        const s = taskStatusMap[status] || { color: 'warning', text: 'common.unknown' };
+      render: (_: number, record) => {
+        const s = taskStatusEntry(record);
         return <Tag className="ops-chip" color={s.color}>{t(s.text)}</Tag>;
       },
     },
@@ -597,8 +597,8 @@ const TaskPage: React.FC = () => {
             <Descriptions bordered size="small" column={2}>
               <Descriptions.Item label={t('task.col.name')}>{taskDetail.task.name}</Descriptions.Item>
               <Descriptions.Item label={t('task.col.status')}>
-                <Tag className="ops-chip" color={taskStatusMap[taskDetail.task.status]?.color}>
-                  {t(taskStatusMap[taskDetail.task.status]?.text || 'common.unknown')}
+                <Tag className="ops-chip" color={taskStatusEntry(taskDetail.task).color}>
+                  {t(taskStatusEntry(taskDetail.task).text)}
                 </Tag>
               </Descriptions.Item>
               <Descriptions.Item label={t('task.successFailedTotal')}>

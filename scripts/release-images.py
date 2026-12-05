@@ -34,6 +34,13 @@ def mode(env, event):
         version = env.get("CANDIDATE_VERSION", "").removeprefix("v")
         if len(version) > 128 or not re.fullmatch(CANDIDATE_TAG, version):
             raise ValueError("a fixed candidate version is required")
+        if env.get("REPAIR_RELEASE") == "true":
+            if (env.get("GITHUB_REPOSITORY") != CANONICAL_REPO
+                    or ref != "refs/heads/main"
+                    or not re.fullmatch(FIXED_TAG, version)
+                    or env.get("REPAIR_CONFIRMATION", "") != f"REPLACE v{version}"):
+                raise ValueError("fixed-version repair requires canonical main and the exact replacement confirmation")
+            return "repair", version
         return ("build-only" if env.get("BUILD_ONLY") == "true" else "candidate"), version
 
     tag = re.fullmatch(rf"refs/tags/v({FIXED_TAG})", ref)
@@ -125,12 +132,35 @@ def release_version():
     return version
 
 
-def publish(root, proof_path):
-    version = release_version()
+def repair_version():
+    if (os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+            or os.environ.get("GITHUB_REPOSITORY") != CANONICAL_REPO
+            or os.environ.get("GITHUB_REF") != "refs/heads/main"
+            or os.environ.get("REPAIR_RELEASE") != "true"
+            or os.environ.get("REPAIR_CONFIRMATION") != f"REPLACE v{os.environ.get('CANDIDATE_VERSION', '').removeprefix('v')}"):
+        raise ValueError("fixed-version replacement requires explicit dispatch from canonical main")
+    version = os.environ.get("CANDIDATE_VERSION", "").removeprefix("v")
+    if len(version) > 128 or not re.fullmatch(FIXED_TAG, version):
+        raise ValueError("a fixed 2.x.y repair version is required")
+    return version
+
+
+def assert_repair_commit_on_main():
+    # The workflow checks this before artifact publication; repeat the guard in
+    # the publisher so replacement cannot run from an unmerged commit.
+    subprocess.check_call(["git", "fetch", "--no-tags", "origin", "main"])
+    subprocess.check_call(["git", "merge-base", "--is-ancestor", os.environ["GITHUB_SHA"], "FETCH_HEAD"])
+
+
+def publish(root, proof_path, *, replace_existing=False):
+    version = repair_version() if replace_existing else release_version()
     build, records = load_images(root, version)
     if json.loads(proof_path.read_text()) != build:
         raise ValueError("OCI artifacts do not match the same-run Compose-verified release set")
-    assert_current_tag(version)
+    if replace_existing:
+        assert_repair_commit_on_main()
+    else:
+        assert_current_tag(version)
 
     repositories = {name: (GHCR + name, HUB + name) for name in COMPONENTS}
     targets = {
@@ -140,20 +170,23 @@ def publish(root, proof_path):
     # Check every fixed tag before changing any; identical tags may be resumed after a partial push.
     existing = {tag: registry_digest(tag, missing_ok=True) for tag, _ in targets.values()}
     for tag, digest in targets.values():
-        if existing[tag] not in (None, digest):
+        if not replace_existing and existing[tag] not in (None, digest):
             raise ValueError(f"refusing to overwrite an existing version: {tag}")
 
     for component, repos in repositories.items():
         archive, _ = records[component]
         for repo in repos:
             tag, _ = targets[repo]
-            if existing[tag] is None:
+            if existing[tag] != targets[repo][1]:
                 copy(f"oci-archive:{archive}", tag)
     verified = {tag: registry_digest(tag) for tag, _ in targets.values()}
     for tag, digest in targets.values():
         if verified[tag] != digest:
             raise ValueError(f"fixed tag verification failed: {tag}")
-    assert_current_tag(version)
+    if replace_existing:
+        assert_repair_commit_on_main()
+    else:
+        assert_current_tag(version)
 
     for name, repos in repositories.items():
         _, evidence = records[name]
@@ -231,6 +264,48 @@ def publish_bundle(directory):
         gh("release", "edit", tag, "--repo", CANONICAL_REPO, "--verify-tag", "--draft=false", "--latest=false")
 
 
+def replace_bundle(directory):
+    version = repair_version()
+    assert_repair_commit_on_main()
+    tag = f"v{version}"
+    expected = {name: security_evidence.sha256_file(directory / name) for name in BUNDLE_ASSETS}
+    checksums = "".join(f"{expected[name].removeprefix('sha256:')}  {name}\n" for name in BUNDLE_ASSETS[:-1])
+    if (directory / "SHA256SUMS").read_text() != checksums:
+        raise ValueError("deployment asset checksums do not match the repair bundle")
+
+    endpoint = f"repos/{CANONICAL_REPO}/releases"
+    matches = gh("api", "--paginate", f"{endpoint}?per_page=100", "--jq",
+                 f'.[] | select(.tag_name == "{tag}") | .id').splitlines()
+    if len(matches) != 1 or not matches[0].isdigit():
+        raise ValueError(f"cannot identify a unique existing GitHub release for {tag}")
+    release_id = matches[0].decode("ascii")
+    state = json.loads(gh("api", f"{endpoint}/{release_id}"))
+    names = {asset["name"] for asset in state["assets"]}
+    if (state["tag_name"] != tag or state["draft"] or state["prerelease"]
+            or names != expected.keys()
+            or any(asset["state"] != "uploaded" for asset in state["assets"])):
+        raise ValueError(f"existing public release is not a complete expected asset set for {tag}")
+
+    for name in BUNDLE_ASSETS:
+        latest = json.loads(gh("api", f"{endpoint}/{release_id}"))
+        asset = next((item for item in latest["assets"] if item["name"] == name), None)
+        if asset is None or asset["state"] != "uploaded":
+            raise ValueError(f"release asset changed before replacement for {tag}: {name}")
+        gh("release", "upload", tag, "--repo", CANONICAL_REPO, "--clobber", str(directory / name))
+
+    state = json.loads(gh("api", f"{endpoint}/{release_id}"))
+    if (state["draft"] or state["prerelease"]
+            or {asset["name"] for asset in state["assets"]} != expected.keys()
+            or any(asset["state"] != "uploaded" for asset in state["assets"])):
+        raise ValueError(f"replacement release asset set is incomplete for {tag}")
+    with tempfile.TemporaryDirectory(prefix="verify-replaced-release-assets-", dir=directory) as tmp:
+        gh("release", "download", tag, "--repo", CANONICAL_REPO, "--pattern", "*", "--dir", tmp)
+        received = {path.name: security_evidence.sha256_file(path) for path in Path(tmp).iterdir()}
+        if received != expected:
+            raise ValueError(f"downloaded GitHub release assets do not match repaired {tag}")
+    assert_repair_commit_on_main()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
@@ -238,6 +313,11 @@ def main():
     publisher = subcommands.add_parser("publish")
     publisher.add_argument("images", type=Path)
     publisher.add_argument("proof", type=Path)
+    repair = subcommands.add_parser("publish-repair")
+    repair.add_argument("images", type=Path)
+    repair.add_argument("proof", type=Path)
+    repair_bundle = subcommands.add_parser("replace-bundle")
+    repair_bundle.add_argument("assets", type=Path)
     bundle = subcommands.add_parser("publish-bundle")
     bundle.add_argument("assets", type=Path)
     args = parser.parse_args()
@@ -248,6 +328,10 @@ def main():
                 print(f"mode={lane}\nversion={version}", file=output)
         elif args.command == "publish-bundle":
             publish_bundle(args.assets)
+        elif args.command == "publish-repair":
+            publish(args.images, args.proof, replace_existing=True)
+        elif args.command == "replace-bundle":
+            replace_bundle(args.assets)
         else:
             publish(args.images, args.proof)
     except (ValueError, KeyError, OSError, security_evidence.EvidenceError, subprocess.CalledProcessError) as error:

@@ -4309,7 +4309,10 @@
       "success": "Éxito",
       "partialFailed": "Fallo parcial",
       "failed": "Fallido",
-      "timeout": "Hora de salir"
+      "timeout": "Hora de salir",
+      "rejected": "Rechazado",
+      "expired": "Caducado",
+      "rejectedOrExpired": "Rechazado o caducado"
     },
     "host": {
       "offline": "Sin conexión",

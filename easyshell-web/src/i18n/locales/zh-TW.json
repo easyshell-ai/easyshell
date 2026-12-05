@@ -4309,7 +4309,10 @@
       "success": "成功情況",
       "partialFailed": "部分失敗",
       "failed": "失敗",
-      "timeout": "超時"
+      "timeout": "超時",
+      "rejected": "已拒絕",
+      "expired": "已過期",
+      "rejectedOrExpired": "已拒絕或已過期"
     },
     "host": {
       "offline": "離線",

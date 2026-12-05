@@ -26,10 +26,20 @@ export const taskStatusMap: Record<number, StatusEntry> = {
   2: { color: 'success', text: 'status.task.success' },
   3: { color: 'warning', text: 'status.task.partialFailed' },
   4: { color: 'error', text: 'status.task.failed' },
-  5: { color: 'orange', text: 'status.task.timeout' },
+  5: { color: 'orange', text: 'status.task.rejectedOrExpired' },
   6: { color: 'warning', text: 'status.task.confirmation' },
   7: { color: 'warning', text: 'status.task.unknown' },
 };
+
+export function taskStatusEntry(task: { status: number; approvalStatus?: string | null }): StatusEntry {
+  if (task.status === 5 && task.approvalStatus === 'rejected') {
+    return { color: 'error', text: 'status.task.rejected' };
+  }
+  if (task.status === 5 && task.approvalStatus === 'expired') {
+    return { color: 'orange', text: 'status.task.expired' };
+  }
+  return taskStatusMap[task.status] || { color: 'warning', text: 'common.unknown' };
+}
 
 export const jobStatusMap: Record<number, StatusEntry> = {
   0: { color: 'default', text: 'status.task.pending' },

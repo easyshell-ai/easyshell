@@ -4309,7 +4309,10 @@
       "success": "成功事例",
       "partialFailed": "部分的な失敗",
       "failed": "失敗",
-      "timeout": "タイムアウト"
+      "timeout": "タイムアウト",
+      "rejected": "拒否",
+      "expired": "期限切れ",
+      "rejectedOrExpired": "拒否または期限切れ"
     },
     "host": {
       "offline": "オフライン",

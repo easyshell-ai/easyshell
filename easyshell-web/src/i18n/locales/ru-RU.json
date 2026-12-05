@@ -4309,7 +4309,10 @@
       "success": "Успех",
       "partialFailed": "Частичный провал",
       "failed": "Ошибка",
-      "timeout": "тайм-аут"
+      "timeout": "тайм-аут",
+      "rejected": "Отклонено",
+      "expired": "Истекло",
+      "rejectedOrExpired": "Отклонено или истекло"
     },
     "host": {
       "offline": "Оффлайн",
