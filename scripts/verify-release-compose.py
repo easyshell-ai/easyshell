@@ -184,6 +184,8 @@ def exercise(project, candidate, release=None):
         if release is None:
             check_history(history(active), migration_version())
             setup_status(active, False)
+            active("exec", "-T", "-u", "10001:10001", "easyshell-server",
+                   "ping", "-c", "1", "-W", "2", "127.0.0.1")
             print("PASS official Compose fresh startup", flush=True)
             return
 
