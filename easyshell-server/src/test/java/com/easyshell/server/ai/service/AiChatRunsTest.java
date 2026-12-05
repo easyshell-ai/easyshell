@@ -422,11 +422,17 @@ class AiChatRunsTest {
                             () -> done.complete(null));
             try {
                 for (int i = 1; i <= 25; i++) {
-                    source.emitNext(AgentEvent.content("t" + i), Sinks.EmitFailureHandler.FAIL_FAST);
-                }
-                source.emitNext(AgentEvent.done("session-" + round), Sinks.EmitFailureHandler.FAIL_FAST);
-                source.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
-                finalized.complete(null);
+                source.emitNext(AgentEvent.content("t" + i), Sinks.EmitFailureHandler.FAIL_FAST);
+            }
+            source.emitNext(AgentEvent.done("session-" + round), Sinks.EmitFailureHandler.FAIL_FAST);
+            source.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (runs.snapshot(snapshot.runId()).latestSequence() < 26
+                    && System.nanoTime() < deadline) {
+                Thread.sleep(1);
+            }
+            assertThat(runs.snapshot(snapshot.runId()).latestSequence()).isEqualTo(26);
+            finalized.complete(null);
                 done.get(3, TimeUnit.SECONDS);
                 assertThat(received).hasSize(26);
                 assertThat(received.get(0)).isEqualTo(1L);
