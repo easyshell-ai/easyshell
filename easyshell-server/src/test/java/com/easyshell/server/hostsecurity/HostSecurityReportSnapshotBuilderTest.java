@@ -161,6 +161,7 @@ class HostSecurityReportSnapshotBuilderTest {
     void completedFreeFormScanExplainsChecklistCoverageIsUnmeasured() throws Exception {
         HostSecurityScan scan = scan(4L);
         scan.setCoverage("NOT_STARTED");
+        scan.setStatus(HostSecurityScanStatus.COMPLETED);
         HostSecurityReportSnapshot snapshot = builder.build(scan, List.of(target(4L, "agent-1", 2L)),
                 List.of(), Map.of(), Map.of(), GENERATED, 1);
         String limitations = JSON.readTree(snapshot.json()).path("limitations").toString();
