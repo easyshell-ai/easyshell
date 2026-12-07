@@ -28,6 +28,12 @@ EasyShell 適合管理多台 Linux 伺服器的維運與 DevOps 團隊。從 AI 
 
 ## 核心功能
 
+### 知識庫
+
+<p align="center">
+  <img src="docs/images/knowledge-library-zh-TW.png" alt="EasyShell 知識庫介面，顯示團隊共用知識庫和故障排查手冊中的示範條目" width="92%" />
+</p>
+
 ### 1. 主機安全與風險證據
 
 主機安全台帳保留風險等級、觀測證據、AI 評估與處置紀錄。腳本執行依風險與設定決定是否需要確認；工作流可加上人工核准步驟。詳見 [SECURITY.md](./SECURITY.md)。

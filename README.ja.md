@@ -28,6 +28,12 @@ EasyShell は、複数の Linux サーバーを管理する運用・DevOps チ�
 
 ## コア機能
 
+### ナレッジベース
+
+<p align="center">
+  <img src="docs/images/knowledge-library-en.png" alt="共有ライブラリと障害対応手順のサンプルを表示する EasyShell のナレッジベース" width="92%" />
+</p>
+
 ### 1. ホストセキュリティと調査の根拠
 
 リスク台帳には、重要度、観測した事実、AI の評価、対応履歴が残ります。スクリプトの実行前確認はリスクと設定に応じて行われ、ワークフローには承認ステップを追加できます。詳しくは [SECURITY.md](./SECURITY.md) を参照してください。

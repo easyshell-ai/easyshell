@@ -28,6 +28,12 @@ EasyShell은 여러 Linux 서버를 관리하는 운영 및 DevOps 팀을 위한
 
 ## 핵심 기능
 
+### 지식 베이스
+
+<p align="center">
+  <img src="docs/images/knowledge-library-en.png" alt="공유 라이브러리와 장애 대응 절차 예시가 표시된 EasyShell 지식 베이스" width="92%" />
+</p>
+
 ### 1. 호스트 보안과 조사 근거
 
 위험 목록에는 심각도, 관측 근거, AI 평가, 조치 이력이 남습니다. 스크립트 실행 전 확인 여부는 위험 수준과 설정에 따르며, 워크플로에 수동 승인 단계를 추가할 수 있습니다. 자세한 내용은 [SECURITY.md](./SECURITY.md)를 참고하세요.

@@ -52,6 +52,12 @@ curl -fsSL https://easyshell.ai/install.sh | bash
 
 ## 核心功能
 
+### 知识库
+
+<p align="center">
+  <img src="docs/images/knowledge-library-zh.png" alt="EasyShell 知识库界面，展示团队共享知识库和故障排查手册中的演示条目" width="92%" />
+</p>
+
 ### 1. 主机安全、审批与审计
 
 主机安全台账保存风险级别、观测证据、AI 评估和处置历史。脚本下发按风险分级，低风险任务可以自动执行，适用的 AI 操作可显式配置自动确认。工作流支持单独的人工审批步骤。具体执行限制见 [SECURITY.md](./SECURITY.md)。
