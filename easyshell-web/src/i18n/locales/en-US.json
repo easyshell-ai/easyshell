@@ -3814,6 +3814,10 @@
     "search": "Search name, description or content",
     "tab_library": "Script library",
     "tab_market": "Script market",
+    "operatingSystems": "Supported operating systems",
+    "allOperatingSystems": "All operating systems",
+    "osUnspecified": "OS not specified",
+    "osOptional": "Supported operating systems (optional)",
     "filterAll": "All types"
   },
   "cluster": {
@@ -6329,6 +6333,8 @@
     }
   },
   "market": {
+    "osEmptyHint": "Try another operating system or clear the filter. Older scripts may not list an operating system.",
+    "osFilterUnavailable": "This marketplace does not support filtering by operating system yet. Clear the filter to browse all scripts.",
     "title": "Script Market",
     "description": "Official runbooks from the EasyShell marketplace. Open one to create an editable local copy, or view its details on easyshell.ai.",
     "help": "Runbooks are published and reviewed on the official EasyShell marketplace. Opening one here creates an editable copy in your Script library; the official runbook itself is never changed.",

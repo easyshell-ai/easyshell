@@ -15,6 +15,8 @@ import org.springframework.web.util.UriComponentsBuilder;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
+import java.util.Locale;
+import java.util.Map;
 
 /**
  * Read-only bridge to the official EasyShell script marketplace.
@@ -49,6 +51,7 @@ public class MarketController {
             @RequestParam(defaultValue = "24") int limit,
             @RequestParam(required = false) String q,
             @RequestParam(required = false) String category,
+            @RequestParam(required = false) String os,
             @RequestParam(defaultValue = "downloads") String sort) {
         int safePage = Math.max(1, page);
         int safeLimit = Math.min(48, Math.max(1, limit));
@@ -57,8 +60,12 @@ public class MarketController {
             default -> "downloads";
         };
         String safeCategory = optionalToken(category);
-        String safeQuery = q == null ? null : q.trim();
-        if (safeQuery != null && safeQuery.length() > 100) safeQuery = safeQuery.substring(0, 100);
+        String safeQuery = q == null ? "" : q.trim();
+        if (safeQuery.length() > 100) safeQuery = safeQuery.substring(0, 100);
+        String safeOS = os == null ? "" : os.trim().toLowerCase(Locale.ROOT);
+        if (!safeOS.isEmpty() && !safeOS.matches("[a-z0-9][a-z0-9-]{0,31}")) {
+            return R.fail(400, "Invalid operating system", "MARKET_INVALID_OS");
+        }
 
         UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(baseUrl)
                 .path("/api/v1/scripts")
@@ -66,11 +73,12 @@ public class MarketController {
                 .queryParam("limit", safeLimit)
                 .queryParam("sort", safeSort);
         if (safeCategory != null) builder.queryParam("category", safeCategory);
-        if (safeQuery != null && !safeQuery.isBlank()) builder.queryParam("q", safeQuery);
+        if (!safeQuery.isEmpty()) builder.queryParam("q", "{q}");
+        if (!safeOS.isEmpty()) builder.queryParam("os", safeOS);
 
         try {
             String raw = client.get()
-                    .uri(builder.build(true).toUri())
+                    .uri(builder.encode().buildAndExpand(Map.of("q", safeQuery)).toUri())
                     .header("Accept", "application/json")
                     .header("User-Agent", "EasyShell-Market/2.0")
                     .retrieve()
@@ -80,6 +88,11 @@ public class MarketController {
                 return R.fail(502, "Marketplace returned an invalid response", "MARKET_INVALID_RESPONSE");
             }
             return R.ok(body);
+        } catch (org.springframework.web.client.HttpClientErrorException.BadRequest badRequest) {
+            if (!safeOS.isEmpty()) {
+                return R.fail(400, "Unsupported marketplace operating system filter", "MARKET_INVALID_OS");
+            }
+            return R.fail(502, "Marketplace rejected the request", "MARKET_INVALID_RESPONSE");
         } catch (Exception unavailable) {
             log.warn("Script marketplace request failed: {}", unavailable.getMessage());
             return R.fail(502, "The script marketplace is unavailable", "MARKET_UNAVAILABLE");

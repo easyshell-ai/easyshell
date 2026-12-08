@@ -197,6 +197,7 @@ export interface Script {
   description: string;
   content: string;
   scriptType: string;
+  supportedOS?: string[];
   isPublic: boolean;
   isTemplate: boolean;
   createdBy: string;
@@ -210,6 +211,7 @@ export interface ScriptRequest {
   description: string;
   content: string;
   scriptType: string;
+  supportedOS?: string[];
 }
 
 export interface Task {

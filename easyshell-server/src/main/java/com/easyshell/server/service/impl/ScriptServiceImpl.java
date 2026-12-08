@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 
 @Service
@@ -26,6 +27,9 @@ public class ScriptServiceImpl implements ScriptService {
         script.setDescription(request.getDescription());
         script.setContent(request.getContent());
         script.setScriptType(request.getScriptType());
+        if (request.getSupportedOS() != null) {
+            script.setSupportedOS(normalizeOS(request.getSupportedOS()));
+        }
         script.setIsPublic(request.getIsPublic());
         script.setCreatedBy(userId);
         return scriptRepository.save(script);
@@ -40,9 +44,16 @@ public class ScriptServiceImpl implements ScriptService {
         script.setDescription(request.getDescription());
         script.setContent(request.getContent());
         script.setScriptType(request.getScriptType());
+        if (request.getSupportedOS() != null) {
+            script.setSupportedOS(normalizeOS(request.getSupportedOS()));
+        }
         script.setIsPublic(request.getIsPublic());
         script.setVersion(script.getVersion() + 1);
         return scriptRepository.save(script);
+    }
+
+    private List<String> normalizeOS(List<String> values) {
+        return values.stream().map(value -> value.toLowerCase(Locale.ROOT)).distinct().toList();
     }
 
     @Override

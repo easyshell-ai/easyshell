@@ -3814,6 +3814,10 @@
     "search": "搜尋腳本名稱、描述或內容",
     "tab_library": "腳本庫",
     "tab_market": "腳本市場",
+    "operatingSystems": "支援的作業系統",
+    "allOperatingSystems": "所有作業系統",
+    "osUnspecified": "未標註作業系統",
+    "osOptional": "支援的作業系統（選填）",
     "filterAll": "全部類型"
   },
   "cluster": {
@@ -6329,6 +6333,8 @@
     }
   },
   "market": {
+    "osEmptyHint": "試試其他作業系統或清除篩選。部分舊腳本可能未標註作業系統。",
+    "osFilterUnavailable": "目前的腳本市場尚不支援依作業系統篩選。清除篩選即可瀏覽所有腳本。",
     "title": "腳本市場",
     "description": "來自 EasyShell 官方市場的 Runbook。可以直接開啟建立可編輯副本，也可以前往 easyshell.ai 查看詳情。",
     "help": "Runbook 在 EasyShell 官方市場發布和審核。在這裡開啟會在腳本庫建立可編輯副本，不會修改官方 Runbook 本身。",

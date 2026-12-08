@@ -3814,6 +3814,10 @@
     "search": "搜索脚本名称、描述或内容",
     "tab_library": "脚本库",
     "tab_market": "脚本市场",
+    "operatingSystems": "支持的操作系统",
+    "allOperatingSystems": "全部操作系统",
+    "osUnspecified": "系统未标注",
+    "osOptional": "支持的操作系统（选填）",
     "filterAll": "全部类型"
   },
   "cluster": {
@@ -6329,6 +6333,8 @@
     }
   },
   "market": {
+    "osEmptyHint": "试试其他操作系统，或清除筛选。部分旧脚本可能未标注操作系统。",
+    "osFilterUnavailable": "当前脚本市场尚不支持操作系统筛选。清除筛选即可浏览全部脚本。",
     "title": "脚本市场",
     "description": "来自 EasyShell 官方市场的 Runbook。可以直接打开生成可编辑副本，也可以前往 easyshell.ai 查看详情。",
     "help": "Runbook 在 EasyShell 官方市场发布和审核。在这里打开会在脚本库生成可编辑副本，不会修改官方 Runbook 本身。",

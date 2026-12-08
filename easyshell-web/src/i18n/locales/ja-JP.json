@@ -3814,6 +3814,10 @@
     "search": "名前、説明、内容を検索",
     "tab_library": "スクリプトライブラリ",
     "tab_market": "スクリプトマーケット",
+    "operatingSystems": "対応 OS",
+    "allOperatingSystems": "すべての OS",
+    "osUnspecified": "対応 OS 未記載",
+    "osOptional": "対応 OS（任意）",
     "filterAll": "すべての種類"
   },
   "cluster": {
@@ -6329,6 +6333,8 @@
     }
   },
   "market": {
+    "osEmptyHint": "別の OS を選ぶか、絞り込みを解除してください。古いスクリプトには対応 OS が記載されていない場合があります。",
+    "osFilterUnavailable": "このマーケットではまだ OS で絞り込めません。すべてのスクリプトを表示するには絞り込みを解除してください。",
     "title": "スクリプトマーケット",
     "description": "EasyShell 公式マーケットの Runbook です。開いて編集可能なローカルコピーを作成するか、easyshell.ai で詳細を確認できます。",
     "help": "Runbook は EasyShell 公式マーケットで公開・審査されています。ここで開くとスクリプトライブラリに編集可能なコピーが作成され、公式 Runbook 自体は変更されません。",

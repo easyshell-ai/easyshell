@@ -3814,6 +3814,10 @@
     "search": "이름, 설명 또는 내용 검색",
     "tab_library": "스크립트 라이브러리",
     "tab_market": "스크립트 마켓",
+    "operatingSystems": "지원 운영체제",
+    "allOperatingSystems": "모든 운영체제",
+    "osUnspecified": "운영체제 미지정",
+    "osOptional": "지원 운영체제(선택 사항)",
     "filterAll": "모든 유형"
   },
   "cluster": {
@@ -6329,6 +6333,8 @@
     }
   },
   "market": {
+    "osEmptyHint": "다른 운영체제를 선택하거나 필터를 해제하세요. 이전 스크립트에는 운영체제가 표시되지 않을 수 있습니다.",
+    "osFilterUnavailable": "이 마켓은 아직 운영체제 필터를 지원하지 않습니다. 모든 스크립트를 보려면 필터를 해제하세요.",
     "title": "스크립트 마켓",
     "description": "EasyShell 공식 마켓의 Runbook입니다. 하나를 열어 편집 가능한 로컬 복사본을 만들거나 easyshell.ai에서 세부 정보를 확인하세요.",
     "help": "Runbook은 EasyShell 공식 마켓에서 게시 및 검토됩니다. 여기에서 열면 스크립트 라이브러리에 편집 가능한 복사본이 생성되며 공식 Runbook 자체는 변경되지 않습니다.",

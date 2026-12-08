@@ -1,9 +1,14 @@
 package com.easyshell.server.repository;
 
 import com.easyshell.server.model.entity.Script;
+import com.easyshell.server.model.dto.ScriptRequest;
+import com.easyshell.server.service.impl.ScriptServiceImpl;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
+import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 @org.springframework.test.context.junit.jupiter.SpringJUnitConfig(ScriptDashboardCountTest.Config.class)
@@ -21,8 +26,11 @@ class ScriptDashboardCountTest {
     @org.springframework.boot.persistence.autoconfigure.EntityScan(basePackageClasses=Script.class)
     @org.springframework.data.jpa.repository.config.EnableJpaRepositories(basePackageClasses=ScriptRepository.class)
     @org.springframework.data.jpa.repository.config.EnableJpaAuditing
+    @Import(ScriptServiceImpl.class)
     static class Config { }
     @Autowired ScriptRepository scripts;
+    @Autowired ScriptServiceImpl scriptService;
+    @Autowired EntityManager entityManager;
 
     @Test
     void countsPublicOwnedAndAdministratorReadableScriptsWithoutOtherPrivateScripts() {
@@ -31,6 +39,33 @@ class ScriptDashboardCountTest {
         assertEquals(2,scripts.countReadable(2L,false));
         assertEquals(1,scripts.countReadable(3L,false));
         assertEquals(3,scripts.countReadable(3L,true));
+    }
+
+    @Test
+    void retainsOperatingSystemLabelsWhenLegacyClientsEditAndAllowsExplicitClearing() {
+        var create = new ScriptRequest();
+        create.setName("Disk space");
+        create.setContent("df -h");
+        create.setSupportedOS(List.of("Ubuntu", "debian", "ubuntu"));
+        long id = scriptService.create(create, 1L).getId();
+        entityManager.flush();
+        entityManager.clear();
+
+        var edit = new ScriptRequest();
+        edit.setName("Updated disk space");
+        edit.setContent("df -h /");
+        scriptService.update(id, edit);
+        entityManager.flush();
+        entityManager.clear();
+        var listed = scripts.findUserSummaries().get(0);
+        assertEquals(edit.getName(), listed.name());
+        assertEquals(List.of("ubuntu", "debian"), listed.supportedOS());
+
+        edit.setSupportedOS(List.of());
+        scriptService.update(id, edit);
+        entityManager.flush();
+        entityManager.clear();
+        assertEquals(List.of(), scripts.findById(id).orElseThrow().getSupportedOS());
     }
 
     private void save(String name,long owner,boolean publicScript) {

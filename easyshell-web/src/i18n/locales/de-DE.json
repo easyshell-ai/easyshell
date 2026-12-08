@@ -3814,6 +3814,10 @@
     "search": "Name, Beschreibung oder Inhalt suchen",
     "tab_library": "Skriptbibliothek",
     "tab_market": "Skriptmarkt",
+    "operatingSystems": "Unterstützte Betriebssysteme",
+    "allOperatingSystems": "Alle Betriebssysteme",
+    "osUnspecified": "Betriebssystem nicht angegeben",
+    "osOptional": "Unterstützte Betriebssysteme (optional)",
     "filterAll": "Alle Typen"
   },
   "cluster": {
@@ -6329,6 +6333,8 @@
     }
   },
   "market": {
+    "osEmptyHint": "Wählen Sie ein anderes Betriebssystem oder entfernen Sie den Filter. Bei älteren Skripten fehlt diese Angabe möglicherweise.",
+    "osFilterUnavailable": "Dieser Skriptmarkt unterstützt die Filterung nach Betriebssystem noch nicht. Entfernen Sie den Filter, um alle Skripte anzuzeigen.",
     "title": "Skriptmarkt",
     "description": "Offizielle Runbooks aus dem EasyShell-Marktplatz. Öffne eines, um eine bearbeitbare lokale Kopie zu erstellen, oder sieh dir die Details auf easyshell.ai an.",
     "help": "Runbooks werden im offiziellen EasyShell-Marktplatz veröffentlicht und geprüft. Beim Öffnen wird eine bearbeitbare Kopie in deiner Skriptbibliothek erstellt; das offizielle Runbook selbst wird nie verändert.",

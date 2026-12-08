@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Alert, Button, Card, Empty, Input, Pagination, Select, Space, Spin, Tag, Tooltip, Typography, theme,
@@ -8,7 +8,9 @@ import {
   ReloadOutlined, SafetyCertificateOutlined, SearchOutlined, StarOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { getMarketCatalog, type MarketScript } from '../../api/market';
+import { getMarketCatalog, type MarketCatalog } from '../../api/market';
+import { scriptOSOptions } from '../../utils/scriptOS';
+import ScriptOSTags from '../script/ScriptOSTags';
 import './market.css';
 
 const OFFICIAL_MARKET = 'https://easyshell.ai/scripts';
@@ -18,40 +20,44 @@ const categoryOptions = [
   'performance', 'cleanup', 'database', 'container', 'cloud', 'other',
 ];
 
+type CatalogResult =
+  | { key: string; catalog: MarketCatalog }
+  | { key: string; error: 'load' | 'unsupported-filter' };
+
 export default function MarketPanel() {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const navigate = useNavigate();
-  const [scripts, setScripts] = useState<MarketScript[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+  const [result, setResult] = useState<CatalogResult>();
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string | undefined>();
+  const [os, setOS] = useState<string | undefined>();
   const [page, setPage] = useState(1);
-  const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(0);
+  const [reload, setReload] = useState(0);
+  const refresh = () => setReload((value) => value + 1);
+  const requestKey = JSON.stringify([query, category, os, page, reload]);
+  const loading = result?.key !== requestKey;
+  const error = !loading && 'error' in result ? result.error : undefined;
+  const catalog = !loading && 'catalog' in result ? result.catalog : undefined;
+  const scripts = catalog?.data;
 
-  const load = useCallback(() => {
-    setLoading(true);
-    setError(false);
-    getMarketCatalog({ page, limit: PAGE_SIZE, q: query.trim() || undefined, category, sort: 'downloads' })
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    getMarketCatalog({ page, limit: PAGE_SIZE, q: query.trim() || undefined, category, os, sort: 'downloads' }, signal)
       .then((catalog) => {
-        setScripts(catalog.data);
-        setTotal(catalog.pagination.total);
-        setTotalPages(catalog.pagination.totalPages);
+        if (signal.aborted) return;
+        setResult(os && catalog.appliedOS !== os
+          ? { key: requestKey, error: 'unsupported-filter' }
+          : { key: requestKey, catalog });
       })
       .catch(() => {
-        setScripts([]);
-        setTotal(0);
-        setTotalPages(0);
-        setError(true);
-      })
-      .finally(() => setLoading(false));
-  }, [category, page, query]);
+        if (!signal.aborted) setResult({ key: requestKey, error: 'load' });
+      });
+    return () => controller.abort();
+  }, [category, os, page, query, requestKey]);
 
-  useEffect(() => { load(); }, [load]);
-
-  const cards = useMemo(() => scripts.map((script) => (
+  const cards = useMemo(() => scripts?.map((script) => (
     <Card key={script.slug} className="market-plugin-card" styles={{ body: { display: 'flex', flexDirection: 'column', gap: 12, height: '100%' } }}>
       <div className="market-plugin-top">
         <span className="market-plugin-icon"><AppstoreOutlined /></span>
@@ -69,6 +75,7 @@ export default function MarketPanel() {
       <Space size={[4, 4]} wrap className="market-plugin-tags">
         <Tag>{script.category}</Tag>
         <Tag>{script.scriptType}</Tag>
+        <ScriptOSTags values={script.supportedOS} />
         {script.securityReview === 'approved' && (
           <Tag color="green" icon={<SafetyCertificateOutlined />}>{t('market.reviewed')}</Tag>
         )}
@@ -127,6 +134,16 @@ export default function MarketPanel() {
             style={{ width: 180 }}
             options={categoryOptions.map(value => ({ value, label: value }))}
           />
+          <Select
+            allowClear
+            value={os}
+            onChange={value => { setPage(1); setOS(value); }}
+            placeholder={t('script.allOperatingSystems')}
+            aria-label={t('script.operatingSystems')}
+            style={{ width: 190 }}
+            options={scriptOSOptions}
+            showSearch={{ optionFilterProp: 'label' }}
+          />
         </div>
         <Space wrap>
           <Tooltip title={t('market.help')} placement="bottomRight">
@@ -135,26 +152,28 @@ export default function MarketPanel() {
           <Button type="link" href={OFFICIAL_MARKET} target="_blank" rel="noopener noreferrer" icon={<ExportOutlined />}>
             {t('market.viewAll')}
           </Button>
-          <Button icon={<ReloadOutlined />} loading={loading} onClick={load}>{t('common.refresh')}</Button>
+          <Button icon={<ReloadOutlined />} loading={loading} onClick={refresh}>{t('common.refresh')}</Button>
         </Space>
       </div>
 
-      {loading && scripts.length === 0 ? (
+      {loading ? (
         <div className="market-loading"><Spin size="large" /></div>
       ) : error ? (
         <Alert
           type="error"
           showIcon
           title={t('market.error')}
-          description={t('market.errorHint')}
-          action={<Button size="small" onClick={load}>{t('common.retry')}</Button>}
+          description={t(error === 'unsupported-filter' ? 'market.osFilterUnavailable' : 'market.errorHint')}
+          action={error === 'unsupported-filter'
+            ? <Button size="small" onClick={() => { setPage(1); setOS(undefined); }}>{t('script.allOperatingSystems')}</Button>
+            : <Button size="small" onClick={refresh}>{t('common.retry')}</Button>}
         />
-      ) : scripts.length === 0 ? (
+      ) : !catalog || catalog.data.length === 0 ? (
         <Empty
           image={Empty.PRESENTED_IMAGE_SIMPLE}
           description={<Space orientation="vertical" size={4}>
             <strong>{t('market.empty')}</strong>
-            <Typography.Text type="secondary">{t('market.emptyHint')}</Typography.Text>
+            <Typography.Text type="secondary">{t(os ? 'market.osEmptyHint' : 'market.emptyHint')}</Typography.Text>
             <Button type="primary" ghost icon={<ExportOutlined />} href={OFFICIAL_MARKET} target="_blank" rel="noopener noreferrer">
               {t('market.viewAll')}
             </Button>
@@ -163,10 +182,10 @@ export default function MarketPanel() {
       ) : (
         <>
           <div className="market-grid">{cards}</div>
-          {totalPages > 1 && (
+          {catalog.pagination.totalPages > 1 && (
             <div className="market-pagination">
-              <Typography.Text type="secondary">{t('market.total', { total })}</Typography.Text>
-              <Pagination current={page} pageSize={PAGE_SIZE} total={total} showSizeChanger={false} onChange={setPage} />
+              <Typography.Text type="secondary">{t('market.total', { total: catalog.pagination.total })}</Typography.Text>
+              <Pagination current={page} pageSize={PAGE_SIZE} total={catalog.pagination.total} showSizeChanger={false} onChange={setPage} />
             </div>
           )}
         </>

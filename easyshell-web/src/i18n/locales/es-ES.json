@@ -3814,6 +3814,10 @@
     "search": "Buscar nombre, descripción o contenido",
     "tab_library": "Biblioteca de scripts",
     "tab_market": "Mercado de scripts",
+    "operatingSystems": "Sistemas operativos compatibles",
+    "allOperatingSystems": "Todos los sistemas operativos",
+    "osUnspecified": "Sistema operativo sin especificar",
+    "osOptional": "Sistemas operativos compatibles (opcional)",
     "filterAll": "Todos los tipos"
   },
   "cluster": {
@@ -6329,6 +6333,8 @@
     }
   },
   "market": {
+    "osEmptyHint": "Prueba otro sistema operativo o elimina el filtro. Es posible que los scripts antiguos no indiquen un sistema operativo.",
+    "osFilterUnavailable": "Este mercado aún no admite el filtro por sistema operativo. Elimina el filtro para ver todos los scripts.",
     "title": "Mercado de scripts",
     "description": "Runbooks oficiales del mercado de EasyShell. Abre uno para crear una copia local editable o consulta sus detalles en easyshell.ai.",
     "help": "Los runbooks se publican y revisan en el mercado oficial de EasyShell. Al abrir uno aquí se crea una copia editable en tu biblioteca de scripts; el runbook oficial nunca se modifica.",
