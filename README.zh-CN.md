@@ -469,6 +469,15 @@ easyshell/
 加入我们的 Discord 社区获取支持、参与讨论并获取更新动态：
 **[https://discord.gg/akQqRgNB6t](https://discord.gg/akQqRgNB6t)**
 
+## Star 趋势
+
+<a href="https://www.star-history.com/?type=date&amp;repos=easyshell-ai%2Feasyshell">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=easyshell-ai%2Feasyshell&amp;type=date&amp;theme=dark" />
+    <img src="https://api.star-history.com/svg?repos=easyshell-ai%2Feasyshell&amp;type=date" alt="EasyShell GitHub Star 趋势图" />
+  </picture>
+</a>
+
 ## 许可证
 
 本项目采用 [MIT 许可证](./LICENSE) 开源。

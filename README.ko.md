@@ -258,6 +258,15 @@ easyshell/
 지식 공유, 토론 및 업데이트를 위해 Discord 커뮤니티에 참여하세요:
 **[https://discord.gg/akQqRgNB6t](https://discord.gg/akQqRgNB6t)**
 
+## 스타 추이
+
+<a href="https://www.star-history.com/?type=date&amp;repos=easyshell-ai%2Feasyshell">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=easyshell-ai%2Feasyshell&amp;type=date&amp;theme=dark" />
+    <img src="https://api.star-history.com/svg?repos=easyshell-ai%2Feasyshell&amp;type=date" alt="EasyShell GitHub 스타 수 추이 그래프" />
+  </picture>
+</a>
+
 ## 라이선스
 
 이 프로젝트는 [MIT 라이선스](./LICENSE)에 따라 라이선스가 부여됩니다.

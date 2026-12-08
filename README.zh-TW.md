@@ -258,6 +258,15 @@ easyshell/
 加入我們的 Discord 社群以獲取支援、參與討論與追蹤更新：
 **[https://discord.gg/akQqRgNB6t](https://discord.gg/akQqRgNB6t)**
 
+## Star 趨勢
+
+<a href="https://www.star-history.com/?type=date&amp;repos=easyshell-ai%2Feasyshell">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=easyshell-ai%2Feasyshell&amp;type=date&amp;theme=dark" />
+    <img src="https://api.star-history.com/svg?repos=easyshell-ai%2Feasyshell&amp;type=date" alt="EasyShell GitHub Star 趨勢圖" />
+  </picture>
+</a>
+
 ## 授權條款
 
 本專案採用 [MIT 授權條款](./LICENSE)。

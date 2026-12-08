@@ -258,6 +258,15 @@ easyshell/
 Discord コミュニティに参加して、サポート、ディスカッション、最新情報をご確認ください。
 **[https://discord.gg/akQqRgNB6t](https://discord.gg/akQqRgNB6t)**
 
+## スターの推移
+
+<a href="https://www.star-history.com/?type=date&amp;repos=easyshell-ai%2Feasyshell">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=easyshell-ai%2Feasyshell&amp;type=date&amp;theme=dark" />
+    <img src="https://api.star-history.com/svg?repos=easyshell-ai%2Feasyshell&amp;type=date" alt="EasyShell の GitHub スター数の推移" />
+  </picture>
+</a>
+
 ## ライセンス
 
 このプロジェクトは [MIT ライセンス](./LICENSE) の下でライセンスされています。

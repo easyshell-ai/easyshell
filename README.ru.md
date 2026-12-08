@@ -258,6 +258,15 @@ easyshell/
 Присоединяйтесь к нашему сообществу в Discord для поддержки, обсуждений и обновлений:
 **[https://discord.gg/akQqRgNB6t](https://discord.gg/akQqRgNB6t)**
 
+## История звёзд
+
+<a href="https://www.star-history.com/?type=date&amp;repos=easyshell-ai%2Feasyshell">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=easyshell-ai%2Feasyshell&amp;type=date&amp;theme=dark" />
+    <img src="https://api.star-history.com/svg?repos=easyshell-ai%2Feasyshell&amp;type=date" alt="График числа звёзд EasyShell на GitHub" />
+  </picture>
+</a>
+
 ## Лицензия
 
 Этот проект лицензирован на условиях [лицензии MIT](./LICENSE).
