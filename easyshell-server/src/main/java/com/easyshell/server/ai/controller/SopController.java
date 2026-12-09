@@ -33,13 +33,17 @@ public class SopController {
     public R<Page<AiSopTemplate>> list(
             @RequestParam(required = false) String category,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size, Authentication auth) {
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(defaultValue = "confidence") String sort, Authentication auth) {
         User user = currentUser(auth);
-        Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "confidence"));
+        boolean recent = "recent".equals(sort);
+        Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, recent ? "createdAt" : "confidence", "id"));
+        Comparator<AiSopTemplate> order = recent
+                ? Comparator.comparing(AiSopTemplate::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder()))
+                : Comparator.comparing(AiSopTemplate::getConfidence, Comparator.nullsLast(Comparator.reverseOrder()));
         List<AiSopTemplate> visible = sopTemplateRepository.findByUserIdIsNullOrUserId(user.getId()).stream()
                 .filter(sop -> category == null || category.isBlank() || category.equals(sop.getCategory()))
-                .sorted(Comparator.comparing(AiSopTemplate::getConfidence,
-                        Comparator.nullsLast(Comparator.reverseOrder())))
+                .sorted(order.thenComparing(AiSopTemplate::getId, Comparator.nullsLast(Comparator.reverseOrder())))
                 .toList();
         int start = (int) Math.min(pageable.getOffset(), visible.size());
         int end = (int) Math.min((long) start + size, visible.size());

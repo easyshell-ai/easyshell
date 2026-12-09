@@ -20,3 +20,7 @@ export function clearAllMemory(): Promise<ApiResponse<null>> {
 export function triggerSummarization(): Promise<ApiResponse<string>> {
   return request.post('/memory/trigger-summarization');
 }
+
+export function rebuildMemoryIndex(): Promise<ApiResponse<null>> {
+  return request.post('/memory/rebuild-index');
+}

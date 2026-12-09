@@ -62,7 +62,7 @@ public class ToolSetSelector {
                     "listClusters", "getClusterDetail",
                     "getDashboardStats", "getHostMetrics",
                     "queryAuditLogs", "listScheduledTasks", "getInspectReports",
-                    "fetchUrl", "webSearch", "searchKnowledge"
+                    "fetchUrl", "webSearch", "searchKnowledge", "listChannels"
             )),
             Map.entry(TaskType.MONITOR, Set.of(
                     "listHosts", "listHostsByStatus",
@@ -70,7 +70,7 @@ public class ToolSetSelector {
                     "executeScript", "createTask", "getTaskDetail",
                     "getTaskStatus", "getTaskOutput",
                     "queryAuditLogs", "listScheduledTasks", "getInspectReports",
-                    "triggerScheduledTask"
+                    "triggerScheduledTask", "searchKnowledge", "listChannels", "sendNotification"
             )),
             Map.entry(TaskType.GENERAL, Set.of(
                     "listHosts", "listHostsByStatus", "getHostTags",
@@ -84,7 +84,7 @@ public class ToolSetSelector {
                     "getTaskStatus", "getTaskOutput",
                     "listSecurityFindings", "getSecurityFinding", "createOrUpdateSecurityFinding",
                     "createScript", "detectSoftware",
-                    "fetchUrl", "webSearch", "searchKnowledge"
+                    "fetchUrl", "webSearch", "searchKnowledge", "listChannels", "sendNotification"
             ))
     );
 

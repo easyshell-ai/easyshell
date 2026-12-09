@@ -12,11 +12,18 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Lazy;
 
-import java.io.File;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 
 @Slf4j
 @Configuration
 public class MemoryVectorStoreConfig {
+
+    private record OpenStore(SimpleVectorStore store, Path path) { }
+
+    private volatile OpenStore openStore;
 
     @Bean
     @Lazy
@@ -26,17 +33,13 @@ public class MemoryVectorStoreConfig {
         try {
             EmbeddingModel embeddingModel = embeddingModelFactory.getEmbeddingModel();
             String storePath = configService.get("ai.memory.vector-store-path", "data/memory-vectors.json");
-            File storeFile = new File(storePath);
-
-            if (storeFile.getParentFile() != null) {
-                storeFile.getParentFile().mkdirs();
-            }
+            Path path = Path.of(storePath).toAbsolutePath();
 
             SimpleVectorStore vectorStore = SimpleVectorStore.builder(embeddingModel).build();
 
-            if (storeFile.exists()) {
+            if (Files.exists(path)) {
                 try {
-                    vectorStore.load(storeFile);
+                    vectorStore.load(path.toFile());
                     log.info("Loaded memory vector store from: {}", storePath);
                 } catch (Exception e) {
                     log.warn("Failed to load vector store from {}, starting fresh: {}", storePath, e.getMessage());
@@ -45,45 +48,36 @@ public class MemoryVectorStoreConfig {
                 log.info("No existing vector store file at {}, starting empty", storePath);
             }
 
+            openStore = new OpenStore(vectorStore, path);
             return vectorStore;
         } catch (Exception e) {
-            log.error("Failed to initialize VectorStore: {}. Memory/SOP features will be disabled.", e.getMessage());
+            log.error("Failed to initialize the semantic memory index: {}", e.getMessage());
             throw e;
         }
     }
 
-    @Bean
-    @ConditionalOnProperty(name = "ai.memory.enabled", havingValue = "true", matchIfMissing = true)
-    public VectorStoreShutdownHook vectorStoreShutdownHook(@Lazy VectorStore memoryVectorStore,
-                                                            AgenticConfigService configService) {
-        return new VectorStoreShutdownHook(memoryVectorStore, configService);
-    }
-
-    @Slf4j
-    public static class VectorStoreShutdownHook {
-
-        private final VectorStore vectorStore;
-        private final String storePath;
-
-        public VectorStoreShutdownHook(VectorStore vectorStore, AgenticConfigService configService) {
-            this.vectorStore = vectorStore;
-            this.storePath = configService.get("ai.memory.vector-store-path", "data/memory-vectors.json");
-        }
-
-        @PreDestroy
-        public void save() {
-            if (vectorStore instanceof SimpleVectorStore svs) {
+    @PreDestroy
+    void save() {
+        // Closing an unused context must not initialize an optional Embedding model.
+        OpenStore initialized = openStore;
+        if (initialized == null) return;
+        Path path = initialized.path();
+        try {
+            Files.createDirectories(path.getParent());
+            Path temporary = Files.createTempFile(path.getParent(), "memory-vectors-", ".json");
+            try {
+                initialized.store().save(temporary.toFile());
                 try {
-                    File storeFile = new File(storePath);
-                    if (storeFile.getParentFile() != null) {
-                        storeFile.getParentFile().mkdirs();
-                    }
-                    svs.save(storeFile);
-                    log.info("Saved memory vector store to: {}", storePath);
-                } catch (Exception e) {
-                    log.error("Failed to save vector store to {}: {}", storePath, e.getMessage());
+                    Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException unsupported) {
+                    Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
                 }
+                log.info("Saved memory vector store to: {}", path);
+            } finally {
+                Files.deleteIfExists(temporary);
             }
+        } catch (Exception e) {
+            log.error("Failed to save vector store to {}: {}", path, e.getMessage());
         }
     }
 }

@@ -70,6 +70,19 @@ class ToolSetSelectorTest {
 
     private ToolSetSelector selector;
 
+    @Test
+    void retainsRegisteredToolsForOrdinaryNotificationAndInspectionRequests() {
+        when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
+        var classifier = new TaskClassifier(configService, null);
+        var registered = new ToolCallback[]{mockTool("listHosts"), mockTool("sendNotification"), mockTool("triggerScheduledTask")};
+        assertThat(selector.selectTools(classifier.classify("请发一条通知"), registered))
+                .extracting(callback -> callback.getToolDefinition().name()).contains("sendNotification");
+        assertThat(selector.selectTools(classifier.classify("触发巡检"), registered))
+                .extracting(callback -> callback.getToolDefinition().name()).contains("triggerScheduledTask");
+        assertThat(selector.selectTools(classifier.classify("请发一条通知"), new ToolCallback[]{mockTool("listHosts")}))
+                .extracting(callback -> callback.getToolDefinition().name()).containsExactly("listHosts");
+    }
+
     @BeforeEach
     void setUp() {
         selector = new ToolSetSelector(configService);
