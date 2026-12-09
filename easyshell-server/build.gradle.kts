@@ -112,9 +112,8 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-data-jpa-test")
     testImplementation("org.springframework.boot:spring-boot-jdbc-test")
     testImplementation("org.springframework.security:spring-security-test")
-    // Boot 4.1 manages H2 2.4.x, which removed the MySQL-compatible DATETIME alias and
-    // rejects the existing CHECK constraints at insert time. Keep the 2.3 line for tests.
-    testRuntimeOnly("com.h2database:h2:2.5.252")
+    // The current MySQL migration fixtures still require the behavior of H2 2.3.
+    testRuntimeOnly("com.h2database:h2:2.3.232")
 }
 
 tasks.withType<Test> {
@@ -128,6 +127,11 @@ tasks.withType<Test> {
     // migration triggers exhaust the test JVM during the full suite.
     maxHeapSize = "1g"
     forkEvery = 20
+    // H2 2.3 compiles Java migration triggers in-process, and its javac file manager
+    // scans the entire test runtime classpath (including large provider SDK jars) for
+    // every trigger. Use the external javac process instead so migration tests stay
+    // minutes, not hours, on a full run.
+    systemProperty("h2.javaSystemCompiler", "true")
     testLogging {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
         showExceptions = true
