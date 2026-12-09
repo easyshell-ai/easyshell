@@ -1,6 +1,7 @@
 package com.easyshell.server.service.classification;
 
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.dto.InventoryAppearance;
 import com.easyshell.server.model.dto.ClusterCustomFieldRequest;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.ClusterCustomFieldService;
@@ -118,15 +119,20 @@ public class RuleService {
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Published publish(Long clusterId, long actorId, String previewId) {
-        return publish(clusterId, actorId, previewId, null);
+        return publish(clusterId, actorId, previewId, null, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Published publishNew(long actorId, String previewId, InventoryAppearance appearance) {
+        return publish(null, actorId, previewId, null, appearance.validated());
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Published publishForAi(Long clusterId, long actorId, String previewId, Instant expiresAt) {
-        return publish(clusterId, actorId, previewId, Objects.requireNonNull(expiresAt));
+        return publish(clusterId, actorId, previewId, Objects.requireNonNull(expiresAt), null);
     }
 
-    private Published publish(Long clusterId, long actorId, String previewId, Instant aiExpiresAt) {
+    private Published publish(Long clusterId, long actorId, String previewId, Instant aiExpiresAt, InventoryAppearance appearance) {
         users.requireActive(actorId);
         // The existing parent is always first. For a new cluster, the preview row serializes creation.
         Long revision = clusterId == null ? Long.valueOf(0) : revision(clusterId, true);
@@ -164,6 +170,7 @@ public class RuleService {
         lockActors(actorId, executor);
         basis.lockHostStates(hosts);
         basis.requireTags(RuleEvaluator.tagIds(draft.rule()), true);
+        if (RuleEvaluator.readsTagNames(draft.rule())) basis.lockTagNames(hosts);
         if (!hosts.equals(basis.hosts(actorId))) throw RulePreviewBasis.changed();
 
         Instant now = now();
@@ -176,6 +183,9 @@ public class RuleService {
         if (aiExpiresAt != null) requireAiFresh(aiExpiresAt);
 
         long id = saveCluster(clusterId, actorId, draft, now);
+        if (appearance != null && !appearance.usesDefaults()) {
+            jdbc.update("UPDATE cluster SET appearance_icon=?,appearance_color=? WHERE id=?", appearance.icon(), appearance.color(), id);
+        }
         if (draft.customFields() != null) defaults = reconcileFields(id, draft);
         long version = previous == null ? 1 : Math.addExact(previous.ruleVersion(), 1);
         long epoch = previous == null ? 1 : previous.pauseEpoch();

@@ -29,10 +29,14 @@ class FinalSchemaConsistencyCheckerTest {
             try(var s=c.createStatement()) {
                 s.execute("ALTER TABLE agent_definitions ADD max_iterations INTEGER DEFAULT 15");
                 s.execute("CREATE TABLE ai_team_work_item(id varchar PRIMARY KEY)");
+                s.execute("ALTER TABLE cluster DROP COLUMN appearance_color");
+                s.execute("ALTER TABLE host_batch_target DROP COLUMN reference_id");
             }
             var failures=FinalSchemaContract.verifyCurrent(c);
             assertTrue(failures.contains("LEGACY_COLUMN:agent_definitions.max_iterations"));
             assertTrue(failures.contains("UNEXPECTED_TABLE:ai_team_work_item"));
+            assertTrue(failures.contains("MISSING_COLUMN:cluster.appearance_color"));
+            assertTrue(failures.contains("MISSING_COLUMN:host_batch_target.reference_id"));
             try(var s=c.createStatement()){s.execute("ALTER TABLE ai_chat_message DROP COLUMN process_data");}
             assertTrue(FinalSchemaContract.verifyCurrent(c).contains("MISSING_COLUMN:ai_chat_message.process_data"));
             try(var s=c.createStatement()){s.execute("DROP TABLE host_security_state_event");}

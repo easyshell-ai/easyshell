@@ -53,7 +53,7 @@ const Login: React.FC = () => {
     <div className="auth-screen" style={{ background: token.colorBgLayout }}>
       <div className="auth-preferences-wrap"><AuthPreferences /></div>
       <div className="auth-card" style={{ padding: isMobile ? '28px 22px' : '36px 32px' }}>
-        <AuthBrand subtitle={t('login.subtitle')} />
+        <AuthBrand subtitle="EasyShell for AI. AI for Humans." />
 
         <Form onFinish={onFinish} size="large" autoComplete="off">
           <Form.Item name="username" rules={[{ required: true, message: t('login.usernameRequired') }]}>

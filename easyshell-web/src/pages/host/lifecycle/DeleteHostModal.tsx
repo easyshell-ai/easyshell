@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Checkbox, Divider, Flex, Input, Modal, Radio, Space, Typography, message } from 'antd';
+import { Alert, Button, Checkbox, Divider, Flex, Input, Modal, Popconfirm, Radio, Space, Typography, message } from 'antd';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { deleteHost, getHostUninstallInfo, uninstallAndDeleteHost, type HostUninstallInfo, type HostUninstallTicket } from '../../../api/host';
+import { cancelPendingHostCommand, listPendingHostCommands } from '../../../api/agentLifecycle';
+import { businessErrorCode, visibleError } from '../../../i18n/visibleError';
+import type { ApiResponse, HostBootstrapSession } from '../../../types';
 import type { LifecycleHost } from './actionAvailability';
 
 const DELETE_ERROR_KEYS: Record<string, string> = {
@@ -12,11 +16,18 @@ const DELETE_ERROR_KEYS: Record<string, string> = {
   ACTIVE_TASKS: 'hostLifecycle.delete.activeTasks',
 };
 
-function deleteErrorMessage(t: (key: string) => string, raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const code = raw.startsWith('ACTIVE_TASKS') ? 'ACTIVE_TASKS' : raw;
-  const key = DELETE_ERROR_KEYS[code];
-  return key ? t(key) : raw;
+function lifecycleActiveMessage(t: TFunction): string {
+  return t('hostLifecycle.delete.lifecycleActive', {
+    manualInstall: t('hostLifecycle.manualInstall.button'),
+    sessions: t('hostLifecycle.manualInstall.pendingTitle'),
+  });
+}
+
+function deleteErrorMessage(t: TFunction, response: Pick<ApiResponse<unknown>, 'message' | 'errorCode'>, fallback: string): string {
+  const code = businessErrorCode(response);
+  if (code === 'LIFECYCLE_SESSION_ACTIVE') return lifecycleActiveMessage(t);
+  const key = code && DELETE_ERROR_KEYS[code];
+  return key ? t(key) : visibleError(t, response.message, fallback, code);
 }
 
 interface Props {
@@ -36,6 +47,9 @@ export default function DeleteHostModal({ open, host, onClose, onChanged, onUnin
   const [infoLoading, setInfoLoading] = useState(false);
   const [infoError, setInfoError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pendingCommands, setPendingCommands] = useState<HostBootstrapSession[]>([]);
+  const [cancelledCommand, setCancelledCommand] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -46,6 +60,8 @@ export default function DeleteHostModal({ open, host, onClose, onChanged, onUnin
     setInfo(null);
     setInfoError(null);
     setError(null);
+    setPendingCommands([]);
+    setCancelledCommand(false);
     setInfoLoading(true);
     getHostUninstallInfo(host.agentId)
       .then(response => {
@@ -53,7 +69,7 @@ export default function DeleteHostModal({ open, host, onClose, onChanged, onUnin
         if (response.code === 200 && response.data) {
           setInfo(response.data);
         } else {
-          setInfoError(response.message || t('hostLifecycle.delete.uninstallInfoFailed'));
+          setInfoError(deleteErrorMessage(t, response, t('hostLifecycle.delete.uninstallInfoFailed')));
         }
       })
       .catch(() => { if (active) setInfoError(t('hostLifecycle.delete.uninstallInfoFailed')); })
@@ -61,8 +77,41 @@ export default function DeleteHostModal({ open, host, onClose, onChanged, onUnin
     return () => { active = false; };
   }, [open, host.agentId]);
 
+  useEffect(() => {
+    if (!open || !host.lifecyclePending) return;
+    let active = true;
+    listPendingHostCommands(host.agentId).then(response => {
+      if (active && response.code === 200) setPendingCommands(response.data.filter(session => session.agentId === host.agentId));
+    }).catch(() => { /* Older servers still support cancellation from the session list. */ });
+    return () => { active = false; };
+  }, [open, host.agentId, host.lifecyclePending]);
+
+  const cancelCommand = async (id: string) => {
+    if (busy || cancelling) return;
+    setCancelling(true);
+    setError(null);
+    try {
+      const response = await cancelPendingHostCommand(host.agentId, id);
+      if (response.code === 200) {
+        setPendingCommands(commands => commands.filter(command => command.id !== id));
+        setCancelledCommand(true);
+        message.success(t('hostLifecycle.manualInstall.cancelled'));
+        onChanged?.();
+      } else {
+        if (response.code === 404 || response.code === 409) {
+          setPendingCommands(commands => commands.filter(command => command.id !== id));
+        }
+        setError(deleteErrorMessage(t, response, t('hostLifecycle.manualInstall.cancelFailed')));
+      }
+    } catch {
+      setError(t('hostLifecycle.manualInstall.cancelFailed'));
+    } finally {
+      setCancelling(false);
+    }
+  };
+
   const submit = async () => {
-    if (busy || infoLoading) return;
+    if (busy || cancelling || infoLoading) return;
     setBusy(true);
     setError(null);
     try {
@@ -80,7 +129,11 @@ export default function DeleteHostModal({ open, host, onClose, onChanged, onUnin
         onChanged?.();
         onClose();
       } else {
-        setError(deleteErrorMessage(t, response.message) || t('hostLifecycle.delete.failed'));
+        setError(deleteErrorMessage(t, response, t('hostLifecycle.delete.failed')));
+        if (businessErrorCode(response) === 'LIFECYCLE_SESSION_ACTIVE') {
+          const commands = await listPendingHostCommands(host.agentId).catch(() => null);
+          if (commands?.code === 200) setPendingCommands(commands.data.filter(session => session.agentId === host.agentId));
+        }
       }
     } catch {
       setError(t('hostLifecycle.delete.failed'));
@@ -106,17 +159,29 @@ export default function DeleteHostModal({ open, host, onClose, onChanged, onUnin
       <Typography.Text type="secondary" style={{ fontWeight: 400, overflowWrap: 'anywhere' }}>{host.hostname}</Typography.Text>
     </Flex>}
     onCancel={onClose}
-    mask={{ closable: !busy }}
-    closable={!busy}
+    mask={{ closable: !busy && !cancelling }}
+    closable={!busy && !cancelling}
+    keyboard={!busy && !cancelling}
     okText={t(uninstall ? 'hostLifecycle.delete.uninstallManagedTitle' : 'workspace.platformOperation.recordOnly')}
     cancelText={t('hostLifecycle.common.cancel')}
-    okButtonProps={{ danger: true, loading: busy, disabled: infoLoading }}
+    okButtonProps={{ danger: true, loading: busy, disabled: infoLoading || cancelling }}
+    cancelButtonProps={{ disabled: cancelling }}
     onOk={() => void submit()}
     width="min(540px, calc(100vw - 24px))"
   >
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
       {infoLoading && <Typography.Text type="secondary">{t('hostLifecycle.delete.uninstallInfoLoading')}</Typography.Text>}
       {infoError && <Alert type="warning" showIcon title={infoError} />}
+      {host.lifecyclePending && (!cancelledCommand || pendingCommands.length > 0) && !error
+        && <Alert type="warning" showIcon title={lifecycleActiveMessage(t)} />}
+      {pendingCommands.map(command => <Flex key={command.id} gap={8} wrap="wrap" align="center" justify="space-between">
+        <Typography.Text>{t(`hostLifecycle.operations.${command.operation}`, { defaultValue: t('common.unknown') })}</Typography.Text>
+        <Popconfirm title={t('hostLifecycle.delete.cancelPendingConfirm')}
+          okText={t('hostLifecycle.common.confirm')} cancelText={t('hostLifecycle.common.close')}
+          okButtonProps={{ danger: true }} onConfirm={() => cancelCommand(command.id)}>
+          <Button size="small" disabled={busy || cancelling}>{t('hostLifecycle.manualInstall.cancel')}</Button>
+        </Popconfirm>
+      </Flex>)}
       <Radio.Group value={uninstall ? 'remote' : 'platform'} onChange={event => setUninstall(event.target.value === 'remote')}
         disabled={busy || infoLoading} style={{ display: 'grid', gap: 12 }}>
         <Flex vertical gap={2}>

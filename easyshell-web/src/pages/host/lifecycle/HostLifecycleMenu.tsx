@@ -4,14 +4,13 @@ import type { MenuProps } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
-  CodeOutlined, DeleteOutlined, EllipsisOutlined, GlobalOutlined, InfoCircleOutlined,
+  CodeOutlined, DeleteOutlined, EllipsisOutlined, InfoCircleOutlined,
   PoweroffOutlined, RedoOutlined, ReloadOutlined, SettingOutlined, SwapOutlined, SyncOutlined,
 } from '@ant-design/icons';
 import {
   ACTION_LABEL_KEYS, getActionAvailability, type LifecycleAction, type LifecycleHost,
 } from './actionAvailability';
 import AgentConfigDrawer from './AgentConfigDrawer';
-import ConnectionMigrationModal from './ConnectionMigrationModal';
 import DeleteHostModal from './DeleteHostModal';
 import HostActionConfirmModal from './HostActionConfirmModal';
 import ModeSwitchModal from './ModeSwitchModal';
@@ -20,32 +19,45 @@ import ReinstallModal from './ReinstallModal';
 interface Props {
   host: LifecycleHost;
   compact?: boolean;
+  hideViewActions?: boolean;
+  showTerminal?: boolean;
+  triggerLabel?: string;
+  extraItems?: MenuProps['items'];
   onChanged?: () => void;
   onUninstallQueued?: (credentialId: number, attemptId: string) => void;
 }
 
-type ModalName = 'config' | 'migration' | 'mode' | 'reinstall' | 'restart' | 'reboot' | 'shutdown' | 'delete';
+type MenuAction = Exclude<LifecycleAction, 'updateServerUrl'>;
+type ModalName = 'config' | 'mode' | 'reinstall' | 'restart' | 'reboot' | 'shutdown' | 'delete';
 
-const ICONS: Record<LifecycleAction, React.ReactNode> = {
+const ICONS: Record<MenuAction, React.ReactNode> = {
   details: <InfoCircleOutlined />,
   terminal: <CodeOutlined />,
   reinstall: <ReloadOutlined />,
   restartAgent: <SyncOutlined />,
   rebootHost: <RedoOutlined />,
   shutdownHost: <PoweroffOutlined />,
-  sendConfig: <SettingOutlined />,
-  updateServerUrl: <GlobalOutlined />,
+  sendConfig: <SettingOutlined aria-hidden="true" />,
   switchMode: <SwapOutlined />,
   deleteHost: <DeleteOutlined />,
 };
 
-export default function HostLifecycleMenu({ host, compact = false, onChanged, onUninstallQueued }: Props) {
+export default function HostLifecycleMenu({
+  host, compact = false, hideViewActions = false, showTerminal = !hideViewActions, triggerLabel, extraItems,
+  onChanged, onUninstallQueued,
+}: Props) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [modal, setModal] = useState<ModalName | null>(null);
 
-  const item = (action: LifecycleAction, danger = false): NonNullable<MenuProps['items']>[number] => {
-    const availability = getActionAvailability(host, action);
+  const available = (action: MenuAction) => {
+    // The unified entry must remain available to older Agents which can migrate but cannot edit runtime config.
+    if (action === 'sendConfig' && getActionAvailability(host, 'updateServerUrl').enabled) return { enabled: true };
+    return getActionAvailability(host, action);
+  };
+
+  const item = (action: MenuAction, danger = false): NonNullable<MenuProps['items']>[number] => {
+    const availability = available(action);
     const reason = availability.enabled
       ? undefined
       : t(availability.reasonKey || 'hostLifecycle.reasons.offline', availability.reasonOptions);
@@ -54,17 +66,19 @@ export default function HostLifecycleMenu({ host, compact = false, onChanged, on
       icon: ICONS[action],
       danger,
       disabled: !availability.enabled,
-      label: <Tooltip title={reason}><span title={reason}>{t(ACTION_LABEL_KEYS[action])}</span></Tooltip>,
+      label: <Tooltip title={reason}><span title={reason}>
+        {t(action === 'sendConfig' ? 'inventoryBatchExperience.configure' : ACTION_LABEL_KEYS[action])}
+      </span></Tooltip>,
     };
   };
 
   const items: MenuProps['items'] = [
-    {
-      type: 'group',
+    ...(!hideViewActions || showTerminal ? [{
+      type: 'group' as const,
       key: 'view',
       label: t('hostLifecycle.groups.view'),
-      children: [item('details'), item('terminal')],
-    },
+      children: [...(!hideViewActions ? [item('details')] : []), ...(showTerminal ? [item('terminal')] : [])],
+    }] : []),
     {
       type: 'group',
       key: 'operate',
@@ -75,8 +89,9 @@ export default function HostLifecycleMenu({ host, compact = false, onChanged, on
       type: 'group',
       key: 'configure',
       label: t('hostLifecycle.groups.configure'),
-      children: [item('sendConfig'), item('updateServerUrl'), item('switchMode')],
+      children: [item('sendConfig'), item('switchMode')],
     },
+    ...(extraItems?.length ? [{ type: 'divider' as const }, ...extraItems] : []),
     {
       type: 'group',
       key: 'danger',
@@ -86,11 +101,11 @@ export default function HostLifecycleMenu({ host, compact = false, onChanged, on
   ];
 
   const onClick: MenuProps['onClick'] = ({ key }) => {
-    const action = key as LifecycleAction;
-    if (!getActionAvailability(host, action).enabled) return;
-    const modals: Partial<Record<LifecycleAction, ModalName>> = {
+    if (!Object.hasOwn(ICONS, key)) return;
+    const action = key as MenuAction;
+    if (!available(action).enabled) return;
+    const modals: Partial<Record<MenuAction, ModalName>> = {
       sendConfig: 'config',
-      updateServerUrl: 'migration',
       switchMode: 'mode',
       reinstall: 'reinstall',
       restartAgent: 'restart',
@@ -111,14 +126,15 @@ export default function HostLifecycleMenu({ host, compact = false, onChanged, on
   };
 
   return <>
-    <Dropdown trigger={['click']} menu={{ items, onClick }}>
+    <Dropdown trigger={['click']} autoFocus={compact} menu={{ items, onClick }}>
       {compact
-        ? <Button type="text" size="small" aria-label={t('hostLifecycle.menuAria', { host: host.hostname })} icon={<EllipsisOutlined />} />
+        ? <Button type="text" size="small" aria-haspopup="menu"
+            aria-label={triggerLabel ?? t('hostLifecycle.menuAria', { host: host.hostname })}
+            icon={<EllipsisOutlined aria-hidden />} />
         : <Button icon={<EllipsisOutlined />}>{t('hostLifecycle.menu')}</Button>}
     </Dropdown>
 
-    {modal === 'config' && <AgentConfigDrawer open host={host} onClose={() => setModal(null)} onChanged={onChanged} />}
-    {modal === 'migration' && <ConnectionMigrationModal open host={host} onClose={() => setModal(null)} onChanged={onChanged} />}
+    {modal === 'config' && <AgentConfigDrawer key={host.agentId} open host={host} onClose={() => setModal(null)} onChanged={onChanged} />}
     {modal === 'mode' && <ModeSwitchModal open host={host} onClose={() => setModal(null)} onChanged={onChanged} />}
     {modal === 'reinstall' && <ReinstallModal open host={host} onClose={() => setModal(null)} onChanged={onChanged} onQueued={onUninstallQueued} />}
     {modal === 'restart' && <HostActionConfirmModal open host={host} action="RESTART_AGENT" onClose={() => setModal(null)} onChanged={onChanged} />}

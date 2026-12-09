@@ -17,6 +17,10 @@ export function getAgentTags(agentId: string): Promise<ApiResponse<TagVO[]>> {
   return request.get(`/v1/host/${agentId}/tags`);
 }
 
+export function getHostInventoryTags(signal?: AbortSignal): Promise<ApiResponse<Record<string, TagVO[]>>> {
+  return request.get('/v1/host/inventory-tags', { signal });
+}
+
 export function getAgentJobs(agentId: string): Promise<ApiResponse<Job[]>> {
   return request.get(`/v1/task/agent/${agentId}/jobs`);
 }
@@ -41,41 +45,102 @@ export function getDockerContainers(agentId: string): Promise<ApiResponse<HostSo
   return request.get(`/v1/hosts/${agentId}/docker/containers`);
 }
 
-export function getHostInventory(agentId: string): Promise<ApiResponse<HostSoftwareInventory[]>> {
-  return request.get(`/v1/hosts/${agentId}/inventory`);
+export function getHostInventory(agentId: string, signal?: AbortSignal): Promise<ApiResponse<HostSoftwareInventory[]>> {
+  return request.get(`/v1/hosts/${encodeURIComponent(agentId)}/inventory`, { signal });
 }
 
-export interface HostFactsRun {
-  runId: number;
-  taskId: string | null;
-  status: 'PENDING' | 'UNKNOWN' | 'COMPLETED' | 'FAILED';
-  reason: string | null;
-  startedAt: string;
-  finishedAt: string | null;
+export type HostInventorySource = 'OS' | 'DPKG' | 'RPM' | 'APK' | 'PACMAN' | 'SYSTEMD' | 'PROCESS' | 'DOCKER' | 'PODMAN';
+export type HostInventoryKind = 'OS' | 'PACKAGE' | 'SERVICE' | 'PROCESS' | 'CONTAINER' | 'SOFTWARE' | 'SYSTEM';
+export type HostInventoryFilterSource = HostInventorySource | 'AI' | 'HUMAN' | 'PREVIOUS';
+
+export interface HostInventorySearch {
+  query?: string;
+  name?: string;
+  version?: string;
+  kind?: HostInventoryKind;
+  source?: HostInventoryFilterSource;
 }
 
-export interface HostFactsSection {
-  code: 'OS' | 'PACKAGES' | 'SERVICES' | 'CONTAINERS';
-  state: 'COMPLETE' | 'PARTIAL' | 'UNSUPPORTED' | 'FAILED' | 'UNOBSERVED' | 'STALE';
-  observedAt: string | null;
-  lastAttemptAt: string | null;
-  reason: string | null;
-  facts: Record<string, string>;
+export interface HostInventoryItem {
+  name: string;
+  version?: string | null;
+  detail?: string | null;
 }
 
-export interface HostFactsView {
+export interface HostInventorySection {
+  source: HostInventorySource;
+  state: 'COMPLETE' | 'LIMITED' | 'UNSUPPORTED' | 'FAILED';
+  items: HostInventoryItem[];
+}
+
+export interface HostInventoryRun {
+  taskId: string;
+  status: 'PENDING' | 'COMPLETED' | 'FAILED' | 'UNKNOWN';
+}
+
+export interface HostInventorySnapshot {
+  taskId: string;
+  observedAt: string;
+  sections: HostInventorySection[];
+}
+
+export interface HostInventoryEntry extends HostInventoryItem {
+  id: string;
+  kind: HostInventoryKind;
+  createdOrigin: 'AUTOMATIC' | 'AI' | 'HUMAN';
+  updatedOrigin: 'AUTOMATIC' | 'AI' | 'HUMAN';
+  revision: number;
+  deleted: boolean;
+  rediscovered: boolean;
+  confirmed: boolean;
+  observationSource: HostInventorySource | null;
+  observationTaskId: string | null;
+  evidence: { sessionId: string; taskId: string | null } | null;
+  actorId: number | null;
+  updatedAt: string;
+}
+
+export interface PreviousInventoryObservation {
+  id: string;
+  kind: HostInventoryKind;
+  name: string;
+  version: string | null;
+  softwareType: string;
+  processId: number | null;
+  ports: string | null;
+  status: string | null;
+  detectedAt: string;
+}
+
+export interface HostInventoryEntryPage {
+  entries: HostInventoryEntry[];
+  previousEntries?: PreviousInventoryObservation[];
+  snapshotTaskId: string | null;
+  nextCursor: string | null;
+}
+
+export interface HostInventorySnapshotView {
   agentId: string;
   generation: number;
-  latestRun: HostFactsRun | null;
-  sections: HostFactsSection[];
+  snapshot: HostInventorySnapshot | null;
+  run: HostInventoryRun | null;
+  entries?: HostInventoryEntry[];
+  previousEntries?: PreviousInventoryObservation[];
+  nextEntryCursor?: string | null;
 }
 
-export function getHostFacts(agentId: string, signal: AbortSignal, runId?: number): Promise<ApiResponse<HostFactsView>> {
-  return request.get(`/v1/hosts/${encodeURIComponent(agentId)}/facts`, { signal, params: { runId } });
+export function collectHostInventory(agentId: string, signal: AbortSignal): Promise<ApiResponse<string>> {
+  return request.post(`/v1/hosts/${encodeURIComponent(agentId)}/inventory/collect`, undefined, { signal });
 }
 
-export function detectHostFacts(agentId: string, signal: AbortSignal): Promise<ApiResponse<HostFactsRun>> {
-  return request.post(`/v1/hosts/${encodeURIComponent(agentId)}/facts/detect`, undefined, { signal });
+export function getHostInventorySnapshot(agentId: string, signal: AbortSignal, taskId?: string): Promise<ApiResponse<HostInventorySnapshotView>> {
+  return request.get(`/v1/hosts/${encodeURIComponent(agentId)}/inventory/snapshot`, { signal, params: { taskId } });
+}
+
+export function getHostInventoryEntries(agentId: string, generation: number, afterId: string | undefined,
+  signal: AbortSignal, filters?: HostInventorySearch): Promise<ApiResponse<HostInventoryEntryPage>> {
+  return request.get(`/v1/hosts/${encodeURIComponent(agentId)}/inventory/entries`,
+    { signal, params: { generation, afterId, ...filters } });
 }
 
 export interface HostRecoveryResult {

@@ -5,6 +5,7 @@
     "id": 12,
     "version": 4,
     "baseVersion": 3,
+    "definitionSha256": "d4e6351c06f57ad154e8267f890680ff3ac417468b3695f32d2503159326f988",
     "isValid": false,
     "estimatedRisk": null,
     "publishedAt": null,

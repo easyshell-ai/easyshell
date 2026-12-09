@@ -87,6 +87,14 @@ export function cancelInstallSession(id: string): Promise<ApiResponse<void>> {
   return request.delete(`/v1/host/install-sessions/${id}`);
 }
 
+export function listPendingHostCommands(agentId: string): Promise<ApiResponse<HostBootstrapSession[]>> {
+  return request.get(`/v1/host/${encodeURIComponent(agentId)}/pending-commands`);
+}
+
+export function cancelPendingHostCommand(agentId: string, id: string): Promise<ApiResponse<void>> {
+  return request.delete(`/v1/host/${encodeURIComponent(agentId)}/pending-commands/${encodeURIComponent(id)}`);
+}
+
 export function prepareHostRecovery(agentId: string): Promise<ApiResponse<HostBootstrapSession>> {
   return normalizeCreated(request.post(`/v1/host/${agentId}/recovery-command`, { confirm: true }));
 }

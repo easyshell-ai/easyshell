@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
 import { Alert, Button, Checkbox, Empty, Pagination, Select, Space, Tag, Typography } from 'antd';
+import type { DefaultOptionType } from 'antd/es/select';
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import dayjs from 'dayjs';
 import { getClassificationPreview } from '../../api/cluster';
 import { getRuleTemplates } from '../../api/clusterRules';
 import type { ClassificationDecision, ClassificationPreview, ClassificationPreviewItem, ClassificationTemplate } from '../../api/cluster';
 import type { Agent } from '../../types';
 import ClassificationGuide from './ClassificationGuide';
-import { officialRuleTemplates, officialTemplateGroup, ruleEditorPath } from './officialRuleTemplates';
+import { getOfficialRuleTemplate, officialRuleTemplates, officialTemplateGroup, ruleEditorPath } from './officialRuleTemplates';
 import { RuleReason } from './RuleHostResults';
 import { useRuleQuery } from './useRuleQuery';
 
@@ -25,6 +26,11 @@ interface Props {
 const pageSize = 20;
 const decisionOrder: Record<ClassificationDecision, number> = { MATCH: 0, UNKNOWN: 1, MISS: 2 };
 const decisionColor: Record<ClassificationDecision, string> = { MATCH: 'success', UNKNOWN: 'warning', MISS: 'default' };
+const officialOptions = officialRuleTemplates.map(starter => ({
+  value: starter.key === 'operating-system' ? 'UBUNTU' : `official:${starter.key}`,
+  label: starter.label,
+  description: starter.key === 'operating-system' ? 'Preview Ubuntu hosts using collected operating-system facts.' : starter.description,
+}));
 
 function PreviewResults({ clusterId, members, onReview, template }: Props & { template: ClassificationTemplate }) {
   const { t } = useTranslation();
@@ -57,9 +63,10 @@ function PreviewResults({ clusterId, members, onReview, template }: Props & { te
   const selected = selection && selection.preview === preview ? selection.ids : [];
   const items = [...(preview?.items ?? [])].sort((a, b) => decisionOrder[a.decision] - decisionOrder[b.decision]);
   const isMember = (item: ClassificationPreviewItem) => item.member || members.some(member => member.id === item.agentId);
-  const candidates = items
-    .filter(item => item.decision === 'MATCH' && !isMember(item) && selected.includes(item.agentId))
+  const eligible = items.filter(item => item.decision === 'MATCH' && !isMember(item));
+  const candidates = eligible.filter(item => selected.includes(item.agentId))
     .map(({ agentId, generation }) => ({ agentId, generation }));
+  const allSelected = eligible.length > 0 && candidates.length === eligible.length;
 
   return <div className="cluster-rule-stack">
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
@@ -83,6 +90,10 @@ function PreviewResults({ clusterId, members, onReview, template }: Props & { te
 
     {preview === null && <Alert type="error" showIcon title={t('classification.loadFailed')} />}
     {preview && <>
+      {eligible.length > 1 && <Checkbox checked={allSelected} indeterminate={candidates.length > 0 && !allSelected}
+        onChange={event => setSelection({ preview, ids: event.target.checked ? eligible.map(item => item.agentId) : [] })}>
+        {t('classificationGuide.selectPageMatches')}
+      </Checkbox>}
       {items.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('classification.noHosts')} />}
       {items.length > 0 && <ul className="cluster-classification-results">
         {items.map(item => {
@@ -107,7 +118,9 @@ function PreviewResults({ clusterId, members, onReview, template }: Props & { te
             {(item.source || item.observedAt) && <details>
               <summary>{t('classification.evidence')}</summary>
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                {[item.source && t(`classification.source.${item.source}`, { defaultValue: item.source }),
+                 {[item.source && t(`classification.source.${item.source}`, {
+                    defaultValue: item.source === 'CAPACITY' ? t('ruleConditions.capacitySource') : t('common.unknown'),
+                 }),
                   item.observedAt && t('hostFacts.observed') + ': ' + dayjs(item.observedAt).format('YYYY-MM-DD HH:mm:ss')]
                   .filter(Boolean).join(' · ')}
               </Typography.Text>
@@ -131,20 +144,35 @@ function PreviewResults({ clusterId, members, onReview, template }: Props & { te
 
 export default function ClassificationPreviewPanel(props: Props) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [template, setTemplate] = useState<ClassificationTemplate | undefined>(
     () => props.initialTemplateId ? `custom:${props.initialTemplateId}` : undefined,
   );
   const editorPath = `${ruleEditorPath}?returnCluster=${props.clusterId}`;
   const { result, retry } = useRuleQuery(getRuleTemplates);
+  const chooseTemplate = (value: string) => {
+    if (value.startsWith('official:')) {
+      const starter = getOfficialRuleTemplate(value.slice('official:'.length));
+      if (starter) navigate(`${editorPath}&template=${starter.key}`);
+    } else if (value === 'UBUNTU' || value === 'MYSQL_SYSTEM_PACKAGE' || value.startsWith('custom:')) {
+      setTemplate(value as ClassificationTemplate);
+    }
+  };
   return <section id="cluster-classification-preview" aria-label={t('classification.title')} className="cluster-classification-preview">
     <div className="cluster-rule-stack">
       <div className="cluster-template-bar-row">
         <label className="cluster-rule-label cluster-template-bar-select">
           <span>{t('classification.templateLabel')}</span>
-          <Select<ClassificationTemplate> aria-label={t('classification.templateLabel')} value={template} transitionName=""
+          <Select<string, DefaultOptionType & { description?: string }>
+            aria-label={t('classification.templateLabel')} value={template} transitionName="" virtual={false}
             classNames={{ popup: { root: 'cluster-template-popup' } }}
-            placeholder={t('clusterCustomRule.template')} onChange={setTemplate} options={[
-              { value: 'UBUNTU', label: t('classification.template.UBUNTU') },
+            placeholder={t('clusterCustomRule.templatePlaceholder')} onChange={chooseTemplate}
+            optionRender={option => option.data.description ? <div className="cluster-official-template-option">
+              <div>{option.label}</div>
+              <Typography.Text type="secondary">{option.data.description}</Typography.Text>
+            </div> : option.label}
+            options={[
+              { label: officialTemplateGroup, options: officialOptions },
               { value: 'MYSQL_SYSTEM_PACKAGE', label: t('classification.template.MYSQL_SYSTEM_PACKAGE') },
               ...(result?.data?.length ? [{ label: t('clusterCustomRule.myTemplates'), options: result.data.map(item => ({
                 value: `custom:${item.id}` as const, label: item.name,
@@ -153,26 +181,10 @@ export default function ClassificationPreviewPanel(props: Props) {
         </label>
         <ClassificationGuide context="preview" editorPath={editorPath} />
       </div>
-      <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>{t('classification.hint')}</Typography.Text>
-      <fieldset>
-        <legend>{officialTemplateGroup}</legend>
-        <ul className="cluster-official-starters">
-          {officialRuleTemplates.map(starter => (
-            <li key={starter.key}>
-              <Typography.Text strong>{starter.label}</Typography.Text>
-              <Typography.Text type="secondary">{starter.description}</Typography.Text>
-              {starter.type === 'UBUNTU' ? (
-                <Button onClick={() => setTemplate(starter.type)}>{t('classificationGuide.previewUbuntu')}</Button>
-              ) : (
-                 <Link to={`${editorPath}&template=${starter.key}`} aria-label={`${t('classificationGuide.openEditor')} · ${starter.label}`}>
-                  {t('classificationGuide.openEditor')}
-                </Link>
-              )}
-            </li>
-          ))}
-        </ul>
-      </fieldset>
-       <Link to={editorPath}>{t('clusterCustomRule.createTemplate')}</Link>
+      <Space wrap size={8}>
+        <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>{t('classification.hint')}</Typography.Text>
+        <Link to={editorPath}>{t('clusterCustomRule.createTemplate')}</Link>
+      </Space>
       {result && !result.data && <Alert type="warning" showIcon title={t('clusterCustomRule.templateLoadFailed')}
         action={<Button size="small" onClick={retry}>{t('common.retry')}</Button>} />}
       {template && <PreviewResults key={template} {...props} template={template} />}

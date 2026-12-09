@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Alert, Button, Spin, theme } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { maskChatSecrets } from '../../../utils/chatDisplay';
+import { isOwnChatMessage, maskChatSecrets } from '../../../utils/chatDisplay';
 import { ApprovalCard } from './components';
 import LiveReply from './LiveReply';
 import type { LiveReplyReader } from './liveReplyStore';
@@ -260,7 +260,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
       const segments = messageStreamSegments(msg);
       if (segments) {
         segmentsByMessage.set(msg.id, segments);
-        if (msg.role === 'assistant' && msg.sessionId === currentSessionId && !msg.sourceSessionId) {
+        if (msg.role === 'assistant' && isOwnChatMessage(msg, currentSessionId)) {
           let callIds: Set<string> | undefined;
           for (const segment of segments) {
             if (segment.kind !== 'tool' || !segment.call.toolCallId) continue;
@@ -433,9 +433,19 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
         && (!Number.isSafeInteger(operation.clusterId) || !Number.isSafeInteger(operation.ruleVersion)))
       || (ruleDelete && (!Number.isSafeInteger(visibleMemberCount) || visibleMemberCount < 0)));
     const expired = ruleChange && Number.isFinite(deadline) && deadline <= approvalClock;
+    const inventoryAction = operation.action === 'DELETE_SOFTWARE_INVENTORY_ENTRY' ? 'deleteEntry'
+      : operation.action === 'UPDATE_SOFTWARE_INVENTORY_ENTRY' ? 'updateEntry' : undefined;
+    const incompleteInventory = Boolean(inventoryAction && (!hasText(operation.entryId) || !Number.isSafeInteger(operation.revision)
+      || Number(operation.revision) < 1));
     return <div key={id} className="workspace-timeline-card" aria-label={t('workspace.platformOperation.pendingAria')}>
       <Alert type="warning" showIcon title={t('workspace.platformOperation.title')} description={<>
-        <div>{t(`workspace.platformOperation.action.${PLATFORM_ACTION_KEYS[operation.action] || 'update'}`)}: {operation.target}</div>
+        <div>{inventoryAction
+          ? t(`aiInventoryCapabilities.${inventoryAction}`)
+          : t(`workspace.platformOperation.action.${PLATFORM_ACTION_KEYS[operation.action] || 'update'}`)}: {operation.target}</div>
+        {inventoryAction === 'updateEntry' && operation.description && <div>{operation.description}</div>}
+        {inventoryAction && !incompleteInventory && <div>
+          {t('aiInventoryCapabilities.entryRevision', { id: operation.entryId, revision: operation.revision })}
+        </div>}
         {operation.action === 'ADD_HOST' && <div>
           {t(`workspace.platformOperation.auth.${operation.authMethod === 'key' ? 'key' : 'password'}`)}
           {operation.attachmentName ? ` · ${operation.attachmentName}` : ''}
@@ -482,7 +492,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
           : operation.action === 'TAKEOVER_HOST' ? 'workspace.platformOperation.riskTakeoverHost'
           : 'workspace.platformOperation.risk')}</div>
         <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-          <Button type="primary" disabled={incompleteRule || expired}
+          <Button type="primary" disabled={incompleteRule || expired || incompleteInventory}
             onClick={() => {
               if (ruleChange && deadline <= Date.now()) {
                 setApprovalClock(Date.now());
@@ -579,7 +589,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   copied={copiedMsgId === msg.id}
                   storedSegments={storedSegments}
                   approvalsByCallId={isPending ? undefined : historicalApprovalsByMessage?.get(msg.id)}
-                  shellInvocationsById={msg.sessionId === currentSessionId && !msg.sourceSessionId ? shellInvocationsById : undefined}
+                   shellInvocationsById={isOwnChatMessage(msg, currentSessionId) ? shellInvocationsById : undefined}
                   draftResults={isPending ? [] : resultsByMessage.get(msg.id) ?? EMPTY_DRAFT_RESULTS}
                   userBubbleBackground={token.colorFillTertiary}
                   labelColor={token.colorTextTertiary}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  CHAT_NOTIFICATIONS_CHANGED,
   getChatNotifications,
   markAllChatNotificationsRead,
   markChatNotificationsRead,
@@ -7,6 +8,7 @@ import {
   type ChatNotification,
 } from '../api/notifications';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
+import { isGeneratingExperience } from '../api/memory';
 
 /** Server-derived notification facts; the current session is excluded from badges and lists. */
 export function useChatNotifications(currentSessionId?: string | null) {
@@ -51,7 +53,9 @@ export function useChatNotifications(currentSessionId?: string | null) {
     void refresh();
     const timer = window.setInterval(() => void refresh(), 15000);
     const visible = () => { if (document.visibilityState === 'visible') void refresh(); };
+    const noticeChanged = () => { void refresh(); };
     document.addEventListener('visibilitychange', visible);
+    window.addEventListener(CHAT_NOTIFICATIONS_CHANGED, noticeChanged);
     const unsubscribe = subscribeSessionEpoch(() => {
       epoch.current = getSessionEpoch();
       setItems([]);
@@ -61,9 +65,17 @@ export function useChatNotifications(currentSessionId?: string | null) {
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', visible);
+      window.removeEventListener(CHAT_NOTIFICATIONS_CHANGED, noticeChanged);
       unsubscribe();
     };
   }, [refresh]);
+
+  const hasGeneratingExperience = items.some(item => item.kind === 'EXPERIENCE_GENERATION' && isGeneratingExperience(item.title));
+  useEffect(() => {
+    if (!hasGeneratingExperience) return;
+    const timer = window.setInterval(() => void refresh(), 3000);
+    return () => window.clearInterval(timer);
+  }, [hasGeneratingExperience, refresh]);
 
   const markRead = useCallback(async (ids: string[]) => {
     if (!ids.length) return;
@@ -104,5 +116,5 @@ export function useChatNotifications(currentSessionId?: string | null) {
     void refresh();
   }, [refresh]);
 
-  return { items, unread, loaded, refresh, markRead, markAllRead, markSessionRead };
+  return { items, unread, loaded, hasGeneratingExperience, refresh, markRead, markAllRead, markSessionRead };
 }

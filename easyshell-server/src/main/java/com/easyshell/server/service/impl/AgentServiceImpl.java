@@ -112,7 +112,7 @@ public class AgentServiceImpl implements AgentService {
         if (credential == null || !credential.agentId().equals(request.getAgentId())) {
             throw new BusinessException(403, "Agent token does not match agentId");
         }
-        credentialGate.lockCurrent(credential);
+        var identity = credentialGate.lockCurrent(credential);
         Agent agent = agentRepository.findById(request.getAgentId())
                 .orElseThrow(() -> new BusinessException(404, "Agent not found: " + request.getAgentId()));
 
@@ -122,7 +122,7 @@ public class AgentServiceImpl implements AgentService {
         agent.setCpuUsage(request.getCpuUsage());
         agent.setMemUsage(request.getMemUsage());
         agent.setDiskUsage(request.getDiskUsage());
-        runtimeService.record(agent, request.getRuntime());
+        runtimeService.record(agent, request.getRuntime(), identity == null ? null : identity.generation());
         if (hostActions != null && request.getRuntime() != null) {
             Long credentialGeneration = credential.expectedGeneration();
             long generation = credentialGeneration != null ? credentialGeneration

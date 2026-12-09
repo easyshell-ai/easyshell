@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
 import {
-  Alert, Button, Descriptions, Drawer, Form, InputNumber, Select, Space, Spin, Tooltip, Typography, message,
+  Alert, Button, Descriptions, Drawer, Form, InputNumber, Select, Space, Spin, Tabs, Tooltip, Typography, message,
 } from 'antd';
 import { ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 import type { AgentConfigState, AgentConfigValues } from '../../../types';
 import { getAgentConfig, performHostAction, updateAgentConfig } from '../../../api/agentLifecycle';
+import { getServerInfo } from '../../../api/system';
+import AgentConnectionAddresses from './AgentConnectionAddresses';
+import ConnectionMigrationModal from './ConnectionMigrationModal';
 import type { LifecycleHost } from './actionAvailability';
 import { getActionAvailability } from './actionAvailability';
 
@@ -24,6 +27,43 @@ function formatValue(value: unknown, t: (key: string, options?: Record<string, u
   return String(value);
 }
 
+function ConnectionSettings({ host, onChanged }: Pick<Props, 'host' | 'onChanged'>) {
+  const { t } = useTranslation();
+  const [recommendedUrl, setRecommendedUrl] = useState<string>();
+  const [loading, setLoading] = useState(true);
+  const [migrationOpen, setMigrationOpen] = useState(false);
+  const availability = getActionAvailability(host, 'updateServerUrl');
+
+  useEffect(() => {
+    let active = true;
+    getServerInfo().then(response => {
+      if (active && response.code === 200) setRecommendedUrl(response.data?.effectiveUrl ?? undefined);
+    }).catch(() => {}).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, []);
+
+  return <Space vertical size={16} style={{ width: '100%' }}>
+    <Typography.Paragraph type="secondary" style={{ margin: 0 }}>
+      {t('inventoryBatchExperience.connectionDescription')}
+    </Typography.Paragraph>
+    <Spin spinning={loading}>
+      <AgentConnectionAddresses host={host} recommendedUrl={recommendedUrl} />
+    </Spin>
+    <Tooltip title={availability.reasonKey && t(availability.reasonKey, availability.reasonOptions)}>
+      <span>
+        <Button disabled={!availability.enabled} onClick={() => setMigrationOpen(true)}>
+          {t('inventoryBatchExperience.migrate')}
+        </Button>
+      </span>
+    </Tooltip>
+    {migrationOpen && <ConnectionMigrationModal
+      open host={host} onClose={() => setMigrationOpen(false)} onChanged={onChanged}
+    />}
+  </Space>;
+}
+
 export default function AgentConfigDrawer({ open, host, onClose, onChanged }: Props) {
   const { t } = useTranslation();
   const [form] = Form.useForm<AgentConfigValues>();
@@ -33,6 +73,7 @@ export default function AgentConfigDrawer({ open, host, onClose, onChanged }: Pr
   const [restarting, setRestarting] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [section, setSection] = useState('runtime');
   const runtime = host.runtime;
   const restartAvailability = getActionAvailability(host, 'restartAgent');
   const restartReason = restartAvailability.enabled
@@ -123,20 +164,13 @@ export default function AgentConfigDrawer({ open, host, onClose, onChanged }: Pr
   const editableLogLevel = config?.editable.includes('logLevel') ?? false;
   const canEdit = Boolean(config) && (editableHeartbeat || editableLogLevel);
 
-  return <Drawer
-    title={t('hostLifecycle.config.title')}
-    open={open}
-    onClose={onClose}
-    width="min(760px, 100vw)"
-    extra={<Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>{t('hostLifecycle.common.refresh')}</Button>}
-  >
-    <Spin spinning={loading}>
+  const runtimePane = <Spin spinning={loading}>
       {loadError ? <Alert
         type="error"
         showIcon
         title={t('hostLifecycle.config.loadFailed')}
         action={<Button size="small" onClick={() => void load()}>{t('hostLifecycle.common.retry')}</Button>}
-      /> : config ? <Space direction="vertical" size={16} style={{ width: '100%' }}>
+      /> : config ? <Space vertical size={16} style={{ width: '100%' }}>
         <Typography.Paragraph type="secondary" style={{ margin: 0 }}>
           {t('hostLifecycle.config.description')}
         </Typography.Paragraph>
@@ -239,11 +273,31 @@ export default function AgentConfigDrawer({ open, host, onClose, onChanged }: Pr
             { key: 'fileLimits', label: t('hostLifecycle.config.fileLimits'), children: runtime && (runtime.fileMaxSizeMb != null || runtime.fileMaxListEntries != null) ? `${runtime.fileMaxSizeMb ?? '-'} MB / ${runtime.fileMaxListEntries ?? '-'}` : t('hostLifecycle.config.notReported') },
             { key: 'allowSystemRoot', label: t('hostLifecycle.config.allowSystemRoot'), children: runtime?.allowSystemRoot == null ? t('hostLifecycle.config.notReported') : (runtime.allowSystemRoot ? t('hostLifecycle.config.yes') : t('hostLifecycle.config.no')) },
             { key: 'uptime', label: t('hostLifecycle.config.uptime'), children: runtime?.uptimeSeconds != null ? t('hostLifecycle.common.hours', { value: Math.floor(runtime.uptimeSeconds / 3600) }) : t('hostLifecycle.config.notReported') },
-            { key: 'serverUrl', label: t('hostLifecycle.config.serverUrl'), children: <Typography.Text code>{runtime?.serverUrl || '-'}</Typography.Text> },
           ]}
         />
         {!runtime && <Typography.Text type="secondary">{t('hostLifecycle.config.runtimeMissing')}</Typography.Text>}
       </Space> : null}
-    </Spin>
+  </Spin>;
+
+  return <Drawer
+    title={t('inventoryBatchExperience.configure')}
+    open={open}
+    onClose={onClose}
+    size="min(760px, 100vw)"
+    extra={section === 'runtime' && <Button
+      icon={<ReloadOutlined />}
+      onClick={() => void load()}
+      loading={loading}
+      aria-label={t('hostLifecycle.common.refresh')}
+    />}
+  >
+    <Tabs activeKey={section} onChange={setSection} items={[
+      { key: 'runtime', label: t('inventoryBatchExperience.runtimeSettings'), children: runtimePane },
+      {
+        key: 'connection',
+        label: t('inventoryBatchExperience.connectionSettings'),
+        children: <ConnectionSettings key={host.agentId} host={host} onChanged={onChanged} />,
+      },
+    ]} />
   </Drawer>;
 }

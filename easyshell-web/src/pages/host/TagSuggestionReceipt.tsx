@@ -31,7 +31,7 @@ export default function TagSuggestionReceipt({ receipt, busy, onRetry }: {
           <Tag color={statusColor[item.status]} style={readableStatusText}>{t(`hostTagSuggestions.status.${item.status}`)}</Tag>
           {item.reason && <Text type={item.status === 'FAILED' ? 'danger' : 'secondary'}>
             {t(`hostTagSuggestions.reason.${item.reason}`, {
-              defaultValue: t('hostFacts.reasonCode', { reason: item.reason }),
+              defaultValue: t(item.status === 'FAILED' ? 'common.operationFailed' : 'common.unknown'),
             })}
           </Text>}
           {canRetryTagItem(item) && <Button disabled={busy} onClick={() => onRetry(item)}

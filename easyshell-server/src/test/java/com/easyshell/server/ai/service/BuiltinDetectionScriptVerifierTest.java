@@ -46,6 +46,9 @@ class BuiltinDetectionScriptVerifierTest {
     void classificationV2CannotUseTheV1OrLegacyReference() {
         assertThat(verifier.verify(HostFactsProbe.EVIDENCE_REF_V2, HostFactsProbe.SCRIPT_V2, 42L))
                 .isEqualTo(HostFactsProbe.EVIDENCE_REF_V2);
+        assertThat(verifier.verify(HostFactsProbe.EVIDENCE_REF_V3, HostFactsProbe.SCRIPT_V3, 42L))
+                .isEqualTo(HostFactsProbe.EVIDENCE_REF_V3);
+        assertThat(verifier.verify(HostFactsProbe.EVIDENCE_REF_V3, HostFactsProbe.SCRIPT_V2, 42L)).isNull();
         assertThat(verifier.verify(HostFactsProbe.EVIDENCE_REF, HostFactsProbe.SCRIPT_V2, 42L)).isNull();
         assertThat(verifier.verify("builtin:detection", HostFactsProbe.SCRIPT_V2, 42L)).isNull();
         assertThat(verifier.verify(HostFactsProbe.EVIDENCE_REF_V2, HostFactsProbe.SCRIPT, 42L)).isNull();
@@ -57,6 +60,7 @@ class BuiltinDetectionScriptVerifierTest {
         var riskEngine = new CommandRiskEngine(mock(AgenticConfigService.class));
         assertThat(riskEngine.assessScript(HostFactsProbe.SCRIPT).getOverallRisk()).isNotEqualTo(RiskLevel.BANNED);
         assertThat(riskEngine.assessScript(HostFactsProbe.SCRIPT_V2).getOverallRisk()).isNotEqualTo(RiskLevel.BANNED);
+        assertThat(riskEngine.assessScript(HostFactsProbe.SCRIPT_V3).getOverallRisk()).isNotEqualTo(RiskLevel.BANNED);
     }
 
     @Test

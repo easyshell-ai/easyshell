@@ -68,20 +68,28 @@ public class HostLifecycleService {
      *              from the platform's point of view; the jobs themselves are not deleted
      */
     public Agent removeHost(String agentId, Long actorId, String actorName, boolean force) {
-        return retryRetirement(agentId, actorId, actorName, force, null);
+        return retryRetirement(agentId, actorId, actorName, force, null, generation -> { });
+    }
+
+    /** The batch fence and receipt write share the retirement transaction and its lock order. */
+    public void removeBatchHost(String agentId, Long actorId, String actorName,
+                                java.util.function.LongConsumer reserveReceipt) {
+        retryRetirement(agentId, actorId, actorName, false, null, reserveReceipt);
     }
 
     /** Retire only the generation targeted by the already authorized, claimed remote uninstall. */
     public void finalizeManagedUninstall(String attemptId, String agentId, Timestamp claimedAt) {
-        retryRetirement(agentId, null, null, true, new UninstallClaim(attemptId, claimedAt));
+        retryRetirement(agentId, null, null, true, new UninstallClaim(attemptId, claimedAt), generation -> { });
     }
 
-    private Agent retryRetirement(String agentId, Long actorId, String actorName, boolean force, UninstallClaim claim) {
+    private Agent retryRetirement(String agentId, Long actorId, String actorName, boolean force, UninstallClaim claim,
+                                  java.util.function.LongConsumer reserveReceipt) {
         Long expected = null;
         for (int attempt = 0; attempt < MAX_RELATION_ATTEMPTS; attempt++) {
             Long expectedGeneration = expected;
             try {
-                return retirement.execute(status -> retire(agentId, actorId, actorName, force, claim, expectedGeneration));
+                return retirement.execute(status -> retire(agentId, actorId, actorName, force, claim, expectedGeneration,
+                        reserveReceipt));
             } catch (UnseenParent missed) {
                 // The new parent might be held by a writer waiting for this identity. Release
                 // every lock before acquiring the complete parent set in order in a fresh transaction.
@@ -92,7 +100,7 @@ public class HostLifecycleService {
     }
 
     private Agent retire(String agentId, Long actorId, String actorName, boolean force, UninstallClaim claim,
-                         Long expectedGeneration) {
+                          Long expectedGeneration, java.util.function.LongConsumer reserveReceipt) {
         if (claim == null) {
             var user = users.findById(actorId)
                     .filter(candidate -> Integer.valueOf(1).equals(candidate.getStatus()))
@@ -135,6 +143,7 @@ public class HostLifecycleService {
         }
         long activeJobs = agent == null ? 0 : activeJobs(agentId);
         if (activeJobs > 0 && !force) throw new ActiveTasksException(activeJobs);
+        reserveReceipt.accept(identity.generation());
 
         for (Long clusterId : currentParents) {
             clusterCustomFields.deleteMember(clusterId, agentId);
@@ -181,6 +190,16 @@ public class HostLifecycleService {
     private List<Long> lockIdleCredentials(String agentId, boolean bootstrapSchema) {
         // The owner lock fences provisioning writes. Discover IDs with current reads, then
         // lock only their credential rows; unindexed locking scans would lock unrelated hosts.
+        var credentialIds = associatedCredentials(agentId, bootstrapSchema);
+        for (Long id : credentialIds) {
+            var reservation = jdbc.queryForMap("SELECT active_attempt_id,lifecycle_session_id FROM host_credential WHERE id=? FOR UPDATE", id);
+            if (reservation.get("active_attempt_id") != null) throw new BusinessException(409, "PROVISION_ALREADY_ACTIVE");
+            if (reservation.get("lifecycle_session_id") != null) throw new BusinessException(409, "LIFECYCLE_SESSION_ACTIVE");
+        }
+        return credentialIds;
+    }
+
+    List<Long> associatedCredentials(String agentId, boolean bootstrapSchema) {
         var credentialIds = new java.util.TreeSet<>(jdbc.queryForList("SELECT credential_id FROM host_managed_install "
                 + "WHERE agent_id=?", Long.class, agentId));
         // A fresh bound install can already have an identity before its install row exists.
@@ -188,11 +207,6 @@ public class HostLifecycleService {
                 + "JOIN agent_bootstrap_session s ON s.id=c.bootstrap_session_id WHERE s.agent_id=? "
                 + "UNION SELECT c.id FROM host_credential c JOIN host_provision_attempt a ON a.id=c.active_attempt_id "
                 + "JOIN agent_bootstrap_session s ON s.id=a.bootstrap_session_id WHERE s.agent_id=?", Long.class, agentId, agentId));
-        for (Long id : credentialIds) {
-            var reservation = jdbc.queryForMap("SELECT active_attempt_id,lifecycle_session_id FROM host_credential WHERE id=? FOR UPDATE", id);
-            if (reservation.get("active_attempt_id") != null) throw new BusinessException(409, "PROVISION_ALREADY_ACTIVE");
-            if (reservation.get("lifecycle_session_id") != null) throw new BusinessException(409, "LIFECYCLE_SESSION_ACTIVE");
-        }
         return List.copyOf(credentialIds);
     }
 

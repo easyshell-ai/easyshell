@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.memory.ExperienceGeneration;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,6 +18,7 @@ public class ChatNotificationService {
     private static final Logger log = LoggerFactory.getLogger(ChatNotificationService.class);
     private static final int MAX_LIST = 100;
     private static final int MAX_STORM_WINDOW_SECONDS = 60;
+    private static final String EXPERIENCE_GENERATION = "EXPERIENCE_GENERATION";
 
     private final JdbcTemplate jdbc;
     private final SensitiveDataFilter filter;
@@ -153,11 +155,54 @@ public class ChatNotificationService {
         return null;
     }
 
+    public boolean experienceGeneration(Long userId, ExperienceGeneration progress) {
+        String dedupe = "experience-generation:" + progress.id();
+        String totals = "%d,%d,%d,%d".formatted(progress.total(), progress.saved(), progress.skipped(), progress.failed());
+        if (progress.state() == ExperienceGeneration.State.QUEUED) {
+            return create(userId, null, null, null, progress.id(), EXPERIENCE_GENERATION, progress.state().name(), totals, dedupe);
+        }
+        try {
+            int updated;
+            if (progress.active()) {
+                updated = jdbc.update("UPDATE ai_chat_notification SET title=?,body=? WHERE user_id=? AND dedupe_key=?",
+                        progress.state().name(), totals, userId, dedupe);
+            } else {
+                updated = jdbc.update("UPDATE ai_chat_notification SET title=?,body=?,state='UNREAD',read_at=NULL,created_at=? "
+                                + "WHERE user_id=? AND dedupe_key=?", progress.state().name(), totals,
+                        LocalDateTime.now(ZoneOffset.UTC), userId, dedupe);
+            }
+            return updated != 0 || create(userId, null, null, null, progress.id(), EXPERIENCE_GENERATION,
+                    progress.state().name(), totals, dedupe);
+        } catch (RuntimeException failure) {
+            reportFailure("experience-generation", failure);
+            return false;
+        }
+    }
+
+    public ExperienceGeneration latestExperienceGeneration(Long userId) {
+        return jdbc.query("SELECT request_id,title,body FROM ai_chat_notification WHERE user_id=? AND kind=? "
+                        + "ORDER BY created_at DESC,id DESC LIMIT 1", rs -> {
+            if (!rs.next()) return null;
+            String[] counts = rs.getString(3).split(",", -1);
+            return new ExperienceGeneration(rs.getString(1), ExperienceGeneration.State.valueOf(rs.getString(2)),
+                    Integer.parseInt(counts[0]), Integer.parseInt(counts[1]), Integer.parseInt(counts[2]), Integer.parseInt(counts[3]));
+        }, userId, EXPERIENCE_GENERATION);
+    }
+
+    public void interruptExperienceGeneration() {
+        try {
+            jdbc.update("UPDATE ai_chat_notification SET title='INTERRUPTED',state='UNREAD',read_at=NULL,created_at=? "
+                    + "WHERE kind=? AND title IN ('QUEUED','RUNNING')", LocalDateTime.now(ZoneOffset.UTC), EXPERIENCE_GENERATION);
+        } catch (RuntimeException failure) {
+            reportFailure("experience-generation-recovery", failure);
+        }
+    }
+
     public List<NotificationView> list(Long userId, String excludeSessionId, int limit) {
         int bounded = Math.max(1, Math.min(MAX_LIST, limit));
         List<NotificationView> rows = jdbc.query("SELECT id,session_id,group_session_id,run_id,request_id,kind,"
                         + "title,body,state,created_at,read_at FROM ai_chat_notification WHERE user_id=? "
-                        + "AND (? IS NULL OR session_id<>?) ORDER BY created_at DESC LIMIT ?",
+                        + "AND (? IS NULL OR session_id IS NULL OR session_id<>?) ORDER BY created_at DESC LIMIT ?",
                 (rs, n) -> new NotificationView(rs.getString(1), rs.getString(2), rs.getString(3),
                         rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8),
                         rs.getString(9), text(rs.getTimestamp(10)), text(rs.getTimestamp(11)), null,
@@ -165,12 +210,13 @@ public class ChatNotificationService {
                 userId, blank(excludeSessionId), blank(excludeSessionId), bounded);
         return rows.stream().map(row -> new NotificationView(row.id(), row.sessionId(), row.groupSessionId(),
                 row.runId(), row.requestId(), row.kind(), row.title(), row.body(), row.state(),
-                row.createdAt(), row.readAt(), requestState(row.requestId()), row.createdAtEpochMs())).toList();
+                row.createdAt(), row.readAt(), EXPERIENCE_GENERATION.equals(row.kind()) ? null : requestState(row.requestId()),
+                row.createdAtEpochMs())).toList();
     }
 
     public int unread(Long userId, String excludeSessionId) {
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_notification WHERE user_id=? "
-                        + "AND state='UNREAD' AND (? IS NULL OR session_id<>?)", Integer.class,
+                        + "AND state='UNREAD' AND (? IS NULL OR session_id IS NULL OR session_id<>?)", Integer.class,
                 userId, blank(excludeSessionId), blank(excludeSessionId));
         return count == null ? 0 : count;
     }

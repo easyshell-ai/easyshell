@@ -7,6 +7,7 @@ import type { ColumnsType } from 'antd/es/table';
 import type { HostAction } from '../../../types';
 import { listHostActions } from '../../../api/agentLifecycle';
 import LifecycleStatusTag from './LifecycleStatusTag';
+import { visibleError } from '../../../i18n/visibleError';
 
 interface Props {
   agentId: string;
@@ -75,8 +76,10 @@ export default function HostRecentActions({ agentId, refreshKey = 0 }: Props) {
       dataIndex: 'error',
       key: 'error',
       ellipsis: true,
-      render: (value: string | null | undefined, record) => value
-        || (record.status === 'UNKNOWN' ? t('hostLifecycle.hostAction.neverRetry') : '-'),
+      render: (value: string | null | undefined, record) => {
+        const fallback = record.status === 'UNKNOWN' ? t('hostLifecycle.hostAction.neverRetry') : '-';
+        return value ? visibleError(t, value, t('common.operationFailed')) : fallback;
+      },
     },
   ];
 

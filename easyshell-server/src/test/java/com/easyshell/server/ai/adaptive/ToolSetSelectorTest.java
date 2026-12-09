@@ -83,6 +83,23 @@ class ToolSetSelectorTest {
                 .extracting(callback -> callback.getToolDefinition().name()).containsExactly("listHosts");
     }
 
+    @Test
+    void retainsOnboardingFollowUpsWithoutAddingUnregisteredToolsOrEnablingTakeoverForQueries() {
+        when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
+        var classifier = new TaskClassifier(configService, null);
+        var hosts = mockTool("listHosts");
+        var callbacks = new ToolCallback[]{hosts, mockTool("getHostProvisionStatus"), mockTool("takeoverHost")};
+
+        assertThat(selector.selectTools(classifier.classify("查看进度"), callbacks))
+                .extracting(callback -> callback.getToolDefinition().name())
+                .containsExactly("listHosts", "getHostProvisionStatus");
+        assertThat(selector.selectTools(classifier.classify("接管现有 Agent"), callbacks))
+                .extracting(callback -> callback.getToolDefinition().name())
+                .contains("takeoverHost");
+        assertThat(selector.selectTools(classifier.classify("查看进度"), new ToolCallback[]{hosts}))
+                .containsExactly(hosts);
+    }
+
     @BeforeEach
     void setUp() {
         selector = new ToolSetSelector(configService);
@@ -176,15 +193,20 @@ class ToolSetSelectorTest {
     }
 
     @Test
-    void generalTaskKeepsHostAndScriptMutationsButQueryStaysReadOnly() {
+    void generalTaskKeepsAdvertisedLookupsAndCurrentScriptMutationName() {
         when(configService.getBoolean(eq("ai.adaptive.enabled"), anyBoolean())).thenReturn(true);
         ToolCallback[] callbacks = {
                 mockTool("listHosts"), mockTool("addHost"), mockTool("requestRemoveHost"),
-                mockTool("requestAddHostTag"), mockTool("requestCreateScript")
+                mockTool("requestAddHostTag"), mockTool("requestCreateScript"), mockTool("createScript"),
+                mockTool("getScriptDetail"), mockTool("getHostMetrics"), mockTool("queryAuditLogs"),
+                mockTool("listScheduledTasks"), mockTool("getInspectReports"), mockTool("saveSecurityFindingScript")
         };
         assertThat(selector.selectTools(TaskType.GENERAL, callbacks))
                 .extracting(callback -> callback.getToolDefinition().name())
-                .contains("addHost", "requestRemoveHost", "requestAddHostTag", "requestCreateScript");
+                .contains("addHost", "requestRemoveHost", "requestAddHostTag", "requestCreateScript",
+                        "getScriptDetail", "getHostMetrics", "queryAuditLogs", "listScheduledTasks",
+                        "getInspectReports", "saveSecurityFindingScript")
+                .doesNotContain("createScript");
         assertThat(selector.selectTools(TaskType.QUERY, callbacks))
                 .extracting(callback -> callback.getToolDefinition().name())
                 .contains("listHosts")

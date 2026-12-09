@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useSyncExternalStore, useRef, useLayoutEf
 import { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 import { Outlet, useNavigate, useLocation, Link } from 'react-router-dom';
 import { Layout, Menu, Space, Breadcrumb, theme, Divider, Drawer, Button, Tooltip } from 'antd';
-import { SettingOutlined } from '@ant-design/icons';
+import { ArrowUpOutlined, SettingOutlined } from '@ant-design/icons';
 import { DashboardOutlined, DesktopOutlined, CodeOutlined, PlayCircleOutlined, ClusterOutlined, AuditOutlined, MenuFoldOutlined, MenuUnfoldOutlined, TeamOutlined, ToolOutlined, RobotOutlined, SafetyCertificateOutlined, MessageOutlined, ClockCircleOutlined, FileTextOutlined, CheckSquareOutlined, BulbOutlined, FileProtectOutlined, MenuOutlined, ApiOutlined, PartitionOutlined, FieldTimeOutlined, SafetyOutlined, SecurityScanOutlined, FolderOpenOutlined, ShopOutlined, BookOutlined } from '@ant-design/icons';
 import type { MenuProps } from 'antd';
 import { useTheme } from '../contexts/themeContext';
@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { getMe } from '../api/auth';
 import { useResponsive } from '../hooks/useResponsive';
 import { useVersion } from '../hooks/useVersion';
+import { useReleaseUpdate } from '../hooks/useReleaseUpdate';
 import { HEADER_HEIGHT, MOBILE_DRAWER_WIDTH, SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_WIDTH } from './layoutConstants';
 import { navigationSections, primaryNavigationDestinations, resolveNavigation, getNavigationBreadcrumbs } from './navigation';
 import HeaderActions from './HeaderActions';
@@ -18,6 +19,20 @@ import { OPEN_SETTINGS_EVENT } from '../utils/settingsNavigation';
 import './MainLayout.css';
 
 const { Header, Sider, Content } = Layout;
+// Match the URL fragments of the published guides.
+const upgradeDocs: Partial<Record<string, [locale: string, anchor: string]>> = {
+  'zh-CN': ['zh-cn', '%E6%9B%B4%E6%96%B0'],
+  'zh-TW': ['zh-tw', '%E6%9B%B4%E6%96%B0'],
+  'ja-JP': ['ja', '%E3%82%A2%E3%83%83%E3%83%97%E3%83%87%E3%83%BC%E3%83%88'],
+  'ko-KR': ['ko', '%EC%97%85%EB%8D%B0%EC%9D%B4%ED%8A%B8'],
+  'ru-RU': ['ru', '%D0%BE%D0%B1%D0%BD%D0%BE%D0%B2%D0%BB%D0%B5%D0%BD%D0%B8%D0%B5'],
+};
+
+function upgradeGuideUrl(language: string) {
+  const [locale, anchor] = upgradeDocs[language] ?? ['', 'update'];
+  return `https://docs.easyshell.ai/${locale ? `${locale}/` : ''}getting-started/quick-start/#${anchor}`;
+}
+
 const icons: Record<string, React.ReactNode> = {
   '/system/usage': <FileTextOutlined />, '/system/appearance': <BulbOutlined />, '/overview': <DashboardOutlined />, '/host': <DesktopOutlined />, '/cluster': <ClusterOutlined />,
   '/script': <CodeOutlined />, '/market': <ShopOutlined />, '/task': <PlayCircleOutlined />, '/workflow': <PartitionOutlined />,
@@ -59,9 +74,11 @@ const MainLayout: React.FC = () => {
   const isChat = location.pathname === '/ai/chat';
   const { isDark, toggleTheme } = useTheme();
   const { token } = theme.useToken();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { isMobile } = useResponsive();
-  const versionInfo = useVersion();
+  const installedVersion = useVersion()?.version;
+  const newerVersion = useReleaseUpdate(verified?.epoch === sessionEpoch ? installedVersion : undefined, sessionEpoch);
+  const updateLabel = newerVersion ? t('header.version_update_link', { version: `v${newerVersion}` }) : undefined;
   const resolvedPath = resolveNavigation(location.pathname).selected?.path;
   const selectedPath = resolvedPath === '/ai/approval' || resolvedPath === '/workflow/approvals' ? '/approvals' : resolvedPath === '/workflow/run' ? '/workflow' : resolvedPath;
   const menuItems: MenuProps['items'] = useMemo(() => [
@@ -231,7 +248,25 @@ const MainLayout: React.FC = () => {
       </div>
     </nav>
     <div className={`sidebar-footer workspace-sidebar-footer${iconRail ? ' is-icon-rail' : ''}`} style={{ color: token.colorTextTertiary }}>
-      {!iconRail && <span>EasyShell {versionInfo ? `v${versionInfo.agentVersion}` : ''}</span>}
+      {(!iconRail || newerVersion) && (
+        <div className="workspace-version">
+          {!iconRail && <span>EasyShell{installedVersion ? ` v${installedVersion.replace(/^v/i, '')}` : ''}</span>}
+          {newerVersion && (
+            <Tooltip placement="right" title={isMobile ? undefined : updateLabel}>
+              <a
+                className="workspace-version-update"
+                href={upgradeGuideUrl(i18n.language)}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={updateLabel}
+              >
+                <ArrowUpOutlined aria-hidden />
+                {!iconRail && <span>{t('header.version_update', { version: `v${newerVersion}` })}</span>}
+              </a>
+            </Tooltip>
+          )}
+        </div>
+      )}
       <Tooltip placement="right" title={t('settingsDialog.title')}>
         <Button type="text" className="workspace-settings-button" icon={<SettingOutlined />}
           aria-label={t('nav.system')} onClick={() => { setSettingsOpen(true); setDrawerVisible(false); }} />
@@ -251,8 +286,9 @@ const MainLayout: React.FC = () => {
     <Layout style={{ background: token.colorBgLayout }}>
       <Header style={{ height: HEADER_HEIGHT, padding: isMobile ? '0 12px' : '0 20px', background: token.colorBgLayout, borderBottom: `1px solid ${token.colorSplit}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', position: 'sticky', top: 0, zIndex: 10 }} role="banner" aria-label={t('header.top_navigation')}>
         <Space size={isMobile ? 8 : 16} align="center">
-          <Button ref={sidebarButtonRef} className="es-header-control" type="text" icon={isMobile ? <MenuOutlined /> : collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-            aria-label={sidebarLabel} aria-expanded={isMobile ? drawerVisible : !collapsed}
+          <Button ref={sidebarButtonRef} className={`es-header-control${isMobile && newerVersion ? ' workspace-menu-has-update' : ''}`} type="text"
+            icon={isMobile ? <MenuOutlined /> : collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+            aria-label={sidebarLabel} aria-description={isMobile ? updateLabel : undefined} aria-expanded={isMobile ? drawerVisible : !collapsed}
             onClick={() => isMobile ? setDrawerVisible(true) : setCollapsed(value => !value)} />
           {!isMobile && !isChat && <><Divider type="vertical" style={{ height: 20, margin: 0 }} /><Breadcrumb items={breadcrumbItems} style={{ margin: 0 }} /></>}
         </Space>

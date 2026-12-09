@@ -35,6 +35,8 @@ public class HostProvisionRequest {
      */
     private String hostName;
 
+    private InventoryAppearance appearance;
+
     /**
      * Save only by default. Explicit deployment uses the durable attempt lifecycle.
      */

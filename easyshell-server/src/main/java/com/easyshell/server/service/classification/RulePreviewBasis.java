@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static com.easyshell.server.service.classification.RuleModels.*;
 
@@ -123,6 +124,9 @@ class RulePreviewBasis {
         for (TagLink link : links) {
             tagsByHost.computeIfAbsent(link.agentId(), ignored -> new HashSet<>()).add(link.tagId());
         }
+        var namedLinks = RuleEvaluator.readsTagNames(draft.rule())
+                ? RuleTagNames.read(named, generations.keySet(), false) : List.<RuleTagNames.Link>of();
+        var namesByHost = RuleTagNames.byHost(namedLinks);
 
         Map<String, HostFactsView> views = sections.isEmpty() || generations.isEmpty()
                 ? Map.of() : facts.readMany(generations);
@@ -135,7 +139,8 @@ class RulePreviewBasis {
             boolean pinned = pins.contains(host.agentId());
             Evidence evidence = host.deleting() ? new Evidence(Decision.UNKNOWN, "HOST_DELETING", null, null)
                     : RuleEvaluator.evaluate(draft.rule(), host.agentId(), host.generation(),
-                            views.get(host.agentId()), tagsByHost.getOrDefault(host.agentId(), Set.of()), now,
+                            views.get(host.agentId()), tagsByHost.getOrDefault(host.agentId(), Set.of()),
+                            namesByHost.getOrDefault(host.agentId(), Map.of()).values(), now,
                             check -> RuleShellService.evidence(check, shellRuns.getOrDefault(host.agentId(), Map.of()), now));
             Impact impact = impact(evidence.decision(), member, pinned);
             outcomes.add(new HostResult(host.agentId(), host.hostname(), host.generation(), member, pinned,
@@ -150,8 +155,15 @@ class RulePreviewBasis {
         var fingerprint = new Fingerprint(revision, current == null ? null : current.status(),
                 current == null ? null : current.pauseEpoch(), current == null ? null : current.executorId(),
                 members.stream().sorted().toList(), pins.stream().sorted().toList(), outcomes, links, stamps,
-                fieldBasis(clusterId), references);
-        return new Snapshot(display, count, references, hash(rules.encode(fingerprint)));
+                 fieldBasis(clusterId), references);
+        // Keep the legacy fingerprint shape for previews already stored before this release.
+        String encoded = rules.encode(fingerprint);
+        if (RuleEvaluator.readsTagNames(draft.rule())) encoded += rules.encode(namedLinks);
+        return new Snapshot(display, count, references, hash(encoded));
+    }
+
+    void lockTagNames(List<Host> hosts) {
+        RuleTagNames.read(named, hosts.stream().map(Host::agentId).collect(Collectors.toSet()), true);
     }
 
     private List<TagLink> tagLinks(Set<String> hosts, Set<Long> tags) {

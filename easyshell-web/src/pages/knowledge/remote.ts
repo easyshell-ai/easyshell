@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import i18n from 'i18next';
 import { sanitizeErrorMessage } from '../../api/request';
+import { visibleError } from '../../i18n/visibleError';
 import type { ApiResponse } from '../../types';
 
 export function checked<T>(response: ApiResponse<T>, fallback: string): T {
-  if (response.code !== 200) throw new Error(sanitizeErrorMessage(response.message) || fallback);
+  if (response.code !== 200) throw new Error(visibleError(i18n.t, sanitizeErrorMessage(response.message), fallback, response.errorCode));
   return response.data;
 }
 
 export function failureMessage(error: unknown, fallback: string): string {
-  return error instanceof Error ? sanitizeErrorMessage(error.message) || fallback : fallback;
+  return error instanceof Error ? visibleError(i18n.t, sanitizeErrorMessage(error.message), fallback) : fallback;
 }
 
 export type Remote<T> = ReturnType<typeof useRemote<T>>;

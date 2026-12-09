@@ -20,6 +20,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
@@ -88,6 +89,29 @@ class RuleRefreshWorkerTest {
         committer = mock(RuleMembershipCommitter.class);
         jdbc.update("INSERT INTO sys_user(id,username,password,role,status) VALUES(?,'rule-executor','hash','USER',1)", ACTOR);
         jdbc.update("INSERT INTO cluster(id,name,membership_revision) VALUES(?,'rule-targets',1)", CLUSTER);
+    }
+
+    @Test
+    void matchingAssignedSoftwareTagSkipsTheCapacityProbeAndUnreachableHardwareStaysUnknown() {
+        addHost("tagged", 1);
+        addHost("offline", 1);
+        jdbc.update("INSERT INTO tag(id,name) VALUES(19,'PostgreSQL ready')");
+        jdbc.update("INSERT INTO agent_tag(tag_id,agent_id) VALUES(19,'tagged')");
+        var rule = new RuleNode(Operator.ANY, List.of(
+                new RuleNode(null, null, ConditionType.SOFTWARE_TAG, null, null,
+                        new FactCondition("postgresql", null, null)),
+                new RuleNode(null, null, ConditionType.DISK_TOTAL, null, null,
+                        new FactCondition(null, NumericComparison.AT_LEAST, BigDecimal.TEN))), null, null);
+        configure(rule, future());
+        long batch = enqueue();
+        worker().tick();
+
+        assertThat(decision(batch, "tagged")).isEqualTo("MATCH");
+        assertThat(decision(batch, "offline")).isEqualTo("UNKNOWN");
+        verify(facts).bindBatchProbe(eq("offline"), eq(1L), eq(ACTOR), any(Instant.class), any(Instant.class),
+                any(BooleanSupplier.class), eq(true));
+        verify(facts, never()).bindBatchProbe(eq("tagged"), anyLong(), anyLong(), any(), any(), any(), eq(true));
+        verify(committer).apply(eq(CLUSTER), eq(batch), anyString());
     }
 
     @Test

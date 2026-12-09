@@ -1,26 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
-import zhCN from './locales/zh-CN.json';
-import enUS from './locales/en-US.json';
-import zhTW from './locales/zh-TW.json';
-import jaJP from './locales/ja-JP.json';
-import koKR from './locales/ko-KR.json';
-import deDE from './locales/de-DE.json';
-import frFR from './locales/fr-FR.json';
-import esES from './locales/es-ES.json';
-import ptBR from './locales/pt-BR.json';
-import ruRU from './locales/ru-RU.json';
 import { classificationGuideFor } from './classificationGuide';
 import { loadLocale, SUPPORTED_LANGUAGES } from './localeResources';
 
-const LOCALE_JSON = {
-  'zh-CN': zhCN, 'zh-TW': zhTW, 'en-US': enUS, 'ja-JP': jaJP, 'ko-KR': koKR,
-  'de-DE': deDE, 'fr-FR': frFR, 'es-ES': esES, 'pt-BR': ptBR, 'ru-RU': ruRU,
-};
 const LOCALES: Record<string, Record<string, unknown>> = Object.fromEntries(
-  Object.entries(LOCALE_JSON).map(([language, bundle]) => [
-    language, { ...bundle, classificationGuide: classificationGuideFor(language) },
-  ]),
+  await Promise.all(SUPPORTED_LANGUAGES.map(async ({ code }) => [code, await loadLocale(code)] as const)),
 );
 const CJK_LOCALES = new Set(['zh-CN', 'zh-TW']);
 const CJK = /[\u4e00-\u9fff]/;
@@ -36,6 +20,17 @@ const SOURCE_FILES = import.meta.glob('../**/*.{ts,tsx}', {
   eager: true,
 }) as Record<string, string>;
 const TEST_FILE = /\.(test|spec)\.(ts|tsx)$/;
+const TRANSLATION_FILES = new Set([
+  './aiInventoryCapabilities.ts',
+  './classificationGuide.ts',
+  './inventoryAppearance.ts',
+  './inventoryAudit.ts',
+  './inventoryBatchExperience.ts',
+  './inventoryDetailExperience.ts',
+  './inventoryListExperience.ts',
+  './inventoryTableExperience.ts',
+  './localeResources.ts',
+]);
 
 function hasKey(bundle: Record<string, unknown>, key: string): boolean {
   let current: unknown = bundle;
@@ -121,12 +116,16 @@ describe('i18n bundles', () => {
     expect(empty).toEqual([]);
   });
 
-  it('localizes host removal and operation history instead of copying English', () => {
+  it('localizes host removal, session controls and operation history instead of copying English', () => {
     const translatedKeys = [...en.keys()].filter(key => key.startsWith('hostLifecycle.delete.')
       || key.startsWith('host.history.') || key.startsWith('host.provisionStates.')
       || ['host.attemptHistory', 'host.attemptHistoryFailed', 'hostLifecycle.actions.deleteHost',
         'hostLifecycle.menu', 'hostLifecycle.menuAria', 'hostLifecycle.common.cancel',
-        'hostLifecycle.hostAction.force', 'status.provision.uninstalling', 'status.provision.uninstalled',
+        'hostLifecycle.hostAction.force', 'hostLifecycle.manualInstall.button',
+        'hostLifecycle.manualInstall.pendingTitle', 'hostLifecycle.manualInstall.cancel',
+        'hostLifecycle.manualInstall.cancelConfirm', 'hostLifecycle.operations.REBIND',
+        'hostLifecycle.status.WAITING', 'hostLifecycle.status.EXPIRED', 'hostLifecycle.status.CANCELLED',
+        'status.provision.uninstalling', 'status.provision.uninstalled',
         'status.provision.uninstallFailed'].includes(key));
     for (const [locale, entries] of Object.entries(localeEntries)) {
       if (locale === 'en-US') continue;
@@ -204,7 +203,8 @@ describe('i18n source hygiene', () => {
   it('has no hardcoded CJK string literals or JSX text in production code', () => {
     const offenders: string[] = [];
     for (const [file, source] of Object.entries(SOURCE_FILES)) {
-      if (TEST_FILE.test(file) || file.includes('/i18n/') || file.endsWith('/localeResources.ts') || file === './classificationGuide.ts') continue;
+      // Vite expresses files in this i18n directory as ./..., not ../i18n/....
+      if (TEST_FILE.test(file) || TRANSLATION_FILES.has(file)) continue;
       const kind = file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
       const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
       const record = (node: ts.Node, text: string) => {

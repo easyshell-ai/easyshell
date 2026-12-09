@@ -48,10 +48,12 @@ for (const [browserName, browserType] of Object.entries({ chromium, firefox, web
   }
 }
 
-test('living 2D office floorplan renders boss office, lounge, restroom, patrolling supervisors and unique desks on desktop and mobile', async ({ page }, info) => {
+test('living 2D office floorplan renders boss office, lounge, restroom, supervisors and unique desks on desktop and mobile', async ({ page }, info) => {
   const fixtureTime = new Date('2026-11-15T02:26:29.000Z');
   await page.clock.setFixedTime(fixtureTime);
   await bootstrap(page, info.project.name.startsWith('light') ? 'light' : 'dark');
+  // Compare a static layout here; the patrol test below exercises movement separately.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   const now = fixtureTime.toISOString();
   const hosts = [
     { id: 'office-a', hostname: 'gateway-01', ip: '10.0.0.1', os: 'Ubuntu 24.04', cpuCores: 8, memTotal: 16 * 1024 ** 3, status: 1, cpuUsage: 92, memUsage: 55, diskUsage: 40, lastHeartbeat: now },
@@ -71,6 +73,7 @@ test('living 2D office floorplan renders boss office, lounge, restroom, patrolli
   const expectOfficeFixture = async () => {
     await expect(page.locator('.office-map')).toHaveAttribute('aria-busy', 'false');
     await expect(page.getByTestId('boss-office')).toBeVisible();
+    await expect(page.getByTestId('office-supervisor-1')).toBeVisible();
     await expect(page.locator('.office-zone-header h2')).toHaveText(['Production', '自由工位区', 'Standby']);
     await expect(page.getByTestId('office-zone-1').locator('.studio-employee-desk')).toHaveCount(2);
     await expect(page.getByTestId('office-zone-ungrouped').locator('.studio-employee-desk')).toHaveCount(1);

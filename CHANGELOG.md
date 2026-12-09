@@ -4,6 +4,46 @@ All notable changes to EasyShell are documented here. Versions follow
 `MAJOR.MINOR.PATCH`; the running version is shown in the bottom-left corner of the
 web UI and is served by `GET /api/v1/system/version`.
 
+## [2.0.6] - 2026-12-09
+
+### Hosts, clusters and scripts
+
+- Added automatic rule clusters with preview, scheduling, manual refresh,
+  reviewable batch receipts and manual member pins. Rules can use OS, assigned
+  tags, resource capacity or an explicitly tested Shell condition.
+- Rule creation starts from a blank rule or a personal template. The Add
+  condition button stays available in each condition group.
+- Unified the host inventory into a searchable, filterable table with collection
+  receipts. Coverage records distinguish unsupported sources from empty results.
+- Added batch host operations and configurable appearance for hosts and clusters.
+- Script libraries and the official market can be filtered by supported OS.
+
+### AI workspace and knowledge
+
+- Shell approvals keep a durable link to the exact call, dispatched task and
+  receipt. The original conversation can resume after approval and reload its
+  execution history without submitting the operation again.
+- Experience summaries show progress and outcomes. Private pins can be reused in
+  later chats, and saving an experience to a knowledge base requires review.
+- Notification delivery uses provider receipts to report the outcome and prevent
+  duplicate sends. MCP chat requests support stable request IDs.
+- On phones, chat controls open scrollable sheets for models, approval options,
+  agents, hosts and context. The settings dialog is smaller on desktop and fits
+  portrait and landscape screens.
+- The sign-in page displays “EasyShell for AI. AI for Humans.” in every language.
+
+### Upgrade
+
+- The sidebar shows when a newer stable EasyShell release is available and links
+  to the official upgrade guide. On phones the navigation button also marks the update.
+- Pending manual Agent rebind and reinstall commands can be cancelled from the
+  host deletion dialog when there is no recorded execution evidence.
+- The final-workspace database migration chain ends at `1.2.68`. Back up the
+  database and persistent application data before upgrading; a previous image
+  may reject the updated schema. The release workflow checks fresh installs, the
+  full migration history, and preservation of the setup account when upgrading
+  from the published 2.0.3 and 2.0.5 image sets.
+
 ## [2.0.3] - 2026-12-02
 
 ### Knowledge bases

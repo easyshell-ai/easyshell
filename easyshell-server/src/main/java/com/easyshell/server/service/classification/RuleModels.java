@@ -3,6 +3,7 @@ package com.easyshell.server.service.classification;
 import com.easyshell.server.model.vo.ClassificationPreviewVO.Decision;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -16,17 +17,28 @@ public final class RuleModels {
     public enum Frequency { DAILY, WEEKLY }
     public enum Execution { KEEP, TAKE_OVER }
     public enum Operator { ALL, ANY }
-    public enum ConditionType { UBUNTU, MYSQL_SYSTEM_PACKAGE, MYSQL_SYSTEMD_RUNNING, MYSQL_DOCKER_RUNNING, TAG, SHELL }
+    public enum ConditionType {
+        UBUNTU, MYSQL_SYSTEM_PACKAGE, MYSQL_SYSTEMD_RUNNING, MYSQL_DOCKER_RUNNING, TAG, SHELL,
+        OPERATING_SYSTEM, CPU_CORES, RAM_TOTAL, DISK_TOTAL, SOFTWARE_TAG
+    }
     public enum ShellComparison { EQUALS, NOT_EQUALS, CONTAINS, NOT_CONTAINS }
+    public enum NumericComparison { AT_LEAST, AT_MOST, EQUALS }
     public enum Impact { ADD, REMOVE, RETAIN, UNKNOWN }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record RuleNode(Operator operator, List<RuleNode> conditions, ConditionType type, Long tagId, ShellCondition shell) {
+    public record RuleNode(Operator operator, List<RuleNode> conditions, ConditionType type, Long tagId,
+                           ShellCondition shell, FactCondition fact) {
+        public RuleNode(Operator operator, List<RuleNode> conditions, ConditionType type, Long tagId, ShellCondition shell) {
+            this(operator, conditions, type, tagId, shell, null);
+        }
+
         public RuleNode(Operator operator, List<RuleNode> conditions, ConditionType type, Long tagId) {
             this(operator, conditions, type, tagId, null);
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record FactCondition(String text, NumericComparison comparison, BigDecimal amount) {}
     public record ShellCondition(String script, String scriptName, ShellComparison comparison, String expected) {}
     public record ShellTest(String requestId, String agentId, long generation, ShellCondition shell) {}
     public record ShellTestResult(String id, boolean pending, String output, Evidence evidence) {}
@@ -92,7 +104,7 @@ public final class RuleModels {
     public record TaskReferences(boolean complete, List<Reference> items) {}
 
     public record Published(long clusterId, long ruleVersion, long batchId) {}
-    public record Confirm(String previewId) {}
+    public record Confirm(String previewId, com.easyshell.server.model.dto.InventoryAppearance appearance) {}
     public record BatchId(long batchId) {}
     public record PinRequest(Long expectedGeneration, Map<String, Object> customFieldValues) {}
 

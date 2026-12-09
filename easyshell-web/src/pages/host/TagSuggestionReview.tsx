@@ -147,7 +147,7 @@ export default function TagSuggestionReview({ scope, onChanged }: {
       : stage === 'draft' ? 'candidates' : null;
 
   return <>
-    <div className={`host-tag-suggestion-entry${scope.length > 0 || application.recoverable ? ' is-active' : ''}`} ref={entry} tabIndex={-1}>
+    {(scope.length > 0 || application.recoverable) && <div className="host-tag-suggestion-entry is-active" ref={entry} tabIndex={-1}>
       {scope.length > 0 && (
         <Text type="secondary" role="status" className="host-tag-scope-count">
           {t('hostTagSuggestions.scopeCount', { count: scope.length, max: MAX_SUGGESTION_HOSTS })}
@@ -170,7 +170,7 @@ export default function TagSuggestionReview({ scope, onChanged }: {
         </Button>
       )}
       <HelpTip title={t('hostTagSuggestions.scopeHint')} />
-    </div>
+    </div>}
     <Modal title={t('hostTagSuggestions.title')} open={stage !== null} onCancel={close} width={720}
       closable={false} mask={{ closable: false }} destroyOnHidden
       afterOpenChange={open => {

@@ -2,9 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { createInstance } from 'i18next';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import en from '../../i18n/locales/en-US.json';
 import { classificationGuideFor } from '../../i18n/classificationGuide';
+import { inventoryDetailExperienceFor } from '../../i18n/inventoryDetailExperience';
 import ClusterDetailPage from './ClusterDetailPage';
 import { addClusterAgents, deleteCluster, getClassificationPreview, getClusterDetail, removeClusterAgents, updateCluster } from '../../api/cluster';
 import type { ClassificationPreview, ClassificationPreviewItem } from '../../api/cluster';
@@ -29,7 +30,10 @@ globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} 
 
 const i18n = createInstance();
 const guide = classificationGuideFor('en-US');
-await i18n.init({ lng: 'en-US', resources: { 'en-US': { translation: { ...en, classificationGuide: guide } } } });
+const detailText = inventoryDetailExperienceFor('en-US');
+await i18n.init({ lng: 'en-US', resources: { 'en-US': { translation: {
+  ...en, classificationGuide: guide, inventoryDetailExperience: detailText,
+} } } });
 
 const detail = {
   code: 200,
@@ -58,8 +62,14 @@ afterEach(cleanup);
 function show() {
   render(<I18nextProvider i18n={i18n}><MemoryRouter initialEntries={['/cluster/3']}><Routes>
     <Route path="/cluster/:id" element={<ClusterDetailPage />} />
+    <Route path="/cluster/rules/new" element={<EditorLocation />} />
     <Route path="/cluster" element={<div>cluster-list</div>} />
   </Routes></MemoryRouter></I18nextProvider>);
+}
+
+function EditorLocation() {
+  const { pathname, search } = useLocation();
+  return <div>{pathname + search}</div>;
 }
 
 it('shows the roster, connection totals, host fields and average resource usage', async () => {
@@ -114,6 +124,34 @@ it('filters cluster member hosts by hostname query', async () => {
   expect(screen.getByText('host-b')).toBeTruthy();
 });
 
+it('jumps to the last roster page, resets on a version filter, and exposes shared table settings', async () => {
+  const agents = Array.from({ length: 48 }, (_, index) => ({
+    ...detail.data.agents[0],
+    id: `agent-${index + 1}`, hostname: `node-${index + 1}`, agentVersion: index === 47 ? '9.9.9' : '1.2.2',
+  }));
+  vi.mocked(getClusterDetail).mockResolvedValue({ ...detail, data: { ...detail.data, agents } } as never);
+  show();
+  expect(await screen.findByText('1–20 / 48')).toBeTruthy();
+  const jump = screen.getByRole('textbox', { name: 'Go to' });
+  fireEvent.change(jump, { target: { value: '3' } });
+  fireEvent.keyDown(jump, { key: 'Enter', keyCode: 13 });
+  fireEvent.keyUp(jump, { key: 'Enter', keyCode: 13 });
+  expect(await screen.findByText('41–48 / 48')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'node-48' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'node-1' })).toBeNull();
+
+  fireEvent.change(screen.getByLabelText(en.cluster.addHosts.search), { target: { value: '9.9.9' } });
+  expect(screen.getByText('1 total')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'node-48' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Table settings' }));
+  const settings = await screen.findByRole('dialog', { name: 'Table settings' });
+  fireEvent.click(within(settings).getByRole('checkbox', { name: en.cluster.agent.status }));
+  expect(screen.queryByRole('columnheader', { name: en.cluster.agent.status })).toBeNull();
+  expect(screen.getByRole('button', { name: detailText.clearFilters })).toBeTruthy();
+  fireEvent.click(within(settings).getByRole('button', { name: 'Restore defaults' }));
+  expect(screen.getByRole('columnheader', { name: en.cluster.agent.status })).toBeTruthy();
+});
+
 const evaluatedAt = '2026-12-08T06:00:00Z';
 const match = (agentId: string, hostname: string, member = false): ClassificationPreviewItem => ({
   agentId, hostname, member, generation: 1, decision: 'MATCH', reason: 'DISTRIBUTION_UBUNTU', source: 'OS_RELEASE', observedAt: evaluatedAt,
@@ -141,7 +179,7 @@ async function openPreview() {
 
 async function choosePreview(region: ReturnType<typeof within>, name: string) {
   fireEvent.mouseDown(region.getByRole('combobox', { name: en.classification.templateLabel }));
-  fireEvent.click(await screen.findByText(name, { selector: '.ant-select-item-option-content' }));
+  fireEvent.click(await screen.findByRole('option', { name: new RegExp(`^${name}`) }));
 }
 
 it('offers the shared guide, directs incomplete starters to the editor, and previews only supported template IDs', async () => {
@@ -159,18 +197,16 @@ it('offers the shared guide, directs incomplete starters to the editor, and prev
   expect(modal.getByRole('link', { name: guide.openEditor }).getAttribute('href')).toBe('/cluster/rules/new?returnCluster=3');
   expect(modal.getByRole('link', { name: guide.openChat }).getAttribute('href')).toBe('/ai/chat?ruleCluster=create');
   fireEvent.click(modal.getByRole('button', { name: en.common.close }));
-  const starters = within(region.getByRole('group', { name: 'Official templates' }));
-  expect(starters.getAllByRole('listitem')).toHaveLength(3);
-  expect(starters.getByRole('link', { name: `${guide.openEditor} · Shell` }).getAttribute('href'))
-    .toBe('/cluster/rules/new?returnCluster=3&template=shell');
-  expect(starters.getByRole('link', { name: `${guide.openEditor} · Software Tag Detection` }).getAttribute('href'))
-    .toBe('/cluster/rules/new?returnCluster=3&template=software-tag');
+  expect(region.getAllByRole('combobox')).toHaveLength(1);
   expect(getClassificationPreview).not.toHaveBeenCalled();
-  fireEvent.click(starters.getByRole('button', { name: guide.previewUbuntu }));
+  await choosePreview(region, 'Operating System');
   expect(getClassificationPreview).toHaveBeenCalledWith(3, 'UBUNTU', 1, 20, expect.any(AbortSignal));
   await choosePreview(region, 'Saved detection rule');
   expect(getClassificationPreview).toHaveBeenCalledTimes(2);
   expect(getClassificationPreview).toHaveBeenLastCalledWith(3, 'custom:saved-7', 1, 20, expect.any(AbortSignal));
+  await choosePreview(region, 'Software Tag Detection');
+  expect(await screen.findByText('/cluster/rules/new?returnCluster=3&template=software-tag')).toBeTruthy();
+  expect(getClassificationPreview).toHaveBeenCalledTimes(2);
   expect(addClusterAgents).not.toHaveBeenCalled();
 });
 
@@ -181,9 +217,13 @@ it('previews matches and unknowns read-only and validates the selected candidate
     { id: 'e', hostname: 'another-ubuntu', generation: 1, status: 1 },
   ];
   vi.mocked(getHostList).mockResolvedValue({ code: 200, data: hosts } as never);
-  vi.mocked(getClusterDetail).mockResolvedValueOnce(detail as never).mockResolvedValueOnce(detail as never)
-    .mockResolvedValue({ ...detail, data: { ...detail.data, agents: [...detail.data.agents, hosts[0]] } } as never);
-  vi.mocked(addClusterAgents).mockResolvedValue({ code: 200 } as never);
+  let added = false;
+  const addedDetail = { ...detail, data: { ...detail.data, agents: [...detail.data.agents, hosts[0]] } };
+  vi.mocked(getClusterDetail).mockImplementation(async () => (added ? addedDetail : detail) as never);
+  vi.mocked(addClusterAgents).mockImplementation(async () => {
+    added = true;
+    return { code: 200 } as never;
+  });
   vi.mocked(getClassificationPreview).mockResolvedValue(preview('UBUNTU', [
     { agentId: 'u', hostname: 'unknown-host', generation: 1, member: false, decision: 'UNKNOWN', reason: 'EVIDENCE_STALE' },
     match('a', 'host-a', true),
@@ -192,12 +232,13 @@ it('previews matches and unknowns read-only and validates the selected candidate
   show();
   const region = within(await openPreview());
   expect(getClassificationPreview).not.toHaveBeenCalled();
-  await choosePreview(region, en.classification.template.UBUNTU);
+  await choosePreview(region, 'Operating System');
   expect(await region.findByText(en.classification.reason.EVIDENCE_STALE)).toBeTruthy();
   expect(region.getByText(en.classification.member)).toBeTruthy();
   expect(region.queryByRole('checkbox', { name: 'host-a' })).toBeNull();
   expect(region.queryByRole('checkbox', { name: 'unknown-host' })).toBeNull();
-  for (const host of hosts) fireEvent.click(region.getByRole('checkbox', { name: host.hostname }));
+  fireEvent.click(region.getByRole('checkbox', { name: guide.selectPageMatches }));
+  for (const host of hosts) expect((region.getByRole('checkbox', { name: host.hostname }) as HTMLInputElement).checked).toBe(true);
   expect(getClassificationPreview).toHaveBeenCalledWith(3, 'UBUNTU', 1, 20, expect.any(AbortSignal));
   expect(addClusterAgents).not.toHaveBeenCalled();
   fireEvent.click(region.getByRole('button', { name: en.classification.review }));
@@ -209,8 +250,8 @@ it('previews matches and unknowns read-only and validates the selected candidate
   expect(await dialog.findByText('Fill required fields: Environment')).toBeTruthy();
   expect(addClusterAgents).not.toHaveBeenCalled();
   fireEvent.change(dialog.getByRole('textbox', { name: 'Environment' }), { target: { value: 'production' } });
-  fireEvent.click(dialog.getByRole('button', { name: en.cluster.addHosts.submit }));
-  await waitFor(() => expect(addClusterAgents).toHaveBeenCalledWith(3, ['c', 'e'], { '10': 'production' }, { c: 1, e: 1 }));
+  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: en.cluster.addHosts.submit })); });
+  expect(addClusterAgents).toHaveBeenCalledWith(3, ['c', 'e'], { '10': 'production' }, { c: 1, e: 1 });
   expect(await screen.findByText(en.cluster.partial)).toBeTruthy();
   expect(screen.queryByText(en.classification.membersVerified)).toBeNull();
   expect(await screen.findByRole('button', { name: 'new-ubuntu' })).toBeTruthy();
@@ -225,7 +266,7 @@ it('cancels an older template request and ignores its late response', async () =
     ]));
   show();
   const region = within(await openPreview());
-  await choosePreview(region, en.classification.template.UBUNTU);
+  await choosePreview(region, 'Operating System');
   await choosePreview(region, en.classification.template.MYSQL_SYSTEM_PACKAGE);
   expect(await region.findByText(en.classification.reason.SOURCE_UNSUPPORTED)).toBeTruthy();
   expect(vi.mocked(getClassificationPreview).mock.calls[0][4].aborted).toBe(true);

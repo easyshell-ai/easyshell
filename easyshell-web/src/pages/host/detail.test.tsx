@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import HostDetail from './detail';
 import * as host from '../../api/host';
-import type { HostFactsRun, HostFactsSection } from '../../api/host';
+import type { HostInventoryEntry, HostInventorySnapshotView } from '../../api/host';
 import { getAgentClusters } from '../../api/cluster';
 import { getTagList, createTag, addTagToAgent, getAgentTags } from '../../api/tag';
 
@@ -13,10 +13,14 @@ vi.mock('react-i18next', () => ({ useTranslation: () => translate }));
 vi.mock('@ant-design/charts', () => ({ Line: () => null }));
 vi.mock('../../api/host', () => ({
   getHostDetail: vi.fn(), getAgentTags: vi.fn(), getAgentJobs: vi.fn(), getAgentMetrics: vi.fn(),
-  getHostSoftware: vi.fn(), getDockerContainers: vi.fn(), triggerDetection: vi.fn(), parseDetection: vi.fn(),
-  getHostFacts: vi.fn(), detectHostFacts: vi.fn(),
+  collectHostInventory: vi.fn(), getHostInventorySnapshot: vi.fn(), getHostInventoryEntries: vi.fn(),
+  triggerDetection: vi.fn(), parseDetection: vi.fn(),
 }));
 vi.mock('../../api/agentLifecycle', () => ({ listHostActions: vi.fn().mockResolvedValue({ code: 200, data: [] }) }));
+vi.mock('../../api/inventoryAppearance', async importOriginal => ({
+  ...await importOriginal<typeof import('../../api/inventoryAppearance')>(),
+  getAssetAppearance: vi.fn().mockResolvedValue({ code: 200, data: undefined }),
+}));
 vi.mock('../../api/cluster', () => ({
   getAgentClusters: vi.fn(),
   createCluster: vi.fn(),
@@ -36,12 +40,13 @@ beforeEach(() => {
   vi.mocked(host.getHostDetail).mockImplementation(async (id) => ({
     code: 200, data: { id, hostname: id, status: 1, registeredAt: '2026-12-07T08:00:00Z' },
   }) as never);
-  for (const fn of [host.getAgentTags, host.getAgentJobs, host.getAgentMetrics, host.getHostSoftware, host.getDockerContainers]) {
+  for (const fn of [host.getAgentTags, host.getAgentJobs, host.getAgentMetrics]) {
     vi.mocked(fn).mockResolvedValue({ code: 200, data: [] } as never);
   }
   vi.mocked(getAgentClusters).mockResolvedValue({ code: 200, data: [] } as never);
-  vi.mocked(host.getHostFacts).mockReset().mockImplementation(async id => facts(id));
-  vi.mocked(host.detectHostFacts).mockReset();
+  vi.mocked(host.getHostInventorySnapshot).mockReset().mockImplementation(async id => inventory(id));
+  vi.mocked(host.getHostInventoryEntries).mockReset();
+  vi.mocked(host.collectHostInventory).mockReset();
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
@@ -201,6 +206,26 @@ describe('global host terminal', () => {
     expect(await screen.findByDisplayValue('Real cluster')).toBeTruthy();
   });
 
+  it('lists all memberships with their types and keeps failures distinct from having no cluster', async () => {
+    vi.mocked(getAgentClusters).mockResolvedValue({
+      code: 200, data: [
+        { id: 3, name: 'Manual members' },
+        { id: 4, name: 'Rule members', ruleSummary: { type: 'RULE' } },
+      ],
+    } as never);
+    const view = render(<HostDetail />);
+    expect(await screen.findByRole('button', { name: /Manual members.*ruleCluster.type.MANUAL/ })).toBeTruthy();
+    const rule = screen.getByRole('button', { name: /Rule members.*ruleCluster.type.RULE/ });
+    fireEvent.click(rule);
+    expect(route.navigate).toHaveBeenCalledWith('/cluster/4');
+    vi.mocked(getAgentClusters).mockRejectedValue(new Error('unavailable'));
+    route.id = 'b';
+    view.rerender(<HostDetail />);
+    expect(await screen.findByText('inventoryDetailExperience.membershipUnavailable')).toBeTruthy();
+    expect(screen.queryByText('Manual members')).toBeNull();
+    expect(screen.queryByText('hostDetail.noCluster')).toBeNull();
+  });
+
   it('renders every job status with the shared job status map', async () => {
     vi.mocked(host.getAgentJobs).mockResolvedValue({
       code: 200,
@@ -221,134 +246,250 @@ describe('global host terminal', () => {
 });
 
 const now = '2026-12-08T06:00:00Z';
-const run = (status: HostFactsRun['status'], runId = 27): HostFactsRun => ({
-  runId, taskId: 'facts-task', status, reason: null, startedAt: now, finishedAt: null,
-});
-const noEvidence: HostFactsSection = {
-  code: 'PACKAGES', state: 'UNOBSERVED', observedAt: null, lastAttemptAt: null, reason: null, facts: {},
-};
-const osEvidence: HostFactsSection = {
-  code: 'OS', state: 'COMPLETE', observedAt: now, lastAttemptAt: now, reason: null, facts: { distributionId: 'ubuntu' },
-};
-function facts(agentId: string, latestRun: HostFactsRun | null = null, sections = [noEvidence]) {
-  return { code: 200, message: '', data: { agentId, generation: 1, latestRun, sections } };
+
+const collect = () => screen.getByRole<HTMLButtonElement>('button', { name: /inventoryDetailExperience\.collect$/ });
+
+function inventory(agentId: string, data: Partial<HostInventorySnapshotView> = {}) {
+  return { code: 200, message: '', data: { agentId, generation: 1, snapshot: null, run: null, ...data } };
 }
 
-async function openFacts() {
-  fireEvent.click(await screen.findByRole('button', { name: 'hostFacts.title' }));
-  await screen.findByText('hostFacts.state.UNOBSERVED');
-}
+const collected = {
+  taskId: 'inventory-task', observedAt: now,
+  sections: [
+    { source: 'OS', state: 'COMPLETE', items: [{ name: 'debian', version: '13' }] },
+    { source: 'DPKG', state: 'LIMITED', items: [{ name: 'curl', version: '8' }] },
+    { source: 'PROCESS', state: 'COMPLETE', items: [] },
+    { source: 'PODMAN', state: 'UNSUPPORTED', items: [] },
+    { source: 'DOCKER', state: 'FAILED', items: [] },
+  ],
+} satisfies NonNullable<HostInventorySnapshotView['snapshot']>;
+
+const recordedEntry: HostInventoryEntry = {
+  id: 'one', name: 'Recorded service', kind: 'SERVICE', createdOrigin: 'AI', updatedOrigin: 'AI', revision: 1,
+  deleted: false, rediscovered: false, confirmed: false, observationSource: null, observationTaskId: null,
+  updatedAt: now, evidence: { sessionId: 'chat-123', taskId: 'task-evidence' }, actorId: 5,
+};
+const editedEntry: HostInventoryEntry = {
+  ...recordedEntry, id: 'two', name: 'Edited service', createdOrigin: 'AUTOMATIC', updatedOrigin: 'AI',
+  observationSource: 'SYSTEMD', observationTaskId: 'inventory-task', revision: 2,
+};
 
 async function advancePoll() {
   await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
 }
 
-describe('host facts on the detail page', () => {
-  it('tracks the specified run through missing and unknown results until verified facts arrive', async () => {
-    vi.mocked(host.detectHostFacts).mockResolvedValue({ code: 200, message: '', data: run('PENDING') });
-    vi.mocked(host.getHostFacts).mockResolvedValueOnce(facts('a'))
-      .mockResolvedValueOnce(facts('a', run('COMPLETED', 28), [osEvidence]))
-      .mockResolvedValueOnce(facts('a', run('UNKNOWN')))
-      .mockResolvedValueOnce(facts('a', run('COMPLETED'), [osEvidence, noEvidence]));
-    render(<HostDetail />);
-    await screen.findByText('hostFacts.legacyHint');
-    expect(host.getHostFacts).not.toHaveBeenCalled();
-    await openFacts();
-    expect(screen.getByRole('button', { name: /hostDetail\.startDetect/ })).toBeTruthy();
-    vi.useFakeTimers();
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'hostFacts.detect' })); });
-    expect(screen.getByText('hostFacts.run.PENDING')).toBeTruthy();
-    await advancePoll();
-    expect(screen.getByText('hostFacts.status.runUnavailable')).toBeTruthy();
-    expect(screen.queryByText('hostFacts.state.COMPLETE')).toBeNull();
-    await advancePoll();
-    expect(screen.getByText('hostFacts.run.UNKNOWN')).toBeTruthy();
-    expect(screen.getByText('hostFacts.state.UNOBSERVED')).toBeTruthy();
-    await advancePoll();
-    expect(screen.getByText('hostFacts.run.COMPLETED')).toBeTruthy();
-    expect(screen.getByText('hostFacts.state.UNOBSERVED')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /hostFacts.section.OS/ }));
-    expect(screen.getByText('ubuntu')).toBeTruthy();
-    await advancePoll();
-    expect(vi.mocked(host.getHostFacts).mock.calls.map(([id, , runId]) => [id, runId])).toEqual([
-      ['a', undefined], ['a', 27], ['a', 27], ['a', 27],
-    ]);
+async function renderInventoryDetail() {
+  let rendered!: ReturnType<typeof render>;
+  await act(async () => { rendered = render(<HostDetail />); });
+  return rendered;
+}
+
+describe('host inventory on the detail page', () => {
+  it('reads on navigation and opens AI investigation in a regular new chat', async () => {
+    route.id = 'a&next=other';
+    await renderInventoryDetail();
+    expect(screen.getByText('inventoryDetailExperience.noSnapshot')).toBeTruthy();
+    expect(collect().disabled).toBe(false);
+    expect(screen.queryByRole('button', { name: /hostFacts\.detect|hostDetail\.startDetect/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'inventoryDetailExperience.investigate' }));
+    expect(route.navigate).toHaveBeenCalledExactlyOnceWith('/ai/chat?targetHost=a%26next%3Dother&inventory=investigate');
+    expect(host.getHostInventorySnapshot).toHaveBeenCalledExactlyOnceWith(route.id, expect.any(AbortSignal), undefined);
+    expect(host.collectHostInventory).not.toHaveBeenCalled();
     expect(host.triggerDetection).not.toHaveBeenCalled();
   });
 
-  it('stops polling when the receipt window closes without verified facts', async () => {
-    const expired = { ...run('UNKNOWN'), reason: 'DEADLINE_EXPIRED' };
-    vi.mocked(host.detectHostFacts).mockResolvedValue({ code: 200, message: '', data: run('PENDING') });
-    vi.mocked(host.getHostFacts).mockResolvedValueOnce(facts('a')).mockResolvedValueOnce(facts('a', expired));
-    render(<HostDetail />);
-    await openFacts();
-    vi.useFakeTimers();
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'hostFacts.detect' })); });
-    await advancePoll();
-    expect(screen.getByText('hostFacts.runExpired')).toBeTruthy();
-    expect((screen.getByRole('button', { name: 'hostFacts.detect' }) as HTMLButtonElement).disabled).toBe(false);
-    await advancePoll();
-    expect(host.getHostFacts).toHaveBeenCalledTimes(2);
-    expect(host.detectHostFacts).toHaveBeenCalledTimes(1);
+  it('does not display another generation’s inventory or infer the distribution from the kernel', async () => {
+    vi.mocked(host.getHostDetail).mockResolvedValueOnce({
+      code: 200, data: { id: 'a', hostname: 'a', status: 1, os: 'linux', kernel: '6.8.0-ubuntu', generation: 2 },
+    } as never);
+    vi.mocked(host.getHostInventorySnapshot).mockResolvedValue(inventory('a', { snapshot: collected }));
+    await renderInventoryDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'inventoryDetailExperience.distroUnobserved' }));
+    expect(await screen.findByText('inventoryDetailExperience.status.readFailed')).toBeTruthy();
+    expect(screen.queryByText('Ubuntu')).toBeNull();
+    expect(screen.queryByText('Debian 13')).toBeNull();
+    expect(host.collectHostInventory).not.toHaveBeenCalled();
   });
 
-  it('aborts a poll on route change and ignores a late result from the old host', async () => {
-    let finish!: (value: ReturnType<typeof facts>) => void;
-    vi.mocked(host.detectHostFacts).mockResolvedValue({ code: 200, message: '', data: run('PENDING') });
-    vi.mocked(host.getHostFacts).mockResolvedValueOnce(facts('a'))
-      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    const screenView = render(<HostDetail />);
-    await openFacts();
+  it('tracks the submitted receipt and keeps the collected OS and receipt visible without a sources panel', async () => {
+    vi.mocked(host.getHostDetail).mockResolvedValueOnce({
+      code: 200, data: { id: 'a', hostname: 'a', status: 1, os: 'linux', generation: 1 },
+    } as never);
+    vi.mocked(host.collectHostInventory).mockResolvedValue({ code: 200, message: '', data: 'inventory-task' });
+    vi.mocked(host.getHostInventorySnapshot).mockResolvedValueOnce(inventory('a'))
+      .mockResolvedValueOnce(inventory('a', { run: { taskId: 'different-task', status: 'COMPLETED' } }))
+      .mockResolvedValueOnce(inventory('a', { run: { taskId: 'inventory-task', status: 'UNKNOWN' } }))
+      .mockResolvedValueOnce(inventory('a', { run: { taskId: 'inventory-task', status: 'COMPLETED' }, snapshot: collected }));
+    await renderInventoryDetail();
+    expect(screen.getByRole('button', { name: 'inventoryDetailExperience.distroUnobserved' })).toBeTruthy();
     vi.useFakeTimers();
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'hostFacts.detect' })); });
+    await act(async () => { fireEvent.click(collect()); });
+    expect(screen.getByText('inventoryDetailExperience.run.PENDING')).toBeTruthy();
+    expect(collect().disabled).toBe(true);
     await advancePoll();
-    const signal = vi.mocked(host.getHostFacts).mock.calls[1][1];
-    route.id = 'b';
-    await act(async () => { screenView.rerender(<HostDetail />); });
-    expect(signal.aborted).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'hostFacts.title' }));
-    await act(async () => { finish(facts('a', run('COMPLETED'), [osEvidence])); });
-    expect(host.getHostFacts).toHaveBeenLastCalledWith('b', expect.any(AbortSignal), undefined);
-    expect(screen.getByText('hostFacts.state.UNOBSERVED')).toBeTruthy();
-    expect(screen.queryByText('hostFacts.run.COMPLETED')).toBeNull();
+    expect(screen.getByText('inventoryDetailExperience.status.runUnavailable')).toBeTruthy();
+    await advancePoll();
+    expect(screen.getByText('inventoryDetailExperience.run.UNKNOWN')).toBeTruthy();
+    await advancePoll();
+    expect(screen.getByText('inventoryDetailExperience.run.COMPLETED')).toBeTruthy();
+    expect(screen.getByText('Debian 13')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'inventoryDetailExperience.distroUnobserved' })).toBeNull();
+    const receipt = screen.getByRole('link', { name: 'inventoryDetailExperience.collectionReceipt' });
+    expect(receipt.getAttribute('href')).toBe('/task?taskId=inventory-task');
+    expect(screen.queryByText('inventoryDetailExperience.collectionEvidence')).toBeNull();
+    await advancePoll();
+    expect(vi.mocked(host.getHostInventorySnapshot).mock.calls.map(([id, , taskId]) => [id, taskId])).toEqual([
+      ['a', undefined], ['a', 'inventory-task'], ['a', 'inventory-task'], ['a', 'inventory-task'],
+    ]);
+    expect(host.collectHostInventory).toHaveBeenCalledExactlyOnceWith('a', expect.any(AbortSignal));
+    expect(host.triggerDetection).not.toHaveBeenCalled();
   });
 
-  it('stops checking without replaying the task and ignores a canceled poll response', async () => {
-    let finish!: (value: ReturnType<typeof facts>) => void;
-    vi.mocked(host.detectHostFacts).mockResolvedValue({ code: 200, message: '', data: run('UNKNOWN') });
-    vi.mocked(host.getHostFacts).mockResolvedValueOnce(facts('a'))
+  it('marks the last successful snapshot historical when the newest collection failed', async () => {
+    vi.mocked(host.getHostInventorySnapshot).mockResolvedValue(inventory('a', {
+      snapshot: collected, run: { taskId: 'failed-task', status: 'FAILED' },
+    }));
+    await renderInventoryDetail();
+    expect(screen.getByText('Debian 13')).toBeTruthy();
+    expect(screen.getByText('inventoryDetailExperience.run.FAILED')).toBeTruthy();
+    expect(screen.getByText('inventoryDetailExperience.staleSnapshot')).toBeTruthy();
+    expect(screen.getByText('inventoryDetailExperience.lastObservedDistro')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'failed-task' }).getAttribute('href')).toBe('/task?taskId=failed-task');
+    expect(collect().disabled).toBe(false);
+  });
+
+  it('reconciles a lost collection response through the latest receipt before enabling another collection', async () => {
+    vi.mocked(host.collectHostInventory).mockRejectedValue(new Error('response lost'));
+    vi.mocked(host.getHostInventorySnapshot).mockResolvedValueOnce(inventory('a', {
+      run: { taskId: 'earlier-task', status: 'UNKNOWN' },
+    })).mockRejectedValueOnce(new Error('read failed')).mockResolvedValueOnce(inventory('a', {
+      run: { taskId: 'new-task', status: 'PENDING' },
+    }));
+    await renderInventoryDetail();
+    expect(screen.getByText('inventoryDetailExperience.run.UNKNOWN')).toBeTruthy();
+    fireEvent.click(collect());
+    await screen.findByText('inventoryDetailExperience.status.startUnknown');
+    expect(collect().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'hostFacts.checkStatus' }));
+    await screen.findByText('inventoryDetailExperience.status.startUnknown');
+    expect(collect().disabled).toBe(true);
+    fireEvent.click(within(document.getElementById('host-inventory')!).getByRole('button', { name: 'common.refresh' }));
+    expect(await screen.findByRole('link', { name: 'new-task' })).toBeTruthy();
+    expect(collect().disabled).toBe(true);
+    expect(host.getHostInventorySnapshot).toHaveBeenNthCalledWith(2, 'a', expect.any(AbortSignal), undefined);
+    expect(host.getHostInventorySnapshot).toHaveBeenNthCalledWith(3, 'a', expect.any(AbortSignal), undefined);
+    expect(host.collectHostInventory).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows software and Docker records from the released inventory in the same searchable table as new entries', async () => {
+    const previousSoftware = {
+      id: '7', name: 'old-daemon', version: '2', softwareType: 'service', kind: 'SERVICE',
+      processId: 42, ports: '8080', detectedAt: now, status: null,
+    } as const;
+    const container = { ...previousSoftware, id: '8', kind: 'CONTAINER', name: 'old-container',
+      version: 'busybox:1', status: 'Up 2 hours', ports: '80/tcp', processId: null } as const;
+    vi.mocked(host.getHostInventorySnapshot).mockResolvedValue(inventory('a', {
+      entries: [recordedEntry], previousEntries: [previousSoftware, container],
+    }));
+    vi.mocked(host.getHostInventoryEntries).mockResolvedValue({
+      code: 200, message: '', data: { entries: [], previousEntries: [container], snapshotTaskId: null, nextCursor: null },
+    });
+    await renderInventoryDetail();
+    const softwareRow = within(await screen.findByRole('row', { name: /old-daemon/ }));
+    expect(softwareRow.getByText('inventoryDetailExperience.previousObservation')).toBeTruthy();
+    expect(softwareRow.getByText(/PID: 42.*8080/)).toBeTruthy();
+    expect(softwareRow.getByText(/2026-12-08/)).toBeTruthy();
+    const containerRow = within(screen.getByRole('row', { name: /old-container/ }));
+    expect(containerRow.getByText('busybox:1')).toBeTruthy();
+    expect(containerRow.getByText(/Up 2 hours.*80\/tcp/)).toBeTruthy();
+    expect(screen.getByRole('row', { name: /Recorded service/ })).toBeTruthy();
+    expect(screen.queryByText('inventoryDetailExperience.compatibilityEvidence')).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText('inventoryDetailExperience.searchInventory'), { target: { value: 'busybox' } });
+    expect(await screen.findByText('old-container')).toBeTruthy();
+    expect(host.getHostInventoryEntries).toHaveBeenCalledWith('a', 1, undefined, expect.any(AbortSignal), { query: 'busybox' });
+    expect(screen.queryByText('old-daemon')).toBeNull();
+    expect(screen.queryByText('Recorded service')).toBeNull();
+    expect(host.parseDetection).not.toHaveBeenCalled();
+  });
+
+  it('stops and resumes exact status reads, aborting them when the host changes', async () => {
+    let finish!: (value: ReturnType<typeof inventory>) => void;
+    vi.mocked(host.collectHostInventory).mockResolvedValue({ code: 200, message: '', data: 'inventory-task' });
+    vi.mocked(host.getHostInventorySnapshot).mockResolvedValueOnce(inventory('a'))
+      .mockImplementationOnce(() => new Promise(() => {}))
       .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    const view = render(<HostDetail />);
-    await openFacts();
+    const rendered = await renderInventoryDetail();
+    expect(screen.getByText('inventoryDetailExperience.noRun')).toBeTruthy();
     vi.useFakeTimers();
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'hostFacts.detect' })); });
+    await act(async () => { fireEvent.click(collect()); });
     await advancePoll();
     fireEvent.click(screen.getByRole('button', { name: 'hostFacts.stopChecking' }));
-    expect(vi.mocked(host.getHostFacts).mock.calls[1][1].aborted).toBe(true);
-    await act(async () => { finish(facts('a', run('COMPLETED'), [osEvidence])); });
-    expect(screen.getByText('hostFacts.status.paused')).toBeTruthy();
+    expect(vi.mocked(host.getHostInventorySnapshot).mock.calls[1][1].aborted).toBe(true);
+    expect(screen.getByText('inventoryDetailExperience.status.paused')).toBeTruthy();
     await advancePoll();
-    expect(host.getHostFacts).toHaveBeenCalledTimes(2);
+    expect(host.getHostInventorySnapshot).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole('button', { name: 'hostFacts.checkStatus' }));
-    await advancePoll();
-    expect(host.getHostFacts).toHaveBeenLastCalledWith('a', expect.any(AbortSignal), 27);
-    view.unmount();
-    expect(vi.mocked(host.getHostFacts).mock.calls[2][1].aborted).toBe(true);
-    expect(host.detectHostFacts).toHaveBeenCalledTimes(1);
+    expect(host.getHostInventorySnapshot).toHaveBeenLastCalledWith('a', expect.any(AbortSignal), 'inventory-task');
+    const signal = vi.mocked(host.getHostInventorySnapshot).mock.calls[2][1];
+    route.id = 'b';
+    await act(async () => { rendered.rerender(<HostDetail />); });
+    expect(signal.aborted).toBe(true);
+    await act(async () => { finish(inventory('a', { snapshot: collected, run: { taskId: 'inventory-task', status: 'COMPLETED' } })); });
+    expect(host.getHostInventorySnapshot).toHaveBeenLastCalledWith('b', expect.any(AbortSignal), undefined);
+    expect(screen.queryByText('Debian 13')).toBeNull();
+    expect(host.collectHostInventory).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the old detect-and-parse action on the legacy software list', async () => {
-    vi.mocked(host.triggerDetection).mockResolvedValue({ code: 200, message: '', data: 'legacy-task' });
-    vi.mocked(host.parseDetection).mockResolvedValue({ code: 200, message: '', data: [] });
-    render(<HostDetail />);
-    const legacyDetect = await screen.findByRole('button', { name: /hostDetail\.startDetect/ });
-    vi.useFakeTimers();
-    await act(async () => { fireEvent.click(legacyDetect); });
-    await advancePoll();
-    expect(host.triggerDetection).toHaveBeenCalledWith('a');
-    expect(host.parseDetection).toHaveBeenCalledWith('a', 'legacy-task');
-    expect(host.getHostSoftware).toHaveBeenCalledTimes(2);
-    expect(host.getHostFacts).not.toHaveBeenCalled();
-    expect(host.detectHostFacts).not.toHaveBeenCalled();
+  it('shows AI provenance, timestamps, and evidence alongside current entries', async () => {
+    vi.mocked(host.getHostInventorySnapshot).mockResolvedValue(inventory('a', {
+      entries: [recordedEntry, editedEntry],
+    }));
+    await renderInventoryDetail();
+    const recorded = await screen.findByRole('row', { name: /Recorded service/ });
+    const edited = screen.getByRole('row', { name: /Edited service/ });
+    expect(within(recorded).getByText('inventoryDetailExperience.source.AI_RECORDED')).toBeTruthy();
+    expect(within(recorded).getByRole('link', { name: 'task-evidence' }).getAttribute('href')).toBe('/task?taskId=task-evidence');
+    expect(within(recorded).getByText('inventoryDetailExperience.entrySession')).toBeTruthy();
+    expect(within(edited).getByText('inventoryDetailExperience.source.SYSTEMD')).toBeTruthy();
+    expect(within(edited).getByText('inventoryDetailExperience.source.AI_EDITED')).toBeTruthy();
+    expect(within(edited).getByText(/2026-12-08/)).toBeTruthy();
+  });
+
+  it('loads additional current records without merging different snapshot revisions', async () => {
+    vi.mocked(host.getHostInventorySnapshot).mockResolvedValue(inventory('a', {
+      entries: [recordedEntry], snapshot: collected, nextEntryCursor: recordedEntry.id,
+    }));
+    vi.mocked(host.getHostInventoryEntries).mockResolvedValueOnce({
+      code: 200, message: '', data: { entries: [editedEntry], snapshotTaskId: collected.taskId, nextCursor: editedEntry.id },
+    }).mockResolvedValueOnce({
+      code: 200, message: '', data: {
+        entries: [{ ...recordedEntry, id: 'three', name: 'Different snapshot' }],
+        snapshotTaskId: 'changed', nextCursor: null,
+      },
+    });
+    await renderInventoryDetail();
+    const loadMore = () => screen.getByRole('button', { name: 'inventoryDetailExperience.loadMoreEntries' });
+    await act(async () => { fireEvent.click(loadMore()); });
+    expect(screen.getByText('Edited service')).toBeTruthy();
+    await act(async () => { fireEvent.click(loadMore()); });
+    expect(screen.getByText('inventoryDetailExperience.entriesChanged')).toBeTruthy();
+    expect(screen.queryByText('Different snapshot')).toBeNull();
+    expect(host.getHostInventoryEntries).toHaveBeenNthCalledWith(1, 'a', 1, 'one', expect.any(AbortSignal), undefined);
+    expect(host.getHostInventoryEntries).toHaveBeenNthCalledWith(2, 'a', 1, 'two', expect.any(AbortSignal), undefined);
+  });
+
+  it('uses the column search to find entries outside the loaded page', async () => {
+    vi.mocked(host.getHostInventorySnapshot).mockResolvedValue(inventory('a', { entries: [recordedEntry] }));
+    vi.mocked(host.getHostInventoryEntries).mockResolvedValue({
+      code: 200, message: '', data: { entries: [editedEntry], snapshotTaskId: null, nextCursor: null },
+    });
+    await renderInventoryDetail();
+    const inventoryCard = within(document.getElementById('host-inventory')!);
+    fireEvent.click(inventoryCard.getAllByRole('button', { name: 'inventoryAudit.filterField' })[0]);
+    fireEvent.change(screen.getByRole('textbox', { name: 'inventoryDetailExperience.entryName' }), { target: { value: 'Edited' } });
+    fireEvent.click(screen.getByRole('button', { name: 'inventoryListExperience.apply' }));
+    expect(await screen.findByText('Edited service')).toBeTruthy();
+    expect(screen.queryByText('Recorded service')).toBeNull();
+    expect(host.getHostInventoryEntries).toHaveBeenCalledWith('a', 1, undefined, expect.any(AbortSignal), { name: 'Edited' });
   });
 });

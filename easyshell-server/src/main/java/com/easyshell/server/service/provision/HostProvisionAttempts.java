@@ -519,14 +519,24 @@ public class HostProvisionAttempts {
     }
 
     public void archive(Long credential) {
+        archive(credential, tx, () -> { });
+    }
+
+    public void archiveLinked(Long credential, Runnable persistReference) {
+        requireReferenceTransaction();
+        archive(credential, new TransactionTemplate(tx.getTransactionManager()), persistReference);
+    }
+
+    private void archive(Long credential, TransactionTemplate transaction, Runnable persistReference) {
         Long actor = users.requireActive(SecurityContextHolder.getContext().getAuthentication()).getId();
-        tx.executeWithoutResult(status -> {
+        transaction.executeWithoutResult(status -> {
             requireOwner();
             var user = userRepository.findByIdForUpdate(actor).filter(u -> Integer.valueOf(1).equals(u.getStatus())).orElseThrow(() -> new BusinessException(401, "ACTIVE_USER_REQUIRED"));
             var rows = jdbc.queryForList("SELECT active_attempt_id,lifecycle_session_id FROM host_credential WHERE id=? FOR UPDATE", credential);
             if (rows.isEmpty()) throw new BusinessException(404, "TARGET_NOT_FOUND");
             if (rows.get(0).get("active_attempt_id") != null || rows.get(0).get("lifecycle_session_id") != null)
                 throw new BusinessException(409, "PROVISION_ALREADY_ACTIVE");
+            persistReference.run();
             jdbc.update("UPDATE host_credential SET archived_at=CURRENT_TIMESTAMP(6) WHERE id=?", credential);
             audit.logSync(actor, user.getUsername(), "HOST_CREDENTIAL_ARCHIVED", "host_credential", credential.toString(), "ARCHIVED", null, "success");
         });
@@ -538,8 +548,21 @@ public class HostProvisionAttempts {
     }
 
     public Confirmation prepareLinkedConfirmation(Long credential,String operation){
-        if(!TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("PROVISION_REFERENCE_TRANSACTION_REQUIRED");
+        requireReferenceTransaction();
         return prepareConfirmation(credential,operation,new TransactionTemplate(tx.getTransactionManager()));
+    }
+
+    public String consumeLinkedConfirmation(Long credential, Confirmation confirmation,
+                                            java.util.function.Consumer<String> persistReference) {
+        requireReferenceTransaction();
+        return queue(credential, confirmation.operation(), confirmation.id(),
+                new TransactionTemplate(tx.getTransactionManager()), persistReference);
+    }
+
+    private static void requireReferenceTransaction() {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("PROVISION_REFERENCE_TRANSACTION_REQUIRED");
+        }
     }
 
     private Confirmation prepareConfirmation(Long credential,String operation,TransactionTemplate transaction){

@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License" /></a>
-  <a href="https://github.com/easyshell-ai/easyshell/releases/tag/v2.0.5"><img src="https://img.shields.io/badge/release-v2.0.5-2ea44f.svg" alt="Release v2.0.5" /></a>
+  <a href="https://github.com/easyshell-ai/easyshell/releases/latest"><img src="https://img.shields.io/github/v/release/easyshell-ai/easyshell?label=release&amp;color=2ea44f" alt="Latest EasyShell release" /></a>
   <a href="https://docs.easyshell.ai"><img src="https://img.shields.io/badge/docs-docs.easyshell.ai-green.svg" alt="Documentation" /></a>
   <a href="https://discord.gg/akQqRgNB6t"><img src="https://img.shields.io/badge/Discord-Join%20Us-7289da?logo=discord&logoColor=white" alt="Discord" /></a>
 </p>

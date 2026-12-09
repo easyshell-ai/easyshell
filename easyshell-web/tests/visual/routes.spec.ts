@@ -44,10 +44,11 @@ for (const route of ROUTES) {
     switch (route.path) {
       case '/login':
         await expect(page.getByRole('heading', { name: 'EasyShell' })).toBeVisible();
+        await expect(page.getByText('EasyShell for AI. AI for Humans.', { exact: true })).toBeVisible();
         break;
       case '/host':
-        // Card and the retained table contract may expose the same host label twice.
-        await expect(page.locator('strong').filter({ hasText: 'prod-web-01' })).toBeVisible();
+        await expect(page.getByRole('link', { name: 'prod-web-01', exact: true }))
+          .toHaveAttribute('href', '/host/demo-agent-001');
         break;
       case '/task':
         await expect(page.getByText('Nginx 访问日志清理')).toBeVisible();

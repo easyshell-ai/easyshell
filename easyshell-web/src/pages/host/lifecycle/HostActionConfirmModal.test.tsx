@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import HostActionConfirmModal from './HostActionConfirmModal';
 import DeleteHostModal from './DeleteHostModal';
-import { performHostAction } from '../../../api/agentLifecycle';
+import { performHostAction, listPendingHostCommands, cancelPendingHostCommand } from '../../../api/agentLifecycle';
 import { deleteHost, getHostUninstallInfo, uninstallAndDeleteHost } from '../../../api/host';
 import type { LifecycleHost } from './actionAvailability';
 
@@ -10,7 +10,9 @@ vi.mock('react-i18next', async () => {
   const { translateForTest } = await import('../../../i18n/testTranslate');
   return { useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => translateForTest('en-US', key, options) }) };
 });
-vi.mock('../../../api/agentLifecycle', () => ({ performHostAction: vi.fn() }));
+vi.mock('../../../api/agentLifecycle', () => ({
+  performHostAction: vi.fn(), listPendingHostCommands: vi.fn(), cancelPendingHostCommand: vi.fn(),
+}));
 vi.mock('../../../api/host', () => ({ deleteHost: vi.fn(), getHostUninstallInfo: vi.fn(), uninstallAndDeleteHost: vi.fn() }));
 
 const host: LifecycleHost = {
@@ -21,7 +23,10 @@ beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }) });
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 });
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(listPendingHostCommands).mockResolvedValue({ code: 200, message: '', data: [] });
+});
 afterEach(() => cleanup());
 
 describe('high-risk host actions', () => {
@@ -81,5 +86,49 @@ describe('high-risk host actions', () => {
     await waitFor(() => expect(deleteHost).toHaveBeenCalledWith('ag_power', false));
     expect(uninstallAndDeleteHost).not.toHaveBeenCalled();
     expect(onChanged).toHaveBeenCalled();
+  });
+
+  it.each([
+    { errorCode: 'LIFECYCLE_SESSION_ACTIVE', message: 'Agent operation in progress' },
+    { message: 'LIFECYCLE_SESSION_ACTIVE: finish or cancel the waiting lifecycle command first' },
+  ])('explains why force cannot remove a host with a pending lifecycle session', async problem => {
+    vi.mocked(getHostUninstallInfo).mockResolvedValue({ code: 200, data: { managed: false, command: null } } as never);
+    vi.mocked(deleteHost).mockResolvedValue({ code: 409, data: undefined, ...problem });
+    const onClose = vi.fn();
+    render(<DeleteHostModal open host={{ ...host, lifecyclePending: true }} onClose={onClose} />);
+
+    const help = /Manual install → Install sessions.*Force only bypasses running tasks/;
+    expect(screen.getByText(help)).toBeTruthy();
+    await screen.findByText('View manual uninstall command');
+    fireEvent.click(screen.getByRole('checkbox', { name: /force/i }));
+    fireEvent.click(screen.getByRole('button', { name: /removes? the platform record only/i }));
+
+    await waitFor(() => expect(deleteHost).toHaveBeenCalledWith('ag_power', true));
+    expect(await screen.findByText(help)).toBeTruthy();
+    expect(screen.queryByText(problem.message, { exact: true })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('lets the user cancel the matching command and then retry removal separately', async () => {
+    vi.mocked(getHostUninstallInfo).mockResolvedValue({ code: 200, message: '', data: { managed: false, command: null } });
+    const session = { id: 'pending-rebind', agentId: host.agentId, operation: 'REBIND' as const,
+      mode: 'legacy' as const, status: 'WAITING' as const, expiresAt: '2027-01-01T00:00:00Z' };
+    vi.mocked(listPendingHostCommands).mockResolvedValue({ code: 200, message: '', data: [
+      session, { ...session, id: 'other-rebind', agentId: 'ag_other' },
+    ] });
+    vi.mocked(cancelPendingHostCommand).mockResolvedValue({ code: 200, message: '', data: undefined });
+    vi.mocked(deleteHost).mockResolvedValue({ code: 200, message: '', data: undefined });
+    render(<DeleteHostModal open host={{ ...host, lifecyclePending: true }} onClose={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel session' }));
+    expect(await screen.findByText(/Only cancel if this command has not been run/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => expect(cancelPendingHostCommand).toHaveBeenCalledExactlyOnceWith(host.agentId, session.id));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel session' })).toBeNull());
+    expect(deleteHost).not.toHaveBeenCalled();
+    const remove = screen.getByRole<HTMLButtonElement>('button', { name: /removes? the platform record only/i });
+    await waitFor(() => expect(remove.disabled).toBe(false));
+    fireEvent.click(remove);
+    await waitFor(() => expect(deleteHost).toHaveBeenCalledExactlyOnceWith(host.agentId, false));
   });
 });

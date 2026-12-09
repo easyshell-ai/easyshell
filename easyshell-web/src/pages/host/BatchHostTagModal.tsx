@@ -5,12 +5,13 @@ import { addTagToAgent, getAgentTags, getTagList } from '../../api/tag';
 import { getSessionEpoch } from '../../api/request';
 import type { TagVO } from '../../types';
 
-export interface BatchTagHost { agentId: string; name: string }
+export interface BatchTagHost { agentId: string; name: string; identity?: string }
 
-export default function BatchHostTagModal({ hosts, onClose, onChanged }: {
+export default function BatchHostTagModal({ hosts, onClose, onChanged, validate }: {
   hosts: BatchTagHost[];
   onClose: () => void;
   onChanged: () => void;
+  validate?: (targets: BatchTagHost[]) => Promise<boolean>;
 }) {
   const { t } = useTranslation();
   const active = useRef(false);
@@ -20,6 +21,7 @@ export default function BatchHostTagModal({ hosts, onClose, onChanged }: {
   const [loadError, setLoadError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<BatchTagHost[]>();
+  const [scopeChanged, setScopeChanged] = useState(false);
 
   useEffect(() => {
     active.current = true;
@@ -42,6 +44,10 @@ export default function BatchHostTagModal({ hosts, onClose, onChanged }: {
     submitting.current = true;
     setBusy(true);
     try {
+      if (validate && !await validate(targets)) {
+        if (active.current) setScopeChanged(true);
+        return;
+      }
       for (const host of targets) {
         if (!active.current || epoch !== getSessionEpoch()) return;
         const response = await addTagToAgent(tag.id, host.agentId, tag.name).catch(() => null);
@@ -63,9 +69,11 @@ export default function BatchHostTagModal({ hosts, onClose, onChanged }: {
     onCancel={busy ? undefined : onClose} onOk={failed?.length === 0 ? onClose : submit}
     confirmLoading={busy} closable={!busy} mask={{ closable: !busy }} keyboard={!busy}
     cancelButtonProps={{ disabled: busy, hidden: failed?.length === 0 }}
-    okButtonProps={{ disabled: !tagId }} okText={t(failed?.length === 0 ? 'common.close' : failed ? 'common.retry' : 'common.confirm')}>
+    okButtonProps={{ disabled: !tagId || scopeChanged }} okText={t(failed?.length === 0 ? 'common.close' : failed ? 'common.retry' : 'common.confirm')}>
     <div className="host-batch-tag-content">
       {loadError && <Alert type="error" title={t('common.requestFailed')} />}
+      {scopeChanged && <Alert type="warning" title={t('inventoryAudit.scopeChanged')} />}
+      <ul className="inventory-selection-list">{(failed ?? hosts).map(host => <li key={host.agentId}>{host.name} · {host.agentId}</li>)}</ul>
       <Select<number> showSearch={{ optionFilterProp: 'label' }} aria-label={t('host.tags')} placeholder={t('host.tags')}
         loading={!tags && !loadError} disabled={busy || !!failed || loadError} value={tagId} onChange={setTagId}
         options={tags?.map(tag => ({ value: tag.id, label: tag.name }))} />

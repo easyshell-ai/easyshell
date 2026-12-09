@@ -20,6 +20,7 @@ import {
 } from 'antd';
 import { ArrowLeftOutlined, ReloadOutlined, StopOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import { visibleError } from '../../../i18n/visibleError';
 import { theme } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { cancelWorkflowRun, getWorkflowRun, getWorkflowVersion, testRunNode } from '../api';
@@ -439,7 +440,7 @@ const WorkflowRunMonitorPage: React.FC = () => {
                 </Descriptions.Item>
                 {run.errorMessage && (
                   <Descriptions.Item label={t('workflow.run.col.error')}>
-                    <Text type="danger">{run.errorMessage}</Text>
+                    <Text type="danger">{visibleError(t, run.errorMessage, t('common.operationFailed'))}</Text>
                   </Descriptions.Item>
                 )}
               </Descriptions>
@@ -491,10 +492,12 @@ const WorkflowRunMonitorPage: React.FC = () => {
                   : inspectedNodeRun.output == null ? t('workflow.run.dataUnavailable') : <pre className="wf-inline-json">{JSON.stringify(inspectedNodeRun.output, null, 2)}</pre>}
               </Descriptions.Item>
               <Descriptions.Item label={t('workflow.run.col.error')}>
-                {inspectedNodeRun.errorMessage ? <Text type="danger">{inspectedNodeRun.errorMessage}</Text> : '-'}
+                {inspectedNodeRun.errorMessage
+                  ? <Text type="danger">{visibleError(t, inspectedNodeRun.errorMessage, t('common.operationFailed'))}</Text> : '-'}
               </Descriptions.Item>
               <Descriptions.Item label={t('workflow.run.inspector.warning')}>
-                {inspectedNodeRun.warningMessage ? <Text type="warning">{inspectedNodeRun.warningMessage}</Text> : '-'}
+                {inspectedNodeRun.warningMessage
+                  ? <Text type="warning">{visibleError(t, inspectedNodeRun.warningMessage, t('workflow.run.inspector.warning'))}</Text> : '-'}
               </Descriptions.Item>
             </Descriptions>
 
@@ -521,7 +524,10 @@ const WorkflowRunMonitorPage: React.FC = () => {
                   {testResult.status === 'incomplete' && <Alert type="warning" showIcon title={t('workflow.run.previewIncomplete')} />}
                   <Descriptions size="small" column={1} bordered title={t('workflow.run.inspector.testResult')}>
                     <Descriptions.Item label={t('workflow.run.inspector.testStatus')}>
-                      <Tag color={testResult.status === 'ok' ? 'green' : testResult.status === 'blocked' ? 'red' : 'warning'}>{testResult.status}</Tag>
+                      <Tag color={testResult.status === 'ok' ? 'green' : testResult.status === 'blocked' ? 'red' : 'warning'}>
+                        {t(testResult.status === 'ok' ? 'common.success'
+                          : testResult.status === 'blocked' ? 'errors.WORKFLOW_RISK_BLOCKED' : 'workflow.run.inspector.warning')}
+                      </Tag>
                     </Descriptions.Item>
                     <Descriptions.Item label={t('workflow.run.inspector.riskLevel')}>
                       {testResult.riskLevel || '-'}
@@ -551,7 +557,7 @@ const WorkflowRunMonitorPage: React.FC = () => {
                         <Space direction="vertical" size={2}>
                           {[...new Set(testResult.warnings)].map((warning, index) => (
                             <Text key={index} type="warning">
-                              {warning}
+                              {visibleError(t, warning, t('workflow.run.inspector.warning'))}
                             </Text>
                           ))}
                         </Space>

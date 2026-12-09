@@ -1,5 +1,6 @@
 import request from './request';
 import type { ApiResponse, ClusterFieldValue } from '../types';
+import type { AssetAppearance } from '../types/inventoryAppearance';
 import type {
   ClusterRule, RuleBatch, RuleDraft, RuleHostResult, RuleImpact, RulePage, RulePreview, RulePublication,
   RuleTemplate, ShellCondition, ShellTestResult,
@@ -41,9 +42,11 @@ export function getClusterRulePreviewHosts(
   return request.get(`/v1/cluster/rules/previews/${encodeURIComponent(previewId)}/hosts`, { params: { impact, page, size }, signal });
 }
 
-export function publishClusterRule(id: number | undefined, previewId: string, signal?: AbortSignal): Promise<ApiResponse<RulePublication>> {
+export function publishClusterRule(
+  id: number | undefined, previewId: string, signal?: AbortSignal, appearance?: AssetAppearance,
+): Promise<ApiResponse<RulePublication>> {
   return id === undefined
-    ? request.post('/v1/cluster/rules', { previewId }, { signal })
+    ? request.post('/v1/cluster/rules', { previewId, ...(appearance && { appearance }) }, { signal })
     : request.put(clusterRulePath(id), { previewId }, { signal });
 }
 

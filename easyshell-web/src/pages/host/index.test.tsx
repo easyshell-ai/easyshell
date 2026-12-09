@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import Host from './index';
-import { getAgentMetrics, getAgentTags, getHostList } from '../../api/host';
+import { getAgentMetrics, getHostInventoryTags, getHostList } from '../../api/host';
 import { prepareHostRecovery } from '../../api/agentLifecycle';
 import { getProvisionList } from '../../api/provision';
 import { getServerInfo } from '../../api/system';
@@ -18,11 +18,13 @@ vi.mock('react-router-dom', () => ({
 }));
 vi.mock('react-i18next', async () => {
   const { default: en } = await import('../../i18n/locales/en-US.json');
+  const { inventoryAuditFor } = await import('../../i18n/inventoryAudit');
   const { createInstance } = await import('i18next');
   const i18n = createInstance();
   await i18n.init({ lng: 'en', resources: { en: { translation: {
     hostTagSuggestions: en.hostTagSuggestions,
     inventoryTable: en.inventoryTable,
+    inventoryAudit: inventoryAuditFor('en-US'),
   } } } });
   return { useTranslation: () => ({ t: i18n.t, i18n }) };
 });
@@ -32,7 +34,7 @@ vi.mock('../../api/tagSuggestions', async importOriginal => ({
 }));
 vi.mock('../../api/tag', () => ({ getTagList: vi.fn(), addTagToAgent: vi.fn(), getAgentTags: vi.fn() }));
 vi.mock('../../api/auth', () => ({ getMe: vi.fn() }));
-vi.mock('../../api/host', () => ({ getHostList: vi.fn(), getAgentTags: vi.fn(), getAgentMetrics: vi.fn(), deleteHost: vi.fn(), deleteCredential: vi.fn() }));
+vi.mock('../../api/host', () => ({ getHostList: vi.fn(), getHostInventoryTags: vi.fn(), getAgentMetrics: vi.fn(), deleteHost: vi.fn(), deleteCredential: vi.fn() }));
 vi.mock('../../api/agentLifecycle', async importOriginal => ({
   ...(await importOriginal<typeof import('../../api/agentLifecycle')>()), prepareHostRecovery: vi.fn(),
 }));
@@ -41,14 +43,9 @@ vi.mock('../../api/provision', () => ({ getProvisionList: vi.fn(), getProvisionA
 vi.mock('../../api/system', () => ({ getServerInfo: vi.fn() }));
 vi.mocked(getAgentMetrics).mockResolvedValue({ code: 200, data: [] } as never);
 vi.mock('../../hooks/useVersion', () => ({ useVersion: () => undefined }));
-vi.mock('@ant-design/pro-components', async () => {
-  const { Table } = await import('antd');
-  return { ProTable: Table };
-});
-
 beforeEach(() => {
   vi.mocked(getProvisionList).mockResolvedValue({ code: 200, data: [] } as never);
-  vi.mocked(getAgentTags).mockResolvedValue({ code: 200, data: [] } as never);
+  vi.mocked(getHostInventoryTags).mockReset().mockResolvedValue({ code: 200, data: {} } as never);
   vi.mocked(getServerInfo).mockResolvedValue({ code: 200, data: {
     configuredUrl: 'https://easyshell.example.com',
     effectiveUrl: 'https://easyshell.example.com',
@@ -57,8 +54,10 @@ beforeEach(() => {
     localOnly: false,
   } } as never);
 });
-afterEach(cleanup);
-Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() }) });
+afterEach(() => { cleanup(); sessionStorage.clear(); });
+Object.defineProperty(window, 'matchMedia', { writable: true, value: (media: string) => ({
+  matches: media.startsWith('(min-width'), addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(),
+}) });
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 describe('connection records', () => {
   it('keeps an interrupted uninstall on the original card', async () => {
@@ -142,8 +141,6 @@ describe('host list', () => {
       agentVersion: '1.2.1', lastHeartbeat: '2026-11-19T10:00:00', os: 'linux', arch: 'amd64',
       memTotal: 0, cpuUsage: 0, memUsage: 0, diskUsage: 0,
     }] } as never);
-    const { getAgentTags } = await import('../../api/host');
-    vi.mocked(getAgentTags).mockResolvedValue({ code: 200, data: [] } as never);
     vi.mocked(prepareHostRecovery).mockResolvedValue({ code: 200, data: {
       agentId: 'ag_offline', generation: 2, mode, operation: 'REBIND', status: 'WAITING',
       command: 'fixture recovery command', expiresAt: '2026-11-21T18:00:00Z',
@@ -161,7 +158,7 @@ describe('host list', () => {
       { id: 'a', hostname: 'Production', status: 1, os: 'Ubuntu' },
       { id: 'b', hostname: 'Staging', status: 1, os: 'Alpine' },
     ] } as never);
-    vi.mocked(getAgentTags).mockImplementation(async id => ({ code: 200, data: id === 'a' ? [{ id: 1, name: 'payments' }] : [] }) as never);
+    vi.mocked(getHostInventoryTags).mockResolvedValue({ code: 200, data: { a: [{ id: 1, name: 'payments' }] } } as never);
     const { container } = render(<Host />);
     await screen.findByText('payments');
     const trend = container.querySelector('.host-trend-title')!;
@@ -171,7 +168,63 @@ describe('host list', () => {
     expect(screen.getByText('Production')).toBeTruthy();
     expect(screen.queryByText('Staging')).toBeNull();
     expect(getHostList).toHaveBeenCalledTimes(1);
+    expect(getHostInventoryTags).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps the last tag mapping when a bulk tag refresh fails', async () => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [{ id: 'a', hostname: 'Production', status: 1 }] } as never);
+    vi.mocked(getHostInventoryTags)
+      .mockResolvedValueOnce({ code: 200, data: { a: [{ id: 1, name: 'payments' }] } } as never)
+      .mockRejectedValueOnce(new Error('unavailable'));
+    render(<Host />);
+    await screen.findByText('payments');
+    fireEvent.click(screen.getByRole('button', { name: 'host.refreshHosts' }));
+    expect(await screen.findByText(/Unable to refresh host tags/)).toBeTruthy();
+    fireEvent.change(screen.getByRole('textbox', { name: 'host.searchRecords' }), { target: { value: 'payments' } });
+    expect(screen.getByRole('link', { name: 'Production' })).toBeTruthy();
+  });
+
+  it('applies live CPU ranges from the header and keeps sorting and filters across the views and a remount', async () => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [
+      { id: 'stale', hostname: 'Stale CPU', status: 0, cpuUsage: 100 },
+      { id: 'zero', hostname: 'Zero CPU', status: 1, cpuUsage: 0 },
+      { id: 'latest', hostname: 'Live CPU', status: 1, cpuUsage: 80 },
+    ] } as never);
+    const mounted = render(<Host />);
+    await screen.findByText('Live CPU');
+    fireEvent.click(screen.getByText('cluster.tableView'));
+    const filter = screen.getByRole('button', { name: 'Filter CPU' });
+    expect(filter.tabIndex).toBe(0);
+    const header = filter.closest('th')!;
+    fireEvent.click(header);
+    fireEvent.click(header);
+    expect(header.getAttribute('aria-sort')).toBe('descending');
+    filter.focus();
+    fireEvent.click(filter);
+    let dialog = within(await screen.findByRole('dialog', { name: 'Filter CPU' }));
+    let bound = dialog.getByRole('spinbutton', { name: 'CPU · Minimum' });
+    fireEvent.change(bound, { target: { value: '50' } });
+    fireEvent.keyDown(bound, { key: 'Escape' });
+    expect(document.activeElement).toBe(filter);
+    expect(screen.getByText('Stale CPU')).toBeTruthy();
+    fireEvent.click(filter);
+    dialog = within(await screen.findByRole('dialog', { name: 'Filter CPU' }));
+    bound = dialog.getByRole('spinbutton', { name: 'CPU · Minimum' });
+    expect((bound as HTMLInputElement).value).toBe('');
+    fireEvent.change(bound, { target: { value: '50' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Apply' }));
+    expect(header.getAttribute('aria-sort')).toBe('descending');
+    expect(screen.queryByText('Stale CPU')).toBeNull();
+    expect(screen.queryByText('Zero CPU')).toBeNull();
+    fireEvent.click(screen.getByText('cluster.cardView'));
+    expect(screen.getByRole('link', { name: 'Live CPU' })).toBeTruthy();
+    mounted.unmount();
+    render(<Host />);
+    expect(await screen.findByRole('link', { name: 'Live CPU' })).toBeTruthy();
+    expect(screen.queryByText('Stale CPU')).toBeNull();
+    fireEvent.click(screen.getByText('cluster.tableView'));
+    expect(screen.getByRole('button', { name: 'Filter CPU' }).closest('th')!.getAttribute('aria-sort')).toBe('descending');
+  }, 40_000);
 });
 
 const proposalId = '3d080e54-e943-4b70-806c-193442ccca7c';
@@ -196,6 +249,14 @@ const candidate: TagSuggestionCandidate = {
 const ok = <T,>(data: T): ApiResponse<T> => ({ code: 200, message: 'ok', data });
 const proposal = (candidates: TagSuggestionCandidate[]): ApiResponse<TagSuggestionProposal> => ok({ proposalId, expiresAt, candidates });
 const suggestButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Suggest tags with AI' });
+const noSuggestion = () => expect(screen.queryByRole('button', { name: 'Suggest tags with AI' })).toBeNull();
+const reviewSuggestionScope = async () => {
+  fireEvent.click(screen.getByRole('button', { name: 'Batch actions' }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Suggest tags with AI' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.click(dialog.getByRole('radio', { name: /All selected rows/ }));
+  return dialog.getByRole<HTMLButtonElement>('button', { name: 'OK' });
+};
 const include = (hostname: string) => screen.findByRole<HTMLInputElement>('checkbox', { name: `Select host: ${hostname}` });
 const review = async () => {
   const title = await screen.findByText('Review AI tag suggestions');
@@ -257,17 +318,19 @@ describe('host tag suggestions', () => {
     render(<Host />);
     await screen.findByText('Unregistered setup');
     await screen.findByText('Bound waiting for installation');
-    expect(suggestButton().disabled).toBe(true);
+    noSuggestion();
     fireEvent.click(await include('Unregistered setup'));
     fireEvent.click(await include('Bound waiting for installation'));
-    expect(suggestButton().disabled).toBe(true);
+    noSuggestion();
     fireEvent.change(screen.getByRole('textbox', { name: 'host.searchRecords' }), { target: { value: 'Alpha' } });
-    expect(suggestButton().disabled).toBe(true);
+    noSuggestion();
     expect(generateTagSuggestions).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('cluster.tableView'));
     fireEvent.click(await include('Alpha'));
     fireEvent.change(screen.getByRole('textbox', { name: 'host.searchRecords' }), { target: { value: 'Bravo' } });
     expect((await include('Bravo')).checked).toBe(false);
+    noSuggestion();
+    fireEvent.click(await reviewSuggestionScope());
     fireEvent.click(suggestButton());
     const dialog = await review();
     await dialog.findByText('There was not enough evidence to suggest tags for the selected hosts.');
@@ -291,8 +354,10 @@ describe('host tag suggestions', () => {
     const extraHost = await include('Fleet host 21');
     expect(extraHost.disabled).toBe(false);
     fireEvent.click(extraHost);
-    expect(suggestButton().disabled).toBe(true);
+    expect((await reviewSuggestionScope()).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     fireEvent.click(extraHost);
+    fireEvent.click(await reviewSuggestionScope());
     fireEvent.click(suggestButton());
     expect(generateTagSuggestions).toHaveBeenCalledExactlyOnceWith(hosts.slice(0, 20).map(host => host.id), expect.any(AbortSignal));
   }, 60_000);

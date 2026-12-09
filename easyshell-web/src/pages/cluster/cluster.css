@@ -47,7 +47,7 @@
   flex: 1;
   overflow: hidden;
 }
-.cluster-list-link.ant-btn {
+.cluster-list-link {
   display: block;
   height: auto;
   padding: 0;
@@ -61,13 +61,7 @@
   font-size: 14px;
   color: var(--es-color-text);
 }
-.cluster-list-link.ant-btn > span {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cluster-list-link.ant-btn:hover { color: var(--es-color-primary-text) !important; background: transparent !important; }
+.cluster-list-link:hover { color: var(--es-color-primary-text); }
 .cluster-list-desc {
   color: var(--es-color-text-tertiary);
   font-size: 12px;
@@ -121,8 +115,11 @@
   color: var(--es-color-info-text);
 }
 .cluster-card-text { min-width: 0; flex: 1; }
-.cluster-card-name.ant-btn {
-  display: inline-flex;
+.cluster-card-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   max-width: 100%;
   min-width: 0;
   height: auto;
@@ -136,15 +133,14 @@
   color: var(--es-color-text);
   overflow-wrap: anywhere;
 }
-.cluster-card-name.ant-btn > span {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  white-space: normal;
-  overflow-wrap: anywhere;
+.cluster-card-name:hover { color: var(--es-color-primary-text); }
+.cluster-list-tools {
+  padding: 12px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 10px;
+  background: var(--es-color-bg-container);
+  margin-block-end: 8px;
 }
-.cluster-card-name.ant-btn:hover { color: var(--es-color-primary-text) !important; background: transparent !important; }
 .cluster-card-badges {
   display: flex;
   flex-wrap: wrap;
@@ -332,6 +328,55 @@
 .cluster-workspace-inset p { margin: 0; }
 .cluster-workspace-muted { color: var(--es-color-text-secondary); font-size: 13px; }
 
+.cluster-rule-overview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr) minmax(0, 2fr);
+}
+.cluster-rule-overview-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  padding: 14px 18px;
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.cluster-rule-overview-item + .cluster-rule-overview-item { border-inline-start: 1px solid var(--es-color-border-secondary); }
+.cluster-rule-overview-item h4 { color: var(--es-color-text-secondary); font-size: 14px; }
+.cluster-rule-overview-item .ant-tag {
+  max-width: 100%;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: normal;
+}
+.cluster-rule-overview-value {
+  color: var(--es-color-text);
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.cluster-rule-overview-muted { color: var(--es-color-text-secondary); }
+.cluster-rule-overview-result,
+.cluster-rule-overview-actions,
+.cluster-rule-overview-counts,
+.cluster-rule-overview-note { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.cluster-rule-overview-actions { margin-top: 2px; }
+.cluster-rule-overview-counts { margin: 0; padding: 0; list-style: none; }
+.cluster-rule-overview-counts > li + li { border-inline-start: 1px solid var(--es-color-border); padding-inline-start: 10px; }
+.cluster-rule-overview-counts strong { font-variant-numeric: tabular-nums; }
+.cluster-rule-overview-needs-review { color: var(--es-color-warning-text); }
+.cluster-rule-overview-note {
+  padding: 8px 18px;
+  border-top: 1px solid var(--es-color-border-secondary);
+  color: var(--es-color-text-secondary);
+  font-size: 14px;
+}
+.cluster-rule-settings .cluster-meta-content dt,
+.cluster-rule-settings .cluster-meta-content dd { font-size: 14px; }
+.cluster-rule-settings .cluster-meta-content dt { color: var(--es-color-text-secondary); }
+
 /* Sidebar Structured Key-Value Rows */
 .cluster-meta-list {
   display: grid;
@@ -382,16 +427,25 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
-  padding: 12px 20px;
-  border-bottom: 1px solid var(--es-color-border-secondary);
+  padding: 12px 20px 0;
 }
-.cluster-workspace-toolbar .ant-select { min-inline-size: 120px; }
+.cluster-workspace-toolbar > .ant-select { min-inline-size: 120px; max-inline-size: 100%; }
 .cluster-workspace-search { width: 240px; max-width: 100%; }
-.cluster-workspace-tools { margin-inline-start: auto; }
+.cluster-workspace-table-tools {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-inline-start: auto;
+  min-width: 0;
+}
 
-/* Member Roster Table (Strict Overflow Prevention) */
-.cluster-roster-table .ant-table-thead > tr > th { white-space: nowrap; }
-.cluster-roster-table .ant-table-tbody > tr > td { vertical-align: middle; padding-block: 12px; }
+.cluster-roster-table-wrap {
+  min-width: 0;
+  margin-top: 14px;
+  border-top: 1px solid var(--es-color-border-secondary);
+}
+.cluster-roster-table .ant-table-thead > tr > th { overflow-wrap: anywhere; }
+.cluster-roster-table .ant-table-tbody > tr > td { vertical-align: middle; }
 .cluster-workspace-host {
   display: grid;
   justify-items: start;
@@ -451,22 +505,39 @@
   color: var(--es-color-text-secondary);
   white-space: nowrap;
 }
-.cluster-host-os {
+.cluster-host-system {
   display: grid;
   gap: 2px;
-  font-size: 13px;
-  color: var(--es-color-text-secondary);
   min-width: 0;
 }
-.cluster-host-os-sub {
-  font-size: 12px;
-  color: var(--es-color-text-tertiary);
+.cluster-host-system > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.cluster-host-mobile-meta {
-  display: none;
+.cluster-host-system strong { color: var(--es-color-text); font-variant-numeric: tabular-nums; }
+.cluster-host-system span { color: var(--es-color-text-secondary); font-size: 13px; }
+.cluster-host-resource-values {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  margin: 0;
+}
+.cluster-host-resource-values dt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--es-color-text-secondary);
+  font-size: 12px;
+}
+.cluster-host-resource-values dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; }
+.cluster-host-compact-meta {
   font-size: 12px;
   color: var(--es-color-text-secondary);
-  overflow-wrap: anywhere;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Styled Disclosure Pill for Member Custom Fields */
@@ -727,25 +798,6 @@
   border-bottom: 1px solid var(--es-color-border-secondary);
   background: color-mix(in srgb, var(--es-color-fill-quaternary) 55%, var(--es-color-bg-container));
 }
-.cluster-classification-preview fieldset { border: 0; min-inline-size: 0; padding: 0; margin: 0; }
-.cluster-classification-preview legend { margin-bottom: 8px; font-weight: 600; font-size: 13.5px; color: var(--es-color-text); }
-.cluster-official-starters {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
-  gap: 10px;
-  padding: 0;
-  margin: 0;
-  list-style: none;
-}
-.cluster-official-starters li {
-  display: grid;
-  grid-template-rows: auto 1fr auto;
-  justify-items: start;
-  gap: 6px;
-  padding: 12px;
-  border-radius: 8px;
-  background: var(--es-color-bg-container);
-}
 .cluster-classification-results {
   list-style: none;
   padding: 0;
@@ -1003,7 +1055,6 @@
   gap: 10px;
   flex-wrap: wrap;
 }
-.cluster-rule-add-select { min-inline-size: 220px; }
 
 /* Redesigned Shell Condition Box */
 .cluster-shell-fields {
@@ -1243,7 +1294,32 @@
   .cluster-list-table .ant-table,
   .cluster-roster-table .ant-table { min-width: 0; }
   .cluster-list-mobile-mode { display: flex; flex-wrap: wrap; gap: 4px; }
-  .cluster-host-mobile-meta { display: block; }
+  .cluster-rule-overview-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
+  .cluster-rule-overview-item { padding: 10px 12px; }
+  .cluster-rule-overview-item.cluster-rule-overview-recent {
+    grid-column: 1 / -1;
+    border-top: 1px solid var(--es-color-border-secondary);
+    border-inline-start: 0;
+  }
+  .cluster-rule-overview-note { padding-inline: 12px; }
+  .cluster-roster-table .cluster-row-quick-action { display: none !important; }
+  .cluster-roster-table :is(.ant-table-selection-column, .cluster-roster-connection-cell, .cluster-roster-action-cell) {
+    padding-inline: 4px !important;
+  }
+  .cluster-roster-table .cluster-roster-connection-cell .cluster-connection {
+    font-size: 12px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .cluster-roster-table .cluster-roster-action-heading {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .cluster-roster-table .cluster-roster-action-cell .ant-btn { min-inline-size: 32px; min-block-size: 32px; }
   .cluster-list-table .ant-table-tbody > tr > td { padding-inline: 8px; }
   .cluster-filter-search { width: 100%; flex: 1 1 100%; }
   .cluster-filter-view { margin-inline-start: 0; }
@@ -1266,18 +1342,16 @@
   .cluster-row-quick-action,
   .cluster-row-detail-btn,
   .cluster-list-avatar { display: none !important; }
-  .cluster-list-table table { table-layout: auto !important; }
-  .cluster-list-table colgroup { display: none; }
-  .cluster-roster-table colgroup { display: none; }
-  .cluster-roster-table .ant-table-selection-column { width: 34px !important; padding-inline: 4px !important; }
-  .cluster-roster-table th:nth-last-child(2),
-  .cluster-roster-table td:nth-last-child(2) { width: 68px !important; padding-inline: 4px !important; }
-  .cluster-roster-table th:last-child,
-  .cluster-roster-table td:last-child { width: 38px !important; padding-inline: 4px !important; }
+  .cluster-list-table table { width: 100%; table-layout: fixed !important; }
+  .cluster-list-table .ant-table-column-title { overflow: hidden; text-overflow: ellipsis; }
+  .cluster-list-table .ant-table-selection-column { padding-inline: 4px !important; }
+  .cluster-list-mobile-mode .ant-tag { white-space: normal; overflow-wrap: anywhere; }
+  .cluster-rule-quick-edit { display: none; }
 }
 @media (max-width: 540px) {
   .cluster-workspace-panel-head { padding: 14px 16px; }
-  .cluster-workspace-toolbar { padding: 12px 16px; }
+  .cluster-workspace-toolbar { padding: 12px 16px 0; gap: 8px; }
+  .cluster-workspace-table-tools { margin-inline-start: 0; }
   .cluster-workspace-search { width: 100%; }
   .cluster-roster-table .ant-table-tbody > tr > td,
   .cluster-roster-table .ant-table-thead > tr > th { padding-inline: 8px; }

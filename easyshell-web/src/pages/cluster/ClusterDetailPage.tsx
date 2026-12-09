@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentRef } from 'react';
 import {
-  Alert, Button, Dropdown, Empty, Input, Modal, Popconfirm, Select, Space, Table, Tag, Tooltip, Typography, message,
+  Alert, Button, Dropdown, Empty, Grid, Input, Modal, Popconfirm, Select, Space, Tag, Tooltip, Typography, message,
 } from 'antd';
 import type { ColumnsType, TableRowSelection } from 'antd/es/table/interface';
 import {
@@ -26,6 +26,8 @@ import {
 } from '../../api/cluster';
 import type { Agent, ClusterDetailVO, ClusterVO } from '../../types';
 import PageShell from '../../layouts/PageShell';
+import { AssetAppearanceGlyph } from '../../components/common/AssetAppearance';
+import { InventoryAssetTable, inventoryPagination, useInventoryTablePreferences } from '../../components/common/InventoryAssetTable';
 import { MiniBars } from '../../components/common/MiniCharts';
 import ClassificationPreviewPanel from './ClassificationPreviewPanel';
 import type { PreviewCandidate } from './ClassificationPreviewPanel';
@@ -33,6 +35,7 @@ import ClusterAddHostsModal from './ClusterAddHostsModal';
 import ClusterFormModal from './ClusterFormModal';
 import ClusterFieldsUpdateModal from './ClusterFieldsUpdateModal';
 import RuleClusterDetail from './RuleClusterDetail';
+import { MemberCompactMetadata, MemberResourceUsage, MemberSystemAgent } from './RuleClusterMembers';
 import { RuleTypeBadge } from './RuleIndicators';
 import { connectionOf, HostConnection, RosterConnections, type Connection } from './ClusterConnection';
 import ClusterMemberFields from './ClusterMemberFields';
@@ -62,6 +65,9 @@ function ClusterDetail({ clusterId }: { clusterId: number }) {
   const [editOpen, setEditOpen] = useState(false);
   const [memberQuery, setMemberQuery] = useState('');
   const [memberStatus, setMemberStatus] = useState<'all' | Connection>('all');
+  const [paging, setPaging] = useState({ current: 1, pageSize: 20 });
+  const screens = Grid.useBreakpoint();
+  const compact = !screens.md;
   const detailRequest = useRef(0);
 
   const load = useCallback(async (quiet = false) => {
@@ -135,6 +141,14 @@ function ClusterDetail({ clusterId }: { clusterId: number }) {
     });
   }, [agents, memberQuery, memberStatus]);
 
+  const currentPage = Math.min(paging.current, Math.max(1, Math.ceil(filteredAgents.length / paging.pageSize)));
+  if (currentPage !== paging.current) setPaging({ ...paging, current: currentPage });
+  const setFilters = (query: string, status: 'all' | Connection) => {
+    setMemberQuery(query);
+    setMemberStatus(status);
+    setPaging(previous => ({ ...previous, current: 1 }));
+  };
+
   const workspaceHostIds = useMemo(() => {
     const targetPool = selected.length > 0
       ? online.filter(agent => selected.includes(agent.id))
@@ -182,6 +196,7 @@ function ClusterDetail({ clusterId }: { clusterId: number }) {
       title: t('cluster.agent.hostname'),
       dataIndex: 'hostname',
       key: 'hostname',
+      fixed: compact ? undefined : 'left',
       ellipsis: true,
       render: (hostname: string, agent) => <div className="cluster-workspace-host">
         <Button
@@ -192,11 +207,7 @@ function ClusterDetail({ clusterId }: { clusterId: number }) {
         >
           {hostname || agent.id}
         </Button>
-        {(agent.ip || agent.os || agent.agentVersion) && (
-          <span className="cluster-host-mobile-meta">
-            {[agent.ip, agent.os, agent.agentVersion].filter(Boolean).join(' · ')}
-          </span>
-        )}
+        {!screens.lg && <MemberCompactMetadata host={agent} showAddress={compact} />}
         <ClusterMemberFields fields={cluster?.customFields} values={cluster?.memberFieldValues?.[agent.id]} />
       </div>,
     },
@@ -211,40 +222,30 @@ function ClusterDetail({ clusterId }: { clusterId: number }) {
     {
       title: t('cluster.agent.status'),
       key: 'status',
-      width: 84,
+      width: compact ? 78 : 108,
+      className: 'cluster-roster-connection-cell',
       render: (_, agent) => <HostConnection host={agent} />,
     },
     {
-      title: t('cluster.detail.version'),
-      key: 'os',
-      width: 136,
+      title: t('inventoryDetailExperience.systemAgent'),
+      key: 'systemAgent',
+      width: 156,
       responsive: ['lg'],
-      render: (_, agent) => (
-        <div className="cluster-host-os">
-          <span>{agent.os || '—'}</span>
-          {agent.agentVersion && <span className="cluster-host-os-sub">v{agent.agentVersion}</span>}
-        </div>
-      ),
+      render: (_, agent) => <MemberSystemAgent host={agent} />,
     },
     {
       title: t('cluster.detail.resources'),
       key: 'resources',
-      width: 168,
+      width: 174,
       responsive: ['xl'],
-      render: (_, agent) => (
-        <MiniBars
-          compact
-          items={[
-            { key: 'cpu', label: 'CPU', value: connectionOf(agent) === 'online' ? agent.cpuUsage : null, color: 'var(--es-color-primary)' },
-            { key: 'mem', label: t('host.memory'), value: connectionOf(agent) === 'online' ? agent.memUsage : null, color: 'var(--es-color-primary)' },
-            { key: 'disk', label: t('host.disk'), value: connectionOf(agent) === 'online' ? agent.diskUsage : null, color: 'var(--es-color-primary)' },
-          ]}
-        />
-      ),
+      render: (_, agent) => <MemberResourceUsage host={agent} />,
     },
     {
+      title: <span className="cluster-roster-action-heading">{t('common.actions')}</span>,
       key: 'actions',
-      width: 88,
+      fixed: compact ? undefined : 'right',
+      width: compact ? 44 : 88,
+      className: 'cluster-roster-action-cell',
       align: 'right',
       render: (_, agent) => (
         <div className="cluster-row-actions">
@@ -280,8 +281,13 @@ function ClusterDetail({ clusterId }: { clusterId: number }) {
       ),
     },
   ];
+  const table = useInventoryTablePreferences<Agent>({
+    columns, preferenceKey: 'manual-cluster-members', lockedColumns: ['hostname', 'actions'], compact, size: 'middle',
+  });
 
   const rowSelection: TableRowSelection<Agent> = {
+    columnWidth: compact ? 34 : 44,
+    fixed: !compact,
     selectedRowKeys: selected,
     preserveSelectedRowKeys: true,
     onChange: keys => setSelected(keys.map(String)),
@@ -301,6 +307,7 @@ function ClusterDetail({ clusterId }: { clusterId: number }) {
     id: cluster.id,
     name: cluster.name,
     description: cluster.description,
+    appearance: cluster.appearance,
     agentCount: cluster.agents.length,
     createdBy: cluster.createdBy,
     createdAt: cluster.createdAt ?? '',
@@ -318,7 +325,8 @@ function ClusterDetail({ clusterId }: { clusterId: number }) {
           icon={<ArrowLeftOutlined aria-hidden />}
           aria-label={t('cluster.detail.back')}
           onClick={() => navigate('/cluster')}
-        />
+         />
+        {cluster && <AssetAppearanceGlyph kind="cluster" appearance={cluster.appearance} />}
         <span>{cluster?.name || t('cluster.detail.title')}</span>
       </span>}
       description={cluster && <span className="cluster-workspace-meta">
@@ -358,24 +366,30 @@ function ClusterDetail({ clusterId }: { clusterId: number }) {
                 aria-controls={previewOpen ? 'cluster-classification-preview' : undefined}
                 onClick={() => setPreviewOpen(value => !value)}>{t('classification.title')}</Button>
             </div>
-            {agents.length > 0 && <div className="cluster-workspace-toolbar">
+            <div className="cluster-workspace-toolbar">
               <Input allowClear className="cluster-workspace-search" prefix={<SearchOutlined aria-hidden />}
-                value={memberQuery} onChange={event => setMemberQuery(event.target.value)}
+                value={memberQuery} onChange={event => setFilters(event.target.value, memberStatus)}
                 placeholder={t('cluster.addHosts.search')} aria-label={t('cluster.addHosts.search')} />
-              <Select<'all' | Connection> value={memberStatus} onChange={setMemberStatus}
+              <Select<'all' | Connection> value={memberStatus} onChange={status => setFilters(memberQuery, status)}
                 aria-label={t('ruleCluster.memberFilter')} popupMatchSelectWidth={false} options={[
                   { value: 'all', label: t('host.filterAll') },
                   { value: 'online', label: t('cluster.agent.online') },
                   { value: 'offline', label: t('cluster.agent.offline') },
                   { value: 'unknown', label: t('clusterWorkspace.connectionUnknown') },
                 ]} />
-              {workspaceHostIds.length > 0 && <Dropdown trigger={['click']} menu={{ items: [
-                { key: 'terminal', label: t('cluster.detail.openTerminals'), icon: <CodeOutlined aria-hidden /> },
-                { key: 'files', label: t('cluster.detail.openFiles'), icon: <FolderOpenOutlined aria-hidden /> },
-              ], onClick: ({ key }) => navigate(`/${key}?hosts=${workspaceHostIds.map(encodeURIComponent).join(',')}`) }}>
-                <Button className="cluster-workspace-tools" aria-haspopup="menu">{t('clusterWorkspace.hostTools')}</Button>
-              </Dropdown>}
-            </div>}
+              {(memberQuery.trim() || memberStatus !== 'all') && <Button onClick={() => setFilters('', 'all')}>
+                {t('inventoryDetailExperience.clearFilters')}
+              </Button>}
+              <div className="cluster-workspace-table-tools">
+                {workspaceHostIds.length > 0 && <Dropdown trigger={['click']} menu={{ items: [
+                  { key: 'terminal', label: t('cluster.detail.openTerminals'), icon: <CodeOutlined aria-hidden /> },
+                  { key: 'files', label: t('cluster.detail.openFiles'), icon: <FolderOpenOutlined aria-hidden /> },
+                ], onClick: ({ key }) => navigate(`/${key}?hosts=${workspaceHostIds.map(encodeURIComponent).join(',')}`) }}>
+                  <Button aria-haspopup="menu">{t('clusterWorkspace.hostTools')}</Button>
+                </Dropdown>}
+                {table.settingsTrigger}
+              </div>
+            </div>
 
             {previewOpen && <ClassificationPreviewPanel clusterId={clusterId} members={cluster.agents} initialTemplateId={initialTemplateId}
               onReview={(candidates, trigger) => setAddHosts({ candidates, trigger })} />}
@@ -416,25 +430,25 @@ function ClusterDetail({ clusterId }: { clusterId: number }) {
               </div>
             )}
 
-            {agents.length ? (
-              <Table<Agent>
+            <div className="cluster-roster-table-wrap">
+              <InventoryAssetTable<Agent>
+                {...table.tableProps}
                 className="cluster-roster-table"
                 tableLayout="fixed"
                 rowKey="id"
-                columns={columns}
                 dataSource={filteredAgents}
                 rowSelection={rowSelection}
-                pagination={{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
-                size="middle"
-                locale={{ emptyText: t('host.noMatchingRecords') }}
+                pagination={inventoryPagination({ current: currentPage, pageSize: paging.pageSize, total: filteredAgents.length, compact,
+                  onChange: (current, pageSize) => setPaging({ current, pageSize }) })}
+                locale={{ emptyText: agents.length ? t('host.noMatchingRecords') : (
+                  <Empty description={t('cluster.noAgentsAssign')}>
+                    <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddHosts({})}>
+                      {t('cluster.detail.addHosts')}
+                    </Button>
+                  </Empty>
+                ) }}
               />
-            ) : (
-              <Empty description={t('cluster.noAgentsAssign')} style={{ padding: '32px 16px' }}>
-                <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddHosts({})}>
-                  {t('cluster.detail.addHosts')}
-                </Button>
-              </Empty>
-            )}
+            </div>
           </section>
 
           <aside className="cluster-workspace-aside-stack">

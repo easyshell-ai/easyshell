@@ -37,11 +37,12 @@ export function useExperiencePages<T extends { id: number }>(
     return () => { generation.current += 1; };
   }, [load]);
 
-  const requestPage = (page: number) => {
+  const requestPage = useCallback((page: number) => {
     setLoading(true);
     setError('');
     return load(page);
-  };
-  return { data, loading, error, hasMore: nextPage !== null, reload: () => requestPage(0),
+  }, [load]);
+  const reload = useCallback(() => requestPage(0), [requestPage]);
+  return { data, loading, error, hasMore: nextPage !== null, reload,
     loadMore: () => nextPage === null ? undefined : requestPage(nextPage) };
 }

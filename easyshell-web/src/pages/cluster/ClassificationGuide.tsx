@@ -37,6 +37,7 @@ export default function ClassificationGuide({ context, editorPath = ruleEditorPa
             </>}
           </ol>
           <Typography.Paragraph type="secondary">{t('classificationGuide.shellNote')}</Typography.Paragraph>
+          <Typography.Paragraph type="secondary">{t('classificationGuide.tagSources')}</Typography.Paragraph>
           {context === 'editor' ? (
             <Button onClick={close}>{t('classificationGuide.returnToEditor')}</Button>
           ) : (

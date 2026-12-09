@@ -15,7 +15,7 @@ test('AI workspace is the default entry and keeps manual resources accessible', 
   await expect(page.getByText('基础设施', { exact: true })).toBeVisible();
   await page.getByRole('menuitem').filter({ hasText: '主机管理' }).click();
   await expect(page).toHaveURL(/\/host$/);
-  await expect(page.locator('strong').filter({ hasText: 'prod-web-01' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'prod-web-01', exact: true })).toHaveAttribute('href', '/host/demo-agent-001');
   expect(errors).toEqual([]);
 });
 

@@ -29,6 +29,7 @@ public final class PlanToolPolicy {
         SCHEDULES("listScheduledTasks", "getInspectReports"),
         SCOPED_READ("listHosts", "listHostsByStatus", "getHostTags", "getDashboardStats", "listClusters", "getClusterDetail"),
         SCOPED_OPERATIONS("getTaskStatus", "getTaskOutput"),
+        SCOPED_INVENTORY("listSoftwareInventory"),
         SECURITY_READ("listSecurityFindings", "getSecurityFinding"),
         // Only registered by the owner-bound scheduled PLAN summary callback factory.
         SECURITY_PLAN_SUMMARY("getInvestigationSummary", "summarizeSecurityInvestigation"),
@@ -44,6 +45,7 @@ public final class PlanToolPolicy {
         DATA("convertFormat", "prettyPrintJson", "extractJsonPath"),
         ENCODING("base64", "urlEncode", "hash"),
         WEB_FETCH("fetchUrl"), WEB_SEARCH("webSearch"), KNOWLEDGE("searchKnowledge"),
+        PRIVATE_EXPERIENCE("pinExperience"),
         PROJECT_KNOWLEDGE("listProjectKnowledge", "saveProjectNote", "saveProjectPlan", "saveProjectTodo", "updateProjectTodo"),
         SESSION_TODO("readSessionTodos", "writeSessionTodos");
 
@@ -67,7 +69,7 @@ public final class PlanToolPolicy {
         for (Origin origin : new Origin[] {
                 Origin.HOSTS, Origin.HOST_TAGS, Origin.MONITORING, Origin.AUDIT,
                  Origin.TASKS, Origin.SCRIPTS, Origin.CLUSTERS, Origin.RULE_CLUSTERS, Origin.SCHEDULES,
-                Origin.SCOPED_READ, Origin.SCOPED_OPERATIONS, Origin.SECURITY_READ,
+                 Origin.SCOPED_READ, Origin.SCOPED_OPERATIONS, Origin.SCOPED_INVENTORY, Origin.SECURITY_READ,
                 Origin.TIME, Origin.CALCULATOR, Origin.TEXT, Origin.DATA, Origin.ENCODING,
                 Origin.WEB_FETCH, Origin.WEB_SEARCH, Origin.KNOWLEDGE, Origin.PROJECT_KNOWLEDGE, Origin.SESSION_TODO }) {
             names.addAll(origin.allowed);

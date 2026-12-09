@@ -39,6 +39,10 @@ public class ToolSetSelector {
     private static final Set<String> RULE_CLUSTER_TOOLS = Set.of(
             "listRuleClusters", "getRuleCluster",
             "requestCreateRuleCluster", "requestUpdateRuleCluster", "requestDeleteRuleCluster");
+    private static final Set<String> INVENTORY_TOOLS = Set.of(
+            "listSoftwareInventory", "saveSoftwareInventoryEntry", "deleteSoftwareInventoryEntry", "requestAddSelectedHostTag");
+    // Follow-up status questions can be classified differently from the original onboarding request.
+    private static final Set<String> HOST_PROVISION_READ_TOOLS = Set.of("getHostProvisionStatus");
 
     // Universal tools available to all task types (always included)
     private static final Set<String> UNIVERSAL_TOOLS = Set.of(
@@ -77,16 +81,16 @@ public class ToolSetSelector {
             )),
             Map.entry(TaskType.GENERAL, Set.of(
                     "listHosts", "listHostsByStatus", "getHostTags",
-                    "listRecentTasks", "listScripts", "listClusters", "getClusterDetail",
+                    "listRecentTasks", "listScripts", "getScriptDetail", "listClusters", "getClusterDetail",
                     "requestAddClusterMembers", "requestRemoveClusterMember",
                     "requestCreateCluster", "requestUpdateCluster", "requestDeleteCluster",
-                    "addHost", "requestRemoveHost",
+                    "addHost", "takeoverHost", "requestRemoveHost",
                     "requestAddHostTag", "requestRemoveHostTag", "requestCreateScript",
-                    "getDashboardStats",
+                    "getDashboardStats", "getHostMetrics", "queryAuditLogs", "listScheduledTasks", "getInspectReports",
                     "executeScript", "createTask", "getTaskDetail",
                     "getTaskStatus", "getTaskOutput",
                     "listSecurityFindings", "getSecurityFinding", "createOrUpdateSecurityFinding",
-                    "createScript", "detectSoftware",
+                    "saveSecurityFindingScript", "detectSoftware",
                     "fetchUrl", "webSearch", "searchKnowledge", "listChannels", "sendNotification"
             ))
     );
@@ -112,7 +116,9 @@ public class ToolSetSelector {
                     return whitelist.contains(name) || UNIVERSAL_TOOLS.contains(name)
                             || WORKFLOW_DRAFT_TOOLS.contains(name) || COORDINATION_TOOLS.contains(name)
                             || PROJECT_KNOWLEDGE_TOOLS.contains(name) || SESSION_TODO_TOOLS.contains(name)
-                             || INVESTIGATION_TOOLS.contains(name) || RULE_CLUSTER_TOOLS.contains(name);
+                            || INVESTIGATION_TOOLS.contains(name) || RULE_CLUSTER_TOOLS.contains(name)
+                            || INVENTORY_TOOLS.contains(name) || HOST_PROVISION_READ_TOOLS.contains(name)
+                            || name.equals("pinExperience");
                 })
                 .toArray(ToolCallback[]::new);
 

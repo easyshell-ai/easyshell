@@ -46,6 +46,7 @@ public class HostFactsService {
     public static final Duration BATCH_COLLECTION_GRACE = Duration.ofSeconds(15);
     private static final Logger log = LoggerFactory.getLogger(HostFactsService.class);
     private static final List<String> CODES = List.of("OS", "PACKAGES", "SERVICES", "CONTAINERS");
+    private static final List<String> CAPACITY_CODES = List.of("OS", "PACKAGES", "SERVICES", "CONTAINERS", HostFactsProbe.CAPACITY);
     private static final TypeReference<Map<String, String>> FACTS_TYPE = new TypeReference<>() {};
     private static final String SOURCE = "host_facts";
     private static final String INTERPRETER = "shell";
@@ -86,7 +87,8 @@ public class HostFactsService {
         this.users = users;
         this.json = json;
         this.freshness = Map.of("OS", freshness(osFreshness), "PACKAGES", freshness(packageFreshness),
-                "SERVICES", freshness(serviceFreshness), "CONTAINERS", freshness(containerFreshness));
+                 "SERVICES", freshness(serviceFreshness), "CONTAINERS", freshness(containerFreshness),
+                 HostFactsProbe.CAPACITY, freshness(osFreshness));
         this.collection = new TransactionTemplate(transactions);
         collection.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         collection.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -137,6 +139,12 @@ public class HostFactsService {
     @Transactional(propagation = Propagation.MANDATORY, isolation = Isolation.READ_COMMITTED)
     public BatchProbeRef bindBatchProbe(String agentId, long generation, long actor, Instant queuedAt,
                                         Instant batchDeadline, BooleanSupplier mayDispatch) {
+        return bindBatchProbe(agentId, generation, actor, queuedAt, batchDeadline, mayDispatch, false);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY, isolation = Isolation.READ_COMMITTED)
+    public BatchProbeRef bindBatchProbe(String agentId, long generation, long actor, Instant queuedAt,
+                                        Instant batchDeadline, BooleanSupplier mayDispatch, boolean needsCapacity) {
         if (!facts.lockCurrentGeneration(agentId, generation) || !agents.existsById(agentId)) {
             throw hostNotFound();
         }
@@ -151,6 +159,7 @@ public class HostFactsService {
         var proof = latest == null ? null : facts.proof(latest.id(), false);
         boolean protectedUse = protectedByBatch(latest, proof, started);
         if (latest != null && agentId.equals(latest.agentId())
+                && (!needsCapacity || HostFactsProbe.VERSION_V3.equals(latest.version()))
                 && canShare(latest, proof, new ObservationWindow(queuedAt, batchDeadline), started, protectedUse)
                 && (latest.actorId() == actor || facts.lockActiveActorNowait(latest.actorId()))) {
             return reference(latest);
@@ -163,7 +172,7 @@ public class HostFactsService {
         if (!mayDispatch.getAsBoolean()) return null;
         LocalDateTime defaultDeadline = started.plusSeconds(RESULT_WINDOW_SECONDS);
         return reference(createRun(agentId, generation, actor, started,
-                 deadline.isBefore(defaultDeadline) ? deadline : defaultDeadline));
+                  deadline.isBefore(defaultDeadline) ? deadline : defaultDeadline));
     }
 
     private boolean protectedByBatch(HostFactsRepository.Run latest, HostFactsRepository.Proof proof, LocalDateTime now) {
@@ -182,7 +191,7 @@ public class HostFactsService {
 
     private boolean canShare(HostFactsRepository.Run run, HostFactsRepository.Proof proof, ObservationWindow window,
                              LocalDateTime now, boolean protectedUse) {
-        if (!HostFactsProbe.VERSION_V2.equals(run.version()) || !validBinding(run, proof)) return false;
+        if (!HostFactsProbe.hasCurrentServiceSchema(run.version()) || !validBinding(run, proof)) return false;
         if (!run.awaitingResult() && !(protectedUse && "COMPLETED".equals(run.status()))) return false;
         if (run.awaitingResult() && run.deadlineAt().isAfter(now) && proof.inFlight()) return true;
         if (!proof.successful() || !window.covers(run, proof)) return false;
@@ -200,15 +209,15 @@ public class HostFactsService {
     }
 
     private HostFactsRepository.Run createRun(String agentId, long expected, long actor,
-                                               LocalDateTime started, LocalDateTime deadline) {
+                                                LocalDateTime started, LocalDateTime deadline) {
         var request = new TaskCreateRequest();
         request.setName("Host classification facts");
         request.setAgentIds(List.of(agentId));
-        request.setScriptContent(HostFactsProbe.SCRIPT_V2);
+        request.setScriptContent(HostFactsProbe.SCRIPT_V3);
         request.setScriptType(INTERPRETER);
         request.setTimeoutSeconds(TIMEOUT_SECONDS);
         var task = tasks.createAndDispatch(request, actor, DispatchAuthority.BUILTIN_READONLY_SCRIPT,
-                HostFactsProbe.EVIDENCE_REF_V2);
+                HostFactsProbe.EVIDENCE_REF_V3);
 
         var snapshot = targets.findComplete(task.getId()).orElseThrow(HostFactsService::invalidBinding);
         var taskJobs = jobs.findByTaskId(task.getId());
@@ -221,8 +230,8 @@ public class HostFactsService {
         jobs.flush();
         facts.markTaskSource(task.getId(), actor, SOURCE);
         var run = facts.insertRun(agentId, expected, actor, task.getId(), job.getId(),
-                HostFactsProbe.VERSION_V2, started, deadline);
-        CODES.forEach(code -> facts.startSection(run, code));
+                HostFactsProbe.VERSION_V3, started, deadline);
+        CAPACITY_CODES.forEach(code -> facts.startSection(run, code));
         return run;
     }
 
@@ -234,7 +243,8 @@ public class HostFactsService {
         if (view == null) throw hostNotFound();
         var run = facts.findActorRun(agentId, generation, actor, runId);
         if (runId != null && run == null) throw new BusinessException(404, "FACTS_RUN_NOT_FOUND");
-        return new HostFactsView(agentId, generation, run == null ? null : run.view(), view.sections());
+        return new HostFactsView(agentId, generation, run == null ? null : run.view(), view.sections().stream()
+                .filter(section -> CODES.contains(section.code())).toList());
     }
 
     /** Only accepts generations resolved and authorized by the server-side caller. */
@@ -284,7 +294,7 @@ public class HostFactsService {
                                          Instant queuedAt, Instant batchDeadline) {
         if (!facts.lockCurrentGenerationNowait(agentId, generation) || !agents.existsById(agentId)) return null;
         var run = facts.lockBatchRun(agentId, generation, runId);
-        if (run == null || !agentId.equals(run.agentId()) || !HostFactsProbe.VERSION_V2.equals(run.version())) return null;
+        if (run == null || !agentId.equals(run.agentId()) || !HostFactsProbe.hasCurrentServiceSchema(run.version())) return null;
         var reference = reference(run);
         Instant cutoff = reference.deadlineAt().isBefore(batchDeadline) ? reference.deadlineAt() : batchDeadline;
         Instant now = Instant.now();
@@ -317,7 +327,7 @@ public class HostFactsService {
                                                Instant queuedAt, Instant batchDeadline) {
         var probe = readBatchProbe(agentId, generation, runId, queuedAt, batchDeadline);
         if (probe == null) return null;
-        return new HostFactsView(agentId, generation, null, CODES.stream().map(code -> {
+        return new HostFactsView(agentId, generation, null, CAPACITY_CODES.stream().map(code -> {
             var evidence = probe.sections().get(code);
             return evidence == null
                     ? new HostFactsView.Section(code, "UNOBSERVED", null, probe.reference().startedAt(),
@@ -354,7 +364,7 @@ public class HostFactsService {
     public BatchCollection collectBatchProbe(String agentId, long generation, long runId,
                                              Instant queuedAt, Instant batchDeadline) {
         var run = facts.findBatchRun(agentId, generation, runId);
-        if (run == null || !agentId.equals(run.agentId()) || !HostFactsProbe.VERSION_V2.equals(run.version())) {
+        if (run == null || !agentId.equals(run.agentId()) || !HostFactsProbe.hasCurrentServiceSchema(run.version())) {
             return BatchCollection.NO_TIMELY_RECEIPT;
         }
         var window = new ObservationWindow(queuedAt, batchDeadline);
@@ -450,11 +460,10 @@ public class HostFactsService {
             fail(run, "INVALID_PROBE_OUTPUT", proof.receivedAt());
             return;
         }
-        for (String code : CODES) {
-            var section = prepared.sections().get(code);
+        prepared.sections().forEach((code, section) -> {
             // The write matches this run's attempt sequence, never a newer one.
             facts.setSection(run, code, section.state(), section.reason(), proof.receivedAt(), section.facts());
-        }
+        });
         facts.finishRun(run, "COMPLETED", null, proof.receivedAt());
     }
 
@@ -500,7 +509,7 @@ public class HostFactsService {
             sections.put(row.code(), new HostFactsView.Section(row.code(), state, observed,
                     instant(row.lastAttemptAt()), reason, readFacts(row.facts())));
         }
-        return new HostFactsView(agentId, rows.get(0).generation(), latest, CODES.stream()
+        return new HostFactsView(agentId, rows.get(0).generation(), latest, CAPACITY_CODES.stream()
                 .map(code -> sections.getOrDefault(code,
                         new HostFactsView.Section(code, "UNOBSERVED", null, null, "NEVER_OBSERVED", Map.of())))
                 .toList());

@@ -380,13 +380,48 @@ class BundleTest(unittest.TestCase):
 
 
 class ComposeTest(unittest.TestCase):
-    def test_history_target_is_latest_numeric_java_migration(self):
+    def test_final_migration_chain_reads_java_and_sql_in_numeric_order(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(compose, "ROOT", Path(temp)):
-            path = Path(temp) / compose.MIGRATIONS
-            path.mkdir(parents=True)
-            for name in ("V1_2_9__older.java", "V1_2_91__large.java", "V1_3_0__latest.java", "V1_3_1__ignore.sql"):
-                (path / name).touch()
-            self.assertEqual(compose.migration_version(), "1.3.0")
+            java, sql = (Path(temp) / directory for directory in compose.MIGRATIONS)
+            java.mkdir(parents=True)
+            sql.mkdir(parents=True)
+            (java / "V1_2_9__first.java").touch()
+            (java / "V1_2_91__second.java").touch()
+            (sql / "V1_3_0__latest.sql").touch()
+            (sql / "R__views.sql").touch()
+            self.assertEqual(compose.migration_versions(), ["1.2.9", "1.2.91", "1.3.0"])
+            (sql / "V1_2_91__duplicate.sql").touch()
+            with self.assertRaisesRegex(ValueError, "unique versions"):
+                compose.migration_versions()
+
+    def test_upgrade_requires_exact_new_migrations_and_unchanged_history(self):
+        baseline = ["1\t1.2.56\t123\t1"]
+        extra = ["2\t1.2.57\t456\t1", "3\t1.2.67\t123\t1", "4\t1.2.68\t789\t1"]
+        versions = ["1.2.56", "1.2.57", "1.2.67", "1.2.68"]
+        compose.check_upgrade_history(baseline, baseline + extra, versions)
+        compose.check_upgrade_history(baseline, baseline, versions[:1])
+        for suffix in (extra[1:], [extra[1], extra[0], extra[2]], [extra[0], "3\t1.2.64\t321\t1", extra[2]]):
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(ValueError, "unexpected Flyway upgrade migrations"):
+                compose.check_upgrade_history(baseline, baseline + suffix, versions)
+        with self.assertRaisesRegex(ValueError, "released Flyway history changed"):
+            compose.check_upgrade_history(baseline, ["1\t1.2.56\t789\t1"] + extra, versions)
+
+    def test_fresh_install_requires_complete_migration_history(self):
+        versions = ["1.1.2", "1.2.0", "1.2.68"]
+        rows = ["1\t1.1.2\t123\t1", "2\t1.2.0\tNULL\t1", "3\t1.2.68\t456\t1"]
+        compose.check_fresh_history(rows, versions)
+        with self.assertRaisesRegex(ValueError, "unexpected Flyway fresh migrations"):
+            compose.check_fresh_history([rows[0], rows[-1]], versions)
+
+    def test_205_upgrade_baseline_matches_verified_release_pins(self):
+        manifest = json.loads((compose.ROOT / "deploy/rainyun/releases/2.0.5.json").read_text())
+        schema, commit, pinned = compose.UPGRADE_BASES["2.0.5"]
+        self.assertEqual(schema, "1.2.56")
+        self.assertEqual(commit, manifest["source_commit"])
+        self.assertEqual(pinned, {
+            "server": manifest["images"]["server"], "web": manifest["images"]["web"],
+            "code-sandbox": manifest["images"]["sandbox"],
+        })
 
     def test_official_stack_is_isolated_and_images_cannot_be_substituted(self):
         project = "es-release-test"

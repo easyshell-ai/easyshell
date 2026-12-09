@@ -19,6 +19,13 @@ public final class HostFactsProbe {
     public static final String EVIDENCE_REF_V2 = "builtin:classification-facts-v2";
     public static final String VERSION_V2 = "2";
     public static final String SCRIPT_V2 = loadScript(VERSION_V2);
+    public static final String EVIDENCE_REF_V3 = "builtin:classification-facts-v3";
+    public static final String VERSION_V3 = "3";
+    public static final String CAPACITY = "CAPACITY";
+    public static final String SCRIPT_V3 = SCRIPT_V2
+            .replace("EASYSHELL_HOST_FACTS|2", "EASYSHELL_HOST_FACTS|3")
+            .replace("printf 'EASYSHELL_HOST_FACTS_END|2", loadResource("/facts/classification-capacity-v3.sh")
+                    + "\nprintf 'EASYSHELL_HOST_FACTS_END|3");
 
     private static final int MAX_OUTPUT_LENGTH = 2048;
     private static final Pattern DISTRIBUTION = Pattern.compile("[a-z0-9._-]{1,32}");
@@ -26,6 +33,7 @@ public final class HostFactsProbe {
     private static final Pattern DISTRIBUTION_LIKE = Pattern.compile("[a-z0-9._-]+(?: [a-z0-9._-]+)*");
     private static final Pattern BOOLEAN = Pattern.compile("true|false");
     private static final Pattern UNIT_STATE = Pattern.compile("running|inactive|failed|absent");
+    private static final Pattern POSITIVE_INTEGER = Pattern.compile("[1-9][0-9]{0,18}");
 
     private enum Section {
         // Only the distribution ID is needed for OS classification. The
@@ -53,7 +61,9 @@ public final class HostFactsProbe {
                 "mariadbPresent", BOOLEAN, "mariadbCreated", BOOLEAN, "mariadbRunning", BOOLEAN),
                 Set.of("mysqlPresent", "mysqlCreated", "mysqlRunning", "mariadbPresent", "mariadbCreated", "mariadbRunning"),
                 Map.of("DOCKER_UNAVAILABLE", "UNSUPPORTED", "DOCKER_QUERY_FAILED", "FAILED",
-                        "DOCKER_QUERY_INCOMPLETE", "PARTIAL", "TIMEOUT_TOOL_UNAVAILABLE", "FAILED"));
+                         "DOCKER_QUERY_INCOMPLETE", "PARTIAL", "TIMEOUT_TOOL_UNAVAILABLE", "FAILED")),
+        CAPACITY(Map.of("cpuCores", POSITIVE_INTEGER, "ramBytes", POSITIVE_INTEGER, "diskBytes", POSITIVE_INTEGER),
+                Set.of(), Map.of("CAPACITY_UNAVAILABLE", "UNSUPPORTED"));
 
         private final Map<String, Pattern> fields;
         private final Set<String> required;
@@ -84,6 +94,10 @@ public final class HostFactsProbe {
         return parse(VERSION, output);
     }
 
+    public static boolean hasCurrentServiceSchema(String version) {
+        return VERSION_V2.equals(version) || VERSION_V3.equals(version);
+    }
+
     /** The persisted run version selects the parser, never the version reported by the Agent. */
     public static Map<String, ProbeSection> parse(String version, String output) {
         if (scriptForVersion(version) == null) throw new IllegalArgumentException("Unsupported classification facts version");
@@ -93,8 +107,10 @@ public final class HostFactsProbe {
         // The Agent joins stdout lines without the final LF. Also accept the direct shell output.
         String frame = output.endsWith("\n") ? output.substring(0, output.length() - 1) : output;
         String[] lines = frame.split("\n", -1);
-        boolean v2 = VERSION_V2.equals(version);
-        Section[] sections = {Section.OS, Section.PACKAGES, v2 ? Section.SERVICES_V2 : Section.SERVICES, Section.CONTAINERS};
+        boolean currentServices = hasCurrentServiceSchema(version);
+        Section[] sections = VERSION_V3.equals(version)
+                ? new Section[]{Section.OS, Section.PACKAGES, Section.SERVICES_V2, Section.CONTAINERS, Section.CAPACITY}
+                : new Section[]{Section.OS, Section.PACKAGES, currentServices ? Section.SERVICES_V2 : Section.SERVICES, Section.CONTAINERS};
         if (lines.length != sections.length + 2 || !("EASYSHELL_HOST_FACTS|" + version).equals(lines[0])
                 || !("EASYSHELL_HOST_FACTS_END|" + version).equals(lines[lines.length - 1])) {
             throw invalid(version, "invalid framing or version");
@@ -109,7 +125,7 @@ public final class HostFactsProbe {
                 && !"ubuntu".equals(distribution) && !"debian".equals(distribution)) {
             throw invalid(version, "dpkg facts require a supported distribution");
         }
-        if (v2 && "COMPLETE".equals(result.get("SERVICES").state())
+        if (currentServices && "COMPLETE".equals(result.get("SERVICES").state())
                 && !"true".equals(result.get("PACKAGES").facts().get("mysqlServerInstalled"))) {
             throw invalid(version, "MySQL service facts require a recognized server package");
         }
@@ -139,7 +155,8 @@ public final class HostFactsProbe {
             }
         }
         if ("COMPLETE".equals(state)) {
-            if (!"OK".equals(reason) || !facts.keySet().containsAll(section.required)) {
+            if (!"OK".equals(reason) || !facts.keySet().containsAll(section.required)
+                    || section == Section.CAPACITY && !validCapacity(facts)) {
                 throw invalid(version, "incomplete facts in complete section");
             }
         } else if (!state.equals(section.nonCompleteReasons.get(reason)) || !validPartialFacts(section, state, facts)) {
@@ -159,8 +176,21 @@ public final class HostFactsProbe {
         return switch (section) {
             case OS -> !facts.keySet().containsAll(section.required);
             case SERVICES -> facts.size() == 1;
-            case PACKAGES, SERVICES_V2, CONTAINERS -> facts.isEmpty();
+            case PACKAGES, SERVICES_V2, CONTAINERS, CAPACITY -> facts.isEmpty();
         };
+    }
+
+    private static boolean validCapacity(Map<String, String> facts) {
+        if (facts.isEmpty()) return false;
+        try {
+            for (var fact : facts.entrySet()) {
+                long value = Long.parseLong(fact.getValue());
+                if ("cpuCores".equals(fact.getKey()) && value > 1_048_576) return false;
+            }
+            return true;
+        } catch (NumberFormatException invalid) {
+            return false;
+        }
     }
 
     private static void requireContainerPresence(String version, Map<String, String> facts, String product) {
@@ -178,11 +208,15 @@ public final class HostFactsProbe {
     static String scriptForVersion(String version) {
         if (VERSION.equals(version)) return SCRIPT;
         if (VERSION_V2.equals(version)) return SCRIPT_V2;
+        if (VERSION_V3.equals(version)) return SCRIPT_V3;
         return null;
     }
 
     private static String loadScript(String version) {
-        String resource = "/facts/classification-facts-v" + version + ".sh";
+        return loadResource("/facts/classification-facts-v" + version + ".sh");
+    }
+
+    private static String loadResource(String resource) {
         try (var input = HostFactsProbe.class.getResourceAsStream(resource)) {
             if (input == null) {
                 throw new IllegalStateException("Missing built-in classification probe: " + resource);

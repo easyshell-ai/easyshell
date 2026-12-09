@@ -13,16 +13,17 @@ export function RuleReason({ code }: { code?: string | null }) {
   const { t, i18n } = useTranslation();
   if (!code) return null;
   const keys = [`ruleCluster.error.${code}`, `ruleCluster.reason.${code}`, `classification.reason.${code}`,
-    `clusterCustomRule.result.${code}`];
+    `clusterCustomRule.result.${code}`, `ruleConditions.${code}`];
   const key = keys.find(candidate => i18n.exists(candidate));
-  return <span>{key ? t(key) : t('hostFacts.reasonCode', { reason: code })}</span>;
+  return <span>{key ? t(key) : t('common.unknown')}</span>;
 }
 
 export function RuleEvidenceSource({ source }: { source: string }) {
   const { t, i18n } = useTranslation();
   const key = `classification.source.${source}`;
   if (i18n.exists(key)) return <>{t(key)}</>;
-  const label = source === 'TAG' ? t('ruleCluster.condition.TAG') : source === 'SYSTEMD' ? 'systemd' : source === 'DOCKER' ? 'Docker' : source;
+  if (source === 'CAPACITY') return <>{t('ruleConditions.capacitySource')}</>;
+  const label = source === 'TAG' ? t('ruleCluster.condition.TAG') : source === 'SYSTEMD' ? 'systemd' : source === 'DOCKER' ? 'Docker' : t('common.unknown');
   return <>{t('ruleCluster.evidenceSource', { source: label })}</>;
 }
 

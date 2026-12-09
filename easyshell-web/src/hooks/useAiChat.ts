@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { Input, message, theme } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { visibleError } from '../i18n/visibleError';
 import { getChatSessions, getChatMessages, deleteChatSession, updateChatSession, sendChatStream, steerChat, approveExecution, rejectExecution, saveProcessData, confirmPlan, rejectPlan, approveCheckpoint, rejectCheckpoint, decidePlatformOperation } from '../api/ai';
 import * as aiApi from '../api/ai';
 import * as agentApi from '../api/agent';
@@ -540,13 +541,19 @@ export function useAiChat(options?: {
   const inputValueRef = useRef(inputValue);
   const inputVersionRef = useRef(0);
   const draftRevisionRef = useRef<string | undefined>(undefined);
+  const transientInput = useRef(false);
   const setInputValue = useCallback((update: React.SetStateAction<string>) => {
     const value = typeof update === 'function' ? update(inputValueRef.current) : update;
+    if (!value) transientInput.current = false;
     inputValueRef.current = value;
     inputVersionRef.current++;
     draftRevisionRef.current = undefined;
     setInputValueState(value);
   }, []);
+  const setTransientInputValue = useCallback((value: string) => {
+    transientInput.current = Boolean(value);
+    setInputValue(value);
+  }, [setInputValue]);
   const [submissionPending, setSubmissionPending] = useState(false);
   const [submissionCanRetire, setSubmissionCanRetire] = useState(false);
   const [submissionChecking, setSubmissionChecking] = useState(false);
@@ -557,6 +564,7 @@ export function useAiChat(options?: {
     inputVersion: number | null;
     attachmentKeys: ReadonlySet<string>;
     hiddenText?: string;
+    transient?: boolean;
   } | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
@@ -596,7 +604,7 @@ export function useAiChat(options?: {
     if (version === 0) return;
     const timer = window.setTimeout(() => {
       const pending = submissionDraft.current;
-      if (version === inputVersionRef.current && !(pending?.hiddenText && pending.inputVersion === version)) {
+      if (!transientInput.current && version === inputVersionRef.current && !(pending?.hiddenText && pending.inputVersion === version)) {
         writeChatDraft(inputValue, draftRevisionRef.current);
       }
     }, 250);
@@ -1806,14 +1814,16 @@ export function useAiChat(options?: {
       // Flush the existing composer draft before a refresh can detach the reader.
       if (fromComposer) {
         const composerText = inputValueRef.current;
-        if (modernTransport && inputValueRef.current) {
+        const transient = transientInput.current;
+        if (!transient && modernTransport && inputValueRef.current) {
           try { draftRevisionRef.current = draftRevision = newIdempotencyKey(); } catch { /* Optional draft correlation. */ }
         }
-        writeChatDraft(composerText, draftRevision);
+        if (!transient) writeChatDraft(composerText, draftRevision);
         if (modernTransport && composerText) {
           setInputValue('');
           submissionDraft.current.inputVersion = inputVersionRef.current;
           submissionDraft.current.hiddenText = composerText;
+          submissionDraft.current.transient = transient;
         }
       }
       if (!modernTransport) consumeSubmissionDraft();
@@ -2020,8 +2030,8 @@ export function useAiChat(options?: {
 
             break;
           case 'ERROR':
-            streamError = event.content || t('common.error');
-            if (!fromSnapshot && isViewingRun()) message.error(event.content || t('common.error'));
+            streamError = visibleError(t, event.content, t('common.error'));
+            if (!fromSnapshot && isViewingRun()) message.error(streamError);
             break;
           case 'AWAITING_INPUT':
             if (event.waitKind === 'RISK_CONFIRMATION' && typeof event.waitRef === 'string' && event.waitRef) {
@@ -2316,8 +2326,11 @@ export function useAiChat(options?: {
             submissionDraft.current = null;
             pendingTargetSubmission = null;
             if (draft?.hiddenText && draft.inputVersion === inputVersionRef.current) {
-              setInputValue(draft.hiddenText);
-              writeChatDraft(draft.hiddenText);
+              if (draft.transient) setTransientInputValue(draft.hiddenText);
+              else {
+                setInputValue(draft.hiddenText);
+                writeChatDraft(draft.hiddenText);
+              }
             }
           }
           if (isViewingRun()) {
@@ -2331,7 +2344,7 @@ export function useAiChat(options?: {
             setSubmitting(false);
           }
           activeStream = null;
-          if (!unresolved && mountedRef.current) message.error(err.message || t('common.error'));
+          if (!unresolved && mountedRef.current) message.error(visibleError(t, err.message, t('common.error')));
           return;
         }
         const interruptedId = Date.now() + 1;
@@ -2357,7 +2370,7 @@ export function useAiChat(options?: {
         completedStreamOwner = singletonState;
         if (streamSubscribers.get(singletonState)?.size) {
           notifyStreamNow(singletonState);
-          message.error(err.message || t('common.error'));
+          message.error(visibleError(t, err.message, t('common.error')));
         }
         activeStream = null;
       },
@@ -2622,7 +2635,7 @@ export function useAiChat(options?: {
   }, [sessionEpoch, viewVersion, loading, loadingMessages, currentSessionId, activeWorkspaceClusterId, provider, model,
     reasoningEffort, enableTools, executionMode, selectedAgentKey, loadSessions, resetStreamingUI, attachToActiveStream,
     messages, removePendingOutgoing, setMessages, setMessagePagination, setTerminalReply, targetPreferencesLoaded,
-    submissionPending, consumeSubmissionDraft, detachStream, setInputValue, t]);
+    submissionPending, consumeSubmissionDraft, detachStream, setInputValue, setTransientInputValue, t]);
 
   useLayoutEffect(() => {
     recoverRunRef.current = (run, history) => {
@@ -2726,8 +2739,11 @@ export function useAiChat(options?: {
           submissionDraft.current = null;
           pendingTargetSubmission = null;
           if (draft?.hiddenText && draft.inputVersion === inputVersionRef.current) {
-            setInputValue(draft.hiddenText);
-            writeChatDraft(draft.hiddenText);
+            if (draft.transient) setTransientInputValue(draft.hiddenText);
+            else {
+              setInputValue(draft.hiddenText);
+              writeChatDraft(draft.hiddenText);
+            }
           }
           message.info(t(releasedDraft?.retired ? 'workspace.submission.retired' : 'workspace.submission.released'));
         }
@@ -2765,7 +2781,7 @@ export function useAiChat(options?: {
         if (valid()) setSubmissionChecking(false);
       }
     }
-  }, [consumeRestoredSubmissionDraft, consumeSubmissionDraft, handleSelectSession, loadMessages, loadingMessages, setInputValue, t, updateAttachments]);
+    }, [consumeRestoredSubmissionDraft, consumeSubmissionDraft, handleSelectSession, loadMessages, loadingMessages, setInputValue, setTransientInputValue, t, updateAttachments]);
   const loadSubmissionRef = useRef(loadSubmission);
   useLayoutEffect(() => { loadSubmissionRef.current = loadSubmission; }, [loadSubmission]);
 
@@ -3089,7 +3105,7 @@ export function useAiChat(options?: {
     hasOlderMessages, loadingOlderMessages, oldestMessageId, loadOlderMessages,
     compaction,
     addPendingOutgoing, markPendingOutgoing, removePendingOutgoing,
-    inputValue, setInputValue,
+    inputValue, setInputValue, setTransientInputValue,
     submitting, submissionPending, submissionCanRetire, submissionChecking, handleResolveSubmission,
     attachments, attachmentsUploading: attachments.some(item => item.status === 'uploading'),
     handleAddAttachments, handleRemoveAttachment,

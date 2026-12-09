@@ -15,6 +15,9 @@ public class ClusterRequest {
 
     private String description;
 
+    /** Omit to preserve existing appearance; an object with null fields restores defaults. */
+    private InventoryAppearance appearance;
+
     /** Null preserves existing definitions on update; an empty list removes them all. */
     @Valid
     @Size(max = 30, message = "too many custom fields")

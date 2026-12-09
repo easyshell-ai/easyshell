@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Alert, Button, Input, Modal, Popconfirm, Radio, Space, Table, Tag, Typography, message,
+  Alert, Button, Flex, Input, Modal, Popconfirm, Radio, Space, Table, Tag, Typography, message,
 } from 'antd';
 import { CopyOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -150,7 +150,16 @@ export default function ManualInstallModal({ open, onClose, onRefreshHosts }: Pr
   const columns: ColumnsType<HostBootstrapSession> = [
     { title: t('hostLifecycle.common.status'), dataIndex: 'status', key: 'status', render: (value: string) => <LifecycleStatusTag status={value} /> },
     { title: t('hostLifecycle.common.mode'), dataIndex: 'mode', key: 'mode', render: (value: AgentAuthMode) => <Tag color={value === 'bound' ? 'green' : 'default'}>{t(`hostLifecycle.modes.${value}`)}</Tag> },
-    { title: t('hostLifecycle.common.hostname'), dataIndex: 'hostname', key: 'hostname', ellipsis: true, render: (value: string | null | undefined, record) => value || record.agentId },
+    { title: t('hostLifecycle.common.operation'), key: 'operation', render: (_value, record) => t(`hostLifecycle.operations.${record.operation}`) },
+    {
+      title: t('hostLifecycle.common.hostname'), dataIndex: 'hostname', key: 'hostname', ellipsis: true,
+      render: (value: string | null | undefined, record) => value ? <Flex vertical gap={2}>
+        <Typography.Text ellipsis={{ tooltip: value }}>{value}</Typography.Text>
+        <Typography.Text type="secondary" title={record.agentId}>
+          {record.agentId.length > 12 ? `…${record.agentId.slice(-8)}` : record.agentId}
+        </Typography.Text>
+      </Flex> : record.agentId,
+    },
     { title: t('hostLifecycle.common.expiresAt'), dataIndex: 'expiresAt', key: 'expiresAt', render: (value: string) => value ? dayjs(value).format('MM-DD HH:mm:ss') : '-' },
     {
       title: t('hostLifecycle.common.actions'),

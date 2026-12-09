@@ -52,6 +52,9 @@ export function timeoutSecondsParam(): z.ZodOptional<z.ZodDefault<z.ZodNumber>> 
     .optional();
 }
 
+export const chatRequestId = z.string().regex(/^[A-Za-z0-9._:-]{16,128}$/).optional()
+  .describe("Reuse the returned requestId with the same original inputs to check the same chat run after a timeout or incomplete result.");
+
 export function isSafeId(value: string): boolean {
   return ID_PATTERN.test(value);
 }

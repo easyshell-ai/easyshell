@@ -101,6 +101,17 @@ describe('workspace membership', () => {
 });
 
 describe('composer draft', () => {
+  it('does not restore a transient host investigation or edits to it without the target', async () => {
+    const first = renderHook(() => useAiChat());
+    act(() => first.result.current.setTransientInputValue('Investigate the selected host'));
+    act(() => first.result.current.setInputValue('Investigate the selected host, including containers'));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+    expect(localStorage.getItem('easyshell.chat.draft')).toBeNull();
+    first.unmount();
+    const second = renderHook(() => useAiChat());
+    expect(second.result.current.inputValue).toBe('');
+  });
+
   it('restores and persists an unsent draft across a reload', async () => {
     localStorage.setItem('easyshell.chat.draft', 'unsent text');
     const first = renderHook(() => useAiChat());

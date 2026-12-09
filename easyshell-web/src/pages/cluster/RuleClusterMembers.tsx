@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Dropdown, Input, Modal, Select, Space, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, Button, Dropdown, Grid, Input, Modal, Select, Space, Tag, Tooltip, Typography } from 'antd';
 import {
   CodeOutlined,
   FileSearchOutlined,
@@ -14,6 +14,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { getHostList } from '../../api/host';
 import { getClusterRuleBatchHosts, pinClusterRuleHost, unpinClusterRuleHost } from '../../api/clusterRules';
+import { InventoryAssetTable, inventoryPagination, useInventoryTablePreferences } from '../../components/common/InventoryAssetTable';
 import type { Agent, ClusterDetailVO, ClusterFieldValue } from '../../types';
 import type { ClusterRule, RuleBatch, RuleHostResult } from '../../types/clusterRules';
 import ClusterCustomFieldInputs from './ClusterCustomFieldInputs';
@@ -23,11 +24,39 @@ import { formatRuleTime, readRuleResponse, ruleErrorCode, ruleErrorText, RuleReq
 import { useRuleQuery } from './useRuleQuery';
 import { connectionOf, HostConnection, RosterConnections, type Connection } from './ClusterConnection';
 import ClusterMemberFields from './ClusterMemberFields';
-import { MiniBars } from '../../components/common/MiniCharts';
 
 type Filter = 'all' | 'fixed' | Connection;
 const online = (agent: Agent) => connectionOf(agent) === 'online';
 const hasGeneration = (value: number | null | undefined): value is number => Number.isSafeInteger(value) && Number(value) > 0;
+
+export function MemberCompactMetadata({ host, showAddress }: { host: Agent; showAddress: boolean }) {
+  const metadata = [host.agentVersion, showAddress ? host.ip : undefined, host.os].filter(Boolean).join(' · ');
+  return metadata ? <span className="cluster-host-compact-meta" title={metadata}>{metadata}</span> : null;
+}
+
+export function MemberSystemAgent({ host }: { host: Agent }) {
+  return <div className="cluster-host-system">
+    <strong title={host.agentVersion}>{host.agentVersion || '—'}</strong>
+    {host.os && <span title={host.os}>{host.os}</span>}
+  </div>;
+}
+
+export function MemberResourceUsage({ host }: { host: Agent }) {
+  const { t, i18n } = useTranslation();
+  const usage = [
+    { key: 'cpu', label: 'CPU', value: host.cpuUsage },
+    { key: 'mem', label: t('host.memory'), value: host.memUsage },
+    { key: 'disk', label: t('host.disk'), value: host.diskUsage },
+  ];
+  if (!online(host) || usage.every(({ value }) => !Number.isFinite(value))) return <span>—</span>;
+  const percent = new Intl.NumberFormat(i18n.resolvedLanguage, { style: 'percent', maximumFractionDigits: 0 });
+  return <dl className="cluster-host-resource-values">
+    {usage.map(({ key, label, value }) => <div key={key}>
+      <dt title={label}>{label}</dt>
+      <dd>{typeof value === 'number' && Number.isFinite(value) ? percent.format(value / 100) : '—'}</dd>
+    </div>)}
+  </dl>;
+}
 
 export default function RuleClusterMembers({ detail, rule, reload, mutationsDisabled, openPin, onCloseEntry, onReceipt }: {
   detail: ClusterDetailVO;
@@ -43,6 +72,9 @@ export default function RuleClusterMembers({ detail, rule, reload, mutationsDisa
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
+  const [paging, setPaging] = useState({ current: 1, pageSize: 20 });
+  const screens = Grid.useBreakpoint();
+  const compact = !screens.md;
   const [selection, setSelection] = useState<string[]>([]);
   const [pin, setPin] = useState<{ host?: Agent } | null>(null);
   const [evidence, setEvidence] = useState<Agent | null>(null);
@@ -54,8 +86,15 @@ export default function RuleClusterMembers({ detail, rule, reload, mutationsDisa
   const term = query.trim().toLowerCase();
   const filtered = detail.agents.filter(agent => {
     if (filter === 'fixed' ? !pins.has(agent.id) : filter !== 'all' && connectionOf(agent) !== filter) return false;
-    return `${agent.hostname ?? ''} ${agent.ip ?? ''} ${agent.os ?? ''} ${agent.id}`.toLowerCase().includes(term);
+    return `${agent.hostname ?? ''} ${agent.ip ?? ''} ${agent.os ?? ''} ${agent.agentVersion ?? ''} ${agent.id}`.toLowerCase().includes(term);
   });
+  const currentPage = Math.min(paging.current, Math.max(1, Math.ceil(filtered.length / paging.pageSize)));
+  if (currentPage !== paging.current) setPaging({ ...paging, current: currentPage });
+  const setFilters = (nextQuery: string, nextFilter: Filter) => {
+    setQuery(nextQuery);
+    setFilter(nextFilter);
+    setPaging(previous => ({ ...previous, current: 1 }));
+  };
   const selectedMembers = selection.filter(id => detail.agents.some(agent => agent.id === id));
   const workspace = detail.agents.filter(agent => online(agent) && (selectedMembers.length === 0 || selectedMembers.includes(agent.id)))
     .slice(0, 10).map(agent => agent.id);
@@ -91,7 +130,8 @@ export default function RuleClusterMembers({ detail, rule, reload, mutationsDisa
   const columns: ColumnsType<Agent> = [
     {
       title: t('cluster.agent.hostname'),
-      key: 'host',
+      key: 'hostname',
+      fixed: compact ? undefined : 'left',
       ellipsis: true,
       render: (_, host) => <div className="cluster-workspace-host">
         <div className="cluster-workspace-host-head">
@@ -104,11 +144,7 @@ export default function RuleClusterMembers({ detail, rule, reload, mutationsDisa
             </Tag>
           )}
         </div>
-        {(host.ip || host.os || host.agentVersion) && (
-          <span className="cluster-host-mobile-meta">
-            {[host.ip, host.os, host.agentVersion].filter(Boolean).join(' · ')}
-          </span>
-        )}
+        {!screens.lg && <MemberCompactMetadata host={host} showAddress={compact} />}
         <ClusterMemberFields fields={detail.customFields} values={detail.memberFieldValues?.[host.id]} />
       </div>,
     },
@@ -123,40 +159,30 @@ export default function RuleClusterMembers({ detail, rule, reload, mutationsDisa
     {
       title: t('cluster.agent.status'),
       key: 'connection',
-      width: 84,
+      width: compact ? 78 : 108,
+      className: 'cluster-roster-connection-cell',
       render: (_, host) => <HostConnection host={host} />,
     },
     {
-      title: t('cluster.detail.version'),
-      key: 'os',
-      width: 136,
+      title: t('inventoryDetailExperience.systemAgent'),
+      key: 'systemAgent',
+      width: 156,
       responsive: ['lg'],
-      render: (_, host) => (
-        <div className="cluster-host-os">
-          <span>{host.os || '—'}</span>
-          {host.agentVersion && <span className="cluster-host-os-sub">v{host.agentVersion}</span>}
-        </div>
-      ),
+      render: (_, host) => <MemberSystemAgent host={host} />,
     },
     {
       title: t('cluster.detail.resources'),
       key: 'resources',
-      width: 168,
+      width: 174,
       responsive: ['xl'],
-      render: (_, host) => (
-        <MiniBars
-          compact
-          items={[
-            { key: 'cpu', label: 'CPU', value: online(host) ? host.cpuUsage : null, color: 'var(--es-color-primary)' },
-            { key: 'mem', label: t('host.memory'), value: online(host) ? host.memUsage : null, color: 'var(--es-color-primary)' },
-            { key: 'disk', label: t('host.disk'), value: online(host) ? host.diskUsage : null, color: 'var(--es-color-primary)' },
-          ]}
-        />
-      ),
+      render: (_, host) => <MemberResourceUsage host={host} />,
     },
     {
+      title: <span className="cluster-roster-action-heading">{t('common.actions')}</span>,
       key: 'actions',
-      width: 116,
+      fixed: compact ? undefined : 'right',
+      width: compact ? 44 : 116,
+      className: 'cluster-roster-action-cell',
       align: 'right',
       render: (_, host) => (
         <div className="cluster-row-actions">
@@ -207,6 +233,9 @@ export default function RuleClusterMembers({ detail, rule, reload, mutationsDisa
       ),
     },
   ];
+  const table = useInventoryTablePreferences<Agent>({
+    columns, preferenceKey: 'rule-cluster-members', lockedColumns: ['hostname', 'actions'], compact, size: 'middle',
+  });
   const closePin = () => { setPin(null); if (openPin) onCloseEntry(); restoreFocus(); };
 
   return <section className="cluster-workspace-panel" aria-labelledby="cluster-roster-heading">
@@ -227,26 +256,35 @@ export default function RuleClusterMembers({ detail, rule, reload, mutationsDisa
     <div className="cluster-workspace-toolbar">
       <Input aria-label={t('cluster.addHosts.search')} placeholder={t('cluster.addHosts.search')} allowClear
         className="cluster-workspace-search" prefix={<SearchOutlined aria-hidden />}
-        value={query} onChange={event => setQuery(event.target.value)} />
-      <Select<Filter> aria-label={t('ruleCluster.memberFilter')} value={filter} onChange={setFilter} popupMatchSelectWidth={false} options={[
+        value={query} onChange={event => setFilters(event.target.value, filter)} />
+      <Select<Filter> aria-label={t('ruleCluster.memberFilter')} value={filter} onChange={value => setFilters(query, value)} popupMatchSelectWidth={false} options={[
         { value: 'all', label: t('host.filterAll') },
         { value: 'online', label: t('cluster.agent.online') },
         { value: 'offline', label: t('cluster.agent.offline') },
         { value: 'unknown', label: t('clusterWorkspace.connectionUnknown') },
         { value: 'fixed', label: t('ruleCluster.pinned') },
       ]} />
-      {workspace.length > 0 && <Dropdown trigger={['click']} menu={{ items: [
-        { key: 'terminal', icon: <CodeOutlined aria-hidden />, label: t('cluster.detail.openTerminals') },
-        { key: 'files', icon: <FolderOpenOutlined aria-hidden />, label: t('cluster.detail.openFiles') },
-      ], onClick: ({ key }) => navigate(`/${key}?hosts=${workspace.map(encodeURIComponent).join(',')}`) }}>
-        <Button className="cluster-workspace-tools" aria-haspopup="menu">{t('clusterWorkspace.hostTools')}</Button>
-      </Dropdown>}
+      {(query.trim() || filter !== 'all') && <Button onClick={() => setFilters('', 'all')}>
+        {t('inventoryDetailExperience.clearFilters')}
+      </Button>}
+      <div className="cluster-workspace-table-tools">
+        {workspace.length > 0 && <Dropdown trigger={['click']} menu={{ items: [
+          { key: 'terminal', icon: <CodeOutlined aria-hidden />, label: t('cluster.detail.openTerminals') },
+          { key: 'files', icon: <FolderOpenOutlined aria-hidden />, label: t('cluster.detail.openFiles') },
+        ], onClick: ({ key }) => navigate(`/${key}?hosts=${workspace.map(encodeURIComponent).join(',')}`) }}>
+          <Button aria-haspopup="menu">{t('clusterWorkspace.hostTools')}</Button>
+        </Dropdown>}
+        {table.settingsTrigger}
+      </div>
     </div>
-    <Table<Agent> size="middle" className="cluster-roster-table" tableLayout="fixed" rowKey="id" columns={columns} dataSource={filtered}
-      pagination={{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
-      locale={{ emptyText: t(detail.agents.length ? 'host.noMatchingRecords' : 'clusterWorkspace.noRuleMembers') }}
-      rowSelection={{ selectedRowKeys: selectedMembers,
-        onChange: keys => setSelection(keys.map(String)), preserveSelectedRowKeys: true }} />
+    <div className="cluster-roster-table-wrap">
+      <InventoryAssetTable<Agent> {...table.tableProps} className="cluster-roster-table" tableLayout="fixed" rowKey="id" dataSource={filtered}
+        pagination={inventoryPagination({ current: currentPage, pageSize: paging.pageSize, total: filtered.length, compact,
+          onChange: (current, pageSize) => setPaging({ current, pageSize }) })}
+        locale={{ emptyText: t(detail.agents.length ? 'host.noMatchingRecords' : 'clusterWorkspace.noRuleMembers') }}
+        rowSelection={{ columnWidth: compact ? 34 : 44, fixed: !compact, selectedRowKeys: selectedMembers,
+          onChange: keys => setSelection(keys.map(String)), preserveSelectedRowKeys: true }} />
+    </div>
     {(pin || openPin) && !mutationsDisabled && <RulePinDialog detail={detail} pinned={pins} initialHost={pin?.host}
       onClose={closePin} onChanged={reload} />}
     {evidence && <MemberEvidence key={evidence.id} clusterId={detail.id} pickedHost={evidence}

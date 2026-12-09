@@ -13,6 +13,20 @@ public final class FinalSchemaContract {
             "cluster_rule_preview_host");
     private static final Set<String> TAG_SUGGESTION_TABLES = Set.of("host_tag_suggestion_proposal",
             "host_tag_suggestion_application", "host_tag_suggestion_application_item");
+    private static final Map<String, Set<String>> HOST_BATCH_COLUMNS = Map.of(
+            "host_batch_operation", Set.of("id", "actor_id", "session_generation", "session_token_id", "action", "values_json",
+                    "suggested_url", "created_at", "expires_at", "confirmed_at", "expanded_at"),
+            "host_batch_target", Set.of("batch_id", "position", "target_key", "agent_id", "credential_id", "label",
+                    "ip", "generation", "applicability", "preview_reason", "current_url", "canary", "fingerprint",
+                    "status", "reason", "reference_type", "reference_id", "claimed_at", "retryable"));
+    private static final Map<String, Set<String>> HOST_INVENTORY_COLUMNS = Map.of(
+            "host_inventory_run", Set.of("id", "agent_id", "generation", "actor_id", "task_id", "job_id",
+                    "evidence_ref", "status", "started_at", "deadline_at", "finished_at", "receipt_id", "sections_json"),
+            "host_inventory_entry", Set.of("agent_id", "generation", "entry_id", "revision", "kind", "name",
+                    "name_key", "version_value", "detail", "created_origin", "updated_origin", "actor_id", "confirmed",
+                    "deleted", "observation_source", "observation_task_id", "evidence_session_id", "evidence_task_id", "updated_at"),
+            "host_inventory_entry_audit", Set.of("agent_id", "generation", "entry_id", "revision", "action",
+                    "actor_id", "origin", "chat_approved", "changed_at", "before_json", "after_json"));
     private static final String CHAT_SHELL_INVOCATION = "ai_chat_shell_invocation";
 
     private FinalSchemaContract() {}
@@ -35,6 +49,8 @@ public final class FinalSchemaContract {
         tables.addAll(RULE_TABLES);
         tables.addAll(TAG_SUGGESTION_TABLES);
         tables.addAll(Set.of("cluster_rule_template", "cluster_rule_shell_run"));
+        tables.addAll(HOST_BATCH_COLUMNS.keySet());
+        tables.addAll(HOST_INVENTORY_COLUMNS.keySet());
         tables.add(CHAT_SHELL_INVOCATION);
         var failures = new ArrayList<>(verify(c, tables));
         Map<String, List<String>> indexes = Map.ofEntries(
@@ -47,13 +63,32 @@ public final class FinalSchemaContract {
                 Map.entry("host_tag_suggestion_proposal", List.of("idx_tag_suggestion_proposal_expiry")),
                 Map.entry("host_tag_suggestion_application", List.of("idx_tag_suggestion_application_expiry")),
                 Map.entry("cluster_rule_shell_run", List.of("idx_rule_shell_test")),
+                Map.entry("host_batch_operation", List.of("idx_host_batch_actor")),
+                Map.entry("host_batch_target", List.of("idx_host_batch_config_evidence")),
+                 Map.entry("ai_session_summary", List.of("idx_session_summary_pin")),
                  Map.entry("ai_chat_continuation", List.of("uk_chat_continuation_successor")),
-                Map.entry(CHAT_SHELL_INVOCATION, List.of("idx_chat_shell_invocation_scope")));
+                 Map.entry(CHAT_SHELL_INVOCATION, List.of("idx_chat_shell_invocation_scope")),
+                Map.entry("host_inventory_entry", List.of("idx_inventory_entry_name")),
+                Map.entry("host_inventory_run", List.of("idx_inventory_run_current", "idx_inventory_run_snapshot",
+                        "idx_inventory_run_sweep")));
         for (var table : new TreeMap<>(indexes).entrySet()) {
             for (String index : table.getValue()) {
                 if (!JdbcSchemaSupport.indexExists(c, table.getKey(), index)) {
                     failures.add("MISSING_INDEX:" + table.getKey() + "." + index);
                 }
+            }
+        }
+        for (String table : List.of("agent", "host_credential", "cluster")) {
+            for (String column : List.of("appearance_icon", "appearance_color")) {
+                if (!JdbcSchemaSupport.columnExists(c, table, column)) failures.add("MISSING_COLUMN:" + table + "." + column);
+            }
+        }
+        for (String column : List.of("appearance_initialized", "runtime_generation")) {
+            if (!JdbcSchemaSupport.columnExists(c, "agent", column)) failures.add("MISSING_COLUMN:agent." + column);
+        }
+        for (String column : List.of("pinned_at", "origin_session_id")) {
+            if (!JdbcSchemaSupport.columnExists(c, "ai_session_summary", column)) {
+                failures.add("MISSING_COLUMN:ai_session_summary." + column);
             }
         }
         if (!JdbcSchemaSupport.columnExists(c, "ai_iteration_message", "invocation_id")) {
@@ -132,9 +167,9 @@ public final class FinalSchemaContract {
                  Map.entry("monitor_metric_point",Set.of("id","probe_id","run_id","metric_key","value_double","value_text","unit","recorded_at")),
                  Map.entry("host_facts_run", Set.of("id", "agent_id", "generation", "actor_id", "task_id", "job_id",
                          "probe_version", "status", "reason", "started_at", "deadline_at", "finished_at")),
-                  Map.entry("host_facts_section", Set.of("agent_id", "generation", "section_code", "attempt_run_id",
-                          "last_attempt_at", "state", "reason", "attempt_facts", "complete_run_id", "observed_at", "complete_facts")),
-                  Map.entry("cluster_rule_current", Set.of("cluster_id", "rule_version", "executor_id", "status",
+                   Map.entry("host_facts_section", Set.of("agent_id", "generation", "section_code", "attempt_run_id",
+                           "last_attempt_at", "state", "reason", "attempt_facts", "complete_run_id", "observed_at", "complete_facts")),
+                   Map.entry("cluster_rule_current", Set.of("cluster_id", "rule_version", "executor_id", "status",
                           "reason", "pause_epoch", "next_refresh_at")),
                   Map.entry("cluster_rule_version", Set.of("cluster_id", "rule_version", "name", "description",
                           "rule_json", "schedule_json", "auto_add_field_values_json", "created_by", "created_at")),
@@ -166,6 +201,12 @@ public final class FinalSchemaContract {
                 Map.entry("ai_extension_credential",Set.of("extension_id","user_id","ciphertext","updated_at")),
                 Map.entry("ai_chat_continuation",Set.of("id","session_id","user_id","suspended_run_id","loop_kind","wait_kind","wait_ref","pending_tool_call_id","pending_tool_name","state","version","payload_version","payload_json","context_fingerprint","authorization_digest","runtime_digest","answer_json","parent_continuation_id","created_at","expires_at","resolved_at")));
          var checkedColumns = new TreeMap<>(exactColumns);
+          HOST_BATCH_COLUMNS.forEach((table, names) -> {
+              if (expected.contains(table)) checkedColumns.put(table, names);
+          });
+           HOST_INVENTORY_COLUMNS.forEach((table, names) -> {
+               if (expected.contains(table)) checkedColumns.put(table, names);
+           });
            if (expected.contains(CHAT_SHELL_INVOCATION)) {
                checkedColumns.put(CHAT_SHELL_INVOCATION, Set.of("invocation_id", "session_id", "actor_user_id",
                        "origin_run_id", "tool_name", "command_preview", "approval_task_id", "dispatched_task_id",

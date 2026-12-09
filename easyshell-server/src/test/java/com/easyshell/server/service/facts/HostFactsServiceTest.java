@@ -77,7 +77,7 @@ class HostFactsServiceTest {
             CONTAINERS|UNSUPPORTED|DOCKER_UNAVAILABLE
             EASYSHELL_HOST_FACTS_END|1
             """;
-    private static final String OUTPUT = """
+    private static final String OUTPUT_V2 = """
             EASYSHELL_HOST_FACTS|2
             OS|COMPLETE|OK|distributionId=ubuntu|versionId=24.04|arch=x86_64
             PACKAGES|COMPLETE|OK|mysqlServerInstalled=true|mysqlClientInstalled=false|mariadbServerInstalled=false|mysqlServerResidualConfig=false
@@ -85,6 +85,12 @@ class HostFactsServiceTest {
             CONTAINERS|UNSUPPORTED|DOCKER_UNAVAILABLE
             EASYSHELL_HOST_FACTS_END|2
             """;
+    private static final String OUTPUT = OUTPUT_V2.replace("FACTS|2", "FACTS|3")
+            .replace("EASYSHELL_HOST_FACTS_END|2", """
+                    CAPACITY|UNSUPPORTED|CAPACITY_UNAVAILABLE
+                    EASYSHELL_HOST_FACTS_END|3""");
+    private static final String CAPACITY_OUTPUT = OUTPUT.replace("CAPACITY|UNSUPPORTED|CAPACITY_UNAVAILABLE",
+            "CAPACITY|COMPLETE|OK|cpuCores=8|ramBytes=8589934592|diskBytes=1099511627776");
 
     @Autowired HostFactsService service;
     @Autowired HostIdentityService identities;
@@ -116,7 +122,7 @@ class HostFactsServiceTest {
                 """, ACTOR, OTHER_ACTOR);
         jdbc.update("INSERT INTO agent (id, hostname, ip, status) VALUES (?,?,?,1)", host, host, "192.0.2.10");
         jdbc.update("INSERT INTO host_identity (agent_id, generation, active) VALUES (?,1,1)", host);
-        when(socket.dispatchJobDetailed(eq(host), any(), eq(HostFactsProbe.SCRIPT_V2), eq(30), eq(1L), eq(false)))
+        when(socket.dispatchJobDetailed(eq(host), any(), eq(HostFactsProbe.SCRIPT_V3), eq(30), eq(1L), eq(false)))
                 .thenAnswer(call -> {
                     Job job = call.getArgument(1);
                     var committedTasks = jdbc.queryForList("SELECT task_id FROM host_facts_run WHERE job_id=?",
@@ -124,6 +130,38 @@ class HostFactsServiceTest {
                     sentTasks.add(committedTasks.size() == 1 ? committedTasks.get(0) : "missing run binding");
                     return AgentWebSocketHandler.DispatchResult.sent();
                 });
+    }
+
+    @Test
+    void capacityBatchCreatesV3AndIgnoresUnverifiedJobOutput() throws Exception {
+        // A v2 run was dispatched before upgrade and is still safely readable.
+        var old = start();
+        jdbc.update("UPDATE task SET script_content=? WHERE id=?", HostFactsProbe.SCRIPT_V2, old.taskId());
+        jdbc.update("UPDATE host_facts_run SET probe_version='2' WHERE id=?", old.runId());
+        report(old, 0, OUTPUT_V2);
+        service.collectReady();
+        assertThat(service.readCurrentEvidence(Map.of(host, 1L)).get(host)).doesNotContainKey("CAPACITY");
+        assertThat(service.readBatchProbe(host, 1, old.runId(), old.startedAt(), Instant.now().plusSeconds(30)).sections())
+                .containsKey("OS").doesNotContainKey("CAPACITY");
+
+        var queued = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        var deadline = queued.plusSeconds(60);
+        var probe = readCommitted().execute(state -> service.bindBatchProbe(host, 1, ACTOR, queued, deadline, () -> true, true));
+        assertThat(probe.probeVersion()).isEqualTo("3");
+        assertThat(sentTasks.poll(5, TimeUnit.SECONDS)).isEqualTo(probe.taskId());
+        var run = service.read(host, ACTOR, probe.runId()).latestRun();
+        jdbc.update("UPDATE job SET output=? WHERE id=?", CAPACITY_OUTPUT, job(run));
+        service.collectReady();
+        assertThat(service.readBatchProbe(host, 1, probe.runId(), queued, deadline).sections()).isEmpty();
+
+        report(run, 0, CAPACITY_OUTPUT);
+        assertThat(service.collectBatchProbe(host, 1, probe.runId(), queued, deadline))
+                .isEqualTo(HostFactsService.BatchCollection.COLLECTED);
+        var capacity = service.readBatchProbe(host, 1, probe.runId(), queued, deadline).sections().get("CAPACITY");
+        assertThat(capacity.facts()).containsEntry("diskBytes", "1099511627776").containsEntry("cpuCores", "8")
+                .containsEntry("ramBytes", "8589934592");
+        assertThat(service.readCurrentEvidence(Map.of(host, 1L)).get(host)).containsEntry("CAPACITY", capacity);
+        assertThat(service.read(host, ACTOR, probe.runId()).sections()).hasSize(4);
     }
 
     @Test
@@ -205,7 +243,7 @@ class HostFactsServiceTest {
         assertThat(pending.observedAt()).isEqualTo(historical.observedAt());
         assertThat(pending.facts()).isEqualTo(historical.facts());
 
-        report(newest, 0, OUTPUT.replace("EASYSHELL_HOST_FACTS_END|2", ""));
+        report(newest, 0, OUTPUT.replace("EASYSHELL_HOST_FACTS_END|3", ""));
         service.collectReady();
         assertThat(runStatus(newest)).isEqualTo("FAILED");
         var failed = section("PACKAGES");
@@ -379,7 +417,7 @@ class HostFactsServiceTest {
     }
 
     @Test
-    void v2RunRejectsV1ProtocolEvenWithAnAuthenticatedSuccessReceipt() throws Exception {
+    void currentRunRejectsV1ProtocolEvenWithAnAuthenticatedSuccessReceipt() throws Exception {
         var run = start();
         report(run, 0, OUTPUT_V1);
         service.collectReady();
@@ -409,7 +447,7 @@ class HostFactsServiceTest {
 
         var live = transaction.execute(state -> service.bindBatchProbe(host, 1, ACTOR, deadline));
         assertThat(sentTasks.poll(5, TimeUnit.SECONDS)).isEqualTo(live.taskId());
-        assertThat(live.probeVersion()).isEqualTo("2");
+        assertThat(live.probeVersion()).isEqualTo("3");
         assertThat(live.deadlineAt()).isEqualTo(deadline);
         var sharedPending = transaction.execute(state -> service.bindBatchProbe(host, 1, ACTOR, deadline));
         assertThat(sharedPending).isEqualTo(live);
@@ -596,7 +634,7 @@ class HostFactsServiceTest {
         assertThat(exact.sections()).containsOnlyKeys("OS", "PACKAGES", "SERVICES");
         var serviceEvidence = exact.sections().get("SERVICES");
         assertThat(serviceEvidence.facts()).containsEntry("mysqlServerRunning", "true");
-        assertThat(serviceEvidence.probeVersion()).isEqualTo("2");
+        assertThat(serviceEvidence.probeVersion()).isEqualTo("3");
         assertThat(serviceEvidence.runId()).isEqualTo(batch.runId());
         assertThat(serviceEvidence.freshUntil()).isAfter(serviceEvidence.observedAt());
         var observed = serviceEvidence.observedAt();

@@ -26,10 +26,11 @@ class AgentRuntimeServiceTest {
         report.setAuthMode("bound");
         report.setCapabilities(List.of("terminal", "file"));
 
-        service.record(agent, report);
+        service.record(agent, report, 7L);
 
         assertNotNull(agent.getRuntimeJson());
         assertNotNull(agent.getRuntimeUpdatedAt());
+        assertEquals(7L, agent.getRuntimeGeneration());
         assertTrue(agent.getRuntimeJson().contains("1.2.1"));
         assertFalse(agent.getRuntimeJson().contains("token"));
     }
@@ -41,9 +42,10 @@ class AgentRuntimeServiceTest {
         AgentRuntimeReport report = new AgentRuntimeReport();
         report.setFileRoot("x".repeat(20_000));
 
-        service.record(agent, report);
+        service.record(agent, report, 8L);
 
         assertNull(agent.getRuntimeJson());
         assertNull(agent.getRuntimeUpdatedAt());
+        assertNull(agent.getRuntimeGeneration());
     }
 }

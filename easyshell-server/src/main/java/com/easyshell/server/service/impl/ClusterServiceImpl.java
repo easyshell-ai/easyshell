@@ -2,6 +2,7 @@ package com.easyshell.server.service.impl;
 
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.ClusterRequest;
+import com.easyshell.server.model.dto.InventoryAppearance;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.Cluster;
 import com.easyshell.server.model.entity.ClusterAgent;
@@ -68,6 +69,7 @@ public class ClusterServiceImpl implements ClusterService {
         cluster.setName(request.getName());
         cluster.setDescription(request.getDescription());
         cluster.setCreatedBy(userId);
+        applyAppearance(cluster, request.getAppearance());
         cluster = clusterRepository.save(cluster);
         if (customFields != null) customFields.reconcile(cluster.getId(), request.getCustomFields());
 
@@ -88,6 +90,7 @@ public class ClusterServiceImpl implements ClusterService {
 
         cluster.setName(request.getName());
         cluster.setDescription(request.getDescription());
+        applyAppearance(cluster, request.getAppearance());
         cluster = clusterRepository.save(cluster);
         if (customFields != null) customFields.reconcile(id, request.getCustomFields());
 
@@ -144,8 +147,10 @@ public class ClusterServiceImpl implements ClusterService {
                 .id(cluster.getId())
                 .name(cluster.getName())
                 .description(cluster.getDescription())
+                .appearance(appearance(cluster))
                 .createdBy(cluster.getCreatedBy())
                 .createdAt(cluster.getCreatedAt())
+                .membershipRevision(cluster.getMembershipRevision())
                 .agents(agents)
                 .customFields(customFields == null ? List.of() : customFields.listFields(id))
                 .memberFieldValues(customFields == null ? Map.of() : customFields.valuesByAgent(id))
@@ -236,11 +241,23 @@ public class ClusterServiceImpl implements ClusterService {
         membershipService.requireParent(clusterId);
     }
 
+    private static void applyAppearance(Cluster cluster, InventoryAppearance value) {
+        if (value == null) return;
+        value.validated();
+        cluster.setAppearanceIcon(value.icon());
+        cluster.setAppearanceColor(value.color());
+    }
+
+    private static InventoryAppearance appearance(Cluster cluster) {
+        return InventoryAppearance.fromStored(cluster.getAppearanceIcon(), cluster.getAppearanceColor());
+    }
+
     private ClusterVO toVO(Cluster cluster, int agentCount) {
         return ClusterVO.builder()
                 .id(cluster.getId())
                 .name(cluster.getName())
                 .description(cluster.getDescription())
+                .appearance(appearance(cluster))
                 .agentCount(agentCount)
                 .createdBy(cluster.getCreatedBy())
                 .createdAt(cluster.getCreatedAt())

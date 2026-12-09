@@ -62,6 +62,32 @@ export function deleteCluster(id: number): Promise<ApiResponse<void>> {
   return request.delete(`/v1/cluster/${id}`);
 }
 
+export interface ClusterDeletePreview {
+  clusterId: number;
+  name: string;
+  rule: boolean;
+  visibleMemberCount: number;
+  customFieldCount: number;
+  confirmation: string;
+}
+
+export function getClusterDeletePreview(id: number): Promise<ApiResponse<ClusterDeletePreview>> {
+  return request.get(`/v1/cluster/${id}/delete-preview`);
+}
+
+export function confirmClusterDelete(id: number, confirmation: string): Promise<ApiResponse<void>> {
+  return request.post(`/v1/cluster/${id}/delete-confirmed`, { confirmation });
+}
+
+export function changeReviewedClusterMembership(id: number, data: {
+  operation: 'ADD' | 'REMOVE';
+  membershipRevision: number;
+  generations: Record<string, number>;
+  fieldValues?: Record<string, ClusterFieldValue>;
+}): Promise<ApiResponse<void>> {
+  return request.post(`/v1/cluster/${id}/membership-change`, data);
+}
+
 export function addClusterAgents(
   clusterId: number,
   agentIds: string[],

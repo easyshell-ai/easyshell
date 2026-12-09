@@ -20,6 +20,7 @@ const state = vi.hoisted(() => ({
   detail: vi.fn(), tools: vi.fn(), admission: undefined as unknown,
   rejectSelect: false,
   child: false,
+  draft: 'Investigate',
   confirmPlan: vi.fn(), rejectPlan: vi.fn(), approveCheckpoint: vi.fn(), rejectCheckpoint: vi.fn(),
   approve: vi.fn(), reject: vi.fn(),
   contextRead: vi.fn(), contextRevert: vi.fn(), contextRestore: vi.fn(), contextCommit: vi.fn(), contextFork: vi.fn(),
@@ -76,14 +77,15 @@ vi.mock('../../../hooks/useAiChat', () => ({
     state.admission = options;
     const [currentSessionId, setSession] = useState<string | null>(state.restored);
     const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
-    const [inputValue, setInputValue] = useState('Investigate');
+    const [inputValue, setInputValue] = useState(state.draft);
     const [, refresh] = useState(0);
     state.refresh = () => refresh(value => value + 1);
     state.setSession = setSession;
     return {
       currentSessionId, sessions: state.child ? [{ id: 'child', title: 'Child task', parentSessionId: 'alpha' }] : [], token: {}, processDataMap: {},
-      hosts: state.hosts, targetTreeData: state.tree, targetsStatus: state.status,
+      hosts: state.hosts, targetTreeData: state.tree, targetsStatus: state.status, attachments: [],
       selectedTargetIds, loadingTargets: state.status === 'loading', inputValue, setInputValue,
+      setTransientInputValue: setInputValue,
       inputRef: { current: null },
       messages: state.messages,
       setSelectedTargetIds: (ids: string[]) => { state.selected(ids); setSelectedTargetIds(ids); },
@@ -284,6 +286,35 @@ beforeEach(() => {
 });
 
 describe('dashboard target URL navigation', () => {
+  it('prefills an English inventory request for the resolved host without sending', () => {
+    state.draft = '';
+    try {
+      mount('/ai/chat?targetHost=h1&inventory=investigate&keep=1');
+      expect(screen.getByTestId('targets').textContent).toBe('h1');
+      expect(screen.getByTestId('composer-value').textContent).toContain('Host software discovery');
+      expect(screen.getByTestId('url').textContent).toBe('/ai/chat?keep=1');
+      expect(state.send).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText('Choose host'));
+      expect(screen.getByTestId('composer-value').textContent).toBe('');
+    } finally {
+      state.draft = 'Investigate';
+    }
+  });
+
+  it('does not overwrite another draft or add an inventory prompt for a missing host', () => {
+    mount('/ai/chat?targetHost=h1&inventory=investigate');
+    expect(screen.getByTestId('composer-value').textContent).toBe('Investigate');
+    cleanup();
+    state.draft = '';
+    try {
+      mount('/ai/chat?targetHost=missing&inventory=investigate');
+      expect(screen.getByTestId('composer-value').textContent).toBe('');
+      expect(state.send).not.toHaveBeenCalled();
+    } finally {
+      state.draft = 'Investigate';
+    }
+  });
+
   it('removes a persisted workspace across account epochs', () => {
     mount('/ai/chat?workspace=42&keep=1');
     act(changeEpoch);

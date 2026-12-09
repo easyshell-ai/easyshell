@@ -92,6 +92,25 @@ class HostFactsProbeTest {
                 HostFactsProbe.parse("2", v2.replace("mysqlServerInstalled=true", "mysqlServerInstalled=false")));
     }
 
+    @Test
+    void capacityV3AllowsMissingSourcesButRejectsZeroOverflowAndLegacyFrames() {
+        var v3 = VALID.replace("FACTS|1", "FACTS|3")
+                .replace("mysqlUnitState=inactive|mariadbUnitState=absent", "mysqlServerRunning=true")
+                .replace("EASYSHELL_HOST_FACTS_END|1", """
+                        CAPACITY|COMPLETE|OK|cpuCores=8|diskBytes=1099511627776
+                        EASYSHELL_HOST_FACTS_END|3""");
+        assertThat(HostFactsProbe.parse("3", v3).get("CAPACITY").facts())
+                .containsOnly(Map.entry("cpuCores", "8"), Map.entry("diskBytes", "1099511627776"));
+        assertThat(HostFactsProbe.parse("3", v3.replace("COMPLETE|OK|cpuCores=8|diskBytes=1099511627776",
+                "UNSUPPORTED|CAPACITY_UNAVAILABLE")).get("CAPACITY").facts()).isEmpty();
+        for (String value : new String[]{"0", "01", "-1", "9223372036854775808"}) {
+            assertThatIllegalArgumentException().isThrownBy(() ->
+                    HostFactsProbe.parse("3", v3.replace("1099511627776", value)));
+        }
+        assertThatIllegalArgumentException().isThrownBy(() -> HostFactsProbe.parse("2", v3));
+        assertThatIllegalArgumentException().isThrownBy(() -> HostFactsProbe.parse("3", VALID));
+    }
+
     @Nested
     @EnabledOnOs(OS.LINUX)
     class ShellFixtures {

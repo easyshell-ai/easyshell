@@ -31,6 +31,19 @@ public interface AiSessionSummaryRepository extends JpaRepository<AiSessionSumma
 
     Optional<AiSessionSummary> findByIdAndUserId(Long id, Long userId);
 
+    Optional<AiSessionSummary> findBySessionIdAndUserId(String sessionId, Long userId);
+
+    List<AiSessionSummary> findTop8ByUserIdAndPinnedAtIsNotNullOrderByPinnedAtDescIdDesc(Long userId);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Transactional
+    @Query(value = """
+            UPDATE ai_session_summary
+            SET pinned_at = CASE WHEN :pinned = TRUE THEN COALESCE(pinned_at,CURRENT_TIMESTAMP(6)) ELSE NULL END
+            WHERE id=:id AND user_id=:userId
+            """, nativeQuery = true)
+    int updatePin(@Param("userId") Long userId, @Param("id") Long id, @Param("pinned") boolean pinned);
+
     List<AiSessionSummary> findByUserId(Long userId);
 
     List<AiSessionSummary> findByUserIdAndIdGreaterThanOrderByIdAsc(Long userId, Long id, Pageable pageable);

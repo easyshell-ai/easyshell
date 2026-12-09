@@ -4,6 +4,7 @@ import com.easyshell.server.model.vo.ClassificationPreviewVO.Decision;
 import com.easyshell.server.service.facts.HostFactsView;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -11,6 +12,7 @@ import java.util.Set;
 
 import static com.easyshell.server.service.classification.RuleModels.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class RuleEvaluatorTest {
     private static final Instant NOW = Instant.parse("2026-12-08T08:00:00Z");
@@ -28,6 +30,39 @@ class RuleEvaluatorTest {
                 proof(Map.of(), false, "PARTIAL"), Set.of())).isEqualTo(Decision.UNKNOWN);
         assertThat(evaluate(new RuleNode(null, null, ConditionType.TAG, 1L), verified, Set.of(1L)))
                 .isEqualTo(Decision.MATCH);
+    }
+
+    @Test
+    void evaluatesNamedTagsAndEachCapacityOnlyFromAvailableEvidence() {
+        Instant observed = NOW.minusSeconds(1);
+        var view = new HostFactsView("host", 1, null, List.of(
+                new HostFactsView.Section("OS", "COMPLETE", observed, observed, null, Map.of("distributionId", "debian")),
+                new HostFactsView.Section("CAPACITY", "COMPLETE", observed, observed, null,
+                        Map.of("cpuCores", "8", "ramBytes", "9126805504", "diskBytes", "0"))));
+        var os = fact(ConditionType.OPERATING_SYSTEM, new FactCondition("Debian", null, null));
+        var cpu = fact(ConditionType.CPU_CORES, new FactCondition(null, NumericComparison.AT_LEAST, BigDecimal.valueOf(8)));
+        var ram = fact(ConditionType.RAM_TOTAL, new FactCondition(null, NumericComparison.EQUALS, new BigDecimal("8.5")));
+        var disk = fact(ConditionType.DISK_TOTAL, new FactCondition(null, NumericComparison.AT_MOST, BigDecimal.TEN));
+        var tag = fact(ConditionType.SOFTWARE_TAG, new FactCondition("postGREsql", null, null));
+        for (var condition : List.of(os, cpu, ram, disk, tag)) {
+            RuleEvaluator.validate(new RuleNode(Operator.ALL, List.of(condition), null, null));
+        }
+        assertThat(evaluate(os, view, Set.of())).isEqualTo(Decision.MATCH);
+        assertThat(evaluate(cpu, view, Set.of())).isEqualTo(Decision.MATCH);
+        assertThat(evaluate(ram, view, Set.of())).isEqualTo(Decision.MATCH);
+        assertThat(evaluate(disk, view, Set.of())).isEqualTo(Decision.UNKNOWN);
+        assertThat(evaluate(disk, proof(Map.of(), false, "COMPLETE"), Set.of())).isEqualTo(Decision.UNKNOWN);
+        assertThat(RuleEvaluator.evaluate(tag, "host", 1, null, Set.of(), Set.of("PostgreSQL installed"), NOW).decision())
+                .isEqualTo(Decision.MATCH);
+        assertThat(RuleEvaluator.evaluate(tag, "host", 1, null, Set.of(), Set.of(), NOW).decision())
+                .isEqualTo(Decision.MISS);
+        assertThat(evaluate(tag, view, Set.of())).isEqualTo(Decision.UNKNOWN);
+        assertThat(evaluate(cpu, new HostFactsView("host", 2, null, view.sections()), Set.of())).isEqualTo(Decision.UNKNOWN);
+        assertThat(evaluate(cpu, new HostFactsView("host", 1, null, List.of(new HostFactsView.Section(
+                "CAPACITY", "STALE", observed, observed, null, Map.of("cpuCores", "8")))), Set.of())).isEqualTo(Decision.UNKNOWN);
+        var invalid = fact(ConditionType.CPU_CORES, new FactCondition(null, NumericComparison.EQUALS, new BigDecimal("1.5")));
+        assertThatThrownBy(() -> RuleEvaluator.validate(new RuleNode(Operator.ALL, List.of(invalid), null, null)))
+                .hasMessage("Invalid rule conditions");
     }
 
     @Test
@@ -64,6 +99,10 @@ class RuleEvaluatorTest {
 
     private static RuleNode leaf(ConditionType condition) {
         return new RuleNode(null, null, condition, null);
+    }
+
+    private static RuleNode fact(ConditionType condition, FactCondition fact) {
+        return new RuleNode(null, null, condition, null, null, fact);
     }
 
     private static HostFactsView proof(Map<String, String> service, boolean running, String containerState) {

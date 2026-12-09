@@ -3,6 +3,7 @@ package com.easyshell.server.service.classification;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.vo.ClassificationPreviewVO.Decision;
 import com.easyshell.server.service.AgentConnectionProbe;
+import com.easyshell.server.service.facts.HostFactsProbe;
 import com.easyshell.server.service.facts.HostFactsService;
 import com.easyshell.server.service.facts.HostFactsView;
 import org.slf4j.Logger;
@@ -22,6 +23,7 @@ import java.sql.SQLException;
 import java.sql.SQLRecoverableException;
 import java.sql.SQLTransientConnectionException;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.Set;
 import java.util.Map;
 
@@ -184,7 +186,8 @@ public class RuleRefreshWorker {
         var now = RuleRefreshQueue.now();
         if (!batch.leaseUntil().isAfter(now)) return;
         RuleNode rule = version.rule();
-        var fromTags = RuleEvaluator.evaluate(rule, agentId, target.generation(), null, tags, now);
+        Collection<String> tagNames = RuleEvaluator.readsTagNames(rule) ? queue.hostTagNames(agentId) : Set.of();
+        var fromTags = RuleEvaluator.evaluate(rule, agentId, target.generation(), null, tags, tagNames, now);
         if (version.storedFactsOnly() || fromTags.decision() != Decision.UNKNOWN) {
             // Stored-facts rules evaluate the current facts in the locked membership commit.
             record(target, fromTags);
@@ -194,7 +197,7 @@ public class RuleRefreshWorker {
         var checks = RuleEvaluator.shellChecks(rule);
         Map<String, RuleShellService.Run> runs = checks.isEmpty() ? Map.of()
                 : shell.batchRuns(batch, agentId, target.generation());
-        var fromShell = RuleEvaluator.evaluate(rule, agentId, target.generation(), null, tags, now,
+        var fromShell = RuleEvaluator.evaluate(rule, agentId, target.generation(), null, tags, tagNames, now,
                 check -> RuleShellService.evidence(check, runs, now));
         if (fromShell.decision() != Decision.UNKNOWN) {
             record(target, fromShell);
@@ -205,7 +208,7 @@ public class RuleRefreshWorker {
             if (result == HostFactsService.BatchCollection.RETRY && withinGrace(batch, now)) {
                 queue.deferTarget(target, now);
             } else {
-                readProbe(batch, target, rule, tags, runs);
+                readProbe(batch, target, rule, tags, tagNames, runs);
             }
             return;
         }
@@ -246,8 +249,11 @@ public class RuleRefreshWorker {
                 return;
             }
         }
-        var probe = facts.bindBatchProbe(agentId, target.generation(), batch.executorId(), batch.queuedAt(), batch.deadlineAt(),
-                () -> connections.isConnected(agentId));
+        var probe = RuleEvaluator.requiredSections(rule).contains(HostFactsProbe.CAPACITY)
+                ? facts.bindBatchProbe(agentId, target.generation(), batch.executorId(), batch.queuedAt(), batch.deadlineAt(),
+                        () -> connections.isConnected(agentId), true)
+                : facts.bindBatchProbe(agentId, target.generation(), batch.executorId(), batch.queuedAt(), batch.deadlineAt(),
+                        () -> connections.isConnected(agentId));
         // The facts call may have written a new probe. Roll it back if the lease expired
         // while waiting for its rows so that it cannot be sent without a valid binding.
         if (!batch.leaseUntil().isAfter(RuleRefreshQueue.now())) throw RuleService.busy();
@@ -258,7 +264,7 @@ public class RuleRefreshWorker {
         queue.bind(target, probe.runId());
     }
 
-    private void readProbe(Batch batch, Target target, RuleNode rule, Set<Long> tags,
+    private void readProbe(Batch batch, Target target, RuleNode rule, Set<Long> tags, Collection<String> tagNames,
                            Map<String, RuleShellService.Run> runs) {
         var probe = facts.readBatchProbe(target.agentId(), target.generation(), target.runId(),
                 batch.queuedAt(), batch.deadlineAt());
@@ -285,7 +291,7 @@ public class RuleRefreshWorker {
                 .map(entry -> new HostFactsView.Section(entry.getKey(), "COMPLETE", entry.getValue().observedAt(),
                         probe.reference().startedAt(), null, entry.getValue().facts()))
                 .toList());
-        var verdict = RuleEvaluator.evaluate(rule, target.agentId(), target.generation(), view, tags, now,
+        var verdict = RuleEvaluator.evaluate(rule, target.agentId(), target.generation(), view, tags, tagNames, now,
                 check -> RuleShellService.evidence(check, runs, now));
         if (verdict.decision() == Decision.UNKNOWN && probe.sections().isEmpty()) {
             if (timelyPending) verdict = unknown("DEADLINE_EXPIRED");

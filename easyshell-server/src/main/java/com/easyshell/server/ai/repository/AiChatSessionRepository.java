@@ -34,4 +34,10 @@ public interface AiChatSessionRepository extends JpaRepository<AiChatSession, St
     @Query("select s from AiChatSession s where (s.summaryGenerated is null or s.summaryGenerated = false) "
             + "and s.id > :after order by s.id")
     List<AiChatSession> findSummarizationCandidatesAfter(@Param("after") String after, Pageable pageable);
+
+    @Query("select s.id from AiChatSession s where s.userId = :owner and s.archivedAt is null "
+            + "and s.parentSessionId is null and s.resourceAgentId is null and s.messageCount >= :minimum "
+            + "and (s.summaryGenerated is null or s.summaryGenerated = false) "
+            + "and not exists (select m.id from AiSessionSummary m where m.sessionId = s.id) order by s.id")
+    List<String> findExperienceCandidates(@Param("owner") Long owner, @Param("minimum") int minimum);
 }

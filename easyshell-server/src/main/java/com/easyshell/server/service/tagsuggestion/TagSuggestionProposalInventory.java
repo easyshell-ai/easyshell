@@ -131,7 +131,7 @@ class TagSuggestionProposalInventory {
             for (Fact fact : FACTS) {
                 var section = sections.get(fact.section());
                 if (section == null) continue;
-                if ("SERVICES".equals(fact.section()) && !HostFactsProbe.VERSION_V2.equals(section.probeVersion())) continue;
+                if ("SERVICES".equals(fact.section()) && !HostFactsProbe.hasCurrentServiceSchema(section.probeVersion())) continue;
                 String value = section.facts().get(fact.key());
                 if (value != null && fact.format().matcher(value).matches()) {
                     evidence.add(new Evidence(Kind.FACT, fact.key(), value, fact.source(), section.observedAt()));

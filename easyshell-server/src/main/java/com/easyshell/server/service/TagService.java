@@ -4,6 +4,8 @@ import com.easyshell.server.model.dto.TagRequest;
 import com.easyshell.server.model.vo.TagVO;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 public interface TagService {
 
@@ -22,6 +24,8 @@ public interface TagService {
     void removeTagFromAgent(Long tagId, String agentId);
 
     List<TagVO> getAgentTags(String agentId);
+
+    Map<String, List<TagVO>> getInventoryTags(Set<String> visibleAgentIds);
 
     List<String> getAgentIdsByTagIds(List<Long> tagIds);
 }

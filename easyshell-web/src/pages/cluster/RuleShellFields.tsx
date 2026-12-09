@@ -12,7 +12,7 @@ import { readRuleResponse, ruleErrorCode, ruleErrorText, validShellCondition } f
 import { useRuleQuery } from './useRuleQuery';
 
 const comparisons: ShellComparison[] = ['EQUALS', 'NOT_EQUALS', 'CONTAINS', 'NOT_CONTAINS'];
-const emptyShell: ShellCondition = { script: '', comparison: 'EQUALS', expected: '' };
+const emptyShell: ShellCondition = { script: '', comparison: 'CONTAINS', expected: '' };
 
 export default function RuleShellFields({ shell = emptyShell, disabled, onChange }: {
   shell?: ShellCondition;
@@ -22,6 +22,8 @@ export default function RuleShellFields({ shell = emptyShell, disabled, onChange
   const { t } = useTranslation();
   const [source, setSource] = useState<'inline' | 'library'>(shell.scriptName ? 'library' : 'inline');
   const [testOpen, setTestOpen] = useState(false);
+  const legacyComparison = shell.comparison !== 'CONTAINS';
+  const expectedLabel = t(legacyComparison ? 'clusterCustomRule.expected' : 'ruleConditions.containsText');
   function update(next: ShellCondition) {
     setTestOpen(false);
     onChange(next);
@@ -50,8 +52,8 @@ export default function RuleShellFields({ shell = emptyShell, disabled, onChange
         onChange={event => update({ ...shell, script: event.target.value })} />
     </label>
 
-    <div className="cluster-shell-comparison">
-      <label className="cluster-rule-label">
+    <div className={legacyComparison ? 'cluster-shell-comparison' : undefined}>
+      {legacyComparison && <label className="cluster-rule-label">
         <span className="cluster-rule-label-head">
           <span>{t('clusterCustomRule.comparison')}</span>
           <HelpTip title={t('clusterCustomRule.outputPolicy')} />
@@ -59,10 +61,13 @@ export default function RuleShellFields({ shell = emptyShell, disabled, onChange
         <Select aria-label={t('clusterCustomRule.comparison')} value={shell.comparison} disabled={disabled}
           onChange={comparison => update({ ...shell, comparison })}
           options={comparisons.map(value => ({ value, label: t(`clusterCustomRule.compare.${value}`) }))} />
-      </label>
+      </label>}
       <label className="cluster-rule-label">
-        <span>{t('clusterCustomRule.expected')}</span>
-        <Input value={shell.expected} maxLength={1024} disabled={disabled}
+        <span className="cluster-rule-label-head">
+          <span>{expectedLabel}</span>
+          {!legacyComparison && <HelpTip title={t('clusterCustomRule.outputPolicy')} />}
+        </span>
+        <Input aria-label={expectedLabel} value={shell.expected} maxLength={1024} disabled={disabled}
           onChange={event => update({ ...shell, expected: event.target.value })} />
       </label>
     </div>

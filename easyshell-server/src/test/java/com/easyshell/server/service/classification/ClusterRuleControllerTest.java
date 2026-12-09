@@ -123,6 +123,34 @@ class ClusterRuleControllerTest {
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
     }
 
+    @Test
+    void previewsFactConditionsAndRejectsApprovalWhenAnAssignedTagWasRenamed() throws Exception {
+        insertHost("tagged", null);
+        insertHost("unknown", null);
+        jdbc.update("INSERT INTO tag(id,name) VALUES(31,'PostgreSQL ready')");
+        jdbc.update("INSERT INTO agent_tag(tag_id,agent_id) VALUES(31,'tagged')");
+        String draft = """
+                {"name":"Database fleet","rule":{"operator":"ANY","conditions":[
+                  {"type":"SOFTWARE_TAG","fact":{"text":"postgresql"}},
+                  {"type":"DISK_TOTAL","fact":{"comparison":"AT_LEAST","amount":512.5}}]},
+                  "schedule":{"frequency":"DAILY","time":"03:00","zone":"UTC"}}
+                """;
+        var impact = preview(null, draft);
+        assertThat(impact.path("counts").path("add").asInt()).isEqualTo(1);
+        assertThat(impact.path("counts").path("unknown").asInt()).isEqualTo(1);
+        String token = impact.path("previewId").asText();
+        jdbc.update("UPDATE tag SET name='PostgreSQL available' WHERE id=31");
+        mvc.perform(post(PATH + "/rules").principal(actor(1)).contentType(MediaType.APPLICATION_JSON).content(confirm(token)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.errorCode").value("RULE_PREVIEW_CHANGED"));
+
+        var published = publish(null, preview(null, draft).path("previewId").asText());
+        mvc.perform(get(PATH + "/{id}/rule", published.path("clusterId").asLong()).principal(actor(1)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.rule.conditions[0].fact.text").value("postgresql"))
+                .andExpect(jsonPath("$.data.rule.conditions[1].fact.amount").value(512.5));
+        verifyNoInteractions(context.getBean(TaskService.class));
+    }
+
     @AfterEach
     void close() {
         if (context != null) context.close();
@@ -191,6 +219,28 @@ class ClusterRuleControllerTest {
         assertThat(count("cluster_rule_version")).isEqualTo(1);
         assertThat(count("cluster_rule_batch")).isEqualTo(1);
         assertThat(count("cluster_agent")).isZero();
+    }
+
+    @Test
+    void appearanceIsCreatedWithRuleAndPublicationReplayDoesNotOverwriteASeparateEdit() throws Exception {
+        String token = preview(null, "{\"name\":\"Styled cluster\"," + PROPERTIES + "}").path("previewId").asText();
+        String invalid = "{\"previewId\":\"" + token + "\",\"appearance\":{\"icon\":\"external\",\"color\":\"teal\"}}";
+        mvc.perform(post(PATH + "/rules").contentType(MediaType.APPLICATION_JSON).content(invalid).principal(actor(1)))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errorCode").value("INVENTORY_APPEARANCE_INVALID"));
+        assertThat(count("cluster")).isZero();
+
+        String styled = "{\"previewId\":\"" + token + "\",\"appearance\":{\"icon\":\"database\",\"color\":\"teal\"}}";
+        mvc.perform(post(PATH + "/rules").contentType(MediaType.APPLICATION_JSON).content(styled).principal(actor(1)))
+                .andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT appearance_icon FROM cluster", String.class)).isEqualTo("database");
+        assertThat(jdbc.queryForObject("SELECT appearance_color FROM cluster", String.class)).isEqualTo("teal");
+        jdbc.update("UPDATE cluster SET appearance_color='blue' WHERE name='Styled cluster'");
+        mvc.perform(post(PATH + "/rules").contentType(MediaType.APPLICATION_JSON).content(styled).principal(actor(1)))
+                .andExpect(status().isOk());
+
+        assertThat(jdbc.queryForObject("SELECT appearance_color FROM cluster", String.class)).isEqualTo("blue");
+        assertThat(count("cluster_rule_version")).isEqualTo(1);
+        assertThat(count("cluster_rule_batch")).isEqualTo(1);
     }
 
     @Test

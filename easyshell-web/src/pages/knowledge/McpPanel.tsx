@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Alert, Button, Empty, Form, Input, Modal, Segmented, Select, Space, Switch, Tag, Typography, message } from 'antd';
 import { ApiOutlined, EyeOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -273,6 +274,7 @@ export default function McpPanel({ extensions }: { extensions: Remote<Extension[
     <div className="knowledge-section-header">
       <Typography.Title level={5}>MCP</Typography.Title>
       <Space wrap size={6}>
+        <Link to="/ai-capabilities">{t('header.ai_capabilities')}</Link>
         <Button size="small" icon={<ReloadOutlined />} loading={extensions.loading} onClick={() => void extensions.reload()}>{t('common.refresh')}</Button>
         <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>{t('knowledge.addMcp')}</Button>
       </Space>

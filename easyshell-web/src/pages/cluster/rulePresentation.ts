@@ -3,6 +3,14 @@ import { normalizeLanguage } from '../../i18n/localeResources';
 import type { ApiResponse, TagVO } from '../../types';
 import type { RuleCondition, RuleConditionType, RuleGroup, RuleSchedule } from '../../types/clusterRules';
 
+export const systemConditionTypes = ['OPERATING_SYSTEM', 'CPU_CORES', 'RAM_TOTAL', 'DISK_TOTAL', 'SOFTWARE_TAG'] as const;
+export const numericComparisons = ['AT_LEAST', 'AT_MOST', 'EQUALS'] as const;
+
+export function conditionTypeLabel(t: TFunction, type: RuleConditionType): string {
+  if (type === 'SHELL') return t('ruleConditions.shellContains');
+  return t(`ruleConditions.${type}`, { defaultValue: t(`ruleCluster.condition.${type}`) });
+}
+
 export class RuleRequestError extends Error {
   readonly code?: string | null;
 
@@ -57,7 +65,15 @@ export function conditionLabel(t: TFunction, condition: RuleCondition, tags: Tag
       value: condition.shell.expected,
     });
   }
-  if (condition.type !== 'TAG') return t(`ruleCluster.condition.${condition.type}`);
+  if ('fact' in condition && condition.fact) {
+    const label = conditionTypeLabel(t, condition.type);
+    if ('text' in condition.fact) return `${label}: ${condition.fact.text}`;
+    const { amount, comparison } = condition.fact;
+    const unit = condition.type === 'CPU_CORES' ? '' : ' GiB';
+    if (amount === undefined) return label;
+    return `${label} · ${t(`ruleConditions.${comparison}`)} ${amount}${unit}`;
+  }
+  if (condition.type !== 'TAG') return conditionTypeLabel(t, condition.type);
   const tag = tags.find(item => item.id === condition.tagId);
   if (tag) return t('ruleCluster.tagName', { name: tag.name });
   return condition.tagId === undefined ? t('ruleCluster.condition.TAG') : t('ruleCluster.tagId', { id: condition.tagId });
@@ -67,7 +83,10 @@ export function incompleteRule(rule: RuleGroup): boolean {
   return !rule.conditions.length || rule.conditions.some(node => {
     if ('operator' in node) return incompleteRule(node);
     if (node.type === 'TAG') return !node.tagId;
-    return node.type === 'SHELL' && !validShellCondition(node.shell);
+    if (node.type === 'SHELL') return !validShellCondition(node.shell);
+    if (node.type === 'OPERATING_SYSTEM' || node.type === 'SOFTWARE_TAG') return !node.fact?.text.trim();
+    if (node.type === 'CPU_CORES' || node.type === 'RAM_TOTAL' || node.type === 'DISK_TOTAL') return !node.fact?.amount;
+    return false;
   });
 }
 
@@ -80,6 +99,10 @@ export function hasShellCondition(rule: RuleGroup): boolean {
   return rule.conditions.some(node => 'operator' in node ? hasShellCondition(node) : node.type === 'SHELL');
 }
 
-export function templateRule(type: RuleConditionType): RuleGroup {
-  return { operator: 'ALL', conditions: [{ type }] };
+export function hasTagIdCondition(rule: RuleGroup): boolean {
+  return rule.conditions.some(node => 'operator' in node ? hasTagIdCondition(node) : node.type === 'TAG');
+}
+
+export function templateRule(condition: RuleCondition): RuleGroup {
+  return { operator: 'ALL', conditions: [condition] };
 }

@@ -2,6 +2,40 @@ import type { HostCredentialVO } from '../../types';
 
 export const isRegisteredHost = (record: HostCredentialVO) => Boolean(record.agentId && record.agentStatus != null);
 
+export const liveMetricThresholds = { cpuUsage: 80, memUsage: 80, diskUsage: 85 } as const;
+export type InventoryMetric = keyof typeof liveMetricThresholds;
+
+export function liveHostMetric(record: HostCredentialVO, metric: InventoryMetric) {
+  const value = record[metric];
+  return record.agentStatus === 1 && typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+export function compareLiveMetrics(a: HostCredentialVO, b: HostCredentialVO, metric: InventoryMetric, descending = false) {
+  const first = liveHostMetric(a, metric);
+  const second = liveHostMetric(b, metric);
+  // Ant Design reverses the comparator result in descending order.
+  if (first == null || second == null) {
+    return (Number(first == null) - Number(second == null)) * (descending ? -1 : 1);
+  }
+  return first - second;
+}
+
+export function failedUninstall(record: HostCredentialVO) {
+  return record.latestAttemptOperation === 'UNINSTALL'
+    && ['FAILED', 'INTERRUPTED_UNKNOWN', 'CANCELLED'].includes(record.provisionStatus);
+}
+
+export function hostNeedsAttention(record: HostCredentialVO) {
+  if (record.archived) return false;
+  if (isRegisteredHost(record)) {
+    return record.agentStatus !== 1 || failedUninstall(record)
+      || (liveHostMetric(record, 'cpuUsage') ?? -1) >= 85
+      || (liveHostMetric(record, 'memUsage') ?? -1) >= 85
+      || (liveHostMetric(record, 'diskUsage') ?? -1) >= 90;
+  }
+  return ['FAILED', 'INTERRUPTED_UNKNOWN', 'BLOCKED_EXISTING_INSTALLATION', 'EXISTING_INSTALLATION', 'RECONCILIATION_INCONCLUSIVE']
+    .includes(record.provisionStatus);
+}
 type RegistrationEvidence = Pick<HostCredentialVO, 'registeredAt' | 'registeredEpochMs' | 'lastHeartbeat' | 'lastHeartbeatEpochMs' | 'agentVersion'>;
 
 export function hasHostRegistrationEvidence(host: RegistrationEvidence): boolean {

@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Dropdown, Modal, Space, Tabs, Tag, Typography } from 'antd';
+import { Alert, Button, Dropdown, Modal, Space, Tabs, Tag } from 'antd';
 import {
   ArrowLeftOutlined,
-  CalendarOutlined,
   ClockCircleOutlined,
   DeleteOutlined,
   EditOutlined,
@@ -22,12 +21,14 @@ import {
   getClusterRule, getClusterRuleBatches, pauseClusterRule, refreshClusterRule, resumeClusterRule, retryClusterRule,
 } from '../../api/clusterRules';
 import { getTagList } from '../../api/tag';
+import { getUserDirectory } from '../../api/system';
 import PageShell from '../../layouts/PageShell';
+import { AssetAppearanceEditModal, AssetAppearanceGlyph } from '../../components/common/AssetAppearance';
 import { MiniBars } from '../../components/common/MiniCharts';
 import HelpTip from '../../components/common/HelpTip';
 import type { ApiResponse, ClusterDetailVO, TagVO } from '../../types';
 import type { ClusterRule, RuleBatch } from '../../types/clusterRules';
-import RuleRefreshHistory, { BatchCounts } from './RuleRefreshHistory';
+import RuleRefreshHistory from './RuleRefreshHistory';
 import RuleClusterMembers from './RuleClusterMembers';
 import { connectionOf } from './ClusterConnection';
 import { RuleReason } from './RuleHostResults';
@@ -38,7 +39,11 @@ import {
 import { useRuleQuery } from './useRuleQuery';
 
 type RuleTab = 'members' | 'rule' | 'history';
-type Snapshot = { rule: ClusterRule; detail: ClusterDetailVO; latest: RuleBatch | null };
+type Snapshot = { rule: ClusterRule; detail: ClusterDetailVO; latest: RuleBatch | null; historyAvailable: boolean };
+
+function isRunning(batch?: RuleBatch | null) {
+  return batch?.status === 'QUEUED' || batch?.status === 'SYNCING' || batch?.status === 'APPLYING';
+}
 
 function useRuleSnapshot(id: number) {
   const [revision, setRevision] = useState(0);
@@ -58,11 +63,14 @@ function useRuleSnapshot(id: number) {
         if (controller.signal.aborted) return;
         const rule = readRuleResponse(ruleResponse);
         const detail = readRuleResponse(detailResponse);
-        const latest = batchesResponse?.data?.items?.[0] ?? rule.activeBatch ?? rule.latestSuccessfulBatch;
         if (rule.clusterId !== id || detail.id !== id) throw new Error('cluster');
-        setSnapshot({ rule, detail, latest });
+        const historyAvailable = batchesResponse?.code === 200 && Array.isArray(batchesResponse.data?.items);
+        const recent = historyAvailable ? batchesResponse.data.items[0] : null;
+        const latest = [recent, rule.activeBatch, rule.latestSuccessfulBatch]
+          .reduce<RuleBatch | null>((newest, batch) => batch && (!newest || batch.id > newest.id) ? batch : newest, null);
+        setSnapshot({ rule, detail, latest, historyAvailable });
         setFailure(undefined);
-        if (rule.activeBatch || latest?.status === 'QUEUED' || latest?.status === 'SYNCING' || latest?.status === 'APPLYING') nextDelay = 2000;
+        if (rule.activeBatch || isRunning(latest)) nextDelay = 2000;
       } catch (error) {
         if (!controller.signal.aborted) setFailure(ruleErrorCode(error));
       } finally {
@@ -84,10 +92,12 @@ export default function RuleClusterDetail({ initial }: { initial: ClusterDetailV
   const { snapshot, failure, reload } = useRuleSnapshot(id);
   const { result: tagResult } = useRuleQuery(getTagList);
   const [pending, setPending] = useState<string | null>(null);
+  const [editAppearance, setEditAppearance] = useState(false);
   const [error, setError] = useState<string | null>();
   const [requestedBatch, setRequestedBatch] = useState<number>();
   const request = useRef<AbortController | null>(null);
   const rule = snapshot?.rule;
+  const ruleSummary = rule ?? initial.ruleSummary;
   const detail = snapshot?.detail ?? initial;
   const latest = snapshot?.latest ?? null;
   const active = rule?.activeBatch;
@@ -95,7 +105,7 @@ export default function RuleClusterDetail({ initial }: { initial: ClusterDetailV
   const currentTab: RuleTab = tab === 'rule' || tab === 'history' ? tab : 'members';
   const batchId = Number(params.get('batch')) || undefined;
   const page = Math.max(1, Math.floor(Number(params.get('page')) || 1));
-  const canRefresh = rule?.status === 'ENABLED' && !active && failure === undefined;
+  const canRefresh = rule?.status === 'ENABLED' && !active && !isRunning(latest) && failure === undefined;
   const awaitingRead = requestedBatch !== undefined
     && Math.max(active?.id ?? 0, latest?.id ?? 0, rule?.latestSuccessfulBatch?.id ?? 0) < requestedBatch;
   const editUrl = `/cluster/${id}/rule/edit`;
@@ -159,21 +169,22 @@ export default function RuleClusterDetail({ initial }: { initial: ClusterDetailV
       <Link className="cluster-workspace-back" to="/cluster" aria-label={t('cluster.detail.back')}>
         <ArrowLeftOutlined aria-hidden />
       </Link>
+      <AssetAppearanceGlyph kind="ruleCluster" appearance={detail.appearance} />
       <span>{detail.name}</span>
     </span>}
     description={<span className="cluster-workspace-meta">
       <RuleTypeBadge rule />
-      {rule && <RuleStatusBadge status={rule.status} />}
       {detail.description && <span className="cluster-workspace-meta-desc">{detail.description}</span>}
     </span>}
     extra={rule && <Space wrap>
-      <Button icon={<EditOutlined aria-hidden />} onClick={() => navigate(editUrl)} disabled={pending !== null}>
+      <Button className="cluster-rule-quick-edit" icon={<EditOutlined aria-hidden />} onClick={() => navigate(editUrl)} disabled={pending !== null}>
         {t('ruleCluster.editTitle')}
       </Button>
       {rule.status === 'PAUSED'
         ? <Button type="primary" loading={pending === 'resume'} disabled={pending !== null || failure !== undefined}
             onClick={() => void perform('resume', signal => resumeClusterRule(id, signal))}>{t('ruleCluster.resume')}</Button>
-        : <Button type="primary" icon={<ReloadOutlined aria-hidden />} disabled={!canRefresh || awaitingRead || pending !== null}
+        : <Button type={latest && canRetry(latest) ? 'default' : 'primary'} icon={<ReloadOutlined aria-hidden />}
+            disabled={!canRefresh || awaitingRead || pending !== null}
             loading={pending === 'refresh'}
             onClick={() => void perform('refresh', signal => refreshClusterRule(id, signal), response => setRequestedBatch(response.batchId))}>
             {t('ruleCluster.refreshNow')}
@@ -181,6 +192,7 @@ export default function RuleClusterDetail({ initial }: { initial: ClusterDetailV
       <Dropdown trigger={['click']} menu={{
         items: [
           { key: 'edit', label: t('ruleCluster.editTitle'), icon: <EditOutlined aria-hidden /> },
+          { key: 'appearance', label: t('inventoryAppearance.edit') },
           ...(rule.status === 'ENABLED' ? [{ key: 'pause', label: t('ruleCluster.pause'),
             icon: <PauseOutlined aria-hidden />, disabled: failure !== undefined }] : []),
           { type: 'divider' },
@@ -188,6 +200,7 @@ export default function RuleClusterDetail({ initial }: { initial: ClusterDetailV
         ],
         onClick: ({ key }) => {
           if (key === 'edit') navigate(editUrl);
+          if (key === 'appearance') setEditAppearance(true);
           if (key === 'pause') confirmPause();
           if (key === 'delete') confirmDelete();
         },
@@ -197,28 +210,21 @@ export default function RuleClusterDetail({ initial }: { initial: ClusterDetailV
     </Space>}
   >
     {modalContext}
+    {editAppearance && <AssetAppearanceEditModal open kind="ruleCluster" target={{ kind: 'clusters', id }}
+      name={detail.name} onClose={() => setEditAppearance(false)} onSaved={reload} />}
     <div className="cluster-rule-stack">
+      {ruleSummary && <RuleOverview rule={ruleSummary} latest={latest}
+        historyAvailable={snapshot?.historyAvailable ?? (failure === undefined ? undefined : false)}
+        awaitingRead={awaitingRead} busy={pending !== null}
+         onEdit={rule ? () => navigate(editUrl) : undefined} canRetry={canRetry} onRetry={retry} />}
       {failure !== undefined && <Alert type="warning" showIcon title={t('ruleCluster.stateUnavailable')}
         description={failure ? ruleErrorText(t, failure) : undefined}
         action={<Button size="small" onClick={reload}>{t('common.retry')}</Button>} />}
       {error !== undefined && <Alert type="error" showIcon title={ruleErrorText(t, error)} />}
-      {rule && (
-        <div role="status">
-          {rule.status === 'PAUSED' && <Alert type="info" showIcon title={t('ruleCluster.status.PAUSED')} description={t('ruleCluster.pausedHint')} />}
-          {rule.status === 'NEEDS_ATTENTION' && <Alert type="warning" showIcon title={t('ruleCluster.status.NEEDS_ATTENTION')}
-            description={<><RuleReason code={rule.reason} /> {t('ruleCluster.currentRosterHint')}</>}
-            action={<Button size="small" type="primary" ghost onClick={() => navigate(editUrl)}>{t('ruleCluster.editTitle')}</Button>} />}
-          {rule.status === 'ENABLED' && (awaitingRead || active) && <Alert type="info" showIcon
-            title={t(active?.trigger === 'PUBLISH' ? 'ruleCluster.publishedProgress' : 'ruleCluster.refreshProgress')}
-            description={t('ruleCluster.currentRosterHint')}
-            action={<Tag color="processing" style={{ marginInlineEnd: 0 }}>{t(`ruleCluster.batch.${active?.status ?? 'QUEUED'}`)}</Tag>} />}
-        </div>
-      )}
       <Tabs
         className="cluster-workspace-tabs"
         activeKey={rule ? currentTab : 'members'}
         onChange={key => setTab(key as RuleTab)}
-        destroyOnHidden
         items={[
           {
             key: 'members',
@@ -240,8 +246,6 @@ export default function RuleClusterDetail({ initial }: { initial: ClusterDetailV
                     ]} />
                   </section>
                 )}
-                {rule && <RefreshSummary rule={rule} latest={latest} onReceipt={viewBatch}
-                  canRetry={canRetry} onRetry={retry} busy={pending !== null} />}
               </aside>
             </div>,
           },
@@ -250,6 +254,7 @@ export default function RuleClusterDetail({ initial }: { initial: ClusterDetailV
             icon: <ThunderboltOutlined aria-hidden />,
             label: t('ruleCluster.ruleTab'),
             disabled: !rule,
+            destroyOnHidden: true,
             children: rule && <SavedRule detail={detail} rule={rule} tags={tagResult?.data ?? []} editUrl={editUrl} />,
           },
           {
@@ -257,6 +262,7 @@ export default function RuleClusterDetail({ initial }: { initial: ClusterDetailV
             icon: <HistoryOutlined aria-hidden />,
             label: t('ruleCluster.history'),
             disabled: !rule,
+            destroyOnHidden: true,
             children: rule && <RuleRefreshHistory
               clusterId={id} zone={rule.schedule.zone} page={page} batchId={batchId} latest={latest}
               active={active ?? null} successful={rule.latestSuccessfulBatch} canRetry={canRetry} busy={pending !== null}
@@ -279,7 +285,8 @@ function SavedRule({ detail, rule, tags, editUrl }: {
 }) {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
-  const { zone } = rule.schedule;
+  const { result: directory } = useRuleQuery(getUserDirectory);
+  const executorName = directory?.data?.find(account => account.id === rule.executorId)?.username?.trim();
   const customFields = detail.customFields ?? [];
 
   return <div className="cluster-workspace-grid">
@@ -297,7 +304,7 @@ function SavedRule({ detail, rule, tags, editUrl }: {
       <RuleConditions rule={rule.rule} tags={tags} />
     </section>
 
-    <aside className="cluster-workspace-aside-stack">
+    <aside className="cluster-workspace-aside-stack cluster-rule-settings">
       <section className="cluster-workspace-panel cluster-workspace-inset" aria-labelledby="cluster-rule-schedule">
         <h4 id="cluster-rule-schedule">{t('ruleCluster.schedule.title')}</h4>
         <dl className="cluster-meta-list">
@@ -309,17 +316,10 @@ function SavedRule({ detail, rule, tags, editUrl }: {
             </div>
           </div>
           <div className="cluster-meta-item">
-            <span className="cluster-meta-icon" aria-hidden><CalendarOutlined /></span>
-            <div className="cluster-meta-content">
-              <dt>{t('ruleCluster.nextRefresh')}</dt>
-              <dd>{rule.nextRefreshAt ? `${formatRuleTime(rule.nextRefreshAt, i18n.language, zone)} · ${zone}` : '—'}</dd>
-            </div>
-          </div>
-          <div className="cluster-meta-item">
             <span className="cluster-meta-icon" aria-hidden><UserOutlined /></span>
             <div className="cluster-meta-content">
               <dt>{t('ruleCluster.executor')}</dt>
-              <dd>#{rule.executorId}</dd>
+              <dd>{executorName || t('inventoryDetailExperience.executorId', { id: rule.executorId })}</dd>
             </div>
           </div>
         </dl>
@@ -349,56 +349,77 @@ function SavedRule({ detail, rule, tags, editUrl }: {
   </div>;
 }
 
-function RefreshSummary({ rule, latest, onReceipt, canRetry, onRetry, busy }: {
-  rule: ClusterRule;
+function RuleOverview({ rule, latest, historyAvailable, awaitingRead, onEdit, canRetry, onRetry, busy }: {
+  rule: Pick<ClusterRule, 'status' | 'nextRefreshAt' | 'schedule' | 'reason'>;
   latest: RuleBatch | null;
-  onReceipt: (batch: RuleBatch) => void;
+  historyAvailable?: boolean;
+  awaitingRead: boolean;
+  onEdit?: () => void;
   canRetry: (batch: RuleBatch) => boolean;
   onRetry: (batch: RuleBatch) => void;
   busy: boolean;
 }) {
   const { t, i18n } = useTranslation();
-  const success = rule.latestSuccessfulBatch;
   const { zone } = rule.schedule;
-  return <section className="cluster-workspace-panel cluster-workspace-inset" aria-labelledby="cluster-refresh-summary">
-    <h4 id="cluster-refresh-summary">{t('ruleCluster.latestRefresh')}</h4>
-    {latest ? <div className="cluster-workspace-stack">
-      <Space wrap size={6}>
-        <BatchStatusBadge batch={latest} />
-        <Tag style={{ marginInlineEnd: 0 }}>{t(`ruleCluster.trigger.${latest.trigger}`)}</Tag>
-      </Space>
-      <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-        {formatRuleTime(latest.finishedAt ?? latest.queuedAt, i18n.language, zone)}
-      </Typography.Text>
-      {latest.reason && <div className="cluster-result-reason"><RuleReason code={latest.reason} /></div>}
-      <BatchCounts batch={latest} />
-      <Space wrap size={8} style={{ marginTop: 4 }}>
-        <Button size="small" onClick={() => onReceipt(latest)}>
-          {t(latest.status === 'APPLIED' ? 'ruleCluster.actualReceipt' : 'ruleCluster.refreshReceipt')}
-        </Button>
-        {canRetry(latest) && <Button size="small" type="primary" ghost disabled={busy} onClick={() => onRetry(latest)}>
-          {t('ruleCluster.retryRefresh')}
-        </Button>}
-      </Space>
-    </div> : <p className="cluster-workspace-muted">{t('ruleCluster.noHistory')}</p>}
-
-    <dl className="cluster-meta-list" style={{ paddingTop: 14, borderTop: '1px solid var(--es-color-border-secondary)' }}>
-      <div className="cluster-meta-item">
-        <span className="cluster-meta-icon" aria-hidden><ClockCircleOutlined /></span>
-        <div className="cluster-meta-content">
-          <dt>{t('ruleCluster.nextRefresh')}</dt>
-          <dd>{rule.nextRefreshAt ? `${formatRuleTime(rule.nextRefreshAt, i18n.language, zone)} · ${zone}` : '—'}</dd>
-        </div>
+  const next = rule.status === 'ENABLED' ? rule.nextRefreshAt : null;
+  const recent = awaitingRead ? null : latest;
+  const running = awaitingRead || isRunning(recent);
+  const recentAt = recent?.finishedAt ?? recent?.queuedAt;
+  const counts = recent?.status === 'APPLIED' ? recent.counts : null;
+  const historyHint = t('inventoryDetailExperience.historyUnavailable');
+  return <section className="cluster-workspace-panel cluster-rule-overview" aria-label={t('ruleCluster.overview')}>
+    <div className="cluster-rule-overview-grid">
+      <div className="cluster-rule-overview-item">
+        <h4>{t('inventoryDetailExperience.ruleStatus')}</h4>
+        <div><RuleStatusBadge status={rule.status} /></div>
       </div>
-      {success && success.id !== latest?.id && (
-        <div className="cluster-meta-item">
-          <span className="cluster-meta-icon" aria-hidden><CalendarOutlined /></span>
-          <div className="cluster-meta-content">
-            <dt>{t('ruleCluster.lastCommit')}</dt>
-            <dd>{formatRuleTime(success.finishedAt, i18n.language, zone)}</dd>
-          </div>
+      <div className="cluster-rule-overview-item">
+        <h4>{t('ruleCluster.nextRefresh')}</h4>
+        {next
+          ? <time className="cluster-rule-overview-value" dateTime={next} aria-describedby="cluster-rule-overview-zone">
+              {formatRuleTime(next, i18n.language, zone)}
+            </time>
+          : <strong className="cluster-rule-overview-value">{t('inventoryDetailExperience.notScheduled')}</strong>}
+        {(next || recentAt) && <span id="cluster-rule-overview-zone" className="cluster-rule-overview-muted">
+          {t('inventoryDetailExperience.timeZone', { zone })}
+        </span>}
+      </div>
+      <div className="cluster-rule-overview-item cluster-rule-overview-recent" aria-live="polite">
+        <h4>{t('ruleCluster.latestRefresh')}</h4>
+        <div className="cluster-rule-overview-result">
+          {recent ? <BatchStatusBadge batch={recent} />
+            : awaitingRead ? <Tag color="processing">{t('ruleCluster.batch.QUEUED')}</Tag>
+              : <span>{historyAvailable === undefined ? t('common.loading')
+                : historyAvailable ? t('ruleCluster.noHistory') : historyHint}</span>}
+          {recentAt && <time dateTime={recentAt} aria-describedby="cluster-rule-overview-zone" className="cluster-rule-overview-muted">
+            {formatRuleTime(recentAt, i18n.language, zone)}
+          </time>}
         </div>
-      )}
-    </dl>
+        {running && <strong className="cluster-rule-overview-value">
+          {t(recent?.trigger === 'PUBLISH' ? 'ruleCluster.publishedProgress' : 'ruleCluster.refreshProgress')}
+        </strong>}
+        {!historyAvailable && recent && !running && <span className="cluster-rule-overview-muted">{historyHint}</span>}
+        {counts && <ul className="cluster-rule-overview-counts">
+          <li>{t('ruleCluster.actual.ADD')} <strong>{counts.add}</strong></li>
+          <li>{t('ruleCluster.actual.REMOVE')} <strong>{counts.remove}</strong></li>
+          <li className={counts.unknown ? 'cluster-rule-overview-needs-review' : undefined}>
+            {t('ruleCluster.actual.UNKNOWN')} <strong>{counts.unknown}</strong>
+          </li>
+        </ul>}
+        {recent?.status === 'FAILED' && recent.reason && <div><RuleReason code={recent.reason} /></div>}
+         {recent && canRetry(recent) && <div className="cluster-rule-overview-actions">
+           <Button size="small" type="primary" disabled={busy} onClick={() => onRetry(recent)}>
+             {t('ruleCluster.retryRefresh')}
+           </Button>
+         </div>}
+      </div>
+    </div>
+    {(rule.status !== 'ENABLED' || running) && <div role="status" className="cluster-rule-overview-note">
+      {rule.status === 'PAUSED' ? t('ruleCluster.pausedHint') : <>
+        {rule.status === 'NEEDS_ATTENTION' && <RuleReason code={rule.reason} />}
+        {t('ruleCluster.currentRosterHint')}
+        {rule.status === 'NEEDS_ATTENTION' && onEdit && <Button size="small" onClick={onEdit}>{t('ruleCluster.editTitle')}</Button>}
+      </>}
+    </div>}
   </section>;
 }

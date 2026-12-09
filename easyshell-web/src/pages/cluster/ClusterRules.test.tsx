@@ -5,6 +5,7 @@ import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import en from '../../i18n/locales/en-US.json';
 import { classificationGuideFor } from '../../i18n/classificationGuide';
+import { inventoryDetailExperienceFor } from '../../i18n/inventoryDetailExperience';
 import ClusterPage from './index';
 import ClusterRuleEditor from './ClusterRuleEditor';
 import ClusterDetailPage from './ClusterDetailPage';
@@ -17,7 +18,8 @@ import {
 import { getHostList } from '../../api/host';
 import { getTagList } from '../../api/tag';
 import { getScript, getScriptList } from '../../api/script';
-import type { Agent, ApiResponse, ClusterCustomField, ClusterDetailVO, Script, TagVO } from '../../types';
+import { getUserDirectory } from '../../api/system';
+import type { Agent, ApiResponse, ClusterCustomField, ClusterDetailVO, Script } from '../../types';
 import type { ClusterRule, RuleBatch, RuleHostResult, RulePreview } from '../../types/clusterRules';
 
 vi.mock('../../api/cluster', () => ({
@@ -34,6 +36,7 @@ vi.mock('../../api/clusterRules', () => ({
 vi.mock('../../api/host', () => ({ getHostList: vi.fn() }));
 vi.mock('../../api/tag', () => ({ getTagList: vi.fn() }));
 vi.mock('../../api/script', () => ({ getScript: vi.fn(), getScriptList: vi.fn() }));
+vi.mock('../../api/system', () => ({ getUserDirectory: vi.fn() }));
 Object.defineProperty(window, 'matchMedia', {
   writable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }),
 });
@@ -41,8 +44,12 @@ globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} 
 
 const text = en.ruleCluster;
 const guide = classificationGuideFor('en-US');
+const detailText = inventoryDetailExperienceFor('en-US');
+const conditions = en.ruleConditions;
 const i18n = createInstance();
-await i18n.init({ lng: 'en-US', resources: { 'en-US': { translation: { ...en, classificationGuide: guide } } } });
+await i18n.init({ lng: 'en-US', resources: { 'en-US': { translation: {
+  ...en, classificationGuide: guide, inventoryDetailExperience: detailText,
+} } } });
 
 const now = '2026-12-08T09:30:00Z';
 const member = { id: 'a', hostname: 'current-worker', generation: 2, status: 1 } as Agent;
@@ -84,6 +91,7 @@ beforeEach(() => {
   vi.mocked(getHostList).mockResolvedValue(ok([member, candidate]));
   vi.mocked(getTagList).mockResolvedValue(ok([]));
   vi.mocked(getRuleTemplates).mockResolvedValue(ok([]));
+  vi.mocked(getUserDirectory).mockResolvedValue(ok([]));
 });
 afterEach(cleanup);
 
@@ -109,8 +117,17 @@ it('creates a rule from the type picker, preserves a stale draft and publishes o
   fireEvent.click(dialog.getByRole('button', { name: text.configure }));
   const name = await screen.findByRole('textbox', { name: en.cluster.field.name });
   fireEvent.change(name, { target: { value: 'Ubuntu fleet' } });
-  fireEvent.mouseDown(screen.getByRole('combobox', { name: en.clusterCustomRule.template }));
-  fireEvent.click(await screen.findByRole('option', { name: /^Operating System/ }));
+  fireEvent.click(screen.getByRole('button', { name: text.addCondition }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: conditions.OPERATING_SYSTEM }));
+  fireEvent.change(screen.getByRole('textbox', { name: conditions.containsText }), { target: { value: 'Ubuntu' } });
+  expect(screen.queryByRole('combobox', { name: en.clusterCustomRule.matchMode })).toBeNull();
+  const refreshSchedule = screen.getByRole('button', { name: new RegExp(text.schedule.title) });
+  expect(refreshSchedule.getAttribute('aria-expanded')).toBe('false');
+  expect(refreshSchedule.textContent).toContain('03:00');
+  expect(screen.queryByRole('combobox', { name: text.schedule.frequency })).toBeNull();
+  fireEvent.click(refreshSchedule);
+  expect(screen.getByRole('combobox', { name: text.schedule.frequency })).toBeTruthy();
+  fireEvent.click(refreshSchedule);
   fireEvent.click(screen.getByRole('button', { name: text.preview }));
   expect(await screen.findByText(text.previewOnly)).toBeTruthy();
   expect(screen.getByText(text.referencesIncomplete)).toBeTruthy();
@@ -118,7 +135,8 @@ it('creates a rule from the type picker, preserves a stale draft and publishes o
   for (const name of Object.values(text.impact)) expect(screen.getByText(name)).toBeTruthy();
   expect(publishClusterRule).not.toHaveBeenCalled();
   expect(previewClusterRule).toHaveBeenCalledWith(undefined, expect.objectContaining({
-    name: 'Ubuntu fleet', rule: { operator: 'ALL', conditions: [{ type: 'UBUNTU' }] }, autoAddFieldValues: {},
+    name: 'Ubuntu fleet', rule: { operator: 'ALL', conditions: [{ type: 'OPERATING_SYSTEM', fact: { text: 'Ubuntu' } }] },
+    autoAddFieldValues: {},
   }), expect.any(AbortSignal));
   fireEvent.click(screen.getByRole('button', { name: text.publish }));
   expect(await screen.findByText(text.error.RULE_PREVIEW_CHANGED)).toBeTruthy();
@@ -155,21 +173,19 @@ it('opens the shared guide from the list and editor with steps, preserved input 
 });
 
 it('returns a configured software-tag template to the same manual cluster after saving', async () => {
-  const rule = { operator: 'ALL' as const, conditions: [{ type: 'TAG' as const, tagId: 23 }] };
+  const rule = { operator: 'ALL' as const, conditions: [{ type: 'SOFTWARE_TAG' as const, fact: { text: 'PostgreSQL' } }] };
   const saved = { id: 'new-software-check', name: 'My software check', rule };
   vi.mocked(getClusterDetail).mockResolvedValue(ok({ ...createDetail(), ruleSummary: undefined }));
   vi.mocked(getClassificationPreview).mockResolvedValue(ok({
     template: 'custom:new-software-check', items: [], page: 1, size: 20, total: 0,
     evaluatedAt: now, membershipRevision: 0, counts: { match: 0, miss: 0, unknown: 0, members: 0 },
   }));
-  vi.mocked(getTagList).mockResolvedValue(ok([{ id: 23, name: 'MySQL installed' } as TagVO]));
   vi.mocked(saveRuleTemplate).mockImplementation(async () => {
     vi.mocked(getRuleTemplates).mockResolvedValue(ok([saved]));
     return ok(saved);
   });
   show('/cluster/rules/new?returnCluster=32&template=software-tag');
-  fireEvent.mouseDown(await screen.findByRole('combobox', { name: text.condition.TAG }));
-  fireEvent.click(await screen.findByText('MySQL installed', { selector: '.ant-select-item-option-content' }));
+  fireEvent.change(await screen.findByRole('textbox', { name: conditions.containsText }), { target: { value: 'PostgreSQL' } });
   fireEvent.click(screen.getByRole('button', { name: en.clusterCustomRule.saveTemplate }));
   const dialog = within(await screen.findByRole('dialog'));
   fireEvent.change(dialog.getByRole('textbox'), { target: { value: saved.name } });
@@ -180,35 +196,32 @@ it('returns a configured software-tag template to the same manual cluster after 
   const previewPanel = within(await screen.findByRole('region', { name: en.classification.title }));
   expect(await previewPanel.findByText(saved.name)).toBeTruthy();
   expect(getClassificationPreview).toHaveBeenCalledWith(32, 'custom:new-software-check', 1, 20, expect.any(AbortSignal));
+  expect(getTagList).not.toHaveBeenCalled();
   expect(publishClusterRule).not.toHaveBeenCalled();
 });
 
-it('shows exactly three official starters separately from personal templates and requires a real tag', async () => {
+it('shows only the blank option and saved templates and still validates manual conditions', async () => {
   vi.mocked(getRuleTemplates).mockResolvedValue(ok([{
     id: 'saved-1', name: 'My database check', rule: { operator: 'ALL', conditions: [{ type: 'MYSQL_SYSTEMD_RUNNING' }] },
   }]));
-  vi.mocked(getTagList).mockResolvedValue(ok([{ id: 23, name: 'MySQL installed' } as TagVO]));
   vi.mocked(previewClusterRule).mockResolvedValue(ok(preview()));
   show('/cluster/rules/new');
   fireEvent.change(await screen.findByRole('textbox', { name: en.cluster.field.name }), { target: { value: 'Database fleet' } });
   const picker = screen.getByRole('combobox', { name: en.clusterCustomRule.template });
   fireEvent.mouseDown(picker);
-  const group = await screen.findByText('Official templates', { selector: '.ant-select-item-group' });
-  const items = [...group.parentElement!.children];
-  const personalGroup = await screen.findByText(en.clusterCustomRule.myTemplates, { selector: '.ant-select-item-group' });
-  expect(items.slice(items.indexOf(group) + 1, items.indexOf(personalGroup))
-    .map(item => item.querySelector('.cluster-official-template-option > div')?.textContent))
-    .toEqual(['Shell', 'Software Tag Detection', 'Operating System']);
-  expect(screen.getByRole('option', { name: 'My database check' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('option', { name: /^Software Tag Detection/ }));
+  expect((await screen.findAllByRole('option')).map(item => item.textContent))
+    .toEqual([en.clusterCustomRule.blank, 'My database check']);
+  expect(screen.queryByText('Official templates')).toBeNull();
+  fireEvent.click(screen.getByRole('option', { name: en.clusterCustomRule.blank }));
+  fireEvent.click(screen.getByRole('button', { name: text.addCondition }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: conditions.SOFTWARE_TAG }));
   fireEvent.click(screen.getByRole('button', { name: text.preview }));
   expect(await screen.findByText(text.error.DRAFT_INVALID)).toBeTruthy();
   expect(previewClusterRule).not.toHaveBeenCalled();
-  fireEvent.mouseDown(screen.getByRole('combobox', { name: text.condition.TAG }));
-  fireEvent.click(await screen.findByText('MySQL installed', { selector: '.ant-select-item-option-content' }));
+  fireEvent.change(screen.getByRole('textbox', { name: conditions.containsText }), { target: { value: 'PostgreSQL' } });
   fireEvent.click(screen.getByRole('button', { name: text.preview }));
   await waitFor(() => expect(previewClusterRule).toHaveBeenCalledWith(undefined, expect.objectContaining({
-    rule: { operator: 'ALL', conditions: [{ type: 'TAG', tagId: 23 }] },
+    rule: { operator: 'ALL', conditions: [{ type: 'SOFTWARE_TAG', fact: { text: 'PostgreSQL' } }] },
   }), expect.any(AbortSignal)));
 });
 
@@ -230,9 +243,78 @@ it('opens Shell incomplete from a starter link, and allows a library script with
   fireEvent.mouseDown(scriptPicker);
   fireEvent.click(await screen.findByText(script.name, { selector: '.ant-select-item-option-content' }));
   expect(await screen.findByDisplayValue(script.content)).toBeTruthy();
+  expect(screen.queryByRole('combobox', { name: en.clusterCustomRule.comparison })).toBeNull();
+  expect(save.disabled).toBe(true);
+  fireEvent.change(screen.getByRole('textbox', { name: conditions.containsText }), { target: { value: 'ready' } });
   expect(save.disabled).toBe(false);
   expect(startRuleShellTest).not.toHaveBeenCalled();
   expect(publishClusterRule).not.toHaveBeenCalled();
+});
+
+it('offers only the two new condition groups and previews a disk threshold', async () => {
+  vi.mocked(previewClusterRule).mockResolvedValue(ok(preview()));
+  show('/cluster/rules/new');
+  fireEvent.change(await screen.findByRole('textbox', { name: en.cluster.field.name }), { target: { value: 'Large disks' } });
+  const addCondition = screen.getByRole('button', { name: text.addCondition });
+  fireEvent.click(addCondition);
+  const menu = within(await screen.findByRole('menu'));
+  const groups = Array.from(document.querySelectorAll('.ant-dropdown-menu-item-group-title')).map(group => group.textContent);
+  expect(groups).toEqual([conditions.systemGroup, conditions.shellGroup]);
+  expect(menu.getAllByRole('menuitem').map(option => option.textContent)).toEqual([
+    conditions.OPERATING_SYSTEM, conditions.CPU_CORES, conditions.RAM_TOTAL, conditions.DISK_TOTAL,
+    conditions.SOFTWARE_TAG, conditions.shellContains,
+  ]);
+  fireEvent.click(menu.getByRole('menuitem', { name: conditions.DISK_TOTAL }));
+  expect(screen.getByRole('button', { name: text.addCondition })).toBe(addCondition);
+  fireEvent.change(screen.getByRole('spinbutton', { name: conditions.sizeGiB }), { target: { value: '512.5' } });
+  fireEvent.click(screen.getByRole('button', { name: text.preview }));
+  await waitFor(() => expect(previewClusterRule).toHaveBeenCalledWith(undefined, expect.objectContaining({
+    rule: { operator: 'ALL', conditions: [{ type: 'DISK_TOTAL', fact: { comparison: 'AT_LEAST', amount: 512.5 } }] },
+  }), expect.any(AbortSignal)));
+  expect(await screen.findByText(`${conditions.DISK_TOTAL} · ${conditions.AT_LEAST} 512.5 GiB`)).toBeTruthy();
+});
+
+it('keeps Add condition visible after each addition inside a condition group', async () => {
+  show('/cluster/rules/new');
+  fireEvent.click(await screen.findByRole('button', { name: text.addGroup }));
+  const group = within(screen.getByRole('group', { name: text.conditionGroup }));
+  const addCondition = group.getByRole('button', { name: text.addCondition });
+  fireEvent.click(addCondition);
+  fireEvent.click(await screen.findByRole('menuitem', { name: conditions.OPERATING_SYSTEM }));
+  expect(group.getByRole('combobox', { name: text.conditionNumber.replace('{{number}}', '1') })).toBeTruthy();
+  fireEvent.click(group.getByRole('button', { name: text.addCondition }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: conditions.CPU_CORES }));
+  expect(group.getByRole('combobox', { name: text.conditionNumber.replace('{{number}}', '2') })).toBeTruthy();
+  expect(group.getByRole('button', { name: text.addCondition })).toBe(addCondition);
+});
+
+it('loads and updates a legacy saved template without converting its MySQL or Shell conditions', async () => {
+  const existing = {
+    id: 'saved-legacy', name: 'Old classifier',
+    rule: { operator: 'ANY' as const, conditions: [
+      { type: 'MYSQL_DOCKER_RUNNING' as const },
+      { type: 'SHELL' as const, shell: { script: 'echo ready', comparison: 'NOT_EQUALS' as const, expected: 'waiting' } },
+    ] },
+  };
+  vi.mocked(getRuleTemplates).mockResolvedValue(ok([existing]));
+  vi.mocked(saveRuleTemplate).mockResolvedValue(ok(existing));
+  show('/cluster/rules/new');
+  fireEvent.mouseDown(await screen.findByRole('combobox', { name: en.clusterCustomRule.template }));
+  fireEvent.click(await screen.findByRole('option', { name: existing.name }));
+  expect(await screen.findByText(text.condition.MYSQL_DOCKER_RUNNING)).toBeTruthy();
+  expect(screen.getByText(en.clusterCustomRule.compare.NOT_EQUALS)).toBeTruthy();
+  expect(screen.queryByText(conditions.shellContains)).toBeNull();
+  expect(screen.getByDisplayValue('echo ready')).toBeTruthy();
+  fireEvent.change(screen.getByRole('textbox', { name: en.clusterCustomRule.expected }), { target: { value: 'paused' } });
+  fireEvent.click(screen.getByRole('button', { name: en.clusterCustomRule.updateTemplate }));
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.common.confirm }));
+  await waitFor(() => expect(saveRuleTemplate).toHaveBeenCalledWith({ name: existing.name, rule: {
+    operator: 'ANY', conditions: [
+      { type: 'MYSQL_DOCKER_RUNNING' },
+      { type: 'SHELL', shell: { script: 'echo ready', comparison: 'NOT_EQUALS', expected: 'paused' } },
+    ],
+  } }, existing.id));
+  expect(startRuleShellTest).not.toHaveBeenCalled();
 });
 
 it('previews an explicit field removal with no remaining defaults before publishing edits', async () => {
@@ -283,18 +365,26 @@ it('keeps the current roster through syncing, pause and resume, and separates a 
     return ok(null);
   });
   vi.mocked(retryClusterRule).mockResolvedValue(ok({ batchId: 10 }));
-  show('/cluster/32');
-  expect(await screen.findByText(text.publishedProgress)).toBeTruthy();
+  await act(async () => { show('/cluster/32'); });
+  expect(screen.getByText(text.publishedProgress)).toBeTruthy();
   expect(screen.getByText(text.currentRosterHint)).toBeTruthy();
+  const overview = within(screen.getByRole('region', { name: text.overview }));
+  expect(overview.getByText(text.batch.SYNCING)).toBeTruthy();
+  expect(overview.getByText('Times: UTC')).toBeTruthy();
   const roster = en.clusterWorkspace.roster.replace('{{count}}', '1');
   expect(screen.getByRole('heading', { name: roster })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: en.common.actions }));
   fireEvent.click(await screen.findByRole('menuitem', { name: text.pause }));
-  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: text.pause }));
-  expect(await screen.findByText(text.pausedHint)).toBeTruthy();
+  const pause = within(await screen.findByRole('dialog')).getByRole('button', { name: text.pause });
+  await act(async () => { fireEvent.click(pause); });
+  expect(screen.getByText(text.pausedHint)).toBeTruthy();
+  expect(overview.getByText(detailText.notScheduled)).toBeTruthy();
+  expect(overview.getByText(text.batch.FAILED)).toBeTruthy();
+  expect(overview.queryByRole('button', { name: text.retryRefresh })).toBeNull();
   expect(screen.getByRole('heading', { name: roster })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: text.resume }));
-  fireEvent.click(await screen.findByRole('button', { name: text.retryRefresh }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: text.resume })); });
+  expect(resumeClusterRule).toHaveBeenCalledWith(32, expect.any(AbortSignal));
+  fireEvent.click(overview.getByRole('button', { name: text.retryRefresh }));
   expect(retryClusterRule).toHaveBeenCalledWith(32, 9, expect.any(AbortSignal));
   fireEvent.click(screen.getByRole('tab', { name: text.history }));
   const appliedRow = (await screen.findByText('#8 · Dec 8, 2026, 9:30 AM · Rule v4')).closest('li')!;
@@ -302,6 +392,43 @@ it('keeps the current roster through syncing, pause and resume, and separates a 
   expect(await screen.findByText(text.reason.AGENT_NOT_CONNECTED)).toBeTruthy();
   expect(getClusterRuleBatchHosts).toHaveBeenCalledWith(32, 8, 1, 20, expect.any(AbortSignal));
   expect(getClusterRuleBatchHosts).not.toHaveBeenCalledWith(32, 9, expect.anything(), expect.anything(), expect.anything());
+});
+
+it('summarizes an applied refresh and opens its receipt from refresh history', async () => {
+  const applied = batch('APPLIED', 8, { counts, membershipRevision: 2 });
+  vi.mocked(getClusterRuleBatches).mockResolvedValue(paged([applied]));
+  show('/cluster/32');
+  const heading = await screen.findByRole('heading', { name: text.latestRefresh });
+  const overview = screen.getByRole('region', { name: text.overview });
+  const roster = screen.getByRole('region', { name: en.clusterWorkspace.roster.replace('{{count}}', '1') });
+  expect(heading.compareDocumentPosition(roster) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(await within(overview).findByText(text.batch.review)).toBeTruthy();
+  expect(within(overview).getByText(text.actual.UNKNOWN).textContent).toBe('Needs review 1');
+  expect(within(overview).getAllByText('Times: UTC')).toHaveLength(1);
+  expect(within(overview).queryByText(text.trigger.MANUAL)).toBeNull();
+  expect(within(overview).queryByRole('button')).toBeNull();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  fireEvent.click(screen.getByRole('tab', { name: text.history }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  fireEvent.click(await screen.findByRole('button', { name: text.actualReceipt }));
+  expect(await screen.findByText('Refresh #8')).toBeTruthy();
+  expect(await screen.findByText(text.reason.AGENT_NOT_CONNECTED)).toBeTruthy();
+});
+
+it('distinguishes no refresh history and uses a matching directory account name for the rule', async () => {
+  vi.mocked(getUserDirectory).mockResolvedValue(ok([
+    { id: 2, username: 'other-account', status: 1 },
+    { id: 1, username: 'rule-operator', status: 1 },
+  ]));
+  show('/cluster/32');
+  const overview = within(await screen.findByRole('region', { name: text.overview }));
+  expect(await overview.findByText(text.noHistory)).toBeTruthy();
+  expect(getUserDirectory).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('tab', { name: text.ruleTab }));
+  const schedule = await screen.findByRole('region', { name: text.schedule.title });
+  expect(await within(schedule).findByText('rule-operator')).toBeTruthy();
+  expect(within(schedule).queryByText('Account #1')).toBeNull();
+  expect(within(schedule).getAllByText(/UTC/)).toHaveLength(1);
 });
 
 it('pins using a current generation and required values, reloads the roster, and unpins without removing the host', async () => {
@@ -318,8 +445,8 @@ it('pins using a current generation and required values, reloads the roster, and
     rule = createRule();
     return ok(null);
   });
-  show('/cluster/32?tab=members&action=pin');
-  const modal = within(await screen.findByRole('dialog'));
+  await act(async () => { show('/cluster/32?tab=members&action=pin'); });
+  const modal = within(screen.getByRole('dialog'));
   const selector = modal.getByRole('combobox', { name: en.cluster.agent.hostname });
   await act(async () => { fireEvent.mouseDown(selector); });
   fireEvent.click(await screen.findByText(candidate.hostname, { selector: '.ant-select-item-option-content' }));
@@ -338,7 +465,7 @@ it('pins using a current generation and required values, reloads the roster, and
   expect(screen.getByRole('link', { name: candidate.hostname })).toBeTruthy();
 });
 
-it('opens the host roster first and prefers live connection over the last heartbeat flag', async () => {
+it('opens the Members tab by default and prefers live connection over the last heartbeat flag', async () => {
   vi.mocked(getClusterDetail).mockResolvedValue(ok(createDetail([
     { ...member, status: 0, connected: true },
     { ...candidate, status: 1, connected: false },

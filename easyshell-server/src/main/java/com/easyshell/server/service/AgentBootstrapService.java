@@ -47,6 +47,8 @@ public class AgentBootstrapService {
     private static final Duration SESSION_TTL = Duration.ofMinutes(30);
     private static final Duration ENROLLMENT_TTL = Duration.ofMinutes(5);
     private static final Set<String> MODES = Set.of("legacy", "bound");
+    private static final String PENDING_MANUAL_COMMAND = "status='WAITING' AND operation IN ('REBIND','REINSTALL') "
+            + "AND consumed_at IS NULL AND installer_verified_at IS NULL AND reconnect_verified_at IS NULL";
 
     private final JdbcTemplate jdbc;
     private final AgentRepository agents;
@@ -359,6 +361,13 @@ public class AgentBootstrapService {
                 (rs, row) -> view(row(rs)));
     }
 
+    @Transactional(readOnly = true)
+    public List<SessionView> pendingManualCommands(String agentId) {
+        return jdbc.query("SELECT * FROM agent_bootstrap_session WHERE agent_id=? AND "
+                        + PENDING_MANUAL_COMMAND + " ORDER BY created_at DESC,id",
+                (rs, row) -> view(row(rs)), agentId);
+    }
+
     @Transactional
     public SessionView status(String agentId, String id) {
         Session session = findById(id);
@@ -414,12 +423,28 @@ public class AgentBootstrapService {
 
     @Transactional
     public void cancel(String id, long actorId, String actorName) {
+        cancel(id, null, actorId, actorName);
+    }
+
+    @Transactional
+    public void cancelPendingManualCommand(String agentId, String id, long actorId, String actorName) {
+        cancel(id, agentId, actorId, actorName);
+    }
+
+    private void cancel(String id, String expectedAgentId, long actorId, String actorName) {
         Session candidate = findById(id);
-        if (candidate == null) throw new BusinessException(404, "BOOTSTRAP_SESSION_NOT_FOUND");
+        if (candidate == null || (expectedAgentId != null && !expectedAgentId.equals(candidate.agentId()))) {
+            throw new BusinessException(404, "BOOTSTRAP_SESSION_NOT_FOUND");
+        }
         identities.lock(candidate.agentId());
         Session session = findByIdForUpdate(id);
         if (session == null) throw new BusinessException(404, "BOOTSTRAP_SESSION_NOT_FOUND");
         if (!"WAITING".equals(session.status())) {
+            throw new BusinessException(409, "BOOTSTRAP_SESSION_NOT_CANCELLABLE");
+        }
+        if ((expectedAgentId != null || Set.of("REBIND", "REINSTALL").contains(session.operation()))
+                && jdbc.queryForList("SELECT id FROM agent_bootstrap_session WHERE id=? AND "
+                        + PENDING_MANUAL_COMMAND + " FOR UPDATE", id).isEmpty()) {
             throw new BusinessException(409, "BOOTSTRAP_SESSION_NOT_CANCELLABLE");
         }
         Instant now = Instant.now();

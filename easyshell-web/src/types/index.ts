@@ -1,5 +1,6 @@
 import type { WorkflowDraftResultEnvelope } from '../pages/ai/chat/workflowToolResult';
 import type { RuleSummary } from './clusterRules';
+import type { AssetAppearance } from './inventoryAppearance';
 
 export interface ApiResponse<T> {
   code: number;
@@ -343,6 +344,7 @@ export interface ClusterVO {
   id: number;
   name: string;
   description: string;
+  appearance?: AssetAppearance | null;
   agentCount: number;
   /** Visible members currently online; omitted by older servers. */
   onlineAgentCount?: number | null;
@@ -361,8 +363,10 @@ export interface ClusterDetailVO {
   id: number;
   name: string;
   description: string;
+  appearance?: AssetAppearance | null;
   createdBy: number;
   createdAt?: string;
+  membershipRevision?: number;
   agents: Agent[];
   customFields?: ClusterCustomField[];
   memberFieldValues?: Record<string, Record<string, ClusterFieldValue>>;
@@ -372,6 +376,7 @@ export interface ClusterDetailVO {
 export interface ClusterRequest {
   name: string;
   description?: string;
+  appearance?: AssetAppearance;
   customFields?: ClusterCustomFieldRequest[];
 }
 
@@ -423,6 +428,7 @@ export interface HostProvisionRequest {
   authType?: 'password' | 'key';
   sshPrivateKey?: string;
   hostName?: string;
+  appearance?: AssetAppearance;
   authMode?: 'legacy' | 'bound';
   deployNow?: boolean;
 }
@@ -883,6 +889,8 @@ export interface AiSessionSummary {
   outcome: string;
   tags: string;
   embeddingId: string;
+  pinnedAt?: string | null;
+  originSessionId?: string | null;
   createdAt: string;
   updatedAt: string;
 }

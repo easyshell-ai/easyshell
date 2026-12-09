@@ -1,43 +1,32 @@
 import { useRef, useState } from 'react';
-import { Alert, Button, Input, Modal, Popconfirm, Select, Typography } from 'antd';
-import type { DefaultOptionType } from 'antd/es/select';
+import { Alert, Button, Input, Modal, Popconfirm, Select } from 'antd';
 import { DeleteOutlined, SaveOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import HelpTip from '../../components/common/HelpTip';
 import { deleteRuleTemplate, getRuleTemplates, saveRuleTemplate } from '../../api/clusterRules';
 import type { RuleGroup, RuleTemplate } from '../../types/clusterRules';
-import { officialRuleTemplates, officialTemplateGroup, type OfficialRuleTemplate } from './officialRuleTemplates';
-import { incompleteRule, readRuleResponse, ruleErrorCode, ruleErrorText, templateRule } from './rulePresentation';
+import { incompleteRule, readRuleResponse, ruleErrorCode, ruleErrorText } from './rulePresentation';
 import { useRuleQuery } from './useRuleQuery';
 
-type TemplateOption = DefaultOptionType & { description?: string };
-const officialOptions = officialRuleTemplates.map(({ label, description, key }) => ({
-  label, description, value: `official:${key}`,
-}));
-
-export default function RuleTemplatePicker({ rule, initialTemplate, disabled, onChange, onSaved }: {
+export default function RuleTemplatePicker({ rule, disabled, onChange, onSaved }: {
   rule: RuleGroup;
-  initialTemplate?: OfficialRuleTemplate;
   disabled: boolean;
   onChange: (rule: RuleGroup) => void;
   onSaved?: (templateId: string) => void;
 }) {
   const { t } = useTranslation();
   const { result, retry } = useRuleQuery(getRuleTemplates);
-  const [selected, setSelected] = useState(() => initialTemplate ? `official:${initialTemplate.key}` : undefined);
+  const [selected, setSelected] = useState<string>();
   const [editing, setEditing] = useState<{ id?: string; name: string }>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>();
   const busy = useRef(false);
   const saved = result?.data ?? [];
   const current = saved.find(template => template.id === selected);
-  const official = officialOptions.find(template => template.value === selected);
 
   function select(value: string) {
     setSelected(value);
-    const starter = officialRuleTemplates.find(template => `official:${template.key}` === value);
     if (value === 'blank') onChange({ operator: 'ALL', conditions: [] });
-    else if (starter) onChange(templateRule(starter.type));
     else {
       const template = saved.find(item => item.id === value);
       if (template) onChange(template.rule);
@@ -84,18 +73,11 @@ export default function RuleTemplatePicker({ rule, initialTemplate, disabled, on
           <span>{t('clusterCustomRule.template')}</span>
           <HelpTip title={t('clusterCustomRule.templateHelp')} />
         </span>
-        <Select<string, TemplateOption> aria-label={t('clusterCustomRule.template')} disabled={disabled || pending} value={selected}
+        <Select<string> aria-label={t('clusterCustomRule.template')} disabled={disabled || pending} value={selected}
           placeholder={t('clusterCustomRule.templatePlaceholder')} onChange={select} virtual={false} transitionName=""
           classNames={{ popup: { root: 'cluster-template-popup' } }}
-          optionRender={option => option.data.description ? (
-            <div className="cluster-official-template-option">
-              <div>{option.label}</div>
-              <Typography.Text type="secondary">{option.data.description}</Typography.Text>
-            </div>
-          ) : option.label}
           options={[
             { label: t('clusterCustomRule.blank'), value: 'blank' },
-            { label: officialTemplateGroup, options: officialOptions },
             ...(saved.length ? [{ label: t('clusterCustomRule.myTemplates'), options: saved.map(template => ({
               value: template.id, label: template.name,
             })) }] : []),
@@ -120,7 +102,6 @@ export default function RuleTemplatePicker({ rule, initialTemplate, disabled, on
         </>}
       </div>
     </div>
-    {official && <Typography.Text type="secondary">{official.description}</Typography.Text>}
     {result && !result.data && <Alert type="warning" showIcon title={t('clusterCustomRule.templateLoadFailed')}
       action={<Button size="small" onClick={retry}>{t('common.retry')}</Button>} />}
     {!editing && error !== undefined && <Alert type="error" showIcon title={ruleErrorText(t, error)} />}

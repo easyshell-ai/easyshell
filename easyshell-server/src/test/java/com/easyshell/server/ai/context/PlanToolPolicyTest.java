@@ -66,6 +66,16 @@ class PlanToolPolicyTest {
         assertThat(PlanToolPolicy.planning(new ToolCallback[]{addTag, removeTag, createScript})).isEmpty();
     }
 
+    @Test void inventoryPlanningCanReadButCannotChangeInventoryOrHostTags() {
+        var read = callback("listSoftwareInventory");
+        var tools = new ToolCallback[]{read, callback("saveSoftwareInventoryEntry"),
+                callback("deleteSoftwareInventoryEntry"), callback("requestAddSelectedHostTag")};
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, PlanToolPolicy.Origin.SCOPED_INVENTORY, tools))
+                .containsExactly(read);
+        assertThat(PlanToolPolicy.register(ChatExecutionMode.BUILD, PlanToolPolicy.Origin.SCOPED_INVENTORY, tools))
+                .containsExactly(tools);
+    }
+
     @Test void planningNeverGrantsDispatchDelegationOrUnreviewedTools() {
         var read = callback("getTaskStatus");
         var readHost = callback("listHosts");

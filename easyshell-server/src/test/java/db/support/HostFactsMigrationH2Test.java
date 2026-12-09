@@ -35,4 +35,26 @@ class HostFactsMigrationH2Test {
             if ("finalmigration".equals(location)) assertThat(FinalSchemaContract.verifyHostFacts(connection)).isEmpty();
         }
     }
+
+    @ParameterizedTest
+    @CsvSource({"migration, 1.2.93, 1.2.94", "finalmigration, 1.2.64, 1.2.65"})
+    void capacityExtendsTheExistingSectionConstraint(String location, String previous, String latest) throws Exception {
+        String url = "jdbc:h2:mem:capacity_facts_" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE";
+        try (var connection = DriverManager.getConnection(url, "sa", "")) {
+            Flyway.configure().dataSource(url, "sa", "").locations("classpath:db/" + location)
+                    .target(previous).load().migrate();
+            var flyway = Flyway.configure().dataSource(url, "sa", "").locations("classpath:db/" + location)
+                    .target(latest).load();
+            assertThat(flyway.migrate().migrationsExecuted).isEqualTo(1);
+            flyway.validate();
+            try (var statement = connection.createStatement();
+                 var constraint = statement.executeQuery("""
+                         SELECT check_clause FROM information_schema.check_constraints
+                         WHERE constraint_name='ck_host_facts_section_capacity_code'
+                         """)) {
+                assertThat(constraint.next()).isTrue();
+                assertThat(constraint.getString(1)).contains("'OS'", "'PACKAGES'", "'SERVICES'", "'CONTAINERS'", "'CAPACITY'");
+            }
+        }
+    }
 }

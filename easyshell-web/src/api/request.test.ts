@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import type { AxiosAdapter, InternalAxiosRequestConfig } from 'axios';
 import request, { clearSession, getSessionEpoch, setToken, subscribeSessionEpoch } from './request';
+import i18n, { i18nReady, loadLocale } from '../i18n';
 
 /**
  * Regression tests for the response interceptor. After the 1.1.0 hardening the server
@@ -181,6 +182,41 @@ describe('response interceptor', () => {
         Promise.resolve({ data: body, status: 200, statusText: 'OK', headers: {}, config }),
     });
     expect(res).toEqual(body);
+  });
+
+  it('keeps the machine code but never puts unknown codes into user messages', async () => {
+    await i18nReady;
+    const code = 'FUTURE_LIFECYCLE_ERROR';
+    const res = await request.get('/v1/host/a', {
+      adapter: rejectAdapter(409, envelope(409, `${code}: internal detail`)),
+    });
+    expect(res).toEqual({ ...envelope(409, i18n.t('common.requestFailed')), errorCode: code });
+    const known = await request.get('/v1/host/a', {
+      adapter: config => Promise.resolve({
+        config, status: 200, statusText: 'OK', headers: {}, data: envelope(409, 'LIFECYCLE_SESSION_ACTIVE'),
+      }),
+    });
+    expect(known).toEqual({
+      ...envelope(409, i18n.t('host.lifecycleInProgress')), errorCode: 'LIFECYCLE_SESSION_ACTIVE',
+    });
+  });
+
+  it('displays missing statuses and untranslated error keys in the active language', async () => {
+    await i18nReady;
+    const previous = i18n.language;
+    const locale = await loadLocale('zh-CN');
+    i18n.addResourceBundle('zh-CN', 'translation', locale);
+    await i18n.changeLanguage('zh-CN');
+    try {
+      expect(i18n.t('hostLifecycle.status.FUTURE_STATUS')).toBe('未知');
+      expect(i18n.t('hostLifecycle.status.FUTURE_STATUS', { defaultValue: '待刷新' })).toBe('待刷新');
+      const res = await request.get('/v1/host/a', {
+        adapter: rejectAdapter(409, envelope(409, 'hostLifecycle.delete.unknownErrorKey')),
+      });
+      expect(res).toEqual(envelope(409, i18n.t('common.requestFailed')));
+    } finally {
+      await i18n.changeLanguage(previous);
+    }
   });
 
   it.each(['/v1/task/list', '/v1/auth/login'])('rejects a stale success from %s without exposing its body', async (url) => {

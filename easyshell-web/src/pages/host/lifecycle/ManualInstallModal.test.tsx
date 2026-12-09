@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import ManualInstallModal from './ManualInstallModal';
 import { cancelInstallSession, createInstallSession, listInstallSessions } from '../../../api/agentLifecycle';
 import { getServerInfo } from '../../../api/system';
@@ -67,16 +67,21 @@ describe('manual Agent installation', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(session.command));
   });
 
-  it('lists pending sessions and cancels them', async () => {
-    vi.mocked(listInstallSessions).mockResolvedValue({ code: 200, data: [session] } as never);
+  it('distinguishes same-name Agents by operation and identity and cancels only the selected session', async () => {
+    vi.mocked(listInstallSessions).mockResolvedValue({ code: 200, data: [
+      { ...session, id: 'rebind-session', agentId: 'ag_legacy_identity_11112222', mode: 'legacy', operation: 'REBIND' },
+      { ...session, id: 'reinstall-session', agentId: 'ag_bound_identity_33334444', operation: 'REINSTALL' },
+    ] } as never);
     vi.mocked(cancelInstallSession).mockResolvedValue({ code: 200, data: undefined } as never);
     render(<ManualInstallModal open onClose={vi.fn()} />);
 
-    expect(await screen.findByText('Waiting')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel session' }));
+    const rebind = await screen.findByRole('row', { name: /rebind.*edge-1.*11112222/i });
+    const reinstall = screen.getByRole('row', { name: /reinstall.*edge-1.*33334444/i });
+    fireEvent.click(within(rebind).getByRole('button', { name: 'Cancel session' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
 
-    await waitFor(() => expect(cancelInstallSession).toHaveBeenCalledWith('session-1'));
-    expect(await screen.findByText('Cancelled')).toBeTruthy();
+    await waitFor(() => expect(cancelInstallSession).toHaveBeenCalledExactlyOnceWith('rebind-session'));
+    expect(await within(rebind).findByText('Cancelled')).toBeTruthy();
+    expect(within(reinstall).getByText('Waiting')).toBeTruthy();
   });
 });

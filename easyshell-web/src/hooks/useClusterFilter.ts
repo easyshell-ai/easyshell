@@ -9,8 +9,8 @@ import type { ClusterVO } from '../types';
 export function useClusterFilter() {
   const [clusters, setClusters] = useState<ClusterVO[]>([]);
   const [clusterId, setClusterId] = useState<number | undefined>();
-  const [memberIds, setMemberIds] = useState<Set<string> | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<{ clusterId: number; attempt: number; memberIds: Set<string> | null }>();
+  const [attempt, setAttempt] = useState(0);
   const requestRef = useRef(0);
 
   useEffect(() => {
@@ -31,37 +31,30 @@ export function useClusterFilter() {
 
   useEffect(() => {
     const request = ++requestRef.current;
-    if (clusterId == null) {
-      setMemberIds(null);
-      setLoading(false);
-      return undefined;
-    }
-    setLoading(true);
+    if (clusterId == null) return;
     getClusterDetail(clusterId)
       .then((response) => {
         if (request !== requestRef.current) return;
-        setMemberIds(
-          response.code === 200 && response.data
-            ? new Set((response.data.agents ?? []).map((agent) => agent.id))
-            : new Set(),
-        );
+        if (response.code !== 200 || !response.data) throw new Error('members');
+        setResult({ clusterId, attempt, memberIds: new Set((response.data.agents ?? []).map(agent => agent.id)) });
       })
       .catch(() => {
-        if (request === requestRef.current) setMemberIds(new Set());
-      })
-      .finally(() => {
-        if (request === requestRef.current) setLoading(false);
+        if (request === requestRef.current) setResult({ clusterId, attempt, memberIds: null });
       });
     return () => {
       requestRef.current++;
     };
-  }, [clusterId]);
+  }, [clusterId, attempt]);
 
+  const current = clusterId != null && result?.clusterId === clusterId && result.attempt === attempt ? result : undefined;
+  const memberIds = current?.memberIds ?? null;
+  const loading = clusterId != null && !current;
+  const error = !!current && !memberIds;
   const matches = useCallback(
     (agentId: string | null | undefined) =>
-      memberIds == null || (!!agentId && memberIds.has(agentId)),
-    [memberIds],
+      clusterId == null || (!!agentId && !!memberIds?.has(agentId)),
+    [clusterId, memberIds],
   );
 
-  return { clusters, clusterId, setClusterId, memberIds, loading, matches };
+  return { clusters, clusterId, setClusterId, memberIds, loading, error, matches, retry: () => setAttempt(value => value + 1) };
 }

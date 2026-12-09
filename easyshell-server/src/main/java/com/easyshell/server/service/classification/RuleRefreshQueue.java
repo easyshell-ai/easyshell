@@ -14,6 +14,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -204,6 +205,10 @@ class RuleRefreshQueue {
                 SELECT at.tag_id FROM agent_tag at JOIN tag t ON t.id=at.tag_id
                 WHERE at.agent_id=:agentId AND at.tag_id IN (:ids)
                 """, Map.of("agentId", agentId, "ids", relevant), Long.class));
+    }
+
+    Collection<String> hostTagNames(String agentId) {
+        return RuleTagNames.read(named, Set.of(agentId), false).stream().map(RuleTagNames.Link::name).toList();
     }
 
     List<String> unboundTargets(Batch batch, int limit) {

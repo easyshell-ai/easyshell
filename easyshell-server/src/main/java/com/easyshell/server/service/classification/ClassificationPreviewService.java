@@ -72,6 +72,9 @@ public class ClassificationPreviewService {
                 || custom != null && RuleEvaluator.requiredSections(custom).isEmpty() ? Map.of() : facts.readMany(activeTargets);
         var tags = custom == null ? Map.<String, Set<Long>>of()
                 : readTags(activeTargets.keySet(), RuleEvaluator.tagIds(custom));
+        var tagNames = custom != null && RuleEvaluator.readsTagNames(custom)
+                ? RuleTagNames.byHost(RuleTagNames.read(namedJdbc, activeTargets.keySet(), false))
+                : Map.<String, Map<Long, String>>of();
         var checks = custom == null ? Map.<String, Map<String, RuleShellService.Run>>of()
                 : shell.previewRuns(userId, RuleEvaluator.shellChecks(custom), evaluatedAt);
         long first = (page - 1L) * size;
@@ -93,7 +96,8 @@ public class ClassificationPreviewService {
                 result = new RuleModels.Evidence(ClassificationPreviewVO.Decision.UNKNOWN, "HOST_DELETING", null, null);
             } else {
                 result = RuleEvaluator.evaluate(custom, host.agentId(), host.generation(), proofs.get(host.agentId()),
-                        tags.getOrDefault(host.agentId(), Set.of()), evaluatedAt,
+                         tags.getOrDefault(host.agentId(), Set.of()),
+                         tagNames.getOrDefault(host.agentId(), Map.of()).values(), evaluatedAt,
                         check -> RuleShellService.evidence(check, checks.getOrDefault(host.agentId(), Map.of()), evaluatedAt));
             }
             boolean member = roster.members().contains(host.agentId());

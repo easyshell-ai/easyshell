@@ -1,7 +1,9 @@
 package com.easyshell.server.service.provision;
 
+import com.easyshell.server.service.InventoryAppearanceService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -29,6 +31,7 @@ public class RegistrationPostProcessService {
 
     private final JdbcTemplate jdbc;
     private final RegistrationDetectionService detection;
+    @Autowired private InventoryAppearanceService inventoryAppearance;
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void enqueue(String agentId, long generation, String installationProof, String reconnectProof) {
@@ -55,6 +58,7 @@ public class RegistrationPostProcessService {
         var match = matches.get(0);
         String install = match.get("id").toString();
         if (recordAttempt(match.get("attempt_id").toString(), install)) {
+            if (inventoryAppearance != null) inventoryAppearance.inheritRegisteredHost(agentId, generation, install);
             jdbc.update("INSERT INTO host_registration_post_process"
                             + "(id,agent_id,installation_proof,state,attempts,last_error,created_at,updated_at) "
                             + "VALUES(?,?,?,?,0,NULL,CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6)) "

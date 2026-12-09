@@ -32,6 +32,9 @@ export const taskStatusMap: Record<number, StatusEntry> = {
 };
 
 export function taskStatusEntry(task: { status: number; approvalStatus?: string | null }): StatusEntry {
+  if (task.status === 0 && task.approvalStatus === 'approved') {
+    return { color: 'success', text: 'status.approval.approved' };
+  }
   if (task.status === 5 && task.approvalStatus === 'rejected') {
     return { color: 'error', text: 'status.task.rejected' };
   }

@@ -144,7 +144,7 @@ export default function ModeSwitchModal({ open, host, onClose, onChanged }: Prop
       ? <Alert type={completed ? 'success' : waiting && !uncertain ? 'info' : 'warning'} showIcon
           title={t(completed ? 'hostLifecycle.mode.completed' : uncertain ? 'hostLifecycle.mode.unconfirmed'
             : waiting ? 'hostLifecycle.mode.waiting' : 'hostLifecycle.mode.notCompleted')}
-          description={!completed && !waiting ? t(`hostLifecycle.status.${session.status}`, { defaultValue: session.status }) : undefined}
+          description={!completed && !waiting ? t(`hostLifecycle.status.${session.status}`, { defaultValue: t('common.unknown') }) : undefined}
           action={waiting && <Button size="small" loading={refreshing} onClick={() => void refreshStatus()}>{t('hostLifecycle.common.refresh')}</Button>} />
       : <Space direction="vertical" size={12} style={{ width: '100%' }}>
       {session.status === 'COMPLETED' && <Alert type="success" showIcon title={t('hostLifecycle.mode.completed')} />}

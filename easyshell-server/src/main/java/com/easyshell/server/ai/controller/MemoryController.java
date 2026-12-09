@@ -1,5 +1,8 @@
 package com.easyshell.server.ai.controller;
 
+import com.easyshell.server.ai.memory.ExperienceGeneration;
+import com.easyshell.server.ai.memory.ExperienceGenerationService;
+import com.easyshell.server.ai.memory.PinnedExperienceService;
 import com.easyshell.server.ai.memory.SessionSummarizer;
 import com.easyshell.server.ai.model.entity.AiSessionSummary;
 import com.easyshell.server.ai.repository.AiSessionSummaryRepository;
@@ -27,6 +30,10 @@ public class MemoryController {
     private com.easyshell.server.security.LiteUserAccess users;
     @org.springframework.beans.factory.annotation.Autowired
     private SessionSummarizer summarizer;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ExperienceGenerationService generation;
+    @org.springframework.beans.factory.annotation.Autowired
+    private PinnedExperienceService pinnedExperience;
 
     private static final int MAX_PAGE_SIZE = 100;
 
@@ -75,6 +82,25 @@ public class MemoryController {
         Long userId = principalId(auth);
         int count = aiChatService.triggerAllSessionSummarization(userId);
         return R.ok("Triggered summarization for " + count + " sessions");
+    }
+
+    @GetMapping("/generation")
+    public R<ExperienceGeneration> getGeneration(Authentication auth) {
+        return R.ok(generation.latest(principalId(auth)));
+    }
+
+    @PostMapping("/generation")
+    public R<ExperienceGeneration> startGeneration(Authentication auth) {
+        return R.ok(generation.start(principalId(auth)));
+    }
+
+    public record PinRequest(Boolean pinned) {}
+
+    @PutMapping("/{id}/pin")
+    public R<AiSessionSummary> setPin(@PathVariable Long id, @RequestBody PinRequest request, Authentication auth) {
+        Long userId = principalId(auth);
+        if (request.pinned() == null) throw new BusinessException(400, "Pin state is required");
+        return R.ok(pinnedExperience.setPinned(userId, id, request.pinned()));
     }
 
     @PostMapping("/rebuild-index")

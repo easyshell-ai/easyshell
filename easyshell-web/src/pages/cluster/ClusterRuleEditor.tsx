@@ -7,7 +7,7 @@ import {
   EyeOutlined,
   RightOutlined,
 } from '@ant-design/icons';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 import { getClusterDetail } from '../../api/cluster';
@@ -16,8 +16,10 @@ import { getTagList } from '../../api/tag';
 import { computeNextCronRuns } from '../../components/schedule/cronSchedule';
 import PageShell from '../../layouts/PageShell';
 import HelpTip from '../../components/common/HelpTip';
+import { AssetAppearanceEditButton, AssetAppearanceEditor, AssetAppearanceGlyph } from '../../components/common/AssetAppearance';
 import type { ClusterDetailVO, ClusterFieldValue } from '../../types';
 import type { ClusterRule, RuleDraft, RuleGroup, RulePreview, RuleSchedule } from '../../types/clusterRules';
+import { normalizeAssetAppearance } from '../../types/inventoryAppearance';
 import ClassificationGuide from './ClassificationGuide';
 import ClusterCustomFieldDefinitionList from './ClusterCustomFieldDefinitionList';
 import ClusterCustomFieldInputs from './ClusterCustomFieldInputs';
@@ -26,7 +28,7 @@ import RuleConditionFields from './RuleConditionFields';
 import RuleTemplatePicker from './RuleTemplatePicker';
 import { getOfficialRuleTemplate } from './officialRuleTemplates';
 import {
-  incompleteRule, readRuleResponse, ruleErrorCode, ruleErrorText, RuleRequestError, templateRule, weekdayLabel,
+  hasTagIdCondition, incompleteRule, readRuleResponse, ruleErrorCode, ruleErrorText, RuleRequestError, scheduleLabel, templateRule, weekdayLabel,
 } from './rulePresentation';
 import { isEmptyClusterFieldValue } from './clusterCustomFields';
 import { useRuleQuery } from './useRuleQuery';
@@ -76,6 +78,9 @@ function RuleEditorRoute({ id }: { id?: number }) {
 function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase | null }) {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
+  const { state } = useLocation();
+  const incomingName = id === undefined && typeof state?.draft?.name === 'string' ? state.draft.name : '';
+  const incomingDescription = id === undefined && typeof state?.draft?.description === 'string' ? state.draft.description : '';
   const [searchParams] = useSearchParams();
   const [initialTemplate] = useState(() => id === undefined
     ? getOfficialRuleTemplate(searchParams.get('template')) : undefined);
@@ -85,9 +90,13 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
     ? requestedReturn : undefined;
   const [form] = Form.useForm<BasicFields>();
   const [base, setBase] = useState(initialBase);
+  const [appearance, setAppearance] = useState(() => normalizeAssetAppearance(
+    id === undefined ? state?.draft?.appearance : initialBase?.detail.appearance,
+  ));
   const [rule, setRule] = useState<RuleGroup>(() => initialBase?.rule.rule
-    ?? (initialTemplate ? templateRule(initialTemplate.type) : { operator: 'ALL', conditions: [] }));
+     ?? (initialTemplate ? templateRule(initialTemplate.condition) : { operator: 'ALL', conditions: [] }));
   const [schedule, setSchedule] = useState(initialBase?.rule.schedule ?? initialSchedule);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
   const [values, setValues] = useState(initialBase?.rule.autoAddFieldValues ?? {});
   const [takeOver, setTakeOver] = useState(false);
   const [editFields, setEditFields] = useState(id === undefined);
@@ -102,11 +111,14 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
   const heading = useRef<HTMLSpanElement>(null);
   const previewButton = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
   const fields = Form.useWatch('customFields', form);
+  const watchedName = Form.useWatch('name', form);
   const currentFields = base?.detail.customFields ?? [];
   const defaults = editFields ? fields?.map(field => ({
     ...field, id: field.key, options: field.options ?? [], required: field.required ?? false,
   })) ?? [] : currentFields;
-  const { result: tagResult, retry: retryTags } = useRuleQuery(getTagList);
+  const needsTags = hasTagIdCondition(rule);
+  const loadTags = useCallback(() => needsTags ? getTagList() : Promise.resolve({ code: 200, message: '', data: [] }), [needsTags]);
+  const { result: tagResult, retry: retryTags } = useRuleQuery(loadTags);
   const tags = tagResult?.data ?? [];
   const backPath = returnCluster ? `/cluster/${returnCluster}?classification=1${savedTemplateId
     ? `&savedTemplate=${encodeURIComponent(savedTemplateId)}` : ''}`
@@ -191,7 +203,10 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
     const request = begin('publish');
     if (!request) return;
     try {
-      const published = readRuleResponse(await publishClusterRule(id, preview.data.previewId, request.signal));
+      const styled = id === undefined && (appearance.icon || appearance.color);
+      const published = readRuleResponse(await (styled
+        ? publishClusterRule(id, preview.data.previewId, request.signal, appearance)
+        : publishClusterRule(id, preview.data.previewId, request.signal)));
       if (!request.signal.aborted) navigate(`/cluster/${published.clusterId}`, { replace: true });
     } catch (failure) {
       if (request.signal.aborted) return;
@@ -217,6 +232,7 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
       const next = await readEditorBase(id, request.signal);
       if (request.signal.aborted) return;
       setBase(next);
+      setAppearance(normalizeAssetAppearance(next.detail.appearance));
       setTakeOver(false);
       setPreview(null);
       setError('BASE_UPDATED');
@@ -244,6 +260,7 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
       <Link className="cluster-workspace-back" to={backPath} aria-label={t('common.back')}>
         <ArrowLeftOutlined aria-hidden />
       </Link>
+      <AssetAppearanceGlyph kind="ruleCluster" appearance={appearance} size={28} />
       <span ref={heading} tabIndex={-1}>
         {t(preview ? 'ruleCluster.preview' : id === undefined ? 'ruleCluster.newTitle' : 'ruleCluster.editTitle')}
       </span>
@@ -252,6 +269,8 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
     description={base?.detail.name}
     extra={<Space wrap>
       {returnCluster && <Link to={backPath}>{t('classificationGuide.returnToPreview')}</Link>}
+      {id !== undefined && <AssetAppearanceEditButton target={{ kind: 'clusters', id }} kind="ruleCluster"
+        name={base?.detail.name} onSaved={setAppearance} />}
       <ClassificationGuide context="editor" />
     </Space>}
   >
@@ -275,7 +294,7 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
           onBack={backToDraft} onPublish={() => void publish()} />
       </> : (
         <Form form={form} layout="vertical" onFinish={requestPreview} disabled={pending !== null}
-          initialValues={{ name: initialBase?.detail.name ?? '', description: initialBase?.detail.description ?? '',
+          initialValues={{ name: initialBase?.detail.name ?? incomingName, description: initialBase?.detail.description ?? incomingDescription,
             customFields: initialBase?.detail.customFields?.map(field => ({ ...field, key: String(field.id) })) ?? [] }}>
           <div className="cluster-rule-stack">
             <section className="cluster-rule-section-card">
@@ -291,6 +310,8 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
                 <Form.Item name="description" label={t('cluster.field.description')} style={{ marginBottom: 0 }}>
                   <Input.TextArea rows={2} maxLength={512} placeholder={t('cluster.field.descriptionPlaceholder')} />
                 </Form.Item>
+                {id === undefined && <AssetAppearanceEditor kind="ruleCluster" value={appearance} onChange={setAppearance}
+                  previewName={watchedName} disabled={pending !== null} />}
               </div>
             </section>
 
@@ -305,7 +326,7 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
                 )}
               </div>
               <div className="cluster-rule-section-body">
-                 <RuleTemplatePicker rule={rule} initialTemplate={initialTemplate} onChange={setRule}
+                  <RuleTemplatePicker rule={rule} onChange={setRule}
                    onSaved={returnCluster ? setSavedTemplateId : undefined} disabled={pending !== null} />
                 <RuleConditionFields rule={rule} tags={tags} disabled={pending !== null} onChange={setRule} />
                 {tagResult && !tagResult.data && <Alert type="warning" showIcon title={t('ruleCluster.tagsUnavailable')}
@@ -313,11 +334,16 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
               </div>
             </section>
 
-            <section className="cluster-rule-section-card">
-              <div className="cluster-rule-section-head">
-                <span className="cluster-rule-section-title">{t('ruleCluster.schedule.title')}</span>
-              </div>
-              <div className="cluster-rule-section-body">
+            <section className="cluster-rule-advanced-card">
+              <button type="button" className="cluster-rule-advanced-trigger" aria-expanded={scheduleOpen}
+                onClick={() => setScheduleOpen(open => !open)}>
+                <Space wrap size={8}>
+                  <span>{t('ruleCluster.schedule.title')}</span>
+                  <Typography.Text type="secondary">{scheduleLabel(t, schedule, i18n.language)}</Typography.Text>
+                </Space>
+                {scheduleOpen ? <DownOutlined aria-hidden /> : <RightOutlined aria-hidden />}
+              </button>
+              {scheduleOpen && <div className="cluster-rule-advanced-body">
                 <div className="cluster-rule-schedule-fields">
                   <label className="cluster-rule-label">
                     <span>{t('ruleCluster.schedule.frequency')}</span>
@@ -354,7 +380,7 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
                     <span>{t('ruleCluster.schedule.estimate', { time: nextEstimate, zone: schedule.zone })}</span>
                   </div>
                 )}
-              </div>
+              </div>}
             </section>
 
             <section className="cluster-rule-advanced-card">

@@ -114,6 +114,9 @@ public class RuleMembershipCommitter implements RuleMembership {
         Set<String> pinned = new HashSet<>(jdbc.queryForList(
                 "SELECT agent_id FROM cluster_rule_pin WHERE cluster_id=?", String.class, clusterId));
         Map<String, Set<Long>> tagged = readBatchTags(batchId, ruleTags);
+        var tagNames = RuleEvaluator.readsTagNames(version.rule())
+                ? RuleTagNames.byHost(RuleTagNames.read(named, Set.copyOf(sameGeneration), true))
+                : Map.<String, Map<Long, String>>of();
         Map<String, HostFactsView> storedFacts = Map.of();
         if (version.storedFactsOnly() && !RuleEvaluator.requiredSections(version.rule()).isEmpty()) {
             var live = new HashMap<String, Long>();
@@ -133,6 +136,7 @@ public class RuleMembershipCommitter implements RuleMembership {
             HostState hostState = hostStates.getOrDefault(target.agentId(), HostState.MISSING);
             boolean current = hostState == HostState.ACTIVE;
             Set<Long> presentTags = current ? tagged.getOrDefault(target.agentId(), Set.of()) : Set.of();
+            var presentNames = current ? tagNames.getOrDefault(target.agentId(), Map.of()) : Map.<Long, String>of();
             HostFactsView evidenceView = storedFacts.get(target.agentId());
             if (!version.storedFactsOnly() && current && target.runId() != null) {
                 evidenceView = facts.readExactBatchEvidence(target.agentId(), target.generation(), target.runId(),
@@ -142,7 +146,8 @@ public class RuleMembershipCommitter implements RuleMembership {
                     : Map.<String, RuleShellService.Run>of();
             Evidence evidence = current
                     ? RuleEvaluator.evaluate(version.rule(), target.agentId(), target.generation(), evidenceView,
-                             presentTags, evaluatedAt, check -> RuleShellService.evidence(check, shellRuns, evaluatedAt))
+                              presentTags, presentNames.values(), evaluatedAt,
+                              check -> RuleShellService.evidence(check, shellRuns, evaluatedAt))
                     : new Evidence(Decision.UNKNOWN, hostState.unavailableReason, null, null);
             if (current && evidence.decision() == Decision.UNKNOWN
                     && ("EVIDENCE_UNAVAILABLE".equals(evidence.reason()) || "SHELL_NO_RESULT".equals(evidence.reason()))
@@ -155,13 +160,15 @@ public class RuleMembershipCommitter implements RuleMembership {
             if (impact == Impact.ADD) additions.add(target.agentId());
             if (impact == Impact.REMOVE) removals.add(target.agentId());
 
+            Set<Long> observedTags = new TreeSet<>(presentTags);
+            observedTags.addAll(presentNames.keySet());
             int updated = jdbc.update("""
                     UPDATE cluster_rule_batch_target
                     SET member_before=?,pinned=?,decision=?,impact=?,reason=?,source=?,observed_at=?,evidence_json=?
                     WHERE batch_id=? AND agent_id=?
                     """, member, fixed, evidence.decision().name(), impact == null ? null : impact.name(),
                     evidence.reason(), evidence.source(), timestamp(evidence.observedAt()),
-                     rules.encode(evidenceReferences(evidence, target.runId(), evidenceView, presentTags,
+                      rules.encode(evidenceReferences(evidence, target.runId(), evidenceView, observedTags,
                              shellRuns.values().stream().map(RuleShellService.Run::id).sorted().toList())),
                      batchId, target.agentId());
             if (updated != 1) throw new IllegalStateException("Missing bound rule batch target");
@@ -318,7 +325,7 @@ public class RuleMembershipCommitter implements RuleMembership {
                 .filter(section -> "COMPLETE".equals(section.state()))
                 .map(section -> new SectionReference(section.code(), section.observedAt()))
                 .toList();
-        return new EvidenceReferences(evidence, runId, sections, new TreeSet<>(tagIds), shellRunIds);
+        return new EvidenceReferences(evidence, runId, sections, tagIds, shellRunIds);
     }
 
     private record BoundTarget(String agentId, long generation, Long runId, String syncDecision, String syncReason) { }

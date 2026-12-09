@@ -64,6 +64,46 @@ public class ClusterMembershipService {
                 }, clusterId)));
     }
 
+    /** Validates a fixed manual membership edit before any member or field is written. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void verifyReviewedChange(long clusterId, long expectedRevision, Map<String, Long> hosts, boolean removing) {
+        var snapshot = snapshot(clusterId).orElseThrow(() -> new BusinessException(404, "Cluster not found"));
+        if (snapshot.revision() != expectedRevision) throw reviewedChangeConflict();
+        var current = snapshot.members().stream().map(ClusterAgent::getAgentId)
+                .collect(java.util.stream.Collectors.toSet());
+        for (String hostId : hosts.keySet().stream().sorted().toList()) {
+            if (current.contains(hostId) != removing) throw reviewedChangeConflict();
+            var generation = jdbc.query("""
+                    SELECT generation FROM host_identity
+                     WHERE agent_id = ? AND active = TRUE FOR UPDATE
+                    """, (rs, row) -> rs.getLong(1), hostId);
+            if (generation.size() != 1 || !generation.get(0).equals(hosts.get(hostId))
+                    || jdbc.queryForList("""
+                            SELECT id FROM agent
+                             WHERE id = ? AND (lifecycle_state IS NULL OR lifecycle_state <> 'DELETING') FOR UPDATE
+                            """, String.class, hostId).isEmpty()) {
+                throw reviewedChangeConflict();
+            }
+        }
+        requireManual(clusterId);
+    }
+
+    private static BusinessException reviewedChangeConflict() {
+        return new BusinessException(409, "CLUSTER_CANDIDATE_CHANGED", "The reviewed membership or host identity changed");
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<String, Long> lockVisibleGenerations(Collection<String> hosts) {
+        var generations = new java.util.LinkedHashMap<String, Long>();
+        for (String id : hosts.stream().distinct().sorted().toList()) {
+            jdbc.query("""
+                    SELECT generation FROM host_identity WHERE agent_id = ? AND active = TRUE FOR UPDATE
+                    """, (rs, row) -> rs.getLong(1), id).stream().findFirst()
+                    .ifPresent(generation -> generations.put(id, generation));
+        }
+        return generations;
+    }
+
     @Transactional
     public List<String> addAgents(Long clusterId, List<String> agentIds) {
         return addAgents(clusterId, agentIds, null);

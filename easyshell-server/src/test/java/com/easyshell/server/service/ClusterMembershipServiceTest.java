@@ -1,5 +1,6 @@
 package com.easyshell.server.service;
 
+import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.ClusterAgent;
 import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +14,7 @@ import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.*;
 
 import static org.assertj.core.api.Assertions.*;
@@ -93,6 +95,26 @@ class ClusterMembershipServiceTest {
         service.addAgents(7L, List.of("a"));
         assertThat(revision()).isEqualTo(3);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cluster_agent", Integer.class)).isZero();
+    }
+
+    @Test void reviewedMembershipFailsClosedOnChangedRevisionOrGeneration() {
+        tx.executeWithoutResult(status -> {
+            service.verifyReviewedChange(7, 1, Map.of("a", 1L, "z", 1L), false);
+            service.addAgents(7L, List.of("a", "z"), Map.of("a", 1L, "z", 1L));
+        });
+        assertReviewedConflict(() -> service.verifyReviewedChange(7, 1, Map.of("a", 1L), true));
+        jdbc.update("UPDATE host_identity SET generation=2 WHERE agent_id='z'");
+        assertReviewedConflict(() -> service.verifyReviewedChange(7, 2, Map.of("a", 1L, "z", 1L), true));
+        jdbc.update("UPDATE agent SET lifecycle_state='DELETING' WHERE id='z'");
+        assertReviewedConflict(() -> service.verifyReviewedChange(7, 2, Map.of("z", 2L), true));
+        assertThat(jdbc.queryForList("SELECT agent_id FROM cluster_agent ORDER BY agent_id", String.class))
+                .containsExactly("a", "z");
+    }
+
+    private void assertReviewedConflict(Runnable change) {
+        assertThatThrownBy(() -> tx.executeWithoutResult(status -> change.run()))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        failure -> assertThat(failure.getErrorCode()).isEqualTo("CLUSTER_CANDIDATE_CHANGED"));
     }
 
     @Test void contendingWritersSerializeWithoutLosingIncrements() throws Exception {

@@ -1,75 +1,213 @@
-import { useState } from 'react';
-import { Button, Checkbox, DatePicker, Popover } from 'antd';
-import { SettingOutlined } from '@ant-design/icons';
+/* eslint-disable react-refresh/only-export-components -- The field factories keep the same controls available in headers and the filter panel. */
+import { useCallback, useId, useRef, useState, type ReactNode } from 'react';
+import { Button, Checkbox, Input, InputNumber, Popover, Select, Space, Tag } from 'antd';
+import { SearchOutlined, FilterOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import dayjs, { type Dayjs } from 'dayjs';
+import { inventoryListExperienceFor } from '../../i18n/inventoryListExperience';
+import { inventoryRangeSummary, validRange, type InventoryDateRange, type InventoryNumberRange } from './inventoryListState';
 import './InventoryTableControls.css';
 
-export type InventoryDateRange = [Dayjs | null, Dayjs | null] | null;
-
-function parseDate(value?: string | null) {
-  if (!value) return null;
-  const date = dayjs(value);
-  return date.isValid() ? date : null;
+export function useInventoryListCopy() {
+  const { t, i18n } = useTranslation();
+  const locale = inventoryListExperienceFor(i18n?.resolvedLanguage ?? i18n?.language);
+  const translate = (key: keyof typeof locale, values?: Record<string, number>) =>
+    t(`inventoryListExperience.${key}`, { defaultValue: locale[key], ...values });
+  return {
+    apply: translate('apply'), minimum: translate('minimum'), maximum: translate('maximum'),
+    noData: translate('noData'), notReported: translate('notReported'), unscheduled: translate('unscheduled'),
+    invalidRange: translate('invalidRange'), gib: translate('gib'), onlineMembers: translate('onlineMembers'),
+    averageCpu: translate('averageCpu'), averageMemory: translate('averageMemory'), averageDisk: translate('averageDisk'),
+    tagsUnavailable: translate('tagsUnavailable'), selectShown: (count: number) => translate('selectShown', { count }),
+  };
 }
 
-export function displayInventoryDate(value?: string | null) {
-  return parseDate(value)?.format('YYYY-MM-DD HH:mm') ?? '—';
-}
-
-export function compareInventoryDates(first?: string | null, second?: string | null) {
-  return (parseDate(first)?.valueOf() ?? 0) - (parseDate(second)?.valueOf() ?? 0);
-}
-
-export function matchesInventoryRange(value: string | null | undefined, range: InventoryDateRange) {
-  if (!range) return true;
-  const date = parseDate(value);
-  return !!date && (!range[0] || !date.isBefore(range[0], 'day')) && (!range[1] || !date.isAfter(range[1], 'day'));
-}
-
-export function InventoryDateFilter({ label, value, onChange }: {
+export function InventoryRangeFilter({ label, value, onChange, missingLabel, unit, integer }: {
   label: string;
-  value: InventoryDateRange;
-  onChange: (next: InventoryDateRange) => void;
+  value: InventoryNumberRange;
+  onChange: (next: InventoryNumberRange) => void;
+  missingLabel?: string;
+  unit?: string;
+  integer?: boolean;
 }) {
-  const { t } = useTranslation();
-  return <div className="inventory-date-field" role="group" aria-label={label}>
-    <span>{label}</span>
-    <DatePicker.RangePicker value={value} onChange={onChange} format="YYYY-MM-DD"
-      placeholder={[t('inventoryTable.startDate'), t('inventoryTable.endDate')]} />
+  const copy = useInventoryListCopy();
+  return <div className="inventory-filter-field" role="group" aria-label={label}>
+    <span>{label}{unit && ` (${unit})`}</span>
+    <div className="inventory-range-inputs">
+      {([['lower', copy.minimum], ['upper', copy.maximum]] as const).map(([bound, text]) =>
+        <InputNumber key={bound} aria-label={`${label} · ${text}`} placeholder={text} min={0}
+          precision={integer ? 0 : undefined} disabled={value.missing} value={value[bound] ?? null}
+          onChange={next => onChange({ ...value, [bound]: next ?? undefined })} />)}
+    </div>
+    <Checkbox checked={value.missing ?? false} onChange={event => onChange(event.target.checked ? { missing: true } : {})}>
+      {missingLabel ?? copy.noData}
+    </Checkbox>
   </div>;
 }
 
-export function useInventoryColumns(key: string) {
-  const [hidden, setHidden] = useState<string[]>(() => {
-    try {
-      const value: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
-      return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
-    } catch {
-      return [];
-    }
-  });
-  const update = (value: string[]) => {
-    setHidden(value);
-    try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* The current view still works. */ }
-  };
-  return [hidden, update] as const;
-}
-
-export function InventoryColumnPicker({ columns, hidden, onChange }: {
-  columns: { key: string; label: string }[];
-  hidden: string[];
-  onChange: (hidden: string[]) => void;
+export function InventoryDateFilter({ label, value, onChange, missingLabel }: {
+  label: string;
+  value: InventoryDateRange;
+  onChange: (next: InventoryDateRange) => void;
+  missingLabel?: string;
 }) {
   const { t } = useTranslation();
-  return <Popover trigger="click" placement="bottomRight" title={t('inventoryTable.columns')}
-    content={<div className="inventory-column-picker">
-      {columns.map(column => <Checkbox key={column.key} checked={!hidden.includes(column.key)}
-        onChange={event => onChange(event.target.checked ? hidden.filter(key => key !== column.key) : [...hidden, column.key])}>
-        {column.label}
-      </Checkbox>)}
-      <Button type="link" size="small" onClick={() => onChange([])}>{t('common.reset')}</Button>
+  return <div className="inventory-filter-field" role="group" aria-label={label}>
+    <span>{label}</span>
+    {([['lower', t('inventoryTable.startDate')], ['upper', t('inventoryTable.endDate')]] as const).map(([bound, text]) =>
+      <label key={bound}>{text}
+        <Input type="date" aria-label={`${label} · ${text}`} disabled={value.missing} value={value[bound] ?? ''}
+          onChange={event => onChange({ ...value, [bound]: event.target.value || undefined })} />
+      </label>)}
+    {missingLabel && <Checkbox checked={value.missing ?? false}
+      onChange={event => onChange(event.target.checked ? { missing: true } : {})}>{missingLabel}</Checkbox>}
+  </div>;
+}
+
+export function InventoryFilterSelect<T extends string | string[] | undefined>({ label, options, value, onChange, multiple }: {
+  label: string;
+  options: readonly { value: string; label: string }[];
+  value: T;
+  onChange: (value: T) => void;
+  multiple?: boolean;
+}) {
+  return <div className="inventory-filter-field">
+    <span>{label}</span>
+    <Select<T> showSearch={{ optionFilterProp: 'label' }} allowClear mode={multiple ? 'multiple' : undefined} aria-label={label}
+      value={value === '' ? undefined : value} onChange={onChange} options={[...options]}
+      getPopupContainer={trigger => trigger.parentElement!} />
+  </div>;
+}
+
+type InventoryField<T> = {
+  label: string;
+  value: T;
+  initial: T;
+  onApply: (value: T) => void;
+  render: (value: T, update: (value: T) => void) => ReactNode;
+  summary: (value: T) => string;
+  chips?: (value: T) => FilterChip[];
+  valid?: (value: T) => boolean;
+  text?: boolean;
+};
+
+type FilterChip = { label: string; summary: string; clear: () => void };
+
+type InventoryFilter = {
+  label: string;
+  summary: string;
+  clear: () => void;
+  chips: FilterChip[];
+  button: (column?: boolean) => ReactNode;
+};
+
+export function inventoryField<T>(field: InventoryField<T>): InventoryFilter {
+  const summary = field.summary(field.value);
+  const clear = () => field.onApply(field.initial);
+  return {
+    label: field.label,
+    summary, clear,
+    chips: field.chips?.(field.value).filter(chip => chip.summary) ?? (summary ? [{ label: field.label, summary, clear }] : []),
+    button: column => <InventoryFilterButton {...field} column={column} />,
+  };
+}
+
+export function inventoryTextFilter(label: string, value: string, onApply: (value: string) => void) {
+  return inventoryField({
+    label, value, initial: '', onApply, text: true, summary: text => text.trim(),
+    render: (draft, update) => <Input allowClear aria-label={label} value={draft} onChange={event => update(event.target.value)} />,
+  });
+}
+
+export function inventoryDateFilter(label: string, value: InventoryDateRange, onApply: (value: InventoryDateRange) => void, missingLabel?: string) {
+  return inventoryField({
+    label, value, initial: {}, onApply, valid: validRange, summary: range => inventoryRangeSummary(range, missingLabel),
+    render: (draft, update) => <InventoryDateFilter label={label} value={draft} onChange={update} missingLabel={missingLabel} />,
+  });
+}
+
+export function inventoryNumberFilter(label: string, value: InventoryNumberRange, onApply: (value: InventoryNumberRange) => void, missingLabel: string, unit?: string) {
+  return inventoryField({
+    label, value, initial: {}, onApply, valid: validRange,
+    summary: range => inventoryRangeSummary(range, missingLabel),
+    render: (draft, update) => <InventoryRangeFilter label={label} value={draft} onChange={update} unit={unit} />,
+  });
+}
+
+export function inventorySelectFilter<T extends string | string[] | undefined>(label: string, value: T, initial: T,
+  onApply: (value: T) => void, options: readonly { value: string; label: string }[], hint?: string, chips?: (value: T) => FilterChip[]) {
+  return inventoryField({
+    label, value, initial, onApply, chips,
+    summary: choice => {
+      if (choice === initial || choice === undefined) return '';
+      return (Array.isArray(choice) ? choice : [choice]).map(item => options.find(option => option.value === item)?.label ?? item).join(', ');
+    },
+    render: (draft, update) => <>
+      {hint && <span className="inventory-context">{hint}</span>}
+      <InventoryFilterSelect label={label} value={draft} onChange={next => update(next ?? initial)}
+        options={options} multiple={Array.isArray(initial)} />
+    </>,
+  });
+}
+
+function InventoryFilterButton<T>({ column, label, value, initial, onApply, render, summary, text, valid }: InventoryField<T> & { column?: boolean }) {
+  const { t } = useTranslation();
+  const copy = useInventoryListCopy();
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(value);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  const active = !!summary(value);
+  const fieldLabel = t('inventoryAudit.filterField', { field: label });
+  const canApply = !valid || valid(draft);
+  const focusPanel = useCallback((panel: HTMLDivElement | null) => {
+    if (open) panel?.querySelector<HTMLElement>('input:not([disabled]), button:not([disabled])')?.focus({ preventScroll: true });
+  }, [open]);
+  const finish = () => { setOpen(false); trigger.current?.focus(); };
+  const changeOpen = (next: boolean) => {
+    if (next) setDraft(value);
+    setOpen(next);
+  };
+  return <Popover trigger="click" open={open} onOpenChange={changeOpen} placement={column ? 'bottomRight' : 'bottomLeft'}
+    fresh destroyOnHidden content={<div ref={focusPanel} id={id} role="dialog" aria-label={fieldLabel} aria-hidden={!open || undefined}
+      className="inventory-column-filter" onClick={event => event.stopPropagation()}
+      onKeyDownCapture={event => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        finish();
+      }}>
+      {render(draft, setDraft)}
+      {!canApply && <span role="alert">{copy.invalidRange}</span>}
+      <Space wrap>
+        <Button size="small" onClick={() => setDraft(initial)}>{t('common.reset')}</Button>
+        <Button size="small" onClick={finish}>{t('common.cancel')}</Button>
+        <Button size="small" type="primary" disabled={!canApply} onClick={() => { onApply(draft); finish(); }}>{copy.apply}</Button>
+      </Space>
     </div>}>
-    <Button icon={<SettingOutlined aria-hidden />}>{t('inventoryTable.columns')}</Button>
+    <Button ref={trigger} size="small" className={column ? 'inventory-column-filter-trigger' : undefined}
+      type={active ? 'primary' : column ? 'text' : 'default'} ghost={active} title={column ? fieldLabel : undefined}
+      icon={text ? <SearchOutlined aria-hidden /> : <FilterOutlined aria-hidden />}
+      aria-label={fieldLabel} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined}
+      aria-description={active ? summary(value) : undefined}
+      onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+      {!column && label}
+    </Button>
   </Popover>;
+}
+
+export function inventoryFilterTitle(filter: InventoryFilter) {
+  return <span className="inventory-filter-title"><span>{filter.label}</span>{filter.button(true)}</span>;
+}
+
+export function InventoryFieldButtons({ filters }: { filters: InventoryFilter[] }) {
+  return <Space wrap>{filters.map(filter => <span key={filter.label}>{filter.button()}</span>)}</Space>;
+}
+
+export function InventoryFilterTags({ filters }: { filters: InventoryFilter[] }) {
+  const { t } = useTranslation();
+  return <>{filters.flatMap(filter => filter.chips).map(chip => <Tag className="inventory-filter-chip" key={`${chip.label}:${chip.summary}`}>
+    {chip.label}: {chip.summary}
+    <button type="button" className="inventory-filter-remove" onClick={chip.clear}
+      aria-label={`${t('cluster.remove')} · ${chip.label}: ${chip.summary}`}>×</button>
+  </Tag>)}</>;
 }

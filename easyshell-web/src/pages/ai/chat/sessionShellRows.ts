@@ -1,7 +1,7 @@
 import type { ApprovalHistoryItem } from '../../../api/sessionApprovals';
 import type { ShellInvocation } from '../../../api/shellInvocations';
 import type { AiChatMessage, AiToolCall, ChatTraceEntry } from '../../../types';
-import { maskChatSecrets } from '../../../utils/chatDisplay';
+import { isOwnChatMessage, maskChatSecrets } from '../../../utils/chatDisplay';
 import { isShellTool, shellCommand, shellExecutionStatus } from './shellInvocations';
 import { parseChatTimestamp } from './timeline';
 
@@ -66,7 +66,7 @@ export function sessionShellRows({
 
   const stored: ShellRow[] = [];
   let hasStoredShell = false;
-  const ownMessages = messages.filter(message => message.role === 'assistant' && message.sessionId === sessionId && !message.sourceSessionId);
+  const ownMessages = messages.filter(message => message.role === 'assistant' && isOwnChatMessage(message, sessionId));
   const approvalOccurrences = new Map<string, number>();
   for (const message of ownMessages) {
     for (const segment of message.segments || []) {

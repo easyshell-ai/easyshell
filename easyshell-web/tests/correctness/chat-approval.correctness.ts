@@ -151,6 +151,7 @@ test('rehydrates same-name Shell calls and their own receipts in the transcript 
         ...initial,
         history: initial.history.map(message => message.id !== 2 ? message : {
           ...message,
+          sourceSessionId: sessionId,
           segments: [
             { kind: 'text', text: message.content },
             ...calls.map(call => ({

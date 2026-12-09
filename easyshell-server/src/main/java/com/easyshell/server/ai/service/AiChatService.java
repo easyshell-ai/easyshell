@@ -460,6 +460,8 @@ public class AiChatService {
         orchRequest.setInteractiveChat(request.isInteractiveChat() && session.getParentSessionId() == null
                 && session.getWorkspaceClusterId() == null && session.getResourceAgentId() == null
                 && workspaceCapture == null && request.getTargetAgentIds() == null);
+        orchRequest.setInteractiveHostInventory(request.isInteractiveChat() && workspaceCapture != null
+                && isSingleHostInventorySession(session, workspaceCapture.context()));
         if (workspaceCapture != null) {
             orchRequest.setToolContext(workspaceCapture.context().withExecutionMode(executionMode(request)));
             orchRequest.setEnableTools(enableTools && workspaceCapture.hasHosts());
@@ -553,7 +555,7 @@ public class AiChatService {
         String username;
         try {
             username = liteUsers.requireActive(row.userId()).getUsername();
-            sessionAccess.requireReadable(row.sessionId(), row.userId());
+            var session = sessionAccess.requireReadable(row.sessionId(), row.userId());
             ContinuationPayload payload = continuations.payload(row);
             AiToolContext context = payload.toolContext(row.sessionId(), row.userId());
             TaskType taskType = TaskType.valueOf(payload.taskType());
@@ -606,6 +608,7 @@ public class AiChatService {
             request.setSourceIp(payload.sourceIp());
             request.setExecutionMode(com.easyshell.server.ai.context.ChatExecutionMode.valueOf(payload.executionMode()));
             request.setToolContext(context);
+            request.setInteractiveHostInventory(isSingleHostInventorySession(session, context));
             request.setAgentKey(payload.agentKey());
             request.setProvider(payload.provider());
             request.setModel(payload.model());
@@ -666,6 +669,13 @@ public class AiChatService {
             if (request.getRun() == null) finalized.completeExceptionally(failure);
             throw failure;
         }
+    }
+
+    private static boolean isSingleHostInventorySession(AiChatSession session, AiToolContext context) {
+        return session.getParentSessionId() == null && session.getResourceAgentId() == null
+                && session.getWorkspaceClusterId() == null
+                && context.scope() instanceof AiToolContext.Hosts hosts
+                && hosts.value().selectedHosts().size() == 1;
     }
 
     private List<Message> resumeMessages(ContinuationPayload payload, AiChatContinuationService.Row row) {

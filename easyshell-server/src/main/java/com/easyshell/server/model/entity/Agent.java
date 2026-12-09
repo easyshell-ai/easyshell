@@ -125,6 +125,10 @@ public class Agent extends BaseEntity {
     @Column(name = "runtime_updated_at")
     private LocalDateTime runtimeUpdatedAt;
 
+    @JsonIgnore
+    @Column(name = "runtime_generation")
+    private Long runtimeGeneration;
+
     /** Derived from agent_bound_key/host_identity, not from the Agent's self-report. */
     @Transient
     @JsonProperty(access = JsonProperty.Access.READ_ONLY)

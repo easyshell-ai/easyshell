@@ -120,13 +120,18 @@ public class ClusterRuleController {
 
     @PostMapping(path = "/rules", consumes = MediaType.APPLICATION_JSON_VALUE)
     public R<Published> publishNew(@CurrentUser ActiveUser actor, HttpServletRequest request) {
-        return R.ok(rules.publish(null, actor.id(), approval(request)));
+        var confirm = approval(request);
+        return R.ok(confirm.appearance() == null
+                ? rules.publish(null, actor.id(), confirm.previewId())
+                : rules.publishNew(actor.id(), confirm.previewId(), confirm.appearance()));
     }
 
     @PutMapping(path = "/{id}/rule", consumes = MediaType.APPLICATION_JSON_VALUE)
     public R<Published> publishEdit(@PathVariable long id, @CurrentUser ActiveUser actor,
                                     HttpServletRequest request) {
-        return R.ok(rules.publish(id, actor.id(), approval(request)));
+        var confirm = approval(request);
+        if (confirm.appearance() != null) throw invalidRequest();
+        return R.ok(rules.publish(id, actor.id(), confirm.previewId()));
     }
 
     @GetMapping("/{id}/rule")
@@ -218,10 +223,11 @@ public class ClusterRuleController {
         }
     }
 
-    private String approval(HttpServletRequest request) {
-        String id = read(readBody(request), Confirm.class).previewId();
+    private Confirm approval(HttpServletRequest request) {
+        var confirm = read(readBody(request), Confirm.class);
+        String id = confirm.previewId();
         if (id == null || id.isBlank()) throw invalidRequest();
-        return id;
+        return confirm;
     }
 
     private static byte[] readBody(HttpServletRequest request) {

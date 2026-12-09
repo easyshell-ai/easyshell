@@ -25,6 +25,12 @@ public class Cluster extends BaseEntity {
     @Column(name = "created_by")
     private Long createdBy;
 
+    @Column(name = "appearance_icon", length = 16)
+    private String appearanceIcon;
+
+    @Column(name = "appearance_color", length = 16)
+    private String appearanceColor;
+
     // JDBC membership service owns updates; stale managed metadata must never reset the counter.
     @Column(name = "membership_revision", nullable = false, updatable = false)
     private long membershipRevision = 1;

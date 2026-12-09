@@ -34,6 +34,9 @@ public class OrchestratorRequest {
     private boolean enableTools = true;
     @com.fasterxml.jackson.annotation.JsonIgnore
     private boolean interactiveChat;
+    /** Interactive top-level Chat with one trusted selected host, not a delegated or scheduled run. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private boolean interactiveHostInventory;
     private List<String> targetAgentIds;
     private List<Message> history = new ArrayList<>();
     /** Server-derived project knowledge snapshot for this submission; never model-supplied. */

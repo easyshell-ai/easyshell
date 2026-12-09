@@ -1,0 +1,66 @@
+.host-batch-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.host-batch-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.host-batch-targets {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.host-batch-targets > li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+
+.host-batch-targets > li + li {
+  border-top: 1px solid var(--es-color-border-secondary, var(--ant-color-border-secondary));
+}
+
+.host-batch-target-identity,
+.host-batch-target-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.host-batch-target-ids {
+  display: flex;
+  font-size: 0.875em;
+}
+
+.host-batch-tag {
+  white-space: normal;
+}
+
+.host-batch-dialog .ant-modal-body {
+  max-height: min(65vh, 640px);
+  overflow-y: auto;
+}
+
+.host-batch-dialog .ant-modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.host-batch-dialog .ant-modal-footer .ant-btn + .ant-btn {
+  margin-inline-start: 0;
+}
+
+.host-batch-dialog .ant-btn {
+  white-space: normal;
+  height: auto;
+  min-height: 32px;
+}

@@ -15,7 +15,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -103,6 +106,24 @@ public class TagServiceImpl implements TagService {
                 .filter(t -> t != null)
                 .map(t -> toVO(t, (int) agentTagRepository.countByTagId(t.getId())))
                 .collect(Collectors.toList());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<String, List<TagVO>> getInventoryTags(Set<String> visibleAgentIds) {
+        if (visibleAgentIds.isEmpty()) return Map.of();
+        var tags = findAll().stream().collect(Collectors.toMap(TagVO::getId, tag -> tag));
+        var ids = visibleAgentIds.stream().sorted().toList();
+        var result = new LinkedHashMap<String, List<TagVO>>();
+        var batchSize = 500;
+        for (int start = 0; start < ids.size(); start += batchSize) {
+            var batch = ids.subList(start, Math.min(start + batchSize, ids.size()));
+            for (var link : agentTagRepository.findByAgentIdInOrderByAgentIdAscTagIdAsc(batch)) {
+                var tag = tags.get(link.getTagId());
+                if (tag != null) result.computeIfAbsent(link.getAgentId(), id -> new ArrayList<>()).add(tag);
+            }
+        }
+        return result;
     }
 
     @Override

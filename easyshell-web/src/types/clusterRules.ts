@@ -3,10 +3,16 @@ import type { ClusterCustomFieldRequest, ClusterFieldValue } from './index';
 export type RuleStatus = 'ENABLED' | 'PAUSED' | 'NEEDS_ATTENTION';
 export type RuleBatchStatus = 'QUEUED' | 'SYNCING' | 'APPLYING' | 'APPLIED' | 'FAILED' | 'SUPERSEDED' | 'CANCELLED';
 export type RuleTrigger = 'PUBLISH' | 'SCHEDULE' | 'MANUAL' | 'RETRY';
-export type RuleConditionType = 'UBUNTU' | 'MYSQL_SYSTEM_PACKAGE' | 'MYSQL_SYSTEMD_RUNNING' | 'MYSQL_DOCKER_RUNNING' | 'TAG' | 'SHELL';
-export type RuleCondition = { type: Exclude<RuleConditionType, 'TAG' | 'SHELL'> }
+export type LegacyFactType = 'UBUNTU' | 'MYSQL_SYSTEM_PACKAGE' | 'MYSQL_SYSTEMD_RUNNING' | 'MYSQL_DOCKER_RUNNING';
+export type TextFactType = 'OPERATING_SYSTEM' | 'SOFTWARE_TAG';
+export type NumericFactType = 'CPU_CORES' | 'RAM_TOTAL' | 'DISK_TOTAL';
+export type NumericComparison = 'AT_LEAST' | 'AT_MOST' | 'EQUALS';
+export type RuleCondition = { type: LegacyFactType }
   | { type: 'TAG'; tagId?: number }
-  | { type: 'SHELL'; shell?: ShellCondition };
+  | { type: 'SHELL'; shell?: ShellCondition }
+  | { type: TextFactType; fact?: { text: string } }
+  | { type: NumericFactType; fact?: { comparison: NumericComparison; amount?: number } };
+export type RuleConditionType = RuleCondition['type'];
 export type ShellComparison = 'EQUALS' | 'NOT_EQUALS' | 'CONTAINS' | 'NOT_CONTAINS';
 
 export interface ShellCondition {

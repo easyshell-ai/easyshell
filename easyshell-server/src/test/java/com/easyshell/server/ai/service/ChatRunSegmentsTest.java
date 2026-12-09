@@ -4,6 +4,8 @@ import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -111,13 +113,18 @@ class ChatRunSegmentsTest {
         assertThat(segments.get(1).getPartStatus()).isEqualTo("WAITING_APPROVAL");
     }
 
-    @Test
-    void fallsBackToLatestRiskToolWhenLegacyAwaitCallIdDiffersAndExtractsFromToolResult() {
+    @ParameterizedTest
+    @CsvSource({
+            ", task_0e325e78945645eb, WAITING_APPROVAL",
+            "call_llm_99, , RUNNING"
+    })
+    void fallsBackOnlyWhenTheAwaitEventHasNoCallId(
+            String waitCallId, String expectedApprovalTaskId, String expectedStatus) {
         List<AiChatRuns.Event> events = new ArrayList<>();
         events.add(event(1, "TOOL_CALL", "toolName", "executeScript"));
         ((ObjectNode) events.get(0).event()).put("callId", "stream-uuid-1");
         events.add(event(2, "AWAITING_INPUT", "waitKind", "RISK_CONFIRMATION"));
-        ((ObjectNode) events.get(1).event()).put("callId", "call_llm_99").put("waitRef", "task_0e325e78945645eb");
+        ((ObjectNode) events.get(1).event()).put("callId", waitCallId).put("waitRef", "task_0e325e78945645eb");
         events.add(event(3, "TOOL_CALL", "toolName", "executeScript"));
         ((ObjectNode) events.get(2).event()).put("callId", "stream-uuid-2");
         events.add(event(4, "TOOL_RESULT", "toolResult",
@@ -127,9 +134,9 @@ class ChatRunSegmentsTest {
         List<AiChatSegmentVO> segments = ChatRunSegments.build(snapshot(1, false, events));
 
         assertThat(segments).hasSize(2);
-        assertThat(segments.get(0).getApprovalTaskId()).isEqualTo("task_0e325e78945645eb");
+        assertThat(segments.get(0).getApprovalTaskId()).isEqualTo(expectedApprovalTaskId);
         assertThat(segments.get(1).getApprovalTaskId()).isEqualTo("task_3142597b8c334a6c");
-        assertThat(segments.get(0).getPartStatus()).isEqualTo("WAITING_APPROVAL");
+        assertThat(segments.get(0).getPartStatus()).isEqualTo(expectedStatus);
         assertThat(segments.get(1).getPartStatus()).isEqualTo("COMPLETED");
     }
 }

@@ -4,6 +4,9 @@ import com.easyshell.server.ai.adaptive.TaskType;
 import com.easyshell.server.ai.adaptive.ToolSetSelector;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.context.ChatExecutionMode;
+import com.easyshell.server.ai.memory.PinExperienceTool;
+import com.easyshell.server.ai.memory.PinnedExperienceService;
+import com.easyshell.server.ai.model.entity.AiSessionSummary;
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.tool.RuleClusterTool;
@@ -45,6 +48,41 @@ class RuleClusterToolTest {
     private final RuleClusterTool tool = new RuleClusterTool(rules, new PlatformOperationGate(confirmations),
             new SensitiveDataFilter(), json, audit);
     private final LinkedBlockingQueue<AgentEvent> events = new LinkedBlockingQueue<>();
+
+    @Test
+    void recognizesDirectPinRequestsWithoutTreatingQuotesOrUnrelatedPinsAsConsent() {
+        assertThat(List.of("记住这条经验：先做基线检查", "帮我固定这条。", "固定经验",
+                "Would you pin this lesson?", "Remember this lesson: compare the baseline"))
+                .allMatch(PinExperienceTool::requested);
+        assertThat(List.of("不要记住这个", "请解释「固定经验」是什么意思", "固定这个窗口",
+                "Pin this window on my desktop", "The tool says: Remember this lesson"))
+                .noneMatch(PinExperienceTool::requested);
+    }
+
+    @Test
+    void onlyAnExplicitInteractiveUserRequestExposesThePrivatePinCallback() throws Exception {
+        var engine = engine();
+        var memories = mock(PinnedExperienceService.class);
+        when(memories.enabled()).thenReturn(true);
+        org.springframework.test.util.ReflectionTestUtils.setField(engine, "pinnedExperiences", memories);
+        var plan = context(1, SESSION, ChatExecutionMode.PLAN);
+        var request = request(plan, run(plan));
+        request.setEnableTools(true);
+        request.setUserMessage("不要固定经验，只需解释");
+        assertThat(Arrays.stream(engine.primaryChatCallbacks(request)).map(cb -> cb.getToolDefinition().name()))
+                .doesNotContain("pinExperience");
+
+        request.setUserMessage("帮我把刚才这条经验固定下来");
+        var summary = new AiSessionSummary();
+        summary.setId(17L);
+        when(memories.capture(1L, SESSION, "Compare the baseline")).thenReturn(summary);
+        var callback = callback(engine.primaryChatCallbacks(request), "pinExperience");
+        assertThat(callback.call("{\"content\":\"Compare the baseline\"}")).contains("#17");
+        verify(memories).capture(1L, SESSION, "Compare the baseline");
+        request.setInteractiveChat(false);
+        assertThat(Arrays.stream(engine.primaryChatCallbacks(request)).map(cb -> cb.getToolDefinition().name()))
+                .doesNotContain("pinExperience");
+    }
 
     @Test
     void registeredBuildToolsRequireTheirExactInteractiveRunAndContext() throws Exception {

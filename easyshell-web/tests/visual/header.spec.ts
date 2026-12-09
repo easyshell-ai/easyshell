@@ -107,3 +107,37 @@ test('header: English navigation and long account name fit desktop', async ({ pa
   await expect(account).toHaveAccessibleName(/a-very-long-account-name/);
   expect((await account.boundingBox())!.width).toBeLessThan(220);
 });
+
+test('version footer opens the upgrade guide and fits mobile portrait and landscape', async ({ page, context }, info) => {
+  test.skip(info.project.name === 'dark-1920', 'Desktop and mobile coverage in the light and dark 1440 projects');
+  const dark = info.project.name !== 'light-1440';
+  await bootstrap(page, dark ? 'dark' : 'light');
+  await page.route('**/api/v1/system/version', route => route.fulfill({
+    json: { code: 200, data: { version: '2.0.5', agentVersion: '2.0.5' } },
+  }));
+  await page.route('**/api/v1/system/version/latest', route => route.fulfill({
+    json: { code: 200, data: { version: '2.0.6' } },
+  }));
+  await context.route('https://docs.easyshell.ai/**', route => route.fulfill({ body: 'Upgrade guide' }));
+  await page.goto('/host');
+  const upgrade = page.getByRole('link', { name: '可升级至 v2.0.6，查看升级指南' });
+  await expect(upgrade).toBeVisible();
+  await expect(page.getByText('EasyShell v2.0.5')).toBeVisible();
+  await page.getByRole('button', { name: '收起侧边栏' }).click();
+  await expect(upgrade).toBeVisible();
+
+  for (const size of [{ width: 360, height: 780 }, { width: 667, height: 320 }]) {
+    await page.setViewportSize(size);
+    const menu = page.getByRole('button', { name: '打开菜单' });
+    await expect(menu).toHaveAccessibleDescription('可升级至 v2.0.6，查看升级指南');
+    await menu.click();
+    await expect(upgrade).toBeInViewport({ ratio: 1 });
+    expect((await upgrade.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expect(page.getByText('有新版 v2.0.6')).toBeVisible();
+    const [guide] = await Promise.all([page.waitForEvent('popup'), upgrade.click()]);
+    await expect(guide).toHaveURL('https://docs.easyshell.ai/zh-cn/getting-started/quick-start/#%E6%9B%B4%E6%96%B0');
+    await guide.close();
+    await page.keyboard.press('Escape');
+    await expect(upgrade).not.toBeVisible();
+  }
+});

@@ -90,12 +90,20 @@ public class HostTagTool {
     public String requestAddHostTag(
             @ToolParam(description = "目标主机的 Agent ID。如果上下文中用户已指定目标主机则直接使用其 ID，否则请先调用 listHosts 工具获取可用主机列表及其 ID") String agentId,
             @ToolParam(description = "标签名称") String tagName) {
+        return requestAddHostTag(agentId, tagName, null);
+    }
+
+    /** Scoped callers pass their frozen generation rather than adopting a newly resolved host. */
+    public String requestAddHostTag(String agentId, String tagName, Long expectedGeneration) {
         if (!canManage(agentId)) return "错误：无权管理该主机。";
         if (tagName == null || tagName.isBlank()) return "错误：标签名称不能为空。";
         String blocked = gate == null ? "错误：平台操作确认不可用。" : gate.blockedReason(OrchestrationRun.current());
         if (blocked != null) return blocked;
         var generation = memberships.currentGeneration(agentId);
         if (generation.isEmpty()) return "主机不存在: " + agentId;
+        if (expectedGeneration != null && expectedGeneration != generation.getAsLong()) {
+            return "Host identity changed. Re-select the host before tagging it.";
+        }
         Agent agent = agentRepository.findById(agentId).orElse(null);
         if (agent == null) return "主机不存在: " + agentId;
         var intent = new java.util.LinkedHashMap<String, Object>();

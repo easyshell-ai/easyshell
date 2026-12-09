@@ -1,12 +1,15 @@
-import { useCallback, useState } from 'react';
-import { Alert, Button, Checkbox, Empty, Form, Input, Modal, Popconfirm, Select, Space, Tag, Typography, message } from 'antd';
-import { DeleteOutlined, EditOutlined, EyeOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Button, Checkbox, Empty, Form, Input, Modal, Popconfirm, Progress, Select, Space, Tag, Tooltip, Typography, message } from 'antd';
+import { DeleteOutlined, EditOutlined, EyeOutlined, PushpinFilled, PushpinOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { createKnowledgeEntry, type KnowledgeBase } from '../../api/customKnowledge';
 import { prepareSkillDraft, type SkillInput } from '../../api/extensions';
-import { deleteMemory, getMemoryList, rebuildMemoryIndex, triggerSummarization } from '../../api/memory';
+import { deleteMemory, getExperienceGeneration, getMemoryList, isGeneratingExperience, rebuildMemoryIndex,
+  setExperiencePinned, startExperienceGeneration, type ExperienceGeneration } from '../../api/memory';
+import { CHAT_NOTIFICATIONS_CHANGED } from '../../api/notifications';
 import { deleteSop, getSopList } from '../../api/sop';
+import HelpTip from '../../components/common/HelpTip';
 import type { AiSessionSummary, AiSopTemplate } from '../../types';
 import { checked, failureMessage } from './remote';
 import { useExperiencePages } from './experiencePages';
@@ -81,6 +84,9 @@ export default function ExperiencePanel({ bases, basesLoading, basesError, onDra
   const [libraryReviewKind, setLibraryReviewKind] = useState<ExperienceRecord['kind'] | null>(null);
   const [reviewProcedure, setReviewProcedure] = useState<AiSopTemplate | null>(null);
   const [busy, setBusy] = useState('');
+  const [generation, setGeneration] = useState<ExperienceGeneration | null>(null);
+  const [progressUnavailable, setProgressUnavailable] = useState(false);
+  const generationVersion = useRef(0);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
@@ -96,16 +102,72 @@ export default function ExperiencePanel({ bases, basesLoading, basesError, onDra
   const cutoff = Math.max(...[memories, procedures].map(source => source.hasMore && !source.error
     ? (Date.parse(source.data.at(-1)?.createdAt ?? '') || 0) : -Infinity));
   const visibleEntries = entries.filter(entry => (entry.time || 0) >= cutoff);
+  const generating = isGeneratingExperience(generation?.state);
+  const affectedRows = generation ? generation.saved + generation.skipped + generation.failed : 0;
+  const refreshMemories = memories.reload;
+
+  useEffect(() => {
+    let mounted = true;
+    let checking = false;
+    const refresh = async () => {
+      if (checking || document.visibilityState === 'hidden') return;
+      checking = true;
+      const version = generationVersion.current;
+      try {
+        const result = checked(await getExperienceGeneration(), t('knowledge.generation.progressUnavailable'));
+        if (mounted && version === generationVersion.current) {
+          setProgressUnavailable(false);
+          setGeneration(result);
+        }
+      } catch {
+        if (mounted && version === generationVersion.current) setProgressUnavailable(true);
+      } finally {
+        checking = false;
+      }
+    };
+    void refresh();
+    const onVisibility = () => { void refresh(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    const interval = generating || progressUnavailable ? window.setInterval(() => void refresh(), 2500) : undefined;
+    return () => {
+      mounted = false;
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(interval);
+    };
+  }, [generating, progressUnavailable, t]);
+
+  const completedGeneration = !generating && generation?.saved ? generation.id : null;
+  useEffect(() => {
+    if (!completedGeneration) return;
+    void refreshMemories();
+    window.dispatchEvent(new Event(CHAT_NOTIFICATIONS_CHANGED));
+  }, [completedGeneration, refreshMemories]);
 
   async function generateSummaries() {
     setBusy('summarize');
     setError('');
     try {
-      checked(await triggerSummarization(), t('knowledge.generateSummariesFailed'));
-      message.success(t('knowledge.generateSummariesQueued'));
-      await memories.reload();
+      const progress = checked(await startExperienceGeneration(), t('knowledge.generateSummariesFailed'));
+      generationVersion.current += 1;
+      setGeneration(progress);
+      setProgressUnavailable(false);
+      if (progress.id) window.dispatchEvent(new Event(CHAT_NOTIFICATIONS_CHANGED));
     } catch (failure) {
       setError(failureMessage(failure, t('knowledge.generateSummariesFailed')));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function togglePin(item: AiSessionSummary) {
+    const fallback = t('knowledge.pinFailed');
+    setBusy(`pin:${item.id}`);
+    setError('');
+    try {
+      checked(await setExperiencePinned(item.id, !item.pinnedAt), fallback);
+      await memories.reload();
+    } catch (failure) {
+      setError(failureMessage(failure, fallback));
     } finally {
       setBusy('');
     }
@@ -156,7 +218,8 @@ export default function ExperiencePanel({ bases, basesLoading, basesError, onDra
   function openLibraryReview({ kind, item }: ExperienceRecord) {
     setSaveError('');
     const values = kind === 'summary'
-      ? { title: `${t('knowledge.sessionSummary')} · ${item.sessionId.slice(0, 8)}`, whenToUse: item.tags || '', content: item.summary || '' }
+      ? { title: item.originSessionId ? `${t('knowledge.sectionExperience')} · ${item.id}`
+        : `${t('knowledge.sessionSummary')} · ${item.sessionId.slice(0, 8)}`, whenToUse: item.tags || '', content: item.summary || '' }
       : { title: item.title, whenToUse: item.triggerPattern || '', content: procedureMarkdown(item, t) };
     form.setFieldsValue({ baseId: undefined, confirmShared: false, ...values });
     setLibraryReviewKind(kind);
@@ -202,10 +265,21 @@ export default function ExperiencePanel({ bases, basesLoading, basesError, onDra
     {error && <Alert showIcon type="error" title={error} closable onClose={() => setError('')} />}
     <section className="knowledge-section">
       <div className="knowledge-section-header">
-        <Typography.Title level={5}>{t('knowledge.sectionExperience')}</Typography.Title>
+        <Space size={4}>
+          <Typography.Title level={5}>{t('knowledge.sectionExperience')}</Typography.Title>
+          <HelpTip popoverTitle={t('knowledge.experienceGuide')} title={
+            <Space orientation="vertical" size={8} style={{ maxWidth: 300 }}>
+              <Typography.Text>{t('knowledge.experienceHelp')}</Typography.Text>
+              <Typography.Text>{t('knowledge.summaryTiming')}</Typography.Text>
+              <Typography.Text>{t('knowledge.pinInChatGuide')}</Typography.Text>
+            </Space>
+          } />
+        </Space>
         <Space wrap size={6}>
-          <Button size="small" disabled={!!busy} loading={busy === 'summarize'} onClick={() => void generateSummaries()}>
-            {t('knowledge.generateSummaries')}
+          <Button size="small" disabled={!!busy || generating} loading={busy === 'summarize' || generating}
+            aria-label={generating ? t(`knowledge.generation.${generation?.state}`) : t('knowledge.generateSummaries')}
+            onClick={() => void generateSummaries()}>
+            {generating ? t(`knowledge.generation.${generation?.state}`) : t('knowledge.generateSummaries')}
           </Button>
           {!!memories.data.length && <Popconfirm title={t('knowledge.rebuildIndex')}
             description={t('knowledge.rebuildIndexConfirm')} onConfirm={rebuildIndex}>
@@ -215,8 +289,16 @@ export default function ExperiencePanel({ bases, basesLoading, basesError, onDra
             onClick={() => void Promise.all([memories.reload(), procedures.reload()])}>{t('common.refresh')}</Button>
         </Space>
       </div>
-      <Typography.Paragraph type="secondary">{t('knowledge.experienceHelp')}</Typography.Paragraph>
-      <Typography.Paragraph type="secondary">{t('knowledge.summaryTiming')}</Typography.Paragraph>
+      {progressUnavailable && <Alert showIcon type="warning" title={t('knowledge.generation.progressUnavailable')} />}
+      {generation && <Alert showIcon
+        type={generating || generation.state === 'NO_ELIGIBLE' ? 'info'
+          : generation.state === 'COMPLETED' && !generation.failed ? 'success' : 'warning'}
+        title={t(`knowledge.generation.${generation.state}`)}
+        description={generation.state === 'NO_ELIGIBLE' ? t('knowledge.generation.noEligibleHelp')
+          : <Space orientation="vertical" size={2} style={{ width: '100%' }}>
+            {generating && <Progress size="small" percent={generation.total ? Math.round(100 * affectedRows / generation.total) : 0} />}
+            <Typography.Text>{t('knowledge.generation.counts', { ...generation })}</Typography.Text>
+          </Space>} />}
       {memories.error && <Alert showIcon type="error" title={memories.error} />}
       {procedures.error && <Alert showIcon type="error" title={procedures.error} />}
       {visibleEntries.length > 0 && <div role="list" aria-label={t('knowledge.sectionExperience')}>
@@ -227,7 +309,9 @@ export default function ExperiencePanel({ bases, basesLoading, basesError, onDra
           return <div role="listitem" className="knowledge-workspace-row" key={`${kind}:${item.id}`}>
             <div className="knowledge-workspace-main">
               <Space wrap size={6}>
-                <Tag>{t(isSummary ? 'knowledge.sessionSummary' : 'knowledge.legacyProcedure')}</Tag>
+                <Tag color={isSummary && item.pinnedAt ? 'blue' : undefined}>
+                  {t(isSummary ? (item.pinnedAt ? 'knowledge.pinnedExperience' : 'knowledge.sessionSummary') : 'knowledge.legacyProcedure')}
+                </Tag>
                 {!isSummary && <Typography.Text strong>{item.title}</Typography.Text>}
                 {isSummary && item.outcome && <Tag>{t(`memory.outcome.${item.outcome}`, item.outcome)}</Tag>}
                 {isSummary && item.hostsInvolved && <Typography.Text type="secondary">{item.hostsInvolved}</Typography.Text>}
@@ -236,6 +320,12 @@ export default function ExperiencePanel({ bases, basesLoading, basesError, onDra
               {description && <Typography.Paragraph ellipsis={{ rows: 2 }}>{description}</Typography.Paragraph>}
             </div>
             <Space wrap size={6}>
+              {isSummary && <Tooltip title={t(item.pinnedAt ? 'knowledge.unpinExperience' : 'knowledge.pinExperience')}>
+                <Button size="small" type="text" icon={item.pinnedAt ? <PushpinFilled aria-hidden /> : <PushpinOutlined aria-hidden />}
+                  aria-label={t(item.pinnedAt ? 'knowledge.unpinExperience' : 'knowledge.pinExperience')}
+                  aria-pressed={!!item.pinnedAt} disabled={!!busy} loading={busy === `pin:${item.id}`}
+                  onClick={() => void togglePin(item)} />
+              </Tooltip>}
               <Button size="small" icon={<SaveOutlined aria-hidden />} onClick={() => openLibraryReview(entry)}>{t('knowledge.saveToLibrary')}</Button>
               {isSummary ? <Button size="small" icon={<EditOutlined aria-hidden />} disabled={!!busy} loading={busy === `draft:${item.id}`}
                 onClick={() => void prepareDraft(item.id)}>{t('knowledge.prepareSkillDraft')}</Button>
