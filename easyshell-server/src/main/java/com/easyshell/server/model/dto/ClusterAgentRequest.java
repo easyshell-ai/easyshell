@@ -14,4 +14,7 @@ public class ClusterAgentRequest {
 
     /** Field id (as a string) to a text, single option, or list of multi options. */
     private Map<String, Object> fieldValues;
+
+    /** Optional identity fence for an add confirmed from a host preview. */
+    private Map<String, Long> expectedGenerations;
 }

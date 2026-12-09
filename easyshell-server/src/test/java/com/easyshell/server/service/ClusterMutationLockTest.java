@@ -6,6 +6,8 @@ import com.easyshell.server.model.entity.Cluster;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.ClusterAgentRepository;
 import com.easyshell.server.repository.ClusterRepository;
+import com.easyshell.server.service.classification.RuleModels.BatchStatus;
+import com.easyshell.server.service.classification.RuleRepository;
 import com.easyshell.server.service.impl.ClusterServiceImpl;
 import org.junit.jupiter.api.Test;
 
@@ -31,9 +33,13 @@ class ClusterMutationLockTest {
     }
 
     @Test void deleteLocksParentAndRemovesMembersBeforeDeletingParent() {
-        service.delete(7L);
-        var order = inOrder(memberships, clusters);
+        var rules = mock(RuleRepository.class);
+        var customFields = mock(ClusterCustomFieldService.class);
+        new ClusterServiceImpl(clusters, members, agents, memberships, customFields, rules).delete(7L);
+        var order = inOrder(memberships, rules, customFields, clusters);
         order.verify(memberships).requireParent(7L);
+        order.verify(rules).finishOpenBatches(eq(7L), eq(BatchStatus.CANCELLED), eq("CLUSTER_DELETED"), any());
+        order.verify(customFields).deleteCluster(7L);
         order.verify(memberships).deleteMembers(7L);
         order.verify(clusters).deleteById(7L);
         verifyNoInteractions(members, agents);

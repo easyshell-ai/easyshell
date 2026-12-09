@@ -5,9 +5,9 @@ import com.easyshell.server.model.dto.TagRequest;
 import com.easyshell.server.model.entity.AgentTag;
 import com.easyshell.server.model.entity.Tag;
 import com.easyshell.server.model.vo.TagVO;
-import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.TagRepository;
+import com.easyshell.server.service.HostTagMemberships;
 import com.easyshell.server.service.TagService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -25,7 +25,7 @@ public class TagServiceImpl implements TagService {
 
     private final TagRepository tagRepository;
     private final AgentTagRepository agentTagRepository;
-    private final AgentRepository agentRepository;
+    private final HostTagMemberships memberships;
 
     @Override
     @Transactional
@@ -63,10 +63,7 @@ public class TagServiceImpl implements TagService {
     @Override
     @Transactional
     public void delete(Long id) {
-        tagRepository.lockById(id).orElseThrow(() -> new BusinessException(404,"Tag not found"));
-        List<AgentTag> agentTags = agentTagRepository.findByTagId(id);
-        agentTagRepository.deleteAll(agentTags);
-        tagRepository.deleteById(id);
+        memberships.deleteTag(id);
     }
 
     @Override
@@ -83,24 +80,19 @@ public class TagServiceImpl implements TagService {
     @Override
     @Transactional
     public void addTagToAgent(Long tagId, String agentId) {
-        tagRepository.lockById(tagId).orElseThrow(() -> new BusinessException(404,"Tag not found"));
-        if (!agentRepository.existsById(agentId)) {
-            throw new BusinessException(404, "Agent not found");
-        }
-        if (agentTagRepository.existsByAgentIdAndTagId(agentId, tagId)) {
-            return;
-        }
-        AgentTag at = new AgentTag();
-        at.setAgentId(agentId);
-        at.setTagId(tagId);
-        agentTagRepository.save(at);
+        addTagToAgent(tagId, agentId, null);
+    }
+
+    @Override
+    @Transactional
+    public void addTagToAgent(Long tagId, String agentId, String expectedName) {
+        memberships.addById(agentId, tagId, expectedName);
     }
 
     @Override
     @Transactional
     public void removeTagFromAgent(Long tagId, String agentId) {
-        tagRepository.lockById(tagId).orElseThrow(() -> new BusinessException(404,"Tag not found"));
-        agentTagRepository.deleteByAgentIdAndTagId(agentId, tagId);
+        memberships.removeById(agentId, tagId);
     }
 
     @Override

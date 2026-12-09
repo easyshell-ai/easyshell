@@ -2,6 +2,13 @@ import type { HostCredentialVO } from '../../types';
 
 export const isRegisteredHost = (record: HostCredentialVO) => Boolean(record.agentId && record.agentStatus != null);
 
+type RegistrationEvidence = Pick<HostCredentialVO, 'registeredAt' | 'registeredEpochMs' | 'lastHeartbeat' | 'lastHeartbeatEpochMs' | 'agentVersion'>;
+
+export function hasHostRegistrationEvidence(host: RegistrationEvidence): boolean {
+  return host.registeredEpochMs != null || host.lastHeartbeatEpochMs != null
+    || Boolean(host.registeredAt?.trim() || host.lastHeartbeat?.trim() || host.agentVersion?.trim());
+}
+
 export function buildHostInventory(agents: HostCredentialVO[], connections: HostCredentialVO[]): HostCredentialVO[] {
   const activeConnections = new Map<string, HostCredentialVO[]>();
   const retiringConnections = new Map<string, HostCredentialVO[]>();

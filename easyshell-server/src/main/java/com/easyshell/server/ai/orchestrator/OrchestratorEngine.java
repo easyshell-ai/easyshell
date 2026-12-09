@@ -192,6 +192,12 @@ public class OrchestratorEngine {
     private com.easyshell.server.ai.tool.scope.ScopedToolAccess scopedToolAccess;
     private com.easyshell.server.ai.tool.scope.ScopedOperationCallbacks workspaceOperations;
     private HostSecurityFindingTool hostSecurityFindingTool;
+    private RuleClusterTool ruleClusterTool;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setRuleClusterTool(RuleClusterTool tool) {
+        this.ruleClusterTool = tool;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setWorkspaceOperations(com.easyshell.server.ai.tool.scope.ScopedOperationCallbacks operations) {
@@ -477,8 +483,7 @@ public class OrchestratorEngine {
 
             boolean toolsEnabled = request.isEnableTools();
 
-            ToolCallback[] rawCallbacks = toolsEnabled ? executionCallbacks(request.getToolContext(), true,
-                    request.getAgentKey(), selection.knowledgeId()) : new ToolCallback[0];
+            ToolCallback[] rawCallbacks = toolsEnabled ? primaryChatCallbacks(request) : new ToolCallback[0];
             ToolCallback[] filteredCallbacks = toolsEnabled
                     ? selectChatTools(taskType, rawCallbacks, request.getToolContext(), selection.mcpId(), selection.knowledgeId())
                     : rawCallbacks;
@@ -1511,6 +1516,20 @@ public class OrchestratorEngine {
     private ToolCallback[] securityReadCallbacks(AiToolContext context) {
         return hostSecurityFindingTool == null
                 ? new ToolCallback[0] : hostSecurityFindingTool.readCallbacks(context);
+    }
+
+    ToolCallback[] primaryChatCallbacks(OrchestratorRequest request) {
+        AiToolContext context = request.getToolContext();
+        ToolCallback[] base = executionCallbacks(context, true, request.getAgentKey(), request.getSelectedKnowledgeBaseId());
+        if (ruleClusterTool == null || !request.isEnableTools() || !request.isInteractiveChat()
+                || request.getResume() != null || request.getRun() == null
+                || !(context.scope() instanceof AiToolContext.Global) || isSecurityScanSession(context)) {
+            return base;
+        }
+        request.getRun().bindInteractiveToolContext(context);
+        List<ToolCallback> callbacks = new ArrayList<>(Arrays.asList(base));
+        register(callbacks, context, Origin.RULE_CLUSTERS, ruleClusterTool.callbacks(context, request.getRun()));
+        return callbacks.toArray(ToolCallback[]::new);
     }
 
     private void registerPlanningSummary(List<ToolCallback> callbacks, AiToolContext context) {

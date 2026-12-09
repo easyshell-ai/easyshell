@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.orchestrator;
 
+import com.easyshell.server.ai.tool.scope.AiToolContext;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
 
@@ -35,6 +36,7 @@ public final class OrchestrationRun {
     private volatile String executionStage;
     private volatile com.easyshell.server.ai.context.ChatExecutionMode executionMode;
     private volatile java.util.function.Consumer<AgentEvent> eventEmitter;
+    private volatile AiToolContext interactiveToolContext;
 
     public OrchestrationRun() { this(null); }
 
@@ -85,6 +87,19 @@ public final class OrchestrationRun {
         executionMode = mode;
     }
     public com.easyshell.server.ai.context.ChatExecutionMode executionMode() { return executionMode; }
+
+    synchronized void bindInteractiveToolContext(AiToolContext context) {
+        if (interactiveToolContext != null && !interactiveToolContext.equals(context)) {
+            throw new IllegalStateException("Interactive Chat actor cannot change during a run");
+        }
+        interactiveToolContext = context;
+    }
+
+    public boolean matchesInteractiveToolContext(AiToolContext context) {
+        return context.equals(interactiveToolContext) && context.sessionId().equals(sessionId)
+                && context.executionMode() == executionMode;
+    }
+
     public boolean emit(AgentEvent event) {
         var emitter = eventEmitter;
         if (emitter == null || isCancelled()) return false;

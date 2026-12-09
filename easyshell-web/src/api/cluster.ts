@@ -10,8 +10,44 @@ export function getAgentClusters(agentId: string): Promise<ApiResponse<ClusterVO
   return request.get(`/v1/cluster/by-agent/${encodeURIComponent(agentId)}`);
 }
 
-export function getClusterDetail(id: number): Promise<ApiResponse<ClusterDetailVO>> {
-  return request.get(`/v1/cluster/${id}`);
+export function getClusterDetail(id: number, signal?: AbortSignal): Promise<ApiResponse<ClusterDetailVO>> {
+  const path = `/v1/cluster/${id}`;
+  return signal ? request.get(path, { signal }) : request.get(path);
+}
+
+export type ClassificationTemplate = 'UBUNTU' | 'MYSQL_SYSTEM_PACKAGE' | `custom:${string}`;
+export type ClassificationDecision = 'MATCH' | 'MISS' | 'UNKNOWN';
+
+export interface ClassificationPreviewItem {
+  agentId: string;
+  hostname: string | null;
+  generation: number;
+  member: boolean;
+  decision: ClassificationDecision;
+  reason: string;
+  source?: string | null;
+  observedAt?: string | null;
+}
+
+export interface ClassificationPreview {
+  template: ClassificationTemplate;
+  evaluatedAt: string;
+  membershipRevision: number;
+  counts: { match: number; miss: number; unknown: number; members: number };
+  items: ClassificationPreviewItem[];
+  page: number;
+  size: number;
+  total: number;
+}
+
+export function getClassificationPreview(
+  id: number,
+  template: ClassificationTemplate,
+  page: number,
+  size: number,
+  signal: AbortSignal,
+): Promise<ApiResponse<ClassificationPreview>> {
+  return request.get(`/v1/cluster/${id}/classification-preview`, { signal, params: { template, page, size } });
 }
 
 export function createCluster(data: ClusterRequest): Promise<ApiResponse<ClusterVO>> {
@@ -30,8 +66,9 @@ export function addClusterAgents(
   clusterId: number,
   agentIds: string[],
   fieldValues?: Record<string, ClusterFieldValue>,
+  expectedGenerations?: Record<string, number>,
 ): Promise<ApiResponse<void>> {
-  return request.post(`/v1/cluster/${clusterId}/agents`, { agentIds, fieldValues });
+  return request.post(`/v1/cluster/${clusterId}/agents`, { agentIds, fieldValues, expectedGenerations });
 }
 
 export function removeClusterAgent(clusterId: number, agentId: string): Promise<ApiResponse<void>> {

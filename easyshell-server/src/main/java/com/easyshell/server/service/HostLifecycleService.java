@@ -4,21 +4,20 @@ import com.easyshell.server.common.exception.ActiveTasksException;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.repository.AgentRepository;
-import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.repository.UserRepository;
-import org.springframework.beans.factory.annotation.Autowired;
 import db.support.JdbcSchemaSupport;
-import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Isolation;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import java.util.TreeMap;
 
 /**
  * Platform-side host/agent retirement. Remote agent files are deliberately not touched.
@@ -28,19 +27,38 @@ import java.util.List;
  * removed in the same transaction.</p>
  */
 @Service
-@RequiredArgsConstructor
 public class HostLifecycleService {
+    private static final int MAX_RELATION_ATTEMPTS = 5;
+
     private final AgentRepository agents;
-    private final AgentTagRepository agentTags;
     private final MetricSnapshotRepository metrics;
     private final HostIdentityService identities;
     private final UserRepository users;
     private final AuditLogService audit;
     private final JdbcTemplate jdbc;
-    @Autowired(required = false) private ClusterMembershipService clusterMemberships;
-    @Autowired(required = false) private ClusterCustomFieldService clusterCustomFields;
+    private final ClusterMembershipService clusterMemberships;
+    private final ClusterCustomFieldService clusterCustomFields;
+    private final HostTagMemberships tags;
+    private final TransactionTemplate retirement;
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public HostLifecycleService(AgentRepository agents, MetricSnapshotRepository metrics, HostIdentityService identities,
+                                UserRepository users, AuditLogService audit, JdbcTemplate jdbc,
+                                ClusterMembershipService clusterMemberships, ClusterCustomFieldService clusterCustomFields,
+                                HostTagMemberships tags, PlatformTransactionManager transactions) {
+        this.agents = agents;
+        this.metrics = metrics;
+        this.identities = identities;
+        this.users = users;
+        this.audit = audit;
+        this.jdbc = jdbc;
+        this.clusterMemberships = clusterMemberships;
+        this.clusterCustomFields = clusterCustomFields;
+        this.tags = tags;
+        this.retirement = new TransactionTemplate(transactions);
+        retirement.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        retirement.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    }
+
     public Agent removeHost(String agentId, Long actorId, String actorName) {
         return removeHost(agentId, actorId, actorName, false);
     }
@@ -49,48 +67,61 @@ public class HostLifecycleService {
      * @param force explicit confirmation that pending/running jobs should be abandoned
      *              from the platform's point of view; the jobs themselves are not deleted
      */
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Agent removeHost(String agentId, Long actorId, String actorName, boolean force) {
-        var user = users.findById(actorId)
-                .filter(candidate -> Integer.valueOf(1).equals(candidate.getStatus()))
-                .orElseThrow(() -> new BusinessException(403, "Active user required"));
-        return removeHost(agentId, actorId, actorName == null || actorName.isBlank() ? user.getUsername() : actorName,
-                force, null);
+        return retryRetirement(agentId, actorId, actorName, force, null);
     }
 
     /** Retire only the generation targeted by the already authorized, claimed remote uninstall. */
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void finalizeManagedUninstall(String attemptId, String agentId, Timestamp claimedAt) {
-        removeHost(agentId, null, null, true, new UninstallClaim(attemptId, claimedAt));
+        retryRetirement(agentId, null, null, true, new UninstallClaim(attemptId, claimedAt));
     }
 
-    private Agent removeHost(String agentId, Long actorId, String actorName, boolean force, UninstallClaim claim) {
-        // Remove cluster memberships before the identity lock. Cluster membership writes lock
-        // the cluster parent and then the host ledger; taking the same order here prevents a
-        // lock inversion with concurrent add/remove operations.
-        if (claim == null && agents.findById(agentId).isEmpty()) {
-            throw new BusinessException(404, "Agent not found: " + agentId);
+    private Agent retryRetirement(String agentId, Long actorId, String actorName, boolean force, UninstallClaim claim) {
+        Long expected = null;
+        for (int attempt = 0; attempt < MAX_RELATION_ATTEMPTS; attempt++) {
+            Long expectedGeneration = expected;
+            try {
+                return retirement.execute(status -> retire(agentId, actorId, actorName, force, claim, expectedGeneration));
+            } catch (UnseenParent missed) {
+                // The new parent might be held by a writer waiting for this identity. Release
+                // every lock before acquiring the complete parent set in order in a fresh transaction.
+                expected = missed.generation;
+            }
         }
-        java.util.List<Long> clusterIds;
-        try {
-            clusterIds = jdbc.query("SELECT cluster_id FROM cluster_agent WHERE agent_id=? ORDER BY cluster_id",
-                    (rs, row) -> rs.getLong(1), agentId);
-        } catch (RuntimeException unavailable) {
-            // Older/test schemas may not include cluster tables; retirement must still work.
-            clusterIds = java.util.List.of();
+        throw new BusinessException(409, "CLUSTER_CANDIDATE_CHANGED", "Host cluster relationships changed during retirement");
+    }
+
+    private Agent retire(String agentId, Long actorId, String actorName, boolean force, UninstallClaim claim,
+                         Long expectedGeneration) {
+        if (claim == null) {
+            var user = users.findById(actorId)
+                    .filter(candidate -> Integer.valueOf(1).equals(candidate.getStatus()))
+                    .orElseThrow(() -> new BusinessException(403, "Active user required"));
+            if (actorName == null || actorName.isBlank()) actorName = user.getUsername();
+            if (expectedGeneration == null) {
+                expectedGeneration = identities.activeGeneration(agentId)
+                        .orElseThrow(() -> new BusinessException(404, "Agent not found: " + agentId));
+            }
         }
-        if (clusterIds != null && clusterMemberships != null) {
-            for (Long clusterId : clusterIds) clusterMemberships.removeAgent(clusterId, agentId);
+        var parents = new TreeMap<Long, Long>();
+        for (Long clusterId : clusterMemberships.currentParents(agentId)) {
+            clusterMemberships.lockRevision(clusterId).ifPresent(revision -> parents.put(clusterId, revision));
         }
-        if (clusterIds != null && clusterCustomFields != null) {
-            for (Long clusterId : clusterIds) clusterCustomFields.deleteMember(clusterId, agentId);
-        }
+
         // Provision admission and publication of a new install link hold this same row.
         // Lock it before the identity, then lock the credential rows used by both queues.
         boolean managedSchema = tableExists("host_managed_install");
         if (managedSchema) jdbc.queryForList("SELECT id FROM host_provision_owner WHERE id=1 FOR UPDATE");
         var identity = identities.lock(agentId);
+        if (claim == null && (!identity.active() || identity.generation() != expectedGeneration)) {
+            throw new BusinessException(409, "CLUSTER_CANDIDATE_CHANGED", "Host identity changed during retirement");
+        }
         UninstallAuthority uninstall = claim == null ? null : requireUninstallClaim(agentId, identity, claim);
+        // READ COMMITTED sees memberships committed while the first parent read was in flight.
+        // Do not use a locking range scan here: a writer can already hold a missing parent.
+        var currentParents = clusterMemberships.currentParents(agentId);
+        if (!parents.keySet().containsAll(currentParents)) throw new UnseenParent(identity.generation());
+
         boolean bootstrapSchema = tableExists("agent_bootstrap_session");
         var credentialIds = managedSchema ? lockIdleCredentials(agentId, bootstrapSchema) : List.<Long>of();
         if (bootstrapSchema && !jdbc.queryForList(
@@ -99,13 +130,22 @@ public class HostLifecycleService {
             throw new BusinessException(409, "LIFECYCLE_SESSION_ACTIVE");
         }
         Agent agent = agents.findById(agentId).orElse(null);
+        if (agent == null && (claim == null || identity.active())) {
+            throw new BusinessException(404, "Agent not found: " + agentId);
+        }
+        long activeJobs = agent == null ? 0 : activeJobs(agentId);
+        if (activeJobs > 0 && !force) throw new ActiveTasksException(activeJobs);
+
+        for (Long clusterId : currentParents) {
+            clusterCustomFields.deleteMember(clusterId, agentId);
+            // The pin is a child of cluster_agent and is removed by the same delete.
+            clusterMemberships.removeRetiredAgent(clusterId, parents.get(clusterId), agentId);
+        }
+
         if (agent == null) {
-            if (claim == null || identity.active()) throw new BusinessException(404, "Agent not found: " + agentId);
             completeUninstallClaim(claim);
             return null;
         }
-        long activeJobs = activeJobs(agentId);
-        if (activeJobs > 0 && !force) throw new ActiveTasksException(activeJobs);
 
         // Keep the connection record for audit, but archive it so the same target can be
         // added again. Remote agent files are still untouched by this platform-side path.
@@ -124,7 +164,7 @@ public class HostLifecycleService {
         deleteIfTable("agent_bootstrap_session", agentId);
         jdbc.update("UPDATE agent SET runtime_json = NULL, runtime_updated_at = NULL WHERE id = ?", agentId);
 
-        agentTags.findByAgentId(agentId).forEach(agentTags::delete);
+        tags.deleteRetiredHostTags(agentId);
         metrics.deleteByAgentId(agentId);
         agents.deleteById(agentId);
         // Ledger is retained forever; active=0 blocks old credentials/registrations.
@@ -182,6 +222,13 @@ public class HostLifecycleService {
 
     private record UninstallClaim(String attemptId, Timestamp claimedAt) { }
     private record UninstallAuthority(long actorId, String actorName) { }
+    private static final class UnseenParent extends RuntimeException {
+        private final long generation;
+
+        private UnseenParent(long generation) {
+            this.generation = generation;
+        }
+    }
 
     public long activeJobs(String agentId) {
         Number count = jdbc.queryForObject("SELECT COUNT(*) FROM job WHERE agent_id = ? AND status IN (0,1)",

@@ -96,6 +96,10 @@ export function getKnowledgeEntries(
   });
 }
 
+export function getKnowledgeEntry(baseId: string, entryId: string, signal?: AbortSignal): Promise<ApiResponse<KnowledgeEntry>> {
+  return request.get(`/v1/knowledge/bases/${encodeURIComponent(baseId)}/entries/${encodeURIComponent(entryId)}`, { signal });
+}
+
 export function createKnowledgeEntry(
   baseId: string,
   data: KnowledgeEntryInput,

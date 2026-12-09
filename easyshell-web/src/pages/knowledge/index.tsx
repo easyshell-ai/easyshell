@@ -30,6 +30,7 @@ import {
   SearchOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import { useLocation } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import PageShell from '../../layouts/PageShell';
 import {
@@ -39,6 +40,7 @@ import {
   deleteKnowledgeEntry,
   getKnowledgeBases,
   getKnowledgeEntries,
+  getKnowledgeEntry,
   importKnowledgeEntries,
   previewKnowledgeImport,
   updateKnowledgeBase,
@@ -83,6 +85,10 @@ function excerpt(content: string): string {
 
 export default function KnowledgePage() {
   const { t } = useTranslation();
+  const { search } = useLocation();
+  const link = new URLSearchParams(search);
+  const linkedBase = link.get('base');
+  const linkedEntry = link.get('entry');
   const [bases, setBases] = useState<KnowledgeBase[]>([]);
   const [entries, setEntries] = useState<KnowledgeEntry[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -95,7 +101,9 @@ export default function KnowledgePage() {
   const [baseSearch, setBaseSearch] = useState('');
   const [entrySearch, setEntrySearch] = useState('');
   const [entryQuery, setEntryQuery] = useState('');
+  const basesRequest = useRef(0);
   const entryRequest = useRef(0);
+  const [linkedEntryError, setLinkedEntryError] = useState(false);
   const [preview, setPreview] = useState<{ key: string; titles: string[]; error?: string }>();
   const [baseModal, setBaseModal] = useState<{ open: boolean; base: KnowledgeBase | null }>({ open: false, base: null });
   const [entryModal, setEntryModal] = useState<{ open: boolean; entry: KnowledgeEntry | null; readonly: boolean }>({
@@ -117,10 +125,12 @@ export default function KnowledgePage() {
   const readonly = selectedBase?.readonly === true;
 
   const loadBases = useCallback(async (preferred?: string) => {
+    const request = ++basesRequest.current;
     setLoadingBases(true);
     setError(null);
     try {
       const response = await getKnowledgeBases();
+      if (request !== basesRequest.current) return;
       if (response.code !== 200) {
         setError(response.message || t('knowledge.loadFailed'));
         return;
@@ -133,9 +143,9 @@ export default function KnowledgePage() {
         return next.find(base => base.scope === 'SYSTEM')?.id ?? next[0]?.id ?? null;
       });
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : t('knowledge.loadFailed'));
+      if (request === basesRequest.current) setError(failure instanceof Error ? failure.message : t('knowledge.loadFailed'));
     } finally {
-      setLoadingBases(false);
+      if (request === basesRequest.current) setLoadingBases(false);
     }
   }, [t]);
 
@@ -171,9 +181,26 @@ export default function KnowledgePage() {
   }, [entrySearch]);
 
   useEffect(() => {
-    void loadBases(new URLSearchParams(window.location.search).get('base') ?? undefined);
-  }, [loadBases]);
+    void loadBases(linkedBase ?? undefined);
+  }, [linkedBase, loadBases]);
   useEffect(() => { void loadEntries(selectedId, 0); }, [selectedId, loadEntries]);
+
+  useEffect(() => {
+    setLinkedEntryError(false);
+    setEntryModal(current => current.readonly ? { open: false, entry: null, readonly: false } : current);
+    if (!linkedEntry || !linkedBase) return;
+    setSection('library');
+    const controller = new AbortController();
+    void getKnowledgeEntry(linkedBase, linkedEntry, controller.signal).then(response => {
+      if (controller.signal.aborted) return;
+      if (response.code !== 200 || response.data?.id !== linkedEntry || response.data.knowledgeBaseId !== linkedBase) {
+        setLinkedEntryError(true);
+        return;
+      }
+      setEntryModal({ open: true, entry: response.data, readonly: true });
+    }).catch(() => { if (!controller.signal.aborted) setLinkedEntryError(true); });
+    return () => controller.abort();
+  }, [linkedBase, linkedEntry]);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -269,12 +296,14 @@ export default function KnowledgePage() {
   };
 
   const openEntry = (entry: KnowledgeEntry, viewOnly: boolean) => {
-    entryForm.setFieldsValue({
-      title: entry.title,
-      whenToUse: entry.whenToUse ?? '',
-      content: entry.content,
-      enabled: entry.enabled,
-    });
+    if (!viewOnly && !readonly) {
+      entryForm.setFieldsValue({
+        title: entry.title,
+        whenToUse: entry.whenToUse ?? '',
+        content: entry.content,
+        enabled: entry.enabled,
+      });
+    }
     setEntryModal({ open: true, entry, readonly: viewOnly || readonly });
   };
 
@@ -373,6 +402,7 @@ export default function KnowledgePage() {
       />
       {section === 'library' && <>
       {error && <Alert type="error" showIcon title={error} action={<Button size="small" onClick={() => void loadBases()}>{t('common.retry')}</Button>} />}
+      {linkedEntryError && <Alert type="warning" showIcon title={t('knowledge.linkUnavailable')} />}
       <Row gutter={[16, 16]} className="knowledge-layout">
         <Col xs={24} lg={7}>
           <Card size="small" className="knowledge-base-card" title={t('knowledge.bases')}>
@@ -535,15 +565,18 @@ export default function KnowledgePage() {
       <Modal
         open={entryModal.open}
         className="knowledge-page-modal"
-        title={entryModal.readonly ? t('knowledge.viewEntry') : entryModal.entry ? t('knowledge.editEntry') : t('knowledge.newEntry')}
+        title={entryModal.readonly ? entryModal.entry?.title : entryModal.entry ? t('knowledge.editEntry') : t('knowledge.newEntry')}
         onCancel={() => setEntryModal({ open: false, entry: null, readonly: false })}
-        width="min(1100px, calc(100vw - 24px))"
+        width={entryModal.readonly ? 'min(760px, calc(100vw - 24px))' : 'min(1100px, calc(100vw - 24px))'}
         destroyOnHidden
         footer={entryModal.readonly ? <Button onClick={() => setEntryModal({ open: false, entry: null, readonly: false })}>{t('common.close')}</Button> : undefined}
         onOk={entryModal.readonly ? undefined : () => entryForm.submit()}
         confirmLoading={saving}
       >
-        <Form form={entryForm} layout="vertical" disabled={entryModal.readonly} onFinish={values => void saveEntry(values)}>
+        {entryModal.readonly ? <article className="knowledge-md-preview">
+          {entryModal.entry?.whenToUse && <Typography.Paragraph type="secondary">{entryModal.entry.whenToUse}</Typography.Paragraph>}
+          <ReactMarkdown>{entryModal.entry?.content ?? ''}</ReactMarkdown>
+        </article> : <Form form={entryForm} layout="vertical" onFinish={values => void saveEntry(values)}>
           <Row gutter={12}>
             <Col xs={24} md={16}>
               <Form.Item name="title" label={t('knowledge.entryTitle')} rules={[{ required: true, whitespace: true }, { max: 255 }]}>
@@ -572,7 +605,7 @@ export default function KnowledgePage() {
               </div>
             </Col>
           </Row>
-        </Form>
+        </Form>}
       </Modal>
 
       <Modal

@@ -4,10 +4,11 @@ import com.easyshell.server.common.exception.ActiveTasksException;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.AgentRepository;
-import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.MetricSnapshotRepository;
+import com.easyshell.server.repository.TagRepository;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.support.TemplateH2Database;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -23,6 +24,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -30,13 +32,15 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 class HostLifecycleCleanupTest {
 
     private JdbcTemplate jdbc;
     private TransactionTemplate tx;
     private AgentRepository agents;
-    private AgentTagRepository tags;
+    private ClusterMembershipService memberships;
     private MetricSnapshotRepository metrics;
     private UserRepository users;
     private AuditLogService audit;
@@ -47,7 +51,9 @@ class HostLifecycleCleanupTest {
         var dataSource = new DriverManagerDataSource(
                 TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
         jdbc = new JdbcTemplate(dataSource);
-        tx = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
+        var transactions = new DataSourceTransactionManager(dataSource);
+        tx = new TransactionTemplate(transactions);
+        memberships = spy(new ClusterMembershipService(jdbc));
         jdbc.update("INSERT INTO agent(id,hostname,ip,status,runtime_json,runtime_updated_at) "
                 + "VALUES ('a','fixture','192.0.2.9',0,'{\"agentVersion\":\"1\"}',"
                 + "CURRENT_TIMESTAMP(6))");
@@ -74,8 +80,6 @@ class HostLifecycleCleanupTest {
         agent.setId("a");
         agent.setHostname("demo");
         when(agents.findById("a")).thenReturn(Optional.of(agent));
-        tags = mock(AgentTagRepository.class);
-        when(tags.findByAgentId("a")).thenReturn(List.of());
         metrics = mock(MetricSnapshotRepository.class);
         users = mock(UserRepository.class);
         User user = new User();
@@ -83,8 +87,10 @@ class HostLifecycleCleanupTest {
         user.setStatus(1);
         when(users.findById(7L)).thenReturn(Optional.of(user));
         audit = mock(AuditLogService.class);
-        service = new HostLifecycleService(agents, tags, metrics,
-                new HostIdentityService(jdbc, agents), users, audit, jdbc);
+        var identities = new HostIdentityService(jdbc, agents);
+        service = new HostLifecycleService(agents, metrics, identities, users, audit, jdbc, memberships,
+                new ClusterCustomFieldService(jdbc, new ObjectMapper()),
+                new HostTagMemberships(jdbc, identities, mock(TagRepository.class)), transactions);
     }
 
     @Test
@@ -194,14 +200,7 @@ class HostLifecycleCleanupTest {
     }
 
     @Test void finalizerChecksTheClaimAndGenerationAndUsesThePriorAuthorization() {
-        Timestamp claim = Timestamp.from(Instant.now().truncatedTo(ChronoUnit.MICROS));
-        jdbc.update("INSERT INTO host_provision_attempt(id,credential_id,initiated_by,actor_name,operation,target_revision,"
-                + "managed_install_id,status,owner_id,summary,stage_log,created_at,updated_at,deadline_at,finished_at,"
-                + "finalize_state,finalize_started_at,reconnect_generation) VALUES ('uninstall',9,22,'former-operator',"
-                + "'UNINSTALL',1,'i1','UNINSTALLED','fixture','UNINSTALLED','',CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),"
-                + "CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),'PROCESSING',?,3)", claim);
-        jdbc.update("UPDATE host_managed_install SET lifecycle='UNINSTALLED_RESIDUALS' WHERE id='i1'");
-        jdbc.update("UPDATE host_credential SET latest_attempt_id='uninstall',archived_at=CURRENT_TIMESTAMP(6) WHERE id=9");
+        Timestamp claim = createUninstallClaim();
 
         assertThatThrownBy(() -> tx.executeWithoutResult(status -> service.finalizeManagedUninstall("uninstall", "a",
                 Timestamp.from(claim.toInstant().minusSeconds(1))))).hasMessage("UNINSTALL_FINALIZATION_FENCED");
@@ -228,6 +227,165 @@ class HostLifecycleCleanupTest {
 
         assertThat(count("agent_bound_key")).isZero();
         assertThat(count("host_credential")).isEqualTo(1);
+    }
+
+    @Test
+    void newParentAfterDiscoveryRetriesAndRemovesItsFieldsAndPin() throws Exception {
+        var claim = createUninstallClaim();
+        prepareCluster(11);
+        prepareCluster(29);
+        prepareCluster(41);
+        jdbc.update("INSERT INTO cluster_agent_field VALUES (41,'a',43,'\"legacy-value\"',CURRENT_TIMESTAMP(6))");
+        tx.executeWithoutResult(status -> memberships.addAgents(11L, List.of("a")));
+        var discovered = new CountDownLatch(1);
+        var joined = new CountDownLatch(1);
+        var reads = new AtomicInteger();
+        doAnswer(call -> {
+            Object parents = call.callRealMethod();
+            if (reads.incrementAndGet() == 1) {
+                discovered.countDown();
+                await(joined);
+            }
+            return parents;
+        }).when(memberships).currentParents("a");
+        var workers = Executors.newSingleThreadExecutor();
+        try {
+            var retired = workers.submit(() -> service.finalizeManagedUninstall("uninstall", "a", claim));
+            try {
+                await(discovered);
+                tx.executeWithoutResult(status -> {
+                    memberships.addAgents(29L, List.of("a"));
+                    jdbc.update("INSERT INTO cluster_rule_pin VALUES (29,'a',7,CURRENT_TIMESTAMP(6))");
+                    jdbc.update("INSERT INTO cluster_custom_field (id,cluster_id,label,field_type,required,sort_order,created_at) "
+                            + "VALUES (31,29,'tier','text',FALSE,0,CURRENT_TIMESTAMP(6))");
+                    jdbc.update("INSERT INTO cluster_agent_field VALUES (29,'a',31,'\"core\"',CURRENT_TIMESTAMP(6))");
+                });
+            } finally {
+                joined.countDown();
+            }
+            retired.get(5, TimeUnit.SECONDS);
+        } finally {
+            workers.shutdownNow();
+        }
+
+        assertThat(reads.get()).isEqualTo(4);
+        assertThat(count("cluster_agent")).isZero();
+        assertThat(count("cluster_agent_field")).isZero();
+        assertThat(count("cluster_rule_pin")).isZero();
+        assertThat(jdbc.queryForList("SELECT membership_revision FROM cluster ORDER BY id", Long.class))
+                .containsExactly(3L, 3L, 1L);
+        assertThat(jdbc.queryForObject("SELECT finalize_state FROM host_provision_attempt WHERE id='uninstall'", String.class))
+                .isEqualTo("DONE");
+        verify(agents).deleteById("a");
+    }
+
+    @Test
+    void aGenerationChangeBetweenAttemptsFencesRetirement() throws Exception {
+        prepareCluster(11);
+        var discovered = new CountDownLatch(1);
+        var joined = new CountDownLatch(1);
+        var retryStarted = new CountDownLatch(1);
+        var rotated = new CountDownLatch(1);
+        var reads = new AtomicInteger();
+        doAnswer(call -> {
+            Object parents = call.callRealMethod();
+            switch (reads.incrementAndGet()) {
+                case 1 -> {
+                    discovered.countDown();
+                    await(joined);
+                }
+                case 3 -> {
+                    retryStarted.countDown();
+                    await(rotated);
+                }
+                default -> { }
+            }
+            return parents;
+        }).when(memberships).currentParents("a");
+        var workers = Executors.newSingleThreadExecutor();
+        try {
+            var retired = workers.submit(() -> service.removeHost("a", 7L, "operator"));
+            try {
+                await(discovered);
+                tx.executeWithoutResult(status -> memberships.addAgents(11L, List.of("a")));
+                joined.countDown();
+                await(retryStarted);
+                // This update can only proceed after the failed retirement's identity lock rolls back.
+                jdbc.update("UPDATE host_identity SET generation=4 WHERE agent_id='a'");
+            } finally {
+                joined.countDown();
+                rotated.countDown();
+            }
+            assertThatThrownBy(() -> retired.get(5, TimeUnit.SECONDS))
+                    .hasRootCauseMessage("Host identity changed during retirement");
+        } finally {
+            workers.shutdownNow();
+        }
+
+        assertThat(count("cluster_agent")).isOne();
+        assertThat(jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='a' AND active=1", Long.class))
+                .isEqualTo(4L);
+        assertThat(count("agent_bound_key")).isOne();
+        verify(agents, never()).deleteById("a");
+    }
+
+    @Test
+    void finalizingAnAlreadyRetiredGenerationRemovesResidualMembership() {
+        var claim = createUninstallClaim();
+        prepareCluster(11);
+        tx.executeWithoutResult(status -> memberships.addAgents(11L, List.of("a")));
+        jdbc.update("UPDATE host_identity SET active=FALSE WHERE agent_id='a'");
+        jdbc.update("DELETE FROM agent WHERE id='a'");
+        when(agents.findById("a")).thenReturn(Optional.empty());
+
+        service.finalizeManagedUninstall("uninstall", "a", claim);
+
+        assertThat(count("cluster_agent")).isZero();
+        assertThat(jdbc.queryForObject("SELECT membership_revision FROM cluster WHERE id=11", Long.class)).isEqualTo(3L);
+        assertThat(jdbc.queryForObject("SELECT finalize_state FROM host_provision_attempt WHERE id='uninstall'", String.class))
+                .isEqualTo("DONE");
+        verify(agents, never()).deleteById("a");
+    }
+
+    @Test
+    void relationReadFailureDoesNotRemoveTheHostOrRetryAsIfThereWereNoRelations() {
+        var reads = new AtomicInteger();
+        doAnswer(call -> {
+            if (reads.incrementAndGet() == 2) {
+                throw new org.springframework.dao.DataAccessResourceFailureException("relation query failed");
+            }
+            return call.callRealMethod();
+        }).when(memberships).currentParents("a");
+        assertThatThrownBy(() -> service.removeHost("a", 7L, "operator"))
+                .isInstanceOf(org.springframework.dao.DataAccessResourceFailureException.class);
+        assertThat(reads.get()).isEqualTo(2);
+        assertThat(count("agent_bound_key")).isOne();
+        verify(agents, never()).deleteById("a");
+    }
+
+    private void prepareCluster(long id) {
+        jdbc.update("INSERT INTO cluster (id,name,created_by,created_at) VALUES (?,?,7,CURRENT_TIMESTAMP(6))", id, "cluster-" + id);
+    }
+
+    private Timestamp createUninstallClaim() {
+        var claim = Timestamp.from(Instant.now().truncatedTo(ChronoUnit.MICROS));
+        jdbc.update("INSERT INTO host_provision_attempt(id,credential_id,initiated_by,actor_name,operation,target_revision,"
+                + "managed_install_id,status,owner_id,summary,stage_log,created_at,updated_at,deadline_at,finished_at,"
+                + "finalize_state,finalize_started_at,reconnect_generation) VALUES ('uninstall',9,22,'former-operator',"
+                + "'UNINSTALL',1,'i1','UNINSTALLED','fixture','UNINSTALLED','',CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),"
+                + "CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6),'PROCESSING',?,3)", claim);
+        jdbc.update("UPDATE host_managed_install SET lifecycle='UNINSTALLED_RESIDUALS' WHERE id='i1'");
+        jdbc.update("UPDATE host_credential SET latest_attempt_id='uninstall',archived_at=CURRENT_TIMESTAMP(6) WHERE id=9");
+        return claim;
+    }
+
+    private static void await(CountDownLatch barrier) {
+        try {
+            if (!barrier.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("test barrier timed out");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(interrupted);
+        }
     }
 
     private int count(String table) {

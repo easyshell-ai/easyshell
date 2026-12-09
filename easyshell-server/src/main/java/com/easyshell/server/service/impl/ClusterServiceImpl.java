@@ -13,11 +13,14 @@ import com.easyshell.server.repository.ClusterRepository;
 import com.easyshell.server.service.ClusterService;
 import com.easyshell.server.service.ClusterMembershipService;
 import com.easyshell.server.service.ClusterCustomFieldService;
+import com.easyshell.server.service.classification.RuleModels.BatchStatus;
+import com.easyshell.server.service.classification.RuleRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -34,22 +37,24 @@ public class ClusterServiceImpl implements ClusterService {
     private final AgentRepository agentRepository;
     private final ClusterMembershipService membershipService;
     private final ClusterCustomFieldService customFields;
+    private final RuleRepository rules;
 
     @Autowired
     public ClusterServiceImpl(ClusterRepository clusterRepository, ClusterAgentRepository clusterAgentRepository,
                               AgentRepository agentRepository, ClusterMembershipService membershipService,
-                              ClusterCustomFieldService customFields) {
+                              ClusterCustomFieldService customFields, RuleRepository rules) {
         this.clusterRepository = clusterRepository;
         this.clusterAgentRepository = clusterAgentRepository;
         this.agentRepository = agentRepository;
         this.membershipService = membershipService;
         this.customFields = customFields;
+        this.rules = rules;
     }
 
     /** Focused tests and legacy construction; the production constructor supplies the field service. */
     public ClusterServiceImpl(ClusterRepository clusterRepository, ClusterAgentRepository clusterAgentRepository,
                               AgentRepository agentRepository, ClusterMembershipService membershipService) {
-        this(clusterRepository, clusterAgentRepository, agentRepository, membershipService, null);
+        this(clusterRepository, clusterAgentRepository, agentRepository, membershipService, null, null);
     }
 
     @Override
@@ -73,6 +78,7 @@ public class ClusterServiceImpl implements ClusterService {
     @Transactional
     public ClusterVO update(Long id, ClusterRequest request) {
         lockCluster(id);
+        membershipService.requireManual(id);
         Cluster cluster = clusterRepository.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "Cluster not found"));
 
@@ -93,6 +99,19 @@ public class ClusterServiceImpl implements ClusterService {
     @Transactional
     public void delete(Long id) {
         lockCluster(id);
+        deleteLocked(id);
+    }
+
+    @Override
+    @Transactional
+    public void deleteManual(Long id) {
+        lockCluster(id);
+        membershipService.requireManual(id);
+        deleteLocked(id);
+    }
+
+    private void deleteLocked(Long id) {
+        if (rules != null) rules.finishOpenBatches(id, BatchStatus.CANCELLED, "CLUSTER_DELETED", Instant.now());
         if (customFields != null) customFields.deleteCluster(id);
         membershipService.deleteMembers(id);
         clusterRepository.deleteById(id);
@@ -142,25 +161,22 @@ public class ClusterServiceImpl implements ClusterService {
     @Override
     @Transactional
     public void addAgents(Long clusterId, List<String> agentIds, Map<String, Object> fieldValues) {
+        addAgents(clusterId, agentIds, fieldValues, null);
+    }
+
+    @Override
+    @Transactional
+    public void addAgents(Long clusterId, List<String> agentIds, Map<String, Object> fieldValues,
+                          Map<String, Long> expectedGenerations) {
         if (customFields == null) {
-            membershipService.addAgents(clusterId, agentIds);
+            if (expectedGenerations == null) membershipService.addAgents(clusterId, agentIds);
+            else membershipService.addAgents(clusterId, agentIds, expectedGenerations);
             return;
         }
-        // Lock the parent before reading field definitions or membership so a concurrent
-        // definition change cannot split the validation and the insert across revisions.
-        membershipService.requireParent(clusterId);
+        List<String> added = expectedGenerations == null ? membershipService.addAgents(clusterId, agentIds)
+                : membershipService.addAgents(clusterId, agentIds, expectedGenerations);
+        // The membership writer still holds the parent through field validation and commit.
         Map<Long, Object> normalized = customFields.validateValues(clusterId, fieldValues);
-        Set<String> before = clusterAgentRepository.findByClusterId(clusterId).stream()
-                .map(com.easyshell.server.model.entity.ClusterAgent::getAgentId)
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-        membershipService.addAgents(clusterId, agentIds);
-        if (normalized.isEmpty()) return;
-        Set<String> after = clusterAgentRepository.findByClusterId(clusterId).stream()
-                .map(com.easyshell.server.model.entity.ClusterAgent::getAgentId)
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-        List<String> added = agentIds.stream().distinct()
-                .filter(id -> !before.contains(id) && after.contains(id))
-                .toList();
         customFields.saveValues(clusterId, added, normalized);
     }
 
@@ -185,6 +201,7 @@ public class ClusterServiceImpl implements ClusterService {
     public void updateAgentFieldValues(Long clusterId, List<String> agentIds, Map<String, Object> fieldValues) {
         if (customFields == null || fieldValues == null || fieldValues.isEmpty()) return;
         membershipService.requireParent(clusterId);
+        membershipService.requireManual(clusterId);
         Map<Long, Object> normalized = customFields.validateUpdateValues(clusterId, fieldValues);
         if (normalized.isEmpty()) return;
         Set<String> current = clusterAgentRepository.findByClusterId(clusterId).stream()
@@ -227,6 +244,7 @@ public class ClusterServiceImpl implements ClusterService {
                 .agentCount(agentCount)
                 .createdBy(cluster.getCreatedBy())
                 .createdAt(cluster.getCreatedAt())
+                .updatedAt(cluster.getUpdatedAt())
                 .customFields(customFields == null ? List.of() : customFields.listFields(cluster.getId()))
                 .build();
     }

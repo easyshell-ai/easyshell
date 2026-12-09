@@ -5,15 +5,12 @@ import com.easyshell.server.ai.repository.HostSoftwareInventoryRepository;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.entity.Agent;
-import com.easyshell.server.model.entity.AgentTag;
 import com.easyshell.server.model.entity.Job;
-import com.easyshell.server.model.entity.Tag;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.repository.AgentRepository;
-import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.JobRepository;
-import com.easyshell.server.repository.TagRepository;
 import com.easyshell.server.service.DispatchAuthority;
+import com.easyshell.server.service.HostTagMemberships;
 import com.easyshell.server.service.TaskService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -34,8 +31,7 @@ public class HostIntelligenceService {
     private final TaskService taskService;
     private final JobRepository jobRepository;
     private final AgentRepository agentRepository;
-    private final TagRepository tagRepository;
-    private final AgentTagRepository agentTagRepository;
+    private final HostTagMemberships tags;
     private final HostSoftwareInventoryRepository inventoryRepository;
     @org.springframework.beans.factory.annotation.Autowired
     private DetectionResultAccess detectionAccess;
@@ -129,8 +125,9 @@ public class HostIntelligenceService {
         return parseAndStore(taskId,agentId);
     }
 
-    @Transactional
-    public List<HostSoftwareInventory> parseAndStore(String taskId, String agentId) {
+    private List<HostSoftwareInventory> parseAndStore(String taskId, String agentId) {
+        long generation = tags.currentGeneration(agentId)
+                .orElseThrow(() -> new BusinessException(404, "主机不存在: " + agentId));
         List<Job> jobs = jobRepository.findByTaskId(taskId);
         Job targetJob = jobs.stream()
                 .filter(j -> agentId.equals(j.getAgentId()))
@@ -151,6 +148,7 @@ public class HostIntelligenceService {
             throw new BusinessException(400, "探测输出格式异常");
         }
 
+        tags.lockActiveHost(agentId, generation);
         inventoryRepository.deleteByAgentId(agentId);
 
         LocalDateTime now = LocalDateTime.now();
@@ -195,7 +193,7 @@ public class HostIntelligenceService {
             }
         }
 
-        applyAutoTags(agentId, autoTags);
+        applyAutoTags(agentId, generation, autoTags);
 
         log.info("Parsed {} software/container entries for agent {}, auto-tags: {}", results.size(), agentId, autoTags);
         return results;
@@ -288,29 +286,10 @@ public class HostIntelligenceService {
         }
     }
 
-    private void applyAutoTags(String agentId, Set<String> tagNames) {
-        if (tagNames.isEmpty()) return;
-
-        for (String tagName : tagNames.stream().sorted().toList()) {
-            Tag tag = tagRepository.findByName(tagName).orElseGet(() -> {
-                Tag newTag = new Tag();
-                newTag.setName(tagName);
-                newTag.setColor(getTagColor(tagName));
-                return tagRepository.save(newTag);
-            });
-
-            // Serialize every membership writer with global tag management.
-            tagRepository.lockById(tag.getId())
-                    .orElseThrow(() -> new BusinessException(409,"Tag changed during detection"));
-
-            if (!agentTagRepository.existsByAgentIdAndTagId(agentId, tag.getId())) {
-                AgentTag agentTag = new AgentTag();
-                agentTag.setAgentId(agentId);
-                agentTag.setTagId(tag.getId());
-                agentTagRepository.save(agentTag);
-                log.debug("Auto-tagged agent {} with '{}'", agentId, tagName);
-            }
-        }
+    private void applyAutoTags(String agentId, long generation, Set<String> tagNames) {
+        Map<String, String> colors = new HashMap<>();
+        for (String tagName : tagNames) colors.put(tagName, getTagColor(tagName));
+        tags.addByName(agentId, generation, colors);
     }
 
     private String getTagColor(String tagName) {

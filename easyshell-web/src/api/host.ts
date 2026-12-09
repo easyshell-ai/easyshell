@@ -45,6 +45,38 @@ export function getHostInventory(agentId: string): Promise<ApiResponse<HostSoftw
   return request.get(`/v1/hosts/${agentId}/inventory`);
 }
 
+export interface HostFactsRun {
+  runId: number;
+  taskId: string | null;
+  status: 'PENDING' | 'UNKNOWN' | 'COMPLETED' | 'FAILED';
+  reason: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface HostFactsSection {
+  code: 'OS' | 'PACKAGES' | 'SERVICES' | 'CONTAINERS';
+  state: 'COMPLETE' | 'PARTIAL' | 'UNSUPPORTED' | 'FAILED' | 'UNOBSERVED' | 'STALE';
+  observedAt: string | null;
+  lastAttemptAt: string | null;
+  reason: string | null;
+  facts: Record<string, string>;
+}
+
+export interface HostFactsView {
+  agentId: string;
+  generation: number;
+  latestRun: HostFactsRun | null;
+  sections: HostFactsSection[];
+}
+
+export function getHostFacts(agentId: string, signal: AbortSignal, runId?: number): Promise<ApiResponse<HostFactsView>> {
+  return request.get(`/v1/hosts/${encodeURIComponent(agentId)}/facts`, { signal, params: { runId } });
+}
+
+export function detectHostFacts(agentId: string, signal: AbortSignal): Promise<ApiResponse<HostFactsRun>> {
+  return request.post(`/v1/hosts/${encodeURIComponent(agentId)}/facts/detect`, undefined, { signal });
+}
 
 export interface HostRecoveryResult {
   agentId: string;

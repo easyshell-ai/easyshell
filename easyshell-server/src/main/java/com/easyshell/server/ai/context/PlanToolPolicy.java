@@ -22,6 +22,7 @@ public final class PlanToolPolicy {
         TASKS("listRecentTasks", "getTaskDetail"),
         SCRIPTS("listScripts", "getScriptDetail"),
         CLUSTERS("listClusters", "getClusterDetail"),
+        RULE_CLUSTERS("listRuleClusters", "getRuleCluster"),
         /** Mutating cluster tools are BUILD-only; never listed in the planning allowlist. */
         CLUSTER_MUTATIONS("requestAddClusterMembers", "requestRemoveClusterMember",
                 "requestCreateCluster", "requestUpdateCluster", "requestDeleteCluster"),
@@ -65,7 +66,7 @@ public final class PlanToolPolicy {
         Set<String> names = new LinkedHashSet<>();
         for (Origin origin : new Origin[] {
                 Origin.HOSTS, Origin.HOST_TAGS, Origin.MONITORING, Origin.AUDIT,
-                Origin.TASKS, Origin.SCRIPTS, Origin.CLUSTERS, Origin.SCHEDULES,
+                 Origin.TASKS, Origin.SCRIPTS, Origin.CLUSTERS, Origin.RULE_CLUSTERS, Origin.SCHEDULES,
                 Origin.SCOPED_READ, Origin.SCOPED_OPERATIONS, Origin.SECURITY_READ,
                 Origin.TIME, Origin.CALCULATOR, Origin.TEXT, Origin.DATA, Origin.ENCODING,
                 Origin.WEB_FETCH, Origin.WEB_SEARCH, Origin.KNOWLEDGE, Origin.PROJECT_KNOWLEDGE, Origin.SESSION_TODO }) {

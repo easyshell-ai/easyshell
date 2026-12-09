@@ -1,10 +1,13 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as renderPage, screen, waitFor, within } from '@testing-library/react';
+import { BrowserRouter } from 'react-router-dom';
+import type { ReactElement } from 'react';
 import KnowledgePage from '.';
 import {
   createKnowledgeEntry,
   getKnowledgeBases,
   getKnowledgeEntries,
+  getKnowledgeEntry,
   importKnowledgeEntries,
   previewKnowledgeImport,
   type KnowledgeBase,
@@ -24,6 +27,7 @@ vi.mock('react-i18next', () => {
 vi.mock('../../api/customKnowledge', () => ({
   getKnowledgeBases: vi.fn(),
   getKnowledgeEntries: vi.fn(),
+  getKnowledgeEntry: vi.fn(),
   createKnowledgeBase: vi.fn(),
   updateKnowledgeBase: vi.fn(),
   deleteKnowledgeBase: vi.fn(),
@@ -47,6 +51,7 @@ vi.mock('../../api/memory', () => ({
 vi.mock('../../api/sop', () => ({ getSopList: vi.fn(), deleteSop: vi.fn() }));
 
 const response = <T,>(data: T) => ({ code: 200, message: '', data });
+const render = (component: ReactElement) => renderPage(<BrowserRouter>{component}</BrowserRouter>);
 
 const systemBase: KnowledgeBase = {
   id: 'kb_system_platform', scope: 'SYSTEM', ownerUserId: null, name: 'EasyShell Platform Guide',
@@ -128,6 +133,38 @@ describe('knowledge base page', () => {
     render(<KnowledgePage />);
 
     await waitFor(() => expect(getKnowledgeEntries).toHaveBeenCalledExactlyOnceWith(userBase.id, 0, 50, undefined));
+  });
+
+  it('opens a system article outside the visible page and follows another article link', async () => {
+    const guide = {
+      ...systemEntry, id: 'kbe_system_rule_clusters', title: 'Rule clusters and smart classification',
+      content: 'Choose a rule template and preview the result.',
+    };
+    window.history.replaceState(null, '', `/knowledge?base=${systemBase.id}&entry=${guide.id}`);
+    vi.mocked(getKnowledgeBases).mockResolvedValue(response([systemBase]));
+    vi.mocked(getKnowledgeEntries).mockResolvedValue(response({
+      items: [systemEntry], page: 0, size: 1, total: 2, totalPages: 2,
+    }));
+    vi.mocked(getKnowledgeEntry).mockResolvedValueOnce(response(guide)).mockResolvedValueOnce(response(systemEntry));
+    render(<KnowledgePage />);
+    const dialog = await screen.findByRole('dialog', { name: guide.title });
+    expect(within(dialog).getByText(guide.content)).toBeTruthy();
+    expect(within(dialog).queryByRole('textbox')).toBeNull();
+    act(() => {
+      window.history.pushState(null, '', `/knowledge?base=${systemBase.id}&entry=${systemEntry.id}`);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(await screen.findByRole('dialog', { name: systemEntry.title })).toBeTruthy();
+  });
+
+  it('shows an unavailable linked article without opening a different entry', async () => {
+    window.history.replaceState(null, '', `/knowledge?base=${systemBase.id}&entry=unavailable`);
+    vi.mocked(getKnowledgeBases).mockResolvedValue(response([systemBase]));
+    vi.mocked(getKnowledgeEntries).mockResolvedValue(response({ items: [systemEntry], page: 0, size: 50, total: 1, totalPages: 1 }));
+    vi.mocked(getKnowledgeEntry).mockRejectedValue(new Error('not found'));
+    render(<KnowledgePage />);
+    expect(await screen.findByText('knowledge.linkUnavailable')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('previews custom-delimiter blocks before importing Markdown', async () => {

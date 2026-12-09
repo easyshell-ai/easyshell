@@ -1,3 +1,5 @@
+import { classificationGuideFor } from './classificationGuide';
+
 export type SupportedLanguage =
   | 'zh-CN' | 'zh-TW' | 'en-US'
   | 'ja-JP' | 'ko-KR' | 'de-DE' | 'fr-FR' | 'es-ES' | 'pt-BR' | 'ru-RU';
@@ -49,5 +51,5 @@ export function normalizeLanguage(value: string | null | undefined): SupportedLa
 }
 
 export async function loadLocale(language: SupportedLanguage): Promise<Record<string, unknown>> {
-  return (await localeLoaders[language]()).default;
+  return { ...(await localeLoaders[language]()).default, classificationGuide: classificationGuideFor(language) };
 }

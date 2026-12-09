@@ -1497,3 +1497,14 @@
 .workspace-shell-command,
 .workspace-approval-card { min-width: 0; overflow-wrap: anywhere; }
 .workspace-model-trigger-effort > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 90px; }
+.workspace-rule-approval { display: grid; gap: 4px; margin: 8px 0; overflow-wrap: anywhere; }
+.workspace-rule-approval ul { margin: 0; padding-inline-start: 20px; }
+.workspace-rule-approval-rule { white-space: pre-wrap; }
+.workspace-rule-approval .workspace-rule-approval-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  list-style-type: none;
+  padding: 0;
+  font-variant-numeric: tabular-nums;
+}

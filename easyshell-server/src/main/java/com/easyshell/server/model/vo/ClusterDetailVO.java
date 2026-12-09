@@ -1,6 +1,8 @@
 package com.easyshell.server.model.vo;
 
 import com.easyshell.server.model.entity.Agent;
+import com.easyshell.server.service.classification.RuleModels.Summary;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -25,4 +27,6 @@ public class ClusterDetailVO {
     private List<ClusterCustomFieldVO> customFields;
     /** Agent id -> field id (as a string) -> stored value. */
     private Map<String, Map<String, Object>> memberFieldValues;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Summary ruleSummary;
 }

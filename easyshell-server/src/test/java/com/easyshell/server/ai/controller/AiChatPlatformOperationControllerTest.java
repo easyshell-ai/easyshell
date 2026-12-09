@@ -45,7 +45,8 @@ class AiChatPlatformOperationControllerTest {
 
         assertThat(controller.confirmPlatformOperation("session", pending.id(), actor(1L), request()).getCode()).isEqualTo(200);
         assertThatThrownBy(() -> controller.confirmPlatformOperation("session", pending.id(), actor(1L), request()))
-                .isInstanceOf(BusinessException.class);
+                .isInstanceOfSatisfying(BusinessException.class, error ->
+                        assertThat(error.getErrorCode()).isEqualTo("PLATFORM_OPERATION_NOT_PENDING"));
         verify(chat, times(2)).requireSessionRunnable("session", 1L);
         verifyNoMoreInteractions(chat);
     }
@@ -58,7 +59,8 @@ class AiChatPlatformOperationControllerTest {
         var controller = controller(operations, chat);
 
         assertThatThrownBy(() -> controller.rejectPlatformOperation("session", pending.id(), actor(2L), request()))
-                .isInstanceOf(BusinessException.class);
+                .isInstanceOfSatisfying(BusinessException.class, error ->
+                        assertThat(error.getErrorCode()).isEqualTo("PLATFORM_OPERATION_NOT_PENDING"));
         assertThat(controller.rejectPlatformOperation("session", pending.id(), actor(1L), request()).getCode()).isEqualTo(200);
     }
 }

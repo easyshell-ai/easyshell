@@ -67,6 +67,12 @@ public class KnowledgeBaseController {
         return R.ok(knowledge.listEntriesPage(users.requireActive(auth).getId(), baseId, page, size, query));
     }
 
+    @GetMapping("/bases/{baseId}/entries/{entryId}")
+    public R<KnowledgeBaseService.EntryView> readEntry(@PathVariable String baseId, @PathVariable String entryId,
+                                                       Authentication auth) {
+        return R.ok(knowledge.readEntry(users.requireActive(auth).getId(), baseId, entryId));
+    }
+
     @PostMapping("/bases/{baseId}/entries")
     public R<KnowledgeBaseService.EntryView> createEntry(@PathVariable String baseId,
                                                          @RequestBody KnowledgeBaseService.EntryRequest request,

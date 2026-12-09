@@ -15,6 +15,7 @@ import {
   Task,
   Cluster,
   ClusterDetail,
+  ClusterRuleEditor,
   Audit,
   TerminalPage,
   TerminalLanding,
@@ -140,6 +141,14 @@ const router = createBrowserRouter([
           {
             path: 'cluster',
             element: <LazyLoad><Cluster /></LazyLoad>,
+          },
+          {
+            path: 'cluster/rules/new',
+            element: <LazyLoad><ClusterRuleEditor /></LazyLoad>,
+          },
+          {
+            path: 'cluster/:id/rule/edit',
+            element: <LazyLoad><ClusterRuleEditor /></LazyLoad>,
           },
           {
             path: 'cluster/:id',

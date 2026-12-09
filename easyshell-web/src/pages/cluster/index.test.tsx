@@ -14,6 +14,9 @@ await i18n.init({ lng: 'en-US', resources: { 'en-US': { translation: en } } });
 beforeEach(() => { vi.resetAllMocks(); vi.mocked(getClusterList).mockResolvedValue({ code: 200, data: [{ id: 1, name: 'First', agentCount: 7 }, { id: 2, name: 'Second', agentCount: 3 }] } as never); });
 afterEach(cleanup);
 function show() { render(<I18nextProvider i18n={i18n}><MemoryRouter initialEntries={['/cluster']}><Routes><Route path="/cluster" element={<ClusterPage />} /><Route path="/cluster/:id" element={<div>detail-page</div>} /></Routes></MemoryRouter></I18nextProvider>); }
+function showTable() {
+  fireEvent.click(screen.getByText(en.cluster.tableView));
+}
 it('locks create against duplicate submit and close/reopen until failure is visible', async () => {
   let reject!: (error: Error) => void;
   vi.mocked(createCluster).mockReturnValue(new Promise((_, fail) => { reject = fail; }));
@@ -32,24 +35,31 @@ it('locks create against duplicate submit and close/reopen until failure is visi
   expect(await screen.findByText(en.common.operationFailed)).toBeTruthy();
   expect(screen.getByDisplayValue('Draft A')).toBeTruthy();
 });
-it('uses authoritative card counts and exposes explicit View Details and Add Hosts actions', async () => {
+it('shows online and offline counts in both views of a rule cluster', async () => {
+  vi.mocked(getClusterList).mockResolvedValue({ code: 200, data: [{ id: 1, name: 'First', agentCount: 7,
+    onlineAgentCount: 3, ruleSummary: { type: 'RULE', status: 'ENABLED' } }] } as never);
   show(); await screen.findByText('First');
-  fireEvent.click(screen.getByText('Cards'));
   expect(screen.getByText('Host members (7)')).toBeTruthy();
+  expect(screen.getByText('3 online')).toBeTruthy();
+  expect(screen.getByText('4 offline')).toBeTruthy();
   expect(screen.getAllByRole('button', { name: new RegExp(en.cluster.viewDetail) }).length).toBeGreaterThan(0);
-  expect(screen.getAllByRole('button', { name: new RegExp(en.cluster.detail.addHosts) }).length).toBeGreaterThan(0);
+  expect(screen.getAllByRole('button', { name: new RegExp(en.ruleCluster.pin) }).length).toBeGreaterThan(0);
   expect(screen.queryByText(/healthy/i)).toBeNull();
+  showTable();
+  expect(screen.getByText('3 online')).toBeTruthy();
+  expect(screen.getByText('4 offline')).toBeTruthy();
 });
-it('opens the dedicated detail page from both the cluster name and the View Details button', async () => {
+it('opens the dedicated detail page by selecting a cluster in the default list', async () => {
   show();
-  fireEvent.click((await screen.findAllByRole('button', { name: new RegExp(en.cluster.viewDetail) }))[0]);
+  fireEvent.click(await screen.findByRole('button', { name: 'First' }));
   expect(await screen.findByText('detail-page')).toBeTruthy();
 });
-it('exposes a Detail action button in table view', async () => {
+it('exposes the Detail action in the row menu', async () => {
   show();
   await screen.findByText('First');
-  fireEvent.click(screen.getByText('Table'));
-  fireEvent.click((await screen.findAllByRole('button', { name: new RegExp(en.common.detail) }))[0]);
+  showTable();
+  fireEvent.click(await screen.findByRole('button', { name: `${en.common.actions} · First` }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: en.common.detail }));
   expect(await screen.findByText('detail-page')).toBeTruthy();
 });
 it('submits cluster custom field definitions from the create form', async () => {

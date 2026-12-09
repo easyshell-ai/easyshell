@@ -106,6 +106,11 @@ public class Agent extends BaseEntity {
     @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     private Long registeredEpochMs;
 
+    /** Older registered Agents may have only a heartbeat or version recorded. */
+    public static boolean hasRegistrationEvidence(boolean recordedRegistration, boolean recordedHeartbeat, String version) {
+        return recordedRegistration || recordedHeartbeat || (version != null && !version.isBlank());
+    }
+
     public void observeRegistration(Instant receivedAt) {
         if (registeredAt != null) return;
         registeredEpochMs = receivedAt.toEpochMilli();

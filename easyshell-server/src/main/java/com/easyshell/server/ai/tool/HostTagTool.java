@@ -7,13 +7,13 @@ import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.TagRepository;
 import com.easyshell.server.service.HostAclService;
+import com.easyshell.server.service.HostTagMemberships;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.PlatformOperationGate;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.stream.Collectors;
@@ -27,6 +27,7 @@ public class HostTagTool {
 
     private final HostAclService hostAclService;
     private final UserRepository users;
+    private final HostTagMemberships memberships;
     private Long currentUserId;
     private org.springframework.transaction.support.TransactionTemplate transactions;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -37,16 +38,18 @@ public class HostTagTool {
         transactions=new org.springframework.transaction.support.TransactionTemplate(manager);
     }
 
-    public HostTagTool(AgentRepository agentRepository, TagRepository tagRepository, AgentTagRepository agentTagRepository, HostAclService hostAclService, UserRepository users) {
+    public HostTagTool(AgentRepository agentRepository, TagRepository tagRepository, AgentTagRepository agentTagRepository,
+                       HostAclService hostAclService, UserRepository users, HostTagMemberships memberships) {
         this.agentRepository = agentRepository;
         this.tagRepository = tagRepository;
         this.agentTagRepository = agentTagRepository;
         this.hostAclService = hostAclService;
         this.users = users;
+        this.memberships = memberships;
     }
 
     public HostTagTool forUser(Long userId, String sourceIp) {
-        HostTagTool bound = new HostTagTool(agentRepository, tagRepository, agentTagRepository, hostAclService, users);
+        HostTagTool bound = new HostTagTool(agentRepository, tagRepository, agentTagRepository, hostAclService, users, memberships);
         bound.currentUserId = userId;
         bound.transactions = transactions;
         bound.gate = gate;
@@ -91,15 +94,18 @@ public class HostTagTool {
         if (tagName == null || tagName.isBlank()) return "错误：标签名称不能为空。";
         String blocked = gate == null ? "错误：平台操作确认不可用。" : gate.blockedReason(OrchestrationRun.current());
         if (blocked != null) return blocked;
+        var generation = memberships.currentGeneration(agentId);
+        if (generation.isEmpty()) return "主机不存在: " + agentId;
         Agent agent = agentRepository.findById(agentId).orElse(null);
         if (agent == null) return "主机不存在: " + agentId;
         var intent = new java.util.LinkedHashMap<String, Object>();
         intent.put("action", "ADD_HOST_TAG"); intent.put("agentId", agentId);
-        intent.put("hostname", agent.getHostname()); intent.put("tagName", tagName.trim());
+        intent.put("generation", generation.getAsLong());
+        intent.put("hostname", agent.getHostname()); intent.put("tagName", tagName);
         return gate.request(OrchestrationRun.current(), currentUserId, intent,
                 "添加主机标签", "将给主机添加标签；标签不存在时会自动创建。",
                 agent.getHostname(), null,
-                () -> addTagToHost(agentId, tagName));
+                () -> writeTag(agentId, generation.getAsLong(), tagName, true));
     }
 
     @Tool(description = "请求移除主机的指定标签。先生成平台操作确认卡，确认后才会执行。")
@@ -110,84 +116,60 @@ public class HostTagTool {
         if (tagName == null || tagName.isBlank()) return "错误：标签名称不能为空。";
         String blocked = gate == null ? "错误：平台操作确认不可用。" : gate.blockedReason(OrchestrationRun.current());
         if (blocked != null) return blocked;
+        var generation = memberships.currentGeneration(agentId);
+        if (generation.isEmpty()) return "主机不存在: " + agentId;
         Agent agent = agentRepository.findById(agentId).orElse(null);
         if (agent == null) return "主机不存在: " + agentId;
         var intent = new java.util.LinkedHashMap<String, Object>();
         intent.put("action", "REMOVE_HOST_TAG"); intent.put("agentId", agentId);
-        intent.put("hostname", agent.getHostname()); intent.put("tagName", tagName.trim());
+        intent.put("generation", generation.getAsLong());
+        intent.put("hostname", agent.getHostname()); intent.put("tagName", tagName);
         return gate.request(OrchestrationRun.current(), currentUserId, intent,
                 "移除主机标签", "将从主机移除指定标签。",
                 agent.getHostname(), null,
-                () -> removeTagFromHost(agentId, tagName));
+                () -> writeTag(agentId, generation.getAsLong(), tagName, false));
     }
 
-    @Transactional
     public String addTagToHost(
             @ToolParam(description = "目标主机的 Agent ID。如果上下文中用户已指定目标主机则直接使用其 ID，否则请先调用 listHosts 工具获取可用主机列表及其 ID") String agentId,
             @ToolParam(description = "标签名称") String tagName) {
 
-        if (!canManage(agentId)) return "错误：无权管理该主机。";
-        if (transactions==null) return "错误：标签管理事务不可用。";
-        return transactions.execute(status->addTagLocked(agentId,tagName));
+        return writeCurrentTag(agentId, tagName, true);
     }
 
-    private String addTagLocked(String agentId,String tagName) {
-
-        if (!canManage(agentId)) return "错误：无权管理该主机。";
-        Agent agent = agentRepository.findById(agentId).orElse(null);
-        if (agent == null) {
-            return "主机不存在: " + agentId;
-        }
-
-        Tag tag = tagRepository.findByName(tagName).orElseGet(() -> {
-            Tag newTag = new Tag();
-            newTag.setName(tagName);
-            newTag.setColor("#1890ff");
-            return tagRepository.save(newTag);
-        });
-        tag=tagRepository.lockById(tag.getId()).orElseThrow(()->new IllegalStateException("Tag changed"));
-
-        if (agentTagRepository.existsByAgentIdAndTagId(agentId, tag.getId())) {
-            return agent.getHostname() + " 已有标签: " + tagName;
-        }
-
-        AgentTag agentTag = new AgentTag();
-        agentTag.setAgentId(agentId);
-        agentTag.setTagId(tag.getId());
-        agentTagRepository.save(agentTag);
-
-        return "已为 " + agent.getHostname() + " 添加标签: " + tagName;
-    }
-
-    @Transactional
     public String removeTagFromHost(
             @ToolParam(description = "目标主机的 Agent ID。如果上下文中用户已指定目标主机则直接使用其 ID，否则请先调用 listHosts 工具获取可用主机列表及其 ID") String agentId,
             @ToolParam(description = "标签名称") String tagName) {
 
-        if (!canManage(agentId)) return "错误：无权管理该主机。";
-        if (transactions==null) return "错误：标签管理事务不可用。";
-        return transactions.execute(status->removeTagLocked(agentId,tagName));
+        return writeCurrentTag(agentId, tagName, false);
     }
 
-    private String removeTagLocked(String agentId,String tagName) {
-
+    private String writeCurrentTag(String agentId, String tagName, boolean add) {
         if (!canManage(agentId)) return "错误：无权管理该主机。";
-        Agent agent = agentRepository.findById(agentId).orElse(null);
-        if (agent == null) {
-            return "主机不存在: " + agentId;
-        }
+        if (tagName == null || tagName.isBlank()) return "错误：标签名称不能为空。";
+        var generation = memberships.currentGeneration(agentId);
+        return generation.isEmpty() ? "主机不存在: " + agentId
+                : writeTag(agentId, generation.getAsLong(), tagName, add);
+    }
 
-        Tag tag = tagRepository.findByName(tagName).orElse(null);
-        if (tag == null) {
-            return "标签不存在: " + tagName;
-        }
-        tag=tagRepository.lockById(tag.getId()).orElseThrow(()->new IllegalStateException("Tag changed"));
-
-        if (!agentTagRepository.existsByAgentIdAndTagId(agentId, tag.getId())) {
-            return agent.getHostname() + " 没有标签: " + tagName;
-        }
-
-        agentTagRepository.deleteByAgentIdAndTagId(agentId, tag.getId());
-        return "已从 " + agent.getHostname() + " 移除标签: " + tagName;
+    private String writeTag(String agentId, long generation, String tagName, boolean add) {
+        if (transactions == null) return "错误：标签管理事务不可用。";
+        return transactions.execute(status -> {
+            memberships.lockActiveHost(agentId, generation);
+            if (!canManage(agentId)) return "错误：无权管理该主机。";
+            Agent agent = agentRepository.findById(agentId).orElse(null);
+            if (agent == null) return "主机不存在: " + agentId;
+            String hostname = agent.getHostname();
+            if (add) {
+                return memberships.addByName(agentId, generation, tagName, "#1890ff")
+                        ? "已为 " + hostname + " 添加标签: " + tagName
+                        : hostname + " 已有标签: " + tagName;
+            }
+            return switch (memberships.removeByName(agentId, generation, tagName)) {
+                case TAG_MISSING -> "标签不存在: " + tagName;
+                case NOT_ATTACHED -> hostname + " 没有标签: " + tagName;
+                case REMOVED -> "已从 " + hostname + " 移除标签: " + tagName;
+            };
+        });
     }
 }

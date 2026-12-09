@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License" /></a>
-  <a href="https://github.com/easyshell-ai/easyshell/releases/tag/v2.0.3"><img src="https://img.shields.io/badge/release-v2.0.3-2ea44f.svg" alt="Release v2.0.3" /></a>
+  <a href="https://github.com/easyshell-ai/easyshell/releases/tag/v2.0.5"><img src="https://img.shields.io/badge/release-v2.0.5-2ea44f.svg" alt="Release v2.0.5" /></a>
   <a href="https://docs.easyshell.ai"><img src="https://img.shields.io/badge/docs-docs.easyshell.ai-green.svg" alt="Documentation" /></a>
   <a href="https://discord.gg/akQqRgNB6t"><img src="https://img.shields.io/badge/Discord-Join%20Us-7289da?logo=discord&logoColor=white" alt="Discord" /></a>
 </p>
@@ -26,7 +26,7 @@
 
 ## See it in action
 
-EasyShell is for operators and DevOps teams managing multiple Linux servers. Start in AI chat and use host status, inspection reports, and reusable scripts to inform the next step. Task results and approval records stay in the workspace for follow-up and handoff.
+A production database host is using more disk than it did yesterday. Is it still growing? What changed, and what should the next person on call check? In EasyShell, the investigation starts with that question.
 
 <p align="center">
   <img src="docs/images/ai-chat.png" alt="EasyShell AI chat using tools, a delegated subagent, session tasks, a human approval gate, and project notes to investigate disk growth on db-prod-01" width="100%" />
@@ -36,11 +36,13 @@ EasyShell is for operators and DevOps teams managing multiple Linux servers. Sta
 
 ## Why EasyShell?
 
-Think of EasyShell as a shared operations notebook with tools to act. The AI assistant can work with host context and existing scripts, and your team can return to inspection reports, risk findings, and task history when a problem comes back.
+When you're on call, the slow part is often getting the whole picture. The host dashboard has the metrics, last night's inspection has the first clue, and someone remembers a runbook that helped last time. EasyShell brings those pieces together in an open-source, self-hosted workspace for teams running Linux servers.
 
-- **Investigate with context.** Use host metrics, inspection reports, and security findings to understand what needs attention.
-- **Reuse what worked.** Save scripts and versioned runbooks for recurring work. Review proposed changes and configure approval steps where needed.
-- **Hand off with evidence.** Refer back to task output, risk disposition history, and approval records instead of reconstructing the incident from chat.
+**Start in chat with the context this question needs.** Select the relevant hosts and ask the assistant to look into the issue. With [v2.0.5](https://github.com/easyshell-ai/easyshell/releases/tag/v2.0.5), the `+` menu lets you attach a file or select knowledge bases, Skills, and MCP connections for a single message. The team can reuse the knowledge and extensions it shares across the workspace; MCP calls are limited to eligible read-only tools and follow the configured approval rules. During longer investigations, you can follow tool calls, checklist progress, and delegated subtasks in the conversation.
+
+**Follow the evidence before deciding what changes.** Host Security keeps observations, AI assessments, and disposition history together. When you need a closer look, open terminals or browse files on multiple hosts side by side. When you need to repeat a procedure, make it a versioned workflow with explicit approval steps where needed. Proposed chat actions that require confirmation under your risk policy can wait for your review.
+
+**Give the next investigation a head start.** Keep a useful script in the library, or start from an official Script Market runbook and adapt a local copy. Project notes, inspection reports, task results, and approval records give the next person on call something to work from. That's the idea behind EasyShell: **chat is where people ask; the workspace holds the tools and records that make the answer useful.**
 
 ## Quick Start
 

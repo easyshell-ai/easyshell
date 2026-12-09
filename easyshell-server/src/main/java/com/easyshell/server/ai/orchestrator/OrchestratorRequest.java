@@ -32,6 +32,8 @@ public class OrchestratorRequest {
     /** Optional reasoning/thinking effort override: low, medium, high (null/blank = provider default). */
     private String reasoningEffort;
     private boolean enableTools = true;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private boolean interactiveChat;
     private List<String> targetAgentIds;
     private List<Message> history = new ArrayList<>();
     /** Server-derived project knowledge snapshot for this submission; never model-supplied. */

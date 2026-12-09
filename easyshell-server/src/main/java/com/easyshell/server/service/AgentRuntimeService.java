@@ -52,8 +52,8 @@ public class AgentRuntimeService {
         String pending = waitingLifecycleMode(agent.getId());
         agent.setLifecyclePending(pending != null);
         // A never-registered allocation has no active mode to show yet.
-        if (pending != null && agent.getRegisteredAt() == null && agent.getLastHeartbeat() == null
-                && (agent.getAgentVersion() == null || agent.getAgentVersion().isBlank())) mode = pending;
+        if (pending != null && !Agent.hasRegistrationEvidence(agent.getRegisteredAt() != null,
+                agent.getLastHeartbeat() != null, agent.getAgentVersion())) mode = pending;
         agent.setAuthMode(mode);
         agent.setGeneration(identity.generation());
         if (agent.getRuntimeJson() == null || agent.getRuntimeJson().isBlank()) {

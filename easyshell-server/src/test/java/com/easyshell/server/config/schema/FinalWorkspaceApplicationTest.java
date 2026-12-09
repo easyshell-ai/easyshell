@@ -74,6 +74,6 @@ class FinalWorkspaceApplicationTest {
         var savedFinding = securityFindings.saveAndFlush(finding);
         assertThat(savedFinding.getId()).isNotNull();
         assertThat(securityFindings.findById(savedFinding.getId())).isPresent();
-        try(var c=dataSource.getConnection()){assertThat(FinalSchemaContract.verify(c)).isEmpty();}
+        try(var c=dataSource.getConnection()){assertThat(FinalSchemaContract.verifyCurrent(c)).isEmpty();}
     }
 }

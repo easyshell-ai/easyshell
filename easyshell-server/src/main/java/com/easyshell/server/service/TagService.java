@@ -17,6 +17,8 @@ public interface TagService {
 
     void addTagToAgent(Long tagId, String agentId);
 
+    void addTagToAgent(Long tagId, String agentId, String expectedName);
+
     void removeTagFromAgent(Long tagId, String agentId);
 
     List<TagVO> getAgentTags(String agentId);

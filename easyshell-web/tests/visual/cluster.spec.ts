@@ -97,14 +97,15 @@ test('cluster: long hostnames and German/Russian actions never overflow adjacent
   }));
 
   await page.goto('/cluster');
-  await page.locator('.ant-segmented-item').first().click();
+  await page.locator('.ant-segmented-item').last().click();
   await waitStable(page);
   const clusterRow = page.locator('.ant-table-tbody > tr.ant-table-row').first();
   await clusterRow.hover();
   const clusterBleed = await clusterRow.evaluate((tr) => {
-    const firstTd = tr.querySelectorAll(':scope > td')[0];
-    const secondTd = tr.querySelectorAll(':scope > td')[1];
-    const actionTd = tr.querySelectorAll(':scope > td')[6];
+    const tds = tr.querySelectorAll(':scope > td');
+    const firstTd = tds[0];
+    const secondTd = tds[1];
+    const actionTd = tds[tds.length - 1];
     const btnRect = firstTd.querySelector('button')!.getBoundingClientRect();
     const secondRect = secondTd.getBoundingClientRect();
     return {
@@ -120,9 +121,10 @@ test('cluster: long hostnames and German/Russian actions never overflow adjacent
   const memberRow = page.locator('.ant-table-tbody > tr.ant-table-row').first();
   await memberRow.hover();
   const memberBleed = await memberRow.evaluate((tr) => {
-    const hostTd = tr.querySelectorAll(':scope > td')[1];
-    const ipTd = tr.querySelectorAll(':scope > td')[2];
-    const actionTd = tr.querySelectorAll(':scope > td')[7];
+    const tds = tr.querySelectorAll(':scope > td');
+    const hostTd = tds[1];
+    const ipTd = tds[2];
+    const actionTd = tds[tds.length - 1];
     const btnRect = hostTd.querySelector('button')!.getBoundingClientRect();
     const ipRect = ipTd.getBoundingClientRect();
     return {

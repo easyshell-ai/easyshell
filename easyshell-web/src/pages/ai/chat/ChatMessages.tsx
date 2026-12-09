@@ -27,6 +27,9 @@ const PLATFORM_ACTION_KEYS: Record<string, string> = {
   CREATE_CLUSTER: 'create',
   UPDATE_CLUSTER: 'update',
   DELETE_CLUSTER: 'delete',
+  CREATE_RULE_CLUSTER: 'createRule',
+  UPDATE_RULE_CLUSTER: 'updateRule',
+  DELETE_RULE_CLUSTER: 'deleteRule',
   ADD_HOST: 'addHost',
   REMOVE_HOST: 'removeHost',
   TAKEOVER_HOST: 'takeoverHost',
@@ -39,6 +42,12 @@ const EMPTY_DRAFT_RESULTS: WorkflowDraftResultEnvelope[] = [];
 const EMPTY_APPROVAL_HISTORY: ApprovalHistoryItem[] = [];
 const EMPTY_QUESTIONS: ChatQuestion[] = [];
 const EMPTY_PENDING_MESSAGES: PendingChatMessage[] = [];
+
+function ruleApprovalDeadline(operation: PlatformOperationRequest) {
+  return typeof operation.expiresAt === 'string' ? Date.parse(operation.expiresAt) : NaN;
+}
+
+const hasText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 
 /** Keeps an always-stable callback that still invokes the latest prop value. */
 function useLatestRef<T>(value: T) {
@@ -382,10 +391,37 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
     });
   }, [canMatchQuestion, currentSessionId, liveApprovals, streamingRunId, timelineEntries]);
   const waitingForInput = !!(onPlatformOperation && pendingPlatformOperations.length > 0) || hasCurrentRunWait;
+  const [approvalClock, setApprovalClock] = useState(Date.now);
+  useEffect(() => {
+    const now = Math.max(approvalClock, Date.now());
+    const deadline = pendingPlatformOperations.map(ruleApprovalDeadline)
+      .filter(value => Number.isFinite(value) && value > now)
+      .sort((first, second) => first - second)[0];
+    if (deadline === undefined) return;
+    const timer = window.setTimeout(() => setApprovalClock(Date.now()), Math.min(2_147_483_647, deadline - now + 1));
+    return () => window.clearTimeout(timer);
+  }, [approvalClock, pendingPlatformOperations]);
 
   const renderPlatformOperation = (id: string) => {
     const operation = pendingPlatformOperations.find(item => item.operationId === id);
     if (!operation) return null;
+    const rulePublish = operation.action === 'CREATE_RULE_CLUSTER' || operation.action === 'UPDATE_RULE_CLUSTER';
+    const ruleDelete = operation.action === 'DELETE_RULE_CLUSTER';
+    const ruleChange = rulePublish || ruleDelete;
+    const deadline = ruleApprovalDeadline(operation);
+    const conditions = Array.isArray(operation.ruleConditions) ? operation.ruleConditions.filter(hasText) : [];
+    const visibleMemberCount = operation.visibleMemberCount ?? -1;
+    const incompleteRule = ruleChange && (!Number.isFinite(deadline) || !hasText(operation.target)
+      || typeof operation.taskReferencesComplete !== 'boolean'
+      || (rulePublish && (conditions.length !== operation.ruleConditions?.length || !conditions.length || !hasText(operation.schedule)
+        || typeof operation.description !== 'string'
+        || !Number.isSafeInteger(operation.executorId) || !operation.ruleCounts
+        || ![operation.ruleCounts.add, operation.ruleCounts.remove, operation.ruleCounts.retain, operation.ruleCounts.unknown]
+          .every(value => Number.isSafeInteger(value) && value >= 0)))
+      || (operation.action !== 'CREATE_RULE_CLUSTER'
+        && (!Number.isSafeInteger(operation.clusterId) || !Number.isSafeInteger(operation.ruleVersion)))
+      || (ruleDelete && (!Number.isSafeInteger(visibleMemberCount) || visibleMemberCount < 0)));
+    const expired = ruleChange && Number.isFinite(deadline) && deadline <= Math.max(approvalClock, Date.now());
     return <div key={id} className="workspace-timeline-card" aria-label={t('workspace.platformOperation.pendingAria')}>
       <Alert type="warning" showIcon title={t('workspace.platformOperation.title')} description={<>
         <div>{t(`workspace.platformOperation.action.${PLATFORM_ACTION_KEYS[operation.action] || 'update'}`)}: {operation.target}</div>
@@ -398,17 +434,45 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
         {operation.action === 'TAKEOVER_HOST' && <div>{t('workspace.platformOperation.replaceExisting')}</div>}
         {operation.tagName && <div>{operation.tagName}</div>}
         {operation.action === 'CREATE_SCRIPT' && operation.description && <div>{operation.description}</div>}
+        {ruleChange && <div className="workspace-rule-approval">
+          {rulePublish && (operation.description || operation.action === 'UPDATE_RULE_CLUSTER') && <div>
+            {t('cluster.field.description')}: {operation.description || t('workspace.platformOperation.ruleEmptyDescription')}
+          </div>}
+          {operation.ruleVersion != null && <div>{t('ruleCluster.version', { version: operation.ruleVersion })}</div>}
+          {conditions.length > 0 && <ul>
+            {conditions.map((condition, index) => <li key={index}>{condition}</li>)}
+          </ul>}
+          {operation.schedule && <div>{t('ruleCluster.schedule.title')}: {operation.schedule}</div>}
+          {operation.executorId != null && <div>{t('ruleCluster.executorAccount', { id: operation.executorId })}</div>}
+          {rulePublish && operation.ruleCounts && <ul className="workspace-rule-approval-counts">
+            <li>{t('workspace.platformOperation.ruleExpectedAdds')}: {operation.ruleCounts.add}</li>
+            <li>{t('workspace.platformOperation.ruleExpectedRemoves')}: {operation.ruleCounts.remove}</li>
+            <li>{t('workspace.platformOperation.ruleExpectedRetains')}: {operation.ruleCounts.retain}</li>
+            <li>{t('ruleCluster.actual.UNKNOWN')}: {operation.ruleCounts.unknown}</li>
+          </ul>}
+          {ruleDelete && operation.visibleMemberCount != null && <div>
+            {t('workspace.platformOperation.ruleVisibleMembers', { count: operation.visibleMemberCount })}
+          </div>}
+          {Number.isFinite(deadline) && <div>
+            {t('workspace.platformOperation.ruleExpires')} <time dateTime={operation.expiresAt}>{new Date(deadline).toLocaleString()}</time>
+          </div>}
+          {operation.taskReferencesComplete === false && <div>{t('workspace.platformOperation.ruleReferencesIncomplete')}</div>}
+          {(expired || incompleteRule) && <div role="status">{t(expired
+            ? 'workspace.platformOperation.rulePreviewExpired' : 'workspace.platformOperation.rulePreviewUnavailable')}</div>}
+        </div>}
         {(operation.agentIds?.length || operation.hostname || operation.agentId) ? <div>
           {operation.agentIds?.join(', ') || operation.hostname || operation.agentId}
         </div> : null}
-        <div>{t(operation.action === 'DELETE_CLUSTER' ? 'workspace.platformOperation.riskDelete'
+        <div>{t(operation.action === 'DELETE_CLUSTER' || ruleDelete ? 'workspace.platformOperation.riskDelete'
+          : rulePublish ? 'workspace.platformOperation.rulePublish'
           : operation.action === 'REMOVE_HOST' ? (operation.detail === 'managed-uninstall'
             ? 'workspace.platformOperation.riskManagedUninstall' : 'workspace.platformOperation.riskRemoveHost')
           : operation.action === 'ADD_HOST' ? 'workspace.platformOperation.riskAddHost'
           : operation.action === 'TAKEOVER_HOST' ? 'workspace.platformOperation.riskTakeoverHost'
           : 'workspace.platformOperation.risk')}</div>
         <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-          <Button type="primary" onClick={() => onPlatformOperation?.(id, 'confirm')} loading={approvalLoading}>
+          <Button type="primary" disabled={incompleteRule || expired}
+            onClick={() => onPlatformOperation?.(id, 'confirm')} loading={approvalLoading}>
             {t('workspace.platformOperation.confirm')}
           </Button>
           <Button danger onClick={() => onPlatformOperation?.(id, 'reject')} loading={approvalLoading}>

@@ -457,6 +457,9 @@ public class AiChatService {
         orchRequest.setReasoningEffort(request.getReasoningEffort());
         orchRequest.setAgentKey(request.getAgentKey());
         orchRequest.setEnableTools(enableTools);
+        orchRequest.setInteractiveChat(request.isInteractiveChat() && session.getParentSessionId() == null
+                && session.getWorkspaceClusterId() == null && session.getResourceAgentId() == null
+                && workspaceCapture == null && request.getTargetAgentIds() == null);
         if (workspaceCapture != null) {
             orchRequest.setToolContext(workspaceCapture.context().withExecutionMode(executionMode(request)));
             orchRequest.setEnableTools(enableTools && workspaceCapture.hasHosts());

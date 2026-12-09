@@ -10,11 +10,18 @@ import frFR from './locales/fr-FR.json';
 import esES from './locales/es-ES.json';
 import ptBR from './locales/pt-BR.json';
 import ruRU from './locales/ru-RU.json';
+import { classificationGuideFor } from './classificationGuide';
+import { loadLocale, SUPPORTED_LANGUAGES } from './localeResources';
 
-const LOCALES: Record<string, Record<string, unknown>> = {
+const LOCALE_JSON = {
   'zh-CN': zhCN, 'zh-TW': zhTW, 'en-US': enUS, 'ja-JP': jaJP, 'ko-KR': koKR,
   'de-DE': deDE, 'fr-FR': frFR, 'es-ES': esES, 'pt-BR': ptBR, 'ru-RU': ruRU,
 };
+const LOCALES: Record<string, Record<string, unknown>> = Object.fromEntries(
+  Object.entries(LOCALE_JSON).map(([language, bundle]) => [
+    language, { ...bundle, classificationGuide: classificationGuideFor(language) },
+  ]),
+);
 const CJK_LOCALES = new Set(['zh-CN', 'zh-TW']);
 const CJK = /[\u4e00-\u9fff]/;
 const CJK_ALLOWED_KEYS = new Set([
@@ -56,7 +63,7 @@ function placeholders(value: string): string[] {
 const STATIC_KEY = /\bt\(\s*(['"])([^'"]+)\1([\s\S]{0,400}?)\)/g;
 
 describe('i18n bundles', () => {
-  const en = flatEntries(enUS);
+  const en = flatEntries(LOCALES['en-US']);
   const enKeys = [...en.keys()].sort();
   const localeEntries = Object.fromEntries(Object.entries(LOCALES).map(([locale, bundle]) => [locale, flatEntries(bundle)]));
 
@@ -66,6 +73,15 @@ describe('i18n bundles', () => {
       expect(keys.filter(key => !enKeys.includes(key)), `${locale} extra keys`).toEqual([]);
       expect(enKeys.filter(key => !keys.includes(key)), `${locale} missing keys`).toEqual([]);
     }
+  });
+
+  it('loads a localized rule-cluster chat starter in each supported locale', async () => {
+    const starters = await Promise.all(SUPPORTED_LANGUAGES.map(async ({ code }) => {
+      const guide = (await loadLocale(code)).classificationGuide;
+      expect(guide).toEqual(classificationGuideFor(code));
+      return (guide as ReturnType<typeof classificationGuideFor>).chatStarter;
+    }));
+    expect(new Set(starters).size).toBe(SUPPORTED_LANGUAGES.length);
   });
 
   it('keeps every static t() key in every locale without a defaultValue fallback', () => {
@@ -136,7 +152,7 @@ describe('i18n bundles', () => {
 
   it('rejects machine-translation corruption and truncation markers', () => {
     const offenders: string[] = [];
-    const zh = flatEntries(zhCN);
+    const zh = flatEntries(LOCALES['zh-CN']);
     const hasLetters = (value: string) => /[\p{L}\p{N}]/u.test(value);
     for (const [locale, entries] of Object.entries(localeEntries)) {
       for (const [key, value] of entries) {
@@ -188,7 +204,7 @@ describe('i18n source hygiene', () => {
   it('has no hardcoded CJK string literals or JSX text in production code', () => {
     const offenders: string[] = [];
     for (const [file, source] of Object.entries(SOURCE_FILES)) {
-      if (TEST_FILE.test(file) || file.includes('/i18n/') || file.endsWith('/localeResources.ts')) continue;
+      if (TEST_FILE.test(file) || file.includes('/i18n/') || file.endsWith('/localeResources.ts') || file === './classificationGuide.ts') continue;
       const kind = file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
       const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
       const record = (node: ts.Node, text: string) => {

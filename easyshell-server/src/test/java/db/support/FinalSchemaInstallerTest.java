@@ -19,7 +19,7 @@ class FinalSchemaInstallerTest {
             sql(c, "INSERT INTO ai_chat_question(id,session_id,request_type,question_text,schema_json,state,expires_at) "
                     + "VALUES('question','history','ASK','Retained question','{}','PENDING',CURRENT_TIMESTAMP)");
         }
-        var current = Flyway.configure().dataSource(database, "sa", "").locations(FINAL_LOCATION).load();
+         var current = Flyway.configure().dataSource(database, "sa", "").locations(FINAL_LOCATION).target("1.2.56").load();
         assertEquals(List.of("1.2.56"), Arrays.stream(current.info().pending())
                 .map(migration -> migration.getVersion().getVersion()).toList());
         assertEquals(1, current.migrate().migrationsExecuted);
@@ -56,8 +56,10 @@ class FinalSchemaInstallerTest {
             Set<String> expected;
             try(var in=FinalSchemaInstaller.class.getResourceAsStream("/db/final-schema/tables.txt")) {
                 assertNotNull(in);
-                expected=new TreeSet<>(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8).lines().filter(s->!s.isBlank()).toList());
-            }
+                 expected=new TreeSet<>(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8).lines().filter(s->!s.isBlank()).toList());
+             }
+              expected.addAll(Set.of("host_facts_run", "host_facts_section"));
+              expected.addAll(FinalSchemaContract.RULE_TABLES);
             Set<String> actual=new TreeSet<>();
             try(var s=a.createStatement();var r=s.executeQuery("SELECT table_name FROM information_schema.tables WHERE table_schema=SCHEMA() AND table_name<>'flyway_schema_history'")){while(r.next())actual.add(r.getString(1));}
             assertTrue(expected.containsAll(Set.of("ai_chat_context_state", "ai_chat_context_revision",

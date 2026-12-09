@@ -3,6 +3,7 @@ package com.easyshell.server.ai.orchestrator;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -33,9 +34,20 @@ public class PlatformOperationGate {
     public String request(OrchestrationRun run, Long actorId, Map<String, Object> intent,
                           String title, String risk, String target,
                           Map<String, Object> display, Supplier<String> apply) {
+        return requestUntil(run, actorId, intent, title, risk, target, display, null, apply);
+    }
+
+    public Instant newConfirmationDeadline() {
+        return confirmations.newDeadline();
+    }
+
+    public String requestUntil(OrchestrationRun run, Long actorId, Map<String, Object> intent,
+                               String title, String risk, String target, Map<String, Object> display,
+                               Instant expiresAt, Supplier<String> apply) {
         String blocked = blockedReason(run);
         if (blocked != null) return blocked;
-        var pending = confirmations.register(run.sessionId(), actorId, intent);
+        var pending = expiresAt == null ? confirmations.register(run.sessionId(), actorId, intent)
+                : confirmations.register(run.sessionId(), actorId, intent, expiresAt);
         var boundIntent = new LinkedHashMap<>(intent);
         boundIntent.put("operationId", pending.id());
         var cancelHook = run.onCancel(() -> confirmations.cancel(pending.id()));
@@ -46,19 +58,16 @@ public class PlatformOperationGate {
             close(cancelHook);
             return "错误：当前对话已结束，平台操作未执行。";
         }
-        var data = new LinkedHashMap<String, Object>(intent);
-        if (display != null) data.putAll(display);
-        data.put("operationId", pending.id());
-        data.put("title", title);
-        data.put("risk", risk);
-        data.put("target", target);
-        if (!run.emit(AgentEvent.platformOperationConfirmation(data))) {
-            confirmations.cancel(pending.id());
-            run.removePlatformConfirmation(pending.id());
-            close(cancelHook);
-            return "错误：无法显示平台操作确认卡，操作未执行。";
-        }
         try {
+            var data = new LinkedHashMap<String, Object>(intent);
+            if (display != null) data.putAll(display);
+            data.put("operationId", pending.id());
+            data.put("title", title);
+            data.put("risk", risk);
+            data.put("target", target);
+            if (!run.emit(AgentEvent.platformOperationConfirmation(Map.copyOf(data)))) {
+                return "错误：无法显示平台操作确认卡，操作未执行。";
+            }
             Boolean accepted = pending.decision().get();
             var exact = run.consumePlatformConfirmation(pending.id());
             if (!Boolean.TRUE.equals(accepted) || exact == null)
@@ -66,14 +75,14 @@ public class PlatformOperationGate {
             if (run.isCancelled()) return "对话已取消，平台操作未执行。";
             return apply.get();
         } catch (InterruptedException interrupted) {
-            run.removePlatformConfirmation(pending.id());
             Thread.currentThread().interrupt();
             return "平台操作等待确认已中断，不会执行。";
         } catch (java.util.concurrent.ExecutionException failed) {
-            run.removePlatformConfirmation(pending.id());
             return failed.getCause() instanceof java.util.concurrent.TimeoutException
                     ? "平台操作确认已超时，不会执行。" : "平台操作确认失败，不会执行。";
         } finally {
+            confirmations.cancel(pending.id());
+            run.removePlatformConfirmation(pending.id());
             close(cancelHook);
         }
     }

@@ -3011,11 +3011,13 @@ export function useAiChat(options?: {
     try {
       const result = await decidePlatformOperation(currentSessionId, operationId, decision);
       if (!valid()) return;
-      if (result.code === 200) {
+      const retired = result.errorCode === 'PLATFORM_OPERATION_NOT_PENDING';
+      if (result.code === 200 || retired) {
         decisionAcksFor(stream).platformOperations.add(operationId);
         stream.pendingPlatformOperations = stream.pendingPlatformOperations?.filter(item => item.operationId !== operationId) ?? EMPTY_PLATFORM_OPERATIONS;
         if (visible()) setPendingPlatformOperations(stream.pendingPlatformOperations);
         notifyStream(stream);
+        if (retired && visible()) message.warning(t('workspace.platformOperation.noLongerPending'));
       } else if (visible()) message.error(t('common.error'));
     } catch {
       if (visible()) message.error(t('common.error'));

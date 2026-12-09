@@ -34,6 +34,7 @@ import { CHAT_QUEUE_REFRESH_EVENT, needsCancelQuestionConfirm, requestQueueSendN
 import { useChatResumeSignals } from './useChatResumeSignals';
 import ChatQueueStrip from './ChatQueueStrip';
 import { useFindingPrefill } from './findingPrefill';
+import { hasRuleClusterCreateIntent, useRuleClusterPrefill } from './useRuleClusterPrefill';
 import { confirmCancelWaitingQuestion } from './waitingQuestionConfirm';
 import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
 import { newIdempotencyKey } from '../../../utils/idempotencyKey';
@@ -369,6 +370,7 @@ const AiChat: React.FC = () => {
   const workspaceLocator = targetParams.get('workspace');
   const workspaceApplied = useRef<string | null>(null);
   const hasTargetQuery = targetParams.has('targetHost') || targetParams.has('targetCluster');
+  const ruleClusterCreate = hasRuleClusterCreateIntent(targetParams);
   const activeTargetContext = targetContext?.epoch === renderEpoch ? targetContext : null;
   const validSelectedTargets = chat.selectedTargetIds.every(id => chat.hosts.some(host => host.id === id));
   const targetBlocked = hasTargetQuery || (!!activeTargetContext && (
@@ -384,6 +386,7 @@ const AiChat: React.FC = () => {
     const search = new URLSearchParams(location.search);
     search.delete('targetHost');
     search.delete('targetCluster');
+    if (!replace) search.delete('ruleCluster');
     const session = id ? chat.sessions.find(item => item.id === id) : undefined;
     const workspaceId = id ? session?.workspaceClusterId : chat.activeWorkspaceClusterId;
     if (workspaceId != null) search.set('workspace', String(workspaceId));
@@ -407,6 +410,7 @@ const AiChat: React.FC = () => {
     search.delete('targetHost');
     search.delete('targetCluster');
     search.delete('workspace');
+    search.delete('ruleCluster');
     navigate({ pathname: location.pathname, search: search.toString() ? `?${search}` : '', hash: location.hash }, { replace: true });
   }), [location, navigate]);
 
@@ -516,7 +520,7 @@ const AiChat: React.FC = () => {
         }
         return;
       }
-      if (!initial) {
+      if (!initial && !ruleClusterCreate) {
         pendingSelection.current = null;
         if (chat.currentSessionId) {
           pendingSelection.current = { id: null };
@@ -567,7 +571,7 @@ const AiChat: React.FC = () => {
     // Match the locator being left so its effect cannot re-apply the project during navigation.
     workspaceApplied.current = `${renderEpoch}:${workspaceLocator || ''}`;
     const search = new URLSearchParams(location.search);
-    ['session', 'workspace', 'targetHost', 'targetCluster'].forEach(key => search.delete(key));
+    ['session', 'workspace', 'targetHost', 'targetCluster', 'ruleCluster'].forEach(key => search.delete(key));
     navigate({ pathname: location.pathname, search: search.toString() ? `?${search}` : '', hash: location.hash });
     setSidebarVisible(false);
   };
@@ -765,6 +769,7 @@ const AiChat: React.FC = () => {
     const search = new URLSearchParams(location.search);
     search.delete('session');
     search.delete('targetHost');
+    search.delete('ruleCluster');
     search.set('targetCluster', id);
     navigate({ pathname: location.pathname, search: `?${search}`, hash: location.hash });
     setRightMode('knowledge');
@@ -782,7 +787,7 @@ const AiChat: React.FC = () => {
     // Match the locator being created so its effect does not reset the project again.
     workspaceApplied.current = `${renderEpoch}:${id}`;
     const search = new URLSearchParams(location.search);
-    ['session', 'workspace', 'targetHost', 'targetCluster'].forEach(key => search.delete(key));
+    ['session', 'workspace', 'targetHost', 'targetCluster', 'ruleCluster'].forEach(key => search.delete(key));
     search.set('workspace', id);
     navigate({ pathname: location.pathname, search: `?${search}`, hash: location.hash });
     setRightMode('knowledge');
@@ -821,6 +826,26 @@ const AiChat: React.FC = () => {
 
   const currentSession = chat.sessions.find(session => session.id === chat.currentSessionId);
   const childReadOnly = !!currentSession?.parentSessionId;
+  const clearRuleClusterIntent = useCallback(() => {
+    const search = new URLSearchParams(location.search);
+    search.delete('ruleCluster');
+    navigate({ pathname: location.pathname, search: search.toString(), hash: location.hash },
+      { replace: true, state: location.state });
+  }, [location, navigate]);
+  useRuleClusterPrefill({
+    requested: ruleClusterCreate,
+    locationKey: location.key,
+    // Wait for route synchronization and session admission before filling the composer.
+    ready: renderEpoch === getSessionEpoch() && !hasTargetQuery && !chat.loadingMessages
+      && chat.targetsStatus !== 'loading' && admission.status !== 'loading'
+      && (admission.status === 'blocked' || routeSessionId === chat.currentSessionId),
+    available: !childReadOnly && !resourceScopeLocked && !workspaceLocator
+      && chat.activeWorkspaceClusterId == null && chat.targetSelectionMode === 'default'
+      && !targetBlocked && !skillSelection && !targetParams.has('finding'),
+    hasDraft: chat.inputValue.length > 0 || chat.attachments.length > 0 || chat.submissionPending || chat.submitting,
+    setInputValue: chat.setInputValue,
+    onConsumed: clearRuleClusterIntent,
+  });
   const canSend = () => !contextMutation.current && !childReadOnly && !aiBlocked && renderEpoch === getSessionEpoch() && !synced.current.resetting && !targetBlocked
     && !resourceBlocked && !chat.loadingMessages && (!routeSessionId || chat.currentSessionId === routeSessionId);
   const canUseLegacyActions = () => !contextMutation.current && !knownContext?.canRestore && !knownContext?.branchSourceSessionId

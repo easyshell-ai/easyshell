@@ -1,0 +1,12 @@
+{
+  "version": "2.0.5",
+  "source_commit": "b9aad500c0978d71c3d958fcc7441ab2e033ad5d",
+  "workflow_run": 47549922577,
+  "images": {
+    "web": "docker.io/laolupaojiao/easyshell-web:2.0.5@sha256:30b95a8a1a031491bc385ace316fff70c98a116348213ec4ff77ea7f4580faf8",
+    "server": "docker.io/laolupaojiao/easyshell-server:2.0.5@sha256:4140f326d9306cf2c3660a57523b09abf2808f0a21b7f9770145924a4ae6ff60",
+    "sandbox": "docker.io/laolupaojiao/easyshell-code-sandbox:2.0.5@sha256:15636e5ecc8d58e90937e0601379e0b47591ae514db892c690a2f9d882f6d4be",
+    "mysql": "docker.io/library/mysql:8.4.13@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902",
+    "redis": "docker.io/library/redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
+  }
+}

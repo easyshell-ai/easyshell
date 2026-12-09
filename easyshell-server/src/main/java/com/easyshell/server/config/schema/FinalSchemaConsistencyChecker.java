@@ -22,7 +22,7 @@ public final class FinalSchemaConsistencyChecker implements ApplicationRunner {
         if(environment.acceptsProfiles(org.springframework.core.env.Profiles.of("legacy-team")))
             throw new IllegalStateException("FINAL_SCHEMA_PROFILE_CONFLICT:legacy-team");
         try(var c=dataSource.getConnection()) {
-            var failures=FinalSchemaContract.verify(c);
+            var failures=FinalSchemaContract.verifyCurrent(c);
             if(!failures.isEmpty())throw new IllegalStateException("FINAL_SCHEMA_CONTRACT:"+String.join(",",failures));
         }
     }

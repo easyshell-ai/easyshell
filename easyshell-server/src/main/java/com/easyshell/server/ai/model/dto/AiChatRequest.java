@@ -24,4 +24,7 @@ public class AiChatRequest {
     private List<String> targetAgentIds;
     private Boolean skipPlanning;
     private Boolean planConfirmed;
+    /** Set by authenticated interactive Chat entry points; never part of the request body. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private boolean interactiveChat;
 }

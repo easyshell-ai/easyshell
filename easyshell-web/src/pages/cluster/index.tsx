@@ -1,29 +1,36 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Card, Table, Button, Input, Tag, Space, message,
-  Empty, Typography, theme, Alert, Segmented, Row, Col, Dropdown, Modal, Tooltip,
+  Card, Table, Button, Input, Select, Segmented, message,
+  Empty, Alert, Dropdown, Grid, Modal, Skeleton, Space,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
-  PlusOutlined, EditOutlined, DeleteOutlined, ClusterOutlined,
-  TeamOutlined, SearchOutlined, EyeOutlined, MoreOutlined, CheckCircleOutlined,
+  PlusOutlined, EditOutlined, DeleteOutlined, SearchOutlined, EyeOutlined, MoreOutlined,
+  ClusterOutlined, ThunderboltOutlined, CloudServerOutlined, CheckCircleOutlined,
+  UnorderedListOutlined, AppstoreOutlined, CalendarOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import dayjs from 'dayjs';
 import { getClusterList, deleteCluster } from '../../api/cluster';
 import ClusterCard from './ClusterCard';
 import ClusterFormModal from './ClusterFormModal';
+import ClassificationGuide from './ClassificationGuide';
+import { ClusterConnections } from './ClusterConnection';
+import { RuleStatusBadge, RuleTypeBadge } from './RuleIndicators';
+import { formatRuleTime } from './rulePresentation';
 import PageShell from '../../layouts/PageShell';
 import PageStats from '../../components/common/PageStats';
 import { MiniBars } from '../../components/common/MiniCharts';
+import {
+  compareInventoryDates, displayInventoryDate, InventoryColumnPicker, InventoryDateFilter,
+  matchesInventoryRange, useInventoryColumns, type InventoryDateRange,
+} from '../../components/common/InventoryTableControls';
 import type { ClusterVO } from '../../types';
 import '../../styles/ops-table.css';
 import './cluster.css';
 
 const ClusterPage: React.FC = () => {
-  const { token } = theme.useToken();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const [clusters, setClusters] = useState<ClusterVO[]>([]);
   const [loading, setLoading] = useState(true);
@@ -34,25 +41,38 @@ const ClusterPage: React.FC = () => {
   const [listError, setListError] = useState(false);
   const [view, setView] = useState<'table' | 'cards'>('cards');
   const [search, setSearch] = useState('');
+  const [mode, setMode] = useState<'all' | 'manual' | 'rule'>('all');
+  const [tablePage, setTablePage] = useState(1);
+  const screens = Grid.useBreakpoint();
+  const [createdRange, setCreatedRange] = useState<InventoryDateRange>(null);
+  const [updatedRange, setUpdatedRange] = useState<InventoryDateRange>(null);
+  const [dateFiltersOpen, setDateFiltersOpen] = useState(false);
+  const [hiddenColumns, setHiddenColumns] = useInventoryColumns('easyshell-cluster-visible-columns');
   const listRequest = useRef(0);
 
-  const fetchClusters = useCallback(() => {
+  const fetchClusters = useCallback((quiet = false) => {
     const request = ++listRequest.current;
-    setLoading(true);
-    setListError(false);
+    if (!quiet) {
+      setLoading(true);
+      setListError(false);
+    }
     getClusterList()
       .then((res) => {
         if (request !== listRequest.current) return;
         if (res.code !== 200 || !Array.isArray(res.data)) throw new Error('list');
         setClusters(res.data);
+        setListError(false);
       })
-      .catch(() => { if (request === listRequest.current) setListError(true); })
+      .catch(() => { if (request === listRequest.current && !quiet) setListError(true); })
       .finally(() => { if (request === listRequest.current) setLoading(false); });
   }, []);
 
   useEffect(() => {
     fetchClusters();
-    return () => { ++listRequest.current; };
+    const timer = window.setInterval(() => {
+      if (!document.hidden) fetchClusters(true);
+    }, 15000);
+    return () => { window.clearInterval(timer); ++listRequest.current; };
   }, [fetchClusters]);
 
   const handleCreate = () => {
@@ -61,6 +81,10 @@ const ClusterPage: React.FC = () => {
   };
 
   const handleEdit = (record: ClusterVO) => {
+    if (record.ruleSummary?.type === 'RULE') {
+      navigate(`/cluster/${record.id}/rule/edit`);
+      return;
+    }
     setEditingCluster(record);
     setModalOpen(true);
   };
@@ -82,115 +106,176 @@ const ClusterPage: React.FC = () => {
     navigate(`/cluster/${id}`);
   };
 
-  const handleAddHosts = (id: number) => {
-    navigate(`/cluster/${id}?action=add`);
+  const handleAddHosts = (record: ClusterVO) => {
+    navigate(`/cluster/${record.id}${record.ruleSummary?.type === 'RULE' ? '?tab=members&action=pin' : '?action=add'}`);
   };
 
-  const summary = useMemo(() => {
-    const managedHosts = clusters.reduce((sum, item) => sum + (item.agentCount || 0), 0);
-    const hasOnline = clusters.some(item => item.onlineAgentCount != null);
-    const onlineHosts = clusters.reduce((sum, item) => sum + (item.onlineAgentCount ?? 0), 0);
-    const emptyClusters = clusters.filter(item => !item.agentCount).length;
-    return {
-      totalClusters: clusters.length,
-      managedHosts,
-      onlineHosts: hasOnline ? onlineHosts : (clusters.length === 0 ? 0 : '—'),
-      emptyClusters,
-    };
-  }, [clusters]);
+  const stats = useMemo(() => {
+    let ruleCount = 0;
+    let totalHosts = 0;
+    let onlineHosts = 0;
+    for (const item of clusters) {
+      if (item.ruleSummary?.type === 'RULE') ruleCount++;
+      totalHosts += item.agentCount ?? 0;
+      onlineHosts += item.onlineAgentCount ?? 0;
+    }
+    return [
+      { key: 'total', label: t('cluster.stats.totalClusters'), value: clusters.length, icon: <ClusterOutlined /> },
+      { key: 'rule', label: t('ruleCluster.type.RULE'), value: ruleCount, tone: 'info' as const, icon: <ThunderboltOutlined /> },
+      { key: 'hosts', label: t('cluster.stats.managedHosts'), value: totalHosts, icon: <CloudServerOutlined /> },
+      { key: 'online', label: t('cluster.stats.onlineHosts'), value: onlineHosts, tone: 'success' as const, icon: <CheckCircleOutlined /> },
+    ];
+  }, [clusters, t]);
 
   const filteredClusters = useMemo(
-    () => clusters.filter(cluster =>
-      `${cluster.name} ${cluster.description || ''}`.toLowerCase().includes(search.trim().toLowerCase()),
-    ),
-    [clusters, search],
+    () => clusters.filter(cluster => {
+      const isRule = cluster.ruleSummary?.type === 'RULE';
+      return (mode === 'all' || (mode === 'rule') === isRule)
+        && matchesInventoryRange(cluster.createdAt, createdRange)
+        && matchesInventoryRange(cluster.updatedAt, updatedRange)
+        && `${cluster.name} ${cluster.description || ''}`.toLowerCase().includes(search.trim().toLowerCase());
+    }),
+    [clusters, mode, search, createdRange, updatedRange],
   );
+  useEffect(() => { setTablePage(1); }, [search, mode, createdRange, updatedRange]);
 
   const columns: ColumnsType<ClusterVO> = [
     {
       title: t('cluster.col.name'),
       dataIndex: 'name',
       key: 'name',
-      width: 220,
       ellipsis: true,
-      render: (name: string, record) => (
-        <Tooltip title={name}>
-          <Button type="link" className="es-table-cell-link" onClick={() => handleViewDetail(record.id)}>
-            <ClusterOutlined style={{ marginRight: 6, color: token.colorPrimary, flexShrink: 0 }} />
-            <span>{name}</span>
-          </Button>
-        </Tooltip>
-      ),
+      sorter: (a, b) => a.name.localeCompare(b.name),
+      render: (name: string, record) => {
+        const rule = record.ruleSummary?.type === 'RULE' ? record.ruleSummary : null;
+        return (
+          <div className="cluster-list-name">
+            <span className={`cluster-list-avatar${rule ? ' cluster-list-avatar--rule' : ''}`} aria-hidden>
+              {rule ? <ThunderboltOutlined /> : <ClusterOutlined />}
+            </span>
+            <div className="cluster-list-name-body">
+              <Button
+                type="link"
+                className="cluster-list-link"
+                title={name}
+                onClick={() => handleViewDetail(record.id)}
+              >
+                {name}
+              </Button>
+              {record.description && (
+                <span className="cluster-list-desc" title={record.description}>
+                  {record.description}
+                </span>
+              )}
+              <div className="cluster-list-mobile-mode">
+                <RuleTypeBadge rule={!!rule} />
+                {rule && <RuleStatusBadge status={rule.status} />}
+              </div>
+            </div>
+          </div>
+        );
+      },
     },
     {
-      title: t('cluster.col.description'),
-      dataIndex: 'description',
-      key: 'description',
-      ellipsis: true,
-      render: (desc: string | undefined) => desc || <Typography.Text type="secondary">—</Typography.Text>,
+      title: t('ruleCluster.type.label'),
+      key: 'mode',
+      width: 130,
+      responsive: ['md'],
+      filters: [{ text: t('ruleCluster.type.RULE'), value: 'rule' }, { text: t('ruleCluster.type.MANUAL'), value: 'manual' }],
+      filterMultiple: false,
+      filteredValue: mode === 'all' ? null : [mode],
+      render: (_, record) => {
+        const rule = record.ruleSummary?.type === 'RULE' ? record.ruleSummary : null;
+        return (
+          <div className="cluster-list-badges">
+            <RuleTypeBadge rule={!!rule} />
+            {rule && <RuleStatusBadge status={rule.status} />}
+          </div>
+        );
+      },
     },
     {
-      title: t('cluster.col.agentCount'),
+      title: t('clusterCustomRule.members'),
       dataIndex: 'agentCount',
       key: 'agentCount',
-      width: 110,
-      render: (count: number) => (
-        <Tag icon={<TeamOutlined />} color="blue">{count}</Tag>
+      width: 152,
+      sorter: (a, b) => a.agentCount - b.agentCount,
+      render: (count: number, record) => (
+        <div className="cluster-list-count">
+          <strong>{count ?? 0}</strong>
+          <ClusterConnections total={count ?? 0} online={record.onlineAgentCount} />
+        </div>
       ),
     },
     {
-      title: t('cluster.agent.online'),
-      dataIndex: 'onlineAgentCount',
-      key: 'onlineAgentCount',
-      width: 96,
-      render: (count: number | null | undefined) => count == null ? '—' : <Tag color="green">{count}</Tag>,
-    },
-    {
-      title: t('hostDetail.resourceUsage'),
+      title: t('cluster.detail.resources'),
       key: 'resources',
-      width: 210,
-      render: (_, record) => record.onlineAgentCount == null ? '—' : (
+      width: 128,
+      responsive: ['xl'],
+      render: (_, record) => record.onlineAgentCount ? (
         <MiniBars
           compact
           items={[
             { key: 'cpu', label: 'CPU', value: record.avgCpuUsage, color: 'var(--es-color-primary)' },
-            { key: 'mem', label: t('host.memory'), value: record.avgMemUsage, color: 'var(--es-color-success)' },
-            { key: 'disk', label: t('host.disk'), value: record.avgDiskUsage, color: 'var(--es-color-warning)' },
+            { key: 'mem', label: t('host.memory'), value: record.avgMemUsage, color: 'var(--es-color-primary)' },
+            { key: 'disk', label: t('host.disk'), value: record.avgDiskUsage, color: 'var(--es-color-primary)' },
           ]}
         />
-      ),
+      ) : <span className="cluster-workspace-muted">—</span>,
     },
     {
-      title: t('cluster.col.createdAt'),
-      dataIndex: 'createdAt',
-      key: 'createdAt',
-      width: 170,
-      render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
+      title: t('clusterCustomRule.nextRefresh'),
+      key: 'nextRefresh',
+      width: 144,
+      responsive: ['lg'],
+      sorter: (a, b) => compareInventoryDates(a.ruleSummary?.nextRefreshAt, b.ruleSummary?.nextRefreshAt),
+      render: (_, record) => {
+        const rule = record.ruleSummary?.type === 'RULE' ? record.ruleSummary : null;
+        if (!rule?.nextRefreshAt) return <span className="cluster-workspace-muted">—</span>;
+        return (
+          <div className="cluster-list-schedule">
+            <span className="cluster-list-schedule-time">
+              {formatRuleTime(rule.nextRefreshAt, i18n.language, rule.schedule?.zone)}
+            </span>
+            {rule.schedule?.zone && <span className="cluster-list-schedule-meta">{rule.schedule.zone}</span>}
+          </div>
+        );
+      },
     },
+    ...(['createdAt', 'updatedAt'] as const).map(key => ({
+      title: t(`inventoryTable.${key}`), dataIndex: key, key, width: 144,
+      responsive: ['lg' as const],
+      sorter: (a: ClusterVO, b: ClusterVO) => compareInventoryDates(a[key], b[key]),
+      render: (_: unknown, record: ClusterVO) => displayInventoryDate(record[key]),
+    })),
     {
-      title: t('cluster.col.actions'),
       key: 'action',
-      width: 268,
-      fixed: 'right',
+      width: 136,
       align: 'right',
       render: (_, record) => (
-        <Space size={4} wrap={false} className="es-row-actions">
-          <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => handleViewDetail(record.id)}>
+        <div className="cluster-row-actions">
+          <Button
+            type="link"
+            size="small"
+            className="cluster-row-detail-btn"
+            onClick={() => handleViewDetail(record.id)}
+          >
             {t('common.detail')}
-          </Button>
-          <Button type="link" size="small" icon={<EditOutlined />} onClick={() => handleEdit(record)}>
-            {t('common.edit')}
           </Button>
           <Dropdown
             trigger={['click']}
             menu={{
               items: [
-                { key: 'addHosts', icon: <PlusOutlined />, label: t('cluster.detail.addHosts') },
+                { key: 'open', icon: <EyeOutlined aria-hidden />, label: t('common.detail') },
+                { key: 'edit', icon: <EditOutlined aria-hidden />, label: t('common.edit') },
+                { key: 'addHosts', icon: <PlusOutlined aria-hidden />, label: t(record.ruleSummary?.type === 'RULE' ? 'ruleCluster.pin' : 'cluster.detail.addHosts') },
                 { type: 'divider' as const },
-                { key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('common.delete') },
+                { key: 'delete', danger: true, icon: <DeleteOutlined aria-hidden />, label: t('common.delete') },
               ],
               onClick: ({ key }) => {
-                if (key === 'addHosts') handleAddHosts(record.id);
+                if (key === 'open') handleViewDetail(record.id);
+                if (key === 'edit') handleEdit(record);
+                if (key === 'addHosts') handleAddHosts(record);
                 if (key === 'delete') {
                   Modal.confirm({
                     title: t('cluster.confirmDelete'),
@@ -203,18 +288,31 @@ const ClusterPage: React.FC = () => {
               },
             }}
           >
-            <Button type="text" size="small" icon={<MoreOutlined />} aria-label={t('common.actions')} />
+            <Button
+              type="text"
+              size="small"
+              icon={<MoreOutlined aria-hidden />}
+              aria-haspopup="menu"
+              aria-label={`${t('common.actions')} · ${record.name}`}
+            />
           </Dropdown>
-        </Space>
+        </div>
       ),
     },
   ];
+  const columnChoices = columns.flatMap(column => typeof column.key === 'string' && typeof column.title === 'string'
+    && column.key !== 'name' ? [{ key: column.key, label: column.title }] : []);
+  const dateFilterCount = Number(!!createdRange) + Number(!!updatedRange);
 
   return (
     <PageShell
-      title={<><ClusterOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('cluster.title')}</>}
-      extra={<Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>{t('cluster.create')}</Button>}
-      filter={<div className="cluster-filter-bar">
+      title={t('cluster.title')}
+      icon={<ClusterOutlined />}
+      extra={<Space wrap>
+        <ClassificationGuide context="list" />
+        <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>{t('cluster.create')}</Button>
+      </Space>}
+      filter={<div><div className="cluster-filter-bar">
         <Input
           className="cluster-filter-search"
           prefix={<SearchOutlined />}
@@ -224,52 +322,88 @@ const ClusterPage: React.FC = () => {
           onChange={event => setSearch(event.target.value)}
           allowClear
         />
-        <Segmented
-          value={view}
-          onChange={value => setView(value as 'table' | 'cards')}
+        <Select
+          className="cluster-filter-mode"
+          aria-label={t('ruleCluster.type.label')}
+          value={mode}
+          onChange={setMode}
           options={[
-            { value: 'table', label: t('cluster.tableView') },
-            { value: 'cards', label: t('cluster.cardView') },
+            { value: 'all' as const, label: t('clusterCustomRule.allTypes') },
+            { value: 'rule' as const, label: t('ruleCluster.type.RULE') },
+            { value: 'manual' as const, label: t('ruleCluster.type.MANUAL') },
           ]}
         />
-      </div>}
+        <Button icon={<CalendarOutlined aria-hidden />} aria-expanded={dateFiltersOpen}
+          type={dateFilterCount ? 'primary' : 'default'} ghost={!!dateFilterCount}
+          onClick={() => setDateFiltersOpen(open => !open)}>
+          {t('inventoryTable.dateFilters')}{dateFilterCount ? ` (${dateFilterCount})` : ''}
+        </Button>
+        {view === 'table' && <InventoryColumnPicker columns={columnChoices} hidden={hiddenColumns} onChange={setHiddenColumns} />}
+        <Segmented<'table' | 'cards'>
+          className="cluster-filter-view"
+          aria-label={t('clusterCustomRule.view')}
+          value={view}
+          onChange={setView}
+          options={[
+            { value: 'cards', icon: <AppstoreOutlined />, label: t('cluster.cardView') },
+            { value: 'table', icon: <UnorderedListOutlined />, label: t('cluster.tableView') },
+          ]}
+        />
+      </div>
+      {dateFiltersOpen && <div className="cluster-date-filters">
+        <InventoryDateFilter label={t('inventoryTable.createdAt')} value={createdRange} onChange={setCreatedRange} />
+        <InventoryDateFilter label={t('inventoryTable.updatedAt')} value={updatedRange} onChange={setUpdatedRange} />
+        {dateFilterCount > 0 && <Button onClick={() => { setCreatedRange(null); setUpdatedRange(null); }}>{t('common.reset')}</Button>}
+      </div>}</div>}
     >
-      <PageStats items={[
-        { key: 'clusters', label: t('cluster.stats.totalClusters'), value: summary.totalClusters, icon: <ClusterOutlined /> },
-        { key: 'hosts', label: t('cluster.stats.managedHosts'), value: summary.managedHosts, icon: <TeamOutlined /> },
-        { key: 'online', label: t('cluster.stats.onlineHosts'), value: summary.onlineHosts, tone: 'success', icon: <CheckCircleOutlined /> },
-        { key: 'empty', label: t('cluster.stats.emptyClusters'), value: summary.emptyClusters, tone: summary.emptyClusters > 0 ? 'warning' : 'default' },
-      ]} />
+      {!listError && <PageStats items={stats} columns={4} />}
 
       {listError ? (
-        <Alert type="error" showIcon message={t('cluster.listLoadFailed')} action={<Button onClick={fetchClusters}>{t('common.refresh')}</Button>} />
+        <Alert
+          type="error"
+          showIcon
+          message={t('cluster.listLoadFailed')}
+          action={<Button onClick={() => fetchClusters()}>{t('common.refresh')}</Button>}
+        />
       ) : view === 'cards' && loading ? (
-        <Typography.Paragraph>{t('common.loading')}</Typography.Paragraph>
+        <div className="inventory-card-grid">
+          {[1, 2, 3].map(item => (
+            <Card key={item} style={{ borderRadius: 12 }}><Skeleton active paragraph={{ rows: 3 }} /></Card>
+          ))}
+        </div>
       ) : view === 'cards' ? (
-        <Row gutter={[16, 16]}>
-          {!loading && !filteredClusters.length && <Col span={24}><Empty /></Col>}
+        <div className="inventory-card-grid">
+          {!loading && !filteredClusters.length && (
+            <Card className="inventory-card-empty" style={{ borderRadius: 12 }}>
+              <Empty description={t('cluster.emptyHint')} />
+            </Card>
+          )}
           {filteredClusters.map(cluster => (
-            <Col xs={24} md={12} xl={8} key={cluster.id}>
-              <ClusterCard
+              <ClusterCard key={cluster.id}
                 cluster={cluster}
                 onOpen={() => handleViewDetail(cluster.id)}
-                onAddHosts={() => handleAddHosts(cluster.id)}
+                onAddHosts={() => handleAddHosts(cluster)}
                 onEdit={() => handleEdit(cluster)}
                 onDelete={() => handleDelete(cluster.id)}
               />
-            </Col>
           ))}
-        </Row>
+        </div>
       ) : (
         <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
           <Table<ClusterVO>
-            className="ops-table"
-            columns={columns}
+            className="ops-table cluster-list-table"
+            tableLayout="fixed"
+            columns={columns.filter(column => !hiddenColumns.includes(String(column.key)))}
             dataSource={filteredClusters}
             rowKey="id"
             loading={loading}
-            scroll={{ x: 1180 }}
-            pagination={{ pageSize: 20 }}
+            scroll={screens.lg ? { x: 1160 } : undefined}
+            onChange={(_pagination, filters, _sorter, extra) => {
+              if (extra.action !== 'filter' || !('mode' in filters)) return;
+              const value = filters.mode?.[0];
+              setMode(value === 'rule' || value === 'manual' ? value : 'all');
+            }}
+            pagination={{ current: tablePage, onChange: setTablePage, pageSize: 20, hideOnSinglePage: true }}
           />
         </Card>
       )}
@@ -279,6 +413,7 @@ const ClusterPage: React.FC = () => {
         cluster={editingCluster}
         onClose={() => setModalOpen(false)}
         onSaved={fetchClusters}
+        onCreateRule={() => { setModalOpen(false); navigate('/cluster/rules/new'); }}
       />
     </PageShell>
   );

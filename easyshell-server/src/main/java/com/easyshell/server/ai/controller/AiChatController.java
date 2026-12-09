@@ -100,6 +100,7 @@ public class AiChatController {
                     .body(R.of(409,"USE_RUN_SUBMISSION",null));
         }
         Long userId = (Long) auth.getPrincipal();
+        request.setInteractiveChat(true);
         Flux<ServerSentEvent<AgentEvent>> flux = withHeartbeats(
                 aiChatService.chatStream(request, userId, httpRequest.getRemoteAddr()), HEARTBEAT_INTERVAL);
         return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM)
@@ -123,6 +124,7 @@ public class AiChatController {
             @RequestBody AiChatRequest request,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication auth, HttpServletRequest httpRequest) {
+        request.setInteractiveChat(true);
         return R.ok(aiChatSubmissionService.submit(request, (Long) auth.getPrincipal(), idempotencyKey,
                 httpRequest.getRemoteAddr()));
     }
@@ -383,7 +385,7 @@ public class AiChatController {
         Long actor = (Long) auth.getPrincipal();
         aiChatService.requireSessionRunnable(sessionId, actor);
         if (!platformOperationConfirmationManager.decide(operationId, sessionId, actor, true, request.getRemoteAddr()))
-            throw new BusinessException(409, "Platform operation is no longer awaiting confirmation");
+            throw new BusinessException(409, "PLATFORM_OPERATION_NOT_PENDING", "Platform operation is no longer awaiting confirmation");
         return R.ok();
     }
 
@@ -392,7 +394,7 @@ public class AiChatController {
         Long actor = (Long) auth.getPrincipal();
         aiChatService.requireSessionRunnable(sessionId, actor);
         if (!platformOperationConfirmationManager.decide(operationId, sessionId, actor, false, request.getRemoteAddr()))
-            throw new BusinessException(409, "Platform operation is no longer awaiting confirmation");
+            throw new BusinessException(409, "PLATFORM_OPERATION_NOT_PENDING", "Platform operation is no longer awaiting confirmation");
         return R.ok();
     }
 

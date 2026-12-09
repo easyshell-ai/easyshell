@@ -69,10 +69,11 @@ public class TagController {
 
     @PostMapping("/{tagId}/agent/{agentId}")
     public R<Void> addTagToAgent(@PathVariable Long tagId, @PathVariable String agentId,
+                                 @RequestParam(name = "expectedName", required = false) String expectedName,
                                  @CurrentUser ActiveUser actor, HttpServletRequest httpRequest) {
         Long userId = actor.id();
         requireView(userId, agentId);
-        tagService.addTagToAgent(tagId, agentId);
+        tagService.addTagToAgent(tagId, agentId, expectedName);
         auditLogService.log(userId, actor.username(), "ADD_AGENT_TAG", "tag",
                 String.valueOf(tagId), agentId, httpRequest.getRemoteAddr(), "success");
         return R.ok();

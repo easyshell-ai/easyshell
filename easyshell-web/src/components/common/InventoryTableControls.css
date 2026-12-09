@@ -1,0 +1,21 @@
+.inventory-card-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 28px 16px;
+}
+
+.inventory-card-grid > * { min-width: 0; }
+.inventory-card-grid > .inventory-card-empty { grid-column: 1 / -1; }
+
+@media (min-width: 768px) {
+  .inventory-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (min-width: 1200px) {
+  .inventory-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+.inventory-date-field { display: grid; gap: 4px; min-width: 0; }
+.inventory-date-field .ant-picker { width: 100%; min-width: 0; }
+.inventory-column-picker { display: grid; gap: 8px; }
+.inventory-column-picker .ant-btn { justify-self: start; padding-inline: 0; }

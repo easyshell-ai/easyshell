@@ -6,8 +6,10 @@ import com.easyshell.server.model.dto.ClusterRequest;
 import com.easyshell.server.model.vo.ClusterDetailVO;
 import com.easyshell.server.model.vo.ClusterVO;
 import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.AgentConnectionProbe;
 import com.easyshell.server.service.ClusterService;
 import com.easyshell.server.service.HostAclService;
+import com.easyshell.server.service.classification.RuleRepository;
 import com.easyshell.server.repository.ClusterAgentRepository;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.Agent;
@@ -32,6 +34,8 @@ public class ClusterController {
     private final AuditLogService auditLogService;
     private final HostAclService hostAclService;
     private final ClusterAgentRepository clusterAgentRepository;
+    private final RuleRepository rules;
+    private final AgentConnectionProbe connections;
 
     @PostMapping
     public R<ClusterVO> create(@Valid @RequestBody ClusterRequest request, @CurrentUser ActiveUser actor,
@@ -50,6 +54,7 @@ public class ClusterController {
         List<Agent> visible = visibleAgents(id, userId);
         ClusterVO cluster = clusterService.update(id, request);
         applyResourceSummary(cluster, visible);
+        cluster.setRuleSummary(rules.summaries(List.of(id)).get(id));
         auditLogService.log(userId, actor.username(), "UPDATE_CLUSTER", "cluster",
                 String.valueOf(id), request.getName(), httpRequest.getRemoteAddr(), "success");
         return R.ok(cluster);
@@ -72,6 +77,7 @@ public class ClusterController {
         for (ClusterVO cluster : clusters) {
             applyResourceSummary(cluster, visibleAgents(cluster.getId(), userId));
         }
+        applyRuleSummaries(clusters);
         return R.ok(clusters);
     }
 
@@ -88,7 +94,14 @@ public class ClusterController {
         List<ClusterVO> clusters = clusterService.findAll().stream()
                 .filter(cluster -> clusterIds.contains(cluster.getId()))
                 .toList();
+        applyRuleSummaries(clusters);
         return R.ok(clusters);
+    }
+
+    private void applyRuleSummaries(List<ClusterVO> clusters) {
+        if (clusters.isEmpty()) return;
+        var summaries = rules.summaries(clusters.stream().map(ClusterVO::getId).toList());
+        clusters.forEach(cluster -> cluster.setRuleSummary(summaries.get(cluster.getId())));
     }
 
     /** Derive list-card metrics from the same ACL-filtered member set as the count. */
@@ -102,7 +115,7 @@ public class ClusterController {
         double mem = 0;
         double disk = 0;
         for (Agent agent : agents) {
-            if (agent.getStatus() == null || agent.getStatus() != 1) continue;
+            if (!connections.isConnected(agent.getId())) continue;
             online++;
             if (agent.getCpuUsage() != null) { cpu += agent.getCpuUsage(); cpuCount++; }
             if (agent.getMemUsage() != null) { mem += agent.getMemUsage(); memCount++; }
@@ -124,6 +137,7 @@ public class ClusterController {
         Long userId = actor.id();
         ClusterDetailVO detail = clusterService.getDetail(id);
         List<Agent> visible = visibleAgents(id, userId, detail);
+        visible.forEach(agent -> agent.setConnected(connections.isConnected(agent.getId())));
         detail.setAgents(visible);
         if (detail.getMemberFieldValues() != null) {
             Set<String> visibleIds = visible.stream().map(Agent::getId).collect(Collectors.toSet());
@@ -132,6 +146,7 @@ public class ClusterController {
                     .collect(Collectors.toMap(java.util.Map.Entry::getKey, java.util.Map.Entry::getValue,
                             (left, right) -> left, java.util.LinkedHashMap::new)));
         }
+        detail.setRuleSummary(rules.summaries(List.of(id)).get(id));
         return R.ok(detail);
     }
 
@@ -145,7 +160,9 @@ public class ClusterController {
         for (String agentId : request.getAgentIds()) {
             requireView(userId, agentId);
         }
-        if (request.getFieldValues() == null || request.getFieldValues().isEmpty()) {
+        if (request.getExpectedGenerations() != null) {
+            clusterService.addAgents(id, request.getAgentIds(), request.getFieldValues(), request.getExpectedGenerations());
+        } else if (request.getFieldValues() == null || request.getFieldValues().isEmpty()) {
             clusterService.addAgents(id, request.getAgentIds());
         } else {
             clusterService.addAgents(id, request.getAgentIds(), request.getFieldValues());

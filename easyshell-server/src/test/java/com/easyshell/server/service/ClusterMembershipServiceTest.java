@@ -1,6 +1,7 @@
 package com.easyshell.server.service;
 
 import com.easyshell.server.model.entity.ClusterAgent;
+import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.aop.framework.ProxyFactory;
@@ -12,7 +13,6 @@ import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.*;
 
 import static org.assertj.core.api.Assertions.*;
@@ -24,17 +24,13 @@ class ClusterMembershipServiceTest {
     private TransactionTemplate tx;
 
     @BeforeEach void setup() {
-        var source = new DriverManagerDataSource("jdbc:h2:mem:membership_" + UUID.randomUUID()
-                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=5000", "sa", "");
+        var source = new DriverManagerDataSource(TemplateH2Database.newUrl(
+                ";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
         jdbc = new JdbcTemplate(source);
-        jdbc.execute("CREATE TABLE cluster(id bigint PRIMARY KEY, membership_revision bigint NOT NULL DEFAULT 1)");
-        jdbc.execute("CREATE TABLE cluster_agent(cluster_id bigint, agent_id varchar(64), created_at timestamp, PRIMARY KEY(cluster_id,agent_id))");
-        jdbc.execute("CREATE TABLE host_identity(agent_id varchar(64) PRIMARY KEY,generation bigint,active boolean)");
-        jdbc.execute("CREATE TABLE agent(id varchar(64) PRIMARY KEY)");
-        jdbc.update("INSERT INTO cluster(id) VALUES(7)");
+        jdbc.update("INSERT INTO cluster(id,name) VALUES(7,'membership')");
         for (String host : List.of("a", "z")) {
-            jdbc.update("INSERT INTO agent VALUES(?)", host);
-            jdbc.update("INSERT INTO host_identity VALUES(?,1,true)", host);
+            jdbc.update("INSERT INTO agent(id,hostname,ip,status) VALUES(?,?,?,1)", host, host, "192.0.2.10");
+            jdbc.update("INSERT INTO host_identity(agent_id,generation,active) VALUES(?,1,true)", host);
         }
         var manager = new DataSourceTransactionManager(source);
         tx = new TransactionTemplate(manager);

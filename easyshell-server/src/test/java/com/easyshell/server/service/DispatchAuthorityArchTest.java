@@ -29,6 +29,7 @@ class DispatchAuthorityArchTest {
             "TaskService.java",                     // 门禁重载签名
             "TaskServiceImpl.java",                 // 门禁实现（BANNED 硬规则 + HUMAN_APPROVED 证据）
             "HostIntelligenceService.java",         // BUILTIN_READONLY_SCRIPT（内置探测脚本）
+            "HostFactsService.java",                // BUILTIN_READONLY_SCRIPT（主机分类事实探测）
             "BuiltinDetectionScriptVerifier.java",  // BUILTIN_READONLY_SCRIPT 证据
             "ScheduledTaskEvidenceVerifier.java",   // USER_SCHEDULED_TASK：未完成意图绑定，恒拒绝
             // 1.2.0 工作流：approval 祖先授权 script-exec 派发（设计 §6.3.2 初始白名单即含工作流执行器）

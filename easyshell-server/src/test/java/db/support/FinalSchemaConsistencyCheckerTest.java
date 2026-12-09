@@ -30,13 +30,13 @@ class FinalSchemaConsistencyCheckerTest {
                 s.execute("ALTER TABLE agent_definitions ADD max_iterations INTEGER DEFAULT 15");
                 s.execute("CREATE TABLE ai_team_work_item(id varchar PRIMARY KEY)");
             }
-            var failures=FinalSchemaContract.verify(c);
+            var failures=FinalSchemaContract.verifyCurrent(c);
             assertTrue(failures.contains("LEGACY_COLUMN:agent_definitions.max_iterations"));
             assertTrue(failures.contains("UNEXPECTED_TABLE:ai_team_work_item"));
             try(var s=c.createStatement()){s.execute("ALTER TABLE ai_chat_message DROP COLUMN process_data");}
-            assertTrue(FinalSchemaContract.verify(c).contains("MISSING_COLUMN:ai_chat_message.process_data"));
+            assertTrue(FinalSchemaContract.verifyCurrent(c).contains("MISSING_COLUMN:ai_chat_message.process_data"));
             try(var s=c.createStatement()){s.execute("DROP TABLE host_security_state_event");}
-            assertTrue(FinalSchemaContract.verify(c).contains("MISSING_TABLE:host_security_state_event"));
+            assertTrue(FinalSchemaContract.verifyCurrent(c).contains("MISSING_TABLE:host_security_state_event"));
         }
         try(var context=context(ds,true,Map.of())) {
             var failure=assertThrows(IllegalStateException.class,()->context.getBean(FinalSchemaConsistencyChecker.class).run(null));

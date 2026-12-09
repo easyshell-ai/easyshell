@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Card, Descriptions, Tag, Progress, Row, Col, Table, Button, Space, Spin, Typography, theme, Segmented, Empty, message, Tabs, Input, Alert, Dropdown,
@@ -21,9 +21,13 @@ import { jobStatusMap } from '../../utils/status';
 import { getAgentClusters } from '../../api/cluster';
 import PageShell from '../../layouts/PageShell';
 import ClusterFormModal from '../cluster/ClusterFormModal';
+import { HostFactsCard } from './HostFactsPanel';
+import ManualHostTag from './ManualHostTag';
+import { hasHostRegistrationEvidence } from './hostInventory';
 import HostLifecycleMenu from './lifecycle/HostLifecycleMenu';
 import HostRecentActions from './lifecycle/HostRecentActions';
 import { lifecycleHostFromAgent } from './lifecycle/actionAvailability';
+import './host.css';
 
 const statusMap: Record<number, { color: string; text: string }> = {
   0: { color: 'red', text: 'offline' },
@@ -71,6 +75,7 @@ const HostDetail: React.FC = () => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const { agentId } = useParams<{ agentId: string }>();
+  const { hash } = useLocation();
   const navigate = useNavigate();
   const [agent, setAgent] = useState<Agent | null>(null);
   const [tags, setTags] = useState<TagVO[]>([]);
@@ -336,6 +341,10 @@ const HostDetail: React.FC = () => {
   ];
 
   const openClusterEditor = (target: ClusterVO) => {
+    if (target.ruleSummary?.type === 'RULE') {
+      navigate(`/cluster/${target.id}/rule/edit`);
+      return;
+    }
     setEditingCluster(target);
     setClusterModalOpen(true);
   };
@@ -489,9 +498,14 @@ const HostDetail: React.FC = () => {
             {(agent.lastHeartbeatEpochMs ?? agent.lastHeartbeat) != null ? dayjs(agent.lastHeartbeatEpochMs ?? agent.lastHeartbeat).format('YYYY-MM-DD HH:mm:ss') : '-'}
           </Descriptions.Item>
           <Descriptions.Item label={t('host.tags')}>
-            {tags.length > 0 ? tags.map((t) => (
-              <Tag key={t.id} color={t.color || 'blue'}>{t.name}</Tag>
-            )) : <span style={{ color: token.colorTextTertiary }}>{t('hostDetail.noTags')}</span>}
+            <Space wrap size={6}>
+              {tags.length > 0 ? tags.map(tag => (
+                <Tag key={tag.id} color={tag.color || 'blue'}>{tag.name}</Tag>
+              )) : <span style={{ color: token.colorTextTertiary }}>{t('hostDetail.noTags')}</span>}
+              {agent.id === agentId && agent.lifecycleState !== 'DELETING' && hasHostRegistrationEvidence(agent) && <ManualHostTag key={agentId}
+                agentId={agent.id} jumpToTags={hash === '#host-tags'} currentTags={tags}
+                onAdded={tag => setTags(previous => previous.some(item => item.id === tag.id) ? previous : [...previous, tag])} />}
+            </Space>
           </Descriptions.Item>
         </Descriptions>
       </Card>
@@ -538,6 +552,10 @@ const HostDetail: React.FC = () => {
         </Descriptions>
       </Card>
 
+      {agent.id === agentId && (
+        <HostFactsCard key={`${agentId}:${agent.generation ?? ''}`} agentId={agentId} generation={agent.generation} canDetect={terminalEnabled} />
+      )}
+
       {/* Software Inventory */}
       <Card
         size="small"
@@ -559,6 +577,7 @@ const HostDetail: React.FC = () => {
         }
         style={{ marginBottom: 16 }}
       >
+        <Typography.Paragraph type="secondary">{t('hostFacts.legacyHint')}</Typography.Paragraph>
         <Spin spinning={softwareLoading}>
           <Input.Search allowClear value={softwareSearch} onChange={event => setSoftwareSearch(event.target.value)} placeholder={t('hostDetail.searchSoftware')} style={{ maxWidth: 360, marginBottom: 16 }} />
           <Tabs

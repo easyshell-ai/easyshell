@@ -227,7 +227,60 @@ public class KnowledgeBaseSeeder implements ApplicationRunner {
                     User: "Split this Markdown into knowledge entries by ##."
                     Assistant: open the shared base import, keep the default level-two heading
                     split, preview the blocks, import, then verify titles and contents.
-                    """, List.of("knowledge", "project note", "library", "markdown", "知识库", "项目笔记"))
+                    """, List.of("knowledge", "project note", "library", "markdown", "知识库", "项目笔记")),
+            new GuideEntry("kbe_system_rule_clusters", "Rule clusters and smart classification",
+                    "Use when a user wants to classify hosts, create an automatic rule cluster, change its rules, or understand a refresh result.",
+                    """
+                    ## Choose a workflow
+
+                    - **Manual cluster:** Open Smart Classification, choose a saved template or fact
+                      check, and review the evidence. Select the matching hosts you want to add and
+                      confirm the selection. A preview never changes membership.
+                    - **Rule cluster:** Choose Rule-based when creating a cluster. Define the
+                      conditions, the refresh schedule and its time zone. Preview the impact,
+                      then publish. The first refresh is queued immediately; scheduled refreshes
+                      use the published rule and the assigned executor.
+                    - **Create with AI:** In a new, unrestricted Chat session in Build mode with tools enabled,
+                      describe the desired host facts or existing tag, cluster name, schedule and
+                      time zone. Review the proposed operation card before confirming.
+
+                    ## Official templates
+
+                    - **Shell:** Enter a read-only classifier or select one from the script
+                      library. Choose an output comparison and an expected value. A normal preview
+                      does not run the script. Use the explicit one-host test to inspect its output
+                      and decision. Configure and publish Shell conditions in the manual editor.
+                    - **Software Tag Detection:** Choose an existing software tag. This matches
+                      the tag already assigned to the host; it does not probe for untagged software.
+                    - **Operating System:** Start with the Ubuntu fact check. It matches host
+                      facts observed by the Agent, not words in the hostname.
+
+                    ## Read the result
+
+                    - **Match** is eligible for membership. **Does not match** can remove an
+                      automatically managed member. **Unknown** retains existing members and does
+                      not add newcomers. Pinned members remain pinned independently of the rule.
+                    - A preview is a snapshot. Open Refresh History to see the committed result.
+                      Pausing stops automatic evaluation and preserves the current roster.
+                    - Edits apply to future evaluations. Previously submitted task targets remain
+                      frozen. Deleting a rule cluster removes its grouping and does not remove hosts.
+
+                    ## Assistant tools
+
+                    - `listRuleClusters` and `getRuleCluster` inspect existing rules.
+                    - `requestCreateRuleCluster` and `requestUpdateRuleCluster` prepare an impact
+                      preview and request a user decision. `requestDeleteRuleCluster` requests
+                      confirmation of the exact existing cluster. Approval alone is not success:
+                      report the operation result, and distinguish a published rule and queued
+                      refresh from an applied membership change.
+                    - Do not use manual-cluster tools as a substitute when a user asks for an
+                      automatic group. Use the manual rule editor for Shell rules or a change
+                      that requires taking over a different executor.
+
+                    Example: “Create a rule cluster called Ubuntu Fleet for Ubuntu hosts, refreshed
+                    daily at 09:00 Asia/Shanghai.”
+                    """, List.of("rule cluster", "classification", "ubuntu", "software tag",
+                    "cluster rule", "规则集群", "智能分类", "自动归类"))
     );
 
     @Override

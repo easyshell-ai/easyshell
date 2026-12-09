@@ -2,8 +2,10 @@ import { Input, Select, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { ClusterCustomField, ClusterFieldValue } from '../../types';
 
+type EditableField = Pick<ClusterCustomField, 'label' | 'type' | 'options' | 'required'> & { id: number | string };
+
 interface Props {
-  fields: ClusterCustomField[];
+  fields: EditableField[];
   values: Record<string, ClusterFieldValue>;
   onChange: (values: Record<string, ClusterFieldValue>) => void;
   disabled?: boolean;
@@ -13,7 +15,7 @@ interface Props {
 export default function ClusterCustomFieldInputs({ fields, values, onChange, disabled }: Props) {
   const { t } = useTranslation();
   if (!fields.length) return null;
-  const set = (field: ClusterCustomField, value: ClusterFieldValue) => {
+  const set = (field: EditableField, value: ClusterFieldValue) => {
     onChange({ ...values, [String(field.id)]: value });
   };
   return <div className="cluster-custom-field-inputs">

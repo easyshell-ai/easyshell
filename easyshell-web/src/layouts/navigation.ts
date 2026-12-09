@@ -46,6 +46,8 @@ export const navigationDestinations = [...primaryNavigationDestinations, ...navi
 interface DetailRoute { pattern: string; destination: string; label: string }
 const detailRoutes: DetailRoute[] = [
   { pattern: '/host/:agentId', destination: '/host', label: 'nav.host_detail' },
+  { pattern: '/cluster/rules/new', destination: '/cluster', label: 'ruleCluster.newTitle' },
+  { pattern: '/cluster/:id/rule/edit', destination: '/cluster', label: 'ruleCluster.editTitle' },
   { pattern: '/cluster/:id', destination: '/cluster', label: 'cluster.detail.title' },
   { pattern: '/terminal/:agentId', destination: '/terminal', label: 'commonTools.session' },
   { pattern: '/files/:agentId', destination: '/files', label: 'terminal.files.title' },

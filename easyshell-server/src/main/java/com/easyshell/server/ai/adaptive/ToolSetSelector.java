@@ -36,6 +36,9 @@ public class ToolSetSelector {
     private static final Set<String> SESSION_TODO_TOOLS = Set.of("readSessionTodos", "writeSessionTodos");
     private static final Set<String> INVESTIGATION_TOOLS = Set.of(
             "getInvestigationSummary", "summarizeSecurityInvestigation", "reviseInvestigationFinding");
+    private static final Set<String> RULE_CLUSTER_TOOLS = Set.of(
+            "listRuleClusters", "getRuleCluster",
+            "requestCreateRuleCluster", "requestUpdateRuleCluster", "requestDeleteRuleCluster");
 
     // Universal tools available to all task types (always included)
     private static final Set<String> UNIVERSAL_TOOLS = Set.of(
@@ -109,7 +112,7 @@ public class ToolSetSelector {
                     return whitelist.contains(name) || UNIVERSAL_TOOLS.contains(name)
                             || WORKFLOW_DRAFT_TOOLS.contains(name) || COORDINATION_TOOLS.contains(name)
                             || PROJECT_KNOWLEDGE_TOOLS.contains(name) || SESSION_TODO_TOOLS.contains(name)
-                            || INVESTIGATION_TOOLS.contains(name);
+                             || INVESTIGATION_TOOLS.contains(name) || RULE_CLUSTER_TOOLS.contains(name);
                 })
                 .toArray(ToolCallback[]::new);
 

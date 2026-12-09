@@ -1,5 +1,5 @@
 import { useRef, useState, useCallback, useEffect, useMemo } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Tag, Progress, Space, Button, message, theme, Alert,
@@ -11,12 +11,13 @@ import {
   DesktopOutlined, EyeOutlined, CodeOutlined, DownloadOutlined,
   PlusOutlined, ReloadOutlined, SettingOutlined, EllipsisOutlined,
   ImportOutlined, CloudUploadOutlined, WarningOutlined, KeyOutlined,
-  SearchOutlined, FilterOutlined, LineChartOutlined,
+  SearchOutlined, FilterOutlined, LineChartOutlined, AppstoreOutlined, UnorderedListOutlined, ClearOutlined,
 } from '@ant-design/icons';
 import { ProTable } from '@ant-design/pro-components';
 import type { ProColumns } from '@ant-design/pro-components';
 import dayjs from 'dayjs';
 import { getAgentTags, getAgentMetrics, getHostList } from '../../api/host';
+import { MAX_SUGGESTION_HOSTS } from '../../api/tagSuggestions';
 import { prepareHostRecovery } from '../../api/agentLifecycle';
 import { getServerInfo } from '../../api/system';
 import {
@@ -30,8 +31,10 @@ import { useVersion } from '../../hooks/useVersion';
 import { useClusterFilter } from '../../hooks/useClusterFilter';
 import { Sparkline } from '../../components/common/MiniCharts';
 import { buildFleetTrend, currentFleetAverage } from './hostTrend';
-import { buildHostInventory, isRegisteredHost } from './hostInventory';
+import { buildHostInventory, hasHostRegistrationEvidence, isRegisteredHost } from './hostInventory';
 import ConnectionActions from './ConnectionActions';
+import TagSuggestionReview from './TagSuggestionReview';
+import BatchHostTagModal, { type BatchTagHost } from './BatchHostTagModal';
 import ProvisionHistory from './ProvisionHistory';
 import { provisionSummaryKey } from './provisionHistoryPresentation';
 import HostLifecycleMenu from './lifecycle/HostLifecycleMenu';
@@ -42,6 +45,10 @@ import { ACTIVE_PROVISION_STATES, CURRENT_PROVISION_STATES, isActiveProvision, c
 import PageShell from '../../layouts/PageShell';
 import PageStats from '../../components/common/PageStats';
 import HelpTip from '../../components/common/HelpTip';
+import {
+  compareInventoryDates, displayInventoryDate, InventoryColumnPicker, InventoryDateFilter,
+  matchesInventoryRange, useInventoryColumns, type InventoryDateRange,
+} from '../../components/common/InventoryTableControls';
 import { requestSettings } from '../../utils/settingsNavigation';
 import './host.css';
 
@@ -127,7 +134,7 @@ function isAgentOutdated(version: string | undefined, latestVersion: string | un
 
 /* ── CSV Export Utility ── */
 function exportCSV(hosts: HostCredentialVO[], agentTags: Record<string, TagVO[]>, t: (key: string) => string) {
-  const headers = [t('host.hostname'), t('host.ipAddress'), t('host.status'), t('host.tags'), t('host.os'), t('host.arch'), 'CPU(%)', t('host.memory') + '(%)', t('host.disk') + '(%)', t('host.totalMemory') + '(GB)', t('host.agentVersion'), t('host.lastHeartbeat')];
+  const headers = [t('host.hostname'), t('host.ipAddress'), t('host.status'), t('host.tags'), t('host.os'), t('host.arch'), 'CPU(%)', t('host.memory') + '(%)', t('host.disk') + '(%)', t('host.totalMemory') + '(GB)', t('host.agentVersion'), t('host.lastHeartbeat'), t('inventoryTable.createdAt'), t('inventoryTable.updatedAt')];
   const rows = hosts.map((a) => [
     a.hostname || a.hostName || '',
     a.ip,
@@ -141,6 +148,7 @@ function exportCSV(hosts: HostCredentialVO[], agentTags: Record<string, TagVO[]>
     a.memTotal ? (a.memTotal / (1024 * 1024 * 1024)).toFixed(1) : '',
     a.agentVersion || '',
     (a.lastHeartbeatEpochMs ?? a.lastHeartbeat) != null ? dayjs(a.lastHeartbeatEpochMs ?? a.lastHeartbeat).format('YYYY-MM-DD HH:mm:ss') : '',
+    displayInventoryDate(a.createdAt), displayInventoryDate(a.updatedAt),
   ]);
 
   const BOM = '\uFEFF';
@@ -165,6 +173,13 @@ function getRowKey(record: HostCredentialVO): string {
   return isRegisteredHost(record) ? `a-${record.agentId}` : `c-${record.id}`;
 }
 
+const hostName = (record: HostCredentialVO) => record.hostName || record.hostname || record.ip || '—';
+const selectableForDeploy = (record: HostCredentialVO) => !record.agentId && record.id != null && canDeployProvision(record);
+
+function canSuggestTags(record: HostCredentialVO): record is HostCredentialVO & { agentId: string } {
+  return isRegisteredHost(record) && !record.archived && record.lifecycleState !== 'DELETING' && hasHostRegistrationEvidence(record);
+}
+
 /* ── Component ── */
 const Host: React.FC = () => {
   const { t } = useTranslation();
@@ -179,6 +194,15 @@ const Host: React.FC = () => {
   const [cardView, setCardView] = useState(true);
   const [hostSearch, setHostSearch] = useState('');
   const [hostFilter, setHostFilter] = useState<'all' | 'online' | 'offline' | 'attention' | 'setup' | 'archived'>('all');
+  const [tagFilters, setTagFilters] = useState<string[]>([]);
+  const [osFilter, setOsFilter] = useState<string | undefined>();
+  const [resourceFilter, setResourceFilter] = useState<'high' | 'cpu' | 'mem' | 'disk' | undefined>();
+  const [createdRange, setCreatedRange] = useState<InventoryDateRange>(null);
+  const [updatedRange, setUpdatedRange] = useState<InventoryDateRange>(null);
+  const [versionFilter, setVersionFilter] = useState<string[]>([]);
+  const [hiddenColumns, setHiddenColumns] = useInventoryColumns('easyshell-host-visible-columns');
+  const [sortBy, setSortBy] = useState<'default' | 'name' | 'cpu' | 'mem' | 'disk' | 'heartbeat'>('default');
+  const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const credentialParam = Number(query.get('credentialId'));
@@ -214,7 +238,8 @@ const Host: React.FC = () => {
   const [inventoryRefreshing, setInventoryRefreshing] = useState(false);
   const inventoryRefresh = useRef<Promise<boolean> | null>(null);
   const [writeUncertain, setWriteUncertain] = useState(false);
-  const [selectedCredentials, setSelectedCredentials] = useState<React.Key[]>([]);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [batchTagHosts, setBatchTagHosts] = useState<BatchTagHost[] | null>(null);
   const batchPending = useRef(false);
   const [serverUrlConfigured, setServerUrlConfigured] = useState(true);
   const [recoveryTarget, setRecoveryTarget] = useState<HostCredentialVO | null>(null);
@@ -271,11 +296,22 @@ const Host: React.FC = () => {
 
   const matchesHost = useCallback((record: HostCredentialVO) => {
     const registered = isRegisteredHost(record);
+    if (!matchesInventoryRange(record.createdAt, createdRange) || !matchesInventoryRange(record.updatedAt, updatedRange)) return false;
+    if (versionFilter.length && !versionFilter.includes(record.agentVersion ?? '')) return false;
     const terms = hostSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const fields = [record.hostname, record.hostName, record.ip, record.agentId, record.id,
       record.sshUsername, record.sshPort || null, record.os, record.arch, record.agentVersion,
       record.authMode, ...(registered ? (agentTags[record.agentId!] ?? []).map(tag => tag.name) : [])];
     if (!terms.every(term => fields.some(field => field != null && String(field).toLowerCase().includes(term)))) return false;
+    if (tagFilters.length > 0) {
+      const hostTagNames = registered ? (agentTags[record.agentId!] ?? []).map(tag => tag.name) : [];
+      if (!tagFilters.every(name => hostTagNames.includes(name))) return false;
+    }
+    if (osFilter && (record.os || '') !== osFilter) return false;
+    if (resourceFilter === 'cpu' && (record.cpuUsage ?? -1) < 80) return false;
+    if (resourceFilter === 'mem' && (record.memUsage ?? -1) < 80) return false;
+    if (resourceFilter === 'disk' && (record.diskUsage ?? -1) < 85) return false;
+    if (resourceFilter === 'high' && (record.cpuUsage ?? -1) < 80 && (record.memUsage ?? -1) < 80 && (record.diskUsage ?? -1) < 85) return false;
     if (hostFilter !== 'setup' && hostFilter !== 'archived' && clusterFilter.clusterId != null
       && (!registered || clusterFilter.loading || !clusterFilter.matches(record.agentId))) return false;
     if (hostFilter === 'archived') return Boolean(record.archived);
@@ -289,12 +325,11 @@ const Host: React.FC = () => {
       || (record.latestAttemptOperation === 'UNINSTALL' && ['FAILED', 'INTERRUPTED_UNKNOWN', 'CANCELLED'].includes(record.provisionStatus))
       || (record.cpuUsage ?? 0) >= 85 || (record.memUsage ?? 0) >= 85 || (record.diskUsage ?? 0) >= 90
     ) : ['FAILED', 'INTERRUPTED_UNKNOWN', 'BLOCKED_EXISTING_INSTALLATION', 'EXISTING_INSTALLATION', 'RECONCILIATION_INCONCLUSIVE'].includes(record.provisionStatus);
-  }, [agentTags, clusterFilter.clusterId, clusterFilter.loading, clusterFilter.matches, hostFilter, hostSearch]);
+  }, [agentTags, clusterFilter.clusterId, clusterFilter.loading, clusterFilter.matches, hostFilter, hostSearch, osFilter, resourceFilter, tagFilters, createdRange, updatedRange, versionFilter]);
 
   useEffect(() => {
     setPage(1);
-    setSelectedCredentials([]);
-  }, [clusterFilter.clusterId, hostFilter, hostSearch]);
+  }, [clusterFilter.clusterId, hostFilter, hostSearch, osFilter, resourceFilter, sortBy, tagFilters, createdRange, updatedRange, versionFilter]);
 
   // Provision states
   const [addModalVisible, setAddModalVisible] = useState(false);
@@ -435,6 +470,8 @@ const Host: React.FC = () => {
         provisionStatus: '', provisionLog: '', errorMessage: null,
       }));
       setDataSource(entries);
+      const latestKeys = new Set(entries.map(getRowKey));
+      setSelectedKeys(previous => previous.filter(key => !key.startsWith('a-') || latestKeys.has(key)));
       setAgentState('ready');
       void Promise.allSettled(entries.flatMap(({ agentId }) => agentId ? [Promise.resolve().then(async () => {
         const tags = await getAgentTags(agentId);
@@ -597,22 +634,18 @@ const Host: React.FC = () => {
     }
   }, [recoveryLoading, recoveryTarget, t]);
 
-  const handleBatchDeploy = useCallback(async () => {
+  const handleBatchDeploy = useCallback(async (credentialIds: number[]) => {
     if (batchPending.current) return;
-    // Filter selected rows to get credential IDs where status is PENDING, FAILED, or UNINSTALLED
-    const credentialIds = selectedCredentials.map(Number)
-      .filter((id) => {
-        const record = provisionRecords.find((r) => r.id === id);
-        return record && !record.agentId && canDeployProvision(record);
-      });
-    if (credentialIds.length === 0) return;
+    const current = recordsRef.current.filter(record => selectableForDeploy(record) && credentialIds.includes(record.id!));
+    if (!current.length) return;
     batchPending.current = true;
     try {
-      const res = await batchDeploy(credentialIds);
+      const res = await batchDeploy(current.map(record => record.id!));
       if (res.code === 200 && res.data) {
         const accepted = res.data.filter(result => result.accepted === true);
         message.info(t('host.batchResult', { accepted: accepted.length, rejected: res.data.length - accepted.length }));
-        setSelectedCredentials([]);
+        const completed = new Set(accepted.map(result => `c-${result.credentialId}`));
+        setSelectedKeys(previous => previous.filter(key => !completed.has(key)));
         res.data.forEach(result => {
           if (result.target?.id !== result.credentialId) return;
           mergeRecord(result.target);
@@ -631,7 +664,7 @@ const Host: React.FC = () => {
     } finally {
       batchPending.current = false;
     }
-  }, [selectedCredentials, provisionRecords, pollStatus, loadProvisionHistory, mergeRecord, t, loadAgents]);
+  }, [pollStatus, loadProvisionHistory, mergeRecord, t, loadAgents]);
 
   const handleImportCsv = useCallback(async () => {
     if (importPending.current || writeUncertain || importFileList.length === 0 || !importFileList[0].originFileObj) return;
@@ -665,13 +698,66 @@ const Host: React.FC = () => {
     }
   }, [importFileList, t, mergeRecord, writeUncertain, loadProvisionHistory, loadAgents]);
 
-  const records = useMemo(() => buildHostInventory(dataSource, provisionRecords).filter(matchesHost), [dataSource, provisionRecords, matchesHost]);
+  const inventory = useMemo(() => buildHostInventory(dataSource, provisionRecords), [dataSource, provisionRecords]);
+  const availableTags = useMemo(() => {
+    const names = new Set<string>();
+    Object.values(agentTags).forEach(list => list.forEach(tag => { if (tag.name) names.add(tag.name); }));
+    return [...names].sort((a, b) => a.localeCompare(b));
+  }, [agentTags]);
+  const availableOs = useMemo(() => {
+    const values = new Set<string>();
+    inventory.forEach(item => { if (item.os) values.add(item.os); });
+    return [...values].sort((a, b) => a.localeCompare(b));
+  }, [inventory]);
+  const availableVersions = [...new Set(inventory.flatMap(record => record.agentVersion ? [record.agentVersion] : []))].sort(compareVersions);
+  const statusOptions = [
+    { value: 'online', label: t('host.filterOnline') },
+    { value: 'offline', label: t('host.filterOffline') },
+    { value: 'setup', label: t('host.filterSetup') },
+    { value: 'attention', label: t('host.filterAttention') },
+    { value: 'archived', label: t('host.archived') },
+  ] as const;
+  const activeAdvancedCount = [tagFilters.length, osFilter, resourceFilter, sortBy !== 'default',
+    createdRange, updatedRange, versionFilter.length].filter(Boolean).length;
+  const resetAdvancedFilters = () => {
+    setTagFilters([]);
+    setOsFilter(undefined);
+    setResourceFilter(undefined);
+    setSortBy('default');
+    setCreatedRange(null);
+    setUpdatedRange(null);
+    setVersionFilter([]);
+  };
+  const records = useMemo(() => {
+    const list = inventory.filter(matchesHost);
+    if (sortBy === 'default') return list;
+    return [...list].sort((a, b) => {
+      if (sortBy === 'name') return (a.hostName || a.hostname || a.ip || '').localeCompare(b.hostName || b.hostname || b.ip || '');
+      if (sortBy === 'cpu') return (b.cpuUsage ?? -1) - (a.cpuUsage ?? -1);
+      if (sortBy === 'mem') return (b.memUsage ?? -1) - (a.memUsage ?? -1);
+      if (sortBy === 'disk') return (b.diskUsage ?? -1) - (a.diskUsage ?? -1);
+      return dayjs(b.lastHeartbeatEpochMs ?? b.lastHeartbeat ?? 0).valueOf() - dayjs(a.lastHeartbeatEpochMs ?? a.lastHeartbeat ?? 0).valueOf();
+    });
+  }, [inventory, matchesHost, sortBy]);
+  const selection = new Set(selectedKeys);
+  const selected = inventory.filter(record => selection.has(getRowKey(record)));
+  const selectedHidden = selected.length - records.filter(record => selection.has(getRowKey(record))).length;
+  const tagScope = agentState === 'ready' ? selected.filter(canSuggestTags)
+    .map(record => ({ agentId: record.agentId, name: hostName(record) })) : [];
+  const onlineTargets = selected.filter(record => isRegisteredHost(record) && !record.lifecyclePending
+    && record.lifecycleState !== 'DELETING' && record.agentStatus === 1 && !isActiveProvision(record))
+    .map(record => record.agentId!);
+  const deployTargets = selected.filter(selectableForDeploy).map(record => record.id!);
+  const updateChecks = (records: HostCredentialVO[], checked: boolean) => {
+    const keys = new Set(records.map(getRowKey));
+    setSelectedKeys(previous => checked ? [...new Set([...previous, ...keys])] : previous.filter(key => !keys.has(key)));
+  };
   const currentPage = Math.min(page, Math.max(1, Math.ceil(records.length / pageSize)));
   const selectPage = (next: number, size: number) => {
     setPage(size === pageSize ? next : 1);
     setPageSize(size);
   };
-  const selectable = (record: HostCredentialVO) => !record.agentId && canDeployProvision(record);
+  const pageRows = records.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   const loadingInventory = agentState === 'loading' || (historyState === 'loading' && !provisionRecords.length);
   const emptyDescription = t(loadingInventory ? 'common.loading' : 'host.noMatchingRecords');
   const uninstallNeedsAttention = (record: HostCredentialVO) => record.latestAttemptOperation === 'UNINSTALL'
@@ -703,16 +789,16 @@ const Host: React.FC = () => {
       width: 200,
       fixed: 'left',
       ellipsis: true,
-      sorter: (a, b) => (a.hostname || a.hostName || '').localeCompare(b.hostname || b.hostName || ''),
+      sorter: (a, b) => hostName(a).localeCompare(hostName(b)),
       render: (_, record) => {
         const displayName = record.hostName || record.hostname || record.ip || '—';
         if (isRegisteredHost(record)) {
           return (
             <Tooltip title={displayName}>
-              <a className="es-table-anchor-link" onClick={() => navigate(`/host/${record.agentId}`)} style={{ fontWeight: 500 }}>
+              <Link className="es-table-anchor-link" to={`/host/${encodeURIComponent(record.agentId!)}`} style={{ fontWeight: 500 }}>
                 <DesktopOutlined style={{ flexShrink: 0 }} />
                 <span>{displayName}</span>
-              </a>
+              </Link>
             </Tooltip>
           );
         }
@@ -737,7 +823,11 @@ const Host: React.FC = () => {
     {
       title: t('host.status'),
       key: 'status',
-      width: 170,
+      width: 116,
+      filters: statusOptions.map(option => ({ text: option.label, value: option.value })),
+      filterMultiple: false,
+      filteredValue: hostFilter === 'all' ? null : [hostFilter],
+      sorter: (a, b) => (a.agentStatus ?? -1) - (b.agentStatus ?? -1),
       render: (_, record) => {
         if (record.archived) return <Tag>{t('host.archived')}</Tag>;
         const operation = record.lifecycleState === 'DELETING'
@@ -747,8 +837,7 @@ const Host: React.FC = () => {
             : record.lifecyclePending && <Tag color="processing">{t('host.lifecycleInProgress')}</Tag>;
         if (record.agentStatus != null) {
           const s = hostStatusMap[record.agentStatus] || hostStatusMap[0];
-          const mode = <Tag color={record.authMode === 'bound' ? 'green' : 'default'}>{record.authMode === 'bound' ? 'bound' : 'legacy'}</Tag>;
-          return <Space size={4} wrap><Tag color={s.color}>{t(s.text)}</Tag>{mode}{operation}</Space>;
+          return <Space size={4} wrap><Tag color={s.color} style={{ marginInlineEnd: 0 }}>{t(s.text)}</Tag>{operation}</Space>;
         }
         if (operation) return operation;
         const ps = CURRENT_PROVISION_STATES.has(record.provisionStatus) ? provisionStatusMap[record.provisionStatus] : undefined;
@@ -761,60 +850,14 @@ const Host: React.FC = () => {
       },
     },
     {
-      title: t('host.provisionStatus'),
-      dataIndex: 'provisionStatus',
-      key: 'provisionStatus',
-      width: 110,
-      render: (_, record) => {
-        if (!record.provisionStatus) return '-';
-        const ps = CURRENT_PROVISION_STATES.has(record.provisionStatus) ? provisionStatusMap[record.provisionStatus] : undefined;
-        if (!ps) return <Tag>{t('host.legacyUnverified')}</Tag>;
-        return (
-          <Tag color={ps.color} icon={ps.icon}>
-            {t(ps.text)}
-          </Tag>
-        );
-      },
-    },
-    {
-      title: t('host.tags'),
-      key: 'tags',
-      width: 200,
-      search: false,
-      render: (_, record) => {
-        if (!record.agentId) return '-';
-        const tags = agentTags[record.agentId];
-        if (!tags || tags.length === 0) return '-';
-        return (
-          <Space size={[0, 4]} wrap>
-            {tags.map((tag) => <Tag key={tag.id} color={tag.color || 'blue'}>{tag.name}</Tag>)}
-          </Space>
-        );
-      },
-    },
-    {
-      title: t('host.os'),
-      dataIndex: 'os',
-      key: 'os',
-      width: 100,
-      render: (_, record) => record.os || '-',
-    },
-    {
-      title: t('host.arch'),
-      dataIndex: 'arch',
-      key: 'arch',
-      width: 90,
-      render: (_, record) => record.arch || '-',
-    },
-    {
       title: 'CPU',
       dataIndex: 'cpuUsage',
       key: 'cpuUsage',
-      width: 120,
+      width: 116,
       search: false,
       sorter: (a, b) => (a.cpuUsage ?? 0) - (b.cpuUsage ?? 0),
       render: (_, record) => {
-        if (record.cpuUsage == null) return '-';
+        if (record.agentStatus !== 1 || record.cpuUsage == null) return '—';
         const val = record.cpuUsage;
         return <Progress percent={Number(val.toFixed(1))} size="small"
           strokeColor={getResourceColor(val)} />;
@@ -824,11 +867,11 @@ const Host: React.FC = () => {
       title: t('host.memory'),
       dataIndex: 'memUsage',
       key: 'memUsage',
-      width: 120,
+      width: 116,
       search: false,
       sorter: (a, b) => (a.memUsage ?? 0) - (b.memUsage ?? 0),
       render: (_, record) => {
-        if (record.memUsage == null) return '-';
+        if (record.agentStatus !== 1 || record.memUsage == null) return '—';
         const val = record.memUsage;
         return <Progress percent={Number(val.toFixed(1))} size="small"
           strokeColor={getResourceColor(val)} />;
@@ -838,30 +881,55 @@ const Host: React.FC = () => {
       title: t('host.disk'),
       dataIndex: 'diskUsage',
       key: 'diskUsage',
-      width: 120,
+      width: 116,
       search: false,
       sorter: (a, b) => (a.diskUsage ?? 0) - (b.diskUsage ?? 0),
       render: (_, record) => {
-        if (record.diskUsage == null) return '-';
+        if (record.agentStatus !== 1 || record.diskUsage == null) return '—';
         const val = record.diskUsage;
         return <Progress percent={Number(val.toFixed(1))} size="small"
           strokeColor={getResourceColor(val)} />;
       },
     },
     {
-      title: t('host.totalMemory'),
-      dataIndex: 'memTotal',
-      key: 'memTotal',
-      width: 100,
+      title: t('host.tags'),
+      key: 'tags',
+      width: 168,
       search: false,
-      sorter: (a, b) => (a.memTotal ?? 0) - (b.memTotal ?? 0),
-      render: (_, record) => record.memTotal ? formatBytes(record.memTotal) : '-',
+      filters: availableTags.map(name => ({ text: name, value: name })),
+      filterSearch: true,
+      filteredValue: tagFilters,
+      render: (_, record) => {
+        if (!record.agentId) return '—';
+        const tags = agentTags[record.agentId];
+        if (!tags || tags.length === 0) return '—';
+        return (
+          <Space size={[4, 4]} wrap>
+            {tags.map((tag) => <Tag key={tag.id} color={tag.color || 'blue'} style={{ marginInlineEnd: 0 }}>{tag.name}</Tag>)}
+          </Space>
+        );
+      },
+    },
+    {
+      title: t('host.os'),
+      dataIndex: 'os',
+      key: 'os',
+      width: 148,
+      filters: availableOs.map(name => ({ text: name, value: name })),
+      filterSearch: true,
+      filterMultiple: false,
+      filteredValue: osFilter ? [osFilter] : null,
+      sorter: (a, b) => (a.os || '').localeCompare(b.os || ''),
+      render: (_, record) => [record.os, record.arch, record.memTotal ? formatBytes(record.memTotal) : null].filter(Boolean).join(' · ') || '—',
     },
     {
       title: t('host.agentVersion'),
       dataIndex: 'agentVersion',
       key: 'agentVersion',
       width: 130,
+      filters: availableVersions.map(version => ({ text: version, value: version })),
+      filteredValue: versionFilter,
+      sorter: (a, b) => compareVersions(a.agentVersion || '', b.agentVersion || ''),
       render: (_, record) => {
         if (!record.agentVersion) return '-';
         const outdated = isAgentOutdated(record.agentVersion, latestAgentVersion);
@@ -887,6 +955,14 @@ const Host: React.FC = () => {
       sorter: (a, b) => dayjs(a.lastHeartbeatEpochMs ?? a.lastHeartbeat ?? 0).valueOf() - dayjs(b.lastHeartbeatEpochMs ?? b.lastHeartbeat ?? 0).valueOf(),
       render: (_, record) => (record.lastHeartbeatEpochMs ?? record.lastHeartbeat) != null ? dayjs(record.lastHeartbeatEpochMs ?? record.lastHeartbeat).format('YYYY-MM-DD HH:mm:ss') : '-',
     },
+    ...(['createdAt', 'updatedAt'] as const).map(key => ({
+      title: t(`inventoryTable.${key}`),
+      dataIndex: key,
+      key,
+      width: 156,
+      sorter: (a: HostCredentialVO, b: HostCredentialVO) => compareInventoryDates(a[key], b[key]),
+      render: (_: unknown, record: HostCredentialVO) => displayInventoryDate(record[key]),
+    })),
     {
       title: t('common.actions'),
       key: 'action',
@@ -896,6 +972,8 @@ const Host: React.FC = () => {
       render: (_, record) => renderActions(record, true),
     },
   ];
+  const columnChoices = columns.flatMap(column => typeof column.key === 'string' && typeof column.title === 'string'
+    && !['hostname', 'action'].includes(column.key) ? [{ key: column.key, label: column.title }] : []);
 
   return (
     <PageShell
@@ -961,32 +1039,137 @@ const Host: React.FC = () => {
         </Row>
         )}
       </Card>
-      <div className="host-page-toolbar host-filter-card">
-        <div className="host-page-toolbar-main">
-          <Input allowClear prefix={<SearchOutlined />} value={hostSearch}
-            onChange={event => setHostSearch(event.target.value)} aria-label={t('host.searchRecords')}
-            placeholder={t('host.searchRecords')} style={{ width: 330 }} />
-          <Select value={hostFilter} onChange={setHostFilter} aria-label={t('host.status')}
-            style={{ minWidth: 130 }} popupMatchSelectWidth={false} prefix={<FilterOutlined />}
-            options={[
-              { value: 'all', label: t('host.filterAll') },
-              { value: 'online', label: t('host.filterOnline') },
-              { value: 'offline', label: t('host.filterOffline') },
-              { value: 'setup', label: t('host.filterSetup') },
-              { value: 'attention', label: t('host.filterAttention') },
-              { value: 'archived', label: t('host.archived') },
-            ]} />
-          <Select<number> allowClear value={clusterFilter.clusterId} onChange={clusterFilter.setClusterId}
-            disabled={hostFilter === 'archived' || hostFilter === 'setup'} loading={clusterFilter.loading}
-            style={{ width: 150 }} placeholder={t('host.filterCluster')} aria-label={t('host.filterCluster')}
-            options={clusterFilter.clusters.map(cluster => ({ value: cluster.id, label: cluster.name }))} />
-          <Segmented value={cardView ? 'cards' : 'table'} onChange={value => setCardView(value === 'cards')}
-            options={[{ value: 'table', label: t('cluster.tableView') }, { value: 'cards', label: t('cluster.cardView') }]} />
+      <div className="host-filter-panel">
+        <div className="host-page-toolbar">
+          <div className="host-page-toolbar-main">
+            <Input allowClear prefix={<SearchOutlined />} value={hostSearch}
+              onChange={event => setHostSearch(event.target.value)} aria-label={t('host.searchRecords')}
+              placeholder={t('host.searchRecords')} style={{ width: 280 }} />
+            <Select value={hostFilter} onChange={setHostFilter} aria-label={t('host.status')}
+              style={{ minWidth: 124 }} popupMatchSelectWidth={false} prefix={<FilterOutlined />}
+              options={[
+                { value: 'all', label: t('host.filterAll') },
+                ...statusOptions,
+              ]} />
+            <Select<number> allowClear value={clusterFilter.clusterId} onChange={clusterFilter.setClusterId}
+              disabled={hostFilter === 'archived' || hostFilter === 'setup'} loading={clusterFilter.loading}
+              style={{ width: 156 }} placeholder={t('host.filterCluster')} aria-label={t('host.filterCluster')}
+              options={clusterFilter.clusters.map(cluster => ({ value: cluster.id, label: cluster.name }))} />
+            <Button
+              icon={<FilterOutlined />}
+              type={advancedFiltersOpen || activeAdvancedCount > 0 ? 'primary' : 'default'}
+              ghost={advancedFiltersOpen || activeAdvancedCount > 0}
+              aria-expanded={advancedFiltersOpen}
+              onClick={() => setAdvancedFiltersOpen(open => !open)}
+            >
+              {t('security.console.filters')}{activeAdvancedCount > 0 ? ` (${activeAdvancedCount})` : ''}
+            </Button>
+          </div>
+          <div className="host-page-toolbar-side">
+            {!cardView && <InventoryColumnPicker columns={columnChoices} hidden={hiddenColumns} onChange={setHiddenColumns} />}
+            <Segmented value={cardView ? 'cards' : 'table'} onChange={value => setCardView(value === 'cards')}
+              options={[
+                { value: 'cards', icon: <AppstoreOutlined />, label: t('cluster.cardView') },
+                { value: 'table', icon: <UnorderedListOutlined />, label: t('cluster.tableView') },
+              ]} />
+            <Button icon={<ReloadOutlined />} loading={inventoryRefreshing} disabled={inventoryRefreshing}
+              aria-label={t('host.refreshHosts')} onClick={() => void refreshFromButton()} />
+          </div>
         </div>
-        <div className="host-page-toolbar-side">
-          {selectedCredentials.length > 0 && <Button onClick={() => void handleBatchDeploy()}>{t('host.batchDeploy')} ({selectedCredentials.length})</Button>}
-          <Button icon={<ReloadOutlined />} loading={inventoryRefreshing} disabled={inventoryRefreshing} onClick={() => void refreshFromButton()}>{t('host.refreshHosts')}</Button>
-        </div>
+        {advancedFiltersOpen && (
+          <div className="host-advanced-filters">
+            <label className="host-advanced-filter-field">
+              <span>{t('host.tags')}</span>
+              <Select<string[]>
+                mode="multiple"
+                allowClear
+                maxTagCount="responsive"
+                aria-label={t('host.tags')}
+                placeholder={t('host.tags')}
+                value={tagFilters}
+                onChange={setTagFilters}
+                options={availableTags.map(name => ({ value: name, label: name }))}
+              />
+            </label>
+            <InventoryDateFilter label={t('inventoryTable.createdAt')} value={createdRange} onChange={setCreatedRange} />
+            <InventoryDateFilter label={t('inventoryTable.updatedAt')} value={updatedRange} onChange={setUpdatedRange} />
+            <label className="host-advanced-filter-field">
+              <span>{t('host.os')}</span>
+              <Select<string>
+                allowClear
+                showSearch
+                aria-label={t('host.os')}
+                placeholder={t('host.os')}
+                value={osFilter}
+                onChange={setOsFilter}
+                options={availableOs.map(value => ({ value, label: value }))}
+              />
+            </label>
+            <label className="host-advanced-filter-field">
+              <span>{t('cluster.detail.resources')}</span>
+              <Select<'high' | 'cpu' | 'mem' | 'disk'>
+                allowClear
+                aria-label={t('cluster.detail.resources')}
+                placeholder={t('host.filterAll')}
+                value={resourceFilter}
+                onChange={setResourceFilter}
+                options={[
+                  { value: 'high', label: `${t('host.filterAttention')} (≥80%)` },
+                  { value: 'cpu', label: 'CPU ≥ 80%' },
+                  { value: 'mem', label: `${t('host.memory')} ≥ 80%` },
+                  { value: 'disk', label: `${t('host.disk')} ≥ 85%` },
+                ]}
+              />
+            </label>
+            <label className="host-advanced-filter-field">
+              <span>{t('security.findingUx.filters.sort')}</span>
+              <Select<'default' | 'name' | 'cpu' | 'mem' | 'disk' | 'heartbeat'>
+                value={sortBy}
+                onChange={setSortBy}
+                options={[
+                  { value: 'default', label: t('host.filterAll') },
+                  { value: 'name', label: `${t('host.hostname')} A→Z` },
+                  { value: 'cpu', label: 'CPU ↓' },
+                  { value: 'mem', label: `${t('host.memory')} ↓` },
+                  { value: 'disk', label: `${t('host.disk')} ↓` },
+                  { value: 'heartbeat', label: `${t('host.lastHeartbeat')} ↓` },
+                ]}
+              />
+            </label>
+          </div>
+        )}
+        {activeAdvancedCount > 0 && (
+          <div className="host-active-filters">
+            <Space wrap size={6}>
+              {tagFilters.map(tag => (
+                <Tag key={tag} closable onClose={() => setTagFilters(prev => prev.filter(item => item !== tag))}>
+                  {t('host.tags')}: {tag}
+                </Tag>
+              ))}
+              {osFilter && (
+                <Tag closable onClose={() => setOsFilter(undefined)}>
+                  {t('host.os')}: {osFilter}
+                </Tag>
+              )}
+              {resourceFilter && (
+                <Tag color="warning" closable onClose={() => setResourceFilter(undefined)}>
+                  {resourceFilter === 'cpu' ? 'CPU ≥ 80%' : resourceFilter === 'mem' ? `${t('host.memory')} ≥ 80%` : resourceFilter === 'disk' ? `${t('host.disk')} ≥ 85%` : `${t('host.filterAttention')} (≥80%)`}
+                </Tag>
+              )}
+               {sortBy !== 'default' && (
+                <Tag closable onClose={() => setSortBy('default')}>
+                  {sortBy === 'name' ? `${t('host.hostname')} A→Z` : sortBy === 'cpu' ? 'CPU ↓' : sortBy === 'mem' ? `${t('host.memory')} ↓` : sortBy === 'disk' ? `${t('host.disk')} ↓` : `${t('host.lastHeartbeat')} ↓`}
+                </Tag>
+               )}
+               {createdRange && <Tag closable onClose={() => setCreatedRange(null)}>{t('inventoryTable.createdAt')}: {createdRange.map(date => date?.format('YYYY-MM-DD')).join(' – ')}</Tag>}
+               {updatedRange && <Tag closable onClose={() => setUpdatedRange(null)}>{t('inventoryTable.updatedAt')}: {updatedRange.map(date => date?.format('YYYY-MM-DD')).join(' – ')}</Tag>}
+               {versionFilter.length > 0 && <Tag closable onClose={() => setVersionFilter([])}>{t('host.agentVersion')}: {versionFilter.join(', ')}</Tag>}
+            </Space>
+            <Button size="small" type="link" icon={<ClearOutlined />} onClick={resetAdvancedFilters}>
+              {t('common.reset')}
+            </Button>
+          </div>
+        )}
       </div>
       {agentState === 'error' && <Alert type="error" title={t('host.agentsLoadFailed')} action={<Button onClick={() => void loadAgents()}>{t('common.refresh')}</Button>} />}
       {historyState === 'error' && <Alert type="warning" title={t('host.loadHistoryFailed')} action={<Button onClick={() => void loadProvisionHistory()}>{t('common.refresh')}</Button>} />}
@@ -1007,32 +1190,70 @@ const Host: React.FC = () => {
           style={{ marginBottom: 16 }}
         />
       )}
+      <div className={`host-batch-bar${selected.length ? ' is-active' : ''}`}>
+        {cardView && pageRows.length > 0 && <Checkbox checked={pageRows.every(record => selection.has(getRowKey(record)))}
+          indeterminate={pageRows.some(record => selection.has(getRowKey(record))) && !pageRows.every(record => selection.has(getRowKey(record)))}
+          onChange={event => updateChecks(pageRows, event.target.checked)}>{t('inventoryTable.selectPage')}</Checkbox>}
+        {selected.length > 0 && <>
+          <span role="status">{t('inventoryTable.selected', { count: selected.length })}
+            {selectedHidden > 0 && ` · ${t('inventoryTable.filteredOut', { count: selectedHidden })}`}
+          </span>
+          <Dropdown trigger={['click']} menu={{ items: [
+            { key: 'export', label: t('inventoryTable.exportSelection') },
+            { key: 'tag', label: t('inventoryTable.addTag', { count: tagScope.length }), disabled: !tagScope.length },
+            { key: 'terminal', label: `${t('cluster.detail.openTerminals')} (${onlineTargets.length})`, disabled: !onlineTargets.length || onlineTargets.length > 10 },
+            { key: 'files', label: `${t('cluster.detail.openFiles')} (${onlineTargets.length})`, disabled: !onlineTargets.length || onlineTargets.length > 10 },
+            { key: 'deploy', label: `${t('host.batchDeploy')} (${deployTargets.length})`, disabled: !deployTargets.length || writeUncertain },
+          ], onClick: ({ key }) => {
+            if (key === 'export') exportCSV(selected, agentTags, t);
+            if (key === 'tag') setBatchTagHosts(tagScope);
+            if (key === 'terminal' || key === 'files') navigate(`/${key}?hosts=${onlineTargets.map(encodeURIComponent).join(',')}`);
+            if (key === 'deploy') Modal.confirm({
+              title: t('inventoryTable.deployConfirm', { count: deployTargets.length }),
+              okText: t('common.confirm'), cancelText: t('common.cancel'),
+              onOk: () => handleBatchDeploy(deployTargets),
+            });
+          } }}>
+            <Button aria-haspopup="menu">{t('inventoryTable.batchActions')}</Button>
+          </Dropdown>
+          <Button size="small" type="link" onClick={() => setSelectedKeys([])}>{t('cluster.detail.clearSelection')}</Button>
+          {onlineTargets.length > 10 && <Text type="secondary">{t('inventoryTable.workspaceLimit', { max: 10 })}</Text>}
+          {tagScope.length > MAX_SUGGESTION_HOSTS && <Text type="secondary">{t('inventoryTable.suggestionLimit', { max: MAX_SUGGESTION_HOSTS })}</Text>}
+        </>}
+        <TagSuggestionReview scope={tagScope} onChanged={() => { if (mounted.current) void loadAgents(); }} />
+      </div>
+      {batchTagHosts && <BatchHostTagModal hosts={batchTagHosts}
+        onClose={() => setBatchTagHosts(null)} onChanged={() => { if (mounted.current) void loadAgents(); }} />}
       {!cardView && <ProTable<HostCredentialVO>
-      columns={columns}
+      columns={columns.filter(column => !columnChoices.some(choice => choice.key === column.key && hiddenColumns.includes(choice.key)))}
       dataSource={records}
       loading={loadingInventory}
       rowKey={getRowKey}
       search={false}
-      scroll={{ x: 1100 }}
-      rowSelection={records.some(selectable) ? {
-        selectedRowKeys: selectedCredentials.map(id => `c-${id}`),
-        onChange: keys => setSelectedCredentials(keys.map(key => Number(String(key).slice(2)))),
-        getCheckboxProps: record => ({ disabled: !selectable(record) }),
-      } : undefined}
+      scroll={{ x: 'max-content' }}
+      rowSelection={{
+        fixed: true, columnWidth: 44, preserveSelectedRowKeys: true,
+        selectedRowKeys: selected.map(getRowKey),
+        onChange: keys => setSelectedKeys(keys.map(String)),
+        getCheckboxProps: record => ({ 'aria-label': t('inventoryTable.selectHost', { host: hostName(record) }) }),
+        getTitleCheckboxProps: () => ({ 'aria-label': t('inventoryTable.selectPage') }),
+      }}
+      tableAlertRender={false}
+      onChange={(_pagination, filters, _sorter, extra) => {
+        if (extra.action !== 'filter') return;
+        if ('status' in filters) setHostFilter(statusOptions.find(option => option.value === filters.status?.[0])?.value ?? 'all');
+        if ('os' in filters) setOsFilter(filters.os?.[0] === undefined ? undefined : String(filters.os[0]));
+        if ('tags' in filters) setTagFilters(filters.tags?.map(String) ?? []);
+        if ('agentVersion' in filters) setVersionFilter(filters.agentVersion?.map(String) ?? []);
+      }}
       headerTitle={false}
       toolBarRender={() => []}
       options={{
         density: true,
-        setting: {
-          listsHeight: 400,
-        },
+        setting: false,
         reload: false,
       }}
 
-      columnsState={{
-        persistenceKey: 'easyshell-host-table-v2',
-        persistenceType: 'localStorage',
-      }}
       pagination={{
         current: currentPage,
         pageSize,
@@ -1044,36 +1265,87 @@ const Host: React.FC = () => {
       cardBordered
       />}
       {cardView && <>
-        <Row gutter={[16, 16]}>{!records.length && <Col span={24}><Empty description={emptyDescription} /></Col>}
-          {records.slice((currentPage - 1) * pageSize, currentPage * pageSize).map(record => {
+        <div className="inventory-card-grid">{!records.length && <Empty className="inventory-card-empty" description={emptyDescription} />}
+          {pageRows.map(record => {
             const registered = isRegisteredHost(record);
             const summary = record.attemptSummary !== record.provisionStatus
               ? provisionSummaryLabel(t, record.attemptSummary) : '';
              const status = record.archived ? { text: 'host.archived', color: 'default' }
                : registered ? (hostStatusMap[record.agentStatus ?? 0] || hostStatusMap[0])
                : provisionStatusMap[record.provisionStatus] ?? { text: 'host.legacyUnverified', color: 'default' };
-            return <Col xs={24} md={12} xl={8} key={getRowKey(record)}><Card className="host-card" styles={{ body: { padding: 20 } }}>
-             <div className="host-card-head"><span className="host-card-icon"><DesktopOutlined /></span><div className="host-card-title"><strong>{record.hostName || record.hostname || record.ip || '—'}</strong>{(record.hostname || record.hostName) && <span>{record.ip || '—'}</span>}</div><Space size={4} wrap>
-               {!registered && !record.archived && <Tag>{t('host.filterSetup')}</Tag>}
-               <Tag color={status.color}>{t(status.text)}</Tag>
-               {record.lifecycleState === 'DELETING' && <Tag color="warning">{t('host.deleting')}</Tag>}
-               {uninstallNeedsAttention(record) && <Tag color="warning">{t('hostLifecycle.delete.uninstallFailedTitle')}</Tag>}
-               {registered && record.lifecyclePending && <Tag color="processing">{t('host.lifecycleInProgress')}</Tag>}
-               {registered && <Tag color={record.authMode === 'bound' ? 'green' : 'default'}>{record.authMode === 'bound' ? 'bound' : 'legacy'}</Tag>}
-             </Space></div>
-             {registered && record.agentId ? <>
-               <Text type="secondary">{[record.os, record.arch, record.memTotal ? formatBytes(record.memTotal) : null].filter(Boolean).join(' · ') || '—'}</Text>
-               <div className="host-card-metrics">{[['cpuUsage', 'CPU', record.cpuUsage, 'primary'], ['memUsage', t('host.memory'), record.memUsage, 'success'], ['diskUsage', t('host.disk'), record.diskUsage, 'warning']].map(([key, label, value, tone]) => <div className="host-card-metric" key={String(key)}><span title={String(label)}>{label}</span>{typeof value === 'number' ? <Progress percent={Number(value.toFixed(1))} size="small" strokeColor={getResourceColor(value)} style={{ margin: 0 }} /> : <Text type="secondary">—</Text>}<Sparkline values={(metricsByHost[record.agentId!] || []).map(point => point[key as 'cpuUsage' | 'memUsage' | 'diskUsage'])} width={54} height={18} tone={tone as 'primary' | 'success' | 'warning'} ariaLabel={`${label} ${t('hostDetail.resourceHistory')}`} /></div>)}</div>
-               <Space size={[0, 4]} wrap>{(agentTags[record.agentId] || []).map(tag => <Tag key={tag.id} color={tag.color || 'blue'}>{tag.name}</Tag>)}</Space>
-                <div className="host-card-meta">{t('host.lastHeartbeat')}: {(record.lastHeartbeatEpochMs ?? record.lastHeartbeat) != null ? dayjs(record.lastHeartbeatEpochMs ?? record.lastHeartbeat).format('MM-DD HH:mm:ss') : '—'}</div>
-               {isActiveProvision(record) && <div className="host-card-meta">{provisionSummaryLabel(t, record.attemptSummary || record.provisionStatus)}</div>}
-             </> : <>{selectable(record) && <div style={{ marginBottom: 12 }}><Checkbox checked={selectedCredentials.includes(record.id!)} onChange={event => setSelectedCredentials(previous => event.target.checked ? [...previous, record.id!] : previous.filter(id => id !== record.id))}>{t('host.batchDeploy')}</Checkbox></div>}{summary && <Text type="secondary">{summary}</Text>}
-               {record.hostKeySha256 && <div className="host-card-meta" style={{ marginTop: 8, overflowWrap: 'anywhere' }}><Text type="secondary">{t('host.hostKeyFingerprint')}: </Text><HelpTip title={t('host.hostKeyFingerprintHelp')} ariaLabel={t('host.hostKeyFingerprintHelp')} />{' '}<Text code copyable={{ text: record.hostKeySha256 }}>{record.hostKeySha256}</Text></div>}
-             </>}
-             <div className="host-card-footer">{renderActions(record)}</div>
-           </Card></Col>;
+            return <Card key={getRowKey(record)} className="host-card" styles={{ body: { padding: 20 } }}>
+              <div className="host-card-head">
+                <div className="host-card-identity">
+                  <Checkbox checked={selection.has(getRowKey(record))} aria-label={t('inventoryTable.selectHost', { host: hostName(record) })}
+                    onChange={event => updateChecks([record], event.target.checked)} />
+                  <span className={`host-card-icon${registered && record.agentStatus === 1 ? ' host-card-icon--online' : ''}`} aria-hidden>
+                    <DesktopOutlined />
+                  </span>
+                  <div className="host-card-title">
+                    <strong>{record.hostName || record.hostname || record.ip || '—'}</strong>
+                    {(record.hostname || record.hostName) && <span>{record.ip || '—'}</span>}
+                  </div>
+                </div>
+                <div className="host-card-head-right">
+                  <Space size={4} wrap>
+                    {!registered && !record.archived && <Tag>{t('host.filterSetup')}</Tag>}
+                    <Tag color={status.color}>{t(status.text)}</Tag>
+                    {record.lifecycleState === 'DELETING' && <Tag color="warning">{t('host.deleting')}</Tag>}
+                    {uninstallNeedsAttention(record) && <Tag color="warning">{t('hostLifecycle.delete.uninstallFailedTitle')}</Tag>}
+                    {registered && record.lifecyclePending && <Tag color="processing">{t('host.lifecycleInProgress')}</Tag>}
+                  </Space>
+                </div>
+              </div>
+              {registered && record.agentId ? <>
+                <div className="host-card-specs">
+                  {[record.os, record.arch, record.memTotal ? formatBytes(record.memTotal) : null].filter(Boolean).join(' · ') || '—'}
+                </div>
+                <div className="host-card-metrics">
+                  {([
+                    ['cpuUsage', 'CPU', record.cpuUsage, 'primary'],
+                    ['memUsage', t('host.memory'), record.memUsage, 'success'],
+                    ['diskUsage', t('host.disk'), record.diskUsage, 'warning'],
+                  ] as const).map(([key, label, value, tone]) => (
+                    <div className="host-card-metric" key={key}>
+                      <span title={label}>{label}</span>
+                      {record.agentStatus === 1 && typeof value === 'number'
+                        ? <Progress percent={Number(value.toFixed(1))} size="small" strokeColor={getResourceColor(value)} style={{ margin: 0 }} />
+                        : <Text type="secondary">—</Text>}
+                      <Sparkline
+                        values={(metricsByHost[record.agentId!] || []).map(point => point[key])}
+                        width={54}
+                        height={18}
+                        tone={tone}
+                        ariaLabel={`${label} ${t('hostDetail.resourceHistory')}`}
+                      />
+                    </div>
+                  ))}
+                </div>
+                {(agentTags[record.agentId] || []).length > 0 && (
+                  <Space size={[6, 6]} wrap>
+                    {(agentTags[record.agentId] || []).map(tag => (
+                      <Tag key={tag.id} color={tag.color || 'blue'} style={{ marginInlineEnd: 0 }}>{tag.name}</Tag>
+                    ))}
+                  </Space>
+                )}
+                <div className="host-card-meta">
+                  {t('host.lastHeartbeat')}: {(record.lastHeartbeatEpochMs ?? record.lastHeartbeat) != null ? dayjs(record.lastHeartbeatEpochMs ?? record.lastHeartbeat).format('MM-DD HH:mm:ss') : '—'}
+                </div>
+                {isActiveProvision(record) && <div className="host-card-meta">{provisionSummaryLabel(t, record.attemptSummary || record.provisionStatus)}</div>}
+              </> : <>
+                {summary && <Text type="secondary">{summary}</Text>}
+                {record.hostKeySha256 && (
+                  <div className="host-card-meta" style={{ overflowWrap: 'anywhere' }}>
+                    <Text type="secondary">{t('host.hostKeyFingerprint')}: </Text>
+                    <HelpTip title={t('host.hostKeyFingerprintHelp')} ariaLabel={t('host.hostKeyFingerprintHelp')} />{' '}
+                    <Text code copyable={{ text: record.hostKeySha256 }}>{record.hostKeySha256}</Text>
+                  </div>
+                )}
+              </>}
+              <div className="host-card-footer">{renderActions(record)}</div>
+            </Card>;
           })}
-        </Row>
+        </div>
         {records.length > 10 && <Pagination className="host-inventory-pagination" current={currentPage} pageSize={pageSize}
           total={records.length} showSizeChanger pageSizeOptions={[10, 20, 50, 100]} onChange={selectPage} />}
       </>}

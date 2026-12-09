@@ -382,6 +382,58 @@ it('renders cluster creation and update cards without a cluster id', () => {
   expect(screen.getByText(/prod → prod2/)).toBeTruthy();
 });
 
+it('shows the server preview on the rule-cluster approval card before sending a decision', () => {
+  const callbacks = props();
+  const onPlatformOperation = vi.fn();
+  callbacks.pendingPlatformOperations = [{
+    operationId: 'rule-op', action: 'UPDATE_RULE_CLUSTER', target: 'Ubuntu Fleet',
+    ruleConditions: ['(Ubuntu)'], description: '',
+    schedule: 'Daily 09:00 Asia/Shanghai', executorId: 7, clusterId: 32, ruleVersion: 2,
+    ruleCounts: { add: 2, remove: 0, retain: 5, unknown: 1 },
+    expiresAt: new Date(Date.now() + 60_000).toISOString(), taskReferencesComplete: false,
+  }];
+  render(<ChatMessages {...callbacks} onPlatformOperation={onPlatformOperation} />);
+  expect(screen.getByText(/workspace\.platformOperation\.action\.updateRule/)).toBeTruthy();
+  expect(screen.getByText('(Ubuntu)')).toBeTruthy();
+  expect(screen.getByText(/workspace\.platformOperation\.ruleEmptyDescription/)).toBeTruthy();
+  expect(screen.getByText(/Daily 09:00 Asia\/Shanghai/)).toBeTruthy();
+  expect(screen.getByText('workspace.platformOperation.ruleExpectedAdds: 2')).toBeTruthy();
+  expect(screen.getByText('workspace.platformOperation.ruleReferencesIncomplete')).toBeTruthy();
+  expect(onPlatformOperation).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.platformOperation.confirm' }));
+  expect(onPlatformOperation).toHaveBeenCalledExactlyOnceWith('rule-op', 'confirm');
+});
+
+it('shows only visible membership links for rule deletion, even when the server includes counts', () => {
+  const callbacks = props();
+  callbacks.pendingPlatformOperations = [{
+    operationId: 'delete-rule', action: 'DELETE_RULE_CLUSTER', target: 'Old rule', clusterId: 32,
+    ruleVersion: 5, visibleMemberCount: 2, taskReferencesComplete: false,
+    ruleCounts: { add: 0, remove: 2, retain: 0, unknown: 0 },
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  }];
+  render(<ChatMessages {...callbacks} onPlatformOperation={vi.fn()} />);
+  expect(screen.getByText('workspace.platformOperation.ruleVisibleMembers')).toBeTruthy();
+  expect(screen.getByText('workspace.platformOperation.riskDelete')).toBeTruthy();
+  expect(screen.queryByText(/workspace\.platformOperation\.ruleExpectedRemoves/)).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.platformOperation.confirm' }).disabled).toBe(false);
+});
+
+it('disables confirmation for expired and incomplete rule approvals', () => {
+  const callbacks = props();
+  callbacks.pendingPlatformOperations = [
+    { operationId: 'old-rule', action: 'DELETE_RULE_CLUSTER', target: 'Old rule',
+      ruleVersion: 5, visibleMemberCount: 2, expiresAt: new Date(Date.now() - 500).toISOString() },
+    { operationId: 'incomplete-rule', action: 'CREATE_RULE_CLUSTER', target: 'Draft',
+      expiresAt: new Date(Date.now() + 60_000).toISOString() },
+  ];
+  render(<ChatMessages {...callbacks} onPlatformOperation={vi.fn()} />);
+  expect(screen.getByText('workspace.platformOperation.rulePreviewExpired')).toBeTruthy();
+  expect(screen.getByText('workspace.platformOperation.rulePreviewUnavailable')).toBeTruthy();
+  expect(screen.getAllByRole<HTMLButtonElement>('button', { name: 'workspace.platformOperation.confirm' })
+    .every(button => button.disabled)).toBe(true);
+});
+
 it('renders host add and remove cards with authentication and record-only warnings', () => {
   const callbacks = props();
   callbacks.pendingPlatformOperations = [

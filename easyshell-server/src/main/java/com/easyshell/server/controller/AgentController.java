@@ -19,17 +19,25 @@ import com.easyshell.server.service.RegistrationAuthority;
 import com.easyshell.server.service.SystemConfigService;
 import com.easyshell.server.service.TaskService;
 import com.easyshell.server.service.HostAclService;
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.StreamReadConstraints;
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectReader;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.MediaType;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.security.MessageDigest;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.List;
 import java.util.Map;
 
@@ -47,6 +55,20 @@ import java.util.Map;
 public class AgentController {
 
     private static final String REGISTER_SECRET_HEADER = "X-Agent-Register-Secret";
+
+    // Leave room for JSON escaping of the Agent's 900 KiB output and 64 KiB resultPayload.
+    private static final int MAX_JOB_RESULT_BODY_BYTES = 6 * 1024 * 1024;
+    private static final ObjectReader JOB_RESULT_READER = JsonMapper.builder(JsonFactory.builder()
+                    .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                    .disable(StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION)
+                    .streamReadConstraints(StreamReadConstraints.builder()
+                            .maxNestingDepth(64)
+                            .maxTokenCount(8_192)
+                            .build())
+                    .build())
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+            .build().readerFor(JobResultRequest.class);
 
     private final AgentService agentService;
     private final TaskService taskService;
@@ -149,11 +171,32 @@ public class AgentController {
         throw new BusinessException(403, "Polling execution claims are disabled; use the authenticated WebSocket send protocol");
     }
 
-    @PostMapping("/jobs/result")
-    public R<Void> reportJobResult(@RequestBody JobResultRequest request, Authentication auth) {
+    @PostMapping(value = "/jobs/result", consumes = {MediaType.APPLICATION_JSON_VALUE, "application/*+json"})
+    public R<Void> reportJobResult(HttpServletRequest httpRequest, Authentication auth) {
+        JobResultRequest request = readJobResult(httpRequest);
         requireMatchingAgent(auth, request.getAgentId());
         taskService.reportJobResult(request, request.getAgentId());
         return R.ok();
+    }
+
+    private static JobResultRequest readJobResult(HttpServletRequest request) {
+        if (request.getContentLengthLong() > MAX_JOB_RESULT_BODY_BYTES) {
+            throw new BusinessException(413, "Job result body too large");
+        }
+        try {
+            byte[] bytes = request.getInputStream().readNBytes(MAX_JOB_RESULT_BODY_BYTES + 1);
+            if (bytes.length > MAX_JOB_RESULT_BODY_BYTES) {
+                throw new BusinessException(413, "Job result body too large");
+            }
+            JobResultRequest result = JOB_RESULT_READER.readValue(bytes);
+            if (result == null) {
+                throw new BusinessException(400, "Invalid job result JSON");
+            }
+            return result;
+        } catch (IOException invalid) {
+            // Jackson error details can contain fields and values from the body.
+            throw new BusinessException(400, "Invalid job result JSON");
+        }
     }
 
     @PostMapping("/jobs/log")

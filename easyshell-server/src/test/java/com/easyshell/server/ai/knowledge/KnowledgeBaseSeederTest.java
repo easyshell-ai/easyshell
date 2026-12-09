@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.knowledge;
 
+import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -8,6 +9,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import java.util.Locale;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class KnowledgeBaseSeederTest {
     @Test
@@ -19,6 +21,9 @@ class KnowledgeBaseSeederTest {
         var service = new KnowledgeBaseService(jdbc);
         String baseId = KnowledgeBaseSeeder.SYSTEM_BASE_ID;
         seeder.run(null);
+        assertThat(service.search(7L, null, "Rule clusters and smart classification", baseId, 3))
+                .extracting(KnowledgeBaseService.SearchHit::entryId)
+                .contains("kbe_system_rule_clusters");
         var seed = KnowledgeBaseSeeder.guideEntries().get(0);
         var bodySeed = KnowledgeBaseSeeder.guideEntries().get(1);
         jdbc.update("UPDATE ai_knowledge_entry SET title=?,when_to_use=NULL,sort_order=99 WHERE id=?",
@@ -31,6 +36,10 @@ class KnowledgeBaseSeederTest {
         var personal = service.createBase(7L, new KnowledgeBaseService.BaseRequest("Personal", null, true, null));
         var userEntry = service.createEntry(7L, personal.id(),
                 new KnowledgeBaseService.EntryRequest("Personal note", null, "Leave alone", true, 0));
+        assertThat(service.readEntry(7L, baseId, "kbe_system_rule_clusters").title())
+                .isEqualTo("Rule clusters and smart classification");
+        assertThatThrownBy(() -> service.readEntry(7L, personal.id(), "kbe_system_rule_clusters"))
+                .isInstanceOf(BusinessException.class);
         var untouched = service.listEntries(7L, baseId).stream().filter(e -> e.id().equals("operator_entry")).findFirst().orElseThrow();
 
         seeder.run(null);

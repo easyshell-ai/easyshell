@@ -863,10 +863,8 @@ public class AgentBootstrapService {
     }
 
     private static void requireRegistered(Agent agent) {
-        // Do not reject upgraded hosts whose historical registered_at is null but which
-        // have a heartbeat/version. Only a never-connected pending allocation is blocked.
-        if (agent.getRegisteredAt() == null && agent.getLastHeartbeat() == null
-                && (agent.getAgentVersion() == null || agent.getAgentVersion().isBlank())) {
+        if (!Agent.hasRegistrationEvidence(agent.getRegisteredAt() != null, agent.getLastHeartbeat() != null,
+                agent.getAgentVersion())) {
             throw new BusinessException(409, "AGENT_NOT_REGISTERED: complete the pending install session first");
         }
     }

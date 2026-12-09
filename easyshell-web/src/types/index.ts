@@ -1,4 +1,5 @@
 import type { WorkflowDraftResultEnvelope } from '../pages/ai/chat/workflowToolResult';
+import type { RuleSummary } from './clusterRules';
 
 export interface ApiResponse<T> {
   code: number;
@@ -351,7 +352,9 @@ export interface ClusterVO {
   avgDiskUsage?: number | null;
   createdBy: number;
   createdAt: string;
+  updatedAt?: string | null;
   customFields?: ClusterCustomField[];
+  ruleSummary?: RuleSummary | null;
 }
 
 export interface ClusterDetailVO {
@@ -363,6 +366,7 @@ export interface ClusterDetailVO {
   agents: Agent[];
   customFields?: ClusterCustomField[];
   memberFieldValues?: Record<string, Record<string, ClusterFieldValue>>;
+  ruleSummary?: RuleSummary | null;
 }
 
 export interface ClusterRequest {
