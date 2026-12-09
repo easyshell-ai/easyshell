@@ -63,7 +63,10 @@ vi.mock('../../../api/request', () => ({
     return () => { state.listeners.delete(listener); };
   },
 }));
-vi.mock('../../../hooks/useResponsive', () => ({ useResponsive: () => ({ isMobile: state.mobile }) }));
+vi.mock('../../../hooks/useResponsive', () => ({
+  useResponsive: () => ({ isMobile: state.mobile }),
+  useMediaQuery: () => false,
+}));
 vi.mock('react-i18next', () => {
   const t = (key: string) => key;
   return { useTranslation: () => ({ t }), initReactI18next: { type: '3d', init: () => {} } };

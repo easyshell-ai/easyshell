@@ -79,18 +79,18 @@ export function useResponsive(): ResponsiveState {
 
 export function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() => {
-    if (typeof window === 'undefined') return false;
-    return window.matchMedia(query).matches;
+    return typeof window !== 'undefined' && (window.matchMedia?.(query).matches ?? false);
   });
   const [prevQuery, setPrevQuery] = useState(query);
 
   if (query !== prevQuery) {
     setPrevQuery(query);
-    setMatches(typeof window === 'undefined' ? false : window.matchMedia(query).matches);
+    setMatches(typeof window !== 'undefined' && (window.matchMedia?.(query).matches ?? false));
   }
 
   useEffect(() => {
-    const mediaQuery = window.matchMedia(query);
+    const mediaQuery = window.matchMedia?.(query);
+    if (!mediaQuery) return;
     const handler = (e: MediaQueryListEvent) => setMatches(e.matches);
 
     mediaQuery.addEventListener('change', handler);

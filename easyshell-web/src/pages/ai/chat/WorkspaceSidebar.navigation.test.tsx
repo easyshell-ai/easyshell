@@ -35,7 +35,10 @@ vi.mock('../../../api/chatContext', () => ({
 }));
 vi.mock('../../../api/workspaceStatus', () => ({ getWorkspaceStatus: (...args: unknown[]) => state.workspaceStatus(...args) }));
 vi.mock('../../../api/resourceAgent', () => ({ getResourceChatSessionDetail: (id: string) => state.detail(id) }));
-vi.mock('../../../hooks/useResponsive', () => ({ useResponsive: () => ({ isMobile: state.mobile }) }));
+vi.mock('../../../hooks/useResponsive', () => ({
+  useResponsive: () => ({ isMobile: state.mobile }),
+  useMediaQuery: () => false,
+}));
 vi.mock('../../../hooks/useWorkspaceModels', () => ({ useWorkspaceModels: () => ({ status: 'empty', groups: [], failedProviders: [], configurationUnavailable: false }) }));
 vi.mock('react-i18next', () => {
   const t = (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key;

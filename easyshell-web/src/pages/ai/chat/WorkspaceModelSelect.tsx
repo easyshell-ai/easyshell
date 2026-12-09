@@ -1,9 +1,10 @@
-import React from 'react';
-import { Alert, Button, Select, Tooltip } from 'antd';
-import { ExclamationCircleOutlined, ReloadOutlined } from '@ant-design/icons';
+import React, { useState } from 'react';
+import { Alert, Button, Input, Select, Spin, Tooltip } from 'antd';
+import { DownOutlined, ExclamationCircleOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { WorkspaceModelsState } from '../../../hooks/useWorkspaceModels';
 import type { ReasoningEffort } from '../../../hooks/useAiChat';
+import { ComposerSheet, ComposerSheetOption } from './ComposerSheet';
 
 const PROVIDER_LABELS: Record<string, string> = {
   openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google Gemini', ollama: 'Ollama', 'github-copilot': 'GitHub Copilot',
@@ -28,20 +29,24 @@ export interface WorkspaceModelSelectProps extends WorkspaceModelsState {
   onReasoningEffortChange?: (effort: ReasoningEffort) => void;
   reload?: () => void;
   disabled?: boolean;
+  mobile?: boolean;
 }
 
 /** Empty strings deliberately delegate provider/model resolution to the selected agent. */
 export default function WorkspaceModelSelect({
   provider, model, onChange, reasoningEffort = '', onReasoningEffortChange,
-  groups, status, failedProviders, configurationUnavailable, reload, disabled,
+  groups, status, failedProviders, configurationUnavailable, reload, disabled, mobile = false,
 }: WorkspaceModelSelectProps) {
   const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
   const value = JSON.stringify([provider, model]);
   const options = [
-    { label: t('workspaceModels.inheritance'), options: [
+    { key: 'inherit', label: t('workspaceModels.inheritance'), options: [
       { value: JSON.stringify(['', '']), label: t('workspaceModels.inherit'), search: '', disabled: false },
     ] },
     ...groups.filter(group => group.models.length).map(group => ({
+      key: `provider:${group.provider}`,
       label: group.label || PROVIDER_LABELS[group.provider] || group.provider,
       options: group.models.map(item => ({ value: JSON.stringify([item.provider, item.model]),
         label: item.label, search: `${item.provider} ${item.model} ${item.label}`, disabled: false })),
@@ -49,7 +54,7 @@ export default function WorkspaceModelSelect({
   ];
   const known = (!provider && !model) || groups.some(group => group.models.some(item => item.provider === provider && item.model === model));
   // An old session's selection is visible but is never advertised as a discovered model.
-  if (!known) options.push({ label: t('workspaceModels.unavailable'), options: [
+  if (!known) options.push({ key: 'unavailable', label: t('workspaceModels.unavailable'), options: [
     { value, label: t('workspaceModels.previousSelection', { provider, model }), search: `${provider} ${model}`, disabled: true },
   ] });
   const hint = status === 'error' ? t('workspaceModels.error')
@@ -80,6 +85,91 @@ export default function WorkspaceModelSelect({
     },
   ];
   const activeEffort = effortOptions.find(opt => opt.value === reasoningEffort) ?? effortOptions[0];
+  const chooseModel = (next: string) => {
+    const [nextProvider, nextModel] = JSON.parse(next) as [string, string];
+    onChange(nextProvider, nextModel);
+  };
+  const matchModel = (input: string, option?: { label?: string; search?: string }) =>
+    `${option?.label || ''} ${option?.search || ''}`.toLowerCase().includes(input.trim().toLowerCase());
+  const canRetry = (status === 'error' || status === 'partial' || configurationUnavailable) && reload;
+  const effortPicker = onReasoningEffortChange && (
+    <div
+      className="workspace-model-effort-footer"
+      role="radiogroup"
+      aria-label={t('workspace.reasoningEffort.label')}
+      onMouseDown={mobile ? undefined : e => e.preventDefault()}
+    >
+      <div className="workspace-model-effort-head">
+        <span className="workspace-model-effort-title">{t('workspace.reasoningEffort.label')}</span>
+        <span className="workspace-model-effort-desc">{activeEffort.desc}</span>
+      </div>
+      <div className="workspace-model-effort-pills">
+        {effortOptions.map(opt => (
+          <button
+            key={opt.value || 'default'}
+            type="button"
+            role="radio"
+            aria-checked={opt.value === reasoningEffort}
+            className={`workspace-model-effort-pill${opt.value === reasoningEffort ? ' is-selected' : ''}`}
+            onClick={() => onReasoningEffortChange(opt.value)}
+          >
+            <EffortBarsIcon level={opt.value} />
+            <span>{opt.label}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
+  if (mobile) {
+    const current = options.flatMap(group => group.options).find(option => option.value === value);
+    const visibleGroups = options.map(group => ({
+      ...group, options: group.options.filter(option => matchModel(search, option)),
+    })).filter(group => group.options.length > 0);
+    return <>
+      <button
+        type="button"
+        className="workspace-codex-trigger workspace-mobile-model"
+        aria-label={t('workspaceModels.label')}
+        aria-description={current?.label}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => { setSearch(''); setOpen(true); }}
+      >
+        <span className="workspace-model-trigger-name">{!provider && !model ? t('workspaceModels.inheritance') : current?.label}</span>
+        {onReasoningEffortChange && reasoningEffort && <EffortBarsIcon level={reasoningEffort} />}
+        <DownOutlined className="workspace-codex-chevron" aria-hidden />
+      </button>
+      <ComposerSheet title={t('workspaceModels.label')} open={open} onClose={() => setOpen(false)}>
+        <Input
+          className="workspace-composer-sheet-search"
+          aria-label={t('workspaceModels.label')}
+          placeholder={t('workspaceModels.label')}
+          prefix={<SearchOutlined aria-hidden />}
+          value={search}
+          onChange={event => setSearch(event.target.value)}
+          allowClear
+        />
+        {effortPicker}
+        {hint && <Alert type="warning" showIcon title={hint} />}
+        {canRetry && <Button icon={<ReloadOutlined />} onClick={reload}>{t('workspaceModels.retry')}</Button>}
+        {status === 'loading' && <Spin />}
+        {visibleGroups.map(group => (
+          <section className="workspace-composer-sheet-group" key={group.key}>
+            <h3>{group.label}</h3>
+            {group.options.map(option => (
+              <ComposerSheetOption key={option.value} selected={option.value === value} disabled={disabled || option.disabled}
+                onClick={() => { chooseModel(option.value); setOpen(false); }}>
+                {option.label}
+              </ComposerSheetOption>
+            ))}
+          </section>
+        ))}
+        {!visibleGroups.length && status !== 'loading' && <p className="workspace-composer-sheet-note">{t('common.noData')}</p>}
+      </ComposerSheet>
+    </>;
+  }
 
   return <div className="workspace-model-wrap">
     <Select
@@ -89,8 +179,8 @@ export default function WorkspaceModelSelect({
       loading={status === 'loading'}
       disabled={disabled}
       showSearch
-      filterOption={(input, option) => `${option?.label || ''} ${option && 'search' in option ? option.search : ''}`.toLowerCase().includes(input.toLowerCase())}
-      onChange={next => { const [nextProvider, nextModel] = JSON.parse(next) as [string, string]; onChange(nextProvider, nextModel); }}
+      filterOption={matchModel}
+      onChange={chooseModel}
       labelRender={({ label }) => (
         <span className="workspace-model-trigger-label">
           <span className="workspace-model-trigger-name">{label}</span>
@@ -106,39 +196,7 @@ export default function WorkspaceModelSelect({
         <div className="workspace-model-popover">
           {hint && <Alert banner type="warning" showIcon title={hint} className="workspace-model-popover-alert" />}
           {menu}
-          {onReasoningEffortChange && (
-            <div
-              className="workspace-model-effort-footer"
-              role="radiogroup"
-              aria-label={t('workspace.reasoningEffort.label')}
-              onMouseDown={e => e.preventDefault()}
-            >
-              <div className="workspace-model-effort-head">
-                <span className="workspace-model-effort-title">
-                  {t('workspace.reasoningEffort.label')}
-                </span>
-                <span className="workspace-model-effort-desc">{activeEffort.desc}</span>
-              </div>
-              <div className="workspace-model-effort-pills">
-                {effortOptions.map(opt => {
-                  const selected = opt.value === reasoningEffort;
-                  return (
-                    <button
-                      key={opt.value || 'default'}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      className={`workspace-model-effort-pill${selected ? ' is-selected' : ''}`}
-                      onClick={() => onReasoningEffortChange(opt.value)}
-                    >
-                      <EffortBarsIcon level={opt.value} />
-                      <span>{opt.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+          {effortPicker}
         </div>
       )}
       popupMatchSelectWidth={false}
@@ -152,7 +210,7 @@ export default function WorkspaceModelSelect({
         <span className="es-sr-only">{hint}</span>
       </span>
     </Tooltip>}
-    {(status === 'error' || status === 'partial' || configurationUnavailable) && reload &&
+    {canRetry &&
       <Button type="text" size="small" className="workspace-model-retry" icon={<ReloadOutlined />} aria-label={t('workspaceModels.retry')}
         title={t('workspaceModels.retry')} onClick={reload} disabled={disabled} />}
   </div>;
