@@ -58,6 +58,8 @@ class GlobalSubAgentStartupTest {
     @MockitoBean private StringRedisTemplate stringRedisTemplate;
     @MockitoBean private ChatModelFactory chatModelFactory;
     @MockitoBean private ResourceAgentService resourceAgentService;
+    // A resumed child can enqueue a separate parent turn. Keep it from using the next test's model stub.
+    @MockitoBean private SubagentTerminalNotificationService subagentNotifications;
 
     @Autowired private UserRepository userRepository;
     @Autowired private AiChatSessionRepository sessionRepository;
