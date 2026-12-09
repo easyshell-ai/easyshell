@@ -9,6 +9,7 @@ import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.repository.AiSessionSummaryRepository;
 import com.easyshell.server.ai.service.ChatModelFactory;
+import com.easyshell.server.common.exception.BusinessException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -22,6 +23,7 @@ import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -76,27 +78,55 @@ public class SessionSummarizer {
         backgroundTasks.submit("summary", sessionId, () -> summarizeInBackground(sessionId, userId));
     }
 
-    private void summarizeInBackground(String sessionId, Long userId) {
+    public boolean rebuildIndex(Long userId) {
+        if (!configService.getBoolean("ai.memory.enabled", true) || vectorStore == null) {
+            throw new BusinessException(409, "MEMORY_INDEX_UNAVAILABLE");
+        }
+        return backgroundTasks.submit("summary-reindex", userId.toString(), () -> {
+            long after = 0;
+            while (configService.getBoolean("ai.memory.enabled", true)) {
+                var rows = summaryRepository.findByUserIdAndIdGreaterThanOrderByIdAsc(
+                        userId, after, PageRequest.of(0, 32));
+                if (rows.isEmpty()) return;
+                List<Document> documents = new ArrayList<>();
+                for (AiSessionSummary row : rows) {
+                    if (row.getEmbeddingId() == null || row.getEmbeddingId().isBlank()) {
+                        String id = "experience-" + row.getId();
+                        if (summaryRepository.assignMissingEmbeddingId(userId, row.getId(), id) == 0) continue;
+                        row.setEmbeddingId(id);
+                    }
+                    Document document = embeddingDocument(row);
+                    if (document != null) documents.add(document);
+                }
+                if (!documents.isEmpty()) vectorStore.add(documents);
+                after = rows.get(rows.size() - 1).getId();
+            }
+        });
+    }
+
+    enum Outcome { SAVED, SKIPPED, FAILED }
+
+    Outcome summarizeInBackground(String sessionId, Long userId) {
         if (sessionId == null || !summarizingSessions.add(sessionId)) {
             log.debug("[Memory] Summarization already in progress for session {}", sessionId);
-            return;
+            return Outcome.SKIPPED;
         }
         log.info("[Memory] Starting summarization for session {} (user={})", sessionId, userId);
         try {
             if (!configService.getBoolean("ai.memory.enabled", true)) {
                 log.info("[Memory] Memory feature disabled, skipping session {}", sessionId);
-                return;
+                return Outcome.SKIPPED;
             }
 
             AiChatSession sourceSession = sessionAccess.requireBackgroundRunnable(sessionId);
             if (sourceSession.getUserId() == null || sourceSession.getUserId() <= 0
                     || !sourceSession.getUserId().equals(userId)) {
-                return;
+                return Outcome.SKIPPED;
             }
 
             if (Boolean.TRUE.equals(sourceSession.getSummaryGenerated()) || summaryRepository.existsBySessionId(sessionId)) {
                 log.info("[Memory] Session {} already summarized, skipping", sessionId);
-                return;
+                return Outcome.SKIPPED;
             }
 
             List<AiChatMessage> messages = messageRepository.findBySessionIdOrderByCreatedAtAsc(sessionId);
@@ -104,7 +134,7 @@ public class SessionSummarizer {
             if (messages.size() < minMessages) {
                 log.info("[Memory] Session {} has only {} messages, need {} — skipping",
                         sessionId, messages.size(), minMessages);
-                return;
+                return Outcome.SKIPPED;
             }
 
             StringBuilder conversationText = new StringBuilder();
@@ -132,7 +162,7 @@ public class SessionSummarizer {
 
             if (responseText == null || responseText.isBlank()) {
                 log.warn("Empty summary response for session {}", sessionId);
-                return;
+                return Outcome.FAILED;
             }
 
             String json = extractJson(responseText);
@@ -142,6 +172,7 @@ public class SessionSummarizer {
             summary.setSessionId(sessionId);
             summary.setUserId(userId);
             summary.setSummary(getTextOrNull(node, "summary"));
+            if (summary.getSummary() == null || summary.getSummary().isBlank()) return Outcome.FAILED;
             summary.setKeyOperations(getArrayAsString(node, "key_operations"));
             summary.setHostsInvolved(getArrayAsCsv(node, "hosts_involved"));
             summary.setServicesInvolved(getArrayAsCsv(node, "services_involved"));
@@ -151,15 +182,6 @@ public class SessionSummarizer {
             String embeddingId = UUID.randomUUID().toString();
             summary.setEmbeddingId(embeddingId);
 
-            String embeddingText = buildEmbeddingText(summary);
-            Map<String, Object> metadata = new HashMap<>();
-            metadata.put("sessionId", sessionId);
-            metadata.put("userId", userId.toString());
-            metadata.put("outcome", summary.getOutcome());
-            if (summary.getTags() != null) {
-                metadata.put("tags", summary.getTags());
-            }
-
             boolean stored = legacyWriter.commitBackground(sessionId, current -> {
                 if (!userId.equals(current.getUserId()) || Boolean.TRUE.equals(current.getSummaryGenerated())) return false;
                 summaryRepository.save(summary);
@@ -167,14 +189,16 @@ public class SessionSummarizer {
                 sessionRepository.save(current);
                 return true;
             });
-            if (!stored) return;
+            if (!stored) return Outcome.SKIPPED;
             // External vector writes are not atomic with the committed database summary.
-            sessionAccess.requireBackgroundRunnable(sessionId);
-            Document doc = new Document(embeddingId, embeddingText, metadata);
             if (vectorStore != null) {
                 try {
-                    vectorStore.add(List.of(doc));
-                    log.info("[Memory] Stored embedding for session {}", sessionId);
+                    sessionAccess.requireBackgroundRunnable(sessionId);
+                    Document doc = embeddingDocument(summary);
+                    if (doc != null) {
+                        vectorStore.add(List.of(doc));
+                        log.info("[Memory] Stored embedding for session {}", sessionId);
+                    }
                 } catch (Exception vecEx) {
                     AiBackgroundTasks.logFailure("embedding-add", sessionId, vecEx);
                 }
@@ -187,12 +211,27 @@ public class SessionSummarizer {
             // A successful summary is retained as Experience. Legacy SOP extraction is
             // deliberately no longer automatic: generated procedures require review before
             // they can become a Skill or reusable knowledge.
+            return Outcome.SAVED;
 
+        } catch (com.easyshell.server.ai.security.ChatAdmissionRejection ineligible) {
+            return Outcome.SKIPPED;
         } catch (Exception e) {
             AiBackgroundTasks.logFailure("summary", sessionId, e);
+            return Outcome.FAILED;
         } finally {
             summarizingSessions.remove(sessionId);
         }
+    }
+
+    private Document embeddingDocument(AiSessionSummary summary) {
+        String text = buildEmbeddingText(summary);
+        if (text.isBlank()) return null;
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("sessionId", summary.getSessionId());
+        metadata.put("userId", summary.getUserId().toString());
+        metadata.put("outcome", summary.getOutcome() == null ? "UNKNOWN" : summary.getOutcome());
+        if (summary.getTags() != null) metadata.put("tags", summary.getTags());
+        return new Document(summary.getEmbeddingId(), text, metadata);
     }
 
     private String extractJson(String text) {

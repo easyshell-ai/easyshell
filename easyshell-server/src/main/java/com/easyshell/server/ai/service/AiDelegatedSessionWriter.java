@@ -3,6 +3,7 @@ package com.easyshell.server.ai.service;
 import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.model.entity.AiChatSession;
+import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.security.AiSessionAccess;
@@ -15,6 +16,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -30,6 +32,10 @@ public class AiDelegatedSessionWriter {
     private final com.easyshell.server.service.AuditLogService audit;
     private final AiSessionWorkspaceService sessionWorkspaces;
     private final com.easyshell.server.ai.resource.ResourceAgentService resources;
+    private ShellInvocationService shellInvocations;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setShellInvocations(ShellInvocationService shellInvocations) { this.shellInvocations = shellInvocations; }
 
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public AiToolContext create(AiToolContext parent, AgentDefinition frozen, String description, String prompt) {
@@ -168,6 +174,11 @@ public class AiDelegatedSessionWriter {
 
     @Transactional
     public Long complete(AiToolContext context, String content, String status) {
+        return complete(context, content, status, List.of());
+    }
+
+    @Transactional
+    public Long complete(AiToolContext context, String content, String status, List<AiChatSegmentVO> segments) {
         var session = sessions.findByIdForUpdate(context.sessionId()).orElseThrow();
         if (session.getParentSessionId() == null) throw new IllegalStateException("Delegated session required");
         requireFrozenScope(session, context);
@@ -177,6 +188,9 @@ public class AiDelegatedSessionWriter {
         message.setContent(filter.filter(content == null ? "" : content));
         message.setProcessData("{\"delegationStatus\":\"" + terminalStatus(status) + "\"}");
         messages.save(message);
+        if (shellInvocations != null) {
+            shellInvocations.bindAssistantMessage(context.sessionId(), message.getId(), segments);
+        }
         session.setMessageCount(Math.toIntExact(messages.countBySessionId(context.sessionId())));
         sessions.save(session);
         audit.logSync(context.userId(), null, "AI_DELEGATE_COMPLETE", "ai_chat_session", context.sessionId(),

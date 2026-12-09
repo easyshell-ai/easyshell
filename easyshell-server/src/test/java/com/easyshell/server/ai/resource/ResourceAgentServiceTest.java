@@ -44,6 +44,7 @@ class ResourceAgentServiceTest {
         jdbc.execute("CREATE TABLE host_identity(agent_id varchar(64) PRIMARY KEY,generation bigint,active boolean)");
         jdbc.execute("CREATE TABLE cluster(id bigint PRIMARY KEY, membership_revision bigint NOT NULL DEFAULT 1)");
         jdbc.execute("CREATE TABLE cluster_agent(cluster_id bigint, agent_id varchar(64), created_at timestamp)");
+        jdbc.execute("CREATE TABLE cluster_rule_current(cluster_id bigint PRIMARY KEY)");
         transactions = new DataSourceTransactionManager(jdbc.getDataSource());
         service = new ResourceAgentService(resources, new LiteUserAccess(accounts), hosts, clusters, templates, jdbc, transactions, false,
                 new com.easyshell.server.service.ClusterMembershipService(jdbc));

@@ -73,7 +73,7 @@ export function useChatQuestions(sessionId: string | null, running: boolean) {
     try {
       const response = await decideChatQuestion(questionId, decision);
       if (response.code !== 200) {
-        if (response.code === 409 && response.message === 'QUESTION_RUN_ENDED') setRunEnded(true);
+        if (response.code === 409 && (response.errorCode ?? response.message) === 'QUESTION_RUN_ENDED') setRunEnded(true);
         return false;
       }
       setRunEnded(false);

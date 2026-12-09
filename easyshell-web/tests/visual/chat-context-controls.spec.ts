@@ -59,12 +59,21 @@ for (const width of [360, 1440]) {
     await openMessageMenu('Inherited source question');
     await expect(page.getByRole('menuitem', { name: '回退到此消息之前', exact: true })).toBeEnabled();
     await page.keyboard.press('Escape');
+    const composer = page.getByRole('textbox', { name: '消息输入' });
+    await composer.fill('Unsent draft');
+    await expect(page.getByRole('button', { name: '发送消息', exact: true })).toBeEnabled();
     const plan = page.getByRole('radio', { name: 'Plan', exact: true });
     await page.getByRole('radiogroup', { name: 'segmented control' }).getByText('Plan', { exact: true }).click();
     await expect(plan).toBeChecked();
-    await page.getByText('Plan', { exact: true }).hover();
-    await expect(page.getByText(/不能执行 Shell/)).toBeVisible();
-    await page.mouse.move(0, 0);
+    const executionMode = page.getByRole('group', { name: '执行模式', exact: true });
+    await expect(executionMode).toHaveAccessibleDescription(/禁止执行 Shell/);
+    if (width === 1440) {
+      await composer.hover();
+      await executionMode.getByText('Plan', { exact: true }).hover();
+      await expect(page.getByRole('tooltip').filter({ hasText: /不能执行 Shell/ })).toBeVisible();
+      await page.mouse.move(0, 0);
+    }
+    await composer.clear();
     expect(mock.state.dispatches).toBe(0);
     expect(mutations).toHaveLength(0);
     await page.getByRole('button', { name: 'inherited.log', exact: true }).click();

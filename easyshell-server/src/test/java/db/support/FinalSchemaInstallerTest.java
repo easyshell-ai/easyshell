@@ -19,7 +19,7 @@ class FinalSchemaInstallerTest {
             sql(c, "INSERT INTO ai_chat_question(id,session_id,request_type,question_text,schema_json,state,expires_at) "
                     + "VALUES('question','history','ASK','Retained question','{}','PENDING',CURRENT_TIMESTAMP)");
         }
-        var current = Flyway.configure().dataSource(database, "sa", "").locations(FINAL_LOCATION).load();
+         var current = Flyway.configure().dataSource(database, "sa", "").locations(FINAL_LOCATION).target("1.2.56").load();
         assertEquals(List.of("1.2.56"), Arrays.stream(current.info().pending())
                 .map(migration -> migration.getVersion().getVersion()).toList());
         assertEquals(1, current.migrate().migrationsExecuted);
@@ -53,23 +53,13 @@ class FinalSchemaInstallerTest {
         }
         migrate(released,true);
         try(var a=DriverManager.getConnection(empty,"sa","");var b=DriverManager.getConnection(released,"sa","")) {
-            Set<String> expected;
-            try(var in=FinalSchemaInstaller.class.getResourceAsStream("/db/final-schema/tables.txt")) {
-                assertNotNull(in);
-                expected=new TreeSet<>(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8).lines().filter(s->!s.isBlank()).toList());
+            assertEquals(List.of(), FinalSchemaContract.verifyCurrent(a));
+            assertEquals(List.of(), FinalSchemaContract.verifyCurrent(b));
+            var freshInventory = inventory(a);
+            assertEquals(freshInventory, inventory(b));
+            for (String item : freshInventory) {
+                assertFalse(item.contains("ai_team_") || item.contains("budget") || item.contains("max_iterations"), item);
             }
-            Set<String> actual=new TreeSet<>();
-            try(var s=a.createStatement();var r=s.executeQuery("SELECT table_name FROM information_schema.tables WHERE table_schema=SCHEMA() AND table_name<>'flyway_schema_history'")){while(r.next())actual.add(r.getString(1));}
-            assertTrue(expected.containsAll(Set.of("ai_chat_context_state", "ai_chat_context_revision",
-                    "ai_chat_context_entry", "ai_chat_context_fork_key",
-                    "host_security_scan", "host_security_scan_target", "host_security_finding",
-                    "host_security_notification", "host_security_observation", "host_security_state_event",
-                    "host_security_script_version", "host_security_script_attempt",
-                    "host_security_report", "ai_chat_subagent_notification",
-                    "cluster_custom_field", "cluster_agent_field")));
-            assertEquals(expected,actual);
-            assertEquals(inventory(a),inventory(b));
-            for(String item:inventory(a))assertFalse(item.contains("ai_team_")||item.contains("budget")||item.contains("max_iterations"),item);
             assertEquals("retained answer",scalar(b,"SELECT content FROM ai_chat_message WHERE session_id='history'"));
             assertNull(scalar(b,"SELECT server_target_refs_json FROM ai_chat_message WHERE session_id='history'"));
             sql(a,"INSERT INTO sys_user(id,status,role,username,password) VALUES(41,1,'USER','refs-user','hash')");

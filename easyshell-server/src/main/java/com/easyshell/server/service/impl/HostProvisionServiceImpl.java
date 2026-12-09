@@ -10,6 +10,7 @@ import com.easyshell.server.repository.HostCredentialRepository;
 import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.HostProvisionService;
+import com.easyshell.server.service.InventoryAppearanceService;
 import com.easyshell.server.service.provision.HostCsvImport;
 import com.easyshell.server.util.CryptoUtils;
 import lombok.RequiredArgsConstructor;
@@ -41,6 +42,7 @@ public class HostProvisionServiceImpl implements HostProvisionService {
     @Autowired private com.easyshell.server.service.provision.HostProvisionAttempts attempts;
     @Autowired private com.easyshell.server.service.AgentBootstrapService bootstrap;
     @Autowired private com.easyshell.server.service.AuditLogService audit;
+    @Autowired private InventoryAppearanceService inventoryAppearance;
     @Autowired(required = false) private com.easyshell.server.service.AgentRuntimeService runtimeService;
     private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
@@ -114,6 +116,7 @@ public class HostProvisionServiceImpl implements HostProvisionService {
                 actor.getId(), actor.getUsername());
         credential.setBootstrapSessionId(session.id());
         credential = credentialRepository.save(credential);
+        if (request.getAppearance() != null) inventoryAppearance.saveNewCredential(credential.getId(), request.getAppearance());
         audit.logSync(actor.getId(),actor.getUsername(),"HOST_CREDENTIAL_SAVED","host_credential",credential.getId().toString(),"SAVED",null,"success");
         return toVO(credential);
     }

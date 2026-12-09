@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { Profiler } from 'react';
-import { MemoryRouter, useNavigate } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { sendChatRunStream } from '../../../api/ai';
 import type { RecoverableChatRun } from '../../../api/ai';
@@ -14,6 +14,8 @@ import ChatInput from './ChatInput';
 import ChatMessages from './ChatMessages';
 import WorkspaceSidebar from './WorkspaceSidebar';
 import { useAiChat } from '../../../hooks/useAiChat';
+import { classificationGuideFor } from '../../../i18n/classificationGuide';
+import { clearChatDrafts, writeChatDraft } from '../../../utils/chatDraft';
 
 vi.mock('../../../api/ai', async importOriginal => ({
   ...await importOriginal<typeof import('../../../api/ai')>(),
@@ -24,14 +26,17 @@ vi.mock('./ChatInput', { spy: true });
 vi.mock('./ChatMessages', { spy: true });
 vi.mock('./WorkspaceSidebar', { spy: true });
 vi.mock('../../../hooks/useAiChat', { spy: true });
-vi.mock('react-i18next', () => {
-  const t = (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key;
+vi.mock('react-i18next', async () => {
+  const { classificationGuideFor } = await import('../../../i18n/classificationGuide');
+  const t = (key: string, options?: { defaultValue?: string }) => key === 'classificationGuide.chatStarter'
+    ? classificationGuideFor('zh-CN').chatStarter : options?.defaultValue || key;
   return { useTranslation: () => ({ t }), initReactI18next: { type: '3rdParty', init: () => {} } };
 });
 
 afterEach(() => {
   cleanup();
   clearSession();
+  clearChatDrafts();
   vi.mocked(sendChatRunStream).mockClear();
   Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
   vi.restoreAllMocks();
@@ -91,11 +96,86 @@ function setupTimeline() {
     [`${sessionPath}/compaction`]: null,
     [`${sessionPath}/snapshot`]: snapshot,
     [`${sessionPath}/approval-history`]: [],
+    [`${sessionPath}/shell-invocations`]: [],
     [`${sessionPath}/todos`]: [],
     [`${sessionPath}/turn-stats`]: null,
   };
   return { reads, sessionId, sessionPath, sessionsPath, session, messages };
 }
+
+it.each(['', 'My saved draft'])('consumes the rule-cluster link once with existing text %j, without sending', async existing => {
+  const { reads } = setupTimeline();
+  writeChatDraft(existing);
+  const post = vi.spyOn(request, 'post');
+  vi.spyOn(request, 'get').mockImplementation(async path => (
+    Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
+  ));
+  function CurrentURL() {
+    return <output aria-label="Chat URL">{useLocation().search || 'No query'}</output>;
+  }
+  await act(async () => {
+    render(<MemoryRouter initialEntries={['/ai/chat?ruleCluster=create']}><AiChat /><CurrentURL /></MemoryRouter>);
+  });
+  const composer = screen.getByRole('textbox', { name: 'workspace.messageInput' }) as HTMLTextAreaElement;
+  expect(composer.value).toBe(existing || classificationGuideFor('zh-CN').chatStarter);
+  expect(screen.getByLabelText('Chat URL').textContent).toBe('No query');
+  await act(async () => { fireEvent.change(composer, { target: { value: '' } }); });
+  expect(composer.value).toBe('');
+  expect(sendChatRunStream).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('keeps the current global chat open when applying the rule-cluster starter', async () => {
+  const { reads, sessionId } = setupTimeline();
+  vi.spyOn(request, 'get').mockImplementation(async path => (
+    Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
+  ));
+  function ChatGuideLink() {
+    const navigate = useNavigate();
+    return <button onClick={() => navigate('/ai/chat?ruleCluster=create')}>Open rule-cluster draft</button>;
+  }
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><ChatGuideLink /><AiChat /></MemoryRouter>);
+  });
+  expect(screen.getByText('Earlier answer')).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open rule-cluster draft' })); });
+  expect(screen.getByText('Earlier answer')).toBeTruthy();
+  expect(screen.getByDisplayValue(classificationGuideFor('zh-CN').chatStarter)).toBeTruthy();
+  expect(sendChatRunStream).not.toHaveBeenCalled();
+});
+
+it('renders a rule approval streamed by the server and retires a decision the server no longer accepts', async () => {
+  const { reads, sessionId, sessionPath } = setupTimeline();
+  vi.spyOn(request, 'get').mockImplementation(async path => (
+    Object.hasOwn(reads, path) ? { code: 200, data: reads[path] } : { code: 404 }
+  ));
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+  const post = vi.spyOn(request, 'post').mockResolvedValue({ code: 409, errorCode: 'PLATFORM_OPERATION_NOT_PENDING' });
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>);
+  });
+  fireEvent.change(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { target: { value: 'Prepare a rule cluster' } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'workspace.sendMessage' })); });
+  const [, onEvent, , , , onRun] = send.mock.calls[0];
+  const payload = {
+    operationId: 'create-rule', action: 'CREATE_RULE_CLUSTER', target: 'Ubuntu check', description: 'Ubuntu hosts',
+    schedule: 'Daily at 09:00 (UTC)', executorId: 7, ruleConditions: ['(Ubuntu)'],
+    ruleCounts: { add: 2, remove: 0, retain: 0, unknown: 1 },
+    expiresAt: new Date(Date.now() + 60_000).toISOString(), taskReferencesComplete: true,
+  };
+  await act(async () => {
+    onRun?.({ sessionId, runId: 'rule-run', status: 'RUNNING', content: '', contentTruncated: false,
+      oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [], presentationEvents: [] });
+    onEvent({ type: 'PLATFORM_OPERATION_CONFIRMATION', sessionId, platformOperationData: payload });
+    vi.advanceTimersToNextFrame();
+  });
+  expect(screen.getByText('(Ubuntu)')).toBeTruthy();
+  const confirm = screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.platformOperation.confirm' });
+  expect(confirm.disabled).toBe(false);
+  await act(async () => { fireEvent.click(confirm); });
+  expect(post).toHaveBeenCalledWith(`${sessionPath}/platform-operations/create-rule/confirm`);
+  expect(screen.queryByRole('button', { name: 'workspace.platformOperation.confirm' })).toBeNull();
+});
 
 it('renders only the live reply for CONTENT, updates approvals, and hands off to history without a gap', async () => {
   const { reads, sessionId, sessionPath, messages } = setupTimeline();

@@ -45,9 +45,9 @@ class TagControllerTest {
     @Test
     void viewDoesNotGrantManagement() {
         when(acl.canAccess(anyLong(), anyString())).thenReturn(true);
-        controller.addTagToAgent(2L,"visible",user,request);
+        controller.addTagToAgent(2L, "visible", "Reviewed tag", user, request);
         controller.removeTagFromAgent(2L,"visible",user,request);
-        verify(tags).addTagToAgent(2L,"visible");
+        verify(tags).addTagToAgent(2L, "visible", "Reviewed tag");
         verify(tags).removeTagFromAgent(2L,"visible");
     }
 
@@ -55,13 +55,13 @@ class TagControllerTest {
     void adminMustHaveViewOfEachHostAndGlobalChangesFailClosed() {
         doThrow(new BusinessException(403,"Host view permission required")).when(management).requireManage(1L,2L);
         when(acl.canAccess(1L, "visible")).thenReturn(true);
-        controller.addTagToAgent(2L, "visible", user, request);
+        controller.addTagToAgent(2L, "visible", null, user, request);
         controller.removeTagFromAgent(2L, "visible", user, request);
-        forbidden(() -> controller.addTagToAgent(2L, "hidden", user, request));
+        forbidden(() -> controller.addTagToAgent(2L, "hidden", null, user, request));
         forbidden(() -> controller.removeTagFromAgent(2L, "hidden", user, request));
         forbidden(() -> controller.update(2L, new TagRequest(), user, request));
         forbidden(() -> controller.delete(2L, user, request));
-        verify(tags).addTagToAgent(2L, "visible");
+        verify(tags).addTagToAgent(2L, "visible", null);
         verify(tags).removeTagFromAgent(2L, "visible");
         verify(tags, never()).update(anyLong(), any());
         verify(tags, never()).delete(anyLong());

@@ -21,26 +21,43 @@ class ChannelMessageRouterTest {
         var channel=mock(BotChannelService.class);
         when(channel.getChannelKey()).thenReturn("telegram");
         when(channel.isRunning()).thenReturn(true);
-        when(channel.pushMessage("accepted-secret","notification")).thenReturn(true);
-        when(channel.pushMessage("timeout-secret","notification")).thenThrow(new IllegalStateException("remote accepted before timeout"));
-        when(channel.pushMessage("legacy-false-secret","notification")).thenReturn(false);
+        when(channel.pushMessageWithOutcome("accepted-secret", "notification")).thenReturn(PushOutcome.DELIVERED);
+        when(channel.pushMessageWithOutcome("timeout-secret", "notification")).thenThrow(new IllegalStateException("secret-response"));
+        when(channel.pushMessageWithOutcome("rejected-secret", "notification")).thenReturn(PushOutcome.PUSH_FAILED);
         var configs=mock(SystemConfigRepository.class);
         var enabled=mock(SystemConfig.class);when(enabled.getConfigValue()).thenReturn("true");
-        var targets=mock(SystemConfig.class);when(targets.getConfigValue()).thenReturn("accepted-secret,timeout-secret,legacy-false-secret");
+        var targets=mock(SystemConfig.class);when(targets.getConfigValue()).thenReturn("accepted-secret,timeout-secret,rejected-secret,accepted-secret");
         when(configs.findByConfigKey("ai.channel.telegram.enabled")).thenReturn(Optional.of(enabled));
         when(configs.findByConfigKey("ai.channel.telegram.allowed-chat-ids")).thenReturn(Optional.of(targets));
         var router=new ChannelMessageRouter(List.of(channel),configs,mock(CryptoUtils.class));router.init();
-        var receipt=router.pushMessageDetailed("telegram","notification");
-        assertEquals(PushOutcome.DELIVERED,receipt.outcome()); // legacy aggregate retained
-        assertEquals(java.util.Map.of("target-1",PushOutcome.DELIVERED,"target-2",PushOutcome.UNKNOWN,"target-3",PushOutcome.UNKNOWN),receipt.targets());
-        assertFalse(receipt.toString().contains("secret"));
-        verify(channel,times(1)).pushMessage("timeout-secret","notification");
+        Logger logger = (Logger) LoggerFactory.getLogger(ChannelMessageRouter.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            var receipt = router.pushMessageDetailed("telegram", "notification");
+            assertEquals(PushOutcome.DELIVERED, receipt.outcome()); // legacy aggregate retained
+            assertTrue(receipt.partial());
+            assertEquals(java.util.Map.of("target-1", PushOutcome.DELIVERED, "target-2", PushOutcome.UNKNOWN,
+                    "target-3", PushOutcome.PUSH_FAILED), receipt.targets());
+            assertFalse(receipt.toString().contains("secret"));
+            assertEquals(3, appender.list.size());
+            for (ILoggingEvent event : appender.list) {
+                assertFalse(event.getFormattedMessage().contains("secret"));
+                assertNull(event.getThrowableProxy());
+            }
+            verify(channel).pushMessageWithOutcome("accepted-secret", "notification");
+            verify(channel).pushMessageWithOutcome("timeout-secret", "notification");
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test void timeoutAfterRemoteAcceptanceIsUnknownNeverFailedAndNeverRetried() {
         var channel=mock(BotChannelService.class);when(channel.getChannelKey()).thenReturn("wechat-work");when(channel.isRunning()).thenReturn(true);
         var accepted=new java.util.concurrent.atomic.AtomicInteger();
-        when(channel.pushMessage("webhook","notification")).thenAnswer(call->{accepted.incrementAndGet();throw new java.net.SocketTimeoutException("ack lost");});
+        when(channel.pushMessageWithOutcome("webhook","notification")).thenAnswer(call->{accepted.incrementAndGet();throw new java.net.SocketTimeoutException("ack lost");});
         var configs=mock(SystemConfigRepository.class);var enabled=mock(SystemConfig.class);when(enabled.getConfigValue()).thenReturn("true");
         when(configs.findByConfigKey("ai.channel.wechat-work.enabled")).thenReturn(Optional.of(enabled));
         var router=new ChannelMessageRouter(List.of(channel),configs,mock(CryptoUtils.class));router.init();
@@ -57,7 +74,7 @@ class ChannelMessageRouterTest {
         assertEquals(PushOutcome.CHANNEL_NOT_RUNNING,router.pushMessageDetailed("telegram","notification").outcome());
         when(channel.isRunning()).thenReturn(true);
         var receipt=router.pushMessageDetailed("telegram","notification");assertEquals(PushOutcome.NO_TARGETS,receipt.outcome());assertTrue(receipt.targets().isEmpty());
-        verify(channel,never()).pushMessage(anyString(),anyString());
+        verify(channel,never()).pushMessageWithOutcome(anyString(),anyString());
     }
     @Test
     void explicitlyBoundInboundDelegatesWithoutReturningInternalErrors() {
@@ -102,14 +119,36 @@ class ChannelMessageRouterTest {
         BotChannelService channel = mock(BotChannelService.class);
         when(channel.getChannelKey()).thenReturn("wechat-work");
         when(channel.isRunning()).thenReturn(true);
-        when(channel.pushMessage("webhook", "notification")).thenReturn(true);
+        when(channel.pushMessageWithOutcome("webhook", "notification")).thenReturn(PushOutcome.DELIVERED);
         SystemConfigRepository configs = mock(SystemConfigRepository.class);
         SystemConfig enabled = mock(SystemConfig.class);
         when(enabled.getConfigValue()).thenReturn("true");
         when(configs.findByConfigKey("ai.channel.wechat-work.enabled")).thenReturn(Optional.of(enabled));
         ChannelMessageRouter router = new ChannelMessageRouter(List.of(channel), configs, mock(CryptoUtils.class));
         router.init();
-        assertEquals(PushOutcome.DELIVERED, router.pushMessage("wechat-work", "notification"));
-        verify(channel).pushMessage("webhook", "notification");
+        assertEquals(PushOutcome.DELIVERED, router.pushMessage(" WeCom ", "notification"));
+        verify(channel).pushMessageWithOutcome("webhook", "notification");
+    }
+
+    @Test
+    void routesUsingTheActiveAdapterModeAndDeduplicatesStreamTargets() {
+        var channel = mock(BotChannelService.class);
+        when(channel.getChannelKey()).thenReturn("dingtalk");
+        when(channel.isRunning()).thenReturn(true);
+        when(channel.isStreamMode()).thenReturn(true, false);
+        when(channel.pushMessageWithOutcome(anyString(), eq("notification"))).thenReturn(PushOutcome.DELIVERED);
+        var configs = mock(SystemConfigRepository.class);
+        var targets = mock(SystemConfig.class);
+        when(targets.getConfigValue()).thenReturn("group:CID-test, GROUP : CID-test");
+        when(configs.findByConfigKey("ai.channel.dingtalk.push-targets")).thenReturn(Optional.of(targets));
+        var router = new ChannelMessageRouter(List.of(channel), configs, mock(CryptoUtils.class));
+        router.init();
+
+        assertEquals(1, router.pushMessageDetailed("dingtalk", "notification").targets().size());
+        assertEquals(1, router.pushMessageDetailed("dingtalk", "notification").targets().size());
+        var sends = inOrder(channel);
+        sends.verify(channel).pushMessageWithOutcome("group:CID-test", "notification");
+        sends.verify(channel).pushMessageWithOutcome("webhook", "notification");
+        verify(configs, times(1)).findByConfigKey("ai.channel.dingtalk.push-targets");
     }
 }

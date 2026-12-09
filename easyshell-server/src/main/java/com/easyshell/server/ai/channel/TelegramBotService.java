@@ -7,8 +7,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.web.reactive.function.client.WebClient;
 
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -56,10 +58,7 @@ public class TelegramBotService implements BotChannelService {
         String chatIdsStr = router.getConfigValue("ai.channel.telegram.allowed-chat-ids");
         allowedChatIds = parseChatIds(chatIdsStr);
 
-        webClient = WebClient.builder()
-                .clientConnector(new org.springframework.http.client.reactive.ReactorClientHttpConnector(
-                        reactor.netty.http.client.HttpClient.create()
-                                .responseTimeout(java.time.Duration.ofSeconds(40))))
+        webClient = ChannelHttp.builder(Duration.ofSeconds(40))
                 .baseUrl("https://api.telegram.org/bot" + botToken)
                 .build();
 
@@ -162,18 +161,9 @@ public class TelegramBotService implements BotChannelService {
     }
 
     @Override
-    public boolean pushMessage(String chatId, String message) {
-        if (!running.get()) {
-            log.warn("Telegram bot not running, cannot push message to chat {}", chatId);
-            return false;
-        }
-        try {
-            sendMessage(chatId, message);
-            return true;
-        } catch (Exception e) {
-            log.error("Failed to push message to Telegram chat {}: {}", chatId, e.getMessage());
-            return false;
-        }
+    public PushOutcome pushMessageWithOutcome(String chatId, String message) {
+        if (!running.get()) return PushOutcome.CHANNEL_NOT_RUNNING;
+        return sendMessage(chatId, message);
     }
 
     private void sendChatAction(String chatId, String action) {
@@ -192,55 +182,39 @@ public class TelegramBotService implements BotChannelService {
         }
     }
 
-    private void sendMessage(String chatId, String text) {
-        if (text == null || text.isBlank()) {
-            log.warn("Telegram sendMessage called with empty text for chat {}", chatId);
-            return;
-        }
-
-        String truncated = text.length() > 4096 ? text.substring(0, 4093) + "..." : text;
-
-        // Try Markdown first, fall back to plain text if Telegram rejects the formatting
-        try {
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("chat_id", chatId);
-            body.put("text", truncated);
-            body.put("parse_mode", "Markdown");
-
-            String response = webClient.post()
-                    .uri("/sendMessage")
-                    .bodyValue(body)
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .block();
-            // Check if Telegram API returned ok=false (Markdown parse failure)
-            if (response != null && !response.contains("\"ok\":true")) {
-                log.warn("Telegram Markdown send failed, retrying as plain text for chat {}", chatId);
-                sendPlainText(chatId, truncated);
-            } else {
-                log.debug("Telegram message sent to chat {} (Markdown)", chatId);
+    private PushOutcome sendMessage(String chatId, String text) {
+        if (text == null || text.isBlank()) return PushOutcome.INVALID_MESSAGE;
+        if (chatId == null || !chatId.matches("-?\\d+|@[a-zA-Z0-9_]+")) return PushOutcome.INVALID_TARGET;
+        Object recipient = chatId;
+        if (!chatId.startsWith("@")) {
+            try {
+                recipient = Long.parseLong(chatId);
+            } catch (NumberFormatException invalid) {
+                return PushOutcome.INVALID_TARGET;
             }
-        } catch (Exception e) {
-            log.warn("Telegram Markdown send threw exception for chat {}, retrying as plain text: {}", chatId, e.getMessage());
-            sendPlainText(chatId, truncated);
         }
-    }
-
-    private void sendPlainText(String chatId, String text) {
-        try {
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("chat_id", chatId);
-            body.put("text", text);
-            webClient.post()
-                    .uri("/sendMessage")
-                    .bodyValue(body)
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .block();
-            log.debug("Telegram message sent to chat {} (plain text fallback)", chatId);
-        } catch (Exception e) {
-            log.error("Failed to send Telegram message (plain text) to chat {}: {}", chatId, e.getMessage());
+        WebClient client = webClient;
+        String truncated = ChannelHttp.truncateCharacters(text, 4096);
+        var response = ChannelHttp.exchange(client.post().uri("/sendMessage")
+                .bodyValue(Map.of("chat_id", recipient, "text", truncated, "parse_mode", "Markdown")));
+        JsonNode error = response.json();
+        // Telegram has no separate formatting error code; require its explicit entity-parse rejection.
+        if ((response.successful() || response.status() == 400)
+                && error.path("ok").isBoolean() && !error.path("ok").booleanValue()
+                && error.path("error_code").isIntegralNumber() && error.path("error_code").asInt() == 400
+                && error.path("description").asText("").toLowerCase(Locale.ROOT)
+                        .startsWith("bad request: can't parse entities")) {
+            response = ChannelHttp.exchange(client.post().uri("/sendMessage")
+                    .bodyValue(Map.of("chat_id", recipient, "text", truncated)));
         }
+        return response.outcome(result -> {
+            JsonNode body = result.json();
+            JsonNode ok = body.path("ok");
+            if (!ok.isBoolean()) return PushOutcome.UNKNOWN;
+            if (!ok.booleanValue()) return PushOutcome.PUSH_FAILED;
+            return body.path("result").path("message_id").isIntegralNumber()
+                    ? PushOutcome.DELIVERED : PushOutcome.UNKNOWN;
+        });
     }
 
     private Set<String> parseChatIds(String chatIdsStr) {

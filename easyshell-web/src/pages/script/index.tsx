@@ -11,6 +11,8 @@ import { getScriptList, getUserScripts, getScript, deleteScript } from '../../ap
 import PageShell from '../../layouts/PageShell';
 import MarketPanel from '../market/MarketPanel';
 import type { Script } from '../../types';
+import { normalizeScriptOS, scriptOSOptions } from '../../utils/scriptOS';
+import ScriptOSTags from './ScriptOSTags';
 import './script.css';
 
 const scriptTypeColors: Record<string, string> = {
@@ -28,10 +30,12 @@ const ScriptPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
+  const [osFilter, setOSFilter] = useState<string>();
   const [viewScript, setViewScript] = useState<Script | null>(null);
 
   const filteredScripts = scripts.filter(script => {
     if (typeFilter !== 'all' && script.scriptType !== typeFilter) return false;
+    if (osFilter && !normalizeScriptOS(script.supportedOS).includes(osFilter)) return false;
     const term = query.trim().toLowerCase();
     if (!term) return true;
     return `${script.name} ${script.description || ''} ${script.content || ''}`.toLowerCase().includes(term);
@@ -96,6 +100,10 @@ const ScriptPage: React.FC = () => {
       title: t('script.type'), dataIndex: 'scriptType', key: 'scriptType', width: 100,
       render: (type: string) => <Tag color={scriptTypeColors[type] || 'default'}>{type}</Tag>,
     },
+    {
+      title: t('script.operatingSystems'), dataIndex: 'supportedOS', width: 190,
+      render: (values: Script['supportedOS']) => <ScriptOSTags values={values} />,
+    },
     { title: t('script.description'), dataIndex: 'description', key: 'description', ellipsis: true },
     { title: t('script.version'), dataIndex: 'version', key: 'version', width: 80 },
     {
@@ -159,6 +167,16 @@ const ScriptPage: React.FC = () => {
                       { value: 'bash', label: 'bash' },
                       { value: 'shell', label: 'shell' },
                     ]} />
+                  <Select
+                    allowClear
+                    value={osFilter}
+                    onChange={setOSFilter}
+                    placeholder={t('script.allOperatingSystems')}
+                    aria-label={t('script.operatingSystems')}
+                    style={{ width: 190 }}
+                    options={scriptOSOptions}
+                    showSearch={{ optionFilterProp: 'label' }}
+                  />
                 </div>
                 <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
                   <div className="script-table-wrap">
@@ -197,6 +215,7 @@ const ScriptPage: React.FC = () => {
             <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
               <Tag color={scriptTypeColors[viewScript.scriptType] || 'default'}>{viewScript.scriptType}</Tag>
               <Tag>v{viewScript.version}</Tag>
+              <ScriptOSTags values={viewScript.supportedOS} />
             </div>
             <pre style={{
               background: token.colorFillAlter,

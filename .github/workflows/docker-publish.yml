@@ -334,7 +334,7 @@ jobs:
           path: ${{ runner.temp }}/release-images
       - name: Install skopeo
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
-      - name: Verify fresh and 2.0.3 upgrade deployments
+      - name: Verify fresh installs and upgrades from 2.0.3 and 2.0.5
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |

@@ -16,6 +16,9 @@ public interface ClusterService {
 
     void delete(Long id);
 
+    /** The generic AI cluster tool may only delete manual clusters. */
+    void deleteManual(Long id);
+
     List<ClusterVO> findAll();
 
     boolean existsByName(String name);
@@ -26,6 +29,9 @@ public interface ClusterService {
 
     /** Batch add with one custom-field value set applied to every newly added host. */
     void addAgents(Long clusterId, List<String> agentIds, Map<String, Object> fieldValues);
+
+    void addAgents(Long clusterId, List<String> agentIds, Map<String, Object> fieldValues,
+                   Map<String, Long> expectedGenerations);
 
     void removeAgent(Long clusterId, String agentId);
 

@@ -17,18 +17,19 @@ export interface MarketScript {
   publishedAt: string | null;
   authorName: string | null;
   authorUsername: string | null;
+  supportedOS?: string[] | null;
 }
 
 export interface MarketScriptDetail extends MarketScript {
   content: string;
   readme: string | null;
   license: string | null;
-  supportedOS: string[] | null;
   supportedArchitectures: string[] | null;
 }
 
 export interface MarketCatalog {
   data: MarketScript[];
+  appliedOS?: string;
   pagination: {
     page: number;
     limit: number;
@@ -42,9 +43,10 @@ export async function getMarketCatalog(params: {
   limit?: number;
   q?: string;
   category?: string;
+  os?: string;
   sort?: string;
-}): Promise<MarketCatalog> {
-  const response = await request.get<unknown, ApiResponse<MarketCatalog>>('/v1/market/scripts', { params });
+}, signal?: AbortSignal): Promise<MarketCatalog> {
+  const response = await request.get<unknown, ApiResponse<MarketCatalog>>('/v1/market/scripts', { params, signal });
   if (response.code !== 200 || !response.data) {
     throw new Error(response.message || 'Failed to load script market');
   }

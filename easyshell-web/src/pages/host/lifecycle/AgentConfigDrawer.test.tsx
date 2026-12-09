@@ -2,16 +2,23 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import AgentConfigDrawer from './AgentConfigDrawer';
 import { getAgentConfig, performHostAction, updateAgentConfig } from '../../../api/agentLifecycle';
+import { getServerInfo } from '../../../api/system';
 import type { AgentConfigState } from '../../../types';
 import type { LifecycleHost } from './actionAvailability';
 
 vi.mock('react-i18next', async () => {
   const { translateForTest } = await import('../../../i18n/testTranslate');
-  return { useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => translateForTest('en-US', key, options) }) };
+  const batch = (await import('../../../i18n/inventoryBatchExperience')).inventoryBatchExperienceFor('en-US');
+  return { useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) =>
+    batch[key.split('.')[1] as keyof typeof batch] && key.startsWith('inventoryBatchExperience.')
+      ? batch[key.split('.')[1] as keyof typeof batch]
+      : translateForTest('en-US', key, options) }) };
 });
 vi.mock('../../../api/agentLifecycle', () => ({
   getAgentConfig: vi.fn(), updateAgentConfig: vi.fn(), performHostAction: vi.fn(),
+  migrateConnection: vi.fn(), getConnectionMigrationStatus: vi.fn(),
 }));
+vi.mock('../../../api/system', () => ({ getServerInfo: vi.fn() }));
 
 const host: LifecycleHost = {
   agentId: 'ag_config',
@@ -52,6 +59,9 @@ beforeAll(() => {
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(getAgentConfig).mockResolvedValue({ code: 200, data: structuredClone(config) } as never);
+  vi.mocked(getServerInfo).mockResolvedValue({
+    code: 200, data: { effectiveUrl: 'https://recommended.test', effectiveUrlSecure: true, source: 'CONFIG' },
+  } as never);
 });
 afterEach(() => cleanup());
 
@@ -91,5 +101,21 @@ describe('Agent configuration drawer', () => {
     expect((restart as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(restart);
     await waitFor(() => expect(performHostAction).toHaveBeenCalledWith('ag_config', { action: 'RESTART_AGENT', confirm: true }));
+  });
+
+  it('keeps the reported and recommended addresses distinct, and opens a separate migration confirmation', async () => {
+    render(<AgentConfigDrawer open host={host} onClose={vi.fn()} />);
+    expect(await screen.findByText('Desired configuration')).toBeTruthy();
+    expect(screen.queryByText('Platform-recommended address')).toBeNull();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Connection settings' }));
+    expect(await screen.findByText('https://recommended.test')).toBeTruthy();
+    expect(screen.getByText('Last address reported by Agent')).toBeTruthy();
+    expect(screen.getByText('https://shell.example.com')).toBeTruthy();
+    expect(screen.getByText('Not verified')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Migrate Agent service address' }));
+    const target = await screen.findByLabelText('New address');
+    await waitFor(() => expect((target as HTMLInputElement).value).toBe('https://recommended.test'));
+    expect(updateAgentConfig).not.toHaveBeenCalled();
   });
 });

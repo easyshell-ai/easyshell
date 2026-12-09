@@ -27,6 +27,7 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import { visibleError } from '../../i18n/visibleError';
 import { theme } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
@@ -529,8 +530,10 @@ const WorkflowListPage: React.FC = () => {
             <div className="wf-issue-list">
               {[...publishIssues.filter((issue) => issue.severity === 'ERROR'), ...publishIssues.filter((issue) => issue.severity === 'WARNING')].map((issue, index) => (
                 <div key={`${issue.code}-${issue.nodeKey || 'definition'}-${index}`} className={`wf-issue wf-issue-${issue.severity.toLowerCase()}`}>
-                  <Space size={8} wrap><Tag color={issue.severity === 'ERROR' ? 'red' : 'orange'}>{issue.severity}</Tag><Text code>{issue.code}</Text>{issue.nodeKey && <Tag>{issue.nodeKey}</Tag>}</Space>
-                  <div>{issue.message}</div>
+                   <Space size={8} wrap><Tag color={issue.severity === 'ERROR' ? 'red' : 'orange'}>
+                     {t(issue.severity === 'ERROR' ? 'common.error' : 'workflow.run.inspector.warning')}
+                   </Tag>{issue.nodeKey && <Tag>{issue.nodeKey}</Tag>}</Space>
+                   <div>{visibleError(t, issue.message, t('workflow.publish.errorHint'))}</div>
                 </div>
               ))}
             </div>

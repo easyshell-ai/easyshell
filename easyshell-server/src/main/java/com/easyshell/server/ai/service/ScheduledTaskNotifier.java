@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.channel.ChannelMessageRouter;
+import com.easyshell.server.ai.channel.PushOutcome;
 import com.easyshell.server.ai.model.entity.AiInspectReport;
 import com.easyshell.server.ai.model.entity.AiScheduledTask;
 import lombok.extern.slf4j.Slf4j;
@@ -12,6 +13,7 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -72,18 +74,54 @@ public class ScheduledTaskNotifier {
         }
 
         String message = sensitiveDataFilter.filter(formatNotification(task, report));
-        log.info("Sending notification for task [{}] to channels: {}", task.getName(), notifyChannels);
-        boolean delivered=true;
-        for(String channel:notifyChannels) {
-            var outcome=channelMessageRouter.pushMessage(channel,message);
-            delivered &= outcome==com.easyshell.server.ai.channel.PushOutcome.DELIVERED;
-            var actor=users.findById(report.getCreatedBy()).orElse(null);
-            audit.log(report.getCreatedBy(),actor==null ? "account:"+report.getCreatedBy() : actor.getUsername(),
-                    "SCHEDULED_REPORT_NOTIFY","ai_inspect_report",String.valueOf(report.getId()),
-                    "channel="+channel+", outcome="+outcome,null,
-                    outcome==com.easyshell.server.ai.channel.PushOutcome.DELIVERED ? "delivered" : "failed");
+        List<String> channels = notifyChannels.stream().map(ChannelMessageRouter::normalizeChannelKey).distinct().toList();
+        boolean anyAccepted = false;
+        boolean allAccepted = true;
+        boolean anyUnknown = false;
+        boolean anyRejected = false;
+        for (String channel : channels) {
+            ChannelMessageRouter.PushReceipt receipt;
+            try {
+                receipt = channelMessageRouter.pushMessageDetailed(channel, message);
+            } catch (RuntimeException failure) {
+                receipt = new ChannelMessageRouter.PushReceipt(PushOutcome.UNKNOWN, Map.of());
+            }
+            PushOutcome outcome = receipt.outcome();
+            anyAccepted |= outcome == PushOutcome.DELIVERED;
+            allAccepted &= outcome == PushOutcome.DELIVERED && !receipt.partial();
+            anyUnknown |= outcome == PushOutcome.UNKNOWN;
+            anyRejected |= outcome == PushOutcome.PUSH_FAILED;
+            auditReceipt(report, channel, receipt);
         }
-        return delivered ? "delivered" : "failed";
+        if (allAccepted) return "delivered";
+        if (anyAccepted) return "partial";
+        if (anyUnknown) return "unknown";
+        return anyRejected ? "failed" : "skipped";
+    }
+
+    private void auditReceipt(AiInspectReport report, String channel, ChannelMessageRouter.PushReceipt receipt) {
+        Long actorId = report.getCreatedBy();
+        String username = "account:" + actorId;
+        try {
+            if (actorId != null) username = users.findById(actorId).map(user -> user.getUsername()).orElse(username);
+        } catch (RuntimeException unavailable) {
+            log.warn("Notification audit actor unavailable for report {}", report.getId());
+        }
+        PushOutcome outcome = receipt.outcome();
+        String result = switch (outcome) {
+            case DELIVERED -> receipt.partial() ? "partial" : "delivered";
+            case UNKNOWN -> "unknown";
+            case PUSH_FAILED -> "failed";
+            default -> "skipped";
+        };
+        try {
+            String channelLabel = outcome == PushOutcome.CHANNEL_UNKNOWN ? "unknown" : channel;
+            audit.log(actorId, username, "SCHEDULED_REPORT_NOTIFY", "ai_inspect_report",
+                    String.valueOf(report.getId()), "channel=" + channelLabel + ", outcome=" + outcome.code()
+                            + ", targets=" + receipt.targets(), null, result);
+        } catch (RuntimeException unavailable) {
+            log.warn("Notification audit write failed for report {}", report.getId());
+        }
     }
 
     /**

@@ -164,12 +164,19 @@ export default function SettingsModal({ open, onClose }: {
                  : selected === 'memory' ? <MemorySettings focusKey={focusKey} onNavigate={close} />
                   : <UsageSettings />;
 
-  return <Modal open={open} onCancel={close} footer={null} centered width="min(1120px, calc(100vw - 16px))"
+  return <Modal open={open} onCancel={close} footer={null} centered width="var(--settings-dialog-width)"
     title={t('settingsDialog.title')} destroyOnHidden
+    className="settings-dialog"
+    classNames={{
+      container: 'settings-dialog-panel',
+      header: 'settings-dialog-header',
+      body: 'settings-dialog-viewport',
+      close: 'settings-dialog-close',
+    }}
     styles={{
       container: { padding: 0, overflow: 'hidden', borderRadius: 16 },
-      header: { padding: '16px 20px', marginBottom: 0, borderBottom: '1px solid var(--es-color-border-secondary)' },
-      body: { padding: 0, height: 'min(780px, calc(100dvh - 48px))', overflow: 'hidden' },
+      header: { marginBottom: 0 },
+      body: { padding: 0 },
     }}>
     <div className="settings-dialog-body">
       <div className="settings-dialog-side">

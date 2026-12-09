@@ -90,23 +90,14 @@ public class AgentConfigService {
 
     @Transactional
     public HostConfig updateHostConfig(String agentId, Map<String, Object> body, long actorId, String actorName) {
-        requireAgent(agentId);
-        if (body == null) throw new BusinessException(400, "CONFIG_BODY_REQUIRED");
-        Map<String, Object> overrides = readOverride(agentId, true);
-        for (Map.Entry<String, Object> entry : body.entrySet()) {
-            if (!ALLOWED.contains(entry.getKey())) {
-                throw new BusinessException(400, "CONFIG_KEY_NOT_EDITABLE");
-            }
-            if ("heartbeatInterval".equals(entry.getKey())) {
-                int value = integerValue(entry.getValue());
-                if (value < 1 || value > 3600) throw new BusinessException(400, "HEARTBEAT_INTERVAL_OUT_OF_RANGE");
-                overrides.put("heartbeatInterval", value);
-            } else {
-                String level = stringValue(entry.getValue());
-                if (!LOG_LEVELS.contains(level)) throw new BusinessException(400, "LOG_LEVEL_INVALID");
-                overrides.put("logLevel", level);
-            }
+        // Share the host admission lock with retirement, re-enrollment and batch configuration.
+        if (agentId == null || !agentId.matches("[A-Za-z0-9_.:-]{1,64}")) {
+            throw new BusinessException(404, "Agent not found");
         }
+        jdbc.queryForList("SELECT generation FROM host_identity WHERE agent_id=? FOR UPDATE", agentId);
+        requireAgent(agentId);
+        Map<String, Object> overrides = readOverride(agentId, true);
+        overrides.putAll(normalizeEdits(body));
         if (overrides.isEmpty()) {
             jdbc.update("DELETE FROM agent_config_override WHERE agent_id=?", agentId);
         } else {
@@ -125,6 +116,26 @@ public class AgentConfigService {
                 "AGENT_CONFIG_UPDATE", "agent", agentId,
                 "keys=" + String.join(",", new java.util.TreeSet<>(body.keySet())), null, "success");
         return hostConfig(agentId);
+    }
+
+    public static Map<String, Object> normalizeEdits(Map<String, Object> body) {
+        if (body == null) throw new BusinessException(400, "CONFIG_BODY_REQUIRED");
+        Map<String, Object> edits = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : body.entrySet()) {
+            if (!ALLOWED.contains(entry.getKey())) {
+                throw new BusinessException(400, "CONFIG_KEY_NOT_EDITABLE");
+            }
+            if ("heartbeatInterval".equals(entry.getKey())) {
+                int value = integerValue(entry.getValue());
+                if (value < 1 || value > 3600) throw new BusinessException(400, "HEARTBEAT_INTERVAL_OUT_OF_RANGE");
+                edits.put("heartbeatInterval", value);
+            } else {
+                String level = stringValue(entry.getValue());
+                if (!LOG_LEVELS.contains(level)) throw new BusinessException(400, "LOG_LEVEL_INVALID");
+                edits.put("logLevel", level);
+            }
+        }
+        return edits;
     }
 
     /** Canonical effective map used by both Agent v2 polling and per-host comparisons. */

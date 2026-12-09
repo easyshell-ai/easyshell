@@ -5,6 +5,7 @@ import dayjs from 'dayjs';
 import type { HostBootstrapSession } from '../../../types';
 import LifecycleStatusTag from './LifecycleStatusTag';
 import { copyText } from './clipboard';
+import { visibleError } from '../../../i18n/visibleError';
 
 interface CommandResultProps {
   session: HostBootstrapSession;
@@ -19,7 +20,8 @@ interface CommandResultProps {
 function warningLabel(t: (key: string) => string, warning: string): string {
   if (warning.startsWith('HTTP_TRANSPORT_INSECURE')) return t('hostLifecycle.warnings.httpTransport');
   if (warning.startsWith('BOUND_HTTP_INSECURE')) return t('hostLifecycle.warnings.boundHttp');
-  return warning;
+  if (warning.startsWith('BOUND_IDENTITY_REPLACED_ON_REGISTRATION')) return t('hostLifecycle.mode.boundSwitchWarning');
+  return visibleError(t, warning, t('common.unknown'));
 }
 
 export default function CommandResult({
@@ -92,6 +94,6 @@ export default function CommandResult({
       </div>
     </> : session.status === 'WAITING' && <Alert type="warning" showIcon title={t('hostLifecycle.common.commandUnavailable')} />}
 
-    {session.error && <Alert type="error" showIcon title={session.error} />}
+    {session.error && !expired && <Alert type="error" showIcon title={visibleError(t, session.error, t('common.operationFailed'))} />}
   </Space>;
 }

@@ -1,11 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SessionShellInline from './SessionShellInline';
 
 const getChatTrace = vi.fn();
 const getChildChatSessions = vi.fn();
-const getSessionApprovalHistory = vi.fn();
-const getTaskDetail = vi.fn();
+const getShellInvocations = vi.fn();
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }),
@@ -14,11 +13,8 @@ vi.mock('../../../api/ai', () => ({
   getChatTrace: (...args: unknown[]) => getChatTrace(...args),
   getChildChatSessions: (...args: unknown[]) => getChildChatSessions(...args),
 }));
-vi.mock('../../../api/sessionApprovals', () => ({
-  getSessionApprovalHistory: (...args: unknown[]) => getSessionApprovalHistory(...args),
-}));
-vi.mock('../../../api/task', () => ({
-  getTaskDetail: (...args: unknown[]) => getTaskDetail(...args),
+vi.mock('../../../api/shellInvocations', () => ({
+  getShellInvocations: (...args: unknown[]) => getShellInvocations(...args),
 }));
 vi.mock('./components', () => ({
   ApprovalScriptDetails: () => null,
@@ -26,6 +22,7 @@ vi.mock('./components', () => ({
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  getShellInvocations.mockResolvedValue({ code: 404 });
 });
 
 afterEach(() => {
@@ -35,53 +32,22 @@ afterEach(() => {
 });
 
 describe('SessionShellInline', () => {
-  it('prefers DISPATCHED taskId over trailing NOT_EXECUTED, resolves live task status, and renders without Spin overlay', async () => {
+  it('renders two same-name child calls from the projection and de-duplicates exact trace IDs', async () => {
     getChildChatSessions.mockResolvedValue({ code: 200, data: [{ id: 'child-1', title: 'Child', agentName: 'operations' }] });
-    getSessionApprovalHistory.mockResolvedValue({ code: 200, data: [] });
-    getChatTrace.mockImplementation(async (sessionId: string) => {
-      if (sessionId === 'parent-1') return { code: 200, data: [] };
-      return {
-        code: 200,
-        data: [
-          {
-            id: 1973,
-            iteration: 2,
-            role: 'tool_call',
-            toolName: 'executeScript',
-            toolArgs: JSON.stringify({ scriptContent: 'df -h /' }),
-          },
-          {
-            id: 1974,
-            iteration: 2,
-            role: 'tool_result',
-            toolName: 'executeScript',
-            toolResult: JSON.stringify({
-              status: 'DISPATCHED',
-              taskId: 'task_521f62988efd41a9',
-              confirmationTaskId: 'task_07b74b4846e14f4c',
-            }),
-          },
-          {
-            id: 1975,
-            iteration: 2,
-            role: 'tool_result',
-            toolName: 'executeScript',
-            toolResult: JSON.stringify({ status: 'NOT_EXECUTED', reason: 'WAITING_FOR_USER' }),
-          },
-        ],
-      };
-    });
-    getTaskDetail.mockResolvedValue({
-      code: 200,
-      data: {
-        task: { id: 'task_521f62988efd41a9', status: 2, scriptContent: 'df -h /' },
-        jobs: [],
-      },
-    });
+    getShellInvocations.mockResolvedValue({ code: 200, data: [
+      { invocationId: 'shell-1', toolName: 'executeScript', command: 'echo first',
+        executionStatus: 'SUCCESS', receiptAvailable: true, dispatchedTaskId: 'task_521f62988efd41a9' },
+      { invocationId: 'shell-2', toolName: 'executeScript', command: 'echo second',
+        executionStatus: 'REJECTED', approvalStatus: 'rejected', receiptAvailable: false },
+    ] });
+    getChatTrace.mockImplementation(async (id: string) => ({ code: 200, data: id === 'child-1' ? [
+      { id: 1, iteration: 2, role: 'tool_call', invocationId: 'shell-1', toolName: 'executeScript' },
+      { id: 2, iteration: 2, role: 'tool_call', invocationId: 'shell-2', toolName: 'executeScript' },
+    ] : [] }));
 
     const view = render(
       <SessionShellInline
-        sessionId="parent-1"
+        sessionId="projection-parent"
         approvals={[]}
         approvalLoading={false}
         onApprove={vi.fn()}
@@ -90,17 +56,74 @@ describe('SessionShellInline', () => {
     );
 
     expect(view.container.querySelector('.ant-spin')).toBeNull();
-    await waitFor(() => {
-      expect(screen.getByText('df -h /')).toBeTruthy();
-      expect(screen.getByText('workspace.shellStatus.success')).toBeTruthy();
-    });
-    expect(screen.queryByText('NOT_EXECUTED')).toBeNull();
-    expect(screen.queryByText('DISPATCHED')).toBeNull();
+    const first = (await screen.findByText('echo first')).closest<HTMLElement>('.workspace-shell-item')!;
+    const second = screen.getByText('echo second').closest<HTMLElement>('.workspace-shell-item')!;
+    expect(within(first).getByText('workspace.shellStatus.success')).toBeTruthy();
+    expect(within(first).getByRole('link').getAttribute('href')).toBe('/task?taskId=task_521f62988efd41a9');
+    expect(within(second).getByText('workspace.shellStatus.rejected')).toBeTruthy();
+    expect(within(second).queryByRole('link')).toBeNull();
+    expect(screen.getByText('workspace.commandsTab 2')).toBeTruthy();
+  });
+
+  it('keeps both ambiguous legacy calls unknown and never links a task from result text', async () => {
+    getChildChatSessions.mockResolvedValue({ code: 200, data: [] });
+    getChatTrace.mockResolvedValue({ code: 200, data: [
+      ...['echo first legacy', 'echo second legacy'].map((scriptContent, id) => ({
+        id, iteration: 2, role: 'tool_call', toolName: 'executeScript', toolArgs: JSON.stringify({ scriptContent }),
+      })),
+      { id: 2, iteration: 2, role: 'tool_result', toolName: 'executeScript',
+        toolResult: JSON.stringify({ status: 'DISPATCHED', taskId: 'task_521f62988efd41a9' }) },
+      { id: 3, iteration: 2, role: 'tool_result', toolName: 'executeScript',
+        toolResult: 'task_07b74b4846e14f4c' },
+    ] });
+    render(<SessionShellInline sessionId="legacy-parent" approvals={[]} approvalLoading={false}
+      onApprove={vi.fn()} onReject={vi.fn()} />);
+    expect(await screen.findByText('workspace.commandsTab 2')).toBeTruthy();
+    expect(screen.getAllByText('workspace.shellStatus.unknown')).toHaveLength(2);
+    expect(screen.queryByRole('link')).toBeNull();
+  });
+
+  it('uses the saved approval id for one legacy segment without changing its same-name sibling', async () => {
+    getChildChatSessions.mockResolvedValue({ code: 200, data: [] });
+    getChatTrace.mockResolvedValue({ code: 200, data: [] });
+    render(<SessionShellInline sessionId="legacy-segments" approvals={[]} approvalLoading={false}
+      onApprove={vi.fn()} onReject={vi.fn()} completeMessages
+      approvalHistory={[{ taskId: 'approval-id', state: 'SUCCESS', approvalStatus: 'approved', dispatchedTaskId: 'real-task' }]}
+      messages={[{ id: 1, sessionId: 'legacy-segments', role: 'assistant', content: 'Done', createdAt: '2026-11-01T12:00:00Z',
+        segments: [
+          { kind: 'tool', toolName: 'executeScript', toolCallId: 'old-a', toolArgs: '{"command":"echo approved"}',
+            approvalTaskId: 'approval-id' },
+          { kind: 'tool', toolName: 'executeScript', toolCallId: 'old-b', toolArgs: '{"command":"echo unlinked"}',
+            toolResult: '{"taskId":"real-task","status":"SUCCESS"}' },
+        ],
+      }]} />);
+    const approved = (await screen.findByText('echo approved')).closest<HTMLElement>('.workspace-shell-item')!;
+    const unlinked = screen.getByText('echo unlinked').closest<HTMLElement>('.workspace-shell-item')!;
+    expect(within(approved).getByRole('link').getAttribute('href')).toBe('/task?taskId=real-task');
+    expect(within(unlinked).getByText('workspace.shellStatus.unknown')).toBeTruthy();
+    expect(within(unlinked).queryByRole('link')).toBeNull();
+  });
+
+  it('ignores a stale trace when switching sessions while a load is pending', async () => {
+    getChildChatSessions.mockResolvedValue({ code: 200, data: [] });
+    let resolveOldTrace!: (value: unknown) => void;
+    getChatTrace.mockImplementation((id: string) => id === 'before-switch' ? new Promise(resolve => {
+      resolveOldTrace = resolve;
+    }) : Promise.resolve({ code: 200, data: [{
+      id: 2, role: 'tool_call', toolName: 'executeScript', toolArgs: '{"command":"echo current"}',
+    }] }));
+    const props = { approvals: [], approvalLoading: false, onApprove: vi.fn(), onReject: vi.fn() };
+    const view = render(<SessionShellInline sessionId="before-switch" {...props} />);
+    view.rerender(<SessionShellInline sessionId="after-switch" {...props} />);
+    expect(await screen.findByText('echo current')).toBeTruthy();
+    await act(async () => resolveOldTrace({ code: 200, data: [{
+      id: 1, role: 'tool_call', toolName: 'executeScript', toolArgs: '{"command":"echo stale"}',
+    }] }));
+    expect(screen.queryByText('echo stale')).toBeNull();
   });
 
   it('keeps terminal approvals out of the pending dock', async () => {
     getChildChatSessions.mockResolvedValue({ code: 200, data: [] });
-    getSessionApprovalHistory.mockResolvedValue({ code: 200, data: [] });
     getChatTrace.mockResolvedValue({ code: 200, data: [] });
     const pending = { id: 'task-pending', name: 'pending command', canConfirm: true, approvalStatus: 'pending' };
     const terminal = { id: 'task-done', name: 'already approved', canConfirm: false, approvalStatus: 'approved' };
@@ -120,7 +143,6 @@ describe('SessionShellInline', () => {
 
   it('renders one pending approval card per task even when the server projection duplicates it', async () => {
     getChildChatSessions.mockResolvedValue({ code: 200, data: [] });
-    getSessionApprovalHistory.mockResolvedValue({ code: 200, data: [] });
     getChatTrace.mockResolvedValue({ code: 200, data: [] });
     const approval = {
       id: 'task-duplicate', name: 'echo duplicate', canConfirm: true,

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { visibleError } from '../../../i18n/visibleError';
 import { Alert, Drawer, Button, Input, Modal, Tag, Tooltip, message } from 'antd';
 import { ArrowLeftOutlined, BookOutlined, CloseOutlined, CodeOutlined, DesktopOutlined, HistoryOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { useAiChat } from '../../../hooks/useAiChat';
@@ -34,6 +35,7 @@ import { CHAT_QUEUE_REFRESH_EVENT, needsCancelQuestionConfirm, requestQueueSendN
 import { useChatResumeSignals } from './useChatResumeSignals';
 import ChatQueueStrip from './ChatQueueStrip';
 import { useFindingPrefill } from './findingPrefill';
+import { hasRuleClusterCreateIntent, useRuleClusterPrefill } from './useRuleClusterPrefill';
 import { confirmCancelWaitingQuestion } from './waitingQuestionConfirm';
 import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
 import { newIdempotencyKey } from '../../../utils/idempotencyKey';
@@ -364,11 +366,14 @@ const AiChat: React.FC = () => {
   const [targetContext, setTargetContext] = useState<{
     epoch: number; status: 'loading' | 'ready' | 'invalid' | 'error'; label: string;
   } | null>(null);
+  const [inventoryDraft, setInventoryDraft] = useState<string | null>(null);
+  const inventoryStarter = 'Follow the “Host software discovery” guide in the EasyShell knowledge base to inspect the currently selected host. Read its inventory first. If evidence is missing, use the normal Shell execution tool for focused, read-only checks on this host. Cite successful task receipts, update the inventory, and propose host tags based on the evidence. Distinguish installed, running, and unverified findings.';
   const targetRequest = useRef<{ key: string; epoch: number; started: boolean; finished: boolean } | null>(null);
   const targetParams = new URLSearchParams(location.search);
   const workspaceLocator = targetParams.get('workspace');
   const workspaceApplied = useRef<string | null>(null);
   const hasTargetQuery = targetParams.has('targetHost') || targetParams.has('targetCluster');
+  const ruleClusterCreate = hasRuleClusterCreateIntent(targetParams);
   const activeTargetContext = targetContext?.epoch === renderEpoch ? targetContext : null;
   const validSelectedTargets = chat.selectedTargetIds.every(id => chat.hosts.some(host => host.id === id));
   const targetBlocked = hasTargetQuery || (!!activeTargetContext && (
@@ -384,6 +389,8 @@ const AiChat: React.FC = () => {
     const search = new URLSearchParams(location.search);
     search.delete('targetHost');
     search.delete('targetCluster');
+    search.delete('inventory');
+    if (!replace) search.delete('ruleCluster');
     const session = id ? chat.sessions.find(item => item.id === id) : undefined;
     const workspaceId = id ? session?.workspaceClusterId : chat.activeWorkspaceClusterId;
     if (workspaceId != null) search.set('workspace', String(workspaceId));
@@ -407,8 +414,14 @@ const AiChat: React.FC = () => {
     search.delete('targetHost');
     search.delete('targetCluster');
     search.delete('workspace');
+    search.delete('ruleCluster');
+    search.delete('inventory');
+    if (inventoryDraft) {
+      setInventoryDraft(null);
+      chat.setInputValue(value => value === inventoryStarter ? '' : value);
+    }
     navigate({ pathname: location.pathname, search: search.toString() ? `?${search}` : '', hash: location.hash }, { replace: true });
-  }), [location, navigate]);
+  }), [chat.setInputValue, inventoryDraft, inventoryStarter, location, navigate]);
 
   useEffect(() => {
     if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
@@ -452,7 +465,15 @@ const AiChat: React.FC = () => {
       params.set('workspace', String(clusterId));
       workspaceApplied.current = `${renderEpoch}:${clusterId}`;
     } else params.delete('workspace');
-    if (status === 'ready') chat.setSelectedTargetIds(ids);
+    if (status === 'ready') {
+      chat.setSelectedTargetIds(ids);
+      const requestInventory = params.getAll('inventory').length === 1 && params.get('inventory') === 'investigate';
+      if (host && requestInventory && !chat.inputValue.trim() && !chat.attachments?.length
+          && !chat.submissionPending && !chat.submitting) {
+        setInventoryDraft(host.id);
+        chat.setTransientInputValue(inventoryStarter);
+      }
+    }
     // The router is the external source; this records its consumed target for the visible context bar.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setTargetContext({ epoch: renderEpoch, status, label: host?.hostname || cluster?.title || '' });
@@ -460,8 +481,16 @@ const AiChat: React.FC = () => {
     params.delete('targetHost');
     params.delete('targetCluster');
     params.delete('session');
+    params.delete('inventory');
     navigate({ pathname: location.pathname, search: params.toString() ? `?${params}` : '', hash: location.hash }, { replace: true });
-  }, [renderEpoch, hasTargetQuery, location, chat, navigate]);
+  }, [renderEpoch, hasTargetQuery, inventoryStarter, location, chat, navigate]);
+
+  useEffect(() => {
+    if (!inventoryDraft || (chat.selectedTargetIds.length === 1 && chat.selectedTargetIds[0] === inventoryDraft)) return;
+    setInventoryDraft(null);
+    // Only remove the generated starter. User edits belong to the user.
+    chat.setInputValue(value => value === inventoryStarter ? '' : value);
+  }, [chat.selectedTargetIds, chat.setInputValue, inventoryDraft, inventoryStarter]);
 
   useEffect(() => {
     if (renderEpoch !== getSessionEpoch() || hasTargetQuery || routeSessionId || synced.current.resetting) return;
@@ -516,7 +545,7 @@ const AiChat: React.FC = () => {
         }
         return;
       }
-      if (!initial) {
+      if (!initial && !ruleClusterCreate) {
         pendingSelection.current = null;
         if (chat.currentSessionId) {
           pendingSelection.current = { id: null };
@@ -567,7 +596,7 @@ const AiChat: React.FC = () => {
     // Match the locator being left so its effect cannot re-apply the project during navigation.
     workspaceApplied.current = `${renderEpoch}:${workspaceLocator || ''}`;
     const search = new URLSearchParams(location.search);
-    ['session', 'workspace', 'targetHost', 'targetCluster'].forEach(key => search.delete(key));
+    ['session', 'workspace', 'targetHost', 'targetCluster', 'ruleCluster'].forEach(key => search.delete(key));
     navigate({ pathname: location.pathname, search: search.toString() ? `?${search}` : '', hash: location.hash });
     setSidebarVisible(false);
   };
@@ -765,6 +794,7 @@ const AiChat: React.FC = () => {
     const search = new URLSearchParams(location.search);
     search.delete('session');
     search.delete('targetHost');
+    search.delete('ruleCluster');
     search.set('targetCluster', id);
     navigate({ pathname: location.pathname, search: `?${search}`, hash: location.hash });
     setRightMode('knowledge');
@@ -782,7 +812,7 @@ const AiChat: React.FC = () => {
     // Match the locator being created so its effect does not reset the project again.
     workspaceApplied.current = `${renderEpoch}:${id}`;
     const search = new URLSearchParams(location.search);
-    ['session', 'workspace', 'targetHost', 'targetCluster'].forEach(key => search.delete(key));
+    ['session', 'workspace', 'targetHost', 'targetCluster', 'ruleCluster'].forEach(key => search.delete(key));
     search.set('workspace', id);
     navigate({ pathname: location.pathname, search: `?${search}`, hash: location.hash });
     setRightMode('knowledge');
@@ -821,6 +851,26 @@ const AiChat: React.FC = () => {
 
   const currentSession = chat.sessions.find(session => session.id === chat.currentSessionId);
   const childReadOnly = !!currentSession?.parentSessionId;
+  const clearRuleClusterIntent = useCallback(() => {
+    const search = new URLSearchParams(location.search);
+    search.delete('ruleCluster');
+    navigate({ pathname: location.pathname, search: search.toString(), hash: location.hash },
+      { replace: true, state: location.state });
+  }, [location, navigate]);
+  useRuleClusterPrefill({
+    requested: ruleClusterCreate,
+    locationKey: location.key,
+    // Wait for route synchronization and session admission before filling the composer.
+    ready: renderEpoch === getSessionEpoch() && !hasTargetQuery && !chat.loadingMessages
+      && chat.targetsStatus !== 'loading' && admission.status !== 'loading'
+      && (admission.status === 'blocked' || routeSessionId === chat.currentSessionId),
+    available: !childReadOnly && !resourceScopeLocked && !workspaceLocator
+      && chat.activeWorkspaceClusterId == null && chat.targetSelectionMode === 'default'
+      && !targetBlocked && !skillSelection && !targetParams.has('finding'),
+    hasDraft: chat.inputValue.length > 0 || chat.attachments.length > 0 || chat.submissionPending || chat.submitting,
+    setInputValue: chat.setInputValue,
+    onConsumed: clearRuleClusterIntent,
+  });
   const canSend = () => !contextMutation.current && !childReadOnly && !aiBlocked && renderEpoch === getSessionEpoch() && !synced.current.resetting && !targetBlocked
     && !resourceBlocked && !chat.loadingMessages && (!routeSessionId || chat.currentSessionId === routeSessionId);
   const canUseLegacyActions = () => !contextMutation.current && !knownContext?.canRestore && !knownContext?.branchSourceSessionId
@@ -996,7 +1046,7 @@ const AiChat: React.FC = () => {
       notifyResumed: detail => window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', { detail })),
       messageSteer: () => message.info(t('workspace.queue.steerAccepted')),
       messageAfterRun: () => message.info(t('workspace.queue.afterRun')),
-      messageRejected: reason => message.warning(reason || t('workspace.queue.rejected')),
+      messageRejected: reason => message.warning(visibleError(t, reason, t('workspace.queue.rejected'))),
       messageFailed: () => message.error(t('workspace.queue.sendFailed')),
       refreshQueue: async () => { if (queueSessionId) await refreshQueue(queueSessionId); },
       onOutcome: outcome,
@@ -1416,6 +1466,7 @@ const AiChat: React.FC = () => {
           pendingQuestions={chatSnapshot.questions.filter(item => !item.sessionId || item.sessionId === chat.currentSessionId)}
           questionHistory={chatSnapshot.history.filter(item => !item.sessionId || item.sessionId === chat.currentSessionId)}
           approvalHistory={chatSnapshot.approvalHistory}
+          shellInvocations={chatSnapshot.shellInvocations}
           answeringQuestionId={chatSnapshot.answering}
           onDecideQuestion={chatSnapshot.decide}
           runEnded={chatSnapshot.runEnded}
@@ -1573,6 +1624,11 @@ const AiChat: React.FC = () => {
             sessionId={chat.currentSessionId}
             isStreaming={chat.isStreaming}
             approvals={chatSnapshot.approvals}
+            approvalHistory={chatSnapshot.approvalHistory}
+            invocations={chatSnapshot.shellInvocations}
+            messages={transcriptMessages}
+            completeMessages={!chat.loadingMessages && !chat.hasOlderMessages}
+            liveCalls={chat.streamingToolCalls}
             approvalLoading={chatSnapshot.loading}
             decidingTaskIds={decidingApprovalTaskIds}
             onApprove={handleApproveTask}

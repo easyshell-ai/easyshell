@@ -1,6 +1,8 @@
 import request from './request';
 import type { ApiResponse } from '../types';
 
+export const CHAT_NOTIFICATIONS_CHANGED = 'easyshell-chat-notifications-changed';
+
 export type ChatNotificationKind =
   | 'RUN_COMPLETED'
   | 'RUN_FAILED'
@@ -8,6 +10,7 @@ export type ChatNotificationKind =
   | 'APPROVAL_PENDING'
   | 'SECURITY_ALERT'
   | 'MONITOR_ALERT'
+  | 'EXPERIENCE_GENERATION'
   | 'HOST_DEPLOY'
   | 'HOST_ACTION'
   | 'HOST_UNINSTALL';

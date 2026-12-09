@@ -1,9 +1,12 @@
 package com.easyshell.server.ai.channel;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -13,7 +16,9 @@ import org.springframework.web.socket.WebSocketHandler;
 import org.springframework.web.socket.WebSocketMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
+import org.springframework.web.util.UriComponentsBuilder;
 
+import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -36,6 +41,7 @@ public class DingtalkBotService implements BotChannelService {
 
     private final ChannelMessageRouter router;
     private final ObjectMapper objectMapper;
+    private final WebClient outboundHttp;
 
     // Webhook mode fields
     private volatile String webhookUrl;
@@ -63,9 +69,15 @@ public class DingtalkBotService implements BotChannelService {
     private static final int RECONNECT_DELAY_SECONDS = 5;
     private static final int MAX_RECONNECT_DELAY_SECONDS = 60;
 
+    @Autowired
     public DingtalkBotService(@Lazy ChannelMessageRouter router, ObjectMapper objectMapper) {
+        this(router, objectMapper, ChannelHttp.create());
+    }
+
+    DingtalkBotService(ChannelMessageRouter router, ObjectMapper objectMapper, WebClient outboundHttp) {
         this.router = router;
         this.objectMapper = objectMapper;
+        this.outboundHttp = outboundHttp;
     }
 
     @Override
@@ -98,14 +110,15 @@ public class DingtalkBotService implements BotChannelService {
         log.info("DingTalk bot started (webhook mode)");
     }
 
-    private void startStreamMode() {
+    private synchronized void startStreamMode() {
         clientId = router.decryptConfig("ai.channel.dingtalk.client-id");
         clientSecret = router.decryptConfig("ai.channel.dingtalk.client-secret");
+        accessToken = null;
         if (clientId == null || clientId.isBlank() || clientSecret == null || clientSecret.isBlank()) {
             log.warn("DingTalk Stream mode requires client-id and client-secret, skipping start");
             return;
         }
-        // Also load webhook-url/secret for potential push fallback
+        // Stream mode can still send to the explicitly configured webhook target.
         webhookUrl = router.decryptConfig("ai.channel.dingtalk.webhook-url");
         secret = router.decryptConfig("ai.channel.dingtalk.secret");
 
@@ -424,180 +437,106 @@ public class DingtalkBotService implements BotChannelService {
             return accessToken;
         }
 
+        var response = ChannelHttp.exchange(outboundHttp.post().uri(TOKEN_URL).contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("appKey", clientId, "appSecret", clientSecret)));
+        JsonNode body = response.json();
+        JsonNode token = body.path("accessToken");
+        if (!response.successful() || !ChannelHttp.hasText(token)) return null;
+
+        accessToken = token.textValue();
+        tokenExpireTime = now + body.path("expireIn").asLong(7200) * 1000;
+        return accessToken;
+    }
+
+    private PushOutcome sendApiMessage(String target, boolean group, String content) {
+        String msgParam;
         try {
-            String responseStr = ChannelHttp.create().post()
-                    .uri(TOKEN_URL)
-                    .header("Content-Type", "application/json")
-                    .bodyValue(Map.of("appKey", clientId, "appSecret", clientSecret))
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .block(java.time.Duration.ofSeconds(30));
+            msgParam = new String(ChannelHttp.boundedTextJson(objectMapper, content, 15_000,
+                    text -> Map.of("content", text)), StandardCharsets.UTF_8);
+        } catch (JsonProcessingException invalid) {
+            return PushOutcome.INVALID_MESSAGE;
+        }
+        String token = getAccessToken();
+        if (token == null) return PushOutcome.AUTH_UNAVAILABLE;
 
-            JsonNode resp = objectMapper.readTree(responseStr);
-            String token = resp.path("accessToken").asText(null);
-            int expireIn = resp.path("expireIn").asInt(7200);
-
-            if (token == null || token.isBlank()) {
-                log.error("DingTalk accessToken request failed: {}", responseStr);
-                return null;
+        Map<String, Object> request = Map.of(
+                "msgKey", "sampleText", "msgParam", msgParam, "robotCode", clientId,
+                group ? "openConversationId" : "userIds", group ? target : List.of(target));
+        var response = ChannelHttp.exchange(outboundHttp.post().uri(group ? GROUP_MESSAGE_URL : USER_MESSAGE_URL)
+                .header("x-acs-dingtalk-access-token", token)
+                .contentType(MediaType.APPLICATION_JSON).bodyValue(request));
+        JsonNode body = response.json();
+        String code = body.path("code").asText("");
+        if ("unknown.send.result".equals(code)) return PushOutcome.UNKNOWN;
+        return response.outcome(ignored -> {
+            if (!code.isBlank()) return PushOutcome.PUSH_FAILED;
+            if (!group) {
+                // This API gets exactly one user per request. Any reported rejection is that target.
+                JsonNode invalid = body.path("invalidStaffIdList");
+                JsonNode limited = body.path("flowControlledStaffIdList");
+                if ((invalid.isArray() && !invalid.isEmpty()) || (limited.isArray() && !limited.isEmpty())) {
+                    return PushOutcome.PUSH_FAILED;
+                }
+                if ((!invalid.isMissingNode() && !invalid.isNull() && !invalid.isArray())
+                        || (!limited.isMissingNode() && !limited.isNull() && !limited.isArray())) {
+                    return PushOutcome.UNKNOWN;
+                }
             }
-
-            accessToken = token;
-            tokenExpireTime = now + (long) expireIn * 1000;
-            log.debug("DingTalk accessToken refreshed, expires in {}s", expireIn);
-            return accessToken;
-        } catch (Exception e) {
-            log.error("Failed to get DingTalk accessToken: {}", e.getMessage());
-            return null;
-        }
-    }
-
-    private boolean sendGroupMessage(String openConversationId, String content) {
-        String token = getAccessToken();
-        if (token == null) {
-            log.warn("DingTalk: cannot send group message, no accessToken");
-            return false;
-        }
-
-        try {
-            String msgParam = objectMapper.writeValueAsString(Map.of("content", content));
-            Map<String, Object> body = Map.of(
-                    "msgKey", "sampleText",
-                    "msgParam", msgParam,
-                    "robotCode", clientId,
-                    "openConversationId", openConversationId
-            );
-
-            String responseStr = ChannelHttp.create().post()
-                    .uri(GROUP_MESSAGE_URL)
-                    .header("x-acs-dingtalk-access-token", token)
-                    .header("Content-Type", "application/json")
-                    .bodyValue(body)
-                    .retrieve()
-                    .onStatus(status -> status.is4xxClientError() || status.is5xxServerError(),
-                            resp -> resp.bodyToMono(String.class).map(b -> {
-                                log.error("DingTalk group message API error: HTTP {} - {}",
-                                        resp.statusCode().value(), b);
-                                return new RuntimeException("DingTalk API error: " + resp.statusCode().value() + " - " + b);
-                            }))
-                    .bodyToMono(String.class)
-                    .block(java.time.Duration.ofSeconds(10));
-            log.debug("DingTalk group message sent to {}: {}", openConversationId, responseStr);
-            return true;
-        } catch (Exception e) {
-            log.warn("DingTalk group message to {} failed: {}", openConversationId, e.getMessage());
-            return false;
-        }
-    }
-
-    private boolean sendUserMessage(String userId, String content) {
-        String token = getAccessToken();
-        if (token == null) {
-            log.warn("DingTalk: cannot send user message, no accessToken");
-            return false;
-        }
-
-        try {
-            String msgParam = objectMapper.writeValueAsString(Map.of("content", content));
-            Map<String, Object> body = Map.of(
-                    "msgKey", "sampleText",
-                    "msgParam", msgParam,
-                    "robotCode", clientId,
-                    "userIds", List.of(userId)
-            );
-
-            String responseStr = ChannelHttp.create().post()
-                    .uri(USER_MESSAGE_URL)
-                    .header("x-acs-dingtalk-access-token", token)
-                    .header("Content-Type", "application/json")
-                    .bodyValue(body)
-                    .retrieve()
-                    .onStatus(status -> status.is4xxClientError() || status.is5xxServerError(),
-                            resp -> resp.bodyToMono(String.class).map(b -> {
-                                log.error("DingTalk user message API error: HTTP {} - {}. " +
-                                        "Ensure the app has '企业内机器人发送消息权限' permission and userId is a valid staffId.",
-                                        resp.statusCode().value(), b);
-                                return new RuntimeException("DingTalk API error: " + resp.statusCode().value() + " - " + b);
-                            }))
-                    .bodyToMono(String.class)
-                    .block(java.time.Duration.ofSeconds(10));
-            log.debug("DingTalk user message sent to {}: {}", userId, responseStr);
-            return true;
-        } catch (Exception e) {
-            log.warn("DingTalk user message to {} failed: {}. Check: 1) App has robot send permission enabled; 2) userId is a staffId (not phone/unionId); 3) No IP whitelist blocking.",
-                    userId, e.getMessage());
-            return false;
-        }
+            return ChannelHttp.hasText(body.path("processQueryKey")) ? PushOutcome.DELIVERED : PushOutcome.UNKNOWN;
+        });
     }
 
     @Override
-    public boolean pushMessage(String targetId, String message) {
-        if (!running.get()) {
-            log.warn("DingTalk bot not running, cannot push message");
-            return false;
+    public PushOutcome pushMessageWithOutcome(String targetId, String message) {
+        if (!running.get()) return PushOutcome.CHANNEL_NOT_RUNNING;
+        if (message == null || message.isBlank()) return PushOutcome.INVALID_MESSAGE;
+        if ("webhook".equals(targetId)) return sendWebhookMessage(message);
+        if (targetId == null || !isStreamMode()) return PushOutcome.INVALID_TARGET;
+        if (clientId == null || clientId.isBlank() || clientSecret == null || clientSecret.isBlank()) {
+            return PushOutcome.NOT_CONFIGURED;
         }
-        try {
-            if ("webhook".equals(targetId)) {
-                sendWebhookMessage(message);
-                return true;
-            }
-            if (isStreamMode() && clientId != null && !clientId.isBlank()) {
-                if (targetId.startsWith("group:")) {
-                    return sendGroupMessage(targetId.substring(6), message);
-                } else if (targetId.startsWith("user:")) {
-                    return sendUserMessage(targetId.substring(5), message);
-                }
-            }
-            sendWebhookMessage(message);
-            return true;
-        } catch (Exception e) {
-            log.error("Failed to push DingTalk message: {}", e.getMessage());
-            return false;
-        }
+        String[] target = targetId.split(":", 2);
+        if (target.length != 2 || target[1].isBlank()) return PushOutcome.INVALID_TARGET;
+        return switch (target[0]) {
+            case "group" -> sendApiMessage(target[1].trim(), true, message);
+            case "user" -> sendApiMessage(target[1].trim(), false, message);
+            default -> PushOutcome.INVALID_TARGET;
+        };
     }
 
-    public void sendWebhookMessage(String content) {
-        if (webhookUrl == null || webhookUrl.isBlank()) return;
-
-        String url = webhookUrl;
-        if (secret != null && !secret.isBlank()) {
-            long timestamp = System.currentTimeMillis();
-            String sign = calculateSign(timestamp);
-            url = webhookUrl + "&timestamp=" + timestamp + "&sign=" + sign;
-        }
-
+    private PushOutcome sendWebhookMessage(String content) {
+        URI url = ChannelHttp.webhookUri(webhookUrl);
+        if (url == null) return PushOutcome.NOT_CONFIGURED;
+        String signingSecret = secret;
         try {
-            ChannelHttp.create().post()
-                    .uri(url)
-                    .bodyValue(Map.of(
-                            "msgtype", "text",
-                            "text", Map.of("content", content)
-                    ))
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .block();
-        } catch (Exception e) {
-            log.warn("Failed to send DingTalk webhook message: {}", e.getMessage());
+            if (signingSecret != null && !signingSecret.isBlank()) {
+                long timestamp = System.currentTimeMillis();
+                url = UriComponentsBuilder.fromUri(url).replaceQueryParam("timestamp", timestamp)
+                        .replaceQueryParam("sign", calculateSign(timestamp, signingSecret)).build(true).toUri();
+            }
+        } catch (GeneralSecurityException | IllegalArgumentException invalid) {
+            return PushOutcome.NOT_CONFIGURED;
         }
+        return ChannelHttp.exchange(outboundHttp.post().uri(url)
+                        .bodyValue(Map.of("msgtype", "text", "text", Map.of("content", content))))
+                .outcome(response -> {
+                    JsonNode code = response.json().path("errcode");
+                    return "-1".equals(code.asText()) ? PushOutcome.UNKNOWN : ChannelHttp.codeOutcome(code);
+                });
     }
 
-    private String calculateSign(long timestamp) {
-        try {
-            String stringToSign = timestamp + "\n" + secret;
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            byte[] signData = mac.doFinal(stringToSign.getBytes(StandardCharsets.UTF_8));
-            return URLEncoder.encode(
-                    Base64.getEncoder().encodeToString(signData), StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            log.error("Failed to calculate DingTalk sign: {}", e.getMessage());
-            return "";
-        }
+    private String calculateSign(long timestamp, String signingSecret) throws GeneralSecurityException {
+        String stringToSign = timestamp + "\n" + signingSecret;
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(signingSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        byte[] signData = mac.doFinal(stringToSign.getBytes(StandardCharsets.UTF_8));
+        return URLEncoder.encode(Base64.getEncoder().encodeToString(signData), StandardCharsets.UTF_8);
     }
 
     /**
      * Check if currently in stream mode.
      */
+    @Override
     public boolean isStreamMode() {
         return "stream".equalsIgnoreCase(mode);
     }

@@ -170,7 +170,8 @@ class SecurityWorkflowTests(unittest.TestCase):
         self.assertNotIn("cache-to", archive_with)
         for name in ("verify-compose", "publish"):
             self.assertNotIn("docker/build-push-action", str(self.publish["jobs"][name]))
-        verify_compose = named_step(self.publish["jobs"]["verify-compose"]["steps"], "Verify fresh and 2.0.3 upgrade deployments")
+        verify_compose = named_step(self.publish["jobs"]["verify-compose"]["steps"],
+                                    "Verify fresh installs and upgrades from 2.0.3 and 2.0.5")
         self.assertIn("scripts/verify-release-compose.py", verify_compose["run"])
         publish = named_step(self.publish["jobs"]["publish"]["steps"], "Publish and verify registry digests")
         self.assertIn("scripts/release-images.py publish", publish["run"])

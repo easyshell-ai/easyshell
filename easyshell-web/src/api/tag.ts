@@ -17,8 +17,9 @@ export function deleteTag(id: number): Promise<ApiResponse<void>> {
   return request.delete(`/v1/tag/${id}`);
 }
 
-export function addTagToAgent(tagId: number, agentId: string): Promise<ApiResponse<void>> {
-  return request.post(`/v1/tag/${tagId}/agent/${agentId}`);
+export function addTagToAgent(tagId: number, agentId: string, expectedName?: string): Promise<ApiResponse<void>> {
+  return request.post(`/v1/tag/${tagId}/agent/${encodeURIComponent(agentId)}`, undefined,
+    expectedName === undefined ? undefined : { params: { expectedName } });
 }
 
 export function removeTagFromAgent(tagId: number, agentId: string): Promise<ApiResponse<void>> {

@@ -1,0 +1,52 @@
+.asset-appearance-glyph {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  inline-size: var(--asset-glyph-size, 32px);
+  block-size: var(--asset-glyph-size, 32px);
+  border-radius: 8px;
+  vertical-align: middle;
+  background: var(--asset-tone-bg, var(--es-color-fill-secondary));
+  color: var(--asset-tone-fg, var(--es-color-text));
+  font-size: calc(var(--asset-glyph-size, 32px) * .54);
+}
+
+.asset-appearance-swatch {
+  display: inline-block;
+  inline-size: 14px;
+  block-size: 14px;
+  border-radius: 50%;
+  border: 1px solid var(--asset-tone-fg, var(--es-color-text-secondary));
+  background: var(--asset-tone-bg, var(--es-color-fill-secondary));
+}
+
+.asset-appearance-choice { display: inline-flex; align-items: center; gap: 8px; }
+
+[data-color="slate"] { --asset-tone-fg: #334155; --asset-tone-bg: #e2e8f0; }
+[data-color="blue"] { --asset-tone-fg: #1e40af; --asset-tone-bg: #dbeafe; }
+[data-color="teal"] { --asset-tone-fg: #115e59; --asset-tone-bg: #ccfbf1; }
+[data-color="amber"] { --asset-tone-fg: #78350f; --asset-tone-bg: #fef3c7; }
+[data-color="violet"] { --asset-tone-fg: #5b21b6; --asset-tone-bg: #ede9fe; }
+[data-color="rose"] { --asset-tone-fg: #9f1239; --asset-tone-bg: #ffe4e6; }
+
+[data-theme="dark"] [data-color="slate"] { --asset-tone-fg: #e2e8f0; --asset-tone-bg: #334155; }
+[data-theme="dark"] [data-color="blue"] { --asset-tone-fg: #bfdbfe; --asset-tone-bg: #1e3a8a; }
+[data-theme="dark"] [data-color="teal"] { --asset-tone-fg: #99f6e4; --asset-tone-bg: #134e4a; }
+[data-theme="dark"] [data-color="amber"] { --asset-tone-fg: #fde68a; --asset-tone-bg: #713f12; }
+[data-theme="dark"] [data-color="violet"] { --asset-tone-fg: #ddd6fe; --asset-tone-bg: #4c1d95; }
+[data-theme="dark"] [data-color="rose"] { --asset-tone-fg: #fecdd3; --asset-tone-bg: #881337; }
+
+.asset-appearance-disclosure { margin-block: 0 16px; }
+.asset-appearance-disclosure summary { padding-block: 6px; cursor: pointer; font-weight: 600; }
+.asset-appearance-disclosure[open] > .asset-appearance-fields { margin-block-start: 8px; }
+
+.asset-appearance-fields { display: grid; gap: 12px; justify-items: start; }
+.asset-appearance-hint { margin: 0; color: var(--es-color-text-secondary); }
+.asset-appearance-preview { display: flex; align-items: center; gap: 10px; overflow-wrap: anywhere; }
+.asset-appearance-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  gap: 10px;
+  inline-size: 100%;
+}
+.asset-appearance-field { display: grid; gap: 4px; min-inline-size: 0; }

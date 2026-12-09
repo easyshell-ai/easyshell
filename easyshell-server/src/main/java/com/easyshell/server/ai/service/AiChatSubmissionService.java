@@ -61,6 +61,7 @@ public class AiChatSubmissionService {
             // Sort all property names, retaining list order; snapshot before hashing and startup.
             canonical = json.writeValueAsBytes(json.convertValue(request, new TypeReference<TreeMap<String, Object>>() {}));
             frozen = json.readValue(canonical, AiChatRequest.class);
+            frozen.setInteractiveChat(request.isInteractiveChat());
         } catch (IOException | IllegalArgumentException invalid) {
             throw new BusinessException(400, "Invalid chat request");
         }

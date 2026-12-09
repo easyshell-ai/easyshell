@@ -24,6 +24,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/host")
@@ -107,6 +108,11 @@ public class HostController {
     public R<List<TagVO>> agentTags(@PathVariable String agentId, @CurrentUser ActiveUser actor) {
         requireView(actor.id(), agentId);
         return R.ok(tagService.getAgentTags(agentId));
+    }
+
+    @GetMapping("/inventory-tags")
+    public R<Map<String, List<TagVO>>> inventoryTags(@CurrentUser ActiveUser actor) {
+        return R.ok(tagService.getInventoryTags(hostAclService.requireActiveAgentIds(actor.id())));
     }
 
     @GetMapping("/{agentId}/metrics")

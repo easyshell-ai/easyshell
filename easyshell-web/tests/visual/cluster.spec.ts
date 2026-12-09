@@ -44,11 +44,12 @@ for (const mobile of [false, true]) test(`cluster: cards and searchable members 
   await page.goto('/cluster');
   await page.getByText('卡片', { exact: true }).click();
   await expect(page.locator('.cluster-card-footer').getByText(/主机成员/)).toBeVisible();
-  await expect(page.locator('.cluster-card-footer').getByRole('button', { name: '查看详情' })).toBeVisible();
+  const clusterLink = page.getByRole('link', { name: 'Production', exact: true });
+  await expect(clusterLink).toHaveAttribute('href', '/cluster/1');
   await waitStable(page);
   await expect(page).toHaveScreenshot(`cluster-cards-${mobile ? 'mobile' : 'desktop'}.png`);
 
-  await page.locator('.cluster-card-footer').getByRole('button', { name: '查看详情' }).click();
+  await clusterLink.click();
   await expect(page.getByText('Alpha')).toBeVisible();
   await page.getByRole('button', { name: /添加主机/ }).first().click();
   const dialog = page.getByRole('dialog').last();
@@ -60,16 +61,17 @@ for (const mobile of [false, true]) test(`cluster: cards and searchable members 
   await expect(dialog).toHaveScreenshot(`cluster-members-${mobile ? 'mobile' : 'desktop'}.png`);
 });
 
-test('cluster: long hostnames and German/Russian actions never overflow adjacent cells on row hover', async ({ page }, info) => {
+test('cluster: long names and Russian actions never overflow adjacent cells on row hover', async ({ page }, info) => {
   test.skip(info.project.name !== 'dark-1440', 'Bounded hover/overflow contract');
   await bootstrap(page, 'dark', {}, 'ru-RU');
+  const longCluster = 'prod-ap-northeast-core-kubernetes-cluster-extremely-long-name-01';
   const longHost = 'prod-k8s-worker-node-ap-northeast-very-long-hostname-0001';
   await page.route('**/api/v1/cluster/list', route => route.fulfill({
     json: {
       code: 200,
       data: [{
         id: 1,
-        name: 'prod-ap-northeast-core-kubernetes-cluster-extremely-long-name-01',
+        name: longCluster,
         description: 'Core production Kubernetes workload nodes',
         agentCount: 1,
         onlineAgentCount: 1,
@@ -85,7 +87,7 @@ test('cluster: long hostnames and German/Russian actions never overflow adjacent
       code: 200,
       data: {
         id: 1,
-        name: 'prod-ap-northeast-core-kubernetes-cluster-extremely-long-name-01',
+        name: longCluster,
         description: 'Core production Kubernetes workload nodes',
         createdBy: 1,
         createdAt: '2026-01-01T00:00:00',
@@ -97,39 +99,25 @@ test('cluster: long hostnames and German/Russian actions never overflow adjacent
   }));
 
   await page.goto('/cluster');
-  await page.locator('.ant-segmented-item').first().click();
+  await page.getByText('Таблица', { exact: true }).click();
   await waitStable(page);
-  const clusterRow = page.locator('.ant-table-tbody > tr.ant-table-row').first();
+  const clusterName = page.getByRole('link', { name: longCluster, exact: true });
+  const clusterRow = page.getByRole('row').filter({ has: clusterName });
   await clusterRow.hover();
-  const clusterBleed = await clusterRow.evaluate((tr) => {
-    const firstTd = tr.querySelectorAll(':scope > td')[0];
-    const secondTd = tr.querySelectorAll(':scope > td')[1];
-    const actionTd = tr.querySelectorAll(':scope > td')[6];
-    const btnRect = firstTd.querySelector('button')!.getBoundingClientRect();
-    const secondRect = secondTd.getBoundingClientRect();
-    return {
-      overlapsSecondCol: btnRect.right > secondRect.left + 1,
-      actionOverflow: actionTd.scrollWidth - actionTd.clientWidth,
-    };
-  });
-  expect(clusterBleed.overlapsSecondCol).toBe(false);
-  expect(clusterBleed.actionOverflow).toBeLessThanOrEqual(1);
+  const clusterBleed = await clusterName.evaluate(link =>
+    link.getBoundingClientRect().right - link.closest('td')!.getBoundingClientRect().right);
+  expect(clusterBleed).toBeLessThanOrEqual(1);
+  await expect.poll(() => clusterRow.getByRole('cell').last().evaluate(cell => cell.scrollWidth - cell.clientWidth))
+    .toBeLessThanOrEqual(1);
 
   await page.goto('/cluster/1');
   await waitStable(page);
-  const memberRow = page.locator('.ant-table-tbody > tr.ant-table-row').first();
+  const memberName = page.getByRole('button', { name: longHost, exact: true });
+  const memberRow = page.getByRole('row').filter({ has: memberName });
   await memberRow.hover();
-  const memberBleed = await memberRow.evaluate((tr) => {
-    const hostTd = tr.querySelectorAll(':scope > td')[1];
-    const ipTd = tr.querySelectorAll(':scope > td')[2];
-    const actionTd = tr.querySelectorAll(':scope > td')[7];
-    const btnRect = hostTd.querySelector('button')!.getBoundingClientRect();
-    const ipRect = ipTd.getBoundingClientRect();
-    return {
-      overlapsIpCol: btnRect.right > ipRect.left + 1,
-      actionOverflow: actionTd.scrollWidth - actionTd.clientWidth,
-    };
-  });
-  expect(memberBleed.overlapsIpCol).toBe(false);
-  expect(memberBleed.actionOverflow).toBeLessThanOrEqual(1);
+  const memberBleed = await memberName.evaluate(button =>
+    button.getBoundingClientRect().right - button.closest('td')!.getBoundingClientRect().right);
+  expect(memberBleed).toBeLessThanOrEqual(1);
+  await expect.poll(() => memberRow.getByRole('cell').last().evaluate(cell => cell.scrollWidth - cell.clientWidth))
+    .toBeLessThanOrEqual(1);
 });

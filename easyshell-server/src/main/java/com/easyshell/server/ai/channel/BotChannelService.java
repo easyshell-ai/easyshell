@@ -26,14 +26,21 @@ public interface BotChannelService {
      */
     boolean isRunning();
 
+    /** Whether the active adapter uses application-bot targets as well as its optional webhook. */
+    default boolean isStreamMode() {
+        return false;
+    }
+
     /**
      * 主动推送消息到指定目标（如 chatId / channelId / webhook）。
      * 用于定时任务通知等非交互式场景。
-     * @param targetId 目标标识（Telegram chatId, Discord channelId, DingTalk 固定为 "webhook"）
+     * @param targetId 渠道对应的 chat ID、channel ID、应用机器人目标或 "webhook"
      * @param message 消息内容
      * @return 是否发送成功
      */
     default boolean pushMessage(String targetId, String message) {
-        return false;
+        return pushMessageWithOutcome(targetId, message) == PushOutcome.DELIVERED;
     }
+
+    PushOutcome pushMessageWithOutcome(String targetId, String message);
 }

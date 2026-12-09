@@ -12,6 +12,7 @@ import { StreamLanguage } from '@codemirror/language';
 import { shell } from '@codemirror/legacy-modes/mode/shell';
 import { getScript, createScript, updateScript } from '../../api/script';
 import { getMarketScript } from '../../api/market';
+import { normalizeScriptOS, scriptOSOptions } from '../../utils/scriptOS';
 import ScriptAiPanel from './ScriptAiPanel';
 import DraftNavigationGuard from './DraftNavigationGuard';
 import { useTheme } from '../../contexts/themeContext';
@@ -19,6 +20,7 @@ import { useResponsive } from '../../hooks/useResponsive';
 
 const MIN_PANEL_PCT = 20; // minimum panel width %
 const DEFAULT_LEFT_PCT = 55;
+const EMPTY_DRAFT = JSON.stringify({ name: '', description: '', content: '', scriptType: 'bash', supportedOS: [] });
 
 export default function ScriptWorkbench() {
   const { id } = useParams();
@@ -34,7 +36,7 @@ export default function ScriptWorkbench() {
   const [templateCopy, setTemplateCopy] = useState(false);
   const [marketSource, setMarketSource] = useState(false);
   const [loadError, setLoadError] = useState(false);
-  const [baseline, setBaseline] = useState(JSON.stringify({ name: '', description: '', content: '', scriptType: 'bash' }));
+  const [baseline, setBaseline] = useState(EMPTY_DRAFT);
   const [saved, setSaved] = useState(false);
   const savedTarget = useRef('/script');
   useEffect(() => {
@@ -55,6 +57,9 @@ export default function ScriptWorkbench() {
   const [description, setDescription] = useState('');
   const [content, setContent] = useState('');
   const [scriptType, setScriptType] = useState('bash');
+  const [supportedOS, setSupportedOS] = useState<string[]>([]);
+  const draft = { name, description, content, scriptType, supportedOS };
+  const dirty = templateCopy || JSON.stringify(draft) !== baseline;
 
   // Panel layout state
   const [leftPct, setLeftPct] = useState(DEFAULT_LEFT_PCT);
@@ -80,7 +85,12 @@ export default function ScriptWorkbench() {
         setDescription(script.description || '');
         setContent(script.content);
         setScriptType(script.scriptType);
-        setBaseline(JSON.stringify({ name: script.name, description: script.description || '', content: script.content, scriptType: script.scriptType }));
+        const platforms = normalizeScriptOS(script.supportedOS);
+        setSupportedOS(platforms);
+        setBaseline(JSON.stringify({
+          name: script.name, description: script.description || '', content: script.content,
+          scriptType: script.scriptType, supportedOS: platforms,
+        }));
       } else {
         setLoadError(true);
         message.error(res.message || t('script.workbench.loadFailed'));
@@ -96,8 +106,9 @@ export default function ScriptWorkbench() {
 
   useEffect(() => {
     setName(''); setDescription(''); setContent(''); setScriptType('bash');
+    setSupportedOS([]);
     setTemplateCopy(false); setMarketSource(false); setLoadError(false); setSaved(false);
-    setBaseline(JSON.stringify({ name: '', description: '', content: '', scriptType: 'bash' }));
+    setBaseline(EMPTY_DRAFT);
     if (marketSlug) {
       const generation = ++loadGeneration.current;
       setLoading(true);
@@ -108,9 +119,14 @@ export default function ScriptWorkbench() {
           setDescription(script.description || '');
           setContent(script.content);
           setScriptType(script.scriptType);
+          const platforms = normalizeScriptOS(script.supportedOS);
+          setSupportedOS(platforms);
           setTemplateCopy(true);
           setMarketSource(true);
-          setBaseline(JSON.stringify({ name: script.name, description: script.description || '', content: script.content, scriptType: script.scriptType }));
+          setBaseline(JSON.stringify({
+            name: script.name, description: script.description || '', content: script.content,
+            scriptType: script.scriptType, supportedOS: platforms,
+          }));
         })
         .catch(() => {
           if (generation === loadGeneration.current) setLoadError(true);
@@ -122,8 +138,7 @@ export default function ScriptWorkbench() {
       loadScript();
     } else setLoading(false);
     return () => { ++loadGeneration.current; };
-  }, [id, isEdit, templateId, marketSlug]);
-  useEffect(() => { if (loadAttempt > 0) void loadScript(); }, [loadAttempt]);
+  }, [id, isEdit, templateId, marketSlug, loadAttempt]);
 
   const handleSave = async (run = false) => {
     if (saveLock.current || loadError) return;
@@ -139,18 +154,11 @@ export default function ScriptWorkbench() {
     try {
       saveLock.current = true;
       setSaving(true);
-      const payload = {
-        name,
-        description,
-        content,
-        scriptType,
-      };
-
       let res;
       if (isEdit && !templateCopy) {
-        res = await updateScript(Number(id), payload);
+        res = await updateScript(Number(id), draft);
       } else {
-        res = await createScript(payload);
+        res = await createScript(draft);
       }
 
       if (res.code === 200 && Number.isSafeInteger(res.data?.id) && res.data.id > 0) {
@@ -169,7 +177,7 @@ export default function ScriptWorkbench() {
   };
   const leaveWorkbench = () => {
     if (saveLock.current) return;
-    if (!saved && (templateCopy || JSON.stringify({ name, description, content, scriptType }) !== baseline)) {
+    if (!saved && dirty) {
       Modal.confirm({ title: t('script.unsavedTitle'), content: t('script.unsavedBody'), okText: t('script.discard'), cancelText: t('common.cancel'), onOk: () => { savedTarget.current = '/script'; setSaved(true); } });
     } else navigate('/script');
   };
@@ -242,7 +250,7 @@ export default function ScriptWorkbench() {
       borderRadius: token.borderRadiusLG,
       overflow: 'hidden'
     }}>
-      <DraftNavigationGuard dirty={!saved && (templateCopy || saving || JSON.stringify({ name, description, content, scriptType }) !== baseline)} />
+      <DraftNavigationGuard dirty={!saved && (saving || dirty)} />
       {loadError && <Alert type="error" title={t('script.workbench.loadFailed')} action={<Button onClick={() => setLoadAttempt(value => value + 1)}>{t('common.retry')}</Button>} />}
       {marketSource && <Alert type="info" showIcon title={t('script.workbench.marketHint')} style={{ margin: '12px 16px 0' }} />}
       {/* Header */}
@@ -347,6 +355,19 @@ export default function ScriptWorkbench() {
                 disabled={saving}
                 onChange={e => setDescription(e.target.value)}
                 size="middle"
+              />
+              <Select
+                mode="multiple"
+                allowClear
+                value={supportedOS}
+                disabled={saving}
+                onChange={setSupportedOS}
+                placeholder={t('script.osOptional')}
+                aria-label={t('script.operatingSystems')}
+                style={{ width: '100%' }}
+                maxTagCount={4}
+                showSearch={{ optionFilterProp: 'label' }}
+                options={scriptOSOptions}
               />
             </Space>
 

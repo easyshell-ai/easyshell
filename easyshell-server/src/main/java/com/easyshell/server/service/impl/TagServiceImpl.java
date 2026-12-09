@@ -5,9 +5,9 @@ import com.easyshell.server.model.dto.TagRequest;
 import com.easyshell.server.model.entity.AgentTag;
 import com.easyshell.server.model.entity.Tag;
 import com.easyshell.server.model.vo.TagVO;
-import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.TagRepository;
+import com.easyshell.server.service.HostTagMemberships;
 import com.easyshell.server.service.TagService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -15,7 +15,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -25,7 +28,7 @@ public class TagServiceImpl implements TagService {
 
     private final TagRepository tagRepository;
     private final AgentTagRepository agentTagRepository;
-    private final AgentRepository agentRepository;
+    private final HostTagMemberships memberships;
 
     @Override
     @Transactional
@@ -63,10 +66,7 @@ public class TagServiceImpl implements TagService {
     @Override
     @Transactional
     public void delete(Long id) {
-        tagRepository.lockById(id).orElseThrow(() -> new BusinessException(404,"Tag not found"));
-        List<AgentTag> agentTags = agentTagRepository.findByTagId(id);
-        agentTagRepository.deleteAll(agentTags);
-        tagRepository.deleteById(id);
+        memberships.deleteTag(id);
     }
 
     @Override
@@ -83,24 +83,19 @@ public class TagServiceImpl implements TagService {
     @Override
     @Transactional
     public void addTagToAgent(Long tagId, String agentId) {
-        tagRepository.lockById(tagId).orElseThrow(() -> new BusinessException(404,"Tag not found"));
-        if (!agentRepository.existsById(agentId)) {
-            throw new BusinessException(404, "Agent not found");
-        }
-        if (agentTagRepository.existsByAgentIdAndTagId(agentId, tagId)) {
-            return;
-        }
-        AgentTag at = new AgentTag();
-        at.setAgentId(agentId);
-        at.setTagId(tagId);
-        agentTagRepository.save(at);
+        addTagToAgent(tagId, agentId, null);
+    }
+
+    @Override
+    @Transactional
+    public void addTagToAgent(Long tagId, String agentId, String expectedName) {
+        memberships.addById(agentId, tagId, expectedName);
     }
 
     @Override
     @Transactional
     public void removeTagFromAgent(Long tagId, String agentId) {
-        tagRepository.lockById(tagId).orElseThrow(() -> new BusinessException(404,"Tag not found"));
-        agentTagRepository.deleteByAgentIdAndTagId(agentId, tagId);
+        memberships.removeById(agentId, tagId);
     }
 
     @Override
@@ -111,6 +106,24 @@ public class TagServiceImpl implements TagService {
                 .filter(t -> t != null)
                 .map(t -> toVO(t, (int) agentTagRepository.countByTagId(t.getId())))
                 .collect(Collectors.toList());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<String, List<TagVO>> getInventoryTags(Set<String> visibleAgentIds) {
+        if (visibleAgentIds.isEmpty()) return Map.of();
+        var tags = findAll().stream().collect(Collectors.toMap(TagVO::getId, tag -> tag));
+        var ids = visibleAgentIds.stream().sorted().toList();
+        var result = new LinkedHashMap<String, List<TagVO>>();
+        var batchSize = 500;
+        for (int start = 0; start < ids.size(); start += batchSize) {
+            var batch = ids.subList(start, Math.min(start + batchSize, ids.size()));
+            for (var link : agentTagRepository.findByAgentIdInOrderByAgentIdAscTagIdAsc(batch)) {
+                var tag = tags.get(link.getTagId());
+                if (tag != null) result.computeIfAbsent(link.getAgentId(), id -> new ArrayList<>()).add(tag);
+            }
+        }
+        return result;
     }
 
     @Override

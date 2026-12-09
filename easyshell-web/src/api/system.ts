@@ -121,6 +121,10 @@ export function getSystemVersion(): Promise<ApiResponse<VersionInfo>> {
   return request.get('/v1/system/version');
 }
 
+export function getLatestSystemVersion(signal: AbortSignal): Promise<ApiResponse<{ version: string }>> {
+  return request.get('/v1/system/version/latest', { signal, timeout: 15000 });
+}
+
 export interface ServerInfo {
   configuredUrl: string | null;
   effectiveUrl: string | null;

@@ -55,7 +55,18 @@ public class ManagedHostLifecycleService {
     }
 
     public AgentBootstrapService.Created migrate(String agentId, String targetUrl, boolean confirm,
-                                                 long actorId, String actorName) {
+                                                  long actorId, String actorName) {
+        return migrate(agentId, targetUrl, confirm, actorId, actorName, java.util.function.Supplier::get);
+    }
+
+    /**
+     * The admission callback creates and binds the bootstrap session before SSH dispatch.
+     * The earlier SSH preflight verifies reachability without changing the target.
+     */
+    public AgentBootstrapService.Created migrate(String agentId, String targetUrl, boolean confirm,
+            long actorId, String actorName,
+            java.util.function.Function<java.util.function.Supplier<AgentBootstrapService.Created>,
+                    AgentBootstrapService.Created> admission) {
         Managed managed = managed(agentId);
         if (managed == null || !managed.hasCredential()) return null;
         if (!confirm) throw new BusinessException(400, "EXPLICIT_CONFIRMATION_REQUIRED");
@@ -67,9 +78,13 @@ public class ManagedHostLifecycleService {
         } catch (Exception unavailable) {
             throw new BusinessException(409, "AGENT_MIGRATION_TARGET_UNVERIFIED");
         }
-        AgentBootstrapService.Created created = bootstrap.createManagedConnectionMigration(agentId, target, confirm,
-                actorId, actorName, managed.target());
+        AgentBootstrapService.Created created = admission.apply(() -> bootstrap.createManagedConnectionMigration(
+                agentId, target, confirm, actorId, actorName, managed.target()));
         return execute(managed, created, actorId, "MIGRATE_URL");
+    }
+
+    public boolean canMigrateAutomatically(String agentId) {
+        return modeSwitchTarget(agentId) != null;
     }
 
     private AgentBootstrapService.Created execute(Managed managed, AgentBootstrapService.Created created, long actorId,

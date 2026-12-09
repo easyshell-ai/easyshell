@@ -106,6 +106,11 @@ public class Agent extends BaseEntity {
     @JsonProperty(access = JsonProperty.Access.READ_ONLY)
     private Long registeredEpochMs;
 
+    /** Older registered Agents may have only a heartbeat or version recorded. */
+    public static boolean hasRegistrationEvidence(boolean recordedRegistration, boolean recordedHeartbeat, String version) {
+        return recordedRegistration || recordedHeartbeat || (version != null && !version.isBlank());
+    }
+
     public void observeRegistration(Instant receivedAt) {
         if (registeredAt != null) return;
         registeredEpochMs = receivedAt.toEpochMilli();
@@ -119,6 +124,10 @@ public class Agent extends BaseEntity {
 
     @Column(name = "runtime_updated_at")
     private LocalDateTime runtimeUpdatedAt;
+
+    @JsonIgnore
+    @Column(name = "runtime_generation")
+    private Long runtimeGeneration;
 
     /** Derived from agent_bound_key/host_identity, not from the Agent's self-report. */
     @Transient

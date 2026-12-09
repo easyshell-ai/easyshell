@@ -20,3 +20,32 @@ export function clearAllMemory(): Promise<ApiResponse<null>> {
 export function triggerSummarization(): Promise<ApiResponse<string>> {
   return request.post('/memory/trigger-summarization');
 }
+
+export type ExperienceGenerationState = 'NO_ELIGIBLE' | 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'INTERRUPTED';
+
+export interface ExperienceGeneration {
+  id: string | null;
+  state: ExperienceGenerationState;
+  total: number;
+  saved: number;
+  skipped: number;
+  failed: number;
+}
+
+export const isGeneratingExperience = (state?: string) => state === 'QUEUED' || state === 'RUNNING';
+
+export function getExperienceGeneration(): Promise<ApiResponse<ExperienceGeneration | null>> {
+  return request.get('/memory/generation');
+}
+
+export function startExperienceGeneration(): Promise<ApiResponse<ExperienceGeneration>> {
+  return request.post('/memory/generation');
+}
+
+export function setExperiencePinned(id: number, pinned: boolean): Promise<ApiResponse<AiSessionSummary>> {
+  return request.put(`/memory/${id}/pin`, { pinned });
+}
+
+export function rebuildMemoryIndex(): Promise<ApiResponse<null>> {
+  return request.post('/memory/rebuild-index');
+}

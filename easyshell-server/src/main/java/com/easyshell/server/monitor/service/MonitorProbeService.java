@@ -440,12 +440,15 @@ public class MonitorProbeService {
         try {
             JsonNode channelsNode = json.readTree(probe.getAlertJson()).path("notifyChannels");
             if (!channelsNode.isArray()) return;
+            Set<String> attempted = new HashSet<>();
             for (JsonNode channel : channelsNode) {
+                String channelKey = ChannelMessageRouter.normalizeChannelKey(channel.asText());
+                if (channelKey.isEmpty() || !attempted.add(channelKey)) continue;
                 try {
-                    channels.pushMessage(channel.asText(), title + "\n" + body);
+                    channels.pushMessage(channelKey, title + "\n" + body);
                 } catch (RuntimeException failure) {
-                    log.warn("MONITOR_ALERT_CHANNEL_FAILED probe={} channel={} exception={}",
-                            probe.getId(), channel.asText(), failure.getClass().getSimpleName());
+                    log.warn("MONITOR_ALERT_CHANNEL_FAILED probe={} exception={}",
+                            probe.getId(), failure.getClass().getSimpleName());
                 }
             }
         } catch (Exception invalid) {

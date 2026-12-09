@@ -58,6 +58,8 @@ class GlobalSubAgentStartupTest {
     @MockitoBean private StringRedisTemplate stringRedisTemplate;
     @MockitoBean private ChatModelFactory chatModelFactory;
     @MockitoBean private ResourceAgentService resourceAgentService;
+    // A resumed child can enqueue a separate parent turn. Keep it from using the next test's model stub.
+    @MockitoBean private SubagentTerminalNotificationService subagentNotifications;
 
     @Autowired private UserRepository userRepository;
     @Autowired private AiChatSessionRepository sessionRepository;
@@ -225,6 +227,9 @@ class GlobalSubAgentStartupTest {
 
         var updatedContinuation = continuations.find(continuation.id());
         assertThat(updatedContinuation.state()).isEqualTo(AiChatContinuationService.RESUMED);
+        assertThat(updatedContinuation.successorRunId()).isEqualTo(resumedRunId);
+        continuations.repairOrphanedWaitingRuns();
+        assertThat(runs.snapshot(updatedContinuation.suspendedRunId()).status()).isEqualTo("WAITING_INPUT");
         assertThat(calls.get()).isEqualTo(2);
     }
 

@@ -12,7 +12,10 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
@@ -145,47 +148,63 @@ public class ChannelMessageRouter {
         return pushMessageDetailed(channelKey,content).outcome();
     }
 
-    public record PushReceipt(PushOutcome outcome, java.util.Map<String,PushOutcome> targets) { }
+    public record PushReceipt(PushOutcome outcome, Map<String, PushOutcome> targets) {
+        public boolean partial() {
+            return outcome == PushOutcome.DELIVERED
+                    && targets.values().stream().anyMatch(target -> target != PushOutcome.DELIVERED);
+        }
+    }
 
-    public PushReceipt pushMessageDetailed(String channelKey,String content) {
-        BotChannelService svc = serviceMap.get(channelKey);
+    public static String normalizeChannelKey(String channelKey) {
+        String normalized = channelKey == null ? "" : channelKey.strip().toLowerCase(Locale.ROOT);
+        return "wecom".equals(normalized) ? "wechat-work" : normalized;
+    }
+
+    public PushReceipt pushMessageDetailed(String channelKey, String content) {
+        String channel = normalizeChannelKey(channelKey);
+        BotChannelService svc = serviceMap.get(channel);
         if (svc == null) {
-            log.warn("Cannot push message: channel '{}' is not registered", channelKey);
-            return new PushReceipt(PushOutcome.CHANNEL_UNKNOWN,java.util.Map.of());
+            log.warn("Cannot push message: channel is not registered");
+            return new PushReceipt(PushOutcome.CHANNEL_UNKNOWN, Map.of());
         }
         if (!svc.isRunning()) {
             log.warn("Cannot push message: channel '{}' not running (enabled=false or failed to start)",
-                    channelKey);
-            return new PushReceipt(PushOutcome.CHANNEL_NOT_RUNNING,java.util.Map.of());
+                    channel);
+            return new PushReceipt(PushOutcome.CHANNEL_NOT_RUNNING, Map.of());
         }
-        List<String> targets = resolvePushTargets(channelKey);
+        List<String> targets = resolvePushTargets(channel, svc.isStreamMode());
         if (targets.isEmpty()) {
-            log.warn("No push targets resolved for channel '{}'", channelKey);
-            return new PushReceipt(PushOutcome.NO_TARGETS,java.util.Map.of());
+            log.warn("No push targets resolved for channel '{}'", channel);
+            return new PushReceipt(PushOutcome.NO_TARGETS, Map.of());
         }
-        int sent = 0;
-        var outcomes=new java.util.LinkedHashMap<String,PushOutcome>();
-        int ordinal=0;
+        Map<String, PushOutcome> outcomes = new LinkedHashMap<>();
+        int ordinal = 0;
         for (String target : targets) {
-            // Public receipts use ordinals, never webhook URLs or destination secrets.
-            String key="target-"+(++ordinal);
+            String key = "target-" + (++ordinal);
+            PushOutcome outcome;
             try {
-                boolean delivered = svc.pushMessage(target, content);
-                // Legacy boolean false includes caught transport exceptions in channel services.
-                // It is not evidence of rejection; retain uncertainty rather than invent FAILED.
-                outcomes.put(key,delivered?PushOutcome.DELIVERED:PushOutcome.UNKNOWN);
-                if (delivered) {
-                    sent++;
-                    log.info("Pushed message to {} target '{}'", channelKey, target);
-                } else {
-                    log.warn("Failed to push message to {} target '{}'", channelKey, target);
-                }
+                outcome = svc.pushMessageWithOutcome(target, content);
             } catch (Exception e) {
-                outcomes.put(key,PushOutcome.UNKNOWN);
-                log.error("Error pushing message to {} target '{}': {}", channelKey, target, e.getMessage());
+                // The exception can carry a target ID, webhook URL or provider response.
+                outcome = PushOutcome.UNKNOWN;
+            }
+            if (outcome == null) outcome = PushOutcome.UNKNOWN;
+            outcomes.put(key, outcome);
+            if (outcome == PushOutcome.DELIVERED) {
+                log.info("Push result: channel={}, target={}, outcome={}", channel, key, outcome.code());
+            } else {
+                log.warn("Push result: channel={}, target={}, outcome={}", channel, key, outcome.code());
             }
         }
-        return new PushReceipt(sent>0?PushOutcome.DELIVERED:PushOutcome.UNKNOWN,java.util.Map.copyOf(outcomes));
+        return new PushReceipt(aggregate(outcomes), Collections.unmodifiableMap(outcomes));
+    }
+
+    private static PushOutcome aggregate(Map<String, PushOutcome> outcomes) {
+        if (outcomes.containsValue(PushOutcome.DELIVERED)) return PushOutcome.DELIVERED;
+        if (outcomes.containsValue(PushOutcome.UNKNOWN)) return PushOutcome.UNKNOWN;
+        if (outcomes.containsValue(PushOutcome.PUSH_FAILED)) return PushOutcome.PUSH_FAILED;
+        PushOutcome first = outcomes.values().iterator().next();
+        return outcomes.values().stream().allMatch(first::equals) ? first : PushOutcome.NO_TARGETS;
     }
 
     /**
@@ -195,7 +214,7 @@ public class ChannelMessageRouter {
      */
     @Async
     public void pushToChannelsAsync(List<String> channelKeys, String content) {
-        for (String channelKey : channelKeys) {
+        for (String channelKey : channelKeys.stream().map(ChannelMessageRouter::normalizeChannelKey).distinct().toList()) {
             pushMessage(channelKey, content);
         }
     }
@@ -204,44 +223,52 @@ public class ChannelMessageRouter {
      * 根据渠道配置解析推送目标。
      * Telegram → allowed-chat-ids 配置
      * Discord → allowed-channel-ids 配置
-     * Slack → allowed-channel-ids 配置，无配置则默认 "webhook"
-     * DingTalk / Feishu / WeCom → 固定返回 "webhook"
+     * Slack / WeCom → 单个出站 Webhook
+     * DingTalk / Feishu → Stream 专用目标或已配置的单个出站 Webhook
      */
-    private List<String> resolvePushTargets(String channelKey) {
+    private List<String> resolvePushTargets(String channelKey, boolean streamMode) {
         return switch (channelKey) {
             case "telegram" -> {
                 String chatIds = getConfigValue("ai.channel.telegram.allowed-chat-ids");
-                yield parseCsvList(chatIds);
+                yield parseCsvList(chatIds).stream().map(ChannelMessageRouter::normalizeTelegramTarget)
+                        .distinct().toList();
             }
             case "discord" -> {
                 String channelIds = getConfigValue("ai.channel.discord.allowed-channel-ids");
                 yield parseCsvList(channelIds);
             }
-            case "dingtalk" -> {
-                String pushTargets = getConfigValue("ai.channel.dingtalk.push-targets");
-                yield (pushTargets != null && !pushTargets.isBlank()) ? parseCsvList(pushTargets) : List.of("webhook");
-            }
-            case "feishu" -> {
-                String pushTargets = getConfigValue("ai.channel.feishu.push-targets");
-                yield (pushTargets != null && !pushTargets.isBlank()) ? parseCsvList(pushTargets) : List.of("webhook");
-            }
-            case "wechat-work" -> List.of("webhook");
-            case "slack" -> {
-                String slackChannelIds = getConfigValue("ai.channel.slack.allowed-channel-ids");
-                yield (slackChannelIds != null && !slackChannelIds.isBlank()) ? parseCsvList(slackChannelIds) : List.of("webhook");
-            }
-            default -> {
-                log.warn("Unknown channel key for push targets: {}", channelKey);
-                yield List.of();
-            }
+            case "dingtalk", "feishu" -> streamMode ? resolveStreamTargets(channelKey) : List.of("webhook");
+            case "wechat-work", "slack" -> List.of("webhook");
+            default -> List.of();
         };
+    }
+
+    private List<String> resolveStreamTargets(String channel) {
+        String targets = getConfigValue("ai.channel." + channel + ".push-targets");
+        if (targets == null || targets.isBlank()) return List.of("webhook");
+        return parseCsvList(targets).stream().map(target -> {
+            int separator = target.indexOf(':');
+            if (separator < 0) return target.toLowerCase(Locale.ROOT);
+            return target.substring(0, separator).strip().toLowerCase(Locale.ROOT) + ":"
+                    + target.substring(separator + 1).strip();
+        }).distinct().toList();
+    }
+
+    private static String normalizeTelegramTarget(String target) {
+        if (target.startsWith("@")) return target.toLowerCase(Locale.ROOT);
+        try {
+            return Long.toString(Long.parseLong(target));
+        } catch (NumberFormatException invalid) {
+            return target;
+        }
     }
 
     private List<String> parseCsvList(String csv) {
         if (csv == null || csv.isBlank()) return List.of();
         return Arrays.stream(csv.split(","))
-                .map(String::trim)
+                .map(String::strip)
                 .filter(s -> !s.isEmpty())
+                .distinct()
                 .toList();
     }
 }

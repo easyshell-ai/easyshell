@@ -18,11 +18,18 @@ from urllib.request import build_opener, ProxyHandler
 
 images = importlib.import_module("release-images")
 ROOT = Path(__file__).resolve().parents[1]
-BASE_COMMIT = "fd1e4006b046de8e2bcfecbcc33c22f97aec2cb1"  # v2.0.3
-BASE_IMAGES = {
-    "server": images.HUB + "server:2.0.3@sha256:53ac7b0c5396444efdde155947abf47f40f78dbeb618da2d43ccbbe50ab8a14d",
-    "web": images.HUB + "web:2.0.3@sha256:873192d4fa9ca677497c9496c5f52dd8512f29cb1d1341528725c545452a29b0",
-    "code-sandbox": images.HUB + "code-sandbox:2.0.3@sha256:f795fe6ececea58befc0dc9e7eaaaf4e2ea31982802b89bbf096f35f2c88cf14",
+UPGRADE_BASES = {
+    "2.0.3": ("1.2.42", "fd1e4006b046de8e2bcfecbcc33c22f97aec2cb1", {
+        "server": images.HUB + "server:2.0.3@sha256:53ac7b0c5396444efdde155947abf47f40f78dbeb618da2d43ccbbe50ab8a14d",
+        "web": images.HUB + "web:2.0.3@sha256:873192d4fa9ca677497c9496c5f52dd8512f29cb1d1341528725c545452a29b0",
+        "code-sandbox": images.HUB + "code-sandbox:2.0.3@sha256:f795fe6ececea58befc0dc9e7eaaaf4e2ea31982802b89bbf096f35f2c88cf14",
+    }),
+    # v2.0.5 images were repaired from this commit, after the original tag.
+    "2.0.5": ("1.2.56", "b9aad500c0978d71c3d958fcc7441ab2e033ad5d", {
+        "server": images.HUB + "server:2.0.5@sha256:4140f326d9306cf2c3660a57523b09abf2808f0a21b7f9770145924a4ae6ff60",
+        "web": images.HUB + "web:2.0.5@sha256:30b95a8a1a031491bc385ace316fff70c98a116348213ec4ff77ea7f4580faf8",
+        "code-sandbox": images.HUB + "code-sandbox:2.0.5@sha256:15636e5ecc8d58e90937e0601379e0b47591ae514db892c690a2f9d882f6d4be",
+    }),
 }
 REGISTRY = "docker.io/library/registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
 SERVICES = {
@@ -35,7 +42,10 @@ SERVICES = {
     "easyshell-redis": "redis",
 }
 BIND_FILES = {"scripts/mysql84-entrypoint.sh", "scripts/upgrade-db-app-user.sh"}
-MIGRATIONS = "easyshell-server/src/main/java/db/finalmigration"
+MIGRATIONS = (
+    "easyshell-server/src/main/java/db/finalmigration",
+    "easyshell-server/src/main/resources/db/finalmigration",
+)
 USER = "release-ci-upgrade"
 
 
@@ -76,7 +86,7 @@ def compose(directory, project, config, *args, data=None, env=None):
                "--env-file", "/dev/null", "-f", str(config), *args, data=data, env=process_env)
 
 
-def isolated(config, directory, project, pinned):
+def isolated(config, directory, project, pinned, *, candidate=True):
     if config["name"] != project or set(config["services"]) != set(SERVICES):
         raise ValueError("unexpected Compose project or services")
     for kind in ("networks", "volumes"):
@@ -105,7 +115,7 @@ def isolated(config, directory, project, pinned):
         service.pop("container_name", None)
         service.pop("ports", None)
         # Deep probes run on the exact candidate Sandbox image, under official limits.
-        if name == "easyshell-code-sandbox" and pinned != BASE_IMAGES:
+        if name == "easyshell-code-sandbox" and candidate:
             service["environment"]["EASHELL_SANDBOX_DEEP_CHECKS"] = "1"
     return config
 
@@ -120,7 +130,7 @@ def prepare(directory, project, pinned, commit=None):
                                 "config", "--format", "json", env=env))
     config_path = directory / "isolated.json"
     # Compose's rendered config already escapes container-time `$` for subsequent reads.
-    config_path.write_text(json.dumps(isolated(config, directory, project, pinned)))
+    config_path.write_text(json.dumps(isolated(config, directory, project, pinned, candidate=commit is None)))
     return config_path
 
 
@@ -140,7 +150,7 @@ def initialize(dc):
                              "-H", "Content-Type: application/json", "--data-binary", "@-",
                              "http://127.0.0.1/api/v1/setup/complete", data=request))
     if response.get("code") != 200:
-        raise ValueError("could not initialize the disposable 2.0.3 deployment")
+        raise ValueError("could not initialize the disposable upgrade baseline")
     setup_status(dc, True)
 
 
@@ -156,15 +166,42 @@ def history(dc):
                "ORDER BY installed_rank;").splitlines()
 
 
-def migration_version():
-    versions = [tuple(map(int, parts.groups())) for path in (ROOT / MIGRATIONS).glob("V*__*.java")
-                if (parts := re.fullmatch(r"V(\d+)_(\d+)_(\d+)__.+\.java", path.name))]
-    return ".".join(map(str, max(versions)))
+def version_key(version):
+    return tuple(map(int, version.split(".")))
+
+
+def migration_versions():
+    versions = []
+    for directory in MIGRATIONS:
+        for path in (ROOT / directory).glob("V*__*"):
+            if match := re.fullmatch(r"V(\d+(?:[._]\d+)+)__.+\.(?:java|sql)", path.name):
+                versions.append(match.group(1).replace("_", "."))
+    if not versions or len(set(versions)) != len(versions):
+        raise ValueError("expected a nonempty final migration chain with unique versions")
+    return sorted(versions, key=version_key)
 
 
 def check_history(rows, expected):
     if not rows or any(row.split("\t")[-1] != "1" for row in rows) or rows[-1].split("\t")[1] != expected:
         raise ValueError(f"Flyway did not finish at {expected} with a successful history")
+
+
+def check_fresh_history(rows, versions):
+    check_history(rows, versions[-1])
+    applied = [row.split("\t")[1] for row in rows]
+    if applied != versions:
+        raise ValueError(f"unexpected Flyway fresh migrations: expected {versions}, applied {applied}")
+
+
+def check_upgrade_history(before, after, versions):
+    check_history(after, versions[-1])
+    if after[:len(before)] != before:
+        raise ValueError("the released Flyway history changed during upgrade")
+    baseline = version_key(before[-1].split("\t")[1])
+    expected = [version for version in versions if version_key(version) > baseline]
+    applied = [row.split("\t")[1] for row in after[len(before):]]
+    if applied != expected:
+        raise ValueError(f"unexpected Flyway upgrade migrations: expected {expected}, applied {applied}")
 
 
 def start(dc):
@@ -174,15 +211,16 @@ def start(dc):
         raise ValueError("web did not return the application page")
 
 
-def exercise(project, candidate, release=None):
+def exercise(project, candidate, release=None, *, base_version=None, base_schema=None):
     def commands(path):
         return lambda *args, **kwargs: compose(path.parent, project, path, *args, **kwargs)
 
     active = commands(release or candidate)
     try:
         start(active)
+        versions = migration_versions()
         if release is None:
-            check_history(history(active), migration_version())
+            check_fresh_history(history(active), versions)
             setup_status(active, False)
             active("exec", "-T", "-u", "10001:10001", "easyshell-server",
                    "ping", "-c", "1", "-W", "2", "127.0.0.1")
@@ -190,23 +228,20 @@ def exercise(project, candidate, release=None):
             return
 
         before = history(active)
-        check_history(before, "1.2.42")
+        check_history(before, base_schema)
         initialize(active)
         user_query = f"SELECT id, username FROM sys_user WHERE username='{USER}';"
         user = sql(active, user_query)
         if not user:
-            raise ValueError("setup account missing from 2.0.3 database")
+            raise ValueError(f"setup account missing from {base_version} database")
         active("down", "--remove-orphans")  # Keep project volumes for the upgrade.
         active = commands(candidate)
         start(active)
-        after = history(active)
-        check_history(after, migration_version())
-        if after[:len(before)] != before or sql(active, user_query) != user:
-            raise ValueError("2.0.3 history or setup account did not survive the upgrade")
-        if len(after) != len(before) + 1:
-            raise ValueError("2.0.3 must upgrade with exactly one release migration")
+        check_upgrade_history(before, history(active), versions)
+        if sql(active, user_query) != user:
+            raise ValueError(f"{base_version} setup account did not survive the upgrade")
         setup_status(active, True)
-        print("PASS official Compose 2.0.3 upgrade", flush=True)
+        print(f"PASS official Compose {base_version} upgrade", flush=True)
     except Exception:
         # Status is useful and does not print container logs or environment/credentials.
         print(active("ps", "--all").decode(), flush=True)
@@ -228,10 +263,11 @@ def main():
         parser.error("requires a disposable GitHub-hosted amd64 runner")
     version = os.environ["RELEASE_VERSION"]
     proof, records = images.load_images(args.images, version)
-    run("git", "-C", str(ROOT), "fetch", "--no-tags", "--depth=1", "origin", BASE_COMMIT)
-    # Source and image baselines are independent pins, not mutable tag lookups.
-    if run("git", "-C", str(ROOT), "rev-parse", "FETCH_HEAD").decode().strip() != BASE_COMMIT:
-        raise ValueError("wrong 2.0.3 source received")
+    for base_version, (_, commit, _) in UPGRADE_BASES.items():
+        run("git", "-C", str(ROOT), "fetch", "--no-tags", "--depth=1", "origin", commit)
+        # Source and image baselines are independent pins, not mutable tag lookups.
+        if run("git", "-C", str(ROOT), "rev-parse", "FETCH_HEAD").decode().strip() != commit:
+            raise ValueError(f"wrong {base_version} source received")
 
     nonce = secrets.token_hex(8)
     with tempfile.TemporaryDirectory(prefix="es-release-", dir=os.environ["RUNNER_TEMP"]) as temp, \
@@ -242,10 +278,13 @@ def main():
             for name, (archive, _) in records.items()
         }
         fresh_project = f"es-release-fresh-{nonce}"
-        upgrade_project = f"es-release-upgrade-{nonce}"
         exercise(fresh_project, prepare(directory / "fresh", fresh_project, candidate))
-        exercise(upgrade_project, prepare(directory / "target", upgrade_project, candidate),
-                 prepare(directory / "released", upgrade_project, BASE_IMAGES, BASE_COMMIT))
+        for base_version, (schema, commit, pinned) in UPGRADE_BASES.items():
+            stage = directory / base_version
+            upgrade_project = f"es-release-upgrade-{base_version.replace('.', '-')}-{nonce}"
+            exercise(upgrade_project, prepare(stage / "target", upgrade_project, candidate),
+                     prepare(stage / "released", upgrade_project, pinned, commit),
+                     base_version=base_version, base_schema=schema)
     args.proof.write_text(json.dumps(proof, indent=2) + "\n")
 
 

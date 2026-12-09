@@ -4,11 +4,15 @@ import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.DynamicUpdate;
+
+import java.util.List;
 
 @Getter
 @Setter
 @NoArgsConstructor
 @Entity
+@DynamicUpdate
 @Table(name = "script")
 public class Script extends BaseEntity {
 
@@ -28,6 +32,10 @@ public class Script extends BaseEntity {
 
     @Column(name = "script_type", nullable = false, length = 32)
     private String scriptType = "shell";
+
+    @Convert(converter = ScriptSupportedOSConverter.class)
+    @Column(name = "supported_os", nullable = false, length = 1055)
+    private List<String> supportedOS = List.of();
 
     @Column(name = "is_public", nullable = false)
     private Boolean isPublic = true;

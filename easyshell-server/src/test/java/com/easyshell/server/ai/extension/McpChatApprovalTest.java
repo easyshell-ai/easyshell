@@ -110,7 +110,8 @@ class McpChatApprovalTest {
                 .hasMessage("MCP_APPROVAL_DECISION_INVALID");
         verify(remote, never()).callFixedLookup(anyString(), anyString(), anyString(), any());
         approve(questionId, continuationId);
-        continuations.markResumed(continuationId); // Normal admission may finish before the worker begins.
+        // An already admitted historical request can still be consumed.
+        jdbc.update("UPDATE ai_chat_continuation SET state='RESUMED',payload_json=NULL WHERE id=?", continuationId);
         when(remote.callFixedLookup(eq(ENDPOINT), eq(TOOL), eq(DIGEST), any()))
                 .thenReturn("<unsafe> to\u202eken=fixture-secret");
         assertThat(callback.resume(continuationId, "unrelated-call", () -> false)).contains("NOT_EXECUTED");

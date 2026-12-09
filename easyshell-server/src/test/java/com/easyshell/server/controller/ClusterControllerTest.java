@@ -10,12 +10,17 @@ import com.easyshell.server.model.vo.ClusterVO;
 import com.easyshell.server.repository.ClusterAgentRepository;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.AgentConnectionProbe;
 import com.easyshell.server.service.ClusterService;
 import com.easyshell.server.service.HostAclService;
+import com.easyshell.server.service.classification.RuleModels.RuleStatus;
+import com.easyshell.server.service.classification.RuleModels.Summary;
+import com.easyshell.server.service.classification.RuleRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -25,8 +30,10 @@ class ClusterControllerTest {
     private final AuditLogService audit = mock(AuditLogService.class);
     private final HostAclService acl = mock(HostAclService.class);
     private final ClusterAgentRepository members = mock(ClusterAgentRepository.class);
+    private final RuleRepository rules = mock(RuleRepository.class);
+    private final AgentConnectionProbe connections = mock(AgentConnectionProbe.class);
     private final HttpServletRequest http = mock(HttpServletRequest.class);
-    private final ClusterController controller = new ClusterController(clusters, audit, acl, members);
+    private final ClusterController controller = new ClusterController(clusters, audit, acl, members, rules, connections);
     private final ActiveUser user = new ActiveUser(1L, "user-1");
 
     @Test
@@ -40,6 +47,25 @@ class ClusterControllerTest {
 
         assertEquals(1, controller.list(user).getData().get(0).getAgentCount());
         assertEquals(List.of(visible), controller.detail(9L, user).getData().getAgents());
+        assertEquals(false, visible.getConnected());
+        assertNull(hidden.getConnected());
+    }
+
+    @Test
+    void listAndDetailExposeRuleSummaryOnlyForRuleClusters() {
+        var summary = new Summary("RULE", RuleStatus.PAUSED, null, null, null);
+        when(clusters.findAll()).thenReturn(List.of(ClusterVO.builder().id(9L).build(), ClusterVO.builder().id(10L).build()));
+        when(clusters.getDetail(9L)).thenReturn(ClusterDetailVO.builder().id(9L).agents(List.of()).build());
+        when(clusters.getDetail(10L)).thenReturn(ClusterDetailVO.builder().id(10L).agents(List.of()).build());
+        when(rules.summaries(List.of(9L, 10L))).thenReturn(Map.of(9L, summary));
+        when(rules.summaries(List.of(9L))).thenReturn(Map.of(9L, summary));
+
+        var listed = controller.list(user).getData();
+        assertEquals(summary, listed.get(0).getRuleSummary());
+        assertNull(listed.get(1).getRuleSummary());
+        assertEquals(summary, controller.detail(9L, user).getData().getRuleSummary());
+        assertNull(controller.detail(10L, user).getData().getRuleSummary());
+        verify(rules).summaries(List.of(9L, 10L));
     }
 
     @Test
@@ -58,6 +84,7 @@ class ClusterControllerTest {
         when(clusters.getDetail(9L)).thenAnswer(inv -> ClusterDetailVO.builder().id(9L).agents(List.of(visible, hidden)).build());
         when(clusters.findAll()).thenReturn(List.of(ClusterVO.builder().id(9L).agentCount(2).build()));
         when(acl.canAccess(1L, "visible")).thenReturn(true);
+        when(connections.isConnected("visible")).thenReturn(true);
 
         ClusterVO result = controller.list(user).getData().get(0);
         assertEquals(1, result.getAgentCount());
@@ -65,6 +92,26 @@ class ClusterControllerTest {
         assertEquals(20.0, result.getAvgCpuUsage());
         assertEquals(40.0, result.getAvgMemUsage());
         assertEquals(60.0, result.getAvgDiskUsage());
+    }
+
+    @Test
+    void disconnectedHostIsCountedAsOfflineEvenWhenItsLastHeartbeatWasOnline() {
+        Agent connected = agent("live");
+        Agent disconnected = agent("lost");
+        connected.setStatus(0);
+        disconnected.setStatus(1);
+        when(members.findByClusterId(9L)).thenReturn(List.of(member("live"), member("lost")));
+        when(clusters.getDetail(9L)).thenAnswer(inv ->
+                ClusterDetailVO.builder().id(9L).agents(List.of(connected, disconnected)).build());
+        when(clusters.findAll()).thenReturn(List.of(ClusterVO.builder().id(9L).build()));
+        when(acl.canAccess(eq(1L), anyString())).thenReturn(true);
+        when(connections.isConnected("live")).thenReturn(true);
+
+        var listing = controller.list(user).getData().get(0);
+        assertEquals(2, listing.getAgentCount());
+        assertEquals(1, listing.getOnlineAgentCount());
+        var roster = controller.detail(9L, user).getData().getAgents();
+        assertEquals(List.of(true, false), roster.stream().map(Agent::getConnected).toList());
     }
 
     @Test

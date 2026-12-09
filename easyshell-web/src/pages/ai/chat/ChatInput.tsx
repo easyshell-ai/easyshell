@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Input, Select, TreeSelect, Button, Tooltip, Dropdown, Popover, Segmented, Switch, Checkbox, Tag, Modal, theme, Space, Typography, type MenuProps } from 'antd';
-import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, RobotOutlined, DownOutlined, SafetyCertificateOutlined, SettingOutlined, PlusOutlined, ApiOutlined, BookOutlined } from '@ant-design/icons';
+import { Alert, Input, Select, TreeSelect, Button, Tooltip, Dropdown, Segmented, Switch, Checkbox, Tag, Modal, theme, Space, Typography, Spin } from 'antd';
+import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, RobotOutlined, DownOutlined, SafetyCertificateOutlined, SettingOutlined, PlusOutlined, ApiOutlined, BookOutlined, SearchOutlined } from '@ant-design/icons';
 import type { ReasoningEffort } from '../../../hooks/useAiChat';
 import { CHAT_ATTACHMENT_ACCEPT } from '../../../api/chatAttachments';
 import type { PendingChatAttachment } from '../../../api/chatAttachments';
@@ -10,9 +10,11 @@ import { getKnowledgeBases } from '../../../api/customKnowledge';
 import AttachmentPreview from '../../../components/conversation/AttachmentPreview';
 import { useTranslation } from 'react-i18next';
 import { useWorkspaceModels } from '../../../hooks/useWorkspaceModels';
-import { useResponsive } from '../../../hooks/useResponsive';
+import { useMediaQuery, useResponsive } from '../../../hooks/useResponsive';
 import WorkspaceModelSelect from './WorkspaceModelSelect';
 import McpAutoApprovalSwitch from './McpAutoApprovalSwitch';
+import { ComposerPopup, ComposerSheet, ComposerSheetOption } from './ComposerSheet';
+import MobileTargetChooser from './MobileTargetChooser';
 import type { TreeNode } from './types';
 import { requestSettings } from '../../../utils/settingsNavigation';
 import { composeResourceDraft, splitDraftResources, type ComposerResource } from '../../../utils/chatResources';
@@ -90,9 +92,12 @@ const ChatInput: React.FC<ChatInputProps> = ({
 }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
-  const { isMobile } = useResponsive();
+  const { isMobile: narrowScreen } = useResponsive();
+  const shortTouchScreen = useMediaQuery('(pointer: coarse) and (max-height: 500px)');
+  const isMobile = narrowScreen || shortTouchScreen;
   const [targetsOpen, setTargetsOpen] = useState(false);
   const [autoApproveOpen, setAutoApproveOpen] = useState(false);
+  const [agentPickerOpen, setAgentPickerOpen] = useState(false);
   const [resourceMenuOpen, setResourceMenuOpen] = useState(false);
   const [resourcePicker, setResourcePicker] = useState<ComposerResource | null>(null);
   const [resourceOptions, setResourceOptions] = useState<{ value: string; label: string }[]>([]);
@@ -100,6 +105,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const [resourcesLoading, setResourcesLoading] = useState(false);
   const [resourcesError, setResourcesError] = useState(false);
   const [selectedResourceId, setSelectedResourceId] = useState<string>();
+  const [resourceSearch, setResourceSearch] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<AiChatAttachment | null>(null);
   const previewAttachment = preview && attachments.some(item => item.attachment?.id === preview.id) ? preview : null;
@@ -143,11 +149,13 @@ const ChatInput: React.FC<ChatInputProps> = ({
 
   const openResourcePicker = (kind: ComposerResource) => {
     if (!canSelectResource(kind)) return;
+    setResourceMenuOpen(false);
     setResourcePicker(kind);
     setResourcesLoading(true);
     setResourcesError(false);
     setResourceOptions([]);
     setSelectedResourceId(undefined);
+    setResourceSearch('');
   };
 
   const useSelectedResource = () => {
@@ -173,13 +181,27 @@ const ChatInput: React.FC<ChatInputProps> = ({
 
   const resourceTitle = resourcePicker === 'mcp' ? t('workspace.composer.useMcp')
     : resourcePicker === 'skill' ? t('workspace.composer.useSkill') : t('workspace.composer.useKnowledge');
-  const resourceMenu: MenuProps['items'] = [
-    ...(onAddAttachments ? [{ key: 'attachment', icon: <PaperClipOutlined aria-hidden />,
-      label: t('workspace.composer.upload'), disabled: attachments.length >= 6 }] : []),
+  const attachmentItem = { key: 'attachment', icon: <PaperClipOutlined aria-hidden />,
+    label: t('workspace.composer.upload'), disabled: attachments.length >= 6 };
+  const resourceMenu: { key: ComposerResource; icon: React.ReactNode; label: string; disabled: boolean }[] = [
     { key: 'mcp', icon: <ApiOutlined aria-hidden />, label: t('workspace.composer.useMcp'), disabled: !canSelectResource('mcp') },
     { key: 'skill', icon: <RobotOutlined aria-hidden />, label: t('workspace.composer.useSkill'), disabled: !canSelectResource('skill') },
     { key: 'knowledge', icon: <BookOutlined aria-hidden />, label: t('workspace.composer.useKnowledge'), disabled: !canSelectResource('knowledge') },
   ];
+  const chooseAttachment = () => {
+    setResourceMenuOpen(false);
+    fileInputRef.current?.click();
+  };
+  const resourceHint = resourcePicker === 'mcp' ? t('workspace.composer.mcpApprovalHint')
+    : resourcePicker === 'skill' ? t('workspace.composer.skillHint') : t('workspace.composer.knowledgeHint');
+  const cannotConfirmResource = resourcesLoading || resourcesError || !selectedResourceId
+    || !resourcePicker || !canSelectResource(resourcePicker);
+  const filteredResources = resourceOptions.filter(option => option.label.toLowerCase().includes(resourceSearch.trim().toLowerCase()));
+  const targetSummary = (
+    <p className="workspace-targets-popover-note">
+      {t(`workspace.targetScope.${targetSelectionMode === 'default' ? defaultTargetScope : targetSelectionMode}`, { count: selectedTargetIds.length })}
+    </p>
+  );
 
   const riskLevelItems: Array<{ level: AutoApproveRiskLevel; label: string; short: string; desc: string; tagColor: string }> = [
     {
@@ -234,6 +256,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     Modal.confirm({
       title: t('workspace.autoApprove.serverConfirmTitle'),
       content: t('workspace.autoApprove.serverConfirmContent'),
+      centered: isMobile,
       okText: t('workspace.autoApprove.serverConfirmOk'),
       cancelText: t('common.cancel'),
       okButtonProps: { danger: true },
@@ -291,57 +314,71 @@ const ChatInput: React.FC<ChatInputProps> = ({
           className="workspace-textarea"
         />
         <div className="workspace-composer-toolbar">
+          <div className="workspace-mode-switch-wrap" role="group" aria-label={t('workspace.executionMode.label')}
+            aria-description={t(executionMode === 'PLAN' ? 'workspace.executionMode.planHint' : 'workspace.executionMode.buildHint')}>
+            <Tooltip
+              trigger={['hover', 'focus']}
+              open={isMobile ? false : undefined}
+              placement="topLeft"
+              title={<div className="workspace-mode-help">
+                <div className="workspace-mode-help-item">
+                  <strong>{t('workspace.executionMode.PLAN')} · {t('workspace.executionMode.readOnly')}</strong>
+                  <p>{t('workspace.executionMode.planDetail')}</p>
+                </div>
+                <div className="workspace-mode-help-item">
+                  <strong>{t('workspace.executionMode.BUILD')} · {t('workspace.executionMode.canExecute')}</strong>
+                  <p>{t('workspace.executionMode.buildDetail')}</p>
+                </div>
+              </div>}
+            >
+              <Segmented
+                className="workspace-mode-switch"
+                size="small"
+                value={executionMode}
+                disabled={!onExecutionModeChange || loading || isStreaming}
+                options={[
+                  { value: 'PLAN', label: t('workspace.executionMode.PLAN') },
+                  { value: 'BUILD', label: t('workspace.executionMode.BUILD') },
+                ]}
+                onChange={value => {
+                  const mode = value as 'PLAN' | 'BUILD';
+                  if (mode !== executionMode) onExecutionModeChange?.(mode);
+                }}
+              />
+            </Tooltip>
+          </div>
           <div className="workspace-composer-options">
-            <div className="workspace-mode-switch-wrap" role="group" aria-label={t('workspace.executionMode.label')}>
-              <Tooltip
-                trigger={['hover', 'focus']}
-                placement="topLeft"
-                title={<div className="workspace-mode-help">
-                  <div className="workspace-mode-help-item">
-                    <strong>{t('workspace.executionMode.PLAN')} · {t('workspace.executionMode.readOnly')}</strong>
-                    <p>{t('workspace.executionMode.planDetail')}</p>
-                  </div>
-                  <div className="workspace-mode-help-item">
-                    <strong>{t('workspace.executionMode.BUILD')} · {t('workspace.executionMode.canExecute')}</strong>
-                    <p>{t('workspace.executionMode.buildDetail')}</p>
-                  </div>
-                </div>}
-              >
-                <Segmented
-                  className="workspace-mode-switch"
-                  size="small"
-                  value={executionMode}
-                  disabled={!onExecutionModeChange || loading || isStreaming}
-                  options={[
-                    { value: 'PLAN', label: t('workspace.executionMode.PLAN') },
-                    { value: 'BUILD', label: t('workspace.executionMode.BUILD') },
-                  ]}
-                  onChange={value => {
-                    const mode = value as 'PLAN' | 'BUILD';
-                    if (mode !== executionMode) onExecutionModeChange?.(mode);
-                  }}
-                />
-              </Tooltip>
-            </div>
-            <Dropdown trigger={['click']} placement="topLeft" open={resourceMenuOpen && !loading && !isStreaming}
-              onOpenChange={setResourceMenuOpen} menu={{ items: resourceMenu, onClick: ({ key }) => {
-                setResourceMenuOpen(false);
-                if (key === 'attachment') fileInputRef.current?.click();
-                else if (key === 'mcp' || key === 'skill' || key === 'knowledge') openResourcePicker(key);
-              } }}>
+            {isMobile ? (
               <Button type="text" size="small" icon={<PlusOutlined aria-hidden />} aria-label={t('workspace.composer.addContext')}
-                aria-expanded={resourceMenuOpen && !loading && !isStreaming} aria-haspopup="menu" disabled={loading || isStreaming} />
-            </Dropdown>
-            {!!agentOptions?.length && onAgentChange && (isMobile
-              ? <Dropdown trigger={['click']} menu={{
-                  items: agentOptions.map(option => ({ key: option.value, label: option.label })),
-                  selectedKeys: agentKey ? [agentKey] : [],
-                  onClick: ({ key }) => onAgentChange(key),
+                aria-expanded={resourceMenuOpen || !!resourcePicker} aria-haspopup="dialog" disabled={loading || isStreaming}
+                onClick={() => setResourceMenuOpen(true)} />
+            ) : (
+              <Dropdown trigger={['click']} placement="topLeft" open={resourceMenuOpen && !loading && !isStreaming}
+                onOpenChange={setResourceMenuOpen} menu={{
+                  items: onAddAttachments ? [attachmentItem, ...resourceMenu] : resourceMenu,
+                  onClick: ({ key }) => {
+                    if (key === 'attachment') chooseAttachment();
+                    else if (key === 'mcp' || key === 'skill' || key === 'knowledge') openResourcePicker(key);
+                  },
                 }}>
-                <Button type="text" size="small" icon={<RobotOutlined />}
-                  aria-label={t('workspace.agent')}
-                  title={t('workspace.agent')} />
+                <Button type="text" size="small" icon={<PlusOutlined aria-hidden />} aria-label={t('workspace.composer.addContext')}
+                  aria-expanded={resourceMenuOpen && !loading && !isStreaming} aria-haspopup="menu" disabled={loading || isStreaming} />
               </Dropdown>
+            )}
+            {!!agentOptions?.length && onAgentChange && (isMobile
+              ? <>
+                <Button type="text" size="small" icon={<RobotOutlined aria-hidden />} aria-label={t('workspace.agent')}
+                  aria-description={agentOptions.find(option => option.value === agentKey)?.label}
+                  aria-haspopup="dialog" aria-expanded={agentPickerOpen} onClick={() => setAgentPickerOpen(true)} />
+                <ComposerSheet title={t('workspace.agent')} open={agentPickerOpen} onClose={() => setAgentPickerOpen(false)}>
+                  {agentOptions.map(option => (
+                    <ComposerSheetOption key={option.value} selected={option.value === agentKey}
+                      onClick={() => { onAgentChange(option.value); setAgentPickerOpen(false); }}>
+                      {option.label}
+                    </ComposerSheetOption>
+                  ))}
+                </ComposerSheet>
+              </>
               : <Select
                 aria-label={t('workspace.agent')}
                 value={agentKey} options={agentOptions} onChange={onAgentChange}
@@ -349,26 +386,26 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 className="workspace-agent-select"
               />)}
             {(!resourceScopeLocked || resourceScopeLoading) && (
-              <Popover
-                trigger="click"
-                placement="topLeft"
-                arrow={false}
+              <ComposerPopup
+                mobile={isMobile}
+                title={t('workspace.chooseTargets')}
                 open={!resourceScopeLocked && targetsOpen}
                 onOpenChange={nextOpen => { if (!resourceScopeLocked) setTargetsOpen(nextOpen); }}
                 content={
                   <div className="workspace-targets-popover">
-                    <div className="workspace-targets-popover-title">{t('workspace.chooseTargets')}</div>
-                    <TreeSelect
+                     {!isMobile && <div className="workspace-targets-popover-title">{t('workspace.chooseTargets')}</div>}
+                     {isMobile && targetSummary}
+                     {isMobile ? (
+                       <MobileTargetChooser groups={targetTreeData} ids={selectedTargetIds} onChange={onSelectedTargetIdsChange} loading={loadingTargets} />
+                     ) : <TreeSelect
                       aria-label={t('chat.selectTargets')}
                       treeData={targetTreeData} value={selectedTargetIds} onChange={onSelectedTargetIdsChange}
                       treeCheckable showCheckedStrategy={TreeSelect.SHOW_CHILD}
                       placeholder={t('chat.selectTargets')} style={{ width: '100%' }}
                       allowClear loading={loadingTargets} treeDefaultExpandAll
                       showSearch treeNodeFilterProp="title"
-                    />
-                    <p className="workspace-targets-popover-note">
-                      {t(`workspace.targetScope.${targetSelectionMode === 'default' ? defaultTargetScope : targetSelectionMode}`, { count: selectedTargetIds.length })}
-                    </p>
+                     />}
+                     {!isMobile && targetSummary}
                     <div className="workspace-targets-popover-actions">
                       <Button size="small" onClick={() => onSelectedTargetIdsChange([])}>
                         {t('workspace.targetScope.clear')}
@@ -399,9 +436,10 @@ const ChatInput: React.FC<ChatInputProps> = ({
                     : t(`workspace.targetScope.${targetSelectionMode}`, { count: selectedTargetIds.length })}</span>
                   <DownOutlined className="workspace-codex-chevron" />
                 </button>
-              </Popover>
+              </ComposerPopup>
             )}
             <WorkspaceModelSelect {...workspaceModels}
+              mobile={isMobile}
               provider={provider === 'default' ? '' : provider} model={model}
               reasoningEffort={reasoningEffort}
               onReasoningEffortChange={onReasoningEffortChange}
@@ -413,18 +451,17 @@ const ChatInput: React.FC<ChatInputProps> = ({
               }}
             />
             {autoApprove && onAutoApproveChange && (
-              <Popover
-                trigger="click"
-                placement="topLeft"
-                arrow={false}
+              <ComposerPopup
+                mobile={isMobile}
+                title={t('workspace.autoApprove.title')}
                 open={autoApproveOpen}
                 onOpenChange={setAutoApproveOpen}
                 content={
                   <div className="workspace-auto-approve-popover">
                     <div className="workspace-auto-approve-header">
                       <span className="workspace-auto-approve-title">
-                        <SafetyCertificateOutlined />
-                        <span>{t('workspace.autoApprove.title')}</span>
+                         {!isMobile && <SafetyCertificateOutlined />}
+                         <span>{t(isMobile ? 'workspace.autoApprove.toggle' : 'workspace.autoApprove.title')}</span>
                       </span>
                       <Switch
                         size="small"
@@ -460,9 +497,9 @@ const ChatInput: React.FC<ChatInputProps> = ({
                           <span className="workspace-auto-approve-row-text">
                             <span className="workspace-auto-approve-row-head">
                               <span>{item.label}</span>
-                              <Tag color={item.tagColor} style={{ margin: 0, fontSize: 12, lineHeight: '20px', paddingInline: 6 }}>
-                                {item.level}
-                              </Tag>
+                               {!isMobile && <Tag color={item.tagColor} style={{ margin: 0, fontSize: 12, lineHeight: '20px', paddingInline: 6 }}>
+                                 {item.level}
+                               </Tag>}
                             </span>
                             <span className="workspace-auto-approve-row-desc">{item.desc}</span>
                           </span>
@@ -479,7 +516,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                         size="small"
                         icon={<SettingOutlined />}
                         className="workspace-auto-approve-settings-btn"
-                        onClick={() => requestSettings('security')}
+                         onClick={() => { setAutoApproveOpen(false); requestSettings('security'); }}
                       >
                         {t('workspace.autoApprove.openRiskSettings')}
                       </Button>
@@ -491,6 +528,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                   type="button"
                   className="workspace-codex-trigger workspace-auto-approve-trigger"
                   aria-label={t('workspace.autoApprove.title')}
+                  aria-description={autoApproveSummary}
                   aria-expanded={autoApproveOpen}
                   data-tone={autoApproveTone}
                 >
@@ -498,7 +536,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                   <span>{autoApproveSummary}</span>
                   <DownOutlined className="workspace-codex-chevron" />
                 </button>
-              </Popover>
+              </ComposerPopup>
             )}
           </div>
           <div className="workspace-composer-actions">
@@ -513,7 +551,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
             )}
             {isStreaming ? (
               <>
-                 {!submitting && <Tooltip title={followUpMode === 'steer'
+                 {!submitting && <Tooltip open={isMobile ? false : undefined} title={followUpMode === 'steer'
                   ? t('workspace.steerMessageHint')
                   : t('workspace.queueMessageHint')}>
                   <Button
@@ -540,14 +578,48 @@ const ChatInput: React.FC<ChatInputProps> = ({
           </div>
         </div>
       </div>
-      <Modal open={!!resourcePicker} title={resourceTitle} onCancel={closeResourcePicker}
+      {isMobile ? (
+        <ComposerSheet title={resourcePicker ? resourceTitle : t('workspace.composer.addContext')}
+          open={!!resourcePicker || (resourceMenuOpen && !loading && !isStreaming)}
+          onClose={() => { setResourceMenuOpen(false); closeResourcePicker(); }}
+          footer={resourcePicker && <Button type="primary" block disabled={cannotConfirmResource} onClick={useSelectedResource}>
+            {t('common.confirm')}
+          </Button>}
+        >
+          {resourcePicker ? <>
+            <p className="workspace-composer-sheet-note">{resourceHint}</p>
+            {resourcesError ? <Alert type="error" title={t('workspace.composer.loadFailed')} /> : <>
+              <Input className="workspace-composer-sheet-search" aria-label={t('workspace.composer.selectResource')}
+                prefix={<SearchOutlined aria-hidden />} placeholder={t('workspace.composer.selectResource')}
+                value={resourceSearch} onChange={event => setResourceSearch(event.target.value)} allowClear />
+              {resourcesLoading ? <Spin /> : filteredResources.map(option => (
+                <ComposerSheetOption key={option.value} selected={option.value === selectedResourceId}
+                  onClick={() => setSelectedResourceId(option.value)}>
+                  {option.label}
+                </ComposerSheetOption>
+              ))}
+              {!resourcesLoading && !filteredResources.length && (
+                <p className="workspace-composer-sheet-note">{t('workspace.composer.noResources')}</p>
+              )}
+            </>}
+          </> : <>
+            {onAddAttachments && (
+              <ComposerSheetOption icon={attachmentItem.icon} disabled={attachmentItem.disabled} onClick={chooseAttachment}>
+                {attachmentItem.label}
+              </ComposerSheetOption>
+            )}
+            {resourceMenu.map(item => (
+              <ComposerSheetOption key={item.key} icon={item.icon} disabled={item.disabled} onClick={() => openResourcePicker(item.key)}>
+                {item.label}
+              </ComposerSheetOption>
+            ))}
+          </>}
+        </ComposerSheet>
+      ) : <Modal open={!!resourcePicker} title={resourceTitle} onCancel={closeResourcePicker}
         onOk={useSelectedResource} okText={t('common.confirm')} cancelText={t('common.cancel')}
-        okButtonProps={{ disabled: resourcesLoading || resourcesError || !selectedResourceId
-          || !resourcePicker || !canSelectResource(resourcePicker) }} destroyOnHidden>
+        okButtonProps={{ disabled: cannotConfirmResource }} destroyOnHidden>
         <Space orientation="vertical" size={8} style={{ width: '100%' }}>
-          <Typography.Text type="secondary">{resourcePicker === 'mcp'
-            ? t('workspace.composer.mcpApprovalHint')
-            : resourcePicker === 'skill' ? t('workspace.composer.skillHint') : t('workspace.composer.knowledgeHint')}</Typography.Text>
+          <Typography.Text type="secondary">{resourceHint}</Typography.Text>
           {resourcesError
             ? <Typography.Text type="danger">{t('workspace.composer.loadFailed')}</Typography.Text>
             : <Select aria-label={t('workspace.composer.selectResource')} showSearch optionFilterProp="label"
@@ -555,7 +627,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 value={selectedResourceId} options={resourceOptions} onChange={setSelectedResourceId}
                 placeholder={t('workspace.composer.selectResource')} notFoundContent={t('workspace.composer.noResources')} />}
         </Space>
-      </Modal>
+      </Modal>}
       <AttachmentPreview attachment={previewAttachment} onClose={() => setPreview(null)} />
     </div>
   );

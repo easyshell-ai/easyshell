@@ -10,6 +10,9 @@ import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Projects an approved/rejected/expired/stale risk confirmation back onto the assistant
  * message that rendered the suspended tool call. The model turn already received the tool
@@ -32,53 +35,49 @@ public class ChatApprovalOutcomeService {
     public void patchPendingToolResult(String pendingTaskId, String answerJson) {
         if (pendingTaskId == null || pendingTaskId.isBlank() || answerJson == null) return;
         try {
-            var rows = jdbc.query(
-                    "SELECT suspended_run_id,pending_tool_call_id FROM ai_chat_continuation "
-                            + "WHERE wait_kind='RISK_CONFIRMATION' AND wait_ref=? "
-                            + "ORDER BY created_at DESC LIMIT 1",
-                    (rs, n) -> new Anchor(rs.getString(1), rs.getString(2)), pendingTaskId);
+            var rows = jdbc.query("""
+                    SELECT m.id,c.pending_tool_call_id,m.process_data
+                    FROM ai_chat_continuation c
+                    JOIN ai_chat_run_snapshot r ON r.run_id=c.suspended_run_id AND r.session_id=c.session_id
+                    JOIN ai_chat_message m ON m.id=r.assistant_message_id AND m.session_id=c.session_id
+                    WHERE c.wait_kind='RISK_CONFIRMATION' AND c.wait_ref=?
+                    """, (rs, n) -> new Anchor(rs.getLong(1), rs.getString(2), rs.getString(3)), pendingTaskId);
             if (rows.isEmpty()) return;
             Anchor anchor = rows.get(0);
-            if (anchor.runId() == null || anchor.runId().isBlank()
-                    || anchor.toolCallId() == null || anchor.toolCallId().isBlank()) return;
-            Long messageId = jdbc.query(
-                    "SELECT assistant_message_id FROM ai_chat_run_snapshot WHERE run_id=?",
-                    (rs, n) -> {
-                        long value = rs.getLong(1);
-                        return rs.wasNull() ? null : value;
-                    }, anchor.runId()).stream().filter(java.util.Objects::nonNull).findFirst().orElse(null);
-            if (messageId == null) return;
-            String processData = jdbc.queryForObject(
-                    "SELECT process_data FROM ai_chat_message WHERE id=?",
-                    String.class, messageId);
+            String processData = anchor.processData();
             if (processData == null || processData.isBlank()) return;
             JsonNode root = json.readTree(processData);
             if (!(root instanceof ObjectNode object)) return;
             JsonNode segments = object.get("serverSegments");
             if (!(segments instanceof ArrayNode array)) return;
-            boolean changed = false;
-            for (JsonNode node : array) {
-                if (!(node instanceof ObjectNode segment)) continue;
-                if (!anchor.toolCallId().equals(segment.path("toolCallId").asText())) continue;
-                if (!answerJson.equals(segment.path("toolResult").asText())) {
-                    // The suspended segment carries a WAITING_CONFIRMATION placeholder; the
-                    // historical transcript must show the terminal DISPATCHED/REJECTED answer.
-                    segment.put("toolResult", answerJson);
-                    changed = true;
-                }
-                if (!"COMPLETED".equals(segment.path("partStatus").asText())) {
-                    segment.put("partStatus", "COMPLETED");
-                    changed = true;
-                }
-            }
-            if (changed) {
-                jdbc.update("UPDATE ai_chat_message SET process_data=? WHERE id=?",
-                        json.writeValueAsString(object), messageId);
-            }
+            var segment = findToolSegment(array, pendingTaskId, anchor.toolCallId());
+            if (segment == null || (answerJson.equals(segment.path("toolResult").asText())
+                    && "COMPLETED".equals(segment.path("partStatus").asText()))) return;
+            segment.put("toolResult", answerJson);
+            segment.put("partStatus", "COMPLETED");
+            jdbc.update("UPDATE ai_chat_message SET process_data=? WHERE id=? AND process_data=?",
+                    json.writeValueAsString(object), anchor.messageId(), processData);
         } catch (RuntimeException | java.io.IOException failure) {
             log.warn("CHAT_APPROVAL_TOOL_RESULT_PATCH_FAILED task={} exception={}",
                     pendingTaskId, failure.getClass().getSimpleName());
         }
+    }
+
+    private static ObjectNode findToolSegment(ArrayNode segments, String approvalId, String providerCallId) {
+        List<ObjectNode> exact = new ArrayList<>();
+        List<ObjectNode> legacy = new ArrayList<>();
+        for (JsonNode node : segments) {
+            if (!(node instanceof ObjectNode segment) || !"tool".equals(segment.path("kind").asText())) continue;
+            String storedApproval = segment.path("approvalTaskId").asText("");
+            if (approvalId.equals(storedApproval)) {
+                exact.add(segment);
+            } else if (storedApproval.isBlank() && providerCallId != null && !providerCallId.isBlank()
+                    && providerCallId.equals(segment.path("toolCallId").asText())) {
+                legacy.add(segment);
+            }
+        }
+        List<ObjectNode> candidates = exact.isEmpty() ? legacy : exact;
+        return candidates.size() == 1 ? candidates.get(0) : null;
     }
 
     /**
@@ -91,9 +90,9 @@ public class ChatApprovalOutcomeService {
         if (event == null || event.runId() == null || event.runId().isBlank()) return;
         try {
             var decisions = jdbc.query("SELECT wait_ref,answer_json FROM ai_chat_continuation "
-                            + "WHERE suspended_run_id=? AND wait_kind='RISK_CONFIRMATION' "
+                            + "WHERE suspended_run_id=? AND session_id=? AND wait_kind='RISK_CONFIRMATION' "
                             + "AND answer_json IS NOT NULL ORDER BY created_at DESC",
-                    (rs, n) -> new Decision(rs.getString(1), rs.getString(2)), event.runId());
+                    (rs, n) -> new Decision(rs.getString(1), rs.getString(2)), event.runId(), event.sessionId());
             for (Decision decision : decisions) {
                 patchPendingToolResult(decision.waitRef(), decision.answerJson());
             }
@@ -118,6 +117,6 @@ public class ChatApprovalOutcomeService {
         }
     }
 
-    private record Anchor(String runId, String toolCallId) { }
+    private record Anchor(long messageId, String toolCallId, String processData) { }
     private record Decision(String waitRef, String answerJson) { }
 }

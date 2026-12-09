@@ -1,4 +1,4 @@
-ARG VERSION=2.0.5
+ARG VERSION=2.0.6
 ARG GIT_COMMIT=unknown
 ARG BUILD_TIME=unknown
 ARG SOURCE_REVISION=0000000000000000000000000000000000000000
@@ -79,7 +79,7 @@ RUN chmod 700 scripts/init-secrets.sh scripts/server-entrypoint.sh && \
     chown -R 10001:10001 /opt/easyshell /var/lib/easyshell
 
 ARG VERSION
-ENV EASYSHELL_VERSION=${VERSION:-2.0.5} \
+ENV EASYSHELL_VERSION=${VERSION:-2.0.6} \
     MYSQL_HOST=easyshell-mysql \
     MYSQL_PORT=3306 \
     MYSQL_DATABASE=easyshell \

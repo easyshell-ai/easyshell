@@ -1,5 +1,6 @@
 import axios from 'axios';
 import i18n from 'i18next';
+import { businessErrorCode, visibleError } from '../i18n/visibleError';
 
 /**
  * Access tokens live in sessionStorage, never in localStorage:
@@ -81,19 +82,14 @@ const CJK = /[\u4e00-\u9fff]/;
  * Business failures cross the API boundary as stable codes. Translate known codes, and
  * never leak a server-side Chinese sentence into a non-Chinese UI.
  */
-function localizeEnvelope(body: { message?: unknown; errorCode?: unknown } | null | undefined): void {
-  if (!body || typeof body.message !== 'string') return;
+function localizeEnvelope(body: { message?: unknown; errorCode?: unknown }): void {
+  const code = businessErrorCode(body);
+  if (code && !body.errorCode) body.errorCode = code;
+  if (!i18n.isInitialized) return;
   const language = i18n.resolvedLanguage || i18n.language || 'en-US';
-  if (typeof body.errorCode === 'string' && body.errorCode) {
-    const key = `errors.${body.errorCode}`;
-    if (i18n.exists(key)) {
-      body.message = i18n.t(key);
-      return;
-    }
-  }
-  if (!language.startsWith('zh') && CJK.test(body.message)) {
-    body.message = i18n.t('common.requestFailed');
-  }
+  const text = typeof body.message === 'string' ? body.message : '';
+  body.message = visibleError(i18n.t, !language.startsWith('zh') && CJK.test(text) ? '' : text,
+    i18n.t('common.requestFailed'), code);
 }
 
 const requestEpochs = new WeakMap<object, number>();
@@ -137,6 +133,7 @@ function staleSessionError(): Error {
 request.interceptors.response.use(
   (response) => {
     if (isStaleRequest(response.config)) throw staleSessionError();
+    if (typeof response.data?.code === 'number' && response.data.code >= 400) localizeEnvelope(response.data);
     return response.data;
   },
   (error) => {

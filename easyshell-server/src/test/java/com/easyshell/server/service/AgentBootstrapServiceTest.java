@@ -24,6 +24,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -151,14 +152,7 @@ class AgentBootstrapServiceTest {
     void managedMigrationKeepsReservationUntilRollbackIsSettledOrSessionExpires() {
         String agentId = "ag_managed_move";
         seedHost(agentId, 3, true, 0, null);
-        jdbc.update("INSERT INTO host_credential(id,ip,ssh_port,ssh_username,auth_type,provision_status,target_revision) "
-                + "VALUES(71,'192.0.2.10',22,'root','password','SAVED',1)");
-        jdbc.update("INSERT INTO host_managed_install(id,credential_id,attempt_id,install_nonce,target_revision,agent_id,arch,"
-                        + "host_key_sha256,binary_sha256,config_sha256,unit_sha256,unit_path,inventory_json,lifecycle,revision,created_at,updated_at) "
-                        + "VALUES('managed-move',71,'attempt',?,1,?,'amd64',?,?,?,?, '/etc/systemd/system/easyshell-agent.service',"
-                        + "'{}','INSTALLED',1,CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))",
-                "a".repeat(64), agentId, "b".repeat(64), "c".repeat(64), "d".repeat(64), "e".repeat(64));
-        var target = new AgentBootstrapService.ManagedTarget("managed-move", 1L, 71L);
+        var target = seedManagedInstall(agentId);
         var move = tx.execute(status -> bootstrap.createManagedConnectionMigration(agentId,
                 "https://next.example.test", true, 7L, "tester", target));
         assertEquals("FAILED", tx.execute(status -> bootstrap.failMigrationFromInstaller(move.token(), false)));
@@ -175,6 +169,32 @@ class AgentBootstrapServiceTest {
         tx.executeWithoutResult(status -> bootstrap.expireStale());
         assertNull(jdbc.queryForObject("SELECT lifecycle_session_id FROM host_credential WHERE id=71", String.class));
         assertEquals("FAILED", bootstrap.status(agentId, retry.id()).status());
+    }
+
+    @Test
+    void cancelsOnlyTheMatchingManualCommandWithoutExecutionEvidence() {
+        seedHost("ag_rebind", 1, false, 0, null);
+        seedHost("ag_reinstall", 1, true, 0, null);
+        seedManagedInstall("ag_rebind");
+        var recovery = tx.execute(status -> bootstrap.createRecovery("ag_rebind", 7L, "tester"));
+        var reinstall = tx.execute(status -> bootstrap.createReinstall("ag_reinstall", 7L, "tester"));
+        assertEquals(List.of(recovery.id()), bootstrap.pendingManualCommands("ag_rebind").stream().map(AgentBootstrapService.SessionView::id).toList());
+        assertEquals(recovery.id(), jdbc.queryForObject("SELECT lifecycle_session_id FROM host_credential WHERE id=71", String.class));
+        assertEquals(404, assertThrows(BusinessException.class, () -> tx.executeWithoutResult(status ->
+                bootstrap.cancelPendingManualCommand("ag_rebind", reinstall.id(), 7L, "tester"))).getCode());
+
+        tx.executeWithoutResult(status -> bootstrap.recordInstallerVerification(reinstall.token(), null));
+        assertTrue(bootstrap.pendingManualCommands("ag_reinstall").isEmpty());
+        assertEquals(409, assertThrows(BusinessException.class, () -> tx.executeWithoutResult(status ->
+                bootstrap.cancelPendingManualCommand("ag_reinstall", reinstall.id(), 7L, "tester"))).getCode());
+        assertEquals("WAITING", bootstrap.status("ag_reinstall", reinstall.id()).status());
+
+        tx.executeWithoutResult(status -> bootstrap.cancelPendingManualCommand("ag_rebind", recovery.id(), 7L, "tester"));
+        assertEquals("CANCELLED", bootstrap.status("ag_rebind", recovery.id()).status());
+        assertNull(jdbc.queryForObject("SELECT lifecycle_session_id FROM host_credential WHERE id=71", String.class));
+        assertEquals(recovery.generation(), identities.activeGeneration("ag_rebind").orElseThrow());
+        assertThrows(BusinessException.class, () -> tx.executeWithoutResult(status ->
+                bootstrap.consumeForLegacyRegistration(recovery.token(), recovery.agentId())));
     }
 
     @Test
@@ -359,6 +379,17 @@ class AgentBootstrapServiceTest {
         var applied = tx.execute(status -> config.hostConfig("ag_cfg"));
         assertFalse(applied.pending());
         assertEquals(updated.desiredHash(), applied.appliedHash());
+    }
+
+    private AgentBootstrapService.ManagedTarget seedManagedInstall(String agentId) {
+        jdbc.update("INSERT INTO host_credential(id,ip,ssh_port,ssh_username,auth_type,provision_status,target_revision) "
+                + "VALUES(71,'192.0.2.10',22,'root','password','SAVED',1)");
+        jdbc.update("INSERT INTO host_managed_install(id,credential_id,attempt_id,install_nonce,target_revision,agent_id,arch,"
+                        + "host_key_sha256,binary_sha256,config_sha256,unit_sha256,unit_path,inventory_json,lifecycle,revision,created_at,updated_at) "
+                        + "VALUES('managed-install',71,'attempt',?,1,?,'amd64',?,?,?,?, '/etc/systemd/system/easyshell-agent.service',"
+                        + "'{}','INSTALLED',1,CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))",
+                "a".repeat(64), agentId, "b".repeat(64), "c".repeat(64), "d".repeat(64), "e".repeat(64));
+        return new AgentBootstrapService.ManagedTarget("managed-install", 1L, 71L);
     }
 
     private void seedHost(String agentId, long generation, boolean bound, int status, java.time.LocalDateTime heartbeat) {

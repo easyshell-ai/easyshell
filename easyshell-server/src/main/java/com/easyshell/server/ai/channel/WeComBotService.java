@@ -4,9 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.context.annotation.Lazy;
-import org.springframework.web.reactive.function.client.WebClient;
 
-import java.nio.charset.StandardCharsets;
+import java.net.URI;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -53,63 +52,16 @@ public class WeComBotService implements BotChannelService {
     }
 
     @Override
-    public boolean pushMessage(String targetId, String message) {
-        if (!running.get()) {
-            log.warn("WeCom bot not running, cannot push message");
-            return false;
-        }
-        try {
-            String truncated = truncateToBytes(message, 2048);
-            ChannelHttp.create().post()
-                    .uri(webhookUrl)
-                    .bodyValue(Map.of(
-                            "msgtype", "text",
-                            "text", Map.of("content", truncated)
-                    ))
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .block();
-            return true;
-        } catch (Exception e) {
-            log.error("Failed to push WeCom webhook message: {}", e.getMessage());
-            return false;
-        }
-    }
+    public PushOutcome pushMessageWithOutcome(String targetId, String message) {
+        if (!running.get()) return PushOutcome.CHANNEL_NOT_RUNNING;
+        if (!"webhook".equals(targetId)) return PushOutcome.INVALID_TARGET;
+        if (message == null || message.isBlank()) return PushOutcome.INVALID_MESSAGE;
+        URI url = ChannelHttp.webhookUri(webhookUrl);
+        if (url == null) return PushOutcome.NOT_CONFIGURED;
 
-    private String truncateToBytes(String text, int maxBytes) {
-        if (text == null || text.isEmpty()) {
-            return "";
-        }
-        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length <= maxBytes) {
-            return text;
-        }
-        String suffix = "...";
-        int suffixBytes = suffix.getBytes(StandardCharsets.UTF_8).length;
-        int limit = maxBytes - suffixBytes;
-        int byteCount = 0;
-        int charIndex = 0;
-        while (charIndex < text.length()) {
-            char c = text.charAt(charIndex);
-            int charBytes;
-            if (c <= 0x7F) {
-                charBytes = 1;
-            } else if (c <= 0x7FF) {
-                charBytes = 2;
-            } else if (Character.isHighSurrogate(c)) {
-                charBytes = 4;
-            } else {
-                charBytes = 3;
-            }
-            if (byteCount + charBytes > limit) {
-                break;
-            }
-            byteCount += charBytes;
-            charIndex++;
-            if (Character.isHighSurrogate(c)) {
-                charIndex++; // skip low surrogate
-            }
-        }
-        return text.substring(0, charIndex) + suffix;
+        String truncated = ChannelHttp.truncateUtf8(message, 2048);
+        return ChannelHttp.exchange(ChannelHttp.create().post().uri(url)
+                        .bodyValue(Map.of("msgtype", "text", "text", Map.of("content", truncated))))
+                .outcome(response -> ChannelHttp.codeOutcome(response.json().path("errcode")));
     }
 }

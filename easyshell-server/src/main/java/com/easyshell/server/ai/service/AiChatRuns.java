@@ -22,6 +22,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** Persistent recovery facts. No execution is ever reconstructed from a read request. */
@@ -149,14 +151,28 @@ public class AiChatRuns {
 
     /** Registration callback runs before source subscription, allowing service-owned message correlation. */
     public Snapshot start(String sessionId, Flux<AgentEvent> source, CompletableFuture<Void> finalized,
-                          Supplier<OrchestrationRun> lifetime, java.util.function.Consumer<String> registered) {
+                          Supplier<OrchestrationRun> lifetime, Consumer<String> registered) {
         return start(sessionId, source, finalized, lifetime, registered, null);
     }
 
     /** Top-level runs carry the settings an old-client steer request must inherit. */
     public Snapshot start(String sessionId, Flux<AgentEvent> source, CompletableFuture<Void> finalized,
-                          Supplier<OrchestrationRun> lifetime, java.util.function.Consumer<String> registered,
+                          Supplier<OrchestrationRun> lifetime, Consumer<String> registered,
                           DeliverySettings deliverySettings) {
+        return start(sessionId, source, finalized, lifetime, registered, deliverySettings, null, null);
+    }
+
+    Snapshot startContinuation(AiChatContinuationService.Row claim, Flux<AgentEvent> source,
+                               CompletableFuture<Void> finalized,
+                               Supplier<OrchestrationRun> lifetime, Consumer<String> registered,
+                               DeliverySettings deliverySettings, Predicate<String> bindSuccessor) {
+        return start(claim.sessionId(), source, finalized, lifetime, registered, deliverySettings,
+                claim.id(), Objects.requireNonNull(bindSuccessor));
+    }
+
+    private Snapshot start(String sessionId, Flux<AgentEvent> source, CompletableFuture<Void> finalized,
+                           Supplier<OrchestrationRun> lifetime, Consumer<String> registered,
+                           DeliverySettings deliverySettings, String continuationId, Predicate<String> bindSuccessor) {
         Run run;
         synchronized (this) {
             // Never evict an active run. Finished records are the only eviction candidates.
@@ -167,7 +183,21 @@ public class AiChatRuns {
                 runs.remove(candidate);
             }
             run = new Run(sessionId, lifetime, deliverySettings);
-            run.persist(); // Commit admission before subscribing to anything executable.
+            // Commit admission before subscribing to anything executable.
+            if (bindSuccessor == null) {
+                run.persist();
+            } else {
+                if (store == null) throw new IllegalStateException("Continuation admission requires durable storage");
+                try {
+                    if (!store.admit(run.durableRecord(), () -> bindSuccessor.test(run.id))) return null;
+                    run.dirty = false;
+                } catch (RuntimeException failure) {
+                    // A lost commit acknowledgement can leave a successor, but no subscription was scheduled.
+                    try { store.interruptAdmission(continuationId, run.id); }
+                    catch (RuntimeException cleanupFailure) { failure.addSuppressed(cleanupFailure); }
+                    throw failure;
+                }
+            }
             runs.put(run.id, run);
             if (deliverySettings != null) {
                 recentDeliverySettings.put(sessionId,
@@ -175,7 +205,7 @@ public class AiChatRuns {
             }
         }
         try { registered.accept(run.id); }
-        catch (RuntimeException error) { run.end("FAILED"); throw error; }
+        catch (RuntimeException error) { run.abortBeforeSubscription(); throw error; }
         finalized.whenComplete((ignored, error) -> {
                     OrchestrationRun execution = lifetime.get();
                     run.end(error != null || execution != null && execution.isFailed() ? "FAILED"
@@ -184,37 +214,45 @@ public class AiChatRuns {
                 });
         // Keep queued admission owned by this task. Cancelling a subscribeOn task can prevent
         // the service finalizer from ever being installed, leaving finalized unresolved.
-        Schedulers.boundedElastic().schedule(() -> {
-            boolean earlyCancelled = false;
-            synchronized (run) {
-                if (run.stopping || run.finished) {
-                    run.sourceSettled = true;
-                    earlyCancelled = true;
-                }
-            }
-            if (earlyCancelled) {
-                run.notifyWakeup();
-                finalized.complete(null);
-                return;
-            }
-            Disposable subscription = source.subscribe(run::append, run::failed, () -> {
-                synchronized (run) { run.sourceSettled = true; }
-                run.notifyWakeup();
-            });
-            boolean cancel;
-            synchronized (run) {
-                run.execution = subscription;
-                cancel = run.stopping || run.finished || run.failure != null;
-            }
-            if (cancel) {
-                OrchestrationRun execution = lifetime.get();
-                if (execution != null) execution.cancel();
-                subscription.dispose();
-                synchronized (run) { run.sourceSettled = true; }
-                run.notifyWakeup();
-            }
-        });
+        try {
+            Schedulers.boundedElastic().schedule(() -> subscribe(run, source, finalized, lifetime));
+        } catch (RuntimeException failure) {
+            run.abortBeforeSubscription();
+            throw failure;
+        }
         return run.snapshot();
+    }
+
+    private void subscribe(Run run, Flux<AgentEvent> source, CompletableFuture<Void> finalized,
+                           Supplier<OrchestrationRun> lifetime) {
+        boolean earlyCancelled = false;
+        synchronized (run) {
+            if (run.stopping || run.finished) {
+                run.sourceSettled = true;
+                earlyCancelled = true;
+            }
+        }
+        if (earlyCancelled) {
+            run.notifyWakeup();
+            finalized.complete(null);
+            return;
+        }
+        Disposable subscription = source.subscribe(run::append, run::failed, () -> {
+            synchronized (run) { run.sourceSettled = true; }
+            run.notifyWakeup();
+        });
+        boolean cancel;
+        synchronized (run) {
+            run.execution = subscription;
+            cancel = run.stopping || run.finished || run.failure != null;
+        }
+        if (cancel) {
+            OrchestrationRun execution = lifetime.get();
+            if (execution != null) execution.cancel();
+            subscription.dispose();
+            synchronized (run) { run.sourceSettled = true; }
+            run.notifyWakeup();
+        }
     }
 
     public synchronized boolean isActive(String runId) {
@@ -682,6 +720,11 @@ public class AiChatRuns {
             }
         }
 
+        void abortBeforeSubscription() {
+            synchronized (this) { sourceSettled = true; }
+            end("FAILED");
+        }
+
         void failed(Throwable error) {
             boolean needsPersist = false;
             synchronized (this) {
@@ -724,23 +767,27 @@ public class AiChatRuns {
                 synchronized (this) {
                     if (!dirty) return;
                     capturedGeneration = dirtyGeneration;
-                    // Keep the versioned display projection in the existing atomic events JSON envelope.
-                    // Sequence zero is metadata, never a replay event or a cursor.
-                    var projection = json.createObjectNode().put("type", "RECOVERY_SNAPSHOT");
-                    projection.set("presentationEvents", json.valueToTree(presentation));
-                    if (error != null) projection.put("error", error);
-                    var persistedEvents = new ArrayList<Event>();
-                    persistedEvents.add(new Event(0, projection));
-                    persistedEvents.addAll(events);
-                    record = new ChatRunRecord(new Snapshot(id, sessionId, status, oldest(), sequence, content,
-                            truncated, List.copyOf(persistedEvents), "PERSISTENT", assistantMessageId,
-                            finished, List.copyOf(presentation), error), finished);
+                    record = durableRecord();
                 }
                 store.save(record);
                 synchronized (this) {
                     if (dirtyGeneration == capturedGeneration) dirty = false;
                 }
             }
+        }
+
+        synchronized ChatRunRecord durableRecord() {
+            // Keep the versioned display projection in the existing atomic events JSON envelope.
+            // Sequence zero is metadata, never a replay event or a cursor.
+            var projection = json.createObjectNode().put("type", "RECOVERY_SNAPSHOT");
+            projection.set("presentationEvents", json.valueToTree(presentation));
+            if (error != null) projection.put("error", error);
+            var persistedEvents = new ArrayList<Event>();
+            persistedEvents.add(new Event(0, projection));
+            persistedEvents.addAll(events);
+            return new ChatRunRecord(new Snapshot(id, sessionId, status, oldest(), sequence, content,
+                    truncated, List.copyOf(persistedEvents), "PERSISTENT", assistantMessageId,
+                    finished, List.copyOf(presentation), error), finished);
         }
 
         void persistSafely() {

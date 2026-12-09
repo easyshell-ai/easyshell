@@ -103,6 +103,23 @@ public class HostAgentLifecycleController {
         return R.ok();
     }
 
+    @GetMapping("/{agentId}/pending-commands")
+    @PreAuthorize("hasRole('USER')")
+    public R<List<AgentBootstrapService.SessionView>> pendingHostCommands(@PathVariable String agentId,
+            @CurrentUser ActiveUser actor) {
+        requireHost(actor.id(), agentId);
+        return R.ok(bootstrap.pendingManualCommands(agentId));
+    }
+
+    @DeleteMapping("/{agentId}/pending-commands/{id}")
+    @PreAuthorize("hasRole('USER')")
+    public R<Void> cancelPendingHostCommand(@PathVariable String agentId, @PathVariable String id,
+            @CurrentUser ActiveUser actor) {
+        requireHost(actor.id(), agentId);
+        bootstrap.cancelPendingManualCommand(agentId, id, actor.id(), actor.username());
+        return R.ok();
+    }
+
     @GetMapping("/{agentId}/mode-switch")
     @PreAuthorize("hasRole('USER')")
     public R<ModeSwitchOptions> modeSwitchOptions(@PathVariable String agentId, @CurrentUser ActiveUser actor,

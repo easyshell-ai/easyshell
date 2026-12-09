@@ -40,6 +40,8 @@ export interface PendingChatMessage extends AiChatMessage {
 export interface PlatformOperationRequest {
   operationId: string;
   action: string;
+  entryId?: string;
+  revision?: number;
   /** Server-provided display target: cluster name, create name, or "old → new". */
   target: string;
   title?: string;
@@ -60,6 +62,14 @@ export interface PlatformOperationRequest {
   description?: string;
   detail?: string;
   risk?: string;
+  ruleConditions?: string[];
+  schedule?: string;
+  executorId?: number;
+  expiresAt?: string;
+  ruleCounts?: { add: number; remove: number; retain: number; unknown: number };
+  taskReferencesComplete?: boolean;
+  ruleVersion?: number;
+  visibleMemberCount?: number;
 }
 
 export interface ProcessData {

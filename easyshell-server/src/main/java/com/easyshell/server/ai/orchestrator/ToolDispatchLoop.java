@@ -1,7 +1,9 @@
 package com.easyshell.server.ai.orchestrator;
 
 import com.easyshell.server.ai.extension.McpChatTools;
+import com.easyshell.server.ai.service.AiChatContinuationService;
 import com.easyshell.server.ai.service.AiChatQuestionService;
+import com.easyshell.server.ai.service.ShellInvocationService;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.common.exception.BusinessException;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -22,7 +24,7 @@ final class ToolDispatchLoop {
                       String invocationId, List<AssistantMessage.ToolCall> remainingCalls) {
         Suspension(String waitKind, String waitRef, AssistantMessage.ToolCall pendingCall,
                    List<AssistantMessage.ToolCall> remainingCalls) {
-            this(waitKind, waitRef, pendingCall, pendingCall == null ? null : pendingCall.id(), remainingCalls);
+            this(waitKind, waitRef, pendingCall, null, remainingCalls);
         }
     }
 
@@ -36,6 +38,7 @@ final class ToolDispatchLoop {
     interface Host {
         boolean cancelled();
         default String mcpRunId() { return null; }
+        default String runId() { return mcpRunId(); }
         String newInvocationId();
         void beforeCall(AssistantMessage.ToolCall call, String invocationId);
         String execute(ToolCallback callback, String arguments, String invocationId) throws Exception;
@@ -51,17 +54,24 @@ final class ToolDispatchLoop {
 
     private final RepeatedToolCallGuard repeatedCalls;
     private final AiChatQuestionService questions;
-    private final com.easyshell.server.ai.service.AiChatContinuationService continuations;
+    private final AiChatContinuationService continuations;
+    private final ShellInvocationService shellInvocations;
 
     ToolDispatchLoop(RepeatedToolCallGuard repeatedCalls, AiChatQuestionService questions) {
         this(repeatedCalls, questions, null);
     }
 
     ToolDispatchLoop(RepeatedToolCallGuard repeatedCalls, AiChatQuestionService questions,
-                     com.easyshell.server.ai.service.AiChatContinuationService continuations) {
+                     AiChatContinuationService continuations) {
+        this(repeatedCalls, questions, continuations, null);
+    }
+
+    ToolDispatchLoop(RepeatedToolCallGuard repeatedCalls, AiChatQuestionService questions,
+                     AiChatContinuationService continuations, ShellInvocationService shellInvocations) {
         this.repeatedCalls = repeatedCalls;
         this.questions = questions;
         this.continuations = continuations;
+        this.shellInvocations = shellInvocations;
     }
 
     Batch dispatch(List<AssistantMessage.ToolCall> toolCalls, Map<String, ToolCallback> toolMap,
@@ -135,7 +145,7 @@ final class ToolDispatchLoop {
                                     List.copyOf(toolCalls.subList(index + 1, toolCalls.size()))));
                 }
                 String pendingTaskId = allowSuspension && continuations != null
-                        ? continuations.waitingDispatchId(context, call.name(), result) : null;
+                        ? waitingDispatchId(context, host.runId(), call.name(), result, invocationId) : null;
                 if (pendingTaskId != null) {
                     host.onSuspended(call, invocationId, "RISK_CONFIRMATION", pendingTaskId);
                     return new Batch(responses, errors, false,
@@ -166,5 +176,15 @@ final class ToolDispatchLoop {
             }
         }
         return new Batch(responses, errors, false);
+    }
+
+    String waitingDispatchId(AiToolContext context, String runId, String toolName, String result, String invocationId) {
+        if (continuations == null) return null;
+        if (shellInvocations == null || context == null || runId == null) {
+            return continuations.waitingDispatchId(context, toolName, result);
+        }
+        if (!ShellInvocationService.isShellTool(toolName)) return null;
+        // The trusted intent remains attached if a Task Center decision wins the race to suspend.
+        return shellInvocations.approvalTaskId(context, invocationId);
     }
 }

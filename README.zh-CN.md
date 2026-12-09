@@ -9,6 +9,7 @@
 问一句，带着证据做决定。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![最新稳定版](https://img.shields.io/github/v/release/easyshell-ai/easyshell?label=release&color=2ea44f)](https://github.com/easyshell-ai/easyshell/releases/latest)
 [![Docs](https://img.shields.io/badge/Docs-docs.easyshell.ai-green.svg)](https://docs.easyshell.ai)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Us-7289da?logo=discord&logoColor=white)](https://discord.gg/akQqRgNB6t)
 
@@ -20,7 +21,7 @@
 
 ## 看一个排查场景
 
-EasyShell 面向管理多台 Linux 服务器的运维和 DevOps 团队。从 AI 对话发起排查，结合主机状态、巡检报告和可复用脚本判断下一步。任务结果和审批记录留在工作台，供下次排查和交接。
+一台生产数据库主机的磁盘占用比昨天高了。还在涨吗？发生了什么变化？交班前，有哪些事需要下一班继续确认？在 EasyShell，排查从这样一句问题开始。
 
 <p align="center">
   <img src="docs/images/ai-chat.png" alt="EasyShell AI 对话调查 db-prod-01 磁盘增长：工具调用、子 Agent、任务清单、人工审批与项目笔记" width="100%" />
@@ -30,11 +31,13 @@ EasyShell 面向管理多台 Linux 服务器的运维和 DevOps 团队。从 AI 
 
 ## 为什么选择 EasyShell？
 
-EasyShell 像一本带工具的运维记事本：AI 可以利用主机上下文和已有脚本，团队可以回看巡检报告、风险证据和任务记录。同类问题再次出现时，有现成的记录和做法可供参考。
+值班时，花时间的常常是把线索凑齐。指标在主机面板里，昨晚的巡检报告里有第一个异常，同事还记得上次用过一份脚本。EasyShell 把这些资料和工具放进一个开源、自托管的工作台，供管理多台 Linux 服务器的团队使用。
 
-- **排查有依据：** 结合主机指标、巡检报告和风险证据定位问题。
-- **做法可复用：** 保存脚本和带版本的工作流，按需设置变更确认或审批。
-- **交接有记录：** 回看任务输出、风险处置和审批决定。
+**从对话开始，把这次用得上的资料带进来。** 选好要查的主机，就可以直接提问。[v2.0.5](https://github.com/easyshell-ai/easyshell/releases/tag/v2.0.5) 的输入框 `+` 菜单可以给单条消息附加文件，或选用知识库、Skills 和 MCP 连接。团队可以复用工作台里共享的知识和扩展；MCP 调用限于符合条件的只读工具，并遵循已配置的审批规则。遇到多步骤排查，工具调用、任务清单和子任务进度也能在对话里看到。
+
+**先看依据，再决定要不要改。** 在主机安全台账查看观测证据、AI 评估和处置历史；需要亲自核实时，可以并排打开多台主机的终端和文件面板。反复执行的操作可以做成带版本的工作流，按需加上人工审批。对话中按风险策略需要确认的操作，可以先查看方案，再决定是否执行。
+
+**让这次做过的事，下次用得上。** 好用的脚本可以存入脚本库，也可以从官方脚本市场选一份运维手册，另存为本地副本再修改。项目笔记、巡检报告、任务结果和审批记录留在工作台，下一班能看到查过什么、还有什么待确认。这就是 EasyShell 想做的事：**人通过对话发起排查，AI 用得上团队已有的工具和经验，做完的工作也有据可查。**
 
 ## 快速开始
 

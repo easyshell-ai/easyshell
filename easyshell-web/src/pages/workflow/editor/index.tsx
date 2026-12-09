@@ -32,6 +32,7 @@ import {
   UndoOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import { visibleError } from '../../../i18n/visibleError';
 import { theme } from 'antd';
 import {
   getWorkflowDetail,
@@ -1173,11 +1174,12 @@ const WorkflowEditorPageContent: React.FC = () => {
                 }}
               >
                 <Space size={8} wrap>
-                  <Tag color={issue.severity === 'ERROR' ? 'red' : 'orange'}>{issue.severity}</Tag>
-                  <Text code>{issue.code}</Text>
+                  <Tag color={issue.severity === 'ERROR' ? 'red' : 'orange'}>
+                    {t(issue.severity === 'ERROR' ? 'common.error' : 'workflow.run.inspector.warning')}
+                  </Tag>
                   {issue.nodeKey && <Tag>{issue.nodeKey}</Tag>}
                 </Space>
-                <div>{issue.message}</div>
+                <div>{visibleError(t, issue.message, t('workflow.publish.errorHint'))}</div>
               </div>
             ))}
           </div>

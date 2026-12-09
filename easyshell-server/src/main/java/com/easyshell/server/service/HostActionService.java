@@ -87,9 +87,16 @@ public class HostActionService {
         this.tx = new TransactionTemplate(manager);
         // The row must be durable before the frame can leave the process.
         this.tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     public HostActionVO request(String agentId, HostActionRequest request, ActiveUser actor) {
+        return request(agentId, request, actor, id -> { });
+    }
+
+    /** The provided fence/reference runs under the identity lock before the frame may leave. */
+    public HostActionVO request(String agentId, HostActionRequest request, ActiveUser actor,
+                                java.util.function.Consumer<String> reserveReceipt) {
         var user = users.requireActive(actor == null ? null : actor.id());
         if (agentId == null || agentId.isBlank() || agentId.length() > 64) {
             throw new BusinessException(400, "INVALID_AGENT_ID", "Invalid agent id");
@@ -115,6 +122,7 @@ public class HostActionService {
             long activeJobs = activeJobs(agentId);
             if (activeJobs > 0 && !force) throw new ActiveTasksException(activeJobs);
 
+            reserveReceipt.accept(id);
             jdbc.update("INSERT INTO host_action(id,agent_id,generation,action,status,requested_by,reason,"
                             + "created_at,sent_at,completed_at,error) VALUES(?,?,?,?,?,?,?,?,NULL,NULL,NULL)",
                     id, agentId, identity.generation(), action, "QUEUED", user.getId(), reason,
@@ -311,6 +319,8 @@ public class HostActionService {
             return false;
         }
         String error = "FAILED".equals(next) ? boundedError(detail) : null;
+        // SEND_FAILED is reserved for the platform's proof that no frame was sent.
+        final String resultError = "SEND_FAILED".equals(error) ? "Agent reported: SEND_FAILED" : error;
         Boolean applied = tx.execute(txStatus -> {
             var rows = jdbc.query("SELECT action,status,requested_by FROM host_action "
                             + "WHERE id=? AND agent_id=? AND generation=?",
@@ -325,7 +335,7 @@ public class HostActionService {
             LocalDateTime completedAt = "ACCEPTED".equals(next) ? null : LocalDateTime.now();
             int changed = jdbc.update("UPDATE host_action SET status=?,completed_at=?,error=? "
                             + "WHERE id=? AND agent_id=? AND generation=? AND status=?",
-                    next, completedAt == null ? null : Timestamp.valueOf(completedAt), error,
+                    next, completedAt == null ? null : Timestamp.valueOf(completedAt), resultError,
                     actionId, agentId, generation, row.status());
             if (changed == 0) return false;
             audit.logSync(row.requestedBy(), username(row.requestedBy()), "HOST_ACTION_RESULT",
@@ -369,6 +379,14 @@ public class HostActionService {
         if (capabilities == null || capabilities.isEmpty()) throw upgradeRequired(action);
         String required = RESTART_AGENT.equals(action) ? "restart_agent" : "host_power";
         if (!capabilities.contains(required)) throw upgradeRequired(action);
+    }
+
+    /** Share the exact Agent capability and live connection checks with batch preview. */
+    public void requireAgentRestartAvailable(Agent agent) {
+        if (!socket.isAgentConnected(agent.getId())) {
+            throw new BusinessException(409, "AGENT_OFFLINE", "Agent is offline");
+        }
+        requireCapability(agent, RESTART_AGENT);
     }
 
     private static BusinessException upgradeRequired(String action) {

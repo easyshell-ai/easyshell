@@ -21,6 +21,8 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.IntStream;
 
 /**
  * Durable suspension record. The table owns the state machine; payload_json is cleared as soon
@@ -37,12 +39,11 @@ public class AiChatContinuationService {
     public static final String EXPIRED = "EXPIRED";
     public static final String INTERRUPTED = "INTERRUPTED";
     public static final String STALE = "STALE";
-    private static final Set<String> ACTIVE = Set.of(WAITING, READY, RESUMING);
-    private static final Set<String> TERMINAL = Set.of(RESUMED, CANCELLED, EXPIRED, INTERRUPTED, STALE);
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final TransactionTemplate transaction;
+    private final Object[] claimLocks = IntStream.range(0, 64).mapToObj(ignored -> new Object()).toArray();
 
     @Value("${ai.question.default-ttl:PT24H}")
     private Duration defaultQuestionTtl = Duration.ofHours(24);
@@ -69,7 +70,7 @@ public class AiChatContinuationService {
                       String state, long version, int payloadVersion, String payloadJson,
                       String contextFingerprint, String authorizationDigest, String runtimeDigest,
                       String answerJson, String parentContinuationId,
-                      LocalDateTime createdAt, LocalDateTime expiresAt) {
+                      LocalDateTime createdAt, LocalDateTime expiresAt, String successorRunId) {
         /** Compatibility constructor for callers/tests created before the fingerprint split. */
         public Row(String id, String sessionId, Long userId, String suspendedRunId, String loopKind,
                    String waitKind, String waitRef, String pendingToolCallId, String pendingToolName,
@@ -78,7 +79,7 @@ public class AiChatContinuationService {
                    LocalDateTime createdAt, LocalDateTime expiresAt) {
             this(id, sessionId, userId, suspendedRunId, loopKind, waitKind, waitRef,
                     pendingToolCallId, pendingToolName, state, version, payloadVersion, payloadJson,
-                    contextFingerprint, null, null, answerJson, parentContinuationId, createdAt, expiresAt);
+                    contextFingerprint, null, null, answerJson, parentContinuationId, createdAt, expiresAt, null);
         }
     }
 
@@ -126,8 +127,21 @@ public class AiChatContinuationService {
                                                String pendingToolCallId, String pendingToolName,
                                                ContinuationPayload payload, Fingerprint fingerprint,
                                                LocalDateTime expiresAt, String parentContinuationId) {
+        return createWaitingWithFingerprint(sessionId, userId, suspendedRunId, loopKind, waitKind, waitRef,
+                pendingToolCallId, pendingToolName, payload, fingerprint, expiresAt, parentContinuationId, false);
+    }
+
+    public String createWaitingWithFingerprint(String sessionId, Long userId, String suspendedRunId,
+                                               String loopKind, String waitKind, String waitRef,
+                                               String pendingToolCallId, String pendingToolName,
+                                               ContinuationPayload payload, Fingerprint fingerprint,
+                                               LocalDateTime expiresAt, String parentContinuationId,
+                                               boolean parentLinkRequired) {
         Fingerprint stable = fingerprint == null ? new Fingerprint(null, null, "") : fingerprint;
-        String id = transaction.execute(status -> {
+        CreatedSuspension suspension = transaction.execute(status -> {
+            String initialAnswer = "RISK_CONFIRMATION".equals(waitKind) && payload.pendingInvocationId() != null
+                    ? lockShellApprovalDecision(sessionId, userId, payload.pendingInvocationId(), waitRef)
+                    : null;
             List<String> active = jdbc.query("SELECT id FROM ai_chat_continuation WHERE session_id=? "
                             + "AND state IN ('WAITING','READY','RESUMING') FOR UPDATE",
                     (rs, n) -> rs.getString(1), sessionId);
@@ -136,22 +150,61 @@ public class AiChatContinuationService {
             jdbc.update("INSERT INTO ai_chat_continuation(id,session_id,user_id,suspended_run_id,loop_kind,"
                             + "wait_kind,wait_ref,pending_tool_call_id,pending_tool_name,state,version,"
                             + "payload_version,payload_json,context_fingerprint,authorization_digest,"
-                            + "runtime_digest,parent_continuation_id,created_at,expires_at) "
-                            + "VALUES(?,?,?,?,?,?,?,?,?,'WAITING',1,?,?,?,?,?,?,NOW(6),?)",
+                            + "runtime_digest,parent_continuation_id,parent_link_required,answer_json,created_at,expires_at) "
+                            + "VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,NOW(6),?)",
                     created, sessionId, userId, suspendedRunId == null ? "" : suspendedRunId, loopKind,
-                    waitKind, waitRef, pendingToolCallId, pendingToolName, ContinuationPayload.CURRENT_VERSION,
+                    waitKind, waitRef, pendingToolCallId, pendingToolName, initialAnswer == null ? WAITING : READY,
+                    ContinuationPayload.CURRENT_VERSION,
                     write(payload), stable.combined(), stable.authorizationDigest(), stable.runtimeDigest(),
-                    parentContinuationId, expiresAt);
-            return created;
+                    parentContinuationId, parentLinkRequired, initialAnswer, expiresAt);
+            if ("QUESTION".equals(waitKind) && waitRef != null && waitRef.startsWith("child:")) {
+                // The child becomes claimable only once this exact parent wait commits with its link.
+                linkParent(waitRef.substring("child:".length()), created);
+            }
+            return new CreatedSuspension(created, initialAnswer != null);
         });
-        if (id != null && events != null && "RISK_CONFIRMATION".equals(waitKind)) {
+        if (!suspension.ready() && events != null && "RISK_CONFIRMATION".equals(waitKind)) {
             try {
                 events.publishEvent(new ChatContinuationWaitingEvent(sessionId, userId, waitKind, waitRef));
             } catch (RuntimeException ignored) {
                 // Auto-approve reconciliation remains the fallback when a listener is unavailable.
             }
         }
-        return id;
+        return suspension.id();
+    }
+
+    private record CreatedSuspension(String id, boolean ready) { }
+    private record ShellApprovalDecision(String status, String dispatchedTaskId) { }
+
+    /** Acquire the approval row before the continuation, in the same order as a Task Center decision. */
+    private String lockShellApprovalDecision(String sessionId, Long userId, String invocationId, String approvalTaskId) {
+        var decisions = jdbc.query("""
+                SELECT c.status,c.dispatched_task_id FROM dispatch_confirmation c
+                 WHERE c.pending_task_id=? AND c.submitted_by=? AND EXISTS (
+                     SELECT 1 FROM ai_chat_shell_invocation i
+                      WHERE i.invocation_id=? AND i.session_id=? AND i.actor_user_id=c.submitted_by
+                        AND i.approval_task_id=c.pending_task_id
+                 ) FOR UPDATE
+                """, (rs, n) -> new ShellApprovalDecision(rs.getString(1), rs.getString(2)),
+                approvalTaskId, userId, invocationId, sessionId);
+        if (decisions.size() != 1) throw new BusinessException(409, "Shell approval invocation does not match");
+        ShellApprovalDecision decision = decisions.get(0);
+        if ("pending".equals(decision.status())) return null;
+        var answer = json.createObjectNode().put("confirmationTaskId", approvalTaskId);
+        switch (decision.status()) {
+            case "approved" -> {
+                if (decision.dispatchedTaskId() == null) {
+                    answer.put("status", "OUTCOME_UNKNOWN");
+                } else {
+                    answer.put("status", "DISPATCHED");
+                    answer.put("taskId", decision.dispatchedTaskId());
+                }
+            }
+            case "rejected" -> answer.put("status", "REJECTED");
+            case "expired" -> answer.put("status", "EXPIRED");
+            default -> throw new BusinessException(409, "Unknown shell approval status");
+        }
+        return answer.toString();
     }
 
     public Row find(String id) {
@@ -160,8 +213,39 @@ public class AiChatContinuationService {
     }
 
     public void linkParent(String childContinuationId, String parentContinuationId) {
-        jdbc.update("UPDATE ai_chat_continuation SET parent_continuation_id=? WHERE id=?",
-                parentContinuationId, childContinuationId);
+        int updated = jdbc.update("""
+                UPDATE ai_chat_continuation SET parent_continuation_id=?,version=version+1
+                 WHERE id=? AND parent_continuation_id IS NULL AND state IN ('WAITING','READY','RESUMING')
+                """, parentContinuationId, childContinuationId);
+        if (updated == 0) {
+            Row child = find(childContinuationId);
+            if (child == null || !parentContinuationId.equals(child.parentContinuationId())) {
+                throw new BusinessException(409, "Delegated continuation link does not match");
+            }
+        }
+    }
+
+    public Row findChildSuspension(String sessionId, String suspendedRunId) {
+        List<Row> rows = jdbc.query("""
+                SELECT * FROM ai_chat_continuation
+                 WHERE session_id=? AND suspended_run_id=? AND loop_kind='SUBAGENT'
+                   AND state IN ('WAITING','READY','RESUMING')
+                 LIMIT 2
+                """, (rs, n) -> row(rs), sessionId, suspendedRunId);
+        return rows.size() == 1 ? rows.get(0) : null;
+    }
+
+    public void interruptUnlinkedChild(String id) {
+        var children = jdbc.query("""
+                SELECT * FROM ai_chat_continuation
+                 WHERE id=? AND parent_link_required=TRUE AND parent_continuation_id IS NULL
+                   AND state IN ('WAITING','READY')
+                """, (rs, n) -> row(rs), id);
+        if (children.isEmpty()) return;
+        Row child = children.get(0);
+        if (finish(child, INTERRUPTED, CANCELLED, true) && chatTurns != null) {
+            chatTurns.markRunFailed(child.sessionId(), child.suspendedRunId(), INTERRUPTED);
+        }
     }
 
     /** A resumed child run finished: hand its result to the waiting parent plan or tool loop. */
@@ -329,9 +413,8 @@ public class AiChatContinuationService {
     }
 
     public void markExpiredByWaitRef(String waitRef) {
-        List<String> ids = jdbc.query("SELECT id FROM ai_chat_continuation WHERE wait_ref=? "
-                + "AND state IN ('WAITING','READY','RESUMING')", (rs, n) -> rs.getString(1), waitRef);
-        ids.forEach(this::markExpired);
+        Row row = findByWaitRef(waitRef);
+        if (row != null && WAITING.equals(row.state())) finish(row, EXPIRED, EXPIRED, true);
     }
 
     /** Runs inside the question answer transaction, so the answer and READY transition commit together. */
@@ -353,47 +436,91 @@ public class AiChatContinuationService {
         return new Ready(row.id(), row.waitKind());
     }
 
-    /** Conditional claim; exactly one concurrent answer can move a record out of READY. */
+    /** Own commit: risk approval can call this from a transaction's afterCommit callback. */
     public Row claimReady(String id) {
-        Row row = find(id);
-        if (row == null || !READY.equals(row.state())) return null;
-        int updated = jdbc.update("UPDATE ai_chat_continuation SET state='RESUMING',version=version+1 "
-                + "WHERE id=? AND state='READY' AND version=?", id, row.version());
-        return updated == 1 ? find(id) : null;
-    }
-
-    public void markResumed(String id) {
-        terminal(id, RESUMED, "CANCELLED");
-    }
-
-    public void markStale(String id) {
-        terminal(id, STALE, "CANCELLED");
-    }
-
-    public void markInterrupted(String id) {
-        terminal(id, INTERRUPTED, "CANCELLED");
-    }
-
-    public void markExpired(String id) {
-        terminal(id, EXPIRED, "EXPIRED");
-    }
-
-    public void revertToReady(String id) {
-        jdbc.update("UPDATE ai_chat_continuation SET state='READY',version=version+1 "
-                + "WHERE id=? AND state='RESUMING'", id);
-    }
-
-    private void terminal(String id, String state, String questionState) {
-        Row row = find(id);
-        if (row == null) return;
-        jdbc.update("UPDATE ai_chat_continuation SET state=?,payload_json=NULL,resolved_at=NOW(6),"
-                + "version=version+1 WHERE id=? AND state NOT IN ('RESUMED','CANCELLED','EXPIRED','INTERRUPTED','STALE')",
-                state, id);
-        if (row.waitRef() != null && (row.waitKind().equals("QUESTION") || row.waitKind().equals("REPEATED_CALL"))) {
-            jdbc.update("UPDATE ai_chat_question SET state=?,resolved_at=NOW(6) WHERE id=? AND state='PENDING'",
-                    questionState, row.waitRef());
-            if (notifications != null) notifications.resolveRequest(row.waitRef());
+        if (id == null) return null;
+        // Recovery after a lost acknowledgement must finish before another local claimant could
+        // reuse the same next version of a rolled-back write. Execution is single-server.
+        synchronized (claimLocks[Math.floorMod(id.hashCode(), claimLocks.length)]) {
+            var attemptedVersion = new AtomicLong();
+            try {
+                return transaction.execute(tx -> {
+                    Row ready = find(id);
+                    if (ready == null || !READY.equals(ready.state())) return null;
+                    int updated = jdbc.update("""
+                            UPDATE ai_chat_continuation SET state='RESUMING',version=version+1
+                            WHERE id=? AND state='READY' AND version=? AND successor_run_id IS NULL
+                            AND (parent_link_required=FALSE OR parent_continuation_id IS NOT NULL)
+                            """, id, ready.version());
+                    if (updated != 1) return null;
+                    attemptedVersion.set(ready.version() + 1);
+                    return find(id);
+                });
+            } catch (RuntimeException failure) {
+                // No caller received this claim, so no successor was started on its behalf.
+                if (attemptedVersion.get() != 0) {
+                    try { revertToReady(id, attemptedVersion.get()); }
+                    catch (RuntimeException recoveryFailure) { failure.addSuppressed(recoveryFailure); }
+                }
+                throw failure;
+            }
         }
+    }
+
+    /** Part of the run store's admission transaction, after reserving the session lease. */
+    boolean bindSuccessor(Row claim, String runId) {
+        return jdbc.update("""
+                UPDATE ai_chat_continuation SET state='RESUMED',successor_run_id=?,payload_json=NULL,
+                    resolved_at=NOW(6),version=version+1
+                WHERE id=? AND session_id=? AND state='RESUMING' AND version=? AND successor_run_id IS NULL
+                """, runId, claim.id(), claim.sessionId(), claim.version()) == 1;
+    }
+
+    boolean markStale(Row claim) {
+        return RESUMING.equals(claim.state()) && finish(claim, STALE, CANCELLED, true);
+    }
+
+    void cancelClaim(Row claim) {
+        if (RESUMING.equals(claim.state())) finish(claim, CANCELLED, CANCELLED, true);
+    }
+
+    /** Only a claim that did not commit a successor can be returned to the queue. */
+    boolean revertToReady(Row claim) {
+        return revertToReady(claim.id(), claim.version());
+    }
+
+    private boolean revertToReady(String id, long version) {
+        return Boolean.TRUE.equals(transaction.execute(tx -> jdbc.update("""
+                UPDATE ai_chat_continuation SET state='READY',version=version+1
+                WHERE id=? AND state='RESUMING' AND version=? AND successor_run_id IS NULL
+                """, id, version) == 1));
+    }
+
+    private boolean finish(Row row, String state, String questionState, boolean exactVersion) {
+        boolean question = "QUESTION".equals(row.waitKind()) || "REPEATED_CALL".equals(row.waitKind());
+        boolean changed = Boolean.TRUE.equals(transaction.execute(tx -> {
+            // Question decisions acquire these locks in the same order.
+            if (question) jdbc.queryForList("SELECT id FROM ai_chat_question WHERE id=? FOR UPDATE", row.waitRef());
+            String update = "UPDATE ai_chat_continuation SET state=?,payload_json=NULL,resolved_at=NOW(6),"
+                    + "version=version+1 WHERE id=? AND successor_run_id IS NULL AND ";
+            int updated = exactVersion
+                    ? jdbc.update(update + "state=? AND version=?", state, row.id(), row.state(), row.version())
+                    : jdbc.update(update + "state IN ('WAITING','READY','RESUMING')", state, row.id());
+            if (updated == 1 && question) {
+                jdbc.update("UPDATE ai_chat_question SET state=?,resolved_at=NOW(6) WHERE id=? AND state='PENDING'",
+                        questionState, row.waitRef());
+            }
+            return updated == 1;
+        }));
+        if (changed && question && notifications != null) {
+            try {
+                notifications.resolveRequest(row.waitRef());
+            } catch (RuntimeException failure) {
+                log.warn("CONTINUATION_NOTIFICATION_RESOLVE_FAILED id={} exception={}", row.id(),
+                        failure.getClass().getSimpleName());
+            }
+        }
+        return changed;
     }
 
     /**
@@ -405,87 +532,81 @@ public class AiChatContinuationService {
                         + "AND state IN ('WAITING','READY','RESUMING')", (rs, n) -> row(rs), sessionId);
         List<String> refs = new ArrayList<>();
         for (Row row : active) {
-            int updated = jdbc.update("UPDATE ai_chat_continuation SET state='CANCELLED',payload_json=NULL,"
-                            + "resolved_at=NOW(6),version=version+1 WHERE id=? AND state IN ('WAITING','READY','RESUMING')",
-                    row.id());
-            if (updated == 1) {
+            if (finish(row, CANCELLED, CANCELLED, false)) {
                 refs.add(row.waitRef());
-                if (row.waitKind().equals("QUESTION") || row.waitKind().equals("REPEATED_CALL")) {
-                    jdbc.update("UPDATE ai_chat_question SET state='CANCELLED',resolved_at=NOW(6) "
-                            + "WHERE id=? AND state='PENDING'", row.waitRef());
+                if (chatTurns != null) {
+                    chatTurns.markWaitClosed(sessionId, row.suspendedRunId(), "CANCELLED", "SUPERSEDED_BY_USER_MESSAGE");
                 }
             }
         }
         return refs;
     }
 
-    /** Crash recovery: a record in RESUMING may already have executed tools and is never retried. */
+    /** Older RESUMING rows and children whose parent never attached cannot be safely replayed. */
     public int interruptResuming() {
-        List<String> interruptedSessions = jdbc.query(
-                "SELECT DISTINCT session_id FROM ai_chat_continuation WHERE state='RESUMING'",
-                (rs, n) -> rs.getString(1));
-        int updated = jdbc.update("UPDATE ai_chat_continuation SET state='INTERRUPTED',payload_json=NULL,"
-                + "resolved_at=NOW(6),version=version+1 WHERE state='RESUMING'");
-        if (chatTurns != null) {
-            interruptedSessions.forEach(sessionId ->
-                    chatTurns.markRunFailed(sessionId, null, "INTERRUPTED"));
+        var claimed = jdbc.query("""
+                SELECT * FROM ai_chat_continuation WHERE successor_run_id IS NULL
+                AND (state='RESUMING' OR (state IN ('WAITING','READY')
+                    AND parent_link_required=TRUE AND parent_continuation_id IS NULL))
+                """, (rs, n) -> row(rs));
+        int updated = 0;
+        for (Row row : claimed) {
+            if (finish(row, INTERRUPTED, CANCELLED, true)) {
+                updated++;
+                if (chatTurns != null) chatTurns.markRunFailed(row.sessionId(), row.suspendedRunId(), INTERRUPTED);
+            }
         }
         return updated;
     }
 
     public int expireDue() {
         // Compare in one clock domain: the JVM writes expires_at, the database clock may differ.
-        List<Row> waiting = jdbc.query("SELECT * FROM ai_chat_continuation WHERE state='WAITING' "
-                + "ORDER BY expires_at LIMIT 200", (rs, n) -> row(rs));
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        // dispatch_confirmation owns the risk-confirmation deadline.
+        List<Row> waiting = jdbc.query("SELECT * FROM ai_chat_continuation WHERE state='WAITING' "
+                + "AND wait_kind<>'RISK_CONFIRMATION' AND expires_at<=? ORDER BY expires_at LIMIT 200",
+                (rs, n) -> row(rs), now);
         int expired = 0;
         for (Row row : waiting) {
-            if (row.expiresAt().isAfter(now)) continue;
-            if ("RISK_CONFIRMATION".equals(row.waitKind())) continue; // dispatch_confirmation owns this deadline
             if ("PLAN_CONFIRMATION".equals(row.waitKind())) {
-                jdbc.update("UPDATE ai_chat_continuation SET state='READY',answer_json=?,version=version+1 "
-                                + "WHERE id=? AND state='WAITING'", "{\"status\":\"EXPIRED\"}", row.id());
+                transaction.executeWithoutResult(tx -> jdbc.update(
+                        "UPDATE ai_chat_continuation SET state='READY',answer_json=?,version=version+1 "
+                                + "WHERE id=? AND state='WAITING' AND version=?",
+                        "{\"status\":\"EXPIRED\"}", row.id(), row.version()));
                 continue;
             }
-            markExpired(row.id());
-            if (chatTurns != null) {
-                chatTurns.markWaitClosed(row.sessionId(), "CANCELLED", "WAIT_EXPIRED");
-            }
-            expired++;
+            // The exact run/continuation reconciler projects a successful expiry to the turn.
+            if (finish(row, EXPIRED, EXPIRED, true)) expired++;
         }
         return expired;
     }
 
     public List<String> readyIds(int limit) {
-        return jdbc.query("SELECT id FROM ai_chat_continuation WHERE state='READY' "
+        return jdbc.query("SELECT id FROM ai_chat_continuation WHERE state='READY' AND successor_run_id IS NULL "
+                        + "AND (parent_link_required=FALSE OR parent_continuation_id IS NOT NULL) "
                         + "ORDER BY created_at ASC LIMIT ?", (rs, n) -> rs.getString(1), Math.max(1, limit));
     }
 
     /**
-     * A finished WAITING_INPUT run with no continuation can never resume. Older failures
-     * (or a continuation marked STALE) used to leave the sidebar showing "等待你回复" forever.
-     * Persist the terminal fact so every reader sees the same ended state.
+     * A finished WAITING_INPUT run without a usable continuation cannot resume.
+     * RESUMED is evidence of a handoff: the suspended run keeps its original status.
+     * ChatTurnService reconciles the current attempt separately.
      */
     @org.springframework.scheduling.annotation.Scheduled(
             fixedDelayString = "${ai.chat.orphan-waiting-repair-ms:60000}",
             initialDelayString = "${ai.chat.orphan-waiting-repair-initial-ms:15000}")
     public void repairOrphanedWaitingRuns() {
         try {
-            List<String> orphanedSessions = jdbc.query(
-                    "SELECT DISTINCT r.session_id FROM ai_chat_run_snapshot r "
-                            + "WHERE r.status='WAITING_INPUT' AND r.finished=TRUE "
-                            + "AND NOT EXISTS (SELECT 1 FROM ai_chat_continuation c "
-                            + "WHERE c.session_id=r.session_id AND c.state IN ('WAITING','READY','RESUMING'))",
-                    (rs, n) -> rs.getString(1));
-            int updated = jdbc.update("UPDATE ai_chat_run_snapshot r SET r.status='FAILED' "
-                    + "WHERE r.status='WAITING_INPUT' AND r.finished=TRUE "
-                    + "AND NOT EXISTS (SELECT 1 FROM ai_chat_continuation c "
-                    + "WHERE c.session_id=r.session_id AND c.state IN ('WAITING','READY','RESUMING'))");
+            int updated = jdbc.update("""
+                    UPDATE ai_chat_run_snapshot r SET status='FAILED'
+                    WHERE r.status='WAITING_INPUT' AND r.finished=TRUE
+                    AND NOT EXISTS (
+                        SELECT 1 FROM ai_chat_continuation c
+                        WHERE c.session_id=r.session_id AND c.suspended_run_id=r.run_id
+                        AND c.state IN ('WAITING','READY','RESUMING','RESUMED')
+                    )
+                    """);
             if (updated > 0) log.warn("CHAT_ORPHANED_WAITING_RUNS_REPAIRED count={}", updated);
-            if (chatTurns != null) {
-                orphanedSessions.forEach(sessionId ->
-                        chatTurns.markRunFailed(sessionId, null, "ORPHAN_WAITING"));
-            }
         } catch (RuntimeException failure) {
             log.warn("CHAT_ORPHANED_WAITING_RUNS_REPAIR_FAILED exception={}",
                     failure.getClass().getSimpleName());
@@ -559,6 +680,6 @@ public class AiChatContinuationService {
                 rs.getString("runtime_digest"), rs.getString("answer_json"),
                 rs.getString("parent_continuation_id"),
                 rs.getTimestamp("created_at").toLocalDateTime(),
-                rs.getTimestamp("expires_at").toLocalDateTime());
+                rs.getTimestamp("expires_at").toLocalDateTime(), rs.getString("successor_run_id"));
     }
 }

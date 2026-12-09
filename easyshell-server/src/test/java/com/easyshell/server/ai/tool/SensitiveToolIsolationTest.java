@@ -93,7 +93,8 @@ class SensitiveToolIsolationTest {
         HostListTool list = new HostListTool(agents, agentTags, tags, acl, users);
         assertThat(list.listHosts()).contains("拒绝");
         assertThat(list.forUser(1L, null).listHosts()).contains("visible-host").doesNotContain("hidden-host");
-        HostTagTool tag = new HostTagTool(agents, tags, agentTags, acl, users).forUser(1L, null);
+        HostTagTool tag = new HostTagTool(agents, tags, agentTags, acl, users,
+                mock(com.easyshell.server.service.HostTagMemberships.class)).forUser(1L, null);
         assertThat(tag.getHostTags("hidden")).contains("无权");
         assertThat(tag.addTagToHost("visible", "test")).contains("无权");
         verifyNoInteractions(tags);

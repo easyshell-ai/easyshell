@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Alert, Button, Checkbox, Input, Modal, Space, Typography, message } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { visibleError } from '../../../i18n/visibleError';
 import type { HostAction, HostActionType } from '../../../types';
 import { listHostActions, performHostAction } from '../../../api/agentLifecycle';
 import type { LifecycleHost } from './actionAvailability';
@@ -101,7 +102,7 @@ export default function HostActionConfirmModal({ open, host, action, onClose, on
       {result.status === 'ACCEPTED' && <Alert type="info" showIcon title={t('hostLifecycle.hostAction.acceptedHint')} />}
       {['SENT','ACCEPTED','QUEUED'].includes(result.status) && <Alert type="info" showIcon title={t('hostLifecycle.hostAction.progressHint')} />}
       <Alert type="info" showIcon title={t('hostLifecycle.hostAction.statusHint')} />
-      {result.error && <Alert type="error" showIcon title={result.error} />}
+      {result.error && <Alert type="error" showIcon title={visibleError(t, result.error, t('common.operationFailed'))} />}
     </Space> : <>
       <Alert
         type={action === 'RESTART_AGENT' ? 'info' : 'warning'}

@@ -3,6 +3,7 @@ package com.easyshell.server.service;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.service.ShellInvocationService;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.utils.ScriptParameterUtils;
 import com.easyshell.server.model.dto.TaskCreateRequest;
@@ -58,6 +59,10 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
     private com.easyshell.server.ai.service.ContinuationResumer continuationResumer;
     private com.easyshell.server.ai.service.ChatApprovalOutcomeService approvalOutcomes;
     private ApplicationEventPublisher events;
+    private ShellInvocationService shellInvocations;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setShellInvocations(ShellInvocationService shellInvocations) { this.shellInvocations = shellInvocations; }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setProvenanceService(DispatchProvenanceService provenanceService) { this.provenanceService = provenanceService; }
@@ -194,6 +199,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         c.setSignatureVersion(2); c.setProvenanceJson(provenanceCodec.encode(provenance));
         c.setIntentHmac(signatures.sign(c));
         confirmations.save(c);
+        if (shellInvocations != null) shellInvocations.bindTask(provenance, actor, pending.getId(), true);
         audit.logSync(actor, user.getUsername(), "DISPATCH_CONFIRMATION_SUBMIT", "task", pending.getId(),
                 "confirmation=" + c.getId() + ", risk=" + c.getRiskLevel(), ip, "pending");
         if (notifications != null) notifications.approvalPending(actor, null, pending.getId(), c.getId(),

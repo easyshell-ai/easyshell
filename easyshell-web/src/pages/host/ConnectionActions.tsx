@@ -8,7 +8,20 @@ import { isActiveProvision, canDeployProvision } from './provisionState';
 import { executeManagedOperation, prepareManagedOperation, reconcileProvision, takeoverProvision } from '../../api/provision';
 import ProvisionHistory from './ProvisionHistory';
 
-export default function ConnectionActions({ record, onDeploy, onArchive, onUpdated, onHistory }: { record: HostCredentialVO; onDeploy: (id: number) => void; onArchive: (id: number) => void; onUpdated?: (record: HostCredentialVO) => void; onHistory?: (id: number, attemptId?: string) => void }) {
+interface Props {
+  record: HostCredentialVO;
+  onDeploy: (id: number) => void;
+  onArchive: (id: number) => void;
+  onUpdated?: (record: HostCredentialVO) => void;
+  onHistory?: (id: number, attemptId?: string) => void;
+  onEditAppearance?: () => void;
+  tableLayout?: 'wide' | 'compact';
+  triggerLabel?: string;
+}
+
+export default function ConnectionActions({
+  record, onDeploy, onArchive, onUpdated, onHistory, onEditAppearance, tableLayout, triggerLabel,
+}: Props) {
   const { t } = useTranslation();
   const [history, setHistory] = useState(false);
   const [confirmation, setConfirmation] = useState<HostManagedConfirmation | null>(null);
@@ -39,7 +52,13 @@ export default function ConnectionActions({ record, onDeploy, onArchive, onUpdat
         if (response.code !== 200 || response.data?.id !== id) throw new Error('write');
         onUpdated?.(response.data); setConfirmation(null);
       }
-    } catch { if (request === generation.current) { setError(t('host.managedUnavailable')); setConfirmation(null); } }
+    } catch {
+      if (request === generation.current) {
+        if (tableLayout) message.warning(t('host.managedUnavailable'));
+        else setError(t('host.managedUnavailable'));
+        setConfirmation(null);
+      }
+    }
     finally { if (request === generation.current) { lock.current = false; setBusy(false); } }
   };
   const available = !record.archived && !isActiveProvision(record) && typeof record.targetRevision === 'number' && record.targetRevision > 0;
@@ -79,7 +98,16 @@ export default function ConnectionActions({ record, onDeploy, onArchive, onUpdat
     if (onHistory) onHistory(record.id);
     else setHistory(true);
   };
+  const historyItem = { key: 'history', label: t('host.attemptHistory'), onClick: openHistory };
+  const rowTrigger = <Button type="text" size="small" aria-haspopup="menu" aria-label={triggerLabel}
+    icon={<EllipsisOutlined aria-hidden />} disabled={!record.id} />;
   if (record.archived || record.agentId) {
+    if (tableLayout) return <div className="inventory-row-actions">
+      <Dropdown menu={{ items: [historyItem] }} trigger={['click']} autoFocus disabled={!record.id}>
+        {rowTrigger}
+      </Dropdown>
+      {history && record.id && <ProvisionHistory credentialId={record.id} onClose={() => setHistory(false)} />}
+    </div>;
     return <Space size={[8, 8]} wrap>
       <Button disabled={!record.id} onClick={openHistory}>{t('host.attemptHistory')}</Button>
       {history && record.id && <ProvisionHistory credentialId={record.id} onClose={() => setHistory(false)} />}
@@ -87,10 +115,10 @@ export default function ConnectionActions({ record, onDeploy, onArchive, onUpdat
   }
 
   const menuItems: MenuProps['items'] = [];
-  if (!deployAvailable && !takeoverPrimary) {
+  if (tableLayout !== 'wide' && !deployAvailable && !takeoverPrimary) {
     menuItems.push({ key: 'inspect', label: t('host.inspectTarget'), disabled: !record.id || busy || !available });
   }
-  if (deployAvailable && !takeoverPrimary) {
+  if (tableLayout !== 'wide' && deployAvailable && !takeoverPrimary) {
     menuItems.push({ key: 'deploy', label: t('host.deploy'), disabled: !record.id || busy });
   }
   if (managedReviewAvailable) {
@@ -99,8 +127,12 @@ export default function ConnectionActions({ record, onDeploy, onArchive, onUpdat
       { key: 'uninstall', label: t('host.managedUninstall'), disabled: !record.id || busy, danger: true },
     );
   }
-  if (takeoverAvailable && !takeoverPrimary) {
+  if (takeoverAvailable && (tableLayout || !takeoverPrimary)) {
     menuItems.push({ key: 'takeover', label: t('host.takeoverExisting'), disabled: !record.id || busy, danger: true });
+  }
+  if (tableLayout) {
+    menuItems.push(historyItem);
+    if (onEditAppearance) menuItems.push({ key: 'appearance', label: t('inventoryAppearance.edit'), onClick: onEditAppearance });
   }
   if (menuItems.length) menuItems.push({ type: 'divider' });
   menuItems.push({ key: 'archive', label: t('host.archiveRecord'), disabled: !record.id || busy, danger: true });
@@ -112,7 +144,6 @@ export default function ConnectionActions({ record, onDeploy, onArchive, onUpdat
       case 'reinstall': void action('REINSTALL'); break;
       case 'uninstall': void action('UNINSTALL'); break;
       case 'takeover': openTakeover(); break;
-      case 'history': openHistory(); break;
       case 'archive': confirmArchive(); break;
     }
   };
@@ -125,12 +156,27 @@ export default function ConnectionActions({ record, onDeploy, onArchive, onUpdat
         <Button loading={busy} disabled={!record.id || busy || !available} onClick={() => void action('INSPECT')}>{t('host.inspectTarget')}</Button>
       </Tooltip>;
 
-  return <Space size={[8, 8]} wrap>
-    {primary}
-    <Button disabled={!record.id} onClick={openHistory}>{t('host.attemptHistory')}</Button>
-    <Dropdown menu={{ items: menuItems, onClick: onMenuClick }} trigger={['click']} disabled={!record.id}>
-      <Button icon={<EllipsisOutlined />}>{t('common.actions')}</Button>
-    </Dropdown>
+  const dropdown = <Dropdown menu={{ items: menuItems, onClick: onMenuClick }} trigger={['click']}
+    autoFocus={!!tableLayout} disabled={!record.id}>
+    {tableLayout ? rowTrigger : <Button icon={<EllipsisOutlined />}>{t('common.actions')}</Button>}
+  </Dropdown>;
+  const shortcutLabel = t(deployAvailable ? 'host.deploy' : 'host.inspectTarget');
+
+  return <>
+    {tableLayout ? <div className="inventory-row-actions">
+      {tableLayout === 'wide' && !takeoverPrimary && available && <Button type="text" size="small"
+        className="inventory-row-shortcut" title={shortcutLabel} loading={busy} disabled={!record.id || busy}
+        onClick={() => {
+          if (!record.id) return;
+          if (deployAvailable) onDeploy(record.id);
+          else void action('INSPECT');
+        }}>{shortcutLabel}</Button>}
+      {dropdown}
+    </div> : <Space size={[8, 8]} wrap>
+      {primary}
+      <Button disabled={!record.id} onClick={openHistory}>{t('host.attemptHistory')}</Button>
+      {dropdown}
+    </Space>}
     {error && <Alert type="warning" showIcon title={error} style={{ width: '100%' }} />}
     {history && record.id && <ProvisionHistory credentialId={record.id} onClose={() => setHistory(false)} />}
     <Modal open={!!confirmation} title={t('host.managedReview')} onCancel={() => { if (!busy) setConfirmation(null); }} onOk={() => void action('EXECUTE')} confirmLoading={busy}
@@ -150,5 +196,5 @@ export default function ConnectionActions({ record, onDeploy, onArchive, onUpdat
       <Input value={takeoverIp} onChange={event => setTakeoverIp(event.target.value)} placeholder={record.ip} autoComplete="off" />
       {takeoverError && <Alert type="error" showIcon title={takeoverError} style={{ marginTop: 12 }} />}
     </Modal>
-  </Space>;
+  </>;
 }

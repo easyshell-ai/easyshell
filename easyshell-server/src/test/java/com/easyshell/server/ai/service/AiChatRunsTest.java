@@ -450,6 +450,13 @@ class AiChatRunsTest {
         var saveCount = new java.util.concurrent.atomic.AtomicInteger();
         var store = new com.easyshell.server.ai.service.stream.ChatRunStore() {
             @Override public void interruptActive() { }
+            @Override public boolean admit(com.easyshell.server.ai.service.stream.ChatRunRecord record,
+                                           java.util.function.BooleanSupplier register) {
+                throw new UnsupportedOperationException();
+            }
+            @Override public void interruptAdmission(String continuationId, String runId) {
+                throw new UnsupportedOperationException();
+            }
             @Override public void save(com.easyshell.server.ai.service.stream.ChatRunRecord record) {
                 if (saveCount.incrementAndGet() == 2) {
                     saveEntered.countDown();

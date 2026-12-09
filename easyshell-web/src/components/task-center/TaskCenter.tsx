@@ -14,6 +14,8 @@ import { Link, useLocation } from 'react-router-dom';
 import './TaskCenter.css';
 import { useChatNotifications } from '../../hooks/useChatNotifications';
 import { resolveSecurityNotificationPath, type ChatNotification } from '../../api/notifications';
+import { isGeneratingExperience } from '../../api/memory';
+import { KNOWLEDGE_EXPERIENCE_PATH } from '../../router/paths';
 import { attemptOperationKey } from '../../pages/host/provisionHistoryPresentation';
 import { provisionStatusMap } from '../../utils/status';
 
@@ -190,7 +192,7 @@ export default function TaskCenter() {
   return <>
     <Badge
       count={notes.unread > 0 ? notes.unread : 0}
-      dot={notes.unread === 0 && (hasActive || state.error)}
+      dot={notes.unread === 0 && (hasActive || notes.hasGeneratingExperience || state.error)}
       size="small"
       offset={[-2, 2]}
     >
@@ -243,6 +245,14 @@ function hostOperationBody(item: ChatNotification, t: NotificationTranslate): st
 }
 
 function localizedNotification(item: ChatNotification, t: NotificationTranslate): { title: string; body: string | null } {
+  if (item.kind === 'EXPERIENCE_GENERATION') {
+    const match = /^(\d+),(\d+),(\d+),(\d+)$/.exec(item.body ?? '');
+    const [, total, saved, skipped, failed] = match ?? [];
+    return {
+      title: t(`knowledge.generation.${item.title}`, { defaultValue: t('knowledge.generateSummaries') }),
+      body: match ? t('knowledge.generation.counts', { total, saved, skipped, failed }) : null,
+    };
+  }
   if (item.kind === 'RUN_COMPLETED') {
     return { title: t('notifications.runCompleted.title'), body: t('notifications.runCompleted.body') };
   }
@@ -291,12 +301,14 @@ function NotificationRow({ item, onClose, onRead }: { item: ChatNotification; on
   const { t } = useTranslation();
   const unread = item.state === 'UNREAD';
   const securityHref = resolveSecurityNotificationPath(item);
-  const href = securityHref
+  const href = item.kind === 'EXPERIENCE_GENERATION' ? KNOWLEDGE_EXPERIENCE_PATH : securityHref
     ?? (item.sessionId ? `/ai/chat?session=${encodeURIComponent(item.sessionId)}` : '/ai/approval');
   const requestState = requestStateKey(item.requestState);
   const state = requestState ? t(requestState) : null;
   const copy = localizedNotification(item, t);
-  const icon = item.kind === 'MONITOR_ALERT' ? <LineChartOutlined />
+  const icon = item.kind === 'EXPERIENCE_GENERATION'
+    ? isGeneratingExperience(item.title) ? <LoadingOutlined /> : item.title === 'COMPLETED' ? <CheckCircleOutlined /> : <ExclamationCircleOutlined />
+    : item.kind === 'MONITOR_ALERT' ? <LineChartOutlined />
     : item.kind === 'SECURITY_ALERT' ? <SecurityScanOutlined />
     : item.kind === 'RUN_FAILED' ? <CloseCircleOutlined />
       : item.kind === 'QUESTION_PENDING' ? <MessageOutlined />

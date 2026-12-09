@@ -1868,8 +1868,11 @@ describe('security scan launch', () => {
     vi.mocked(getSessionApprovals).mockResolvedValue(response([approval]));
     vi.mocked(approveExecution).mockResolvedValue(response({ suspended: true, resumedRunId: 'run-resumed' }));
 
-    mountInvestigation();
-    expect(await screen.findByText('Inspect SSH authentication configuration')).toBeTruthy();
+    // Flush both the scan read and the approval read keyed by the hydrated session.
+    await act(async () => { mountInvestigation(); });
+    expect(getSessionApprovals).toHaveBeenCalledWith('sess-1', true);
+    expect(screen.getByText(approval.name)).toBeTruthy();
+    expect(approveExecution).not.toHaveBeenCalled();
     expect(screen.getByTestId('security-scan-auto-approve')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /components\.approval\.confirmExecute/ }));
 

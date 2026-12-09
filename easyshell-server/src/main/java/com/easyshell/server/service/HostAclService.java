@@ -1,5 +1,6 @@
 package com.easyshell.server.service;
 
+import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataAccessException;
@@ -28,6 +29,14 @@ public class HostAclService {
         } catch (DataAccessException unavailable) {
             return java.util.Set.of();
         }
+    }
+
+    /** Mutation planning must distinguish an unavailable ACL lookup from an empty fleet. */
+    public java.util.Set<String> requireActiveAgentIds(long userId) {
+        if (userId <= 0 || users.findById(userId).filter(user -> Integer.valueOf(1).equals(user.getStatus())).isEmpty()) {
+            throw new BusinessException(403, "Active user account required");
+        }
+        return identities.activeAgentIds();
     }
 
     /** Active account and an active host generation, with no capability distinction. */

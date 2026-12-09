@@ -3,7 +3,7 @@ import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 
 /** Definition editor rendered inside the cluster create/edit Form. */
-export default function ClusterCustomFieldDefinitionList() {
+export default function ClusterCustomFieldDefinitionList({ newFieldKey }: { newFieldKey?: () => string }) {
   const { t } = useTranslation();
   return <Form.List name="customFields">
     {(fields, { add, remove }) => <>
@@ -14,6 +14,7 @@ export default function ClusterCustomFieldDefinitionList() {
       <Space orientation="vertical" size={10} style={{ width: '100%' }}>
         {fields.map(field => <Card key={field.key} size="small" className="cluster-custom-field-definition">
           <Form.Item name={[field.name, 'id']} hidden><InputNumber /></Form.Item>
+          {newFieldKey && <Form.Item name={[field.name, 'key']} hidden><Input /></Form.Item>}
           <div className="cluster-custom-field-definition-grid">
             <Form.Item
               name={[field.name, 'label']}
@@ -71,8 +72,9 @@ export default function ClusterCustomFieldDefinitionList() {
         type="dashed"
         block
         icon={<PlusOutlined />}
+        disabled={!!newFieldKey && fields.length >= 30}
         style={{ marginTop: 10 }}
-        onClick={() => add({ label: '', type: 'text', options: [], required: false })}
+        onClick={() => add({ label: '', type: 'text', options: [], required: false, ...(newFieldKey && { key: newFieldKey() }) })}
       >
         {t('cluster.customFields.addField')}
       </Button>

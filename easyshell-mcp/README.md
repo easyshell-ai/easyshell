@@ -9,10 +9,10 @@ Model Context Protocol server for EasyShell: manage hosts, execute scripts, orch
 
 ## Features
 
-- 19 tools across 3 tiers
+- 22 tool names across 3 tiers (including one compatibility alias)
 - Tier 1 Core (6): `list_hosts`, `get_host_detail`, `execute_script`, `get_task_detail`, `list_scripts`, `ai_chat`
-- Tier 2 Management (8): `list_recent_tasks`, `create_script`, `list_clusters`, `get_dashboard_stats`, `get_host_metrics`, `list_scheduled_tasks`, `trigger_inspection`, `get_inspect_reports`
-- Tier 3 Advanced (5): `manage_tags`, `query_audit_logs`, `approve_task`, `send_notification`, `search_knowledge`
+- Tier 2 Management (9): `list_recent_tasks`, `create_script`, `list_clusters`, `get_cluster_detail`, `get_dashboard_stats`, `get_host_metrics`, `list_scheduled_tasks`, `trigger_inspection`, `get_inspect_reports`
+- Tier 3 Advanced (7): `manage_tags`, `query_audit_logs`, `approve_task`, `send_notification`, `list_operational_experience`, `search_knowledge`, `search_knowledge_base`
 
 ## Quick Start
 
@@ -98,6 +98,7 @@ Endpoints:
 | Management | `list_recent_tasks` | Query recent execution tasks. |
 | Management | `create_script` | Create and save reusable scripts. |
 | Management | `list_clusters` | List host clusters/groups. |
+| Management | `get_cluster_detail` | Read a cluster and its details. |
 | Management | `get_dashboard_stats` | Get platform KPI and overview stats. |
 | Management | `get_host_metrics` | Get host metrics history. |
 | Management | `list_scheduled_tasks` | List configured scheduled inspections. |
@@ -105,9 +106,13 @@ Endpoints:
 | Management | `get_inspect_reports` | Read AI inspection analysis reports. |
 | Advanced | `manage_tags` | Manage host tags and assignments. |
 | Advanced | `query_audit_logs` | Search audit and compliance logs. |
-| Advanced | `approve_task` | Approve or reject high-risk operations. |
-| Advanced | `send_notification` | Send notifications to configured channels. |
-| Advanced | `search_knowledge` | Search operational knowledge base. |
+| Advanced | `approve_task` | Approve a pending high-risk task. |
+| Advanced | `send_notification` | Request a notification through chat using configured channels. |
+| Advanced | `list_operational_experience` | List session summaries and legacy procedures. |
+| Advanced | `search_knowledge` | Compatibility alias for `list_operational_experience`. |
+| Advanced | `search_knowledge_base` | Search enabled knowledge bases by keyword. |
+
+`ai_chat` and `send_notification` require an EasyShell backend with the durable chat runs API. They return the chat answer or current run status after a short wait. If a run is still active or its outcome is unknown, use the returned `requestId` with the same original inputs to retrieve the same request; a new key submits a new request. If the run is waiting for input or approval, open the returned `sessionId` in EasyShell.
 
 ## Auto-Install
 

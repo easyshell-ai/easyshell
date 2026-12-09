@@ -107,7 +107,7 @@ public class ClusterCustomFieldService {
      * Validates and normalizes values for newly added members. Missing optional fields are
      * omitted; a required field with no value rejects the whole batch before membership changes.
      */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = BusinessException.class)
     public Map<Long, Object> validateValues(long clusterId, Map<String, Object> raw) {
         return validateValues(clusterId, raw, true);
     }
@@ -116,6 +116,26 @@ public class ClusterCustomFieldService {
     @Transactional(readOnly = true)
     public Map<Long, Object> validateUpdateValues(long clusterId, Map<String, Object> raw) {
         return validateValues(clusterId, raw, false);
+    }
+
+    /** Validates definitions and defaults before a new cluster has persisted field IDs. */
+    public void validateDraftFields(Map<String, ClusterCustomFieldRequest> definitions, Map<String, Object> raw) {
+        if (definitions.size() > MAX_FIELDS) throw new BusinessException(400, "Too many cluster custom fields");
+        if (!definitions.keySet().containsAll(raw.keySet())) {
+            throw new BusinessException(400, "Unknown cluster custom field");
+        }
+        Set<String> labels = new LinkedHashSet<>();
+        for (var entry : definitions.entrySet()) {
+            ClusterCustomFieldRequest request = entry.getValue();
+            String label = label(request.getLabel());
+            if (!labels.add(label.toLowerCase(Locale.ROOT))) {
+                throw new BusinessException(400, "Duplicate cluster custom field label: " + label);
+            }
+            String type = type(request.getType());
+            FieldRow field = new FieldRow(0, label, type, options(type, request.getOptions()),
+                    Boolean.TRUE.equals(request.getRequired()), 0);
+            normalizedValue(field, raw.get(entry.getKey()), true);
+        }
     }
 
     private Map<Long, Object> validateValues(long clusterId, Map<String, Object> raw, boolean requireMissing) {
@@ -134,24 +154,27 @@ public class ClusterCustomFieldService {
         }
         Map<Long, Object> normalized = new LinkedHashMap<>();
         for (FieldRow field : fields) {
-            Object value = supplied.get(String.valueOf(field.id()));
-            boolean empty = value == null
-                    || value instanceof String text && text.isBlank()
-                    || value instanceof Collection<?> collection && collection.isEmpty();
-            if (empty) {
-                if (requireMissing && field.required()) throw new BusinessException(400,
-                        "Cluster custom field is required: " + field.label());
-                continue;
-            }
-            Object safe = switch (field.type()) {
-                case TYPE_TEXT -> textValue(field, value);
-                case TYPE_SINGLE -> singleValue(field, value);
-                case TYPE_MULTI -> multiValue(field, value);
-                default -> throw new BusinessException(400, "Unsupported cluster custom field type");
-            };
-            normalized.put(field.id(), safe);
+            Object value = normalizedValue(field, supplied.get(String.valueOf(field.id())), requireMissing);
+            if (value != null) normalized.put(field.id(), value);
         }
         return normalized;
+    }
+
+    private static Object normalizedValue(FieldRow field, Object value, boolean requireMissing) {
+        boolean empty = value == null
+                || value instanceof String text && text.isBlank()
+                || value instanceof Collection<?> collection && collection.isEmpty();
+        if (empty) {
+            if (requireMissing && field.required()) throw new BusinessException(400,
+                    "Cluster custom field is required: " + field.label());
+            return null;
+        }
+        return switch (field.type()) {
+            case TYPE_TEXT -> textValue(field, value);
+            case TYPE_SINGLE -> singleValue(field, value);
+            case TYPE_MULTI -> multiValue(field, value);
+            default -> throw new BusinessException(400, "Unsupported cluster custom field type");
+        };
     }
 
     @Transactional

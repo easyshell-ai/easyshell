@@ -16,6 +16,16 @@ it('shows no-result for historical incomplete tool calls instead of a spinner', 
   expect(screen.getByText('components.toolCall.noResult')).toBeTruthy();
   expect(document.querySelector('.anticon-spin')).toBeNull();
 });
+it('shows the verified execution state and receipt for old approved calls without a stored tool result', () => {
+  render(<ToolCallView toolName="executeScript" toolArgs="{}" active
+    approval={{ taskId: 'task-approval', status: 'approved', description: 'Shell check',
+      dispatchedTaskId: 'task-exec', taskState: 'SUCCESS' }} />);
+  expect(screen.queryByText('components.toolCall.noResult')).toBeNull();
+  const execution = screen.getByRole('button', { name: /executeScript.*workspace\.shellStatus\.success/ });
+  fireEvent.click(execution);
+  expect(screen.getByRole('link', { name: /task-exec/ }).getAttribute('href')).toBe('/task?taskId=task-exec');
+  expect(document.querySelector('.anticon-spin')).toBeNull();
+});
 it('lazily expands shell script details on pending confirmation cards and caches one-shot reads', async () => {
   taskApiMocks.getTaskDetail.mockResolvedValue({
     code: 200,

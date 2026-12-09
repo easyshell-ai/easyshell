@@ -23,6 +23,9 @@ import {
 import type { ApprovalRequest } from './types';
 import type { ExecutionPlan, TaskDetail } from '../../../types';
 import { THINKING_MARKERS, thinkingDisplayText } from './thinkingMarkers';
+import { formatShellStatus } from './shellStatus';
+import { isShellTool, shellApprovalStatus, shellExecutionStatus } from './shellInvocations';
+import type { ShellInvocation } from '../../../api/shellInvocations';
 
 const TASK_DETAIL_CACHE_MAX = 64;
 const taskDetailCache = new Map<string, TaskDetail>();
@@ -246,7 +249,7 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
           {maskChatSecrets(approval.description || approval.taskId)}
         </span>
         {approval.taskState && approval.status !== 'pending' && (
-          <span className="tool-call-status" data-approval-task-state={approval.taskState}>{approval.taskState}</span>
+          <span className="tool-call-status" data-approval-task-state={approval.taskState}>{formatShellStatus(approval.taskState, t)}</span>
         )}
       </button>
       {open && (
@@ -259,9 +262,9 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 12, color: token.colorTextSecondary }}>
             <span>{t('components.approval.taskId')} <code>{approval.taskId}</code></span>
             {approval.dispatchedTaskId && (
-              <span data-dispatched-task-id={approval.dispatchedTaskId}>
+              <a href={`/task?taskId=${encodeURIComponent(approval.dispatchedTaskId)}`} data-dispatched-task-id={approval.dispatchedTaskId}>
                 <code>{approval.dispatchedTaskId}</code>
-              </span>
+              </a>
             )}
             {approval.taskState && (
               <Tag
@@ -270,7 +273,7 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
                 style={{ margin: 0, fontSize: 12 }}
                 data-approval-task-state={approval.taskState}
               >
-                {approval.taskState}
+                {formatShellStatus(approval.taskState, t)}
               </Tag>
             )}
             {approval.expiresAt && (
@@ -291,24 +294,40 @@ export const ToolCallView: React.FC<{
   active?: boolean;
   trustedWorkflowDraftResult?: unknown;
   approval?: ApprovalRequest;
-}> = ({ toolName, toolArgs, toolResult, active = false, trustedWorkflowDraftResult, approval }) => {
+  shellInvocation?: ShellInvocation;
+  shellHistory?: boolean;
+}> = ({ toolName, toolArgs, toolResult, active = false, trustedWorkflowDraftResult, approval, shellInvocation, shellHistory }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const [open, setOpen] = useState(false);
-  const isComplete = toolResult !== undefined;
-  const waitingForDecision = approval?.status === 'pending';
-  const status = isComplete ? t('components.toolCall.received')
-    : waitingForDecision ? t('components.approval.needConfirm')
-      : active ? t('workspace.toolRunning') : t('components.toolCall.noResult');
+  const approvalStatus = approval?.status && approval.status !== 'pending'
+    ? approval.status : shellApprovalStatus(shellInvocation?.approvalStatus) ?? approval?.status;
+  const waitingForDecision = !!approval && approvalStatus === 'pending';
+  const executionId = shellInvocation?.dispatchedTaskId ?? approval?.dispatchedTaskId;
+  const decided = approval && !waitingForDecision;
+  const historicalShell = shellHistory && isShellTool(toolName);
+  const shellStatus = shellInvocation ? shellExecutionStatus({
+    ...shellInvocation, dispatchedTaskId: executionId, approvalStatus,
+  }) : historicalShell ? shellExecutionStatus({
+    executionStatus: executionId && approval?.taskState ? approval.taskState : 'UNKNOWN',
+    dispatchedTaskId: executionId, approvalStatus,
+  }) : undefined;
+  const runningWithoutResult = active && toolResult === undefined && !decided
+    && !historicalShell && (!shellStatus || (shellStatus === 'UNKNOWN' && !executionId));
+  const status = shellStatus && !runningWithoutResult ? formatShellStatus(shellStatus, t)
+    : executionId && approval?.taskState ? formatShellStatus(approval.taskState, t)
+    : decided ? t(`components.approval.${approval.status}`)
+      : toolResult !== undefined ? t('components.toolCall.received')
+        : runningWithoutResult ? t('workspace.toolRunning') : t('components.toolCall.noResult');
   return <>
     {trustedWorkflowDraftResult !== undefined && <WorkflowDraftResultCard trustedWorkflowDraftResult={trustedWorkflowDraftResult} />}
-    <div className="tool-call">
+    <div className="tool-call" data-shell-receipt-available={shellInvocation?.receiptAvailable}>
       <button type="button" className="workspace-disclosure tool-call-header" aria-expanded={open} onClick={() => setOpen(value => !value)}>
         <CaretRightOutlined className="workspace-disclosure-caret" rotate={open ? 90 : 0} />
         <ThunderboltOutlined style={{ color: token.colorTextTertiary }} />
         <code>{toolName}</code>
         {!waitingForDecision && (
-          <span className="tool-call-status">{active && !isComplete ? <SyncOutlined spin style={{ color: token.colorPrimary }} /> : status}</span>
+          <span className="tool-call-status">{runningWithoutResult ? <SyncOutlined spin style={{ color: token.colorPrimary }} /> : status}</span>
         )}
       </button>
       {open && <div className="tool-call-body">
@@ -320,6 +339,9 @@ export const ToolCallView: React.FC<{
           <div className="tool-call-label">{t('components.toolCall.result')}</div>
           <pre>{maskChatSecrets(toolResult)}</pre>
         </div>}
+        {executionId && <a href={`/task?taskId=${encodeURIComponent(executionId)}`}>
+          {t('task.confirmation.openDispatched')} <code>{executionId}</code>
+        </a>}
       </div>}
     </div>
     {approval && <ApprovalInlineRow approval={approval} />}

@@ -16,6 +16,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -59,6 +60,29 @@ class SessionSummarizerTest {
     }
 
     @Test
+    void rebuildIndexesExistingSummariesForTheRequestingUserWithoutCallingChat() {
+        var store = mock(VectorStore.class);
+        ReflectionTestUtils.setField(summarizer, "vectorStore", store);
+        when(configService.getBoolean("ai.memory.enabled", true)).thenReturn(true);
+        var existing = new AiSessionSummary();
+        existing.setId(27L);
+        existing.setUserId(1L);
+        existing.setSessionId("existing-session");
+        existing.setSummary("Already saved experience");
+        when(summaryRepository.findByUserIdAndIdGreaterThanOrderByIdAsc(eq(1L), eq(0L), any()))
+                .thenReturn(List.of(existing));
+        when(summaryRepository.assignMissingEmbeddingId(1L, 27L, "experience-27")).thenReturn(1);
+
+        assertThat(summarizer.rebuildIndex(1L)).isTrue();
+
+        verify(store).add(argThat(documents -> documents.size() == 1
+                && "experience-27".equals(documents.get(0).getId())
+                && "1".equals(documents.get(0).getMetadata().get("userId"))
+                && "Already saved experience".equals(documents.get(0).getText())));
+        verifyNoInteractions(chatModelFactory);
+    }
+
+    @Test
     void overlappingTriggersForSameSession_doNotRepeatBackgroundWork() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -93,6 +117,36 @@ class SessionSummarizerTest {
         summarizer.summarizeSession("session-1", 1L);
 
         verify(summaryRepository, times(2)).existsBySessionId("session-1");
+    }
+
+    @Test
+    void summaryIsSavedEvenWhenEmbeddingFails() {
+        when(configService.getBoolean("ai.memory.enabled", true)).thenReturn(true);
+        when(configService.getInt("ai.memory.min-messages-for-summary", 3)).thenReturn(1);
+        when(configService.getInt("ai.memory.summary-input-max-chars", 8000)).thenReturn(8000);
+        var message = new AiChatMessage();
+        message.setRole("user");
+        message.setContent("Verify the baseline");
+        when(messageRepository.findBySessionIdOrderByCreatedAtAsc("session-1")).thenReturn(List.of(message));
+
+        var session = new AiChatSession();
+        session.setUserId(1L);
+        when(sessionRepository.findByIdForUpdate("session-1")).thenReturn(java.util.Optional.of(session));
+        var model = mock(org.springframework.ai.chat.model.ChatModel.class);
+        var response = mock(org.springframework.ai.chat.model.ChatResponse.class, RETURNS_DEEP_STUBS);
+        when(chatModelFactory.getChatModel(null)).thenReturn(model);
+        when(model.call(any(org.springframework.ai.chat.prompt.Prompt.class))).thenReturn(response);
+        when(response.getResult().getOutput().getText()).thenReturn("{\"summary\":\"Saved experience\"}");
+
+        var store = mock(VectorStore.class);
+        ReflectionTestUtils.setField(summarizer, "vectorStore", store);
+        doThrow(new IllegalStateException("Embedding unavailable")).when(store).add(anyList());
+        summarizer.summarizeSession("session-1", 1L);
+
+        var writes = inOrder(summaryRepository, store);
+        writes.verify(summaryRepository).save(argThat(summary -> "Saved experience".equals(summary.getSummary())));
+        writes.verify(store).add(anyList());
+        assertThat(session.getSummaryGenerated()).isTrue();
     }
 
     @Test

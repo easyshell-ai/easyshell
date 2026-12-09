@@ -62,9 +62,9 @@ class PersistentPlanDelegationTest {
         request.setSessionId("parent"); request.setUserId(7L); request.setSourceIp("ip");
         request.setToolContext(context);
         var agent = new AgentDefinition();
-        when(service.delegate(context, agent, "step", "prompt", false, true)).thenReturn(
+        when(service.delegate(context, agent, "step", "prompt", false, true, true)).thenReturn(
                 new AiDelegatedSessionService.Result("child", "run-child", "WAITING_INPUT", ""));
-        when(continuations.findActiveBySession("child")).thenReturn(new com.easyshell.server.ai.service.AiChatContinuationService.Row(
+        when(continuations.findChildSuspension("child", "run-child")).thenReturn(new com.easyshell.server.ai.service.AiChatContinuationService.Row(
                 "child-c1", "child", 7L, "run-child", "SUBAGENT", "QUESTION", "q1", "call-1",
                 "askUser", "WAITING", 1L, 1, "{}", "fp", null, null,
                 java.time.LocalDateTime.now(), java.time.LocalDateTime.now().plusMinutes(10)));

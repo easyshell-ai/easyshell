@@ -1,0 +1,316 @@
+package com.easyshell.server.service;
+
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.dto.AgentRuntimeReport;
+import com.easyshell.server.model.dto.HostBatchOperation.*;
+import com.easyshell.server.model.entity.Agent;
+import com.easyshell.server.model.entity.User;
+import com.easyshell.server.repository.AgentRepository;
+import com.easyshell.server.repository.UserRefreshGenerationRepository;
+import com.easyshell.server.repository.UserRepository;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.security.UserSessionAccess;
+import com.easyshell.server.service.HostBatchService.ApprovalSession;
+import com.easyshell.server.service.provision.HostProvisionAttempts;
+import com.easyshell.server.support.TemplateH2Database;
+import com.easyshell.server.websocket.AgentWebSocketHandler;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.*;
+
+class HostBatchServiceTest {
+    private static final ActiveUser ACTOR = new ActiveUser(501L, "operator");
+    private static final ApprovalSession SESSION = new ApprovalSession(0, "access-grant", Instant.now().plusSeconds(3600));
+    private static final String INPUT_RUNTIME = """
+            {"protocolVersion":1,"capabilities":["restart_agent"],"serverUrl":"https://old.example"}
+            """;
+
+    private JdbcTemplate jdbc;
+    private DataSourceTransactionManager manager;
+    private HostBatchService service;
+    private HostBatchTargets targets;
+    private AgentRepository agents;
+    private HostIdentityService identities;
+    private HostLifecycleService lifecycle;
+    private HostProvisionAttempts attempts;
+    private ManagedHostLifecycleService managed;
+    private UserSessionAccess sessions;
+    private AgentConfigService config;
+    private HostActionService actions;
+    private AgentWebSocketHandler socket;
+    private ObjectMapper json;
+
+    @BeforeEach
+    void setup() {
+        var dataSource = new DriverManagerDataSource(
+                TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
+        jdbc = new JdbcTemplate(dataSource);
+        manager = new DataSourceTransactionManager(dataSource);
+        json = new ObjectMapper();
+        agents = mock(AgentRepository.class);
+        identities = new HostIdentityService(jdbc, agents);
+        var acl = mock(HostAclService.class);
+        when(acl.activeGeneration(eq(ACTOR.id()), anyString())).thenAnswer(call -> identities.activeGeneration(call.getArgument(1)));
+        lifecycle = mock(HostLifecycleService.class);
+        attempts = mock(HostProvisionAttempts.class);
+        managed = mock(ManagedHostLifecycleService.class);
+        var user = new User();
+        user.setId(ACTOR.id());
+        user.setUsername(ACTOR.username());
+        user.setStatus(1);
+        var liteUsers = mock(LiteUserAccess.class);
+        when(liteUsers.requireActive(ACTOR.id())).thenReturn(user);
+        jdbc.update("INSERT INTO sys_user(id,username,status,role,password) VALUES(?,?,1,'viewer','fixture')",
+                ACTOR.id(), ACTOR.username());
+        jdbc.update("INSERT INTO user_refresh_generation(user_id,generation) VALUES(?,0)", ACTOR.id());
+        var users = mock(UserRepository.class);
+        when(users.findById(ACTOR.id())).thenReturn(Optional.of(user));
+        sessions = new UserSessionAccess(new LiteUserAccess(users), new UserRefreshGenerationRepository(jdbc));
+        socket = mock(AgentWebSocketHandler.class);
+        when(socket.sendHostAction(anyString(), anyString(), anyString(), anyLong()))
+                .thenReturn(AgentWebSocketHandler.HostActionSendOutcome.SENT);
+        var audit = mock(AuditLogService.class);
+        var urls = mock(AgentServerUrlService.class);
+        when(urls.resolve()).thenReturn(Optional.of("https://platform.example"));
+        var systemConfig = mock(SystemConfigService.class);
+        when(systemConfig.getAgentConfig()).thenReturn(Map.of(AgentConfigService.KEY_HEARTBEAT, "30"));
+        config = new AgentConfigService(jdbc, agents, systemConfig, mock(AgentRuntimeService.class), urls, audit, json);
+        actions = new HostActionService(jdbc, manager, liteUsers, agents, identities, socket, audit, json);
+        targets = new HostBatchTargets(jdbc, json, agents, acl, actions, lifecycle, attempts, managed,
+                mock(AgentBootstrapService.class), urls, config, socket);
+        service = reload();
+    }
+
+    @Test
+    void revokedAccountGenerationRejectsApprovalWithoutDispatch() {
+        agent("first", 3, true);
+        var preview = service.preview(request(Action.RESTART_AGENT, "first"), ACTOR, SESSION);
+        jdbc.update("UPDATE user_refresh_generation SET generation=1 WHERE user_id=?", ACTOR.id());
+        assertThatThrownBy(() -> service.confirm(preview.id(), ACTOR, SESSION))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(401));
+        verify(socket, never()).sendHostAction(anyString(), anyString(), anyString(), anyLong());
+    }
+
+    @Test
+    void staleSecondTargetAndDifferentSessionRejectEntireApprovalBeforeDispatch() {
+        agent("first", 3, true);
+        agent("other", 4, true);
+        var preview = service.preview(request(Action.RESTART_AGENT, "first", "other"), ACTOR, SESSION);
+        assertThatThrownBy(() -> service.confirm(preview.id(), ACTOR,
+                        new ApprovalSession(0, "different-grant", SESSION.expiresAt())))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo("BATCH_NOT_FOUND"));
+        assertThatThrownBy(() -> service.confirm(preview.id(), ACTOR,
+                        new ApprovalSession(SESSION.generation(), SESSION.tokenId(), Instant.now().minusSeconds(1))))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo("BATCH_APPROVAL_SESSION_EXPIRED"));
+
+        jdbc.update("UPDATE host_identity SET generation=5 WHERE agent_id='other'");
+        assertThatThrownBy(() -> service.confirm(preview.id(), ACTOR, SESSION))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo("BATCH_PREVIEW_STALE"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_action", Long.class)).isZero();
+        verify(socket, never()).sendHostAction(anyString(), anyString(), anyString(), anyLong());
+    }
+
+    @Test
+    void parallelConfirmAndReloadKeepOneRestartReference() throws Exception {
+        agent("first", 3, true);
+        var preview = service.preview(request(Action.RESTART_AGENT, "first"), ACTOR, SESSION);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            Callable<Receipt> confirm = () -> service.confirm(preview.id(), ACTOR, SESSION);
+            for (var result : pool.invokeAll(List.of(confirm, confirm))) assertThat(result.get().id()).isEqualTo(preview.id());
+        } finally {
+            pool.shutdownNow();
+        }
+
+        var receipt = reload().receipt(preview.id(), ACTOR, SESSION);
+        var row = receipt.targets().get(0);
+        assertThat(row.referenceType()).isEqualTo("HOST_ACTION");
+        assertThat(row.status()).isEqualTo("ACCEPTED");
+        assertThat(row.ip()).isEqualTo("192.0.2.10");
+        verify(socket, times(1)).sendHostAction("first", row.referenceId(), HostActionService.RESTART_AGENT, 3);
+    }
+
+    @Test
+    void expiredOrUnknownWorkCannotBeReplayedAndKnownUnsentWorkNeedsFreshApproval() {
+        agent("unknown", 3, true);
+        agent("unsent", 3, true);
+        when(socket.sendHostAction(eq("unknown"), anyString(), anyString(), anyLong()))
+                .thenReturn(AgentWebSocketHandler.HostActionSendOutcome.UNKNOWN);
+        when(socket.sendHostAction(eq("unsent"), anyString(), anyString(), anyLong()))
+                .thenReturn(AgentWebSocketHandler.HostActionSendOutcome.NOT_SENT);
+        var expired = service.preview(request(Action.RESTART_AGENT, "unknown"), ACTOR, SESSION);
+        jdbc.update("UPDATE host_batch_operation SET expires_at=? WHERE id=?",
+                Timestamp.from(Instant.now().minusSeconds(1)), expired.id());
+        assertThatThrownBy(() -> service.confirm(expired.id(), ACTOR, SESSION))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo("BATCH_PREVIEW_EXPIRED"));
+
+        var preview = service.preview(request(Action.RESTART_AGENT, "unknown", "unsent"), ACTOR, SESSION);
+        var result = service.confirm(preview.id(), ACTOR, SESSION);
+        assertThat(result.targets()).extracting(ReceiptTarget::status).containsExactly("UNKNOWN", "FAILED");
+        assertThat(result.targets()).extracting(ReceiptTarget::retryable).containsExactly(false, true);
+        var fresh = service.retry(preview.id(), ACTOR, SESSION);
+        assertThat(fresh.id()).isNotEqualTo(preview.id());
+        assertThat(fresh.targets()).extracting(PreviewTarget::agentId).containsExactly("unsent");
+        service.confirm(preview.id(), ACTOR, SESSION);
+        verify(socket, times(1)).sendHostAction(eq("unknown"), anyString(), anyString(), anyLong());
+        verify(socket, times(1)).sendHostAction(eq("unsent"), anyString(), anyString(), anyLong());
+    }
+
+    @Test
+    void offlineSparseConfigurationNeedsAnAuthenticatedSameGenerationReport() {
+        var agent = agent("offline", 3, false);
+        var preview = service.preview(new Request(Action.UPDATE_CONFIG, List.of(new Target("offline", null)),
+                Map.of("logLevel", "warn")), ACTOR, SESSION);
+        assertThat(preview.targets().get(0).currentValues()).containsEntry("heartbeatInterval", 30);
+        var target = service.confirm(preview.id(), ACTOR, SESSION).targets().get(0);
+        assertThat(target.status()).isEqualTo("AWAITING_ONLINE");
+        assertThat(config.hostConfig("offline").desired()).containsEntry("heartbeatInterval", 30).containsEntry("logLevel", "warn");
+        assertThat(jdbc.queryForObject("SELECT config_json FROM agent_config_override WHERE agent_id='offline'", String.class))
+                .isEqualTo("{\"logLevel\":\"warn\"}");
+
+        var report = new AgentRuntimeReport();
+        report.setConfigHash(target.referenceId());
+        var runtime = new AgentRuntimeService(json, jdbc);
+        runtime.record(agent, report, 2L);
+        assertThat(reload().receipt(preview.id(), ACTOR, SESSION).targets().get(0).status()).isEqualTo("AWAITING_ONLINE");
+        runtime.record(agent, report, 3L);
+        assertThat(reload().receipt(preview.id(), ACTOR, SESSION).targets().get(0).status()).isEqualTo("COMPLETED");
+    }
+
+    @Test
+    void managedCanaryHoldsOthersUntilAuthenticatedReconnectAndSeparateExpansion() {
+        agent("first", 3, true);
+        agent("second", 3, true);
+        agent("manual", 3, false);
+        managedInstall("first", 901);
+        managedInstall("second", 902);
+        when(attempts.reinstallCredentialForAgent("manual")).thenReturn(null);
+        var calls = new ArrayList<String>();
+        when(managed.migrate(anyString(), anyString(), eq(true), eq(ACTOR.id()), eq(ACTOR.username()), any()))
+                .thenAnswer(call -> {
+                    String agent = call.getArgument(0);
+                    String url = call.getArgument(1);
+                    Function<Supplier<AgentBootstrapService.Created>, AgentBootstrapService.Created> admit = call.getArgument(5);
+                    calls.add(agent);
+                    return admit.apply(() -> migrationSession(agent, url));
+                });
+        var preview = service.preview(new Request(Action.MIGRATE_CONNECTION,
+                List.of(new Target("manual", null), new Target("first", null), new Target("second", null)),
+                Map.of("targetUrl", "https://new.example")), ACTOR, SESSION);
+        assertThat(preview.targets().get(0).applicability()).isEqualTo(Applicability.MANUAL);
+        assertThat(preview.targets().get(1).currentUrl()).isEqualTo("https://old.example");
+        assertThat(preview.suggestedUrl()).isEqualTo("https://platform.example");
+        assertThat(preview.targets().get(1).canary()).isTrue();
+        var receipt = service.confirm(preview.id(), ACTOR, SESSION);
+        assertThat(receipt.targets()).extracting(ReceiptTarget::status).containsExactly("SKIPPED", "ACCEPTED", "HELD");
+        assertThat(calls).containsExactly("first");
+        assertThatThrownBy(() -> service.expand(preview.id(), ACTOR, SESSION))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo("BATCH_CANARY_NOT_VERIFIED"));
+
+        String canary = receipt.targets().get(1).referenceId();
+        jdbc.update("UPDATE agent_bootstrap_session SET installer_verified_at=CURRENT_TIMESTAMP(6) WHERE id=?", canary);
+        assertThat(reload().receipt(preview.id(), ACTOR, SESSION).canContinue()).isFalse();
+        jdbc.update("UPDATE agent_bootstrap_session SET reconnect_verified_at=CURRENT_TIMESTAMP(6),status='COMPLETED' WHERE id=?", canary);
+        assertThat(reload().receipt(preview.id(), ACTOR, SESSION).canContinue()).isTrue();
+        assertThat(calls).containsExactly("first");
+        when(lifecycle.activeJobs("second")).thenReturn(1L);
+        assertThatThrownBy(() -> service.expand(preview.id(), ACTOR, SESSION))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo("BATCH_PREVIEW_STALE"));
+        assertThat(calls).containsExactly("first");
+        when(lifecycle.activeJobs("second")).thenReturn(0L);
+        service.expand(preview.id(), ACTOR, SESSION);
+        service.expand(preview.id(), ACTOR, SESSION);
+        assertThat(calls).containsExactly("first", "second");
+    }
+
+    @Test
+    void archivedAndRegisteredCredentialTargetsDoNotBecomeRemovals() {
+        agent("registered", 3, false);
+        jdbc.update("INSERT INTO host_credential(id,agent_id,ip,host_name,ssh_port,ssh_username,auth_type,provision_status) "
+                + "VALUES(910,'registered','192.0.2.10','duplicate',22,'fixture','password','SAVED')");
+        jdbc.update("INSERT INTO host_credential(id,ip,host_name,ssh_port,ssh_username,auth_type,provision_status,archived_at) "
+                + "VALUES(911,'192.0.2.11','duplicate',22,'fixture','password','SAVED',CURRENT_TIMESTAMP)");
+        var preview = service.preview(new Request(Action.ARCHIVE, List.of(new Target(null, 910L), new Target(null, 911L),
+                new Target("registered", null)), null), ACTOR, SESSION);
+        assertThat(preview.targets()).extracting(PreviewTarget::reason)
+                .containsExactly("REGISTERED_AGENT_REQUIRED", "TARGET_ARCHIVED", "TARGET_TYPE_MISMATCH");
+        assertThat(service.confirm(preview.id(), ACTOR, SESSION).targets()).extracting(ReceiptTarget::status)
+                .containsOnly("SKIPPED");
+        verifyNoInteractions(attempts);
+    }
+
+    private HostBatchService reload() {
+        return new HostBatchService(jdbc, json, sessions, targets, identities, lifecycle, managed, config, actions, attempts, manager);
+    }
+
+    private Agent agent(String id, long generation, boolean connected) {
+        jdbc.update("INSERT INTO agent(id,hostname,ip,status) VALUES(?,?,?,?)", id, "duplicate", "192.0.2.10", connected ? 1 : 0);
+        jdbc.update("INSERT INTO host_identity(agent_id,generation,active) VALUES(?,?,1)", id, generation);
+        var agent = new Agent();
+        agent.setId(id);
+        agent.setHostname("duplicate");
+        agent.setIp("192.0.2.10");
+        agent.setRegisteredAt(LocalDateTime.now());
+        agent.setRuntimeGeneration(generation);
+        agent.setRuntimeUpdatedAt(LocalDateTime.now());
+        agent.setRuntimeJson(INPUT_RUNTIME);
+        when(agents.findById(id)).thenReturn(Optional.of(agent));
+        when(socket.isAgentConnected(id)).thenReturn(connected);
+        return agent;
+    }
+
+    private void managedInstall(String id, long credential) {
+        jdbc.update("INSERT INTO host_credential(id,ip,ssh_port,ssh_username,auth_type,provision_status) "
+                + "VALUES(?,'192.0.2.10',22,'fixture','password','INSTALLED')", credential);
+        jdbc.update("""
+                INSERT INTO host_managed_install(id,credential_id,attempt_id,install_nonce,target_revision,agent_id,
+                    arch,host_key_sha256,binary_sha256,config_sha256,unit_sha256,unit_path,inventory_json,lifecycle,created_at,updated_at)
+                VALUES(?,?,?,'nonce',1,?,'amd64','pin','binary','config','unit','fixture','{}','INSTALLED',
+                    CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                """, UUID.randomUUID().toString(), credential, UUID.randomUUID().toString(), id);
+        when(attempts.reinstallCredentialForAgent(id)).thenReturn(credential);
+        when(managed.canMigrateAutomatically(id)).thenReturn(true);
+    }
+
+    private AgentBootstrapService.Created migrationSession(String agent, String url) {
+        String id = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO agent_bootstrap_session(id,token_hash,agent_id,mode,operation,from_mode,
+                    generation,server_url,status,initiated_by,expires_at,created_at)
+                VALUES(?,?,?,'legacy','MIGRATE_URL','legacy',3,?,'WAITING',?, ?, CURRENT_TIMESTAMP)
+                """, id, AgentBootstrapService.hash(id), agent, url, ACTOR.id(), Timestamp.from(Instant.now().plusSeconds(300)));
+        return new AgentBootstrapService.Created(id, "never-in-receipt", agent, "legacy", "MIGRATE_URL", "legacy",
+                3L, url, agent, "never-in-receipt", List.of());
+    }
+
+    private static Request request(Action action, String... agentIds) {
+        return new Request(action, java.util.Arrays.stream(agentIds).map(id -> new Target(id, null)).toList(), null);
+    }
+}

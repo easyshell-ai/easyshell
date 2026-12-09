@@ -8,16 +8,20 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Claims READY continuations and starts one new run. The conditional update in the table is the
- * exactly-once gate; a failed admission returns the record to READY for a later scheduled retry.
+ * Claims READY continuations and commits the successor before execution. Only a claim that did
+ * not commit a successor can return to READY.
  */
 @Slf4j
 @Service
 public class ContinuationResumer {
     private final AiChatContinuationService continuations;
     private final AiChatService chatService;
+    private volatile boolean applicationReady;
+    private volatile boolean startupRecovered;
 
     @Autowired
     public ContinuationResumer(AiChatContinuationService continuations, @Lazy AiChatService chatService) {
@@ -28,18 +32,30 @@ public class ContinuationResumer {
     /** Crash recovery first, then retry any answer whose run admission previously failed. */
     @EventListener(ApplicationReadyEvent.class)
     public void onStartup() {
+        applicationReady = true;
+        try {
+            retryReady();
+        } catch (RuntimeException failure) {
+            log.error("Initial continuation retry failed", failure);
+        }
+    }
+
+    private synchronized boolean recoverStartup() {
+        if (startupRecovered) return true;
         try {
             int interrupted = continuations.interruptResuming();
             if (interrupted > 0) log.warn("Marked {} interrupted continuation(s) as INTERRUPTED", interrupted);
-            continuations.expireDue();
-            retryReady();
+            startupRecovered = true;
+            return true;
         } catch (RuntimeException failure) {
             log.error("Continuation startup recovery failed", failure);
+            return false;
         }
     }
 
     @Scheduled(fixedDelayString = "${ai.chat.continuation-retry-ms:5000}")
     public void retryReady() {
+        if (!applicationReady || !startupRecovered && !recoverStartup()) return;
         continuations.expireDue();
         for (String id : continuations.readyIds(50)) {
             try {
@@ -50,24 +66,36 @@ public class ContinuationResumer {
         }
     }
 
-    /** Returns the new run id, or null when another claimant won or the record became STALE. */
+    /** Approval may call this afterCommit while the completed transaction is still bound. */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public String tryResume(String id) {
-        if (id == null) return null;
-        AiChatContinuationService.Row claimed = continuations.claimReady(id);
+        if (id == null || !startupRecovered) return null;
+        AiChatContinuationService.Row claimed;
+        try {
+            claimed = continuations.claimReady(id);
+        } catch (RuntimeException failure) {
+            log.warn("Continuation claim failed id={} exception={}", id, failure.getClass().getSimpleName());
+            return null;
+        }
         if (claimed == null) return null;
         try {
-            String runId = chatService.resumeChatRun(id);
-            if (runId == null) return null; // revalidation already marked the record STALE
-            continuations.markResumed(id);
-            return runId;
-        } catch (BusinessException rejected) {
-            // Admission failure (capacity or a concurrent session mutation) keeps the answer durable.
-            continuations.revertToReady(id);
-            log.info("Continuation admission deferred id={} code={}", id, rejected.getCode());
-            return null;
+            return chatService.resumeChatRun(claimed);
         } catch (RuntimeException failure) {
-            continuations.revertToReady(id);
-            log.warn("Continuation resume deferred id={} exception={}", id, failure.getClass().getSimpleName());
+            // A late exception can only requeue if the same claim still has no successor.
+            try {
+                if (continuations.revertToReady(claimed)) {
+                    if (failure instanceof BusinessException rejected) {
+                        log.info("Continuation admission deferred id={} code={}", id, rejected.getCode());
+                    } else {
+                        log.warn("Continuation admission deferred id={} exception={}", id, failure.getClass().getSimpleName());
+                    }
+                    return null;
+                }
+            } catch (RuntimeException reconciliationFailure) {
+                log.warn("Continuation claim recovery failed id={} exception={}", id,
+                        reconciliationFailure.getClass().getSimpleName());
+            }
+            log.warn("Continuation admission could not be confirmed id={} exception={}", id, failure.getClass().getSimpleName());
             return null;
         }
     }

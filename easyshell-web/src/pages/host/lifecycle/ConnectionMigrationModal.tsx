@@ -5,6 +5,8 @@ import type { HostBootstrapSession } from '../../../types';
 import { getConnectionMigrationStatus, migrateConnection } from '../../../api/agentLifecycle';
 import { getServerInfo, type ServerInfo } from '../../../api/system';
 import type { LifecycleHost } from './actionAvailability';
+import AgentConnectionAddresses from './AgentConnectionAddresses';
+import { agentServiceOrigin } from './agentServiceOrigin';
 import CommandResult from './CommandResult';
 
 interface Props {
@@ -12,20 +14,6 @@ interface Props {
   host: LifecycleHost;
   onClose: () => void;
   onChanged?: () => void;
-}
-
-function validTarget(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return (url.protocol === 'http:' || url.protocol === 'https:')
-      && !url.username
-      && !url.password
-      && (url.pathname === '' || url.pathname === '/')
-      && !url.search
-      && !url.hash;
-  } catch {
-    return false;
-  }
 }
 
 export default function ConnectionMigrationModal({ open, host, onClose, onChanged }: Props) {
@@ -64,14 +52,15 @@ export default function ConnectionMigrationModal({ open, host, onClose, onChange
     getServerInfo().then(response => {
       if (!active || response.code !== 200) return;
       setServerInfo(response.data ?? null);
-      setTargetUrl(current => current || response.data?.effectiveUrl || '');
+      setTargetUrl(current => current || agentServiceOrigin(response.data?.effectiveUrl) || '');
     }).catch(() => {});
     return () => { active = false; };
   }, []);
 
-  const invalid = targetUrl.length > 0 && !validTarget(targetUrl);
-  const insecure = targetUrl.startsWith('http://') || (!targetUrl && serverInfo?.effectiveUrl ? !serverInfo.effectiveUrlSecure : false);
-  const canSubmit = validTarget(targetUrl) && !busy;
+  const targetOrigin = agentServiceOrigin(targetUrl);
+  const invalid = targetUrl.length > 0 && !targetOrigin;
+  const insecure = targetOrigin?.startsWith('http://');
+  const canSubmit = Boolean(targetOrigin) && !busy;
   const registered = session?.status === 'COMPLETED';
   const waiting = session?.status === 'WAITING';
 
@@ -122,12 +111,12 @@ export default function ConnectionMigrationModal({ open, host, onClose, onChange
         session={session}
         commandTitleKey="hostLifecycle.migration.commandTitle"
       /> : <Spin spinning={busy}>
-      <Space direction="vertical" size={14} style={{ width: '100%' }}>
+      <Space vertical size={14} style={{ width: '100%' }}>
         <Typography.Paragraph type="secondary" style={{ margin: 0 }}>{t('hostLifecycle.migration.description')}</Typography.Paragraph>
-        <Descriptions size="small" column={{ xs: 1, sm: 2 }} items={[
+        <Descriptions size="small" column={1} items={[
           { key: 'mode', label: t('hostLifecycle.common.mode'), children: t(`hostLifecycle.modes.${host.mode}`) },
-          { key: 'current', label: t('hostLifecycle.migration.currentUrl'), children: <Typography.Text code>{serverInfo?.effectiveUrl || '-'}</Typography.Text> },
         ]} />
+        <AgentConnectionAddresses host={host} recommendedUrl={serverInfo?.effectiveUrl} />
         <div>
           <label htmlFor={`host-migration-url-${host.agentId}`} style={{ display: 'block', marginBottom: 6 }}>
             {t('hostLifecycle.migration.targetUrl')}

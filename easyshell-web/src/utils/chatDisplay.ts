@@ -1,3 +1,12 @@
+import type { AiChatMessage } from '../types';
+
+export function isOwnChatMessage(
+  message: Pick<AiChatMessage, 'sessionId' | 'sourceSessionId'>,
+  sessionId: string,
+): boolean {
+  return message.sessionId === sessionId && (!message.sourceSessionId || message.sourceSessionId === sessionId);
+}
+
 /** Best-effort display masking only. Never use to sanitize persisted or sent data. */
 export function maskChatSecrets(content: string): string {
   return content

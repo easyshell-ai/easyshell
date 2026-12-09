@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { idParam } from "./params.js";
+import { chatRequestId, idParam } from "./params.js";
 import type { EasyShellClient } from "../client.js";
 import { toMcpError } from "../errors.js";
 
@@ -9,12 +9,13 @@ type AiChatParams = {
   sessionId?: string;
   targetAgentIds?: string[];
   skipPlanning?: boolean;
+  requestId?: string;
 };
 
 export function registerAiChatTools(server: McpServer, client: EasyShellClient) {
   server.tool(
     "ai_chat",
-    "Send a natural language message to EasyShell's AI engine for task orchestration. The AI can analyze your intent, create execution plans, dispatch scripts to hosts, and return structured analysis. This is the most powerful tool — use it for complex multi-host operations described in natural language.",
+    "Send a message to EasyShell chat and return its answer or current run status. If it is waiting for input or approval, open the session in EasyShell.",
     {
       message: z
         .string()
@@ -28,16 +29,16 @@ export function registerAiChatTools(server: McpServer, client: EasyShellClient) 
         .default(false)
         .optional()
         .describe("Skip the planning phase for simple commands"),
+      requestId: chatRequestId,
     },
-    async ({ message, sessionId, targetAgentIds, skipPlanning }: AiChatParams) => {
+    async ({ message, sessionId, targetAgentIds, skipPlanning, requestId }: AiChatParams) => {
       try {
-        const result = await client.post("/api/v1/ai/chat", {
+        const result = await client.chat({
           message,
           sessionId,
           targetAgentIds,
           skipPlanning,
-          enableTools: true,
-        });
+        }, requestId);
 
         return {
           content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],

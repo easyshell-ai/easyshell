@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import MainLayout from './MainLayout';
 import { getMe } from '../api/auth';
+import { getLatestSystemVersion } from '../api/system';
+import { useVersion } from '../hooks/useVersion';
 
 const session = vi.hoisted(() => ({ epoch: 0, token: 'present' as string | null, navigate: vi.fn(), listeners: new Set<() => void>(), unmount: vi.fn() }));
 const appearance = vi.hoisted(() => ({ dark: false, language: 'en-US' }));
@@ -18,7 +20,8 @@ vi.mock('react-router-dom', () => ({ useNavigate: () => session.navigate, useLoc
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: appearance.language, changeLanguage: vi.fn() } }) }));
 vi.mock('../contexts/themeContext', () => ({ useTheme: () => ({ isDark: appearance.dark, toggleTheme: vi.fn(), resetTheme: vi.fn() }) }));
 vi.mock('../hooks/useResponsive', () => ({ useResponsive: () => ({ isMobile: responsive.mobile }) }));
-vi.mock('../hooks/useVersion', () => ({ useVersion: () => undefined }));
+vi.mock('../hooks/useVersion', () => ({ useVersion: vi.fn() }));
+vi.mock('../api/system', () => ({ getLatestSystemVersion: vi.fn() }));
 vi.mock('./SettingsModal', () => ({ default: ({ open }: { open: boolean }) =>
   open ? <div role="dialog" aria-label="settings dialog">settings dialog</div> : null }));
 
@@ -43,6 +46,7 @@ function deferred() {
 Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() }) });
 
 beforeEach(() => {
+  appearance.language = 'en-US';
   session.epoch = 0; session.token = 'present'; responsive.mobile = false; responsive.pathname = '/'; vi.resetAllMocks();
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 });
@@ -84,6 +88,56 @@ describe('MainLayout session epoch', () => {
     expect(settings.closest('.workspace-sidebar-footer')?.textContent).toContain('EasyShell');
     fireEvent.click(settings);
     expect(await screen.findByRole('dialog', { name: 'settings dialog' })).toBeTruthy();
+  });
+  it.each([false, true])('links to the upgrade guide for a newer stable release (mobile: %s)', async mobile => {
+    responsive.mobile = mobile;
+    if (mobile) appearance.language = 'zh-CN';
+    vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
+    vi.mocked(useVersion).mockReturnValue({ version: 'v2.0.9', agentVersion: '3.0.0' });
+    vi.mocked(getLatestSystemVersion).mockResolvedValue({ code: 200, message: 'ok', data: { version: '2.0.10' } });
+    render(<MainLayout />);
+    await screen.findByTestId('main-layout');
+    if (mobile) {
+      const menu = screen.getByRole('button', { name: 'header.open_menu' });
+      await waitFor(() => expect(menu.getAttribute('aria-description')).toBe('header.version_update_link'));
+      expect(menu.classList.contains('workspace-menu-has-update')).toBe(true);
+      fireEvent.click(menu);
+    }
+    expect(await screen.findByText('EasyShell v2.0.9')).toBeTruthy();
+    const link = await screen.findByRole('link', { name: 'header.version_update_link' });
+    expect(link.getAttribute('href')).toBe(mobile
+      ? 'https://docs.easyshell.ai/zh-cn/getting-started/quick-start/#%E6%9B%B4%E6%96%B0'
+      : 'https://docs.easyshell.ai/getting-started/quick-start/#update');
+    if (!mobile) {
+      fireEvent.click(screen.getByRole('button', { name: 'header.collapse_sidebar' }));
+      expect(screen.getByRole('link', { name: 'header.version_update_link' })).toBeTruthy();
+    }
+  });
+  it.each([
+    ['2.0.10+local', '2.0.10'],
+    ['2.1.0-rc.1', '2.0.10'],
+    ['2.0.10', '2.0.9'],
+    ['2.0.9', '2.0.10-rc.1'],
+    ['2.0.9', undefined],
+  ])('keeps the installed version without prompting for %s / %s', async (installed, latest) => {
+    vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
+    vi.mocked(useVersion).mockReturnValue({ version: installed, agentVersion: installed });
+    if (latest) {
+      vi.mocked(getLatestSystemVersion).mockResolvedValue({ code: 200, message: 'ok', data: { version: latest } });
+    } else {
+      vi.mocked(getLatestSystemVersion).mockRejectedValue(new Error('offline'));
+    }
+    await act(async () => { render(<MainLayout />); });
+    expect(screen.getByText(`EasyShell v${installed}`)).toBeTruthy();
+    expect(getLatestSystemVersion).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('link', { name: 'header.version_update_link' })).toBeNull();
+  });
+  it('offers the stable release to an installation on a prerelease of the same version', async () => {
+    vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
+    vi.mocked(useVersion).mockReturnValue({ version: '2.0.6-rc.1', agentVersion: '2.0.6-rc.1' });
+    vi.mocked(getLatestSystemVersion).mockResolvedValue({ code: 200, message: 'ok', data: { version: '2.0.6' } });
+    render(<MainLayout />);
+    expect(await screen.findByRole('link', { name: 'header.version_update_link' })).toBeTruthy();
   });
   it('uses a native collapse button and preserves its expanded state', async () => {
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);

@@ -37,7 +37,7 @@ function UsageContent({ epoch }: { epoch: number }) {
     getActualUsage(query, controller.signal).then(response => {
       if (!current()) return;
       if (response.code === 200 && response.data) setResult({ query, reload, report: response.data });
-      else setResult({ query, reload, error: response.message === 'USAGE_RANGE_TOO_DENSE_NARROW_RANGE' ? 'denseRange' : 'loadError' });
+      else setResult({ query, reload, error: (response.errorCode ?? response.message) === 'USAGE_RANGE_TOO_DENSE_NARROW_RANGE' ? 'denseRange' : 'loadError' });
     }).catch(() => { if (current()) setResult({ query, reload, error: 'loadError' }); });
     return () => controller.abort();
   }, [query, reload, epoch]);

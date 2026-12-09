@@ -8,6 +8,8 @@ import com.easyshell.server.service.TaskService;
 import com.easyshell.server.service.AgentConnectionFence;
 import com.easyshell.server.service.JobSendLedger;
 import com.easyshell.server.service.HostActionService;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -50,7 +52,9 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                 pool -> pool.getQueue().size()).register(registry);
         rejectedDispatches = registry.counter("easyshell.agent.socket.writers.rejected");
     }
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = new ObjectMapper()
+            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     private final Map<String, WebSocketSession> agentSessions = new ConcurrentHashMap<>();
     private final Map<WebSocketSession, Connection> connections = new ConcurrentHashMap<>();
@@ -293,12 +297,12 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                 }
                 case "result" -> {
                     String jobId = node.get("jobId").asText();
-                    int status = node.get("status").asInt();
+                    Integer status = JobResultRequest.readReportedInteger(node.get("status"));
                     log.info("Agent {} result for job {}: status={}", agentId, jobId, status);
                     JobResultRequest result = JobResultRequest.builder()
                             .jobId(jobId)
                             .status(status)
-                            .exitCode(node.has("exitCode") ? node.get("exitCode").asInt() : null)
+                            .exitCode(JobResultRequest.readReportedInteger(node.get("exitCode")))
                             .output(node.has("output") ? node.get("output").asText() : null)
                             .resultPayload(node.has("resultPayload") && node.get("resultPayload").isTextual()
                                     ? node.get("resultPayload").asText() : null)

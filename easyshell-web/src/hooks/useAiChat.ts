@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { Input, message, theme } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { visibleError } from '../i18n/visibleError';
 import { getChatSessions, getChatMessages, deleteChatSession, updateChatSession, sendChatStream, steerChat, approveExecution, rejectExecution, saveProcessData, confirmPlan, rejectPlan, approveCheckpoint, rejectCheckpoint, decidePlatformOperation } from '../api/ai';
 import * as aiApi from '../api/ai';
 import * as agentApi from '../api/agent';
@@ -26,6 +27,7 @@ import { parseWorkflowDraftResult, uniqueWorkflowDraftResults } from '../pages/a
 import { THINKING_MARKERS } from '../pages/ai/chat/thinkingMarkers';
 import { scheduleChatPresentation } from './chatPresentationScheduler';
 import { CHAT_SNAPSHOT_REFRESH_EVENT } from './useChatSnapshot';
+import { isShellTool } from '../pages/ai/chat/shellInvocations';
 
 // Client-written processData is presentation only: explicitly project legacy fields.
 function legacyProcessData(value: ProcessData): ProcessData {
@@ -539,13 +541,19 @@ export function useAiChat(options?: {
   const inputValueRef = useRef(inputValue);
   const inputVersionRef = useRef(0);
   const draftRevisionRef = useRef<string | undefined>(undefined);
+  const transientInput = useRef(false);
   const setInputValue = useCallback((update: React.SetStateAction<string>) => {
     const value = typeof update === 'function' ? update(inputValueRef.current) : update;
+    if (!value) transientInput.current = false;
     inputValueRef.current = value;
     inputVersionRef.current++;
     draftRevisionRef.current = undefined;
     setInputValueState(value);
   }, []);
+  const setTransientInputValue = useCallback((value: string) => {
+    transientInput.current = Boolean(value);
+    setInputValue(value);
+  }, [setInputValue]);
   const [submissionPending, setSubmissionPending] = useState(false);
   const [submissionCanRetire, setSubmissionCanRetire] = useState(false);
   const [submissionChecking, setSubmissionChecking] = useState(false);
@@ -556,6 +564,7 @@ export function useAiChat(options?: {
     inputVersion: number | null;
     attachmentKeys: ReadonlySet<string>;
     hiddenText?: string;
+    transient?: boolean;
   } | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
@@ -595,7 +604,7 @@ export function useAiChat(options?: {
     if (version === 0) return;
     const timer = window.setTimeout(() => {
       const pending = submissionDraft.current;
-      if (version === inputVersionRef.current && !(pending?.hiddenText && pending.inputVersion === version)) {
+      if (!transientInput.current && version === inputVersionRef.current && !(pending?.hiddenText && pending.inputVersion === version)) {
         writeChatDraft(inputValue, draftRevisionRef.current);
       }
     }, 250);
@@ -1805,14 +1814,16 @@ export function useAiChat(options?: {
       // Flush the existing composer draft before a refresh can detach the reader.
       if (fromComposer) {
         const composerText = inputValueRef.current;
-        if (modernTransport && inputValueRef.current) {
+        const transient = transientInput.current;
+        if (!transient && modernTransport && inputValueRef.current) {
           try { draftRevisionRef.current = draftRevision = newIdempotencyKey(); } catch { /* Optional draft correlation. */ }
         }
-        writeChatDraft(composerText, draftRevision);
+        if (!transient) writeChatDraft(composerText, draftRevision);
         if (modernTransport && composerText) {
           setInputValue('');
           submissionDraft.current.inputVersion = inputVersionRef.current;
           submissionDraft.current.hiddenText = composerText;
+          submissionDraft.current.transient = transient;
         }
       }
       if (!modernTransport) consumeSubmissionDraft();
@@ -1958,6 +1969,8 @@ export function useAiChat(options?: {
             break;
           case 'TOOL_CALL': {
             const toolCallId = event.callId ?? event.toolCallId ?? event.metadata?.callId;
+            if (toolCallId && isShellTool(event.toolName)
+                && singletonState.toolCalls.some(call => call.toolCallId === toolCallId)) break;
             const newCall: AiToolCall = { toolCallId, toolName: event.toolName || '', toolArgs: event.toolArgs || '' };
             singletonState.toolCalls = [...singletonState.toolCalls, newCall];
             singletonState.segments = [...singletonState.segments, { kind: 'tool', call: newCall }];
@@ -1965,6 +1978,14 @@ export function useAiChat(options?: {
           }
           case 'TOOL_RESULT': {
             const toolCallId = event.callId ?? event.toolCallId ?? event.metadata?.callId;
+            if (!toolCallId && isShellTool(event.toolName)) break;
+            const matches = (call: AiToolCall) => {
+              if (isShellTool(event.toolName) || isShellTool(call.toolName)) {
+                return !!toolCallId && call.toolCallId === toolCallId && (!event.toolName || call.toolName === event.toolName);
+              }
+              return toolCallId !== undefined ? call.toolCallId === toolCallId
+                : call.toolCallId === undefined && call.toolName === event.toolName;
+            };
             const trusted = parseWorkflowDraftResult(event.workflowDraftResult);
             if (trusted && event.callId === trusted.callId && event.toolName === trusted.toolName) {
               const match = singletonState.toolCalls.findIndex(tc => tc.toolCallId === event.callId && tc.toolName === trusted.toolName);
@@ -1973,9 +1994,7 @@ export function useAiChat(options?: {
               }
             }
             const ridx = [...singletonState.toolCalls].reverse().findIndex(tc =>
-              tc.toolResult === undefined && (toolCallId !== undefined
-                ? tc.toolCallId === toolCallId
-                : tc.toolCallId === undefined && tc.toolName === event.toolName)
+              tc.toolResult === undefined && matches(tc)
             );
             if (ridx >= 0) {
               const realIdx = singletonState.toolCalls.length - 1 - ridx;
@@ -1984,10 +2003,7 @@ export function useAiChat(options?: {
             let segmentChanged = false;
             const segments = singletonState.segments.map(segment => {
               if (segment.kind !== 'tool') return segment;
-              const match = toolCallId !== undefined
-                ? segment.call.toolCallId === toolCallId
-                : segment.call.toolCallId === undefined && segment.call.toolName === event.toolName
-                  && segment.call.toolResult === undefined;
+              const match = matches(segment.call) && (toolCallId !== undefined || segment.call.toolResult === undefined);
               if (!match || segment.call.toolResult === event.toolResult) return segment;
               segmentChanged = true;
               return { ...segment, call: { ...segment.call, toolResult: event.toolResult } };
@@ -2014,8 +2030,8 @@ export function useAiChat(options?: {
 
             break;
           case 'ERROR':
-            streamError = event.content || t('common.error');
-            if (!fromSnapshot && isViewingRun()) message.error(event.content || t('common.error'));
+            streamError = visibleError(t, event.content, t('common.error'));
+            if (!fromSnapshot && isViewingRun()) message.error(streamError);
             break;
           case 'AWAITING_INPUT':
             if (event.waitKind === 'RISK_CONFIRMATION' && typeof event.waitRef === 'string' && event.waitRef) {
@@ -2310,8 +2326,11 @@ export function useAiChat(options?: {
             submissionDraft.current = null;
             pendingTargetSubmission = null;
             if (draft?.hiddenText && draft.inputVersion === inputVersionRef.current) {
-              setInputValue(draft.hiddenText);
-              writeChatDraft(draft.hiddenText);
+              if (draft.transient) setTransientInputValue(draft.hiddenText);
+              else {
+                setInputValue(draft.hiddenText);
+                writeChatDraft(draft.hiddenText);
+              }
             }
           }
           if (isViewingRun()) {
@@ -2325,7 +2344,7 @@ export function useAiChat(options?: {
             setSubmitting(false);
           }
           activeStream = null;
-          if (!unresolved && mountedRef.current) message.error(err.message || t('common.error'));
+          if (!unresolved && mountedRef.current) message.error(visibleError(t, err.message, t('common.error')));
           return;
         }
         const interruptedId = Date.now() + 1;
@@ -2351,7 +2370,7 @@ export function useAiChat(options?: {
         completedStreamOwner = singletonState;
         if (streamSubscribers.get(singletonState)?.size) {
           notifyStreamNow(singletonState);
-          message.error(err.message || t('common.error'));
+          message.error(visibleError(t, err.message, t('common.error')));
         }
         activeStream = null;
       },
@@ -2616,7 +2635,7 @@ export function useAiChat(options?: {
   }, [sessionEpoch, viewVersion, loading, loadingMessages, currentSessionId, activeWorkspaceClusterId, provider, model,
     reasoningEffort, enableTools, executionMode, selectedAgentKey, loadSessions, resetStreamingUI, attachToActiveStream,
     messages, removePendingOutgoing, setMessages, setMessagePagination, setTerminalReply, targetPreferencesLoaded,
-    submissionPending, consumeSubmissionDraft, detachStream, setInputValue, t]);
+    submissionPending, consumeSubmissionDraft, detachStream, setInputValue, setTransientInputValue, t]);
 
   useLayoutEffect(() => {
     recoverRunRef.current = (run, history) => {
@@ -2720,8 +2739,11 @@ export function useAiChat(options?: {
           submissionDraft.current = null;
           pendingTargetSubmission = null;
           if (draft?.hiddenText && draft.inputVersion === inputVersionRef.current) {
-            setInputValue(draft.hiddenText);
-            writeChatDraft(draft.hiddenText);
+            if (draft.transient) setTransientInputValue(draft.hiddenText);
+            else {
+              setInputValue(draft.hiddenText);
+              writeChatDraft(draft.hiddenText);
+            }
           }
           message.info(t(releasedDraft?.retired ? 'workspace.submission.retired' : 'workspace.submission.released'));
         }
@@ -2759,7 +2781,7 @@ export function useAiChat(options?: {
         if (valid()) setSubmissionChecking(false);
       }
     }
-  }, [consumeRestoredSubmissionDraft, consumeSubmissionDraft, handleSelectSession, loadMessages, loadingMessages, setInputValue, t, updateAttachments]);
+    }, [consumeRestoredSubmissionDraft, consumeSubmissionDraft, handleSelectSession, loadMessages, loadingMessages, setInputValue, setTransientInputValue, t, updateAttachments]);
   const loadSubmissionRef = useRef(loadSubmission);
   useLayoutEffect(() => { loadSubmissionRef.current = loadSubmission; }, [loadSubmission]);
 
@@ -3011,11 +3033,13 @@ export function useAiChat(options?: {
     try {
       const result = await decidePlatformOperation(currentSessionId, operationId, decision);
       if (!valid()) return;
-      if (result.code === 200) {
+      const retired = result.errorCode === 'PLATFORM_OPERATION_NOT_PENDING';
+      if (result.code === 200 || retired) {
         decisionAcksFor(stream).platformOperations.add(operationId);
         stream.pendingPlatformOperations = stream.pendingPlatformOperations?.filter(item => item.operationId !== operationId) ?? EMPTY_PLATFORM_OPERATIONS;
         if (visible()) setPendingPlatformOperations(stream.pendingPlatformOperations);
         notifyStream(stream);
+        if (retired && visible()) message.warning(t('workspace.platformOperation.noLongerPending'));
       } else if (visible()) message.error(t('common.error'));
     } catch {
       if (visible()) message.error(t('common.error'));
@@ -3081,7 +3105,7 @@ export function useAiChat(options?: {
     hasOlderMessages, loadingOlderMessages, oldestMessageId, loadOlderMessages,
     compaction,
     addPendingOutgoing, markPendingOutgoing, removePendingOutgoing,
-    inputValue, setInputValue,
+    inputValue, setInputValue, setTransientInputValue,
     submitting, submissionPending, submissionCanRetire, submissionChecking, handleResolveSubmission,
     attachments, attachmentsUploading: attachments.some(item => item.status === 'uploading'),
     handleAddAttachments, handleRemoveAttachment,

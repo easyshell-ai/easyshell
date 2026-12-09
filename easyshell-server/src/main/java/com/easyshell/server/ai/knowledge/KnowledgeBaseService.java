@@ -128,6 +128,12 @@ public class KnowledgeBaseService {
         return listEntriesPage(userId, baseId, 0, 2000).items();
     }
 
+    public EntryView readEntry(Long userId, String baseId, String entryId) {
+        requireUser(userId);
+        requireBase(userId, baseId, false);
+        return entry(baseId, entryId);
+    }
+
     public EntryPage listEntriesPage(Long userId, String baseId, int page, int size) {
         return listEntriesPage(userId, baseId, page, size, null);
     }

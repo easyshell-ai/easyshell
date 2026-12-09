@@ -11,7 +11,9 @@ vi.mock('../../../api/agentLifecycle', async importOriginal => ({
 }));
 vi.mock('react-i18next', async () => {
   const { translateForTest } = await import('../../../i18n/testTranslate');
-  return { useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => translateForTest('en-US', key, options) }) };
+  const { configure } = (await import('../../../i18n/inventoryBatchExperience')).inventoryBatchExperienceFor('en-US');
+  return { useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) =>
+    key === 'inventoryBatchExperience.configure' ? configure : translateForTest('en-US', key, options) }) };
 });
 
 beforeAll(() => {
@@ -51,6 +53,8 @@ describe('host lifecycle menu', () => {
     await openMenu();
     expect(screen.getByRole('menuitem', { name: /Reinstall\/update Agent/ }).getAttribute('aria-disabled')).not.toBe('true');
     expect(screen.getByRole('menuitem', { name: /Delete host/ }).getAttribute('aria-disabled')).not.toBe('true');
+    expect(screen.queryByRole('menuitem', { name: /Update server address/ })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'Send Agent configuration' }).getAttribute('aria-disabled')).not.toBe('true');
     const reboot = screen.getByRole('menuitem', { name: /Reboot host/ });
     expect(reboot.getAttribute('aria-disabled')).toBe('true');
     expect(screen.getByText('Reboot host').getAttribute('title')).toContain('Upgrade the Agent to use this action');

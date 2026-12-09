@@ -6,6 +6,7 @@ import com.easyshell.server.model.vo.ClusterDetailVO;
 import com.easyshell.server.model.vo.ClusterVO;
 import com.easyshell.server.service.ClusterService;
 import com.easyshell.server.service.HostAclService;
+import com.easyshell.server.service.classification.RuleRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 
@@ -30,6 +31,7 @@ class ClusterManageToolTest {
         try (var context = new AnnotationConfigApplicationContext()) {
             context.registerBean(ClusterService.class, () -> service);
             context.registerBean(HostAclService.class, () -> acl);
+            context.registerBean(RuleRepository.class, () -> mock(RuleRepository.class));
             context.registerBean(com.easyshell.server.security.LiteUserAccess.class,()->mock(com.easyshell.server.security.LiteUserAccess.class));
             context.register(ClusterManageTool.class);
             context.refresh();

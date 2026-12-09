@@ -1,7 +1,9 @@
 package com.easyshell.server.controller;
 
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.exception.GlobalExceptionHandler;
 import com.easyshell.server.common.result.R;
+import com.easyshell.server.config.WebMvcConfig;
 import com.easyshell.server.model.dto.AgentRegisterRequest;
 import com.easyshell.server.model.dto.JobResultRequest;
 import com.easyshell.server.model.vo.AgentRegisterVO;
@@ -9,13 +11,26 @@ import com.easyshell.server.repository.*;
 import com.easyshell.server.security.*;
 import com.easyshell.server.service.*;
 import com.easyshell.server.service.provision.RegistrationDetectionService;
+import jakarta.servlet.Filter;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequestWrapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.http.MediaType;
+import org.springframework.http.converter.HttpMessageConverter;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -23,8 +38,13 @@ import java.util.function.Consumer;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class AgentControllerTest {
+    private static final String RESULT_PATH = "/api/v1/agent/jobs/result";
+
     private final JobRepository jobs = mock(JobRepository.class);
     private final TaskService taskService = mock(TaskService.class);
     private final JobSendLedger ledger = mock(JobSendLedger.class);
@@ -149,16 +169,108 @@ class AgentControllerTest {
         verifyNoInteractions(jobs, ledger, taskService);
     }
 
-    @Test void httpResultCarriesPayloadToService() {
-        var result = JobResultRequest.builder().jobId("j").agentId("host").status(2).exitCode(0)
-                .output("output")
-                .resultPayload("{\"schemaVersion\":1,\"resultCode\":1,\"result\":\"ISSUE_NOT_FOUND\",\"summary\":\"ok\",\"evidence\":{}}")
-                .build();
-        controller.reportJobResult(result, auth);
+    @Test void httpResultCarriesIntegersAndPayloadToServiceAndIgnoresAdditionalFields() throws Exception {
+        resultMvc().perform(post(RESULT_PATH).principal(auth).contentType(MediaType.APPLICATION_JSON).content("""
+                {
+                  "jobId":"j","agentId":"host","status":2,"exitCode":0,"output":"output",
+                  "resultPayload":"{\\"schemaVersion\\":1,\\"resultCode\\":1,\\"result\\":\\"ISSUE_NOT_FOUND\\"}",
+                  "futureField":{"a":[1,null]}
+                }
+                """)).andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200));
+
         ArgumentCaptor<JobResultRequest> captor = ArgumentCaptor.forClass(JobResultRequest.class);
         verify(taskService).reportJobResult(captor.capture(), eq("host"));
-        assertNotNull(captor.getValue().getResultPayload());
-        assertTrue(captor.getValue().getResultPayload().contains("\"resultCode\":1"));
+        assertEquals(new JobResultRequest("j", "host", 2, 0, "output",
+                "{\"schemaVersion\":1,\"resultCode\":1,\"result\":\"ISSUE_NOT_FOUND\"}"), captor.getValue());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "",
+            "   ",
+            "null",
+            "[]",
+            "{\"jobId\":\"j\",\"agentId\":\"host\",\"status\":3,\"status\":2,\"exitCode\":0}",
+            "{\"jobId\":\"j\",\"agentId\":\"host\",\"status\":2,\"exitCode\":1,\"exitCode\":0}",
+            "{\"jobId\":\"j\",\"agentId\":\"host\",\"status\":2,\"exitCode\":null,\"exitCode\":0}",
+            "{\"jobId\":\"j\",\"agentId\":\"host\",\"status\":2,\"exitCode\":0} {}",
+            "{\"jobId\":\"j\",\"agentId\":\"host\",\"status\":2,\"exitCode\":0,\"fixture-raw-value\":0,\"fixture-raw-value\":1}"
+    })
+    @ExtendWith(OutputCaptureExtension.class)
+    void invalidResultFramesNeverReachTaskServiceOrLedger(String body, CapturedOutput captured) throws Exception {
+        var response = resultMvc().perform(post(RESULT_PATH).principal(auth).contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Invalid job result JSON"))
+                .andReturn().getResponse();
+
+        assertFalse(response.getContentAsString().contains("fixture-raw-value"));
+        assertFalse(captured.getAll().contains("fixture-raw-value"));
+        verifyNoInteractions(taskService, ledger);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"status\":2", "\"status\":2,\"exitCode\":null", "\"status\":2,\"exitCode\":\"0\""})
+    void absentOrNonIntegerExitCodesStayNull(String fields) throws Exception {
+        resultMvc().perform(post(RESULT_PATH).principal(auth).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"jobId\":\"j\",\"agentId\":\"host\"," + fields + "}"))
+                .andExpect(status().isOk());
+
+        verify(taskService).reportJobResult(new JobResultRequest("j", "host", 2, null, null), "host");
+    }
+
+    @Test void deeplyNestedResultIsRejectedEvenInsideAnIgnoredField() throws Exception {
+        String body = """
+                {"jobId":"j","agentId":"host","status":2,"exitCode":0,"extra":
+                """ + "[".repeat(65) + "0" + "]".repeat(65) + "}";
+        resultMvc().perform(post(RESULT_PATH).principal(auth).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(taskService, ledger);
+    }
+
+    @Test void resultWithTooManyJsonTokensIsRejectedBeforeDispatch() throws Exception {
+        String body = "{\"jobId\":\"j\",\"agentId\":\"host\",\"exitCode\":0,\"status\":["
+                + "{}, ".repeat(4_096) + "null]}";
+        resultMvc().perform(post(RESULT_PATH).principal(auth).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(taskService, ledger);
+    }
+
+    @Test void resultBodyIsBoundedEvenWithoutContentLength() throws Exception {
+        Filter unknownLength = (request, response, chain) -> chain.doFilter(
+                new HttpServletRequestWrapper((HttpServletRequest) request) {
+                    @Override public long getContentLengthLong() { return -1; }
+                    @Override public int getContentLength() { return -1; }
+                }, response);
+        String body = "{\"jobId\":\"j\",\"agentId\":\"host\",\"status\":2,\"exitCode\":0,\"output\":\""
+                + "x".repeat(6 * 1024 * 1024) + "\"}";
+
+        resultMvc(unknownLength).perform(post(RESULT_PATH).principal(auth).contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isContentTooLarge());
+        verifyNoInteractions(taskService, ledger);
+    }
+
+    @Test void agentOutputFitsEvenWhenEveryByteNeedsSixJsonBytes() throws Exception {
+        String body = "{\"jobId\":\"j\",\"agentId\":\"host\",\"status\":2,\"exitCode\":0,\"output\":\""
+                + "\\u0000".repeat(900 * 1024) + "\"}";
+        resultMvc().perform(post(RESULT_PATH).principal(auth).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk());
+
+        var captor = ArgumentCaptor.forClass(JobResultRequest.class);
+        verify(taskService).reportJobResult(captor.capture(), eq("host"));
+        assertEquals(900 * 1024, captor.getValue().getOutput().length());
+    }
+
+    private MockMvc resultMvc(Filter... filters) {
+        ReflectionTestUtils.setField(controller, "jobSendLedger", ledger);
+        var converters = new ArrayList<HttpMessageConverter<?>>();
+        new WebMvcConfig(mock(CurrentUserArgumentResolver.class)).extendMessageConverters(converters);
+        return MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .setMessageConverters(converters.toArray(HttpMessageConverter<?>[]::new))
+                .addFilters(filters)
+                .build();
     }
 
     @Test void rejectedLogEvidenceCannotReachLegacyWriter() {        ReflectionTestUtils.setField(controller, "jobSendLedger", ledger);

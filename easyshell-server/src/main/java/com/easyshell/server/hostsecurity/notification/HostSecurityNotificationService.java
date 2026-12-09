@@ -94,7 +94,7 @@ public class HostSecurityNotificationService {
 
         Long actorId = scan != null && scan.getActorUserId() != null
                 ? scan.getActorUserId() : event.actorUserId();
-        for (String channel : targetChannels) {
+        for (String channel : targetChannels.stream().map(ChannelMessageRouter::normalizeChannelKey).distinct().toList()) {
             try {
                 deliverChannel(event, eventType, scan, actorId, channel);
             } catch (RuntimeException failure) {
@@ -191,16 +191,19 @@ public class HostSecurityNotificationService {
         HostSecurityNotificationStatus status = switch (outcome) {
             case DELIVERED -> HostSecurityNotificationStatus.DELIVERED;
             case PUSH_FAILED -> HostSecurityNotificationStatus.FAILED;
-            case CHANNEL_UNKNOWN, CHANNEL_NOT_RUNNING, NO_TARGETS ->
+            case CHANNEL_UNKNOWN, CHANNEL_NOT_RUNNING, NO_TARGETS, INVALID_TARGET, NOT_CONFIGURED,
+                    INVALID_MESSAGE, AUTH_UNAVAILABLE ->
                     HostSecurityNotificationStatus.SKIPPED;
             case UNKNOWN -> HostSecurityNotificationStatus.UNKNOWN;
         };
-        boolean attempted = outcome != PushOutcome.CHANNEL_UNKNOWN
-                && outcome != PushOutcome.CHANNEL_NOT_RUNNING
-                && outcome != PushOutcome.NO_TARGETS;
+        boolean attempted = outcome.attempted();
         String targets = targetSummary(receipt);
-        String error = status == HostSecurityNotificationStatus.DELIVERED ? null
-                : attempted ? "outcome=" + outcome.code() + ";" + targets : "outcome=" + outcome.code();
+        boolean partial = receipt != null && receipt.partial();
+        String error = switch (status) {
+            case DELIVERED -> partial ? "partial;" + targets : null;
+            case FAILED, UNKNOWN -> "outcome=" + outcome.code() + ";" + targets;
+            default -> "outcome=" + outcome.code();
+        };
         finish(row, status, attempted ? LocalDateTime.now() : null, error, attempted);
         String result = switch (status) {
             case DELIVERED -> "delivered";
@@ -210,7 +213,7 @@ public class HostSecurityNotificationService {
             case PENDING -> "pending";
         };
         audit(actorId, "SECURITY_NOTIFICATION_RESULT", row,
-                "channel=" + channel + ";status=" + status + ";outcome=" + outcome, result);
+                "channel=" + channel + ";status=" + status + ";outcome=" + outcome + ";" + targets, result);
     }
 
     private void finish(HostSecurityNotification row, HostSecurityNotificationStatus status,
@@ -274,12 +277,15 @@ public class HostSecurityNotificationService {
         }
         int delivered = 0;
         int unknown = 0;
+        int rejected = 0;
         for (PushOutcome outcome : receipt.targets().values()) {
             if (outcome == PushOutcome.DELIVERED) delivered++;
             else if (outcome == PushOutcome.UNKNOWN) unknown++;
+            else if (outcome == PushOutcome.PUSH_FAILED) rejected++;
         }
         // Only counts and stable outcome names, never webhook URLs or destination credentials.
-        return "targets=" + receipt.targets().size() + ";delivered=" + delivered + ";unknown=" + unknown;
+        return "targets=" + receipt.targets().size() + ";delivered=" + delivered
+                + ";failed=" + rejected + ";unknown=" + unknown;
     }
 
     /**
@@ -289,12 +295,19 @@ public class HostSecurityNotificationService {
     private void refreshScanState(Long scanId) {
         if (scanId == null) return;
         try {
+            // The JDBC read needs the per-channel outcomes just written through JPA.
+            notifications.flush();
             List<String> statuses = jdbc.queryForList(
-                    "SELECT status FROM host_security_notification WHERE scan_id=?", String.class, scanId);
+                    """
+                    SELECT CASE WHEN status='DELIVERED' AND last_error LIKE 'partial;%'
+                           THEN 'PARTIAL' ELSE status END
+                    FROM host_security_notification WHERE scan_id=?
+                    """, String.class, scanId);
             if (statuses.isEmpty()) return;
             String state;
             if (statuses.contains("PENDING")) state = "PENDING";
-            else if (statuses.contains("DELIVERED") && (statuses.contains("FAILED") || statuses.contains("UNKNOWN")))
+            else if (statuses.contains("PARTIAL")
+                    || statuses.contains("DELIVERED") && (statuses.contains("FAILED") || statuses.contains("UNKNOWN")))
                 state = "PARTIAL";
             else if (statuses.contains("DELIVERED")) state = "DELIVERED";
             else if (statuses.contains("UNKNOWN")) state = "UNKNOWN";

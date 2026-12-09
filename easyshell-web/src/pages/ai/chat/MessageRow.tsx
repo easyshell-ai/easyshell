@@ -11,6 +11,7 @@ import { splitDraftResources } from '../../../utils/chatResources';
 import { ToolCallView } from './components';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import type { AiToolCall } from '../../../types';
+import type { ShellInvocation } from '../../../api/shellInvocations';
 import type { ChatContextMessage } from '../../../api/chatContext';
 import type { ApprovalRequest, StreamSegment } from './types';
 import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
@@ -33,13 +34,16 @@ export const StreamingToolGroup: React.FC<{
   calls: AiToolCall[];
   results: Map<string, unknown>;
   approvalsByCallId?: ReadonlyMap<string, ApprovalRequest>;
-}> = ({ calls, results, approvalsByCallId }) => {
+  shellInvocationsById?: ReadonlyMap<string, ShellInvocation>;
+  live?: boolean;
+}> = ({ calls, results, approvalsByCallId, shellInvocationsById, live }) => {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   if (calls.length === 0) return null;
   const seen = new Set<string>();
   const pending = calls.some(call => toolCallActive(call)
-    && (!call.toolCallId || approvalsByCallId?.get(call.toolCallId)?.status !== 'pending'));
+    && (!call.toolCallId || approvalsByCallId?.get(call.toolCallId)?.status !== 'pending')
+    && !shellCallFact(call, shellInvocationsById));
   return <div className="workspace-tool-group">
     <button type="button" className="workspace-disclosure" aria-expanded={open} onClick={() => setOpen(value => !value)}>
       <CaretRightOutlined className="workspace-disclosure-caret" rotate={open ? 90 : 0} />
@@ -58,6 +62,7 @@ export const StreamingToolGroup: React.FC<{
           toolName={call.toolName} toolArgs={maskChatSecrets(call.toolArgs)}
           toolResult={call.toolResult === undefined ? undefined : maskChatSecrets(call.toolResult)}
           trustedWorkflowDraftResult={result}
+          shellInvocation={shellCallFact(call, shellInvocationsById)} shellHistory={!live}
           approval={call.toolCallId ? approvalsByCallId?.get(call.toolCallId) : undefined} />;
       })}
     </div>}
@@ -74,6 +79,11 @@ type SegmentGroup =
 
 function toolCallActive(call: AiToolCall): boolean {
   return call.partStatus ? call.partStatus === 'RUNNING' : call.toolResult === undefined;
+}
+
+function shellCallFact(call: AiToolCall, byId?: ReadonlyMap<string, ShellInvocation>): ShellInvocation | undefined {
+  const fact = call.toolCallId ? byId?.get(call.toolCallId) : undefined;
+  return fact?.toolName === call.toolName ? fact : undefined;
 }
 
 function groupStreamSegments(segments: readonly StreamSegment[]): SegmentGroup[] {
@@ -105,8 +115,9 @@ export const StreamingSegments: React.FC<{
   childSessions?: React.ReactNode;
   live?: boolean;
   approvalsByCallId?: ReadonlyMap<string, ApprovalRequest>;
+  shellInvocationsById?: ReadonlyMap<string, ShellInvocation>;
   renderPlatformOperation?: (id: string) => React.ReactNode;
-}> = ({ segments, results, childSessions, live, approvalsByCallId, renderPlatformOperation }) => {
+}> = ({ segments, results, childSessions, live, approvalsByCallId, shellInvocationsById, renderPlatformOperation }) => {
   const groups = groupStreamSegments(segments);
   const lastDelegate = groups.reduce((last, group, index) => group.kind === 'delegate' ? index : last, -1);
   return <>
@@ -117,8 +128,10 @@ export const StreamingSegments: React.FC<{
               toolName={group.calls[0].toolName} toolArgs={maskChatSecrets(group.calls[0].toolArgs)}
               toolResult={group.calls[0].toolResult === undefined ? undefined : maskChatSecrets(group.calls[0].toolResult)}
               trustedWorkflowDraftResult={group.calls[0].toolCallId ? results.get(group.calls[0].toolCallId) : undefined}
+              shellInvocation={shellCallFact(group.calls[0], shellInvocationsById)} shellHistory={!live}
               approval={group.calls[0].toolCallId ? approvalsByCallId?.get(group.calls[0].toolCallId) : undefined} />
-          : <StreamingToolGroup calls={group.calls} results={results} approvalsByCallId={approvalsByCallId} />)
+          : <StreamingToolGroup calls={group.calls} results={results} approvalsByCallId={approvalsByCallId}
+              shellInvocationsById={shellInvocationsById} live={live} />)
         : group.kind === 'platformOperation' ? renderPlatformOperation?.(group.operationId) : null}
       {index === lastDelegate && childSessions}
     </React.Fragment>)}
@@ -133,6 +146,7 @@ export interface MessageRowProps {
   copied: boolean;
   storedSegments?: StreamSegment[];
   approvalsByCallId?: ReadonlyMap<string, ApprovalRequest>;
+  shellInvocationsById?: ReadonlyMap<string, ShellInvocation>;
   draftResults: WorkflowDraftResultEnvelope[];
   userBubbleBackground: string;
   labelColor: string;
@@ -146,7 +160,7 @@ export interface MessageRowProps {
 }
 
 const MessageRow: React.FC<MessageRowProps> = ({
-  message, currentSessionId, canBranch, actionsDisabled, copied, storedSegments, approvalsByCallId, draftResults,
+  message, currentSessionId, canBranch, actionsDisabled, copied, storedSegments, approvalsByCallId, shellInvocationsById, draftResults,
   userBubbleBackground, labelColor, childSessions, onViewProcess, onCopy, onBranch, onRevert,
   pendingLabel,
 }) => {
@@ -208,7 +222,8 @@ const MessageRow: React.FC<MessageRowProps> = ({
         <div className="workspace-message-label" style={{ color: labelColor }}>EasyShell</div>
         <div className="workspace-message-body">
           {storedSegments
-            ? <StreamingSegments segments={storedSegments} results={storedResults} childSessions={childSessions} approvalsByCallId={approvalsByCallId} />
+            ? <StreamingSegments segments={storedSegments} results={storedResults} childSessions={childSessions}
+                approvalsByCallId={approvalsByCallId} shellInvocationsById={shellInvocationsById} />
             : <MarkdownContent content={maskChatSecrets(message.content)} />}
         </div>
         {!storedSegments && draftResults.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}

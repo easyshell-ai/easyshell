@@ -1,91 +1,70 @@
-import { Button, Card, Dropdown, Modal, Typography } from 'antd';
+import { Button, Card, Dropdown, Typography } from 'antd';
 import {
-  ClusterOutlined,
+  ClockCircleOutlined,
   MoreOutlined,
   TeamOutlined,
   EditOutlined,
   DeleteOutlined,
-  EyeOutlined,
   PlusOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { MiniBars, MiniDonut } from '../../components/common/MiniCharts';
+import { Link } from 'react-router-dom';
+import type { ReactNode } from 'react';
 import type { ClusterVO } from '../../types';
+import { RuleStatusBadge, RuleTypeBadge } from './RuleIndicators';
+import { formatRuleTime } from './rulePresentation';
+import { ClusterConnections } from './ClusterConnection';
+import { MiniBars } from '../../components/common/MiniCharts';
+import { AssetAppearanceGlyph } from '../../components/common/AssetAppearance';
 
 export default function ClusterCard({
   cluster,
-  onOpen,
+  selection,
+  deleteDisabled,
   onAddHosts,
   onEdit,
   onDelete,
 }: {
   cluster: ClusterVO;
-  onOpen: () => void;
+  selection?: ReactNode;
+  deleteDisabled?: boolean;
   onAddHosts: () => void;
   onEdit: () => void;
   onDelete: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const rule = cluster.ruleSummary?.type === 'RULE' ? cluster.ruleSummary : null;
+  const addLabel = t(rule ? 'ruleCluster.pin' : 'cluster.detail.addHosts');
+  const hasResources = [cluster.avgCpuUsage, cluster.avgMemUsage, cluster.avgDiskUsage].some(value => value != null);
+
   return (
     <Card
       className="cluster-card"
-      hoverable
-      style={{ height: '100%', borderRadius: 12 }}
-      styles={{ body: { padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 14, height: '100%' } }}
-      onClick={onOpen}
-      role="button"
-      tabIndex={0}
-      onKeyDown={event => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          onOpen();
-        }
-      }}
+      styles={{ body: { padding: 20, display: 'flex', flexDirection: 'column', gap: 16, height: '100%' } }}
     >
       <div className="cluster-card-top">
         <div className="cluster-card-identity">
-          <span className="cluster-card-icon"><ClusterOutlined /></span>
+          {selection}
+          <AssetAppearanceGlyph kind={rule ? 'ruleCluster' : 'cluster'} appearance={cluster.appearance} size={38} />
           <div className="cluster-card-text">
-            <Button
-              type="text"
-              className="cluster-card-name"
-              title={cluster.name}
-              onClick={event => {
-                event.stopPropagation();
-                onOpen();
-              }}
-            >
-              {cluster.name}
-            </Button>
-            <Typography.Paragraph type="secondary" ellipsis={{ rows: 2 }} className="cluster-card-desc">
-              {cluster.description || t('cluster.noDescription')}
-            </Typography.Paragraph>
+            <Link className="cluster-card-name" title={cluster.name} to={`/cluster/${cluster.id}`}>{cluster.name}</Link>
+            <div className="cluster-card-badges">
+              <RuleTypeBadge rule={!!rule} />
+              {rule && <RuleStatusBadge status={rule.status} />}
+            </div>
           </div>
         </div>
         <Dropdown
           trigger={['click']}
           menu={{
             items: [
-              { key: 'detail', icon: <EyeOutlined />, label: t('cluster.viewDetail') },
-              { key: 'addHosts', icon: <PlusOutlined />, label: t('cluster.detail.addHosts') },
-              { key: 'edit', icon: <EditOutlined />, label: t('cluster.edit') },
+              { key: 'edit', icon: <EditOutlined aria-hidden />, label: t('cluster.edit') },
               { type: 'divider' as const },
-              { key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('common.delete') },
+              { key: 'delete', danger: true, disabled: deleteDisabled, icon: <DeleteOutlined aria-hidden />, label: t('inventoryAudit.clusterDelete') },
             ],
-            onClick: ({ key, domEvent }) => {
-              domEvent.stopPropagation();
-              if (key === 'detail') onOpen();
-              if (key === 'addHosts') onAddHosts();
+            onClick: ({ key }) => {
               if (key === 'edit') onEdit();
-              if (key === 'delete') {
-                Modal.confirm({
-                  title: t('cluster.confirmDelete'),
-                  okText: t('common.confirm'),
-                  cancelText: t('common.cancel'),
-                  okButtonProps: { danger: true },
-                  onOk: onDelete,
-                });
-              }
+              if (key === 'delete') onDelete();
             },
           }}
         >
@@ -93,35 +72,39 @@ export default function ClusterCard({
             type="text"
             size="small"
             icon={<MoreOutlined />}
-            aria-label={t('common.actions')}
-            onClick={event => event.stopPropagation()}
+            aria-label={`${t('common.actions')} · ${cluster.name}`}
           />
         </Dropdown>
       </div>
 
-      {cluster.agentCount > 0 && cluster.onlineAgentCount != null ? (
-        <div className="cluster-card-chart">
-          <div className="cluster-card-ring">
-            <MiniDonut
-              percent={cluster.agentCount ? (cluster.onlineAgentCount / cluster.agentCount) * 100 : 0}
-              label={`${cluster.onlineAgentCount}/${cluster.agentCount}`}
-              size={54}
+      {cluster.description && (
+        <Typography.Paragraph type="secondary" ellipsis={{ rows: 2 }} className="cluster-card-desc">
+          {cluster.description}
+        </Typography.Paragraph>
+      )}
+
+      {(cluster.agentCount > 0 || !!rule?.nextRefreshAt) && (
+        <div className="cluster-card-body-metrics">
+          <ClusterConnections total={cluster.agentCount} online={cluster.onlineAgentCount} />
+          {hasResources && <div>
+            <span className="inventory-context">{t('inventoryAudit.onlineAverage')}</span>
+            <MiniBars
+              compact
+              items={[
+                { key: 'cpu', label: 'CPU', value: cluster.avgCpuUsage, color: 'var(--es-color-primary)' },
+                { key: 'mem', label: t('host.memory'), value: cluster.avgMemUsage, color: 'var(--es-color-primary)' },
+                { key: 'disk', label: t('host.disk'), value: cluster.avgDiskUsage, color: 'var(--es-color-primary)' },
+              ]}
             />
-            <span>{t('cluster.agent.online')}</span>
-          </div>
-          <MiniBars
-            compact
-            items={[
-              { key: 'cpu', label: 'CPU', value: cluster.avgCpuUsage, color: 'var(--es-color-primary)' },
-              { key: 'mem', label: t('host.memory'), value: cluster.avgMemUsage, color: 'var(--es-color-success)' },
-              { key: 'disk', label: t('host.disk'), value: cluster.avgDiskUsage, color: 'var(--es-color-warning)' },
-            ]}
-          />
-        </div>
-      ) : (
-        <div className="cluster-card-empty-metrics">
-          <TeamOutlined />
-          <span>{t('cluster.emptyHint')}</span>
+          </div>}
+          {rule?.nextRefreshAt && (
+            <div className="cluster-card-schedule-line">
+              <ClockCircleOutlined aria-hidden />
+              <span>
+                {t('ruleCluster.nextRefresh')} · {formatRuleTime(rule.nextRefreshAt, i18n.language, rule.schedule?.zone)}
+              </span>
+            </div>
+          )}
         </div>
       )}
 
@@ -134,23 +117,9 @@ export default function ClusterCard({
           <Button
             size="small"
             icon={<PlusOutlined />}
-            onClick={event => {
-              event.stopPropagation();
-              onAddHosts();
-            }}
+            onClick={onAddHosts}
           >
-            {t('cluster.detail.addHosts')}
-          </Button>
-          <Button
-            size="small"
-            type="primary"
-            icon={<EyeOutlined />}
-            onClick={event => {
-              event.stopPropagation();
-              onOpen();
-            }}
-          >
-            {t('cluster.viewDetail')}
+            {addLabel}
           </Button>
         </div>
       </div>

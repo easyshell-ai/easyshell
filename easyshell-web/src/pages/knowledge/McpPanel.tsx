@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Alert, Button, Empty, Form, Input, Modal, Segmented, Select, Space, Switch, Tag, Typography, message } from 'antd';
 import { ApiOutlined, EyeOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -7,7 +8,9 @@ import {
   type Extension, type McpActivity, type McpInput, type McpTool,
 } from '../../api/extensions';
 import { newIdempotencyKey } from '../../utils/idempotencyKey';
+import { getSessionEpoch } from '../../api/request';
 import { parseMcpConfig } from './mcpConfig';
+import { forgetLookup, pendingLookup, rememberLookup } from './mcpLookupRecovery';
 import { checked, failureMessage, useRemote, type Remote } from './remote';
 
 function McpConnection({ onClose, onSaved }: { onClose: () => void; onSaved: (id: string) => void }) {
@@ -81,12 +84,8 @@ function McpConnection({ onClose, onSaved }: { onClose: () => void; onSaved: (id
   </Modal>;
 }
 
-function lookupKey(extensionId: string, toolName: string) {
-  return JSON.stringify([extensionId, toolName]);
-}
-
-function McpDetails({ extension, healthy, onClose, pendingLookups, onToggle, toggling }: {
-  extension: Extension; healthy: boolean; onClose: () => void; pendingLookups: Map<string, string>;
+function McpDetails({ extension, healthy, onClose, onToggle, toggling }: {
+  extension: Extension; healthy: boolean; onClose: () => void;
   onToggle: () => void; toggling: boolean;
 }) {
   const { t } = useTranslation();
@@ -100,15 +99,21 @@ function McpDetails({ extension, healthy, onClose, pendingLookups, onToggle, tog
   const [lookupBusy, setLookupBusy] = useState(false);
   const [lookupError, setLookupError] = useState('');
   const [latestActivity, setLatestActivity] = useState<McpActivity>();
+  const [unrecordedId, setUnrecordedId] = useState<string>();
   const inFlight = useRef(false);
-  const selectedKey = selectedLookup && lookupKey(extension.id, selectedLookup.name);
-  const recovering = !!selectedKey && pendingLookups.has(selectedKey);
+  const pendingId = selectedLookup && pendingLookup(extension.id, selectedLookup.name);
+  const retrying = !!pendingId && pendingId === unrecordedId;
+  const recovering = !!pendingId && !retrying;
   const canLookup = healthy && extension.enabled && !tools.loading && !tools.error && !toolBusy;
   const selectedIsCurrent = tools.data?.some(tool => tool.name === selectedLookup?.name && tool.digest === selectedLookup.digest
     && tool.enabled && tool.eligible);
+  const canConfirm = recovering || (canLookup && selectedIsCurrent);
+  const actionText = t(recovering ? 'knowledge.checkLookup' : retrying ? 'knowledge.retrySameLookup' : 'knowledge.runLookup');
   const recentActivity = activity.data ?? [];
-  const activityRows = latestActivity && !recentActivity.some(event => event.id === latestActivity.id)
-    ? [latestActivity, ...recentActivity] : recentActivity;
+  const cachedReceipt = latestActivity && recentActivity.find(event => event.id === latestActivity.id);
+  const activityRows = latestActivity && (!cachedReceipt
+    || (cachedReceipt.state !== 'SUCCEEDED' && latestActivity.state !== 'DISPATCHING'))
+    ? [latestActivity, ...recentActivity.filter(event => event.id !== latestActivity.id)] : recentActivity;
   const [tested, setTested] = useState(false);
 
   async function updateTools(tool?: McpTool) {
@@ -132,20 +137,34 @@ function McpDetails({ extension, healthy, onClose, pendingLookups, onToggle, tog
   }
 
   async function confirmLookup() {
-    if (!selectedLookup || !selectedKey || !canLookup || !selectedIsCurrent || inFlight.current) return;
-    const requestId = pendingLookups.get(selectedKey) ?? newIdempotencyKey();
-    pendingLookups.set(selectedKey, requestId);
+    if (!selectedLookup || !canConfirm || inFlight.current) return;
+    const toolName = selectedLookup.name;
+    const previousId = pendingLookup(extension.id, toolName);
+    const requestId = previousId ?? newIdempotencyKey();
+    const shouldRecover = previousId !== null && previousId !== unrecordedId;
+    const epoch = getSessionEpoch();
     inFlight.current = true;
     setLookupBusy(true);
     setLookupError('');
+    setUnrecordedId(undefined);
     try {
-      const response = recovering
-        ? await recoverMcpLookup(extension.id, selectedLookup.name, requestId)
-        : await runMcpLookup(extension.id, selectedLookup.name, requestId);
-      if (response.code >= 400 && response.code < 500 && response.code !== 408 && !recovering) pendingLookups.delete(selectedKey);
+      // The receipt key must survive a lost response or page reload before a POST can be sent.
+      rememberLookup(extension.id, toolName, requestId);
+      const response = shouldRecover
+        ? await recoverMcpLookup(extension.id, toolName, requestId)
+        : await runMcpLookup(extension.id, toolName, requestId);
+      if (epoch !== getSessionEpoch()) return;
+      if (response.code >= 400 && response.code < 500 && response.code !== 408 && !previousId) {
+        forgetLookup(extension.id, toolName, requestId);
+      }
       const result = checked(response, t('knowledge.mcpLookupFailed'));
+      if (!result && shouldRecover) {
+        // A missing receipt can race the original POST. An explicit retry must reuse its ID.
+        setUnrecordedId(requestId);
+        return;
+      }
       if (!result) throw new Error(t('knowledge.mcpLookupFailed'));
-      if (result.state !== 'DISPATCHING') pendingLookups.delete(selectedKey);
+      if (result.state !== 'DISPATCHING') forgetLookup(extension.id, toolName, requestId);
       setLatestActivity(result);
       setSelectedLookup(undefined);
     } catch (failure) {
@@ -188,19 +207,21 @@ function McpDetails({ extension, healthy, onClose, pendingLookups, onToggle, tog
           {(tool.eligible || tool.enabled) && <Switch size="small" checked={tool.enabled}
             aria-label={`${tool.name} · ${t('common.enabled')}`} loading={toolBusy === tool.name}
             disabled={!!toolBusy || tools.loading || !!tools.error || !healthy} onChange={() => void updateTools(tool)} />}
-          {canLookup && tool.eligible && tool.enabled && <Button size="small" type="primary" disabled={lookupBusy} onClick={() => {
+          {(pendingLookup(extension.id, tool.name) || (canLookup && tool.eligible && tool.enabled)) &&
+          <Button size="small" type="primary" disabled={lookupBusy} onClick={() => {
             setLookupError('');
+            setUnrecordedId(undefined);
             setSelectedLookup(tool);
-          }}>{t(pendingLookups.has(lookupKey(extension.id, tool.name)) ? 'knowledge.checkLookup' : 'knowledge.runLookup')}</Button>}
+          }}>{t(pendingLookup(extension.id, tool.name) ? 'knowledge.checkLookup' : 'knowledge.runLookup')}</Button>}
         </Space>
         {selectedLookup?.name === tool.name && <div role="group" aria-label={tool.name} className="knowledge-lookup-confirm">
-          <Typography.Paragraph>{t(recovering ? 'knowledge.recoverLookupConfirm' : 'knowledge.runLookupConfirm')}</Typography.Paragraph>
+          <Typography.Paragraph>{t(recovering ? 'knowledge.recoverLookupConfirm'
+            : retrying ? 'knowledge.lookupReceiptMissing' : 'knowledge.runLookupConfirm')}</Typography.Paragraph>
           {lookupError && <Alert showIcon type="error" title={lookupError} />}
           <Space wrap size={6}>
             <Button size="small" disabled={lookupBusy} onClick={() => setSelectedLookup(undefined)}>{t('common.cancel')}</Button>
-            <Button size="small" type="primary" loading={lookupBusy} disabled={lookupBusy || !canLookup || !selectedIsCurrent}
-              aria-label={t(recovering ? 'knowledge.checkLookup' : 'knowledge.runLookup')}
-              onClick={() => void confirmLookup()}>{t(recovering ? 'knowledge.checkLookup' : 'knowledge.runLookup')}</Button>
+            <Button size="small" type="primary" loading={lookupBusy} disabled={lookupBusy || !canConfirm}
+              onClick={() => void confirmLookup()}>{actionText}</Button>
           </Space>
         </div>}
       </div>)}
@@ -225,9 +246,7 @@ function McpDetails({ extension, healthy, onClose, pendingLookups, onToggle, tog
   );
 }
 
-export default function McpPanel({ extensions, pendingLookups }: {
-  extensions: Remote<Extension[]>; pendingLookups: Map<string, string>;
-}) {
+export default function McpPanel({ extensions }: { extensions: Remote<Extension[]> }) {
   const { t } = useTranslation();
   const [addOpen, setAddOpen] = useState(false);
   const [viewId, setViewId] = useState<string>();
@@ -255,6 +274,7 @@ export default function McpPanel({ extensions, pendingLookups }: {
     <div className="knowledge-section-header">
       <Typography.Title level={5}>MCP</Typography.Title>
       <Space wrap size={6}>
+        <Link to="/ai-capabilities">{t('header.ai_capabilities')}</Link>
         <Button size="small" icon={<ReloadOutlined />} loading={extensions.loading} onClick={() => void extensions.reload()}>{t('common.refresh')}</Button>
         <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>{t('knowledge.addMcp')}</Button>
       </Space>
@@ -275,7 +295,7 @@ export default function McpPanel({ extensions, pendingLookups }: {
     {!extensions.loading && !extensions.error && !connections.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('knowledge.noMcp')} />}
     {viewed && <McpDetails key={viewed.id} extension={viewed} healthy={healthy}
       toggling={busy === viewed.id} onToggle={() => void changeStatus(viewed)}
-      pendingLookups={pendingLookups} onClose={() => setViewId(undefined)} />}
+      onClose={() => setViewId(undefined)} />}
     {addOpen && <McpConnection onClose={() => setAddOpen(false)} onSaved={id => {
       setAddOpen(false);
       setViewId(id);

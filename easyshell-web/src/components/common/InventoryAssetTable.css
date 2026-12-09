@@ -1,0 +1,159 @@
+.inventory-table-settings {
+  display: grid;
+  gap: 12px;
+  width: min(320px, calc(100vw - 48px));
+}
+
+.inventory-table-settings > button {
+  justify-self: start;
+}
+
+.inventory-table-settings p {
+  color: var(--es-color-text-secondary);
+  margin: 4px 0 8px;
+}
+
+.inventory-table-settings-fields {
+  display: grid;
+  gap: 4px;
+  max-height: min(46vh, 360px);
+  overflow-y: auto;
+  padding: 2px;
+  margin: 4px 0 0;
+  list-style: none;
+}
+
+.inventory-table-settings-fields li {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  gap: 6px;
+}
+
+.inventory-table-settings-fields label {
+  overflow-wrap: anywhere;
+}
+
+.inventory-table-drag-grip {
+  flex: none;
+  cursor: grab;
+  padding: 3px;
+  color: var(--es-color-text-secondary);
+}
+
+.inventory-table-drag-grip:active {
+  cursor: grabbing;
+}
+
+.inventory-table-move-buttons {
+  display: flex;
+  align-items: center;
+  margin-inline-start: auto;
+}
+
+.inventory-table-move-buttons button[aria-disabled='true'] {
+  opacity: .45;
+  cursor: default;
+}
+
+.inventory-table-resize {
+  position: absolute;
+  z-index: 2;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.inventory-table-resize::after {
+  content: '';
+  position: absolute;
+  inset-block: 16%;
+  inset-inline-end: 2px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--es-color-border);
+}
+
+.inventory-table-resize:hover::after,
+.inventory-table-resize:focus-visible::after,
+.inventory-table-resize:active::after {
+  background: var(--es-color-primary);
+}
+
+.inventory-table-resize:focus-visible {
+  outline: 2px solid var(--es-color-primary);
+  outline-offset: -2px;
+}
+
+.inventory-pagination.ant-pagination {
+  padding-inline: 12px;
+  row-gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Ant and the app's mobile styles hide pagination options. The compact inventory
+   pager already uses a single jump field, so keep its page-size selector visible. */
+.inventory-pagination.ant-pagination > .ant-pagination-options {
+  display: inline-flex;
+}
+
+.inventory-pagination-empty {
+  padding: 12px;
+  text-align: end;
+}
+
+.inventory-card-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px 12px;
+  margin-block: 16px;
+}
+
+.inventory-card-footer,
+.inventory-pagination-empty {
+  color: var(--es-color-text-secondary);
+}
+
+.inventory-card-footer-error {
+  color: var(--es-color-error);
+}
+.inventory-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.inventory-row-actions .inventory-row-shortcut {
+  min-width: 0;
+  max-inline-size: 80px;
+  padding-inline: 6px;
+}
+
+.inventory-row-shortcut > span:not(.anticon) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ant-table-tbody > tr > td.inventory-action-cell.ant-table-cell-fix-end {
+  /* Ant mixes translucent row-state backgrounds into sticky cells. Give the overlay a solid base. */
+  background-color: var(--es-color-bg-container) !important;
+}
+
+.ant-table-tbody > tr.ant-table-row-selected > td.inventory-action-cell.ant-table-cell-fix-end,
+.ant-table-tbody > tr > td.inventory-action-cell.ant-table-cell-fix-end.ant-table-cell-row-hover {
+  background-image: linear-gradient(var(--es-color-primary-bg), var(--es-color-primary-bg)) !important;
+}
+
+@media (max-width: 767px) {
+  .ant-table .inventory-action-cell {
+    padding-inline: 4px;
+  }
+}

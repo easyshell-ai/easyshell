@@ -4,7 +4,9 @@ import com.easyshell.server.ai.adaptive.TaskType;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.service.AiChatContinuationService;
 import com.easyshell.server.ai.service.AiChatQuestionService;
+import com.easyshell.server.ai.service.ShellInvocationService;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -87,8 +89,88 @@ class ContinuationEngineTest {
         assertThat(tools.getResponses().get(0).responseData()).isEqualTo("hosts");
         assertThat(tools.getResponses().get(1).responseData()).contains("ANSWERED");
         assertThat(tools.getResponses().get(2).responseData()).contains("NOT_EXECUTED");
-        assertThat(events).anyMatch(event -> event.getType() == AgentEvent.Type.TOOL_RESULT);
+        assertThat(events).singleElement().satisfies(event -> {
+            assertThat(event.getType()).isEqualTo(AgentEvent.Type.TOOL_RESULT);
+            assertThat(event.getCallId()).isNull();
+        });
         verify(callback, never()).call(anyString());
+    }
+
+    @Test void replayOfDelegatedApprovalUsesTheFrozenInvocationAndSkipsTheSameNamedSibling() throws Exception {
+        var engine = engine();
+        var request = request();
+        var messages = new ArrayList<Message>();
+        var events = new ArrayList<AgentEvent>();
+        var shellCallback = mock(org.springframework.ai.tool.ToolCallback.class);
+        var resume = new ContinuationResume("child", "RISK_CONFIRMATION", "provider-1", "executeScript",
+                "{\"status\":\"DISPATCHED\"}", 2, 0, 1, "",
+                List.of(new ContinuationPayload.ToolCallPayload("provider-1", "function", "executeScript", "{}"),
+                        new ContinuationPayload.ToolCallPayload("provider-2", "function", "executeScript", "{}")),
+                Map.of(), TaskType.EXECUTE, null, List.of(), null,
+                new ContinuationPayload.SubAgentSpec("operations", "tool runner", "[]", "provider", "model"),
+                -1, "stream-approval");
+        Flux.<AgentEvent>create(sink -> {
+            engine.replaySuspendedTurn(resume, Map.of("executeScript", shellCallback), messages, request, sink,
+                    new RepeatedToolCallGuard(0, Set.of()));
+            sink.complete();
+        }).subscribe(events::add);
+
+        assertThat(events).singleElement().satisfies(event -> {
+            assertThat(event.getType()).isEqualTo(AgentEvent.Type.TOOL_RESULT);
+            assertThat(event.getCallId()).isEqualTo("stream-approval");
+            assertThat(event.getAgent()).isEqualTo("operations");
+        });
+        var responses = ((ToolResponseMessage) messages.get(0)).getResponses();
+        assertThat(responses).extracting(ToolResponseMessage.ToolResponse::id)
+                .containsExactly("provider-1", "provider-2");
+        assertThat(responses.get(0).responseData()).contains("DISPATCHED");
+        assertThat(responses.get(1).responseData()).contains("NOT_EXECUTED");
+        verifyNoInteractions(shellCallback);
+    }
+
+    @Test void repeatedCallConsentCanSuspendTheSameInvocationForShellApproval() throws Exception {
+        var engine = engine();
+        var invocations = mock(ShellInvocationService.class);
+        ReflectionTestUtils.setField(engine, "shellInvocations", invocations);
+        var request = request();
+        request.setRun(new OrchestrationRun("successor"));
+        request.getRun().bindSession(request.getSessionId(), null);
+        var callback = mock(org.springframework.ai.tool.ToolCallback.class);
+        when(callback.getToolDefinition()).thenReturn(org.springframework.ai.tool.definition.ToolDefinition.builder()
+                .name("executeScript").description("execute").inputSchema("{}").build());
+        var usedInvocation = new AtomicReference<String>();
+        when(callback.call("{}")).thenAnswer(call -> {
+            usedInvocation.set(ServerToolInvocation.currentId());
+            return "pending confirmation";
+        });
+        when(invocations.approvalTaskId(request.getToolContext(), "stream-original")).thenReturn("task-bound");
+        when(invocations.approvalExpiry(request.getToolContext(), "stream-original", "task-bound"))
+                .thenReturn(LocalDateTime.now().plusMinutes(10));
+        var resume = new ContinuationResume("c1", "REPEATED_CALL", "provider-1", "executeScript",
+                "{\"answer\":\"继续\"}", 2, 0, 1, "",
+                List.of(new ContinuationPayload.ToolCallPayload("provider-1", "function", "executeScript", "{}"),
+                        new ContinuationPayload.ToolCallPayload("provider-2", "function", "executeScript", "{}")),
+                Map.of(), TaskType.EXECUTE, null, List.of(), null, null, -1, "stream-original");
+        var messages = new ArrayList<Message>();
+        var events = Flux.<AgentEvent>create(sink -> engine.replaySuspendedTurn(resume, Map.of("executeScript", callback),
+                        messages, request, sink, new RepeatedToolCallGuard(0, Set.of())))
+                .collectList().block(java.time.Duration.ofSeconds(2));
+
+        assertThat(usedInvocation).hasValue("stream-original");
+        assertThat(events).extracting(AgentEvent::getType)
+                .containsExactly(AgentEvent.Type.TOOL_CALL, AgentEvent.Type.AWAITING_INPUT, AgentEvent.Type.DONE);
+        assertThat(events.get(1).getCallId()).isEqualTo("stream-original");
+        assertThat(events.get(1).getWaitRef()).isEqualTo("task-bound");
+        verify(callback).call("{}");
+        verify(invocations, never()).recordCall(any(), anyString(), anyString(), anyString(), anyString());
+        var frozen = org.mockito.ArgumentCaptor.forClass(ContinuationPayload.class);
+        verify(continuations).createWaitingWithFingerprint(eq("chat_1"), eq(1L), eq("successor"), eq("MAIN"),
+                eq("RISK_CONFIRMATION"), eq("task-bound"), eq("provider-1"), eq("executeScript"),
+                frozen.capture(), any(AiChatContinuationService.Fingerprint.class), any());
+        assertThat(frozen.getValue().pendingInvocationId()).isEqualTo("stream-original");
+        assertThat(frozen.getValue().remainingCalls()).extracting(ContinuationPayload.ToolCallPayload::id)
+                .containsExactly("provider-2");
+        assertThat(messages).isEmpty();
     }
 
     private void stubSelector(OrchestratorEngine engine) {
@@ -197,7 +279,6 @@ class ContinuationEngineTest {
         assertThat(events).extracting(AgentEvent::getType)
                 .containsExactly(AgentEvent.Type.AWAITING_INPUT, AgentEvent.Type.DONE);
         assertThat(request.getRun().isWaitingInput()).isTrue();
-        verify(continuations).linkParent("child-c1", "parent-c1");
         verify(continuations).createWaitingWithFingerprint(eq("chat_1"), eq(1L), any(), eq("MAIN"), eq("QUESTION"),
                 eq("child:child-c1"), eq("plan-step-2"), eq("delegateTask"), any(), any(AiChatContinuationService.Fingerprint.class),
                 any(), isNull());
@@ -210,6 +291,7 @@ class ContinuationEngineTest {
                         LocalDateTime.now().plusMinutes(10)));
         var request = request();
         var messages = new ArrayList<Message>(List.of(new UserMessage("run it")));
+        request.setRun(new OrchestrationRun("exact-run"));
         var suspension = new ToolDispatchLoop.Suspension("RISK_CONFIRMATION", "task_1",
                 new AssistantMessage.ToolCall("call-1", "function", "executeScript", "{}"),
                 "stream-inv-1", List.of());
@@ -223,9 +305,12 @@ class ContinuationEngineTest {
                 .containsExactly(AgentEvent.Type.AWAITING_INPUT, AgentEvent.Type.DONE);
         assertThat(events.get(0).getCallId()).isEqualTo("stream-inv-1");
         assertThat(request.getRun().isWaitingInput()).isTrue();
-        verify(continuations).createWaitingWithFingerprint(eq("chat_1"), eq(1L), eq("run-1"), eq("MAIN"),
+        var frozen = org.mockito.ArgumentCaptor.forClass(ContinuationPayload.class);
+        verify(continuations).createWaitingWithFingerprint(eq("chat_1"), eq(1L), eq("exact-run"), eq("MAIN"),
                 eq("RISK_CONFIRMATION"), eq("task_1"), eq("call-1"), eq("executeScript"),
-                any(), any(AiChatContinuationService.Fingerprint.class), any());
+                frozen.capture(), any(AiChatContinuationService.Fingerprint.class), any());
+        assertThat(frozen.getValue().pendingToolCallId()).isEqualTo("call-1");
+        assertThat(frozen.getValue().pendingInvocationId()).isEqualTo("stream-inv-1");
     }
 
     @Test void toolLoopChildWaitSuspendsParentAndLinksChildContinuation() throws Exception {
@@ -254,7 +339,9 @@ class ContinuationEngineTest {
                 .containsExactly(AgentEvent.Type.AWAITING_INPUT, AgentEvent.Type.DONE);
         assertThat(events.get(0).getWaitRef()).isEqualTo("child:child-c1");
         assertThat(events.get(0).getCallId()).isEqualTo("stream-del-1");
-        verify(continuations).linkParent("child-c1", "parent-c1");
+        verify(continuations).createWaitingWithFingerprint(eq("chat_1"), eq(1L), eq("run-parent"),
+                eq("MAIN"), eq("QUESTION"), eq("child:child-c1"), eq("call-del"), eq("delegateTask"),
+                any(), any(AiChatContinuationService.Fingerprint.class), any());
     }
 
     @Test void suspensionPersistsPayloadAndCompletesTheStreamAsWaiting() throws Exception {

@@ -191,8 +191,8 @@ class NotifyNodeExecutorTest {
     }
 
     @Test
-    @DisplayName("pushMessage 抛异常：按 failed 记录（确实尝试过）")
-    void thrownPush_isReportedAsFailed() {
+    @DisplayName("pushMessage 抛异常：未知结果单独记录")
+    void thrownPush_isReportedAsUnknown() {
         when(channelMessageRouter.pushMessage(anyString(), anyString()))
                 .thenThrow(new IllegalStateException("boom"));
 
@@ -200,13 +200,13 @@ class NotifyNodeExecutorTest {
         NodeOutcome outcome = executor.execute(context(node("done", List.of("slack"), Map.of()), variables));
 
         assertThat(outcome).isEqualTo(NodeOutcome.SUCCEEDED);
-        assertThat(outputOf(variables).get("failed")).isEqualTo(List.of("slack"));
+        assertThat(outputOf(variables).get("failed")).isEqualTo(List.of());
+        assertThat(outputOf(variables).get("unknown")).isEqualTo(List.of("slack"));
     }
 
     @Test
-    @DisplayName("推送结果缺失（null）：fail-closed 按未送达处理，绝不进 delivered")
-    void nullOutcome_isNotDelivered() {
-        // Mockito 对枚举默认返回 null；这条用例同时是"未知结果不得谎报"的闸门
+    @DisplayName("推送结果缺失（null）：记为未知")
+    void nullOutcome_isReportedAsUnknown() {
         when(channelMessageRouter.pushMessage(anyString(), anyString())).thenReturn(null);
 
         VariableStore variables = new VariableStore();
@@ -214,7 +214,8 @@ class NotifyNodeExecutorTest {
 
         Map<String, Object> output = outputOf(variables);
         assertThat(output.get("delivered")).isEqualTo(List.of());
-        assertThat(output.get("failed")).isEqualTo(List.of("dingtalk"));
+        assertThat(output.get("failed")).isEqualTo(List.of());
+        assertThat(output.get("unknown")).isEqualTo(List.of("dingtalk"));
     }
 
     @Test

@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Checkbox, Empty, Input, Modal, Spin, Typography, message } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { addClusterAgents } from '../../api/cluster';
+import { addClusterAgents, getClusterDetail } from '../../api/cluster';
 import { getHostList } from '../../api/host';
 import type { Agent, ClusterDetailVO, ClusterFieldValue } from '../../types';
+import type { PreviewCandidate } from './ClassificationPreviewPanel';
 import ClusterCustomFieldInputs from './ClusterCustomFieldInputs';
 import { isEmptyClusterFieldValue, missingRequiredClusterFields } from './clusterCustomFields';
 
@@ -11,43 +12,63 @@ interface Props {
   open: boolean;
   cluster: ClusterDetailVO;
   single?: boolean;
+  previewCandidates?: PreviewCandidate[];
   onClose: () => void;
-  onChanged: () => void | Promise<void>;
+  onChanged: () => Promise<ClusterDetailVO | undefined>;
 }
 
 /** Shared add flow for one host and for a batch; batch values apply to every new host. */
-export default function ClusterAddHostsModal({ open, cluster, single = false, onClose, onChanged }: Props) {
+export default function ClusterAddHostsModal({ open, cluster, single = false, previewCandidates, onClose, onChanged }: Props) {
   const { t } = useTranslation();
+  const clusterId = cluster.id;
+  const [reviewDetail, setReviewDetail] = useState<ClusterDetailVO>();
   const [hosts, setHosts] = useState<Agent[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [fieldValues, setFieldValues] = useState<Record<string, ClusterFieldValue>>({});
-  const fields = cluster.customFields ?? [];
-  const existing = useMemo(() => new Set(cluster.agents.map(agent => agent.id)), [cluster.agents]);
-  const available = hosts.filter(host => !existing.has(host.id));
+  const mounted = useRef(false);
+  const current = reviewDetail ?? cluster;
+  const fields = current.customFields ?? [];
+  const existing = new Set([...current.agents, ...cluster.agents].map(agent => agent.id));
+  const available = hosts.filter(host => !existing.has(host.id) && (!previewCandidates ||
+    previewCandidates.some(candidate => candidate.agentId === host.id && candidate.generation === host.generation)));
+  const selectedIds = selected.filter(id => available.some(host => host.id === id));
   const visible = available.filter(host =>
     `${host.hostname || ''} ${host.ip || ''} ${host.id}`.toLowerCase().includes(query.toLowerCase()));
 
   useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
     if (!open) return;
-    setSelected([]);
-    setQuery('');
-    setError(null);
-    setFieldError(null);
-    setFieldValues({});
-    setLoading(true);
-    getHostList()
-      .then(response => {
+    let ignore = false;
+    Promise.all([getHostList(), previewCandidates ? getClusterDetail(clusterId) : null])
+      .then(([response, detail]) => {
+        if (ignore) return;
         if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('hosts');
+        if (detail) {
+          if (detail.code !== 200 || detail.data?.id !== clusterId) throw new Error('cluster');
+          setReviewDetail(detail.data);
+          const members = new Set(detail.data.agents.map(agent => agent.id));
+          setSelected(response.data
+            .filter(host => !members.has(host.id) && previewCandidates?.some(candidate =>
+              candidate.agentId === host.id && candidate.generation === host.generation))
+            .map(host => host.id));
+        }
         setHosts(response.data);
       })
-      .catch(() => setError(t('cluster.addHosts.loadFailed')))
-      .finally(() => setLoading(false));
-  }, [open, t]);
+      .catch(() => {
+        if (!ignore) setError(t(previewCandidates ? 'cluster.membersLoadFailed' : 'cluster.addHosts.loadFailed'));
+      })
+      .finally(() => { if (!ignore) setLoading(false); });
+    return () => { ignore = true; };
+  }, [clusterId, open, previewCandidates, t]);
 
   const toggle = (agentId: string, checked: boolean) => {
     setFieldError(null);
@@ -59,7 +80,7 @@ export default function ClusterAddHostsModal({ open, cluster, single = false, on
   };
 
   const submit = async () => {
-    if (!selected.length || saving) return;
+    if (!selectedIds.length || saving) return;
     if (fields.length) {
       const missing = missingRequiredClusterFields(fields, fieldValues);
       if (missing.length) {
@@ -71,19 +92,35 @@ export default function ClusterAddHostsModal({ open, cluster, single = false, on
       .filter(([key, value]) => fields.some(field => String(field.id) === key) && !isEmptyClusterFieldValue(value)));
     setSaving(true);
     setError(null);
+    let failure: string | undefined;
+    let candidateChanged = false;
+    const expectedGenerations = previewCandidates && Object.fromEntries(previewCandidates
+      .filter(candidate => selectedIds.includes(candidate.agentId))
+      .map(({ agentId, generation }) => [agentId, generation]));
+    const values = Object.keys(supplied).length ? supplied : undefined;
     try {
-      const response = fields.length && Object.keys(supplied).length
-        ? await addClusterAgents(cluster.id, selected, supplied)
-        : await addClusterAgents(cluster.id, selected);
-      if (response.code !== 200) throw new Error(response.message || 'add');
-      message.success(t('cluster.addHosts.success', { count: selected.length }));
-      await onChanged();
-      onClose();
-    } catch (failure) {
-      setError(failure instanceof Error && failure.message ? failure.message : t('cluster.addHosts.failed'));
-    } finally {
-      setSaving(false);
+      const response = expectedGenerations
+        ? await addClusterAgents(clusterId, selectedIds, values, expectedGenerations)
+        : values ? await addClusterAgents(clusterId, selectedIds, values) : await addClusterAgents(clusterId, selectedIds);
+      candidateChanged = response.errorCode === 'CLUSTER_CANDIDATE_CHANGED';
+      if (response.code !== 200) failure = response.message || t('cluster.addHosts.failed');
+    } catch {
+      failure = t('cluster.addHosts.failed');
     }
+    if (!mounted.current) return;
+    const updated = await onChanged();
+    if (!mounted.current) return;
+    setSaving(false);
+    if (candidateChanged) message.warning(t('classification.candidatesChanged'));
+    else if (!updated) message.warning(t('cluster.reconcileFailed'));
+    else if (selectedIds.every(id => updated.agents.some(agent => agent.id === id))) {
+      message.success(t('classification.membersVerified'));
+    } else if (failure) {
+      if (previewCandidates) setReviewDetail(updated);
+      setError(failure);
+      return;
+    } else message.warning(t('cluster.partial'));
+    onClose();
   };
 
   return <Modal
@@ -91,7 +128,8 @@ export default function ClusterAddHostsModal({ open, cluster, single = false, on
     title={single ? t('cluster.addHosts.singleTitle') : t('cluster.addHosts.batchTitle')}
     onCancel={saving ? undefined : onClose}
     onOk={() => void submit()}
-    okButtonProps={{ disabled: !selected.length || loading }}
+    okButtonProps={{ disabled: !selectedIds.length || loading }}
+    cancelButtonProps={{ disabled: saving }}
     confirmLoading={saving}
     closable={!saving}
     mask={{ closable: !saving }}
@@ -104,6 +142,9 @@ export default function ClusterAddHostsModal({ open, cluster, single = false, on
       {single ? t('cluster.addHosts.singleHint') : t('cluster.addHosts.batchHint')}
     </Typography.Paragraph>
     {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 12 }} />}
+    {previewCandidates && !loading && !error && available.length < previewCandidates.length && (
+      <Alert type="warning" showIcon title={t('classification.candidatesChanged')} style={{ marginBottom: 12 }} />
+    )}
     {loading ? <Spin aria-label={t('common.loading')} /> : <>
       <Input
         aria-label={t('cluster.addHosts.search')}
@@ -114,14 +155,14 @@ export default function ClusterAddHostsModal({ open, cluster, single = false, on
         disabled={saving}
       />
       <Typography.Paragraph style={{ margin: '10px 0' }}>
-        {t('cluster.addHosts.selected', { count: selected.length })}
+        {t('cluster.addHosts.selected', { count: selectedIds.length })}
       </Typography.Paragraph>
       <div className="cluster-add-host-list">
         {!visible.length && <Empty description={t('cluster.addHosts.empty')} />}
         {visible.map(host => {
-          const isChecked = selected.includes(host.id);
+          const isChecked = selectedIds.includes(host.id);
           return (
-            <label
+            <div
               key={host.id}
               className={`cluster-add-host-item${isChecked ? ' is-selected' : ''}`}
             >
@@ -142,14 +183,14 @@ export default function ClusterAddHostsModal({ open, cluster, single = false, on
                   {t('cluster.agent.offline')}
                 </Typography.Text>
               )}
-            </label>
+            </div>
           );
         })}
       </div>
-      {selected.length > 0 && fields.length > 0 && <div className="cluster-add-host-fields">
+      {selectedIds.length > 0 && fields.length > 0 && <div className="cluster-add-host-fields">
         <Typography.Title level={5}>{t('cluster.customFields.newHostValues')}</Typography.Title>
         <Typography.Paragraph type="secondary">
-          {t('cluster.customFields.batchHint', { count: selected.length })}
+          {t('cluster.customFields.batchHint', { count: selectedIds.length })}
         </Typography.Paragraph>
         {fieldError && <Alert type="error" showIcon title={fieldError} style={{ marginBottom: 12 }} />}
         <ClusterCustomFieldInputs

@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.controller;
 
+import com.easyshell.server.ai.memory.SessionSummarizer;
 import com.easyshell.server.ai.model.entity.AiSessionSummary;
 import com.easyshell.server.ai.repository.AiSessionSummaryRepository;
 import com.easyshell.server.ai.service.AiChatService;
@@ -27,6 +28,7 @@ import static org.mockito.Mockito.*;
 class MemoryControllerTest {
     @Mock private AiSessionSummaryRepository summaries;
     @Mock private AiChatService chatService;
+    @Mock private SessionSummarizer summarizer;
     @Mock private com.easyshell.server.security.LiteUserAccess users;
     private MemoryController controller;
     private final Authentication owner = auth(1L, "ROLE_USER");
@@ -57,6 +59,7 @@ class MemoryControllerTest {
     @BeforeEach void setUp() {
         controller = new MemoryController(summaries, chatService);
         org.springframework.test.util.ReflectionTestUtils.setField(controller,"users",users);
+        org.springframework.test.util.ReflectionTestUtils.setField(controller,"summarizer",summarizer);
     }
 
     @Test void listUsesDatabasePagingForCurrentUser() {
@@ -134,5 +137,16 @@ class MemoryControllerTest {
         unauthorized(() -> controller.triggerSummarization(auth(0L, "ROLE_USER")));
         unauthorized(() -> controller.triggerSummarization(auth(-1L, "ROLE_USER")));
         verifyNoInteractions(chatService, summaries);
+    }
+
+    @Test void reindexUsesTheAuthenticatedUserAndRejectsUnacceptedJobs() {
+        unauthorized(() -> controller.rebuildIndex(null));
+        verifyNoInteractions(summarizer);
+        when(summarizer.rebuildIndex(1L)).thenReturn(true, false);
+        assertThat(controller.rebuildIndex(owner).getCode()).isEqualTo(200);
+        assertThatThrownBy(() -> controller.rebuildIndex(owner))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(429));
+        verify(summarizer, times(2)).rebuildIndex(1L);
+        verifyNoMoreInteractions(summarizer);
     }
 }

@@ -1,13 +1,13 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.support.TemplateH2Database;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 
 import java.util.UUID;
@@ -20,31 +20,19 @@ import static org.mockito.Mockito.*;
 class ChatTurnServiceTest {
     private JdbcTemplate jdbc;
     private ChatTurnService service;
+    private AiChatContinuationService continuations;
     private ApplicationEventPublisher events;
 
     @BeforeEach
     void setup() {
-        String name = "chat_turn_" + UUID.randomUUID().toString().replace("-", "");
         var dataSource = new DriverManagerDataSource(
-                "jdbc:h2:mem:" + name + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-                "sa", "");
-        new ResourceDatabasePopulator(
-                new ClassPathResource("db/migration/V1_2_60__chat_turn_state.sql"))
-                .execute(dataSource);
+                TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
         jdbc = new JdbcTemplate(dataSource);
-        jdbc.execute("""
-                CREATE TABLE ai_chat_continuation (
-                  id VARCHAR(64) PRIMARY KEY, session_id VARCHAR(64) NOT NULL,
-                  wait_kind VARCHAR(24) NOT NULL, wait_ref VARCHAR(64) NOT NULL,
-                  state VARCHAR(16) NOT NULL, created_at TIMESTAMP(6) NOT NULL)""");
-        jdbc.execute("""
-                CREATE TABLE ai_chat_run_snapshot (
-                  run_id VARCHAR(64) PRIMARY KEY, session_id VARCHAR(64) NOT NULL,
-                  status VARCHAR(32) NOT NULL, finished BOOLEAN NOT NULL,
-                  run_order BIGINT NOT NULL, latest_sequence BIGINT NOT NULL DEFAULT 1,
-                  created_at TIMESTAMP(6) NOT NULL)""");
         events = mock(ApplicationEventPublisher.class);
-        service = new ChatTurnService(jdbc, new DataSourceTransactionManager(dataSource), events);
+        var transactions = new DataSourceTransactionManager(dataSource);
+        service = new ChatTurnService(jdbc, transactions, events);
+        continuations = new AiChatContinuationService(jdbc, new ObjectMapper(), transactions);
+        org.springframework.test.util.ReflectionTestUtils.setField(continuations, "chatTurns", service);
     }
 
     @Test
@@ -66,7 +54,7 @@ class ChatTurnServiceTest {
     @Test
     void approvalWaitSuspendsAttemptAndResumeKeepsOneTurn() {
         service.onRunStarted("chat", 9L, "run-1", "auth", "runtime", true);
-        continuation("chat", "RISK_CONFIRMATION", "task-high", "WAITING");
+        continuation("chat", "run-1", "RISK_CONFIRMATION", "task-high", "WAITING");
         snapshot("chat", "run-1", "WAITING_INPUT", false, 1);
 
         service.onRunEnded(new ChatRunEndedEvent("chat", "run-1", "WAITING_INPUT", false, true));
@@ -98,7 +86,7 @@ class ChatTurnServiceTest {
     @Test
     void newUserMessageCancelsTheWaitingTurnAndStartsANewOne() {
         service.onRunStarted("chat", 9L, "run-1", "auth", "runtime", true);
-        continuation("chat", "QUESTION", "q1", "WAITING");
+        continuation("chat", "run-1", "QUESTION", "q1", "WAITING");
         service.onRunEnded(new ChatRunEndedEvent("chat", "run-1", "WAITING_INPUT", false, true));
         var first = service.current("chat");
 
@@ -128,7 +116,7 @@ class ChatTurnServiceTest {
     @Test
     void scheduledReconcileClosesAWaitWhoseContinuationExpired() {
         service.onRunStarted("chat", 9L, "run-1", "auth", "runtime", true);
-        continuation("chat", "QUESTION", "q1", "WAITING");
+        continuation("chat", "run-1", "QUESTION", "q1", "WAITING");
         service.onRunEnded(new ChatRunEndedEvent("chat", "run-1", "WAITING_INPUT", false, true));
         jdbc.update("UPDATE ai_chat_continuation SET state='EXPIRED' WHERE session_id='chat'");
 
@@ -142,7 +130,7 @@ class ChatTurnServiceTest {
     @Test
     void resumeStartedBeforeTheOldRunFinalizerLeavesTheOldAttemptSuspended() {
         service.onRunStarted("chat", 9L, "run-1", "auth", "runtime", true);
-        continuation("chat", "RISK_CONFIRMATION", "task-high", "READY");
+        continuation("chat", "run-1", "RISK_CONFIRMATION", "task-high", "READY");
 
         // Auto-approval resumes before run-1 publishes WAITING_INPUT.
         service.onRunStarted("chat", 9L, "run-2", "auth", "runtime", false);
@@ -168,13 +156,159 @@ class ChatTurnServiceTest {
         assertThat(service.current("chat").activeRunId()).isEqualTo("run-2");
     }
 
-    private void continuation(String session, String kind, String ref, String state) {
-        jdbc.update("INSERT INTO ai_chat_continuation(id,session_id,wait_kind,wait_ref,state,created_at) "
-                + "VALUES(?,?,?,?,?,NOW(6))", "c-" + UUID.randomUUID(), session, kind, ref, state);
+    @Test
+    void orphanRepairPreservesAHandedOffRunEvenAfterTheSuccessorCompletes() {
+        service.onRunStarted("chat", 9L, "run-1", "auth", "runtime", true);
+        continuation("chat", "run-1", "RISK_CONFIRMATION", "task-high", "WAITING");
+        snapshot("chat", "run-1", "WAITING_INPUT", true, 1);
+        service.onRunEnded(new ChatRunEndedEvent("chat", "run-1", "WAITING_INPUT", false, true));
+        service.onRunStarted("chat", 9L, "run-2", "auth", "runtime", false);
+        jdbc.update("UPDATE ai_chat_continuation SET state='RESUMED' WHERE suspended_run_id='run-1'");
+        snapshot("chat", "run-2", "COMPLETED", true, 2);
+        service.onRunEnded(new ChatRunEndedEvent("chat", "run-2", "COMPLETED", false, false));
+
+        continuations.repairOrphanedWaitingRuns();
+        service.reconcile();
+
+        assertThat(snapshotStatus("run-1")).isEqualTo("WAITING_INPUT");
+        assertThat(service.current("chat").status()).isEqualTo("COMPLETED");
+    }
+
+    @Test
+    void oldOrphanRepairCannotCloseTheNewTurnsApproval() {
+        snapshot("chat", "orphan", "WAITING_INPUT", true, 1);
+        service.onRunStarted("chat", 9L, "run-2", "auth", "runtime", true);
+        continuation("chat", "run-2", "RISK_CONFIRMATION", "new-approval", "WAITING");
+        snapshot("chat", "run-2", "WAITING_INPUT", true, 2);
+        service.onRunEnded(new ChatRunEndedEvent("chat", "run-2", "WAITING_INPUT", false, true));
+
+        continuations.repairOrphanedWaitingRuns();
+        service.reconcile();
+
+        assertThat(snapshotStatus("orphan")).isEqualTo("FAILED");
+        assertThat(snapshotStatus("run-2")).isEqualTo("WAITING_INPUT");
+        assertThat(service.current("chat").approvalTaskId()).isEqualTo("new-approval");
+    }
+
+    @Test
+    void orphanRepairClosesOnlyTheMatchingWait() {
+        service.onRunStarted("chat", 9L, "run-1", "auth", "runtime", true);
+        continuation("chat", "run-1", "QUESTION", "q1", "WAITING");
+        snapshot("chat", "run-1", "WAITING_INPUT", true, 1);
+        service.onRunEnded(new ChatRunEndedEvent("chat", "run-1", "WAITING_INPUT", false, true));
+        jdbc.update("DELETE FROM ai_chat_continuation WHERE suspended_run_id='run-1'");
+        continuation("another-chat", "run-1", "QUESTION", "unrelated", "RESUMED");
+
+        continuations.repairOrphanedWaitingRuns();
+        service.reconcile();
+
+        assertThat(snapshotStatus("run-1")).isEqualTo("FAILED");
+        assertThat(service.current("chat").status()).isEqualTo("FAILED");
+    }
+
+    @Test
+    void repairAndReconcileLeaveReadyAndClaimedApprovalsWaitingForAdmission() {
+        service.onRunStarted("chat", 9L, "run-1", "auth", "runtime", true);
+        continuation("chat", "run-1", "RISK_CONFIRMATION", "task-high", "WAITING");
+        snapshot("chat", "run-1", "WAITING_INPUT", true, 1);
+        service.onRunEnded(new ChatRunEndedEvent("chat", "run-1", "WAITING_INPUT", false, true));
+        String id = continuations.findByWaitRef("task-high").id();
+
+        jdbc.update("UPDATE ai_chat_continuation SET state='READY' WHERE id=?", id);
+        continuations.repairOrphanedWaitingRuns();
+        service.reconcile();
+        assertThat(snapshotStatus("run-1")).isEqualTo("WAITING_INPUT");
+        assertThat(service.current("chat").status()).isEqualTo("WAITING_APPROVAL");
+
+        assertThat(continuations.claimReady(id)).isNotNull();
+        continuations.repairOrphanedWaitingRuns();
+        service.reconcile();
+        assertThat(snapshotStatus("run-1")).isEqualTo("WAITING_INPUT");
+        assertThat(service.current("chat").status()).isEqualTo("WAITING_APPROVAL");
+    }
+
+    @Test
+    void runningReconcileIgnoresAnUnrelatedNewerSnapshot() {
+        service.onRunStarted("chat", 9L, "run-1", "auth", "runtime", true);
+        snapshot("chat", "run-1", "COMPLETED", true, 1);
+        snapshot("chat", "other-run", "FAILED", true, 2);
+
+        service.reconcile();
+
+        assertThat(service.current("chat").status()).isEqualTo("COMPLETED");
+    }
+
+    @Test
+    void restartInterruptsOnlyTheClaimedWaitAndLeavesTheNewTurnAlone() {
+        service.onRunStarted("chat", 9L, "run-1", "auth", "runtime", true);
+        continuation("chat", "run-1", "QUESTION", "old-question", "RESUMING");
+        service.onRunStarted("chat", 9L, "run-2", "auth", "runtime", true);
+        continuation("chat", "run-2", "QUESTION", "new-question", "WAITING");
+        service.onRunEnded(new ChatRunEndedEvent("chat", "run-2", "WAITING_INPUT", false, true));
+
+        assertThat(continuations.interruptResuming()).isEqualTo(1);
+
+        assertThat(continuations.findByWaitRef("old-question").state()).isEqualTo("INTERRUPTED");
+        assertThat(service.current("chat").questionId()).isEqualTo("new-question");
+    }
+
+    @Test
+    void expiryFromAnOldRunCannotCloseANewerQuestion() {
+        service.onRunStarted("chat", 9L, "run-1", "auth", "runtime", true);
+        service.onRunStarted("chat", 9L, "run-2", "auth", "runtime", true);
+        continuation("chat", "run-2", "QUESTION", "new-question", "WAITING");
+        service.onRunEnded(new ChatRunEndedEvent("chat", "run-2", "WAITING_INPUT", false, true));
+
+        service.markQuestionExpired("chat", "run-1", "old-question");
+        service.markQuestionExpired("chat", "run-2", "different-question");
+
+        assertThat(service.current("chat").questionId()).isEqualTo("new-question");
+        service.markQuestionExpired("chat", "run-2", "new-question");
+        assertThat(service.current("chat").status()).isEqualTo("CANCELLED");
+    }
+
+    @Test
+    void healthyWaitsDoNotFillTheReconciliationBatchAheadOfAnOrphan() {
+        for (int i = 0; i < 100; i++) {
+            String session = "healthy-" + i;
+            String run = "run-healthy-" + i;
+            String question = "question-healthy-" + i;
+            continuation(session, run, "QUESTION", question, "WAITING");
+            jdbc.update("""
+                    INSERT INTO ai_chat_turn(id,session_id,user_id,status,active_run_id,question_id,updated_at)
+                    VALUES(?,?,9,'WAITING_QUESTION',?,?,DATEADD('DAY',-1,NOW(6)))
+                    """, session, session, run, question);
+        }
+        service.onRunStarted("chat", 9L, "run-1", "auth", "runtime", true);
+        continuation("chat", "run-1", "QUESTION", "orphan", "WAITING");
+        snapshot("chat", "run-1", "WAITING_INPUT", true, 1);
+        service.onRunEnded(new ChatRunEndedEvent("chat", "run-1", "WAITING_INPUT", false, true));
+        jdbc.update("DELETE FROM ai_chat_continuation WHERE wait_ref='orphan'");
+
+        continuations.repairOrphanedWaitingRuns();
+        service.reconcile();
+
+        assertThat(service.current("chat").status()).isEqualTo("FAILED");
+        assertThat(service.current("healthy-0").status()).isEqualTo("WAITING_QUESTION");
+    }
+
+    private void continuation(String session, String runId, String kind, String ref, String state) {
+        jdbc.update("""
+                INSERT INTO ai_chat_continuation(id,session_id,user_id,suspended_run_id,loop_kind,wait_kind,
+                  wait_ref,pending_tool_call_id,pending_tool_name,state,context_fingerprint,expires_at)
+                VALUES(?,?,9,?,'MAIN',?,?,'call-1','testTool',?,'auth',DATEADD('MINUTE',10,NOW(6)))
+                """, "c-" + UUID.randomUUID(), session, runId, kind, ref, state);
     }
 
     private void snapshot(String session, String runId, String status, boolean finished, long order) {
-        jdbc.update("INSERT INTO ai_chat_run_snapshot(run_id,session_id,status,finished,run_order,created_at) "
-                + "VALUES(?,?,?,?,?,NOW(6))", runId, session, status, finished, order);
+        jdbc.update("""
+                INSERT INTO ai_chat_run_snapshot(run_id,session_id,status,finished,run_order,oldest_sequence,
+                  latest_sequence,content,content_truncated,events_json)
+                VALUES(?,?,?,?,?,1,1,'',FALSE,'[]')
+                """, runId, session, status, finished, order);
+    }
+
+    private String snapshotStatus(String runId) {
+        return jdbc.queryForObject("SELECT status FROM ai_chat_run_snapshot WHERE run_id=?", String.class, runId);
     }
 }

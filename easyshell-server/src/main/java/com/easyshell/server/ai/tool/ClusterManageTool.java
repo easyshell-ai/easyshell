@@ -6,6 +6,7 @@ import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.service.ClusterService;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.classification.RuleRepository;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.PlatformOperationConfirmationManager;
 import com.easyshell.server.common.exception.BusinessException;
@@ -25,6 +26,7 @@ public class ClusterManageTool {
     private final PlatformOperationConfirmationManager confirmations;
     private final Long currentUserId;
     @Autowired private com.easyshell.server.security.LiteUserAccess users;
+    @Autowired private RuleRepository rules;
 
     @Autowired
     public ClusterManageTool(ClusterService clusterService, HostAclService hostAclService,
@@ -52,7 +54,10 @@ public class ClusterManageTool {
     }
 
     public ClusterManageTool forUser(Long userId, String sourceIp) {
-        var bound=new ClusterManageTool(clusterService, hostAclService, auditLogService, confirmations, userId);bound.users=users;return bound;
+        var bound = new ClusterManageTool(clusterService, hostAclService, auditLogService, confirmations, userId);
+        bound.users = users;
+        bound.rules = rules;
+        return bound;
     }
 
     private List<Agent> visibleAgents(List<Agent> agents) {
@@ -218,6 +223,9 @@ public class ClusterManageTool {
         String blocked = platformOperationBlockedReason();
         if (blocked != null) return blocked;
         try {
+            if (rules != null && rules.findCurrent(clusterId) != null) {
+                return "This is a rule cluster. Use requestDeleteRuleCluster or the manual cluster controls.";
+            }
             var cluster = clusterService.getDetail(clusterId);
             var intent = new java.util.LinkedHashMap<String, Object>();
             intent.put("action", "DELETE_CLUSTER"); intent.put("clusterId", clusterId); intent.put("clusterName", cluster.getName());
@@ -341,7 +349,7 @@ public class ClusterManageTool {
             var currentMembers = current.getAgents().stream().map(Agent::getId).sorted().toList();
             if (!currentMembers.equals(intent.get("memberIds")))
                 throw new BusinessException(409, "Cluster membership changed after confirmation");
-            clusterService.delete(id);
+            clusterService.deleteManual(id);
             if (auditLogService != null) auditLogService.logSync(currentUserId, "AI", "AI_PLATFORM_DELETE_CLUSTER",
                     "cluster", String.valueOf(id), current.getName(), null, "success");
             return "已删除集群「" + current.getName() + "」。";

@@ -1,5 +1,6 @@
 import request from './request';
 import i18n from 'i18next';
+import { visibleError } from '../i18n/visibleError';
 import type { ApiResponse } from '../types';
 
 /**
@@ -537,8 +538,8 @@ async function blobErrorMessage(error: unknown): Promise<string | null> {
   const data = (error as { response?: { data?: unknown } })?.response?.data;
   if (!(data instanceof Blob)) return null;
   try {
-    const body = JSON.parse(await data.text()) as { message?: unknown };
-    return typeof body.message === 'string' && body.message.trim() ? body.message : null;
+    const body = JSON.parse(await data.text()) as { message?: unknown; errorCode?: unknown };
+    return visibleError(i18n.t, body.message, i18n.t('common.requestFailed'), body.errorCode);
   } catch {
     return null;
   }

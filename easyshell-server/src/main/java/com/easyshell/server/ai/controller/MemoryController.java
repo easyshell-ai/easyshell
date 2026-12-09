@@ -1,5 +1,9 @@
 package com.easyshell.server.ai.controller;
 
+import com.easyshell.server.ai.memory.ExperienceGeneration;
+import com.easyshell.server.ai.memory.ExperienceGenerationService;
+import com.easyshell.server.ai.memory.PinnedExperienceService;
+import com.easyshell.server.ai.memory.SessionSummarizer;
 import com.easyshell.server.ai.model.entity.AiSessionSummary;
 import com.easyshell.server.ai.repository.AiSessionSummaryRepository;
 import com.easyshell.server.ai.service.AiChatService;
@@ -24,6 +28,12 @@ public class MemoryController {
     private final AiChatService aiChatService;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.security.LiteUserAccess users;
+    @org.springframework.beans.factory.annotation.Autowired
+    private SessionSummarizer summarizer;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ExperienceGenerationService generation;
+    @org.springframework.beans.factory.annotation.Autowired
+    private PinnedExperienceService pinnedExperience;
 
     private static final int MAX_PAGE_SIZE = 100;
 
@@ -34,7 +44,7 @@ public class MemoryController {
         Long userId = principalId(auth);
         int safePage = Math.max(page, 0);
         int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
-        Pageable pageable = PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "createdAt"));
+        Pageable pageable = PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "createdAt", "id"));
         // Let the database paginate: loading every summary just to slice it makes the settings page slow.
         return R.ok(sessionSummaryRepository.findByUserId(userId, pageable));
     }
@@ -72,6 +82,33 @@ public class MemoryController {
         Long userId = principalId(auth);
         int count = aiChatService.triggerAllSessionSummarization(userId);
         return R.ok("Triggered summarization for " + count + " sessions");
+    }
+
+    @GetMapping("/generation")
+    public R<ExperienceGeneration> getGeneration(Authentication auth) {
+        return R.ok(generation.latest(principalId(auth)));
+    }
+
+    @PostMapping("/generation")
+    public R<ExperienceGeneration> startGeneration(Authentication auth) {
+        return R.ok(generation.start(principalId(auth)));
+    }
+
+    public record PinRequest(Boolean pinned) {}
+
+    @PutMapping("/{id}/pin")
+    public R<AiSessionSummary> setPin(@PathVariable Long id, @RequestBody PinRequest request, Authentication auth) {
+        Long userId = principalId(auth);
+        if (request.pinned() == null) throw new BusinessException(400, "Pin state is required");
+        return R.ok(pinnedExperience.setPinned(userId, id, request.pinned()));
+    }
+
+    @PostMapping("/rebuild-index")
+    public R<Void> rebuildIndex(Authentication auth) {
+        if (!summarizer.rebuildIndex(principalId(auth))) {
+            throw new BusinessException(429, "MEMORY_INDEX_BUSY");
+        }
+        return R.ok();
     }
 
     private Long principalId(Authentication auth) {

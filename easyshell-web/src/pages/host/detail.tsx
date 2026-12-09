@@ -1,29 +1,32 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
-  Card, Descriptions, Tag, Progress, Row, Col, Table, Button, Space, Spin, Typography, theme, Segmented, Empty, message, Tabs, Input, Alert, Dropdown,
+  Card, Descriptions, Tag, Progress, Row, Col, Table, Button, Space, Spin, Typography, theme, Segmented, Empty, message, Input, Alert, Dropdown,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
-  ArrowLeftOutlined, DesktopOutlined, InfoCircleOutlined,
+  ArrowLeftOutlined, InfoCircleOutlined,
   HistoryOutlined, CodeOutlined, ReloadOutlined,
-  LineChartOutlined, SearchOutlined, CloudServerOutlined, ClusterOutlined, EditOutlined,
+  LineChartOutlined, ClusterOutlined, EditOutlined,
 } from '@ant-design/icons';
 import { Line } from '@ant-design/charts';
 import dayjs from 'dayjs';
-import {
-  getHostDetail, getAgentTags, getAgentJobs, getAgentMetrics,
-  triggerDetection, parseDetection, getHostSoftware, getDockerContainers,
-} from '../../api/host';
-import type { Agent, TagVO, Job, MetricSnapshot, HostSoftwareInventory, ClusterVO } from '../../types';
+import { getHostDetail, getAgentTags, getAgentJobs, getAgentMetrics } from '../../api/host';
+import type { Agent, TagVO, Job, MetricSnapshot, ClusterVO } from '../../types';
 import { jobStatusMap } from '../../utils/status';
 import { getAgentClusters } from '../../api/cluster';
+import { AssetAppearanceEditButton, AssetAppearanceGlyph } from '../../components/common/AssetAppearance';
+import { useAssetAppearance } from '../../hooks/useInventoryAppearance';
 import PageShell from '../../layouts/PageShell';
 import ClusterFormModal from '../cluster/ClusterFormModal';
+import { HostInventoryPanel, type InventoryOperatingSystem } from './HostInventoryPanel';
+import ManualHostTag from './ManualHostTag';
+import { hasHostRegistrationEvidence } from './hostInventory';
 import HostLifecycleMenu from './lifecycle/HostLifecycleMenu';
 import HostRecentActions from './lifecycle/HostRecentActions';
 import { lifecycleHostFromAgent } from './lifecycle/actionAvailability';
+import './host.css';
 
 const statusMap: Record<number, { color: string; text: string }> = {
   0: { color: 'red', text: 'offline' },
@@ -31,13 +34,11 @@ const statusMap: Record<number, { color: string; text: string }> = {
   2: { color: 'orange', text: 'unstable' },
 };
 
-const softwareTypeMap: Record<string, { color: string; text: string }> = {
-  database: { color: 'blue', text: 'database' },
-  service: { color: 'green', text: 'service' },
-  runtime: { color: 'purple', text: 'runtime' },
-  container_engine: { color: 'cyan', text: 'containerEngine' },
-  container: { color: 'orange', text: 'container' },
-  other: { color: 'default', text: 'other' },
+const distributionLabels: Record<string, string> = {
+  almalinux: 'AlmaLinux', alpine: 'Alpine Linux', amzn: 'Amazon Linux', arch: 'Arch Linux',
+  centos: 'CentOS', debian: 'Debian', fedora: 'Fedora', linuxmint: 'Linux Mint', ol: 'Oracle Linux',
+  'opensuse-leap': 'openSUSE Leap', 'opensuse-tumbleweed': 'openSUSE Tumbleweed', raspbian: 'Raspbian',
+  rhel: 'Red Hat Enterprise Linux', rocky: 'Rocky Linux', sles: 'SUSE Linux Enterprise', ubuntu: 'Ubuntu',
 };
 
 const formatBytes = (bytes: number) => {
@@ -71,28 +72,25 @@ const HostDetail: React.FC = () => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const { agentId } = useParams<{ agentId: string }>();
+  const { hash } = useLocation();
   const navigate = useNavigate();
   const [agent, setAgent] = useState<Agent | null>(null);
+  const appearance = useAssetAppearance(agentId ? { kind: 'agents', id: agentId } : null);
   const [tags, setTags] = useState<TagVO[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [jobSearch, setJobSearch] = useState('');
-  const [softwareSearch, setSoftwareSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [metricsRange, setMetricsRange] = useState('1h');
   const [metrics, setMetrics] = useState<MetricSnapshot[]>([]);
   const [metricsLoading, setMetricsLoading] = useState(false);
   const [actionsRefresh, setActionsRefresh] = useState(0);
-  const [clusters, setClusters] = useState<ClusterVO[]>([]);
+  const [clusterMembership, setClusterMembership] = useState<{ agentId: string; items: ClusterVO[]; failed: boolean }>();
+  const clusters = clusterMembership?.agentId === agentId ? clusterMembership?.items ?? [] : [];
+  const [inventoryOs, setInventoryOs] = useState<InventoryOperatingSystem>();
   const [editingCluster, setEditingCluster] = useState<ClusterVO | null>(null);
   const [clusterModalOpen, setClusterModalOpen] = useState(false);
 
-  // Software inventory state
-  const [software, setSoftware] = useState<HostSoftwareInventory[]>([]);
-  const [containers, setContainers] = useState<HostSoftwareInventory[]>([]);
-  const [softwareLoading, setSoftwareLoading] = useState(false);
-  const [detecting, setDetecting] = useState(false);
-  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const hostRequestRef = useRef(0);
   const clusterRequestRef = useRef(0);
 
@@ -123,15 +121,16 @@ const HostDetail: React.FC = () => {
   const fetchClusters = useCallback(() => {
     if (!agentId) return;
     const requestId = ++clusterRequestRef.current;
+    const failed = () => {
+      if (requestId !== clusterRequestRef.current) return;
+      setClusterMembership(previous => ({ agentId, items: previous?.agentId === agentId ? previous.items : [], failed: true }));
+    };
     getAgentClusters(agentId)
       .then((response) => {
-        if (requestId === clusterRequestRef.current && response.code === 200) {
-          setClusters(response.data || []);
-        }
-      })
-      .catch(() => {
-        // Cluster membership is supplementary; keep the host page usable if it is unavailable.
-      });
+        if (requestId !== clusterRequestRef.current) return;
+        if (response.code === 200) setClusterMembership({ agentId, items: response.data || [], failed: false });
+        else failed();
+      }, failed);
   }, [agentId]);
 
   const fetchMetrics = useCallback((range: string) => {
@@ -144,64 +143,6 @@ const HostDetail: React.FC = () => {
       .catch(() => message.error(t('common.error')))
       .finally(() => setMetricsLoading(false));
   }, [agentId, t]);
-
-  const fetchSoftwareInventory = useCallback(() => {
-    if (!agentId) return;
-    setSoftwareLoading(true);
-    Promise.all([
-      getHostSoftware(agentId),
-      getDockerContainers(agentId),
-    ])
-      .then(([swRes, dockerRes]) => {
-        if (swRes.code === 200) setSoftware(swRes.data || []);
-        if (dockerRes.code === 200) setContainers(dockerRes.data || []);
-      })
-      .catch(() => message.error(t('common.error')))
-      .finally(() => setSoftwareLoading(false));
-  }, [agentId, t]);
-
-  const handleDetect = useCallback(async () => {
-    if (!agentId) return;
-    setDetecting(true);
-    try {
-      const res = await triggerDetection(agentId);
-      if (res.code !== 200) {
-        message.error(res.message || t('hostDetail.detectFailed'));
-        setDetecting(false);
-        return;
-      }
-      const taskId = res.data;
-      message.info(t('hostDetail.detectTaskSubmitted'));
-
-      let attempts = 0;
-      const maxAttempts = 30;
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-
-      pollTimerRef.current = setInterval(async () => {
-        attempts++;
-        if (attempts >= maxAttempts) {
-          if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-          setDetecting(false);
-          message.warning(t('hostDetail.detectTimeout'));
-          return;
-        }
-        try {
-          const parseRes = await parseDetection(agentId, taskId);
-          if (parseRes.code === 200) {
-            if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-            setDetecting(false);
-            message.success(t('hostDetail.detectComplete', { count: parseRes.data.length }));
-            fetchSoftwareInventory();
-          }
-        } catch {
-          // Task not done yet
-        }
-      }, 2000);
-    } catch {
-      message.error(t('hostDetail.detectRequestFailed'));
-      setDetecting(false);
-    }
-  }, [agentId, fetchSoftwareInventory, t]);
 
   useEffect(() => {
     fetchData();
@@ -222,21 +163,11 @@ const HostDetail: React.FC = () => {
     fetchMetrics(metricsRange);
   }, [fetchMetrics, metricsRange]);
 
-  useEffect(() => {
-    fetchSoftwareInventory();
-  }, [fetchSoftwareInventory]);
-
-  useEffect(() => {
-    return () => {
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-    };
-  }, []);
-
-  if (loading && !agent) {
+  if (loading && agent?.id !== agentId) {
     return <Spin size="large" style={{ display: 'flex', justifyContent: 'center', marginTop: 100 }} />;
   }
 
-  if (!agent) {
+  if (!agent || agent.id !== agentId) {
     return <div style={{ textAlign: 'center', padding: 16, color: token.colorTextTertiary }}>{t('hostDetail.notFound')}</div>;
   }
 
@@ -244,6 +175,13 @@ const HostDetail: React.FC = () => {
   const s = statusMap[status] || statusMap[0];
   const terminalEnabled = agent.id === agentId && status === 1 && !agent.lifecyclePending && agent.lifecycleState !== 'DELETING';
   const terminalHint = status !== 1 ? t('hostDetail.terminalOffline') : undefined;
+  const currentInventoryOs = inventoryOs?.agentId === agent.id && (agent.generation == null || inventoryOs.generation === agent.generation)
+    ? inventoryOs : undefined;
+  const distributionId = currentInventoryOs?.distributionId;
+  const distroName = distributionId && Object.hasOwn(distributionLabels, distributionId)
+    ? distributionLabels[distributionId] : distributionId;
+  const distribution = distroName ? [distroName, currentInventoryOs?.versionId].filter(Boolean).join(' ') : undefined;
+  const membershipUnavailable = clusterMembership?.agentId === agentId && clusterMembership?.failed;
 
   const jobColumns: ColumnsType<Job> = [
     { title: t('hostDetail.taskId'), dataIndex: 'taskId', key: 'taskId', width: 200, ellipsis: true, render: (id: string) => <Typography.Link href={`/task?taskId=${encodeURIComponent(id)}`}>{id}</Typography.Link> },
@@ -274,68 +212,11 @@ const HostDetail: React.FC = () => {
     },
   ];
 
-  const softwareColumns: ColumnsType<HostSoftwareInventory> = [
-    {
-      title: t('hostDetail.softwareName'), dataIndex: 'softwareName', key: 'softwareName', width: 140,
-      render: (val: string) => <Typography.Text strong>{val}</Typography.Text>,
-    },
-    {
-      title: t('hostDetail.version'), dataIndex: 'softwareVersion', key: 'softwareVersion', width: 160, ellipsis: true,
-      render: (val: string | null) => val || '-',
-    },
-    {
-      title: t('hostDetail.softwareType'), dataIndex: 'softwareType', key: 'softwareType', width: 120,
-      render: (val: string) => {
-        const st = softwareTypeMap[val] || softwareTypeMap.other;
-        return <Tag color={st.color}>{t(`hostDetail.softwareTypes.${st.text}`)}</Tag>;
-      },
-    },
-    {
-      title: 'PID', dataIndex: 'processId', key: 'processId', width: 80,
-      render: (val: number | null) => val || '-',
-    },
-    {
-      title: t('hostDetail.listeningPorts'), dataIndex: 'listeningPorts', key: 'listeningPorts', width: 140,
-      render: (val: string | null) => val ? (
-        <Space size={4} wrap>
-          {val.split(',').map((p) => <Tag key={p} color="blue">{p}</Tag>)}
-        </Space>
-      ) : '-',
-    },
-    {
-      title: t('hostDetail.detectTime'), dataIndex: 'detectedAt', key: 'detectedAt', width: 170,
-      render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
-    },
-  ];
-
-  const containerColumns: ColumnsType<HostSoftwareInventory> = [
-    {
-      title: t('hostDetail.containerName'), dataIndex: 'dockerContainerName', key: 'dockerContainerName', width: 180, ellipsis: true,
-      render: (val: string | null) => <Typography.Text strong ellipsis={{ tooltip: val || undefined }}>{val || '-'}</Typography.Text>,
-    },
-    {
-      title: t('hostDetail.image'), dataIndex: 'dockerImage', key: 'dockerImage', width: 240, ellipsis: true,
-      render: (val: string | null) => <Typography.Text code ellipsis={{ tooltip: val || undefined }}>{val || '-'}</Typography.Text>,
-    },
-    {
-      title: t('hostDetail.portMapping'), dataIndex: 'dockerPorts', key: 'dockerPorts', ellipsis: true,
-      render: (val: string | null) => val || '-',
-    },
-    {
-      title: t('host.status'), dataIndex: 'dockerContainerStatus', key: 'dockerContainerStatus', width: 160,
-      render: (val: string | null) => {
-        if (!val) return '-';
-        const isUp = val.toLowerCase().startsWith('up');
-        return <Tag color={isUp ? 'green' : 'red'}>{val}</Tag>;
-      },
-    },
-    {
-      title: t('hostDetail.detectTime'), dataIndex: 'detectedAt', key: 'detectedAt', width: 170,
-      render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
-    },
-  ];
-
   const openClusterEditor = (target: ClusterVO) => {
+    if (target.ruleSummary?.type === 'RULE') {
+      navigate(`/cluster/${target.id}/rule/edit`);
+      return;
+    }
     setEditingCluster(target);
     setClusterModalOpen(true);
   };
@@ -344,7 +225,7 @@ const HostDetail: React.FC = () => {
     <PageShell
       title={<>
         <Button type="text" size="small" icon={<ArrowLeftOutlined />} aria-label={t('common.back')} onClick={() => navigate('/host')} style={{ marginInlineEnd: 6 }} />
-        <DesktopOutlined style={{ marginRight: 8, color: token.colorPrimary }} />
+        <span style={{ marginInlineEnd: 8 }}><AssetAppearanceGlyph kind="host" appearance={appearance.data?.appearance} /></span>
         <span style={{ overflowWrap: 'anywhere' }}>{agent.hostname}</span>
         <Tag color={s.color} style={{ marginLeft: 10 }}>{t(`host.${s.text}`)}</Tag>
         {agent.lifecyclePending && <Tag color="processing">{t('host.lifecycleInProgress')}</Tag>}
@@ -362,6 +243,8 @@ const HostDetail: React.FC = () => {
       </>}
       description={agent.ip ? `${agent.ip}${agent.os ? ` · ${agent.os}` : ''}` : undefined}
       extra={<Space wrap>
+        {!agent.lifecyclePending && <AssetAppearanceEditButton kind="host" target={{ kind: 'agents', id: agent.id }}
+          name={agent.hostname} onSaved={appearance.reload} />}
         {clusters.length === 1 && (
           <Button icon={<EditOutlined />} onClick={() => openClusterEditor(clusters[0])}>
             {t('hostDetail.editCluster')}
@@ -457,25 +340,46 @@ const HostDetail: React.FC = () => {
         <Descriptions size="middle" column={{ xxl: 3, xl: 3, lg: 2, md: 2, sm: 1, xs: 1 }}>
           <Descriptions.Item label={t('host.hostname')}>{agent.hostname}</Descriptions.Item>
           <Descriptions.Item label={t('host.ipAddress')}>{agent.ip}</Descriptions.Item>
-          <Descriptions.Item label={t('hostDetail.cluster')}>
-            {clusters.length > 0 ? (
+          <Descriptions.Item label={clusters.length > 0
+            ? t('inventoryDetailExperience.clusterMembership', { count: clusters.length }) : t('hostDetail.cluster')}>
+            {clusters.length > 0 && (
               <Space wrap size={4}>
-                {clusters.map(cluster => (
-                  <Button
-                    key={cluster.id}
-                    type="link"
-                    size="small"
-                    icon={<ClusterOutlined />}
-                    style={{ padding: 0, height: 'auto' }}
-                    onClick={() => navigate(`/cluster/${cluster.id}`)}
-                  >
-                    {cluster.name}
-                  </Button>
-                ))}
+                {clusters.map(cluster => {
+                  const rule = cluster.ruleSummary?.type === 'RULE';
+                  return (
+                    <Button
+                      key={cluster.id}
+                      type="link"
+                      size="small"
+                      icon={<AssetAppearanceGlyph kind={rule ? 'ruleCluster' : 'cluster'} appearance={cluster.appearance} size={18} />}
+                      style={{ padding: 0, height: 'auto', maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                      onClick={() => navigate(`/cluster/${cluster.id}`)}
+                    >
+                      {cluster.name}
+                      <Tag variant="filled" color={rule ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>
+                        {t(rule ? 'ruleCluster.type.RULE' : 'ruleCluster.type.MANUAL')}
+                      </Tag>
+                    </Button>
+                  );
+                })}
               </Space>
-            ) : <Typography.Text type="secondary">{t('hostDetail.noCluster')}</Typography.Text>}
+            )}
+            {(membershipUnavailable || !clusters.length) && <Typography.Text type="secondary">
+              {t(membershipUnavailable ? 'inventoryDetailExperience.membershipUnavailable'
+                : clusterMembership?.agentId === agentId ? 'hostDetail.noCluster' : 'inventoryDetailExperience.membershipLoading')}
+            </Typography.Text>}
           </Descriptions.Item>
-          <Descriptions.Item label={t('host.os')}>{agent.os}</Descriptions.Item>
+          <Descriptions.Item label={t('host.os')}>
+            <Space size={[6, 4]} wrap>
+              <span>{distribution || agent.os || '—'}</span>
+              {currentInventoryOs?.historical && <Tag>{t('inventoryDetailExperience.lastObservedDistro')}</Tag>}
+              {!distribution && agent.os?.toLowerCase() === 'linux' && (
+                <Button type="link" size="small" style={{ paddingInline: 0 }} onClick={() => {
+                  document.getElementById('host-inventory')?.scrollIntoView?.({ block: 'start' });
+                }}>{t('inventoryDetailExperience.distroUnobserved')}</Button>
+              )}
+            </Space>
+          </Descriptions.Item>
           <Descriptions.Item label={t('host.arch')}>{agent.arch}</Descriptions.Item>
           <Descriptions.Item label={t('hostDetail.kernel')}>{agent.kernel || '-'}</Descriptions.Item>
           <Descriptions.Item label={t('hostDetail.cpuModel')}>{agent.cpuModel || '-'}</Descriptions.Item>
@@ -489,9 +393,14 @@ const HostDetail: React.FC = () => {
             {(agent.lastHeartbeatEpochMs ?? agent.lastHeartbeat) != null ? dayjs(agent.lastHeartbeatEpochMs ?? agent.lastHeartbeat).format('YYYY-MM-DD HH:mm:ss') : '-'}
           </Descriptions.Item>
           <Descriptions.Item label={t('host.tags')}>
-            {tags.length > 0 ? tags.map((t) => (
-              <Tag key={t.id} color={t.color || 'blue'}>{t.name}</Tag>
-            )) : <span style={{ color: token.colorTextTertiary }}>{t('hostDetail.noTags')}</span>}
+            <Space wrap size={6}>
+              {tags.length > 0 ? tags.map(tag => (
+                <Tag key={tag.id} color={tag.color || 'blue'}>{tag.name}</Tag>
+              )) : <span style={{ color: token.colorTextTertiary }}>{t('hostDetail.noTags')}</span>}
+              {agent.id === agentId && agent.lifecycleState !== 'DELETING' && hasHostRegistrationEvidence(agent) && <ManualHostTag key={agentId}
+                agentId={agent.id} jumpToTags={hash === '#host-tags'} currentTags={tags}
+                onAdded={tag => setTags(previous => previous.some(item => item.id === tag.id) ? previous : [...previous, tag])} />}
+            </Space>
           </Descriptions.Item>
         </Descriptions>
       </Card>
@@ -538,68 +447,9 @@ const HostDetail: React.FC = () => {
         </Descriptions>
       </Card>
 
-      {/* Software Inventory */}
-      <Card
-        size="small"
-        title={<span style={{ color: token.colorText }}><CloudServerOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('hostDetail.softwareInventory')}</span>}
-        extra={
-          <Space>
-            <Button
-              icon={<SearchOutlined />}
-              type="primary"
-              size="small"
-              loading={detecting}
-              onClick={handleDetect}
-              disabled={!terminalEnabled}
-            >
-              {detecting ? t('hostDetail.detecting') : t('hostDetail.startDetect')}
-            </Button>
-            <Button type="text" icon={<ReloadOutlined />} onClick={fetchSoftwareInventory} aria-label={t('common.refresh')} />
-          </Space>
-        }
-        style={{ marginBottom: 16 }}
-      >
-        <Spin spinning={softwareLoading}>
-          <Input.Search allowClear value={softwareSearch} onChange={event => setSoftwareSearch(event.target.value)} placeholder={t('hostDetail.searchSoftware')} style={{ maxWidth: 360, marginBottom: 16 }} />
-          <Tabs
-            defaultActiveKey="software"
-            items={[
-              {
-                key: 'software',
-                label: `${t('hostDetail.runningSoftware')} (${software.length})`,
-                children: software.length === 0 ? (
-                  <Empty description={t('hostDetail.noSoftwareData')} style={{ padding: '16px 0' }} />
-                ) : (
-                  <Table<HostSoftwareInventory>
-                    columns={softwareColumns}
-                    dataSource={software.filter(item => `${item.softwareName} ${item.softwareVersion}`.toLowerCase().includes(softwareSearch.toLowerCase()))}
-                    rowKey="id"
-                    size="small"
-                    pagination={false}
-                    scroll={{ x: 800 }}
-                  />
-                ),
-              },
-              {
-                key: 'docker',
-                label: `${t('hostDetail.dockerContainers')} (${containers.length})`,
-                children: containers.length === 0 ? (
-                  <Empty description={t('hostDetail.noContainers')} style={{ padding: '16px 0' }} />
-                ) : (
-                  <Table<HostSoftwareInventory>
-                    columns={containerColumns}
-                    dataSource={containers.filter(item => `${item.dockerContainerName} ${item.dockerImage}`.toLowerCase().includes(softwareSearch.toLowerCase()))}
-                    rowKey="id"
-                    size="small"
-                    pagination={false}
-                    scroll={{ x: 900 }}
-                  />
-                ),
-              },
-            ]}
-          />
-        </Spin>
-      </Card>
+      <HostInventoryPanel key={JSON.stringify([agent.id, agent.generation])} agentId={agent.id}
+        generation={agent.generation} canCollect={terminalEnabled} onOsRead={setInventoryOs}
+        onInvestigate={() => navigate(`/ai/chat?targetHost=${encodeURIComponent(agent.id)}&inventory=investigate`)} />
 
       {/* Recent host lifecycle actions */}
       <div style={{ marginBottom: 16 }}>

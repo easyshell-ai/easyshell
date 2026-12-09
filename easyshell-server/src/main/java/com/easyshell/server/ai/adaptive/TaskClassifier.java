@@ -52,8 +52,8 @@ public class TaskClassifier {
         ));
         // 4. MONITOR - monitoring queries (still needs some write tools for triggering)
         PATTERNS.put(TaskType.MONITOR, List.of(
-                Pattern.compile("监控|告警|CPU|内存|磁盘|负载|趋势|指标|阈值|流量"),
-                Pattern.compile("(?i)monitor|alert|cpu|memory|disk|load|metrics|threshold|traffic")
+                Pattern.compile("监控|告警|巡检|CPU|内存|磁盘|负载|趋势|指标|阈值|流量"),
+                Pattern.compile("(?i)monitor|alert|inspection|cpu|memory|disk|load|metrics|threshold|traffic")
         ));
         // 5. QUERY - read-only queries (lowest priority, only matches if nothing else does)
         PATTERNS.put(TaskType.QUERY, List.of(

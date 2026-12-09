@@ -1,3 +1,12 @@
+import { aiInventoryCapabilitiesFor } from './aiInventoryCapabilities';
+import { classificationGuideFor } from './classificationGuide';
+import { inventoryAuditFor } from './inventoryAudit';
+import { inventoryAppearanceFor } from './inventoryAppearance';
+import { inventoryBatchExperienceFor } from './inventoryBatchExperience';
+import { inventoryDetailExperienceFor } from './inventoryDetailExperience';
+import { inventoryListExperienceFor } from './inventoryListExperience';
+import { inventoryTableExperienceFor } from './inventoryTableExperience';
+
 export type SupportedLanguage =
   | 'zh-CN' | 'zh-TW' | 'en-US'
   | 'ja-JP' | 'ko-KR' | 'de-DE' | 'fr-FR' | 'es-ES' | 'pt-BR' | 'ru-RU';
@@ -49,5 +58,15 @@ export function normalizeLanguage(value: string | null | undefined): SupportedLa
 }
 
 export async function loadLocale(language: SupportedLanguage): Promise<Record<string, unknown>> {
-  return (await localeLoaders[language]()).default;
+  return {
+    ...(await localeLoaders[language]()).default,
+    aiInventoryCapabilities: aiInventoryCapabilitiesFor(language),
+    classificationGuide: classificationGuideFor(language),
+    inventoryAudit: inventoryAuditFor(language),
+    inventoryAppearance: inventoryAppearanceFor(language),
+    inventoryBatchExperience: inventoryBatchExperienceFor(language),
+    inventoryDetailExperience: inventoryDetailExperienceFor(language),
+    inventoryListExperience: inventoryListExperienceFor(language),
+    inventoryTableExperience: inventoryTableExperienceFor(language),
+  };
 }

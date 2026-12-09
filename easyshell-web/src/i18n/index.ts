@@ -30,6 +30,10 @@ async function initialize(): Promise<void> {
       lng: detectedLanguage,
       fallbackLng: FALLBACK_LANGUAGE,
       interpolation: { escapeValue: false },
+      parseMissingKeyHandler: (_key, fallback, options) => fallback
+        ?? i18n.getResource(options?.lng || i18n.language, 'translation', 'common.unknown')
+        ?? i18n.getResource(FALLBACK_LANGUAGE, 'translation', 'common.unknown')
+        ?? '—',
       detection: {
         order: ['localStorage', 'navigator'],
         lookupLocalStorage: 'locale',

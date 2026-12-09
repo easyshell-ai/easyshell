@@ -2,6 +2,7 @@ package com.easyshell.server.ai.model.entity;
 
 import com.easyshell.server.model.entity.BaseEntity;
 import jakarta.persistence.*;
+import java.time.LocalDateTime;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -59,4 +60,11 @@ public class AiSessionSummary extends BaseEntity {
     /** Vector store document ID for similarity search */
     @Column(name = "embedding_id", length = 64)
     private String embeddingId;
+
+    @Column(name = "pinned_at")
+    private LocalDateTime pinnedAt;
+
+    /** Actual conversation for explicitly captured material; legacy summaries use sessionId. */
+    @Column(name = "origin_session_id", length = 64)
+    private String originSessionId;
 }

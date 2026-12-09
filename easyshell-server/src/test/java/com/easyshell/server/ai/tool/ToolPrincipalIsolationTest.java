@@ -48,7 +48,8 @@ class ToolPrincipalIsolationTest {
         AgentRepository agents = mock(AgentRepository.class);
         ScriptService scripts = mock(ScriptService.class);
         assertThat(new ScriptExecuteTool(execution, agents).executeScript("echo x", List.of("a"), "x", null)).contains("拒绝");
-        assertThat(new SoftwareDetectTool(agents, execution).detectSoftware("a")).contains("拒绝");
+        assertThat(new SoftwareDetectTool(mock(com.easyshell.server.service.inventory.HostInventoryService.class))
+                .detectSoftware("a")).contains("拒绝");
         assertThat(new ScriptManageTool(scripts, org.mockito.Mockito.mock(com.easyshell.server.security.ScriptAccess.class)).listScripts()).contains("拒绝");
         verifyNoInteractions(execution, agents, scripts);
     }

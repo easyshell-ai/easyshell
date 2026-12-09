@@ -2,6 +2,7 @@ package com.easyshell.server.service.provision;
 
 import com.easyshell.server.ai.service.HostIntelligenceService;
 import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.inventory.HostInventoryService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -20,6 +21,7 @@ import java.security.MessageDigest;
 public class RegistrationDetectionService {
     private final JdbcTemplate jdbc;
     private final HostIntelligenceService intelligence;
+    private final HostInventoryService inventory;
     private final LiteUserAccess users;
     private final com.easyshell.server.service.HostLifecycleService lifecycle;
     @org.springframework.beans.factory.annotation.Value("${easyshell.host.takeover-auto-retire-enabled:false}")
@@ -41,7 +43,7 @@ public class RegistrationDetectionService {
         // This method retains the fixed script verifier and the sole TaskService risk gate.
         // Let the post-process outbox retry a dispatch failure; the Agent auth response is
         // already committed and never depends on this call.
-        String task = intelligence.triggerDetection(agentId, actor);
+        String task = inventory.collect(agentId, actor);
         jdbc.update("INSERT INTO host_registration_detection(install_id,agent_id,actor_id,task_id,created_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP(6))", install, agentId, actor, task);
         if (takeoverAutoRetireEnabled) {
             org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
@@ -82,13 +84,16 @@ public class RegistrationDetectionService {
 
     @Scheduled(fixedDelay = 5000)
     public void collectCompleted() {
-        for (var row : jdbc.queryForList("SELECT d.install_id,d.agent_id,d.actor_id,d.task_id,j.status "
+        for (var row : jdbc.queryForList("SELECT d.install_id,d.agent_id,d.actor_id,d.task_id,j.status,r.status AS inventory_status "
                 + "FROM host_registration_detection d JOIN job j ON j.task_id=d.task_id "
-                + "WHERE d.parsed_at IS NULL AND j.status>=2 "
-                + "GROUP BY d.install_id,d.agent_id,d.actor_id,d.task_id,j.status HAVING COUNT(*)=1")) {
+                + "LEFT JOIN host_inventory_run r ON r.task_id=d.task_id "
+                + "WHERE d.parsed_at IS NULL AND ((r.task_id IS NULL AND j.status>=2) "
+                + "OR r.status IN ('COMPLETED','FAILED','UNKNOWN')) "
+                + "GROUP BY d.install_id,d.agent_id,d.actor_id,d.task_id,j.status,r.status HAVING COUNT(*)=1")) {
             String task = row.get("task_id").toString();
             try {
-                if (Integer.valueOf(2).equals(((Number) row.get("status")).intValue()))
+                // Generic runs store their own receipts. Only pre-upgrade jobs use the legacy parser.
+                if (row.get("inventory_status") == null && ((Number) row.get("status")).intValue() == 2)
                     intelligence.parseAndStoreAuthorized(task, row.get("agent_id").toString(), ((Number) row.get("actor_id")).longValue());
                 jdbc.update("UPDATE host_registration_detection SET parsed_at=CURRENT_TIMESTAMP(6) WHERE install_id=? AND parsed_at IS NULL", row.get("install_id"));
             } catch (RuntimeException rejected) {

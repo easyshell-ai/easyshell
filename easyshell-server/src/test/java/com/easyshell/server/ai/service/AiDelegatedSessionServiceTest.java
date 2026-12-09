@@ -6,9 +6,12 @@ import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.*;
@@ -48,9 +51,11 @@ class AiDelegatedSessionServiceTest {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var completed = new CountDownLatch(1);
+        var requiresParent = new AtomicReference<Boolean>();
         when(writer.create(eq(parent), any(), anyString(), anyString())).thenReturn(child);
         when(writer.complete(eq(child), anyString(), anyString())).thenAnswer(call -> { completed.countDown(); return 42L; });
         when(engine.executeAsSubAgent(any(), anyString(), eq(models), eq(child), any(), eq(true))).thenAnswer(call -> {
+            requiresParent.set(OrchestrationRun.current().requiresParentLink());
             entered.countDown();
             assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
             AgentDefinition frozen = call.getArgument(0);
@@ -61,11 +66,31 @@ class AiDelegatedSessionServiceTest {
         var result = service.delegate(parent, definition, "task", "prompt", true);
         try {
             assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(requiresParent).hasValue(false);
             definition.setSystemPrompt("edited after submission");
             assertThat(result.childSessionId()).isEqualTo("child");
             assertThat(result.runId()).isNotBlank();
         } finally { release.countDown(); }
         assertThat(completed.await(5, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void synchronousSuspensionRequiresParentLinkOnlyWhenTheCallerOptsIn(boolean parentLinkRequired) {
+        var requiresParent = new AtomicReference<Boolean>();
+        when(writer.create(eq(parent), any(), eq("task"), eq("prompt"))).thenReturn(child);
+        when(writer.complete(child, "", "success")).thenReturn(42L);
+        when(engine.executeAsSubAgent(any(), eq("prompt"), eq(models), eq(child), any(), eq(true))).thenAnswer(call -> {
+            var run = OrchestrationRun.current();
+            requiresParent.set(run.requiresParentLink());
+            run.markWaitingInput();
+            return "";
+        });
+        var definition = AiDelegatedSessionWriterTest.definition();
+        if (parentLinkRequired) service.delegate(parent, definition, "task", "prompt", false, true, true);
+        else service.delegate(parent, definition, "task", "prompt", false, true);
+
+        assertThat(requiresParent).hasValue(parentLinkRequired);
     }
 
     @Test void failureIsRecordedWithoutLeakingProviderError() {

@@ -221,7 +221,9 @@ export function buildChatTimeline(input: {
     return at == null || at >= conversationStart;
   };
   const visibleQuestionHistory = (input.questionHistory || []).filter(question => historyIsCurrent(question.createdAt));
-  const visibleApprovalHistory = (input.approvalHistory || []).filter(approval => historyIsCurrent(approval.createdAt));
+  const visibleApprovalHistory = (input.approvalHistory || []).filter(approval =>
+    (approval.assistantMessageId != null && seenMessages.has(approval.assistantMessageId))
+    || historyIsCurrent(approval.createdAt));
   for (const question of mergeTimelineQuestions(input.pendingQuestions || [], visibleQuestionHistory)) {
     entries.push({
       kind: 'question',

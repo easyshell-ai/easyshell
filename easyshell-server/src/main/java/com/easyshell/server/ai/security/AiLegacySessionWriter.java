@@ -4,6 +4,8 @@ import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.service.ChatMessageServerSegments;
+import com.easyshell.server.ai.service.ShellInvocationService;
 import com.easyshell.server.common.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -19,6 +21,10 @@ public class AiLegacySessionWriter {
     private final com.easyshell.server.ai.attachment.AttachmentService attachments;
     private final com.easyshell.server.ai.context.AiMessageContextService contexts;
     private final com.easyshell.server.ai.context.SessionMutationLease leases;
+    private ShellInvocationService shellInvocations;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setShellInvocations(ShellInvocationService shellInvocations) { this.shellInvocations = shellInvocations; }
 
     @org.springframework.beans.factory.annotation.Autowired
     public AiLegacySessionWriter(AiChatSessionRepository sessions, AiChatMessageRepository messages,
@@ -103,7 +109,12 @@ public class AiLegacySessionWriter {
             java.util.List<com.easyshell.server.ai.orchestrator.TrustedWorkflowDraftResult> trustedResults,
             String processData) {
         if (leases != null && !leases.isHeld(sessionId)) throw new IllegalStateException("Run lease required");
-        return insertMessage(sessionId, role, content, toolCallId, toolName, trustedResults, processData);
+        AiChatMessage saved = insertMessage(sessionId, role, content, toolCallId, toolName, trustedResults, processData);
+        if (shellInvocations != null && "assistant".equals(role)) {
+            shellInvocations.bindAssistantMessage(sessionId, saved.getId(),
+                    ChatMessageServerSegments.readServerSegments(processData));
+        }
+        return saved;
     }
 
     private AiChatMessage insertMessage(String sessionId, String role, String content, String toolCallId,

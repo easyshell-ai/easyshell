@@ -20,15 +20,15 @@ public interface ScriptRepository extends JpaRepository<Script, Long> {
     List<Script> findByIsTemplateFalse();
 
     @Query("select new com.easyshell.server.model.vo.ScriptSummaryVO(s.id, s.name, s.description, s.scriptType, "
-            + "s.isPublic, s.isTemplate, s.version, s.updatedAt) from Script s order by s.id desc")
+            + "s.isPublic, s.isTemplate, s.version, s.updatedAt, s.supportedOS) from Script s order by s.id desc")
     List<ScriptSummaryVO> findAllSummaries();
 
     @Query("select new com.easyshell.server.model.vo.ScriptSummaryVO(s.id, s.name, s.description, s.scriptType, "
-            + "s.isPublic, s.isTemplate, s.version, s.updatedAt) from Script s where s.isTemplate = true order by s.id desc")
+            + "s.isPublic, s.isTemplate, s.version, s.updatedAt, s.supportedOS) from Script s where s.isTemplate = true order by s.id desc")
     List<ScriptSummaryVO> findTemplateSummaries();
 
     @Query("select new com.easyshell.server.model.vo.ScriptSummaryVO(s.id, s.name, s.description, s.scriptType, "
-            + "s.isPublic, s.isTemplate, s.version, s.updatedAt) from Script s where s.isTemplate = false order by s.id desc")
+            + "s.isPublic, s.isTemplate, s.version, s.updatedAt, s.supportedOS) from Script s where s.isTemplate = false order by s.id desc")
     List<ScriptSummaryVO> findUserSummaries();
 
     Optional<Script> findByName(String name);
