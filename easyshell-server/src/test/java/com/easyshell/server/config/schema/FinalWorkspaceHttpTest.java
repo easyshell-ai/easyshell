@@ -151,7 +151,7 @@ class FinalWorkspaceHttpTest {
         verify(engine,timeout(5000).times(1)).process(any(OrchestratorRequest.class),any(OrchestrationRun.class));
         assertThat(request(HttpMethod.POST,"/api/v1/ai/chat/runs",Map.of("message","changed"),key).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
     }
-    @Test void persistedRecoveryDoesNotSubmitAndChildWritesAreRejected() {
+    @Test void persistedRecoveryDoesNotSubmitAndChildWritesAreRejected() throws Exception {
         String parent=UUID.randomUUID().toString(),child=UUID.randomUUID().toString(),run=UUID.randomUUID().toString();
         jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES(?,?,?,0)",parent,actor,"parent");
         jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count,parent_session_id) VALUES(?,?,?,0,?)",child,actor,"child",parent);
@@ -175,11 +175,12 @@ class FinalWorkspaceHttpTest {
         assertThat(events.getHeaders().getContentType().isCompatibleWith(MediaType.TEXT_EVENT_STREAM)).isTrue();
         assertThat(events.getHeaders().getFirst("X-Accel-Buffering")).isEqualTo("no");
         assertThat(events.getHeaders().getCacheControl()).contains("no-cache");
-        assertThat(events.getBody()).contains("id:1","data:","retained SSE proof");
-        // The SSE data must be a raw JSON object. Serializing a String payload makes the
-        // browser receive a JSON string, so every incremental event is silently ignored.
-        assertThat(events.getBody()).contains("data:{\"type\":\"CONTENT\"");
-        assertThat(events.getBody()).doesNotContain("data:\"{\\\"type\\\"");
+        assertThat(events.getBody()).contains("id:1");
+        String data = events.getBody().lines().filter(line -> line.startsWith("data:"))
+                .map(line -> line.substring("data:".length()).stripLeading()).findFirst().orElseThrow();
+        var payload = new ObjectMapper().readTree(data);
+        assertThat(payload.path("type").asText()).isEqualTo("CONTENT");
+        assertThat(payload.path("content").asText()).isEqualTo("retained SSE proof");
         eventHeaders.set("Last-Event-ID","1");
         var drained=sse(run,eventHeaders);
         assertThat(drained.getStatusCode()).as("drained SSE response: %s",drained.getBody()).isEqualTo(HttpStatus.OK);

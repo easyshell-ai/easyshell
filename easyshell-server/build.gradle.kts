@@ -1,6 +1,6 @@
 plugins {
     java
-    id("org.springframework.boot") version "4.1.3"
+    id("org.springframework.boot") version "4.2.0"
     id("io.spring.dependency-management") version "1.1.7"
 }
 
@@ -24,7 +24,7 @@ repositories {
 }
 
 val queryDslVersion = "5.1.0"
-val springAiVersion = "2.0.3"
+val springAiVersion = "2.1.0"
 
 dependencyManagement {
     imports {
@@ -112,8 +112,7 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-data-jpa-test")
     testImplementation("org.springframework.boot:spring-boot-jdbc-test")
     testImplementation("org.springframework.security:spring-security-test")
-    // Boot 4.1 manages H2 2.4.x, which removed the MySQL-compatible DATETIME alias and
-    // rejects the existing CHECK constraints at insert time. Keep the 2.3 line for tests.
+    // The current MySQL migration fixtures still require the behavior of H2 2.3.
     testRuntimeOnly("com.h2database:h2:2.3.232")
 }
 

@@ -24,7 +24,6 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 
 import java.time.LocalDateTime;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 
@@ -112,8 +111,8 @@ class WorkflowRepositoryTest {
 
     @Test
     void workflowStatistics_countFullHistoryAcrossVersionsAndUsersAndKeepStatusesDistinct() {
-        LocalDateTime historyTime = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS).minusDays(1);
-        // Auditing supplies nanoseconds on persist; explicitly seed database-compatible fixture times.
+        LocalDateTime historyTime = LocalDateTime.of(2026, 1, 1, 0, 0);
+        // Seed distinct times that are exact even when the test database stores whole seconds.
         entityManager.createQuery("update WorkflowRun r set r.createdAt = :createdAt where r.id = :id")
                 .setParameter("createdAt", historyTime.minusSeconds(1)).setParameter("id", runId).executeUpdate();
         List<String> statuses = List.of("succeeded", "succeeded", "failed", "cancelled", "timeout",
