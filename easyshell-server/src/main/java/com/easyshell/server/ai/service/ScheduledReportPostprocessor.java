@@ -59,6 +59,8 @@ public class ScheduledReportPostprocessor {
             report.setPostprocessState(switch(outcome) {
                 case "delivered" -> "completed_delivered";
                 case "skipped" -> "completed_skipped";
+                case "partial" -> "completed_notification_partial";
+                case "unknown" -> "notification_unknown";
                 default -> "completed_notification_failed";
             });reports.save(report);
         } catch(Exception failure) {

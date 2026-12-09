@@ -9,6 +9,7 @@ import org.springframework.web.reactive.function.client.WebClient;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.security.MessageDigest;
@@ -69,24 +70,17 @@ public class SlackBotService implements BotChannelService {
     }
 
     @Override
-    public boolean pushMessage(String targetId, String message) {
-        if (!running.get()) {
-            log.warn("Slack bot not running, cannot push message");
-            return false;
-        }
-        try {
-            String truncated = message.length() > 40000 ? message.substring(0, 39997) + "..." : message;
-            ChannelHttp.create().post()
-                    .uri(webhookUrl)
-                    .bodyValue(Map.of("text", truncated))
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .block();
-            return true;
-        } catch (Exception e) {
-            log.error("Failed to push Slack webhook message: {}", e.getMessage());
-            return false;
-        }
+    public PushOutcome pushMessageWithOutcome(String targetId, String message) {
+        if (!running.get()) return PushOutcome.CHANNEL_NOT_RUNNING;
+        if (!"webhook".equals(targetId)) return PushOutcome.INVALID_TARGET;
+        if (message == null || message.isBlank()) return PushOutcome.INVALID_MESSAGE;
+        URI url = ChannelHttp.webhookUri(webhookUrl);
+        if (url == null) return PushOutcome.NOT_CONFIGURED;
+
+        String truncated = ChannelHttp.truncateCharacters(message, 40_000);
+        return ChannelHttp.exchange(ChannelHttp.create().post().uri(url).bodyValue(Map.of("text", truncated)))
+                .outcome(response -> response.status() == 200 && "ok".equals(response.body().strip())
+                        ? PushOutcome.DELIVERED : PushOutcome.UNKNOWN);
     }
 
     public String handleIncomingMessage(JsonNode body) {

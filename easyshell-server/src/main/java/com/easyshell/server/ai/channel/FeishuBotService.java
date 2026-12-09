@@ -1,9 +1,12 @@
 package com.easyshell.server.ai.channel;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -16,7 +19,9 @@ import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -37,6 +42,7 @@ public class FeishuBotService implements BotChannelService {
 
     private final ChannelMessageRouter router;
     private final ObjectMapper objectMapper;
+    private final WebClient outboundHttp;
 
     // Webhook mode fields
     private volatile String webhookUrl;
@@ -63,9 +69,15 @@ public class FeishuBotService implements BotChannelService {
     private static final int RECONNECT_DELAY_SECONDS = 5;
     private static final int MAX_RECONNECT_DELAY_SECONDS = 60;
 
+    @Autowired
     public FeishuBotService(@Lazy ChannelMessageRouter router, ObjectMapper objectMapper) {
+        this(router, objectMapper, ChannelHttp.create());
+    }
+
+    FeishuBotService(ChannelMessageRouter router, ObjectMapper objectMapper, WebClient outboundHttp) {
         this.router = router;
         this.objectMapper = objectMapper;
+        this.outboundHttp = outboundHttp;
     }
 
     @Override
@@ -101,14 +113,15 @@ public class FeishuBotService implements BotChannelService {
         log.info("Feishu bot started (webhook mode)");
     }
 
-    private void startStreamMode() {
+    private synchronized void startStreamMode() {
         appId = router.decryptConfig("ai.channel.feishu.app-id");
         appSecret = router.decryptConfig("ai.channel.feishu.app-secret");
+        tenantAccessToken = null;
         if (appId == null || appId.isBlank() || appSecret == null || appSecret.isBlank()) {
             log.warn("Feishu Stream mode requires app-id and app-secret, skipping start");
             return;
         }
-        // Also load webhook-url/secret for potential push fallback
+        // Stream mode can still send to the explicitly configured webhook target.
         webhookUrl = router.decryptConfig("ai.channel.feishu.webhook-url");
         secret = router.decryptConfig("ai.channel.feishu.secret");
 
@@ -169,32 +182,16 @@ public class FeishuBotService implements BotChannelService {
             return tenantAccessToken;
         }
 
-        try {
-            String responseStr = ChannelHttp.create().post()
-                    .uri(TOKEN_URL)
-                    .header("Content-Type", "application/json")
-                    .bodyValue(Map.of("app_id", appId, "app_secret", appSecret))
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .block(java.time.Duration.ofSeconds(30));
+        var response = ChannelHttp.exchange(outboundHttp.post().uri(TOKEN_URL).contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("app_id", appId, "app_secret", appSecret)));
+        JsonNode body = response.json();
+        JsonNode token = body.path("tenant_access_token");
+        if (!response.successful() || ChannelHttp.codeOutcome(body.path("code")) != PushOutcome.DELIVERED
+                || !ChannelHttp.hasText(token)) return null;
 
-            JsonNode resp = objectMapper.readTree(responseStr);
-            String token = resp.path("tenant_access_token").asText(null);
-            int expire = resp.path("expire").asInt(7200);
-
-            if (token == null || token.isBlank()) {
-                log.error("Feishu tenant_access_token request failed: {}", responseStr);
-                return null;
-            }
-
-            tenantAccessToken = token;
-            tokenExpireTime = now + (long) expire * 1000;
-            log.debug("Feishu tenant_access_token refreshed, expires in {}s", expire);
-            return tenantAccessToken;
-        } catch (Exception e) {
-            log.error("Failed to get Feishu tenant_access_token: {}", e.getMessage());
-            return null;
-        }
+        tenantAccessToken = token.textValue();
+        tokenExpireTime = now + body.path("expire").asLong(7200) * 1000;
+        return tenantAccessToken;
     }
 
     // ==================== Stream Mode: Connection ====================
@@ -463,107 +460,98 @@ public class FeishuBotService implements BotChannelService {
 
     // ==================== Common: Push Message ====================
 
-    private boolean sendApiMessage(String receiveIdType, String receiveId, String content) {
-        String token = getTenantAccessToken();
-        if (token == null) {
-            log.warn("Feishu: cannot send API message, no tenant_access_token");
-            return false;
-        }
-
+    private PushOutcome sendApiMessage(String receiveIdType, String receiveId, String content) {
+        byte[] payload;
         try {
             String contentJson = objectMapper.writeValueAsString(Map.of("text", content));
-            Map<String, Object> body = Map.of(
-                    "receive_id", receiveId,
-                    "msg_type", "text",
-                    "content", contentJson
-            );
-
-            String responseStr = ChannelHttp.create().post()
-                    .uri(SEND_MESSAGE_URL + "?receive_id_type=" + receiveIdType)
-                    .header("Authorization", "Bearer " + token)
-                    .header("Content-Type", "application/json; charset=utf-8")
-                    .bodyValue(body)
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .block(java.time.Duration.ofSeconds(10));
-            log.debug("Feishu API message sent to {} ({}): {}", receiveId, receiveIdType, responseStr);
-            return true;
-        } catch (Exception e) {
-            log.warn("Feishu API message failed: {}", e.getMessage());
-            return false;
+            payload = objectMapper.writeValueAsBytes(Map.of(
+                    "receive_id", receiveId, "msg_type", "text", "content", contentJson));
+        } catch (JsonProcessingException invalid) {
+            return PushOutcome.INVALID_MESSAGE;
         }
+        if (payload.length > 150_000) return PushOutcome.INVALID_MESSAGE;
+        String token = getTenantAccessToken();
+        if (token == null) return PushOutcome.AUTH_UNAVAILABLE;
+
+        var response = ChannelHttp.exchange(outboundHttp.post().uri(SEND_MESSAGE_URL + "?receive_id_type=" + receiveIdType)
+                .headers(headers -> headers.setBearerAuth(token)).contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(payload));
+        JsonNode body = response.json();
+        JsonNode code = body.path("code");
+        // Feishu explicitly reports "the message is being sent" as an error code.
+        if ("230049".equals(code.asText())) return PushOutcome.UNKNOWN;
+        return response.outcome(ignored -> {
+            PushOutcome outcome = ChannelHttp.codeOutcome(code);
+            if (outcome != PushOutcome.DELIVERED) return outcome;
+            return ChannelHttp.hasText(body.path("data").path("message_id"))
+                    ? PushOutcome.DELIVERED : PushOutcome.UNKNOWN;
+        });
     }
 
     @Override
-    public boolean pushMessage(String targetId, String message) {
-        if (!running.get()) {
-            log.warn("Feishu bot not running, cannot push message");
-            return false;
+    public PushOutcome pushMessageWithOutcome(String targetId, String message) {
+        if (!running.get()) return PushOutcome.CHANNEL_NOT_RUNNING;
+        if (message == null || message.isBlank()) return PushOutcome.INVALID_MESSAGE;
+        if ("webhook".equals(targetId)) return sendWebhookMessage(message);
+        if (targetId == null || !isStreamMode()) return PushOutcome.INVALID_TARGET;
+        if (appId == null || appId.isBlank() || appSecret == null || appSecret.isBlank()) {
+            return PushOutcome.NOT_CONFIGURED;
         }
-        try {
-            if ("webhook".equals(targetId)) {
-                sendWebhookMessage(message);
-                return true;
-            }
-            if (isStreamMode() && appId != null && !appId.isBlank()) {
-                if (targetId.startsWith("chat:")) {
-                    return sendApiMessage("chat_id", targetId.substring(5), message);
-                } else if (targetId.startsWith("user:")) {
-                    return sendApiMessage("open_id", targetId.substring(5), message);
-                }
-            }
-            sendWebhookMessage(message);
-            return true;
-        } catch (Exception e) {
-            log.error("Failed to push Feishu message: {}", e.getMessage());
-            return false;
-        }
+        String[] target = targetId.split(":", 2);
+        if (target.length != 2) return PushOutcome.INVALID_TARGET;
+        String recipient = target[1].trim();
+        return switch (target[0]) {
+            case "chat" -> recipient.matches("oc_[a-zA-Z0-9]+")
+                    ? sendApiMessage("chat_id", recipient, message) : PushOutcome.INVALID_TARGET;
+            case "user" -> recipient.matches("ou_[a-zA-Z0-9]+")
+                    ? sendApiMessage("open_id", recipient, message) : PushOutcome.INVALID_TARGET;
+            default -> PushOutcome.INVALID_TARGET;
+        };
     }
 
-    public void sendWebhookMessage(String content) {
-        if (webhookUrl == null || webhookUrl.isBlank()) return;
-
-        String truncated = content.length() > 30000 ? content.substring(0, 29997) + "..." : content;
-
-        try {
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("msg_type", "text");
-            body.put("content", Map.of("text", truncated));
-
-            if (secret != null && !secret.isBlank()) {
-                String timestamp = String.valueOf(System.currentTimeMillis() / 1000);
-                String sign = calculateSign(timestamp);
+    private PushOutcome sendWebhookMessage(String content) {
+        URI url = ChannelHttp.webhookUri(webhookUrl);
+        if (url == null) return PushOutcome.NOT_CONFIGURED;
+        String signingSecret = secret;
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("msg_type", "text");
+        if (signingSecret != null && !signingSecret.isBlank()) {
+            String timestamp = Long.toString(System.currentTimeMillis() / 1000);
+            try {
                 body.put("timestamp", timestamp);
-                body.put("sign", sign);
+                body.put("sign", calculateSign(timestamp, signingSecret));
+            } catch (GeneralSecurityException invalid) {
+                return PushOutcome.NOT_CONFIGURED;
             }
-
-            ChannelHttp.create().post()
-                    .uri(webhookUrl)
-                    .bodyValue(body)
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .block();
-        } catch (Exception e) {
-            log.warn("Failed to send Feishu webhook message: {}", e.getMessage());
         }
+        byte[] payload;
+        try {
+            payload = ChannelHttp.boundedTextJson(objectMapper, content, 20_000, text -> {
+                body.put("content", Map.of("text", text));
+                return body;
+            });
+        } catch (JsonProcessingException invalid) {
+            return PushOutcome.INVALID_MESSAGE;
+        }
+        return ChannelHttp.exchange(outboundHttp.post().uri(url).contentType(MediaType.APPLICATION_JSON).bodyValue(payload))
+                .outcome(response -> {
+                    JsonNode result = response.json();
+                    // A modern error must win even when a redundant legacy field is present.
+                    return ChannelHttp.codeOutcome(result.path(result.has("code") ? "code" : "StatusCode"));
+                });
     }
 
-    private String calculateSign(String timestamp) {
-        try {
-            String stringToSign = timestamp + "\n" + secret;
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(stringToSign.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            byte[] signData = mac.doFinal("".getBytes(StandardCharsets.UTF_8));
-            return Base64.getEncoder().encodeToString(signData);
-        } catch (Exception e) {
-            log.error("Failed to calculate Feishu sign: {}", e.getMessage());
-            return "";
-        }
+    private String calculateSign(String timestamp, String signingSecret) throws GeneralSecurityException {
+        String stringToSign = timestamp + "\n" + signingSecret;
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(stringToSign.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        return Base64.getEncoder().encodeToString(mac.doFinal());
     }
 
     /**
      * Check if currently in stream mode.
      */
+    @Override
     public boolean isStreamMode() {
         return "stream".equalsIgnoreCase(mode);
     }

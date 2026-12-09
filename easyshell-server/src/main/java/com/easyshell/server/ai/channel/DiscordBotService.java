@@ -7,7 +7,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.web.reactive.function.client.WebClient;
 
+import java.time.Duration;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -59,10 +62,7 @@ public class DiscordBotService implements BotChannelService {
         String channelIdsStr = router.getConfigValue("ai.channel.discord.allowed-channel-ids");
         allowedChannelIds = parseIds(channelIdsStr);
 
-        webClient = WebClient.builder()
-                .clientConnector(new org.springframework.http.client.reactive.ReactorClientHttpConnector(
-                        reactor.netty.http.client.HttpClient.create()
-                                .responseTimeout(java.time.Duration.ofSeconds(40))))
+        webClient = ChannelHttp.builder(Duration.ofSeconds(40))
                 .baseUrl(DISCORD_API)
                 .defaultHeader("Authorization", "Bot " + botToken)
                 .defaultHeader("Content-Type", "application/json")
@@ -213,43 +213,29 @@ public class DiscordBotService implements BotChannelService {
             if (channel.path("type").asInt(-1)!=1 || !channelId.equals(channel.path("id").asText())) return;
             privateAudience = true;
             String reply = router.routeMessage("discord", content, subject);
-            sendMessage(channelId, reply);
+            sendMessage(channelId, reply, false);
         } catch (Exception e) {
             log.error("Error handling Discord message: {}", e.getMessage(), e);
-            if (privateAudience) sendMessage(channelId, "处理消息时发生错误，请稍后重试。");
+            if (privateAudience) sendMessage(channelId, "处理消息时发生错误，请稍后重试。", false);
         }
     }
 
     @Override
-    public boolean pushMessage(String channelId, String message) {
-        if (!running.get()) {
-            log.warn("Discord bot not running, cannot push message to channel {}", channelId);
-            return false;
-        }
-        try {
-            sendMessage(channelId, message);
-            return true;
-        } catch (Exception e) {
-            log.error("Failed to push message to Discord channel {}: {}", channelId, e.getMessage());
-            return false;
-        }
+    public PushOutcome pushMessageWithOutcome(String channelId, String message) {
+        if (!running.get()) return PushOutcome.CHANNEL_NOT_RUNNING;
+        return sendMessage(channelId, message, true);
     }
 
-    private void sendMessage(String channelId, String text) {
-        if (text == null || text.isBlank()) return;
-
-        String truncated = text.length() > 2000 ? text.substring(0, 1997) + "..." : text;
-
-        try {
-            webClient.post()
-                    .uri("/channels/{channelId}/messages", channelId)
-                    .bodyValue(java.util.Map.of("content", truncated))
-                    .retrieve()
-                    .bodyToMono(String.class)
-                    .block();
-        } catch (Exception e) {
-            log.warn("Failed to send Discord message to channel {}: {}", channelId, e.getMessage());
-        }
+    private PushOutcome sendMessage(String channelId, String text, boolean notification) {
+        if (text == null || text.isBlank()) return PushOutcome.INVALID_MESSAGE;
+        if (channelId == null || !channelId.matches("\\d{1,20}")) return PushOutcome.INVALID_TARGET;
+        String truncated = ChannelHttp.truncateCharacters(text, 2000);
+        Map<String, Object> body = notification
+                ? Map.of("content", truncated, "allowed_mentions", Map.of("parse", List.of()))
+                : Map.of("content", truncated);
+        return ChannelHttp.exchange(webClient.post().uri("/channels/{channelId}/messages", channelId).bodyValue(body))
+                .outcome(response -> ChannelHttp.hasText(response.json().path("id"))
+                        ? PushOutcome.DELIVERED : PushOutcome.UNKNOWN);
     }
 
     private Set<String> parseIds(String idsStr) {

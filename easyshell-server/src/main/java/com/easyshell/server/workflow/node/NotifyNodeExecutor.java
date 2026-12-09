@@ -27,7 +27,7 @@ import java.util.Map;
  * {@link SensitiveDataFilter}（掩码 {@code ***}）——比落库更严重，故这里是硬闸。</p>
  *
  * <p><b>如实上报（P-3）</b>：output 除 {@code delivered}/{@code failed} 外还有
- * {@code skipped:[{channel,reason}]}。渠道未注册/未启用/无推送目标时
+ * {@code skipped:[{channel,reason}]} 和 {@code unknown}。渠道未注册/未启用/无推送目标时
  * {@link ChannelMessageRouter#pushMessage} 只告警不抛异常，旧代码据此把没发出去的
  * 消息记进 {@code delivered}；现在按 {@link PushOutcome} 分流，只有
  * {@code DELIVERED} 才进 {@code delivered}，节点本身仍然 succeeded
@@ -92,38 +92,41 @@ public class NotifyNodeExecutor implements NodeExecutor {
 
         List<String> delivered = new ArrayList<>();
         List<String> failed = new ArrayList<>();
+        List<String> unknown = new ArrayList<>();
         // skipped：渠道未注册/未启用/无推送目标——消息根本没离开系统，绝不能进 delivered（P-3）
         List<Map<String, Object>> skipped = new ArrayList<>();
-        for (Object channel : channels) {
+        for (String channelKey : channels.stream().map(String::valueOf)
+                .map(ChannelMessageRouter::normalizeChannelKey).distinct().toList()) {
             checkCancelled(ctx);
-            String channelKey = String.valueOf(channel);
             PushOutcome outcome;
             try {
                 outcome = channelMessageRouter.pushMessage(channelKey, content);
             } catch (com.easyshell.server.workflow.engine.NodeCancelledException cancelled) {
                 throw cancelled;
             } catch (Exception e) {
-                // 抛错路径：确实尝试过但失败了
-                log.warn("notify 推送失败: channel={} err={}", channelKey, e.getMessage());
-                failed.add(channelKey);
+                log.warn("notify 未能确定推送结果: {}", e.getClass().getSimpleName());
+                unknown.add(channelKey);
                 continue;
             }
-            // 结果缺失（null）按未送达处理：fail-closed，绝不把"不知道"报成"已交付"
-            switch (outcome == null ? PushOutcome.PUSH_FAILED : outcome) {
+            // 结果缺失时没有证据确认平台是否已接收。
+            switch (outcome == null ? PushOutcome.UNKNOWN : outcome) {
                 case DELIVERED -> delivered.add(channelKey);
+                case UNKNOWN -> unknown.add(channelKey);
                 case PUSH_FAILED -> {
                     log.warn("notify 推送失败: channel={}（全部目标均未接收）", channelKey);
                     failed.add(channelKey);
                 }
                 default -> {
-                    log.warn("notify 渠道不可用，未发送: channel={} reason={}", channelKey, outcome.code());
-                    skipped.add(Map.of("channel", channelKey, "reason", outcome.code()));
+                    String channelLabel = channelKey.matches("[a-z0-9][a-z0-9._-]{0,31}") ? channelKey : "unknown";
+                    log.warn("notify 渠道不可用，未发送: channel={} reason={}", channelLabel, outcome.code());
+                    skipped.add(Map.of("channel", channelLabel, "reason", outcome.code()));
                 }
             }
         }
         Map<String, Object> output = new LinkedHashMap<>();
         output.put("delivered", delivered);
         output.put("failed", failed);
+        if (!unknown.isEmpty()) output.put("unknown", unknown);
         output.put("skipped", skipped);
         checkCancelled(ctx);
         ctx.variables().putNodeOutput(node.getKey(), node.getOutputVar(), output);

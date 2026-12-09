@@ -82,7 +82,11 @@ class HostSecurityNotificationServiceTest {
                 "{\"objective\":\"check ssh\"}");
         jdbc.execute("CREATE TABLE host_security_scan(id BIGINT PRIMARY KEY,notification_state VARCHAR(24))");
         jdbc.update("INSERT INTO host_security_scan(id,notification_state) VALUES(11,NULL)");
-        jdbc.execute("CREATE TABLE host_security_notification(id BIGINT PRIMARY KEY,scan_id BIGINT,status VARCHAR(16))");
+        jdbc.execute("""
+                CREATE TABLE host_security_notification(
+                    id BIGINT PRIMARY KEY, scan_id BIGINT, status VARCHAR(16), last_error VARCHAR(500)
+                )
+                """);
 
         when(notifications.saveAndFlush(any(HostSecurityNotification.class))).thenAnswer(invocation -> {
             HostSecurityNotification row = invocation.getArgument(0);
@@ -96,8 +100,8 @@ class HostSecurityNotificationServiceTest {
         });
         when(notifications.save(any(HostSecurityNotification.class))).thenAnswer(invocation -> {
             HostSecurityNotification row = invocation.getArgument(0);
-            jdbc.update("UPDATE host_security_notification SET status=? WHERE id=?",
-                    row.getStatus().name(), row.getId());
+            jdbc.update("UPDATE host_security_notification SET status=?,last_error=? WHERE id=?",
+                    row.getStatus().name(), row.getLastError(), row.getId());
             return row;
         });
         when(chat.securityEvent(eq(7L), any(), anyString(), anyString(), anyString())).thenReturn(true);
@@ -151,6 +155,20 @@ class HostSecurityNotificationServiceTest {
                 && row.getStatus() == HostSecurityNotificationStatus.SKIPPED));
         verify(notifications).save(argThat(row -> row.getChannel().equals("slack")
                 && row.getStatus() == HostSecurityNotificationStatus.FAILED));
+        assertThat(notificationState()).isEqualTo("PARTIAL");
+    }
+
+    @Test
+    void mixedTargetsArePartialAndChannelAliasesDoNotResend() {
+        policy("HIGH", List.of("wecom", "wechat-work"), List.of("SCAN_FAILED"));
+        when(channels.pushMessageDetailed(eq("wechat-work"), anyString())).thenReturn(
+                new ChannelMessageRouter.PushReceipt(PushOutcome.DELIVERED,
+                        Map.of("target-1", PushOutcome.DELIVERED, "target-2", PushOutcome.UNKNOWN)));
+
+        service.deliver(scanEvent("scan:11:failed", HostSecurityNotificationEvent.SCAN_FAILED));
+
+        verify(channels).pushMessageDetailed(eq("wechat-work"), anyString());
+        verifyNoMoreInteractions(channels);
         assertThat(notificationState()).isEqualTo("PARTIAL");
     }
 
