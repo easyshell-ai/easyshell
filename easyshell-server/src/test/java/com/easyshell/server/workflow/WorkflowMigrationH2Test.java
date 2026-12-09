@@ -209,7 +209,12 @@ class WorkflowMigrationH2Test {
         assertThat(flyway.info().pending()).as("the classpath must not contain unapplied migrations").isEmpty();
         assertThat(java.util.Arrays.stream(applied)
                 .filter(info -> info.getType() == org.flywaydb.core.api.CoreMigrationType.JDBC))
-                    .extracting(info -> info.getVersion().getVersion()).containsExactly("1.2.4.1", "1.2.5.1", "1.2.6.1", "1.2.7.1", "1.2.8.1", "1.2.11.1", "1.2.12", "1.2.13", "1.2.14.1", "1.2.16.1", "1.2.17", "1.2.17.1", "1.2.18.1", "1.2.19", "1.2.23", "1.2.25", "1.2.30", "1.2.31", "1.2.32", "1.2.33", "1.2.34", "1.2.35", "1.2.36", "1.2.37", "1.2.38", "1.2.39", "1.2.40", "1.2.41", "1.2.42", "1.2.43", "1.2.64", "1.2.85", "1.2.86", "1.2.87", "1.2.88", "1.2.89", "1.2.90");
+                     .extracting(info -> info.getVersion().getVersion()).containsExactly(
+                             "1.2.4.1", "1.2.5.1", "1.2.6.1", "1.2.7.1", "1.2.8.1", "1.2.11.1", "1.2.12", "1.2.13",
+                             "1.2.14.1", "1.2.16.1", "1.2.17", "1.2.17.1", "1.2.18.1", "1.2.19", "1.2.23", "1.2.25",
+                             "1.2.30", "1.2.31", "1.2.32", "1.2.33", "1.2.34", "1.2.35", "1.2.36", "1.2.37", "1.2.38",
+                             "1.2.39", "1.2.40", "1.2.41", "1.2.42", "1.2.43", "1.2.64", "1.2.85", "1.2.86", "1.2.87",
+                             "1.2.88", "1.2.89", "1.2.90", "1.2.97");
         MigrationVersion latest = java.util.Arrays.stream(applied)
                 .map(MigrationInfo::getVersion)
                 .filter(Objects::nonNull)
@@ -258,6 +263,12 @@ class WorkflowMigrationH2Test {
                 // Only this nullable historical snapshot column is reviewed; no backfill or other DDL.
                 assertThat(stripComments(readScript(script)).replaceAll("\\s+", " ").trim())
                         .isEqualTo("ALTER TABLE ai_chat_message ADD COLUMN server_target_refs_json MEDIUMTEXT NULL;");
+                continue;
+            }
+            if ("V1_2_96__chat_continuation_successor.sql".equals(script.getFilename())) {
+                assertThat(stripComments(readScript(script)).replaceAll("\\s+", " ").trim())
+                        .isEqualTo("ALTER TABLE ai_chat_continuation ADD COLUMN successor_run_id VARCHAR(64) NULL; "
+                                + "CREATE UNIQUE INDEX uk_chat_continuation_successor ON ai_chat_continuation (successor_run_id);");
                 continue;
             }
             if ("V1_2_26__chat_session_workspace.sql".equals(script.getFilename())) {

@@ -24,4 +24,17 @@ public record ContinuationResume(
         List<Message> messages,
         ExecutionPlan plan,
         ContinuationPayload.SubAgentSpec subAgent,
-        int delegationStep) { }
+        int delegationStep,
+        String pendingInvocationId) {
+    public ContinuationResume(String continuationId, String waitKind, String pendingToolCallId,
+                              String pendingToolName, String pendingAnswer, int iteration, int consecutiveErrors,
+                              int totalToolCalls, String fullResponseText,
+                              List<ContinuationPayload.ToolCallPayload> turnToolCalls,
+                              Map<String, String> completedResponses, TaskType taskType,
+                              ContinuationPayload.GuardPayload repeatedGuard, List<Message> messages,
+                              ExecutionPlan plan, ContinuationPayload.SubAgentSpec subAgent, int delegationStep) {
+        this(continuationId, waitKind, pendingToolCallId, pendingToolName, pendingAnswer, iteration, consecutiveErrors,
+                totalToolCalls, fullResponseText, turnToolCalls, completedResponses, taskType, repeatedGuard,
+                messages, plan, subAgent, delegationStep, null);
+    }
+}

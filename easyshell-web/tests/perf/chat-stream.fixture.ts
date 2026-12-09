@@ -244,6 +244,7 @@ export async function startChatFixture(context: BrowserContext, scenario: Scenar
     [`${sessionPath}/snapshot`]: { approvals: [], questions: [], history: [], workStates: [] },
     [`${sessionPath}/approvals`]: [],
     [`${sessionPath}/approval-history`]: [],
+    [`${sessionPath}/shell-invocations`]: [],
     [`${sessionPath}/todos`]: [],
     [`${sessionPath}/turn-stats`]: null,
     [`${sessionPath}/compaction`]: null,

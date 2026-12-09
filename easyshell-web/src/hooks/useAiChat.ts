@@ -26,6 +26,7 @@ import { parseWorkflowDraftResult, uniqueWorkflowDraftResults } from '../pages/a
 import { THINKING_MARKERS } from '../pages/ai/chat/thinkingMarkers';
 import { scheduleChatPresentation } from './chatPresentationScheduler';
 import { CHAT_SNAPSHOT_REFRESH_EVENT } from './useChatSnapshot';
+import { isShellTool } from '../pages/ai/chat/shellInvocations';
 
 // Client-written processData is presentation only: explicitly project legacy fields.
 function legacyProcessData(value: ProcessData): ProcessData {
@@ -1958,6 +1959,8 @@ export function useAiChat(options?: {
             break;
           case 'TOOL_CALL': {
             const toolCallId = event.callId ?? event.toolCallId ?? event.metadata?.callId;
+            if (toolCallId && isShellTool(event.toolName)
+                && singletonState.toolCalls.some(call => call.toolCallId === toolCallId)) break;
             const newCall: AiToolCall = { toolCallId, toolName: event.toolName || '', toolArgs: event.toolArgs || '' };
             singletonState.toolCalls = [...singletonState.toolCalls, newCall];
             singletonState.segments = [...singletonState.segments, { kind: 'tool', call: newCall }];
@@ -1965,6 +1968,14 @@ export function useAiChat(options?: {
           }
           case 'TOOL_RESULT': {
             const toolCallId = event.callId ?? event.toolCallId ?? event.metadata?.callId;
+            if (!toolCallId && isShellTool(event.toolName)) break;
+            const matches = (call: AiToolCall) => {
+              if (isShellTool(event.toolName) || isShellTool(call.toolName)) {
+                return !!toolCallId && call.toolCallId === toolCallId && (!event.toolName || call.toolName === event.toolName);
+              }
+              return toolCallId !== undefined ? call.toolCallId === toolCallId
+                : call.toolCallId === undefined && call.toolName === event.toolName;
+            };
             const trusted = parseWorkflowDraftResult(event.workflowDraftResult);
             if (trusted && event.callId === trusted.callId && event.toolName === trusted.toolName) {
               const match = singletonState.toolCalls.findIndex(tc => tc.toolCallId === event.callId && tc.toolName === trusted.toolName);
@@ -1973,9 +1984,7 @@ export function useAiChat(options?: {
               }
             }
             const ridx = [...singletonState.toolCalls].reverse().findIndex(tc =>
-              tc.toolResult === undefined && (toolCallId !== undefined
-                ? tc.toolCallId === toolCallId
-                : tc.toolCallId === undefined && tc.toolName === event.toolName)
+              tc.toolResult === undefined && matches(tc)
             );
             if (ridx >= 0) {
               const realIdx = singletonState.toolCalls.length - 1 - ridx;
@@ -1984,10 +1993,7 @@ export function useAiChat(options?: {
             let segmentChanged = false;
             const segments = singletonState.segments.map(segment => {
               if (segment.kind !== 'tool') return segment;
-              const match = toolCallId !== undefined
-                ? segment.call.toolCallId === toolCallId
-                : segment.call.toolCallId === undefined && segment.call.toolName === event.toolName
-                  && segment.call.toolResult === undefined;
+              const match = matches(segment.call) && (toolCallId !== undefined || segment.call.toolResult === undefined);
               if (!match || segment.call.toolResult === event.toolResult) return segment;
               segmentChanged = true;
               return { ...segment, call: { ...segment.call, toolResult: event.toolResult } };

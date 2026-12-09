@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import MarkdownContent from '../../../components/MarkdownContent';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import type { AiToolCall, ExecutionPlan } from '../../../types';
+import type { ShellInvocation } from '../../../api/shellInvocations';
 import { AgentStatusHeader, ExecutionPlanView } from './components';
 import { StreamingSegments, StreamingToolGroup } from './MessageRow';
 import PlanCard from './PlanCard';
@@ -30,6 +31,7 @@ interface LiveReplyProps {
   streamingToolCalls: AiToolCall[];
   streamingResults: Map<string, unknown>;
   approvalsByCallId?: ReadonlyMap<string, ApprovalRequest>;
+  shellInvocationsById?: ReadonlyMap<string, ShellInvocation>;
   renderPlatformOperation?: (id: string) => ReactNode;
   platformOperationIds?: string[];
   planConfirmationStatus?: 'awaiting' | 'confirmed' | 'rejected';
@@ -46,7 +48,7 @@ interface LiveReplyProps {
 
 export default function LiveReply({
   active, reply, waitingForInput, childSessions, currentSessionId, streamingPlan, streamingStepIndex,
-  streamingAgent, streamingStepDescription, streamingToolCalls, streamingResults, approvalsByCallId, planConfirmationStatus,
+  streamingAgent, streamingStepDescription, streamingToolCalls, streamingResults, approvalsByCallId, shellInvocationsById, planConfirmationStatus,
   reviewResult, parallelProgress, planConfirmLoading, onConfirmPlan, onRejectPlan, checkpointSteps,
   onApproveCheckpoint, onRejectCheckpoint, checkpointLoading, renderPlatformOperation, platformOperationIds,
 }: LiveReplyProps) {
@@ -78,9 +80,10 @@ export default function LiveReply({
         {reviewResult && <ReviewResultCard content={maskChatSecrets(reviewResult)} />}
         {useSegments
           ? <StreamingSegments live segments={segments} results={streamingResults} childSessions={childSessions} approvalsByCallId={approvalsByCallId}
-              renderPlatformOperation={renderPlatformOperation} />
+              shellInvocationsById={shellInvocationsById} renderPlatformOperation={renderPlatformOperation} />
           : <>
-            <StreamingToolGroup calls={streamingToolCalls} results={streamingResults} approvalsByCallId={approvalsByCallId} />
+            <StreamingToolGroup calls={streamingToolCalls} results={streamingResults} approvalsByCallId={approvalsByCallId}
+              shellInvocationsById={shellInvocationsById} live />
             {fallbackContent && <MarkdownContent content={maskChatSecrets(fallbackContent)} deferHighlight />}
           </>}
         {platformOperationIds?.filter(id => !segments.some(segment => segment.kind === 'platformOperation'

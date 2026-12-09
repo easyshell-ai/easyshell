@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.orchestrator;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -37,9 +38,22 @@ public record ContinuationPayload(
         SubAgentSpec subAgent,
         int delegationStep,
         String selectedMcpId,
-        String selectedKnowledgeBaseId) {
+        String selectedKnowledgeBaseId,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String pendingInvocationId) {
 
     public static final int CURRENT_VERSION = 1;
+
+    public ContinuationPayload(int payloadVersion, String sourceIp, String executionMode, String agentKey,
+                               String provider, String model, boolean enableTools, String taskType, ScopePayload scope,
+                               List<MessagePayload> messages, List<ToolCallPayload> turnToolCalls,
+                               List<ToolResponsePayload> completedResponses, String pendingToolCallId,
+                               List<ToolCallPayload> remainingCalls, LoopPayload loop, GuardPayload repeatedGuard,
+                               ExecutionPlan plan, SubAgentSpec subAgent, int delegationStep, String selectedMcpId,
+                               String selectedKnowledgeBaseId) {
+        this(payloadVersion, sourceIp, executionMode, agentKey, provider, model, enableTools, taskType, scope, messages,
+                turnToolCalls, completedResponses, pendingToolCallId, remainingCalls, loop, repeatedGuard, plan,
+                subAgent, delegationStep, selectedMcpId, selectedKnowledgeBaseId, null);
+    }
 
     public record ScopePayload(String kind, ResourceScope resource, List<ResourceScope> proofs,
                                ResourceScope parent, List<ResourceScope.HostTarget> selectedHosts) { }

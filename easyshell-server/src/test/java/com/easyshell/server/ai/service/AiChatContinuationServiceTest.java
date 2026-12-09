@@ -7,12 +7,15 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.TransactionSystemException;
+import org.springframework.transaction.support.DefaultTransactionStatus;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -28,6 +31,10 @@ class AiChatContinuationServiceTest {
         jdbc = new JdbcTemplate(source);
         db.support.ChatQuestionSchema.DDL.forEach(jdbc::execute);
         db.support.ChatContinuationSchema.DDL.forEach(jdbc::execute);
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                new org.springframework.core.io.ClassPathResource("db/migration/V1_2_96__chat_continuation_successor.sql"))
+                .execute(source);
+        jdbc.execute("ALTER TABLE ai_chat_continuation ADD parent_link_required BOOLEAN NOT NULL DEFAULT FALSE");
         jdbc.execute("CREATE TABLE dispatch_confirmation(pending_task_id varchar PRIMARY KEY, submitted_by bigint, "
                 + "status varchar, expires_at timestamp)");
         jdbc.execute("CREATE TABLE ai_chat_run_snapshot(session_id varchar, run_id varchar, finished boolean, "
@@ -124,6 +131,38 @@ class AiChatContinuationServiceTest {
         assertThat(row.answerJson()).contains("child-2").contains("COMPLETED").contains("cpu root cause found");
     }
 
+    @Test void anAnsweredSynchronousChildCanOnlyBeClaimedAfterItsExactParentAttaches() {
+        String child = createSynchronousChild("child-q1");
+        transaction.executeWithoutResult(tx -> service.markReady("child-q1", "{}"));
+
+        assertThat(service.readyIds(10)).doesNotContain(child);
+        assertThat(service.claimReady(child)).isNull();
+        assertThat(service.find(child).state()).isEqualTo("READY");
+
+        String parent = create("chat_parent", "child:" + child);
+        service.linkParent(child, parent);
+        assertThat(service.readyIds(10)).contains(child);
+        assertThat(service.claimReady(child).parentContinuationId()).isEqualTo(parent);
+    }
+
+    @Test void startupInterruptsAnAnsweredSynchronousChildWhoseParentNeverAttached() {
+        String child = createSynchronousChild("child-q1");
+        transaction.executeWithoutResult(tx -> service.markReady("child-q1", "{}"));
+        String independent = create("independent", "other-q1");
+        transaction.executeWithoutResult(tx -> service.markReady("other-q1", "{}"));
+
+        assertThat(service.interruptResuming()).isEqualTo(1);
+        assertThat(service.find(child).state()).isEqualTo("INTERRUPTED");
+        assertThat(service.find(child).payloadJson()).isNull();
+        assertThat(service.readyIds(10)).containsExactly(independent);
+    }
+
+    private String createSynchronousChild(String ref) {
+        return service.createWaitingWithFingerprint("child", 1L, "run-child", "SUBAGENT", "QUESTION",
+                ref, "call-1", "askUser", payload(), new AiChatContinuationService.Fingerprint(null, null, "fp"),
+                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10), null, true);
+    }
+
     @Test void planDecisionMovesOnlyTheMatchingWaitingRecordToReady() {
         String id = service.createWaiting("chat_1", 1L, "run-1", "PLAN_CONFIRM", "PLAN_CONFIRMATION",
                 "plan-1", "", "plan", payload(), "fingerprint",
@@ -161,6 +200,33 @@ class AiChatContinuationServiceTest {
         assertThat(service.find(id).state()).isEqualTo("RESUMING");
     }
 
+    @Test void lostClaimCommitAcknowledgementRequeuesOnlyItsUnstartedVersion() {
+        String id = create("chat_1", "q1");
+        transaction.executeWithoutResult(status -> service.markReady("q1", "{}"));
+        long readyVersion = service.find(id).version();
+        var failCommit = new AtomicBoolean(true);
+        var manager = new DataSourceTransactionManager(jdbc.getDataSource()) {
+            @Override protected void doCommit(DefaultTransactionStatus status) {
+                super.doCommit(status);
+                if (failCommit.getAndSet(false)) throw new TransactionSystemException("lost claim acknowledgement");
+            }
+        };
+        var claimant = new AiChatContinuationService(jdbc, new com.fasterxml.jackson.databind.ObjectMapper(), manager);
+
+        assertThatThrownBy(() -> claimant.claimReady(id)).hasMessageContaining("lost claim acknowledgement");
+        var recovered = service.find(id);
+        assertThat(recovered.state()).isEqualTo("READY");
+        assertThat(recovered.successorRunId()).isNull();
+        assertThat(recovered.version()).isEqualTo(readyVersion + 2);
+        var next = service.claimReady(id);
+        assertThat(next.version()).isEqualTo(readyVersion + 3);
+
+        // A failed commit that did not update anything cannot restore another owner's claim.
+        failCommit.set(true);
+        assertThatThrownBy(() -> claimant.claimReady(id)).hasMessageContaining("lost claim acknowledgement");
+        assertThat(service.find(id)).isEqualTo(next);
+    }
+
     @Test void resumingIsInterruptedAtStartupAndPayloadIsCleared() {
         String id = create("chat_1", "q1");
         transaction.executeWithoutResult(status -> service.markReady("q1", "{}"));
@@ -184,6 +250,20 @@ class AiChatContinuationServiceTest {
         assertThat(service.find(id).payloadJson()).isNull();
         assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_question WHERE id='q1'", String.class))
                 .isEqualTo("EXPIRED");
+    }
+
+    @Test void questionExpiryDoesNotInvalidateAnAlreadyRecordedAnswer() {
+        String id = create("chat_1", "q1");
+        transaction.executeWithoutResult(tx -> service.markReady("q1", "{\"status\":\"ANSWERED\"}"));
+        var claim = service.claimReady(id);
+
+        service.markExpiredByWaitRef("q1");
+
+        var current = service.find(id);
+        assertThat(current.state()).isEqualTo("RESUMING");
+        assertThat(current.version()).isEqualTo(claim.version());
+        assertThat(current.answerJson()).contains("ANSWERED");
+        assertThat(current.payloadJson()).isNotNull();
     }
 
     @Test void aNewUserMessageCancelsTheWaitingQuestion() {
@@ -251,7 +331,7 @@ class AiChatContinuationServiceTest {
     @Test void terminalStateCannotBeResumed() {
         String id = create("chat_1", "q1");
         transaction.executeWithoutResult(status -> service.markReady("q1", "{}"));
-        service.markStale(id);
+        service.markStale(service.claimReady(id));
         assertThat(service.find(id).state()).isEqualTo("STALE");
         assertThat(service.claimReady(id)).isNull();
     }

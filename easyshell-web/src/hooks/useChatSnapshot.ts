@@ -2,9 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { approveExecution, rejectExecution, type SessionApproval } from '../api/ai';
 import { getChatSnapshot } from '../api/chatSnapshot';
 import { getSessionApprovalHistory, type ApprovalHistoryItem } from '../api/sessionApprovals';
+import { getShellInvocations, type ShellInvocation } from '../api/shellInvocations';
 import { decideChatQuestion, type ChatQuestion, type ChatQuestionDecision } from '../api/questions';
 import { actOnChatWork, getChatWork, type ChatWorkAction, type ChatWorkView } from '../api/work';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
+import {
+  EMPTY_SHELL_INVOCATIONS, mergeApprovalHistoryItem, mergeShellInvocations, projectShellApprovalHistory, shellApprovalStatus,
+} from '../pages/ai/chat/shellInvocations';
 
 export const CHAT_SNAPSHOT_REFRESH_EVENT = 'easyshell:chat-snapshot-refresh';
 
@@ -18,6 +22,7 @@ export interface ChatApprovalDecisionResult {
 }
 
 const EMPTY_DECIDING_TASKS: ReadonlySet<string> = new Set();
+const MAX_SHELL_SESSIONS = 30;
 type ApprovalDecisionOwner = { epoch: number; taskId: string; viewSessionId: string | null };
 
 function sameSnapshotValue<T>(previous: T, next: T): boolean {
@@ -52,12 +57,14 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
   const [questions, setQuestions] = useState<ChatQuestion[]>([]);
   const [history, setHistory] = useState<ChatQuestion[]>([]);
   const [approvalHistory, setApprovalHistory] = useState<ApprovalHistoryItem[]>([]);
+  const [shellView, setShellView] = useState<{ sessionId: string; epoch: number; items: ShellInvocation[] } | null>(null);
+  const shellCacheRef = useRef(new Map<string, ShellInvocation[]>());
   const [workStates, setWorkStates] = useState<Record<string, ChatWorkView>>({});
   const [answering, setAnswering] = useState<string | null>(null);
   const [runEnded, setRunEnded] = useState(false);
   const [decisionOwners, setDecisionOwners] = useState<ReadonlyMap<string, ApprovalDecisionOwner>>(() => new Map());
   const decisionOwnersRef = useRef(new Map<string, ApprovalDecisionOwner>());
-  const decidedApprovalsRef = useRef<Map<string, 'approved' | 'rejected'>>(new Map());
+  const decidedApprovalsRef = useRef<Map<string, 'approved' | 'rejected' | 'expired'>>(new Map());
   /** Holds SSE-announced pending approvals across stream teardown until a causally newer snapshot completes. */
   const bridgedApprovalsRef = useRef<Map<string, { item: SessionApproval; minSeq: number; expiresAt: number }>>(new Map());
   const requestSeqRef = useRef(0);
@@ -69,6 +76,12 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
   }, [sessionId]);
 
   const renderEpoch = getSessionEpoch();
+  const shellInvocations = shellView?.sessionId === sessionId && shellView.epoch === renderEpoch
+    ? shellView.items : EMPTY_SHELL_INVOCATIONS;
+  const projectedApprovalHistory = useMemo(
+    () => projectShellApprovalHistory(approvalHistory, shellInvocations),
+    [approvalHistory, shellInvocations],
+  );
   const decidingTaskIds = useMemo(() => {
     const visible = new Set<string>();
     for (const owner of decisionOwners.values()) {
@@ -124,13 +137,30 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
       return;
     }
     try {
-      const [snapshotResponse, approvalHistoryResponse] = await Promise.all([
-        getChatSnapshot(sessionId),
+      const [snapshotResponse, approvalHistoryResponse, shellResponse] = await Promise.all([
+        getChatSnapshot(sessionId).catch(() => null),
         getSessionApprovalHistory(sessionId).catch(() => null),
+        getShellInvocations(sessionId).catch(() => null),
       ]);
       if (!isFresh()) return;
       appliedSeqRef.current = seq;
-      const snapshot = snapshotResponse.code === 200 ? snapshotResponse.data : null;
+      if (shellResponse?.code === 200 && Array.isArray(shellResponse.data)) {
+        const cache = shellCacheRef.current;
+        const items = mergeShellInvocations(cache.get(sessionId) || EMPTY_SHELL_INVOCATIONS, shellResponse.data);
+        cache.delete(sessionId);
+        cache.set(sessionId, items);
+        if (cache.size > MAX_SHELL_SESSIONS) cache.delete(cache.keys().next().value!);
+        // The same pending id can arrive again from SSE after the read has observed a decision.
+        for (const invocation of items) {
+          const status = shellApprovalStatus(invocation.approvalStatus);
+          if (invocation.approvalTaskId && status && status !== 'pending') {
+            decidedApprovalsRef.current.set(invocation.approvalTaskId, status);
+          }
+        }
+        setShellView(previous => previous?.sessionId === sessionId && previous.epoch === epoch
+          && sameSnapshotValue(previous.items, items) ? previous : { sessionId, epoch, items });
+      }
+      const snapshot = snapshotResponse?.code === 200 ? snapshotResponse.data : null;
       if (snapshot) {
         setInvestigation(previous => previous?.sessionId === sessionId
           && previous.epoch === epoch
@@ -181,9 +211,9 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
             const localDecision = decided.get(item.taskId);
             const serverStatus = (item.approvalStatus || '').toLowerCase();
             if (localDecision && (!serverStatus || serverStatus === 'pending')) {
-              byTask.set(item.taskId, { ...item, approvalStatus: localDecision });
+              byTask.set(item.taskId, mergeApprovalHistoryItem(byTask.get(item.taskId), { ...item, approvalStatus: localDecision }));
             } else {
-              byTask.set(item.taskId, item);
+              byTask.set(item.taskId, mergeApprovalHistoryItem(byTask.get(item.taskId), item));
             }
           }
           const merged = [...byTask.values()];
@@ -195,7 +225,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     }
   }, [sessionId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     requestSeqRef.current++;
     appliedSeqRef.current = requestSeqRef.current;
     bridgedApprovalsRef.current.clear();
@@ -204,6 +234,8 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     setQuestions([]);
     setHistory([]);
     setApprovalHistory([]);
+    const items = sessionId ? shellCacheRef.current.get(sessionId) : undefined;
+    setShellView(sessionId && items ? { sessionId, epoch: getSessionEpoch(), items } : null);
     setAnswering(null);
     setRunEnded(false);
   }, [sessionId]);
@@ -272,6 +304,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     requestSeqRef.current++;
     appliedSeqRef.current = requestSeqRef.current;
     decidedApprovalsRef.current.clear();
+    shellCacheRef.current.clear();
     bridgedApprovalsRef.current.clear();
     decisionOwnersRef.current.clear();
     setDecisionOwners(new Map());
@@ -280,6 +313,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     setQuestions([]);
     setHistory([]);
     setApprovalHistory([]);
+    setShellView(null);
     setRunEnded(false);
     setWorkStates({});
   }), []);
@@ -399,7 +433,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
   return {
     securityInvestigation: investigation?.sessionId === sessionId && investigation.epoch === getSessionEpoch()
       ? investigation.securityInvestigation : undefined,
-    approvals, questions, history, approvalHistory, workStates, answering, runEnded,
+    approvals, questions, history, approvalHistory: projectedApprovalHistory, shellInvocations, workStates, answering, runEnded,
     loading, decidingTaskIds, markApprovalDecided, refresh, approve, reject, decide, act,
   };
 }

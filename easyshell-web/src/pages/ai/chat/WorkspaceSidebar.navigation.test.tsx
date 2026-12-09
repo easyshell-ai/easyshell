@@ -45,10 +45,12 @@ vi.mock('../../../hooks/useAiChat', () => ({ useAiChat: () => {
   const [currentSessionId, setSession] = useState<string | null>(null);
   const [selectedTargetIds, setTargets] = useState<string[]>([]);
   const [activeWorkspaceClusterId, setActiveWorkspaceClusterId] = useState<number | null>(null);
+  const [inputValue, setInputValue] = useState('');
   return {
     activeWorkspaceClusterId, setActiveWorkspaceClusterId,
     currentSessionId, selectedTargetIds, token: {}, sessions: [], processDataMap: {}, targetsStatus: 'ready',
     pendingApprovals: [], approvalLoading: false, messages: [], loading: false, isStreaming: false,
+    inputValue, setInputValue, attachments: [],
     hosts: [{ id: 'h1', hostname: 'Web' }],
     targetTreeData: [{ title: 'Production (1)', key: 'cluster_42', value: 'cluster_42', children: state.empty ? [] : [{ title: 'Web', key: 'h1', value: 'h1' }] }],
     setSelectedTargetIds: (ids: string[]) => { state.selectTargets(ids); setTargets(ids); },

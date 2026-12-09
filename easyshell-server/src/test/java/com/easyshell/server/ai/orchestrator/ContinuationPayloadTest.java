@@ -44,6 +44,8 @@ class ContinuationPayloadTest {
         ContinuationPayload original = payload(context);
         String encoded = json.writeValueAsString(original);
         ContinuationPayload decoded = json.readValue(encoded, ContinuationPayload.class);
+        assertThat(encoded).doesNotContain("pendingInvocationId");
+        assertThat(decoded.pendingInvocationId()).isNull();
         assertThat(decoded.selectedMcpId()).isEqualTo(original.selectedMcpId());
         assertThat(decoded.selectedKnowledgeBaseId()).isEqualTo(original.selectedKnowledgeBaseId());
 
@@ -57,6 +59,17 @@ class ContinuationPayloadTest {
                 .containsExactly("listHosts");
         assertThat(decoded.loop().iteration()).isEqualTo(3);
         assertThat(decoded.toolContext("chat_1", 1L).scope()).isInstanceOf(AiToolContext.Global.class);
+    }
+
+    @Test void storedApplicationIdentityIsIndependentOfTheProviderId() throws Exception {
+        var original = payload(new AiToolContext(1L, "ip", "chat_1", new AiToolContext.Global()));
+        var document = (com.fasterxml.jackson.databind.node.ObjectNode) json.valueToTree(original);
+        document.put("pendingInvocationId", "stream-invocation");
+        var decoded = json.treeToValue(document, ContinuationPayload.class);
+        assertThat(decoded.pendingInvocationId()).isEqualTo("stream-invocation");
+        assertThat(decoded.pendingToolCallId()).isEqualTo("call-1");
+        assertThat(json.readTree(json.writeValueAsString(decoded)).path("pendingInvocationId").asText())
+                .isEqualTo("stream-invocation");
     }
 
     @Test void boundResourceScopeSurvivesTheRoundTrip() throws Exception {

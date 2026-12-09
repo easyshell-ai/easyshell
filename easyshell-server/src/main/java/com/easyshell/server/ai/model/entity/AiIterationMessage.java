@@ -36,6 +36,9 @@ public class AiIterationMessage extends BaseEntity {
     @Column(name = "tool_name", length = 64)
     private String toolName;
 
+    @Column(name = "invocation_id", length = 64)
+    private String invocationId;
+
     @Lob
     @Column(name = "tool_args", columnDefinition = "MEDIUMTEXT")
     private String toolArgs;

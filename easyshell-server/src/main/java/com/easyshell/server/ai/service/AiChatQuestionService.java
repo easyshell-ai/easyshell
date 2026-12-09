@@ -222,13 +222,9 @@ public class AiChatQuestionService {
         return pending;
     }
 
-    /** A restart loses every in-memory waiter, so no persisted PENDING question can still be answered. */
+    /** A restart loses in-process waiters; durable continuations own their own recovery. */
     @EventListener(ApplicationReadyEvent.class)
     public void cancelOrphanedPending() {
-        if (continuations != null) {
-            continuations.interruptResuming();
-            continuations.expireDue();
-        }
         List<String> ids = jdbc.query(continuations == null
                         ? "SELECT id FROM ai_chat_question WHERE state='PENDING'"
                         : "SELECT q.id FROM ai_chat_question q WHERE q.state='PENDING' AND NOT EXISTS ("
@@ -388,7 +384,7 @@ public class AiChatQuestionService {
             if (resolve(row.id(), "EXPIRED", null, null)) {
                 if (continuations != null) continuations.markExpiredByWaitRef(row.id());
                 if (chatTurns != null) {
-                    chatTurns.markWaitClosed(row.sessionId(), "CANCELLED", "QUESTION_EXPIRED");
+                    chatTurns.markQuestionExpired(row.sessionId(), row.runId(), row.id());
                 }
                 if (notifications != null) notifications.resolveRequest(row.id());
             }

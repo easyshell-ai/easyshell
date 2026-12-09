@@ -530,10 +530,7 @@ public class AiChatService {
     private void cancelWaitingForNewMessage(String sessionId) {
         if (continuations == null || sessionId == null) return;
         try {
-            var cancelled = continuations.cancelActiveBySession(sessionId);
-            if (!cancelled.isEmpty() && chatTurns != null) {
-                chatTurns.markWaitClosed(sessionId, "CANCELLED", "SUPERSEDED_BY_USER_MESSAGE");
-            }
+            continuations.cancelActiveBySession(sessionId);
         } catch (RuntimeException failure) {
             log.warn("CONTINUATION_CANCEL_FAILED session={} exception={}", sessionId,
                     failure.getClass().getSimpleName());
@@ -546,11 +543,16 @@ public class AiChatService {
      */
     public String resumeChatRun(String continuationId) {
         if (continuations == null) return null;
-        AiChatContinuationService.Row row = continuations.find(continuationId);
-        if (row == null || !"RESUMING".equals(row.state())) return null;
+        return resumeChatRun(continuations.find(continuationId));
+    }
+
+    String resumeChatRun(AiChatContinuationService.Row row) {
+        if (row == null || !AiChatContinuationService.RESUMING.equals(row.state())
+                || row.successorRunId() != null) return null;
         OrchestratorRequest request;
+        String username;
         try {
-            liteUsers.requireActive(row.userId());
+            username = liteUsers.requireActive(row.userId()).getUsername();
             sessionAccess.requireReadable(row.sessionId(), row.userId());
             ContinuationPayload payload = continuations.payload(row);
             AiToolContext context = payload.toolContext(row.sessionId(), row.userId());
@@ -596,7 +598,7 @@ public class AiChatService {
                     payload.loop().iteration(), payload.loop().consecutiveErrors(),
                     payload.loop().totalToolCalls(), payload.loop().fullResponseText(),
                     payload.turnToolCalls(), completed, taskType, payload.repeatedGuard(), messages,
-                    payload.plan(), payload.subAgent(), payload.delegationStep());
+                    payload.plan(), payload.subAgent(), payload.delegationStep(), payload.pendingInvocationId());
 
             request = new OrchestratorRequest();
             request.setSessionId(row.sessionId());
@@ -617,28 +619,49 @@ public class AiChatService {
             request.setContinuationRuntimeDigest(fingerprint.runtimeDigest());
             request.setResume(resume);
         } catch (BusinessException rejected) {
+            if (rejected.getCode() >= 500) throw rejected;
             stale(row, "执行环境已变化，本次等待中的回答无法继续。请重新发送消息。");
             return null;
+        } catch (org.springframework.dao.DataAccessException | org.springframework.transaction.TransactionException unavailable) {
+            throw unavailable;
         } catch (RuntimeException failure) {
             stale(row, "执行环境已变化，本次等待中的回答无法继续。请重新发送消息。");
             return null;
         }
         if (activeSessionActors.containsKey(row.sessionId()))
             throw new BusinessException(409, "Session already has an active response");
-        String username = liteUsers.requireActive(row.userId()).getUsername();
+        var turnService = Objects.requireNonNull(chatTurns, "Continuation admission requires turn storage");
         var finalized = new java.util.concurrent.CompletableFuture<Void>();
         finalized.whenComplete((ignored, error) -> recoveryRunIds.remove(finalized));
         sessionMutationLease.reserveUntilFinalized(row.sessionId(), finalized);
         Flux<AgentEvent> source = withSessionActor(row.sessionId(), request, username,
-                () -> orchestratorEngine.process(request, request.getRun()), finalized);
+                () -> orchestratorEngine.process(request, request.getRun()), finalized)
+                .doOnError(error -> {
+                    if (request.getRun() == null) finalized.completeExceptionally(error);
+                });
+        var turn = new java.util.concurrent.atomic.AtomicReference<ChatTurnService.Turn>();
         try {
-            return chatRuns.start(row.sessionId(), source, finalized,
+            var admitted = chatRuns.startContinuation(row, source, finalized,
                     () -> request.getRun(), runId -> {
                         recoveryRunIds.put(finalized, runId);
-                        if (chatTurns != null) chatTurns.onRunStarted(row.sessionId(), row.userId(), runId,
-                                request.getContinuationAuthorizationDigest(),
-                                request.getContinuationRuntimeDigest(), false);
-                    }, deliverySettingsForResume(request)).runId();
+                        turnService.publish(turn.get());
+                    }, deliverySettingsForResume(request), runId -> {
+                        if (!continuations.bindSuccessor(row, runId)) return false;
+                        turn.set(turnService.registerResume(row, runId,
+                                request.getContinuationAuthorizationDigest(), request.getContinuationRuntimeDigest()));
+                        return true;
+                    });
+            if (admitted != null) return admitted.runId();
+            finalized.complete(null);
+            return null;
+        } catch (ChatTurnService.SupersededResume superseded) {
+            // The strict registration and successor binding were rolled back together.
+            try {
+                continuations.cancelClaim(row);
+            } finally {
+                finalized.complete(null);
+            }
+            return null;
         } catch (RuntimeException | Error failure) {
             if (request.getRun() == null) finalized.completeExceptionally(failure);
             throw failure;
@@ -676,7 +699,7 @@ public class AiChatService {
     }
 
     private void stale(AiChatContinuationService.Row row, String notice) {
-        continuations.markStale(row.id());
+        if (!continuations.markStale(row)) return;
         if (chatTurns != null) {
             chatTurns.markRunFailed(row.sessionId(), row.suspendedRunId(), "STALE");
         }

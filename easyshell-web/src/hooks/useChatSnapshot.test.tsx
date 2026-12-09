@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
   snapshot: vi.fn(),
   approvalHistory: vi.fn(),
+  shellInvocations: vi.fn(),
   approve: vi.fn(),
   reject: vi.fn(),
   decide: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock('../api/request', () => ({
 vi.mock('../api/ai', () => ({ approveExecution: mocks.approve, rejectExecution: mocks.reject }));
 vi.mock('../api/chatSnapshot', () => ({ getChatSnapshot: mocks.snapshot }));
 vi.mock('../api/sessionApprovals', () => ({ getSessionApprovalHistory: mocks.approvalHistory }));
+vi.mock('../api/shellInvocations', () => ({ getShellInvocations: mocks.shellInvocations }));
 vi.mock('../api/questions', () => ({ decideChatQuestion: mocks.decide }));
 vi.mock('../api/work', () => ({ getChatWork: mocks.work, actOnChatWork: mocks.act }));
 
@@ -44,6 +46,7 @@ beforeEach(() => {
     taskId: 'task_a', name: 'run it', state: 'SUCCESS', approvalStatus: 'approved',
     riskLevel: 'LOW', createdAt: '2026-11-18T09:00:00',
   }] });
+  mocks.shellInvocations.mockResolvedValue({ code: 200, data: [] });
   mocks.approve.mockResolvedValue({ code: 200 });
   mocks.reject.mockResolvedValue({ code: 200 });
   mocks.work.mockResolvedValue({ code: 200, data: [] });
@@ -91,6 +94,77 @@ describe('useChatSnapshot approval history', () => {
     mocks.approvalHistory.mockRejectedValueOnce(new Error('offline'));
     await act(async () => { await hook.result.current.refresh(); });
     expect(hook.result.current.approvalHistory).toHaveLength(1);
+  });
+});
+
+describe('useChatSnapshot Shell invocations', () => {
+  const invocation = {
+    invocationId: 'shell-1', originRunId: 'run-1', assistantMessageId: 2,
+    toolName: 'executeScript', command: 'echo one', approvalTaskId: 'task_a',
+    approvalStatus: 'approved', dispatchedTaskId: 'task_real',
+    executionStatus: 'UNKNOWN', receiptAvailable: false,
+  };
+  const response = (item: typeof invocation) => ({ code: 200, data: [item] });
+
+  it('accepts only a late receipt for the same task and suppresses stale pending SSE', async () => {
+    mocks.approvalHistory.mockResolvedValue({ code: 404 });
+    mocks.shellInvocations.mockResolvedValue(response(invocation));
+    const hook = renderHook(() => useChatSnapshot('chat', false));
+    await act(async () => {});
+    expect(hook.result.current.approvalHistory[0]).toMatchObject({
+      toolCallId: 'shell-1', dispatchedTaskId: 'task_real', state: 'UNKNOWN', approvalStatus: 'approved',
+    });
+
+    const refreshWith = async (item: typeof invocation) => {
+      mocks.shellInvocations.mockResolvedValue(response(item));
+      await act(async () => { await hook.result.current.refresh(); });
+    };
+    await refreshWith({ ...invocation, executionStatus: 'SUCCESS' });
+    await refreshWith({ ...invocation, dispatchedTaskId: 'different_task', executionStatus: 'SUCCESS', receiptAvailable: true });
+    expect(hook.result.current.shellInvocations[0]).toMatchObject(invocation);
+    await refreshWith({ ...invocation, executionStatus: 'SUCCESS', receiptAvailable: true });
+    await refreshWith({ ...invocation, executionStatus: 'PENDING', approvalStatus: 'pending' });
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(CHAT_SNAPSHOT_REFRESH_EVENT, {
+        detail: { sessionId: 'chat', optimisticApproval: { id: 'task_a', name: 'stale pending' } },
+      }));
+    });
+    expect(hook.result.current.approvals).toEqual([]);
+    expect(hook.result.current.shellInvocations[0]).toMatchObject({
+      dispatchedTaskId: 'task_real', executionStatus: 'SUCCESS', approvalStatus: 'approved', receiptAvailable: true,
+    });
+    expect(hook.result.current.approvalHistory[0].state).toBe('SUCCESS');
+  });
+
+  it('drops old session and account reads, and retains terminal facts when switching back', async () => {
+    mocks.shellInvocations.mockResolvedValue(response({ ...invocation, executionStatus: 'SUCCESS', receiptAvailable: true }));
+    const hook = renderHook(({ id }) => useChatSnapshot(id, false), { initialProps: { id: 'chat' } });
+    await act(async () => {});
+    let resolveSlow!: (value: unknown) => void;
+    mocks.shellInvocations.mockReturnValueOnce(new Promise(resolve => { resolveSlow = resolve; }));
+    let oldRequest!: Promise<void>;
+    act(() => { oldRequest = hook.result.current.refresh(); });
+
+    mocks.shellInvocations.mockResolvedValue({ code: 200, data: [] });
+    hook.rerender({ id: 'other' });
+    await act(async () => {});
+    expect(hook.result.current.shellInvocations).toEqual([]);
+
+    mocks.shellInvocations.mockResolvedValue(response(invocation));
+    hook.rerender({ id: 'chat' });
+    await act(async () => {});
+    expect(hook.result.current.shellInvocations[0].executionStatus).toBe('SUCCESS');
+
+    act(() => {
+      ++mocks.epoch;
+      for (const listener of mocks.listeners) listener();
+    });
+    await act(async () => {
+      resolveSlow(response(invocation));
+      await oldRequest;
+    });
+    expect(hook.result.current.shellInvocations).toEqual([]);
   });
 });
 

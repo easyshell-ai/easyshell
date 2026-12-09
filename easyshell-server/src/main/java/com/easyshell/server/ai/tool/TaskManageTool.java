@@ -254,7 +254,13 @@ public class TaskManageTool {
             request.setAgentIds(agentIdList);
             request.setTimeoutSeconds(timeoutSeconds > 0 ? timeoutSeconds : 3600);
 
-            Task task = taskService.createAndDispatch(request, currentUserId);
+            var invocation = com.easyshell.server.ai.tool.scope.ServerToolInvocation.current();
+            boolean trackedChatCall = invocation != null && invocation.context() != null && currentSessionId != null;
+            String sourceIp = currentSourceIp == null || currentSourceIp.isBlank() ? "ai-chat" : currentSourceIp;
+            Task task = trackedChatCall
+                    ? taskService.createAndDispatch(request, currentUserId,
+                            DispatchSource.chatSession(currentSessionId, sourceIp), null)
+                    : taskService.createAndDispatch(request, currentUserId);
             return String.format("任务创建成功！任务ID: %s, 名称: %s, 目标主机数: %d",
                     task.getId(), task.getName(), request.getAgentIds().size());
         } catch (BusinessException blocked) {

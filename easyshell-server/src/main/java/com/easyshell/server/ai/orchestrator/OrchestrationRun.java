@@ -32,7 +32,8 @@ public final class OrchestrationRun {
     private final java.util.Map<String, TrustedWorkflowDraftResult> trustedToolResults = new java.util.LinkedHashMap<>();
     private final java.util.Map<String, java.util.Map<String, Object>> platformConfirmations = new java.util.LinkedHashMap<>();
     private volatile String sessionId;
-    private final String runId;
+    private volatile String runId;
+    private final boolean parentLinkRequired;
     private volatile String executionStage;
     private volatile com.easyshell.server.ai.context.ChatExecutionMode executionMode;
     private volatile java.util.function.Consumer<AgentEvent> eventEmitter;
@@ -40,9 +41,23 @@ public final class OrchestrationRun {
 
     public OrchestrationRun() { this(null); }
 
-    public OrchestrationRun(String runId) { this.runId = runId; }
+    public OrchestrationRun(String runId) { this(runId, false); }
+
+    public OrchestrationRun(String runId, boolean parentLinkRequired) {
+        this.runId = runId;
+        this.parentLinkRequired = parentLinkRequired;
+    }
 
     public String runId() { return runId; }
+    public boolean requiresParentLink() { return parentLinkRequired; }
+
+    /** The delegated run's registry assigns its ID before the source is subscribed. */
+    public synchronized void bindRunId(String value) {
+        if (value == null || value.isBlank() || (runId != null && !runId.equals(value))) {
+            throw new IllegalArgumentException("Invalid admitted run id");
+        }
+        runId = value;
+    }
 
     /** Application invocation identity; provider call IDs belong only to the model protocol. */
     public String newToolInvocationId() {
@@ -138,6 +153,10 @@ public final class OrchestrationRun {
             }
         }
     }
+
+    public synchronized void finishDelegatedResponse(String value) {
+        if (!cancelled) response = value == null ? "" : value;
+    }
     public synchronized void append(String value) {
         if (cancelled || value == null || value.isEmpty()) return;
         response += value;
@@ -171,7 +190,7 @@ public final class OrchestrationRun {
                 }
             }
         }
-        if (target == null) {
+        if (target == null && (callId == null || callId.isBlank())) {
             for (int i = segmentEntries.size() - 1; i >= 0; i--) {
                 var candidate = segmentEntries.get(i);
                 if ("tool".equals(candidate.getKind()) && candidate.getToolResult() == null
@@ -203,7 +222,7 @@ public final class OrchestrationRun {
                 }
             }
         }
-        if (target == null) {
+        if (target == null && (callId == null || callId.isBlank())) {
             for (int i = segmentEntries.size() - 1; i >= 0; i--) {
                 var candidate = segmentEntries.get(i);
                 if ("tool".equals(candidate.getKind())

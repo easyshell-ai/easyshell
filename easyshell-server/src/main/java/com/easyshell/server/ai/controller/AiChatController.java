@@ -334,7 +334,7 @@ public class AiChatController {
         if (row.suspendedRunId() != null && !row.suspendedRunId().isBlank()) {
             payload.put("suspendedRunId", row.suspendedRunId());
         }
-        String resumedRunId = chatRuns == null ? null : chatRuns.activeRunId(row.sessionId());
+        String resumedRunId = row.successorRunId();
         if (resumedRunId != null && !resumedRunId.equals(row.suspendedRunId())) {
             payload.put("resumedRunId", resumedRunId);
         }

@@ -3,6 +3,7 @@ package com.easyshell.server.service.impl;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
+import com.easyshell.server.ai.service.ShellInvocationService;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.utils.ScriptParameterUtils;
 import com.easyshell.server.model.dto.JobResultRequest;
@@ -99,6 +100,10 @@ public class TaskServiceImpl implements TaskService {
     private final DispatchProvenanceCodec provenanceCodec = new DispatchProvenanceCodec();
     private com.easyshell.server.service.JobSendLedger sendLedger;
     private com.easyshell.server.service.JobLogBuffer jobLogBuffer;
+    private ShellInvocationService shellInvocations;
+
+    @Autowired(required = false)
+    void setShellInvocations(ShellInvocationService shellInvocations) { this.shellInvocations = shellInvocations; }
 
     @Autowired
     void setSendLedger(com.easyshell.server.service.JobSendLedger sendLedger) { this.sendLedger = sendLedger; }
@@ -285,6 +290,9 @@ public class TaskServiceImpl implements TaskService {
 
         PersistedJobs persisted = persistJobs(taskId, request, userId, script, lockedTargets,
                 effectiveTimeout, provenance);
+        if (authority == null && shellInvocations != null) {
+            shellInvocations.bindTask(provenance, userId, taskId, false);
+        }
         registerPostCommitDispatch(persisted.task(), persisted.postCommitDispatches());
         return persisted.task();
     }

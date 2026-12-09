@@ -16,9 +16,11 @@ import ContextCompactionNotice from './ContextCompactionNotice';
 import type { ChatContextMessage } from '../../../api/chatContext';
 import type { ChatQuestion, ChatQuestionDecision } from '../../../api/questions';
 import type { ApprovalHistoryItem } from '../../../api/sessionApprovals';
+import type { ShellInvocation } from '../../../api/shellInvocations';
 import { ChatQuestionTimelineCard } from './ChatQuestionsDock';
 import { buildChatTimeline, sortChatMessages } from './timeline';
 import { useChatScroll } from './useChatScroll';
+import { EMPTY_SHELL_INVOCATIONS } from './shellInvocations';
 import './chat-workspace.css';
 
 const PLATFORM_ACTION_KEYS: Record<string, string> = {
@@ -93,6 +95,7 @@ interface ChatMessagesProps {
   decidingApprovalTaskIds?: ReadonlySet<string>;
   /** Server-approved/rejected/expired approvals for this session, hydrated with the snapshot. */
   approvalHistory?: ApprovalHistoryItem[];
+  shellInvocations?: ShellInvocation[];
   pendingPlatformOperations?: PlatformOperationRequest[];
   onPlatformOperation?: (operationId: string, decision: 'confirm' | 'reject') => void;
   planConfirmationStatus?: 'awaiting' | 'confirmed' | 'rejected';
@@ -161,7 +164,8 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   compaction,
   streamingRunId, streamingAgent, streamingStepDescription, streamingToolCalls, streamingHasDelegate,
   planConfirmationStatus, reviewResult, parallelProgress, pendingPlatformOperations = [], onPlatformOperation, approvalLoading,
-  decidingApprovalTaskIds, pendingApprovals, liveApprovals, approvalHistory = EMPTY_APPROVAL_HISTORY, planConfirmLoading, currentSessionId,
+  decidingApprovalTaskIds, pendingApprovals, liveApprovals, approvalHistory = EMPTY_APPROVAL_HISTORY,
+  shellInvocations = EMPTY_SHELL_INVOCATIONS, planConfirmLoading, currentSessionId,
   pendingQuestions = EMPTY_QUESTIONS, questionHistory = EMPTY_QUESTIONS,
   answeringQuestionId = null, onDecideQuestion, runEnded = false, pendingMessages = EMPTY_PENDING_MESSAGES, chatView,
   onCopyMessage, onSuggestedPrompt,
@@ -174,6 +178,10 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
   const liveActive = loading && liveReplySelected;
   const orderedMessages = useMemo(() => sortChatMessages(messages), [messages]);
+  const shellInvocationsById = useMemo(
+    () => new Map(shellInvocations.map(item => [item.invocationId, item])),
+    [shellInvocations],
+  );
   const firstMessageId = orderedMessages[0]?.id ?? null;
   const onLoadOlderRef = useLatestRef(onLoadOlderMessages);
   const loadAnchorRef = useRef<{ height: number; top: number; firstId: number | null } | null>(null);
@@ -240,6 +248,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
     const segmentsByMessage = new Map<number, StreamSegment[]>();
     const callIdsByMessage = new Map<number, Set<string>>();
     const anchorByTaskId = new Map<string, { messageId: number; toolCallId: string }>();
+    const ambiguousTaskIds = new Set<string>();
     for (const msg of orderedMessages) {
       results.set(msg.id, msg.role === 'assistant' && msg.sessionId === currentSessionId
         ? uniqueWorkflowDraftResults(msg.toolResults).filter(result => {
@@ -251,7 +260,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
       const segments = messageStreamSegments(msg);
       if (segments) {
         segmentsByMessage.set(msg.id, segments);
-        if (msg.role === 'assistant') {
+        if (msg.role === 'assistant' && msg.sessionId === currentSessionId && !msg.sourceSessionId) {
           let callIds: Set<string> | undefined;
           for (const segment of segments) {
             if (segment.kind !== 'tool' || !segment.call.toolCallId) continue;
@@ -260,13 +269,15 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
               callIdsByMessage.set(msg.id, callIds);
             }
             callIds.add(segment.call.toolCallId);
-            if (segment.approvalTaskId && !anchorByTaskId.has(segment.approvalTaskId)) {
-              anchorByTaskId.set(segment.approvalTaskId, { messageId: msg.id, toolCallId: segment.call.toolCallId });
+            if (segment.approvalTaskId) {
+              if (anchorByTaskId.has(segment.approvalTaskId)) ambiguousTaskIds.add(segment.approvalTaskId);
+              else anchorByTaskId.set(segment.approvalTaskId, { messageId: msg.id, toolCallId: segment.call.toolCallId });
             }
           }
         }
       }
     }
+    for (const taskId of ambiguousTaskIds) anchorByTaskId.delete(taskId);
     let lastDelegateId: number | undefined;
     for (let index = orderedMessages.length - 1; index >= 0; index -= 1) {
       if (hasDelegate(segmentsByMessage.get(orderedMessages[index].id))) {
@@ -393,12 +404,12 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   const waitingForInput = !!(onPlatformOperation && pendingPlatformOperations.length > 0) || hasCurrentRunWait;
   const [approvalClock, setApprovalClock] = useState(Date.now);
   useEffect(() => {
-    const now = Math.max(approvalClock, Date.now());
     const deadline = pendingPlatformOperations.map(ruleApprovalDeadline)
-      .filter(value => Number.isFinite(value) && value > now)
+      .filter(value => Number.isFinite(value) && value > approvalClock)
       .sort((first, second) => first - second)[0];
     if (deadline === undefined) return;
-    const timer = window.setTimeout(() => setApprovalClock(Date.now()), Math.min(2_147_483_647, deadline - now + 1));
+    const delay = Math.max(0, deadline - Date.now() + 1);
+    const timer = window.setTimeout(() => setApprovalClock(Date.now()), Math.min(2_147_483_647, delay));
     return () => window.clearTimeout(timer);
   }, [approvalClock, pendingPlatformOperations]);
 
@@ -421,7 +432,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
       || (operation.action !== 'CREATE_RULE_CLUSTER'
         && (!Number.isSafeInteger(operation.clusterId) || !Number.isSafeInteger(operation.ruleVersion)))
       || (ruleDelete && (!Number.isSafeInteger(visibleMemberCount) || visibleMemberCount < 0)));
-    const expired = ruleChange && Number.isFinite(deadline) && deadline <= Math.max(approvalClock, Date.now());
+    const expired = ruleChange && Number.isFinite(deadline) && deadline <= approvalClock;
     return <div key={id} className="workspace-timeline-card" aria-label={t('workspace.platformOperation.pendingAria')}>
       <Alert type="warning" showIcon title={t('workspace.platformOperation.title')} description={<>
         <div>{t(`workspace.platformOperation.action.${PLATFORM_ACTION_KEYS[operation.action] || 'update'}`)}: {operation.target}</div>
@@ -472,7 +483,13 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
           : 'workspace.platformOperation.risk')}</div>
         <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
           <Button type="primary" disabled={incompleteRule || expired}
-            onClick={() => onPlatformOperation?.(id, 'confirm')} loading={approvalLoading}>
+            onClick={() => {
+              if (ruleChange && deadline <= Date.now()) {
+                setApprovalClock(Date.now());
+                return;
+              }
+              onPlatformOperation?.(id, 'confirm');
+            }} loading={approvalLoading}>
             {t('workspace.platformOperation.confirm')}
           </Button>
           <Button danger onClick={() => onPlatformOperation?.(id, 'reject')} loading={approvalLoading}>
@@ -562,6 +579,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   copied={copiedMsgId === msg.id}
                   storedSegments={storedSegments}
                   approvalsByCallId={isPending ? undefined : historicalApprovalsByMessage?.get(msg.id)}
+                  shellInvocationsById={msg.sessionId === currentSessionId && !msg.sourceSessionId ? shellInvocationsById : undefined}
                   draftResults={isPending ? [] : resultsByMessage.get(msg.id) ?? EMPTY_DRAFT_RESULTS}
                   userBubbleBackground={token.colorFillTertiary}
                   labelColor={token.colorTextTertiary}
@@ -582,6 +600,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
             streamingAgent={streamingAgent} streamingStepDescription={streamingStepDescription}
             streamingToolCalls={streamingToolCalls} streamingResults={streamingResults}
             approvalsByCallId={liveApprovalsByCallId}
+            shellInvocationsById={shellInvocationsById}
             renderPlatformOperation={renderPlatformOperation}
             platformOperationIds={pendingPlatformOperations.map(operation => operation.operationId)}
             planConfirmationStatus={planConfirmationStatus} reviewResult={reviewResult}

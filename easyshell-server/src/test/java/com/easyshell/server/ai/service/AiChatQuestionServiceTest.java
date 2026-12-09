@@ -41,6 +41,10 @@ class AiChatQuestionServiceTest {
         db.support.ChatQuestionSchema.DDL.forEach(jdbc::execute);
         jdbc.execute("ALTER TABLE ai_chat_question ADD COLUMN requested_by BIGINT NULL");
         db.support.ChatContinuationSchema.DDL.forEach(jdbc::execute);
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                new org.springframework.core.io.ClassPathResource("db/migration/V1_2_96__chat_continuation_successor.sql"))
+                .execute(source);
+        jdbc.execute("ALTER TABLE ai_chat_continuation ADD parent_link_required BOOLEAN NOT NULL DEFAULT FALSE");
         var user = new User(); user.setId(1L); user.setUsername("operator"); user.setStatus(1);
         when(users.requireActive(1L)).thenReturn(user);
         when(access.requireReadable(anyString(), eq(1L))).thenReturn(session);

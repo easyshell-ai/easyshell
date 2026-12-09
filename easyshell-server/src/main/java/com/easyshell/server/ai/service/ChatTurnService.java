@@ -81,12 +81,7 @@ public class ChatTurnService {
                 }
                 Turn turn;
                 if (current == null || current.terminal()) {
-                    String id = "turn_" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
-                    jdbc.update("INSERT INTO ai_chat_turn(id,session_id,user_id,status,active_run_id,"
-                                    + "authorization_digest,runtime_digest,created_at,updated_at,version) "
-                                    + "VALUES(?,?,?,'RUNNING',?,?,?,NOW(6),NOW(6),0)",
-                            id, sessionId, userId, runId, authorizationDigest, runtimeDigest);
-                    turn = findById(id);
+                    turn = insertRunningTurn(sessionId, userId, runId, authorizationDigest, runtimeDigest);
                 } else {
                     jdbc.update("UPDATE ai_chat_turn SET status='RUNNING',active_run_id=?,"
                                     + "approval_task_id=NULL,question_id=NULL,last_error=NULL,"
@@ -122,6 +117,52 @@ public class ChatTurnService {
         publish(changed);
     }
 
+    /** Register the exact successor inside the durable admission transaction. */
+    Turn registerResume(AiChatContinuationService.Row claim, String runId,
+                        String authorizationDigest, String runtimeDigest) {
+        Turn turn = claim.suspendedRunId().isBlank() ? null : findByRunForUpdate(claim.suspendedRunId());
+        if (turn == null) {
+            // A wait predating turn tracking can start its own projection. Never adopt a different turn.
+            if (latestForUpdate(claim.sessionId()) != null) throw new SupersededResume();
+            turn = insertRunningTurn(claim.sessionId(), claim.userId(), runId, authorizationDigest, runtimeDigest);
+        } else {
+            if (turn.terminal() || !claim.sessionId().equals(turn.sessionId())
+                    || !claim.userId().equals(turn.userId())) throw new SupersededResume();
+            if (turn.waiting() && !Objects.equals(claim.waitRef(), "RISK_CONFIRMATION".equals(claim.waitKind())
+                    ? turn.approvalTaskId() : turn.questionId())) throw new SupersededResume();
+            jdbc.update("""
+                    UPDATE ai_chat_turn SET status='RUNNING',active_run_id=?,approval_task_id=NULL,question_id=NULL,
+                        last_error=NULL,authorization_digest=COALESCE(?,authorization_digest),
+                        runtime_digest=COALESCE(?,runtime_digest),updated_at=NOW(6),finished_at=NULL,version=version+1
+                    WHERE id=?
+                    """, runId, authorizationDigest, runtimeDigest, turn.id());
+            int suspended = jdbc.update("""
+                    UPDATE ai_chat_run_attempt SET status='SUSPENDED',last_error='SUPERSEDED_BY_RESUME'
+                    WHERE turn_id=? AND run_id=? AND session_id=? AND finished_at IS NULL
+                    """, turn.id(), claim.suspendedRunId(), claim.sessionId());
+            if (suspended != 1) throw new SupersededResume();
+        }
+        int attemptNo = jdbc.queryForObject(
+                "SELECT COALESCE(MAX(attempt_no),0)+1 FROM ai_chat_run_attempt WHERE turn_id=?",
+                Integer.class, turn.id());
+        jdbc.update("INSERT INTO ai_chat_run_attempt(run_id,turn_id,session_id,attempt_no,status,started_at) "
+                        + "VALUES(?,?,?,?,'RUNNING',NOW(6))",
+                runId, turn.id(), claim.sessionId(), attemptNo);
+        return findById(turn.id());
+    }
+
+    static final class SupersededResume extends RuntimeException { }
+
+    private Turn insertRunningTurn(String sessionId, Long userId, String runId,
+                                   String authorizationDigest, String runtimeDigest) {
+        String id = "turn_" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
+        jdbc.update("INSERT INTO ai_chat_turn(id,session_id,user_id,status,active_run_id,"
+                        + "authorization_digest,runtime_digest,created_at,updated_at,version) "
+                        + "VALUES(?,?,?,'RUNNING',?,?,?,NOW(6),NOW(6),0)",
+                id, sessionId, userId, runId, authorizationDigest, runtimeDigest);
+        return findById(id);
+    }
+
     /** A run ended; project its terminal/waiting fact onto the owning turn. */
     @Order(Ordered.HIGHEST_PRECEDENCE)
     @EventListener
@@ -142,18 +183,13 @@ public class ChatTurnService {
      * Only the attempt that still owns the turn may terminalize it.
      */
     public void markRunFailed(String sessionId, String runId, String reason) {
-        if (sessionId == null) return;
+        if (sessionId == null || runId == null || runId.isBlank()) return;
         Turn changed = null;
         try {
             changed = transaction.execute(status -> {
-                Turn turn = runId == null ? latestForUpdate(sessionId) : findByRunForUpdate(runId);
-                if (turn == null || turn.terminal()) return null;
-                if (runId != null && turn.activeRunId() != null && !runId.equals(turn.activeRunId())) return null;
-                if (runId == null && "RUNNING".equals(turn.status()) && turn.activeRunId() != null
-                        && !runFinished(turn.activeRunId())) {
-                    return null; // a newer live attempt owns this session
-                }
-                finishAttempt(runId == null ? turn.activeRunId() : runId, "FAILED", reason);
+                Turn turn = findByRunForUpdate(runId);
+                if (turn == null || turn.terminal() || !sessionId.equals(turn.sessionId())) return null;
+                finishAttempt(runId, "FAILED", reason);
                 finishTurn(turn.id(), "FAILED", reason);
                 return findById(turn.id());
             });
@@ -166,13 +202,28 @@ public class ChatTurnService {
 
     /** A waiting question/continuation expired or was cancelled without a new attempt. */
     public void markWaitClosed(String sessionId, String terminalStatus, String reason) {
+        closeWait(sessionId, null, null, terminalStatus, reason);
+    }
+
+    public void markWaitClosed(String sessionId, String runId, String terminalStatus, String reason) {
+        if (runId == null || runId.isBlank()) return;
+        closeWait(sessionId, runId, null, terminalStatus, reason);
+    }
+
+    public void markQuestionExpired(String sessionId, String runId, String questionId) {
+        if (runId == null || runId.isBlank() || questionId == null) return;
+        closeWait(sessionId, runId, questionId, "CANCELLED", "QUESTION_EXPIRED");
+    }
+
+    private void closeWait(String sessionId, String runId, String questionId, String terminalStatus, String reason) {
         if (sessionId == null) return;
         String target = TERMINAL.contains(terminalStatus) ? terminalStatus : "CANCELLED";
         Turn changed = null;
         try {
             changed = transaction.execute(status -> {
-                Turn turn = latestForUpdate(sessionId);
-                if (turn == null || !turn.waiting()) return null;
+                Turn turn = runId == null ? latestForUpdate(sessionId) : findByRunForUpdate(runId);
+                if (turn == null || !turn.waiting() || !sessionId.equals(turn.sessionId())) return null;
+                if (questionId != null && !questionId.equals(turn.questionId())) return null;
                 finishAttempt(turn.activeRunId(), target, reason);
                 finishTurn(turn.id(), target, reason);
                 return findById(turn.id());
@@ -250,9 +301,22 @@ public class ChatTurnService {
     public void reconcile() {
         List<Turn> waiting;
         try {
-            waiting = jdbc.query("SELECT * FROM ai_chat_turn WHERE status IN "
-                    + "('WAITING_APPROVAL','WAITING_QUESTION') ORDER BY updated_at LIMIT 100",
-                    (rs, n) -> map(rs));
+            // A queue of healthy old waits must not starve repairs for newer turns.
+            waiting = jdbc.query("""
+                    SELECT t.* FROM ai_chat_turn t WHERE t.status IN ('WAITING_APPROVAL','WAITING_QUESTION')
+                    AND NOT EXISTS (
+                        SELECT 1 FROM ai_chat_continuation c
+                        WHERE c.session_id=t.session_id AND c.suspended_run_id=t.active_run_id
+                        AND (c.state='RESUMED' OR (c.state IN ('WAITING','READY','RESUMING')
+                            AND c.wait_ref=CASE
+                                WHEN c.wait_kind='RISK_CONFIRMATION' AND t.status='WAITING_APPROVAL'
+                                    THEN t.approval_task_id
+                                WHEN c.wait_kind<>'RISK_CONFIRMATION' AND t.status='WAITING_QUESTION'
+                                    THEN t.question_id
+                            END))
+                    )
+                    ORDER BY t.updated_at LIMIT 100
+                    """, (rs, n) -> map(rs));
         } catch (RuntimeException unavailable) {
             return;
         }
@@ -274,7 +338,7 @@ public class ChatTurnService {
         }
         for (Turn turn : running) {
             try {
-                RunFact fact = latestRun(turn.sessionId());
+                RunFact fact = runFact(turn.sessionId(), turn.activeRunId());
                 if (fact == null || !fact.finished()) continue;
                 ChatRunEndedEvent event = new ChatRunEndedEvent(turn.sessionId(), turn.activeRunId(),
                         fact.status(), false, "WAITING_INPUT".equals(fact.status()));
@@ -288,92 +352,51 @@ public class ChatTurnService {
     }
 
     private void reconcileWaiting(Turn turn) {
-        Wait wait = activeWait(turn.sessionId());
-        if (wait != null) {
-            boolean risk = "RISK_CONFIRMATION".equals(wait.kind());
-            String status = risk ? "WAITING_APPROVAL" : "WAITING_QUESTION";
-            String approval = risk ? wait.ref() : null;
-            String question = risk ? null : wait.ref();
-            if (!Objects.equals(status, turn.status())
-                    || !Objects.equals(approval, turn.approvalTaskId())
-                    || !Objects.equals(question, turn.questionId())) {
-                Turn changed = transaction.execute(tx -> {
-                    Turn locked = findByIdForUpdate(turn.id());
-                    if (locked == null || !locked.waiting()) return null;
-                    jdbc.update("UPDATE ai_chat_turn SET status=?,approval_task_id=?,question_id=?,"
-                                    + "updated_at=NOW(6),version=version+1 WHERE id=?",
-                            status, approval, question, locked.id());
-                    return findById(locked.id());
-                });
-                publish(changed);
-            }
-            return;
-        }
-        RunFact run = latestRun(turn.sessionId());
-        if (run != null && !run.finished()) {
-            Turn changed = transaction.execute(status -> {
-                jdbc.update("UPDATE ai_chat_turn SET status='RUNNING',active_run_id=?,"
-                                + "approval_task_id=NULL,question_id=NULL,last_error=NULL,"
-                                + "updated_at=NOW(6),version=version+1 WHERE id=?",
-                        run.runId(), turn.id());
-                return findById(turn.id());
-            });
-            publish(changed);
-            return;
-        }
-        String continuation = latestContinuationState(turn.sessionId());
-        String terminal;
-        String reason;
-        if (run != null && run.finished()) {
-            if ("WAITING_INPUT".equals(run.status())) {
-                terminal = "FAILED";
-                reason = "WAITING_WITHOUT_CONTINUATION";
-            } else if ("FAILED".equals(run.status()) || "UNKNOWN".equals(run.status())
-                    || "INTERRUPTED".equals(run.status())) {
-                terminal = "FAILED";
-                reason = run.status();
-            } else if ("CANCELLED".equals(run.status())) {
-                terminal = "CANCELLED";
-                reason = "CANCELLED";
-            } else {
-                terminal = "COMPLETED";
-                reason = null;
-            }
-        } else if ("EXPIRED".equals(continuation)) {
-            terminal = "CANCELLED";
-            reason = "WAIT_EXPIRED";
-        } else if ("STALE".equals(continuation) || "INTERRUPTED".equals(continuation)) {
-            terminal = "FAILED";
-            reason = continuation;
-        } else if ("READY".equals(continuation) || "RESUMING".equals(continuation)) {
-            return; // A resume is in flight; the run-start event is about to arrive.
-        } else {
-            terminal = "CANCELLED";
-            reason = "NO_ACTIVE_WAIT";
-        }
         Turn changed = transaction.execute(status -> {
             Turn locked = findByIdForUpdate(turn.id());
-            if (locked == null || !locked.waiting()) return null;
-            finishAttempt(locked.activeRunId(), terminal, reason);
-            finishTurn(locked.id(), terminal, reason);
-            return findById(locked.id());
+            if (locked == null || !locked.waiting()
+                    || !Objects.equals(locked.activeRunId(), turn.activeRunId())) return null;
+            Wait wait = waitForRun(locked.sessionId(), locked.activeRunId());
+            if (wait != null && wait.active()) {
+                boolean risk = "RISK_CONFIRMATION".equals(wait.kind());
+                String waiting = risk ? "WAITING_APPROVAL" : "WAITING_QUESTION";
+                String approval = risk ? wait.ref() : null;
+                String question = risk ? null : wait.ref();
+                if (waiting.equals(locked.status()) && Objects.equals(approval, locked.approvalTaskId())
+                        && Objects.equals(question, locked.questionId())) return null;
+                jdbc.update("UPDATE ai_chat_turn SET status=?,approval_task_id=?,question_id=?,"
+                                + "updated_at=NOW(6),version=version+1 WHERE id=?",
+                        waiting, approval, question, locked.id());
+                return findById(locked.id());
+            }
+            // Only actual admission can attach the successor. The historical wait is no failure.
+            if (wait != null && AiChatContinuationService.RESUMED.equals(wait.state())) return null;
+
+            if (wait == null) {
+                RunFact run = runFact(locked.sessionId(), locked.activeRunId());
+                if (run != null && !run.finished()) return null;
+                if (run != null && !"WAITING_INPUT".equals(run.status())) {
+                    return applyRunEnd(new ChatRunEndedEvent(locked.sessionId(), locked.activeRunId(),
+                            run.status(), false, false));
+                }
+            }
+            return closeEndedWait(locked, wait);
         });
         publish(changed);
     }
 
     private Turn applyRunEnd(ChatRunEndedEvent event) {
         Turn turn = findByRunForUpdate(event.runId());
-        if (turn == null || turn.terminal()) return null;
-        if (turn.activeRunId() != null && !turn.activeRunId().equals(event.runId())) return null;
+        if (turn == null || turn.terminal() || !event.sessionId().equals(turn.sessionId())) return null;
         String next = event.status();
         String approval = null;
         String question = null;
         String error = null;
         if ("WAITING_INPUT".equals(next)) {
-            Wait wait = activeWait(event.sessionId());
-            if (wait == null) {
-                next = "FAILED";
-                error = "WAITING_WITHOUT_CONTINUATION";
+            Wait wait = waitForRun(event.sessionId(), event.runId());
+            if (wait != null && AiChatContinuationService.RESUMED.equals(wait.state())) return null;
+            if (wait == null || !wait.active()) {
+                return closeEndedWait(turn, wait);
             } else if ("RISK_CONFIRMATION".equals(wait.kind())) {
                 next = "WAITING_APPROVAL";
                 approval = wait.ref();
@@ -400,6 +423,18 @@ public class ChatTurnService {
                 next, approval, question, error,
                 TERMINAL.contains(next) ? null : event.runId(),
                 TERMINAL.contains(next), turn.id());
+        return findById(turn.id());
+    }
+
+    private Turn closeEndedWait(Turn turn, Wait wait) {
+        String reason = wait == null ? "WAITING_WITHOUT_CONTINUATION" : switch (wait.state()) {
+            case AiChatContinuationService.EXPIRED -> "WAIT_EXPIRED";
+            case AiChatContinuationService.CANCELLED -> "NO_ACTIVE_WAIT";
+            default -> wait.state();
+        };
+        String terminal = "WAIT_EXPIRED".equals(reason) || "NO_ACTIVE_WAIT".equals(reason) ? "CANCELLED" : "FAILED";
+        finishAttempt(turn.activeRunId(), terminal, reason);
+        finishTurn(turn.id(), terminal, reason);
         return findById(turn.id());
     }
 
@@ -444,37 +479,25 @@ public class ChatTurnService {
                 (rs, n) -> map(rs), id).stream().findFirst().orElse(null);
     }
 
-    private Wait activeWait(String sessionId) {
-        return jdbc.query("SELECT wait_kind,wait_ref FROM ai_chat_continuation WHERE session_id=? "
-                        + "AND state IN ('WAITING','READY','RESUMING') ORDER BY created_at DESC LIMIT 1",
-                (rs, n) -> new Wait(rs.getString(1), rs.getString(2)), sessionId)
+    private Wait waitForRun(String sessionId, String runId) {
+        return jdbc.query("""
+                        SELECT wait_kind,wait_ref,state FROM ai_chat_continuation
+                        WHERE session_id=? AND suspended_run_id=?
+                        ORDER BY CASE WHEN state IN ('WAITING','READY','RESUMING') THEN 0
+                                      WHEN state='RESUMED' THEN 1 ELSE 2 END, created_at DESC
+                        LIMIT 1
+                        """,
+                (rs, n) -> new Wait(rs.getString(1), rs.getString(2), rs.getString(3)), sessionId, runId)
                 .stream().findFirst().orElse(null);
     }
 
-    private String latestContinuationState(String sessionId) {
-        return jdbc.query("SELECT state FROM ai_chat_continuation WHERE session_id=? "
-                        + "ORDER BY created_at DESC LIMIT 1",
-                (rs, n) -> rs.getString(1), sessionId).stream().findFirst().orElse(null);
+    private RunFact runFact(String sessionId, String runId) {
+        return jdbc.query("SELECT status,finished FROM ai_chat_run_snapshot WHERE session_id=? AND run_id=?",
+                (rs, n) -> new RunFact(rs.getString(1), rs.getBoolean(2)), sessionId, runId)
+                .stream().findFirst().orElse(null);
     }
 
-    private boolean runFinished(String runId) {
-        try {
-            Boolean finished = jdbc.query("SELECT finished FROM ai_chat_run_snapshot WHERE run_id=?",
-                    (rs, n) -> rs.getBoolean(1), runId).stream().findFirst().orElse(null);
-            return Boolean.TRUE.equals(finished);
-        } catch (RuntimeException unavailable) {
-            return false;
-        }
-    }
-
-    private RunFact latestRun(String sessionId) {
-        return jdbc.query("SELECT run_id,status,finished FROM ai_chat_run_snapshot WHERE session_id=? "
-                        + "ORDER BY run_order DESC LIMIT 1",
-                (rs, n) -> new RunFact(rs.getString(1), rs.getString(2), rs.getBoolean(3)),
-                sessionId).stream().findFirst().orElse(null);
-    }
-
-    private void publish(Turn turn) {
+    void publish(Turn turn) {
         if (turn == null || events == null) return;
         try {
             events.publishEvent(ChatTurnChangedEvent.of(turn));
@@ -505,6 +528,14 @@ public class ChatTurnService {
         return value == null ? null : value.toLocalDateTime();
     }
 
-    private record Wait(String kind, String ref) { }
-    private record RunFact(String runId, String status, boolean finished) { }
+    private record Wait(String kind, String ref, String state) {
+        boolean active() {
+            return switch (state) {
+                case AiChatContinuationService.WAITING, AiChatContinuationService.READY,
+                        AiChatContinuationService.RESUMING -> true;
+                default -> false;
+            };
+        }
+    }
+    private record RunFact(String status, boolean finished) { }
 }

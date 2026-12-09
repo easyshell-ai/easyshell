@@ -19,6 +19,17 @@ public class ChatRunRepository {
         jdbc.update("UPDATE ai_chat_run_snapshot SET status='INTERRUPTED', finished=TRUE WHERE finished=FALSE");
     }
 
+    void interruptAdmission(String continuationId, String runId) {
+        jdbc.update("""
+                UPDATE ai_chat_run_snapshot r SET status='INTERRUPTED',finished=TRUE
+                WHERE r.run_id=? AND r.finished=FALSE AND EXISTS (
+                    SELECT 1 FROM ai_chat_continuation c
+                    WHERE c.session_id=r.session_id AND c.successor_run_id=r.run_id AND c.state='RESUMED'
+                    AND c.id=?
+                )
+                """, runId, continuationId);
+    }
+
     public void save(Row row) {
         int updated = jdbc.update("UPDATE ai_chat_run_snapshot SET status=?, oldest_sequence=?, latest_sequence=?, "
                         + "content=?, content_truncated=?, events_json=?, finished=?, assistant_message_id=? WHERE run_id=? AND finished=FALSE",
@@ -26,11 +37,15 @@ public class ChatRunRepository {
         if (updated == 0) {
             // A terminal row is immutable, including rows interrupted by a later process.
             if (!find(row.id()).isEmpty()) throw new IllegalStateException("Chat run is already terminal");
-            jdbc.update("INSERT INTO ai_chat_run_snapshot (run_id, session_id, status, oldest_sequence, latest_sequence, "
-                            + "content, content_truncated, events_json, finished, assistant_message_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    row.id(), row.sessionId(), row.status(), row.oldest(), row.latest(), row.content(),
-                    row.truncated(), row.events(), row.finished(), row.assistantMessageId());
+            insert(row);
         }
+    }
+
+    void insert(Row row) {
+        jdbc.update("INSERT INTO ai_chat_run_snapshot (run_id, session_id, status, oldest_sequence, latest_sequence, "
+                        + "content, content_truncated, events_json, finished, assistant_message_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                row.id(), row.sessionId(), row.status(), row.oldest(), row.latest(), row.content(),
+                row.truncated(), row.events(), row.finished(), row.assistantMessageId());
     }
 
     public List<Row> find(String id) {

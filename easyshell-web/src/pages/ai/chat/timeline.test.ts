@@ -123,6 +123,20 @@ describe('chronological chat timeline', () => {
     expect(entries.map(entry => entry.id)).toEqual(['1', 'q_current', 'task_current', '2']);
   });
 
+  it('keeps a receipt anchored to this transcript despite a historical timestamp offset', () => {
+    const entries = buildChatTimeline({
+      messages: [
+        message(1, 'user', 'request', '2026-12-09T06:06:12Z'),
+        message(2, 'assistant', 'answer', '2026-12-09T06:07:24Z'),
+      ],
+      approvalHistory: [{
+        taskId: 'task_a', state: 'SUCCESS', approvalStatus: 'approved',
+        assistantMessageId: 2, createdAt: '2026-12-09T05:07:24Z',
+      }],
+    });
+    expect(entries).toContainEqual(expect.objectContaining({ kind: 'approval', id: 'task_a' }));
+  });
+
   it('collapses answered and pending copies of one question', () => {
     expect(mergeTimelineQuestions(
       [question('q_1', '2026-11-18T10:00:00')],

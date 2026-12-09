@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import type { ShellInvocation } from '../../src/api/shellInvocations';
 import { chatUrl, startChatFixture } from '../perf/chat-stream.fixture';
 import { buildFixture, prompt, scenarios, sessionId } from '../perf/chat-stream.scenarios';
 
@@ -124,6 +125,97 @@ test('anchors live AWAITING_INPUT risk confirmation to its tool row, deduplicate
     expect(fixture.unexpected).toEqual([]);
   } finally {
     afterAwait.release();
+    await fixture.close();
+  }
+});
+
+test('rehydrates same-name Shell calls and their own receipts in the transcript and Shell panel', async ({ page, context }) => {
+  const calls: ShellInvocation[] = [
+    {
+      invocationId: 'fixture-shell-first', originRunId: 'fixture-shell-run', assistantMessageId: 2,
+      toolName: 'executeScript', command: 'echo first', approvalTaskId: 'approval-first',
+      approvalStatus: 'approved', dispatchedTaskId: 'execution-first', executionStatus: 'UNKNOWN',
+      receiptAvailable: false, createdAt: '2025-01-01T00:00:01Z',
+    },
+    {
+      invocationId: 'fixture-shell-second', originRunId: 'fixture-shell-run', assistantMessageId: 2,
+      toolName: 'executeScript', command: 'echo second', approvalTaskId: 'approval-second',
+      approvalStatus: 'approved', dispatchedTaskId: 'execution-second', executionStatus: 'FAILED',
+      receiptAvailable: true, createdAt: '2025-01-01T00:00:01Z',
+    },
+  ];
+  const fixture = await startChatFixture(context, scenarios[0], {
+    build: scenario => {
+      const initial = buildFixture(scenario);
+      return {
+        ...initial,
+        history: initial.history.map(message => message.id !== 2 ? message : {
+          ...message,
+          segments: [
+            { kind: 'text', text: message.content },
+            ...calls.map(call => ({
+              kind: 'tool' as const, toolCallId: call.invocationId, toolName: call.toolName,
+              toolArgs: JSON.stringify({ scriptContent: call.command }), approvalTaskId: call.approvalTaskId,
+              // The saved result predates the approval and does not contain either execution receipt.
+              toolResult: '{"status":"WAITING_CONFIRMATION"}',
+            })),
+          ],
+        }),
+      };
+    },
+  });
+
+  try {
+    const sessionPath = `${fixture.origin}/api/v1/ai/chat/sessions/${sessionId}`;
+    await page.route(`${sessionPath}/shell-invocations`, route => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      // Projection order differs from the transcript's tool order.
+      return route.fulfill({ json: { code: 200, data: [...calls].reverse() } });
+    });
+    await page.route(`${sessionPath}/trace`, route => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      return route.fulfill({ json: { code: 200, data: calls.map((call, index) => ({
+        id: index + 1, iteration: 1, role: 'tool_call', invocationId: call.invocationId,
+        toolName: call.toolName, toolArgs: JSON.stringify({ scriptContent: call.command }),
+      })) } });
+    });
+
+    const transcript = page.locator('.ai-chat-messages');
+    const toolGroup = transcript.getByRole('button', { name: /工具执行.*executeScript/ });
+    const toolStatus = (status: string) => transcript.getByRole('button', { name: new RegExp(`executeScript.*${status}`) });
+    await page.goto(fixture.origin + chatUrl);
+    await toolGroup.click();
+    await expect(toolStatus('执行失败')).toBeVisible();
+    await expect(toolStatus('状态未知')).toBeVisible();
+
+    Object.assign(calls[0], { executionStatus: 'SUCCESS', receiptAvailable: true });
+    await page.reload();
+    await toolGroup.click();
+    await expect(toolStatus('状态未知')).toHaveCount(0);
+    for (const [index, status] of ['执行成功', '执行失败'].entries()) {
+      const call = calls[index];
+      const button = toolStatus(status);
+      await expect(button).toBeVisible();
+      await button.click();
+      await expect(transcript.getByRole('link', { name: new RegExp(call.dispatchedTaskId!) }))
+        .toHaveAttribute('href', `/task?taskId=${call.dispatchedTaskId}`);
+      await expect(transcript.locator(`[data-approval-inline-task-id="${call.approvalTaskId}"]`)).toContainText(status);
+    }
+
+    await page.getByRole('button', { name: 'Shell 执行记录' }).click();
+    const shell = page.getByRole('complementary', { name: 'Shell 执行记录' });
+    await expect(shell.getByRole('tab', { name: '命令 2' })).toBeVisible();
+    for (const [index, status] of ['执行成功', '执行失败'].entries()) {
+      const call = calls[index];
+      const row = shell.locator('.workspace-shell-item').filter({ hasText: call.command });
+      await expect(row).toContainText(status);
+      await expect(row.getByRole('link')).toHaveAttribute('href', `/task?taskId=${call.dispatchedTaskId}`);
+    }
+    await shell.getByRole('tab', { name: '审批 2' }).click();
+    await expect(shell.getByRole('link', { name: 'execution-first' })).toBeVisible();
+    await expect(shell.getByRole('link', { name: 'execution-second' })).toBeVisible();
+    expect(fixture.unexpected).toEqual([]);
+  } finally {
     await fixture.close();
   }
 });

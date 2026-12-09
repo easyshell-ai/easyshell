@@ -13,6 +13,7 @@ public final class FinalSchemaContract {
             "cluster_rule_preview_host");
     private static final Set<String> TAG_SUGGESTION_TABLES = Set.of("host_tag_suggestion_proposal",
             "host_tag_suggestion_application", "host_tag_suggestion_application_item");
+    private static final String CHAT_SHELL_INVOCATION = "ai_chat_shell_invocation";
 
     private FinalSchemaContract() {}
     public static Set<String> tables() {
@@ -34,17 +35,20 @@ public final class FinalSchemaContract {
         tables.addAll(RULE_TABLES);
         tables.addAll(TAG_SUGGESTION_TABLES);
         tables.addAll(Set.of("cluster_rule_template", "cluster_rule_shell_run"));
+        tables.add(CHAT_SHELL_INVOCATION);
         var failures = new ArrayList<>(verify(c, tables));
-        Map<String, List<String>> indexes = Map.of(
-                "cluster_agent", List.of("idx_cluster_agent_agent_cluster"),
-                "cluster_rule_current", List.of("idx_rule_current_due"),
-                "cluster_rule_batch", List.of("idx_rule_batch_cluster", "idx_rule_batch_work"),
-                "cluster_rule_batch_target", List.of("idx_rule_target_identity_run"),
-                "cluster_rule_preview", List.of("idx_rule_preview_expiry"),
-                "cluster_rule_preview_host", List.of("idx_rule_preview_impact"),
-                "host_tag_suggestion_proposal", List.of("idx_tag_suggestion_proposal_expiry"),
-                 "host_tag_suggestion_application", List.of("idx_tag_suggestion_application_expiry"),
-                 "cluster_rule_shell_run", List.of("idx_rule_shell_test"));
+        Map<String, List<String>> indexes = Map.ofEntries(
+                Map.entry("cluster_agent", List.of("idx_cluster_agent_agent_cluster")),
+                Map.entry("cluster_rule_current", List.of("idx_rule_current_due")),
+                Map.entry("cluster_rule_batch", List.of("idx_rule_batch_cluster", "idx_rule_batch_work")),
+                Map.entry("cluster_rule_batch_target", List.of("idx_rule_target_identity_run")),
+                Map.entry("cluster_rule_preview", List.of("idx_rule_preview_expiry")),
+                Map.entry("cluster_rule_preview_host", List.of("idx_rule_preview_impact")),
+                Map.entry("host_tag_suggestion_proposal", List.of("idx_tag_suggestion_proposal_expiry")),
+                Map.entry("host_tag_suggestion_application", List.of("idx_tag_suggestion_application_expiry")),
+                Map.entry("cluster_rule_shell_run", List.of("idx_rule_shell_test")),
+                 Map.entry("ai_chat_continuation", List.of("uk_chat_continuation_successor")),
+                Map.entry(CHAT_SHELL_INVOCATION, List.of("idx_chat_shell_invocation_scope")));
         for (var table : new TreeMap<>(indexes).entrySet()) {
             for (String index : table.getValue()) {
                 if (!JdbcSchemaSupport.indexExists(c, table.getKey(), index)) {
@@ -52,7 +56,17 @@ public final class FinalSchemaContract {
                 }
             }
         }
-        if (!hasScheduleSlot(c)) failures.add("MISSING_UNIQUE_SLOT:cluster_rule_batch.cluster_id,scheduled_for");
+        if (!JdbcSchemaSupport.columnExists(c, "ai_iteration_message", "invocation_id")) {
+            failures.add("MISSING_COLUMN:ai_iteration_message.invocation_id");
+        }
+        for (String column : List.of("approval_task_id", "dispatched_task_id")) {
+            if (!hasUniqueIndex(c, CHAT_SHELL_INVOCATION, List.of(column))) {
+                failures.add("MISSING_UNIQUE_SLOT:" + CHAT_SHELL_INVOCATION + "." + column);
+            }
+        }
+        if (!hasUniqueIndex(c, "cluster_rule_batch", List.of("cluster_id", "scheduled_for"))) {
+            failures.add("MISSING_UNIQUE_SLOT:cluster_rule_batch.cluster_id,scheduled_for");
+        }
         return List.copyOf(failures);
     }
 
@@ -60,10 +74,11 @@ public final class FinalSchemaContract {
         return verify(c, HOST_FACTS_TABLES);
     }
 
-    private static boolean hasScheduleSlot(Connection c) throws SQLException {
+    private static boolean hasUniqueIndex(Connection c, String tableName, List<String> expectedColumns)
+            throws SQLException {
         var indexes = new HashMap<String, SortedMap<Short, String>>();
         var meta = c.getMetaData();
-        for (String table : List.of("cluster_rule_batch", "CLUSTER_RULE_BATCH")) {
+        for (String table : List.of(tableName, tableName.toUpperCase(Locale.ROOT))) {
             try (var rows = meta.getIndexInfo(c.getCatalog(), c.getSchema(), table, true, false)) {
                 while (rows.next()) {
                     String index = rows.getString("INDEX_NAME");
@@ -75,8 +90,7 @@ public final class FinalSchemaContract {
                 }
             }
         }
-        return indexes.values().stream().anyMatch(
-                columns -> List.copyOf(columns.values()).equals(List.of("cluster_id", "scheduled_for")));
+        return indexes.values().stream().anyMatch(columns -> List.copyOf(columns.values()).equals(expectedColumns));
     }
 
     private static List<String> verify(Connection c, Set<String> extraTables)throws SQLException {
@@ -151,7 +165,17 @@ public final class FinalSchemaContract {
                 Map.entry("ai_mcp_tool_grant",Set.of("extension_id","tool_name","definition_digest","description","input_schema","enabled")),
                 Map.entry("ai_extension_credential",Set.of("extension_id","user_id","ciphertext","updated_at")),
                 Map.entry("ai_chat_continuation",Set.of("id","session_id","user_id","suspended_run_id","loop_kind","wait_kind","wait_ref","pending_tool_call_id","pending_tool_name","state","version","payload_version","payload_json","context_fingerprint","authorization_digest","runtime_digest","answer_json","parent_continuation_id","created_at","expires_at","resolved_at")));
-        exactColumns.forEach((table,names)->{
+         var checkedColumns = new TreeMap<>(exactColumns);
+           if (expected.contains(CHAT_SHELL_INVOCATION)) {
+               checkedColumns.put(CHAT_SHELL_INVOCATION, Set.of("invocation_id", "session_id", "actor_user_id",
+                       "origin_run_id", "tool_name", "command_preview", "approval_task_id", "dispatched_task_id",
+                       "assistant_message_id", "created_at"));
+               var continuationColumns = new HashSet<>(checkedColumns.get("ai_chat_continuation"));
+               continuationColumns.add("successor_run_id");
+               continuationColumns.add("parent_link_required");
+               checkedColumns.put("ai_chat_continuation", continuationColumns);
+           }
+         checkedColumns.forEach((table,names)->{
               if ((HOST_FACTS_TABLES.contains(table) || RULE_TABLES.contains(table) || TAG_SUGGESTION_TABLES.contains(table))
                       && !expected.contains(table)) return;
             var found=columns.getOrDefault(table,Set.of());

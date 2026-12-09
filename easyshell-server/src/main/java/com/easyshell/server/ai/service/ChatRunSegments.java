@@ -59,7 +59,7 @@ public final class ChatRunSegments {
                 case "TOOL_RESULT" -> {
                     String callId = textOrNull(event, "callId");
                     AiChatSegmentVO segment = callId == null ? null : pendingByCallId.remove(callId);
-                    if (segment == null) {
+                    if (segment == null && callId == null) {
                         String toolName = event.path("toolName").asText("");
                         for (int index = pendingWithoutId.size() - 1; index >= 0; index--) {
                             AiChatSegmentVO candidate = pendingWithoutId.get(index);
@@ -86,7 +86,7 @@ public final class ChatRunSegments {
                         String callId = textOrNull(event, "callId");
                         if (waitRef != null) {
                             AiChatSegmentVO segment = callId == null ? null : pendingByCallId.get(callId);
-                            if (segment == null) {
+                            if (segment == null && callId == null) {
                                 for (int index = segments.size() - 1; index >= 0; index--) {
                                     AiChatSegmentVO candidate = segments.get(index);
                                     if ("tool".equals(candidate.getKind())
@@ -125,7 +125,7 @@ public final class ChatRunSegments {
     }
 
     public static boolean isRiskApprovalTool(String toolName) {
-        return "executeScript".equals(toolName) || "createAndRunTask".equals(toolName);
+        return ShellInvocationService.isShellTool(toolName);
     }
 
     public static String extractApprovalTaskId(String toolResult) {

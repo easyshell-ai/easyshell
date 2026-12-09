@@ -669,6 +669,7 @@ export interface AiChatSession {
 export interface ChatTraceEntry {
   id: number;
   sessionId?: string;
+  invocationId?: string | null;
   iteration?: number;
   role?: string;
   content?: string;

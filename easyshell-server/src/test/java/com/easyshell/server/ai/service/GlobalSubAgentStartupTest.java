@@ -225,6 +225,9 @@ class GlobalSubAgentStartupTest {
 
         var updatedContinuation = continuations.find(continuation.id());
         assertThat(updatedContinuation.state()).isEqualTo(AiChatContinuationService.RESUMED);
+        assertThat(updatedContinuation.successorRunId()).isEqualTo(resumedRunId);
+        continuations.repairOrphanedWaitingRuns();
+        assertThat(runs.snapshot(updatedContinuation.suspendedRunId()).status()).isEqualTo("WAITING_INPUT");
         assertThat(calls.get()).isEqualTo(2);
     }
 

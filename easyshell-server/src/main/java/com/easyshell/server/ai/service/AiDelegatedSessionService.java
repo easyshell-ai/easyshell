@@ -24,6 +24,8 @@ public class AiDelegatedSessionService {
     private final AiChatRuns runs;
     private final OrchestratorEngine engine;
     private final ChatModelFactory models;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.easyshell.server.ai.context.SessionMutationLease sessionMutationLease;
     private com.easyshell.server.ai.repository.AiChatSessionRepository sessions;
     private com.easyshell.server.security.LiteUserAccess users;
     private SubagentTerminalNotificationService terminalNotifications;
@@ -86,10 +88,18 @@ public class AiDelegatedSessionService {
 
     public Result delegate(AiToolContext parent, AgentDefinition definition, String description,
                            String prompt, boolean async, boolean allowChildSuspension) {
+        return delegate(parent, definition, description, prompt, async, allowChildSuspension, false);
+    }
+
+    public Result delegate(AiToolContext parent, AgentDefinition definition, String description,
+                           String prompt, boolean async, boolean allowChildSuspension, boolean parentLinkRequired) {
+        if (parentLinkRequired && (async || !allowChildSuspension)) {
+            throw new IllegalArgumentException("Parent link requires a suspending synchronous delegate");
+        }
         var frozen = new AgentDefinition();
         BeanUtils.copyProperties(definition, frozen);
         var child = writer.create(parent, frozen, description, prompt);
-        var lifetime = new OrchestrationRun();
+        var lifetime = new OrchestrationRun(null, parentLinkRequired);
         var finalized = new CompletableFuture<Void>();
         var registered = new AtomicReference<String>();
         OrchestrationRun parentRun = OrchestrationRun.current();
@@ -108,7 +118,7 @@ public class AiDelegatedSessionService {
                             ? engine.executeAsSubAgent(frozen, prompt, models, child, sink::next, true)
                             : engine.executeAsSubAgent(frozen, prompt, models, child, sink::next);
                     lifetime.stage("complete_stream");
-                    if (!lifetime.isWaitingInput()) lifetime.response(text);
+                    if (!lifetime.isWaitingInput()) lifetime.finishDelegatedResponse(text);
                     sink.next(AgentEvent.done(child.sessionId()));
                     sink.complete();
                 } catch (Exception error) {
@@ -123,8 +133,13 @@ public class AiDelegatedSessionService {
         });
         AiChatRuns.Snapshot started;
         try {
+            if (sessionMutationLease != null) {
+                sessionMutationLease.reserveUntilFinalized(child.sessionId(), finalized);
+            }
             started = runs.start(child.sessionId(), source, finalized, () -> lifetime, runId -> {
                 registered.set(runId);
+                lifetime.bindRunId(runId);
+                lifetime.bindSession(child.sessionId(), null);
                 if (chatTurns != null) {
                     chatTurns.onRunStarted(child.sessionId(), parent.userId(), runId, null, null, true);
                 }
@@ -133,7 +148,10 @@ public class AiDelegatedSessionService {
                     String notificationId = null;
                     try {
                         String status = lifetime.isFailed() ? "failed" : lifetime.isCancelled() ? "cancelled" : "success";
-                        Long messageId = writer.complete(child, lifetime.response(), status);
+                        var segments = lifetime.snapshotSegment().segments();
+                        Long messageId = segments.stream().anyMatch(segment -> ShellInvocationService.isShellTool(segment.getToolName()))
+                                ? writer.complete(child, lifetime.response(), status, segments)
+                                : writer.complete(child, lifetime.response(), status);
                         runs.bindAssistantMessage(runId, messageId);
                         if (chatTurns != null) chatTurns.bindAssistantMessage(runId, messageId);
                         if (async && !lifetime.isWaitingInput() && terminalNotifications != null) {
@@ -181,6 +199,7 @@ public class AiDelegatedSessionService {
             if (registered.get() == null) {
                 try { writer.complete(child, "", "failed"); }
                 catch (RuntimeException terminalError) { error.addSuppressed(terminalError); }
+                finally { finalized.completeExceptionally(error); }
             }
             try { closeCancellation(cancellation.get()); }
             catch (RuntimeException closeError) { error.addSuppressed(closeError); }

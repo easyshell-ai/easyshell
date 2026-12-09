@@ -329,6 +329,25 @@ describe('trusted workflow draft results', () => {
 });
 
 describe('stream segment order', () => {
+  it('keeps replayed and ambiguous Shell updates from crossing same-name calls', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('inspect'));
+    const [, event] = mocks.send.mock.calls[0];
+    await act(async () => {
+      const first = { type: 'TOOL_CALL', callId: 'shell-1', toolName: 'executeScript', toolArgs: '{"command":"echo one"}' };
+      event(first);
+      event({ ...first, callId: 'shell-2' });
+      event(first);
+      event({ type: 'TOOL_RESULT', toolName: 'executeScript', toolResult: 'ambiguous' });
+      event({ type: 'TOOL_RESULT', callId: 'shell-1', toolName: 'createTask', toolResult: 'wrong tool' });
+      event({ type: 'TOOL_RESULT', callId: 'shell-2', toolName: 'executeScript', toolResult: 'second result' });
+    });
+    expect(hook.result.current.streamingToolCalls.map(call => [call.toolCallId, call.toolResult]))
+      .toEqual([['shell-1', undefined], ['shell-2', 'second result']]);
+    expect(hook.result.current.liveReply.getSnapshot().segments).toHaveLength(2);
+  });
+
   it('only replaces the live arrays changed by an event', async () => {
     mocks.send.mockReturnValue(new AbortController());
     const hook = renderHook(() => useAiChat());

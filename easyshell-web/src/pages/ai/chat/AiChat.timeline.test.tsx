@@ -96,6 +96,7 @@ function setupTimeline() {
     [`${sessionPath}/compaction`]: null,
     [`${sessionPath}/snapshot`]: snapshot,
     [`${sessionPath}/approval-history`]: [],
+    [`${sessionPath}/shell-invocations`]: [],
     [`${sessionPath}/todos`]: [],
     [`${sessionPath}/turn-stats`]: null,
   };

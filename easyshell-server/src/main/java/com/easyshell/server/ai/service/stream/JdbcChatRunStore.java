@@ -10,6 +10,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 
 /** Single-server recovery store. Startup fences unfinished facts; it never resumes execution. */
 @Component
@@ -31,13 +32,34 @@ public class JdbcChatRunStore implements ChatRunStore {
     }
 
     @Override public void save(ChatRunRecord record) {
+        var row = encode(record);
+        // All content, replay events and both watermarks commit as one row in one transaction.
+        transaction.executeWithoutResult(tx -> repository.save(row));
+    }
+
+    @Override public boolean admit(ChatRunRecord record, BooleanSupplier register) {
+        var row = encode(record);
+        return Boolean.TRUE.equals(transaction.execute(tx -> {
+            if (!register.getAsBoolean()) {
+                tx.setRollbackOnly();
+                return false;
+            }
+            repository.insert(row);
+            return true;
+        }));
+    }
+
+    @Override public void interruptAdmission(String continuationId, String runId) {
+        transaction.executeWithoutResult(tx -> repository.interruptAdmission(continuationId, runId));
+    }
+
+    private ChatRunRepository.Row encode(ChatRunRecord record) {
         var s = record.snapshot();
         final String events;
         try { events = json.writeValueAsString(s.events()); }
         catch (Exception invalid) { throw new IllegalStateException("Cannot encode chat recovery events", invalid); }
-        // All content, replay events and both watermarks commit as one row in one transaction.
-        transaction.executeWithoutResult(tx -> repository.save(new ChatRunRepository.Row(s.runId(), s.sessionId(),
-                s.status(), s.oldestSequence(), s.latestSequence(), s.content(), s.contentTruncated(), events, record.finished(), s.assistantMessageId())));
+        return new ChatRunRepository.Row(s.runId(), s.sessionId(), s.status(), s.oldestSequence(), s.latestSequence(),
+                s.content(), s.contentTruncated(), events, record.finished(), s.assistantMessageId());
     }
 
     @Override public Optional<ChatRunRecord> find(String runId) {

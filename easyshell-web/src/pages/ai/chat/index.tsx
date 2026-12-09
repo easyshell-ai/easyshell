@@ -1441,6 +1441,7 @@ const AiChat: React.FC = () => {
           pendingQuestions={chatSnapshot.questions.filter(item => !item.sessionId || item.sessionId === chat.currentSessionId)}
           questionHistory={chatSnapshot.history.filter(item => !item.sessionId || item.sessionId === chat.currentSessionId)}
           approvalHistory={chatSnapshot.approvalHistory}
+          shellInvocations={chatSnapshot.shellInvocations}
           answeringQuestionId={chatSnapshot.answering}
           onDecideQuestion={chatSnapshot.decide}
           runEnded={chatSnapshot.runEnded}
@@ -1598,6 +1599,11 @@ const AiChat: React.FC = () => {
             sessionId={chat.currentSessionId}
             isStreaming={chat.isStreaming}
             approvals={chatSnapshot.approvals}
+            approvalHistory={chatSnapshot.approvalHistory}
+            invocations={chatSnapshot.shellInvocations}
+            messages={transcriptMessages}
+            completeMessages={!chat.loadingMessages && !chat.hasOlderMessages}
+            liveCalls={chat.streamingToolCalls}
             approvalLoading={chatSnapshot.loading}
             decidingTaskIds={decidingApprovalTaskIds}
             onApprove={handleApproveTask}

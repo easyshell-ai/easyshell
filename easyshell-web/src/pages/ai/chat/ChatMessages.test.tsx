@@ -7,8 +7,9 @@ import type { AiChatCompaction, StreamSegment } from './types';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('./components', async importOriginal => ({
   ...(await importOriginal<typeof import('./components')>()),
-  ToolCallView: ({ toolName, approval }: { toolName: string; approval?: { taskId: string; status: string } }) => (
-    <div data-testid="tool-call" data-inline-approval={approval ? `${approval.taskId}:${approval.status}` : ''}>{toolName}</div>
+  ToolCallView: ({ toolName, approval, shellInvocation }: React.ComponentProps<typeof import('./components').ToolCallView>) => (
+    <div data-testid="tool-call" data-inline-approval={approval ? `${approval.taskId}:${approval.status}` : ''}
+      data-execution={shellInvocation ? `${shellInvocation.dispatchedTaskId}:${shellInvocation.executionStatus}` : undefined}>{toolName}</div>
   ),
   ApprovalCard: ({ approval, onApprove, onReject, loading }: {
     approval: { taskId: string; status: string };
@@ -631,6 +632,29 @@ it('anchors refreshed historical approvals onto their original tool row without 
   // Legacy unanchored historical approvals still render as non-interactive fallback cards.
   expect(view.container.querySelector('[data-approval-task-id="task_legacy_unanchored"]')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'approve' })).toBeNull();
+});
+
+it('hydrates each same-name stored tool row with its own execution fact after reload', () => {
+  const callbacks = props();
+  callbacks.messages = [{
+    id: 2, sessionId: 'source', role: 'assistant', content: 'Done', createdAt: '2026-11-23T10:01:00',
+    segments: ['call-first', 'call-second'].map(toolCallId => ({
+      kind: 'tool', toolCallId, toolName: 'executeScript', toolArgs: '{"command":"echo same"}',
+      toolResult: '{"status":"WAITING_APPROVAL"}',
+    })),
+  }];
+  const view = render(<ChatMessages {...callbacks} />);
+  fireEvent.click(screen.getByRole('button', { name: /workspace.toolExecutions/ }));
+  expect(screen.getAllByTestId('tool-call').every(row => !row.hasAttribute('data-execution'))).toBe(true);
+  callbacks.shellInvocations = [
+    { invocationId: 'call-second', assistantMessageId: 2, toolName: 'executeScript', command: 'echo same',
+      dispatchedTaskId: 'task_second', executionStatus: 'FAILED', receiptAvailable: true },
+    { invocationId: 'call-first', assistantMessageId: 2, toolName: 'executeScript', command: 'echo same',
+      dispatchedTaskId: 'task_first', executionStatus: 'SUCCESS', receiptAvailable: true },
+  ];
+  view.rerender(<ChatMessages {...callbacks} />);
+  expect(screen.getAllByTestId('tool-call').map(row => row.getAttribute('data-execution')))
+    .toEqual(['task_first:SUCCESS', 'task_second:FAILED']);
 });
 
 it('never flashes the New Chat welcome screen when an existing session is loading its history', () => {
