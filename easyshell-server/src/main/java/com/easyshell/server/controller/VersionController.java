@@ -16,7 +16,7 @@ public class VersionController {
 
     private final OfficialReleaseService officialRelease;
 
-    @Value("${easyshell.version:2.0.7}")
+    @Value("${easyshell.version:2.0.6}")
     private String version;
 
     public VersionController(OfficialReleaseService officialRelease) {

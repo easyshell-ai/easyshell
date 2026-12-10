@@ -30,7 +30,7 @@ import (
 
 // Release builds may override these using -X main.version/buildCommit/buildTime.
 var (
-	version     = "2.0.7"
+	version     = "2.0.6"
 	buildCommit = "unknown"
 	buildTime   = "unknown"
 )

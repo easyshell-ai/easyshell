@@ -414,13 +414,13 @@ class ComposeTest(unittest.TestCase):
             compose.check_fresh_history([rows[0], rows[-1]], versions)
 
     def test_205_upgrade_baseline_matches_verified_release_pins(self):
-        manifest = json.loads((compose.ROOT / "deploy/rainyun/releases/2.0.5.json").read_text())
         schema, commit, pinned = compose.UPGRADE_BASES["2.0.5"]
         self.assertEqual(schema, "1.2.56")
-        self.assertEqual(commit, manifest["source_commit"])
+        self.assertEqual(commit, "b9aad500c0978d71c3d958fcc7441ab2e033ad5d")
         self.assertEqual(pinned, {
-            "server": manifest["images"]["server"], "web": manifest["images"]["web"],
-            "code-sandbox": manifest["images"]["sandbox"],
+            "server": "docker.io/laolupaojiao/easyshell-server:2.0.5@sha256:4140f326d9306cf2c3660a57523b09abf2808f0a21b7f9770145924a4ae6ff60",
+            "web": "docker.io/laolupaojiao/easyshell-web:2.0.5@sha256:30b95a8a1a031491bc385ace316fff70c98a116348213ec4ff77ea7f4580faf8",
+            "code-sandbox": "docker.io/laolupaojiao/easyshell-code-sandbox:2.0.5@sha256:15636e5ecc8d58e90937e0601379e0b47591ae514db892c690a2f9d882f6d4be",
         })
 
     def test_official_stack_is_isolated_and_images_cannot_be_substituted(self):

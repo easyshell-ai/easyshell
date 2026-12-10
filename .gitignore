@@ -93,6 +93,9 @@ easyshell-agent/agent
 # Local-only audit reports (contain reproduction steps, never publish)
 .local/
 
+# Private Rainyun deployment files stay local.
+/deploy/rainyun/
+
 # Development, design and handover docs stay local (not pushed)
 docs/*
 !docs/images/
