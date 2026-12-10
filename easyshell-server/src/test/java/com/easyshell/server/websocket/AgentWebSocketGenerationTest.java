@@ -4,11 +4,20 @@ import com.easyshell.server.config.WebSocketAuthInterceptor;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.service.*;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.socket.*;
 
 import java.time.Instant;
@@ -222,6 +231,62 @@ class AgentWebSocketGenerationTest {
         verify(ledger, times(1)).disconnected(eq("host"), anyString());
         verify(tasks, never()).failRunningJobsForAgent(any(), any());
         verify(replacement, times(1)).sendMessage(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"close", "replacement", "rejected session"})
+    void disconnectReconciliationCanBorrowFromASingleConnectionPool(String removal) {
+        var config = new HikariConfig();
+        config.setJdbcUrl("jdbc:h2:mem:" + java.util.UUID.randomUUID());
+        config.setMaximumPoolSize(1);
+        config.setConnectionTimeout(250);
+        try (var pool = new HikariDataSource(config)) {
+            var manager = new DataSourceTransactionManager(pool);
+            var fence = new AgentConnectionFence(identities, manager);
+            handler.setSendProtocol(fence, ledger);
+            handler.handleTextMessage(session, new TextMessage("{\"type\":\"log\",\"jobId\":\"j\",\"log\":\"x\"}"));
+            var oldId = ArgumentCaptor.forClass(String.class);
+            verify(ledger).owns(eq("j"), eq("host"), eq(3L), oldId.capture());
+
+            var ledgerTransaction = new TransactionTemplate(manager);
+            ledgerTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            doAnswer(invocation -> {
+                assertThat(fence.heldByCurrentThread()).isFalse();
+                assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isZero();
+                ledgerTransaction.executeWithoutResult(tx ->
+                        assertThat(new JdbcTemplate(pool).queryForObject("SELECT 1", Integer.class)).isEqualTo(1));
+                return null;
+            }).when(ledger).disconnected(eq("host"), eq(oldId.getValue()));
+
+            switch (removal) {
+                case "close" -> handler.afterConnectionClosed(session, CloseStatus.NORMAL);
+                case "replacement" -> {
+                    when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 4, true));
+                    handler.afterConnectionEstablished(connection(4, true));
+                    handler.afterConnectionClosed(session, CloseStatus.NORMAL);
+                    assertThat(handler.isBoundConnected("host")).isTrue();
+                }
+                case "rejected session" -> {
+                    when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 3, false));
+                    handler.handleTextMessage(session, new TextMessage("{\"type\":\"result\",\"jobId\":\"j\",\"status\":2}"));
+                }
+                default -> throw new AssertionError(removal);
+            }
+            verify(ledger).disconnected("host", oldId.getValue());
+            assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isZero();
+        }
+    }
+
+    @Test void failedIdentityCommitDoesNotRunDisconnectReconciliation() {
+        when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 4, true));
+        var manager = mock(PlatformTransactionManager.class);
+        when(manager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
+        doThrow(new TransactionSystemException("commit unavailable")).when(manager).commit(any());
+        handler.setSendProtocol(new AgentConnectionFence(identities, manager), ledger);
+
+        handler.afterConnectionEstablished(connection(4, true));
+
+        verify(ledger, never()).disconnected(anyString(), anyString());
     }
 
     @Test void resultAndLogMustBelongToPersistedSendingConnection() {
