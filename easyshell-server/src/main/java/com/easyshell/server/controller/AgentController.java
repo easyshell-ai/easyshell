@@ -19,6 +19,7 @@ import com.easyshell.server.service.RegistrationAuthority;
 import com.easyshell.server.service.SystemConfigService;
 import com.easyshell.server.service.TaskService;
 import com.easyshell.server.service.HostAclService;
+import com.easyshell.server.service.HostActionService;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
@@ -88,6 +89,8 @@ public class AgentController {
     private com.easyshell.server.service.JobSendLedger jobSendLedger;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.service.AgentCredentialGate agentCredentialGate;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private HostActionService hostActionService;
 
     @Value("${easyshell.agent.register-secret:}")
     private String registerSecret;
@@ -161,7 +164,11 @@ public class AgentController {
             throw new BusinessException(403, "Agent token does not match agentId");
         }
         var credential = com.easyshell.server.security.AgentCredentialContext.require(auth);
-        agentService.heartbeat(request, extractClientIp(httpRequest), credential);
+        var observation = agentService.heartbeat(request, extractClientIp(httpRequest), credential);
+        if (observation != null && hostActionService != null) {
+            // The proxied heartbeat has committed and returned its JDBC connection.
+            hostActionService.observeHeartbeat(credential, observation);
+        }
         return R.ok();
     }
 

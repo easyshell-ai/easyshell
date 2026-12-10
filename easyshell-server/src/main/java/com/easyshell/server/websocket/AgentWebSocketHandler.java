@@ -188,7 +188,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
             // Identity lock makes installation replacement atomic with sending and retirement.
             agentSessions.remove(agentId, previous);
             connections.remove(previous);
-            sendLedger.disconnected(agentId, previousConnection.id());
+            reconcileAfterDisconnect(agentId, previousConnection);
             closeRejected(previous);
         }
         WebSocketSession owner = agentSessions.compute(agentId,
@@ -222,7 +222,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
             connectionFence.withIdentity(agentId, identity -> {
                 Connection connection = connections.remove(session);
                 agentSessions.remove(agentId, session);
-                if (connection != null) sendLedger.disconnected(agentId, connection.id());
+                reconcileAfterDisconnect(agentId, connection);
                 return null;
             });
         } catch (Exception failure) {
@@ -664,10 +664,23 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         if (!valid) {
             Connection connection = connections.remove(session);
             agentSessions.remove(agentId, session);
-            if (connection != null) sendLedger.disconnected(agentId, connection.id());
+            reconcileAfterDisconnect(agentId, connection);
             closeRejected(session);
         }
         return valid;
+    }
+
+    private void reconcileAfterDisconnect(String agentId, Connection connection) {
+        if (connection == null) return;
+        connectionFence.afterCommitAndRelease(() -> {
+            try {
+                sendLedger.disconnected(agentId, connection.id());
+            } catch (RuntimeException failure) {
+                // Keep the socket removal or replacement effective. The durable lease can
+                // recover an unresolved attempt without ever redispatching it.
+                log.warn("Deferred disconnected send reconciliation for {}", agentId, failure);
+            }
+        });
     }
 
     private void closeRejected(WebSocketSession session) {

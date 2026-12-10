@@ -2,20 +2,44 @@ package com.easyshell.server.service;
 
 import com.easyshell.server.common.exception.ActiveTasksException;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.controller.AgentController;
+import com.easyshell.server.model.dto.AgentHeartbeatRequest;
+import com.easyshell.server.model.dto.AgentRuntimeReport;
 import com.easyshell.server.model.dto.HostActionRequest;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.AgentRepository;
+import com.easyshell.server.repository.JobRepository;
+import com.easyshell.server.repository.MetricSnapshotRepository;
+import com.easyshell.server.repository.TaskRepository;
+import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.AgentCredentialContext;
+import com.easyshell.server.security.AgentCredentialGenerationValidator;
+import com.easyshell.server.security.JwtUtils;
 import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.impl.AgentServiceImpl;
 import com.easyshell.server.websocket.AgentWebSocketHandler;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -39,12 +63,22 @@ class HostActionServiceTest {
     private AuditLogService audit;
     private HostActionService service;
     private Agent agent;
+    private HikariDataSource pool;
+    private DataSourceTransactionManager transactions;
+    private HostIdentityService identities;
+    private AgentCredentialGenerationValidator validator;
+    private AgentCredentialGate gate;
 
     @BeforeEach
     void setUp() {
-        var dataSource = new DriverManagerDataSource("jdbc:h2:mem:host_action_" + UUID.randomUUID()
-                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
-        jdbc = new JdbcTemplate(dataSource);
+        var poolConfig = new HikariConfig();
+        poolConfig.setJdbcUrl("jdbc:h2:mem:host_action_" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        poolConfig.setUsername("sa");
+        poolConfig.setMaximumPoolSize(1);
+        poolConfig.setConnectionTimeout(250);
+        pool = new HikariDataSource(poolConfig);
+        transactions = new DataSourceTransactionManager(pool);
+        jdbc = new JdbcTemplate(pool);
         jdbc.execute("CREATE TABLE host_identity (agent_id VARCHAR(64) PRIMARY KEY,"
                 + "generation BIGINT NOT NULL, active BOOLEAN NOT NULL)");
         jdbc.execute("CREATE TABLE job (id VARCHAR(64) PRIMARY KEY, agent_id VARCHAR(64) NOT NULL,"
@@ -72,8 +106,16 @@ class HostActionServiceTest {
         when(socket.sendHostAction(eq("a"), anyString(), anyString(), anyLong()))
                 .thenReturn(AgentWebSocketHandler.HostActionSendOutcome.SENT);
         audit = mock(AuditLogService.class);
-        service = new HostActionService(jdbc, new DataSourceTransactionManager(dataSource), users, agents,
-                new HostIdentityService(jdbc, agents), socket, audit, new ObjectMapper());
+        identities = new HostIdentityService(jdbc, agents);
+        validator = mock(AgentCredentialGenerationValidator.class);
+        when(validator.permitsLegacyLocked("a")).thenReturn(true);
+        gate = new AgentCredentialGate(identities, validator, mock(SystemConfigService.class));
+        service = new HostActionService(jdbc, transactions, users, agents, identities, socket, audit, new ObjectMapper(), gate);
+    }
+
+    @AfterEach
+    void closePool() {
+        if (pool != null) pool.close();
     }
 
     @Test
@@ -154,11 +196,11 @@ class HostActionServiceTest {
                 String.class, shutdown.id())).isEqualTo("SENT");
 
         // Process uptime proves the Agent process started after the restart request.
-        service.agentProcessObserved("a", 3, 5L);
+        service.observeHeartbeat(credential(3L), observation(null, 5L));
         assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
                 String.class, restart.id())).isEqualTo("COMPLETED");
         // Host uptime proves the host itself booted after the reboot request.
-        service.agentBootObserved("a", 3, 5L);
+        service.observeHeartbeat(credential(3L), observation(5L, null));
         assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
                 String.class, reboot.id())).isEqualTo("COMPLETED");
         assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
@@ -174,9 +216,78 @@ class HostActionServiceTest {
     @Test
     void aLongProcessUptimeCannotCompleteAReconnectAsARestart() {
         var restart = service.request("a", request("RESTART_AGENT", false), ACTOR);
-        service.agentProcessObserved("a", 3, 3600L);
+        service.observeHeartbeat(credential(3L), observation(null, 3600L));
         assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
                 String.class, restart.id())).isEqualTo("SENT");
+    }
+
+    @Test
+    void heartbeatCommitsAndReconcilesWithOnlyOneDatabaseConnection() {
+        var restart = service.request("a", request("RESTART_AGENT", false), ACTOR);
+        var metrics = mock(MetricSnapshotRepository.class);
+        when(metrics.save(any())).thenAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
+            assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isEqualTo(1);
+            return invocation.getArgument(0);
+        });
+        var agentService = new AgentServiceImpl(agents, metrics, identities, validator, gate, audit, mock(AgentRuntimeService.class));
+        var interceptor = new TransactionInterceptor();
+        interceptor.setTransactionManager(transactions);
+        interceptor.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());
+        var proxy = new ProxyFactory(agentService);
+        proxy.addAdvice(interceptor);
+        var controller = new AgentController((AgentService) proxy.getProxy(), mock(TaskService.class),
+                mock(JobRepository.class), mock(SystemConfigService.class), mock(JwtUtils.class),
+                mock(TaskRepository.class), mock(TaskTargetSnapshotRepository.class), mock(HostAclService.class),
+                mock(AgentBootstrapService.class), mock(AgentConfigService.class));
+        ReflectionTestUtils.setField(controller, "hostActionService", service);
+        var auth = new UsernamePasswordAuthenticationToken("a", null, List.of(new SimpleGrantedAuthority("ROLE_AGENT")));
+        auth.setDetails(credential(3L));
+        var runtime = new AgentRuntimeReport();
+        runtime.setUptimeSeconds(5L);
+        var heartbeat = new AgentHeartbeatRequest();
+        heartbeat.setAgentId("a");
+        heartbeat.setRuntime(runtime);
+
+        assertThat(controller.heartbeat(heartbeat, auth, new MockHttpServletRequest()).getCode()).isEqualTo(200);
+
+        assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?", String.class, restart.id()))
+                .isEqualTo("COMPLETED");
+        verify(metrics).save(any());
+        assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isZero();
+    }
+
+    @Test
+    void aHeartbeatObservationFromBeforeRotationCannotCompleteAnOldAction() {
+        var restart = service.request("a", request("RESTART_AGENT", false), ACTOR);
+        var previous = observation(null, 5L);
+        jdbc.update("UPDATE host_identity SET generation=4 WHERE agent_id='a'");
+
+        service.observeHeartbeat(credential(null), previous);
+
+        assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?", String.class, restart.id()))
+                .isEqualTo("SENT");
+    }
+
+    @Test
+    void aHeartbeatObservationCannotCompleteAnActionSentAfterIt() {
+        var restart = service.request("a", request("RESTART_AGENT", false), ACTOR);
+        var previous = observation(null, 5L);
+        jdbc.update("UPDATE host_action SET sent_at=? WHERE id=?", previous.observedAt().plusSeconds(1), restart.id());
+
+        service.observeHeartbeat(credential(3L), previous);
+
+        assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?", String.class, restart.id()))
+                .isEqualTo("SENT");
+    }
+
+    private static AgentCredentialContext credential(Long generation) {
+        return new AgentCredentialContext("a", AgentCredentialContext.Kind.LEGACY, generation,
+                Instant.now().plusSeconds(60));
+    }
+
+    private static AgentService.HeartbeatObservation observation(Long hostUptime, Long processUptime) {
+        return new AgentService.HeartbeatObservation(3L, LocalDateTime.now(), hostUptime, processUptime);
     }
 
     @Test

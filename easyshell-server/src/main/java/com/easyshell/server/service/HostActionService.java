@@ -9,6 +9,7 @@ import com.easyshell.server.model.entity.User;
 import com.easyshell.server.model.vo.HostActionVO;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.AgentCredentialContext;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.websocket.AgentWebSocketHandler;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -49,6 +50,9 @@ public class HostActionService {
     private static final Pattern ACTION_ID = Pattern.compile(
             "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
     private static final int MAX_ERROR_CHARS = 512;
+    private static final long OBSERVATION_WINDOW_SECONDS = 15 * 60;
+    private static final long RESTART_TOLERANCE_SECONDS = 60;
+    private static final long REBOOT_TOLERANCE_SECONDS = 30;
 
     private static final RowMapper<HostActionVO> ROW = (rs, row) -> new HostActionVO(
             rs.getString("id"),
@@ -68,6 +72,7 @@ public class HostActionService {
     private final LiteUserAccess users;
     private final AgentRepository agents;
     private final HostIdentityService identities;
+    private final AgentCredentialGate credentialGate;
     private final AgentWebSocketHandler socket;
     private final AuditLogService audit;
     private final ObjectMapper json;
@@ -75,12 +80,14 @@ public class HostActionService {
     private com.easyshell.server.ai.service.ChatNotificationService notifications;
 
     public HostActionService(JdbcTemplate jdbc, PlatformTransactionManager manager, LiteUserAccess users,
-                             AgentRepository agents, HostIdentityService identities,
-                             AgentWebSocketHandler socket, AuditLogService audit, ObjectMapper json) {
+                              AgentRepository agents, HostIdentityService identities,
+                              AgentWebSocketHandler socket, AuditLogService audit, ObjectMapper json,
+                              AgentCredentialGate credentialGate) {
         this.jdbc = jdbc;
         this.users = users;
         this.agents = agents;
         this.identities = identities;
+        this.credentialGate = credentialGate;
         this.socket = socket;
         this.audit = audit;
         this.json = json;
@@ -212,63 +219,54 @@ public class HostActionService {
         // pending action. Keep this hook for call-site compatibility.
     }
 
-    /**
-     * RESTART_AGENT is proven by a process instance change: the process start derived from
-     * uptime must be after the request was sent. A normal network reconnect has a long
-     * process uptime and therefore cannot complete the action.
-     */
-    public void agentProcessObserved(String agentId, long generation, Long processUptimeSeconds) {
-        if (agentId == null || agentId.isBlank() || generation <= 0
-                || processUptimeSeconds == null || processUptimeSeconds < 0) return;
-        LocalDateTime startedAt = LocalDateTime.now().minusSeconds(processUptimeSeconds);
-        Timestamp cutoff = Timestamp.valueOf(LocalDateTime.now().minusMinutes(15));
+    /** Called after heartbeat commit. An older observation cannot authorize a new generation. */
+    public void observeHeartbeat(AgentCredentialContext credential, AgentService.HeartbeatObservation observation) {
+        boolean processRestart = couldProveRestart(observation.processUptimeSeconds(), RESTART_TOLERANCE_SECONDS);
+        boolean hostReboot = couldProveRestart(observation.hostUptimeSeconds(), REBOOT_TOLERANCE_SECONDS);
+        if (!processRestart && !hostReboot) return;
         try {
             tx.executeWithoutResult(status -> {
-                var rows = jdbc.query("SELECT id,requested_by,sent_at FROM host_action "
-                                + "WHERE agent_id=? AND generation=? AND action='RESTART_AGENT' "
-                                + "AND status IN ('SENT','ACCEPTED') AND sent_at >= ?",
-                        (rs, row) -> new BootRow(rs.getString("id"), rs.getLong("requested_by"),
-                                rs.getTimestamp("sent_at")), agentId, generation, cutoff);
-                for (BootRow row : rows) {
-                    if (row.sentAt() == null || startedAt.isBefore(row.sentAt().toLocalDateTime().minusSeconds(60))) continue;
-                    completeFromObservation(row, agentId, generation, "RESTART_AGENT");
+                var current = credentialGate.lockCurrent(credential);
+                if (current.generation() != observation.generation()) return;
+                if (hostReboot) {
+                    completeObservedActions(current, REBOOT_HOST, observation.observedAt(),
+                            observation.hostUptimeSeconds(), REBOOT_TOLERANCE_SECONDS);
+                }
+                if (processRestart) {
+                    completeObservedActions(current, RESTART_AGENT, observation.observedAt(),
+                            observation.processUptimeSeconds(), RESTART_TOLERANCE_SECONDS);
                 }
             });
+        } catch (BusinessException staleCredential) {
+            log.debug("Host action heartbeat reconciliation skipped for an outdated credential: {}", credential.agentId());
         } catch (RuntimeException unavailable) {
-            log.warn("Host action process reconciliation deferred for {}", agentId);
+            log.warn("Host action heartbeat reconciliation deferred for {}: {}",
+                    credential.agentId(), unavailable.getClass().getSimpleName());
         }
     }
 
-    /**
-     * A host reboot is proven by host uptime, not by a WebSocket reconnect. The host must
-     * have booted after the frame was sent; small clock skew is tolerated.
-     */
-    public void agentBootObserved(String agentId, long generation, Long hostUptimeSeconds) {
-        if (agentId == null || agentId.isBlank() || generation <= 0
-                || hostUptimeSeconds == null || hostUptimeSeconds < 0 || hostUptimeSeconds > 86400) return;
-        LocalDateTime bootedAt = LocalDateTime.now().minusSeconds(hostUptimeSeconds);
-        Timestamp cutoff = Timestamp.valueOf(LocalDateTime.now().minusMinutes(15));
-        try {
-            tx.executeWithoutResult(status -> {
-                var rows = jdbc.query("SELECT id,requested_by,sent_at FROM host_action "
-                                + "WHERE agent_id=? AND generation=? AND action='REBOOT_HOST' "
-                                + "AND status IN ('SENT','ACCEPTED') AND sent_at >= ?",
-                        (rs, row) -> new BootRow(rs.getString("id"), rs.getLong("requested_by"),
-                                rs.getTimestamp("sent_at")), agentId, generation, cutoff);
-                for (BootRow row : rows) {
-                    if (row.sentAt() == null
-                            || bootedAt.isBefore(row.sentAt().toLocalDateTime().minusSeconds(30))) continue;
-                    completeFromObservation(row, agentId, generation, "REBOOT_HOST");
-                }
-            });
-        } catch (RuntimeException unavailable) {
-            log.warn("Host action boot reconciliation deferred for {}", agentId);
-        }
+    private static boolean couldProveRestart(Long uptimeSeconds, long toleranceSeconds) {
+        return uptimeSeconds != null && uptimeSeconds >= 0
+                && uptimeSeconds <= OBSERVATION_WINDOW_SECONDS + toleranceSeconds;
     }
 
-    private record BootRow(String id, long requestedBy, Timestamp sentAt) { }
+    private void completeObservedActions(HostIdentityService.Identity identity, String action,
+                                         LocalDateTime observedAt, long uptimeSeconds, long toleranceSeconds) {
+        LocalDateTime earliest = observedAt.minusSeconds(OBSERVATION_WINDOW_SECONDS);
+        // Apply the previous start-time tolerance without accepting actions sent after this heartbeat.
+        LocalDateTime latest = observedAt.minusSeconds(Math.max(0L, uptimeSeconds - toleranceSeconds));
+        var rows = jdbc.query("SELECT id,requested_by FROM host_action "
+                        + "WHERE agent_id=? AND generation=? AND action=? "
+                        + "AND status IN ('SENT','ACCEPTED') AND sent_at BETWEEN ? AND ?",
+                (rs, row) -> new PendingAction(rs.getString("id"), rs.getLong("requested_by")),
+                identity.agentId(), identity.generation(), action,
+                Timestamp.valueOf(earliest), Timestamp.valueOf(latest));
+        for (PendingAction row : rows) completeFromObservation(row, identity.agentId(), identity.generation(), action);
+    }
 
-    private void completeFromObservation(BootRow row, String agentId, long generation, String action) {
+    private record PendingAction(String id, long requestedBy) { }
+
+    private void completeFromObservation(PendingAction row, String agentId, long generation, String action) {
         int changed = jdbc.update("UPDATE host_action SET status='COMPLETED',completed_at=?,error=NULL "
                         + "WHERE id=? AND agent_id=? AND generation=? AND status IN ('SENT','ACCEPTED')",
                 Timestamp.valueOf(LocalDateTime.now()), row.id(), agentId, generation);

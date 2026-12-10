@@ -5,6 +5,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 
@@ -16,7 +18,9 @@ public class AgentConnectionFence {
     private final HostIdentityService identities;
     private final TransactionTemplate transaction;
     private final ReentrantLock[] latches = new ReentrantLock[256];
-    private final ThreadLocal<java.util.List<Runnable>> deferred = new ThreadLocal<>();
+    private final ThreadLocal<DeferredActions> deferred = new ThreadLocal<>();
+
+    private record DeferredActions(List<Runnable> committed, List<Runnable> released) {}
 
     public AgentConnectionFence(HostIdentityService identities, PlatformTransactionManager manager) {
         this.identities = identities;
@@ -30,26 +34,47 @@ public class AgentConnectionFence {
             throw new IllegalArgumentException("Invalid agent identity");
         }
         if (deferred.get() != null) throw new IllegalStateException("Nested connection fence is forbidden");
-        java.util.List<Runnable> afterRelease = new java.util.ArrayList<>();
-        deferred.set(afterRelease);
-        try { return transaction.execute(tx -> {
-            var identity = identities.lock(agentId);
-            ReentrantLock latch = latches[(agentId.hashCode() & Integer.MAX_VALUE) % latches.length];
-            latch.lock();
-            try { return action.apply(identity); }
-            finally { latch.unlock(); }
-        }); } finally {
+        var actions = new DeferredActions(new ArrayList<>(), new ArrayList<>());
+        deferred.set(actions);
+        boolean committed = false;
+        try {
+            T result = transaction.execute(tx -> {
+                var identity = identities.lock(agentId);
+                ReentrantLock latch = latches[(agentId.hashCode() & Integer.MAX_VALUE) % latches.length];
+                latch.lock();
+                try {
+                    T value = action.apply(identity);
+                    if (tx.isRollbackOnly()) actions.committed().clear();
+                    return value;
+                } finally {
+                    latch.unlock();
+                }
+            });
+            committed = true;
+            return result;
+        } finally {
             deferred.remove();
-            // TransactionTemplate has committed/rolled back and released identity before close;
-            // synchronous WebSocket close callbacks can safely enter a fresh identity transaction.
-            afterRelease.forEach(Runnable::run);
+            // The transaction manager has returned the JDBC connection. Synchronous close
+            // callbacks can enter a new fence, and ledger work can borrow its own connection.
+            try {
+                if (committed) actions.committed().forEach(Runnable::run);
+            } finally {
+                actions.released().forEach(Runnable::run);
+            }
         }
     }
 
+    /** Run only when the fenced transaction commits and its connection has been returned. */
+    public void afterCommitAndRelease(Runnable callback) {
+        var actions = deferred.get();
+        if (actions == null) throw new IllegalStateException("Connection fence is not held");
+        actions.committed().add(callback);
+    }
+
     public void afterRelease(Runnable callback) {
-        var callbacks = deferred.get();
-        if (callbacks == null) callback.run();
-        else callbacks.add(callback);
+        var actions = deferred.get();
+        if (actions == null) callback.run();
+        else actions.released().add(callback);
     }
 
     public boolean heldByCurrentThread() { return deferred.get() != null; }

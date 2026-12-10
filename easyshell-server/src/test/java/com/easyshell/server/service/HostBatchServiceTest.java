@@ -96,7 +96,8 @@ class HostBatchServiceTest {
         var systemConfig = mock(SystemConfigService.class);
         when(systemConfig.getAgentConfig()).thenReturn(Map.of(AgentConfigService.KEY_HEARTBEAT, "30"));
         config = new AgentConfigService(jdbc, agents, systemConfig, mock(AgentRuntimeService.class), urls, audit, json);
-        actions = new HostActionService(jdbc, manager, liteUsers, agents, identities, socket, audit, json);
+        actions = new HostActionService(jdbc, manager, liteUsers, agents, identities, socket, audit, json,
+                mock(AgentCredentialGate.class));
         targets = new HostBatchTargets(jdbc, json, agents, acl, actions, lifecycle, attempts, managed,
                 mock(AgentBootstrapService.class), urls, config, socket);
         service = reload();
