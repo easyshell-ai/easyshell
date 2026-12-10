@@ -111,6 +111,12 @@ curl -fsSL https://easyshell.ai/install.sh | bash
   <img src="docs/images/clusters.png" alt="集群管理：生产、边缘和预发布集群的在线主机与资源概况" width="92%" />
 </p>
 
+**规则引擎。** 按操作系统、CPU、内存、磁盘容量、主机标签或 Shell 输出自动归类。条件组可嵌套，并分别选择「满足全部」或「满足任一」。发布前先预览谁会加入或移出；计划或手工刷新后，可在刷新记录里核实实际变更。[查看规则引擎用法](https://docs.easyshell.ai/zh-cn/guides/rule-engine/)。
+
+<p align="center">
+  <img src="docs/images/rule-engine-preview-zh.png" alt="规则集群预览：嵌套条件、预计加入与移出、保留和待核实主机" width="92%" />
+</p>
+
 ### 5. 仪表板与 Game View
 
 在仪表板上看主机健康、任务执行、待处置风险和待审批事项。切换到 Game View，可以按集群查看哪些主机需要关注。

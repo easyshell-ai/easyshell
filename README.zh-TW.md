@@ -78,6 +78,8 @@ EasyShell 適合管理多台 Linux 伺服器的維運與 DevOps 團隊。從 AI 
   <img src="docs/images/clusters.png" alt="叢集成員、上線狀態與資源概況" width="92%" />
 </p>
 
+**規則引擎。** 依作業系統、硬體容量、主機標籤或 Shell 輸出更新叢集成員。先預覽成員增減，再從重新整理記錄確認實際變更。[查看使用指南（簡體中文）](https://docs.easyshell.ai/zh-cn/guides/rule-engine/)。
+
 ### 5. 儀表板與 Game View
 
 查看整體主機狀態、任務和待處置風險，或切換至 Game View 找出各叢集需要關注的主機。

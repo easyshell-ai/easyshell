@@ -78,6 +78,8 @@ EasyShell은 여러 Linux 서버를 관리하는 운영 및 DevOps 팀을 위한
   <img src="docs/images/clusters.png" alt="클러스터별 호스트 수, 접속 상태, 리소스 요약" width="92%" />
 </p>
 
+**규칙 엔진.** 운영 체제, 하드웨어 용량, 호스트 태그 또는 Shell 출력으로 클러스터 멤버를 자동 분류합니다. 적용 전에 추가·제외될 호스트를 미리 보고 갱신 기록에서 실제 변경 사항을 확인할 수 있습니다. [사용 가이드(영어)](https://docs.easyshell.ai/guides/rule-engine/)
+
 ### 5. 대시보드와 Game View
 
 호스트 상태, 작업, 미해결 위험을 한눈에 확인합니다. Game View에서는 주의가 필요한 호스트를 클러스터별로 파악할 수 있습니다.

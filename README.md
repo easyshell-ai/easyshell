@@ -151,6 +151,12 @@ Group hosts by environment or service. The cluster view shows member counts, onl
   <img src="docs/images/clusters.png" alt="EasyShell cluster overview with production, edge, and staging groups and their resource summaries" width="92%" />
 </p>
 
+**Rule engine.** Create a rule cluster to group hosts automatically by operating system, CPU, memory, disk capacity, host tags, or Shell output. Combine conditions into nested all/any groups, preview who would join or leave, and review what actually changed after a scheduled or manual refresh. [Read the rule engine guide](https://docs.easyshell.ai/guides/rule-engine/).
+
+<p align="center">
+  <img src="docs/images/rule-engine-preview-en.png" alt="Rule cluster impact preview with nested conditions and expected membership changes" width="92%" />
+</p>
+
 ### 5. Dashboard and Game View
 
 The operations dashboard puts fleet health, task throughput, unresolved risk, and pending approvals on one screen. **Game View** turns the same live data into a spatial floorplan, so you can see which team, cluster, or host needs attention at a glance.

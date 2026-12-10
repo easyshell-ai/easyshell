@@ -78,6 +78,8 @@ EasyShell は、複数の Linux サーバーを管理する運用・DevOps チ�
   <img src="docs/images/clusters.png" alt="クラスターごとのホスト数、接続状況、リソース概要" width="92%" />
 </p>
 
+**ルールエンジン。** OS、ハードウェア容量、ホストタグ、Shell の出力でクラスターのメンバーを自動分類できます。追加・削除を事前に確認し、更新履歴で実際の変更を確認できます。[使い方（英語）](https://docs.easyshell.ai/guides/rule-engine/)。
+
 ### 5. ダッシュボードと Game View
 
 ホストの稼働状況、タスク、未対応のリスクを一覧で確認できます。Game View では注意が必要なホストをクラスターごとに把握できます。
