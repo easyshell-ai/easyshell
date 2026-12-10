@@ -25,6 +25,11 @@ TAG = "v2.0.7"
 VERSION = "2.0.7"
 BASE_COMMIT = "c8cd23e3ff09e63293ca39aa81e497b047de6143"
 BASE_RUN = "48546276888"
+SOURCE_COMMIT = "f3321276f2599d7f84d38d0b4068c21aab28bf51"
+STAGED = {
+    "amd64": "sha256:b14ed5db2b6a6577275c8b568a3cb07125d9cb4a50de009cd758f5669648f473",
+    "arm64": "sha256:aa290a5d23b0ff3ef7fa3990f25fd76bf2eaf6c52bee096d757cd58b2d1bae75",
+}
 ORIGINAL = {
     "server": "sha256:d4977ef9be051149b5d4f13508dabcd7c7c2b4d87fe2ff07e7a12341afd38347",
     "web": "sha256:ac9ca6f6053e49f500483e8d58d1018e8513d08e67014500050a8aeac64eacb3",
@@ -64,74 +69,26 @@ def candidate_identity():
     if os.environ["GITHUB_REF"] != "refs/heads/ops/repair-agent-bootstrap-207" or os.environ["GITHUB_REPOSITORY"] != REPO:
         raise ValueError("run the repair only from its canonical operations branch")
     head = run("git", "rev-parse", "HEAD").decode().strip()
-    source = run("git", "rev-parse", "HEAD^").decode().strip()
-    if head != os.environ["GITHUB_SHA"] or run("git", "rev-parse", "HEAD^^").decode().strip() != BASE_COMMIT:
+    diff = run("git", "diff", "--name-only", SOURCE_COMMIT, head).decode().splitlines()
+    if (head != os.environ["GITHUB_SHA"]
+            or run("git", "rev-parse", f"{SOURCE_COMMIT}^").decode().strip() != BASE_COMMIT
+            or set(diff) != {".github/workflows/repair-server-207.yml", "scripts/repair-server-207.py"}):
         raise ValueError("expected the reviewed source patch directly on the original release")
-    return source, "repair-207-" + os.environ["GITHUB_RUN_ID"]
-
-
-def patch_jar(original, output):
-    entry = f"BOOT-INF/classes/{CLASS}.class"
-    with zipfile.ZipFile(original) as base, tempfile.TemporaryDirectory(dir=original.parent) as temp:
-        build = Path(temp)
-        expected = b"go1\\.26\\.[0-9]+"
-        if expected not in base.read(entry):
-            raise ValueError("original validator does not contain the expected Go version rule")
-        for name in base.namelist():
-            if name.startswith("BOOT-INF/classes/") or re.fullmatch(r"BOOT-INF/lib/[^/]+\.jar", name):
-                base.extract(name, build)
-        run("javac", "--release", "17", "-classpath",
-            f"{build}/BOOT-INF/classes:{build}/BOOT-INF/lib/*", "-d", str(build),
-            str(ROOT / f"easyshell-server/src/main/java/{CLASS}.java"))
-        patched = (build / f"{CLASS}.class").read_bytes()
-        if b"go1\\.(?:26|27)\\.[0-9]+" not in patched:
-            raise ValueError("compiled validator does not accept the expected Go toolchain versions")
-        with zipfile.ZipFile(output, "w") as target:
-            for member in base.infolist():
-                with (io.BytesIO(patched) if member.filename == entry else base.open(member)) as data:
-                    with target.open(member, "w") as destination:
-                        shutil.copyfileobj(data, destination)
+    return SOURCE_COMMIT, "repair-207-" + os.environ["GITHUB_RUN_ID"]
 
 
 def manifest(ref):
     return json.loads(run("docker", "buildx", "imagetools", "inspect", "--raw", ref))
 
 
-def index_digest(ref):
-    digest = run("docker", "buildx", "imagetools", "inspect", "--format", "{{.Manifest.Digest}}", ref).decode().strip()
-    if not re.fullmatch(release.DIGEST, digest):
-        raise ValueError(f"invalid registry digest for {ref}")
-    return digest
-
-
 def verify(arch, receipt_path):
     delivery.require_native_runner(arch)
-    source, tag = candidate_identity()
+    source, _ = candidate_identity()
     base = f"{GHCR}@{BASE_PLATFORM[arch]}"
-    target = f"{GHCR}:{tag}-{arch}"
-    run("docker", "pull", "--platform", f"linux/{arch}", base)
+    digest = STAGED[arch]
+    pinned_server = f"{GHCR}@{digest}"
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as temp:
         state = Path(temp)
-        context = state / "context"
-        context.mkdir()
-        original = state / "original.jar"
-        container = run("docker", "create", "--platform", f"linux/{arch}", base).decode().strip()
-        try:
-            run("docker", "cp", f"{container}:/opt/easyshell/app.jar", str(original))
-        finally:
-            run("docker", "rm", "-v", container)
-        jar = context / "app.jar"
-        patch_jar(original, jar)
-        (context / "Dockerfile").write_text(
-            f"FROM {base}\n"
-            "COPY --chown=10001:10001 --chmod=644 app.jar /opt/easyshell/app.jar\n"
-            f"LABEL org.opencontainers.image.revision={source}\n"
-        )
-        subprocess.run(["docker", "build", "--platform", f"linux/{arch}", "--provenance=false",
-                        "-t", target, str(context)], check=True)
-        subprocess.run(["docker", "push", target], check=True)
-        digest = index_digest(target)
-        pinned_server = f"{GHCR}@{digest}"
         old_layers = manifest(base)["layers"]
         new_layers = manifest(pinned_server)["layers"]
         if len(new_layers) != len(old_layers) + 1 or [
@@ -140,6 +97,23 @@ def verify(arch, receipt_path):
             raise ValueError("the repaired image must retain all original layers and add only the Server JAR")
         pinned = {name: f"{release.GHCR}{name}@{value}" for name, value in ORIGINAL.items()}
         pinned["server"] = pinned_server
+        # The Compose runner intentionally starts with an empty Docker config.
+        # Prefetch the exact manifests with the runner's registry login.
+        for name, ref in pinned.items():
+            platform = "amd64" if name == "code-sandbox" else arch
+            subprocess.run(["docker", "pull", "--platform", f"linux/{platform}", ref], check=True)
+        image = json.loads(run("docker", "image", "inspect", pinned_server))[0]
+        if image["Architecture"] != arch or image["Config"]["Labels"]["org.opencontainers.image.revision"] != source:
+            raise ValueError("staged candidate architecture or revision differs from the source patch")
+        container = run("docker", "create", "--platform", f"linux/{arch}", pinned_server).decode().strip()
+        jar = state / "app.jar"
+        try:
+            run("docker", "cp", f"{container}:/opt/easyshell/app.jar", str(jar))
+        finally:
+            run("docker", "rm", "-v", container)
+        with zipfile.ZipFile(jar) as staged:
+            if b"go1\\.(?:26|27)\\.[0-9]+" not in staged.read(f"BOOT-INF/classes/{CLASS}.class"):
+                raise ValueError("staged image does not contain the repaired validator")
         project = f"es-repair-207-{os.environ['GITHUB_RUN_ID']}-{arch}"
         config = delivery.prepare(state / "compose", project, pinned, arch=arch)
         delivery.exercise(project, config, agent_digests=AGENT_DIGESTS)
@@ -197,8 +171,8 @@ def publish(root):
         receipt = json.loads((root / f"proof-{arch}.json").read_text())
         if (receipt["arch"] != arch or receipt["base"] != base or receipt["revision"] != source
                 or receipt["agentSha256"] != AGENT_DIGESTS or receipt["runId"] != os.environ["GITHUB_RUN_ID"]
-                or not re.fullmatch(release.DIGEST, receipt["server"])
-                or release.registry_digest(f"{GHCR}:{tag}-{arch}") != receipt["server"]):
+                or receipt["server"] != STAGED[arch]
+                or release.registry_digest(f"{GHCR}@{STAGED[arch]}") != receipt["server"]):
             raise ValueError(f"invalid or stale {arch} native verification receipt")
         receipts.append(receipt)
     staged = f"{GHCR}:{tag}"
