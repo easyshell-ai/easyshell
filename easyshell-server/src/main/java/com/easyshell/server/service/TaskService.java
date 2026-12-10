@@ -105,6 +105,9 @@ public interface TaskService {
 
     void appendJobLog(String jobId, String logLine, String agentId);
 
+    /** A workflow wait deadline may stop a queued job only if it never crossed the send boundary. */
+    boolean expireQueuedJob(Job job);
+
     void timeoutStaleJobs();
 
     void failRunningJobsForAgent(String agentId, String reason);

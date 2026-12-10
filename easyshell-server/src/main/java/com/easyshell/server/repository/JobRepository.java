@@ -57,6 +57,14 @@ public interface JobRepository extends JpaRepository<Job, String> {
                               @Param("output") String output,
                               @Param("finishedAt") LocalDateTime finishedAt);
 
+    @Modifying
+    @Query(value = "UPDATE job SET status = :status, output = :output, finished_at = :finishedAt"
+            + " WHERE id = :id AND status = 0"
+            + " AND NOT EXISTS (SELECT 1 FROM job_send_attempt WHERE job_id = :id)", nativeQuery = true)
+    int failUnclaimedDispatch(@Param("id") String jobId, @Param("status") int status,
+                              @Param("output") String output,
+                              @Param("finishedAt") LocalDateTime finishedAt);
+
     /** Only authoritative evidence from the persisted sending connection may resolve UNKNOWN. */
     @Modifying(flushAutomatically = true)
     @Query("update Job j set j.status = :status, j.exitCode = :exitCode, j.output = :output, " +

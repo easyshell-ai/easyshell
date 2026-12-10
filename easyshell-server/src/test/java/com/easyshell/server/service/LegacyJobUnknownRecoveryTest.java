@@ -128,6 +128,7 @@ public class LegacyJobUnknownRecoveryTest {
         when(claims.getSubject()).thenReturn("host");
         when(claims.getExpiration()).thenReturn(Date.from(Instant.now().plusSeconds(300)));
         when(claims.get("type")).thenReturn(JwtUtils.TOKEN_TYPE_AGENT);
+        when(claims.get(AgentCredentialGenerationValidator.GENERATION_CLAIM)).thenReturn(99L);
         when(credentials.permitsLegacyLocked("host")).thenReturn(true);
         var sharedFilter = spy(new SensitiveDataFilter());
         ledger.setResultProtocol(sharedFilter,
@@ -155,12 +156,11 @@ public class LegacyJobUnknownRecoveryTest {
                     "reportingGeneration=99", "reportedStatus=2", "reportedStatus=3", "unverified")
                     .doesNotContain("PRIVATE-OUTPUT-SENTINEL", "password=", "historical-password");
             verify(sharedFilter, times(2)).filter(startsWith("reason=MISSING_SEND_IDENTITY, authoritative=false, reportingAgent=host"));
-            // HTTP deliberately returns false on RuntimeException. Failure still rolls back
-            // the entire evidence/quarantine transaction, rather than silently changing state.
+            // Infrastructure failures reach the HTTP caller instead of acknowledging unsaved evidence.
             doThrow(new IllegalStateException("synthetic audit failure")).when(audit)
                     .logSync(any(), any(), anyString(), anyString(), anyString(), anyString(), any(), anyString());
             report.setJobId("no-start");
-            assertThat(ledger.resultHttp(report, "host")).isFalse();
+            assertThatThrownBy(() -> ledger.resultHttp(report, "host")).isInstanceOf(IllegalStateException.class);
             assertThat(status("no-start")).isEqualTo(1);
             assertThat(jdbc.queryForObject("SELECT status FROM task WHERE id='t-no-start'", Integer.class)).isEqualTo(1);
             assertThat(jdbc.queryForObject("SELECT count(*) FROM audit_log", Integer.class)).isEqualTo(2);

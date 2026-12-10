@@ -6,6 +6,7 @@ import com.easyshell.server.repository.TaskRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -56,6 +57,14 @@ public class TaskCounterService {
                 job.getOutput(), job.getFinishedAt() == null ? LocalDateTime.now() : job.getFinishedAt()) == 1) {
             incrementCounters(job.getTaskId(), jobStatus);
         }
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public boolean failPendingDispatch(Job job, int status, String output) {
+        if (status != 3 && status != 4) throw new IllegalArgumentException("Invalid unclaimed job status");
+        if (jobRepository.failUnclaimedDispatch(job.getId(), status, output, LocalDateTime.now()) != 1) return false;
+        incrementCounters(job.getTaskId(), status);
+        return true;
     }
 
     /** Compare-and-set and counters share one transaction, including late UNKNOWN reconciliation. */

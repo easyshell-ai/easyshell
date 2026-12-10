@@ -1,8 +1,11 @@
 package com.easyshell.server.service;
 
 import com.easyshell.server.repository.JobRepository;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,9 +26,9 @@ class JobLogBufferTest {
         var buffer = new JobLogBuffer(jobs, true, 262144);
         buffer.append("job", "one");
         buffer.append("job", "two");
-        buffer.flush("job");
+        buffer.flushAll();
         verify(jobs).appendOutputAtomically(eq("job"), eq("one\ntwo"), eq("\n"), eq(262144));
-        buffer.flush("job");
+        buffer.flushAll();
         verifyNoMoreInteractions(jobs);
     }
 
@@ -96,8 +99,8 @@ class JobLogBufferTest {
         var buffer = new JobLogBuffer(jobs, true, 262144);
         buffer.append("job", "one");
         buffer.append("job", "two");
-        buffer.flush("job");
-        buffer.flush("job");
+        buffer.flushAll();
+        buffer.flushAll();
 
         ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
         verify(jobs, times(2)).appendOutputAtomically(eq("job"), text.capture(), eq("\n"), eq(262144));
@@ -107,18 +110,20 @@ class JobLogBufferTest {
     @Test
     void failedBatchIsWrittenBeforeLinesAppendedWhileItWasRetried() {
         var jobs = mock(JobRepository.class);
+        var buffer = new JobLogBuffer(jobs, true, 262144);
         List<String> written = new ArrayList<>();
         when(jobs.appendOutputAtomically(eq("job"), anyString(), eq("\n"), eq(262144)))
-                .thenThrow(new RuntimeException("temporary"))
+                .thenAnswer(invocation -> {
+                    buffer.append("job", "new-1");
+                    throw new RuntimeException("temporary");
+                })
                 .thenAnswer(invocation -> {
                     written.add(invocation.getArgument(1, String.class));
                     return 1;
                 });
-        var buffer = new JobLogBuffer(jobs, true, 262144);
         buffer.append("job", "old-1");
-        buffer.flush("job");
-        buffer.append("job", "new-1");
-        buffer.flush("job");
+        buffer.flushAll();
+        buffer.flushAll();
 
         assertThat(written).containsExactly("old-1\nnew-1");
     }
@@ -154,23 +159,116 @@ class JobLogBufferTest {
     }
 
     @Test
-    void oversizeAppendInsideActiveTransactionDefersFlushUntilAfterCommit() {
+    void oversizeAppendInsideActiveTransactionEnqueuesOnlyAfterCommitAndWritesOnlyOnScheduledFlush() {
         var jobs = mock(JobRepository.class);
         var buffer = new JobLogBuffer(jobs, true, 262144);
-        org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
-        org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(true);
+        TransactionSynchronizationManager.initSynchronization();
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        String bigLine = "x".repeat(70 * 1024);
         try {
-            String bigLine = "x".repeat(70 * 1024);
             buffer.append("job", bigLine);
-            // Must NOT flush synchronously while outer transaction is active (prevents job FOR UPDATE self-deadlock).
+            buffer.flushAll();
             verifyNoInteractions(jobs);
-            for (var sync : org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations()) {
+            for (var sync : TransactionSynchronizationManager.getSynchronizations()) {
                 sync.afterCommit();
             }
-            verify(jobs).appendOutputAtomically(eq("job"), eq(bigLine), eq("\n"), eq(262144));
+            verifyNoInteractions(jobs);
         } finally {
-            org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(false);
-            org.springframework.transaction.support.TransactionSynchronizationManager.clearSynchronization();
+            TransactionSynchronizationManager.setActualTransactionActive(false);
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+        buffer.flushAll();
+        verify(jobs).appendOutputAtomically(eq("job"), eq(bigLine), eq("\n"), eq(262144));
+    }
+
+    @Test
+    void anAppendInARolledBackTransactionNeverReachesTheFlushLane() {
+        var jobs = mock(JobRepository.class);
+        var buffer = new JobLogBuffer(jobs, true, 262144);
+        TransactionSynchronizationManager.initSynchronization();
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            buffer.append("job", "uncommitted");
+            for (var sync : TransactionSynchronizationManager.getSynchronizations()) {
+                sync.afterCompletion(org.springframework.transaction.support.TransactionSynchronization.STATUS_ROLLED_BACK);
+            }
+        } finally {
+            TransactionSynchronizationManager.setActualTransactionActive(false);
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        buffer.flushAll();
+        verifyNoInteractions(jobs);
+    }
+
+    @Test
+    void ifFlushAdmissionIsBusyTheBoundedTailStaysQueuedWithATruncationNotice() {
+        var jobs = mock(JobRepository.class);
+        var buffer = new JobLogBuffer(jobs, true, 64);
+        var budget = mock(TaskTrafficBudget.class);
+        ReflectionTestUtils.setField(buffer, "taskTrafficBudget", budget);
+
+        buffer.append("job", "a".repeat(80));
+        buffer.append("job", "last");
+        buffer.flushAll();
+        verifyNoInteractions(jobs);
+
+        doAnswer(invocation -> {
+            invocation.getArgument(0, Runnable.class).run();
+            return null;
+        }).when(budget).flushLogs(any());
+        buffer.flushAll();
+
+        ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
+        verify(jobs).appendOutputAtomically(eq("job"), text.capture(), eq("\n"), eq(64));
+        assertThat(text.getValue()).hasSize(64)
+                .startsWith("[SYSTEM] Output exceeded limit\n")
+                .endsWith("\nlast");
+    }
+
+    @Test
+    void aTerminalRowRejectionDiscardsTheStaleBatchInsteadOfRetryingIt() {
+        var jobs = mock(JobRepository.class);
+        when(jobs.appendOutputAtomically(eq("job"), eq("pending"), eq("\n"), eq(262144))).thenReturn(0);
+        var buffer = new JobLogBuffer(jobs, true, 262144);
+        buffer.append("job", "pending");
+        buffer.flushAll();
+        buffer.flushAll();
+
+        verify(jobs).appendOutputAtomically("job", "pending", "\n", 262144);
+    }
+
+    @Test
+    void jobSlotsStayReservedWhileDrainedAndAreReusableAfterFlush() {
+        var jobs = mock(JobRepository.class);
+        var buffer = new JobLogBuffer(jobs, true, 262144);
+        var meters = new SimpleMeterRegistry();
+        var firstFlushed = new java.util.concurrent.atomic.AtomicReference<String>();
+        try {
+            buffer.setMetrics(meters);
+            for (int i = 0; i < 128; i++) buffer.append("job-" + i, "initial");
+            buffer.append("overflow", "omitted before flush");
+            when(jobs.appendOutputAtomically(anyString(), anyString(), eq("\n"), eq(262144)))
+                    .thenAnswer(invocation -> {
+                        String jobId = invocation.getArgument(0);
+                        if (!firstFlushed.compareAndSet(null, jobId)) return 1;
+                        buffer.append("overflow", "omitted during flush");
+                        buffer.append(jobId, "accepted during flush");
+                        throw new RuntimeException("temporary");
+                    });
+
+            buffer.flushAll();
+            buffer.append("overflow", "accepted after flush");
+            buffer.flushAll();
+
+            var text = ArgumentCaptor.forClass(String.class);
+            verify(jobs, times(2)).appendOutputAtomically(eq(firstFlushed.get()), text.capture(), eq("\n"), eq(262144));
+            assertThat(text.getAllValues()).containsExactly("initial", "initial\naccepted during flush");
+            verify(jobs).appendOutputAtomically(eq("overflow"), eq("accepted after flush"), eq("\n"), eq(262144));
+            verify(jobs, times(1)).appendOutputAtomically(eq("overflow"), anyString(), eq("\n"), eq(262144));
+            assertThat(meters.get("easyshell.task.logs.buffer.dropped").functionCounter().count()).isEqualTo(2);
+        } finally {
+            meters.close();
         }
     }
 }

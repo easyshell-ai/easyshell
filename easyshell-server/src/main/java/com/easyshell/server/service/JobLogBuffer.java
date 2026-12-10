@@ -1,6 +1,8 @@
 package com.easyshell.server.service;
 
 import com.easyshell.server.repository.JobRepository;
+import io.micrometer.core.instrument.FunctionCounter;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,21 +15,30 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.Objects;
+import java.util.concurrent.atomic.LongAdder;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** Coalesces job log lines per job before one atomic append. Pushes stay per line. */
 @Slf4j
 @Service
 public class JobLogBuffer {
-    private static final int FLUSH_BYTES = 64 * 1024;
-    private static final int MAX_RETRY_BYTES = 1024 * 1024;
+    private static final int MAX_BUFFERED_JOBS = 128;
+    private static final int MAX_BATCH_CHARS = 1024 * 1024;
+    private static final String TRUNCATION_PREFIX = "[SYSTEM] Output exceeded limit\n";
     private final JobRepository jobs;
     private final boolean enabled;
     private final int maxOutputLength;
-    private final Map<String, Buffer> buffers = new ConcurrentHashMap<>();
+    private final int maxBatchChars;
+    // A null value reserves the job's slot while its batch is being written outside the lock.
+    private final Map<String, Buffer> buffers = new LinkedHashMap<>();
+    private final LongAdder droppedAppends = new LongAdder();
+    private final ReentrantLock standaloneFlush = new ReentrantLock();
+    @Autowired(required = false)
+    private TaskTrafficBudget taskTrafficBudget;
     private volatile TransactionTemplate requiresNew;
 
     @Autowired
@@ -37,6 +48,7 @@ public class JobLogBuffer {
         this.jobs = jobs;
         this.enabled = enabled;
         this.maxOutputLength = maxOutputLength;
+        this.maxBatchChars = Math.min(maxOutputLength, MAX_BATCH_CHARS);
     }
 
     @Autowired(required = false)
@@ -47,12 +59,20 @@ public class JobLogBuffer {
         }
         TransactionTemplate template = new TransactionTemplate(transactionManager);
         template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        template.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.requiresNew = template;
+    }
+
+    @Autowired(required = false)
+    void setMetrics(MeterRegistry registry) {
+        FunctionCounter.builder("easyshell.task.logs.buffer.dropped", droppedAppends, LongAdder::sum)
+                .description("Log appends omitted because all job buffer slots are occupied")
+                .register(registry);
     }
 
     private static final class Buffer {
         private final StringBuilder text = new StringBuilder();
-        private final java.util.concurrent.locks.ReentrantLock flushLock = new java.util.concurrent.locks.ReentrantLock();
+        private boolean truncated;
     }
 
     public boolean isEnabled() {
@@ -60,75 +80,92 @@ public class JobLogBuffer {
     }
 
     public void append(String jobId, String line) {
-        if (!enabled) return;
-        AtomicBoolean flushNow = new AtomicBoolean();
-        buffers.compute(jobId, (id, existing) -> {
-            Buffer buffer = existing == null ? new Buffer() : existing;
-            synchronized (buffer) {
-                if (buffer.text.length() > 0) buffer.text.append('\n');
-                buffer.text.append(line);
-                flushNow.set(buffer.text.length() >= FLUSH_BYTES);
-            }
-            return buffer;
-        });
-        if (flushNow.get()) {
-            // Never open a REQUIRES_NEW update against the job row while an outer transaction
-            // (e.g. HTTP log ingestion holding job FOR UPDATE) is still active — flush after commit
-            // or on the next 200ms scheduled cycle to avoid self-deadlock.
-            if (TransactionSynchronizationManager.isActualTransactionActive()) {
-                if (TransactionSynchronizationManager.isSynchronizationActive()) {
-                    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                        @Override
-                        public void afterCommit() {
-                            JobLogBuffer.this.flush(jobId);
-                        }
-                    });
+        if (!enabled || maxBatchChars <= 0) return;
+        Objects.requireNonNull(jobId, "jobId");
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    appendCommitted(jobId, line);
                 }
-            } else {
-                flush(jobId);
-            }
-        }
-    }
-
-    public void flush(String jobId) {
-        flush(jobId, false);
-    }
-
-    /** Scheduled/shutdown flush waits for an in-flight writer so no tail is stranded. */
-    private void flushBlocking(String jobId) {
-        flush(jobId, true);
-    }
-
-    private void flush(String jobId, boolean blocking) {
-        Buffer current = buffers.get(jobId);
-        if (current == null) return;
-        if (blocking) {
-            current.flushLock.lock();
-        } else if (!current.flushLock.tryLock()) {
-            // Another flush owns this job; its next scheduled run will pick up new lines.
-            return;
-        }
-        try {
-            AtomicReference<String> drained = new AtomicReference<>();
-            buffers.computeIfPresent(jobId, (id, buffer) -> {
-                if (buffer != current) return buffer;
-                synchronized (buffer) {
-                    if (buffer.text.length() == 0) return buffer;
-                    drained.set(buffer.text.toString());
-                    buffer.text.setLength(0);
-                }
-                return null;
             });
-            String text = drained.get();
-            if (text == null || text.isEmpty()) return;
-            try {
-                persistAppend(jobId, text);
-            } catch (RuntimeException failure) {
-                log.warn("Failed to flush buffered log for job {}: {}", jobId, failure.getClass().getSimpleName());
-                requeue(jobId, text);
+        } else {
+            appendCommitted(jobId, line);
+        }
+    }
+
+    private void appendCommitted(String jobId, String line) {
+        synchronized (buffers) {
+            Buffer buffer = buffers.get(jobId);
+            if (buffer == null) {
+                if (buffers.size() >= MAX_BUFFERED_JOBS && !buffers.containsKey(jobId)) {
+                    droppedAppends.increment();
+                    return;
+                }
+                buffer = new Buffer();
+                buffers.put(jobId, buffer);
             }
+            appendTail(buffer, String.valueOf(line));
+        }
+    }
+
+    private int tailLimit(Buffer buffer) {
+        return buffer.truncated && maxBatchChars >= TRUNCATION_PREFIX.length()
+                ? maxBatchChars - TRUNCATION_PREFIX.length() : maxBatchChars;
+    }
+
+    private void appendTail(Buffer buffer, CharSequence line) {
+        int currentLength = buffer.text.length();
+        int separator = currentLength > 0 ? 1 : 0;
+        if (line.length() > tailLimit(buffer) - currentLength - separator) {
+            buffer.truncated = true;
+            int limit = tailLimit(buffer);
+            if (line.length() >= limit) {
+                buffer.text.setLength(0);
+                buffer.text.append(line, tailStart(line, line.length() - limit), line.length());
+                return;
+            }
+            int trim = currentLength + separator + line.length() - limit;
+            buffer.text.delete(0, tailStart(buffer.text, trim));
+        }
+        if (buffer.text.length() > 0) buffer.text.append('\n');
+        buffer.text.append(line);
+    }
+
+    private static int tailStart(CharSequence text, int start) {
+        if (start > 0 && start < text.length() && Character.isSurrogatePair(text.charAt(start - 1), text.charAt(start))) {
+            return start + 1;
+        }
+        return start;
+    }
+
+    private void flushPending(String jobId) {
+        Buffer batch;
+        synchronized (buffers) {
+            batch = buffers.replace(jobId, null);
+        }
+        if (batch == null) return;
+        boolean completed = false;
+        try {
+            String text = batch.truncated && maxBatchChars >= TRUNCATION_PREFIX.length()
+                    ? TRUNCATION_PREFIX + batch.text : batch.text.toString();
+            // The append's status predicate makes the authoritative terminal result win the race,
+            // whether this write takes the job row before or after that result.
+            if (!text.isEmpty()) persistAppend(jobId, text);
+            completed = true;
+        } catch (RuntimeException failure) {
+            log.warn("Failed to flush buffered log for job {}: {}", jobId, failure.getClass().getSimpleName());
         } finally {
-            current.flushLock.unlock();
+            synchronized (buffers) {
+                Buffer newer = buffers.get(jobId);
+                if (completed) {
+                    if (newer == null) buffers.remove(jobId);
+                } else if (newer == null || !newer.truncated) {
+                    if (newer != null && newer.text.length() > 0) appendTail(batch, newer.text);
+                    buffers.put(jobId, batch);
+                }
+            }
         }
     }
 
@@ -141,24 +178,24 @@ public class JobLogBuffer {
         }
     }
 
-    private void requeue(String jobId, String failedText) {
-        buffers.compute(jobId, (id, existing) -> {
-            Buffer buffer = existing == null ? new Buffer() : existing;
-            synchronized (buffer) {
-                String merged = buffer.text.length() == 0 ? failedText : failedText + "\n" + buffer.text;
-                if (merged.length() > MAX_RETRY_BYTES) {
-                    merged = merged.substring(merged.length() - MAX_RETRY_BYTES);
-                }
-                buffer.text.setLength(0);
-                buffer.text.append(merged);
-            }
-            return buffer;
-        });
-    }
-
     @Scheduled(fixedDelay = 200)
     public void flushAll() {
-        for (String jobId : buffers.keySet()) flushBlocking(jobId);
+        if (TransactionSynchronizationManager.isActualTransactionActive()) return;
+        List<String> jobIds;
+        synchronized (buffers) {
+            if (buffers.isEmpty()) return;
+            jobIds = List.copyOf(buffers.keySet());
+        }
+        if (taskTrafficBudget != null) {
+            // Yield shared DB capacity between jobs so foreground traffic is not stuck behind a sweep.
+            jobIds.forEach(jobId -> taskTrafficBudget.flushLogs(() -> flushPending(jobId)));
+        } else if (standaloneFlush.tryLock()) {
+            try {
+                jobIds.forEach(this::flushPending);
+            } finally {
+                standaloneFlush.unlock();
+            }
+        }
     }
 
     @PreDestroy

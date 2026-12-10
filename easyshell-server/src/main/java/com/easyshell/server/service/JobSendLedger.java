@@ -27,13 +27,13 @@ public class JobSendLedger {
     private SensitiveDataFilter sensitiveDataFilter = new SensitiveDataFilter();
     private AgentConnectionFence connectionFence;
     private AuditLogService audit;
-    private com.easyshell.server.service.JobLogBuffer logBuffer;
+    private TaskDispatchQueue dispatchQueue;
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setAuditLogService(AuditLogService audit) { this.audit = audit; }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
-    public void setJobLogBuffer(com.easyshell.server.service.JobLogBuffer logBuffer) { this.logBuffer = logBuffer; }
+    void setDispatchQueue(TaskDispatchQueue dispatchQueue) { this.dispatchQueue = dispatchQueue; }
     private com.easyshell.server.security.JwtUtils jwt;
     private com.easyshell.server.security.AgentCredentialGenerationValidator credentials;
 
@@ -109,12 +109,21 @@ public class JobSendLedger {
                     var credential = credentials.validate(token).orElse(null);
                     if (credential == null || !agentId.equals(credential.agentId()) || credential.generation() != identity.generation()) return false;
                     kind = "BOUND";
-                } else if (com.easyshell.server.security.JwtUtils.TOKEN_TYPE_AGENT.equals(claims.get("type"))
-                        && credentials.permitsLegacyLocked(agentId)) kind = "LEGACY";
-                else return false;
+                } else if (com.easyshell.server.security.JwtUtils.TOKEN_TYPE_AGENT.equals(claims.get("type"))) {
+                    Object generation = claims.get(com.easyshell.server.security.AgentCredentialGenerationValidator.GENERATION_CLAIM);
+                    boolean current = generation == null
+                            ? identity.generation() == 1 && claims.getIssuedAt() != null
+                                && claims.getIssuedAt().toInstant().isBefore(credentials.legacyTokenCutoff())
+                            : (generation instanceof Integer || generation instanceof Long)
+                                && ((Number) generation).longValue() == identity.generation();
+                    if (!current || !credentials.permitsLegacyLocked(agentId)) return false;
+                    kind = "LEGACY";
+                } else return false;
                 return action.test(identity.generation(), kind);
             }));
-        } catch (RuntimeException rejected) { return false; }
+        } catch (io.jsonwebtoken.JwtException | IllegalArgumentException rejected) {
+            return false;
+        }
     }
 
     public JobSendLedger(JdbcTemplate jdbc, JobRepository jobs, TaskCounterService counters,
@@ -124,6 +133,11 @@ public class JobSendLedger {
         this.counters = counters;
         independent = new TransactionTemplate(transactions);
         independent.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        // Job snapshot triggers read the parent Task during a Job update. MySQL's default
+        // isolation takes shared locks for those reads, then two results can deadlock
+        // upgrading the same Task row for the counter. Keep the explicit identity/job/attempt
+        // locking reads; let the trigger's immutable snapshot checks use committed versions.
+        independent.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     /** Called under identity + connection latch. Commits BEFORE the socket is touched.
@@ -186,12 +200,7 @@ public class JobSendLedger {
 
     /** Authenticated evidence reconciles UNKNOWN once; late local-terminal evidence is retained. */
     public boolean result(JobResultRequest result, String agentId, long generation, String connectionId) {
-        flushLogs(result);
         return reconcile(result, agentId, generation, connectionId, null);
-    }
-
-    private void flushLogs(JobResultRequest result) {
-        if (logBuffer != null && result != null) logBuffer.flush(result.getJobId());
     }
 
     private boolean reconcile(JobResultRequest result, String agentId, long generation, String connectionId, String httpAuthKind) {
@@ -201,7 +210,7 @@ public class JobSendLedger {
         // Validate and canonicalize outside the DB transaction. Invalid payloads are
         // recorded as absent; they never reject or rewrite the execution result.
         String safePayload = SecurityResultPayload.sanitize(result.getResultPayload(), sensitiveDataFilter);
-        return Boolean.TRUE.equals(independent.execute(tx -> {
+        boolean recorded = Boolean.TRUE.equals(independent.execute(tx -> {
             var reportedJobs = jdbc.query("SELECT agent_id,target_generation,bound_required,status FROM job WHERE id = ? FOR UPDATE",
                     (rs, n) -> new LogJob(rs.getString(1), rs.getObject(2, Long.class), rs.getBoolean(3), rs.getInt(4)), result.getJobId());
             if (reportedJobs.size() != 1 || !agentId.equals(reportedJobs.get(0).agentId())) return false;
@@ -235,6 +244,8 @@ public class JobSendLedger {
             counters.resolveSentJob(job, status, result.getExitCode(), safeOutput, safePayload);
             return true;
         }));
+        if (recorded && dispatchQueue != null) dispatchQueue.receiptCommitted(result.getJobId());
+        return recorded;
     }
 
     /** Crash/afterCommit gaps become UNKNOWN records, never a resend queue. */
@@ -267,7 +278,9 @@ public class JobSendLedger {
             var attempts = jdbc.query("SELECT state,lease_until FROM job_send_attempt WHERE job_id=? FOR UPDATE",
                     (rs, n) -> new RecoveryAttempt(rs.getString(1), rs.getTimestamp(2).toLocalDateTime()), jobId);
             boolean missingIdentity = job.generation() == null || (job.status() == 1 && attempts.isEmpty());
-            boolean abandonedPending = job.status() == 0 && job.createdAt() != null && job.createdAt().isBefore(now.minusMinutes(2));
+            boolean abandonedPending = job.status() == 0 && job.createdAt() != null
+                    && job.createdAt().isBefore(now.minusMinutes(2))
+                    && (dispatchQueue == null || !dispatchQueue.ownsPending(jobId));
             boolean expiredSend = job.status() == 1 && attempts.stream()
                     .anyMatch(a -> "SEND_STARTED".equals(a.state()) && a.leaseUntil().isBefore(now));
             if (missingIdentity || abandonedPending || expiredSend) markUnknown(jobId);

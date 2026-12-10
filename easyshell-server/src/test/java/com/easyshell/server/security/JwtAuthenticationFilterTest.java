@@ -2,6 +2,7 @@ package com.easyshell.server.security;
 
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.UserRepository;
+import com.easyshell.server.service.TaskTrafficBudget;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -13,6 +14,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.socket.WebSocketHandler;
 
 import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -22,6 +24,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -229,6 +233,66 @@ class JwtAuthenticationFilterTest {
         assertThat(response.getStatus()).isEqualTo(503);
         assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
         verifyNoInteractions(chain);
+    }
+
+    @Test
+    void resultAdmissionPrecedesBoundCredentialJdbcAndEnclosesDownstreamRequest() throws Exception {
+        var budget = mock(TaskTrafficBudget.class);
+        var admission = mock(TaskTrafficBudget.Admission.class);
+        ReflectionTestUtils.setField(filter, "taskTrafficBudget", budget);
+        when(budget.admitResult()).thenReturn(admission);
+        String token = boundToken("host");
+        when(generationValidator.validate(token))
+                .thenReturn(Optional.of(new AgentCredentialGenerationValidator.Identity("host", 3)));
+        var request = new MockHttpServletRequest("POST", "/shell/api/v1/agent/jobs/result");
+        request.setContextPath("/shell");
+        request.addHeader("Authorization", "Bearer " + token);
+        var response = new MockHttpServletResponse();
+        var chain = mock(FilterChain.class);
+
+        filter.doFilter(request, response, chain);
+
+        var order = inOrder(budget, generationValidator, chain, admission);
+        order.verify(budget).admitResult();
+        order.verify(generationValidator).validate(token);
+        order.verify(chain).doFilter(request, response);
+        order.verify(admission).close();
+        assertThat(SecurityContextHolder.getContext().getAuthentication().getName()).isEqualTo("host");
+    }
+
+    @Test
+    void logAdmissionPrecedesLegacyCredentialJdbcAndClosesIfTheControllerFails() throws Exception {
+        var budget = mock(TaskTrafficBudget.class);
+        var admission = mock(TaskTrafficBudget.Admission.class);
+        ReflectionTestUtils.setField(filter, "taskTrafficBudget", budget);
+        when(budget.admitLog()).thenReturn(admission);
+        var request = new MockHttpServletRequest("POST", "/api/v1/agent/jobs/log");
+        request.addHeader("Authorization", "Bearer " + jwtUtils.generateAgentToken("host", 1));
+        var response = new MockHttpServletResponse();
+        var chain = mock(FilterChain.class);
+        doThrow(new ServletException("downstream failure")).when(chain).doFilter(request, response);
+
+        assertThatThrownBy(() -> filter.doFilter(request, response, chain)).isInstanceOf(ServletException.class);
+
+        var order = inOrder(budget, generationValidator, chain, admission);
+        order.verify(budget).admitLog();
+        order.verify(generationValidator).acceptedLegacyGeneration(eq("host"), eq(1L), any());
+        order.verify(generationValidator).permitsLegacy("host");
+        order.verify(chain).doFilter(request, response);
+        order.verify(admission).close();
+    }
+
+    @Test
+    void jobTrafficWithoutASignedAgentTokenUsesNeitherAdmissionNorAuthenticationJdbc() throws Exception {
+        var budget = mock(TaskTrafficBudget.class);
+        ReflectionTestUtils.setField(filter, "taskTrafficBudget", budget);
+        for (String token : List.of("invalid", jwtUtils.generateAccessToken(7L, "alice", 3L))) {
+            var request = new MockHttpServletRequest("POST", "/api/v1/agent/jobs/result");
+            request.addHeader("Authorization", "Bearer " + token);
+            filter.doFilter(request, new MockHttpServletResponse(), mock(FilterChain.class));
+            assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+        }
+        verifyNoInteractions(budget, userRepository, generationValidator);
     }
 
     private User user(String username, String role, int status) {
