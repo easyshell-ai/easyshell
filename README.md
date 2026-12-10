@@ -24,6 +24,15 @@
   <a href="#quick-start">Quick start</a> · <a href="#product-tour">Product tour</a> · <a href="#4-hosts-and-clusters">Hosts and clusters</a> · <a href="https://docs.easyshell.ai">Docs</a>
 </p>
 
+## Benchmark: 100 managed RCA containers
+
+In a Tokyo RainYun RCA test, an EasyShell 2.0.7 controller capped at
+**2 vCPU / 2 GiB** kept **100/100 Linux application containers** online across
+18 idle checks. Host-list latency was **783 ms P50 / 1456 ms P95**.
+A single `df -h` task succeeded on **100/100 targets** in **25.917 s**.
+
+[Read the full benchmark, methodology, and source data](https://easyshell.ai/benchmarks/easyshell-2-0-7-rca-100)
+
 ## See it in action
 
 A production database host is using more disk than it did yesterday. Is it still growing? What changed, and what should the next person on call check? In EasyShell, the investigation starts with that question.
