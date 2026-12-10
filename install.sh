@@ -1058,8 +1058,8 @@ start_fresh_stack() {
     compose logs --no-color --tail=120 easyshell-db-user || true
     die "数据库账号初始化失败；请检查上面的日志。" "Database account initialization failed; inspect the logs above."
   fi
-  say "==> 启动 Server" "==> starting the Server"
-  compose up -d --no-deps easyshell-server || die "Server 启动失败。" "Server start failed."
+  say "==> 启动 Server 和 Web" "==> starting the Server and Web"
+  compose up -d --no-deps easyshell-server easyshell-web || die "Server 或 Web 启动失败。" "Server or Web start failed."
   wait_health easyshell-server "$(wait_remaining "$deadline")" || die "Server 未在等待上限内健康；请检查 easyshell logs。" "Server did not become healthy within the wait limit; check easyshell logs."
   # Start the Sandbox after the Server is idle. Its startup policy probes run
   # short-lived JVMs; on one CPU they are much less likely to time out now.
@@ -1070,8 +1070,6 @@ start_fresh_stack() {
     die "Sandbox 未在等待上限内健康；安装未完成。如果刚更新安装器，请运行 easyshell update 拉取新的同标签镜像。" \
         "Sandbox did not become healthy within the wait limit; installation is incomplete. If the installer was just updated, run easyshell update to pull the refreshed same-tag image."
   }
-  say "==> 启动 Web" "==> starting the Web"
-  compose up -d --no-deps easyshell-web || die "Web 启动失败。" "Web start failed."
   wait_health easyshell-web "$(wait_remaining "$deadline")" || die "Web 未在等待上限内健康。" "Web did not become healthy within the wait limit."
 }
 
@@ -1086,7 +1084,7 @@ start_existing_stack() {
   wait_health easyshell-redis 120 || die "Redis 未健康。" "Redis did not become healthy."
   active_compose up -d --no-deps --force-recreate easyshell-db-user || die "数据库账号初始化失败。" "Database account initialization failed."
   wait_exited_ok easyshell-db-user 180 || { active_compose logs --no-color --tail=80 easyshell-db-user || true; die "数据库账号初始化失败。" "Database account initialization failed."; }
-  active_compose up -d --no-deps easyshell-server || die "Server 启动失败。" "Server start failed."
+  active_compose up -d --no-deps easyshell-server easyshell-web || die "Server 或 Web 启动失败。" "Server or Web start failed."
   wait_health easyshell-server "$(wait_remaining "$deadline")" || { active_compose logs --no-color --tail=100 easyshell-server || true; die "Server 未在等待上限内健康。" "Server did not become healthy within the wait limit."; }
   # Recreate the Sandbox so a stale unhealthy health state and old container
   # configuration cannot survive a plain start/restart. Its journal lives in a volume.
@@ -1096,7 +1094,6 @@ start_existing_stack() {
     die "Sandbox 未在等待上限内健康；核心代码执行功能不可用。如果刚更新安装器，请运行 easyshell update 拉取新的同标签镜像（start 不会自动拉取）。" \
         "Sandbox did not become healthy within the wait limit; core code execution is unavailable. If the installer was just updated, run easyshell update to pull the refreshed same-tag image (start does not pull)."
   }
-  active_compose up -d --no-deps easyshell-web || die "Web 启动失败。" "Web start failed."
   wait_health easyshell-web "$(wait_remaining "$deadline")" || die "Web 未在等待上限内健康。" "Web did not become healthy within the wait limit."
 }
 

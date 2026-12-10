@@ -7,6 +7,27 @@ import { getSessionEpoch, sanitizeErrorMessage } from '../../api/request';
 import { AuthBrand, AuthPreferences } from '../../components/common/AuthPreferences';
 import '../login/auth.css';
 
+const hostVolumeCommand = `secret_dir=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/secrets"}}{{.Source}}{{end}}{{end}}' easyshell-server)
+[ -n "$secret_dir" ] && cat -- "$secret_dir/setup_token"`;
+
+function SetupTokenHelp() {
+  const { t } = useTranslation();
+
+  return <div className="auth-setup-token-help">
+    <p>{t('setup.tokenHint')}</p>
+    <pre><code>docker exec -u 0 easyshell-server cat /secrets/setup_token</code></pre>
+    <details>
+      <summary>{t('setup.tokenOtherMethods')}</summary>
+      <p>{t('setup.tokenContainer')}</p>
+      <pre><code>cat /secrets/setup_token</code></pre>
+      <p>{t('setup.tokenHostVolume')}</p>
+      <pre><code>{hostVolumeCommand}</code></pre>
+    </details>
+    <p>{t('setup.tokenConfigured', { variable: 'EASYSHELL_SETUP_TOKEN' })}</p>
+    <p>{t('setup.tokenPrivacy')}</p>
+  </div>;
+}
+
 export default function Setup() {
   const { t } = useTranslation();
   const { token } = theme.useToken();
@@ -50,7 +71,9 @@ export default function Setup() {
       {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 16 }} />}
       <Form layout="vertical" onFinish={submit} autoComplete="off" disabled={loading}
         initialValues={{ externalUrl: currentOrigin }}>
-        <Form.Item name="setupToken" label={t('setup.token')} rules={[{ required: true, message: t('setup.tokenRequired') }, { max: 4096, message: t('setup.tokenLength') }]} extra={t('setup.tokenHint')}><Input.Password maxLength={4096} autoComplete="off" /></Form.Item>
+        <Form.Item name="setupToken" label={t('setup.token')} rules={[{ required: true, message: t('setup.tokenRequired') }, { max: 4096, message: t('setup.tokenLength') }]} extra={<SetupTokenHelp />}>
+          <Input.Password maxLength={4096} autoComplete="off" />
+        </Form.Item>
         <Form.Item name="username" label={t('users.field.username')} rules={[{ required: true, message: t('users.field.usernameRequired') }, { min: 3, max: 64, message: t('setup.usernameLength') }]}><Input maxLength={64} autoComplete="username" /></Form.Item>
         <Form.Item name="password" label={t('users.field.password')} rules={[{ required: true, message: t('users.field.passwordRequired') }, { min: 6, max: 128, message: t('setup.passwordLength') }]}><Input.Password maxLength={128} autoComplete="new-password" /></Form.Item>
         <Form.Item name="email" label={t('users.field.email')} rules={[{ type: 'email', message: t('setup.emailInvalid') }, { max: 128, message: t('setup.emailLength') }]}><Input maxLength={128} autoComplete="email" /></Form.Item>

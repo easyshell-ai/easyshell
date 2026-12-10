@@ -4,6 +4,13 @@ All notable changes to EasyShell are documented here. Versions follow
 `MAJOR.MINOR.PATCH`; the running version is shown in the bottom-left corner of the
 web UI and is served by `GET /api/v1/system/version`.
 
+## [2.0.7] - 2026-12-10
+
+- The web console opens while the Server initializes. It checks automatically
+  and continues to first-time setup or sign-in once the Server is ready.
+- First-time setup explains how to read the deployment credential from the
+  Server container or its private volume on the Docker host.
+
 ## [2.0.6] - 2026-12-09
 
 ### Hosts, clusters and scripts

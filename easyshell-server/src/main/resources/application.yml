@@ -115,7 +115,7 @@ ai:
     default-ttl: ${AI_QUESTION_DEFAULT_TTL:PT24H}
 
 easyshell:
-  version: ${EASYSHELL_VERSION:2.0.6}
+  version: ${EASYSHELL_VERSION:2.0.7}
   auth:
     # No defaults on purpose - see SecretValidator.
     jwt-secret: ${JWT_SECRET}

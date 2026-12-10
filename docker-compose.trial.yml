@@ -106,7 +106,7 @@ services:
       - "127.0.0.1:${EASYSHELL_TRIAL_WEB_PORT:?Set EASYSHELL_TRIAL_WEB_PORT}:80"
     depends_on:
       easyshell-server:
-        condition: service_healthy
+        condition: service_started
     networks: [trial]
     restart: "no"
 

@@ -76,3 +76,32 @@
 .auth-setup-card .auth-brand { margin-bottom: 18px; }
 .auth-setup-card h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; color: var(--es-color-text); }
 .auth-setup-desc { margin: 0 0 18px; color: var(--es-color-text-secondary); font-size: 13px; }
+
+.auth-startup-card {
+  padding: 32px 24px;
+  text-align: center;
+}
+
+.auth-startup-card .ant-spin { margin-bottom: 12px; }
+.auth-startup-card p { margin: 8px 0 0; color: var(--es-color-text-secondary); line-height: 1.6; }
+.auth-startup-card .ant-btn { margin-top: 16px; }
+
+.auth-setup-token-help {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+}
+
+.auth-setup-token-help p { margin: 0; }
+.auth-setup-token-help summary { cursor: pointer; color: var(--es-color-text); }
+.auth-setup-token-help details p { margin: 8px 0 4px; }
+
+.auth-setup-token-help pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--es-color-fill-tertiary);
+  color: var(--es-color-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
