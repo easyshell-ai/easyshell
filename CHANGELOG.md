@@ -4,6 +4,28 @@ All notable changes to EasyShell are documented here. Versions follow
 `MAJOR.MINOR.PATCH`; the running version is shown in the bottom-left corner of the
 web UI and is served by `GET /api/v1/system/version`.
 
+## [2.0.7] - 2026-12-10
+
+### Execution and database performance
+
+- Enforce the workflow concurrency limit when several runs are submitted at
+  once, and resume queued runs in order as slots become available.
+- Avoid reading job output while polling workflow status or routing logs, and
+  avoid reloading counters for non-final task results.
+- Record Agent job and host-action results without acquiring a second database
+  connection inside the identity transaction.
+- Keep database connections available while logins wait for password-check
+  admission, when terminals are revoked, and when the provisioning queue is
+  full. Terminal cleanup only targets the original Agent connection.
+- Include the 2.0.6 heartbeats and WebSocket reconnect fixes.
+
+### Upgrade
+
+- The final-workspace database schema advances to `1.2.69` for workflow run
+  admission. The release workflow checks fresh installs and upgrades on AMD64
+  and ARM64, including preservation of Flyway history and the setup account when
+  upgrading from the repaired 2.0.6 image set.
+
 ## [2.0.6] - 2026-12-09
 
 ### Web deployment hotfix

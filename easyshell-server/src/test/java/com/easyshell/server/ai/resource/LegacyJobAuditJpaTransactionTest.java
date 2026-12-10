@@ -3,7 +3,6 @@ package com.easyshell.server.ai.resource;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.model.dto.JobResultRequest;
 import com.easyshell.server.repository.AuditLogRepository;
-import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.security.AgentCredentialGenerationValidator;
 import com.easyshell.server.security.JwtUtils;
 import com.easyshell.server.service.AgentConnectionFence;
@@ -43,11 +42,11 @@ class LegacyJobAuditJpaTransactionTest {
     @EnableTransactionManagement
     @EnableJpaRepositories(basePackageClasses = AuditLogRepository.class,
             includeFilters = @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE,
-                    classes = {AuditLogRepository.class, JobRepository.class}),
+                    classes = AuditLogRepository.class),
             // EnableJpaRepositories has no useDefaultFilters attribute. Explicitly exclude
             // every other repository, independent of the scanner's default filters.
             excludeFilters = @ComponentScan.Filter(type = FilterType.REGEX,
-                    pattern = "^(?!com[.]easyshell[.]server[.]repository[.](AuditLogRepository|JobRepository)$).*$"))
+                    pattern = "^(?!com[.]easyshell[.]server[.]repository[.]AuditLogRepository$).*$"))
     static class Config {
         @Bean LocalContainerEntityManagerFactoryBean entityManagerFactory(DataSource source) {
             var factory = new LocalContainerEntityManagerFactoryBean();
@@ -68,9 +67,9 @@ class LegacyJobAuditJpaTransactionTest {
         @Bean AgentConnectionFence fence() { return mock(AgentConnectionFence.class); }
         @Bean JwtUtils jwt() { return mock(JwtUtils.class); }
         @Bean AgentCredentialGenerationValidator credentials() { return mock(AgentCredentialGenerationValidator.class); }
-        @Bean JobSendLedger ledger(JdbcTemplate jdbc, JobRepository jobs, TaskCounterService counters,
-                                   PlatformTransactionManager manager) {
-            return new JobSendLedger(jdbc, jobs, counters, manager);
+        @Bean JobSendLedger ledger(JdbcTemplate jdbc, TaskCounterService counters,
+                                    PlatformTransactionManager manager) {
+            return new JobSendLedger(jdbc, counters, manager);
         }
     }
 
@@ -115,7 +114,7 @@ class LegacyJobAuditJpaTransactionTest {
             context.refresh();
             clearInvocations(context.getBean(TaskCounterService.class));
             assertThat(context.getBeansOfType(org.springframework.data.repository.Repository.class))
-                    .containsOnlyKeys("auditLogRepository", "jobRepository");
+                    .containsOnlyKeys("auditLogRepository");
             var manager = context.getBean(PlatformTransactionManager.class);
             assertThat(manager).isInstanceOf(JpaTransactionManager.class);
             assertThat(((JpaTransactionManager) manager).getDataSource()).isSameAs(source);

@@ -14,6 +14,8 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
@@ -34,8 +36,9 @@ class AuthServiceImplTest {
     private final LoginFailureAudit failureAudit = mock(LoginFailureAudit.class);
     private final AtomicLong clock = new AtomicLong(0);
     private final LoginThrottle throttle = new LoginThrottle(new SimpleMeterRegistry(), clock::get);
+    private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
     private final AuthServiceImpl auth = new AuthServiceImpl(users, passwords, jwt, tokens, generations,
-            mock(com.easyshell.server.security.LiteUserAccess.class), audit, failureAudit, throttle);
+            mock(com.easyshell.server.security.LiteUserAccess.class), audit, failureAudit, throttle, transactions);
     private User alice;
 
     @BeforeEach
@@ -45,6 +48,7 @@ class AuthServiceImplTest {
         alice.setUsername("alice");
         alice.setPassword("hash");
         alice.setStatus(1);
+        when(transactions.getTransaction(any())).thenAnswer(invocation -> new SimpleTransactionStatus());
         when(users.findByUsernameForUpdate("alice")).thenReturn(Optional.of(alice));
         when(passwords.matches("bad", "hash")).thenReturn(false);
         when(passwords.matches("good", "hash")).thenReturn(true);
@@ -90,11 +94,11 @@ class AuthServiceImplTest {
             assertThatThrownBy(() -> auth.login(request("user-" + index, "bad"), "192.0.2.55"))
                     .isInstanceOf(BusinessException.class);
         }
-        clearInvocations(users, passwords);
+        clearInvocations(users, passwords, transactions);
 
         assertThatThrownBy(() -> auth.login(request("user-50", "bad"), "192.0.2.55"))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(429));
-        verifyNoInteractions(users, passwords);
+        verifyNoInteractions(users, passwords, transactions);
     }
 
     @Test
@@ -103,7 +107,7 @@ class AuthServiceImplTest {
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(400));
         assertThatThrownBy(() -> auth.login(request("alice", "p".repeat(129)), "192.0.2.1"))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(400));
-        verifyNoInteractions(users, passwords, failureAudit);
+        verifyNoInteractions(users, passwords, failureAudit, transactions);
     }
 
     @Test
@@ -127,11 +131,11 @@ class AuthServiceImplTest {
         org.springframework.test.util.ReflectionTestUtils.setField(gate, "bcryptWaitMs", 0L);
         assertThat(gate.tryAcquirePasswordCheck()).isTrue();
         var saturated = new AuthServiceImpl(users, passwords, jwt, tokens, generations,
-                mock(com.easyshell.server.security.LiteUserAccess.class), audit, failureAudit, gate);
+                mock(com.easyshell.server.security.LiteUserAccess.class), audit, failureAudit, gate, transactions);
 
         assertThatThrownBy(() -> saturated.login(request("alice", "good"), "192.0.2.88"))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(429));
-        verifyNoInteractions(users, passwords);
+        verifyNoInteractions(users, passwords, transactions);
         gate.releasePasswordCheck();
         clearInvocations(users, passwords);
         assertThat(saturated.login(request("alice", "good"), "192.0.2.88").getAccessToken()).isEqualTo("access");

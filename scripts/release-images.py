@@ -18,6 +18,7 @@ COMPONENTS = {
     "web": {"linux/amd64", "linux/arm64"},
     "code-sandbox": {"linux/amd64"},
 }
+COMPOSE_RUNNER_ARCHES = {"amd64": "X64", "arm64": "ARM64"}
 CANONICAL_REPO = "easyshell-ai/easyshell"
 GHCR = f"ghcr.io/{CANONICAL_REPO}/easyshell-"
 HUB = "docker.io/laolupaojiao/easyshell-"
@@ -85,6 +86,23 @@ def load_images(root, version):
         }
         records[component] = (archive, evidence)
     return build, records
+
+
+def merge_compose_proofs(root, output, version):
+    release_sets = []
+    for arch in COMPOSE_RUNNER_ARCHES:
+        path = root / f"compose-proof-{arch}" / "compose-proof.json"
+        receipt = json.loads(path.read_text())
+        if receipt["platform"] != f"linux/{arch}":
+            raise ValueError(f"incorrect platform in {arch} Compose proof")
+        proof = receipt["releaseSet"]
+        if proof["version"] != version or proof["source"] != source():
+            raise ValueError(f"{arch} Compose proof does not match the current release run")
+        release_sets.append(proof)
+    amd64, arm64 = release_sets
+    if amd64 != arm64:
+        raise ValueError("AMD64 and ARM64 Compose proofs do not match the same release set")
+    output.write_text(json.dumps(amd64, indent=2) + "\n")
 
 
 def registry_digest(ref, *, local=False, missing_ok=False):
@@ -310,6 +328,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
     subcommands.add_parser("mode")
+    merge = subcommands.add_parser("merge-compose-proofs")
+    merge.add_argument("proofs", type=Path)
+    merge.add_argument("output", type=Path)
     publisher = subcommands.add_parser("publish")
     publisher.add_argument("images", type=Path)
     publisher.add_argument("proof", type=Path)
@@ -326,6 +347,8 @@ def main():
             lane, version = mode(os.environ, json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()))
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 print(f"mode={lane}\nversion={version}", file=output)
+        elif args.command == "merge-compose-proofs":
+            merge_compose_proofs(args.proofs, args.output, os.environ["RELEASE_VERSION"])
         elif args.command == "publish-bundle":
             publish_bundle(args.assets)
         elif args.command == "publish-repair":

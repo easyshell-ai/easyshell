@@ -7,25 +7,26 @@ import com.easyshell.server.model.entity.User;
 import com.easyshell.server.model.vo.UserVO;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.repository.UserRefreshGenerationRepository;
-import com.easyshell.server.security.LiteUserAccess;
-import com.easyshell.server.service.AuditLogService;
-import com.easyshell.server.service.LoginFailureAudit;
 import com.easyshell.server.security.JwtUtils;
+import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.security.LoginThrottle;
 import com.easyshell.server.security.RefreshTokenStore;
+import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.AuthService;
-import lombok.RequiredArgsConstructor;
+import com.easyshell.server.service.LoginFailureAudit;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class AuthServiceImpl implements AuthService {
 
     private static final int MAX_USERNAME_LENGTH = 64;
@@ -40,9 +41,27 @@ public class AuthServiceImpl implements AuthService {
     private final AuditLogService audit;
     private final LoginFailureAudit failureAudit;
     private final LoginThrottle loginThrottle;
+    private final TransactionTemplate loginTransaction;
 
+    public AuthServiceImpl(UserRepository userRepository, PasswordEncoder passwordEncoder, JwtUtils jwtUtils,
+                           RefreshTokenStore refreshTokenStore, UserRefreshGenerationRepository generations,
+                           LiteUserAccess userAccess, AuditLogService audit, LoginFailureAudit failureAudit,
+                           LoginThrottle loginThrottle, PlatformTransactionManager transactionManager) {
+        this.userRepository = userRepository;
+        this.passwordEncoder = passwordEncoder;
+        this.jwtUtils = jwtUtils;
+        this.refreshTokenStore = refreshTokenStore;
+        this.generations = generations;
+        this.userAccess = userAccess;
+        this.audit = audit;
+        this.failureAudit = failureAudit;
+        this.loginThrottle = loginThrottle;
+        this.loginTransaction = new TransactionTemplate(transactionManager);
+    }
+
+    // Keep both admission and failure auditing outside any caller's transaction.
     @Override
-    @Transactional
+    @Transactional(propagation = Propagation.NEVER)
     public LoginResponse login(LoginRequest request, String sourceIp) {
         String username = request == null ? null : request.getUsername();
         String password = request == null ? null : request.getPassword();
@@ -64,35 +83,55 @@ public class AuthServiceImpl implements AuthService {
         }
 
         try {
-            // Read credentials and status only after acquiring the same row lock used by
-            // account mutations. Do not load the entity before locking it: an existing
-            // persistence-context instance need not be refreshed by a lock query.
-            User user = userRepository.findByUsernameForUpdate(username).orElse(null);
+            return loginAfterAdmission(username, password, source);
+        } catch (LoginRejected rejected) {
+            // The credential transaction has rolled back and returned its connection.
+            failureAudit.record(source, rejected.auditReason);
+            throw rejected;
+        }
+    }
 
-            // Always run a BCrypt comparison so that a missing user costs the same as a wrong
-            // password; otherwise response timing reveals which usernames exist.
-            boolean matches = passwordEncoder.matches(password,
-                    user != null ? user.getPassword() : dummyHash());
-            if (user == null || !matches) {
-                loginThrottle.recordFailure(username, source);
-                failureAudit.record(source, "Invalid credentials");
-                throw new BusinessException(401, "Invalid username or password");
-            }
-            if (!Integer.valueOf(1).equals(user.getStatus())) {
-                loginThrottle.recordFailure(username, source);
-                failureAudit.record(source, "Account unavailable");
-                throw new BusinessException(403, "Account is disabled");
-            }
-            loginThrottle.recordSuccess(username, source);
-            user.setLastLoginAt(LocalDateTime.now());
-            userRepository.save(user);
-
-            LoginResponse response = issueTokens(user);
-            audit.logSync(user.getId(), user.getUsername(), "LOGIN", "USER", user.getId().toString(),
-                    "Login successful", source, "SUCCESS");
-            return response;
+    private LoginResponse loginAfterAdmission(String username, String password, String source) {
+        try {
+            return loginTransaction.execute(status -> loginWithLockedUser(username, password, source));
         } finally {
             loginThrottle.releasePasswordCheck();
+        }
+    }
+
+    private LoginResponse loginWithLockedUser(String username, String password, String source) {
+        // Read credentials and status only after acquiring the same row lock used by
+        // account mutations. Do not load the entity before locking it: an existing
+        // persistence-context instance need not be refreshed by a lock query.
+        User user = userRepository.findByUsernameForUpdate(username).orElse(null);
+
+        // Always run a BCrypt comparison so that a missing user costs the same as a wrong
+        // password; otherwise response timing reveals which usernames exist.
+        boolean matches = passwordEncoder.matches(password, user != null ? user.getPassword() : dummyHash());
+        if (user == null || !matches) {
+            loginThrottle.recordFailure(username, source);
+            throw new LoginRejected(401, "Invalid username or password", "Invalid credentials");
+        }
+        if (!Integer.valueOf(1).equals(user.getStatus())) {
+            loginThrottle.recordFailure(username, source);
+            throw new LoginRejected(403, "Account is disabled", "Account unavailable");
+        }
+        loginThrottle.recordSuccess(username, source);
+        user.setLastLoginAt(LocalDateTime.now());
+        userRepository.save(user);
+
+        LoginResponse response = issueTokens(user);
+        audit.logSync(user.getId(), user.getUsername(), "LOGIN", "USER", user.getId().toString(),
+                "Login successful", source, "SUCCESS");
+        return response;
+    }
+
+    private static final class LoginRejected extends BusinessException {
+        private final String auditReason;
+
+        private LoginRejected(int code, String message, String auditReason) {
+            super(code, message);
+            this.auditReason = auditReason;
         }
     }
 

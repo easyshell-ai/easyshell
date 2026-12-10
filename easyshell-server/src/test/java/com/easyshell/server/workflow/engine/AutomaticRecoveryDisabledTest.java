@@ -15,6 +15,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import java.util.List;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
@@ -37,11 +38,14 @@ class AutomaticRecoveryDisabledTest {
         var audit = mock(AuditLogService.class);
         var tx = mock(PlatformTransactionManager.class);
 
-        when(runs.countByStatusIn(anyList())).thenReturn(0L);
-        when(runs.findByStatusIn(List.of("queued"))).thenReturn(List.of());
+        var admission = mock(WorkflowRunAdmission.class);
+        when(admission.limit()).thenReturn(3);
+        when(admission.hasCapacity()).thenReturn(true);
+        when(admission.serialized(any())).thenAnswer(call -> call.<Supplier<?>>getArgument(0).get());
+        when(runs.findQueuedIds(any())).thenReturn(List.of());
         when(runs.findByStatusInAndStartedAtBefore(anyList(), any())).thenReturn(List.of());
-        new WorkflowPendingWakeupScanner(runs, engine, audit, properties, tx).scan();
-        verify(runs).findByStatusIn(List.of("queued"));
+        new WorkflowPendingWakeupScanner(runs, engine, properties, admission).scan();
+        verify(runs).findQueuedIds(any());
         verify(runs, never()).findByStatusInAndStartedAtBefore(eq(List.of("running")), any());
 
         if (!durable) {

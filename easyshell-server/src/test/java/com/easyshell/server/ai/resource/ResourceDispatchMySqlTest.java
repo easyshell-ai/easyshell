@@ -68,9 +68,9 @@ class ResourceDispatchMySqlTest {
         @Bean AgentConnectionFence connectionFence(HostIdentityService identities, PlatformTransactionManager manager) {
             return new AgentConnectionFence(identities, manager);
         }
-        @Bean JobSendLedger sendLedger(JdbcTemplate jdbc, JobRepository jobs, TaskCounterService counters,
+        @Bean JobSendLedger sendLedger(JdbcTemplate jdbc, TaskCounterService counters,
                                        PlatformTransactionManager manager) {
-            return new JobSendLedger(jdbc, jobs, counters, manager);
+            return new JobSendLedger(jdbc, counters, manager);
         }
         @Bean com.easyshell.server.security.JwtUtils jwtUtils() { return mock(com.easyshell.server.security.JwtUtils.class); }
         @Bean com.easyshell.server.security.AgentCredentialGenerationValidator credentialGenerations() {

@@ -597,12 +597,12 @@ public class TaskServiceImpl implements TaskService {
     @Override
     @Transactional
     public void appendJobLog(String jobId, String logLine, String agentId) {
-        Job job = jobRepository.findById(jobId).orElse(null);
-        if (job == null) return;
+        var route = jobRepository.findLogRouteById(jobId).orElse(null);
+        if (route == null) return;
 
-        if (agentId != null && !agentId.equals(job.getAgentId())) {
+        if (agentId != null && !agentId.equals(route.getAgentId())) {
             log.warn("Ignoring log for job {} submitted by agent {} (job belongs to {})",
-                    jobId, agentId, job.getAgentId());
+                    jobId, agentId, route.getAgentId());
             return;
         }
 
@@ -619,7 +619,7 @@ public class TaskServiceImpl implements TaskService {
             jobLogBuffer.append(jobId, logLine);
         }
 
-        Runnable publish = () -> logWebSocketHandler.sendLog(job.getTaskId(), jobId, logLine);
+        Runnable publish = () -> logWebSocketHandler.sendLog(route.getTaskId(), jobId, logLine);
         // A slow browser subscriber must not hold the Agent's JDBC identity lock.
         if (connectionFence != null && connectionFence.heldByCurrentThread()
                 && TransactionSynchronizationManager.isSynchronizationActive()) {

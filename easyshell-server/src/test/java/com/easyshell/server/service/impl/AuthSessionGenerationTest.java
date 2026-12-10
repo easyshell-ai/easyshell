@@ -15,6 +15,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.util.Optional;
 
@@ -29,10 +31,11 @@ class AuthSessionGenerationTest {
     private final UserRefreshGenerationRepository generations = mock(UserRefreshGenerationRepository.class);
     private final AuditLogService audit = mock(AuditLogService.class);
     private final LoginFailureAudit failures = mock(LoginFailureAudit.class);
+    private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
     private final JwtUtils jwt = new JwtUtils();
     private final AuthServiceImpl auth = new AuthServiceImpl(users, passwords, jwt, tokens,
             generations, new LiteUserAccess(users), audit, failures,
-            new com.easyshell.server.security.LoginThrottle(new SimpleMeterRegistry()));
+            new com.easyshell.server.security.LoginThrottle(new SimpleMeterRegistry()), transactions);
     private User user;
 
     @BeforeEach
@@ -45,6 +48,7 @@ class AuthSessionGenerationTest {
         user.setUsername("alice");
         user.setPassword("hash");
         user.setRole("obsolete-role");
+        when(transactions.getTransaction(any())).thenAnswer(invocation -> new SimpleTransactionStatus());
         when(users.findByIdForUpdate(7L)).thenReturn(Optional.of(user));
         when(users.findByUsernameForUpdate("alice")).thenReturn(Optional.of(user));
         when(generations.read(7L)).thenReturn(3L);

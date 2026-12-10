@@ -69,6 +69,7 @@ public class HostActionService {
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
+    private final TransactionTemplate resultTransaction;
     private final LiteUserAccess users;
     private final AgentRepository agents;
     private final HostIdentityService identities;
@@ -95,6 +96,10 @@ public class HostActionService {
         // The row must be durable before the frame can leave the process.
         this.tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        // WebSocket results already hold the identity lock. Reuse its connection and keep
+        // the result and synchronous audit atomic, including for callers without a transaction.
+        this.resultTransaction = new TransactionTemplate(manager);
+        this.resultTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     public HostActionVO request(String agentId, HostActionRequest request, ActiveUser actor) {
@@ -319,9 +324,10 @@ public class HostActionService {
         String error = "FAILED".equals(next) ? boundedError(detail) : null;
         // SEND_FAILED is reserved for the platform's proof that no frame was sent.
         final String resultError = "SEND_FAILED".equals(error) ? "Agent reported: SEND_FAILED" : error;
-        Boolean applied = tx.execute(txStatus -> {
+        Boolean applied = resultTransaction.execute(txStatus -> {
+            // Use the current row even if the fence already established a repeatable-read snapshot.
             var rows = jdbc.query("SELECT action,status,requested_by FROM host_action "
-                            + "WHERE id=? AND agent_id=? AND generation=?",
+                            + "WHERE id=? AND agent_id=? AND generation=? FOR UPDATE",
                     (rs, row) -> new ResultRow(rs.getString("action"), rs.getString("status"),
                             rs.getLong("requested_by")), actionId, agentId, generation);
             if (rows.isEmpty()) {

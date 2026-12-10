@@ -154,7 +154,6 @@ public class HostProvisionServiceImpl implements HostProvisionService {
     }
 
     @Override
-    @Transactional
     public void deleteById(Long id) { requireUser(); attempts.archive(id); }
     @Override public HostCredentialVO retry(Long id) {
         requireUser();

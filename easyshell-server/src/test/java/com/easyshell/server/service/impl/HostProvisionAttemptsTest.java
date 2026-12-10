@@ -1,22 +1,37 @@
 package com.easyshell.server.service.impl;
 
+import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.User;
+import com.easyshell.server.repository.AgentRepository;
+import com.easyshell.server.repository.HostCredentialRepository;
+import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.HostProvisionService;
 import com.easyshell.server.service.provision.HostProvisionAttempts;
+import com.easyshell.server.service.provision.HostProvisionOwner;
 import com.easyshell.server.service.provision.HostProvisionTransport;
 import com.easyshell.server.support.TemplateH2Database;
+import com.easyshell.server.util.CryptoUtils;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.TransactionTemplate;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.*;
@@ -46,14 +61,179 @@ class HostProvisionAttemptsTest {
     }
 
     private HostProvisionAttempts coordinator(String lock) {
-        var coordinator = new HostProvisionAttempts(jdbc, new DataSourceTransactionManager(source), users, accounts, audit, transport);
-        ReflectionTestUtils.setField(coordinator, "ownership", new com.easyshell.server.service.provision.HostProvisionOwner(source));
+        return coordinator(jdbc, new DataSourceTransactionManager(source));
+    }
+
+    private HostProvisionAttempts coordinator(JdbcTemplate statements, DataSourceTransactionManager manager) {
+        var coordinator = new HostProvisionAttempts(statements, manager, users, accounts, audit, transport);
+        ReflectionTestUtils.setField(coordinator, "ownership", new HostProvisionOwner(statements.getDataSource()));
         var settings=mock(com.easyshell.server.service.provision.HostProvisionSettings.class);
         when(settings.freeze()).thenReturn(new com.easyshell.server.service.provision.HostProvisionSettings.Snapshot(
                 "https://example.test","synthetic","unused","unused","","","","test","go1.26.0",new byte[]{1}));
         ReflectionTestUtils.setField(coordinator, "settings", settings);
         coordinator.recover();
         return coordinator;
+    }
+
+    private HikariDataSource oneUsableConnectionPool() {
+        var config = new HikariConfig();
+        config.setJdbcUrl(source.getUrl());
+        config.setUsername("sa");
+        config.setMaximumPoolSize(2);
+        config.setConnectionTimeout(250);
+        return new HikariDataSource(config);
+    }
+
+    @Test void archiveThroughServiceUsesOneCheckoutInAdditionToTheOwner() {
+        seed();
+        try (var pool = oneUsableConnectionPool()) {
+            var manager = new DataSourceTransactionManager(pool);
+            var pooledJdbc = new JdbcTemplate(pool);
+            try (var owner = new Closing(coordinator(pooledJdbc, manager))) {
+                assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isEqualTo(1);
+                var target = new HostProvisionServiceImpl(mock(HostCredentialRepository.class), mock(AgentRepository.class),
+                        mock(CryptoUtils.class), new TransactionTemplate(manager), mock(SystemConfigRepository.class));
+                ReflectionTestUtils.setField(target, "users", users);
+                ReflectionTestUtils.setField(target, "attempts", owner.value);
+                var advice = new TransactionInterceptor();
+                advice.setTransactionManager(manager);
+                advice.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());
+                var proxy = new ProxyFactory(target);
+                proxy.addAdvice(advice);
+                var service = (HostProvisionService) proxy.getProxy();
+
+                var active = accounts.findByIdForUpdate(7L);
+                when(accounts.findByIdForUpdate(7L)).thenReturn(Optional.empty());
+                assertThatThrownBy(() -> service.deleteById(1L))
+                        .isInstanceOf(BusinessException.class).hasMessage("ACTIVE_USER_REQUIRED");
+                when(accounts.findByIdForUpdate(7L)).thenReturn(active);
+
+                pooledJdbc.update("UPDATE host_credential SET lifecycle_session_id='busy' WHERE id=1");
+                assertThatThrownBy(() -> service.deleteById(1L))
+                        .isInstanceOf(BusinessException.class).hasMessage("PROVISION_ALREADY_ACTIVE");
+                pooledJdbc.update("UPDATE host_credential SET lifecycle_session_id=NULL WHERE id=1");
+                verifyNoInteractions(audit);
+
+                doThrow(new IllegalStateException("synthetic archive audit failure")).doAnswer(invocation -> {
+                    assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isEqualTo(2);
+                    pooledJdbc.update("INSERT INTO audit_log(user_id,username,action,resource_type,resource_id,detail,ip,result) "
+                            + "VALUES(?,?,?,?,?,?,?,?)", invocation.getArguments());
+                    return null;
+                }).when(audit).logSync(7L, "effective-account", "HOST_CREDENTIAL_ARCHIVED", "host_credential",
+                        "1", "ARCHIVED", null, "success");
+                assertThatThrownBy(() -> service.deleteById(1L)).hasMessage("synthetic archive audit failure");
+                assertThat(pooledJdbc.queryForObject("SELECT archived_at FROM host_credential WHERE id=1",
+                        LocalDateTime.class)).isNull();
+
+                service.deleteById(1L);
+
+                assertThat(pooledJdbc.queryForObject("SELECT archived_at FROM host_credential WHERE id=1",
+                        LocalDateTime.class)).isNotNull();
+                assertThat(pooledJdbc.queryForList("SELECT resource_id FROM audit_log WHERE action='HOST_CREDENTIAL_ARCHIVED'",
+                        String.class)).containsExactly("1");
+                assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isEqualTo(1);
+                verifyNoInteractions(transport);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void workerRejectionCommitsTerminalReceiptWithTheAdmissionCheckout(boolean shutdown) {
+        seed();
+        try (var pool = oneUsableConnectionPool()) {
+            var manager = new DataSourceTransactionManager(pool);
+            var pooledJdbc = new JdbcTemplate(pool);
+            try (var owner = new Closing(coordinator(pooledJdbc, manager))) {
+                var workers = workers(owner.value);
+                var release = new CountDownLatch(1);
+                try {
+                    if (shutdown) {
+                        doAnswer(invocation -> {
+                            workers.shutdown();
+                            return null;
+                        }).when(audit).logSync(any(), any(), eq("HOST_PROVISION_QUEUED"), any(), any(), any(), any(), any());
+                    } else {
+                        occupyWorkers(workers, release);
+                        while (workers.getQueue().remainingCapacity() > 0) workers.execute(() -> { });
+                        assertThat(owner.value.hasWorkerCapacity()).isFalse();
+                    }
+
+                    String attempt = owner.value.queue(1L);
+
+                    var receipt = owner.value.detail(1L, attempt);
+                    assertThat(receipt.status()).isEqualTo("FAILED");
+                    assertThat(receipt.summary()).isEqualTo("EXECUTOR_REJECTED");
+                    assertThat(receipt.finishedAt()).isNotNull();
+                    assertThat(receipt.auditPending()).isTrue();
+                    assertThat(pooledJdbc.queryForObject("SELECT active_attempt_id FROM host_credential WHERE id=1",
+                            String.class)).isNull();
+                    assertThat(pooledJdbc.queryForObject("SELECT latest_attempt_id FROM host_credential WHERE id=1",
+                            String.class)).isEqualTo(attempt);
+                    assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isEqualTo(1);
+                    verifyNoInteractions(transport);
+
+                    owner.value.reconcileDeadlinesAndAudit();
+                    verify(audit).logSync(7L, "effective-account", "HOST_PROVISION_FINISHED", "host_provision_attempt",
+                            attempt, "status=FAILED, summary=EXECUTOR_REJECTED", null, "failure");
+                    assertThat(pooledJdbc.queryForObject("SELECT audit_pending FROM host_provision_attempt WHERE id=?",
+                            Integer.class, attempt)).isZero();
+                } finally {
+                    release.countDown();
+                }
+            }
+        }
+    }
+
+    @Test void rollbackAndDeadlineCancellationReturnAnUnstartedWorkerSlot() {
+        seed();
+        var manager = new DataSourceTransactionManager(source);
+        try (var owner = new Closing(coordinator(jdbc, manager))) {
+            var workers = workers(owner.value);
+            var release = new CountDownLatch(1);
+            try {
+                occupyWorkers(workers, release);
+                while (workers.getQueue().remainingCapacity() > 1) workers.execute(() -> { });
+
+                new TransactionTemplate(manager).executeWithoutResult(transaction -> {
+                    owner.value.queueLinked(1L, attempt -> { });
+                    assertThat(workers.getQueue().remainingCapacity()).isZero();
+                    transaction.setRollbackOnly();
+                });
+                assertThat(workers.getQueue().remainingCapacity()).isEqualTo(1);
+                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_provision_attempt", Integer.class)).isZero();
+
+                String attempt = owner.value.queue(1L);
+                assertThat(workers.getQueue().remainingCapacity()).isZero();
+                jdbc.update("UPDATE host_provision_attempt SET deadline_at=DATEADD('SECOND',-1,CURRENT_TIMESTAMP) "
+                        + "WHERE id=?", attempt);
+                owner.value.reconcileDeadlinesAndAudit();
+
+                assertThat(workers.getQueue().remainingCapacity()).isEqualTo(1);
+                assertThat(owner.value.detail(1L, attempt).status()).isEqualTo("INTERRUPTED_UNKNOWN");
+                assertThat(jdbc.queryForObject("SELECT active_attempt_id FROM host_credential WHERE id=1",
+                        String.class)).isNull();
+                verifyNoInteractions(transport);
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    private static ThreadPoolExecutor workers(HostProvisionAttempts coordinator) {
+        return (ThreadPoolExecutor) ReflectionTestUtils.getField(coordinator, "executor");
+    }
+
+    private static void occupyWorkers(ThreadPoolExecutor workers, CountDownLatch release) {
+        for (int i = 0; i < workers.getMaximumPoolSize(); i++) {
+            workers.execute(() -> {
+                try {
+                    release.await();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+        }
     }
 
     @Test void missingProductionTransportTerminatesWithoutRemoteExecution() throws Exception {

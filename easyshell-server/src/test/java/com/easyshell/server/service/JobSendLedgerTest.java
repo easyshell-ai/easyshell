@@ -1,8 +1,6 @@
 package com.easyshell.server.service;
 
 import com.easyshell.server.model.dto.JobResultRequest;
-import com.easyshell.server.model.entity.Job;
-import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.service.impl.TaskCounterService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,7 +11,6 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
 import java.time.LocalDateTime;
-import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.*;
@@ -25,7 +22,6 @@ public class JobSendLedgerTest {
     private JdbcTemplate jdbc;
     private JobSendLedger ledger;
     private TaskCounterService counters;
-    private JobRepository jobs;
     private javax.sql.DataSource source;
     private AuditLogService audit;
 
@@ -63,9 +59,8 @@ public class JobSendLedgerTest {
             when(context.getConnection()).thenReturn(connection);
             new db.migration.V1_2_16_1__job_send_guards().migrate(context);
         } catch(Exception failure) { throw new IllegalStateException(failure); }
-        jobs = mock(JobRepository.class);
         counters = mock(TaskCounterService.class);
-        ledger = new JobSendLedger(jdbc, jobs, counters, new DataSourceTransactionManager(dataSource));
+        ledger = new JobSendLedger(jdbc, counters, new DataSourceTransactionManager(dataSource));
         audit = mock(AuditLogService.class);
         ledger.setAuditLogService(audit);
         insert("j", 3, false);
@@ -74,8 +69,6 @@ public class JobSendLedgerTest {
     void insert(String id, long generation, boolean bound) {
         jdbc.update("INSERT INTO job (id,task_id,agent_id,status,created_at,target_generation,bound_required) VALUES (?,'t','host',0,?,?,?)",
                 id, LocalDateTime.now(), generation, bound);
-        Job job = new Job(); job.setId(id); job.setTaskId("t"); job.setAgentId("host"); job.setTargetGeneration(generation);
-        when(jobs.findById(id)).thenReturn(Optional.of(job));
     }
 
     @Test void claimCommitsBeforeReturnAndCannotBeClaimedAgain() {
@@ -116,7 +109,7 @@ public class JobSendLedgerTest {
         assertThat(ledger.result(JobResultRequest.builder().jobId("j").status(1).build(), "host", 3, "c1")).isFalse();
         assertThat(ledger.result(result, "host", 3, "c1")).isTrue();
         assertThat(ledger.result(result, "host", 3, "c1")).isFalse();
-        verify(counters, times(1)).resolveSentJob(any(), eq(2), isNull(), eq("done"), isNull());
+        verify(counters, times(1)).resolveSentJob(eq("j"), eq("t"), eq(2), isNull(), eq("done"), isNull());
         assertThat(jdbc.queryForObject("SELECT result_output FROM job_send_attempt WHERE job_id='j'", String.class)).isEqualTo("done");
     }
 
@@ -130,7 +123,7 @@ public class JobSendLedgerTest {
                 "host", 3, "c1")).isTrue();
         assertThat(jdbc.queryForObject("SELECT result_output FROM job_send_attempt WHERE job_id='j'", String.class))
                 .isEqualTo("password=***");
-        verify(counters).resolveSentJob(any(), eq(2), isNull(), eq("password=***"), isNull());
+        verify(counters).resolveSentJob(eq("j"), eq("t"), eq(2), isNull(), eq("password=***"), isNull());
         assertThat(ledger.safeOutput("x".repeat(JobSendLedger.MAX_RESULT_LENGTH + 1)))
                 .isEqualTo("[SYSTEM] Output exceeded limit");
     }
@@ -154,7 +147,7 @@ public class JobSendLedgerTest {
                 .doesNotContain("hunter2")
                 .doesNotContain("sk-abcdefghijklmnopqrstuvwxyz")
                 .doesNotContain("AKIAABCDEFGHIJKLMNOP");
-        verify(counters).resolveSentJob(any(), eq(2), isNull(), eq("done"), eq(stored));
+        verify(counters).resolveSentJob(eq("j"), eq("t"), eq(2), isNull(), eq("done"), eq(stored));
         assertThat(ledger.start("j", "host", 3, "c1", "LEGACY", false, 30)).isNull();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM job_send_attempt WHERE job_id='j'", Integer.class)).isEqualTo(1);
     }
@@ -170,7 +163,7 @@ public class JobSendLedgerTest {
                 .resultPayload(second).build(), "host", 3, "c1")).isFalse();
         assertThat(jdbc.queryForObject("SELECT result_payload FROM job_send_attempt WHERE job_id='j'", String.class))
                 .isEqualTo(stored);
-        verify(counters, times(1)).resolveSentJob(any(), eq(2), isNull(), eq("done"), eq(stored));
+        verify(counters, times(1)).resolveSentJob(eq("j"), eq("t"), eq(2), isNull(), eq("done"), eq(stored));
     }
 
     @Test void unknownLateResultSavesPayloadExactlyOnce() {
@@ -185,7 +178,7 @@ public class JobSendLedgerTest {
                 .resultPayload(validPayload(0, "ISSUE_PRESENT", "duplicate")).build(), "host", 3, "c1")).isFalse();
         assertThat(jdbc.queryForObject("SELECT result_payload FROM job_send_attempt WHERE job_id='j'", String.class))
                 .isEqualTo(stored);
-        verify(counters, times(1)).resolveSentJob(any(), eq(4), eq(-1), eq("timed out"), eq(stored));
+        verify(counters, times(1)).resolveSentJob(eq("j"), eq("t"), eq(4), eq(-1), eq("timed out"), eq(stored));
     }
 
     @Test void invalidPayloadIsStoredAsNullWithoutRejectingExecutionResult() {
@@ -209,7 +202,7 @@ public class JobSendLedgerTest {
             assertThat(jdbc.queryForObject("SELECT result_payload FROM job_send_attempt WHERE job_id=?", String.class, id))
                     .as("invalid payload %d must be stored as NULL", i).isNull();
         }
-        verify(counters, times(invalid.length)).resolveSentJob(any(), eq(2), isNull(), eq("done"), isNull());
+        verify(counters, times(invalid.length)).resolveSentJob(startsWith("invalid-"), eq("t"), eq(2), isNull(), eq("done"), isNull());
     }
 
     private static String validPayload(int code, String result, String summary) {
@@ -266,27 +259,27 @@ public class JobSendLedgerTest {
             when(claims.get("type")).thenReturn("agent");
             assertThat(ledger.resultHttp(result, "host")).isTrue();
             assertThat(ledger.logHttp("j", "host", "post-terminal", acceptedLogs::add)).isFalse();
-            verify(counters).resolveSentJob(any(), eq(2), isNull(), eq("token=***"), isNull());
+            verify(counters).resolveSentJob(eq("j"), eq("t"), eq(2), isNull(), eq("token=***"), isNull());
         } finally { org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes(); }
     }
 
     void assertRollback(String id) {
         ledger.start(id, "host", 3, "c1", "LEGACY", false, 30);
-        when(counters.resolveSentJob(any(), anyInt(), any(), any(), any())).thenThrow(new IllegalStateException("counter failure"));
+        when(counters.resolveSentJob(eq(id), eq("t"), anyInt(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("counter failure"));
         assertThatThrownBy(() -> ledger.result(JobResultRequest.builder().jobId(id).status(2).build(), "host", 3, "c1"))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(jdbc.queryForObject("SELECT state FROM job_send_attempt WHERE job_id=?", String.class, id)).isEqualTo("SEND_STARTED");
     }
 
-    @Test void resultProjectionReadsPersistedSendIdentityBeforeMockRepository() {
+    @Test void resultUsesTheLockedJobIdentityAndParentTask() {
         ledger.start("j", "host", 3, "c1", "LEGACY", false, 30);
         var result = JobResultRequest.builder().jobId("j").status(2).build();
-        // JdbcTemplate is real, not SQL-string stubbed. A same-connection report still
-        // cannot pass the new job projection if its authenticated agent differs.
+        // A same-connection report still cannot pass if its authenticated agent differs.
         assertThat(ledger.result(result, "other-host", 3, "c1")).isFalse();
-        verifyNoInteractions(jobs, counters, audit);
+        verifyNoInteractions(counters, audit);
         assertThat(ledger.result(result, "host", 3, "c1")).isTrue();
-        verify(jobs).findById("j");
+        verify(counters).resolveSentJob("j", "t", 2, null, null, null);
         verifyNoInteractions(audit);
     }
 

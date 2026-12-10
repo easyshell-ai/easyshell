@@ -69,11 +69,11 @@ public class TaskCounterService {
 
     /** Compare-and-set and counters share one transaction, including late UNKNOWN reconciliation. */
     @Transactional
-    public boolean resolveSentJob(Job job, int status, Integer exitCode, String output, String resultPayload) {
+    public boolean resolveSentJob(String jobId, String taskId, int status, Integer exitCode, String output, String resultPayload) {
         if (status != 2 && status != 3 && status != 4) return false;
-        if (jobRepository.resolveSentJobAtomically(job.getId(), status, exitCode, output, resultPayload,
+        if (jobRepository.resolveSentJobAtomically(jobId, status, exitCode, output, resultPayload,
                 LocalDateTime.now()) != 1) return false;
-        incrementCounters(job.getTaskId(), status);
+        incrementCounters(taskId, status);
         return true;
     }
 
@@ -113,6 +113,11 @@ public class TaskCounterService {
      * @param jobStatus 刚终态化的 job 状态：2=success，3=failed，4=timeout，其余不计数
      */
     private void incrementCounters(String taskId, int jobStatus) {
+        if ((jobStatus == 2 || jobStatus == 3 || jobStatus == 4)
+                && taskRepository.incrementCountersWhileRunning(taskId, jobStatus) == 1) {
+            return;
+        }
+
         int incremented = taskRepository.incrementCountersAtomically(taskId, jobStatus);
         if (incremented == 0) {
             log.warn("Task {} not found while applying job status {}", taskId, jobStatus);

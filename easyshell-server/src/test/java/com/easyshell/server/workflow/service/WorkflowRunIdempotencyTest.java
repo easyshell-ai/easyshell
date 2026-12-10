@@ -7,15 +7,15 @@ import com.easyshell.server.model.entity.WorkflowVersion;
 import com.easyshell.server.repository.*;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.workflow.engine.WorkflowEngine;
+import com.easyshell.server.workflow.engine.WorkflowRunAdmission;
 import com.easyshell.server.workflow.properties.WorkflowProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.springframework.transaction.PlatformTransactionManager;
 
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -23,7 +23,7 @@ import static org.mockito.Mockito.*;
 
 class WorkflowRunIdempotencyTest {
     @Test
-    void replayRequiresSameWorkflowVersionAndInputIncludingUniqueKeyRace() {
+    void replayRequiresSameWorkflowVersionAndInputAndNeverSubmitsAnotherDrive() {
         WorkflowRepository workflows = mock(WorkflowRepository.class);
         WorkflowVersionRepository versions = mock(WorkflowVersionRepository.class);
         WorkflowRunRepository runs = mock(WorkflowRunRepository.class);
@@ -40,23 +40,21 @@ class WorkflowRunIdempotencyTest {
         when(runs.findByStartedByAndIdempotencyKey(42L, "key")).thenReturn(Optional.of(first));
         WorkflowProperties properties = new WorkflowProperties();
         properties.getEngine().setMinTriggerIntervalSec(0);
-        WorkflowRunService service = new WorkflowRunService(workflows, versions, runs,
-                mock(WorkflowNodeRunRepository.class), mock(WorkflowApprovalRepository.class),
-                mock(WorkflowEngine.class), mock(AuditLogService.class), properties,
-                new ObjectMapper(), mock(PlatformTransactionManager.class));
+        var admission = mock(WorkflowRunAdmission.class);
+        when(admission.serialized(any())).thenAnswer(call -> call.<Supplier<?>>getArgument(0).get());
+        var engine = mock(WorkflowEngine.class);
+        WorkflowRunService service = new WorkflowRunService(workflows, versions, runs, engine,
+                mock(AuditLogService.class), properties, new ObjectMapper(), admission);
         ReflectionTestUtils.setField(service, "provenanceService", mock(WorkflowRunProvenanceService.class));
         com.easyshell.server.workflow.WorkflowTestUsers.active(service);
 
-        assertThat(service.trigger(1L, 2L, Map.of(), 42L, "key", "manual")).isSameAs(first);
-        assertThatThrownBy(() -> service.trigger(3L, 2L, Map.of(), 42L, "key", "manual"))
+        assertThat(service.startRun(1L, 2L, Map.of(), 42L, "key", "manual")).isSameAs(first);
+        assertThatThrownBy(() -> service.startRun(3L, 2L, Map.of(), 42L, "key", "manual"))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("IDEMPOTENCY_CONFLICT");
-        assertThatThrownBy(() -> service.trigger(1L, 3L, Map.of(), 42L, "key", "manual"))
+        assertThatThrownBy(() -> service.startRun(1L, 3L, Map.of(), 42L, "key", "manual"))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("IDEMPOTENCY_CONFLICT");
 
-        when(runs.findByStartedByAndIdempotencyKey(42L, "key"))
-                .thenReturn(Optional.empty(), Optional.of(first));
-        when(runs.saveAndFlush(any())).thenThrow(new DataIntegrityViolationException("duplicate"));
-        assertThatThrownBy(() -> service.trigger(3L, 2L, Map.of(), 42L, "key", "manual"))
-                .isInstanceOf(BusinessException.class).hasMessageContaining("IDEMPOTENCY_CONFLICT");
+        verify(runs, never()).saveAndFlush(any());
+        verifyNoInteractions(engine);
     }
 }

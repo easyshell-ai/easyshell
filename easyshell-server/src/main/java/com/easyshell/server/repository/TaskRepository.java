@@ -90,6 +90,14 @@ public interface TaskRepository extends JpaRepository<Task, String> {
             "where t.id = :id")
     int incrementCountersAtomically(@Param("id") String taskId, @Param("status") int status);
 
+    /** Non-final result: count it and release the task row without a separate counts read. */
+    @Modifying(flushAutomatically = true)
+    @Query("update Task t set " +
+            "t.successCount = t.successCount + case when :status = 2 then 1 else 0 end, " +
+            "t.failedCount = t.failedCount + case when :status = 3 or :status = 4 then 1 else 0 end " +
+            "where t.id = :id and t.status = 1 and t.successCount + t.failedCount + 1 < t.totalCount")
+    int incrementCountersWhileRunning(@Param("id") String taskId, @Param("status") int status);
+
     /**
      * 原子写任务终态：仅当任务仍处于 running(1) 时才生效。
      * <p>

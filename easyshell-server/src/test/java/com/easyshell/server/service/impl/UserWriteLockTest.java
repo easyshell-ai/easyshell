@@ -20,6 +20,8 @@ import com.easyshell.server.security.JwtUtils;
 import com.easyshell.server.security.RefreshTokenStore;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.util.Optional;
 
@@ -38,12 +40,14 @@ class UserWriteLockTest {
     private final UserServiceImpl userService = new UserServiceImpl(users, passwords, tokens, state, generations, audit,
             mock(LiteUserAccess.class), mock(org.springframework.context.ApplicationEventPublisher.class));
     private final LoginFailureAudit failureAudit = mock(LoginFailureAudit.class);
+    private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
     private final AuthServiceImpl auth = new AuthServiceImpl(users, passwords, jwt, tokens,
             generations, new LiteUserAccess(users), audit, failureAudit,
-            new com.easyshell.server.security.LoginThrottle(new SimpleMeterRegistry()));
+            new com.easyshell.server.security.LoginThrottle(new SimpleMeterRegistry()), transactions);
 
     @BeforeEach
     void actor() {
+        when(transactions.getTransaction(any())).thenAnswer(invocation -> new SimpleTransactionStatus());
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(99L, "actor"));
     }

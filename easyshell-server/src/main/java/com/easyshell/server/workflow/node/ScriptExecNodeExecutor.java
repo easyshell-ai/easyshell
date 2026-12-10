@@ -22,6 +22,7 @@ import com.easyshell.server.repository.WorkflowRunProvenanceRepository;
 import com.easyshell.server.repository.WorkflowRunRepository;
 import com.easyshell.server.service.ClusterService;
 import com.easyshell.server.service.DispatchAuthority;
+import com.easyshell.server.service.JobSendLedger;
 import com.easyshell.server.service.TagService;
 import com.easyshell.server.service.TaskService;
 import com.easyshell.server.workflow.approval.WorkflowApprovalStore;
@@ -733,10 +734,9 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
             if (ctx.isCancelled()) {
                 throw new NodeCancelledException("运行已取消，停止等待 task " + taskId);
             }
-            List<Job> jobs = jobRepository.findByTaskId(taskId);
-            if (jobs.stream().anyMatch(job -> Integer.valueOf(6).equals(job.getStatus()))) {
-                jobs.stream().filter(job -> Integer.valueOf(0).equals(job.getStatus()))
-                        .forEach(taskService::expireQueuedJob);
+            // Only the terminal output step needs to load every Job and its output.
+            if (jobRepository.existsByTaskIdAndStatus(taskId, JobSendLedger.UNKNOWN)) {
+                jobRepository.findByTaskIdAndStatus(taskId, 0).forEach(taskService::expireQueuedJob);
                 throw new NodeFailedException("TASK_OUTCOME_UNKNOWN",
                         "关联 task " + taskId + " 存在结果未知的 job；仅查证既有任务，禁止自动重派");
             }

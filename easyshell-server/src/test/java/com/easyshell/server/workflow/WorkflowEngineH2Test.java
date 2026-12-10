@@ -49,6 +49,7 @@ import com.easyshell.server.workflow.engine.VariableStore;
 import com.easyshell.server.workflow.engine.WorkflowEngine;
 import com.easyshell.server.workflow.engine.WorkflowEvent;
 import com.easyshell.server.workflow.engine.WorkflowPendingWakeupScanner;
+import com.easyshell.server.workflow.engine.WorkflowRunAdmission;
 import com.easyshell.server.workflow.engine.WorkflowWatchdog;
 import com.easyshell.server.workflow.expression.ExpressionEvaluator;
 import com.easyshell.server.workflow.graph.DagValidator;
@@ -190,6 +191,7 @@ class WorkflowEngineH2Test {
     private AttemptAllocator attemptAllocator;
     private WorkflowApprovalStore approvalStore;
     private WorkflowProperties properties;
+    private WorkflowRunAdmission admission;
     private ExecutorService enginePool;
     private ThreadPoolTaskScheduler retryScheduler;
     private WorkflowEngine engine;
@@ -267,6 +269,7 @@ class WorkflowEngineH2Test {
         properties.getEngine().setDefaultNodeTimeoutSec(300);
         properties.getEngine().setMaxConcurrentNodes(5);
         properties.getEngine().setMinTriggerIntervalSec(0);
+        admission = new WorkflowRunAdmission(jdbc, runRepository, properties, transactionManager);
         enginePool = Executors.newFixedThreadPool(5, runnable -> {
             Thread thread = new Thread(runnable, "workflow-engine-test");
             thread.setDaemon(true);
@@ -303,8 +306,7 @@ class WorkflowEngineH2Test {
                 properties, objectMapper, transactionManager);
         ReflectionTestUtils.setField(engine, "warningEntityManager", entityManager);
         runService = new WorkflowRunService(workflowRepository, versionRepository, runRepository,
-                nodeRunRepository, approvalRepository, engine, auditLogService, properties, objectMapper,
-                transactionManager);
+                engine, auditLogService, properties, objectMapper, admission);
         ReflectionTestUtils.setField(runService, "provenanceService", provenanceService);
         resumeService = new WorkflowResumeService(approvalStore, runRepository, nodeRunRepository, engine,
                 auditLogService, properties, transactionManager);
@@ -820,7 +822,7 @@ class WorkflowEngineH2Test {
         runRepository.saveAndFlush(queued);
 
         WorkflowPendingWakeupScanner scanner = new WorkflowPendingWakeupScanner(
-                runRepository, engine, auditLogService, properties, transactionManager);
+                runRepository, engine, properties, admission);
         scanner.scanOnce();
 
         WorkflowRun terminal = awaitTerminal(queued.getId());
@@ -1111,8 +1113,7 @@ class WorkflowEngineH2Test {
             return NodeOutcome.SUCCEEDED;
         };
         WorkflowRunService gatedService = new WorkflowRunService(workflowRepository, versionRepository,
-                gatedRuns, gatedRepo, approvalRepository, gatedEngine, auditLogService, properties, objectMapper,
-                transactionManager);
+                gatedRuns, gatedEngine, auditLogService, properties, objectMapper, admission);
         ReflectionTestUtils.setField(gatedService, "provenanceService", provenanceService);
         WorkflowTestUsers.active(gatedEngine);
         WorkflowTestUsers.active(gatedService);
@@ -1311,8 +1312,7 @@ class WorkflowEngineH2Test {
             return NodeOutcome.SUCCEEDED;
         };
         WorkflowRunService retryService = new WorkflowRunService(workflowRepository, versionRepository,
-                runRepository, conflictingRepo, approvalRepository, retryEngine, auditLogService, properties,
-                objectMapper, transactionManager);
+                runRepository, retryEngine, auditLogService, properties, objectMapper, admission);
         ReflectionTestUtils.setField(retryService, "provenanceService", provenanceService);
         WorkflowTestUsers.active(retryEngine);
         WorkflowTestUsers.active(retryService);
@@ -1385,8 +1385,8 @@ class WorkflowEngineH2Test {
                 auditLogService, new SensitiveDataFilter(), Optional.of(events::add), enginePool,
                 retryScheduler, properties, objectMapper, transactionManager);
         WorkflowRunService conflictingRunService = new WorkflowRunService(workflowRepository,
-                versionRepository, runRepository, nodeRunRepository, approvalRepository,
-                conflictingEngine, auditLogService, properties, objectMapper, transactionManager);
+                versionRepository, runRepository, conflictingEngine, auditLogService, properties, objectMapper,
+                admission);
         ReflectionTestUtils.setField(conflictingRunService, "provenanceService", provenanceService);
         WorkflowTestUsers.active(conflictingEngine);
         WorkflowTestUsers.active(conflictingRunService);
@@ -2047,7 +2047,7 @@ class WorkflowEngineH2Test {
         }
 
         WorkflowPendingWakeupScanner scanner = new WorkflowPendingWakeupScanner(
-                runRepository, engine, auditLogService, properties, transactionManager);
+                runRepository, engine, properties, admission);
         scanner.scanOnce();
 
         assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
@@ -2890,8 +2890,7 @@ class WorkflowEngineH2Test {
                 dagValidator, expressionEvaluator, attemptAllocator, auditLogService, new SensitiveDataFilter(),
                 Optional.empty(), enginePool, retryScheduler, properties, objectMapper, transactionManager);
         WorkflowRunService realScriptService = new WorkflowRunService(workflowRepository, versionRepository,
-                runRepository, nodeRunRepository, approvalRepository, realScriptEngine, auditLogService, properties,
-                objectMapper, transactionManager);
+                runRepository, realScriptEngine, auditLogService, properties, objectMapper, admission);
         ReflectionTestUtils.setField(realScriptService, "provenanceService", provenanceService);
         WorkflowTestUsers.active(realScriptEngine);
         WorkflowTestUsers.active(realScriptService);
@@ -2980,7 +2979,7 @@ class WorkflowEngineH2Test {
         AgentWebSocketHandler agentHandler = mock(AgentWebSocketHandler.class);
         lenient().when(agentHandler.isAgentConnected(anyString())).thenReturn(true);
         lenient().when(agentHandler.dispatchJob(any(), any(), any(), anyInt())).thenReturn(true);
-        var sendLedger = new com.easyshell.server.service.JobSendLedger(jdbc, jobRepository, counterService, transactionManager);
+        var sendLedger = new com.easyshell.server.service.JobSendLedger(jdbc, counterService, transactionManager);
         when(agentHandler.dispatchJobDetailed(anyString(), any(Job.class), anyString(), anyInt(),
                 org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyBoolean()))
                 .thenAnswer(inv -> sendLedger.start(((Job) inv.getArgument(1)).getId(), inv.getArgument(0), inv.getArgument(4),

@@ -1,30 +1,22 @@
 package com.easyshell.server.workflow.service;
 
 import com.easyshell.server.common.exception.BusinessException;
-import com.easyshell.server.model.entity.Workflow;
 import com.easyshell.server.model.entity.WorkflowRun;
 import com.easyshell.server.model.entity.WorkflowVersion;
-import com.easyshell.server.repository.WorkflowApprovalRepository;
-import com.easyshell.server.repository.WorkflowNodeRunRepository;
 import com.easyshell.server.repository.WorkflowRepository;
 import com.easyshell.server.repository.WorkflowRunRepository;
 import com.easyshell.server.repository.WorkflowVersionRepository;
 import com.easyshell.server.service.AuditLogService;
-import com.easyshell.server.workflow.engine.VariableStore;
 import com.easyshell.server.workflow.engine.WorkflowEngine;
+import com.easyshell.server.workflow.engine.WorkflowRunAdmission;
 import com.easyshell.server.workflow.model.ValueType;
 import com.easyshell.server.workflow.model.VariableSpec;
 import com.easyshell.server.workflow.model.WorkflowDefinition;
 import com.easyshell.server.workflow.properties.WorkflowProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
@@ -40,10 +32,9 @@ import java.util.UUID;
  * <p>四件事：① 入参按 {@code definition.variables} 校验（类型系统 + 必填 + 默认值）；
  * ② {@code uk_wfr_idem(started_by, idempotency_key)} 幂等（重复触发返回 200 + 首个 runId）；
  * ③ 全局并发上限（超出的 run 置 queued，由扫描器泵回）；
- * ④ 条件 UPDATE pending/queued -&gt; running 后 {@code submitDrive}——<b>立即返回，
+ * ④ 提交 running 状态后 {@code submitDrive}——<b>立即返回，
  * drive 永远不跑在 HTTP 线程上</b>（§3.2.1）。</p>
  */
-@Slf4j
 @Service
 public class WorkflowRunService {
 
@@ -52,9 +43,8 @@ public class WorkflowRunService {
     private final WorkflowRepository workflowRepository;
     private final WorkflowVersionRepository versionRepository;
     private final WorkflowRunRepository runRepository;
-    private final WorkflowNodeRunRepository nodeRunRepository;
-    private final WorkflowApprovalRepository approvalRepository;
     private final WorkflowEngine engine;
+    private final WorkflowRunAdmission admission;
     private final AuditLogService auditLogService;
     private final WorkflowProperties properties;
     private final ObjectMapper objectMapper;
@@ -63,41 +53,40 @@ public class WorkflowRunService {
     @Autowired
     private com.easyshell.server.security.LiteUserAccess users;
 
-    /** 显式事务边界（REQUIRED）：触发链路要么整段落库要么整段回滚，不留半份 run */
-    private final TransactionTemplate transactionTemplate;
-
     public WorkflowRunService(WorkflowRepository workflowRepository,
                               WorkflowVersionRepository versionRepository,
                               WorkflowRunRepository runRepository,
-                              WorkflowNodeRunRepository nodeRunRepository,
-                              WorkflowApprovalRepository approvalRepository,
                               WorkflowEngine engine,
                               AuditLogService auditLogService,
                               WorkflowProperties properties,
                               ObjectMapper objectMapper,
-                              PlatformTransactionManager transactionManager) {
+                              WorkflowRunAdmission admission) {
         this.workflowRepository = workflowRepository;
         this.versionRepository = versionRepository;
         this.runRepository = runRepository;
-        this.nodeRunRepository = nodeRunRepository;
-        this.approvalRepository = approvalRepository;
         this.engine = engine;
         this.auditLogService = auditLogService;
         this.properties = properties;
         this.objectMapper = objectMapper;
-        this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.admission = admission;
     }
 
-    /**
-     * 触发一个运行（幂等）。
-     *
-     * @param idempotencyKey 同 userId 同 key 重复触发返回首个 run（§3.5 幂等①）
-     */
-    @Transactional
-    public WorkflowRun trigger(Long workflowId, Long versionId, Map<String, Object> input,
-                               Long userId, String idempotencyKey, String triggerType) {
+    /** Persist the admission decision before submitting a new run to the engine. */
+    public WorkflowRun startRun(Long workflowId, Long versionId, Map<String, Object> input,
+                                Long userId, String idempotencyKey, String triggerType) {
+        String owner = ownerInstance();
+        AdmissionResult result = admission.serialized(() ->
+                admit(workflowId, versionId, input, userId, idempotencyKey, triggerType, owner));
+        if (result.startDrive()) {
+            engine.submitDrive(result.run());
+        }
+        return result.run();
+    }
+
+    private AdmissionResult admit(Long workflowId, Long versionId, Map<String, Object> input,
+                                  Long userId, String idempotencyKey, String triggerType, String owner) {
         var actor = users.requireActive(userId);
-        Workflow workflow = workflowRepository.findById(workflowId)
+        workflowRepository.findById(workflowId)
                 .orElseThrow(() -> new BusinessException(404, "WORKFLOW_NOT_FOUND"));
         WorkflowVersion version = versionRepository.findByIdAndWorkflowId(versionId, workflowId)
                 .orElseThrow(() -> new BusinessException(404, "WORKFLOW_NOT_FOUND"));
@@ -114,7 +103,8 @@ public class WorkflowRunService {
         if (idempotencyKey != null && !idempotencyKey.isBlank()) {
             Optional<WorkflowRun> existing = runRepository.findByStartedByAndIdempotencyKey(userId, idempotencyKey);
             if (existing.isPresent()) {
-                return replayOrConflict(existing.get(), workflowId, versionId, normalizedInput);
+                return new AdmissionResult(
+                        replayOrConflict(existing.get(), workflowId, versionId, normalizedInput), false);
             }
         }
 
@@ -138,81 +128,33 @@ public class WorkflowRunService {
         run.setVersionNo(version.getVersion());
         run.setTriggerType(triggerType == null || triggerType.isBlank() ? "manual" : triggerType);
         run.setStatus("pending");
+        run.setCreatedAt(LocalDateTime.now());
         run.setStartedBy(userId);
         run.setIdempotencyKey(idempotencyKey);
         run.setInputJson(toJson(normalizedInput));
         run.setRiskSnapshotJson(version.getEstimatedRisk());
-        try {
-            run = runRepository.saveAndFlush(run);
-        } catch (DataIntegrityViolationException e) {
-            // 并发同 key：唯一键兜底，重查后返回首个 run（§3.5）
-            if (idempotencyKey != null && !idempotencyKey.isBlank()) {
-                return runRepository.findByStartedByAndIdempotencyKey(userId, idempotencyKey)
-                        .map(first -> replayOrConflict(first, workflowId, versionId, normalizedInput))
-                        .orElseThrow(() -> new BusinessException(409, "IDEMPOTENCY_CONFLICT"));
-            }
-            throw e;
-        }
+        run = runRepository.saveAndFlush(run);
 
         provenanceService.initialize(run, version);
         // 触发审计（五类高危事件之一，同步写）
         auditLogService.logSync(userId, actor.getUsername(), "WORKFLOW_RUN_TRIGGER", "workflow_run", run.getId(),
                 "workflow=" + workflowId + ", version=" + versionId + ", trigger=" + run.getTriggerType(),
                 null, "success");
-        return run;
-    }
-
-    /**
-     * 触发并启动执行：校验入参 → 建 run → 灌变量 → 条件 UPDATE 启动 → 提交 drive。
-     *
-     * <p>{@code submitDrive} 注册在事务 afterCommit：drive 跑在引擎池线程上，
-     * 必须能看到已提交的 run 行（§3.2.1：drive 永远不跑在 HTTP 线程上）。</p>
-     *
-     * @return 已启动的 run（status=running 或 queued）
-     */
-    public WorkflowRun startRun(Long workflowId, Long versionId, Map<String, Object> input,
-                                Long userId, String idempotencyKey, String triggerType) {
-        return transactionTemplate.execute(status ->
-                startRunInTransaction(workflowId, versionId, input, userId, idempotencyKey, triggerType));
-    }
-
-    private WorkflowRun startRunInTransaction(Long workflowId, Long versionId, Map<String, Object> input,
-                                              Long userId, String idempotencyKey, String triggerType) {
-        WorkflowRun run = trigger(workflowId, versionId, input, userId, idempotencyKey, triggerType);
-        WorkflowDefinition def = parseDefinition(
-                versionRepository.findDefinition(run.getVersionId()).orElse("{}"));
-
-        long active = runRepository.countByStatusIn(List.of("pending", "queued", "running", "waiting"));
-        boolean hasCapacity = active <= properties.getEngine().getMaxConcurrentRuns();
-        if (hasCapacity) {
-            int started = runRepository.startAtomically(run.getId(), LocalDateTime.now(), ownerInstance());
-            if (started == 0) {
-                // 已被取消/终态（并发取消竞态）：不再驱动
-                return runRepository.findById(run.getId()).orElse(run);
-            }
-            afterCommit(() -> engine.submitDrive(run));
+        // A new run must leave this transaction running or queued. Give queued work precedence.
+        boolean startDrive = admission.hasCapacity() && !runRepository.existsByStatusAndCancelRequestedFalse("queued");
+        if (startDrive) {
+            LocalDateTime startedAt = LocalDateTime.now();
+            run.setStatus("running");
+            run.setStartedAt(startedAt);
+            run.setHeartbeatAt(startedAt);
+            run.setOwnerInstance(owner);
         } else {
-            // 背压①：置 queued，由 WorkflowPendingWakeupScanner 泵回（§3.9）
-            runRepository.queueIfPending(run.getId());
-            log.info("run {} 进入排队（当前活跃 run 数 {}）", run.getId(), active);
+            run.setStatus("queued");
         }
-        return runRepository.findById(run.getId()).orElse(run);
+        return new AdmissionResult(run, startDrive);
     }
 
-    /** 事务提交后执行；没有活动事务时直接执行（测试/内部调用） */
-    private void afterCommit(Runnable action) {
-        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
-            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-                    new org.springframework.transaction.support.TransactionSynchronization() {
-                        @Override
-                        public void afterCommit() {
-                            action.run();
-                        }
-                    });
-        } else {
-            action.run();
-        }
-    }
+    private record AdmissionResult(WorkflowRun run, boolean startDrive) {}
 
     /**
      * 幂等重放（§3.5 幂等① / §6.2 {@code IDEMPOTENCY_CONFLICT}）。

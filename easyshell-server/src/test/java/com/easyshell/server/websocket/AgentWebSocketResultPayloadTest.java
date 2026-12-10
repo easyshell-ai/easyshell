@@ -138,11 +138,11 @@ class AgentWebSocketResultPayloadTest {
 
         var order = inOrder(budget, fence, ledger, tasks);
         order.verify(budget).log(any());
-        order.verify(fence).withIdentity(eq("host"), any());
+        order.verify(fence).withReceiptIdentity(eq("host"), any());
         order.verify(ledger).owns("job-1", "host", 3L, "c1");
         order.verify(tasks).appendJobLog("job-1", "filtered", "host");
         order.verify(budget).result(any());
-        order.verify(fence).withIdentity(eq("host"), any());
+        order.verify(fence).withReceiptIdentity(eq("host"), any());
         var result = ArgumentCaptor.forClass(JobResultRequest.class);
         order.verify(ledger).result(result.capture(), eq("host"), eq(3L), eq("c1"));
         assertThat(result.getValue().getStatus()).isEqualTo(2);
@@ -173,7 +173,7 @@ class AgentWebSocketResultPayloadTest {
 
     private static AgentConnectionFence activeFence() {
         var fence = mock(AgentConnectionFence.class);
-        when(fence.withIdentity(eq("host"), any())).thenAnswer(invocation ->
+        when(fence.withReceiptIdentity(eq("host"), any())).thenAnswer(invocation ->
                 invocation.<Function<HostIdentityService.Identity, ?>>getArgument(1)
                         .apply(new HostIdentityService.Identity("host", 3, true)));
         return fence;

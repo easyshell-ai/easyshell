@@ -28,6 +28,7 @@ public final class FinalSchemaContract {
             "host_inventory_entry_audit", Set.of("agent_id", "generation", "entry_id", "revision", "action",
                     "actor_id", "origin", "chat_approved", "changed_at", "before_json", "after_json"));
     private static final String CHAT_SHELL_INVOCATION = "ai_chat_shell_invocation";
+    private static final String WORKFLOW_RUN_ADMISSION = "workflow_run_admission";
 
     private FinalSchemaContract() {}
     public static Set<String> tables() {
@@ -52,7 +53,16 @@ public final class FinalSchemaContract {
         tables.addAll(HOST_BATCH_COLUMNS.keySet());
         tables.addAll(HOST_INVENTORY_COLUMNS.keySet());
         tables.add(CHAT_SHELL_INVOCATION);
+        tables.add(WORKFLOW_RUN_ADMISSION);
         var failures = new ArrayList<>(verify(c, tables));
+        if (!failures.contains("MISSING_TABLE:" + WORKFLOW_RUN_ADMISSION)) {
+            try (var statement = c.createStatement();
+                 var rows = statement.executeQuery("SELECT id FROM workflow_run_admission")) {
+                if (!rows.next() || rows.getInt(1) != 1 || rows.next()) {
+                    failures.add("INVALID_SINGLETON:" + WORKFLOW_RUN_ADMISSION);
+                }
+            }
+        }
         Map<String, List<String>> indexes = Map.ofEntries(
                 Map.entry("cluster_agent", List.of("idx_cluster_agent_agent_cluster")),
                 Map.entry("cluster_rule_current", List.of("idx_rule_current_due")),

@@ -2,7 +2,6 @@ package com.easyshell.server.websocket;
 
 import com.easyshell.server.config.WebSocketAuthInterceptor;
 import com.easyshell.server.model.entity.Task;
-import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.dto.TaskTargetSnapshot;
 import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.repository.TaskRepository;
@@ -60,6 +59,7 @@ public class TaskLogWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
+        AgentWebSocketHandler.applyBlockingSendTimeout(session);
         Long userId = (Long) session.getAttributes().get(WebSocketAuthInterceptor.ATTR_USER_ID);
         if (userId == null || !userSessions.isCurrent(session.getAttributes())) {
             log.warn("Task log WebSocket without authenticated user, closing");
@@ -97,7 +97,7 @@ public class TaskLogWebSocketHandler extends TextWebSocketHandler {
             var user = actor == null ? null : userRepository.findById(actor).orElse(null);
             if (user == null || !Integer.valueOf(1).equals(user.getStatus()) || !taskRepository.existsById(taskId)) return false;
             if (jobId == null) return true;
-            return jobRepository.findById(jobId).filter(job -> taskId.equals(job.getTaskId())).isPresent();
+            return jobRepository.existsByIdAndTaskId(jobId, taskId);
         } catch (RuntimeException unavailable) { return false; }
     }
 

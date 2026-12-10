@@ -5,6 +5,7 @@ import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.Agent;
+import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.model.entity.WorkflowApproval;
 import com.easyshell.server.model.entity.WorkflowNodeRun;
@@ -190,7 +191,7 @@ class ScriptExecNodeExecutorTest {
         CommandRiskEngine riskEngine = new CommandRiskEngine(config);
 
         TaskLogWebSocketHandler logHandler = mock(TaskLogWebSocketHandler.class);
-        sendLedger = new JobSendLedger(jdbc, jobRepository, counterService, transactionManager);
+        sendLedger = new JobSendLedger(jdbc, counterService, transactionManager);
         AgentConnectionFence fence = new AgentConnectionFence(new HostIdentityService(jdbc, agentRepository), transactionManager);
         // Only the network socket is mocked. Six-argument dispatch, durable claims and
         // authenticated connection result reconciliation all execute production code.
@@ -634,7 +635,7 @@ class ScriptExecNodeExecutorTest {
     }
 
     @Test
-    void unknownSendIsRetainedAndRecoveryNeverRedispatches() {
+    void unknownSendExpiresQueuedSiblingButRecoveryNeverRedispatches() {
         loseSendAcknowledgement.set(true);
         WorkflowRun run = newRun();
         WorkflowNodeRun attempt = newNodeRun(run, "wnr-unknown");
@@ -642,17 +643,34 @@ class ScriptExecNodeExecutorTest {
                 .isInstanceOf(NodeFailedException.class)
                 .satisfies(e -> assertThat(((NodeFailedException) e).getCode()).isEqualTo("TASK_OUTCOME_UNKNOWN"));
         String taskId = nodeRunRepository.findById(attempt.getId()).orElseThrow().getTaskId();
-        assertThatThrownBy(() -> executor.execute(context(run, newNodeRunReference(run, attempt.getId()),
-                node("df -h", null), new VariableStore())))
-                .isInstanceOf(NodeFailedException.class)
-                .satisfies(e -> assertThat(((NodeFailedException) e).getCode()).isEqualTo("TASK_OUTCOME_UNKNOWN"));
+        Job unknown = jobRepository.findByTaskId(taskId).get(0);
+        assertThat(taskRepository.findById(taskId).orElseThrow().getFailedCount()).isZero();
+        // Seed an unclaimed sibling after the send loss so no dispatch worker can claim it during the test.
+        Job queued = new Job();
+        queued.setId("job-unclaimed-workflow");
+        queued.setTaskId(taskId);
+        queued.setAgentId(unknown.getAgentId());
+        queued.setTargetGeneration(unknown.getTargetGeneration());
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            jdbc.update("UPDATE task SET total_count=2 WHERE id=?", taskId);
+            jobRepository.saveAndFlush(queued);
+        });
+
+        for (int reentry = 0; reentry < 2; reentry++) {
+            assertThatThrownBy(() -> executor.execute(context(run, newNodeRunReference(run, attempt.getId()),
+                    node("df -h", null), new VariableStore())))
+                    .isInstanceOf(NodeFailedException.class)
+                    .satisfies(e -> assertThat(((NodeFailedException) e).getCode()).isEqualTo("TASK_OUTCOME_UNKNOWN"));
+            assertThat(jobRepository.findById(queued.getId()).orElseThrow().getStatus()).isEqualTo(4);
+            assertThat(taskRepository.findById(taskId).orElseThrow().getFailedCount()).isEqualTo(1);
+        }
         assertThat(taskRepository.count()).isEqualTo(1);
-        assertThat(jobRepository.count()).isEqualTo(1);
+        assertThat(jobRepository.count()).isEqualTo(2);
         assertThat(socketWrites.get()).isEqualTo(1);
         Task task = taskRepository.findById(taskId).orElseThrow();
         assertThat(task.getSuccessCount()).isZero();
-        assertThat(task.getFailedCount()).isZero();
-        assertThat(jobRepository.findByTaskId(taskId).get(0).getStatus()).isEqualTo(JobSendLedger.UNKNOWN);
+        assertThat(jobRepository.findById(unknown.getId()).orElseThrow().getStatus()).isEqualTo(JobSendLedger.UNKNOWN);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM job_send_attempt", Integer.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM job_send_attempt WHERE state = 'UNKNOWN'", Integer.class)).isEqualTo(1);
         verify(agentHandler).dispatchJobDetailed(eq("ag-gate"), any(), eq("df -h"), eq(60), eq(1L), eq(false));
     }

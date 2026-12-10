@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot the exact OCI set on the official Compose stack on a disposable amd64 runner."""
+"""Boot the exact OCI set on official Compose on a disposable native runner."""
 
 import argparse
 from contextlib import contextmanager
@@ -29,6 +29,12 @@ UPGRADE_BASES = {
         "server": images.HUB + "server:2.0.5@sha256:4140f326d9306cf2c3660a57523b09abf2808f0a21b7f9770145924a4ae6ff60",
         "web": images.HUB + "web:2.0.5@sha256:30b95a8a1a031491bc385ace316fff70c98a116348213ec4ff77ea7f4580faf8",
         "code-sandbox": images.HUB + "code-sandbox:2.0.5@sha256:15636e5ecc8d58e90937e0601379e0b47591ae514db892c690a2f9d882f6d4be",
+    }),
+    # Match the public deployment bundle after the 2.0.6 image repairs.
+    "2.0.6": ("1.2.68", "fca35af1c28c1acfe36e129d864eb4a558e0006e", {
+        "server": images.HUB + "server:2.0.6@sha256:8425c00ce9328b00f4ad57970084f64c1a9ef4c29dd7051d19bc2fd1d1011aa9",
+        "web": images.HUB + "web:2.0.6@sha256:27564614c4d9c69f8b155c597aafa35aa3d9d17b70406a3e9c7e2071cad977bf",
+        "code-sandbox": images.HUB + "code-sandbox:2.0.6@sha256:1017e6e5675d802109dbf5708cec176f53674ad71874023a9ec24d42279120df",
     }),
 }
 REGISTRY = "docker.io/library/registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
@@ -86,7 +92,7 @@ def compose(directory, project, config, *args, data=None, env=None):
                "--env-file", "/dev/null", "-f", str(config), *args, data=data, env=process_env)
 
 
-def isolated(config, directory, project, pinned, *, candidate=True):
+def isolated(config, directory, project, pinned, *, arch, candidate=True):
     if config["name"] != project or set(config["services"]) != set(SERVICES):
         raise ValueError("unexpected Compose project or services")
     for kind in ("networks", "volumes"):
@@ -114,13 +120,18 @@ def isolated(config, directory, project, pinned, *, candidate=True):
                 raise ValueError(f"unexpected host mount for {name}")
         service.pop("container_name", None)
         service.pop("ports", None)
-        # Deep probes run on the exact candidate Sandbox image, under official limits.
-        if name == "easyshell-code-sandbox" and candidate:
+        platform = "linux/amd64" if component == "code-sandbox" else f"linux/{arch}"
+        if service.get("platform", platform) != platform:
+            raise ValueError(f"unexpected Compose platform for {name}")
+        service["platform"] = platform
+        # Keep the bounded deep policy probes on native AMD64. The ARM64 job
+        # still waits for the emulated Lite Sandbox's normal readiness check.
+        if component == "code-sandbox" and candidate and arch == "amd64":
             service["environment"]["EASHELL_SANDBOX_DEEP_CHECKS"] = "1"
     return config
 
 
-def prepare(directory, project, pinned, commit=None):
+def prepare(directory, project, pinned, commit=None, *, arch):
     (directory / "scripts").mkdir(parents=True)
     for name in sorted(BIND_FILES | {"docker-compose.yml"}):
         content = run("git", "-C", str(ROOT), "show", f"{commit}:{name}") if commit else (ROOT / name).read_bytes()
@@ -130,7 +141,8 @@ def prepare(directory, project, pinned, commit=None):
                                 "config", "--format", "json", env=env))
     config_path = directory / "isolated.json"
     # Compose's rendered config already escapes container-time `$` for subsequent reads.
-    config_path.write_text(json.dumps(isolated(config, directory, project, pinned, candidate=commit is None)))
+    config_path.write_text(json.dumps(isolated(config, directory, project, pinned, arch=arch,
+                                               candidate=commit is None)))
     return config_path
 
 
@@ -253,14 +265,23 @@ def exercise(project, candidate, release=None, *, base_version=None, base_schema
             commands(release)("down", "--volumes", "--remove-orphans")
 
 
+def require_native_runner(arch):
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+            or os.environ.get("RUNNER_ARCH") != images.COMPOSE_RUNNER_ARCHES[arch]):
+        raise ValueError(f"requires a disposable GitHub-hosted native {arch} runner")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("images", type=Path)
     parser.add_argument("proof", type=Path)
+    parser.add_argument("--arch", choices=images.COMPOSE_RUNNER_ARCHES, required=True)
     args = parser.parse_args()
-    if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
-            or os.environ.get("RUNNER_ARCH") != "X64"):
-        parser.error("requires a disposable GitHub-hosted amd64 runner")
+    arch = args.arch
+    try:
+        require_native_runner(arch)
+    except ValueError as error:
+        parser.error(str(error))
     version = os.environ["RELEASE_VERSION"]
     proof, records = images.load_images(args.images, version)
     for base_version, (_, commit, _) in UPGRADE_BASES.items():
@@ -278,14 +299,15 @@ def main():
             for name, (archive, _) in records.items()
         }
         fresh_project = f"es-release-fresh-{nonce}"
-        exercise(fresh_project, prepare(directory / "fresh", fresh_project, candidate))
+        exercise(fresh_project, prepare(directory / "fresh", fresh_project, candidate, arch=arch))
         for base_version, (schema, commit, pinned) in UPGRADE_BASES.items():
             stage = directory / base_version
             upgrade_project = f"es-release-upgrade-{base_version.replace('.', '-')}-{nonce}"
-            exercise(upgrade_project, prepare(stage / "target", upgrade_project, candidate),
-                     prepare(stage / "released", upgrade_project, pinned, commit),
+            exercise(upgrade_project, prepare(stage / "target", upgrade_project, candidate, arch=arch),
+                     prepare(stage / "released", upgrade_project, pinned, commit, arch=arch),
                      base_version=base_version, base_schema=schema)
-    args.proof.write_text(json.dumps(proof, indent=2) + "\n")
+    receipt = {"platform": f"linux/{arch}", "releaseSet": proof}
+    args.proof.write_text(json.dumps(receipt, indent=2) + "\n")
 
 
 if __name__ == "__main__":

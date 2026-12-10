@@ -11,11 +11,26 @@ import org.springframework.stereotype.Repository;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface JobRepository extends JpaRepository<Job, String> {
 
     List<Job> findByTaskId(String taskId);
+
+    List<Job> findByTaskIdAndStatus(String taskId, Integer status);
+
+    boolean existsByTaskIdAndStatus(String taskId, Integer status);
+
+    boolean existsByIdAndTaskId(String id, String taskId);
+
+    interface LogRoute {
+        String getTaskId();
+        String getAgentId();
+    }
+
+    @Query("select j.taskId as taskId, j.agentId as agentId from Job j where j.id = :id")
+    Optional<LogRoute> findLogRouteById(@Param("id") String id);
 
     List<Job> findByAgentId(String agentId);
 

@@ -96,14 +96,15 @@ class SecurityWorkflowTests(unittest.TestCase):
         self.assertEqual(set(on), {"push", "workflow_dispatch"})
         jobs = self.publish["jobs"]
         self.assertEqual(self.publish["permissions"], {"contents": "read"})
-        for name in ("prepare", "build-images", "verify", "verify-code-worker", "verify-compose"):
+        for name in ("prepare", "build-images", "verify", "verify-code-worker", "verify-compose", "verify-release-set"):
             self.assertEqual(jobs[name].get("permissions", self.publish["permissions"]), {"contents": "read"})
             self.assertNotIn("secrets.", str(jobs[name]))
             self.assertNotIn("docker/login-action", str(jobs[name]))
         for name in ("verify", "verify-code-worker"):
             self.assertEqual(jobs[name]["if"], "needs.prepare.outputs.mode != 'build-only'")
         self.assertEqual(set(jobs["verify-compose"]["needs"]), {"prepare", "build-images", "verify", "verify-code-worker"})
-        self.assertEqual(set(jobs["publish"]["needs"]), {"prepare", "verify-compose"})
+        self.assertEqual(set(jobs["verify-release-set"]["needs"]), {"prepare", "verify-compose"})
+        self.assertEqual(set(jobs["publish"]["needs"]), {"prepare", "verify-release-set"})
         self.assertIn("needs.prepare.outputs.mode == 'release'", jobs["publish"]["if"])
         self.assertIn("needs.prepare.outputs.mode == 'repair'", jobs["publish"]["if"])
         self.assertIn("github.event_name == 'workflow_dispatch'", jobs["publish"]["if"])
@@ -113,7 +114,7 @@ class SecurityWorkflowTests(unittest.TestCase):
         self.assertIn("repair_release", on["workflow_dispatch"]["inputs"])
         for name in ("promote-release-tags.yml", "refresh-app.yml", "refresh-sandbox.yml"):
             self.assertFalse((WORKFLOWS / name).exists())
-        for gate in ("verify-compose", "publish", "deploy-bundle"):
+        for gate in ("verify-compose", "verify-release-set", "publish", "deploy-bundle"):
             self.assertNotIn("always()", jobs[gate].get("if", ""))
 
     def test_chat_correctness_is_explicit_and_required(self) -> None:
@@ -168,20 +169,54 @@ class SecurityWorkflowTests(unittest.TestCase):
         self.assertEqual(len(order), len(set(order)))
 
         self.assertNotIn("cache-to", archive_with)
-        for name in ("verify-compose", "publish"):
+        for name in ("verify-compose", "verify-release-set", "publish"):
             self.assertNotIn("docker/build-push-action", str(self.publish["jobs"][name]))
-        verify_compose = named_step(self.publish["jobs"]["verify-compose"]["steps"],
-                                    "Verify fresh installs and upgrades from 2.0.3 and 2.0.5")
-        self.assertIn("scripts/verify-release-compose.py", verify_compose["run"])
+        merge = named_step(self.publish["jobs"]["verify-release-set"]["steps"],
+                           "Verify both platforms tested the same release set")
+        self.assertIn("scripts/release-images.py merge-compose-proofs", merge["run"])
         publish = named_step(self.publish["jobs"]["publish"]["steps"], "Publish and verify registry digests")
         self.assertIn("scripts/release-images.py publish", publish["run"])
-        for step in (verify_compose, publish):
+        for step in (merge, publish):
             self.assertIn("verified-release-set.json", step["run"])
 
         bundle = self.publish["jobs"]["deploy-bundle"]
         self.assertEqual(bundle["environment"], self.publish["jobs"]["publish"]["environment"])
         finalize = named_step(bundle["steps"], "Publish deployment bundle to the GitHub release")
         self.assertIn("scripts/release-images.py publish-bundle", finalize["run"])
+
+    def test_compose_runs_natively_and_only_publishes_a_combined_proof(self) -> None:
+        jobs = self.publish["jobs"]
+        compose = jobs["verify-compose"]
+        self.assertEqual(compose["runs-on"], "${{ matrix.runner }}")
+        self.assertEqual(compose["strategy"]["matrix"]["include"], [
+            {"arch": "amd64", "runner": "ubuntu-24.04"},
+            {"arch": "arm64", "runner": "ubuntu-24.04-arm"},
+        ])
+
+        steps = compose["steps"]
+        qemu = named_step(steps, "Enable AMD64 emulation for Lite Sandbox on ARM64")
+        self.assertEqual(qemu["if"], "matrix.arch == 'arm64'")
+        self.assertEqual(qemu["with"]["platforms"], "amd64")
+        verify = named_step(steps, "Verify fresh installs and upgrades from pinned releases")
+        self.assertEqual(verify["env"]["COMPOSE_ARCH"], "${{ matrix.arch }}")
+        self.assertIn('scripts/verify-release-compose.py "$RUNNER_TEMP/release-images"', verify["run"])
+        self.assertIn('--arch "$COMPOSE_ARCH"', verify["run"])
+
+        def artifact_options(job, action):
+            return [step["with"] for step in jobs[job]["steps"]
+                    if step.get("uses", "").startswith(f"actions/{action}-artifact@")]
+
+        self.assertEqual([opts["pattern"] for opts in artifact_options("verify-compose", "download")], ["image-*"])
+        self.assertEqual([opts["name"] for opts in artifact_options("verify-compose", "upload")],
+                         ["compose-proof-${{ matrix.arch }}"])
+        self.assertEqual([opts["pattern"] for opts in artifact_options("verify-release-set", "download")],
+                         ["compose-proof-*"])
+        self.assertEqual([opts["name"] for opts in artifact_options("verify-release-set", "upload")],
+                         ["verified-release-set"])
+        for job in ("publish", "deploy-bundle"):
+            with self.subTest(job=job):
+                self.assertEqual([opts["name"] for opts in artifact_options(job, "download") if "name" in opts],
+                                 ["verified-release-set"])
 
     def test_agent_reachability_report_is_generated_and_uploaded(self) -> None:
         job = self.security["jobs"]["go-vulnerabilities"]

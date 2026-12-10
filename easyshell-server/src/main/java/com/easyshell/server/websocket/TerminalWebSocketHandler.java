@@ -5,7 +5,9 @@ import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.UserSessionsRevokedEvent;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -19,7 +21,11 @@ import java.net.URI;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 @Slf4j
 @Component
@@ -30,16 +36,18 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
     private final AuditLogService auditLogService;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.security.UserSessionAccess userSessions;
-    @org.springframework.beans.factory.annotation.Autowired
-    private com.easyshell.server.service.HostIdentityService hostIdentities;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    private final Map<String, WebSocketSession> sessionMap = new ConcurrentHashMap<>();
-    private final Map<String, String> sessionToAgent = new ConcurrentHashMap<>();
     private final Map<String, Binding> bindings = new ConcurrentHashMap<>();
-    private final Map<String, TerminalCommandAuditor> commandAuditors = new ConcurrentHashMap<>();
+    private final ThreadPoolExecutor revocationChecks = new ThreadPoolExecutor(
+            2, 2, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(64), runnable -> {
+                Thread thread = new Thread(runnable, "terminal-revocation-check");
+                thread.setDaemon(true);
+                return thread;
+            }, new ThreadPoolExecutor.AbortPolicy());
 
-    private record Binding(Long userId, String agentId, long generation) { }
+    private record Binding(String sessionId, WebSocketSession browser, long userId, String agentId,
+                           long generation, String connectionId, TerminalCommandAuditor auditor) { }
 
     public TerminalWebSocketHandler(AgentWebSocketHandler agentHandler,
                                     HostAclService hostAclService,
@@ -52,6 +60,7 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
+        AgentWebSocketHandler.applyBlockingSendTimeout(session);
         Object principal = session.getAttributes().get(WebSocketAuthInterceptor.ATTR_USER_ID);
         Long userId = principal instanceof Long id ? id : null;
         String agentId = extractAgentId(session);
@@ -79,35 +88,39 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
             return;
         }
 
-        if (!agentHandler.isAgentConnected(agentId)) {
+        String connectionId = agentHandler.terminalConnectionId(agentId, generation.getAsLong());
+        if (connectionId == null) {
             session.sendMessage(new TextMessage("{\"type\":\"terminal_error\",\"data\":\"Agent not connected\"}"));
             session.close(CloseStatus.NORMAL);
             return;
         }
 
-        String sessionId = "term_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String sessionId = "term_" + UUID.randomUUID().toString().replace("-", "");
         session.getAttributes().put("termSessionId", sessionId);
 
-        sessionMap.put(sessionId, session);
-        sessionToAgent.put(sessionId, agentId);
-        bindings.put(sessionId, new Binding(userId, agentId, generation.getAsLong()));
         String username = usernameOf(session);
         String ip = remoteIp(session);
-        commandAuditors.put(sessionId, new TerminalCommandAuditor(
+        var auditor = new TerminalCommandAuditor(
                 command -> auditLogService.log(userId, username, "TERMINAL_COMMAND", "agent", agentId,
-                        "session=" + sessionId + "; command=" + command, ip, "success")));
+                        "session=" + sessionId + "; command=" + command, ip, "success"));
+        var binding = new Binding(sessionId, session, userId, agentId, generation.getAsLong(), connectionId, auditor);
+        bindings.put(sessionId, binding);
+        if (!session.isOpen()) {
+            detach(binding);
+            return;
+        }
+        if (!revalidate(binding)) return;
 
-        if (!revalidate(sessionId, session)) return;
-
-        Map<String, Object> openMsg = Map.of(
-                "type", "terminal_open",
-                "sessionId", sessionId
-        );
-        boolean sent = agentHandler.sendToAgent(agentId, objectMapper.writeValueAsString(openMsg));
-        if (!sent) {
-            session.sendMessage(new TextMessage("{\"type\":\"terminal_error\",\"data\":\"Failed to open terminal on agent\"}"));
-            session.close(CloseStatus.NORMAL);
-            cleanup(sessionId);
+        if (!send(binding, Map.of("type", "terminal_open", "sessionId", sessionId))) {
+            if (detach(binding)) {
+                try {
+                    session.sendMessage(new TextMessage("{\"type\":\"terminal_error\",\"data\":\"Failed to open terminal on agent\"}"));
+                    session.close(CloseStatus.NORMAL);
+                } finally {
+                    // A timed-out send can already have opened the PTY.
+                    releasePty(binding);
+                }
+            }
             return;
         }
 
@@ -117,12 +130,9 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
-        String sessionId = (String) session.getAttributes().get("termSessionId");
-        if (sessionId == null) return;
-
-        String agentId = sessionToAgent.get(sessionId);
-        if (agentId == null) return;
-        if (!revalidate(sessionId, session)) return;
+        Binding binding = browserBinding(session);
+        if (binding == null || !revalidate(binding)) return;
+        String sessionId = binding.sessionId();
 
         var node = objectMapper.readTree(message.getPayload());
         String type = node.has("type") ? node.get("type").asText() : "";
@@ -136,10 +146,7 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
                         "sessionId", sessionId,
                         "data", data
                 );
-                if (agentHandler.sendToAgent(agentId, objectMapper.writeValueAsString(forwardMsg))) {
-                    TerminalCommandAuditor auditor = commandAuditors.get(sessionId);
-                    if (auditor != null) auditor.accept(data);
-                }
+                if (send(binding, forwardMsg)) binding.auditor().accept(data);
                 return;
             }
             case "resize" -> {
@@ -157,7 +164,7 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
             }
         }
 
-        agentHandler.sendToAgent(agentId, objectMapper.writeValueAsString(forwardMsg));
+        send(binding, forwardMsg);
     }
 
     @Override
@@ -165,34 +172,29 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
         String sessionId = (String) session.getAttributes().get("termSessionId");
         if (sessionId == null) return;
 
-        String agentId = sessionToAgent.get(sessionId);
-        if (agentId != null && revalidate(sessionId, session)) {
-            try {
-                Map<String, Object> closeMsg = Map.of(
-                        "type", "terminal_close",
-                        "sessionId", sessionId
-                );
-                agentHandler.sendToAgent(agentId, objectMapper.writeValueAsString(closeMsg));
-            } catch (Exception e) {
-                log.warn("Failed to send terminal close to agent", e);
+        Binding binding = browserBinding(session);
+        boolean detached = binding != null && detach(binding);
+        // A browser write from legacy ingress can synchronously invoke its close callback.
+        agentHandler.afterTerminalConnectionFenceRelease(() -> {
+            if (detached) {
+                if (!authorized(binding)) {
+                    denyAccess(session, binding.userId(), binding.agentId(), "terminal authorization lost");
+                }
+                releasePty(binding);
             }
-        }
-
-        cleanup(sessionId);
-        auditLifecycle(session, "TERMINAL_CLOSE", agentId, "success");
-        log.info("Terminal session closed: {}", sessionId);
+            auditLifecycle(session, "TERMINAL_CLOSE", extractAgentId(session), "success");
+            log.info("Terminal session closed: {}", sessionId);
+        });
     }
 
     public void handleAgentReady(String sessionId) {
-        WebSocketSession session = sessionMap.get(sessionId);
-        if (session == null || !session.isOpen()) return;
-        if (!revalidate(sessionId, session)) return;
+        Binding binding = bindings.get(sessionId);
+        if (binding == null || !binding.browser().isOpen() || !revalidate(binding)) return;
+        WebSocketSession session = binding.browser();
 
         try {
-            session.sendMessage(new TextMessage(objectMapper.writeValueAsString(
-                    Map.of("type", "terminal_ready", "sessionId", sessionId)
-            )));
-            auditLifecycle(session, "TERMINAL_OPEN", sessionToAgent.get(sessionId), "success");
+            if (!sendToBrowser(binding, Map.of("type", "terminal_ready", "sessionId", sessionId))) return;
+            auditLifecycle(session, "TERMINAL_OPEN", binding.agentId(), "success");
             log.info("Terminal ready forwarded to browser: {}", sessionId);
         } catch (IOException e) {
             log.warn("Failed to send terminal_ready to browser: {}", e.getMessage());
@@ -207,55 +209,69 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
     }
 
     public void handleAgentOutput(String sessionId, String data) {
-        WebSocketSession session = sessionMap.get(sessionId);
-        if (session == null || !session.isOpen()) return;
-        if (!revalidate(sessionId, session)) return;
-        TerminalCommandAuditor auditor = commandAuditors.get(sessionId);
-        if (auditor != null) auditor.observeOutput(data);
+        Binding binding = bindings.get(sessionId);
+        if (binding == null || !binding.browser().isOpen() || !revalidate(binding)) return;
+        binding.auditor().observeOutput(data);
 
         try {
-            Map<String, Object> payload = Map.of(
-                    "type", "output",
-                    "data", data
-            );
-            session.sendMessage(new TextMessage(objectMapper.writeValueAsString(payload)));
+            sendToBrowser(binding, Map.of("type", "output", "data", data));
         } catch (IOException e) {
             log.warn("Failed to send terminal output to browser: {}", e.getMessage());
         }
     }
 
     public void handleAgentError(String sessionId, String error) {
-        WebSocketSession session = sessionMap.get(sessionId);
-        if (session == null || !session.isOpen()) return;
-        if (!revalidate(sessionId, session)) return;
+        Binding binding = bindings.get(sessionId);
+        if (binding == null || !binding.browser().isOpen() || !revalidate(binding)) return;
 
         try {
-            Map<String, Object> payload = Map.of(
-                    "type", "error",
-                    "data", error
-            );
-            session.sendMessage(new TextMessage(objectMapper.writeValueAsString(payload)));
+            sendToBrowser(binding, Map.of("type", "error", "data", error));
         } catch (IOException e) {
             log.warn("Failed to send terminal error to browser: {}", e.getMessage());
         }
     }
 
-    /**
-     * A terminal session belongs to exactly one agent; used to stop an agent connection from
-     * injecting output into sessions that were opened against a different agent.
-     */
-    public boolean isSessionOwnedByAgent(String sessionId, String agentId) {
-        if (sessionId == null || agentId == null) {
-            return false;
-        }
-        return agentId.equals(sessionToAgent.get(sessionId));
+    /** Only the Agent connection that opened the PTY may send its output. */
+    boolean isSessionOwnedByAgent(String sessionId, String agentId, long generation, String connectionId) {
+        Binding binding = sessionId == null ? null : bindings.get(sessionId);
+        return binding != null && binding.generation() == generation && binding.agentId().equals(agentId)
+                && binding.connectionId().equals(connectionId);
     }
 
-    private void cleanup(String sessionId) {
-        sessionMap.remove(sessionId);
-        sessionToAgent.remove(sessionId);
-        bindings.remove(sessionId);
-        commandAuditors.remove(sessionId);
+    private Binding browserBinding(WebSocketSession browser) {
+        var id = browser.getAttributes().get("termSessionId");
+        Binding binding = id instanceof String sessionId ? bindings.get(sessionId) : null;
+        return binding != null && binding.browser() == browser ? binding : null;
+    }
+
+    private boolean attached(Binding binding) {
+        return bindings.get(binding.sessionId()) == binding;
+    }
+
+    private boolean detach(Binding binding) {
+        return bindings.remove(binding.sessionId(), binding);
+    }
+
+    private boolean send(Binding binding, Map<String, Object> message) throws IOException {
+        return agentHandler.sendTerminalFrame(binding.agentId(), binding.generation(), binding.connectionId(),
+                objectMapper.writeValueAsString(message), () -> attached(binding));
+    }
+
+    private boolean sendToBrowser(Binding binding, Map<String, Object> message) throws IOException {
+        var response = new TextMessage(objectMapper.writeValueAsString(message));
+        if (!attached(binding)) return false;
+        binding.browser().sendMessage(response);
+        return true;
+    }
+
+    private void releasePty(Binding binding) {
+        try {
+            agentHandler.sendTerminalFrame(binding.agentId(), binding.generation(), binding.connectionId(),
+                    objectMapper.writeValueAsString(Map.of("type", "terminal_close", "sessionId", binding.sessionId())),
+                    () -> true);
+        } catch (Exception unavailable) {
+            log.warn("Unable to release terminal {}", binding.sessionId());
+        }
     }
 
     private static String usernameOf(WebSocketSession session) {
@@ -268,42 +284,54 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
         return address == null ? null : address.getHostString();
     }
 
-    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 10000)
+    @Scheduled(fixedDelay = 10000)
     public void expireIdleSessions() {
-        for (var entry : sessionMap.entrySet()) revalidate(entry.getKey(), entry.getValue());
+        for (Binding binding : bindings.values()) revalidate(binding);
     }
 
-    /** Revoked sessions must not keep a PTY or receive terminal output after commit. */
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void onUserSessionsRevoked(UserSessionsRevokedEvent event) {
-        for (var entry : sessionMap.entrySet()) {
-            Binding binding = bindings.get(entry.getKey());
-            if (binding != null && event.userId().equals(binding.userId())) {
-                revalidate(entry.getKey(), entry.getValue());
-            }
+        try {
+            revocationChecks.execute(() -> {
+                for (Binding binding : bindings.values()) {
+                    // The event identifies the user, not a particular login. Re-read committed
+                    // authorization so a fresh session for the same user stays connected.
+                    if (event.userId().equals(binding.userId())) revalidate(binding);
+                }
+            });
+        } catch (RejectedExecutionException unavailable) {
+            // Frame authorization and the idle sweep still fail closed. Never run work on the
+            // publishing thread: the committed transaction's connection may still be checked out.
+            log.debug("Terminal revocation check deferred to the idle sweep");
         }
     }
 
-    private boolean revalidate(String sessionId, WebSocketSession session) {
-        Binding binding = bindings.get(sessionId);
-        if (binding == null) return false;
+    @PreDestroy
+    public void stopRevocationChecks() {
+        revocationChecks.shutdownNow();
+    }
+
+    private boolean authorized(Binding binding) {
         try {
-            if (userSessions.isCurrent(session.getAttributes()) && hostAclService.isActiveGeneration(binding.userId(), binding.agentId(),
-                    binding.generation())) return true;
+            return userSessions.isCurrent(binding.browser().getAttributes())
+                    && hostAclService.isActiveGeneration(binding.userId(), binding.agentId(), binding.generation());
         } catch (Exception e) {
             log.warn("Terminal WebSocket authorization recheck failed: {}", e.getClass().getSimpleName());
+            return false;
         }
-        // Closing the browser must also release its PTY. Only the original live host
-        // generation may receive the cleanup message; never a replacement machine.
-        try {
-            if (hostIdentities.activeGeneration(binding.agentId())
-                    .orElse(-1) == binding.generation()) {
-                agentHandler.sendToAgent(binding.agentId(), objectMapper.writeValueAsString(
-                        Map.of("type", "terminal_close", "sessionId", sessionId)));
-            }
-        } catch (Exception ignored) { log.warn("Unable to release expired terminal {}", sessionId); }
-        cleanup(sessionId);
-        denyAccess(session, binding.userId(), binding.agentId(), "terminal authorization lost");
+    }
+
+    private boolean revalidate(Binding binding) {
+        if (!attached(binding)) return false;
+        if (authorized(binding)) return attached(binding);
+        if (detach(binding)) {
+            // Legacy ingress still owns the identity row. A cleanup send needs the same
+            // fence on the writer thread, so neither socket I/O nor audit can run here.
+            agentHandler.afterTerminalConnectionFenceRelease(() -> {
+                denyAccess(binding.browser(), binding.userId(), binding.agentId(), "terminal authorization lost");
+                releasePty(binding);
+            });
+        }
         return false;
     }
 

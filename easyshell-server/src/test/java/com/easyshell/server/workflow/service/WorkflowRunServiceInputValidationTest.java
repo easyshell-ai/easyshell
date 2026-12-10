@@ -3,26 +3,26 @@ package com.easyshell.server.workflow.service;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.Workflow;
 import com.easyshell.server.model.entity.WorkflowVersion;
-import com.easyshell.server.repository.WorkflowApprovalRepository;
-import com.easyshell.server.repository.WorkflowNodeRunRepository;
 import com.easyshell.server.repository.WorkflowRepository;
 import com.easyshell.server.repository.WorkflowRunRepository;
 import com.easyshell.server.repository.WorkflowVersionRepository;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.workflow.engine.WorkflowEngine;
+import com.easyshell.server.workflow.engine.WorkflowRunAdmission;
 import com.easyshell.server.workflow.properties.WorkflowProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -56,11 +56,11 @@ class WorkflowRunServiceInputValidationTest {
         when(workflowRepository.findById(1L)).thenReturn(Optional.of(workflow));
         when(versionRepository.findByIdAndWorkflowId(1L, 1L)).thenReturn(Optional.of(version));
 
-        service = new WorkflowRunService(workflowRepository, versionRepository,
-                mock(WorkflowRunRepository.class), mock(WorkflowNodeRunRepository.class),
-                mock(WorkflowApprovalRepository.class), mock(WorkflowEngine.class),
-                mock(AuditLogService.class), new WorkflowProperties(), objectMapper,
-                mock(PlatformTransactionManager.class));
+        var admission = mock(WorkflowRunAdmission.class);
+        when(admission.serialized(any())).thenAnswer(call -> call.<Supplier<?>>getArgument(0).get());
+        service = new WorkflowRunService(workflowRepository, versionRepository, mock(WorkflowRunRepository.class),
+                mock(WorkflowEngine.class), mock(AuditLogService.class), new WorkflowProperties(), objectMapper,
+                admission);
         ReflectionTestUtils.setField(service, "provenanceService", mock(WorkflowRunProvenanceService.class));
         com.easyshell.server.workflow.WorkflowTestUsers.active(service);
     }
@@ -68,7 +68,7 @@ class WorkflowRunServiceInputValidationTest {
     @Test
     @DisplayName("string options：值不在候选内 → 400 WORKFLOW_PARAM_INVALID")
     void unknownOptionIsRejected() {
-        assertThatThrownBy(() -> service.trigger(1L, 1L, Map.of("choice", "c"), 42L, null, "manual"))
+        assertThatThrownBy(() -> service.startRun(1L, 1L, Map.of("choice", "c"), 42L, null, "manual"))
                 .isInstanceOfSatisfying(BusinessException.class, e -> {
                     assertThat(e.getCode()).isEqualTo(400);
                     assertThat(e.getMessage()).contains("WORKFLOW_PARAM_INVALID").contains("choice");
@@ -78,7 +78,7 @@ class WorkflowRunServiceInputValidationTest {
     @Test
     @DisplayName("非 string 变量声明 options → 400 WORKFLOW_TYPE_MISMATCH")
     void optionsOnNonStringIsRejected() {
-        assertThatThrownBy(() -> service.trigger(1L, 1L, Map.of("choice", "a", "count", 1),
+        assertThatThrownBy(() -> service.startRun(1L, 1L, Map.of("choice", "a", "count", 1),
                 42L, null, "manual"))
                 .isInstanceOfSatisfying(BusinessException.class, e -> {
                     assertThat(e.getCode()).isEqualTo(400);

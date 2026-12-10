@@ -39,10 +39,10 @@ public class HostProvisionAttempts {
     private final ObjectProvider<HostProvisionTransport> transports;
     private final String owner = UUID.randomUUID().toString();
     private final ThreadPoolExecutor executor = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(16), runnable -> { var t = new Thread(runnable, "host-provision"); t.setDaemon(true); return t; });
-    private final ConcurrentMap<String, Future<?>> running = new ConcurrentHashMap<>();
+            new ArrayBlockingQueue<>(16), runnable -> { var t = new Thread(runnable, "host-provision"); t.setDaemon(true); return t; },
+            new ThreadPoolExecutor.AbortPolicy());
+    private final ConcurrentMap<String, FutureTask<Void>> running = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, AttemptContext> contexts = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, HostProvisionSettings.Snapshot> snapshots = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, AttemptContext.ManagedChange> pendingManagedSuccess = new ConcurrentHashMap<>();
     private volatile boolean ready;
     @org.springframework.beans.factory.annotation.Autowired private HostProvisionOwner ownership;
@@ -189,17 +189,15 @@ public class HostProvisionAttempts {
                 String address = jdbc.queryForObject("SELECT ip FROM host_credential WHERE id=?", String.class, credentialId);
                 notifyOperation(actor, credentialId, id, operation, address, "QUEUED");
             }
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override public void afterCommit() { snapshots.put(id,frozen); submit(id, credentialId); }
-            });
+            reserveWorker(id, credentialId, frozen);
             return id;
         });
     }
 
     /** Batch admission must not report targets as accepted when the worker queue is full. */
     public boolean hasWorkerCapacity() {
-        return executor.getActiveCount() < executor.getMaximumPoolSize()
-                || executor.getQueue().remainingCapacity() > 0;
+        return !executor.isShutdown() && (executor.getActiveCount() < executor.getMaximumPoolSize()
+                || executor.getQueue().remainingCapacity() > 0);
     }
 
     public void lockForSave() { requireOwner(); }
@@ -210,19 +208,42 @@ public class HostProvisionAttempts {
             throw new BusinessException(503, "PROVISION_OWNER_NOT_READY");
     }
 
-    private void submit(String id, Long credential) {
+    private void reserveWorker(String id, Long credential, HostProvisionSettings.Snapshot frozen) {
+        // Reserve capacity in the actual bounded executor while admission can still record
+        // a rejection. The worker cannot touch the database or transport until commit.
+        var committed = new CountDownLatch(1);
+        var task = new FutureTask<Void>(() -> {
+            try {
+                committed.await();
+            } catch (InterruptedException cancelled) {
+                running.remove(id);
+                Thread.currentThread().interrupt();
+                return null;
+            }
+            execute(id, credential, frozen);
+            return null;
+        });
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCompletion(int status) {
+                if (status == STATUS_COMMITTED) {
+                    committed.countDown();
+                } else if (running.remove(id, task)) {
+                    task.cancel(true);
+                    executor.remove(task);
+                }
+            }
+        });
+        running.put(id, task);
         try {
-            var task = new FutureTask<Void>(() -> { execute(id, credential); return null; });
-            running.put(id, task);
             executor.execute(task);
         } catch (RejectedExecutionException rejected) {
-            running.remove(id);
-            snapshots.remove(id);
-            finish(id, "QUEUED", null, "FAILED", "EXECUTOR_REJECTED");
+            running.remove(id, task);
+            // The terminal audit is durable via audit_pending and the existing retry sweep.
+            finishInTransaction(id, "QUEUED", null, "FAILED", "EXECUTOR_REJECTED");
         }
     }
 
-    private void execute(String id, Long credential) {
+    private void execute(String id, Long credential, HostProvisionSettings.Snapshot frozen) {
         String token = UUID.randomUUID().toString();
         AttemptContext context=null;
         try {
@@ -261,7 +282,7 @@ public class HostProvisionAttempts {
             context=new AttemptContext(id,token,(String)row.get("operation"),credential,((Number)row.get("initiated_by")).longValue(),
                     (String)row.get("ip"),((Number)row.get("ssh_port")).intValue(),(String)row.get("ssh_username"),(String)row.get("auth_type"),
                     (String)row.get("key".equals(row.get("auth_type"))?"ssh_private_key_encrypted":"ssh_password_encrypted"),
-                    row.get("target_revision").toString(),((Timestamp)row.get("deadline_at")).toInstant(),snapshots.remove(id),stage->step(id,token,stage),change->managedChange(id,token,change),bound,legacy);
+                     row.get("target_revision").toString(),((Timestamp)row.get("deadline_at")).toInstant(),frozen,stage->step(id,token,stage),change->managedChange(id,token,change),bound,legacy);
             contexts.put(id,context);
             var transport = transports.getIfAvailable();
             if (transport == null) {
@@ -289,7 +310,7 @@ public class HostProvisionAttempts {
             finishCurrent(id,token,outcome,ProvisionFailure.classify(ex));
         } finally {
             if(context!=null)context.cancel();
-            contexts.remove(id); snapshots.remove(id);pendingManagedSuccess.remove(id);
+            contexts.remove(id);pendingManagedSuccess.remove(id);
             running.remove(id);
             tx.executeWithoutResult(status->jdbc.update("UPDATE host_credential SET active_attempt_id=NULL WHERE active_attempt_id=? AND EXISTS(SELECT 1 FROM host_provision_attempt WHERE id=? AND finished_at IS NOT NULL)",id,id));
         }
@@ -426,15 +447,19 @@ public class HostProvisionAttempts {
     @Scheduled(fixedDelay = 10000)
     public void reconcileDeadlinesAndAudit() {
         if (!ready) return;
-        if(!ownership.valid()){ready=false;contexts.values().forEach(AttemptContext::cancel);executor.shutdownNow();return;}
+        if(!ownership.valid()){ready=false;contexts.values().forEach(AttemptContext::cancel);stopWorkers();return;}
         var rows = jdbc.queryForList("SELECT id,status,claim_token FROM host_provision_attempt WHERE owner_id=? AND finished_at IS NULL AND deadline_at<=?", owner,Timestamp.from(Instant.now()));
         for (var row : rows) {
             String id = (String) row.get("id");
             finish(id, (String) row.get("status"), (String) row.get("claim_token"), "INTERRUPTED_UNKNOWN", "DEADLINE_OUTCOME_UNKNOWN");
             var context=contexts.get(id); if(context!=null)context.cancel();
-            var future = running.get(id); if (future != null) future.cancel(true);
+            var future = running.get(id);
+            if (future != null) {
+                future.cancel(true);
+                executor.remove(future);
+            }
             if(context==null&&"QUEUED".equals(row.get("status"))){
-                running.remove(id);snapshots.remove(id);
+                running.remove(id);
                 tx.executeWithoutResult(status->jdbc.update("UPDATE host_credential SET active_attempt_id=NULL WHERE active_attempt_id=? AND EXISTS(SELECT 1 FROM host_provision_attempt WHERE id=? AND claim_token IS NULL AND finished_at IS NOT NULL)",id,id));
             }
         }
@@ -624,8 +649,17 @@ public class HostProvisionAttempts {
     }
     private Instant instant(Object timestamp){return timestamp==null?null:((Timestamp)timestamp).toInstant();}
 
+    private void stopWorkers() {
+        for (Runnable task : executor.shutdownNow()) {
+            if (task instanceof FutureTask<?> future) {
+                future.cancel(false);
+                running.values().remove(future);
+            }
+        }
+    }
+
     @PreDestroy public synchronized void close() {
-        ready=false; contexts.values().forEach(AttemptContext::cancel); executor.shutdownNow();
+        ready=false; contexts.values().forEach(AttemptContext::cancel); stopWorkers();
         try {
             if(executor.awaitTermination(35,TimeUnit.SECONDS)) ownership.close();
             else throw new IllegalStateException("Provision workers still alive: ownership retained; process must stop");

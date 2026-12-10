@@ -132,6 +132,46 @@ class PublicationTest(unittest.TestCase):
         for _, evidence in self.records.values():
             self.assertTrue(json.loads(evidence.read_text())["digestVerified"])
 
+    def test_matching_native_receipts_produce_a_single_publishable_proof(self):
+        receipts = self.root.parent / "compose-proofs"
+        for arch in ("amd64", "arm64"):
+            directory = receipts / f"compose-proof-{arch}"
+            directory.mkdir(parents=True)
+            (directory / "compose-proof.json").write_text(json.dumps({
+                "platform": f"linux/{arch}", "releaseSet": self.build,
+            }))
+        self.proof.unlink()
+        release.merge_compose_proofs(receipts, self.proof, ENV["RELEASE_VERSION"])
+        self.assertEqual(json.loads(self.proof.read_text()), self.build)
+        with redirect_stdout(io.StringIO()):
+            release.publish(self.root, self.proof)
+        self.assertEqual(len(self.registry), 6)
+
+    def test_missing_wrong_platform_stale_or_different_receipt_cannot_produce_proof(self):
+        receipts = self.root.parent / "compose-proofs"
+        amd64 = receipts / "compose-proof-amd64" / "compose-proof.json"
+        arm64 = receipts / "compose-proof-arm64" / "compose-proof.json"
+        amd64.parent.mkdir(parents=True)
+        arm64.parent.mkdir()
+        amd64.write_text(json.dumps({"platform": "linux/amd64", "releaseSet": self.build}))
+        self.proof.unlink()
+        with self.assertRaises(FileNotFoundError):
+            release.merge_compose_proofs(receipts, self.proof, ENV["RELEASE_VERSION"])
+        stale = copy.deepcopy(self.build)
+        stale["source"]["workflowRunId"] = "99"
+        different = copy.deepcopy(self.build)
+        different["images"]["web"]["digest"] = "sha256:" + "f" * 64
+        for platform, proof, error in (
+            ("linux/amd64", self.build, "incorrect platform"),
+            ("linux/arm64", stale, "current release run"),
+            ("linux/arm64", different, "same release set"),
+        ):
+            with self.subTest(error=error):
+                arm64.write_text(json.dumps({"platform": platform, "releaseSet": proof}))
+                with self.assertRaisesRegex(ValueError, error):
+                    release.merge_compose_proofs(receipts, self.proof, ENV["RELEASE_VERSION"])
+                self.assertFalse(self.proof.exists())
+
     def test_existing_version_conflict_checks_whole_set_before_any_write(self):
         self.registry[release.HUB + "code-sandbox:2.0.4"] = "sha256:" + "0" * 64
         with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
@@ -396,19 +436,20 @@ class ComposeTest(unittest.TestCase):
 
     def test_upgrade_requires_exact_new_migrations_and_unchanged_history(self):
         baseline = ["1\t1.2.56\t123\t1"]
-        extra = ["2\t1.2.57\t456\t1", "3\t1.2.67\t123\t1", "4\t1.2.68\t789\t1"]
-        versions = ["1.2.56", "1.2.57", "1.2.67", "1.2.68"]
+        extra = ["2\t1.2.57\t456\t1", "3\t1.2.67\t123\t1", "4\t1.2.68\t789\t1", "5\t1.2.69\t111\t1"]
+        versions = ["1.2.56", "1.2.57", "1.2.67", "1.2.68", "1.2.69"]
         compose.check_upgrade_history(baseline, baseline + extra, versions)
+        compose.check_upgrade_history(baseline + extra[:-1], baseline + extra, versions)
         compose.check_upgrade_history(baseline, baseline, versions[:1])
-        for suffix in (extra[1:], [extra[1], extra[0], extra[2]], [extra[0], "3\t1.2.64\t321\t1", extra[2]]):
+        for suffix in (extra[1:], [extra[1], extra[0], *extra[2:]], [extra[0], "3\t1.2.64\t321\t1", *extra[2:]]):
             with self.subTest(suffix=suffix), self.assertRaisesRegex(ValueError, "unexpected Flyway upgrade migrations"):
                 compose.check_upgrade_history(baseline, baseline + suffix, versions)
         with self.assertRaisesRegex(ValueError, "released Flyway history changed"):
             compose.check_upgrade_history(baseline, ["1\t1.2.56\t789\t1"] + extra, versions)
 
     def test_fresh_install_requires_complete_migration_history(self):
-        versions = ["1.1.2", "1.2.0", "1.2.68"]
-        rows = ["1\t1.1.2\t123\t1", "2\t1.2.0\tNULL\t1", "3\t1.2.68\t456\t1"]
+        versions = ["1.1.2", "1.2.0", "1.2.69"]
+        rows = ["1\t1.1.2\t123\t1", "2\t1.2.0\tNULL\t1", "3\t1.2.69\t456\t1"]
         compose.check_fresh_history(rows, versions)
         with self.assertRaisesRegex(ValueError, "unexpected Flyway fresh migrations"):
             compose.check_fresh_history([rows[0], rows[-1]], versions)
@@ -434,13 +475,34 @@ class ComposeTest(unittest.TestCase):
         config = {"name": project, "services": services,
                   "volumes": {"data": {"name": project + "_data"}},
                   "networks": {"data_internal": {"name": project + "_data_internal", "internal": True, "ipam": {}}}}
-        isolated = compose.isolated(copy.deepcopy(config), directory, project, candidate)
-        self.assertTrue(all("ports" not in service and "container_name" not in service
-                            for service in isolated["services"].values()))
-        self.assertEqual(isolated["services"]["easyshell-code-sandbox"]["environment"]["EASHELL_SANDBOX_DEEP_CHECKS"], "1")
+        for arch in ("amd64", "arm64"):
+            with self.subTest(arch=arch):
+                isolated = compose.isolated(copy.deepcopy(config), directory, project, candidate, arch=arch)
+                for name, service in isolated["services"].items():
+                    self.assertNotIn("ports", service)
+                    self.assertNotIn("container_name", service)
+                    expected_arch = "amd64" if name == "easyshell-code-sandbox" else arch
+                    self.assertEqual(service["platform"], f"linux/{expected_arch}")
+                sandbox_env = isolated["services"]["easyshell-code-sandbox"]["environment"]
+                self.assertEqual(sandbox_env.get("EASHELL_SANDBOX_DEEP_CHECKS"), "1" if arch == "amd64" else None)
+        config["services"]["easyshell-server"]["platform"] = "linux/amd64"
+        with self.assertRaisesRegex(ValueError, "unexpected Compose platform"):
+            compose.isolated(copy.deepcopy(config), directory, project, candidate, arch="arm64")
         config["services"]["easyshell-server"]["image"] = "easyshell-server:latest"
         with self.assertRaisesRegex(ValueError, "unverified image"):
-            compose.isolated(config, directory, project, candidate)
+            compose.isolated(config, directory, project, candidate, arch="amd64")
+
+    def test_compose_requires_a_matching_native_github_hosted_runner(self):
+        with patch.dict(compose.os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+                                            "RUNNER_ARCH": "ARM64"}, clear=True):
+            compose.require_native_runner("arm64")
+            with self.assertRaisesRegex(ValueError, "native amd64"):
+                compose.require_native_runner("amd64")
+            with patch.dict(compose.os.environ, {"RUNNER_ARCH": "X64"}):
+                compose.require_native_runner("amd64")
+            with patch.dict(compose.os.environ, {"RUNNER_ENVIRONMENT": "self-hosted"}), \
+                    self.assertRaisesRegex(ValueError, "GitHub-hosted native arm64"):
+                compose.require_native_runner("arm64")
 
 
 if __name__ == "__main__":

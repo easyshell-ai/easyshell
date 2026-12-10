@@ -320,9 +320,17 @@ jobs:
           if-no-files-found: error
 
   verify-compose:
-    name: Verify whole image set on official Compose (amd64)
+    name: Verify whole image set on official Compose (${{ matrix.arch }})
     needs: [prepare, build-images, verify, verify-code-worker]
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -332,13 +340,45 @@ jobs:
         with:
           pattern: image-*
           path: ${{ runner.temp }}/release-images
+      - name: Enable AMD64 emulation for Lite Sandbox on ARM64
+        if: matrix.arch == 'arm64'
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        with:
+          platforms: amd64
       - name: Install skopeo
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
-      - name: Verify fresh installs and upgrades from 2.0.3 and 2.0.5
+      - name: Verify fresh installs and upgrades from pinned releases
         env:
+          COMPOSE_ARCH: ${{ matrix.arch }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           python3 -B scripts/verify-release-compose.py "$RUNNER_TEMP/release-images" \
+            "$RUNNER_TEMP/compose-proof.json" --arch "$COMPOSE_ARCH"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: compose-proof-${{ matrix.arch }}
+          path: ${{ runner.temp }}/compose-proof.json
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 90
+
+  verify-release-set:
+    name: Bind the AMD64 and ARM64 Compose proofs
+    needs: [prepare, verify-compose]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: compose-proof-*
+          path: ${{ runner.temp }}/compose-proofs
+      - name: Verify both platforms tested the same release set
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          python3 -B scripts/release-images.py merge-compose-proofs "$RUNNER_TEMP/compose-proofs" \
             "$RUNNER_TEMP/verified-release-set.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -350,7 +390,7 @@ jobs:
 
   publish:
     name: Publish fixed-version tags for the verified digest set
-    needs: [prepare, verify-compose]
+    needs: [prepare, verify-release-set]
     if: (github.event_name == 'push' && github.ref_type == 'tag' && needs.prepare.outputs.mode == 'release') || (github.event_name == 'workflow_dispatch' && needs.prepare.outputs.mode == 'repair')
     runs-on: ubuntu-24.04
     timeout-minutes: 45

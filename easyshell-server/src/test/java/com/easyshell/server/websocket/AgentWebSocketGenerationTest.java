@@ -13,10 +13,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionSystemException;
-import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.socket.*;
 
@@ -43,8 +43,7 @@ class AgentWebSocketGenerationTest {
         when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 3, true));
         ledger = mock(JobSendLedger.class);
         when(ledger.safeOutput(any())).thenAnswer(i -> i.getArgument(0));
-        var manager = mock(PlatformTransactionManager.class);
-        when(manager.getTransaction(any())).thenAnswer(i -> new SimpleTransactionStatus());
+        var manager = new DataSourceTransactionManager(transactionSource());
         handler = new AgentWebSocketHandler(tasks, mock(JobRepository.class), mock(JdbcTemplate.class));
         handler.setSendProtocol(new AgentConnectionFence(identities, manager), ledger);
         session = connection(3, false);
@@ -53,6 +52,10 @@ class AgentWebSocketGenerationTest {
         job.setId("j"); job.setAgentId("host"); job.setTaskId("t"); job.setTargetGeneration(3L);
         when(ledger.start(eq("j"), eq("host"), eq(3L), anyString(), anyString(), anyBoolean(), eq(30)))
                 .thenReturn("attempt");
+    }
+
+    private static DriverManagerDataSource transactionSource() {
+        return new DriverManagerDataSource("jdbc:h2:mem:" + java.util.UUID.randomUUID(), "sa", "");
     }
 
     private WebSocketSession connection(long generation, boolean bound) {
@@ -279,9 +282,13 @@ class AgentWebSocketGenerationTest {
 
     @Test void failedIdentityCommitDoesNotRunDisconnectReconciliation() {
         when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 4, true));
-        var manager = mock(PlatformTransactionManager.class);
-        when(manager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
-        doThrow(new TransactionSystemException("commit unavailable")).when(manager).commit(any());
+        var manager = new DataSourceTransactionManager(transactionSource()) {
+            @Override
+            protected void doCommit(DefaultTransactionStatus status) {
+                throw new TransactionSystemException("commit unavailable");
+            }
+        };
+        manager.setRollbackOnCommitFailure(true);
         handler.setSendProtocol(new AgentConnectionFence(identities, manager), ledger);
 
         handler.afterConnectionEstablished(connection(4, true));

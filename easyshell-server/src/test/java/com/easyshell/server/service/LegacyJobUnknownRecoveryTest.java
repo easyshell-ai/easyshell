@@ -2,7 +2,6 @@ package com.easyshell.server.service;
 
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.model.dto.JobResultRequest;
-import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.security.AgentCredentialGenerationValidator;
 import com.easyshell.server.security.JwtUtils;
 import com.easyshell.server.service.impl.TaskCounterService;
@@ -33,7 +32,6 @@ public class LegacyJobUnknownRecoveryTest {
     private JdbcTemplate jdbc;
     private JobSendLedger ledger;
     private TaskCounterService counters;
-    private JobRepository jobs;
     private AuditLogService audit;
     private DataSource source;
 
@@ -60,7 +58,7 @@ public class LegacyJobUnknownRecoveryTest {
         assertThat(history()).isEqualTo(before);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM job WHERE target_generation IS NOT NULL", Integer.class)).isZero();
         assertThat(attempts()).isZero();
-        jobs = mock(JobRepository.class); counters = mock(TaskCounterService.class); audit = mock(AuditLogService.class);
+        counters = mock(TaskCounterService.class); audit = mock(AuditLogService.class);
         // Adapter writes the existing audit table within the ledger transaction. Production
         // injects the shared AuditLogService; no Spring context is needed for this migration proof.
         doAnswer(call -> {
@@ -69,7 +67,7 @@ public class LegacyJobUnknownRecoveryTest {
                     call.getArgument(7), LocalDateTime.now());
             return null;
         }).when(audit).logSync(any(), any(), anyString(), anyString(), anyString(), anyString(), any(), anyString());
-        ledger = new JobSendLedger(jdbc, jobs, counters, new DataSourceTransactionManager(source));
+        ledger = new JobSendLedger(jdbc, counters, new DataSourceTransactionManager(source));
         ledger.setAuditLogService(audit);
     }
 
@@ -106,7 +104,7 @@ public class LegacyJobUnknownRecoveryTest {
         assertThat(history()).isEqualTo(original); assertThat(counts()).isEqualTo(originalCounts);
         assertThat(attempts()).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM job WHERE target_generation IS NOT NULL", Integer.class)).isZero();
-        verifyNoInteractions(counters, jobs, audit);
+        verifyNoInteractions(counters, audit);
     }
 
     @Test void actualDisconnectAlsoQuarantinesHistoricalInFlightRows() {
@@ -116,7 +114,7 @@ public class LegacyJobUnknownRecoveryTest {
         for (String id : List.of("pending", "running", "no-start")) assertThat(status(id)).isEqualTo(6);
         assertThat(status("success-0")).isEqualTo(2);
         assertThat(history()).isEqualTo(original); assertThat(counts()).isEqualTo(originalCounts);
-        assertThat(attempts()).isZero(); verifyNoInteractions(counters, jobs);
+        assertThat(attempts()).isZero(); verifyNoInteractions(counters);
     }
 
     @Test void currentAuthenticatedLateReportsAreMetadataOnlyAndNeverAuthoritative() {
@@ -149,7 +147,7 @@ public class LegacyJobUnknownRecoveryTest {
             report.setStatus(3); assertThat(ledger.resultHttp(report, "host")).isFalse();
             assertThat(status("running")).isEqualTo(6);
             assertThat(history()).isEqualTo(original); assertThat(counts()).isEqualTo(originalCounts);
-            assertThat(attempts()).isZero(); verifyNoInteractions(counters, jobs);
+            assertThat(attempts()).isZero(); verifyNoInteractions(counters);
             var metadata = jdbc.queryForList("SELECT action,resource_id,detail,result FROM audit_log");
             assertThat(metadata).hasSize(2);
             assertThat(metadata.toString()).contains("JOB_RESULT_UNVERIFIED", "MISSING_SEND_IDENTITY", "authoritative=false",
@@ -165,7 +163,7 @@ public class LegacyJobUnknownRecoveryTest {
             assertThat(jdbc.queryForObject("SELECT status FROM task WHERE id='t-no-start'", Integer.class)).isEqualTo(1);
             assertThat(jdbc.queryForObject("SELECT count(*) FROM audit_log", Integer.class)).isEqualTo(2);
             assertThat(history()).isEqualTo(original); assertThat(counts()).isEqualTo(originalCounts);
-            assertThat(attempts()).isZero(); verifyNoInteractions(counters, jobs);
+            assertThat(attempts()).isZero(); verifyNoInteractions(counters);
         } finally { RequestContextHolder.resetRequestAttributes(); }
     }
 
@@ -182,7 +180,7 @@ public class LegacyJobUnknownRecoveryTest {
         assertThat(detail).contains("authoritative=false", "reportedStatus=2")
                 .doesNotContain("AGENT-SECRET", "OUTPUT-MUST-NOT-BE-SAVED");
         assertThat(status("running")).isEqualTo(6); assertThat(attempts()).isZero();
-        verifyNoInteractions(counters, jobs);
+        verifyNoInteractions(counters);
     }
 
     @Test void auditFailureRollsBackQuarantineAndNeverWritesResult() {
@@ -191,7 +189,7 @@ public class LegacyJobUnknownRecoveryTest {
                 .logSync(any(), any(), anyString(), anyString(), anyString(), anyString(), any(), anyString());
         assertThatThrownBy(() -> ledger.result(JobResultRequest.builder().jobId("running").status(2).output("secret").build(),
                 "host", 99, "current-connection")).isInstanceOf(IllegalStateException.class);
-        assertThat(status("running")).isEqualTo(1); assertThat(attempts()).isZero(); verifyNoInteractions(counters, jobs);
+        assertThat(status("running")).isEqualTo(1); assertThat(attempts()).isZero(); verifyNoInteractions(counters);
     }
 
     private void newPending(String id) {
@@ -246,7 +244,7 @@ public class LegacyJobUnknownRecoveryTest {
             recheck.invoke(ledger, "claim-race", LocalDateTime.now().plusDays(1)); ledger.unknown("claim-race");
             assertThat(status("claim-race")).isEqualTo(2);
             assertThat(jdbc.queryForObject("SELECT state FROM job_send_attempt WHERE job_id='claim-race'", String.class)).isEqualTo("RESULT");
-            verifyNoInteractions(counters, jobs);
+            verifyNoInteractions(counters);
         } finally { release.countDown(); executor.shutdownNow(); }
     }
 }

@@ -2,13 +2,11 @@ package com.easyshell.server.workflow.engine;
 
 import com.easyshell.server.model.entity.WorkflowRun;
 import com.easyshell.server.repository.WorkflowRunRepository;
-import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.workflow.properties.WorkflowProperties;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -27,31 +25,21 @@ import java.util.List;
 @Slf4j
 @Component
 public class WorkflowPendingWakeupScanner {
+    private static final PageRequest FIRST_QUEUED = PageRequest.of(0, 1);
 
     private final WorkflowRunRepository runRepository;
     private final WorkflowEngine engine;
-    private final AuditLogService auditLogService;
     private final WorkflowProperties properties;
-
-    /**
-     * 显式事务边界：{@code startAtomically} 是 @Modifying，而本类的调用方是
-     * {@code @Scheduled} 线程——没有事务，Spring Data 直接抛
-     * {@code InvalidDataAccessApiUsageException}（实测："No EntityManager with actual
-     * transaction available"），泵回从此整段瘫痪。与 {@code WorkflowRunService} 同范式，
-     * 不依赖调用方恰好带着事务。
-     */
-    private final TransactionTemplate transactionTemplate;
+    private final WorkflowRunAdmission admission;
 
     public WorkflowPendingWakeupScanner(WorkflowRunRepository runRepository,
                                         WorkflowEngine engine,
-                                        AuditLogService auditLogService,
                                         WorkflowProperties properties,
-                                        PlatformTransactionManager transactionManager) {
+                                        WorkflowRunAdmission admission) {
         this.runRepository = runRepository;
         this.engine = engine;
-        this.auditLogService = auditLogService;
         this.properties = properties;
-        this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.admission = admission;
     }
 
     @Scheduled(fixedDelayString = "${easyshell.workflow.engine.wakeup-interval-sec:10}000",
@@ -68,30 +56,29 @@ public class WorkflowPendingWakeupScanner {
         }
     }
 
-    /**
-     * 背压①：queued run 在有余量时启动。
-     *
-     * <p>活跃数只算 running/waiting：queued 行不能把自己算成占位，否则"满队列但没有
-     * 一个在跑"时 {@code active >= max} 永远成立，队列永久饿死。每启动一个后重新按
-     * 剩余并发计算（不把 queued 计入，也不会超发）。</p>
-     */
     private void pumpQueued() {
-        int limit = Math.max(1, properties.getEngine().getMaxConcurrentRuns());
-        long active = runRepository.countByStatusIn(List.of("running", "waiting"));
-        while (active < limit) {
-            List<WorkflowRun> queued = runRepository.findByStatusIn(List.of("queued"));
-            if (queued.isEmpty()) {
+        for (int i = 0; i < admission.limit(); i++) {
+            String runId = admission.serialized(this::promoteOldest);
+            if (runId == null) {
                 return;
             }
-            WorkflowRun run = queued.get(0);
-            Integer started = transactionTemplate.execute(status ->
-                    runRepository.startAtomically(run.getId(), LocalDateTime.now(), "scanner"));
-            if (started == null || started == 0) {
-                return;
-            }
-            engine.submitDrive(run);
-            active++;
+            // Read the promoted run only after releasing the lock and the admission connection.
+            runRepository.findById(runId)
+                    .filter(run -> "running".equals(run.getStatus()) && Boolean.FALSE.equals(run.getCancelRequested()))
+                    .ifPresent(engine::submitDrive);
         }
+    }
+
+    private String promoteOldest() {
+        if (!admission.hasCapacity()) {
+            return null;
+        }
+        List<String> queued = runRepository.findQueuedIds(FIRST_QUEUED);
+        if (queued.isEmpty()) {
+            return null;
+        }
+        String runId = queued.get(0);
+        return runRepository.startQueued(runId, LocalDateTime.now(), "scanner") == 1 ? runId : null;
     }
 
     /** 心跳过期的活跃 run 重新驱动（线程死亡/退避丢失的兜底） */

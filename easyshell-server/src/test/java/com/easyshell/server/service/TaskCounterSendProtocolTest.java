@@ -26,12 +26,23 @@ class TaskCounterSendProtocolTest {
         var jobs = mock(JobRepository.class);
         var tasks = mock(TaskRepository.class);
         var counters = new TaskCounterService(tasks, jobs);
-        Job job = new Job(); job.setId("j"); job.setTaskId("t"); job.setStatus(6);
         when(jobs.resolveSentJobAtomically(eq("j"), eq(2), any(), any(), any(), any())).thenReturn(1, 0);
-        assertThat(counters.resolveSentJob(job, 2, 0, "done", null)).isTrue();
-        assertThat(counters.resolveSentJob(job, 2, 0, "done", null)).isFalse();
-        assertThat(counters.resolveSentJob(job, 1, 0, "running is not terminal", null)).isFalse();
+        assertThat(counters.resolveSentJob("j", "t", 2, 0, "done", null)).isTrue();
+        assertThat(counters.resolveSentJob("j", "t", 2, 0, "done", null)).isFalse();
+        assertThat(counters.resolveSentJob("j", "t", 1, 0, "running is not terminal", null)).isFalse();
         verify(tasks, times(1)).incrementCountersAtomically("t", 2);
         verify(jobs, never()).save(any());
+    }
+
+    @Test void nonFinalResultDoesNotReloadCountsWhileHoldingTaskRow() {
+        var jobs = mock(JobRepository.class);
+        var tasks = mock(TaskRepository.class);
+        var counters = new TaskCounterService(tasks, jobs);
+        when(tasks.incrementCountersWhileRunning("t", 2)).thenReturn(1);
+
+        counters.applyJobResult("t", 2);
+
+        verify(tasks).incrementCountersWhileRunning("t", 2);
+        verifyNoMoreInteractions(tasks);
     }
 }

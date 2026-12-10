@@ -1,7 +1,6 @@
 package com.easyshell.server.service;
 
 import com.easyshell.server.model.dto.JobResultRequest;
-import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.service.impl.TaskCounterService;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -21,9 +20,9 @@ import java.util.UUID;
 public class JobSendLedger {
     public static final int UNKNOWN = 6;
     private final JdbcTemplate jdbc;
-    private final JobRepository jobs;
     private final TaskCounterService counters;
     private final TransactionTemplate independent;
+    private final TransactionTemplate joinedReceipt;
     private SensitiveDataFilter sensitiveDataFilter = new SensitiveDataFilter();
     private AgentConnectionFence connectionFence;
     private AuditLogService audit;
@@ -60,7 +59,9 @@ public class JobSendLedger {
     /** Must be called BEFORE acquiring job/task locks. Never trust a payload's agent/generation.
      * Returns false for rejected evidence; callers must not fall back to a legacy result writer. */
     public boolean resultHttp(JobResultRequest result, String agentId) {
-        return withHttpCredential(agentId, (generation, kind) -> reconcile(result, agentId, generation, null, kind));
+        if (!validResult(result, agentId)) return false;
+        var receipt = sanitizeResult(result);
+        return withHttpCredential(agentId, (generation, kind) -> reconcile(receipt, agentId, generation, null, kind));
     }
 
     /** Logs are accepted only for the original durable send, never for an unclaimed/pending job.
@@ -68,7 +69,7 @@ public class JobSendLedger {
     public boolean logHttp(String jobId, String agentId, String line, java.util.function.Consumer<String> appendSafeLog) {
         if (jobId == null || jobId.isBlank() || line == null || appendSafeLog == null) return false;
         String safeLine = safeOutput(line);
-        return withHttpCredential(agentId, (generation, kind) -> Boolean.TRUE.equals(independent.execute(tx -> {
+        return withHttpCredential(agentId, (generation, kind) -> Boolean.TRUE.equals(joinedReceipt.execute(tx -> {
             var matches = jdbc.query("SELECT agent_id,target_generation,bound_required,status FROM job WHERE id = ? FOR UPDATE",
                     (rs, n) -> new LogJob(rs.getString(1), rs.getObject(2, Long.class), rs.getBoolean(3), rs.getInt(4)), jobId);
             if (matches.size() != 1) return false;
@@ -99,7 +100,7 @@ public class JobSendLedger {
         if (header == null || !header.startsWith("Bearer ")) return false;
         String token = header.substring(7);
         try {
-            return Boolean.TRUE.equals(connectionFence.withIdentity(agentId, identity -> {
+            return Boolean.TRUE.equals(connectionFence.withReceiptIdentity(agentId, identity -> {
                 if (!identity.active()) return false;
                 var claims = jwt.parseToken(token);
                 if (!agentId.equals(claims.getSubject()) || claims.getExpiration() == null
@@ -126,10 +127,8 @@ public class JobSendLedger {
         }
     }
 
-    public JobSendLedger(JdbcTemplate jdbc, JobRepository jobs, TaskCounterService counters,
-                         PlatformTransactionManager transactions) {
+    public JobSendLedger(JdbcTemplate jdbc, TaskCounterService counters, PlatformTransactionManager transactions) {
         this.jdbc = jdbc;
-        this.jobs = jobs;
         this.counters = counters;
         independent = new TransactionTemplate(transactions);
         independent.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -138,6 +137,10 @@ public class JobSendLedger {
         // upgrading the same Task row for the counter. Keep the explicit identity/job/attempt
         // locking reads; let the trigger's immutable snapshot checks use committed versions.
         independent.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        joinedReceipt = new TransactionTemplate(transactions);
+        // Join the explicitly READ_COMMITTED identity transaction, marking it rollback-only
+        // on failure even when the caller catches an exception while handling a WS frame.
+        joinedReceipt.setPropagationBehavior(TransactionDefinition.PROPAGATION_MANDATORY);
     }
 
     /** Called under identity + connection latch. Commits BEFORE the socket is touched.
@@ -193,41 +196,56 @@ public class JobSendLedger {
     }
 
     public boolean owns(String jobId, String agentId, long generation, String connectionId) {
-        return Boolean.TRUE.equals(independent.execute(tx -> !jdbc.queryForList(
+        return Boolean.TRUE.equals(receiptTransaction().execute(tx -> !jdbc.queryForList(
                 "SELECT job_id FROM job_send_attempt WHERE job_id = ? AND agent_id = ? AND generation = ? AND connection_id = ? AND state IN ('SEND_STARTED','UNKNOWN')",
                 jobId, agentId, generation, connectionId).isEmpty()));
     }
 
     /** Authenticated evidence reconciles UNKNOWN once; late local-terminal evidence is retained. */
     public boolean result(JobResultRequest result, String agentId, long generation, String connectionId) {
-        return reconcile(result, agentId, generation, connectionId, null);
+        if (!validResult(result, agentId)) return false;
+        return reconcile(sanitizeResult(result), agentId, generation, connectionId, null);
     }
 
-    private boolean reconcile(JobResultRequest result, String agentId, long generation, String connectionId, String httpAuthKind) {
+    private static boolean validResult(JobResultRequest result, String agentId) {
         if (result == null || result.getJobId() == null || agentId == null) return false;
         Integer status = result.getStatus();
-        if (status == null || (status != 2 && status != 3 && status != 4)) return false;
-        // Validate and canonicalize outside the DB transaction. Invalid payloads are
-        // recorded as absent; they never reject or rewrite the execution result.
-        String safePayload = SecurityResultPayload.sanitize(result.getResultPayload(), sensitiveDataFilter);
-        boolean recorded = Boolean.TRUE.equals(independent.execute(tx -> {
-            var reportedJobs = jdbc.query("SELECT agent_id,target_generation,bound_required,status FROM job WHERE id = ? FOR UPDATE",
-                    (rs, n) -> new LogJob(rs.getString(1), rs.getObject(2, Long.class), rs.getBoolean(3), rs.getInt(4)), result.getJobId());
-            if (reportedJobs.size() != 1 || !agentId.equals(reportedJobs.get(0).agentId())) return false;
+        return status != null && (status == 2 || status == 3 || status == 4);
+    }
+
+    private ResultReceipt sanitizeResult(JobResultRequest result) {
+        // Filter before locking the job and attempt. Invalid structured payloads
+        // are recorded as absent without changing the execution result.
+        return new ResultReceipt(result.getJobId(), result.getStatus(), result.getExitCode(),
+                safeOutput(result.getOutput()), SecurityResultPayload.sanitize(result.getResultPayload(), sensitiveDataFilter));
+    }
+
+    private TransactionTemplate receiptTransaction() {
+        return connectionFence != null && connectionFence.receiptHeldByCurrentThread() ? joinedReceipt : independent;
+    }
+
+    private boolean reconcile(ResultReceipt result, String agentId, long generation, String connectionId, String httpAuthKind) {
+        var transaction = receiptTransaction();
+        boolean recorded = Boolean.TRUE.equals(transaction.execute(tx -> {
+            var reportedJobs = jdbc.query("SELECT task_id,agent_id,target_generation,bound_required,status FROM job WHERE id = ? FOR UPDATE",
+                    (rs, n) -> new ResultJob(rs.getString(1), rs.getString(2), rs.getObject(3, Long.class),
+                            rs.getBoolean(4), rs.getInt(5)), result.jobId());
+            if (reportedJobs.size() != 1) return false;
+            var job = reportedJobs.get(0);
+            if (!agentId.equals(job.agentId())) return false;
             var attempts = jdbc.query(
                     "SELECT agent_id,generation,connection_id,state,auth_kind FROM job_send_attempt WHERE job_id = ? FOR UPDATE",
-                    (rs, n) -> new Attempt(rs.getString(1), rs.getLong(2), rs.getString(3), rs.getString(4), rs.getString(5)), result.getJobId());
-            if (attempts.isEmpty() && reportedJobs.get(0).generation() == null
-                    && List.of(0, 1, UNKNOWN).contains(reportedJobs.get(0).status())) {
+                    (rs, n) -> new Attempt(rs.getString(1), rs.getLong(2), rs.getString(3), rs.getString(4), rs.getString(5)), result.jobId());
+            if (attempts.isEmpty() && job.generation() == null && List.of(0, 1, UNKNOWN).contains(job.status())) {
                 // Current authentication is not historical send proof. Retain metadata only;
                 // never copy the report's output/status into the job or invent an attempt.
                 if (audit == null) throw new IllegalStateException("Job result audit unavailable");
-                audit.logSync(null, null, "JOB_RESULT_UNVERIFIED", "job", result.getJobId(),
+                audit.logSync(null, null, "JOB_RESULT_UNVERIFIED", "job", result.jobId(),
                         sensitiveDataFilter.filter("reason=MISSING_SEND_IDENTITY, authoritative=false, reportingAgent=" + agentId
                                 + ", reportingGeneration=" + generation
-                                + ", reportedStatus=" + status + ", reportedExitCode=" + result.getExitCode()),
+                                + ", reportedStatus=" + result.status() + ", reportedExitCode=" + result.exitCode()),
                         null, "unverified");
-                markUnknown(result.getJobId());
+                markUnknown(result.jobId());
                 return false;
             }
             if (attempts.size() != 1) return false;
@@ -235,16 +253,21 @@ public class JobSendLedger {
             if (!Objects.equals(agentId, attempt.agentId()) || generation != attempt.generation()
                     || (httpAuthKind == null ? !Objects.equals(connectionId, attempt.connectionId()) : !httpAuthKind.equals(attempt.authKind()))
                     || !("SEND_STARTED".equals(attempt.state()) || "UNKNOWN".equals(attempt.state()))) return false;
-            var job = jobs.findById(result.getJobId()).orElse(null);
-            if (job == null || !agentId.equals(job.getAgentId()) || !Objects.equals(job.getTargetGeneration(), generation)
-                    || (job.isBoundRequired() && !"BOUND".equals(attempt.authKind()))) return false;
-            String safeOutput = safeOutput(result.getOutput());
+            if (!Objects.equals(job.generation(), generation)
+                    || (job.boundRequired() && !"BOUND".equals(attempt.authKind()))) return false;
             jdbc.update("UPDATE job_send_attempt SET state = 'RESULT', result_status = ?, result_exit_code = ?, result_output = ?, result_payload = ?, finished_at = ? WHERE job_id = ?",
-                    status, result.getExitCode(), safeOutput, safePayload, LocalDateTime.now(), result.getJobId());
-            counters.resolveSentJob(job, status, result.getExitCode(), safeOutput, safePayload);
+                    result.status(), result.exitCode(), result.output(), result.payload(), LocalDateTime.now(), result.jobId());
+            counters.resolveSentJob(result.jobId(), job.taskId(), result.status(), result.exitCode(),
+                    result.output(), result.payload());
             return true;
         }));
-        if (recorded && dispatchQueue != null) dispatchQueue.receiptCommitted(result.getJobId());
+        if (recorded && dispatchQueue != null) {
+            if (transaction == joinedReceipt) {
+                connectionFence.afterCommitAndRelease(() -> dispatchQueue.receiptCommitted(result.jobId()));
+            } else {
+                dispatchQueue.receiptCommitted(result.jobId());
+            }
+        }
         return recorded;
     }
 
@@ -290,4 +313,6 @@ public class JobSendLedger {
     private record RecoveryJob(int status, Long generation, LocalDateTime createdAt) {}
     private record RecoveryAttempt(String state, LocalDateTime leaseUntil) {}
     private record Attempt(String agentId, long generation, String connectionId, String state, String authKind) {}
+    private record ResultJob(String taskId, String agentId, Long generation, boolean boundRequired, int status) {}
+    private record ResultReceipt(String jobId, int status, Integer exitCode, String output, String payload) {}
 }

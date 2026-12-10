@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.util.List;
 import java.util.Optional;
@@ -103,7 +104,8 @@ class LiteUserManagementTest {
         when(access.requireActive(9L)).thenReturn(actor);
         AuthServiceImpl auth = new AuthServiceImpl(users, passwords, mock(com.easyshell.server.security.JwtUtils.class),
                 tokens, generations, access, audit, mock(com.easyshell.server.service.LoginFailureAudit.class),
-                new com.easyshell.server.security.LoginThrottle(new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
+                new com.easyshell.server.security.LoginThrottle(new io.micrometer.core.instrument.simple.SimpleMeterRegistry()),
+                mock(PlatformTransactionManager.class));
 
         assertEquals("user", auth.getCurrentUser(9L).getRole());
         assertTrue(service.findAll().stream().allMatch(user -> "user".equals(user.getRole())));

@@ -9,6 +9,7 @@ import com.easyshell.server.service.TaskService;
 import com.easyshell.server.service.AgentConnectionFence;
 import com.easyshell.server.service.JobSendLedger;
 import com.easyshell.server.service.HostActionService;
+import com.easyshell.server.service.HostIdentityService;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -27,6 +28,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 @Slf4j
@@ -250,12 +253,16 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                 else closeRejected(session);
                 return;
             }
-            Supplier<Void> fenced = () -> connectionFence.withIdentity(agentId, identity -> {
+            Function<HostIdentityService.Identity, Void> action = identity -> {
                 if (validSessionLocked(session, agentId, identity)) {
                     processMessage(session, message, node, type, agentId);
                 }
                 return null;
-            });
+            };
+            boolean receipt = "result".equals(type) || "log".equals(type);
+            Supplier<Void> fenced = () -> receipt
+                    ? connectionFence.withReceiptIdentity(agentId, action)
+                    : connectionFence.withIdentity(agentId, action);
             // Admission stays synchronous, in this connection's receive order, before any DB lock.
             if (taskTrafficBudget != null && "result".equals(type)) taskTrafficBudget.result(fenced);
             else if (taskTrafficBudget != null && "log".equals(type)) taskTrafficBudget.log(fenced);
@@ -322,7 +329,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                 case "terminal_output" -> {
                     String sessionId = node.has("sessionId") ? node.get("sessionId").asText() : "";
                     String data = node.has("data") ? node.get("data").asText() : "";
-                    if (terminalHandler != null && terminalHandler.isSessionOwnedByAgent(sessionId, agentId)) {
+                    if (ownsTerminal(session, agentId, sessionId)) {
                         terminalHandler.handleAgentOutput(sessionId, data);
                     } else {
                         log.warn("Ignoring terminal_output for session {} not owned by agent {}", sessionId, agentId);
@@ -330,7 +337,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                 }
                 case "terminal_ready" -> {
                     String sessionId = node.has("sessionId") ? node.get("sessionId").asText() : "";
-                    if (terminalHandler != null && terminalHandler.isSessionOwnedByAgent(sessionId, agentId)) {
+                    if (ownsTerminal(session, agentId, sessionId)) {
                         terminalHandler.handleAgentReady(sessionId);
                     } else {
                         log.warn("Ignoring terminal_ready for session {} not owned by agent {}", sessionId, agentId);
@@ -339,7 +346,7 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                 case "terminal_error" -> {
                     String sessionId = node.has("sessionId") ? node.get("sessionId").asText() : "";
                     String data = node.has("data") ? node.get("data").asText() : "";
-                    if (terminalHandler != null && terminalHandler.isSessionOwnedByAgent(sessionId, agentId)) {
+                    if (ownsTerminal(session, agentId, sessionId)) {
                         terminalHandler.handleAgentError(sessionId, data);
                     } else {
                         log.warn("Ignoring terminal_error for session {} not owned by agent {}", sessionId, agentId);
@@ -376,6 +383,12 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         } catch (Exception e) {
             log.error("Error processing agent {} message: {}", agentId, e.getMessage(), e);
         }
+    }
+
+    private boolean ownsTerminal(WebSocketSession session, String agentId, String terminalId) {
+        Connection connection = connections.get(session);
+        return terminalHandler != null && connection != null
+                && terminalHandler.isSessionOwnedByAgent(terminalId, agentId, connection.generation(), connection.id());
     }
 
     public boolean dispatchJob(String agentId, Job job, String scriptContent, int timeoutSeconds) {
@@ -596,24 +609,51 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
     }
 
     public boolean sendToAgent(String agentId, String jsonMessage) {
+        return sendToAgent(agentId, jsonMessage, null, null, () -> true);
+    }
+
+    String terminalConnectionId(String agentId, long generation) {
+        WebSocketSession session = agentSessions.get(agentId);
+        if (session == null || !session.isOpen()) return null;
+        Connection connection = connections.get(session);
+        return connection != null && connection.generation() == generation && connection.expiry().isAfter(Instant.now())
+                ? connection.id() : null;
+    }
+
+    boolean sendTerminalFrame(String agentId, long generation, String connectionId, String jsonMessage,
+                              BooleanSupplier stillAttached) {
+        return sendToAgent(agentId, jsonMessage, generation, connectionId, stillAttached);
+    }
+
+    void afterTerminalConnectionFenceRelease(Runnable callback) {
+        connectionFence.afterRelease(callback);
+    }
+
+    private boolean sendToAgent(String agentId, String jsonMessage, Long generation, String connectionId,
+                                BooleanSupplier stillAttached) {
         SendDeadline deadline = new SendDeadline();
         try {
             var send = socketWriters.submit(() -> {
-                if (!deadline.open()) return false;
+                if (!deadline.open() || !stillAttached.getAsBoolean()) return false;
                 return Boolean.TRUE.equals(connectionFence.withIdentity(agentId, identity -> {
-                if (!deadline.open()) return false;
-                WebSocketSession session = agentSessions.get(agentId);
-                if (session == null || !validSessionLocked(session, agentId, identity)) return false;
-                try {
                     if (!deadline.open()) return false;
-                    session.sendMessage(new TextMessage(jsonMessage));
-                    return deadline.open();
-                }
-                catch (Exception failure) {
-                    log.warn("Agent {} send rejected: {}", agentId, failure.getClass().getSimpleName());
-                    closeRejected(session);
-                    return false;
-                }
+                    WebSocketSession session = agentSessions.get(agentId);
+                    if (session == null) return false;
+                    if (generation != null) {
+                        Connection connection = connections.get(session);
+                        if (identity.generation() != generation || connection == null
+                                || !connection.id().equals(connectionId)) return false;
+                    }
+                    if (!validSessionLocked(session, agentId, identity)) return false;
+                    try {
+                        if (!deadline.open() || !stillAttached.getAsBoolean()) return false;
+                        session.sendMessage(new TextMessage(jsonMessage));
+                        return deadline.open();
+                    } catch (Exception failure) {
+                        log.warn("Agent {} send rejected: {}", agentId, failure.getClass().getSimpleName());
+                        closeRejected(session);
+                        return false;
+                    }
                 }));
             });
             return send.get(SEND_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
@@ -693,13 +733,20 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
     }
 
     static void configureBlockingSendTimeout(WebSocketSession session) {
+        if (!applyBlockingSendTimeout(session)) {
+            throw new IllegalStateException("Agent transport requires Tomcat bounded blocking writes");
+        }
+    }
+
+    static boolean applyBlockingSendTimeout(WebSocketSession session) {
         if (!(session instanceof org.springframework.web.socket.adapter.NativeWebSocketSession nativeSession)
                 || !(nativeSession.getNativeSession() instanceof org.apache.tomcat.websocket.WsSession tomcat)) {
-            throw new IllegalStateException("Agent transport requires Tomcat bounded blocking writes");
+            return false;
         }
         tomcat.getUserProperties().put(BLOCKING_SEND_TIMEOUT_PROPERTY, Long.valueOf(BLOCKING_SEND_TIMEOUT_MILLIS));
         tomcat.getUserProperties().put("org.apache.tomcat.websocket.SESSION_CLOSE_TIMEOUT", Long.valueOf(1000));
         tomcat.getUserProperties().put("org.apache.tomcat.websocket.ABNORMAL_SESSION_CLOSE_SEND_TIMEOUT", Long.valueOf(100));
+        return true;
     }
 
     @jakarta.annotation.PreDestroy

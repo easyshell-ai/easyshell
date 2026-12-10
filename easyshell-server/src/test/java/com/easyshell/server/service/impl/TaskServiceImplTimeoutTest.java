@@ -39,7 +39,7 @@ class TaskServiceImplTimeoutTest {
     @BeforeEach
     void setUp() {
         jdbc.execute("CREATE TABLE IF NOT EXISTS job_send_attempt (job_id VARCHAR(64) PRIMARY KEY, state VARCHAR(24) NOT NULL)");
-        JobSendLedger ledger = new JobSendLedger(jdbc, jobRepository, mock(TaskCounterService.class),
+        JobSendLedger ledger = new JobSendLedger(jdbc, mock(TaskCounterService.class),
                 new DataSourceTransactionManager(dataSource));
         service = new TaskServiceImpl(taskRepository, jobRepository,
                 null, null, null, null, null, null, null, null, null,

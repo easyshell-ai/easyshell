@@ -49,8 +49,7 @@ class TaskLogWebSocketHandlerTest {
 
     @Test void globalHistoryNeedsNeitherCreatorNorLiveHostSnapshot() throws Exception {
         var socket=socket();handler.afterConnectionEstablished(socket);
-        var job=new Job();job.setId("job");job.setTaskId("history");
-        when(jobs.findById("job")).thenReturn(Optional.of(job));
+        when(jobs.existsByIdAndTaskId("job","history")).thenReturn(true);
         handler.sendLog("history","job","line");
         verify(socket).sendMessage(argThat((TextMessage message)->message.getPayload().contains("line")));
         verify(socket,never()).close(any());
@@ -111,7 +110,7 @@ class TaskLogWebSocketHandlerTest {
 
         verify(revoked).close(CloseStatus.POLICY_VIOLATION);
         verify(other,never()).close(any());
-        var job=new Job();job.setTaskId("history");when(jobs.findById("job")).thenReturn(Optional.of(job));
+        when(jobs.existsByIdAndTaskId("job","history")).thenReturn(true);
         handler.sendLog("history","job","still-delivered");
         verify(other).sendMessage(argThat((TextMessage message)->message.getPayload().contains("still-delivered")));
     }
@@ -124,7 +123,7 @@ class TaskLogWebSocketHandlerTest {
 
     @Test void pushesUseSharedMaskingInsteadOfRawCredentials() throws Exception {
         var socket=socket();handler.afterConnectionEstablished(socket);
-        var job=new Job();job.setTaskId("history");when(jobs.findById("job")).thenReturn(Optional.of(job));
+        when(jobs.existsByIdAndTaskId("job","history")).thenReturn(true);
         String raw="password=do-not-send";
         String masked=new com.easyshell.server.ai.security.SensitiveDataFilter().filter(raw);
         handler.sendLog("history","job",raw);

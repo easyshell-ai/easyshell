@@ -5,7 +5,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Persists failed attempts even when the surrounding login transaction rolls back. */
+/** Commits login rejections synchronously, independently of credential validation. */
 @Service
 @RequiredArgsConstructor
 public class LoginFailureAudit {
