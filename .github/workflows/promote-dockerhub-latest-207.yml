@@ -1,0 +1,90 @@
+name: Promote Docker Hub latest to 2.0.7
+
+on:
+  push:
+    branches: [ops/promote-dockerhub-latest-2.0.7]
+    paths: [.github/workflows/promote-dockerhub-latest-207.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    if: github.repository == 'easyshell-ai/easyshell'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: stable-release
+    concurrency:
+      group: stable-release-publication
+      cancel-in-progress: false
+    steps:
+      - name: Install skopeo
+        run: |
+          if ! command -v skopeo >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends skopeo
+          fi
+      - name: Login to Docker Hub
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Promote and verify the three approved image manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=2.0.7
+          release_commit=c8cd23e3ff09e63293ca39aa81e497b047de6143
+          release_run=48546276888
+          repo=easyshell-ai/easyshell
+          [[ "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" == "v$version" ]]
+          [[ "$(gh api "repos/$repo/actions/runs/$release_run" --jq '.conclusion + ":" + .head_sha')" == "success:$release_commit" ]]
+
+          components=(server web code-sandbox)
+          declare -A approved=(
+            [server]=sha256:d4977ef9be051149b5d4f13508dabcd7c7c2b4d87fe2ff07e7a12341afd38347
+            [web]=sha256:ac9ca6f6053e49f500483e8d58d1018e8513d08e67014500050a8aeac64eacb3
+            [code-sandbox]=sha256:28bfce632fdaf3792b966fafb60d9213fd85ed50b750a020c8b69d8234adc5fb
+          )
+          declare -A previous=(
+            [server]=sha256:585b26b14abf258218fb755700093b031d830dbd0a29d6045a6438746af6e31e
+            [web]=sha256:27564614c4d9c69f8b155c597aafa35aa3d9d17b70406a3e9c7e2071cad977bf
+            [code-sandbox]=sha256:1017e6e5675d802109dbf5708cec176f53674ad71874023a9ec24d42279120df
+          )
+
+          registry_digest() {
+            local checksum
+            checksum=$(skopeo inspect --raw "docker://$1" | sha256sum) || return
+            printf 'sha256:%s\n' "${checksum%% *}"
+          }
+          latest_digest() {
+            local ref=$1 component=$2 current
+            current=$(registry_digest "$ref:latest") || return
+            if [[ "$current" != "${previous[$component]}" && "$current" != "${approved[$component]}" ]]; then
+              printf 'Unexpected digest for %s:latest: %s\n' "$ref" "$current" >&2
+              return 1
+            fi
+            printf '%s\n' "$current"
+          }
+
+          for component in "${components[@]}"; do
+            ref="docker.io/laolupaojiao/easyshell-$component"
+            [[ "$(registry_digest "$ref:$version")" == "${approved[$component]}" ]]
+            latest_digest "$ref" "$component"
+          done
+          for component in "${components[@]}"; do
+            ref="docker.io/laolupaojiao/easyshell-$component"
+            digest=${approved[$component]}
+            current=$(latest_digest "$ref" "$component")
+            if [[ "$current" != "$digest" ]]; then
+              skopeo copy --all --preserve-digests --retry-times 3 "docker://$ref@$digest" "docker://$ref:latest"
+            fi
+          done
+          for component in "${components[@]}"; do
+            ref="docker.io/laolupaojiao/easyshell-$component"
+            [[ "$(registry_digest "$ref:$version")" == "${approved[$component]}" ]]
+            [[ "$(registry_digest "$ref:latest")" == "${approved[$component]}" ]]
+            printf '%s:latest %s\n' "$ref" "${approved[$component]}"
+          done
