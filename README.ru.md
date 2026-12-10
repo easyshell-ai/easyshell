@@ -168,6 +168,14 @@ AI Script Workbench — это редактор с разделенной пан
 
 ## Быстрый старт
 
+### Развёртывание в один клик на RainYun
+
+Разверните EasyShell из магазина облачных приложений RainYun без самостоятельной настройки Docker. Кнопка ведёт по реферальной ссылке.
+
+[![Развернуть EasyShell на RainYun](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://app.rainyun.com/apps/rca/store/8220?ref=MTg5Mjcw)
+
+### Самостоятельное развёртывание через Docker Compose
+
 ```bash
 git clone https://github.com/easyshell-ai/easyshell.git
 cd easyshell

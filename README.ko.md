@@ -168,6 +168,14 @@ cron 표현식으로 점검 작업을 예약하고 내장 스크립트 라이브
 
 ## 빠른 시작
 
+### RainYun 원클릭 배포
+
+Docker를 직접 설정하지 않고 RainYun 클라우드 앱 스토어에서 EasyShell을 배포할 수 있습니다. 아래 버튼에는 추천 링크가 포함되어 있습니다.
+
+[![RainYun에서 EasyShell 배포](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://app.rainyun.com/apps/rca/store/8220?ref=MTg5Mjcw)
+
+### Docker Compose로 자체 호스팅
+
 ```bash
 git clone https://github.com/easyshell-ai/easyshell.git
 cd easyshell

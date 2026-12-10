@@ -168,6 +168,14 @@ AI 對話介面讓您能下達高層級的運維目標。AI 會將目標分解�
 
 ## 快速開始
 
+### 雨雲一鍵部署
+
+透過雨雲雲端應用商店的範本部署 EasyShell，無需自行設定 Docker。下方按鈕包含推薦連結。
+
+[![在雨雲部署 EasyShell](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://app.rainyun.com/apps/rca/store/8220?ref=MTg5Mjcw)
+
+### 使用 Docker Compose 自託管
+
 ```bash
 git clone https://github.com/easyshell-ai/easyshell.git
 cd easyshell

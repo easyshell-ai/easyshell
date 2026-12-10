@@ -46,6 +46,14 @@ When you're on call, the slow part is often getting the whole picture. The host 
 
 ## Quick Start
 
+### One-click cloud deployment on RainYun
+
+Deploy EasyShell from the RainYun Cloud Apps store without setting up Docker yourself. The button includes a referral link.
+
+[![Deploy EasyShell on RainYun](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://app.rainyun.com/apps/rca/store/8220?ref=MTg5Mjcw)
+
+### Self-host on Linux
+
 Install on a fresh Linux host with one command:
 
 ```bash

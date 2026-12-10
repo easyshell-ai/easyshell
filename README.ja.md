@@ -168,6 +168,14 @@ cron 式で点検タスクをスケジュールし、組み込みスクリプト
 
 ## クイックスタート
 
+### RainYun でワンクリックデプロイ
+
+RainYun のクラウドアプリストアから、Docker を自分で設定せずに EasyShell をデプロイできます。下のボタンは紹介リンクです。
+
+[![RainYun で EasyShell をデプロイ](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://app.rainyun.com/apps/rca/store/8220?ref=MTg5Mjcw)
+
+### Docker Compose でセルフホスト
+
 ```bash
 git clone https://github.com/easyshell-ai/easyshell.git
 cd easyshell

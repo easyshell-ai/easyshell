@@ -41,6 +41,14 @@
 
 ## 快速开始
 
+### 雨云一键部署
+
+通过雨云云应用商店的模板部署 EasyShell，无需自行配置 Docker。下方按钮包含推广链接。
+
+[![在雨云部署 EasyShell](https://rainyun-apps.cn-nb1.rains3.com/materials/deploy-on-rainyun-en.svg)](https://app.rainyun.com/apps/rca/store/8220?ref=MTg5Mjcw)
+
+### 在 Linux 上自托管
+
 在受支持的 Linux 主机上安装：
 
 ```bash
