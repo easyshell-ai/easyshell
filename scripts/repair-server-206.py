@@ -23,7 +23,7 @@ VERSION = "2.0.6"
 TAG = f"v{VERSION}"
 ORIGINAL_COMMIT = "51f5bbd35f554c82100ccbc8b60653d26b027940"
 ORIGINAL_TAG = "d80a5733ed84639bc08b0d885e1ddcf4d6a0e098"
-CANDIDATE_REF = "refs/heads/maintenance/2.0.6-task-fanout"
+CANDIDATE_REF = "refs/heads/repair-server-206-source"
 # Replace only after reviewing the exact, single-commit patch against ORIGINAL_COMMIT.
 APPROVED_CANDIDATE = "4c16280f4ae188ed2b300fd350dc3c301670a60d"
 ARCHITECTURES = {"amd64": "X64", "arm64": "ARM64"}

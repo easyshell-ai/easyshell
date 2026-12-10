@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       candidate:
-        description: "Full reviewed SHA on maintenance/2.0.6-task-fanout, directly based on v2.0.6."
+        description: "Full reviewed SHA on repair-server-206-source, directly based on v2.0.6."
         type: string
         required: true
       publish:
