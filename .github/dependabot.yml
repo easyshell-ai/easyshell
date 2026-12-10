@@ -83,3 +83,6 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # Agent Go minor upgrades must be reviewed with the Server's artifact validator.
+      - dependency-name: "golang"
+        update-types: ["version-update:semver-minor"]

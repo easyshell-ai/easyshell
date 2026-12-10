@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import contextmanager
+import hashlib
 import importlib
 import json
 import os
@@ -124,6 +125,9 @@ def isolated(config, directory, project, pinned, *, arch, candidate=True):
         if service.get("platform", platform) != platform:
             raise ValueError(f"unexpected Compose platform for {name}")
         service["platform"] = platform
+        if name == "easyshell-server" and candidate:
+            # The bootstrap smoke uses the Web service's loopback origin.
+            service["environment"]["PROVISION_SERVER_URL"] = "http://127.0.0.1"
         # Keep the bounded deep policy probes on native AMD64. The ARM64 job
         # still waits for the emulated Lite Sandbox's normal readiness check.
         if component == "code-sandbox" and candidate and arch == "amd64":
@@ -156,14 +160,55 @@ def setup_status(dc, initialized):
 def initialize(dc):
     setup_status(dc, False)
     token = dc("exec", "-T", "-u", "0", "easyshell-server", "cat", "/secrets/setup_token").decode().strip()
+    password = secrets.token_urlsafe(24)
     request = json.dumps({"setupToken": token, "username": USER,
-                          "password": secrets.token_urlsafe(24)}).encode()
+                          "password": password}).encode()
     response = json.loads(dc("exec", "-T", "easyshell-web", "curl", "-fsS", "--max-time", "10",
                              "-H", "Content-Type: application/json", "--data-binary", "@-",
                              "http://127.0.0.1/api/v1/setup/complete", data=request))
     if response.get("code") != 200:
         raise ValueError("could not initialize the disposable upgrade baseline")
     setup_status(dc, True)
+    return password
+
+
+def probe_agent_bootstrap(dc, password, expected_digests=None):
+    def request(path, *, headers=(), body=None):
+        # Send credentials on stdin and never include a response body in an error.
+        options = [f"header = {json.dumps(header)}" for header in headers]
+        if body is not None:
+            options += ['header = "Content-Type: application/json"',
+                        f"data-binary = {json.dumps(json.dumps(body))}"]
+        try:
+            return dc("exec", "-T", "easyshell-web", "curl", "-q", "-fsS", "--max-time", "30",
+                      "--config", "-", f"http://127.0.0.1/api/v1/{path}",
+                      data=("\n".join(options) + "\n").encode())
+        except subprocess.CalledProcessError:
+            raise ValueError(f"Agent bootstrap probe failed at {path}") from None
+
+    def data(path, **kwargs):
+        response = json.loads(request(path, **kwargs))
+        if response.get("code") != 200 or not isinstance(response.get("data"), dict):
+            raise ValueError(f"Agent bootstrap probe returned an invalid response at {path}")
+        return response["data"]
+
+    login = data("auth/login", body={"username": USER, "password": password})
+    session = data("host/install-sessions", body={"mode": "bound", "hostname": "release-ci-agent"},
+                   headers=(f"Authorization: Bearer {login['accessToken']}",))
+    command = session.get("command") or ""
+    token = re.search(r"'X-EasyShell-Bootstrap: ([A-Za-z0-9_-]{43})'", command)
+    if token is None or not session.get("agentId"):
+        raise ValueError("could not create a disposable bound Agent install session")
+    headers = (f"X-EasyShell-Bootstrap: {token[1]}",)
+    for arch in ("amd64", "arm64"):
+        config = data(f"agent/bootstrap/config?arch={arch}", headers=headers)
+        binary = request(f"agent/bootstrap/artifact?arch={arch}", headers=headers)
+        digest = hashlib.sha256(binary).hexdigest()
+        if (config.get("agentId") != session["agentId"] or not config.get("enrollmentToken")
+                or config.get("artifactSha256") != digest
+                or (expected_digests is not None and expected_digests[arch] != digest)):
+            raise ValueError(f"Agent bootstrap config and artifact differ for {arch}")
+    print("PASS bound Agent bootstrap config and both bundled artifact digests", flush=True)
 
 
 def sql(dc, statement):
@@ -223,7 +268,7 @@ def start(dc):
         raise ValueError("web did not return the application page")
 
 
-def exercise(project, candidate, release=None, *, base_version=None, base_schema=None):
+def exercise(project, candidate, release=None, *, base_version=None, base_schema=None, agent_digests=None):
     def commands(path):
         return lambda *args, **kwargs: compose(path.parent, project, path, *args, **kwargs)
 
@@ -236,6 +281,7 @@ def exercise(project, candidate, release=None, *, base_version=None, base_schema
             setup_status(active, False)
             active("exec", "-T", "-u", "10001:10001", "easyshell-server",
                    "ping", "-c", "1", "-W", "2", "127.0.0.1")
+            probe_agent_bootstrap(active, initialize(active), agent_digests)
             print("PASS official Compose fresh startup", flush=True)
             return
 

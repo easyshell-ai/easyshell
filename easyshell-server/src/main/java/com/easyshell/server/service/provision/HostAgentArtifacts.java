@@ -40,7 +40,7 @@ public class HostAgentArtifacts {
                 || (!blank(settings.version) && !manifestVersion.equals(settings.version))
                 || (!blank(settings.goVersion) && !manifestGo.equals(settings.goVersion))
                 || manifestVersion.isBlank()
-                || !manifestGo.matches("go1\\.26\\.[0-9]+")
+                || !manifestGo.matches("go1\\.(?:26|27)\\.[0-9]+")
                 || !node.path("sourceTreeSha256").asText().matches("[a-f0-9]{64}")
                 || !node.path("sourceRevision").asText().matches("[a-f0-9]{40}"))
             throw new IllegalStateException("MANIFEST_PROVENANCE_MISMATCH");
