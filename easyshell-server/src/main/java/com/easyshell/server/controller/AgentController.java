@@ -30,9 +30,11 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
@@ -175,7 +177,11 @@ public class AgentController {
     public R<Void> reportJobResult(HttpServletRequest httpRequest, Authentication auth) {
         JobResultRequest request = readJobResult(httpRequest);
         requireMatchingAgent(auth, request.getAgentId());
-        taskService.reportJobResult(request, request.getAgentId());
+        try {
+            taskService.reportJobResult(request, request.getAgentId());
+        } catch (DataAccessException | TransactionException unavailable) {
+            throw new BusinessException(503, "Job result could not be recorded; retry");
+        }
         return R.ok();
     }
 
@@ -207,9 +213,13 @@ public class AgentController {
             throw new BusinessException(400, "jobId and log are required");
         }
         String agentId = requireAgent(auth);
-        if (!jobSendLedger.logHttp(jobId, agentId, log,
-                safeLog -> taskService.appendJobLog(jobId, safeLog, agentId))) {
-            throw new BusinessException(403, "Job send evidence does not match authenticated installation");
+        try {
+            if (!jobSendLedger.logHttp(jobId, agentId, log,
+                    safeLog -> taskService.appendJobLog(jobId, safeLog, agentId))) {
+                throw new BusinessException(403, "Job send evidence does not match authenticated installation");
+            }
+        } catch (DataAccessException | TransactionException unavailable) {
+            throw new BusinessException(503, "Job log could not be recorded; retry");
         }
         return R.ok();
     }

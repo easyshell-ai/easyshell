@@ -4,8 +4,10 @@ import com.easyshell.server.model.dto.JobResultRequest;
 import com.easyshell.server.config.WebSocketAuthInterceptor;
 import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.service.AgentConnectionFence;
+import com.easyshell.server.service.HostIdentityService;
 import com.easyshell.server.service.JobSendLedger;
 import com.easyshell.server.service.TaskService;
+import com.easyshell.server.service.TaskTrafficBudget;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -21,10 +23,13 @@ import org.springframework.web.socket.WebSocketSession;
 import java.lang.reflect.Constructor;
 import java.time.Instant;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -35,17 +40,10 @@ class AgentWebSocketResultPayloadTest {
     @Test
     void websocketResultCarriesPayloadIndependentlyOfOutput() throws Exception {
         JobSendLedger ledger = mock(JobSendLedger.class);
-        var handler = new AgentWebSocketHandler(mock(TaskService.class), mock(JobRepository.class),
-                mock(JdbcTemplate.class));
-        handler.setSendProtocol(mock(AgentConnectionFence.class), ledger);
-        WebSocketSession session = mock(WebSocketSession.class);
-        registerConnection(handler, session, "c1", 3L);
-
         String payload = "{\"schemaVersion\":1,\"resultCode\":1,\"result\":\"ISSUE_NOT_FOUND\","
                 + "\"summary\":\"not found\",\"evidence\":{}}";
-        ReflectionTestUtils.invokeMethod(handler, "processMessage", session, new TextMessage(
-                "{\"type\":\"result\",\"jobId\":\"job-1\",\"status\":2,\"exitCode\":0,"
-                        + "\"output\":\"ordinary output\",\"resultPayload\":" + quote(payload) + "}"), "host");
+        handleResult(ledger, websocketResult("\"jobId\":\"job-1\",\"status\":2,\"exitCode\":0,"
+                + "\"output\":\"ordinary output\",\"resultPayload\":" + quote(payload)));
 
         ArgumentCaptor<JobResultRequest> captor = ArgumentCaptor.forClass(JobResultRequest.class);
         verify(ledger).result(captor.capture(), eq("host"), eq(3L), eq("c1"));
@@ -56,15 +54,8 @@ class AgentWebSocketResultPayloadTest {
     @Test
     void nonTextualPayloadIsReportedAsAbsent() throws Exception {
         JobSendLedger ledger = mock(JobSendLedger.class);
-        var handler = new AgentWebSocketHandler(mock(TaskService.class), mock(JobRepository.class),
-                mock(JdbcTemplate.class));
-        handler.setSendProtocol(mock(AgentConnectionFence.class), ledger);
-        WebSocketSession session = mock(WebSocketSession.class);
-        registerConnection(handler, session, "c1", 3L);
-
-        ReflectionTestUtils.invokeMethod(handler, "processMessage", session, new TextMessage(
-                "{\"type\":\"result\",\"jobId\":\"job-2\",\"status\":2,\"exitCode\":0,"
-                        + "\"output\":\"output\",\"resultPayload\":{\"not\":\"text\"}}"), "host");
+        handleResult(ledger, websocketResult("\"jobId\":\"job-2\",\"status\":2,\"exitCode\":0,"
+                + "\"output\":\"output\",\"resultPayload\":{\"not\":\"text\"}"));
 
         ArgumentCaptor<JobResultRequest> captor = ArgumentCaptor.forClass(JobResultRequest.class);
         verify(ledger).result(captor.capture(), eq("host"), eq(3L), eq("c1"));
@@ -126,6 +117,37 @@ class AgentWebSocketResultPayloadTest {
         verifyNoInteractions(ledger);
     }
 
+    @Test
+    void usesTheMatchingBudgetBeforeTheFenceAndPreservesLogThenResultEvidenceOrder() throws Exception {
+        var budget = mock(TaskTrafficBudget.class);
+        when(budget.log(any())).thenAnswer(invocation -> invocation.<Supplier<?>>getArgument(0).get());
+        when(budget.result(any())).thenAnswer(invocation -> invocation.<Supplier<?>>getArgument(0).get());
+        var fence = activeFence();
+        var ledger = mock(JobSendLedger.class);
+        var tasks = mock(TaskService.class);
+        var handler = new AgentWebSocketHandler(tasks, mock(JobRepository.class), mock(JdbcTemplate.class));
+        handler.setSendProtocol(fence, ledger);
+        ReflectionTestUtils.setField(handler, "taskTrafficBudget", budget);
+        var session = mock(WebSocketSession.class);
+        registerConnection(handler, session, "c1", 3L);
+        when(ledger.owns("job-1", "host", 3L, "c1")).thenReturn(true);
+        when(ledger.safeOutput("raw")).thenReturn("filtered");
+
+        handler.handleTextMessage(session, new TextMessage("{\"type\":\"log\",\"jobId\":\"job-1\",\"log\":\"raw\"}"));
+        handler.handleTextMessage(session, new TextMessage(websocketResult(resultFieldsWithExitCode("0"))));
+
+        var order = inOrder(budget, fence, ledger, tasks);
+        order.verify(budget).log(any());
+        order.verify(fence).withIdentity(eq("host"), any());
+        order.verify(ledger).owns("job-1", "host", 3L, "c1");
+        order.verify(tasks).appendJobLog("job-1", "filtered", "host");
+        order.verify(budget).result(any());
+        order.verify(fence).withIdentity(eq("host"), any());
+        var result = ArgumentCaptor.forClass(JobResultRequest.class);
+        order.verify(ledger).result(result.capture(), eq("host"), eq(3L), eq("c1"));
+        assertThat(result.getValue().getStatus()).isEqualTo(2);
+    }
+
     private static String resultFieldsWithExitCode(String value) {
         return "\"jobId\":\"job-1\",\"status\":2" + (value == null ? "" : ",\"exitCode\":" + value);
     }
@@ -143,10 +165,18 @@ class AgentWebSocketResultPayloadTest {
     private static void handleResult(JobSendLedger ledger, String frame) throws Exception {
         var handler = new AgentWebSocketHandler(mock(TaskService.class), mock(JobRepository.class),
                 mock(JdbcTemplate.class));
-        handler.setSendProtocol(mock(AgentConnectionFence.class), ledger);
+        handler.setSendProtocol(activeFence(), ledger);
         WebSocketSession session = mock(WebSocketSession.class);
         registerConnection(handler, session, "c1", 3L);
-        ReflectionTestUtils.invokeMethod(handler, "processMessage", session, new TextMessage(frame), "host");
+        handler.handleTextMessage(session, new TextMessage(frame));
+    }
+
+    private static AgentConnectionFence activeFence() {
+        var fence = mock(AgentConnectionFence.class);
+        when(fence.withIdentity(eq("host"), any())).thenAnswer(invocation ->
+                invocation.<Function<HostIdentityService.Identity, ?>>getArgument(1)
+                        .apply(new HostIdentityService.Identity("host", 3, true)));
+        return fence;
     }
 
     private static void registerConnection(AgentWebSocketHandler handler, WebSocketSession session,
@@ -154,6 +184,14 @@ class AgentWebSocketResultPayloadTest {
         @SuppressWarnings("unchecked")
         Map<WebSocketSession, Object> connections = (Map<WebSocketSession, Object>)
                 ReflectionTestUtils.getField(handler, "connections");
+        @SuppressWarnings("unchecked")
+        Map<String, WebSocketSession> agentSessions = (Map<String, WebSocketSession>)
+                ReflectionTestUtils.getField(handler, "agentSessions");
+        agentSessions.put("host", session);
+        when(session.isOpen()).thenReturn(true);
+        when(session.getAttributes()).thenReturn(Map.of(
+                WebSocketAuthInterceptor.ATTR_AGENT_ID, "host",
+                WebSocketAuthInterceptor.ATTR_AGENT_AUTH_KIND, WebSocketAuthInterceptor.AgentAuthKind.LEGACY));
         Class<?> connectionClass = Class.forName(
                 "com.easyshell.server.websocket.AgentWebSocketHandler$Connection");
         Constructor<?> constructor = connectionClass.getDeclaredConstructor(

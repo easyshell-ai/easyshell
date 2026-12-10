@@ -733,7 +733,10 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
             if (ctx.isCancelled()) {
                 throw new NodeCancelledException("运行已取消，停止等待 task " + taskId);
             }
-            if (jobRepository.findByTaskId(taskId).stream().anyMatch(job -> Integer.valueOf(6).equals(job.getStatus()))) {
+            List<Job> jobs = jobRepository.findByTaskId(taskId);
+            if (jobs.stream().anyMatch(job -> Integer.valueOf(6).equals(job.getStatus()))) {
+                jobs.stream().filter(job -> Integer.valueOf(0).equals(job.getStatus()))
+                        .forEach(taskService::expireQueuedJob);
                 throw new NodeFailedException("TASK_OUTCOME_UNKNOWN",
                         "关联 task " + taskId + " 存在结果未知的 job；仅查证既有任务，禁止自动重派");
             }
@@ -779,6 +782,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         try {
             for (Job job : jobRepository.findByTaskId(taskId)) {
                 Integer status = job.getStatus();
+                if (Integer.valueOf(0).equals(status) && taskService.expireQueuedJob(job)) continue;
                 if (status != null && (status == 0 || status == 1)) {
                     agentSocket.cancelJob(job.getAgentId(), job.getId());
                 }

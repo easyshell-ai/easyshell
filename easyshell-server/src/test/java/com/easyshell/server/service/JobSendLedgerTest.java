@@ -229,6 +229,7 @@ public class JobSendLedgerTest {
         when(claims.getSubject()).thenReturn("host");
         when(claims.getExpiration()).thenReturn(java.util.Date.from(java.time.Instant.now().plusSeconds(300)));
         when(claims.get("type")).thenReturn("agent");
+        when(claims.get(com.easyshell.server.security.AgentCredentialGenerationValidator.GENERATION_CLAIM)).thenReturn(3L);
         when(validator.permitsLegacyLocked("host")).thenReturn(true);
         ledger.setResultProtocol(new com.easyshell.server.ai.security.SensitiveDataFilter(),
                 new AgentConnectionFence(identities, new DataSourceTransactionManager(source)), jwt, validator);
@@ -243,6 +244,11 @@ public class JobSendLedgerTest {
             assertThat(ledger.logHttp("j", "host", "password=private", acceptedLogs::add)).isFalse();
             assertThat(ledger.resultHttp(result, "host")).isFalse();
             when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 3, true));
+            // A credential authenticated before rotation cannot report for a new generation's claim.
+            when(claims.get(com.easyshell.server.security.AgentCredentialGenerationValidator.GENERATION_CLAIM)).thenReturn(2L);
+            assertThat(ledger.resultHttp(result, "host")).isFalse();
+            assertThat(ledger.logHttp("j", "host", "old token", acceptedLogs::add)).isFalse();
+            when(claims.get(com.easyshell.server.security.AgentCredentialGenerationValidator.GENERATION_CLAIM)).thenReturn(3L);
             insert("unclaimed", 3, false);
             assertThat(ledger.logHttp("unclaimed", "host", "x", acceptedLogs::add)).isFalse();
             assertThat(ledger.logHttp("j", "host", "password=private", acceptedLogs::add)).isTrue();

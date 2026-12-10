@@ -21,6 +21,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.http.MediaType;
 import org.springframework.http.converter.HttpMessageConverter;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -182,6 +183,16 @@ class AgentControllerTest {
         verify(taskService).reportJobResult(captor.capture(), eq("host"));
         assertEquals(new JobResultRequest("j", "host", 2, 0, "output",
                 "{\"schemaVersion\":1,\"resultCode\":1,\"result\":\"ISSUE_NOT_FOUND\"}"), captor.getValue());
+    }
+
+    @Test void unavailableResultLedgerReturnsARetryableHttpStatus() throws Exception {
+        doThrow(new TransientDataAccessResourceException("internal database detail"))
+                .when(taskService).reportJobResult(any(JobResultRequest.class), eq("host"));
+
+        resultMvc().perform(post(RESULT_PATH).principal(auth).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"jobId\":\"j\",\"agentId\":\"host\",\"status\":2,\"exitCode\":0}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.message").value("Job result could not be recorded; retry"));
     }
 
     @ParameterizedTest

@@ -1,5 +1,6 @@
 package com.easyshell.server.service.impl;
 
+import com.easyshell.server.service.AgentConnectionFence;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
@@ -34,7 +35,9 @@ import com.easyshell.server.service.DispatchEvidenceVerifier;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.HostIdentityService;
 import com.easyshell.server.service.TagService;
+import com.easyshell.server.service.TaskDispatchQueue;
 import com.easyshell.server.service.TaskService;
+import com.easyshell.server.service.TaskTrafficBudget;
 import com.easyshell.server.websocket.AgentWebSocketHandler;
 import com.easyshell.server.websocket.TaskLogWebSocketHandler;
 import lombok.extern.slf4j.Slf4j;
@@ -67,15 +70,7 @@ public class TaskServiceImpl implements TaskService {
 
     private static final String NEWLINE = "\n";
     private static final int DEFAULT_TASK_TIMEOUT_SECONDS = 3600;
-    private final java.util.concurrent.ExecutorService dispatchExecutor = new java.util.concurrent.ThreadPoolExecutor(
-            8, 16, 30, java.util.concurrent.TimeUnit.SECONDS,
-            new java.util.concurrent.ArrayBlockingQueue<>(1024),
-            runnable -> {
-                Thread thread = new Thread(runnable, "task-dispatch-after-commit");
-                thread.setDaemon(true);
-                return thread;
-            },
-            new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
+    private TaskDispatchQueue dispatchQueue = new TaskDispatchQueue(new TaskTrafficBudget(30), 1024, 12);
 
     private final TaskRepository taskRepository;
     private final JobRepository jobRepository;
@@ -101,6 +96,13 @@ public class TaskServiceImpl implements TaskService {
     private com.easyshell.server.service.JobSendLedger sendLedger;
     private com.easyshell.server.service.JobLogBuffer jobLogBuffer;
     private ShellInvocationService shellInvocations;
+    private AgentConnectionFence connectionFence;
+
+    @Autowired(required = false)
+    void setDispatchQueue(TaskDispatchQueue dispatchQueue) { this.dispatchQueue = dispatchQueue; }
+
+    @Autowired(required = false)
+    void setConnectionFence(AgentConnectionFence connectionFence) { this.connectionFence = connectionFence; }
 
     @Autowired(required = false)
     void setShellInvocations(ShellInvocationService shellInvocations) { this.shellInvocations = shellInvocations; }
@@ -281,6 +283,7 @@ public class TaskServiceImpl implements TaskService {
                 || script.type().length() > 32) {
             throw new BusinessException(400, "Invalid dispatch interpreter or timeout");
         }
+        var reservation = dispatchQueue.reserve(lockedTargets.targets().size());
 
         // 唯一风险门禁在全部目标 generation 锁定及授权后执行，且在任何任务写入前执行。
         DispatchEvidenceVerifier.DispatchContext context = new DispatchEvidenceVerifier.DispatchContext(
@@ -293,7 +296,7 @@ public class TaskServiceImpl implements TaskService {
         if (authority == null && shellInvocations != null) {
             shellInvocations.bindTask(provenance, userId, taskId, false);
         }
-        registerPostCommitDispatch(persisted.task(), persisted.postCommitDispatches());
+        reservation.stage(persisted.postCommitDispatches());
         return persisted.task();
     }
 
@@ -405,7 +408,7 @@ public class TaskServiceImpl implements TaskService {
         // Collect dispatch actions to execute AFTER transaction commits
         // This prevents the race condition where fast agents return results
         // before the creating transaction is visible to other threads
-        List<Runnable> postCommitDispatches = new ArrayList<>();
+        List<TaskDispatchQueue.Dispatch> postCommitDispatches = new ArrayList<>();
 
         for (TaskTargetSnapshot.Target target : lockedTargets.targets()) {
             String agentId = target.agentId();
@@ -441,7 +444,7 @@ public class TaskServiceImpl implements TaskService {
             final String capturedScript = script.content();
             final Integer capturedTimeout = task.getTimeoutSeconds();
 
-            postCommitDispatches.add(() -> {
+            postCommitDispatches.add(new TaskDispatchQueue.Dispatch(job.getId(), capturedTimeout, () -> {
                 boolean authorized;
                 try {
                     authorized = hostAclService.isActiveGeneration(userId, capturedAgentId, target.generation());
@@ -450,58 +453,32 @@ public class TaskServiceImpl implements TaskService {
                     authorized = false;
                 }
                 if (!authorized) {
-                    capturedJob.setStatus(3);
-                    capturedJob.setOutput("Host execute permission unavailable or revoked");
-                    capturedJob.setFinishedAt(LocalDateTime.now());
-                    taskCounterService.applyJobResultInNewTransaction(capturedJob, 3);
-                    return;
+                    taskCounterService.failPendingDispatch(capturedJob, 3, "Host execute permission unavailable or revoked");
+                    return false;
                 }
                 var dispatch = agentWebSocketHandler.dispatchJobDetailed(capturedAgentId, capturedJob,
                         capturedScript, capturedTimeout, target.generation(), capturedJob.isBoundRequired());
                 if (dispatch == null || dispatch.outcome() == AgentWebSocketHandler.DispatchOutcome.UNKNOWN) {
                     // Unresolved transport or lost commit acknowledgement cannot be counted as failure.
-                    if (sendLedger != null) sendLedger.unknown(capturedJob.getId());
-                    return;
+                    if (sendLedger == null) return true;
+                    sendLedger.unknown(capturedJob.getId());
+                    // The worker has exited. No persisted claim means there was no socket write.
+                    return sendLedger.hasAttempt(capturedJob.getId());
                 }
                 if (dispatch.outcome() == AgentWebSocketHandler.DispatchOutcome.NOT_SENT) {
                     String output = dispatchFailureOutput(capturedAgentId, dispatch);
                     log.warn("Agent {} dispatch rejected ({}), marking job {} as failed",
                             capturedAgentId, dispatch.failure(), capturedJob.getId());
-                    capturedJob.setStatus(3); // failed
-                    capturedJob.setOutput(output);
-                    capturedJob.setFinishedAt(LocalDateTime.now());
-                    // afterCommit 里外层事务已提交、线程上只剩一个用完的 EntityManager：
-                    // 直接调仓库要么抛 "no transaction is in progress"（@Modifying），
-                    // 要么 save 了却不 flush 静默丢失。必须走 REQUIRES_NEW 的独立事务落库。
-                    taskCounterService.applyJobResultInNewTransaction(capturedJob, 3);
+                    taskCounterService.failPendingDispatch(capturedJob, 3, output);
+                    return false;
                 }
-            });
+                return true;
+            }, () -> taskCounterService.failPendingDispatch(capturedJob, 4, "Task waited too long for dispatch")));
         }
 
         // 这里不再统一 recalibrate 任务状态：上面每个失败 job 都已原子累加计数，
         // 最后一个失败 job 会把任务推到终态；有 job 正常派发时任务保持 running 等回传。
         return new PersistedJobs(task, postCommitDispatches);
-    }
-
-    /** 只在事务提交后把 WebSocket 派发动作交给独立线程池，避免结果早于 task 行可见。 */
-    private void registerPostCommitDispatch(Task task, List<Runnable> postCommitDispatches) {
-        if (postCommitDispatches.isEmpty()) {
-            return;
-        }
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                log.info("Transaction committed for task {}, dispatching {} jobs to agents",
-                        task.getId(), postCommitDispatches.size());
-                for (Runnable dispatch : postCommitDispatches) {
-                    try {
-                        dispatchExecutor.execute(dispatch);
-                    } catch (Exception e) {
-                        log.error("Failed to queue job dispatch after commit: {}", e.getMessage(), e);
-                    }
-                }
-            }
-        });
     }
 
     /**
@@ -642,7 +619,19 @@ public class TaskServiceImpl implements TaskService {
             jobLogBuffer.append(jobId, logLine);
         }
 
-        logWebSocketHandler.sendLog(job.getTaskId(), jobId, logLine);
+        Runnable publish = () -> logWebSocketHandler.sendLog(job.getTaskId(), jobId, logLine);
+        // A slow browser subscriber must not hold the Agent's JDBC identity lock.
+        if (connectionFence != null && connectionFence.heldByCurrentThread()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    connectionFence.afterRelease(publish);
+                }
+            });
+        } else {
+            publish.run();
+        }
     }
 
     private Job saveFailedJob(Task task, TaskTargetSnapshot.Target target, boolean bound, String reason) {
@@ -657,6 +646,11 @@ public class TaskServiceImpl implements TaskService {
         failedJob.setFinishedAt(LocalDateTime.now());
         jobRepository.save(failedJob);
         return failedJob;
+    }
+
+    @Override
+    public boolean expireQueuedJob(Job job) {
+        return taskCounterService.failPendingDispatch(job, 4, "Workflow stopped waiting before dispatch");
     }
 
     @Override
@@ -681,15 +675,7 @@ public class TaskServiceImpl implements TaskService {
 
     @jakarta.annotation.PreDestroy
     public void stopDispatchExecutor() {
-        dispatchExecutor.shutdown();
-        try {
-            if (!dispatchExecutor.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS)) {
-                dispatchExecutor.shutdownNow();
-            }
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            dispatchExecutor.shutdownNow();
-        }
+        dispatchQueue.shutdown();
     }
 
     private record ScriptResolution(String content, String type) {
@@ -736,6 +722,6 @@ public class TaskServiceImpl implements TaskService {
         };
     }
 
-    private record PersistedJobs(Task task, List<Runnable> postCommitDispatches) {
+    private record PersistedJobs(Task task, List<TaskDispatchQueue.Dispatch> postCommitDispatches) {
     }
 }

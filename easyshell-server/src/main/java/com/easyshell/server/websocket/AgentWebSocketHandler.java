@@ -4,6 +4,7 @@ import com.easyshell.server.config.WebSocketAuthInterceptor;
 import com.easyshell.server.model.dto.JobResultRequest;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.repository.JobRepository;
+import com.easyshell.server.service.TaskTrafficBudget;
 import com.easyshell.server.service.TaskService;
 import com.easyshell.server.service.AgentConnectionFence;
 import com.easyshell.server.service.JobSendLedger;
@@ -26,6 +27,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 @Slf4j
 @Component
@@ -37,6 +39,8 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
     private final JdbcTemplate jdbc;
     private AgentConnectionFence connectionFence;
     private JobSendLedger sendLedger;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private TaskTrafficBudget taskTrafficBudget;
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setSendProtocol(AgentConnectionFence connectionFence, JobSendLedger sendLedger) {
@@ -235,20 +239,27 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         String agentId = extractAgentId(session);
         if (agentId == null) return;
         try {
-            String type = objectMapper.readTree(message.getPayload()).path("type").asText("");
+            JsonNode node = objectMapper.readTree(message.getPayload());
+            String type = node.path("type").asText("");
             Connection connection = connections.get(session);
             // Data-plane frames for a bound connection do not change identity or job state.
             // They still require a live in-memory connection; log/result keep the DB fence.
             if (connection != null && connection.kind() == WebSocketAuthInterceptor.AgentAuthKind.BOUND
                     && isDataPlaneType(type)) {
-                if (validSessionInMemory(session, agentId)) processMessage(session, message, agentId);
+                if (validSessionInMemory(session, agentId)) processMessage(session, message, node, type, agentId);
                 else closeRejected(session);
                 return;
             }
-            connectionFence.withIdentity(agentId, identity -> {
-                if (validSessionLocked(session, agentId, identity)) processMessage(session, message, agentId);
+            Supplier<Void> fenced = () -> connectionFence.withIdentity(agentId, identity -> {
+                if (validSessionLocked(session, agentId, identity)) {
+                    processMessage(session, message, node, type, agentId);
+                }
                 return null;
             });
+            // Admission stays synchronous, in this connection's receive order, before any DB lock.
+            if (taskTrafficBudget != null && "result".equals(type)) taskTrafficBudget.result(fenced);
+            else if (taskTrafficBudget != null && "log".equals(type)) taskTrafficBudget.log(fenced);
+            else fenced.get();
         } catch (org.springframework.dao.DataAccessException | org.springframework.transaction.TransactionException dbFailure) {
             // Transient DB hiccups must not sever an authenticated Agent WebSocket mid-task.
             log.warn("Transient database error handling message for agent {}: {}",
@@ -279,10 +290,8 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
         return false;
     }
 
-    private void processMessage(WebSocketSession session, TextMessage message, String agentId) {
+    private void processMessage(WebSocketSession session, TextMessage message, JsonNode node, String type, String agentId) {
         try {
-            JsonNode node = objectMapper.readTree(message.getPayload());
-            String type = node.has("type") ? node.get("type").asText() : "";
             log.debug("Agent message received: agent={}, type={}, payload_length={}", agentId, type, message.getPayloadLength());
 
             switch (type) {
@@ -362,6 +371,8 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
                 }
                 default -> log.warn("Unknown message type from agent {}: {}", agentId, type);
             }
+        } catch (org.springframework.dao.DataAccessException | org.springframework.transaction.TransactionException dbFailure) {
+            throw dbFailure;
         } catch (Exception e) {
             log.error("Error processing agent {} message: {}", agentId, e.getMessage(), e);
         }
@@ -376,13 +387,19 @@ public class AgentWebSocketHandler extends TextWebSocketHandler {
 
     public DispatchOutcome dispatchJob(String agentId, Job job, String scriptContent, int timeoutSeconds,
                                        long expectedGeneration, boolean boundRequired) {
-        return dispatchJobDetailed(agentId, job, scriptContent, timeoutSeconds, expectedGeneration,
+        return dispatchJobWithTimeout(agentId, job, scriptContent, timeoutSeconds, expectedGeneration,
                 boundRequired).outcome();
     }
 
-    /** Detailed dispatch preserves the historical outcome semantics and adds a safe reason. */
+    /** The task dispatch worker owns the budget through the actual, Tomcat-bounded write. */
     public DispatchResult dispatchJobDetailed(String agentId, Job job, String scriptContent, int timeoutSeconds,
                                               long expectedGeneration, boolean boundRequired) {
+        return dispatchFenced(agentId, job, scriptContent, timeoutSeconds, expectedGeneration,
+                boundRequired, new SendDeadline());
+    }
+
+    private DispatchResult dispatchJobWithTimeout(String agentId, Job job, String scriptContent, int timeoutSeconds,
+                                                  long expectedGeneration, boolean boundRequired) {
         SendDeadline deadline = new SendDeadline();
         try {
             var send = socketWriters.submit(() -> dispatchFenced(agentId, job, scriptContent, timeoutSeconds,
