@@ -1,0 +1,95 @@
+name: Verify and publish the 2.0.7 Agent bootstrap Server repair
+
+on:
+  push:
+    branches: [ops/repair-agent-bootstrap-207]
+    paths: [.github/workflows/repair-server-207.yml, scripts/repair-server-207.py]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'easyshell-ai/easyshell'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 24
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        if: matrix.arch == 'arm64'
+        with:
+          platforms: amd64
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Repair and test the exact original Server image
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: python3 -B scripts/repair-server-207.py verify "$ARCH" "$RUNNER_TEMP/proof-$ARCH.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: repair-207-${{ matrix.arch }}
+          path: ${{ runner.temp }}/proof-${{ matrix.arch }}.json
+          if-no-files-found: error
+
+  publish:
+    name: Promote the tested Server images and refresh the deployment proof
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: stable-release
+    concurrency:
+      group: stable-release-publication
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: repair-207-*
+          path: ${{ runner.temp }}/server-repair
+          merge-multiple: true
+      - name: Install skopeo
+        run: command -v skopeo || (sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo)
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Publish the two fixed Server tags and Docker Hub latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/repair-server-207.py publish "$RUNNER_TEMP/server-repair"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: published-server-207
+          path: ${{ runner.temp }}/server-repair/publication.json
+          if-no-files-found: error
