@@ -36,8 +36,6 @@ public class AgentServiceImpl implements AgentService {
     private final com.easyshell.server.service.AuditLogService auditLogService;
     private final com.easyshell.server.service.AgentRuntimeService runtimeService;
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private com.easyshell.server.service.HostActionService hostActions;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.service.AgentBootstrapService bootstrap;
 
@@ -107,11 +105,12 @@ public class AgentServiceImpl implements AgentService {
 
     @Override
     @Transactional
-    public void heartbeat(AgentHeartbeatRequest request, String remoteIp,
-                          com.easyshell.server.security.AgentCredentialContext credential) {
+    public HeartbeatObservation heartbeat(AgentHeartbeatRequest request, String remoteIp,
+                                          com.easyshell.server.security.AgentCredentialContext credential) {
         if (credential == null || !credential.agentId().equals(request.getAgentId())) {
             throw new BusinessException(403, "Agent token does not match agentId");
         }
+        LocalDateTime observedAt = LocalDateTime.now();
         var identity = credentialGate.lockCurrent(credential);
         Agent agent = agentRepository.findById(request.getAgentId())
                 .orElseThrow(() -> new BusinessException(404, "Agent not found: " + request.getAgentId()));
@@ -122,18 +121,8 @@ public class AgentServiceImpl implements AgentService {
         agent.setCpuUsage(request.getCpuUsage());
         agent.setMemUsage(request.getMemUsage());
         agent.setDiskUsage(request.getDiskUsage());
-        runtimeService.record(agent, request.getRuntime(), identity == null ? null : identity.generation());
-        if (hostActions != null && request.getRuntime() != null) {
-            Long credentialGeneration = credential.expectedGeneration();
-            long generation = credentialGeneration != null ? credentialGeneration
-                    : hostIdentityService.activeGeneration(request.getAgentId()).orElse(-1);
-            if (generation > 0) {
-                hostActions.agentBootObserved(request.getAgentId(), generation,
-                        request.getRuntime().getHostUptimeSeconds());
-                hostActions.agentProcessObserved(request.getAgentId(), generation,
-                        request.getRuntime().getUptimeSeconds());
-            }
-        }
+        var runtime = request.getRuntime();
+        runtimeService.record(agent, runtime, identity == null ? null : identity.generation());
 
         agentRepository.save(agent);
 
@@ -150,6 +139,8 @@ public class AgentServiceImpl implements AgentService {
             lastSnapshot.put(request.getAgentId(), now);
             if (lastSnapshot.size() > 10_000) lastSnapshot.entrySet().removeIf(e -> e.getValue().isBefore(now.minusDays(1)));
         }
+        return runtime == null || identity == null ? null : new HeartbeatObservation(identity.generation(),
+                observedAt, runtime.getHostUptimeSeconds(), runtime.getUptimeSeconds());
     }
 
     @Override
