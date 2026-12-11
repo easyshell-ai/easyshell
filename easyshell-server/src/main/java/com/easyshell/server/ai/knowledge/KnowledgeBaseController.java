@@ -9,9 +9,8 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
 /**
- * User-facing knowledge base management. System bases are readable by every user and cannot
- * be modified through this controller; user bases are owner-scoped and optionally restricted
- * to selected Agent keys.
+ * Knowledge base management for active users. User-created bases are shared;
+ * system bases are read-only through this controller.
  */
 @RestController
 @RequestMapping("/api/v1/knowledge")
