@@ -17,8 +17,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * condition 节点执行器：表达式结果决定 true/false handle，求值异常则节点失败，
- * 不能将异常当成 false 而执行 ELSE。
+ * The condition result selects the true or false handle. An evaluation error
+ * fails the node; it must not be treated as false and routed to ELSE.
  */
 @Slf4j
 @Component

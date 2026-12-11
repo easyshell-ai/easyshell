@@ -15,10 +15,13 @@ import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.repository.WorkflowApprovalRepository;
 import com.easyshell.server.repository.WorkflowRunProvenanceRepository;
 import com.easyshell.server.security.JwtUtils;
+import com.easyshell.server.support.TemplateH2Database;
 import com.easyshell.server.workflow.service.WorkflowRunProvenanceService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -26,6 +29,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -38,6 +43,8 @@ import org.springframework.web.socket.adapter.standard.StandardWebSocketSession;
 import java.util.UUID;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -52,36 +59,42 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 工作流 REST <b>契约</b>测试（真实 Spring 上下文 + MockMvc 全链路，H2 + 打桩 Redis）。
+ * Workflow REST contract tests using a real Spring context, MockMvc, H2, and stubbed Redis.
  *
- * <p><b>为什么要有这个测试</b>：服务端与前端是两路并行开发的，曾经各按各的假设演进——
- * 详情端点只返回实体而前端要 {@code {workflow, versions, draft}}、触发送 {@code {inputs}}
- * 而服务端收 {@code {input, idempotencyKey}}、run 直接序列化实体导致 {@code inputJson}
- * 是字符串而前端当对象用。等页面跑起来才发现，一崩就是一片。本测试把<b>每个端点的响应
- * JSON 字段名与嵌套层级</b>钉死在这里：将来任何人改一个 VO 字段名、把实体直接 return
- * 出去、或者把平铺结构改成嵌套，这里立刻红。</p>
+ * <p>The server and editor previously diverged: details returned an entity instead
+ * of {@code {workflow, versions, draft}}, the trigger request sent inputs instead
+ * of {@code {input, idempotencyKey}}, and direct run serialization returned inputJson
+ * as a string. Pin the JSON field names and nesting to catch incompatible response
+ * changes before they reach the browser.</p>
  *
- * <p>断言口径：只断言<b>前端真正消费的字段</b>（见 easyshell-web/src/pages/workflow/types.ts），
- * 不锁无关字段——锁太多会让测试比契约还脆。</p>
+ * <p>Assert only fields the editor consumes (easyshell-web/src/pages/workflow/types.ts)
+ * so unrelated additions do not make the suite more restrictive than the contract.</p>
  */
-// RANDOM_PORT：真实 servlet 容器（WebSocketConfig 的 ServerContainer 在 MOCK 环境下不存在），
-// MockMvc 仍然自动装配，断言口径不变。
+// RANDOM_PORT starts a real servlet container; WebSocketConfig needs a ServerContainer that MOCK does not supply.
+// MockMvc is still auto-configured, so the same request assertions apply.
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @TestPropertySource(properties = {
-        // 契约测试会连续触发多个 run，关掉同工作流触发最小间隔（§3.9 的 30s 默认值）
+        // Disable the default 30-second interval between triggers of the same workflow (§3.9).
         "easyshell.workflow.engine.min-trigger-interval-sec=0",
-        // 并发满时 run 会进 queued，1s 扫描兜底泵回（默认 10s 太慢，契约测试等不起）
+        // Recheck queued runs every second. The default ten-second scan is too slow for these tests.
         "easyshell.workflow.engine.wakeup-interval-sec=1",
-        // 4 < 引擎池 core(5)：drive() 在池内 join 同池的节点任务，并发 drive 数
-        // 一旦追上池线程数就会互相饿死；4 既留有余量又比默认 3 更能吸收用例间的突发触发
+        // Keep the concurrent driver limit below the engine pool size because a driver waits for node work on the same pool.
+        // A limit of four leaves capacity for that work while absorbing more overlapping runs than the default of three.
         "easyshell.workflow.engine.max-concurrent-runs=4",
+        "spring.jpa.hibernate.ddl-auto=none",
         "spring.jpa.show-sql=false",
         "logging.level.org.hibernate.SQL=warn"
 })
 @DisplayName("工作流 REST 契约 — 19 个端点的响应 JSON 形状")
 class WorkflowApiContractTest {
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) {
+        String url = TemplateH2Database.newUrl();
+        registry.add("spring.datasource.url", () -> url);
+    }
 
     @MockitoBean
     private StringRedisTemplate stringRedisTemplate;
@@ -143,7 +156,7 @@ class WorkflowApiContractTest {
                 .andExpect(jsonPath("$.message").value("CODE_SAMPLE_RESOURCE_ISOLATION_UNAVAILABLE"));
     }
 
-    /** 三节点 + 两连线：wait → approval → wait（wait 不需要 agent，契约测试不依赖执行环境） */
+    /** Three nodes and two edges: wait → approval → wait. Wait nodes do not need an agent. */
     private static final String DEFINITION = """
             {
               "schemaVersion": 1,
@@ -167,9 +180,9 @@ class WorkflowApiContractTest {
             """;
 
     /**
-     * 单 wait 节点 + 必填变量：跑完即终态，不会一直占着全局并发位（不需要 agent）。
-     * 除审批两条用例外全部用它——否则每个用例都留下一个 waiting 的 run，
-     * 把后面的用例挤去排队。
+     * A wait node with a required input runs to completion without an agent or a waiting approval.
+     * Use it outside the two approval cases so tests do not leave runs occupying
+     * global concurrency slots and queueing later runs.
      */
     private static final String SIMPLE_DEFINITION = """
             {
@@ -200,13 +213,13 @@ class WorkflowApiContractTest {
         userRepository.save(user);
         ownerId = user.getId();
 
-        // 直接用 JwtUtils 签发：走 /auth/login 会写 Redis 刷新令牌，与契约无关
+        // Issue a token directly with JwtUtils. The login endpoint would write an unrelated refresh token to Redis.
         jdbc.update("INSERT INTO user_refresh_generation(user_id,generation) VALUES (?,0)", user.getId());
         token = "Bearer " + jwtUtils.generateAccessToken(user.getId(), username, 0L);
     }
 
     // ------------------------------------------------------------------
-    // ①② 列表 / 新建
+    // 1–2. List and create
     // ------------------------------------------------------------------
 
     @Test
@@ -299,7 +312,7 @@ class WorkflowApiContractTest {
     }
 
     // ------------------------------------------------------------------
-    // ③④⑤ 详情 / 改元信息 / 软删
+    // 3–5. Read details, update metadata, and soft-delete.
     // ------------------------------------------------------------------
 
     @Test
@@ -310,19 +323,19 @@ class WorkflowApiContractTest {
 
         mockMvc.perform(get("/api/v1/workflow/{id}", id).header("Authorization", token))
                 .andExpect(status().isOk())
-                // workflow：元信息
+                // workflow: metadata
                 .andExpect(jsonPath("$.data.workflow.id").value(id))
                 .andExpect(jsonPath("$.data.workflow.name").value("契约工作流"))
                 .andExpect(jsonPath("$.data.workflow.status").value("draft"))
                 .andExpect(jsonPath("$.data.workflow.createdBy").exists())
-                // versions：摘要数组
+                // versions: array of summaries
                 .andExpect(jsonPath("$.data.versions").isArray())
                 .andExpect(jsonPath("$.data.versions[0].id").exists())
                 .andExpect(jsonPath("$.data.versions[0].version").value(1))
                 .andExpect(jsonPath("$.data.versions[0].baseVersion").exists())
                 .andExpect(jsonPath("$.data.versions[0].isValid").value(false))
                 .andExpect(jsonPath("$.data.versions[0].definitionSha256").exists())
-                // draft：平铺（不是再嵌一层 version）+ definition 原样透出
+                // Return flat draft metadata with definition alongside it, without a nested version wrapper.
                 .andExpect(jsonPath("$.data.draft.id").exists())
                 .andExpect(jsonPath("$.data.draft.version").value(1))
                 .andExpect(jsonPath("$.data.draft.baseVersion").exists())
@@ -331,7 +344,7 @@ class WorkflowApiContractTest {
                 .andExpect(jsonPath("$.data.draft.definition.nodes.length()").value(3))
                 .andExpect(jsonPath("$.data.draft.definition.edges.length()").value(2))
                 .andExpect(jsonPath("$.data.draft.definition.variables.threshold.type").value("number"))
-                // 反契约：嵌套形态一旦回来，这里必须红
+                // Reject a regression to the nested response shape.
                 .andExpect(jsonPath("$.data.draft.version.id").doesNotExist())
                 .andExpect(jsonPath("$.data.draft.version.version").doesNotExist());
     }
@@ -373,7 +386,7 @@ class WorkflowApiContractTest {
     }
 
     // ------------------------------------------------------------------
-    // ⑥⑦⑧ 版本列表 / 版本定义 / 保存草稿
+    // 6–8. List versions, read a version definition, and save a draft.
     // ------------------------------------------------------------------
 
     @Test
@@ -417,7 +430,7 @@ class WorkflowApiContractTest {
                 .andExpect(jsonPath("$.data.baseVersion").exists())
                 .andExpect(jsonPath("$.data.definition.nodes.length()").value(3))
                 .andExpect(jsonPath("$.data.definition.edges.length()").value(2))
-                // 反契约：不许再嵌一层 version
+                // Ensure the version summary is not nested under another version field.
                 .andExpect(jsonPath("$.data.version.id").doesNotExist());
     }
 
@@ -428,7 +441,7 @@ class WorkflowApiContractTest {
         var initialDraft = currentDraft(id);
         assertThat(initialDraft.isMissingNode() || initialDraft.isNull()).isTrue();
 
-        // 首次保存：明确声明尚无草稿。
+        // Declare explicitly that the first save expects no existing draft.
         String firstSave = mockMvc.perform(put("/api/v1/workflow/{id}/versions/draft", id)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"definition\":" + DEFINITION + ",\"baseVersion\":0,\"expectedAbsent\":true,\"changelog\":\"首次\"}")
@@ -442,7 +455,7 @@ class WorkflowApiContractTest {
                 .andReturn().getResponse().getContentAsString();
         var firstDraft = new com.fasterxml.jackson.databind.ObjectMapper().readTree(firstSave).path("data");
 
-        // 第二次保存：令牌 +1，客户端下一次必须带回新值
+        // The second save increments the token; the client must echo the new value next time.
         mockMvc.perform(put("/api/v1/workflow/{id}/versions/draft", id)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(draftSaveBody(DEFINITION, firstDraft))
@@ -475,7 +488,7 @@ class WorkflowApiContractTest {
     }
 
     // ------------------------------------------------------------------
-    // ⑨⑩⑪ 校验 / 发布 / 触发
+    // 9–11. Validate, publish, and trigger a run.
     // ------------------------------------------------------------------
 
     @Test
@@ -492,7 +505,7 @@ class WorkflowApiContractTest {
                 .andExpect(jsonPath("$.data.issues").isArray())
                 .andExpect(jsonPath("$.data.estimatedRisk").value("LOW"))
                 .andExpect(jsonPath("$.data.riskMatches").isArray())
-                // 反契约：曾是裸 issues[] 数组
+        // Guard against returning a bare issues array.
                 .andExpect(jsonPath("$.data[0]").doesNotExist());
     }
 
@@ -536,9 +549,9 @@ class WorkflowApiContractTest {
     void validate_missingBody_is400() throws Exception {
         long id = createWorkflow();
 
-        // 回归：@RequestBody 漏掉 required=false 时，前端调预校验不发 body 会让 Spring
-        // 抛 HttpMessageNotReadableException → 500，而前端把非 200 当成"无 issues"，
-        // 发布弹窗于是把 ERROR 工作流显示成"校验通过"并放行发布按钮。
+        // An optional request body lets the editor prevalidate without sending a body.
+        // Rejecting such requests as a server error used to leave the publish dialog treating
+        // workflows with validation errors as valid.
         mockMvc.perform(post("/api/v1/workflow/{id}/validate", id)
                         .header("Authorization", token))
                 .andExpect(status().isBadRequest())
@@ -552,8 +565,8 @@ class WorkflowApiContractTest {
     void validate_bodyWithoutDefinition_is400() throws Exception {
         long id = createWorkflow();
 
-        // 空 body 与"body 里没有 definition"是同一条失败路径：都要让客户端看见
-        // 400，而不是被 Jackson 抛成 500 后被前端误读成"无 issues"。
+        // A missing body or definition must produce a 400, not a server error
+        // that the editor could mistake for an empty result.
         mockMvc.perform(post("/api/v1/workflow/{id}/validate", id)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}")
@@ -587,7 +600,7 @@ class WorkflowApiContractTest {
     @DisplayName("POST /{id}/publish：校验 ERROR → 422 + issues[]")
     void publish_validationError_is422() throws Exception {
         long id = createWorkflow();
-        // 成环定义：n1→n2→n1
+        // A cycle: n1 → n2 → n1.
         String cyclic = """
                 {
                   "schemaVersion": 1,
@@ -691,6 +704,44 @@ class WorkflowApiContractTest {
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("IDEMPOTENCY_CONFLICT")));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void admissionSerializesConcurrentRequestsWithTheSameKey(boolean matchingInputs) throws Exception {
+        long id = publishedSimpleWorkflow();
+        String key = "race-" + UUID.randomUUID();
+        var start = new CyclicBarrier(2);
+        var workers = Executors.newFixedThreadPool(2);
+        try {
+            var first = workers.submit(() -> triggerConcurrently(id, key, 85, start));
+            var second = workers.submit(() -> triggerConcurrently(id, key, matchingInputs ? 85 : 99, start));
+            var responses = List.of(first.get(20, TimeUnit.SECONDS), second.get(20, TimeUnit.SECONDS));
+            var run = runRepository.findByStartedByAndIdempotencyKey(ownerId, key).orElseThrow();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM workflow_run WHERE started_by=? AND idempotency_key=?",
+                    Long.class, ownerId, key)).isEqualTo(1L);
+            if (matchingInputs) {
+                assertThat(responses).allSatisfy(response -> {
+                    status().isOk().match(response);
+                    jsonPath("$.data.id").value(run.getId()).match(response);
+                });
+            } else {
+                assertThat(responses).extracting(response -> response.getResponse().getStatus()).containsExactlyInAnyOrder(200, 400);
+                var rejected = responses.stream().filter(response -> response.getResponse().getStatus() == 400)
+                        .findFirst().orElseThrow();
+                jsonPath("$.message").value(org.hamcrest.Matchers.containsString("IDEMPOTENCY_CONFLICT")).match(rejected);
+            }
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    private MvcResult triggerConcurrently(long id, String key, int threshold, CyclicBarrier start) throws Exception {
+        start.await(10, TimeUnit.SECONDS);
+        return mockMvc.perform(post("/api/v1/workflow/{id}/runs", id)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"input\":{\"threshold\":%d},\"idempotencyKey\":\"%s\"}".formatted(threshold, key))
+                .header("Authorization", token)).andReturn();
+    }
+
     @Test
     @DisplayName("POST /{id}/runs：缺必填入参 → 400（前端只发 inputs 时的真实报错）")
     void triggerRun_missingRequiredInput_is400() throws Exception {
@@ -719,7 +770,7 @@ class WorkflowApiContractTest {
     }
 
     // ------------------------------------------------------------------
-    // ⑫⑬⑭ 运行列表 / 详情 / 取消
+    // 12–14. List, inspect, and cancel runs.
     // ------------------------------------------------------------------
 
     @Test
@@ -752,7 +803,7 @@ class WorkflowApiContractTest {
         long id = publishedPureWorkflow();
         String runId = triggerPure(id, "contract-detail");
 
-        // 等 n1（wait 1s）落节点行
+        // Wait until the one-second wait node n1 has a persisted attempt row.
         await().atMost(java.time.Duration.ofSeconds(30)).untilAsserted(() ->
                 mockMvc.perform(get("/api/v1/workflow/runs/{runId}", runId)
                                 .header("Authorization", token))
@@ -770,7 +821,7 @@ class WorkflowApiContractTest {
                         .andExpect(jsonPath("$.data.nodeRuns[0].attempt").value(1))
                         .andExpect(jsonPath("$.data.nodeRuns[0].status").exists())
                         .andExpect(jsonPath("$.data.nodeRuns[0].output").isMap())
-                        // 反契约：实体列名不外泄
+                        // Verify that entity column names are not exposed.
                         .andExpect(jsonPath("$.data.run.inputJson").doesNotExist())
                         .andExpect(jsonPath("$.data.nodeRuns[0].outputJson").doesNotExist())
                         .andExpect(jsonPath("$.data.nodeRuns[0].outputSha256").doesNotExist())
@@ -824,7 +875,7 @@ class WorkflowApiContractTest {
     }
 
     // ------------------------------------------------------------------
-    // ⑯⑰ 审批
+    // 16–17. Approvals
     // ------------------------------------------------------------------
 
     @Test
@@ -867,7 +918,7 @@ class WorkflowApiContractTest {
                     .andExpect(jsonPath("$.data.status").value("rejected"))
                     .andExpect(jsonPath("$.data.reason").value("安全拒绝"));
         } finally {
-            // 即使断言失败也释放运行，避免残留等待审批占住并发位。
+            // Release the run even if assertions fail so a pending approval cannot occupy a concurrency slot.
             mockMvc.perform(post("/api/v1/workflow/runs/{runId}/cancel", runId)
                     .header("Authorization", token));
         }
@@ -882,7 +933,7 @@ class WorkflowApiContractTest {
             await().atMost(java.time.Duration.ofSeconds(15)).until(() ->
                     approvalRepository.findByRunIdAndNodeKey(runId, "n2").isPresent());
             long approvalId = approvalRepository.findByRunIdAndNodeKey(runId, "n2").orElseThrow().getId();
-            // 模拟对历史运行事后回填：即使版本和摘要一致也不能证明出生时的执行语义。
+            // Simulate retrospective backfill. A matching version and digest cannot prove how the original run was started.
             assertThat(jdbc.update("UPDATE workflow_run_provenance SET definition_sha256 = ? WHERE run_id = ?",
                     "a".repeat(64), runId)).isEqualTo(1);
 
@@ -920,7 +971,7 @@ class WorkflowApiContractTest {
             await().atMost(java.time.Duration.ofSeconds(40)).untilAsserted(() -> {
                 com.fasterxml.jackson.databind.JsonNode approval = pendingApprovalNodeFor(runId);
                 assertThat(approval).isNotNull();
-                // 审批中心列表要显示"哪个工作流"：由 run 反查回填，实体上没有这两个字段
+                // The approvals list shows workflow identity from the associated run. The approval entity does not store these fields.
                 assertThat(approval.path("workflowId").asLong()).isEqualTo(id);
                 assertThat(approval.path("workflowName").asText()).isEqualTo("契约工作流");
                 assertThat(approval.path("runId").asText()).isEqualTo(runId);
@@ -930,16 +981,16 @@ class WorkflowApiContractTest {
                 assertThat(approval.path("status").asText()).isEqualTo("pending");
                 assertThat(approval.path("approverRole").asText()).isEqualTo("USER");
                 assertThat(approval.path("expiresAt").asText()).isNotBlank();
-                // detail 是解析后的对象，不是 detail_json 文本列
+                // detail is a decoded object, not the stored detail_json string.
                 assertThat(approval.path("detail").isObject()).isTrue();
                 assertThat(approval.path("detail").path("runId").asText()).isEqualTo(runId);
-                // 反契约：实体列名不外泄
+                // Verify that entity column names are not exposed.
                 assertThat(approval.has("detailJson")).isFalse();
                 assertThat(approval.has("decisionComment")).isFalse();
             });
 
-            // 收尾：把审批掉，run 才会跑完——否则它永远挂在 waiting 占着全局并发位，
-            // 后面用例触发的 run 会排队（max-concurrent-runs 默认只有 3）
+            // Resolve the approval to let the run finish; otherwise it stays waiting and occupies a global concurrency slot.
+            // With the default limit of three, subsequent tests would quickly start queueing.
             long approvalId = pendingApprovalNodeFor(runId).get("id").asLong();
             mockMvc.perform(post("/api/v1/workflow/approvals/{approvalId}/decision", approvalId)
                             .contentType(MediaType.APPLICATION_JSON)
@@ -969,11 +1020,11 @@ class WorkflowApiContractTest {
                             .header("Authorization", token))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.id").value(approvalId))
-                    // 决策结果必须是决策后的真值（曾经回放过 pending，客户端会以为没批成功）
+                    // Return the updated decision. A stale pending response would make the client think approval did not succeed.
                     .andExpect(jsonPath("$.data.status").value("approved"))
                     .andExpect(jsonPath("$.data.decidedBy").exists())
                     .andExpect(jsonPath("$.data.decidedAt").exists())
-                    // 决策备注出站名是 reason（实体列 decisionComment）
+                    // Expose the decision note as reason, not the entity field decisionComment.
                     .andExpect(jsonPath("$.data.reason").value("契约通过"))
                     .andExpect(jsonPath("$.data.decisionComment").doesNotExist());
         } finally {
@@ -1016,7 +1067,7 @@ class WorkflowApiContractTest {
     }
 
     // ------------------------------------------------------------------
-    // 夹具
+    // Fixtures
     // ------------------------------------------------------------------
 
     private record HostApprovalFixture(long workflowId, String runId, String agentId,
@@ -1205,9 +1256,10 @@ class WorkflowApiContractTest {
     }
 
     /**
-     * 从待审列表里挑出属于本 run 的那条审批（列表不按工作流过滤，用例间会互相残留），
-     * 没有则返回 null。用解析树而不是 JsonPath 过滤表达式：后者对单元素结果返回数组，
-     * isMap()/value() 的语义会被这层包装带偏。
+     * Find this run's approval in the shared pending list, or return null. Other tests
+     * can leave entries for different runs. Use the parsed JSON tree because a
+     * JsonPath filter wraps even a single matching item in an array, affecting
+     * the isMap() and value() assertions.
      */
     private com.fasterxml.jackson.databind.JsonNode pendingApprovalNodeFor(String runId) throws Exception {
         String body = mockMvc.perform(get("/api/v1/workflow/approvals/pending")

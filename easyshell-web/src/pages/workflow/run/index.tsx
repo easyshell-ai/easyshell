@@ -11,7 +11,7 @@ import { runStatusMap } from '../status';
 import PageShell from '../../../layouts/PageShell';
 import '../workflow.css';
 
-/** 运行列表（§6.1 GET /v1/workflow/runs，非 admin 只看自己的） */
+/** Run list from GET /v1/workflow/runs (§6.1). The original design scoped non-admin users to their own runs; current visibility follows the server's Lite access contract. */
 const WorkflowRunListPage: React.FC = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();

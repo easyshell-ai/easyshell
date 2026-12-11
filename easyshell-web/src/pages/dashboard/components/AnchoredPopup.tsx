@@ -455,7 +455,7 @@ export function AnchoredPopup({
           );
         })()}
 
-        {/* 1. Newspaper: 《EasyShell 运维早报》 */}
+        {/* 1. Newspaper: EasyShell Operations Morning Brief */}
         {propKind === 'newspaper' && (
           <div className="prop-newspaper">
             <div className="prop-paper-masthead">

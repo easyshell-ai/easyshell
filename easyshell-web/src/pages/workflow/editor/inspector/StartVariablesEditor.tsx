@@ -11,11 +11,11 @@ import {
 } from './startVariablesModel';
 
 /**
- * Start 节点配置 = 工作流入参编辑器（写 definition.variables，设计 §3.3）。
+ * Edit the Start node's workflow inputs in definition.variables (§3.3).
  *
- * 行结构：label（展示名）/ name（key，monospace）/ type / required / options（仅 string）/
- * default（类型感知）/ description。空数组 = 没有入参。
- * name 采用与服务端一致的 ^[a-z][a-z0-9_]*$，前端只做提前提示，权威校验仍在服务端。
+ * Each row has a display label, name, type, required flag, string-only options,
+ * typed default, and description. No rows means no inputs. Check the format
+ * ^[a-z][a-z0-9_]*$ for early feedback; the server remains authoritative.
  */
 
 const TYPES: VariableValueType[] = ['string', 'number', 'boolean', 'json'];
@@ -25,7 +25,7 @@ export interface StartVariablesEditorProps {
   onChange?: (rows: StartVariableRow[]) => void;
 }
 
-/** 默认值控件按类型切换；有 options 的 string 用下拉，json 用多行文本 + JSON.parse */
+/** Use a type-specific default control: a dropdown for string options or multiline JSON text parsed with JSON.parse. */
 export const StartVariablesEditor: React.FC<StartVariablesEditorProps> = ({ value, onChange }) => {
   const { t } = useTranslation();
   const rows = value || [];
@@ -68,7 +68,7 @@ export const StartVariablesEditor: React.FC<StartVariablesEditorProps> = ({ valu
                 patch(index, {
                   type,
                   default: type === 'boolean' ? false : type === 'number' ? undefined : '',
-                  // options 只属于 string；切到其它类型时清空，避免 definition 残留无效字段
+                  // Options are string-only. Clear them when changing types so the definition cannot retain invalid options.
                   options: type === 'string' ? row.options : [],
                 })
               }
@@ -143,7 +143,7 @@ export const StartVariablesEditor: React.FC<StartVariablesEditorProps> = ({ valu
   );
 };
 
-/** string 枚举编辑器：只有当用户确实需要固定选项时才添加行 */
+/** Add string choices only when the user needs a fixed set of values. */
 const OptionsEditor: React.FC<{ value: string[]; onChange: (next: string[]) => void }> = ({
   value,
   onChange,

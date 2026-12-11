@@ -10,7 +10,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 import lombok.extern.slf4j.Slf4j;
 
-/** 普通审批创建和 attempt 绑定的唯一短事务，不涉及派发风险门禁。 */
+/** The sole short transaction for creating an ordinary approval and binding its attempt. It does not apply the dispatch risk gate. */
 @Service
 @Slf4j
 public class WorkflowApprovalSuspensionService {
@@ -24,7 +24,7 @@ public class WorkflowApprovalSuspensionService {
     }
 
     public long suspend(NodeContext ctx, String title, String detail, String role, int timeoutSec) {
-        // 超时线程使用同一把锁：它不能在提交中途认定超时并留下孤儿审批。
+        // The timeout path uses the same lock so it cannot declare timeout mid-commit and leave an orphaned approval.
         synchronized (ctx.nodeCancelled()) {
             Long id = transactions.execute(tx -> suspendInTransaction(ctx, title, detail, role, timeoutSec));
             if (id == null) throw new IllegalStateException("审批事务没有返回结果");

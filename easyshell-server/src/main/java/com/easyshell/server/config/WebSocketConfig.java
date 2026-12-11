@@ -50,8 +50,8 @@ public class WebSocketConfig implements WebSocketConfigurer {
         registry.addHandler(terminalHandler, "/ws/terminal/*")
                 .setAllowedOrigins(origins.toArray(new String[0]))
                 .addInterceptors(webSocketAuthInterceptor);
-        // §6.4：工作流运行实时通道。授权不在这里——握手只做认证，
-        // 资源归属校验在 afterConnectionEstablished 里做（与 /ws/task/log 同一范式）。
+        // Live workflow run channel (§6.4). The handshake authenticates only.
+        // Check resource access in afterConnectionEstablished, matching /ws/task/log.
         registry.addHandler(workflowRunHandler, "/ws/workflow/run/*")
                 .setAllowedOrigins(origins.toArray(new String[0]))
                 .addInterceptors(webSocketAuthInterceptor);

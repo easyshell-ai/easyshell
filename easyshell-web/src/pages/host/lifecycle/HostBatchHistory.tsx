@@ -3,7 +3,7 @@ import { Alert, Button, Empty, Modal, Space, Spin, Tag, Typography } from 'antd'
 import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
 import {
-  continueHostBatch, getHostBatch, listHostBatches, recoverHostBatchConfirmation, retryHostBatch,
+  continueHostBatch, getHostBatch, hasResumableHostBatchTargets, listHostBatches, recoverHostBatchConfirmation, retryHostBatch,
   type HostBatchPreview, type HostBatchReceipt, type HostBatchReceiptTarget,
 } from '../../../api/hostBatchOperations';
 import HostBatchTargetList, { BatchTargetTag } from './HostBatchTargetList';
@@ -160,7 +160,7 @@ export function HostBatchReceiptModal({
       setReceipt(latest.data);
       const expected = latest.data.targets.filter(row => row.status === 'HELD');
       if (recover && expected.length === 0) {
-        if (!latest.data.targets.some(target => target.status === 'PENDING')) {
+        if (!hasResumableHostBatchTargets(latest.data)) {
           setExpansionApproval(undefined);
           setContinuation(undefined);
           onChanged?.();
@@ -199,7 +199,7 @@ export function HostBatchReceiptModal({
   };
 
   const recoverPending = async () => {
-    if (busyRef.current || error || loading) return;
+    if (busyRef.current || error || loading || !hasResumableHostBatchTargets(receipt)) return;
     busyRef.current = true;
     setBusy(true);
     setActionError(undefined);
@@ -276,7 +276,7 @@ export function HostBatchReceiptModal({
         : canContinue && <Button type="primary" disabled={busy} onClick={() => setContinuation(held)}>
           {t('inventoryBatchExperience.approve')}
         </Button>}
-      {!expansionApproval && !error && receipt.targets.some(target => target.status === 'PENDING') && <Button
+      {!expansionApproval && !error && hasResumableHostBatchTargets(receipt) && <Button
         loading={busy}
         disabled={busy || loading}
         onClick={() => void recoverPending()}

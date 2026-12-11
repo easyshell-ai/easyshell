@@ -36,15 +36,16 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * ai-analyze 节点执行器（工作流 2.0 §2.1）。
+ * ai-analyze executor (Workflow 2.0 §2.1).
  *
- * <p><b>安全边界</b>：本节点只做"读上游输出 → LLM 分析 → 结论文本"，不注入任何
- * 任务派发或执行授权依赖，不产生任何执行能力。系统提示明确禁止输出可执行命令；
- * 输入与输出都过 {@link SensitiveDataFilter}。</p>
+ * <p>Read upstream output and produce an LLM analysis without task dispatch or
+ * execution authority. The system prompt forbids executable commands, and input
+ * and output pass through {@link SensitiveDataFilter}.</p>
  *
- * <p><b>线程隔离</b>：LLM 调用跑在 {@code workflowAiPool}（独立有界池），杜绝慢模型
- * 占死引擎线程。等待上限 {@code min(node.timeoutSec, 180s)}，超时取消 future；
- * 队列满/模型不可用都转成带稳定错误码的 {@link NodeFailedException}。</p>
+ * <p>Use the separate bounded {@code workflowAiPool} to keep slow model calls
+ * from occupying engine workers. Wait up to the lesser of node.timeoutSec and
+ * 180 seconds, then cancel the future. Queue saturation and unavailable models
+ * produce a {@link NodeFailedException} with a stable code.</p>
  */
 @Component
 public class AiAnalyzeNodeExecutor implements NodeExecutor {
@@ -53,12 +54,12 @@ public class AiAnalyzeNodeExecutor implements NodeExecutor {
     static final int MAX_INPUT_CHARS = 32000;
     static final int DEFAULT_INPUT_CHARS = 8000;
 
-    /** 单次 AI 调用的硬上限：模型 HTTP 读超时 180s，节点等待不能更久 */
+    /** Hard limit for one AI call: the model HTTP read timeout is 180 seconds, and the node must not wait longer. */
     static final int MAX_WAIT_SECONDS = 180;
 
     private static final String MODEL_LABEL = "default";
 
-    /** AI input 的纯路径形态（与 DagValidator.PURE_PATH 保持一致） */
+    /** Plain-path form for AI input. Keep it aligned with DagValidator.PURE_PATH. */
     private static final java.util.regex.Pattern PURE_PATH = java.util.regex.Pattern.compile(
             "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$");
 
@@ -267,7 +268,7 @@ public class AiAnalyzeNodeExecutor implements NodeExecutor {
         return NodeOutcome.SUCCEEDED;
     }
 
-    /** 模型调用边界：workflowAiPool → 超时/取消/错误码映射（repair 复用同一口径）。 */
+    /** Model call boundary: workflowAiPool, timeouts, cancellation, and error-code mapping. Repair uses the same path. */
     private String callWithTimeout(ChatModel chatModel, String systemPrompt, String userText,
                                   int waitSec, String label) {
         Future<String> future;
@@ -302,8 +303,8 @@ public class AiAnalyzeNodeExecutor implements NodeExecutor {
     }
 
     /**
-     * AI input 解析：纯路径（如 {@code nodes.check.output}）按路径取值并字符串化，
-     * 其余按 {@code ${path}} 模板插值——与 DagValidator 的静态引用识别保持一致。
+     * A plain path such as {@code nodes.check.output} is read and converted to text.
+     * Other input uses {@code ${path}} interpolation. Match DagValidator's static reference detection.
      */
     private String resolveInput(String inputTemplate, NodeContext ctx) {
         String template = inputTemplate == null ? "" : inputTemplate;

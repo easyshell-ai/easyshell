@@ -4,11 +4,12 @@ import { useTranslation } from 'react-i18next';
 import { getAiConfig, getConnectionModels, getProviderCatalog, getProviderModels } from '../../../../api/ai';
 
 /**
- * LLM / classifier 共用的 provider + model 选择。
+ * Shared provider and model selection for LLM and classifier nodes.
  *
- * - provider 来自 getAiConfig().providers 的 key；空 = 使用默认 provider。
- * - model 来自 getProviderModels(provider)；AutoComplete 天然允许自由输入。
- * - 任意 AI 配置接口失败都退化成普通 Input，编辑不被阻断（离线/无权限环境）。
+ * Provider options are the keys from getAiConfig().providers. An empty selection
+ * uses the default provider. getProviderModels(provider) supplies model suggestions,
+ * and AutoComplete still accepts custom values. If configuration APIs fail, use
+ * plain inputs so offline or restricted users can continue editing.
  */
 export interface AiProviderModelFieldsProps {
   providerName: string;
@@ -114,7 +115,7 @@ const ModelField: React.FC<{ provider: string; modelName: string }> = ({ provide
     };
   }, [provider]);
 
-  // provider 切换后旧列表立即失效，不需要在 effect 里同步清空 state
+  // Provider changes invalidate the old model list immediately, without clearing state in an effect.
   const options = state.provider === provider ? state.models : [];
   const failed = state.provider === provider ? state.failed : false;
   return (

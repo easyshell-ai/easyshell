@@ -2,13 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter, Link, RouterProvider } from 'react-router-dom';
 import DraftNavigationGuard from './DraftNavigationGuard';
-import { Modal } from 'antd';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-afterEach(async () => {
-  cleanup();
-  await act(async () => { Modal.destroyAll(); await new Promise(resolve => setTimeout(resolve, 350)); });
-  document.querySelectorAll('.ant-modal-root').forEach(element => element.parentElement?.remove());
-});
+afterEach(cleanup);
 function setup() {
   const router = createMemoryRouter([
     { path: '/draft', element: <><DraftNavigationGuard dirty /><div>Draft retained</div><Link to="/other">Sidebar destination</Link></> },

@@ -21,17 +21,16 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * notify 节点执行器（复用 {@link ChannelMessageRouter#pushMessage}，§3.1 类级迁移表）。
+ * Execute a notification node using {@link ChannelMessageRouter#pushMessage} (§3.1).
  *
- * <p>出站纪律（§6.7.3 出口 17）：消息内容离开系统边界前必须过
- * {@link SensitiveDataFilter}（掩码 {@code ***}）——比落库更严重，故这里是硬闸。</p>
+ * <p>Every outbound message must pass through {@link SensitiveDataFilter}, which
+ * masks sensitive content as {@code ***} (§6.7.3, output 17).</p>
  *
- * <p><b>如实上报（P-3）</b>：output 除 {@code delivered}/{@code failed} 外还有
- * {@code skipped:[{channel,reason}]} 和 {@code unknown}。渠道未注册/未启用/无推送目标时
- * {@link ChannelMessageRouter#pushMessage} 只告警不抛异常，旧代码据此把没发出去的
- * 消息记进 {@code delivered}；现在按 {@link PushOutcome} 分流，只有
- * {@code DELIVERED} 才进 {@code delivered}，节点本身仍然 succeeded
- * （通知不到不反转工作流结论，但运维看到的必须是真的）。</p>
+ * <p>The result separates {@code delivered}, {@code failed}, {@code skipped}
+ * entries with reasons, and {@code unknown} (P-3). The router can warn without
+ * throwing if a channel is unregistered, disabled, or has no destination.
+ * Only {@link PushOutcome#DELIVERED} counts as delivery; an unsuccessful
+ * notification does not change the workflow's overall result.</p>
  */
 @Slf4j
 @Component
@@ -79,11 +78,11 @@ public class NotifyNodeExecutor implements NodeExecutor {
         if (template == null || template.isBlank()) {
             throw new NodeFailedException("NODE_CONFIG_INVALID", "notify 节点缺少 messageTemplate");
         }
-        // 模板渲染：${path} 表达式 + {{NAME}} 槽位（值来自可选 parameters，表达式或字面量）
+        // Resolve ${path} expressions and {{NAME}} placeholders. Optional parameters can contain expressions or literals.
         String rendered = expressionEvaluator.renderTemplate(template,
                 stringMap(node.getConfig() == null ? null : node.getConfig().get("parameters")),
                 ctx.resolver(), ctx.variables()::addWarning);
-        // 出站脱敏（出口 17）
+        // Redact sensitive values before sending the notification (output 17).
         String content = sensitiveDataFilter.filter(rendered);
         String level = node.configString("level", "info");
         if (!"info".equals(level)) {
@@ -93,7 +92,7 @@ public class NotifyNodeExecutor implements NodeExecutor {
         List<String> delivered = new ArrayList<>();
         List<String> failed = new ArrayList<>();
         List<String> unknown = new ArrayList<>();
-        // skipped：渠道未注册/未启用/无推送目标——消息根本没离开系统，绝不能进 delivered（P-3）
+        // Report channels that are unregistered, disabled, or lack a destination as skipped, never as delivered (P-3).
         List<Map<String, Object>> skipped = new ArrayList<>();
         for (String channelKey : channels.stream().map(String::valueOf)
                 .map(ChannelMessageRouter::normalizeChannelKey).distinct().toList()) {
@@ -108,7 +107,7 @@ public class NotifyNodeExecutor implements NodeExecutor {
                 unknown.add(channelKey);
                 continue;
             }
-            // 结果缺失时没有证据确认平台是否已接收。
+            // A missing result provides no evidence that the platform received the message.
             switch (outcome == null ? PushOutcome.UNKNOWN : outcome) {
                 case DELIVERED -> delivered.add(channelKey);
                 case UNKNOWN -> unknown.add(channelKey);

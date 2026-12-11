@@ -750,7 +750,7 @@ class CommandRiskEngineTest {
 
         @Test
         void readOnlyInterpreterDowngrade_stillWorks_noRegression() {
-            // 1.1.1 只读降级特性零位移：bash -c "df -h" 仍 LOW
+            // Preserve the 1.1.1 read-only classification: bash -c "df -h" is still LOW.
             assertLow("bash -c \"df -h\"");
             assertLow("bash -c \"find /var/log -name '*.log' -type f -print\"");
         }
@@ -886,7 +886,7 @@ class CommandRiskEngineTest {
 
         @Test
         void bashCHostnameSet_isBlocked() {
-            // 解释器 -c 降级路径同步收窄：hostname 带参数不再是只读命令
+            // Apply the narrowed read-only rule inside interpreter -c too: hostname with arguments is no longer classified as read-only.
             RiskAssessment result = engine.assessScript("bash -c \"hostname evil\"");
             assertThat(result.getOverallRisk().getLevel())
                     .isGreaterThanOrEqualTo(RiskLevel.HIGH.getLevel());

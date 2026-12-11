@@ -12,7 +12,8 @@ import { inventoryBatchExperienceFor } from '../../../i18n/inventoryBatchExperie
 import english from '../../../i18n/locales/en-US.json';
 import { useHostBatchActions } from './HostBatchActions';
 
-vi.mock('../../../api/hostBatchOperations', () => ({
+vi.mock('../../../api/hostBatchOperations', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../api/hostBatchOperations')>(),
   previewHostBatch: vi.fn(),
   confirmHostBatch: vi.fn(),
   listHostBatches: vi.fn(),
@@ -215,6 +216,31 @@ describe('host batch operations', () => {
     expect(await screen.findByText('Pending application when online')).toBeTruthy();
     expect(recoverHostBatchConfirmation).toHaveBeenCalledExactlyOnceWith('preview-1', true);
     expect(previewHostBatch).toHaveBeenCalledOnce();
+  });
+
+  it('offers fresh approval after a grant change without offering to resume claimed work', async () => {
+    const receipt: HostBatchReceipt = {
+      ...configReceipt,
+      canResumePending: false,
+      targets: [
+        { ...baseTargets[0], status: 'FAILED', retryable: true, reason: 'BATCH_APPROVAL_SESSION_CHANGED' },
+        { ...baseTargets[1], status: 'PENDING', retryable: false },
+      ],
+    };
+    vi.mocked(listHostBatches).mockResolvedValue(ok([receipt]));
+    vi.mocked(getHostBatch).mockResolvedValue(ok(receipt));
+    vi.mocked(retryHostBatch).mockResolvedValue(ok({ ...configPreview, id: 'retry-2', targets: [baseTargets[0]] }));
+    render(view([]));
+
+    click('Batch task history');
+    fireEvent.click(await screen.findByRole('button', { name: 'View task' }));
+    expect(await screen.findByText('This target was not dispatched. Review and approve it again in the current session.')).toBeTruthy();
+    await waitFor(() => expect(button('Review safe retries').disabled).toBe(false));
+    expect(screen.queryByRole('button', { name: 'Resume pending dispatch' })).toBeNull();
+    click('Review safe retries');
+    expect(await screen.findByText('Only targets the server confirmed safe to try again are included.')).toBeTruthy();
+    expect(screen.queryByText('Agent ID: ag_two')).toBeNull();
+    expect(confirmHostBatch).not.toHaveBeenCalled();
   });
 
   it('separates address settings and holds remaining hosts until canary verification and another grant', async () => {

@@ -50,6 +50,7 @@ const reasonLabels: Readonly<Record<string, string>> = {
   UNINSTALL_FINALIZATION_PENDING: 'uninstallFinalizationPending',
   MANAGED_SSH_TRUST_UNAVAILABLE: 'managedUnavailable',
   MANAGED_SSH_CREDENTIAL_UNAVAILABLE: 'managedUnavailable',
+  BATCH_APPROVAL_SESSION_CHANGED: 'approvalSessionChanged',
 };
 
 export function batchReasonKey(reason?: string | null) {

@@ -55,7 +55,7 @@ export const jobStatusMap: Record<number, StatusEntry> = {
 };
 
 /**
- * Host/Agent status: 0-离线, 1-在线, 2-不稳定
+ * Host/agent status: 0 = offline, 1 = online, 2 = unstable.
  */
 export const hostStatusMap: Record<number, StatusEntry> = {
   0: { color: 'red', text: 'status.host.offline' },

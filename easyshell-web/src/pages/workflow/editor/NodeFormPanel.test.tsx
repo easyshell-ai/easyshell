@@ -19,15 +19,15 @@ vi.mock('../../../api/cluster', () => ({ getClusterList: vi.fn() }));
 vi.mock('../../../api/tag', () => ({ getTagList: vi.fn() }));
 
 /**
- * 节点配置面板的契约闸门（真机缺陷：UI 建不出能发布的工作流）。
+ * Verify that the node form can produce a workflow the server accepts.
  *
- * 锁三件事：① 每种节点类型渲染出<b>服务端真正读取</b>的字段（`script` / `targets` /
- * `channels` / `messageTemplate` / `expression` / `durationSec` / `title`…）；
- * ② 改字段后 onSave 写进 definition 的 config 键名与服务端一致；
- * ③ targets 的 mode 切换动态显隐对应字段、parameters 键值对能增删。
+ * Each type must render the fields read by the server, from script and targets to
+ * channels, messageTemplate, expression, durationSec, and title. Changes must be
+ * saved under the expected config keys. The target mode must show the correct
+ * fields, and parameter rows must support addition and removal.
  *
- * 测试自带 i18n 实例，语言固定 en-US：断言用的就是用户真实看到的英文文案，
- * 顺带校验新键真的同时进了两个 locale（AGENTS.md §4.2 SF-11 / G-19）。
+ * Use a dedicated en-US i18n instance so assertions reflect the displayed English
+ * copy. New labels must also be present in both locale bundles (§4.2, SF-11 / G-19).
  */
 i18next.use(initReactI18next).init({
   resources: {
@@ -39,7 +39,7 @@ i18next.use(initReactI18next).init({
   interpolation: { escapeValue: false },
 });
 
-/** jsdom 没有 matchMedia，antd 的 Drawer/Form 挂载时会订阅断点（同 modals.test.tsx） */
+/** Stub matchMedia. jsdom does not provide it, and Ant Design Drawer/Form subscribes to responsive breakpoints on mount. */
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
@@ -54,8 +54,8 @@ beforeAll(() => {
       dispatchEvent: () => false,
     }),
   });
-  // Drawer 的尺寸监听走 ResizeObserver，jsdom 没有这个 API（Modal 用不到，所以
-  // modals.test.tsx 不需要它；这里补一个只记录不动作的桩）
+  // The Drawer uses ResizeObserver, which jsdom does not provide. Modal does not need it,
+  // so unlike modals.test.tsx this test supplies a stub without resize callbacks.
   if (!('ResizeObserver' in window)) {
     (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
       observe() {}
@@ -125,7 +125,7 @@ it('does not save when a parameter becomes duplicate during async validation', a
   validation.mockRestore(); spy.mockRestore();
 });
 
-/** 点保存并把 onSave 收到的 patch 取出来（校验失败时 onSave 不会被调用） */
+/** Click Save and capture the onSave patch. Failed validation does not call onSave. */
 async function submitAndCapture(onSave: ReturnType<typeof vi.fn>) {
   fireEvent.click(screen.getByRole('button', { name: /Save/ }));
   await waitFor(() => expect(onSave).toHaveBeenCalled());
@@ -133,23 +133,23 @@ async function submitAndCapture(onSave: ReturnType<typeof vi.fn>) {
 }
 
 /**
- * antd Drawer 的内容挂在 document.body，不在容器里。
- * `requiredMark="optional"` 会给非必填字段的 label 追一个 "(optional)" 后缀，
- * 所以这里用正则吃掉它——断言写的仍是用户看到的那段主文案。
+ * Ant Design portals the Drawer into document.body. requiredMark="optional" adds
+ * an "(optional)" suffix to nonrequired labels, so use a regex to match the visible
+ * label without that suffix.
  */
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const byLabel = (name: string) =>
   screen.getByLabelText(new RegExp(`${escapeRegExp(name)}(\\(optional\\))?$`));
 
-/** antd Select 的 aria-label 挂在内部隐藏 input 上，取它的 .ant-select 祖先才能派发 mousedown */
+/** The Select's aria-label is on a hidden input; dispatch mousedown on its .ant-select ancestor. */
 const selectOf = (name: string): HTMLElement => {
   const select = byLabel(name).closest('.ant-select');
   if (!select) throw new Error(`no .ant-select for ${name}`);
   return select as HTMLElement;
 };
 
-/** 展开下拉并选中某一项（antd v6 选项是 .ant-select-item-option，title = 展示文案） */
+/** Open the dropdown and select an item. In Ant Design 6, .ant-select-item-option carries the display label in title. */
 const chooseOption = (field: string, option: string) => {
   fireEvent.mouseDown(selectOf(field));
   fireEvent.click(screen.getByTitle(option));
@@ -163,7 +163,7 @@ describe('NodeFormPanel — 每种节点类型的字段契约（服务端口径�
     expect(byLabel('Target hosts')).toBeTruthy();
     expect(byLabel('Parameters (slot values)')).toBeTruthy();
     expect(byLabel('Raw parameter declaration')).toBeTruthy();
-    // 旧契约的字段名不该再出现
+    // Legacy field names must not appear.
     expect(screen.queryByLabelText('Script content')).toBeNull();
     expect(screen.queryByLabelText('Channel')).toBeNull();
   });
@@ -185,12 +185,12 @@ describe('NodeFormPanel — 每种节点类型的字段契约（服务端口径�
     expect(byLabel('Approval timeout (s)')).toBeTruthy();
     expect(byLabel('On timeout')).toBeTruthy();
     expect(byLabel('Detail template')).toBeTruthy();
-    // mode 的取值必须是服务端认的 approval / human-confirm，不是 confirm / input
+    // The server expects approval or human-confirm, not confirm or input.
     fireEvent.mouseDown(selectOf('Approval mode'));
-    // role=option 的无障碍名就是 option 的 value（服务端口径），title 是给人看的文案
+    // The option's accessible name is the server-side value; title contains the human-readable label.
     const optionValues = screen.getAllByRole('option').map((option) => option.textContent);
     expect(optionValues).toEqual(['approval', 'human-confirm']);
-    // 展示文案由 aria-label 承载（同 ChannelMessageRouter 的 6 个渠道 key 一起进 i18n）
+    // aria-label uses the localized display label for the six ChannelMessageRouter keys.
     const optionLabels = screen
       .getAllByRole('option')
       .map((option) => option.getAttribute('aria-label'));
@@ -364,7 +364,7 @@ describe('NodeFormPanel — 字段改动写进 definition 的键名与服务端�
     const patch = await submitAndCapture(onSave);
     expect(patch.config.script).toBe('df -h /');
     expect(patch.config.targets).toEqual({ mode: 'explicit', agentIds: ['agent-1', 'agent-2'] });
-    // 错名的旧字段一个都不该出现
+    // None of the obsolete field names should appear.
     expect(patch.config).not.toHaveProperty('scriptContent');
   });
 
@@ -471,14 +471,14 @@ describe('NodeFormPanel — parameters 键值对能增删', () => {
     const { onSave } = renderPanel(node('script-exec'));
     fireEvent.change(byLabel('Script'), { target: { value: 'echo {{A}} {{B}}' } });
 
-    // 初始无参数
+    // Start with no parameters.
     expect(screen.getByText(/No parameters yet/)).toBeTruthy();
 
     const addRow = () => fireEvent.click(screen.getByRole('button', { name: /Add parameter/ }));
 
     addRow();
     expect(screen.getAllByLabelText('Parameter name')).toHaveLength(1);
-    // 已有空键行时不允许再添加（Record 装不下两个空键，加了会被悄悄吞掉一行）
+    // Do not add another row while an empty key exists. A Record would silently discard one of the two rows.
     expect((screen.getByRole('button', { name: /Add parameter/ }) as HTMLButtonElement).disabled).toBe(true);
 
     const row = (index: number) => ({
@@ -493,7 +493,7 @@ describe('NodeFormPanel — parameters 键值对能增删', () => {
     fireEvent.change(row(1).key, { target: { value: 'THRESHOLD' } });
     fireEvent.change(row(1).value, { target: { value: '${nodes.check.output.usage}' } });
 
-    // 删掉第二行
+    // Remove the second row.
     fireEvent.click(screen.getAllByLabelText('Remove')[1]);
     expect(screen.getAllByLabelText('Parameter name')).toHaveLength(1);
 

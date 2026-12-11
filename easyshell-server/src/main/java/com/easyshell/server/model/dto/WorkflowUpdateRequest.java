@@ -4,10 +4,9 @@ import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 /**
- * 修改工作流元信息请求（§6.1 PUT /api/v1/workflow/{id}）。
+ * Update workflow metadata (§6.1, PUT /api/v1/workflow/{id}).
  *
- * <p>只改元信息（name/description/category/visibility）；定义变更必须走版本端点，
- * 保证 {@code workflow_version} 是不可变指纹载体（§5.2 / §7.2.1）。</p>
+ * <p>Change only name, description, category, and visibility. Edit definitions through the version endpoints so {@code workflow_version} remains an immutable fingerprint record (§5.2 and §7.2.1).</p>
  */
 @Data
 public class WorkflowUpdateRequest {

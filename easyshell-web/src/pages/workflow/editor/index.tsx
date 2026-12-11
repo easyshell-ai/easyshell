@@ -108,7 +108,7 @@ function isFixedNode(node: WorkflowNode): boolean {
   return FIXED_TYPES.includes(node.type);
 }
 
-/** 窄屏（<1200）检查器走 Drawer；窗口尺寸变化实时切换 */
+/** Use a Drawer for the inspector below 1200 px and switch layouts on resize. */
 function useNarrowLayout(): boolean {
   const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && window.innerWidth < 1200);
   useEffect(() => {
@@ -180,14 +180,14 @@ const WorkflowEditorPageContent: React.FC = () => {
           setDraft(res.data.draft);
         } else if (res.data.workflow.currentVersionId) {
           savedDraft.current = null;
-          // 已发布但没有草稿：先展示当前发布版本，用户下一次保存会由服务端新建草稿行。
+          // When a published workflow has no draft, display the published version. The next save creates a server draft.
           const versionRes = await getWorkflowVersion(workflowId, res.data.workflow.currentVersionId);
           if (!current()) return;
           if (versionRes.code === 200 && versionRes.data) {
             setDraft({
               ...versionRes.data,
-              // id 必须是"非草稿"的哨兵，否则与 EMPTY_DRAFT 的 0:0 key 相同，
-              // useWorkflowEditor 不会采纳这份已发布定义。
+              // Use a sentinel ID distinct from a draft. Reusing EMPTY_DRAFT's 0:0 key
+              // would prevent useWorkflowEditor from adopting the published definition.
               id: -1,
               version: 0,
               baseVersion: 0,
@@ -250,7 +250,7 @@ const WorkflowEditorPageContent: React.FC = () => {
     return () => window.removeEventListener('beforeunload', beforeUnload);
   }, [hasUnsavedChanges]);
 
-  // 解构出稳定引用：回调依赖只列真正用到的函数/值，不把整个 editor 对象塞进 deps
+  // Destructure stable references so callbacks depend only on the values and functions they use.
   const {
     definition,
     commit,
@@ -268,7 +268,7 @@ const WorkflowEditorPageContent: React.FC = () => {
     exportDefinition,
   } = editor;
 
-  // 连接校验只需要节点类型/边结构；definition 只在结构提交时换身份
+  // Connection validation needs only node types and edge structure. The definition reference changes on structural commits.
   const connectionContext = useMemo(
     () => ({ nodes: definition.nodes, edges: definition.edges }),
     [definition]
@@ -291,7 +291,7 @@ const WorkflowEditorPageContent: React.FC = () => {
     [editor.nodes, editor.onNodesChange]
   );
 
-  /** Escape 关闭检查器：焦点在 Data/Docs Tab 或表单里时，画布的键盘处理器收不到事件。 */
+  /** Close the inspector with Escape even when focus is in its tabs or form and the canvas cannot receive the key event. */
   const clearSelection = useCallback(() => {
     editor.onNodesChange(
       editor.nodes.map((node) => ({ id: node.id, type: 'select' as const, selected: false }))
@@ -313,7 +313,7 @@ const WorkflowEditorPageContent: React.FC = () => {
     editingEdgeId, pendingDelete,
   ]);
 
-  /* ── 结构变更：全部经 commit → 进撤销栈 + 标 dirty + 防抖保存 ───── */
+  /* Commit structural changes to the undo stack and mark them dirty for debounced saving. */
 
   const handleConnect = useCallback(
     (connection: { source: string; target: string; sourceHandle?: string | null }) => {
@@ -336,7 +336,7 @@ const WorkflowEditorPageContent: React.FC = () => {
       const current = getSnapshot();
       commit(`connect:${edgeId}`, {
         ...current,
-        // 连线成功后自动选中新边（选中态仍在 React Flow 对象上，不进 definition）
+        // Select the new edge in React Flow after connecting it. Do not persist selection in the definition.
         edges: [
           ...current.edges.map((edge) => (edge.selected ? { ...edge, selected: false } : edge)),
           newEdge,
@@ -354,7 +354,7 @@ const WorkflowEditorPageContent: React.FC = () => {
       }
       const key = nextNodeKey(definition.nodes.map((n) => n.key));
       const node = createWorkflowNode(type, key, position, t(`workflow.node.type.${type}`));
-      // 选中态只存在 React Flow 节点上（selected: true），不写 definition
+      // Keep selected: true on React Flow nodes only; omit selection from the definition.
       const newNode: WorkflowFlowNode = { ...flowNodeOf(node, definition.variables), selected: true };
       const current = getSnapshot();
       commit(`add:${key}`, {
@@ -434,7 +434,7 @@ const WorkflowEditorPageContent: React.FC = () => {
     [definition, t]
   );
 
-  /** 粘贴 / 复制：key 全部重生成（n1/n2……跳过既有），位置整体偏移；start/end 不参与 */
+  /** Regenerate keys for pasted copies, skipping existing keys, and offset the positions as a group. Exclude start and end nodes. */
   const pasteNodes = useCallback(
     (payload: { nodes: WorkflowNode[]; edges: WorkflowDefinition['edges'] }) => {
       const used = new Set(definition.nodes.map((n) => n.key));
@@ -452,7 +452,7 @@ const WorkflowEditorPageContent: React.FC = () => {
         return;
       }
 
-      // 选中态切到粘贴出来的节点：清掉旧选中，新增节点 selected: true
+      // Clear the previous selection and select the pasted nodes.
       const pastedNodes: WorkflowFlowNode[] = nodes.map((node) => ({
         ...flowNodeOf(node, definition.variables),
         selected: true,
@@ -534,7 +534,7 @@ const WorkflowEditorPageContent: React.FC = () => {
     message.success(t('workflow.canvas.autoLayoutDone'));
   }, [commit, definition, getSnapshot, t]);
 
-  /* ── 旧工作流补全入口/出口 ─────────────────────────────────────── */
+  /* Add missing entry and exit nodes to legacy workflows */
 
   const missingStart = !definition.nodes.some((node) => node.type === 'start');
   const missingEnd = !definition.nodes.some((node) => node.type === 'end');
@@ -568,8 +568,8 @@ const WorkflowEditorPageContent: React.FC = () => {
       edges.some((edge) => edge.from === from && edge.to === to);
 
     if (startNode && !edges.some((edge) => edge.from === startNode.key)) {
-      // start 是普通单出节点（DagValidator：非 condition 只能 1 条出边），
-      // 多个入口时只接第一个，其余入口保持独立由用户/校验提示处理。
+      // Start is a single-output node under DagValidator's edge rules.
+      // Connect only the first existing entry. Leave the others for the user to connect based on validation feedback.
       for (const entry of entries.slice(0, 1)) {
         if (entry.key === startNode.key || entry.key === endNode?.key || hasEdge(startNode.key, entry.key)) continue;
         edges.push({ id: edgeIdFor(startNode.key, null, entry.key), from: startNode.key, to: entry.key });
@@ -586,7 +586,7 @@ const WorkflowEditorPageContent: React.FC = () => {
     message.success(t('workflow.entryExit.done'));
   }, [commit, exportDefinition, t]);
 
-  /* ── 发布 / 触发 / 校验 ───────────────────────────────────────── */
+  /* Publication, triggering, and validation */
 
   const openPublish = useCallback(async () => {
     setPublishToken(null);
@@ -722,7 +722,7 @@ const WorkflowEditorPageContent: React.FC = () => {
     }
   }, [workflowId, exportDefinition]);
 
-  /* ── 模板 ──────────────────────────────────────────────────────── */
+  /* Templates */
 
   const applyTemplate = useCallback(
     (next: WorkflowDefinition, templateId: WorkflowTemplateId) => {
@@ -733,7 +733,7 @@ const WorkflowEditorPageContent: React.FC = () => {
     [commit, t]
   );
 
-  /* ── 409 三选一 ────────────────────────────────────────────────── */
+  /* Draft conflict choices (HTTP 409) */
 
   const handleOverwrite = useCallback(async () => {
     if (!conflictTarget) return;
@@ -750,7 +750,7 @@ const WorkflowEditorPageContent: React.FC = () => {
   const handleSaveCopy = useCallback(async () => {
     setConflictBusy(true);
     try {
-      // 另存副本 = 服务端新建一条草稿行（onConflict=copy），不是新建一个工作流
+      // Saving a copy creates a draft row using onConflict=copy; it does not create a new workflow.
       if (!(await saveDraftAsCopy())) return;
       setConflictOpen(false);
       message.success(t('workflow.conflict.copyCreated'));
@@ -802,7 +802,7 @@ const WorkflowEditorPageContent: React.FC = () => {
     }
   }, [workflowId, beginDiscard, endDiscard, discardAndReload, t]);
 
-  /* ── 渲染 ──────────────────────────────────────────────────────── */
+  /* Render */
 
   const editingEdge = useMemo(() => {
     if (!editingEdgeId) return null;
@@ -1108,7 +1108,7 @@ const WorkflowEditorPageContent: React.FC = () => {
         version={triggerVersion.version}
         loading={triggerLoading}
         onCancel={() => setTriggerVersion(null)}
-        onSubmit={(inputs, key) => void handleTrigger(inputs, key)}
+        onSubmit={handleTrigger}
       />}
 
       <VersionConflictModal

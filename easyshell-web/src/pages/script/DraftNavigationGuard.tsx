@@ -6,13 +6,14 @@ import { useTranslation } from 'react-i18next';
 function RouterGuard({ dirty }: { dirty: boolean }) {
   const { t } = useTranslation();
   const blocker = useBlocker(dirty);
+  const [modal, contextHolder] = Modal.useModal();
   useEffect(() => {
     if (blocker.state !== 'blocked') return;
-    const dialog = Modal.confirm({ title: t('script.unsavedTitle'), content: t('script.unsavedBody'),
+    const dialog = modal.confirm({ title: t('script.unsavedTitle'), content: t('script.unsavedBody'),
       okText: t('script.discard'), cancelText: t('common.cancel'), onOk: () => blocker.proceed(), onCancel: () => blocker.reset() });
     return () => dialog.destroy();
-  }, [blocker, t]);
-  return null;
+  }, [blocker, modal, t]);
+  return contextHolder;
 }
 
 /** MemoryRouter tests can omit the data-router adapter; production uses createBrowserRouter. */

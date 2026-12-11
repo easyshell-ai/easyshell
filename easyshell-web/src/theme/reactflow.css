@@ -1,9 +1,14 @@
-/* src/theme/reactflow.css（新建）—— 唯一允许出现 --xy-* 的地方（设计文档 §7.1）。
- * @xyflow/react 没有 theme object，靠 --xy-* CSS 变量 + colorMode 属性（内部加 .react-flow.dark class）。
- * 变量值全部派生自 --es-*（AntD cssVar 同源），画布组件必须传 colorMode="dark" 才会命中本表。 */
+/*
+ * Define --xy-* variables only here (§7.1). @xyflow/react uses CSS variables rather
+ * than a theme object. Its colorMode prop adds .react-flow.dark for dark mode.
+ * All colors derive from Ant Design's --es-* variables; pass colorMode="dark" to
+ * activate the dark overrides.
+ */
 
-/* 浅色（默认）：边标签 token 必须同时定义在 .react-flow 与 .react-flow.dark，
- * 否则深色切回浅色时会残留 --xy-edge-label-* 的深色值。 */
+/*
+ * Set edge label tokens in both .react-flow and .react-flow.dark. Explicit light
+ * defaults prevent dark --xy-edge-label-* values from lingering after a theme switch.
+ */
 .react-flow {
   --xy-edge-label-background-color: var(--es-color-bg-container);
   --xy-edge-label-color: var(--es-color-text);
@@ -70,7 +75,7 @@
   --xy-attribution-background-color: transparent;
 }
 
-/* ── 工作流节点（220×72 / 审批与条件 220×96，尺寸由 JS 常量 NODE_WIDTH/NODE_HEIGHT 控制）── */
+/* NODE_WIDTH and NODE_HEIGHT constants control workflow node size: 220×72 px normally and 220×96 px for approval and condition nodes. */
 .wf-node {
   display: flex;
   flex-direction: column;
@@ -150,7 +155,7 @@
 .wf-node-type {
   flex-shrink: 0;
 }
-/* 节点摘要：一行「这个节点做什么」，完整内容在 title / 检查器里 */
+/* Show a one-line node summary; the title and inspector expose the full content. */
 .wf-node-summary {
   min-width: 0;
   overflow: hidden;
@@ -162,12 +167,12 @@
   flex-shrink: 0;
   font-family: var(--es-font-family-code, monospace);
 }
-/* 键盘可达性：焦点环（nodesFocusable 下 Tab 移动） */
+/* Show a focus ring when nodesFocusable lets users tab between nodes. */
 .react-flow__node:focus-visible {
   outline: 2px solid var(--es-color-primary);
   outline-offset: 2px;
 }
-/* condition 双出把手的 T/F 标记 */
+/* T and F labels for the two outgoing condition handles. */
 .wf-handle-label {
   position: absolute;
   left: 9px;
@@ -181,9 +186,11 @@
   text-overflow: ellipsis;
   pointer-events: none;
 }
-/* ── 自定义边标签（WorkflowEdge.tsx） ───────────────────────────────
- * 全部走 token：浅色/深色分别由 .react-flow / .react-flow.dark 提供 --wf-edge-*，
- * 禁止白底白字；IF 用 succeeded、ELSE 用 timeout 语义色。 */
+/*
+ * Custom edge labels (WorkflowEdge.tsx). Light and dark modes supply --wf-edge-* tokens
+ * through .react-flow and .react-flow.dark, respectively. Use the succeeded color for IF
+ * and the timeout color for ELSE, with readable foreground and background contrast.
+ */
 .wf-edge-label {
   position: absolute;
   z-index: 1;
@@ -246,7 +253,7 @@
   white-space: nowrap;
   cursor: default;
 }
-/* 对齐辅助线：ViewportPortal 里流坐标的 SVG 覆盖层 */
+/* Draw alignment guides in flow coordinates using an SVG overlay in ViewportPortal. */
 .wf-alignment-layer {
   position: absolute;
   left: 0;

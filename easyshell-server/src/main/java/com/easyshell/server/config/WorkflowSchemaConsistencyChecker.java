@@ -36,27 +36,28 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 工作流 schema 一致性校验（"双主管"对冲的第二半，设计 §5.4 / 复核 C-16）。
+ * Check workflow schema consistency at startup (design §5.4, C-16).
  *
- * <p>背景：存量表由 Hibernate ddl-auto 管理，workflow* 表由 Flyway 纳管
- * （{@link WorkflowSchemaFilterProvider} 保证两个主管的管辖范围不相交）。Flyway 只保证
- * "脚本被完整执行过"，不保证"脚本与 JPA 实体还对得上"——实体加一个字段而忘了改迁移脚本，
- * 生产上要到第一次 SQL 报 Unknown column 才暴露。</p>
+ * <p>Hibernate ddl-auto manages legacy tables and Flyway manages workflow tables.
+ * {@link WorkflowSchemaFilterProvider} keeps their scopes separate. Applying
+ * migrations does not guarantee that the resulting schema matches JPA entities;
+ * without a check, a missing column may first surface during a production query.</p>
  *
- * <p>因此启动时（ApplicationRunner，上下文刷新后、对外服务前）把工作流实体与真实 DDL
- * 逐字段比对：列名集合、可空性、VARCHAR 长度、主键、唯一键、索引。任何不一致立即抛异常，
- * 让进程 fail-fast 起不来，而不是带着隐性漂移运行。</p>
+ * <p>After context refresh, compare mapped columns, nullability, VARCHAR lengths,
+ * primary keys, unique keys, and indexes against database metadata. Fail startup
+ * on any mismatch instead of serving requests with a divergent schema.</p>
  *
- * <p>范围说明（刻意为之）：校验 Flyway 纳管的工作流、资源身份与会话 JPA 表；其他存量表的 schema 一致性继续由
- * ddl-auto 自己保证。SQL 类型名不做逐字比对——MySQL 报 MEDIUMTEXT、H2(MODE=MySQL) 对同一列
- * 报 CHARACTER VARYING，逐字比会产生方言误报；类型级校验留给 M2 的全局 Hibernate validate。</p>
+ * <p>The check covers Flyway-managed workflow, resource identity, and session JPA
+ * tables. ddl-auto still covers legacy tables. Do not compare raw SQL type names:
+ * the same MEDIUMTEXT column in MySQL may be reported as CHARACTER VARYING by H2
+ * in MySQL mode. Full Hibernate type validation is deferred to the M2 baseline.</p>
  */
 @Slf4j
 @Component
 @org.springframework.context.annotation.Profile("!workspace-final")
 public class WorkflowSchemaConsistencyChecker implements ApplicationRunner {
 
-    /** Flyway 纳管的 JPA 实体（顺序即校验顺序）。历史字段名保留，供清单哨兵检查。 */
+    /** Flyway-managed JPA entities in validation order. Keep the historical field name for the inventory check. */
     private static final List<Class<?>> WORKFLOW_ENTITIES = List.of(
             Workflow.class, WorkflowVersion.class, WorkflowRun.class,
             WorkflowNodeRun.class, WorkflowApproval.class, WorkflowDispatchApprovalBinding.class,
@@ -67,7 +68,7 @@ public class WorkflowSchemaConsistencyChecker implements ApplicationRunner {
 
     private final DataSource dataSource;
 
-    /** 测试可通过开关跳过（例如只跑仓储逻辑、不关心 schema 的切片） */
+    /** Tests that do not exercise the schema, such as repository-only slices, may disable this check. */
     private final boolean enabled;
 
     @Autowired
@@ -94,16 +95,16 @@ public class WorkflowSchemaConsistencyChecker implements ApplicationRunner {
     }
 
     /**
-     * 执行校验并返回违规清单（空 = 一致）。
-     * 独立于 Spring 生命周期，测试可直接调用。
+     * Return the detected violations, or an empty list if the schema matches.
+     * Tests can call this directly without the Spring startup lifecycle.
      */
     public List<String> verify() {
         List<String> violations = new ArrayList<>();
         try (Connection connection = dataSource.getConnection()) {
             DatabaseMetaData meta = connection.getMetaData();
             for (Class<?> entity : WORKFLOW_ENTITIES) {
-                // 逐表查元数据：H2 的 getIndexInfo / getPrimaryKeys 对 "%" 表名模式返回空，
-                // 必须传具体表名；MySQL 对两种写法都正常
+                // Read metadata per table. H2 returns no rows from getIndexInfo or getPrimaryKeys for a "%" table name.
+                // Passing the exact table name works for both H2 and MySQL.
                 String table = tableName(entity);
                 Map<String, ColumnMeta> columns = readColumns(meta, table);
                 Map<String, IndexMeta> indexes = readIndexes(meta, table);
@@ -183,9 +184,9 @@ public class WorkflowSchemaConsistencyChecker implements ApplicationRunner {
     }
 
     /**
-     * 按列集合找索引（而非按名字）：H2 会把 UNIQUE KEY 的支撑索引改名
-     * （uk_node_run -> UK_NODE_RUN_INDEX_E），MySQL 则保留原名；列集合才是
-     * 跨方言稳定的语义。requiredUnique 为 true 时只接受唯一索引。
+     * Find indexes by their columns rather than their names. H2 can rename the index
+     * backing UNIQUE KEY, for example uk_node_run to UK_NODE_RUN_INDEX_E. MySQL keeps
+     * the original name. When requiredUnique is true, accept only unique indexes.
      */
     private static IndexMeta findIndexByColumns(Map<String, IndexMeta> indexes,
                                                 List<String> expectedColumns,
@@ -241,7 +242,7 @@ public class WorkflowSchemaConsistencyChecker implements ApplicationRunner {
             String name = columnName(field);
             boolean nullable = id == null && (column == null || column.nullable());
             boolean lob = field.getAnnotation(Lob.class) != null;
-            // JPA 的 @Column.length 默认 255，只对 String 列有意义；非 String 列（时间/数值/布尔）不比长度
+            // JPA's default @Column.length of 255 applies only to strings. Do not compare lengths for dates, numbers, or booleans.
             int length = field.getType() == String.class && !lob
                     ? (column != null ? column.length() : 255)
                     : 0;
@@ -258,7 +259,7 @@ public class WorkflowSchemaConsistencyChecker implements ApplicationRunner {
         return camelToUnderscores(field.getName());
     }
 
-    /** 与 Spring Boot 默认物理命名策略（CamelCaseToUnderscoresNamingStrategy）同口径 */
+    /** Match Spring Boot's default CamelCaseToUnderscoresNamingStrategy. */
     private static String camelToUnderscores(String name) {
         return name.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase(Locale.ROOT);
     }
@@ -293,7 +294,7 @@ public class WorkflowSchemaConsistencyChecker implements ApplicationRunner {
 
     private static Map<String, IndexMeta> readIndexes(DatabaseMetaData meta, String table) throws SQLException {
         Map<String, IndexMeta> result = new LinkedHashMap<>();
-        // unique 传 true/false 各拉一次再合并：个别驱动在 false 时只返回非唯一索引
+        // Merge the unique and non-unique metadata queries because some drivers return only non-unique indexes for false.
         for (boolean unique : new boolean[]{true, false}) {
             for (String pattern : tableNamePatterns(table)) {
                 boolean found = false;
@@ -345,8 +346,8 @@ public class WorkflowSchemaConsistencyChecker implements ApplicationRunner {
     }
 
     /**
-     * 表名模式按两种大小写各试一次：H2 把未加引号的标识符存成大写且元数据匹配大小写敏感，
-     * MySQL 的 information_schema LIKE 匹配大小写不敏感——两种写法各库都能命中。
+     * Try both table-name cases. H2 stores unquoted names in uppercase and matches
+     * metadata case-sensitively; MySQL's information_schema LIKE match is case-insensitive.
      */
     private static List<String> tableNamePatterns(String table) {
         return List.of(table, table.toUpperCase(Locale.ROOT));
@@ -369,7 +370,7 @@ public class WorkflowSchemaConsistencyChecker implements ApplicationRunner {
 
     private static final class IndexMeta {
         private boolean unique;
-        /** 按 ORDINAL_POSITION 排列的列名（null 占位表示驱动没给全） */
+        /** Column names in ORDINAL_POSITION order. A null placeholder means the driver did not supply that position. */
         private final List<String> columns = new ArrayList<>();
     }
 }

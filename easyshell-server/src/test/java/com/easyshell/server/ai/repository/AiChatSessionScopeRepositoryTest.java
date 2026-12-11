@@ -87,7 +87,8 @@ class AiChatSessionScopeRepositoryTest {
         });
         assertThat(pinned.recentContext(7L)).contains(lesson);
         assertThat(pinned.recentContext(8L)).isEmpty();
-        assertThat(sessions.findExperienceCandidates(7L, 3)).containsExactly("source");
+        assertThat(sessions.findExperienceCandidatesAfter(7L, 3, "", PageRequest.of(0, 1))).containsExactly("source");
+        assertThat(sessions.findExperienceCandidatesAfter(7L, 3, "source", PageRequest.of(0, 1))).isEmpty();
         Long id = own.get(0).getId();
         assertThatThrownBy(() -> pinned.setPinned(8L, id, false)).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> pinned.capture(7L, "foreign", "other")).isInstanceOf(BusinessException.class);

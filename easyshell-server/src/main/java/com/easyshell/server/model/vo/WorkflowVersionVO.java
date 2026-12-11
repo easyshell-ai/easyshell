@@ -9,8 +9,8 @@ import lombok.NoArgsConstructor;
 import java.time.LocalDateTime;
 
 /**
- * 版本摘要（§6.1 GET /{id}/versions）——不含 definitionJson（可能很大，按需取
- * {@code /{id}/versions/{versionId}}）。
+ * Version summary (§6.1, GET /{id}/versions). Omit the potentially large
+ * definitionJson; fetch it as needed from {@code /{id}/versions/{versionId}}.
  */
 @Data
 @Builder
@@ -21,7 +21,7 @@ public class WorkflowVersionVO {
     private Long id;
     private Integer version;
 
-    /** 草稿并发令牌：保存草稿时原样带回，冲突返回 409 */
+    /** Draft concurrency token. Echo it unchanged when saving; a conflict returns 409. */
     private Integer baseVersion;
 
     private Boolean isValid;

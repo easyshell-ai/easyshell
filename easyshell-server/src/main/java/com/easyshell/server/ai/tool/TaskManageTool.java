@@ -17,6 +17,8 @@ import com.easyshell.server.service.HostAclService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -79,6 +81,7 @@ public class TaskManageTool {
     }
 
     private static final int DEFAULT_MAX_OUTPUT_LINES = 200;
+    private static final int RECENT_TASK_LIMIT = 20;
     private static final int MAX_OUTPUT_CHARS_PER_JOB = 16_000;
     private static final long[] POLL_INTERVALS_MS = {500L, 1_000L, 1_000L, 2_000L, 2_000L, 3_000L};
     private static final long MIN_AUTO_WAIT_MS = 60_000L;
@@ -110,11 +113,11 @@ public class TaskManageTool {
         if (currentUserId == null || currentUserId <= 0) {
             return "错误：无法确定当前用户身份，已拒绝查询。";
         }
-        // 归属过滤：AI 只能看到当前用户自己的任务（与 /task/list 的所有权语义一致）
-        List<Task> tasks;
+        // The former /task/list contract filtered by owner. Under Lite, active accounts can read the global task list.
+        Page<Task> tasks;
         try {
             users.requireActive(currentUserId);
-            tasks = taskService.listTasks();
+            tasks = taskService.listTasks(null, PageRequest.of(0, RECENT_TASK_LIMIT));
         } catch (Exception e) {
             return "查询任务列表失败";
         }
@@ -123,17 +126,16 @@ public class TaskManageTool {
         }
 
         StringBuilder sb = new StringBuilder("最近任务列表:\n");
-        int limit = Math.min(tasks.size(), 20);
-        for (int i = 0; i < limit; i++) {
-            Task t = tasks.get(i);
+        for (Task t : tasks) {
             sb.append(String.format("- [%s] %s | 状态: %s | 创建: %s\n",
                     t.getId(),
                     t.getName(),
                     formatTaskStatus(t.getStatus()),
                     t.getCreatedAt()));
         }
-        if (tasks.size() > 20) {
-            sb.append("...(共 ").append(tasks.size()).append(" 条，仅显示最近 20 条)\n");
+        if (tasks.hasNext()) {
+            sb.append("...(共 ").append(tasks.getTotalElements()).append(" 条，仅显示最近 ")
+                    .append(RECENT_TASK_LIMIT).append(" 条)\n");
         }
         return sb.toString();
     }
@@ -148,7 +150,7 @@ public class TaskManageTool {
             TaskDetailVO detail = taskService.getTaskDetail(taskId);
             Task task = detail.getTask();
 
-            // 归属校验（与 GET /task/{taskId} 的 requireAccess 同标准）：
+            // Match GET /task/{taskId}: require an active account and an existing task.
             if (!canViewTask(task)) return "错误：无权查看该任务。";
 
             // Wait until in-flight tasks reach a terminal status (bounded by task timeout + grace)

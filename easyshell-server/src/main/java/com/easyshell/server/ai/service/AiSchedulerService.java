@@ -166,8 +166,8 @@ public class AiSchedulerService {
             request.setScriptContent(script);
             request.setAgentIds(agentIds);
             request.setTimeoutSeconds(120);
-            // 任务 ID 尚未绑定最终脚本和目标，不能作为风险门禁的豁免证据。
-            // 在精确绑定完成之前，非 LOW 风险巡检由唯一派发门禁拒绝。
+            // The task ID is not yet bound to the final script and targets, so it cannot justify a risk-gate exemption.
+            // Until that exact binding exists, the single dispatch gate rejects scheduled inspections with any risk other than LOW.
             var execution = inspectExecutionService.create(scheduledTask, request);
             runningReport = execution.report();
             Task task = execution.task();

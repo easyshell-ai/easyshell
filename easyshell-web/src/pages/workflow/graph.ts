@@ -9,7 +9,7 @@ import type {
   WorkflowNodeType,
 } from './types';
 
-/* ── 尺寸与把手契约（设计 §4.1） ─────────────────────────────────────── */
+/* Node dimensions and handle contract (§4.1) */
 
 export const NODE_WIDTH = 220;
 export const NODE_HEIGHT_STANDARD = 72;
@@ -17,7 +17,7 @@ export const NODE_HEIGHT_DUAL = 96;
 
 export const NODE_KEY_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
 
-/** sourceHandle：condition 双出（右上 true / 右下 false），classifier 每个 class + default */
+/** Condition handles are true (upper right) and false (lower right); classifiers have one per class plus default. */
 export const HANDLE_IN = 'in';
 export const HANDLE_OUT = 'out';
 export const HANDLE_TRUE = 'true';
@@ -50,7 +50,7 @@ export const HANDLE_CONTRACT: Record<WorkflowNodeType, HandleContract> = {
 
 export function nodeHeight(type: WorkflowNodeType, sourceHandleCount?: number): number {
   if (type === 'classifier' && sourceHandleCount && sourceHandleCount > 3) {
-    // 每个 class 一个带标签的把手：3 个以内沿用双出口高度，更多时按行增高
+    // Up to three labeled handles fit at the dual-output height; add rows beyond that.
     return Math.max(NODE_HEIGHT_DUAL, 28 + sourceHandleCount * 18);
   }
   return HANDLE_CONTRACT[type]?.height ?? NODE_HEIGHT_STANDARD;
@@ -64,17 +64,17 @@ export function nodeHasOutput(type: WorkflowNodeType): boolean {
   return (HANDLE_CONTRACT[type]?.outputs ?? 0) > 0;
 }
 
-/** 某类型的全部 source handle id（顺序 = 从上到下）；end 节点返回空数组 */
+/** Source handle IDs for a node type, ordered top to bottom. End nodes have none. */
 export function sourceHandles(type: WorkflowNodeType): string[] {
   const outputs = HANDLE_CONTRACT[type]?.outputs ?? 0;
   if (outputs === 0) return [];
   if (type === 'condition') return [HANDLE_TRUE, HANDLE_FALSE];
-  // classifier 的真实把手依赖 config.classes，静态入口只给兜底 default
+  // Classifier handles depend on config.classes; the type alone provides only default.
   if (type === 'classifier') return [HANDLE_CLASSIFIER_DEFAULT];
   return [HANDLE_OUT];
 }
 
-/** classifier.classes 中的合法 class 名（去重、保序、最多 10 个；UI 预览与把手共用） */
+/** Valid classifier class names for the preview and handles, deduplicated in order and limited to ten. */
 export function classifierClassNamesOf(config: unknown): string[] {
   const raw = (config as { classes?: unknown } | undefined)?.classes;
   if (!Array.isArray(raw)) return [];
@@ -113,11 +113,11 @@ function normalizeHandleSource(
 }
 
 /**
- * 节点实例的动态 source handle（condition / classifier 不再是静态契约）：
+ * Source handles for a particular node:
  * - condition → true / false
- * - classifier → 配置里的每个 class 名 + default
+ * - classifier → configured class names plus default
  * - end → []
- * - 其余 → out
+ * - all others → out
  */
 export function sourceHandlesForNode(
   source: WorkflowNodeType | NodeHandleSource | WorkflowNode
@@ -129,7 +129,7 @@ export function sourceHandlesForNode(
   return [HANDLE_OUT];
 }
 
-/** classifier 的每个出边 handle（class / default）最多一条出边 */
+/** Each classifier handle (class or default) allows at most one outgoing edge. */
 export function isClassifierHandle(
   source: { type?: WorkflowNodeType; nodeType?: WorkflowNodeType },
   sourceHandle: string | null | undefined
@@ -143,9 +143,9 @@ export function isFalseBranchHandle(sourceHandle: string | null | undefined, sou
   return sourceType === 'condition' && sourceHandle === HANDLE_FALSE;
 }
 
-/* ── key 生成 ───────────────────────────────────────────────────────── */
+/* Node keys */
 
-/** 面板拖入 / 复制粘贴的 key 自动生成：n1、n2……跳过已占用 */
+/** Generate keys for dropped or pasted nodes: n1, n2, and so on, skipping existing keys. */
 export function nextNodeKey(existingKeys: Iterable<string>): string {
   const used = new Set(existingKeys);
   let i = 1;
@@ -161,7 +161,7 @@ export function edgeIdFor(from: string, sourceHandle: string | null | undefined,
   return `${from}:${sourceHandle || HANDLE_OUT}->${to}`;
 }
 
-/* ── 连线校验（isValidConnection，设计 §4.1） ────────────────────────── */
+/* Connection validation (isValidConnection, §4.1) */
 
 export type ConnectionRejection =
   | 'ENDPOINT_MISSING'
@@ -185,7 +185,7 @@ export interface ConnectionContext {
 }
 
 /**
- * 客户端成环预检：从 to 出发沿既有边可达 from 即拒绝（服务端权威复检，DagValidator）。
+ * An edge creates a cycle if its target can already reach its source. The server rechecks in DagValidator.
  */
 export function wouldCreateCycle(edges: WorkflowEdge[], from: string, to: string): boolean {
   if (from === to) return true;
@@ -206,21 +206,21 @@ export function wouldCreateCycle(edges: WorkflowEdge[], from: string, to: string
   return false;
 }
 
-/** 返回 null = 允许，否则返回拒绝原因（调用方 message.warning + i18n） */
+/** Return null for an allowed connection, or a reason code the caller can localize. */
 export function checkConnection(context: ConnectionContext, connection: ConnectionLike): ConnectionRejection | null {
   const { source, target } = connection;
   const sourceNode = context.nodes.find((n) => n.key === source);
   const targetNode = context.nodes.find((n) => n.key === target);
   if (!sourceNode || !targetNode) return 'ENDPOINT_MISSING';
-  // start 只有出边、end 只有入边（§2.1 图拓扑硬约束）
+  // Start nodes only have outgoing edges; end nodes only have incoming edges (§2.1).
   if (targetNode.type === 'start') return 'START_HAS_INPUT';
   if (sourceNode.type === 'end') return 'END_HAS_OUTPUT';
   if (source === target) return 'SELF_CONNECTION';
 
   const handle = connection.sourceHandle || HANDLE_OUT;
   const sourceHandlesOfNode = sourceHandlesForNode(sourceNode);
-  // classifier 的 class handle 由 config.classes 动态生成；不存在/已改名的把手一律拒绝，
-  // 不能静默回落到 true/false（那是 condition 的语义）。
+  // Classifier handles come from config.classes. Reject missing or renamed handles
+  // instead of falling back to true/false, which belong to condition nodes.
   if (!sourceHandlesOfNode.includes(handle)) return 'UNKNOWN_HANDLE';
   const duplicate = context.edges.some(
     (e) => e.from === source && e.to === target && edgeHandleOf(context.nodes, e) === handle
@@ -230,7 +230,7 @@ export function checkConnection(context: ConnectionContext, connection: Connecti
     isClassifierHandle(sourceNode, handle) &&
     context.edges.some((e) => e.from === source && edgeHandleOf(context.nodes, e) === handle)
   ) {
-    // 每个出边分支最多一条出边（与 DagValidator 的 classifier handle 校验一致）
+    // Match DagValidator: each classifier branch accepts at most one edge.
     return 'CLASSIFIER_HANDLE_TAKEN';
   }
   if (wouldCreateCycle(context.edges, source, target)) return 'CYCLE';
@@ -238,8 +238,8 @@ export function checkConnection(context: ConnectionContext, connection: Connecti
 }
 
 /**
- * false 分支的边 condition 必须为空（§4.1 ③）——连线时新建的边天然无 condition，
- * 这里约束的是"之后给这条边补 condition"的编辑动作。
+ * New connections have no condition by default. This check prevents adding one
+ * to a false-branch edge later (§4.1).
  */
 export function canSetEdgeCondition(
   nodes: WorkflowNode[],
@@ -250,54 +250,54 @@ export function canSetEdgeCondition(
   return !isFalseBranchHandle(edge.sourceHandle, sourceType);
 }
 
-/* ── definition <-> React Flow 互转 ─────────────────────────────────── */
+/* Conversion between workflow definitions and React Flow */
 
 /**
- * 节点卡片摘要字段（structured，不预先生成本地化文案）：画布用这些字段渲染
- * 「输入 → 输出」一行；UI 层的变量选择器/检查器可以复用同一份数据。
+ * Structured node summaries let the canvas render a one-line preview.
+ * The variable picker and inspector can reuse the data without parsing localized text.
  */
 export interface WorkflowNodeData {
   key: string;
   nodeType: WorkflowNodeType;
   name: string;
-  /** 运行态画布节点对应的精确 node run；编辑态为空 */
+  /** Exact node run on the monitor canvas. Absent in the editor. */
   nodeRunId?: string;
-  /** 运行态着色（编辑器态为 undefined） */
+  /** Status used to color the node on the monitor. Undefined in the editor. */
   status?: string;
   outputVar?: string;
-  /** nodes.<key>.output —— 节点输出路径（start 为入参别名） */
+  /** Node output path, nodes.<key>.output. The start node aliases workflow inputs. */
   outputPath?: string;
-  /** start：definition.variables 的数量 */
+  /** Start: number of entries in definition.variables. */
   inputCount?: number;
-  /** end：config.outputs 的数量 */
+  /** End: number of entries in config.outputs. */
   outputCount?: number;
-  /** transform：config.mappings 的数量 */
+  /** Transform: number of entries in config.mappings. */
   mappingCount?: number;
-  /** script-exec：脚本第一行 */
+  /** Script execution: first line of the script. */
   scriptPreview?: string;
-  /** ai-analyze：指令第一行 */
+  /** AI analysis: first line of the instructions. */
   aiInstructionsPreview?: string;
-  /** llm：provider/model（缺省时为空） */
+  /** LLM: provider and model, if configured. */
   providerModel?: string;
-  /** llm：userPrompt 第一行 */
+  /** LLM: first line of userPrompt. */
   userPromptPreview?: string;
-  /** classifier：class 数量与名单（画布直接渲染动态把手） */
+  /** Classifier: class count and names for the canvas handles. */
   classCount?: number;
   classNames?: string[];
-  /** code：语言与代码第一行 */
+  /** Code: language and first line of the source. */
   language?: string;
   codePreview?: string;
-  /** condition：条件表达式 */
+  /** Condition: expression. */
   expression?: string;
-  /** notify：级别 */
+  /** Notify: severity. */
   notifyLevel?: string;
-  /** notify：渠道数量 */
+  /** Notify: channel count. */
   channelCount?: number;
-  /** approval：审批标题 */
+  /** Approval: title. */
   approvalTitle?: string;
-  /** wait：等待秒数 */
+  /** Wait: duration in seconds. */
   durationSec?: number;
-  /** 画布直接渲染的一行中性摘要（由上面的结构化字段派生） */
+  /** One-line canvas summary derived from the structured fields above. */
   summary?: string;
   [extra: string]: unknown;
 }
@@ -336,7 +336,7 @@ function configListLength(value: unknown): number {
   return Array.isArray(value) ? value.length : 0;
 }
 
-/** 第一行 + 72 字符截断（摘要只解释"这个节点做什么"，完整内容在检查器里） */
+/** Preview the first line in at most 72 characters. The inspector shows the full content. */
 export function firstLineOf(value: unknown): string | undefined {
   const text = configString(value)?.trim();
   if (!text) return undefined;
@@ -344,7 +344,7 @@ export function firstLineOf(value: unknown): string | undefined {
   return line.length > 72 ? `${line.slice(0, 71)}…` : line;
 }
 
-/** 从节点定义提取卡片摘要字段（纯函数，definitionToFlow 与新建/粘贴共用） */
+/** Derive card summaries for existing, new, and pasted nodes without mutating the definition. */
 export function nodeSummaryOf(
   node: WorkflowNode,
   variables: Record<string, VariableSpec> = {}
@@ -401,7 +401,7 @@ export function nodeSummaryOf(
   }
 }
 
-/** 中性摘要文本：数据口径（in:/out:/map:/ch），不依赖 i18n，UI 后续可整体替换 */
+/** Format the summary without i18n so the UI can replace the text independently. */
 export function nodeSummaryTextOf(type: WorkflowNodeType, summary: WorkflowNodeSummary): string {
   switch (type) {
     case 'start':
@@ -433,7 +433,7 @@ export function nodeSummaryTextOf(type: WorkflowNodeType, summary: WorkflowNodeS
   }
 }
 
-/** WorkflowNode → React Flow node（新建/粘贴/definitionToFlow 共用，摘要随 config 更新） */
+/** Convert a WorkflowNode to a React Flow node and derive its summary from the current config. */
 export function flowNodeOf(
   node: WorkflowNode,
   variables: Record<string, VariableSpec> = {}
@@ -460,8 +460,8 @@ export function flowNodeOf(
 }
 
 /**
- * 运行监控着色：statuses 缺省时原样返回 nodes（编辑态零克隆）。
- * 只克隆状态真实变化的节点，选中/拖拽数组身份不被无关节点打断。
+ * Apply monitor statuses only when supplied. Preserve unchanged node references
+ * so unrelated status updates do not disturb selection or dragging.
  */
 export function applyNodeStatuses(
   nodes: WorkflowFlowNode[],
@@ -495,7 +495,7 @@ export function definitionToFlow(definition: WorkflowDefinition): {
       target: edge.to,
       sourceHandle,
       type: 'workflowEdge',
-      // 表达式只进 data（tooltip），不再把 512 字符原文贴在边上
+      // Keep the full expression in tooltip data; it does not belong in the edge label.
       data: {
         condition: edge.condition,
         onUpstreamFailure: edge.onUpstreamFailure,
@@ -508,8 +508,8 @@ export function definitionToFlow(definition: WorkflowDefinition): {
 }
 
 /**
- * 出边 handle：新定义优先 edge.sourceHandle；旧定义回落到 condition 文本映射
- * （condition 节点：有表达式 = true 分支，无表达式 = false 分支）。
+ * Prefer edge.sourceHandle. Legacy condition edges use the true branch when an
+ * expression is present and the false branch when it is absent.
  */
 export function edgeHandleOf(
   nodes: WorkflowNode[],
@@ -518,7 +518,7 @@ export function edgeHandleOf(
   if (edge.sourceHandle) return edge.sourceHandle;
   const source = nodes.find((n) => n.key === edge.from);
   if (source?.type === 'classifier') {
-    // classifier 没有旧定义兼容语义：无 handle 时落到显式 default 兜底
+    // Classifiers have no legacy expression mapping. Use default when the handle is absent.
     return HANDLE_CLASSIFIER_DEFAULT;
   }
   if (source?.type !== 'condition') return HANDLE_OUT;
@@ -558,8 +558,8 @@ export function flowToDefinition(
       const condition =
         isFalse || sourceType === 'classifier' ? undefined : e.data?.condition || undefined;
       const existing = base.edges.find((edge) => edge.id === e.id);
-      // 普通节点的 out 是缺省语义，不写进 definition（减少老定义的无意义 diff）；
-      // condition 必须写 true/false，classifier 必须写 class/default，其他自定义 handle 原样保留。
+      // Omit the implicit out handle to keep legacy definitions stable.
+      // Persist condition, classifier, and other custom handles explicitly.
       const writeHandle = sourceType === 'condition' || sourceType === 'classifier' || sourceHandle !== HANDLE_OUT;
       return {
         id: e.id || edgeIdFor(e.source, sourceHandle, e.target),
@@ -587,7 +587,7 @@ export function flowToDefinition(
   };
 }
 
-/* ── 自动布局（分层，不引 elkjs） ────────────────────────────────────── */
+/* Layered automatic layout without elkjs */
 
 export interface LayoutOptions {
   xGap?: number;
@@ -618,13 +618,13 @@ export function autoLayoutPositions(
   return positions;
 }
 
-/* ── 删除影响面（删除确认弹窗用） ────────────────────────────────────── */
+/* Affected nodes and edges for deletion confirmation */
 export interface DeleteImpact {
   nodes: string[];
   edges: string[];
 }
 
-/** 选中节点 + 仅与选中节点相连的边（边随节点一起删） */
+/** Selected nodes and their incident edges, all of which are deleted together. */
 export function computeDeleteImpact(selectedNodeKeys: string[], edges: WorkflowEdge[]): DeleteImpact {
   const nodeSet = new Set(selectedNodeKeys);
   return {
@@ -633,12 +633,12 @@ export function computeDeleteImpact(selectedNodeKeys: string[], edges: WorkflowE
   };
 }
 
-/* ── 新建节点默认值 ────────────────────────────────────────────────── */
+/* New-node defaults */
 
 /**
- * 新建节点默认值。键名与服务端执行器读取的一致（`script` / `targets` / `channels` /
- * `messageTemplate` / `expression` / `durationSec`）——前端写错一个字母，发布就是
- * `NODE_CONFIG_INVALID`，所以这里不做任何"更友好的别名"。
+ * Configuration keys must match the server executors exactly: `script`, `targets`,
+ * `channels`, `messageTemplate`, `expression`, and `durationSec`.
+ * The server reports `NODE_CONFIG_INVALID` for misspelled keys at publish time.
  */
 export const DEFAULT_NODE_CONFIG: Record<WorkflowNodeType, Record<string, unknown>> = {
   start: {},
@@ -695,8 +695,8 @@ export const DEFAULT_NODE_CONFIG: Record<WorkflowNodeType, Record<string, unknow
 };
 
 /**
- * 节点默认超时：start/end/wait 是瞬时或自身有等待语义，交给引擎默认/自身字段；
- * transform 是纯内存映射，60s 足够；ai-analyze 受网络与模型延迟影响给 120s。
+ * Start, end, and wait use the engine default or their own duration field.
+ * Allow 60 seconds for in-memory transforms and 120 for model and network latency in AI analysis.
  */
 const DEFAULT_TIMEOUT_SEC: Record<WorkflowNodeType, number | null> = {
   start: null,
@@ -732,7 +732,7 @@ export function createWorkflowNode(
   };
 }
 
-/* ── 入口/出口节点（新建工作流自动补齐，旧工作流一键补全） ──────────── */
+/* Entry and exit nodes for new and existing workflows */
 
 export interface StartEndNodes {
   start: WorkflowNode;
@@ -750,8 +750,8 @@ function unusedKey(preferred: string, used: Set<string>): string {
 }
 
 /**
- * 创建一组开始/结束节点。key 优先用语义化 `start` / `end`（被占用时回落 n1/n2），
- * 名称不写死中文——调用方可用 i18n 文案覆盖。
+ * Create a start/end pair. Prefer `start` and `end` as keys, falling back to
+ * unused numbered keys. Callers can override the display names with localized text.
  */
 export function createStartAndEndNodes(
   existingKeys: Iterable<string> = [],
@@ -774,8 +774,8 @@ export interface EnsureEntryExitResult {
 }
 
 /**
- * 旧工作流补全入口/出口：只补节点，不擅自连线（入口连谁、出口从谁汇总由 UI 决定）。
- * 位置按现有节点包围盒左右各留 320px；空工作流用 80/900 的默认落点。
+ * Add any missing entry or exit node and leave connections to the editor.
+ * Place the nodes 320 px outside the existing bounds, or at x=80 and x=900 for an empty graph.
  */
 export function ensureEntryExit(definition: WorkflowDefinition): EnsureEntryExitResult {
   const hasStart = definition.nodes.some((node) => node.type === 'start');

@@ -4,11 +4,11 @@ import { validateWorkflow } from './api';
 import type { WorkflowDefinition } from './types';
 
 /**
- * 回归：POST /{id}/validate 曾不带请求体，服务端的 @RequestBody 因此抛
- * HttpMessageNotReadableException → 500，而调用方把非 200 一律当成"无 issues"，
- * 于是发布弹窗把 ERROR 工作流显示成"校验通过"并放行发布按钮。
+ * Regression: omitting the POST /{id}/validate body caused @RequestBody to
+ * raise HttpMessageNotReadableException, which surfaced as HTTP 500. The editor
+ * mistook non-200 responses for empty issues and enabled publication of invalid definitions.
  *
- * 这里用 axios adapter 捕获真实发出的请求，断言请求体里真的带着 definition。
+ * Capture the actual Axios request with an adapter and assert that it includes the definition.
  */
 function capturingAdapter(
   sink: { url: string; method: string; body: unknown }[]
@@ -64,7 +64,7 @@ describe('validateWorkflow', () => {
 
     await validateWorkflow(7, edited, { adapter: capturingAdapter(captured) });
 
-    // 编辑器传的是本地草稿（含未保存改动）：请求体必须与入参逐字一致
+    // The current editor draft includes unsaved edits. The request body must match that definition exactly.
     expect(captured[0].body).toEqual({ definition: edited });
   });
 });

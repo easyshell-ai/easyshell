@@ -20,23 +20,23 @@ public class WorkflowVersion extends BaseEntity {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    /** 软关联 workflow.id（零外键） */
+    /** Application-level reference to workflow.id, with no foreign key. */
     @Column(name = "workflow_id", nullable = false)
     private Long workflowId;
 
     @Column(nullable = false)
     private Integer version;
 
-    /** 保存草稿时携带的基础版本号，冲突时返回 409 VERSION_CONFLICT */
+    /** Base version supplied when saving a draft. A conflict returns 409 VERSION_CONFLICT. */
     @Column(name = "base_version", nullable = false)
     private Integer baseVersion = 0;
 
-    /** 发布后的定义 JSON，本行不可变（§7.2.1 执行指纹要素①的载体） */
+    /** Published definition JSON. The row is immutable and holds execution fingerprint component 1 (§7.2.1). */
     @Lob
     @Column(name = "definition_json", nullable = false, columnDefinition = "MEDIUMTEXT")
     private String definitionJson;
 
-    /** definition_json 的 SHA-256，replay（M3）与 diff 的比对基准 */
+    /** SHA-256 of definition_json, used for comparisons in replay (M3) and diffs. */
     @Column(name = "definition_sha256", nullable = false, length = 64, columnDefinition = "CHAR(64)")
     private String definitionSha256;
 
@@ -46,7 +46,7 @@ public class WorkflowVersion extends BaseEntity {
     @Column(name = "is_valid", nullable = false)
     private Boolean isValid = false;
 
-    /** LOW / MEDIUM / HIGH / BANNED，插值前评估的估算值（G-16：UI 须标注为估算） */
+    /** Estimated LOW, MEDIUM, HIGH, or BANNED risk before interpolation (G-16: label it as an estimate in the UI). */
     @Column(name = "estimated_risk", length = 16)
     private String estimatedRisk;
 

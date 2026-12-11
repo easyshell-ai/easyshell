@@ -39,10 +39,10 @@ public interface WorkflowVersionRepository extends JpaRepository<WorkflowVersion
     Optional<WorkflowVersion> findFirstByWorkflowIdOrderByVersionDesc(Long workflowId);
 
     /**
-     * 只读投影：{@code [id, version]} 两列（列表页回填 {@code Workflow.currentVersion}）。
+     * Read-only projection of {@code [id, version]} for filling {@code Workflow.currentVersion} on the list page.
      *
-     * <p>不返回实体是为了不把 MEDIUMTEXT 的 {@code definition_json} 拉进内存——
-     * 一页 20 条工作流就是 20 份完整定义。</p>
+     * <p>Do not load entire entities: a 20-workflow page would otherwise pull 20
+     * MEDIUMTEXT definitions into memory.</p>
      */
     @Query("select v.id, v.version from WorkflowVersion v where v.id in :ids")
     List<Object[]> findIdAndVersionByIdIn(@Param("ids") Collection<Long> ids);
@@ -50,33 +50,35 @@ public interface WorkflowVersionRepository extends JpaRepository<WorkflowVersion
     boolean existsByWorkflowIdAndVersion(Long workflowId, Integer version);
 
     /**
-     * 下一个版本号 = 已有最大 version + 1（无任何版本时从 1 开始）。
-     * 读与 INSERT 之间有竞态，由 uk_wv_workflow_version 兜底，调用方捕获
-     * DataIntegrityViolationException 后转 409 VERSION_CONFLICT。
+     * The next version is the current maximum plus one, or one if there are no versions.
+     * uk_wv_workflow_version protects the read-to-INSERT race. The caller translates
+     * DataIntegrityViolationException to 409 VERSION_CONFLICT.
      */
     @Query("select coalesce(max(v.version), 0) from WorkflowVersion v where v.workflowId = :workflowId")
     int findMaxVersion(@Param("workflowId") Long workflowId);
 
     /**
-     * 只取定义 JSON 的只读投影（drive() 主循环每次都要反序列化定义，
-     * 不拉整行避免把 MEDIUMTEXT 之外的大列也带进一级缓存）。
+     * Read-only projection of definition JSON. The drive() loop deserializes it
+     * on each pass; skip the rest of the row so other large columns do not enter
+     * the persistence context.
      */
     @Query("select v.definitionJson from WorkflowVersion v where v.id = :id")
     Optional<String> findDefinition(@Param("id") Long versionId);
 
     /**
-     * 当前草稿行 = 该工作流 version 最大的未发布版本（编辑器的工作副本）。
+     * The current draft is the workflow's highest-numbered unpublished version, used as the editor's working copy.
      */
     Optional<WorkflowVersion> findFirstByWorkflowIdAndIsValidFalseOrderByVersionDesc(Long workflowId);
 
     /**
-     * 草稿保存的<b>乐观锁</b>（§6.1 PUT /{id}/versions/draft）：以 {@code base_version}
-     * 为竞争条件更新定义，成功即把令牌 +1（下一个保存必须带回新值）。
+     * Optimistic lock for draft saves (§6.1, PUT /{id}/versions/draft).
+     * Match {@code base_version} and increment it on success. The next save must
+     * send the new token.
      *
-     * <p>影响 0 行 = 客户端持有的 baseVersion 已过期（他人在其之后保存过）→
-     * 409 VERSION_CONFLICT + 三选一契约。<b>不做自动三方合并。</b></p>
+     * <p>Zero updated rows means the client token is stale, so return 409
+     * VERSION_CONFLICT with the three choices. Do not merge automatically.</p>
      *
-     * @return 1 = 已保存；0 = base_version 不匹配
+     * @return 1 if saved; 0 if base_version did not match
      */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("update WorkflowVersion v set v.definitionJson = :definitionJson, " +
@@ -92,10 +94,11 @@ public interface WorkflowVersionRepository extends JpaRepository<WorkflowVersion
                                        @Param("expectedSha256") String expectedSha256);
 
     /**
-     * 发布：草稿行 is_valid=false -> true，回填 publishedAt/publishedBy/estimatedRisk。
-     * 发布后本行<b>不可变</b>（§5.2：definition_sha256 是执行指纹的唯一载体）。
+     * Publish by changing the draft's is_valid from false to true and filling
+     * publishedAt, publishedBy, and estimatedRisk. The row is immutable thereafter;
+     * definition_sha256 is the canonical execution fingerprint (§5.2).
      *
-     * @return 1 = 已发布；0 = 行不存在或已发布
+     * @return 1 if published; 0 if the row is missing or already published
      */
     @Deprecated
     default int publishDraftAtomically(Long versionId, LocalDateTime publishedAt, Long publishedBy,

@@ -23,18 +23,19 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * approval 节点执行器（含 {@code config.mode=human-confirm} 变体，§3.8）。
+ * Approval executor, including {@code config.mode=human-confirm} (§3.8).
  *
- * <p><b>为什么不能用 {@code PlanConfirmationManager}</b>：它是双 ConcurrentHashMap、
- * key 维度 sessionId——SSE 断开 → future 永不 complete、线程池被占；服务重启 → Map 清空；
- * 审批人≠发起人 → key 天然绑定发起人会话；跨机器审批 → 不可能。工作流要求 waiting 必须
- * 释放线程、不依赖任何连接、可跨天跨机器恢复，故 DB 行唯一事实源 + 同 JVM 事件 +
- * 10s 扫描兜底，且不改旧类。</p>
+ * <p>{@code PlanConfirmationManager} uses two ConcurrentHashMaps keyed by sessionId.
+ * An SSE disconnect can leave its future unresolved and hold a worker; restart
+ * clears the maps, and an initiator's session is unsuitable for alternate or remote
+ * approvers. Workflow approvals release the thread and outlive connections,
+ * processes, and machines. Use database state, in-process events, and a ten-second
+ * fallback scan without changing the existing manager.</p>
  *
- * <p><b>human-confirm</b>：设计文档把它列在 M2（§1.2 N4 注），本实现按任务要求纳入 M1——
- * 它是 approval 的<b>配置变体</b>而非新节点类型：复用同一张审批行、同一套挂起/恢复状态机，
- * 差别只在默认值（onTimeout 默认 approve、requireComment 默认 false、标题前缀"人工确认"）。
- * 不新建表、不新增状态、不加第二套审批逻辑。</p>
+ * <p>Design §1.2 N4 placed human-confirm in M2, but it was included in M1 as an
+ * approval configuration variant. It reuses the same row and suspend/resume
+ * states. Only defaults differ: onTimeout is approve, requireComment is false,
+ * and the title is prefixed with the localized equivalent of "Human confirmation".</p>
  */
 @Slf4j
 @Component
@@ -98,7 +99,7 @@ public class ApprovalNodeExecutor implements NodeExecutor {
             throw new NodeFailedException("APPROVAL_PROVENANCE_UNKNOWN", "审批运行来源无法验证");
         }
 
-        // resume 语义：审批行已存在 → 按决策收尾（不新建第二个审批行）
+        // On resume, resolve the node from the existing approval decision without creating a second row.
         Long approvalId = ctx.nodeRun().getApprovalId();
         if (approvalId != null) {
             WorkflowApproval existing = approvalStore.findById(approvalId)
@@ -134,7 +135,7 @@ public class ApprovalNodeExecutor implements NodeExecutor {
         return NodeOutcome.WAITING;
     }
 
-    /** 审批决策 → 节点终态（resume 时调用；decision/comment/decidedBy 进 output，§2.11） */
+    /** On resume, map the decision to a terminal node state and output decision, comment, and decidedBy (§2.11). */
     private NodeOutcome completeByDecision(NodeContext ctx, WorkflowApproval approval, VerifiedIdentity identity) {
         WorkflowNode node = ctx.node();
         Map<String, Object> output = identity == VerifiedIdentity.V3
@@ -168,7 +169,7 @@ public class ApprovalNodeExecutor implements NodeExecutor {
         }
     }
 
-    /** detail_json 默认内容（不可变快照，创建时渲染一次，§7.1.2） */
+    /** Default detail_json contents, rendered once at creation and kept immutable (§7.1.2). */
     private String defaultDetail(NodeContext ctx) {
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("runId", ctx.run().getId());

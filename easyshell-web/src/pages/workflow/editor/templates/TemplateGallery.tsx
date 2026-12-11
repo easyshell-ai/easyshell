@@ -5,8 +5,8 @@ import type { WorkflowDefinition } from '../../types';
 import { WORKFLOW_TEMPLATES, type WorkflowTemplateId } from './index';
 
 /**
- * 模板库（设计 §3.4）：可一键替换当前图定义的模板。
- * 当前图有 start/end 之外的节点时先确认（不可撤销的替换必须二次确认）。
+ * Template gallery (§3.4). Applying a template replaces the current graph.
+ * Ask for confirmation if it already contains nodes other than start and end.
  */
 export interface TemplateGalleryProps {
   open: boolean;

@@ -73,11 +73,11 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
 /**
- * 定义侧端点的集成测试（真实 H2 + Flyway 的 workflow* 五张表）。
+ * Integration tests for definition endpoints using real H2 and Flyway-managed workflow tables.
  *
- * <p>覆盖 §6.1 的三件硬事：<b>乐观锁 409 三选一</b>（base_version 条件 UPDATE）、
- * <b>发布门禁</b>（ERROR → 422 带 issues[]；estimated_risk 只存等级与模式串）、
- * <b>归属分页</b>（GET /page 与 GET /runs 的可见范围，含 JPQL 空过滤参数）。</p>
+ * <p>Cover §6.1's conflict choices via the base_version conditional UPDATE,
+ * publication rejection (422 with issues[] and risk levels/patterns only),
+ * and ownership-filtered pagination, including null JPQL filter arguments.</p>
  */
 @DataJpaTest
 @Import({WorkflowApprovalStore.class, WorkflowApprovalAttemptBinding.class})
@@ -117,7 +117,7 @@ class WorkflowDefinitionH2Test {
     private WorkflowDefinitionService service;
     private ObjectMapper objectMapper;
 
-    /** 线性两节点：check(script-exec) -> notify(notify) */
+    /** Two-node chain: check (script-exec) -> notify (notify). */
     private static final String VALID_DEFINITION = """
             {"schemaVersion":1,
              "nodes":[
@@ -126,7 +126,7 @@ class WorkflowDefinitionH2Test {
              "edges":[{"id":"e1","from":"check","to":"notify"}]}
             """;
 
-    /** 两节点互指：发布必须被 GRAPH_CYCLE 拦下 */
+    /** Two nodes point to each other. Publication must report GRAPH_CYCLE. */
     private static final String CYCLIC_DEFINITION = """
             {"schemaVersion":1,
              "nodes":[
@@ -135,7 +135,7 @@ class WorkflowDefinitionH2Test {
              "edges":[{"id":"e1","from":"a","to":"b"},{"id":"e2","from":"b","to":"a"}]}
             """;
 
-    /** 带 BANNED 脚本：estimated_risk 必须是 BANNED 且只落模式串 */
+    /** A banned script must yield BANNED estimated risk and store only the matched patterns. */
     private static final String BANNED_DEFINITION = """
             {"schemaVersion":1,
              "nodes":[
@@ -240,7 +240,7 @@ class WorkflowDefinitionH2Test {
     }
 
     // ------------------------------------------------------------------
-    // 乐观锁 + 409 三选一
+    // Optimistic locking with three resolution choices on HTTP 409.
     // ------------------------------------------------------------------
 
     @TestConfiguration(proxyBeanMethods = false)
@@ -379,19 +379,19 @@ class WorkflowDefinitionH2Test {
     void saveDraft_optimisticLock_409WithThreeOptions() {
         Workflow workflow = newWorkflow(OWNER, "private");
 
-        // 首次保存：新建草稿行（version=1, baseVersion=0）
+        // First save creates a draft with version 1 and baseVersion 0.
         WorkflowVersion first = service.saveDraft(workflow.getId(), draft(VALID_DEFINITION, 0, null),
                 OWNER, authOf(OWNER), null);
         assertThat(first.getVersion()).isEqualTo(1);
         assertThat(first.getBaseVersion()).isZero();
 
-        // 用同一令牌再存：命中条件 UPDATE，baseVersion 推进到 1
+        // Save again with that token. The conditional update advances baseVersion to 1.
         WorkflowVersion second = service.saveDraft(workflow.getId(), draftFor(VALID_DEFINITION, first, null),
                 OWNER, authOf(OWNER), null);
         assertThat(second.getBaseVersion()).isEqualTo(1);
         assertThat(versionRepository.count()).isEqualTo(1);
 
-        // 令牌过期（别人已经推进过）→ 409 + 三选一
+        // An expired token means another update already advanced the draft. Expect 409 and three recovery actions.
         assertThatThrownBy(() -> service.saveDraft(workflow.getId(), draftFor(VALID_DEFINITION, first, null),
                 OWNER, authOf(OWNER), null))
                 .isInstanceOfSatisfying(WorkflowVersionConflictException.class, e -> {
@@ -405,7 +405,7 @@ class WorkflowDefinitionH2Test {
                             .extracting(WorkflowVersionConflictVO.ConflictOption::getAction)
                             .containsExactly("overwrite", "copy", "reload");
                 });
-        // 冲突不写库
+        // A conflict must leave the database unchanged.
         assertThat(versionRepository.count()).isEqualTo(1);
     }
 
@@ -435,7 +435,7 @@ class WorkflowDefinitionH2Test {
 
         assertThat(copy.getVersion()).isEqualTo(2);
         assertThat(versionRepository.count()).isEqualTo(2);
-        // 副本成为当前草稿；原 version=1 保持不变。
+        // The copy becomes the current draft; the original version 1 stays unchanged.
         Optional<WorkflowVersion> current = versionRepository
                 .findFirstByWorkflowIdAndIsValidFalseOrderByVersionDesc(workflow.getId());
         assertThat(current).isPresent();
@@ -592,7 +592,7 @@ class WorkflowDefinitionH2Test {
     }
 
     // ------------------------------------------------------------------
-    // 校验与发布
+    // Validation and publication
     // ------------------------------------------------------------------
 
     @Test
@@ -622,7 +622,7 @@ class WorkflowDefinitionH2Test {
         Workflow reloaded = workflowRepository.findById(workflow.getId()).orElseThrow();
         assertThat(reloaded.getStatus()).isEqualTo("published");
         assertThat(reloaded.getCurrentVersionId()).isEqualTo(published.getId());
-        // 高危事件同步审计（C-13）
+        // Audit high-risk events synchronously (C-13).
         verify(auditLogService).logSync(eq(OWNER), any(), eq("WORKFLOW_PUBLISH"), eq("workflow"),
                 eq(String.valueOf(workflow.getId())), any(), eq(null), eq("success"));
     }
@@ -821,7 +821,7 @@ class WorkflowDefinitionH2Test {
 
         WorkflowVersion published = service.publish(workflow.getId(), publishRequest(workflow.getId(), null), OWNER, authOf(OWNER), null);
         assertThat(published.getEstimatedRisk()).isEqualTo("BANNED");
-        // estimated_risk 只存等级；模式串只存正则/模式，不存脚本原文
+        // estimated_risk stores only the level; the match field stores patterns, never original script text.
         assertThat(published.getEstimatedRisk()).doesNotContain("rm -rf /");
     }
 
@@ -866,7 +866,7 @@ class WorkflowDefinitionH2Test {
         com.easyshell.server.model.vo.WorkflowVersionDetailVO detail =
                 service.versionDefinition(workflow.getId(), published.getId());
         assertThat(detail.getDefinition().get("nodes")).hasSize(2);
-        // 平铺契约：摘要字段与 definition 同级
+        // Flat response contract: the summary fields and definition are at the same level.
         assertThat(detail.getId()).isEqualTo(published.getId());
         assertThat(detail.getVersion()).isEqualTo(published.getVersion());
         assertThat(detail.getIsValid()).isTrue();
@@ -876,7 +876,7 @@ class WorkflowDefinitionH2Test {
     }
 
     // ------------------------------------------------------------------
-    // 历史 repository 查询的可见范围（Controller 已改为全局列表，这些方法仅为兼容保留）
+    // Visibility of legacy repository queries, kept for compatibility after the controller switched to global listing.
     // ------------------------------------------------------------------
 
     @Test
@@ -887,10 +887,10 @@ class WorkflowDefinitionH2Test {
         newWorkflow(OTHER, "private");
 
         Page<Workflow> asOwner = service.pageForUser(null, null, null, OWNER, PageRequest.of(0, 20));
-        assertThat(asOwner.getContent()).hasSize(2);   // 自己的 + 对方的 public
+        assertThat(asOwner.getContent()).hasSize(2);   // The caller's own workflows plus the other user's public workflows.
 
         Page<Workflow> asOther = service.pageForUser(null, null, null, OTHER, PageRequest.of(0, 20));
-        assertThat(asOther.getContent()).hasSize(2);   // 自己的两个
+        assertThat(asOther.getContent()).hasSize(2);   // Only the caller's two workflows.
 
         Page<Workflow> all = service.pageForAdmin(null, null, null, PageRequest.of(0, 20));
         assertThat(all.getContent()).hasSize(3);
@@ -915,7 +915,7 @@ class WorkflowDefinitionH2Test {
         assertThat(asOwner.getContent()).extracting(WorkflowRun::getId)
                 .containsExactlyInAnyOrder("wfr_a", "wfr_c");
 
-        // OTHER 看不到 runA：既不是触发人，也不拥有 runA 所属的私有工作流
+        // In the legacy query, OTHER cannot see runA because they did not trigger it or own its private workflow.
         Page<WorkflowRun> asOther = runRepository.findVisibleToUser(OTHER, null, null, PageRequest.of(0, 20));
         assertThat(asOther.getContent()).extracting(WorkflowRun::getId)
                 .containsExactlyInAnyOrder("wfr_b", "wfr_c");
@@ -923,7 +923,7 @@ class WorkflowDefinitionH2Test {
         Page<WorkflowRun> allRuns = runRepository.findAllFiltered(null, null, PageRequest.of(0, 20));
         assertThat(allRuns.getContent()).hasSize(3);
 
-        // 过滤参数：status / workflowId（HQL 参数化 IS NULL）
+        // Filter by status or workflowId using parameterized IS NULL checks in HQL.
         assertThat(runRepository.findVisibleToUser(OWNER, "running", null, PageRequest.of(0, 20))
                 .getContent()).hasSize(2);
         assertThat(runRepository.findVisibleToUser(OWNER, null, mine.getId(), PageRequest.of(0, 20))
@@ -938,7 +938,7 @@ class WorkflowDefinitionH2Test {
         Workflow archived = service.archive(workflow.getId(), OWNER, authOf(OWNER), null);
         assertThat(archived.getStatus()).isEqualTo("archived");
 
-        // 二次软删：状态不变、不重复写审计
+        // Soft-deleting a second time leaves the state unchanged and must not duplicate the audit entry.
         service.archive(workflow.getId(), OWNER, authOf(OWNER), null);
         assertThat(workflowRepository.findById(workflow.getId()).orElseThrow().getStatus())
                 .isEqualTo("archived");
@@ -961,7 +961,7 @@ class WorkflowDefinitionH2Test {
 
         assertThat(updated.getName()).isEqualTo("renamed");
         assertThat(updated.getVisibility()).isEqualTo("public");
-        // 定义未被触碰
+        // The definition remains unchanged.
         assertThat(versionRepository.findFirstByWorkflowIdAndIsValidFalseOrderByVersionDesc(workflow.getId()))
                 .isPresent();
     }

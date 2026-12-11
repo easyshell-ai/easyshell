@@ -24,45 +24,43 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * 工作流图校验器（结构合法性，发布门禁的核心）。
+ * Validate the workflow graph before publication.
  *
- * <p>算法来源：{@code ai/orchestrator/DagExecutor.hasCycle} 的 Kahn 拓扑排序，
- * <b>但已修 SF-1</b>——旧实现 {@code inDegree.merge} 计数而 {@code adj} 用 {@code Set}
- * 去重，{@code dependsOn=[0,0]} 时误报有环（复核实测证实）。本实现用
- * {@code Map<String, Set<String>>} 存去重后的邻接表 + 入度数组，重复依赖天然无歧义，
- * 并用 DFS 三色标记给出具体环路径（错误信息要能指认环上的节点）。</p>
+ * <p>Kahn's topological sort follows {@code ai/orchestrator/DagExecutor.hasCycle}.
+ * Unlike the old implementation, this version deduplicates adjacency before counting
+ * indegrees, so duplicate dependencies cannot produce a false cycle (SF-1).
+ * Three-color DFS then reports the nodes on a detected cycle.</p>
  *
- * <p>覆盖规则（ERROR 除注明外）：环、孤立节点（WARNING）、缺失入口/出口、重复 ID、
- * 节点类型未知、连线端点不存在、自连/重复连线、类型不兼容的连线（把手契约：
- * 非 condition 节点 1 出、condition 最多 2 出）、nodeKey/outputVar 格式与冲突、
- * 同一 outputVar 多写者、表达式静态分析、表达式引用非祖先节点、变量类型未知。</p>
+ * <p>Validation covers cycles, missing entry or exit nodes, duplicate IDs, unknown
+ * node types, invalid edge endpoints, self-connections, duplicate edges, incompatible
+ * handles, invalid or conflicting nodeKey and outputVar values, multiple writers,
+ * invalid expressions or non-ancestor references, and unknown variable types.
+ * Isolated nodes are warnings; the other violations are errors.</p>
  *
- * <p><b>新增节点类型时必须同步修改</b>：{@link NodeType}（枚举与 code）、
- * {@link #validateEdgeContracts}（出边数量与 handle 契约）、
- * {@link #validateStartAndEnd}（仅 start/end 等入口出口约束）、
- * {@link #templateFields}（该类型参与 ${path} 引用校验的模板字段）、
- * {@link #validateExpressions}（AI 祖先 / rawParams 门禁）、
- * {@link #validateNodeTypeConfigs}（节点自身配置校验）、对应 {@code NodeExecutor},
- * 以及前端类型与契约测试。新增只影响单节点配置的类型只改后三项。</p>
+ * <p>When adding a node type, review {@link NodeType}, {@link #validateEdgeContracts},
+ * {@link #validateStartAndEnd}, {@link #templateFields}, and {@link #validateExpressions}
+ * for its graph and expression contracts. Also update {@link #validateNodeTypeConfigs},
+ * the corresponding {@code NodeExecutor}, and frontend types and contract tests.
+ * A type that changes only node-local behavior needs only these last updates.</p>
  */
 @Slf4j
 @Component
 public class DagValidator {
 
-    /** nodeKey / outputVar 格式（§2.2） */
+    /** Format for nodeKey and outputVar (§2.2). */
     public static final Pattern NODE_KEY = Pattern.compile("^[a-z][a-z0-9_]{0,63}$");
 
-    /** 模板里的 ${path} 引用（只用于静态祖先校验，不改变 ExpressionEvaluator 的渲染语义） */
+    /** Template ${path} references for static ancestor validation. This does not affect ExpressionEvaluator rendering. */
     private static final Pattern TEMPLATE_REF = Pattern.compile("\\$\\{([^{}]*)}");
 
-    /** AI input 的纯路径形态（不含 ${} 时按一条路径读取） */
+    /** An AI input without ${...} is treated as a single path. */
     private static final Pattern PURE_PATH = Pattern.compile(
             "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$");
 
-    /** wait 节点最长等待秒（防一个节点占死引擎线程） */
+    /** Maximum wait duration in seconds, so one wait node cannot occupy an engine thread indefinitely. */
     private static final int MAX_WAIT_SECONDS = 3600;
 
-    /** classifier 类别名与 code 输入名（工作流 2.1） */
+    /** Names for classifier classes and code inputs (Workflow 2.1). */
     private static final Pattern CLASS_NAME = Pattern.compile("^[a-z][a-z0-9_]{0,63}$");
     private static final Pattern CODE_INPUT_NAME = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]{0,63}$");
     private static final int MAX_CLASSES = 10;
@@ -78,28 +76,30 @@ public class DagValidator {
     }
 
     // ==================================================================
-    // 环检测（Kahn + DFS 三色）
+    // Cycle detection using Kahn's algorithm and three-color DFS.
     // ==================================================================
 
     /**
-     * 图是否有环（幂等、纯函数，可反复调用）。
+     * Check for cycles without mutating the graph; repeated calls are safe.
      *
-     * <p>与 {@code DagExecutor.hasCycle} 的差异：邻接表用 Set 去重后入度按去重边计数，
-     * 重复依赖不再误报；节点缺失按"不存在的节点"忽略而不是抛 NPE。</p>
+     * <p>Unlike {@code DagExecutor.hasCycle}, count indegrees from deduplicated edges
+     * so repeated dependencies do not report a false cycle. Ignore references to
+     * missing nodes here; the structural validator reports them separately.</p>
      */
     public boolean hasCycle(WorkflowDefinition def) {
         return !findCyclePath(def).isEmpty();
     }
 
     /**
-     * 找出一个环的节点路径（空 list = 无环）。用于错误信息指认环上节点。
+     * Return the nodes on one cycle, or an empty list for an acyclic graph.
+     * Use the path to identify the affected nodes in an error.
      */
     public List<String> findCyclePath(WorkflowDefinition def) {
         if (def == null || def.getNodes().isEmpty()) {
             return List.of();
         }
         Map<String, Set<String>> adj = adjacency(def);
-        Map<String, Integer> color = new HashMap<>();   // 0=白 1=灰 2=黑
+        Map<String, Integer> color = new HashMap<>();   // DFS colors: 0 = white, 1 = gray, 2 = black.
         for (WorkflowNode node : def.getNodes()) {
             color.put(node.getKey(), 0);
         }
@@ -118,10 +118,10 @@ public class DagValidator {
         path.add(current);
         for (String next : adj.getOrDefault(current, Set.of())) {
             if (!color.containsKey(next)) {
-                continue;   // 端点不存在的边由结构校验负责，这里不当作环
+                continue;   // Structural validation reports missing endpoints. Do not treat them as cycles.
             }
             if (color.get(next) == 1) {
-                // 找到环：从 next 在 path 中首次出现处截断
+                // The cycle starts at the first occurrence of next in the current path.
                 int from = path.indexOf(next);
                 path.subList(0, from).clear();
                 return true;
@@ -135,7 +135,7 @@ public class DagValidator {
         return false;
     }
 
-    /** 去重邻接表（from -> to 集合） */
+    /** Deduplicated adjacency map from each source to its set of targets. */
     private Map<String, Set<String>> adjacency(WorkflowDefinition def) {
         Map<String, Set<String>> adj = new HashMap<>();
         for (WorkflowNode node : def.getNodes()) {
@@ -151,7 +151,7 @@ public class DagValidator {
     }
 
     // ==================================================================
-    // 全量结构校验
+    // Full structural validation
     // ==================================================================
 
     public List<ValidationIssue> validate(WorkflowDefinition def) {
@@ -170,8 +170,8 @@ public class DagValidator {
             return;
         }
 
-        // 各阶段只向自己的 sink 写 issue，再按原顺序汇总到调用方 sink；
-        // aliases / outEdges 由前一阶段填充，后续阶段复用同一份扫描结果。
+        // Each phase collects its own issues. Append them to the caller's sink in phase order.
+        // Later phases reuse aliases and outEdges populated by the preceding phase.
         Map<String, String> aliases = new HashMap<>();
         Map<String, List<WorkflowEdge>> outEdges = new HashMap<>();
         aggregate(sink, validateNodeKeys(def));
@@ -189,7 +189,7 @@ public class DagValidator {
         issues.forEach(sink::add);
     }
 
-    /** ① 节点：重复 key / key 格式 / 类型未知。 */
+    /** 1. Check duplicate keys, key format, and unknown node types. */
     private List<ValidationIssue> validateNodeKeys(WorkflowDefinition def) {
         ValidationIssue.Sink sink = new ValidationIssue.Sink();
         Set<String> keys = new HashSet<>();
@@ -214,10 +214,10 @@ public class DagValidator {
         return sink.issues();
     }
 
-    /** ② outputVar：格式、与 nodeKey 冲突、多写者；同时把写者表交给表达式阶段做别名解析。 */
+    /** 2. Check outputVar format, conflicts with node keys, and multiple writers. Pass the writer map to expression validation for alias resolution. */
     private List<ValidationIssue> validateOutputVars(WorkflowDefinition def, Map<String, String> aliases) {
         ValidationIssue.Sink sink = new ValidationIssue.Sink();
-        // ② outputVar：格式、与 nodeKey 冲突、多写者
+        // 2. Check outputVar format, conflicts with node keys, and multiple writers.
         Map<String, String> outputVarWriters = aliases;
         for (WorkflowNode node : def.getNodes()) {
             String outputVar = node.getOutputVar();
@@ -248,7 +248,7 @@ public class DagValidator {
         return sink.issues();
     }
 
-    /** ③ 连线：端点存在 / 自连 / 重复 / 把手契约（类型不兼容）。 */
+    /** 3. Check edge endpoints, self-connections, duplicates, and handle compatibility. */
     private List<ValidationIssue> validateEdges(WorkflowDefinition def,
                                                 Map<String, List<WorkflowEdge>> outEdges) {
         ValidationIssue.Sink sink = new ValidationIssue.Sink();
@@ -282,7 +282,7 @@ public class DagValidator {
         return sink.issues();
     }
 
-    /** ③ 出边契约：condition 的 true/false 把手、classifier 动态 handle、end 无出边、其余节点 1 出。 */
+    /** 3. Validate outgoing handles: true/false for conditions, dynamic handles for classifiers, none for end nodes, one for other nodes. */
     private List<ValidationIssue> validateEdgeContracts(WorkflowDefinition def,
                                                         Map<String, List<WorkflowEdge>> outEdges) {
         ValidationIssue.Sink sink = new ValidationIssue.Sink();
@@ -326,8 +326,8 @@ public class DagValidator {
                         .filter(e -> e.getCondition() != null && !e.getCondition().isBlank()).count();
                 boolean allHandlesPresent = outs.stream()
                         .allMatch(e -> e.getSourceHandle() != null && !e.getSourceHandle().isBlank());
-                // 旧语义只允许一条出边带 condition；新定义全部用 sourceHandle 时，
-                // condition 字段允许保留（被 handle 门控取代），不再按旧规则报错
+                // The legacy contract allows a condition on only one outgoing edge. Definitions that use sourceHandle
+                // for every outgoing edge may keep their old condition fields without triggering that check; the handle controls routing.
                 if (withCondition > 1 && !allHandlesPresent) {
                     sink.error("EDGE_TYPE_INCOMPATIBLE",
                             "condition 节点只允许一条出边带 condition（旧定义 true handle 语义），实际 "
@@ -348,7 +348,7 @@ public class DagValidator {
         return sink.issues();
     }
 
-    /** ③-b start / end 拓扑（工作流 2.0 §2.1 + 2.1 classifier 动态 handle）。 */
+    /** 3b. Validate start and end topology (Workflow 2.0 §2.1 and Workflow 2.1 classifier handles). */
     private List<ValidationIssue> validateStartAndEnd(WorkflowDefinition def,
                                                       Map<String, List<WorkflowEdge>> outEdges) {
         ValidationIssue.Sink sink = new ValidationIssue.Sink();
@@ -377,7 +377,7 @@ public class DagValidator {
                         "end 节点必须有入边（定义里还有其他节点）", end.getKey());
             }
         }
-        // 有 end 时其他 sink 只警告（旧工作流没有 end，不能因为补端提示阻断发布）
+        // Other sink nodes are warnings when an end node exists. A migration hint must not block publishing a legacy workflow without end nodes.
         if (!endNodes.isEmpty()) {
             for (WorkflowNode node : def.getNodes()) {
                 if (node.nodeType() == NodeType.END) {
@@ -393,12 +393,12 @@ public class DagValidator {
         return sink.issues();
     }
 
-    /** ④ 环 / 入口 / 出口 / 孤立节点。 */
+    /** 4. Check cycles, entries, exits, and isolated nodes. */
     private List<ValidationIssue> validateGraphTopology(WorkflowDefinition def,
                                                         Map<String, List<WorkflowEdge>> outEdges) {
         ValidationIssue.Sink sink = new ValidationIssue.Sink();
-        // 有环时环错误优先报告，但入口/出口判定仍然独立成立（有环图也可能有入口），
-        // 因此两项检查不放在 else 分支里——错误信息要能一次说完全部结构问题
+        // Report cycles first, but check entry and exit nodes independently; a cyclic graph can still have an entry.
+        // Report all structural issues in one pass instead of skipping the topology checks when a cycle exists.
         List<String> cycle = findCyclePath(def);
         if (!cycle.isEmpty()) {
             sink.error("GRAPH_CYCLE", "工作流图存在环: " + String.join(" -> ", cycle), cycle.get(0));
@@ -423,7 +423,7 @@ public class DagValidator {
         return sink.issues();
     }
 
-    /** ⑤ 变量规格。 */
+    /** 5. Validate variable specifications. */
     private List<ValidationIssue> validateVariables(WorkflowDefinition def) {
         ValidationIssue.Sink sink = new ValidationIssue.Sink();
         if (def.getVariables() != null) {
@@ -446,7 +446,7 @@ public class DagValidator {
         return sink.issues();
     }
 
-    /** ⑥ 表达式：语法 / 禁用 token / 引用非祖先节点（含 transform/end 模板与 AI input）。 */
+    /** 6. Check expression syntax, disallowed tokens, and non-ancestor references, including transform/end templates and AI inputs. */
     private List<ValidationIssue> validateExpressions(WorkflowDefinition def,
                                                       Map<String, Set<String>> ancestors,
                                                       Map<String, String> aliases) {
@@ -483,7 +483,7 @@ public class DagValidator {
                 }
             }
 
-            // 模板字段（${path} 插值 / AI input 纯路径）：只做引用祖先校验，不做表达式词法分析
+            // For template fields and plain AI input paths, validate ancestry without tokenizing the expression.
             Set<String> allowed = ancestors.getOrDefault(node.getKey(), Set.of());
             for (String template : templateFields(node)) {
                 for (String referenced : templateReferencedNodeKeys(template, aliases)) {
@@ -503,7 +503,7 @@ public class DagValidator {
                     sink.error("AI_APPROVAL_REQUIRED", "AI/LLM/classifier 祖先下的脚本必须由 approval 支配", node.getKey());
                 }
             }
-            // 失败策略取值合法性（未知值在运行期按最严格 ABORT 处理，发布期先警告）
+            // Warn about unknown failure policies at publish time. At runtime, use the strict ABORT policy.
             for (String policy : new String[]{node.getOnFailure()}) {
                 if (policy != null && !policy.isBlank() && FailurePolicy.fromCode(policy) == null) {
                     sink.warning("FAILURE_POLICY_UNKNOWN",
@@ -514,7 +514,7 @@ public class DagValidator {
         return sink.issues();
     }
 
-    /** ⑦ 各节点类型执行器补充校验（脚本槽位、wait 时长、approval 配置等）。 */
+    /** 7. Run node-specific validators for items such as script placeholders, wait duration, and approval configuration. */
     private List<ValidationIssue> validateNodeTypeConfigs(WorkflowDefinition def) {
         ValidationIssue.Sink sink = new ValidationIssue.Sink();
         for (WorkflowNode node : def.getNodes()) {
@@ -545,7 +545,7 @@ public class DagValidator {
         return sink.issues();
     }
 
-    /** classifier：input 必填；1..10 个合法且唯一的类别；动态 handle 由 ③ 校验。 */
+    /** Classifiers require an input and one to ten valid, unique class names. Step 3 validates their dynamic handles. */
     private void validateClassifierConfig(WorkflowNode node, ValidationIssue.Sink sink) {
         String input = node.configString("input");
         if (input == null || input.isBlank()) {
@@ -586,7 +586,7 @@ public class DagValidator {
         }
     }
 
-    /** code：language / code 长度 / inputs 名与模板类型 / timeout。 */
+    /** Validate the code language and length, input names and template types, and timeout. */
     private void validateCodeConfig(WorkflowNode node, ValidationIssue.Sink sink) {
         String language = node.configString("language");
         if (!"javascript".equals(language) && !"python".equals(language)) {
@@ -640,7 +640,7 @@ public class DagValidator {
         }
     }
 
-    /** llm：userPrompt 必填、outputMode / temperature / maxInputChars 范围；非法 schema 只 WARNING。 */
+    /** Require userPrompt and validate outputMode, temperature, and maxInputChars. Report an invalid schema as a warning. */
     private void validateLlmConfig(WorkflowNode node, ValidationIssue.Sink sink) {
         String userPrompt = node.configString("userPrompt");
         if (userPrompt == null || userPrompt.isBlank()) {
@@ -689,8 +689,8 @@ public class DagValidator {
     }
 
     /**
-     * classifier 动态 handle：每个合法类别名 + default 各最多一条出边；
-     * sourceHandle 必须是配置类别或 default。类别本身的合法性由 ⑦ 统一报错。
+     * Each configured classifier class and default allows at most one outgoing edge.
+     * The sourceHandle must equal a configured class or default. Step 7 reports invalid class definitions.
      */
     private void validateClassifierHandles(WorkflowNode node, List<WorkflowEdge> outs,
                                            ValidationIssue.Sink sink) {
@@ -717,7 +717,7 @@ public class DagValidator {
         }
     }
 
-    /** 只收集合法且去重后的类别名（不产生 issue，配置合法性由 ⑦ 负责）。 */
+    /** Collect valid, unique class names without emitting issues. Step 7 validates the configuration. */
     private Set<String> configuredClassNames(WorkflowNode node) {
         Set<String> names = new LinkedHashSet<>();
         List<Object> rows = node.configList("classes");
@@ -733,7 +733,7 @@ public class DagValidator {
         return names;
     }
 
-    /** 需要做 ${path} 引用校验的模板字段（全部模板型 config，不再只有 transform/end） */
+    /** Check ${path} references in all templated configuration fields, not only transform and end. */
     private List<String> templateFields(WorkflowNode node) {
         if (node.nodeType() == null) {
             return List.of();
@@ -833,13 +833,14 @@ public class DagValidator {
     }
 
     /**
-     * 从模板文本中提取被引用的 nodeKey：
+     * Extract referenced node keys from a template:
      * <ul>
-     *   <li>{@code ${nodes.check.output.x}} → check</li>
-     *   <li>{@code ${alias.x}} → alias 的写者节点</li>
-     *   <li>AI input 是纯路径（不含 ${}）时，整串按一条路径处理</li>
+     *   <li>{@code ${nodes.check.output.x}} refers to check.</li>
+     *   <li>{@code ${alias.x}} refers to the node that writes alias.</li>
+     *   <li>An AI input without placeholders is interpreted as one path.</li>
      * </ul>
-     * 未知别名/非 nodes 路径（run.input.* 等）不产生引用，运行期由 resolver fail-closed。
+     * Unknown aliases and paths outside the nodes namespace do not produce node references.
+     * The runtime resolver fails closed for invalid references.
      */
     private Set<String> templateReferencedNodeKeys(String text, Map<String, String> aliases) {
         Set<String> keys = new LinkedHashSet<>();
@@ -875,7 +876,7 @@ public class DagValidator {
         }
     }
 
-    /** 每个节点的入度（重复边按一条计） */
+    /** Compute each node's indegree, counting duplicate edges once. */
     private Map<String, Integer> inDegrees(WorkflowDefinition def) {
         Map<String, Integer> inDegree = new HashMap<>();
         for (WorkflowNode node : def.getNodes()) {
@@ -894,8 +895,8 @@ public class DagValidator {
     }
 
     /**
-     * 每个节点的拓扑祖先集合（含传递前驱；不含自身）。
-     * 用于发布期 ERROR⑦"引用集合 ⊆ 祖先集合"与运行期授权判定（approval 祖先）。
+     * Compute each node's transitive ancestors, excluding the node itself.
+     * Publication requires every referenced node to be an ancestor. Runtime approval checks also use this relation.
      */
     public Map<String, Set<String>> ancestorMap(WorkflowDefinition def) {
         Map<String, Set<String>> result = new HashMap<>();
@@ -936,7 +937,7 @@ public class DagValidator {
         return ancestors;
     }
 
-    /** 便捷方法：nodeKey 的拓扑祖先集合（含自身则为 true） */
+    /** Check whether ancestorKey is in nodeKey's topological ancestor set. */
     public boolean isAncestor(WorkflowDefinition def, String ancestorKey, String nodeKey) {
         return ancestorMap(def).getOrDefault(nodeKey, Set.of()).contains(ancestorKey);
     }

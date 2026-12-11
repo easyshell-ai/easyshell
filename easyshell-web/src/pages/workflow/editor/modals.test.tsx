@@ -9,13 +9,13 @@ import { TriggerModal, EdgeEditModal } from './modals';
 import type { WorkflowDefinition, WorkflowNode } from '../types';
 
 /**
- * 触发弹窗的回归闸门（真机 E2E 缺陷：无入参变量的工作流在 UI 上点"触发"毫无反应）：
- * 1. `validateFields` 的 reject 曾被 `.then()` 裸接成 unhandled rejection，用户看不到任何反馈；
- * 2. 绑了 `form` 的 `<Form>` 只在有变量时渲染，无变量时 form 实例根本没挂上任何 Form；
- * 3. 幂等键 Input 是受控组件且没有 `name`，`required` 红星永不进校验——红星是误导。
+ * Guard against the run dialog doing nothing for workflows without input variables.
+ * Previously validateFields rejection escaped, the Ant Design Form only mounted
+ * when variables existed, and the unnamed idempotency key input showed a required
+ * marker without participating in validation.
  *
- * 测试自带一份 i18n 实例：不依赖 localStorage / navigator，语言固定为 en-US，
- * 断言用的就是用户真实看到的英文文案（顺带校验新键真的进了两个 locale）。
+ * Use a dedicated en-US i18n instance without localStorage or navigator. Assert
+ * the visible English labels and keep the new keys present in both locale bundles.
  */
 i18next.use(initReactI18next).init({
   resources: {
@@ -27,7 +27,7 @@ i18next.use(initReactI18next).init({
   interpolation: { escapeValue: false },
 });
 
-/** jsdom 没有 matchMedia，antd 的 Modal/Form 挂载时会订阅断点（同 density.test.tsx） */
+/** Stub matchMedia. Ant Design Modal/Form subscribes to breakpoints, and jsdom does not provide it. */
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
@@ -52,19 +52,13 @@ beforeAll(() => {
 });
 
 /**
- * @testing-library 不会自动卸载（没开 globals:true 的 setupFiles），逐个用例手工清理。
+ * Clean up explicitly because Testing Library does not auto-unmount in this setup.
  *
- * `cleanup()` 只拆 DOM，不会等 React 的 scheduler 排空：scheduler 用 `setImmediate` 跑
- * `performWorkUntilDeadline`，任何没被 await 掉的 state 更新都会把一个宏任务留在队列里。
- * 这个回调跑在测试文件结束、jsdom 环境被拆掉之后，此时 `window` 已是 undefined，于是 vitest
- * 在测试全绿的情况下仍报一条 unhandled error：
- *
- *   ReferenceError: window is not defined
- *    ❯ react-dom-client.development.js
- *    ❯ Immediate.performWorkUntilDeadline scheduler.development.js
- *
- * CI 的时序（更快或更慢都行）决定它是否可见，所以本地复现不了。等一个宏任务让这些回调在
- * 环境还活着的时候跑完，unhandled error 就无处可生。
+ * cleanup() removes DOM without draining React's scheduler. A pending state
+ * update can leave a setImmediate callback for performWorkUntilDeadline queued.
+ * If it runs after jsdom teardown, Vitest reports "ReferenceError: window is
+ * not defined" even when every assertion passed. Let one macrotask run while
+ * the environment is still alive so pending scheduler callbacks can finish.
  */
 afterEach(async () => {
   cleanup();
@@ -103,7 +97,7 @@ const definitionWithOptions: WorkflowDefinition = {
 
 const renderTrigger = (
   definition: WorkflowDefinition,
-  onSubmit: (inputs: Record<string, unknown>, idempotencyKey: string) => void,
+  onSubmit: (inputs: Record<string, unknown>, idempotencyKey: string) => void | Promise<void>,
 ) =>
   render(
     <TriggerModal
@@ -119,8 +113,8 @@ const renderTrigger = (
 const clickOk = () => fireEvent.click(screen.getByRole('button', { name: 'Trigger' }));
 
 /**
- * 幂等键输入框：antd 用 Form.Item 的 name 生成 id，故输入框 id 就是 `__idem`。
- * 刷新按钮是纯图标按钮（无可及名称），取 Compact 里的那个 .ant-btn。
+ * Ant Design uses the Form.Item name as the input ID, so the idempotency input
+ * has ID __idem. The icon-only refresh button is the .ant-btn inside Compact.
  */
 const idempotencyInput = () =>
   document.querySelector<HTMLInputElement>('input[id="__idem"]')!;
@@ -129,6 +123,26 @@ const refreshButton = () =>
   document.querySelector<HTMLButtonElement>('.ant-space-compact .ant-btn')!;
 
 describe('TriggerModal', () => {
+  it.each([new Error('Network Error'), { response: { status: 503 } }])(
+    'shows an unknown outcome and keeps the original key after a rejected submission (%s)',
+    async (failure) => {
+      const warning = vi.spyOn(message, 'warning').mockImplementation(message.info);
+      try {
+        const onSubmit = vi.fn().mockRejectedValueOnce(failure).mockResolvedValueOnce(undefined);
+        renderTrigger(emptyDefinition, onSubmit);
+        const key = idempotencyInput().value;
+        expect(key).not.toBe('');
+        clickOk();
+        await waitFor(() => expect(warning).toHaveBeenCalledWith(enUS.workflow.trigger.outcomeUnknown));
+        expect(idempotencyInput().value).toBe(key);
+        clickOk();
+        await waitFor(() => expect(onSubmit.mock.calls).toEqual([[{}, key], [{}, key]]));
+      } finally {
+        warning.mockRestore();
+      }
+    },
+  );
+
   it('无入参变量时点"触发"直接放行：onSubmit 收到空 inputs 与一把幂等键', async () => {
     const onSubmit = vi.fn();
     renderTrigger(emptyDefinition, onSubmit);
@@ -154,7 +168,7 @@ describe('TriggerModal', () => {
       renderTrigger(emptyDefinition, onSubmit);
       clickOk();
       await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
-      // 让 microtask 队列排空，unhandledrejection 在本轮事件循环末尾才派发
+      // Drain microtasks before checking for unhandledrejection at the end of the event-loop turn.
       await new Promise((resolve) => setTimeout(resolve, 0));
     } finally {
       window.removeEventListener('unhandledrejection', onUnhandled);
@@ -170,8 +184,8 @@ describe('TriggerModal', () => {
 
     clickOk();
 
-    // 等校验跑完：既不能提交，也要看到 message.error 的反馈（mock 只观测不改渲染，
-    // 所以 toast 文案仍会进 DOM，下面两条断言互为备份）
+    // Wait for validation to finish: the form must not submit and message.error must show feedback.
+    // The mock observes calls without changing rendering. The toast and spy assertions both check the feedback.
     await waitFor(() => expect(errorSpy).toHaveBeenCalled());
     expect(onSubmit).not.toHaveBeenCalled();
     expect(errorSpy.mock.calls[0][0]).toBe('Please fix the form errors and try again');
@@ -230,7 +244,7 @@ describe('TriggerModal', () => {
     const onSubmit = vi.fn();
     renderTrigger(definitionWithOptionalVariable, onSubmit);
 
-    // 弹窗里有两个 Input（变量 + 幂等键），按 label 关联的 id 取变量那个
+    // Select the variable input by its label association because the dialog also has an idempotency input.
     const variableInput = document.querySelector<HTMLInputElement>('input[id="target"]')!;
     fireEvent.change(variableInput, { target: { value: 'prod-cluster' } });
     clickOk();
@@ -257,7 +271,7 @@ describe('TriggerModal', () => {
   });
 });
 
-/* ── EdgeEditModal：condition 边由 sourceHandle 门控 ─────────────── */
+/* EdgeEditModal: sourceHandle controls condition branches. */
 
 const edgeNode = (key: string, type: WorkflowNode['type']): WorkflowNode => ({
   key,

@@ -6,19 +6,19 @@ import com.easyshell.server.workflow.model.WorkflowEdge;
 import com.easyshell.server.workflow.model.WorkflowNode;
 
 /**
- * 失败策略解析（§2.8）。
+ * Resolve failure policies (§2.8).
  *
- * <p>优先级：边的 {@code onUpstreamFailure} &gt; 节点自身的 {@code onFailure} &gt;
- * definition 的 {@code defaultOnUpstreamFailure} &gt; 硬默认 {@code skip}。
- * 多上游策略不一致时取最严格（ABORT &gt; SKIP &gt; PARTIAL）。
- * <b>未知策略值一律按 ABORT 处理</b>——fail-closed：看不懂的策略不能当成"继续"。</p>
+ * <p>Use the edge's {@code onUpstreamFailure}, then the node's {@code onFailure},
+ * then the definition's {@code defaultOnUpstreamFailure}, then {@code skip}.
+ * When upstream policies disagree, use the strictest: ABORT, SKIP, then PARTIAL.
+ * Treat unknown values as ABORT so an unrecognized policy cannot continue execution.</p>
  */
 public final class FailurePolicyResolver {
 
     private FailurePolicyResolver() {
     }
 
-    /** 某条入边对应的失败策略 */
+    /** Failure policy for this incoming edge. */
     public static FailurePolicy resolve(WorkflowEdge edge, WorkflowNode downstream, WorkflowDefinition def) {
         String code = null;
         if (edge != null && edge.getOnUpstreamFailure() != null && !edge.getOnUpstreamFailure().isBlank()) {
@@ -32,7 +32,7 @@ public final class FailurePolicyResolver {
         return policy == null ? FailurePolicy.ABORT : policy;   // fail-closed
     }
 
-    /** 节点自身失败时的行为（abort = 终止 run；skip/partial = 记录失败后继续） */
+    /** Policy for this node's own failure: abort ends the run; skip and partial record the failure and continue. */
     public static FailurePolicy ownFailure(WorkflowNode node, WorkflowDefinition def) {
         String code = node != null && node.getOnFailure() != null && !node.getOnFailure().isBlank()
                 ? node.getOnFailure()

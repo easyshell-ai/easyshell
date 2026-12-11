@@ -57,6 +57,11 @@ export interface HostBatchReceipt {
   createdAt: string;
   targets: HostBatchReceiptTarget[];
   canContinue: boolean;
+  canResumePending?: boolean;
+}
+
+export function hasResumableHostBatchTargets(receipt: HostBatchReceipt): boolean {
+  return receipt.canResumePending ?? receipt.targets.some(target => target.status === 'PENDING');
 }
 
 const root = '/v1/host/batch-operations';
@@ -90,7 +95,7 @@ export function retryHostBatch(id: string): Promise<ApiResponse<HostBatchPreview
 export async function recoverHostBatchConfirmation(id: string, allowUnconfirmed = false): Promise<ApiResponse<HostBatchReceipt | null>> {
   const current = await getHostBatch(id);
   if (current.code === 200 && current.data?.id === id) {
-    return current.data.targets.some(target => target.status === 'PENDING') ? confirmHostBatch(id) : current;
+    return hasResumableHostBatchTargets(current.data) ? confirmHostBatch(id) : current;
   }
   if (allowUnconfirmed && current.code === 404 && current.errorCode === 'BATCH_NOT_FOUND') {
     return confirmHostBatch(id);

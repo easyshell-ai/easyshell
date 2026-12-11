@@ -123,7 +123,7 @@ public class DataInitializer {
         createConfigIfAbsent("ai.gemini.base-url",
                 "https://generativelanguage.googleapis.com/v1beta/openai/",
                 "config.desc.ai_gemini_base_url", "ai");
-        // GitHub Copilot (OpenAI 兼容协议)
+        // GitHub Copilot (OpenAI-compatible protocol)
         createConfigIfAbsent("ai.github-copilot.oauth-token", "", "config.desc.ai_github_copilot_oauth_token", "ai");
         createConfigIfAbsent("ai.github-copilot.model", "gpt-4o", "config.desc.ai_github_copilot_model", "ai");
         createConfigIfAbsent("ai.github-copilot.base-url",
@@ -144,7 +144,7 @@ public class DataInitializer {
         createConfigIfAbsent("ai.channel.discord.guild-id", "", "config.desc.ai_channel_discord_guild_id", "ai-channel");
         createConfigIfAbsent("ai.channel.discord.allowed-channel-ids", "", "config.desc.ai_channel_discord_allowed_channel_ids", "ai-channel");
 
-        // 钉钉 DingTalk
+        // DingTalk
         createConfigIfAbsent("ai.channel.dingtalk.enabled", "false", "config.desc.ai_channel_dingtalk_enabled", "ai-channel");
         createConfigIfAbsent("ai.channel.dingtalk.mode", "webhook", "config.desc.ai_channel_dingtalk_mode", "ai-channel");
         createConfigIfAbsent("ai.channel.dingtalk.webhook-url", "", "config.desc.ai_channel_dingtalk_webhook_url", "ai-channel");
@@ -153,7 +153,7 @@ public class DataInitializer {
         createConfigIfAbsent("ai.channel.dingtalk.client-secret", "", "config.desc.ai_channel_dingtalk_client_secret", "ai-channel");
         createConfigIfAbsent("ai.channel.dingtalk.push-targets", "", "config.desc.ai_channel_dingtalk_push_targets", "ai-channel");
 
-        // 飞书 Webhook
+        // Feishu webhook
         createConfigIfAbsent("ai.channel.feishu.enabled", "false", "config.desc.ai_channel_feishu_enabled", "ai-channel");
         createConfigIfAbsent("ai.channel.feishu.webhook-url", "", "config.desc.ai_channel_feishu_webhook_url", "ai-channel");
         createConfigIfAbsent("ai.channel.feishu.secret", "", "config.desc.ai_channel_feishu_secret", "ai-channel");
@@ -167,7 +167,7 @@ public class DataInitializer {
         createConfigIfAbsent("ai.channel.slack.webhook-url", "", "config.desc.ai_channel_slack_webhook_url", "ai-channel");
         createConfigIfAbsent("ai.channel.slack.bot-token", "", "config.desc.ai_channel_slack_bot_token", "ai-channel");
 
-        // 企业微信 Webhook
+        // WeChat Work webhook
         createConfigIfAbsent("ai.channel.wechat-work.enabled", "false", "config.desc.ai_channel_wechat_work_enabled", "ai-channel");
         createConfigIfAbsent("ai.channel.wechat-work.webhook-url", "", "config.desc.ai_channel_wechat_work_webhook_url", "ai-channel");
 

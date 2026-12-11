@@ -38,7 +38,7 @@ public interface WorkflowNodeRunRepository extends JpaRepository<WorkflowNodeRun
     Optional<WorkflowNodeRun> findFirstByRunIdAndNodeKeyOrderByAttemptDesc(String runId, String nodeKey);
 
     /**
-     * waiting 集合从 node_run 派生（MF-9：run 级不落 waiting_node_key 字段）。
+     * Derive waiting nodes from node_run rows. The run does not store a waiting_node_key field (MF-9).
      */
     List<WorkflowNodeRun> findByRunIdAndStatus(String runId, String status);
 
@@ -53,17 +53,17 @@ public interface WorkflowNodeRunRepository extends JpaRepository<WorkflowNodeRun
     long countByRunIdAndStatus(String runId, String status);
 
     /**
-     * nextAttempt = 该 (runId, nodeKey) 已有最大 attempt（无任何 attempt 时返回空，调用方从 1 开始）。
-     * 读与 INSERT 之间有竞态，由 uk_node_run 兜底（§3.6）。
+     * Return the largest attempt number for (runId, nodeKey), or empty if the caller
+     * should start at one. uk_node_run guards races between this read and INSERT (§3.6).
      */
     @Query("select max(n.attempt) from WorkflowNodeRun n where n.runId = :runId and n.nodeKey = :nodeKey")
     Optional<Integer> findMaxAttempt(@Param("runId") String runId, @Param("nodeKey") String nodeKey);
 
     /**
-     * 抢占失败留痕（MF-10 / N7-f）：uk_node_run 冲突时不 INSERT 与唯一键冲突的同一键，
-     * 而是把挡我们的既有行条件 UPDATE 为 failed(reason=attempt_conflict)。
+     * Record an attempt conflict without inserting another row with the same unique key (MF-10, N7-f).
+     * Conditionally mark the existing attempt failed with reason attempt_conflict.
      *
-     * @return 1 = 既有行已置 failed；0 = 行不存在（防御性分支，调用方只写审计）
+     * @return 1 if the existing row was marked failed; 0 if it is missing and the caller should only audit
      */
     @Modifying(flushAutomatically = true)
     @Query("update WorkflowNodeRun n set n.status = 'failed', n.errorMessage = :reason, " +
@@ -74,7 +74,7 @@ public interface WorkflowNodeRunRepository extends JpaRepository<WorkflowNodeRun
                             @Param("reason") String reason,
                             @Param("finishedAt") LocalDateTime finishedAt);
 
-    /** 仅唤醒指定 attempt，且在更新时重新验证其审批绑定及决策。 */
+    /** Wake only the specified attempt, rechecking its approval binding and decision in the update. */
     @Modifying(flushAutomatically = true)
     @Query(value = "update workflow_node_run n set status = 'running' where n.id = :id " +
             "and n.run_id = :runId and n.status = 'waiting' and n.approval_id = :approvalId " +
@@ -90,10 +90,10 @@ public interface WorkflowNodeRunRepository extends JpaRepository<WorkflowNodeRun
                              @Param("approvalId") Long approvalId);
 
     /**
-     * 取消传播（§3.10）：未开始与等待中的节点批量置 cancelled(reason)。
-     * 已派发到 agent 的节点不在此列——其 job 由 task 侧幂等收敛。
+     * Propagate cancellation by marking unstarted and waiting nodes cancelled (§3.10).
+     * The task layer handles cancellation of jobs already dispatched to an agent idempotently.
      *
-     * @return 受影响行数
+     * @return number of updated rows
      */
     @Modifying(flushAutomatically = true)
     @Query("update WorkflowNodeRun n set n.status = 'cancelled', n.errorMessage = :reason " +
@@ -101,11 +101,11 @@ public interface WorkflowNodeRunRepository extends JpaRepository<WorkflowNodeRun
     int cancelUnfinishedNodes(@Param("runId") String runId, @Param("reason") String reason);
 
     /**
-     * 看门狗：按状态扫 attempt 行（僵尸/超时 attempt 的兜底判定）。
+     * Scan attempts by status so the watchdog can detect abandoned or timed-out work.
      */
     List<WorkflowNodeRun> findByStatus(String status);
 
-    /** 迟到或看门狗收尾只更新收尾字段，保留已持久化的审批、任务及其他执行记录。 */
+    /** During late or watchdog finalization, update only terminal fields and preserve stored approval, task, and execution evidence. */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("update WorkflowNodeRun n set n.status = :status, " +
             "n.inputJson = coalesce(n.inputJson, :inputJson), n.taskId = coalesce(n.taskId, :taskId), " +
@@ -129,19 +129,19 @@ public interface WorkflowNodeRunRepository extends JpaRepository<WorkflowNodeRun
                                   @Param("durationMs") Long durationMs);
 
     /**
-     * finishAttempt（§3.2.2 第二类事务边界）：attempt 行的终态写入。
+     * Write the attempt's terminal state in the finishAttempt transaction (§3.2.2).
      *
-     * <p>{@code status = 'running'} 是竞争条件：orphan 线程（节点超时后仍在跑的旧执行体）
-     * 或重复回传晚到时，只能有第一个线程把 attempt 收尾，后到的按返回值放弃——
-     * 与 {@code JobRepository.finalizeJobAtomically} 同一套路，保证同一 attempt 不会被
-     * 终态化两次。</p>
+     * <p>The {@code status = 'running'} condition lets only the first finisher update
+     * the attempt. A late result, duplicate report, or executor still running after a
+     * timeout sees zero affected rows and does not overwrite the outcome. This mirrors
+     * {@code JobRepository.finalizeJobAtomically}.</p>
      *
-     * <p><b>inputJson 必须在这里落（MF-13 / P-1）</b>：执行体在 attempt 行 INSERT 之后才
-     * 回填 {@code ctx.nodeRun().setInputJson(...)}，而 {@code startAttempt} 的新行里没有
-     * 这个字段；本 UPDATE 若不带上它，{@code workflow_node_run.input_json} 就恒为 NULL，
-     * "这个节点当时拿到了什么参数"永远无法审计复现。</p>
+     * <p>Include inputJson here (MF-13, P-1). The executor populates
+     * {@code ctx.nodeRun().setInputJson(...)} after the original INSERT. Without this
+     * update, {@code workflow_node_run.input_json} stays null and audit cannot recover
+     * the parameters seen by the node.</p>
      *
-     * @return 1 = 终态已写入；0 = 行不存在或已不是 running
+     * @return 1 if the terminal state was written; 0 if the row is absent or no longer running
      */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("update WorkflowNodeRun n set n.status = :status, n.inputJson = :inputJson, " +
@@ -171,7 +171,7 @@ public interface WorkflowNodeRunRepository extends JpaRepository<WorkflowNodeRun
                                 @Param("finishedAt") LocalDateTime finishedAt,
                                 @Param("durationMs") Long durationMs);
 
-    /** 仅挂起尚未绑定任务或审批的指定 script-exec attempt。 */
+    /** Suspend only the specified script-exec attempt with no task or approval binding. */
     @Modifying(flushAutomatically = true)
     @Query("update WorkflowNodeRun n set n.status = 'waiting', n.approvalId = :approvalId " +
             "where n.id = :id and n.runId = :runId and n.nodeKey = :nodeKey " +
@@ -181,7 +181,7 @@ public interface WorkflowNodeRunRepository extends JpaRepository<WorkflowNodeRun
                                @Param("nodeKey") String nodeKey, @Param("attempt") int attempt,
                                @Param("approvalId") Long approvalId);
 
-    /** 普通审批专用：只绑定尚未产生副作用的指定 running attempt。 */
+    /** For ordinary approvals, bind only the specified running attempt before it has produced side effects. */
     @Modifying(flushAutomatically = true)
     @Query("update WorkflowNodeRun n set n.status = 'waiting', n.approvalId = :approvalId " +
             "where n.id = :id and n.runId = :runId and n.nodeKey = :nodeKey " +

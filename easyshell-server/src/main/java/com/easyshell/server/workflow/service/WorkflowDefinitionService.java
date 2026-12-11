@@ -55,21 +55,22 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * 工作流定义与版本服务（§6.1 的定义侧端点：新建 / 元信息 / 软删 / 版本 / 草稿 / 校验 / 发布）。
+ * Manage workflow metadata, drafts, versions, validation, and publication (§6.1).
  *
- * <p>所有权校验不在这里——全部由 {@code WorkflowAccess} 在 Controller 边界做完，
- * 本服务只负责"已授权之后"的逻辑（与 {@code TaskServiceImpl} 的职责划分一致）。</p>
+ * <p>The controller checks access with {@code WorkflowAccess} before calling this
+ * service. This service performs the already-authorized operations, like
+ * {@code TaskServiceImpl}.</p>
  *
- * <p><b>版本模型</b>：每个工作流有一条"草稿行"（{@code is_valid=false}，version 最大），
- * 发布即把该行翻成不可变（{@code is_valid=true + published_at/by}），下一次编辑产生
- * 新的草稿行。因此 {@code definition_sha256} 一旦发布就永不改变——它是执行指纹的
- * 唯一书面载体（§7.2.1 要素①）。</p>
+ * <p>Each workflow's current draft is the highest unpublished version. Publication
+ * makes the row immutable and sets its publication metadata. Later edits create
+ * a new draft. A published row's {@code definition_sha256} never changes and is
+ * the recorded execution fingerprint (§7.2.1).</p>
  */
 @Slf4j
 @Service
 public class WorkflowDefinitionService {
 
-    /** estimated_risk 的 riskMatches 上限（只存模式串，防无限增长） */
+    /** Limit estimated-risk matches to a bounded list of patterns. */
     private static final int MAX_RISK_MATCHES = 20;
 
     private final WorkflowRepository workflowRepository;
@@ -81,7 +82,7 @@ public class WorkflowDefinitionService {
     private final AuditLogService auditLogService;
     private final ObjectMapper objectMapper;
 
-    /** 显式事务边界（REQUIRED）：发布要么整段落库要么整段回滚 */
+    /** Use an explicit REQUIRED transaction so publication commits or rolls back as a unit. */
     private final TransactionTemplate transactionTemplate;
 
     public WorkflowDefinitionService(WorkflowRepository workflowRepository,
@@ -105,15 +106,15 @@ public class WorkflowDefinitionService {
     }
 
     // ------------------------------------------------------------------
-    // 工作流元信息（§6.1 POST /、PUT /{id}、DELETE /{id}）
+    // Workflow metadata (§6.1: POST / and PUT or DELETE /{id})
     // ------------------------------------------------------------------
 
     /**
-     * 全局工作流分页（§6.1 GET /page）。方法名里的 Admin 是历史命名，不表示角色判断。
+     * Page through all workflows (§6.1 GET /page). Admin in the method name is historical and does not indicate an authorization check.
      *
-     * @param status   为空表示不过滤
-     * @param keyword  名称模糊匹配（列表页搜索框），为空不过滤
-     * @param category category 精确匹配，为空不过滤
+     * @param status optional status filter
+     * @param keyword optional partial name match from the list search field
+     * @param category optional exact category match
      */
     public Page<Workflow> pageForAdmin(String status, String keyword, String category, Pageable pageable) {
         Page<Workflow> page = workflowRepository.pageForAdmin(blankToNull(status), blankToNull(keyword),
@@ -122,7 +123,7 @@ public class WorkflowDefinitionService {
         return page;
     }
 
-    /** 历史归属过滤分页（当前 Controller 不再调用；保留兼容，不参与端点授权）。 */
+    /** Legacy owner-filtered listing, retained for compatibility. The controller does not use it to authorize endpoints. */
     public Page<Workflow> pageForUser(String status, String keyword, String category, Long userId,
                                       Pageable pageable) {
         Page<Workflow> page = workflowRepository.pageForUser(blankToNull(status), userId, blankToNull(keyword),
@@ -132,11 +133,11 @@ public class WorkflowDefinitionService {
     }
 
     /**
-     * 批量回填 {@code currentVersion}（列表页"版本"列要显示 {@code v3} 而不是版本行 id，
-     * 而调用方手里只有 {@code current_version_id}）。
+     * Populate {@code currentVersion} for the list's version display, which shows
+     * values such as v3 instead of the row ID from {@code current_version_id}.
      *
-     * <p>字段是 {@code @Transient} 不落库；一次 IN 投影查询拿齐（只取 id/version 两列，
-     * 不拉 MEDIUMTEXT 的定义 JSON），避免 N+1。</p>
+     * <p>The field is {@code @Transient}. Fetch ID/version projections in one IN
+     * query without loading the MEDIUMTEXT definitions or issuing per-row queries.</p>
      */
     private void fillCurrentVersions(List<Workflow> workflows) {
         List<Long> versionIds = workflows.stream()
@@ -200,7 +201,7 @@ public class WorkflowDefinitionService {
         return workflow;
     }
 
-    /** 软删 → archived（G-18：绝不物理删除，运行历史必须可回溯） */
+    /** Archive rather than physically delete workflows so run history remains traceable (G-18). */
     public Workflow archive(Long workflowId, Long userId, Authentication auth, String ip) {
         Workflow workflow = workflowRepository.findById(workflowId)
                 .orElseThrow(() -> new BusinessException(404, "WORKFLOW_NOT_FOUND: 工作流不存在"));
@@ -215,7 +216,7 @@ public class WorkflowDefinitionService {
     }
 
     // ------------------------------------------------------------------
-    // 版本读取（§6.1 GET /{id}/versions、GET /{id}/versions/{versionId}）
+    // Read versions (§6.1: GET /{id}/versions and GET /{id}/versions/{versionId}).
     // ------------------------------------------------------------------
 
     public List<WorkflowVersionVO> listVersions(Long workflowId) {
@@ -224,7 +225,7 @@ public class WorkflowDefinitionService {
                 .toList();
     }
 
-    /** 版本定义（平铺的版本摘要 + definitionJson 解析后的对象） */
+    /** Return a flat version summary with its decoded definition object. */
     public WorkflowVersionDetailVO versionDefinition(Long workflowId, Long versionId) {
         WorkflowVersion version = versionRepository.findByIdAndWorkflowId(versionId, workflowId)
                 .orElseThrow(() -> new BusinessException(404, "WORKFLOW_NOT_FOUND: 版本不存在"));
@@ -232,18 +233,19 @@ public class WorkflowDefinitionService {
     }
 
     /**
-     * 版本行 → 出站 VO：{@code definition_json} 解析后原样透出（未知字段已在入口被
-     * 服务端 schema 拒绝，这里不二次建模）。保存草稿、版本详情、详情里的草稿共用它，
-     * 保证三个端点的版本形状永远一致。
+     * Decode {@code definition_json} as stored; the schema already rejects unknown
+     * fields on input. Share this conversion across draft saves, version details,
+     * and workflow details so all three return the same version shape.
      */
     public WorkflowVersionDetailVO detailOf(WorkflowVersion version) {
         return WorkflowVersionDetailVO.from(version, readTree(version.getDefinitionJson()));
     }
 
     /**
-     * 工作流详情（§6.1 GET /{id}）：元信息 + 版本列表 + 当前草稿行，编辑器首屏一次拿全。
+     * Return workflow metadata, versions, and the current draft for the initial editor load (§6.1 GET /{id}).
      *
-     * <p>草稿行为 null = 当前没有未发布版本（发布后、下次编辑前，G-14）。</p>
+     * <p>The draft is null when no unpublished version exists, such as after publishing
+     * and before editing again (G-14).</p>
      */
     public WorkflowDetailVO detail(Long workflowId) {
         Workflow workflow = workflowRepository.findById(workflowId)
@@ -257,14 +259,14 @@ public class WorkflowDefinitionService {
     }
 
     // ------------------------------------------------------------------
-    // 草稿保存（§6.1 PUT /{id}/versions/draft，乐观锁 + 409 三选一）
+    // Save drafts through PUT /{id}/versions/draft with optimistic locking and three conflict choices (§6.1).
     // ------------------------------------------------------------------
 
     /**
-     * 保存草稿。
+     * Save a draft.
      *
-     * @return 保存后的草稿行（baseVersion 已推进，客户端必须带回新值）
-     * @throws WorkflowVersionConflictException 409（onConflict=reject 且 baseVersion 过期）
+     * @return the saved row, with the updated baseVersion that the client must send back next time
+     * @throws WorkflowVersionConflictException if onConflict is reject and the baseVersion is stale (HTTP 409)
      */
     public WorkflowVersion saveDraft(Long workflowId, WorkflowDraftSaveRequest request, Long userId,
                                      Authentication auth, String ip) {
@@ -288,7 +290,7 @@ public class WorkflowDefinitionService {
 
         Optional<WorkflowVersion> currentDraft = drafts.stream().findFirst();
 
-        // 没有草稿时只能显式声明期望不存在，不能把旧客户端请求当作首次创建。
+        // Creating the first draft requires an explicit expectation that no draft exists. Do not infer it from a legacy request.
         if (currentDraft.isEmpty()) {
             if (!Boolean.TRUE.equals(request.getExpectedAbsent()) || !Integer.valueOf(0).equals(request.getBaseVersion())
                     || request.getDraftId() != null || request.getDefinitionSha256() != null
@@ -311,8 +313,8 @@ public class WorkflowDefinitionService {
 
         WorkflowVersion draft = currentDraft.get();
 
-        // 另存副本不覆盖任何行；来源必须是本工作流未发布草稿，但不验证可能过期的来源快照。
-        // 新副本拥有最高版本号，因此会成为当前草稿；原草稿保留。
+        // Save a copy without overwriting any row. The source must be an unpublished draft of this workflow; its snapshot may be older.
+        // The copy becomes current because it has the highest version number. Keep the original row.
         if ("copy".equals(onConflict)) {
             if (Boolean.TRUE.equals(request.getExpectedAbsent()) || request.getDraftId() == null
                     || request.getBaseVersion() == null || request.getDefinitionSha256() == null
@@ -369,10 +371,10 @@ public class WorkflowDefinitionService {
     }
 
     // ------------------------------------------------------------------
-    // 校验与发布（§6.1 POST /{id}/validate、POST /{id}/publish）
+    // Validation and publication (§6.1: POST /{id}/validate and POST /{id}/publish)
     // ------------------------------------------------------------------
 
-    /** 全量校验：DagValidator 结构规则 + 各节点执行器的配置规则 */
+    /** Run both DagValidator structural checks and node-executor configuration checks. */
     public WorkflowValidateResultVO validate(JsonNode definitionNode) {
         WorkflowDefinition definition = parseDefinition(definitionNode);
         ValidationIssue.Sink sink = new ValidationIssue.Sink();
@@ -393,11 +395,11 @@ public class WorkflowDefinitionService {
     }
 
     /**
-     * 发布：校验 ERROR → 422（带 issues[]）；通过则把草稿行翻成不可变版本并回写
-     * {@code workflow.current_version_id}。
+     * Reject validation errors with 422 and an issues array. On success, make the
+     * draft immutable and update {@code workflow.current_version_id}.
      *
-     * <p>审计用 {@code logSync}：WORKFLOW_PUBLISH 是五类高危事件之一（C-13），
-     * 写失败即使发布失败。</p>
+     * <p>WORKFLOW_PUBLISH is one of the five high-risk audit events (C-13). Use
+     * synchronous {@code logSync}; a failed audit write fails publication.</p>
      */
     public WorkflowVersion publish(Long workflowId, WorkflowPublishRequest request, Long userId, Authentication auth,
                                    String ip) {
@@ -525,10 +527,10 @@ public class WorkflowDefinitionService {
     }
 
     // ------------------------------------------------------------------
-    // 内部
+    // Internal helpers
     // ------------------------------------------------------------------
 
-    /** 普通草稿成功审计只在最外层事务提交后异步投递，避免 REQUIRED 外层回滚留下成功记录。 */
+    /** Schedule the ordinary draft success audit only after the outermost transaction commits, so an outer REQUIRED rollback cannot leave a success record. */
     private void logDraftSuccessAfterCommit(Long userId, Authentication auth, String action,
                                             Long workflowId, String detail, String ip) {
         String username = AuditUsers.name(auth);
@@ -537,8 +539,8 @@ public class WorkflowDefinitionService {
                 auditLogService.log(userId, username, action, "workflow",
                         String.valueOf(workflowId), detail, ip, "success");
             } catch (RuntimeException ignored) {
-                // 普通成功审计尽力投递；业务已提交，拒绝投递不能把成功响应变成失败。
-                // 不输出异常、消息或事件内容，避免执行器异常携带敏感信息。
+                // Deliver the ordinary success audit on a best-effort basis. Failure to enqueue it cannot undo an already committed save.
+                // An executor exception may contain sensitive data. Omit the exception, its message, and event content from output.
                 log.warn("Workflow draft success audit submission failed");
             }
         };
@@ -550,16 +552,17 @@ public class WorkflowDefinitionService {
                 }
             });
         } else {
-            // create 没有外层事务时，repository.save 已经完成自己的事务。
+            // Without an outer transaction for create, repository.save has already finished its own transaction.
             audit.run();
         }
     }
 
     /**
-     * 统一发布门禁：DagValidator 结构规则 + 每个已知节点类型的执行器校验。
+     * Use the same publish checks for graph structure and each known node's configuration.
      *
-     * <p>枚举里存在但注册表没有执行器的类型必须报 {@code NODE_EXECUTOR_MISSING}——
-     * 否则发布能过、运行期才在 {@code runNode} 里变成 NODE_TYPE_UNKNOWN，属于"发布门禁漏检"。</p>
+     * <p>Report {@code NODE_EXECUTOR_MISSING} when an enum type has no registered
+     * executor; otherwise an invalid definition could publish and fail later with
+     * NODE_TYPE_UNKNOWN in {@code runNode}.</p>
      */
     private void validateDefinition(WorkflowDefinition definition, ValidationIssue.Sink sink) {
         dagValidator.validate(definition, sink);
@@ -568,7 +571,7 @@ public class WorkflowDefinitionService {
         }
         for (WorkflowNode node : definition.getNodes()) {
             if (node.nodeType() == null) {
-                continue;   // 类型未知已由 DagValidator 报错
+                continue;   // DagValidator already reports unknown node types.
             }
             NodeExecutor executor = nodeExecutorRegistry.executorFor(node.nodeType());
             if (executor == null) {
@@ -581,7 +584,7 @@ public class WorkflowDefinitionService {
         }
     }
 
-    /** 插值前风险估算（G-16：estimated_risk = 所有 script-exec 评估值的最大者） */
+    /** Estimate risk before interpolation. estimated_risk is the highest assessment across script-exec nodes (G-16). */
     private RiskSummary assessEstimatedRisk(WorkflowDefinition definition) {
         RiskLevel max = RiskLevel.LOW;
         Set<String> matches = new LinkedHashSet<>();
@@ -592,7 +595,7 @@ public class WorkflowDefinitionService {
             }
             String script = node.configString("script");
             if (script == null || script.isBlank()) {
-                continue;   // 缺脚本由校验器报错，不在这里升级风险
+                continue;   // The validator reports a missing script; it does not increase the estimated risk here.
             }
             var assessment = riskEngine.assessScript(script);
             if (assessment.getOverallRisk().getLevel() > max.getLevel()) {
@@ -629,7 +632,7 @@ public class WorkflowDefinitionService {
         try {
             return objectMapper.treeToValue(node, WorkflowDefinition.class);
         } catch (Exception e) {
-            // 服务端 schema 权威（ignoreUnknown=false）：未知字段/类型不符一律 400，不进 500
+            // The server schema rejects unknown fields and type mismatches with HTTP 400, not 500.
             throw new BusinessException(400, "WORKFLOW_PARAM_INVALID: definition 不符合 schema: "
                     + e.getClass().getSimpleName());
         }
@@ -654,7 +657,7 @@ public class WorkflowDefinitionService {
         }
     }
 
-    /** 规范化输出：保证同一定义的 sha256 稳定（字段顺序由 Jackson 按声明序） */
+    /** Canonicalize output so the same definition has a stable SHA-256. Jackson uses declared field order. */
     private String writeDefinition(WorkflowDefinition definition) {
         try {
             return objectMapper.writeValueAsString(definition);

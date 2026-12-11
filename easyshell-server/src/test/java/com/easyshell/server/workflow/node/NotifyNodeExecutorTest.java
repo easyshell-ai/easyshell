@@ -29,16 +29,17 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * notify 节点的<b>如实上报</b>回归（真机 E2E 缺陷 P-3）。
+ * Notify node delivery-reporting regression (production E2E issue P-3).
  *
- * <p>e2e 栈把 {@code ai.channel.dingtalk.enabled} 留成 false，
- * {@link ChannelMessageRouter#pushMessage} 只打一条 WARN 就返回、不抛异常；
- * 旧执行体把"没抛异常"当成"已交付"，于是 {@code node_run.output_json} 写着
- * {@code {"delivered":["dingtalk"]}}——消息从未离开系统，运维拿到的是假信号。</p>
+ * <p>The E2E stack disabled {@code ai.channel.dingtalk.enabled};
+ * {@link ChannelMessageRouter#pushMessage} logged a warning and returned normally.
+ * The old executor treated that return as delivery and recorded
+ * {@code {"delivered":["dingtalk"]}} even though the message never left the system.</p>
  *
- * <p>这里锁三件事：① 未启用/未注册/无目标的渠道进 {@code skipped} 并带原因码，
- * {@code delivered} 必须为空；② 出站内容仍过 {@link SensitiveDataFilter}；
- * ③ 通知不到不反转 run 结论（节点仍 succeeded）。</p>
+ * <p>Disabled, unregistered, and unaddressed channels belong in {@code skipped}
+ * with reason codes, leaving {@code delivered} empty. Outbound content still
+ * passes through {@link SensitiveDataFilter}. A nondelivery does not change the
+ * workflow result; the node remains succeeded.</p>
  */
 @DisplayName("notify 节点 — 推送结果如实上报与出站脱敏（P-3）")
 class NotifyNodeExecutorTest {
@@ -148,7 +149,7 @@ class NotifyNodeExecutorTest {
 
         assertThat(outcome).isEqualTo(NodeOutcome.SUCCEEDED);
         Map<String, Object> output = outputOf(variables);
-        // 核心断言：没发出去就绝不在 delivered 里
+        // A message that was never sent must not appear in delivered.
         assertThat(output.get("delivered")).isEqualTo(List.of());
         assertThat(output.get("failed")).isEqualTo(List.of());
         assertThat(output.get("skipped")).isEqualTo(

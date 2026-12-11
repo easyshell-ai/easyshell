@@ -155,7 +155,7 @@ public class SessionTitleService {
         String raw = value.trim();
         if (raw.isEmpty()) return null;
         // Reject conversational / markdown replies when a model ignores the title instruction
-        // and tries to answer the user directly (e.g. "好，这个操作属于**只读低风险**... ## ...").
+        // and tries to answer the user directly (e.g. "OK, this is a **low-risk, read-only** operation... ## ...").
         if (raw.contains("##") || raw.contains("```") || raw.contains("**")
                 || raw.contains("|---") || raw.contains("\n- ") || raw.contains("\n1.")) {
             return null;

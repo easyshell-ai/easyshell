@@ -1,11 +1,10 @@
 /**
- * 12 类节点的展示元数据（分组 / 是否固定 / 一句话说明的 i18n key）。
+ * Presentation metadata for the twelve node types: group, pinned status, and
+ * the i18n key for the short description.
  *
- * 纯数据层：图标在 NodePalette / NodeInspector 里按同一份 NODE_ICON 映射渲染，
- * 避免 .ts 文件导出 JSX 触发 react-refresh 规则。
- *
- * 这份注册表只做「展示」，不复制 graph.ts 的 DEFAULT_NODE_CONFIG——字段契约唯一
- * 权威仍是服务端执行器 + graph.ts。
+ * Render the shared NODE_ICON mapping in NodePalette and NodeInspector instead
+ * of exporting JSX from this data module, which would conflict with react-refresh.
+ * Defaults and field contracts remain in graph.ts and the server executors.
  */
 
 import type { WorkflowNodeType } from '../types';
@@ -15,7 +14,7 @@ export type NodeCategory = 'entry' | 'host' | 'data' | 'ai' | 'flow' | 'human';
 export interface NodeRegistryEntry {
   type: WorkflowNodeType;
   category: NodeCategory;
-  /** 由新建工作流自动插入 / 不可拖入调色板 */
+  /** Inserted automatically in new workflows and cannot be dragged from the palette. */
   fixed?: boolean;
 }
 

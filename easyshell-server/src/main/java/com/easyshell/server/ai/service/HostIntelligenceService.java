@@ -36,7 +36,7 @@ public class HostIntelligenceService {
     @org.springframework.beans.factory.annotation.Autowired
     private DetectionResultAccess detectionAccess;
 
-    // package-private：同包测试（BuiltinDetectionScriptVerifierTest）需要原文做指纹比对的正例
+    // Package-private so BuiltinDetectionScriptVerifierTest can use the original text as a positive fingerprint match.
     static final String DETECTION_SCRIPT = """
             #!/bin/bash
             echo "===DETECTION_START==="
@@ -90,8 +90,8 @@ public class HostIntelligenceService {
         request.setScriptContent(DETECTION_SCRIPT);
         request.setAgentIds(List.of(agentId));
         request.setTimeoutSeconds(30);
-        // 内置只读探测脚本：证据 = 脚本正文与代码里的 DETECTION_SCRIPT 常量逐字节一致
-        // （BuiltinDetectionScriptVerifier 做 sha256 比对，换脚本蹭授权会被拦下）。
+        // Built-in read-only probe: the script must match the DETECTION_SCRIPT constant byte for byte.
+        // BuiltinDetectionScriptVerifier compares SHA-256 digests and rejects a substituted script.
 
         Task task = taskService.createAndDispatch(request, userId,
                 DispatchAuthority.BUILTIN_READONLY_SCRIPT, "builtin:detection");
@@ -101,8 +101,8 @@ public class HostIntelligenceService {
     }
 
     /**
-     * 内置探测脚本的指纹比对：{@code BUILTIN_READONLY_SCRIPT} 授权的证据。
-     * 只有与本常量逐字节一致的脚本才配获得内置豁免，防止调用方换脚本蹭授权。
+     * Fingerprint proof for the built-in detection script's {@code BUILTIN_READONLY_SCRIPT} authority.
+     * Only a byte-for-byte match qualifies for the built-in exemption.
      */
     public static boolean isBuiltinDetectionScript(String scriptContent) {
         return scriptContent != null && sha256Hex(scriptContent).equals(sha256Hex(DETECTION_SCRIPT));

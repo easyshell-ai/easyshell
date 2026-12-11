@@ -29,7 +29,7 @@ const { Text } = Typography;
 type ApprovalItem = WorkflowApproval & { canApprove?: boolean; canReject?: boolean };
 const missingContext = (item: ApprovalItem) => !item.title || !item.nodeType || !item.runId;
 
-/** 工作流审批中心（仿 pages/ai/approval.tsx：待我审批 + 通过/拒绝） */
+/** Workflow approvals: requests awaiting the user, with approve and reject actions, like pages/ai/approval.tsx. */
 const WorkflowApprovalsPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();

@@ -5474,6 +5474,7 @@
       "submit": "Ativador",
       "success": "Executar desencadeado",
       "failed": "O gatilho falhou",
+      "outcomeUnknown": "Não foi possível confirmar o início da execução. Consulte a lista de execuções ou tente novamente aqui com as mesmas entradas e a mesma chave de idempotência.",
       "notPublished": "O fluxo de trabalho ainda não foi publicado — publique primeiro",
       "concurrency": "A concorrência global está cheia; a execução está em fila de espera",
       "noVariables": "Este fluxo de trabalho declara que não existem variáveis de entrada",

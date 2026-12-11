@@ -3,8 +3,8 @@ import { definitionToFlow, flowToDefinition, isValidNodeKey } from '../../graph'
 import { WORKFLOW_TEMPLATES } from './index';
 
 /**
- * 模板构建器的契约闸门：结构上必须能通过 DagValidator 的核心拓扑规则，
- * 且覆盖模板库承诺的节点组合（start/end/variables/transform/condition）。
+ * Assert the core DagValidator topology rules for templates and the node
+ * combinations promised by the gallery: start, end, variables, transform, and condition.
  */
 
 describe('workflow template builders', () => {

@@ -15,11 +15,14 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Lite 业务角色架构锁：账号只用于认证与审计，所有有效账号能力相同。
+ * Enforce Lite's business-role architecture: accounts serve authentication and
+ * audit, and all active accounts have equal capabilities.
  *
- * <p>生产代码不得授予或引用 {@code ROLE_ADMIN/ROLE_SUPER_ADMIN/ROLE_OPERATOR/ROLE_VIEWER}，
- * 也不得用 {@code @PreAuthorize} 按业务角色区分。{@code hasRole('USER')} 只是登录门槛，
- * 保留；任何新增注解都必须显式修改本测试，避免旧 RBAC 行为静默复活。</p>
+ * <p>Production code must not grant or reference
+ * {@code ROLE_ADMIN/ROLE_SUPER_ADMIN/ROLE_OPERATOR/ROLE_VIEWER} or distinguish
+ * business roles with {@code @PreAuthorize}. Retain {@code hasRole('USER')}
+ * for authentication. Change this test explicitly for any new annotation to
+ * prevent the old RBAC behavior from returning silently.</p>
  */
 class LiteBusinessRoleArchTest {
 

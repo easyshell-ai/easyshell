@@ -1,23 +1,23 @@
 /**
- * 兜底 stub：按端点真实响应形状分流（设计文档 §6.5 / C-4 闭环）。
+ * Fallback stubs mirror the endpoint response shapes (design §6.5, C-4).
  *
- * 先读真实契约（src/api/*.ts 的返回类型 + src/types/index.ts）：
- * - 对象型 ApiResponse<T>（T 是对象，如 getHostDetail → Agent）        → data: {}
- * - 数组型 ApiResponse<T[]>（如 getUnifiedHostList → HostCredentialVO[]）→ data: []
- * - 分页型 ApiResponse<PageResponse<T>>（如 getTaskPage、getAuditLogList）→ data: { content: [], totalElements: 0, ... }
+ * Use the return types in src/api and src/types/index.ts as the contract:
+ * - For object ApiResponse<T>, use data: {}, for example getHostDetail returning Agent.
+ * - For ApiResponse<T[]>, use data: [], for example getUnifiedHostList returning HostCredentialVO[].
+ * - For paginated data, use data: { content: [], totalElements: 0, ... }, as in getTaskPage and getAuditLogList.
  *
- * 三条纪律（§6.5）：① 禁止出现 {records,total} 这类不存在于 src/types/index.ts 的键；
- * ② 数组型端点永远给 data: []（空数组也是数组，`entries.forEach` 安全——host/index.tsx:719-722
- * 收到对象会直接 TypeError 崩页）；③ 每个路由至少有一个非空 fixture（tests/fixtures/api/**），
- * 否则视觉回归只测了空态；端点形状速查表维护在 tests/fixtures/README.md。
+ * Use only keys from the actual contract; records and total are not in that type.
+ * Always return an array for array endpoints so callers such as entries.forEach
+ * do not throw. Include a nonempty fixture for each route under tests/fixtures/api
+ * so visual tests cover populated states. See tests/fixtures/README.md for response shapes.
  */
 
 export type StubShape = 'object' | 'array' | 'page';
 
-/** 有序表：先具体后泛化（/v1/host/list 必须排在 /v1/host/:id 之前） */
+/** Order specific routes first: /v1/host/list must precede /v1/host/:id. */
 const SHAPE_BY_PATH: Array<[RegExp, StubShape]> = [
-  // ── 数组型 ApiResponse<T[]> ──────────────────────────────────────────────
-  [/\/v1\/host\/provision\/unified-list$/, 'array'], // getUnifiedHostList：崩页高发，必须是数组
+  // Array responses: ApiResponse<T[]>
+  [/\/v1\/host\/provision\/unified-list$/, 'array'], // getUnifiedHostList must return an array; an object can crash the page.
   [/\/v1\/host\/provision\/list$/, 'array'],
   [/\/v1\/host\/list$/, 'array'],
   [/\/v1\/host\/[^/]+\/tags$/, 'array'], // getAgentTags
@@ -42,7 +42,7 @@ const SHAPE_BY_PATH: Array<[RegExp, StubShape]> = [
   [/\/v1\/ai\/config\/models$/, 'array'],
   [/^\/api\/agents\/available-(tools|providers)$/, 'array'],
   [/^\/api\/agents$/, 'array'], // listAgents（GET /api/agents）
-  // ── 分页型 ApiResponse<PageResponse<T>> ─────────────────────────────────
+  // Paginated responses: ApiResponse<PageResponse<T>>
   [/\/v1\/audit\/list$/, 'page'], // getAuditLogList
   [/\/v1\/task\/page$/, 'page'], // getTaskPage
   [/\/v1\/workflow\/page$/, 'page'], // getWorkflowPage
@@ -51,7 +51,7 @@ const SHAPE_BY_PATH: Array<[RegExp, StubShape]> = [
   [/\/v1\/ai\/inspect\/reports$/, 'page'], // getInspectReports
   [/^\/api\/memory$/, 'page'], // getMemoryList
   [/^\/api\/sop$/, 'page'], // getSopList
-  // ── 对象型 ApiResponse<T> ───────────────────────────────────────────────
+  // Object responses: ApiResponse<T>
   [/\/v1\/host\/dashboard\/stats$/, 'object'], // getDashboardStats
   [/^\/api\/v1\/auth\/(login|refresh|me)$/, 'object'],
   [/^\/api\/v1\/ai\/config$/, 'object'], // getAiConfig
@@ -67,7 +67,7 @@ const SHAPE_BY_PATH: Array<[RegExp, StubShape]> = [
   [/\/v1\/workflow\/[^/]+\/versions$/, 'array'], // getWorkflowVersions
   [/\/v1\/workflow\/[^/]+$/, 'object'], // getWorkflowDetail
   [/\/v1\/user\/[^/]+$/, 'object'], // getUserDetail
-  [/^\/api\/agents\/[^/]+$/, 'object'], // getAgent（toggle 也走这里）
+  [/^\/api\/agents\/[^/]+$/, 'object'], // getAgent also serves the toggle flow.
   [/^\/api\/memory\/[^/]+$/, 'object'], // getMemory
   [/^\/api\/sop\/[^/]+$/, 'object'], // getSop
 ];
@@ -75,8 +75,9 @@ const SHAPE_BY_PATH: Array<[RegExp, StubShape]> = [
 const EMPTY_PAGE = { content: [], totalElements: 0, totalPages: 0, size: 20, number: 0 };
 
 /**
- * 未命中路由表的端点给 data: null——对象型消费方普遍走 `res.data?.xxx` / `res.data || {}`，
- * 数组型走 `res.data || []`；真出现崩页说明漏了形状，往 SHAPE_BY_PATH 补一行即可。
+ * Return data: null for unmatched routes. Object consumers generally use
+ * res.data?.field or res.data || {}; array consumers use res.data || [].
+ * Add a route to SHAPE_BY_PATH if a caller needs a different fallback.
  */
 export function fallbackFor(pathname: string): Record<string, unknown> {
   const shape = SHAPE_BY_PATH.find(([re]) => re.test(pathname))?.[1];

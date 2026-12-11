@@ -3,16 +3,16 @@ package com.easyshell.server.workflow.engine;
 import java.time.Instant;
 
 /**
- * 工作流事件（WS 上线前的统一出口；M1 只做脱敏日志，§6.7.1 出口②）。
+ * Workflow event. Before WebSocket support in M1, the shared outlet only logged redacted messages (§6.7.1, outlet 2).
  *
- * @param type     RUN_STARTED / NODE_STARTED / NODE_SUCCEEDED / NODE_FAILED / NODE_SKIPPED /
- *                 NODE_WAITING / NODE_CANCELLED / APPROVAL_REQUESTED / APPROVAL_DECIDED /
- *                 RUN_WAITING / RUN_SUCCEEDED / RUN_FAILED / RUN_CANCELLED / RUN_TIMEOUT
- * @param runId    run ID
- * @param nodeKey  关联节点（run 级事件为 null）
- * @param message  人读信息（出站时由事件出口过滤）
- * @param payload  结构化负载（M1 不落日志，避免把输出写进出站通道）
- * @param at       事件时刻
+ * @param type RUN_STARTED, NODE_STARTED, NODE_SUCCEEDED, NODE_FAILED, NODE_SKIPPED,
+ *             NODE_WAITING, NODE_CANCELLED, APPROVAL_REQUESTED, APPROVAL_DECIDED,
+ *             RUN_WAITING, RUN_SUCCEEDED, RUN_FAILED, RUN_CANCELLED, or RUN_TIMEOUT
+ * @param runId run ID
+ * @param nodeKey associated node, or null for run-level events
+ * @param message human-readable message, filtered before publication
+ * @param payload structured data, excluded from M1 logs to keep node output private
+ * @param at event time
  */
 public record WorkflowEvent(String type, String runId, String nodeKey, String message, Object payload,
                             Instant at) {

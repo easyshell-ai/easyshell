@@ -9,12 +9,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 单节点试运行结果（§6.1 POST /runs/{runId}/nodes/{nodeKey}/test-run）。
+ * Single-node test run result (§6.1, POST /runs/{runId}/nodes/{nodeKey}/test-run).
  *
- * <p>M1 的 test-run 是<b>不派发的预演</b>：完整走 §2.4.3 的六步管线（静态检查 → 求值 →
- * L1 → L2 → L3 → L4）并返回渲染结果与风险判定，但<b>不创建 Task/Job 行</b>——
- * 真派发需要 run 上下文与真实 agent，留给 M2 的 E2 完整版。renderedScript 只返回给
- * 工作流属主（端点本身过 requireWorkflowOwner）。</p>
+ * <p>M1 previews without dispatch: it runs all six stages in §2.4.3 (static checks,
+ * evaluation, and L1 through L4) and returns rendered data and the risk assessment
+ * without writing Task or Job rows. Actual dispatch needs run context and agents
+ * and was deferred to M2 (E2). The original design restricted renderedScript to
+ * the workflow owner through requireWorkflowOwner.</p>
  */
 @Data
 @Builder
@@ -32,16 +33,16 @@ public class WorkflowTestRunVO {
     private List<String> riskMatches;
     private String riskPolicy;
 
-    /** 渲染后的脚本全文（L2 之后）；condition 节点为 null */
+    /** Full rendered script after L2. Null for a condition node. */
     private String renderedScript;
 
-    /** 求值后的 parameters Map（不含渲染后全文之外的东西） */
+    /** Evaluated parameters as a map, separate from the full rendered script. */
     private Map<String, String> resolvedParameters;
 
-    /** condition 节点的求值结果 */
+    /** Result of evaluating the condition node. */
     private Boolean conditionResult;
 
-    /** 解析出的目标 agent 数（script-exec） */
+    /** Number of resolved target agents for script-exec. */
     private Integer targetAgentCount;
 
     private List<String> warnings;

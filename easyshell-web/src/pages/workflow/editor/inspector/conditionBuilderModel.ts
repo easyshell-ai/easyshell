@@ -1,8 +1,8 @@
 /**
- * 条件构建器的纯逻辑（与 React 组件分开，满足 react-refresh 单组件导出规则）。
+ * Keep expression-building logic separate from the React component for react-refresh.
  *
- * 设计约束：后端语法不新增任何东西。构建器只负责把「左值 / 操作符 / 右值」拼成
- * 已经存在的表达式字符串；高级 textarea 仍然是值来源（source of truth）。
+ * Compose the left operand, operator, and right operand using existing server
+ * syntax. The advanced textarea remains the source of truth.
  */
 
 export const CONDITION_OPERATORS = ['==', '!=', '>', '<', '>=', '<=', 'contains'] as const;
@@ -12,7 +12,7 @@ export type ConditionOperator = (typeof CONDITION_OPERATORS)[number];
 export interface ConditionParts {
   left: string;
   operator: ConditionOperator;
-  /** 已去掉引号的展示值；变量路径原样保留 */
+  /** Display value without enclosing quotes. Variable paths are preserved verbatim. */
   right: string;
 }
 
@@ -37,8 +37,8 @@ function quoteLiteral(value: string): string {
 }
 
 /**
- * 右值格式化：变量路径 / 数字 / 布尔 / 已带引号的字符串原样保留，
- * 其余按后端单引号字符串字面量转义。
+ * Keep variable paths, numbers, booleans, and quoted strings unchanged on the right.
+ * Escape other values as server-compatible single-quoted literals.
  */
 export function formatOperand(value: string): string {
   const trimmed = value.trim();
@@ -55,7 +55,7 @@ export function formatOperand(value: string): string {
   return quoteLiteral(trimmed);
 }
 
-/** 结构化字段 → 表达式；左右任一为空返回空串（不覆盖用户正在写的 raw 文本） */
+/** Compose an expression. Return an empty string when either operand is absent so callers can preserve raw input. */
 export function composeCondition(parts: ConditionParts): string {
   const left = parts.left.trim();
   const right = parts.right.trim();
@@ -64,8 +64,8 @@ export function composeCondition(parts: ConditionParts): string {
 }
 
 /**
- * 表达式 → 结构化字段。只解析构建器能表达的单条件（不支持 && / ||）；
- * 解析失败返回 null，UI 继续让 raw textarea 作为唯一来源。
+ * Parse only a single supported condition, without && or ||.
+ * Return null for unsupported expressions so the raw textarea retains its value.
  */
 export function parseCondition(expression: string | null | undefined): ConditionParts | null {
   const text = (expression || '').trim();
@@ -84,7 +84,7 @@ export function parseCondition(expression: string | null | undefined): Condition
   };
 }
 
-/** 表达式里是否含有构建器无法表达的运算符（用于提示用户使用高级模式） */
+/** Detect operators unavailable in the builder so the UI can suggest advanced mode. */
 export function isAdvancedCondition(expression: string | null | undefined): boolean {
   const text = (expression || '').trim();
   return !!text && parseCondition(text) === null && OPERATOR_PATTERN.test(text);

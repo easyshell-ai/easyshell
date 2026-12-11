@@ -49,11 +49,11 @@ dependencies {
     // Database
     runtimeOnly("com.mysql:mysql-connector-j")
 
-    // Flyway（1.2.0 数据层地基）：只纳管 workflow* 五张新表，
-    // 存量表仍由 ddl-auto 管理，"双主管"对冲见 WorkflowSchemaFilterProvider
+    // Flyway 1.2.0 initially managed the five new workflow tables only.
+    // See WorkflowSchemaFilterProvider for how Hibernate and Flyway ownership is separated.
     implementation("org.springframework.boot:spring-boot-starter-flyway")
     implementation("org.flywaydb:flyway-core")
-    // Flyway 10+ 起数据库支持模块化，MySQL 方言支持需要显式引入
+    // Flyway 10+ requires a separate module for MySQL support.
     runtimeOnly("org.flywaydb:flyway-mysql")
 
     // QueryDSL
@@ -68,7 +68,7 @@ dependencies {
     runtimeOnly("io.jsonwebtoken:jjwt-jackson:0.13.0")
 
     // Spring AI Provider Starters
-    // Gemini 通过 OpenAI 兼容协议接入，复用 openai starter + 自定义 baseUrl
+    // Gemini uses the OpenAI starter with a custom base URL for its compatible API.
     implementation("org.springframework.ai:spring-ai-starter-model-openai")
     implementation("org.springframework.ai:spring-ai-starter-model-anthropic")
     implementation("org.springframework.ai:spring-ai-starter-model-ollama")
@@ -99,7 +99,7 @@ dependencies {
     implementation("io.github.java-diff-utils:java-diff-utils:4.18")
     implementation("com.jayway.jsonpath:json-path:2.10.0")
 
-    // Workflow 2.1 code 节点由独立 Sandbox 容器执行，Server JVM 不再内嵌 GraalVM。
+    // Since Workflow 2.1, code nodes run in a separate sandbox container instead of embedded GraalVM.
 
     // Dev Tools
     developmentOnly("org.springframework.boot:spring-boot-devtools")
@@ -118,10 +118,9 @@ dependencies {
 
 tasks.withType<Test> {
     useJUnitPlatform()
-    // 集成测试（@SpringBootTest + H2 + 打桩 Redis）在共享核 CI/开发机上并行跑时，
-    // 上下文启动与 awaitility 轮询会互相挤。曾经出现过连续两次全量跑里
-    // WorkflowApiContractTest 的两条审批用例随机超时（单独跑必过、clean 单跑也过），
-    // 是负载抖动而非代码缺陷。限制并行度并保留失败详情，把这层噪声压掉。
+    // On shared CPUs, Spring context startup competes with Awaitility polling.
+    // Approval cases in WorkflowApiContractTest have timed out in full runs while passing alone.
+    // Limit parallelism and retain failure details to make those timeouts easier to diagnose.
     maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 2)
     // Recycle workers before cached Spring contexts and H2's dynamically compiled
     // migration triggers exhaust the test JVM during the full suite.

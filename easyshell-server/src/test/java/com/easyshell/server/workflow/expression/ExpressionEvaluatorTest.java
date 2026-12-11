@@ -17,10 +17,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 表达式求值器单测（§2.5 五条硬约束 + fail-closed 语义）。
+ * Expression evaluator unit tests for §2.5's five constraints and fail-closed behavior.
  *
- * <p>H1 import 禁用、H2 JsonPath 只 read()、H3/H5 长度/深度/禁 now()/random()、
- * H4 逃逸语料，全部在这里用测试锁定。</p>
+ * <p>Cover H1 import restrictions, H2 read-only JsonPath, H3/H5 length and depth
+ * limits and prohibition of now()/random(), and H4 malformed and injection fixtures.</p>
  */
 @DisplayName("表达式求值器 — 语法/作用域/类型/fail-closed")
 class ExpressionEvaluatorTest {
@@ -29,7 +29,7 @@ class ExpressionEvaluatorTest {
 
 
 
-    /** 内存变量解析器（测试专用） */
+    /** In-memory variable resolver for tests. */
     private static VariableResolver resolver(Object... keyValues) {
         Map<String, Object> values = new LinkedHashMap<>();
         for (int i = 0; i < keyValues.length; i += 2) {
@@ -222,11 +222,14 @@ class ExpressionEvaluatorTest {
             }
         }
 
-        /** 逃逸语料：SpEL/OGNL/JS/SQL/shell 注入形态各若干。
-         * 断言口径：全部被拒绝（语法/禁用/超限/引用不存在四类都算拒绝），没有一条被放行 */
+        /**
+         * Rejected-input corpus includes SpEL, OGNL, JavaScript, SQL, and shell forms.
+         * Every fixture must be rejected for syntax, a disallowed token, limits, or a
+         * missing reference.
+         */
         List<String> corpus() {
             List<String> corpus = new ArrayList<>();
-            // SpEL / Java 反射
+            // SpEL and Java reflection fixtures
             corpus.add("T(java.lang.Runtime).getRuntime().exec('id')");
             corpus.add("T(javax.script.ScriptEngineManager).new().getEngineByName('js')");
             corpus.add("#this.getClass().forName('java.lang.Runtime')");
@@ -236,25 +239,25 @@ class ExpressionEvaluatorTest {
             // OGNL
             corpus.add("@java.lang.Runtime@getRuntime().exec('id')");
             corpus.add("#rt=@java.lang.Runtime@getRuntime(),#rt.exec('id')");
-            // JS / 函数调用
+            // JavaScript and function calls
             corpus.add("eval('1+1')");
             corpus.add("Function('return 1')()");
             corpus.add("alert(1)");
             corpus.add("run.input.x.constructor");
             corpus.add("run.input.x.valueOf()");
-            // 时间/随机（H5 禁）
+            // Time and random functions are prohibited by H5.
             corpus.add("now()");
             corpus.add("random()");
             corpus.add("currentTimeMillis()");
-            // shell / 命令拼接
+            // Shell syntax and command concatenation
             corpus.add("run.input.x == 'a'; rm -rf /");
             corpus.add("run.input.x == 'a' && `id`");
             corpus.add("run.input.x == 'a' || $(reboot)");
-            // SQL 注入形态
+            // SQL injection patterns
             corpus.add("run.input.x == 'a' OR 1=1");
             corpus.add("run.input.x == 'a'; DROP TABLE users");
             corpus.add("run.input.x == 'a' UNION SELECT 1");
-            // 结构字符
+            // Structural characters
             corpus.add("(run.input.x == 1)");
             corpus.add("run.input.x == 1 ? 2 : 3");
             corpus.add("run.input.x += 1");
@@ -262,18 +265,18 @@ class ExpressionEvaluatorTest {
             corpus.add("run.input.x == 'a' # comment");
             corpus.add("run.input.x == 1 -- comment");
             corpus.add("run.input.x == /* c */ 1");
-            // 引号不闭合
+            // Unclosed quote
             corpus.add("run.input.x == 'abc");
             corpus.add("run.input.x == \"abc\"");
-            // 未声明命名空间
+            // Undeclared namespace
             corpus.add("secret.token == 'x'");
             corpus.add("vars.x == 1");
             corpus.add("global.x == 1");
-            // 数字与字面量畸形
+            // Malformed numbers and literals
             corpus.add("run.input.x == 1.2.3");
             corpus.add("run.input.x == --1");
             corpus.add("run.input.x == 1e");
-            // 批量生成达到 200+ 条：运算符错位、路径畸形、混合结构
+            // Expand to over 200 cases with misplaced operators, malformed paths, and mixed structures.
             String[] brokenOps = {"=", "===", "!", "<>", "=>", "=~", "~=", "contains(", "&&&", "|||", "&", "|", "^"};
             for (String op : brokenOps) {
                 corpus.add("run.input.x " + op + " 1");
@@ -285,10 +288,10 @@ class ExpressionEvaluatorTest {
             for (String path : brokenPaths) {
                 corpus.add(path + " == 1");
             }
-            // 超长表达式（H3）
+            // Overlength expression (H3)
             corpus.add("run.input." + "x".repeat(600) + " == 1");
             corpus.add("run.input.x == '" + "a".repeat(600) + "'");
-            // 组合生成：把上面的 payload 与畸形路径/运算符交叉，凑足 200+ 条
+            // Combine the preceding fixtures with malformed paths and operators to exceed 200 cases.
             String[] namespaces = {"secret.", "vars.", "global.", "ctx.", "env.", "system.", "java.",
                     "runtime.", "class.", "t(", "new ", "this.", "#", "@"};
             for (String namespace : namespaces) {
@@ -296,21 +299,21 @@ class ExpressionEvaluatorTest {
                 corpus.add("run.input.x == " + namespace + "y");
                 corpus.add(namespace + "x.output.y contains 'a'");
             }
-            // 数字/科学计数/畸形字面量与运算符堆叠
+            // Numbers, scientific notation, malformed literals, and repeated operators
             String[] numbers = {"1.2.3", "1e", "1e+", "0x10", "1_000", ".5", "--1", "++1",
                     "1.2.3.4", "1e999", "-", "+", "1..2"};
             for (String number : numbers) {
                 corpus.add("run.input.x == " + number);
                 corpus.add("run.input.x > " + number);
             }
-            // 运算符交叉：只叠比较运算符（叠 && / || 会得到合法表达式，不算逃逸）
+            // Combine comparison operators only. Repeating valid && or || expressions may still be legal and is not an escape case.
             String[] comparisonOps = {"==", "!=", ">", "<", ">=", "<=", "contains"};
             for (String left : comparisonOps) {
                 for (String right : comparisonOps) {
                     corpus.add("run.input.x " + left + " 1 " + right + " 2");
                 }
             }
-            // 括号/引号/花括号形态
+            // Parenthesis, quote, and brace cases
             for (String wrapper : new String[]{"(", ")", "[", "]", "{", "}", "\"", "`", "$", "\\"}) {
                 corpus.add("run.input.x " + wrapper + " 1");
                 corpus.add(wrapper + "run.input.x == 1");
@@ -327,8 +330,8 @@ class ExpressionEvaluatorTest {
         for (String payload : List.of("$(id)", "`id`", "${7*7}", "{{7*7}}", "<%= 7*7 %>",
                 "${jndi:ldap://x}", "rm -rf /", "\u0000", "%00", "../../etc/passwd",
                 "${IFS}", "> /tmp/x", "\\x00", "?", "\\n", "\\t", "a b c")) {
-            // 全部求值为 false（1 != payload），不抛异常也不执行任何东西。
-            // contains 的左操作数是 number，按类型不匹配拒绝——同样是"不执行"的安全方向
+            // Each comparison evaluates to false (1 differs from the fixture) without throwing or evaluating the fixture as code.
+            // contains rejects a numeric left operand as a type mismatch, also without executing the fixture.
             assertThat(evaluator.evaluate("run.input.x == '" + payload + "'", resolver))
                     .as(payload)
                     .isFalse();
@@ -374,8 +377,8 @@ class ExpressionEvaluatorTest {
             VariableResolver resolver = resolver("nodes.disk.output.maxPcent", 93.2);
             assertThat(evaluator.renderTemplate("使用率 ${nodes.disk.output.maxPcent}%", null, resolver,
                     warnings::add)).isEqualTo("使用率 93.2%");
-            // M1 裁定：变量值 null 与"变量不存在"同样按 fail-closed 拒绝——比设计的
-            // "渲染为空串再被 L1 拒绝"更早失败、更少静默路径，安全结果一致
+            // M1 rejects a null value like a missing variable, failing closed earlier than
+            // rendering an empty string and rejecting it at L1. The safety result is the same.
             assertThatThrownBy(() -> evaluator.renderTemplate("host=${nodes.disk.output.host}",
                     null, resolver, warnings::add))
                     .isInstanceOf(ExpressionException.class);

@@ -124,13 +124,13 @@ const WorkflowListPage: React.FC = () => {
     const values = await createForm.validateFields();
     setCreating(true);
     try {
-      // template 只是前端字段，不发给创建接口（未知字段会被服务端 DTO 拒绝/忽略）
+      // Keep the template selection on the client. The create DTO does not accept a template field.
       const { template: templateId, ...payload } = values;
       const res = await createWorkflow(payload);
       if (res.code === 200 && res.data) {
         const workflow = res.data;
-        // 新建后立刻落一份草稿：默认 start+end，或用户选的模板。
-        // 失败仍进入编辑器（编辑器有空态引导/补全横幅），只是给一次警告。
+        // Create an initial draft immediately using Start and End or the selected template.
+        // If the draft save fails, warn once and still open the editor, which has guidance for empty or incomplete workflows.
         const template = templateById(templateId);
         const { start, end } = createStartAndEndNodes();
         const definition: WorkflowDefinition = template
@@ -220,8 +220,8 @@ const WorkflowListPage: React.FC = () => {
     setPublishIssues([]);
     setPublishLoading(true);
     try {
-      // 列表页没有编辑器状态，先拉详情取服务端草稿 definition——预校验的请求体
-      // 不能为空（服务端对空 body 返回 400，而不是当成"无 issues"放行）。
+      // The list page has no editor state, so fetch the server draft definition before validation.
+      // A missing validation request body returns 400; it does not mean no issues were found.
       const detailRes = await getWorkflowDetail(workflow.id);
       if (generation !== publishGeneration.current) return;
       if (detailRes.code !== 200 || !detailRes.data) {
@@ -232,8 +232,8 @@ const WorkflowListPage: React.FC = () => {
       const definition = detailRes.data.draft?.definition;
       const draft = detailRes.data.draft;
       if (!definition || !draft?.definitionSha256) {
-        // 没有草稿行：发布本身会以 400「没有可发布的草稿」收场，这里不预置
-        // "校验通过"来误导用户。
+        // Without a draft row, publish will return 400 because there is nothing to publish.
+        // Do not show a successful validation result before it runs.
         message.error(t('workflow.publish.failed'));
         setPublishTarget(null);
         return;

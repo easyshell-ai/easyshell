@@ -29,11 +29,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.regex.Pattern;
 
 /**
- * classifier 节点执行器（工作流 2.1 §2.2，Dify 风格问题分类器）。
+ * Classifier node executor (Workflow 2.1 §2.2), modeled on Dify's question classifier.
  *
- * <p>模型必须返回 {@code {"class":"<name>","reason":"..."}}；class 不在配置类别内、
- * 缺失或无法解析时 <b>fail-closed</b>（{@code AI_CLASSIFY_INVALID}），绝不静默路由到
- * 任意分支。输出 {@code {class, reason, raw}}，全部经过 {@link SensitiveDataFilter}。</p>
+ * <p>Require {@code {"class":"<name>","reason":"..."}}. An unknown class,
+ * missing value, or parse failure raises {@code AI_CLASSIFY_INVALID} rather than
+ * silently routing to a branch. Return {@code {class, reason, raw}}, with all
+ * fields filtered through {@link SensitiveDataFilter}.</p>
  */
 @Component
 public class ClassifierNodeExecutor implements NodeExecutor {
@@ -164,7 +165,7 @@ public class ClassifierNodeExecutor implements NodeExecutor {
         String rawText = raw == null ? "" : raw;
         Object parsed;
         try {
-            // 先解析原文再脱敏：掩码不应改变模型输出的 JSON 结构
+            // Parse the original response before masking so redaction cannot change the JSON structure.
             parsed = AiStructuredOutput.parseJson(rawText, objectMapper);
         } catch (Exception e) {
             throw new NodeFailedException("AI_CLASSIFY_INVALID",
@@ -214,7 +215,7 @@ public class ClassifierNodeExecutor implements NodeExecutor {
         return sb.toString();
     }
 
-    /** classes: [{name, description}]；非法行保留 name=null 交由 validate/execute 报错。 */
+    /** classes contains {name, description} entries. Preserve an invalid row as name=null so validation or execution can report it. */
     static List<ClassSpec> parseClasses(WorkflowNode node) {
         List<Object> rows = node.configList("classes");
         List<ClassSpec> result = new ArrayList<>();

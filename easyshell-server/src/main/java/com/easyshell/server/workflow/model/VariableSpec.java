@@ -5,28 +5,28 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
 
 /**
- * 声明式变量规格（definition.variables，触发入参的校验依据，§2.7 类型系统）。
+ * Declared input specification in definition.variables, used to validate trigger inputs (§2.7).
  */
 @Data
 @JsonIgnoreProperties(ignoreUnknown = false)
 public class VariableSpec {
 
-    /** string / number / boolean / json（M2 才有 file / host-list / secret） */
+    /** string, number, boolean, or JSON. File, host-list, and secret are deferred to M2. */
     private String type;
 
-    /** 展示名（可选；UI 用它作为触发表单标签，缺省回退到 name） */
+    /** Optional display label for the trigger form. Fall back to name if absent. */
     private String label;
 
     private Boolean required;
 
-    /** definition_json 里的键名是 default（JsonProperty 对齐，避免被当成未知字段拒绝） */
+    /** The definition_json key is default. Match it with JsonProperty so the server does not reject it as unknown. */
     @JsonProperty("default")
     private Object defaultValue;
 
     /**
-     * 字符串枚举候选（可选，仅 type=string）。
+     * Optional allowed values for type=string only.
      *
-     * <p>只影响触发入参校验与 UI 选择器；缺省时保持旧的自由文本行为。</p>
+     * <p>Affects trigger input validation and the UI picker. If absent, retain free-text input.</p>
      */
     private java.util.List<String> options;
 

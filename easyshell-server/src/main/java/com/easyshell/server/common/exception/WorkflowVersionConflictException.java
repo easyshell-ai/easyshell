@@ -4,11 +4,11 @@ import com.easyshell.server.model.vo.WorkflowVersionConflictVO;
 import lombok.Getter;
 
 /**
- * 草稿保存的乐观锁冲突（§6.1：base_version 条件 UPDATE 影响 0 行）。
+ * Optimistic lock conflict while saving a draft (§6.1). The conditional base_version update affected no rows.
  *
- * <p>携带 409 的<b>三选一数据契约</b>（覆盖保存 / 另存副本 / 放弃重载），
- * 由 {@code GlobalExceptionHandler} 转成 HTTP 409 + 该契约响应体。
- * M1 明确<b>不做自动三方合并</b>——合并策略必须是用户的显式动作。</p>
+ * <p>{@code GlobalExceptionHandler} returns HTTP 409 with three options: overwrite,
+ * save a copy, or discard and reload. The user chooses explicitly; there is no automatic
+ * three-way merge.</p>
  */
 @Getter
 public class WorkflowVersionConflictException extends RuntimeException {

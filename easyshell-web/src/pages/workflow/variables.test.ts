@@ -190,7 +190,7 @@ describe('availableVariablesForNode', () => {
   it('includes alias fields for ancestor nodes only', () => {
     const groups = availableVariablesForNode(def(), 'check');
     const alias = groups.find((group) => group.kind === 'alias')!;
-    // fetch 是 check 的祖先；fetch 的 outputVar = raw，脚本输出无已知字段 → 只有整体别名
+    // fetch is an ancestor of check. With outputVar raw and no known fields, the script exposes only the whole-output alias.
     expect(alias.refs.map((ref) => ref.path)).toEqual(['raw']);
     expect(alias.refs[0].nodeKey).toBe('fetch');
   });

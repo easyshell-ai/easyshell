@@ -335,9 +335,9 @@ public class TerminalWebSocketHandler extends TextWebSocketHandler {
         return false;
     }
 
-    /** 关闭与审计独立执行，任一失败都不能导致终端被登记或打开。 */
+    /** Close and audit independently. A failure in either must not register or open the terminal. */
     private void denyAccess(WebSocketSession session, Long userId, String agentId, String reason) {
-        // audit_log.resource_id 与 agent.id 都是 64 字符，过长的非法路径不能阻止审计。
+        // audit_log.resource_id and agent.id are limited to 64 characters. An overlong invalid path must not prevent auditing.
         String auditAgentId = agentId != null && agentId.length() <= 64 ? agentId : null;
         String logAgentId = auditAgentId == null ? "<invalid>"
                 : auditAgentId.replaceAll("[\\p{Cntrl}\\p{Zl}\\p{Zp}]", "?");

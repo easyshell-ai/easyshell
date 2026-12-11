@@ -24,11 +24,11 @@ public class WorkflowNodeRun extends BaseEntity {
     @Column(length = 64)
     private String id;
 
-    /** 软关联 workflow_run.id（零外键） */
+    /** Application-level reference to workflow_run.id, with no foreign key. */
     @Column(name = "run_id", nullable = false, length = 64)
     private String runId;
 
-    /** 匹配 ^[a-z][a-z0-9_]{0,63}$，与 outputVar 不得相同（发布期 ERROR） */
+    /** Must match ^[a-z][a-z0-9_]{0,63}$ and differ from outputVar, or publication fails validation. */
     @Column(name = "node_key", nullable = false, length = 64)
     private String nodeKey;
 
@@ -36,18 +36,18 @@ public class WorkflowNodeRun extends BaseEntity {
     @Column(name = "node_type", nullable = false, length = 32)
     private String nodeType;
 
-    /** 从 1 开始，每次重试 +1；uk_node_run 兜底抢占竞态（MF-10） */
+    /** Start at one and increment on each retry. uk_node_run prevents concurrent attempt claims (MF-10). */
     @Column(nullable = false)
     private Integer attempt = 1;
 
     /**
-     * pending -> running -> succeeded | failed | skipped | cancelled | timeout，
-     * 外加 running -> waiting -> running（审批挂起）
+     * State transitions: pending to running, then succeeded, failed, skipped, cancelled,
+     * or timeout. An approval may suspend a running node in waiting and later resume it.
      */
     @Column(nullable = false, length = 16)
     private String status = "pending";
 
-    /** parameters Map + rawParams 声明；不含渲染后脚本全文（MF-13） */
+    /** Rendered parameter values and rawParams declarations, without the full rendered script (MF-13). */
     @Lob
     @Column(name = "input_json", columnDefinition = "MEDIUMTEXT")
     private String inputJson;
@@ -56,18 +56,18 @@ public class WorkflowNodeRun extends BaseEntity {
     @Column(name = "output_json", columnDefinition = "MEDIUMTEXT")
     private String outputJson;
 
-    /** 完整内容字节流的 SHA-256；截断时输入 = 截断后 8192B（MF-13） */
+    /** SHA-256 of the content bytes; when truncated, hash the retained 8192-byte representation (MF-13). */
     @Column(name = "output_sha256", length = 64, columnDefinition = "CHAR(64)")
     private String outputSha256;
 
     @Column(name = "preview_sha256", length = 64, columnDefinition = "CHAR(64)")
     private String previewSha256;
 
-    /** 声明了 raw:true 的参数名清单（审计用） */
+    /** Names of parameters declared raw:true, for audit. */
     @Column(name = "raw_params", length = 256)
     private String rawParams;
 
-    /** 大输出 artifact 句柄（M2 启用，M1 恒空） */
+    /** Artifact handles for large output. Always empty in M1; intended for M2. */
     @Column(name = "artifact_ids", length = 512)
     private String artifactIds;
 
@@ -77,20 +77,20 @@ public class WorkflowNodeRun extends BaseEntity {
     @Column(name = "warning_message", length = 1024)
     private String warningMessage;
 
-    /** 派发时从 Agent.agentVersion 读取的快照 {agentId: version}（B12，零 Job 表改动） */
+    /** Snapshot of agent ID to Agent.agentVersion at dispatch, stored without changing the Job table (B12). */
     @Lob
     @Column(name = "agent_versions", columnDefinition = "MEDIUMTEXT")
     private String agentVersions;
 
-    /** cancel 是否已送达 agent（X4：1.2.x 立项前 agent 无 cancel 消息） */
+    /** Whether cancellation was delivered to the agent. Pre-1.2.x agents had no cancellation message (X4). */
     @Column(name = "cancel_delivered", nullable = false)
     private Boolean cancelDelivered = false;
 
-    /** 软关联 task.id（零外键），script-exec 复用 createAndDispatch 的产物 */
+    /** Application-level task.id reference, without a foreign key. script-exec uses the task created by createAndDispatch. */
     @Column(name = "task_id", length = 64)
     private String taskId;
 
-    /** 软关联 workflow_approval.id（零外键），approval 节点挂起时回填 */
+    /** Application-level workflow_approval.id reference, filled when an approval node suspends. */
     @Column(name = "approval_id")
     private Long approvalId;
 

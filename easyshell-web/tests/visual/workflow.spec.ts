@@ -2,10 +2,9 @@ import { expect, test } from '@playwright/test';
 import { bootstrap, maskVolatile, waitStable } from './helpers';
 
 /**
- * 工作流 M1 视觉基线：列表 / 编辑器（含画布）/ 运行列表 / 运行监控 / 审批中心。
- *
- * 与 routes.spec.ts 同一纪律：先证明页面真的渲染到预期稳态（fixture 数据 + 0 page error），
- * 再截图。暗色 1440 一个 project 铺基线。
+ * M1 visual baselines for the workflow list, editor, run list, run monitor,
+ * and approval center. As in routes.spec.ts, assert populated fixture data and
+ * zero page errors before capturing snapshots. Use dark-1440 for the baseline.
  */
 
 const ROUTES: Array<{ name: string; path: string; anchor: (page: import('@playwright/test').Page) => Promise<void> }> = [
@@ -22,7 +21,7 @@ const ROUTES: Array<{ name: string; path: string; anchor: (page: import('@playwr
     path: '/workflow/editor/2',
     anchor: async (page) => {
       await expect(page.getByTestId('workflow-canvas')).toBeVisible();
-      // 工作流 v2：start/end + script/condition/approval/notify/wait/transform
+      // Workflow v2 includes Start, End, script, condition, approval, notify, wait, and transform.
       await expect(page.locator('.react-flow__node')).toHaveCount(8);
       await expect(page.locator('.react-flow__edge')).toHaveCount(8);
       await expect(page.locator('.react-flow__node[data-id="start"]')).toBeVisible();
@@ -46,7 +45,7 @@ const ROUTES: Array<{ name: string; path: string; anchor: (page: import('@playwr
     anchor: async (page) => {
       await expect(page.getByTestId('workflow-canvas')).toBeVisible();
       await expect(page.locator('.react-flow__node')).toHaveCount(8);
-      // 运行态节点按 nodeRun 状态着色（succeeded 走语义色）
+      // Color each node by nodeRun status, using the succeeded semantic color for success.
       await expect(page.locator('.wf-node[data-status="succeeded"]').first()).toBeVisible();
       await expect(page.getByTestId('run-log')).toBeVisible();
     },
@@ -72,7 +71,7 @@ for (const route of ROUTES) {
     await page.goto(route.path);
     await waitStable(page);
     await route.anchor(page);
-    // 画布动效（fitView 过渡）结束后再截，避免稳态竞态
+    // Wait for the fitView transition before capturing a steady-state screenshot.
     await page.waitForTimeout(300);
 
     expect(pageErrors).toEqual([]);

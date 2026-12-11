@@ -15,7 +15,7 @@ export interface PageStat {
 
 export default function PageStats({ items, columns }: { items: PageStat[]; columns?: number }) {
   const { token } = theme.useToken();
-  // 24 栅格除不尽 5，会让 5 指标页右侧永久空出 4/24。桌面端改用 CSS Grid 等分。
+  // Five values do not divide evenly into 24 columns. Use equal CSS Grid columns on desktop rather than leaving four columns empty.
   const gridStyle = {
     '--es-stat-cols': columns ?? Math.min(Math.max(items.length, 1), 6),
   } as CSSProperties;

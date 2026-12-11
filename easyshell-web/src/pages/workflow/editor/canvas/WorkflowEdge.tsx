@@ -11,10 +11,10 @@ import { conditionBadgeTitle, edgePillOf } from './edgeStyle';
 import type { WorkflowFlowEdge, WorkflowFlowNode } from '../../graph';
 
 /**
- * 自定义边：IF/ELSE 胶囊常驻，普通边无标签（§3.5）。
+ * Render persistent IF/ELSE pills; ordinary edges have no persistent label (§3.5).
  *
- * 源节点类型优先从 React Flow store 查（新建连线没有 data.sourceType），
- * 查不到时回落到 definitionToFlow 写入的 data.sourceType。
+ * Prefer the source node type from the React Flow store, since new edges can lack
+ * data.sourceType. Otherwise use the type stored by definitionToFlow.
  */
 export default function WorkflowEdge(props: EdgeProps<WorkflowFlowEdge>) {
   const {

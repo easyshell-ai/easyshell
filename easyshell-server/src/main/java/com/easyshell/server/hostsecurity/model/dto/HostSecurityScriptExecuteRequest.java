@@ -11,7 +11,7 @@ import lombok.Data;
 @Data
 public class HostSecurityScriptExecuteRequest {
 
-    /** Optional preview hash. A mismatch stops before dispatch with "内容已变化，请重新预览". */
+    /** Optional preview hash. On mismatch, stop before dispatch and ask the user to preview the changed content again. */
     @Pattern(regexp = "^[0-9a-fA-F]{64}$", message = "expectedSha256 must be a SHA-256 hex digest")
     private String expectedSha256;
 

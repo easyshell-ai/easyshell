@@ -154,11 +154,12 @@ public class ChatModelFactory {
     }
 
     /**
-     * 解析模型，可选覆盖 temperature（工作流 llm 节点）。
+     * Resolve a model with an optional temperature override for workflow LLM nodes.
      *
-     * <p>temperature 为 null 时保持原有缓存语义；非 null 时按 provider/model/temperature
-     * 组合缓存，避免不同节点互相污染默认参数。GitHub Copilot 的 reasoning/responses
-     * 模型不接受 temperature，沿用其模型感知的默认选项。</p>
+     * <p>A null temperature preserves existing caching behavior. Otherwise cache by
+     * provider, model, and temperature so one node cannot change another node's
+     * defaults. GitHub Copilot reasoning and Responses models do not accept temperature;
+     * keep their model-aware defaults.</p>
      */
     public ChatModel getChatModel(@Nullable String provider, @Nullable String modelOverride,
                                   @Nullable Double temperature) {
@@ -278,7 +279,7 @@ public class ChatModelFactory {
                         .build());
     }
 
-    /** temperature 缺省 0.7，与既有各 Provider 默认值一致 */
+    /** Default temperature is 0.7, consistent with the existing provider defaults. */
     private static double temperatureOr(Double temperature) {
         return temperature == null || !Double.isFinite(temperature) ? 0.7 : temperature;
     }

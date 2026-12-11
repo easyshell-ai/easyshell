@@ -12,9 +12,9 @@ import type { WorkflowVariableGroup } from '../../variables';
 import { ParametersEditor } from '../NodeConfigFields';
 
 /**
- * 沙箱数据转换节点：language / inputs 映射 / monospace code / timeout。
+ * Sandbox settings: language, input mappings, monospace source editor, and timeout.
  *
- * 样例由已配置的隔离执行服务运行。
+ * The configured isolated execution service runs the example.
  */
 export interface CodeFieldsProps {
   workflowId?: number;

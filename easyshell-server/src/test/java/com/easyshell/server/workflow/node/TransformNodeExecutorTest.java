@@ -92,7 +92,7 @@ class TransformNodeExecutorTest {
         assertThat(output.get("usage")).isEqualTo(93.5);
         assertThat(output.get("payload")).isEqualTo(upstream);
         assertThat(output.get("summary")).isEqualTo("磁盘 /data 使用率 93.5%");
-        // 非纯 ${path} 模板保留首尾空白（trim 只用于 exact 判定）
+        // Keep leading and trailing whitespace in templates other than a standalone ${path}. Trim only for the exact-match check.
         assertThat(output.get("padded")).isEqualTo("  /data  ");
         assertThat(output.get("literal")).isEqualTo("ok");
     }

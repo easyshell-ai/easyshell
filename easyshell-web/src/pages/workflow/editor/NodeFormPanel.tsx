@@ -75,15 +75,15 @@ import { EndOutputsEditor } from './inspector/EndOutputsEditor';
 import { TransformMappingsEditor } from './inspector/TransformMappingsEditor';
 
 /**
- * 配置 Tab = 被选中节点的 config 编辑器（设计 §3.3）。
+ * The configuration tab edits the selected node's config (§3.3).
  *
- * 字段名契约：写进 {@link WorkflowNode.config} 的键与服务端执行器读取的键逐字一致——
- * `script`/`targets`/`parameters`/`rawParams`、`channels`/`messageTemplate`、
- * `title`/`timeoutSec`/`onTimeout`、`expression`、`durationSec`、
- * `mappings`、`instructions`/`input`/`maxInputChars`、`outputs`。
- * 错一个字母 = 发布期 NODE_CONFIG_INVALID，所以这里没有前端别名层。
+ * Keys in {@link WorkflowNode.config} must match the server executors exactly:
+ * script, targets, parameters, rawParams, channels, messageTemplate, title,
+ * timeoutSec, onTimeout, expression, durationSec, mappings, instructions, input,
+ * maxInputChars, and outputs. Publication rejects misspelled keys with
+ * NODE_CONFIG_INVALID, so the editor does not introduce aliases.
  *
- * Start 的入参不在 config：写 definition.variables，经 onSaveMeta（editor.updateMeta）。
+ * Start inputs are stored in definition.variables via onSaveMeta (editor.updateMeta).
  */
 
 const { Text } = Typography;
@@ -104,18 +104,18 @@ export interface NodeFormPanelProps {
   definition?: WorkflowDefinition;
   onClose?: () => void;
   onSave: (key: string, patch: Partial<WorkflowNode>) => void;
-  /** Start 节点专用：写 definition.variables */
+  /** Start only: update definition.variables. */
   onSaveMeta?: (variables: Record<string, VariableSpec>, label?: string) => void;
   onRequestDelete: (key: string) => void;
-  /** 脚本寻址使用 getHostList / getClusterList / getTagList 的真实下拉 */
+  /** Populate target dropdowns from getHostList, getClusterList, and getTagList. */
   remoteOptions?: boolean;
-  /** 检查器把保存/删除放到外层固定 footer 时设为 false */
+  /** Set false when the parent inspector renders Save and Delete in its fixed footer. */
   showFooter?: boolean;
-  /** 由父组件持有提交函数（footer 在 Tabs 外层固定显示） */
+  /** Expose the submit callback to the parent that renders the fixed footer outside the tabs. */
   submitRef?: React.MutableRefObject<(() => Promise<void>) | null>;
 }
 
-/** antd Form 托管的标量字段（结构字段 targets/parameters/channels 走受控 state） */
+/** Ant Design Form manages scalar fields. Targets, parameters, and channels use controlled state. */
 interface FormValues {
   name: string;
   script?: string;
@@ -157,7 +157,7 @@ interface FormValues {
   codeTimeoutSec?: number;
 }
 
-/* ── config 读取助手（宽松：老草稿/手写 JSON 可能缺字段或类型不符） ── */
+/* Read legacy or hand-written config defensively: fields can be missing or have the wrong type. */
 
 function str(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback;
@@ -194,7 +194,7 @@ function mappingRows(value: unknown): TransformMapping[] {
   });
 }
 
-/** 从 config.targets 还原表单态；mode 缺省按 explicit（服务端把缺 mode 当发布 ERROR） */
+/** Restore form state from config.targets. Use explicit for a missing mode in the form; server validation still rejects an omitted mode. */
 function targetsOf(config: Record<string, unknown>): TargetsValue {
   const raw: Record<string, unknown> =
     config.targets && typeof config.targets === 'object' && !Array.isArray(config.targets)
@@ -212,7 +212,7 @@ function targetsOf(config: Record<string, unknown>): TargetsValue {
   };
 }
 
-/** 表单态 targets → config.targets（只写当前 mode 的那一个键，不留上一 mode 的残留） */
+/** Convert target form values to config.targets using only the active mode's key. */
 function targetsConfigOf(value: TargetsValue): TargetsConfig {
   switch (value.mode) {
     case 'explicit':
@@ -226,7 +226,7 @@ function targetsConfigOf(value: TargetsValue): TargetsConfig {
   }
 }
 
-/** 滤掉空键（"刚点添加还没取名"的中间态不该进 definition） */
+/** Omit blank keys from the definition; they are only an intermediate state while adding a row. */
 function compactParameters(parameters: Record<string, string>): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [key, value] of Object.entries(parameters)) {
@@ -262,8 +262,8 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
   const [initialEpoch] = useState(renderEpoch);
   const sessionValid = initialEpoch === renderEpoch;
 
-  // 结构字段（对象/数组）由面板自持：antd Form 托管不了 targets 的按 mode 动态显隐，
-  // 而 parameters/channels 的增删行也不适合走 Form store
+  // Keep structured fields in panel state because target controls change with mode,
+  // and parameter/channel additions and removals are not managed as scalar form fields.
   const [targets, setTargets] = useState<TargetsValue>(EMPTY_TARGETS);
   const [parameters, setParameters] = useState<Record<string, string>>({});
   const [parametersValid, setParametersValid] = useState(true);
@@ -371,7 +371,7 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
     };
   }, [node]);
 
-  // 换节点/重开面板时把结构字段同步成该节点的 config（否则会带着上一个节点的值）
+  // Reset structured fields from the current node when switching nodes or reopening the panel.
   useEffect(() => {
     if (!open || !node || !initialValues) return;
     const config = node.config || {};
@@ -513,7 +513,7 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
     try {
       values = await form.validateFields();
     } catch {
-      return; // 校验失败：antd 已在字段上标红，不再静默提交
+      return; // Do not submit after validation fails; Ant Design already marks the invalid fields.
     }
     if (!current() || !parameterValidity.current) return;
 
@@ -679,7 +679,7 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
     }
   };
 
-  // 固定 footer 由 NodeInspector 渲染时，把提交函数交给父组件（ref 只在 effect 里写）
+  // When NodeInspector owns the fixed footer, register the submit callback through a ref in an effect.
   useEffect(() => {
     if (submitRef) {
       submitRef.current = sessionValid && open && node ? handleSubmit : null;
@@ -687,7 +687,7 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
     }
   });
 
-  /** raw 参数必须配 riskPolicy >= allow_medium（服务端 ERROR，这里提前告知而非代改） */
+  /** Raw parameters need a risk policy that permits at least allow_medium. Warn before server validation without changing the policy automatically. */
   const rawNeedsMedium =
     nodeType === 'script-exec' && rawParams.length > 0 && form.getFieldValue('riskPolicy') === 'block';
   const targetIdsEmpty =

@@ -74,8 +74,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * TaskController 的 Lite 访问语义：读端点对所有有效账号开放，历史任务不会因执行身份或
- * 主机代次变化而隐藏；写端点仍走唯一风险门禁。
+ * TaskController Lite access: all active accounts can read tasks, including history
+ * across changes to execution identity or host generation. Writes still pass through
+ * the single dispatch risk gate.
  */
 @ExtendWith(MockitoExtension.class)
 @DisplayName("TaskController — 任务读写端点的 Lite 访问语义")
@@ -107,12 +108,12 @@ class TaskControllerTest {
 
     private Authentication auth(Long userId) {
         Authentication auth = mock(Authentication.class);
-        // lenient：读取路径不读 principal；create 路径不读 authorities
+        // Use lenient stubs: reads do not inspect the principal, and create does not inspect authorities.
         lenient().when(auth.getPrincipal()).thenReturn(userId);
         lenient().when(auth.isAuthenticated()).thenReturn(true);
         java.util.Collection<org.springframework.security.core.GrantedAuthority> authorities =
                 List.of(new SimpleGrantedAuthority("ROLE_USER"));
-        // thenAnswer 避开 getAuthorities() 通配符捕获导致的 thenReturn 类型约束
+        // Use thenAnswer to avoid thenReturn's wildcard-capture constraint with getAuthorities().
         lenient().when(auth.getAuthorities()).thenAnswer(inv -> authorities);
         return auth;
     }

@@ -5557,6 +5557,7 @@
       "submit": "触发",
       "success": "已触发运行",
       "failed": "触发失败",
+      "outcomeUnknown": "无法确认工作流是否已启动。请查看运行列表，或在此窗口用相同入参和幂等键重试。",
       "notPublished": "工作流尚未发布，请先发布",
       "concurrency": "全局并发已满，运行进入排队",
       "noVariables": "该工作流没有声明入参变量",

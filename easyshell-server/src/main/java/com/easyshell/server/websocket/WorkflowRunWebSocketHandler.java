@@ -27,21 +27,20 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * 工作流运行实时通道（设计 §6.4：{@code /ws/workflow/run/{runId}}）。
+ * Live workflow run channel (design §6.4, {@code /ws/workflow/run/{runId}}).
  *
- * <p>方向：服务端 → 客户端推 {@code RUN_STARTED / NODE_STARTED / NODE_SUCCEEDED /
- * NODE_FAILED / NODE_SKIPPED / NODE_WAITING / NODE_CANCELLED / APPROVAL_REQUESTED /
- * APPROVAL_DECIDED / RUN_WAITING / RUN_SUCCEEDED / RUN_FAILED / RUN_CANCELLED /
- * RUN_TIMEOUT}（引擎事件的超集，原样透传）；客户端 → 服务端只认 {@code PING}（回 PONG）。
- * <b>节点日志不在这里重造</b>：script-exec 的 agent 原始日志仍走
- * {@code /ws/task/log/{taskId}，监控页按 nodeRun.taskId 分别建连。</p>
+ * <p>The server forwards RUN_STARTED, NODE_STARTED, NODE_SUCCEEDED, NODE_FAILED,
+ * NODE_SKIPPED, NODE_WAITING, NODE_CANCELLED, APPROVAL_REQUESTED, APPROVAL_DECIDED,
+ * RUN_WAITING, RUN_SUCCEEDED, RUN_FAILED, RUN_CANCELLED, and RUN_TIMEOUT. The
+ * client can send only PING, answered with PONG. Raw script-exec agent logs stay
+ * on {@code /ws/task/log/{taskId}}; the monitor connects for each nodeRun.taskId.</p>
  *
- * <p><b>资源级授权（Lite）</b>：握手通过只证明"登录了"，
- * {@link #afterConnectionEstablished} 还要检查当前连接有有效账号且 run 真实存在；
- * 不检查 startedBy、工作流创建者或角色。run 不存在 / 查询异常一律拒绝
- * （fail-closed，不向探测方泄露 runId 是否存在），越权关闭为
- * {@link CloseStatus#POLICY_VIOLATION} 并记 WARN 审计。范式与 1.1.2 修好的
- * {@link TaskLogWebSocketHandler} 完全一致。</p>
+ * <p>Lite authorization: the handshake authenticates, then
+ * {@link #afterConnectionEstablished} requires an active account and an existing
+ * run. It does not check the initiator, workflow creator, or roles. A missing run
+ * or lookup failure is denied without disclosing existence. Close with
+ * {@link CloseStatus#POLICY_VIOLATION} and audit at WARN, matching
+ * {@link TaskLogWebSocketHandler} since the 1.1.2 fix.</p>
  */
 @Slf4j
 @Component
@@ -105,8 +104,8 @@ public class WorkflowRunWebSocketHandler extends TextWebSocketHandler {
     }
 
     /**
-     * 资源级授权：当前连接有有效账号且 run 存在即放行；不检查触发人、创建者或角色。
-     * 任何异常（仓库不可用等）按拒绝处理——安全通道不能因故障放行。
+     * Authorize an active account if the run exists, without checking the initiator,
+     * creator, or role. Fail closed on any error, including an unavailable repository.
      */
     private boolean canAccessRun(Long userId, String runId) {
         try {
@@ -122,7 +121,7 @@ public class WorkflowRunWebSocketHandler extends TextWebSocketHandler {
         }
     }
 
-    /** 越权审计（§6.4：WARN + WS_ACCESS_DENIED；写失败不能阻止关闭） */
+    /** Audit denial (§6.4, WARN and WS_ACCESS_DENIED). An audit write failure must not prevent closing the connection. */
     private void auditDenial(Long userId, String runId) {
         try {
             String name = userId == null ? "UNKNOWN" : userRepository.findById(userId)
@@ -156,7 +155,7 @@ public class WorkflowRunWebSocketHandler extends TextWebSocketHandler {
         }
     }
 
-    /** 推送一个工作流事件（{@code WorkflowEventBroadcaster} 的唯一入口） */
+    /** Send one workflow event. This is {@code WorkflowEventBroadcaster}'s sole entry point. */
     public void broadcast(WorkflowEvent event) {
         var sessions = runSessions.get(event.runId());
         if (sessions == null || sessions.isEmpty()) {

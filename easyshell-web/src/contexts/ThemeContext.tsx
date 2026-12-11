@@ -16,7 +16,7 @@ function savePreference(key: string, value: string): void {
 }
 
 /**
- * 保留显式选择及旧键迁移；新用户及无效值继续默认 light。
+ * Preserve explicit choices and migrate the legacy key. Default to light for new users or invalid values.
  */
 function migrateLegacyTheme(): void {
   const saved = readPreference(THEME_MODE_KEY);

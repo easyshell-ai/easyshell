@@ -114,9 +114,9 @@ describe('handle contract', () => {
     };
     expect(classifierClassNamesOf(classifier.config)).toEqual(['disk', 'network']);
     expect(sourceHandlesForNode(classifier)).toEqual(['disk', 'network', HANDLE_CLASSIFIER_DEFAULT]);
-    // 空配置时仍有 default 兜底
+    // Keep the default fallback handle when the configuration is empty.
     expect(sourceHandlesForNode(node('empty', 'classifier'))).toEqual([HANDLE_CLASSIFIER_DEFAULT]);
-    // 静态入口与其它类型保持兼容
+    // Keep the static entry point compatible with other types.
     expect(sourceHandlesForNode('condition')).toEqual([HANDLE_TRUE, HANDLE_FALSE]);
     expect(sourceHandlesForNode('llm')).toEqual([HANDLE_OUT]);
     expect(sourceHandlesForNode('end')).toEqual([]);
@@ -187,7 +187,7 @@ describe('checkConnection', () => {
       ...ctx,
       edges: [{ id: 'pick:disk->a', from: 'pick', to: 'a', sourceHandle: 'disk' }],
     };
-    // 同一 class 换目标：拒绝；同一 class 同一目标：重复边；default 同样只允许一条出边
+    // Changing the target on an occupied class handle is rejected; the same target is a duplicate. Default also allows only one outgoing edge.
     expect(checkConnection(withDisk, { source: 'pick', target: 'b', sourceHandle: 'disk' })).toBe(
       'CLASSIFIER_HANDLE_TAKEN'
     );
@@ -238,7 +238,7 @@ describe('definition <-> flow roundtrip', () => {
       ],
       variables: { env: { type: 'string', required: true } },
     });
-    // b 不存在时边被丢弃，补一个节点让 roundtrip 完整
+    // An edge to missing b is dropped. Add b so the full graph can round-trip.
     original.nodes.push(node('b'));
 
     const { nodes, edges } = definitionToFlow(original);
@@ -246,7 +246,7 @@ describe('definition <-> flow roundtrip', () => {
     expect(edges).toHaveLength(2);
     expect(edges.find((e) => e.id === 'cond:true->b')?.sourceHandle).toBe(HANDLE_TRUE);
     expect(edges.find((e) => e.id === 'a:out->cond')?.sourceHandle).toBe(HANDLE_OUT);
-    // 表达式只进 data(tooltip)，不再用 label 常驻在边上
+    // Keep the expression in tooltip data only, not in the persistent edge label.
     expect(edges.find((e) => e.id === 'cond:true->b')?.label).toBeUndefined();
     expect(edges.find((e) => e.id === 'cond:true->b')?.data?.condition).toBe('a>1');
 
@@ -259,7 +259,7 @@ describe('definition <-> flow roundtrip', () => {
     expect(back.edges.find((e) => e.from === 'cond' && e.to === 'b')?.condition).toBe('a>1');
     expect(back.edges.find((e) => e.from === 'cond' && e.to === 'b')?.sourceHandle).toBe(HANDLE_TRUE);
     expect(back.edges.find((e) => e.from === 'a' && e.to === 'cond')?.condition).toBeUndefined();
-    // 普通节点的 out 是缺省语义：definition 不再写冗余 sourceHandle
+    // Ordinary nodes use out implicitly. Do not write a redundant sourceHandle.
     expect(back.edges.find((e) => e.from === 'a' && e.to === 'cond')?.sourceHandle).toBeUndefined();
   });
 
@@ -355,7 +355,7 @@ describe('auto layout', () => {
     expect(positions.a.x).toBeLessThan(positions.b.x);
     expect(positions.b.x).toBe(positions.c.x);
     expect(positions.d.x).toBeGreaterThan(positions.c.x);
-    expect(positions.a.y).toBe(positions.b.y - 0); // 同层首元素同一 y 起点
+    expect(positions.a.y).toBe(positions.b.y - 0); // The first node on each layer starts at the same y-coordinate.
     expect(positions.c.y).toBeGreaterThan(positions.b.y);
     expect(positions.d.y).toBeLessThan(positions.c.y);
   });

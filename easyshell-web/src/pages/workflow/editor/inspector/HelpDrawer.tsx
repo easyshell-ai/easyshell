@@ -5,8 +5,9 @@ import { NODE_REGISTRY } from '../nodeRegistry';
 import { NodeTypeIcon } from '../NodeIcon';
 
 /**
- * 帮助抽屉（设计 §3.4）：4 步入门 / 变量语法 / 12 类节点速查 / 完整示例 / 安全边界。
- * 中英文均由 workflow.help.* 提供，代码示例保持英文（代码不是文案）。
+ * Help drawer (§3.4): four-step introduction, variable syntax, twelve node types,
+ * a complete example, and execution boundaries. Localize copy through workflow.help.*
+ * and keep code examples as code.
  */
 export interface HelpDrawerProps {
   open: boolean;

@@ -7,8 +7,8 @@ import type { WorkflowVariableGroup } from '../../variables';
 import { VariableInput } from './VariablePicker';
 
 /**
- * Transform 节点配置 = 映射行（config.mappings）。
- * 纯 `${path}` 保留原类型；含字面量时按模板字符串拼接。
+ * Edit Transform mapping rows in config.mappings. A standalone ${path}
+ * preserves its type; a path mixed with literal text renders as a string.
  */
 
 export interface TransformMappingsEditorProps {

@@ -6,8 +6,8 @@ import { VariableInput } from './VariablePicker';
 import { StructuredSchemaEditor } from './LlmFields';
 
 /**
- * AI 分析节点的配置字段：instructions / input / maxInputChars / outputMode / jsonSchema。
- * 安全边界：AI 只读上游输出并产出结论文本或 JSON，不执行任何命令（AGENTS.md §6）。
+ * AI analysis settings: instructions, input, maxInputChars, outputMode, and jsonSchema.
+ * The node reads upstream output and returns text or JSON without executing commands.
  */
 export interface AiAnalyzeFieldsProps {
   groups: WorkflowVariableGroup[];

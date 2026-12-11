@@ -12,9 +12,9 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 
 /**
- * {@link DispatchAuthority#BUILTIN_READONLY_SCRIPT} 授权的证据校验器。
+ * Evidence verifier for {@link DispatchAuthority#BUILTIN_READONLY_SCRIPT}.
  *
- * <p>只授权与内置探测脚本逐字节一致的正文。归类探测额外绑定固定的版本引用。
+ * <p>Authorize only content that matches a built-in detection script byte for byte. Classification probes also require a pinned version reference.</p>
  */
 @Service
 public class BuiltinDetectionScriptVerifier implements DispatchEvidenceVerifier {

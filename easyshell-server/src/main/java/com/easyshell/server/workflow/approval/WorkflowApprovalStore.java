@@ -14,10 +14,11 @@ import java.time.LocalDateTime;
 import java.util.Optional;
 
 /**
- * 审批行存储（DB 是唯一事实源，§3.8）。
+ * Approval persistence; the database is authoritative (§3.8).
  *
- * <p>创建时渲染一次 {@code detail_json} 并<b>永久不可变</b>（§7.1.2）；决策是带
- * version 乐观锁的条件 UPDATE，重复决策影响 0 行（409 APPROVAL_DECIDED）。</p>
+ * <p>Render {@code detail_json} once at creation and keep it immutable (§7.1.2).
+ * Decisions use a conditional update with an optimistic version check. Duplicate
+ * decisions affect no rows (409 APPROVAL_DECIDED).</p>
  */
 @Slf4j
 @Service
@@ -42,7 +43,7 @@ public class WorkflowApprovalStore {
         throw new IllegalStateException("审批必须通过挂起服务与 attempt 原子绑定");
     }
 
-    /** 创建审批并参与调用方事务；不隐式开启独立事务。 */
+    /** Create the approval in the caller's transaction without opening a separate transaction. */
     WorkflowApproval createInTransaction(String runId, String nodeKey, String nodeType, String title,
                                                 String detailJson, String riskLevel, String riskMatches,
                                                 String approverRole, int timeoutSec) {
@@ -73,15 +74,15 @@ public class WorkflowApprovalStore {
     }
 
     /**
-     * 决策端点唯一写入口（MF-8：只做状态迁移）。
+     * Sole decision write path (MF-8); only transition the state.
      *
-     * @return 决策后的审批行（属于调用方事务，尚未提交）；null = 已有人决策过
-     *         或版本已被推进（调用方转 409 APPROVAL_DECIDED）。
-     *         <p>为什么返回整行而不是布尔：{@code @Modifying} 批量 UPDATE <b>不进</b>持久化
-     *         上下文，调用方（决策端点）手里那行还是决策前的旧快照——直接把它回给前端，
-     *         响应体里的 status 会是 pending，用户以为没批成功。这里 refresh 出真实状态
-     *         （含被条件 UPDATE 推进过的 version）再交出去，调用方不需要、也不能再就地改它：
-     *         那行在调用方事务里是托管实体，改它会在提交时被 flush 成一次假的乐观锁冲突。</p>
+     * @return the updated approval, still uncommitted in the caller's transaction,
+     *         or null if another decision won or the version advanced (409 APPROVAL_DECIDED).
+     *         <p>{@code @Modifying} bulk updates bypass the persistence context. Returning
+     *         its original snapshot would show pending after a successful decision.
+     *         Refresh the row to return the real state and incremented version. The
+     *         caller must not mutate the managed row, as flushing it may cause a
+     *         spurious optimistic-lock conflict.</p>
      */
     public WorkflowApproval decide(Long approvalId, String status, Long decidedBy, String comment) {
         if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
@@ -117,9 +118,9 @@ public class WorkflowApprovalStore {
     }
 
     /**
-     * 看门狗置超时（§3.10 四级超时之审批级）。
+     * Time out an approval from the watchdog (§3.10, approval-level timeout).
      *
-     * @return true = 本线程置了 timeout；false = 已被人工决策抢先
+     * @return true if this caller marked it timed out; false if a manual decision won
      */
     public boolean expire(Long approvalId) {
         return Boolean.TRUE.equals(requiredTransaction.execute(tx -> {
@@ -132,7 +133,7 @@ public class WorkflowApprovalStore {
         }));
     }
 
-    /** 先读不可变的 runId，再锁 run；等待期间审批可能已改变，必须刷新快照。 */
+    /** Read the immutable runId before locking the run. The approval may change while waiting, so refresh its snapshot afterward. */
     private boolean lockRunAndRefreshApproval(WorkflowApproval approval) {
         if (entityManager.find(WorkflowRun.class, approval.getRunId(), LockModeType.PESSIMISTIC_WRITE) == null) {
             return false;

@@ -59,7 +59,7 @@ import { computeAlignment, type AlignmentGuide, type Box } from './alignment';
 import WorkflowEdge from './WorkflowEdge';
 import type { WorkflowNodeType } from '../../types';
 
-/* ── 节点视觉（token-only，禁硬编码 hex） ─────────────────────────── */
+/* Node appearance uses theme tokens; do not hard-code hex colors. */
 
 const NODE_TYPE_ICON: Record<WorkflowNodeType, React.ReactNode> = {
   start: <PlayCircleOutlined />,
@@ -76,7 +76,7 @@ const NODE_TYPE_ICON: Record<WorkflowNodeType, React.ReactNode> = {
   end: <StopOutlined />,
 };
 
-/** 运行态状态色：全部来自 src/theme 语义变量（深/浅色自动切换） */
+/** Run status colors use semantic tokens from src/theme for both light and dark modes. */
 const STATUS_VAR: Record<string, string> = {
   pending: semanticVar('pending'),
   running: semanticVar('running'),
@@ -89,7 +89,7 @@ const STATUS_VAR: Record<string, string> = {
   timeout: semanticVar('timeout'),
 };
 
-/** condition 双出把手的纵向位置（右上 true / 右下 false）；classifier 按 handle 数均分 */
+/** Place true above false on condition nodes; distribute classifier handles evenly. */
 const HANDLE_TOP_RATIO: Record<string, number> = {
   [HANDLE_IN]: 0.5,
   [HANDLE_OUT]: 0.5,
@@ -199,9 +199,10 @@ const nodeTypes = { workflowNode: WorkflowNodeCard };
 const edgeTypes = { workflowEdge: WorkflowEdge };
 
 /**
- * 提升到模块级的常量：React Flow 的 StoreUpdater 按 props 身份同步这些字段，
- * 每次渲染都传新对象会让 store 反复 setState → 节点重新测量 → onNodesChange →
- * 再渲染，形成 "Maximum update depth exceeded" 自环。
+ * Keep these constants at module scope. React Flow's StoreUpdater synchronizes
+ * them by prop identity. Passing new objects on each render can cause repeated
+ * store updates, node measurements, and onNodesChange callbacks until React
+ * reports "Maximum update depth exceeded".
  */
 const FIT_VIEW_OPTIONS = { padding: 0.2, maxZoom: 1 };
 const FIT_VIEW_OPTIONS_MOBILE = { padding: 0.16, minZoom: 0.45, maxZoom: 1 };
@@ -211,26 +212,26 @@ const TRANSLATE_EXTENT: [[number, number], [number, number]] = [
 ];
 const SNAP_GRID: [number, number] = [20, 20];
 
-/* ── 画布 ─────────────────────────────────────────────────────────── */
+/* Workflow canvas */
 
 export interface WorkflowCanvasProps {
   nodes: WorkflowFlowNode[];
   edges: WorkflowFlowEdge[];
   onNodesChange: OnNodesChange<WorkflowFlowNode>;
   onEdgesChange: OnEdgesChange<WorkflowFlowEdge>;
-  /** 连线请求（已过 checkConnection，父组件负责落库） */
+  /** Connection already validated by checkConnection; the parent persists it. */
   onConnect: (connection: Connection) => void;
   connectionContext: ConnectionContext;
   onDropNode: (type: WorkflowNodeType, position: { x: number; y: number }) => void;
-  /** 拖拽/方向键移动结束，父组件只落一次位置（拖拽中不序列化，NF-3） */
+  /** Persist positions once after mouse or keyboard movement stops. Do not serialize during a drag (NF-3). */
   onMoveNodes: (moves: Array<{ id: string; position: { x: number; y: number } }>) => void;
   onRequestDelete: (nodeKeys: string[], edgeIds: string[]) => void;
   onCopyNodes: (nodeKeys: string[]) => void;
   onPasteNodes: (payload: ClipboardPayload) => void;
   onDuplicateNodes: (nodeKeys: string[]) => void;
-  /** @deprecated 选中态由 React Flow 的 node.selected 派生；保留仅为运行监控页兼容 */
+  /** @deprecated Use React Flow's node.selected. Retained for run monitor compatibility. */
   onSelectionChange?: (nodeKeys: string[], edgeIds: string[]) => void;
-  /** 只读场景的节点打开回调；不接管 React Flow 的选中态。 */
+  /** Open a node in read-only mode without taking over React Flow selection. */
   onNodeClick?: (payload: WorkflowCanvasNodeClick) => void;
   onOpenNodeConfig: (key: string) => void;
   onEditEdge: (edgeId: string) => void;
@@ -238,7 +239,7 @@ export interface WorkflowCanvasProps {
   onRedo: () => void;
   onSave: () => void;
   readOnly?: boolean;
-  /** 只读态（运行监控）下的节点状态着色 */
+  /** Apply per-node status colors in the read-only run monitor. */
   statuses?: Record<string, string>;
 }
 
@@ -284,7 +285,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
     'edge.a11yDescription.default': t('workflow.canvas.aria.edge'),
   }), [t]);
 
-  // 编辑态 statuses 缺省 → 原样返回 nodes（零克隆）；监控态只克隆状态变化的节点
+  // Without statuses, return the original editor nodes. The monitor clones only nodes whose status changed.
   const decoratedNodes = useMemo(() => applyNodeStatuses(nodes, statuses), [nodes, statuses]);
 
   const miniMapNodeColor = useCallback((node: { id: string }) => {
@@ -318,7 +319,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
     [onConnect, rejectConnection]
   );
 
-  /* ── 对齐线与吸附 ─────────────────────────────────────────────── */
+  /* Alignment guides and snapping */
 
   const alignmentInputs = useCallback(
     (node: WorkflowFlowNode, dragged: WorkflowFlowNode[]) => {
@@ -358,7 +359,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
       const { snapped } = computeAlignment(movingBox, others);
       const dx = snapped.x - movingBox.x;
       const dy = snapped.y - movingBox.y;
-      // 无论是否吸附都提交一次：commit 对结构相同的文档 no-op，但未吸附的位移必须落库
+      // Commit once even without snapping. An unchanged definition is a no-op, but unsnapped moves must still persist.
       onMoveNodes(
         dragged.map((n) => ({
           id: n.id,
@@ -369,7 +370,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
     [alignmentInputs, onMoveNodes]
   );
 
-  /* ── 面板拖入 ─────────────────────────────────────────────────── */
+  /* Drag nodes from the palette */
 
   const handleDragOver = useCallback((event: React.DragEvent) => {
     event.preventDefault();
@@ -394,7 +395,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
     [onDropNode, screenToFlowPosition]
   );
 
-  /** 调色板的键盘等价入口（HTML5 拖拽对键盘不可达）：自定义事件带屏幕坐标，走同一条落点计算 */
+  /** The palette's keyboard alternative to HTML5 drag and drop sends screen coordinates through a custom event and uses the same placement calculation. */
   const handlePaletteDropEvent = useCallback(
     (event: Event) => {
       const detail = (event as CustomEvent<{ type?: WorkflowNodeType; clientX: number; clientY: number }>).detail;
@@ -412,7 +413,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
     return () => element.removeEventListener('wf:palette-drop', handlePaletteDropEvent);
   }, [handlePaletteDropEvent, readOnly]);
 
-  /* ── 键盘快捷键（选项 3 全集） ────────────────────────────────── */
+  /* Keyboard shortcuts (option 3) */
 
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent) => {
@@ -477,7 +478,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
         return;
       }
       if (event.key.startsWith('Arrow') && selectedNodeKeys.length > 0) {
-        // 自研 20px / Shift 4px（React Flow 内置是 5px 且不进撤销栈）
+        // Move 20 px normally or 4 px with Shift. React Flow's built-in 5 px move does not enter history.
         event.preventDefault();
         event.stopPropagation();
         const step = event.shiftKey ? KEY_MOVE_FINE : KEY_MOVE;
@@ -564,7 +565,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
         panOnDrag={false}
         panActivationKeyCode="Space"
         multiSelectionKeyCode="Control"
-        // 删除/移动由画布自己的键盘处理器接管（带确认、进撤销栈、可对齐吸附）
+        // The canvas handles deletion and movement shortcuts so they support confirmation, undo, and alignment snapping.
         deleteKeyCode={null}
         isValidConnection={readOnly ? undefined : isValidConnection}
         onNodeDrag={readOnly ? undefined : handleNodeDrag}

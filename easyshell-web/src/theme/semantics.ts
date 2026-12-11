@@ -1,7 +1,7 @@
 import { darkTheme, lightTheme, themeByMode } from './themeConfig';
 import { DEFAULT_ACCENT } from './appearance';
 
-/** 业务含义保持不变；颜色复用全站 token，不再维护第二套品牌/中性色。 */
+/** Keep the same semantic meanings while reusing shared site tokens for brand and neutral colors. */
 export type SemanticKey =
   | 'online' | 'offline' | 'unstable' | 'pending' | 'queued' | 'running'
   | 'waiting' | 'approvalWaiting' | 'succeeded' | 'partial' | 'timeout'
@@ -37,7 +37,7 @@ export const SEMANTIC: Record<SemanticKey, Record<SemanticMode, SemanticColors>>
   running: info, waiting, approvalWaiting: waiting, succeeded: success, partial: warning,
   timeout: warning, compensating: warning, interrupted: warning, failed: error,
   skipped: inactive, cancelled: inactive, riskLow: success, riskMedium: warning, riskHigh: error,
-  // 禁止级风险的既有紫色是风险语义，而非品牌/等待态；保留区分，不改风险含义。
+  // Purple indicates prohibited risk here. Keep it distinct from branding and waiting-state colors.
   riskBanned: {
     dark: { text: '#c0a8dd', bg: 'rgba(192,168,221,0.15)', border: 'rgba(192,168,221,0.30)' },
     light: { text: '#4c2889', bg: 'rgba(76,40,137,0.06)', border: 'rgba(76,40,137,0.22)' },
@@ -50,7 +50,7 @@ const kebab = (key: string): string => key.replace(/([a-z0-9])([A-Z])/g, '$1-$2'
 export function semanticVar(key: SemanticKey, part: keyof SemanticColors = 'text'): string {
   return `var(--${SEMANTIC_CSS_PREFIX}-${kebab(key)}-${part})`;
 }
-/** 唯一业务语义变量注入点；AntD 基础色由 cssVar 输出。 */
+/** Inject application semantic variables here. Ant Design supplies base colors through cssVar. */
 export function applySemanticColors(mode: SemanticMode, accentColor = DEFAULT_ACCENT): void {
   if (typeof document === 'undefined') return;
   const token = themeByMode(mode === 'dark', accentColor).token!;

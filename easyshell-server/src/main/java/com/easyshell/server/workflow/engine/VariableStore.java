@@ -16,27 +16,29 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 变量存储 —— M1 三条通道里<b>实际存在的一条</b>（标量通道）+ artifact 引用通道的降级形态。
+ * Workflow variable store for scalar data and the interim artifact-reference representation.
  *
- * <p><b>通道边界（§2.1 / §2.10）</b>：</p>
+ * <p>Channel boundaries (§2.1 and §2.10):</p>
  * <ul>
- *   <li><b>数据通道</b>：单节点 JSON ≤ 262144 UTF-8 字节完整进入内存和
- *       {@code workflow_node_run.output_json}；超限明确失败，不把预览作为下游数据。
- *       波末 {@code workflow_run.variables_json} 仍为有界展示快照，恢复使用节点完整输出。</li>
- *   <li><b>artifact 引用通道</b>：{@code workflow_artifact} 表在 M2（X15），M1 的临时方案就是
- *       上面的 preview 对象 + {@code workflow_node_run.output_json}/{@code output_sha256}，
- *       <b>不建新表、不落句柄</b>——{@code artifact_ids} 列 M1 恒空；</li>
- *   <li><b>secret 只写通道</b>：M1 明确不做（X13，agent payload 只有 script 一个字段，
- *       任何"secret 安全注入"都是装饰）。</li>
+ *   <li>A node's complete JSON output is available in memory and in
+ *       {@code workflow_node_run.output_json} up to 262144 UTF-8 bytes. Oversized
+ *       output fails explicitly. Downstream nodes and recovery use complete output,
+ *       never the bounded {@code workflow_run.variables_json} display snapshot.</li>
+ *   <li>M1 represents artifact references with the preview, {@code output_json},
+ *       and {@code output_sha256}. It does not create a separate artifact table or
+ *       store handles. {@code artifact_ids} remains empty until M2 (X15).</li>
+ *   <li>M1 has no write-only secret channel (X13). The agent payload carries only
+ *       the script and cannot securely carry a separate secret value.</li>
  * </ul>
  *
- * <p><b>并发写冲突</b>：发布期强制"同一 outputVar 只允许一个写者"（§2.8 fan-in M1 限制），
- * 因此正常运行不存在同键并发写。防御性兜底：后写者覆盖先写者并记 warning
- * （M2 的 last-write-wins / array-append / join 三策略尚未实现）。</p>
+ * <p>Publication allows at most one writer for each outputVar (§2.8). As a
+ * fallback, a later write to the same key replaces the previous one and records a
+ * warning; M2 merge policies (last-write-wins, array-append, and join) are not implemented.</p>
  *
- * <p><b>作用域</b>：{@code run.input.*} / {@code run.*} 元信息只读；
- * {@code nodes.<key>.output} 仅该节点的<b>拓扑后继</b>可读（发布期静态校验引用集合 ⊆ 祖先集合，
- * 运行期由 {@code NodeContext} 只注入祖先输出保证）。<b>没有全局变量通道</b>（v1 的 vars.* 已删除）。</p>
+ * <p>{@code run.input.*} and {@code run.*} metadata are read-only. Only
+ * descendants may read a node's output. Publication validates the ancestor relation,
+ * and {@code NodeContext} exposes only ancestor outputs at runtime.
+ * The old global {@code vars.*} namespace was removed.</p>
  */
 public class VariableStore implements VariableResolver {
 
@@ -55,20 +57,20 @@ public class VariableStore implements VariableResolver {
         initializedState = candidate;
     }
 
-    /** 标量内联阈值（UTF-8 字节，§2.10） */
+    /** Inline scalar threshold in UTF-8 bytes (§2.10). */
     public static final long INLINE_THRESHOLD = 8192L;
 
-    /** 完整持久输出的 UTF-8 JSON 字节上限；超限拒绝。 */
+    /** Maximum UTF-8 JSON size for complete persisted node output. Reject larger output. */
     public static final long MAX_VALUE = 262144L;
 
-    /** variables_json 全量快照上限 */
+    /** Maximum size of the complete variables_json snapshot. */
     public static final long SNAPSHOT_LIMIT = 524288L;
 
-    /** preview 组成：前 6KB + 尾 2KB */
+    /** A preview keeps the first 6 KB and last 2 KB. */
     private static final int PREVIEW_HEAD = 6144;
     private static final int PREVIEW_TAIL = 2048;
 
-    /** End 节点专用运行输出通道上限（UTF-8 字节）；超过时写合法对象并标记截断 */
+    /** End-node run output limit in UTF-8 bytes. Store a valid object and mark it truncated if it exceeds the limit. */
     public static final int RUN_OUTPUT_MAX_BYTES = 65536;
 
     private final Map<String, Object> scalars = new ConcurrentHashMap<>();
@@ -82,8 +84,8 @@ public class VariableStore implements VariableResolver {
     private final Object warningLock;
 
     /**
-     * End 节点的完整运行输出。普通 node 输出仍走 8192B preview 通道；这份专用通道只给
-     * {@code workflow_run.output_json} 用，避免大 End 输出被 preview 破坏成非 JSON。
+     * Complete End-node output for {@code workflow_run.output_json}. This separate
+     * channel prevents the 8192-byte preview limit for ordinary nodes from cutting a larger End output into invalid JSON.
      */
     private final java.util.concurrent.atomic.AtomicReference<Object> runOutput =
             new java.util.concurrent.atomic.AtomicReference<>();
@@ -93,17 +95,17 @@ public class VariableStore implements VariableResolver {
         this.warningLock = new Object();
     }
 
-    /** 节点输出的落库形态 */
+    /** Stored representation of node output. */
     public record StoredOutput(String nodeKey, String json, Object value, boolean truncated,
                                long sizeBytes, String sha256, String previewSha256) {
     }
 
-    /** 波末快照 */
+    /** End-of-wave snapshot */
     public record Snapshot(String json, boolean truncated) {
     }
 
     // ==================================================================
-    // 写入
+    // Write
     // ==================================================================
 
     public void putInput(String name, Object value) {
@@ -123,10 +125,11 @@ public class VariableStore implements VariableResolver {
     }
 
     /**
-     * 设置 End 运行输出（专用于 workflow_run.output_json）。
+     * Set End-node output specifically for workflow_run.output_json.
      *
-     * <p>与 {@link #putNodeOutput} 的 8KB preview 不同，这里保留完整对象；超过
-     * {@link #RUN_OUTPUT_MAX_BYTES} 时写入一个合法对象并记 warning，保证 API 永远能解析成对象。</p>
+     * <p>Unlike the 8 KB preview recorded by {@link #putNodeOutput}, this keeps the
+     * complete object. Above {@link #RUN_OUTPUT_MAX_BYTES}, store a valid replacement
+     * object and warn so API clients can still parse it as an object.</p>
      */
     public void setRunOutput(Object value) {
         VariableStore state = initializedState;
@@ -163,7 +166,7 @@ public class VariableStore implements VariableResolver {
         return runOutput.get();
     }
 
-    /** 记录节点输出（标量/引用通道的唯一入口，负责截断与指纹） */
+    /** Record node output through the scalar/reference channel, including truncation and its fingerprint. */
     public StoredOutput putNodeOutput(String nodeKey, String outputVar, Object value) {
         VariableStore state = initializedState;
         if (state != null) return state.putNodeOutput(nodeKey, outputVar, value);
@@ -180,8 +183,8 @@ public class VariableStore implements VariableResolver {
                 sha256(json.getBytes(StandardCharsets.UTF_8)),
                 truncated ? sha256(storedJson.getBytes(StandardCharsets.UTF_8)) : null);
         nodeOutputs.put(nodeKey, output);
-        // ConcurrentHashMap 不接受 null 值：null 输出等价于"不存在"（§2.2 ① 上游失败 ⇒ output 不存在），
-        // 因此直接不写入，读取方拿到 empty 后按 fail-closed 处置
+        // ConcurrentHashMap rejects null values. Null output is equivalent to absent output, including when the upstream node failed (§2.2).
+        // Skip the write so readers see an empty value and can fail closed.
         if (storedValue != null) {
             scalars.put("nodes." + nodeKey + ".output", storedValue);
         }
@@ -219,7 +222,7 @@ public class VariableStore implements VariableResolver {
     }
 
     // ==================================================================
-    // 读取（VariableResolver）
+    // Reads through VariableResolver
     // ==================================================================
 
     @Override
@@ -278,7 +281,7 @@ public class VariableStore implements VariableResolver {
             }
             return Optional.empty();
         }
-        // outputVar 别名（与 nodes.<key>.output 始终等价，MF-11）
+        // An outputVar alias always refers to the same value as nodes.<key>.output (MF-11).
         if (segments.length >= 1) {
             String alias = segments[0];
             String nodeKey = outputVarWriters.get(alias);
@@ -297,14 +300,14 @@ public class VariableStore implements VariableResolver {
         return Optional.empty();
     }
 
-    /** 运行期权限：节点只能读其拓扑前驱的输出——由 {@link #createSnapshot} 的快照隔离保证 */
+    /** Snapshot isolation in {@link #createSnapshot} lets a node read only outputs from its topological predecessors. */
     // ==================================================================
-    // 快照
+    // Snapshot
     // ==================================================================
 
     /**
-     * 节点开始执行前的不可变快照（§2.2 ③）：只含该节点拓扑祖先的输出，
-     * 于是"读到自己/同波节点/非祖先节点"在运行期结构上不可能。
+     * Take an immutable snapshot before executing a node (§2.2). It contains only
+     * ancestor outputs, excluding the node's own output, peers in the same wave, and unrelated nodes.
      */
     public VariableStore createSnapshot(java.util.Set<String> ancestorKeys) {
         VariableStore state = initializedState;
@@ -317,7 +320,7 @@ public class VariableStore implements VariableResolver {
                     snapshot.scalars.put(key, value);
                 }
             } else {
-                // outputVar 别名：写者是祖先才带过去
+                // Copy an outputVar alias only if its writer is an ancestor.
                 String writer = outputVarWriters.get(key);
                 if (writer == null || ancestorKeys.contains(writer)) {
                     snapshot.scalars.put(key, value);
@@ -341,7 +344,7 @@ public class VariableStore implements VariableResolver {
         return snapshot;
     }
 
-    /** 仅在成功 attempt 的终态事务提交后调用；不重新序列化 preview。 */
+    /** Call only after a successful attempt's terminal transaction commits. Do not serialize the preview again. */
     synchronized void mergeAttempt(VariableStore attempt, String nodeKey) {
         VariableStore state = initializedState;
         if (state != null) { state.mergeAttempt(attempt, nodeKey); return; }
@@ -369,7 +372,7 @@ public class VariableStore implements VariableResolver {
         }
     }
 
-    /** 波末全量快照（落 workflow_run.variables_json） */
+    /** Full end-of-wave snapshot persisted in workflow_run.variables_json. */
     public Snapshot snapshot() {
         VariableStore state = initializedState;
         if (state != null) return state.snapshot();
@@ -378,7 +381,7 @@ public class VariableStore implements VariableResolver {
         scalars.forEach((key, value) -> all.put(key, value));
         String json = toJson(all);
         if (json.getBytes(StandardCharsets.UTF_8).length > SNAPSHOT_LIMIT) {
-            // G-10：被截断的变量按"不存在"处理；保留最近写入的 20 个标量
+            // Treat truncated values as absent and retain the 20 most recently written scalars (G-10).
             Map<String, Object> trimmed = new LinkedHashMap<>();
             trimmed.putAll(runMetadata);
             List<Map.Entry<String, Object>> entries = new ArrayList<>(scalars.entrySet());
@@ -406,7 +409,7 @@ public class VariableStore implements VariableResolver {
         }
     }
 
-    /** 取出并清空 warning（节点结束时合并进 node_run.warning_message） */
+    /** Read and clear warnings so they can be merged into node_run.warning_message when the node finishes. */
     public List<String> drainWarnings() {
         VariableStore state = initializedState;
         if (state != null) return state.drainWarnings();
@@ -418,7 +421,7 @@ public class VariableStore implements VariableResolver {
     }
 
     // ==================================================================
-    // 内部
+    // Internal helpers
     // ==================================================================
 
     private String buildPreview(String json) {

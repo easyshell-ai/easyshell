@@ -24,15 +24,16 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 
 /**
- * llm 节点执行器（工作流 2.1 §2.1）。
+ * LLM node executor (Workflow 2.1 §2.1).
  *
- * <p>通用 LLM 节点：模板提示词 → 模型文本 / 结构化 JSON。复用
- * {@link ChatModelFactory}/{@code workflowAiPool}，输入输出都过
- * {@link SensitiveDataFilter}，不注入任务派发或执行授权依赖，不产生执行能力。</p>
+ * <p>Render a prompt into model text or structured JSON with {@link ChatModelFactory}
+ * and {@code workflowAiPool}. Redact input and output via {@link SensitiveDataFilter}.
+ * This node has no dispatch or execution authority dependencies.</p>
  *
- * <p>json 模式：提示模型只输出 JSON，去 Markdown 围栏后用 Jackson 解析；失败允许
- * <b>一次</b> repair 重试，仍失败则 {@code AI_OUTPUT_INVALID_JSON}。jsonSchema 只作为
- * 提示词约束，不在服务端做 schema 强校验（发布期只对非法 schema 给 WARNING）。</p>
+ * <p>In JSON mode, request JSON only, remove Markdown fences, and parse with
+ * Jackson. Allow one repair retry, then report {@code AI_OUTPUT_INVALID_JSON}.
+ * jsonSchema is a prompt constraint; the server does not enforce it on results
+ * and only warns about an invalid schema at publication.</p>
  */
 @Component
 public class LlmNodeExecutor implements NodeExecutor {

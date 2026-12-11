@@ -117,7 +117,7 @@ public class WorkflowEngine {
     @jakarta.persistence.PersistenceContext
     private jakarta.persistence.EntityManager warningEntityManager;
 
-    /** 固定分片，锁身份不会随终态清理改变；不同 run 可能争用同一分片。 */
+    /** Fixed lock stripes survive terminal-state cleanup. Different runs may share a stripe. */
     private final ReentrantLock[] runLocks = java.util.stream.IntStream.range(0, 256)
             .mapToObj(i -> new ReentrantLock()).toArray(ReentrantLock[]::new);
     /** Monotonic per-process start times avoid wall-clock adjustments in fast run metrics. */
@@ -134,16 +134,16 @@ public class WorkflowEngine {
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.workflow.service.WorkflowRunProvenanceService executionProvenance;
 
-    /** per-run 取消标志：同 JVM 内执行中节点的检查点源（§3.10） */
+    /** Per-run cancellation flag read at checkpoints by nodes executing in the same JVM (§3.10). */
     private final Map<String, AtomicBoolean> cancelFlags = new ConcurrentHashMap<>();
 
-    /** per-run 变量存储（同 JVM 内跨波共享；M1 重启即失败，无需从 DB 重建） */
+    /** Per-run variable store shared across waves within the same JVM. In M1, a restart failed the run without rebuilding this store from the database. */
     private final Map<String, VariableStore> variableStores = new ConcurrentHashMap<>();
 
-    /** 退避重试到期时刻：runId -> nodeKey -> due（M1 进程内，重启即失败故不落库） */
+    /** Retry backoff deadlines: runId → nodeKey → due. In M1, these stayed in memory because restarting failed the run. */
     private final Map<String, Map<String, Instant>> retryDue = new ConcurrentHashMap<>();
 
-    /** tryLock 失败被登记的 run（由 10s 扫描器兜底，§3.8 v3 补充：不静默丢弃） */
+    /** Runs deferred after tryLock fails are picked up by the ten-second scanner (§3.8 v3). */
     private final Set<String> pendingWakeups = ConcurrentHashMap.newKeySet();
 
     public WorkflowEngine(WorkflowRunRepository runRepository,
@@ -185,17 +185,17 @@ public class WorkflowEngine {
         this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
-    /** 观测进程内变量存储条目数；等待审批的 run 仍计入，用于判断是否需要提前释放。 */
+    /** Count in-memory variable stores, including runs awaiting approval, when deciding whether to release them sooner. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setMetrics(MeterRegistry registry) {
         Gauge.builder("easyshell.workflow.variable.stores", variableStores, Map::size).register(registry);
     }
 
     // ==================================================================
-    // 入口
+    // Execution entry points
     // ==================================================================
 
-    /** 提交到引擎池执行（触发端点/恢复路径都用它，绝不在 HTTP 线程上跑 drive） */
+    /** Submit new and recovered runs to the engine pool. Never run drive on the HTTP request thread. */
     public void submitDrive(WorkflowRun run) {
         if (run.getStartedAt() != null
                 && WorkflowElapsedTime.nonNegativeMillis(run.getStartedAt(), LocalDateTime.now()) <= 5_000L) {
@@ -211,7 +211,7 @@ public class WorkflowEngine {
         });
     }
 
-    /** 同 JVM 事件入口（审批决策 afterCommit 调用，§3.8 唤醒路径①） */
+    /** In-process wakeup called after an approval decision commits (§3.8, path 1). */
     public void submitResume(String runId) {
         enginePool.submit(() -> resumeRun(runId));
     }
@@ -480,10 +480,10 @@ public class WorkflowEngine {
                 && Objects.equals(row.getAttempt(), ref.member().attempt());
     }
 
-    /** 主循环（同步阻塞；测试直接调用） */
+    /** Blocking execution loop; tests may call it directly. */
     public void drive(WorkflowRun run) {
-        // 队列泵回/扫描器重驱动不会经过 WorkflowRunService 的立即启动路径：在引擎入口
-        // 兜底播种 run.input.* 与 run 元信息，保证 queued 启动的 run 与立即启动的完全等价
+        // Queued and recovered runs bypass the immediate-start path in WorkflowRunService.
+        // Seed run.input.* and run metadata here so both paths start with the same inputs.
         withLock(run, () -> {
             if (initVariablesIfAbsentOrFail(run)) {
                 driveLocked(run);
@@ -565,7 +565,7 @@ public class WorkflowEngine {
             List<WorkflowNode> ready = dagSchedulerFindReady(def, latest, runId);
             if (ready.isEmpty()) {
                 if (DagScheduler.hasPendingRetry(def, latest)) {
-                    // 还有节点在退避等待：保持 running + 心跳，由到期的 scheduler 任务重新 drive
+                    // Keep the heartbeat and running state while retries are backing off. The scheduler drives the run again when due.
                     checkpoint(current, def);
                     return;
                 }
@@ -587,7 +587,7 @@ public class WorkflowEngine {
     }
 
     // ==================================================================
-    // 波与节点
+    // Execution waves and nodes
     // ==================================================================
 
     private void runWave(WorkflowRun run, WorkflowDefinition def, List<WorkflowNode> ready,
@@ -600,7 +600,7 @@ public class WorkflowEngine {
                          Map<String, WorkflowNodeRun> latest, AtomicBoolean cancelled,
                          boolean resume, AtomicBoolean attemptConflict, Consumer<String> submitted,
                          Map<String, RecoveryAttemptRef> refs) {
-        // 背压②：单波不超过 max-concurrent-nodes，其余留到下一波（§3.9）
+        // Limit each wave to max-concurrent-nodes and defer the remaining nodes to later waves (§3.9).
         int limit = Math.max(1, properties.getEngine().getMaxConcurrentNodes());
         List<CompletableFuture<Void>> futures = new ArrayList<>();
         try {
@@ -642,7 +642,7 @@ public class WorkflowEngine {
         String runId = run.getId();
         VariableStore store = variableStores.computeIfAbsent(runId, k -> new VariableStore());
 
-        // ① 取消检查点
+        // 1. Check for cancellation.
         if (cancelled.get()) {
             WorkflowNodeRun existing = latest.get(node.getKey());
             if (existing != null && "running".equals(existing.getStatus())) {
@@ -653,7 +653,7 @@ public class WorkflowEngine {
             return;
         }
 
-        // ② 边门控 + 上游失败策略（resume 的节点已过门控）
+        // 2. Apply incoming edge gates and upstream failure policy. Resumed nodes already passed these checks.
         if (!resume) {
             GateDecision gate = evaluateGate(def, node, latest, store);
             if (gate.action() == GateAction.SKIP) {
@@ -666,7 +666,7 @@ public class WorkflowEngine {
             }
         }
 
-        // ③ attempt 抢占（uk_node_run 兜底，MF-10）
+        // 3. Claim the attempt. The uk_node_run constraint backs up this claim (MF-10).
         WorkflowNodeRun row;
         if (resume) {
             row = latest.get(node.getKey());
@@ -697,8 +697,8 @@ public class WorkflowEngine {
         }
 
         AtomicBoolean nodeCancelled = new AtomicBoolean(false);
-        // 每次调用独立缓冲写入（包括 resume），读取只给拓扑祖先快照。
-        // 不开这个视图时，发布期漏掉的引用会在运行期读到兄弟/后继节点输出（横向越权）。
+        // Each invocation, including a resume, buffers writes separately and reads only ancestor snapshots.
+        // This prevents runtime access to sibling or descendant outputs if publish-time validation missed a reference.
         java.util.Set<String> ancestors = dagValidator.ancestorMap(def)
                 .getOrDefault(node.getKey(), java.util.Set.of());
         VariableStore readView = store.createSnapshot(ancestors);
@@ -722,7 +722,7 @@ public class WorkflowEngine {
                         }
                         break;
                     }
-                    // 非审批执行器不能通过返回 WAITING 创建或替换审批绑定。
+                    // A non-approval executor cannot create or replace an approval binding by returning WAITING.
                     finishNode(store, null, run, row, "failed", "WAITING_UNSUPPORTED",
                             "非审批节点不支持挂起", null, true, ref);
                 }
@@ -743,7 +743,7 @@ public class WorkflowEngine {
         } catch (ExpressionException e) {
             handleFailure(run, def, node, row, executor, store, e.getCode(), e.getMessage(), startedAtMillis, ref);
         } catch (BusinessException e) {
-            // 门禁 449 等：错误信息可能含等级/模式串，但不含脚本原文（C-9）
+            // Dispatch errors such as 449 may include risk levels or matched patterns, but not the original script (C-9).
             handleFailure(run, def, node, row, executor, store,
                     e.getCode() == 503 ? "EXECUTION_UNAVAILABLE" : "RISK_BLOCKED", e.getMessage(), startedAtMillis, ref);
         } catch (Exception e) {
@@ -837,7 +837,7 @@ public class WorkflowEngine {
         finishNode(store, run, row, "failed", code, message, null, ref);
     }
 
-    /** 默认可重试判定（§3.12：超时/网络/IO/agent 掉线可重试；类型/校验/BANNED/权限不可重试） */
+    /** Retry timeouts, network and I/O failures, and agent disconnects. Do not retry type, validation, BANNED, or permission failures (§3.12). */
     private boolean defaultRetryable(String code) {
         return "NODE_TIMEOUT".equals(code) || "NODE_INTERNAL".equals(code)
                 || "AGENT_OFFLINE".equals(code) || "AGENT_DISPATCH_FAILED".equals(code);
@@ -883,8 +883,8 @@ public class WorkflowEngine {
         try {
             return future.get(timeoutSec, TimeUnit.SECONDS);
         } catch (TimeoutException e) {
-            // 节点级超时（§3.10 ①）：orphan 线程可能还在跑，翻节点级取消标志让它下一轮退出；
-            // 迟到结果由 finishAttemptAtomically 的 status='running' 条件丢弃
+            // A timed-out thread may still be running. Set its cancellation flag so it can stop at the next checkpoint (§3.10).
+            // finishAttemptAtomically discards late results when the attempt is no longer running.
             synchronized (ctx.nodeCancelled()) {
                 try {
                     if ((node.nodeType() == NodeType.APPROVAL
@@ -911,7 +911,7 @@ public class WorkflowEngine {
         }
     }
 
-    /** 普通审批 WAITING 只能接受已提交且与本 attempt 对应的绑定。 */
+    /** Accept an approval wait only if its binding was committed for this attempt. */
     private boolean recognizeApprovalSuspension(NodeContext ctx) {
         WorkflowNodeRun expected = ctx.nodeRun();
         String expectedType = ctx.node().getType();
@@ -945,7 +945,7 @@ public class WorkflowEngine {
     }
 
     // ==================================================================
-    // 边门控
+    // Edge gating
     // ==================================================================
 
     private enum GateAction {PASS, SKIP, CANCEL}
@@ -957,7 +957,7 @@ public class WorkflowEngine {
                                       Map<String, WorkflowNodeRun> latest, VariableStore store) {
         List<WorkflowEdge> inEdges = def.inEdges(node.getKey());
         if (inEdges.isEmpty()) {
-            return new GateDecision(GateAction.PASS, null);   // 入口节点
+            return new GateDecision(GateAction.PASS, null);   // Entry node
         }
         boolean anyTraversable = false;
         boolean anyUnsettled = false;
@@ -969,7 +969,7 @@ public class WorkflowEngine {
                 anyUnsettled = true;
                 continue;
             }
-            // skipped 表示路径未被选中，不是成功的空输出；必须跨多跳传播。
+            // A skipped node is on an unselected path, not a successful node with empty output. Propagate the skip across downstream edges.
             if ("skipped".equals(status)) {
                 continue;
             }
@@ -980,19 +980,19 @@ public class WorkflowEngine {
                     return new GateDecision(GateAction.CANCEL, "upstream_failed");
                 }
                 if (policy == FailurePolicy.SKIP) {
-                    continue;   // 本边不可通行
+                    continue;   // This edge cannot be followed.
                 }
-                // 分支节点失败时，即使旧 attempt 留有输出也不能据此选择分支。
+                // If the branch node failed, never select a branch using output from an older attempt.
                 WorkflowNode source = def.nodeByKey(edge.getFrom());
                 if (source != null && (source.nodeType() == NodeType.CONDITION
                         || source.nodeType() == NodeType.CLASSIFIER)) {
                     continue;
                 }
-                // PARTIAL：普通上游允许继续，保留现有失败策略。
+                // For ordinary upstream nodes, PARTIAL allows downstream execution under the existing failure policy.
             }
             Boolean handleDecision = evaluateConditionHandle(def, edge, store);
             if (handleDecision != null) {
-                // condition 出边的 sourceHandle 门控优先于 edge.condition（handle 存在即取代）
+                // A condition node's sourceHandle takes precedence over the legacy edge.condition expression.
                 if (!handleDecision) {
                     continue;
                 }
@@ -1001,7 +1001,7 @@ public class WorkflowEngine {
                 try {
                     pass = expressionEvaluator.evaluate(edge.getCondition(), store);
                 } catch (ExpressionException e) {
-                    // fail-closed：边条件不可求值 ⇒ 该边不可通行（下游被跳过而不是被放行）
+                    // Fail closed: an edge that cannot be evaluated does not authorize downstream execution.
                     store.addWarning("边条件求值失败（" + e.getCode() + "），边未通行: "
                             + edge.getFrom() + " -> " + node.getKey());
                     continue;
@@ -1015,8 +1015,8 @@ public class WorkflowEngine {
         if (anyTraversable) {
             return new GateDecision(GateAction.PASS, null);
         }
-        // 上游未终态在 findReady 之后不该发生；防御性按 skip 处理，避免无行节点造成热循环。
-        // 上游失败导致的跳过记 upstream_failed（§2.8 表），纯边条件不成立记 condition_false
+        // Upstream nodes should be terminal after findReady. Skip unexpected states to avoid a busy loop.
+        // Record upstream_failed for upstream failures and condition_false when only the edge condition did not match (§2.8).
         if (anyUpstreamFailed) {
             return new GateDecision(GateAction.SKIP, "upstream_failed");
         }
@@ -1034,11 +1034,11 @@ public class WorkflowEngine {
                                             VariableStore store) {
         String handle = edge.getSourceHandle();
         WorkflowNode upstream = def.nodeByKey(edge.getFrom());
-        // 旧定义以 edge.condition 选择 condition 分支；仍需实际求值，不能直接放行。
+        // Legacy definitions select a condition branch using edge.condition. The expression still has to be evaluated.
         if (upstream != null && upstream.nodeType() == NodeType.CONDITION
                 && (handle == null || handle.isBlank())
                 && edge.getCondition() != null && !edge.getCondition().isBlank()) {
-            // 仅接受旧版标准分支表达式，不能用恒真或复合表达式绕过分支门控。
+            // Accept only the standard legacy branch expressions. An always-true or compound expression must not override branch gating.
             String resultPath = "nodes." + edge.getFrom() + ".output.result";
             String legacy = edge.getCondition().trim();
             if (legacy.matches(java.util.regex.Pattern.quote(resultPath) + "\\s*==\\s*(true|false)")) {
@@ -1055,7 +1055,7 @@ public class WorkflowEngine {
             return evaluateClassifierHandle(upstream, edge, handle, store);
         }
         if (upstream == null || upstream.nodeType() != NodeType.CONDITION) {
-            return null;   // 非 condition 的 sourceHandle（如 out）不影响门控
+            return null;   // A non-condition sourceHandle such as out does not affect gating.
         }
         Boolean result = readConditionResult(store, edge.getFrom());
         boolean isTrueHandle = "true".equals(handle);
@@ -1107,7 +1107,7 @@ public class WorkflowEngine {
         return handle.equals(classValue);
     }
 
-    /** 哨兵：输出存在但结构不可读。 */
+    /** Sentinel for output that exists but cannot be interpreted. */
     private static final Object READ_UNREADABLE = new Object();
 
     private Object readClassifierClass(VariableStore.StoredOutput output) {
@@ -1119,8 +1119,8 @@ public class WorkflowEngine {
         if (parsed != null) {
             return parsed;
         }
-        // 非 Map 且 JSON 里也读不到 class：可能是合法 JSON 但没有 class（null），
-        // 也可能是 preview/非法 JSON。后者不可读 → fail-closed。
+        // If the output is not a Map, valid JSON could still omit class or set it to null.
+        // Truncated previews and invalid JSON are unreadable and must fail closed.
         String json = output.json();
         if (json != null && (json.trim().startsWith("{") || json.trim().startsWith("["))) {
             Object root = ExpressionEvaluator.readJsonPath(json, "$");
@@ -1146,7 +1146,7 @@ public class WorkflowEngine {
         return names;
     }
 
-    /** 读取 condition 节点输出里的 result（只认 Boolean 与严格 "true"/"false" 字符串）。 */
+    /** Read the condition result as a Boolean or a string equal to "true" or "false". */
     private Boolean readConditionResult(VariableStore store, String nodeKey) {
         VariableStore.StoredOutput output = store.nodeOutput(nodeKey);
         if (output == null) {
@@ -1179,7 +1179,7 @@ public class WorkflowEngine {
     }
 
     // ==================================================================
-    // 波末与终态
+    // End of wave and terminal states
     // ==================================================================
 
     /**
@@ -1205,7 +1205,7 @@ public class WorkflowEngine {
             return false;
         }
 
-        // ② 审批被拒且 definition.onRejection=abort（§3.8 边界③）
+        // 2. The approval was rejected and definition.onRejection is abort (§3.8).
         if ("abort".equals(def.onRejectionOrAbort())) {
             boolean rejected = rows.stream().anyMatch(r -> "failed".equals(r.getStatus())
                     && r.getErrorMessage() != null && r.getErrorMessage().startsWith("approval_rejected"));
@@ -1215,7 +1215,7 @@ public class WorkflowEngine {
             }
         }
 
-        // ③ 派生式挂起（MF-9）：本波全部节点都已终态或 waiting，才允许把 run 置 waiting
+        // 3. Set the run to waiting only when every node in this wave is terminal or waiting (MF-9).
         if (properties.getEngine().isDurableResumeEnabled()
                 && rows.stream().anyMatch(row -> "running".equals(row.getStatus()))) {
             // Known aborts above retain priority; unknown work never opens another wave.
@@ -1229,12 +1229,12 @@ public class WorkflowEngine {
                 publish(WorkflowEvent.of("RUN_WAITING", runId, null, "等待审批"));
                 return false;
             }
-            // 影响 0 行 = run 已不是 running（被取消/并发迁移）：交给 10s 扫描器二次判定
+            // If no row changed, the run has left running because of cancellation or another transition. The ten-second scanner rechecks it.
         }
         return true;
     }
 
-    /** 波末与恢复调度前使用同一失败判定；严格 AI 不受 partial 或重试影响。 */
+    /** Apply the same failure decision after a wave and before resuming. Strict AI ignores partial and retry policies. */
     private boolean abortFailedNode(WorkflowRun run, WorkflowDefinition def,
                                           Map<String, WorkflowNodeRun> latest) {
         for (WorkflowNode node : def.getNodes()) {
@@ -1254,7 +1254,7 @@ public class WorkflowEngine {
                 && "json_schema_v1".equals(node.configString("outputMode"));
     }
 
-    /** 波末单事务：心跳 + 当前波节点 + 标量变量全量快照（§3.7） */
+    /** In one transaction, checkpoint the heartbeat, current wave nodes, and full scalar-variable snapshot (§3.7). */
     private void checkpoint(WorkflowRun run, WorkflowDefinition def) {
         VariableStore store = variableStores.get(run.getId());
         VariableStore.Snapshot snapshot = store != null
@@ -1285,7 +1285,7 @@ public class WorkflowEngine {
             return;
         }
         WorkflowDefinition def = loadDefinition(current.getVersionId());
-        // 未开始节点补 skipped(not_reached) 留痕
+        // Record skipped (not_reached) for nodes that never started.
         if (def != null) {
             Map<String, WorkflowNodeRun> latest = latestByKey(runId);
             for (WorkflowNode node : def.getNodes()) {
@@ -1360,7 +1360,7 @@ public class WorkflowEngine {
         return toJson(output);
     }
 
-    /** output_json 是否是有效 JSON（End 行被 preview 截断时不能当整体输出） */
+    /** Check whether output_json is valid JSON. An end-node preview may be truncated and cannot serve as full run output. */
     private boolean isValidJson(String json) {
         if (json == null || json.isBlank()) {
             return false;
@@ -1393,7 +1393,7 @@ public class WorkflowEngine {
     }
 
     // ==================================================================
-    // 取消
+    // Cancellation
     // ==================================================================
 
     /**
@@ -1408,7 +1408,7 @@ public class WorkflowEngine {
         terminalTransaction(() -> {
             int marked = runRepository.requestCancelAtomically(runId);
             if (marked == 0) {
-                return;   // 已取消/已终态/不存在：幂等返回
+                return;   // Cancellation is a no-op if the run is missing, already cancelled, or otherwise terminal.
             }
             WorkflowRun run = runRepository.findById(runId).orElse(null);
             if (run == null) {
@@ -1416,7 +1416,7 @@ public class WorkflowEngine {
             }
             List<String> taskIds = nodeRunRepository.findByRunId(runId).stream()
                     .map(WorkflowNodeRun::getTaskId).filter(Objects::nonNull).distinct().toList();
-            // 取消必须留痕：操作人 + runId + 被取消时各节点的 task_id 清单（§3.10 ⑤）
+            // Audit the actor, run ID, and task IDs of the affected nodes (§3.10).
             auditLogService.logSync(userId, actor.getUsername(), "WORKFLOW_RUN_CANCEL", "workflow_run", runId,
                     "task_ids=" + taskIds, null, "success");
             cancelRunInTransaction(run, "cancelled", "user_cancelled", "user_cancelled");
@@ -1463,13 +1463,13 @@ public class WorkflowEngine {
                 null, truncate(safeRunError, 1000), TERMINAL_RUN);
         if (finished == 0) {
             afterCommit(() -> cleanup(runId));
-            return;   // 已有其他线程写过终态（取消 vs 恢复的竞态由此确定收敛）
+            return;   // Another thread already recorded a terminal state. Keep its outcome if cancellation and recovery raced.
         }
 
-        // ① 未开始与等待中的节点批量取消
+        // 1. Cancel unstarted and waiting nodes in bulk.
         nodeRunRepository.cancelUnfinishedNodes(runId, safeNodeReason);
 
-        // ② 从未开始的节点补一行 cancelled 留痕（运行详情页能看到"为什么没执行"）
+        // 2. Record cancelled rows for nodes that never started so the run details can explain why.
         WorkflowDefinition def = loadDefinition(current.getVersionId());
         if (def != null) {
             Map<String, WorkflowNodeRun> latest = latestByKey(runId);
@@ -1480,10 +1480,10 @@ public class WorkflowEngine {
             }
         }
 
-        // ③ 已派发 job 逻辑取消：结果回传被 job 终态检查丢弃
+        // 3. Mark dispatched jobs cancelled so terminal-state checks discard their late results.
         cancelDispatchedJobs(runId);
 
-        // ④ 悬死审批清理（SF-7）
+        // 4. Clean up dangling approvals (SF-7).
         approvalRepository.cancelPendingByRunId(runId);
 
         afterCommit(() -> {
@@ -1531,7 +1531,7 @@ public class WorkflowEngine {
     }
 
     // ==================================================================
-    // 辅助
+    // Helpers
     // ==================================================================
 
     private List<WorkflowNode> dagSchedulerFindReady(WorkflowDefinition def,
@@ -1551,7 +1551,7 @@ public class WorkflowEngine {
         })).toList();
     }
 
-    /** finishNode：attempt 终态写入 + 变量状态刷新 + 事件 */
+    /** Record the attempt's terminal state, refresh variables, and publish the event. */
     private void finishNode(VariableStore store, WorkflowRun run, WorkflowNodeRun row, String status,
                             String errorCode, String errorMessage, String warningMessage) {
         finishNode(store, run, row, status, errorCode, errorMessage, warningMessage, null);
@@ -1583,8 +1583,8 @@ public class WorkflowEngine {
         String error = errorCode == null ? null
                 : truncate(errorCode + ": " + (errorMessage == null ? "" : errorMessage), 1000);
 
-        // run 已终态（取消/超时抢先）时，执行体即便返回 succeeded 也只记 cancelled——
-        // 取消传播矩阵（§3.10）要求"执行中的节点 → cancelled"，不依赖执行体自觉检查取消标志
+        // If cancellation or timeout finalized the run first, mark the node cancelled even if its executor succeeded.
+        // The propagation rule (§3.10) applies even if the executor did not check the cancellation flag.
         String effectiveStatus = status;
         if (ref != null && "approval".equals(row.getNodeType()) && "approval_cancelled".equals(errorCode)) {
             effectiveStatus = "cancelled";
@@ -1602,15 +1602,15 @@ public class WorkflowEngine {
         String filteredError = truncate(sensitiveDataFilter.filter(error), 1000);
         int updated = attemptAllocator.finishAttempt(row, AttemptAllocator.AttemptResult.builder()
                 .status(effectiveStatus)
-                // MF-13：执行体回填的渲染后 parameters Map 必须随终态一起落库（P-1）。
-                // startAttempt 的新行里没有它，只有这条 UPDATE 能把它写进 input_json。
+                // Persist the executor's rendered parameters alongside the attempt's terminal state (MF-13).
+                // They are not available at startAttempt; this UPDATE records them in input_json.
                 .inputJson(row.getInputJson())
                 .outputJson(output == null ? null : truncate(output.json(), 262144))
                 .outputSha256(output == null ? null : output.sha256())
                 .previewSha256(output == null ? null : output.previewSha256())
                 .rawParams(row.getRawParams())
                 .artifactIds(row.getArtifactIds())
-                // 错误信息可能拼入表达式/上游值，落库前统一脱敏（出站展示还会再过滤一次）
+                // Redact expression text and upstream values before persisting errors. Filter them again for display.
                 .errorMessage(filteredError)
                 .warningMessage(truncate(sensitiveDataFilter.filter(warning), 1000))
                 .agentVersions(row.getAgentVersions())
@@ -1642,7 +1642,7 @@ public class WorkflowEngine {
                 runId, nodeKey, null));
     }
 
-    /** 整个事务回滚后重新读取；参与外层事务时不能安全重试。 */
+    /** Reread after the entire transaction rolls back. Retrying inside an outer transaction is unsafe. */
     private void terminalTransaction(Runnable action) {
         boolean participating = TransactionSynchronizationManager.isActualTransactionActive();
         for (int attempt = 0; ; attempt++) {
@@ -1668,9 +1668,9 @@ public class WorkflowEngine {
         });
     }
 
-    /** 留痕与终态在同一事务中提交，冲突只在事务边界处理。 */
+    /** Commit audit evidence and terminal state together; handle conflicts at the transaction boundary. */
     private boolean insertTerminalRow(String runId, WorkflowNode node, String status, String reason) {
-        // ① 已有 attempt 行（引擎侧同一瞬间抢占同一 attempt / 上一次留痕已落库）：不写第二条
+        // An existing attempt row means a concurrent claim won or the audit record was already written. Do not insert a duplicate.
         if (nodeRunRepository.findByRunIdAndNodeKeyAndAttempt(runId, node.getKey(), 1).isPresent()) {
             log.debug("终态留痕跳过（已有 attempt=1 行）: run={} node={} status={}", runId, node.getKey(), status);
             return false;
@@ -1736,7 +1736,7 @@ public class WorkflowEngine {
         }
     }
 
-    /** run 级进程内状态清理（终态后调用，防止 Map 无限增长） */
+    /** Release in-memory state when a run becomes terminal so the maps do not grow indefinitely. */
     private void cleanup(String runId) {
         ReentrantLock lock = lockFor(runId);
         if (!lock.tryLock()) {
@@ -1769,7 +1769,7 @@ public class WorkflowEngine {
         return WorkflowElapsedTime.nonNegativeMillis(startedAt, finishedAt);
     }
 
-    /** 被 tryLock 拒绝而登记的 run（10s 扫描器消费） */
+    /** Runs registered after tryLock failed, for the ten-second scanner to pick up. */
     public java.util.Set<String> pendingWakeups() {
         return pendingWakeups;
     }
@@ -1778,7 +1778,7 @@ public class WorkflowEngine {
         return variableStores.computeIfAbsent(runId, k -> new VariableStore());
     }
 
-    /** 触发器用：把 run 级输入灌进变量存储（标量通道的唯一入口） */
+    /** Seed run-level inputs when triggering a run. This is their only entry point into the scalar variable store. */
     public void initVariables(WorkflowRun run, WorkflowDefinition def, Map<String, Object> input) {
         Map<String, Object> inputCopy = input == null ? Map.of() : new LinkedHashMap<>(input);
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
@@ -1861,13 +1861,13 @@ public class WorkflowEngine {
      */
     private boolean initVariablesIfAbsentOrFail(WorkflowRun run) {
         if (run != null && TERMINAL_RUN.contains(run.getStatus())) {
-            return true;   // 已终态：driveLocked 会自行清理，不因恢复失败伪造 RUN_FAILED
+            return true;   // driveLocked cleans up terminal runs. Do not report a new RUN_FAILED event if variable restoration fails.
         }
         try {
             initVariablesIfAbsent(run);
             return true;
         } catch (NodeFailedException e) {
-            // 恢复失败必须显式终止：静默继续会让 condition 两条分支都不走
+            // Terminate explicitly on restoration failure. Continuing silently would leave both condition branches closed.
             failRun(run, e.getCode() + ": " + e.getMessage());
             return false;
         }
@@ -1940,7 +1940,7 @@ public class WorkflowEngine {
             if (input == null) throw new IllegalArgumentException();
             return input;
         } catch (Exception e) {
-            // 不打印异常 message：Jackson 的解析错误可能带输入片段
+            // Jackson's exception message can include source input; do not log it.
             throw new NodeFailedException("WORKFLOW_INPUT_INVALID", "保存的运行输入损坏，禁止继续执行");
         }
     }

@@ -45,7 +45,7 @@ public class OrchestratorRequest {
     /** Legacy transport field, ignored by OrchestratorEngine. Remaining callers/config DTOs need cleanup. */
     @Deprecated
     private int maxIterations;
-    /** 最大连续错误次数，由调用方从 AgenticConfigService 读取并设置 */
+    /** Maximum consecutive errors. The caller reads this value from AgenticConfigService. */
     private int maxConsecutiveErrors;
     /** Legacy transport field, ignored by OrchestratorEngine. Remaining callers/config DTOs need cleanup. */
     @Deprecated

@@ -27,13 +27,13 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * 工作流触发与取消入口（纯逻辑层，Controller 后续只做参数绑定与权限注解）。
+ * Triggers and cancels workflow runs after the controller binds the request and checks access.
  *
- * <p>四件事：① 入参按 {@code definition.variables} 校验（类型系统 + 必填 + 默认值）；
- * ② {@code uk_wfr_idem(started_by, idempotency_key)} 幂等（重复触发返回 200 + 首个 runId）；
- * ③ 全局并发上限（超出的 run 置 queued，由扫描器泵回）；
- * ④ 提交 running 状态后 {@code submitDrive}——<b>立即返回，
- * drive 永远不跑在 HTTP 线程上</b>（§3.2.1）。</p>
+ * <p>Validate inputs against {@code definition.variables}, then admit runs under the
+ * shared database lock. A repeated user/key pair returns the original run when the
+ * workflow, version and inputs match. Runs above the global concurrency limit stay
+ * queued for the scanner. Submit admitted runs to the engine only after commit;
+ * execution does not run on the HTTP thread (§3.2.1).</p>
  */
 @Service
 public class WorkflowRunService {
@@ -97,9 +97,9 @@ public class WorkflowRunService {
         WorkflowDefinition def = parseDefinition(version.getDefinitionJson());
         Map<String, Object> normalizedInput = validateInput(def, input, userId);
 
-        // 幂等①：同 userId 同 key 已触发过 → 返回首个 run。
-        // 必须排在最小间隔检查之前：客户端重试（网络超时/双击）带着同一个 key 再来，
-        // 拿到的一定得是首个 run，而不是一条"触发过于频繁"——否则幂等对调用方不可观测。
+        // Return the first run for an already used key belonging to the same user.
+        // Check the key before applying the minimum interval, so client retries after a timeout
+        // or double-click still return the original run instead of a rate-limit error.
         if (idempotencyKey != null && !idempotencyKey.isBlank()) {
             Optional<WorkflowRun> existing = runRepository.findByStartedByAndIdempotencyKey(userId, idempotencyKey);
             if (existing.isPresent()) {
@@ -108,7 +108,7 @@ public class WorkflowRunService {
             }
         }
 
-        // 同工作流触发最小间隔（§3.9 trigger.min-interval-sec）
+        // Minimum interval between triggers for the same workflow (§3.9, trigger.min-interval-sec).
         int minInterval = properties.getEngine().getMinTriggerIntervalSec();
         if (minInterval > 0) {
             List<WorkflowRun> recent = runRepository
@@ -136,7 +136,14 @@ public class WorkflowRunService {
         run = runRepository.saveAndFlush(run);
 
         provenanceService.initialize(run, version);
-        // 触发审计（五类高危事件之一，同步写）
+        /**
+     * Validate input, create the run, seed variables, conditionally start it, and submit it to the engine.
+     *
+     * <p>Register {@code submitDrive} for afterCommit so the engine thread can see
+     * the committed run. Never run the workflow driver on the HTTP thread (§3.2.1).</p>
+     *
+     * @return the admitted run, with status running or queued
+     */
         auditLogService.logSync(userId, actor.getUsername(), "WORKFLOW_RUN_TRIGGER", "workflow_run", run.getId(),
                 "workflow=" + workflowId + ", version=" + versionId + ", trigger=" + run.getTriggerType(),
                 null, "success");
@@ -157,12 +164,11 @@ public class WorkflowRunService {
     private record AdmissionResult(WorkflowRun run, boolean startDrive) {}
 
     /**
-     * 幂等重放（§3.5 幂等① / §6.2 {@code IDEMPOTENCY_CONFLICT}）。
+     * Replay an idempotent trigger, or report IDEMPOTENCY_CONFLICT (§3.5 and §6.2).
      *
-     * <p>同 userId 同 key 重复触发返回<b>首个</b> run；但入参不同时绝不静默返回首个——
-     * 那会让调用方以为"我这次的入参已经跑过了"，而实际上跑的是另一份入参。
-     * 入参快照是规范化后写库的（{@code validateInput} 的输出），因此同一次入参的
-     * 序列化结果逐字节稳定，可以直接比对。</p>
+     * <p>Return the first run for the same user and key only if inputs match. A
+     * different payload must not be presented as already executed. Store the
+     * normalized input snapshot from {@code validateInput} so it can be compared byte for byte.</p>
      */
     private WorkflowRun replayOrConflict(WorkflowRun first, Long workflowId, Long versionId,
                                          Map<String, Object> normalizedInput) {
@@ -175,7 +181,7 @@ public class WorkflowRunService {
     }
 
     /**
-     * 取消运行（B10 强披露语义由 UI 承担；这里负责状态迁移、job 逻辑取消与审计）。
+     * Cancel the run, mark dispatched jobs logically cancelled, and audit the transition. The UI discloses the cancellation semantics (B10).
      */
     public void requestCancel(String runId, Long userId) {
         WorkflowRun run = runRepository.findById(runId).orElse(null);
@@ -183,13 +189,13 @@ public class WorkflowRunService {
             throw new BusinessException(404, "RUN_NOT_FOUND");
         }
         if (TERMINAL_RUN.contains(run.getStatus())) {
-            return;   // 幂等
+            return;   // Idempotency
         }
         engine.requestCancel(runId, userId);
     }
 
     // ------------------------------------------------------------------
-    // 入参校验（§2.7 类型系统 + 四条报错硬规则）
+    // Validate inputs against the type system and four error rules in §2.7.
     // ------------------------------------------------------------------
 
     private Map<String, Object> validateInput(WorkflowDefinition def, Map<String, Object> input, Long userId) {
@@ -214,7 +220,7 @@ public class WorkflowRunService {
             java.util.List<String> options = spec.getOptions();
             boolean hasOptions = options != null && !options.isEmpty();
             if (hasOptions && type != ValueType.STRING) {
-                // options 只对 string 有意义；静默忽略会让 UI 选择器与服务端校验口径分叉
+                // options apply only to strings. Reject their use on other types so the editor and server do not disagree.
                 throw new BusinessException(400, "WORKFLOW_TYPE_MISMATCH: 变量 '" + name
                         + "' 声明了 options，但类型是 " + type.code() + "（options 仅支持 string）");
             }
@@ -272,7 +278,7 @@ public class WorkflowRunService {
         }
     }
 
-    /** 单执行者标识（M1 不支持多实例，G-20：ownerInstance 用于启动自检） */
+    /** Identifier of the single executor. M1 has no multi-instance support; ownerInstance supports startup checks (G-20). */
     private String ownerInstance() {
         try {
             return java.net.InetAddress.getLocalHost().getHostName();

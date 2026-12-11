@@ -26,16 +26,16 @@ import java.util.Map;
 import java.time.LocalDateTime;
 
 /**
- * 工作流 REST 的<b>出站装配</b>：实体 → VO。
+ * Convert workflow entities to outbound REST responses.
  *
- * <p>为什么集中在这一类：run / nodeRun / approval 三张表的落库列是文本形态
- * （{@code input_json}、{@code variables_json}、{@code current_nodes}、{@code detail_json}），
- * 而 API 契约要的是对象与数组。解析逻辑写一遍就够了——写在 Controller 里会出现四份
- * 拷贝，写在前端就意味着把存储形态泄漏给浏览器。这里同时是 §6.7.3 出口 1/2 的落点：
- * {@code workflow_run.input_json} / {@code variables_json} <b>出站前</b>过
- * {@link SensitiveDataFilter}（掩码统一为 {@code ***}，禁止第二套掩码实现）。</p>
+ * <p>Run, node run, and approval records store snapshots as text (including
+ * {@code input_json}, {@code variables_json}, {@code current_nodes}, and
+ * {@code detail_json}). Decode them here once so the API returns objects and arrays
+ * without exposing the storage representation. Redact run inputs and variable snapshots
+ * before sending them using {@link SensitiveDataFilter}, which masks values as
+ * {@code ***} (§6.7.3, outputs 1 and 2).</p>
  *
- * <p>无状态、无事务：只做形态翻译与脱敏，不写库。</p>
+ * <p>This presenter is stateless and does not open transactions or write to the database.</p>
  */
 @Slf4j
 @Component
@@ -59,7 +59,7 @@ public class WorkflowApiPresenter {
     // run / nodeRun
     // ------------------------------------------------------------------
 
-    /** 控制摘要是独立白名单，不能沿用包含动态快照的详情 VO。 */
+    /** Use a separate allowlist for run control responses. The detail response includes dynamic snapshots. */
     public record RunControlSummary(String id, Long workflowId, Long versionId, Integer versionNo,
                                     String triggerType, String status, Boolean cancelRequested,
                                     Long startedBy, LocalDateTime createdAt, LocalDateTime startedAt,
@@ -110,9 +110,9 @@ public class WorkflowApiPresenter {
                 .attempt(nodeRun.getAttempt())
                 .status(nodeRun.getStatus())
                 .taskId(nodeRun.getTaskId())
-                // MF-13：input_json 存的是渲染后的 parameters Map，值可能就是凭据（PAT 等）。
-                // 落库保留原文供审计，但出站前必须与 run 级快照同样脱敏（§6.7.3 出口 1/2，
-                // 复用同一个 SensitiveDataFilter，不写第二套掩码）。
+                // MF-13: input_json holds rendered parameters, which can include credentials such as personal access tokens.
+                // Keep the stored values for audit, but redact them before returning them, just like run-level snapshots (§6.7.3).
+                // Reuse SensitiveDataFilter so every output uses the same masking rules.
                 .input(readMap(mask(nodeRun.getInputJson())))
                 .output(nodeOutput(nodeRun))
                 .errorMessage(mask(nodeRun.getErrorMessage()))
@@ -139,7 +139,7 @@ public class WorkflowApiPresenter {
     // approval
     // ------------------------------------------------------------------
 
-    /** 独立白名单：不能复用含动态内容的完整审批 VO。 */
+    /** Use a separate allowlist for the approval summary. Full approval details contain dynamic data. */
     public record RestrictedApprovalSummary(Long id, String status, LocalDateTime expiresAt,
                                             boolean canReject, boolean canApprove) {}
 
@@ -179,7 +179,7 @@ public class WorkflowApiPresenter {
         }
         Long workflowId = null;
         String workflowName = null;
-        // run → workflow 反查：审批中心列表要显示"哪个工作流"，实体上没有这个维度
+        // Look up workflows through their runs so the approval list can display the workflow even though the approval entity does not carry it.
         WorkflowRun run = runsById == null
                 ? runRepository.findById(approval.getRunId()).orElse(null)
                 : runsById.get(approval.getRunId());
@@ -219,10 +219,10 @@ public class WorkflowApiPresenter {
     }
 
     // ------------------------------------------------------------------
-    // 内部：存储形态 → API 形态
+    // Convert stored snapshots to API data.
     // ------------------------------------------------------------------
 
-    /** §6.7.3 出口 1/2：run 级快照出站前脱敏（掩码统一 ***） */
+    /** Redact run snapshots before returning them, using the shared *** mask (§6.7.3, outputs 1 and 2). */
     private String mask(String json) {
         return json == null ? null : sensitiveDataFilter.filter(json);
     }
@@ -254,14 +254,14 @@ public class WorkflowApiPresenter {
         try {
             return objectMapper.readValue(json, new TypeReference<LinkedHashMap<String, Object>>() {});
         } catch (Exception e) {
-            // 快照列写坏不应让整个详情 500：按"不存在"处理（G-10 同精神）。
-            // 不记录异常 message：Jackson 可能回显 payload 片段（含凭据）
+            // Treat an unreadable snapshot as absent rather than failing the entire detail response with 500 (G-10).
+            // Do not log the exception message; Jackson can include payload fragments containing credentials.
             log.warn("Workflow snapshot column is not a JSON object（内容已隐去）");
             return null;
         }
     }
 
-    /** current_nodes 快照列是 JSON 数组文本（"[]" / "[\"n1\",\"n2\"]"） */
+    /** The current_nodes snapshot is stored as JSON array text, for example [] or ["n1","n2"]. */
     private List<String> readKeys(String json) {
         if (json == null || json.isBlank()) {
             return List.of();

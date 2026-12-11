@@ -1,7 +1,7 @@
-// scripts/verify-theme-tokens.mjs —— src/theme/*.ts 的全部 hex 必须可溯源（退出码 0 = 全部有来源）
-// 设计文档 frontend-redesign-design-v3.md §3.2.1：hex 只能来自 8 套 DESIGN.md 或 §3.2 的 18 个推导值。
-// 用法（在 easyshell-web/ 下）：node scripts/verify-theme-tokens.mjs
-//   DESIGN_MD_DIRS=/path/to/design-md node scripts/verify-theme-tokens.mjs   # 换 DESIGN.md 目录
+// Verify that hex colors under src/theme/ have a documented source.
+// See frontend-redesign-design-v3.md §3.2.1 for the DESIGN.md sources and derived values.
+// Usage (from easyshell-web/): node scripts/verify-theme-tokens.mjs
+//   DESIGN_MD_DIRS=/path/to/design-md node scripts/verify-theme-tokens.mjs   # Override the design directory.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -18,7 +18,7 @@ for (const dir of DESIGN_DIRS) {
 }
 
 const DERIVED = new Set(['#202020', '#f0f0f0', '#1b1c1e', '#1c1e30', '#252948', '#99a3ff', '#7eddaf', '#ffd15c',
-  '#79cdff', '#ff8484', '#3e4142', '#e2e2e2', '#00673b', '#0655b8', '#8c4708', '#a20000', '#f0689f', '#1f8d74']); // §3.2 的 18 个
+  '#79cdff', '#ff8484', '#3e4142', '#e2e2e2', '#00673b', '#0655b8', '#8c4708', '#a20000', '#f0689f', '#1f8d74']); // The 18 values derived in §3.2.
 
 const files = [];
 const walk = (p) => {

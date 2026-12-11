@@ -1,8 +1,7 @@
 /**
- * DAG 分层深度算法（从 pages/ai/chat/DagPlanView.tsx:45-64 抽出，编辑画布自动布局与
- * 运行态只读画布共用同一份实现——不引 elkjs，设计 §4.1）。
- *
- * 保持与原实现逐字等价的行为：按依赖递归取最大深度 +1，无依赖者为 0。
+ * Shared DAG depth layout for the chat plan, editor layout, and read-only run
+ * canvas (§4.1), without elkjs. Preserve the original behavior: a node's depth
+ * is one plus its deepest dependency, or zero with no dependencies.
  */
 
 export interface DepthEdge {
@@ -11,8 +10,9 @@ export interface DepthEdge {
 }
 
 /**
- * 计算每个 key 的分层深度（key = 图中节点 id，edge.from = 上游）。
- * 依赖环不会无限递归：进行中的节点按 0 计（服务端发布校验会拒环，这里只做展示兜底）。
+ * Compute layer depth per node key, with edge.from upstream. Treat a node
+ * already on the recursion stack as depth zero so malformed cyclic definitions
+ * still render. Server validation rejects cycles at publish time.
  */
 export function computeDepthMap(keys: string[], edges: DepthEdge[]): Map<string, number> {
   const depthMap = new Map<string, number>();
@@ -37,7 +37,7 @@ export function computeDepthMap(keys: string[], edges: DepthEdge[]): Map<string,
   return depthMap;
 }
 
-/** 按深度分组，层内顺序保持 keys 的传入顺序（与原 DagPlanView 的 layers 行为一致） */
+/** Group by depth while preserving key order within each layer, as in DagPlanView. */
 export function groupByDepth(keys: string[], depths: Map<string, number>): Map<number, string[]> {
   const layers = new Map<number, string[]>();
   keys.forEach((key) => {

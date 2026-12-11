@@ -18,13 +18,15 @@ import java.util.UUID;
 import java.util.function.Consumer;
 
 /**
- * attempt 分配与终态写入（§3.6 / §3.2.2 第一、二类事务边界）。
+ * Allocate attempts and record terminal outcomes (§3.6 and §3.2.2).
  *
- * <p>{@code startAttempt} 与 {@code finishAttempt} 各是<b>独立短事务</b>（REQUIRES_NEW）：
- * 节点执行可能跑几分钟，绝不能让 attempt 行的事务跟着一起挂着。</p>
+ * <p>{@code startAttempt} and {@code finishAttempt} each use a short,
+ * independent REQUIRES_NEW transaction. The attempt transaction must not stay
+ * open throughout node execution, which can take minutes.</p>
  *
- * <p>先锁 run，与取消串行；再核对调用方看到的最新 attempt，避免陈旧调度重复执行。
- * 唯一键仍作为不遵循此锁协议的写入者的最后防线，不改写已有 attempt。</p>
+ * <p>Lock the run first to serialize with cancellation, then verify the latest
+ * attempt seen by the caller before scheduling. The unique key protects against
+ * writers outside this lock protocol without overwriting an existing attempt.</p>
  */
 @Slf4j
 @Service
@@ -40,9 +42,9 @@ public class AttemptAllocator {
     private jakarta.persistence.EntityManager entityManager;
 
     /**
-     * 显式事务模板（PROPAGATION_REQUIRES_NEW）而不是 {@code @Transactional}：
-     * 调用方是引擎线程池里手动装配的对象图，不保证一定经过 Spring 代理，
-     * 用模板把"独立短事务"变成代码里可见的事实，避免注解被静默跳过。
+     * Use an explicit PROPAGATION_REQUIRES_NEW template. Objects assembled on the
+     * engine pool are not guaranteed to pass through a Spring proxy, so an annotation
+     * alone might not start the required independent transaction.
      */
     private final TransactionTemplate transactionTemplate;
 
@@ -55,16 +57,16 @@ public class AttemptAllocator {
     }
 
     /**
-     * 抢占一个 attempt：INSERT 一行 running 的 node_run。
+     * Claim an attempt by inserting a running node_run row.
      *
-     * @return 新插入的 attempt 行（status=running，startedAt=now）
-     * @throws AttemptConflictException uk_node_run 冲突：另一执行者已接管
+     * @return the inserted attempt with status running and startedAt set
+     * @throws AttemptConflictException when uk_node_run indicates another executor claimed it
      */
     public WorkflowNodeRun startAttempt(String runId, String nodeKey, String nodeType) {
         return startAttempt(runId, nodeKey, nodeType, 0);
     }
 
-    /** expectedPrevious 是调用方决定重试时看到的失败 attempt；首次启动传 0。 */
+    /** expectedPrevious is the failed attempt visible when the caller decided to retry. Use zero for the first start. */
     public WorkflowNodeRun startAttempt(String runId, String nodeKey, String nodeType, int expectedPrevious) {
         try {
             return transactionTemplate.execute(status -> {
@@ -90,9 +92,9 @@ public class AttemptAllocator {
                 return nodeRunRepository.saveAndFlush(row);
             });
         } catch (DataIntegrityViolationException e) {
-            // uk_node_run 兜底（MF-10）：冲突既可能在 flush 期暴露，也可能在 commit 期
-            // （H2 行锁会让后到者先阻塞再失败），两种都按"另一个执行者已接管"处理。
-            // 留痕放在新事务里：原事务已被标记回滚，不能在里面再写。
+            // The uk_node_run conflict can surface during flush or commit (MF-10).
+            // H2 row locking can make the later writer block before failing. In either case, another executor has claimed the attempt.
+            // Audit in a new transaction because the original transaction will roll back.
             int blocking = nodeRunRepository.findMaxAttempt(runId, nodeKey).orElse(1);
             log.warn("attempt 抢占失败: run={} node={} attempt={}", runId, nodeKey, blocking);
             throw new AttemptConflictException(runId, nodeKey, blocking);
@@ -134,7 +136,7 @@ public class AttemptAllocator {
                 if (outcome == State.UNCERTAIN) return 0;
             }
             if (!"running".equals(run.getStatus()) || !Boolean.FALSE.equals(run.getCancelRequested())) {
-                // 仅收尾本地记录：已提交的外部副作用可能仍在运行，不能声称取消已送达。
+                // Finalize only the local record. External effects may still be running; do not claim cancellation was delivered.
                 String outcome = "timeout".equals(run.getStatus()) ? "timeout" : "cancelled";
                 int updated = nodeRunRepository.closeStaleAttempt(row.getId(), outcome,
                         result.inputJson(), result.taskId(),
@@ -151,7 +153,7 @@ public class AttemptAllocator {
                         }
                     });
                 }
-                // 0 告知调用者结果不可合并，即使本次已把 running 记录收尾。
+                // Return zero to prevent the caller from applying the result, even if this call finalized the running record.
                 return 0;
             }
             // Merge diagnostics only under the existing run -> exact running attempt lock.
@@ -344,7 +346,7 @@ public class AttemptAllocator {
         });
     }
 
-    /** attempt 终态字段集合（避免 15 参方法在调用处散落） */
+    /** Group the attempt's terminal fields to avoid a 15-parameter call. */
     public record AttemptResult(String status, String inputJson, String outputJson, String outputSha256,
                                 String previewSha256,
                                 String rawParams, String artifactIds, String errorMessage, String warningMessage,
@@ -376,7 +378,7 @@ public class AttemptAllocator {
                 return this;
             }
 
-            /** 渲染后的 parameters Map + rawParams 声明（MF-13；执行体回填在 nodeRun 行上） */
+            /** Rendered parameters and rawParams declarations filled in on the nodeRun row by the executor (MF-13). */
             public Builder inputJson(String inputJson) {
                 this.inputJson = inputJson;
                 return this;

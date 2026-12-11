@@ -1,12 +1,12 @@
 /**
- * 撤销/重做命令栈（选项 3，业主点名项）。
+ * Undo/redo history for workflow editing (option 3).
  *
- * 存 before/after 快照对而不是逆操作函数：definition 只有"节点 + 边 + 位置 + config"，
- * 快照足够小（100 节点 ≈ 几十 KB），且任何变更（增删节点/连线/移动/配置）都能用同一套
- * 机制覆盖，不需要为每种变更写 inverse。
+ * Store before and after snapshots instead of inverse operations. A 100-node
+ * definition is only tens of kilobytes, and snapshots cover graph, position, and
+ * configuration edits with the same mechanism.
  *
- * 合并（coalesce）：同一 label 的连续变更在窗口期内合并成一条命令——表单里逐字敲
- * config 不会把 100 步undo 栈冲掉，undo 一次回到这次编辑开始前的状态。
+ * Coalesce consecutive edits with the same label within the configured window.
+ * Typing in a form uses one history entry and Undo restores the pre-edit snapshot.
  */
 
 export interface HistoryEntry<T> {
@@ -62,7 +62,7 @@ export class HistoryStack<T> {
     return entry;
   }
 
-  /** 返回需要回退到的快照；栈空返回 null */
+  /** Return the snapshot to undo to, or null when the stack is empty. */
   undo(): T | null {
     const entry = this.past.pop();
     if (!entry) return null;
@@ -70,7 +70,7 @@ export class HistoryStack<T> {
     return entry.before;
   }
 
-  /** 返回需要重做到的快照；栈空返回 null */
+  /** Return the snapshot to redo to, or null when the stack is empty. */
   redo(): T | null {
     const entry = this.future.pop();
     if (!entry) return null;

@@ -9,10 +9,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 校验结果（§6.1 POST /{id}/validate：issues[] + 插值前风险估算）。
+ * Validation result (§6.1, POST /{id}/validate): issues[] and a pre-interpolation risk estimate.
  *
- * <p>estimatedRisk/riskMatches 是<b>插值前</b>评估值（G-16：UI 必须标注"估算值，
- * 实际以派发前评估为准"）；riskMatches 只存模式串，绝不存命令原文（C-9）。</p>
+ * <p>The UI must label estimatedRisk and riskMatches as estimates; the assessment
+ * before dispatch is authoritative (G-16). Store only matched patterns in
+ * riskMatches, never original command text (C-9).</p>
  */
 @Data
 @Builder

@@ -4,7 +4,7 @@ import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 
 /**
- * 审批决策请求（§6.1 POST /api/v1/workflow/approvals/{approvalId}/decision）。
+ * Approval decision request (§6.1, POST /api/v1/workflow/approvals/{approvalId}/decision).
  */
 @Data
 public class WorkflowApprovalDecisionRequest {

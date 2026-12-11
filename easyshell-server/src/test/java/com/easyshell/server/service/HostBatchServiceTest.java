@@ -156,6 +156,39 @@ class HostBatchServiceTest {
     }
 
     @Test
+    void interruptedDispatchUnderANewGrantRequiresFreshApprovalForOnlyNeverClaimedTargets() {
+        agent("pending", 3, true);
+        agent("claimed", 4, true);
+        agent("unknown", 5, true);
+        var original = service.preview(request(Action.RESTART_AGENT, "pending", "claimed", "unknown"), ACTOR, SESSION);
+        jdbc.update("UPDATE host_batch_operation SET confirmed_at=CURRENT_TIMESTAMP WHERE id=?", original.id());
+        jdbc.update("UPDATE host_batch_target SET status='PENDING' WHERE batch_id=? AND position=0", original.id());
+        jdbc.update("UPDATE host_batch_target SET status='CLAIMED',claimed_at=CURRENT_TIMESTAMP WHERE batch_id=? AND position=1",
+                original.id());
+        jdbc.update("UPDATE host_batch_target SET status='UNKNOWN' WHERE batch_id=? AND position=2", original.id());
+        assertThat(service.receipt(original.id(), ACTOR, SESSION).canResumePending()).isTrue();
+
+        jdbc.update("UPDATE user_refresh_generation SET generation=1 WHERE user_id=?", ACTOR.id());
+        var current = new ApprovalSession(1, "new-grant", Instant.now().plusSeconds(3600));
+        var receipt = reload().receipt(original.id(), ACTOR, current);
+        assertThat(receipt.canResumePending()).isFalse();
+        assertThat(receipt.targets()).extracting(ReceiptTarget::status).containsExactly("FAILED", "PENDING", "UNKNOWN");
+        assertThat(receipt.targets()).extracting(ReceiptTarget::retryable).containsExactly(true, false, false);
+        assertThat(receipt.targets().get(0).reason()).isEqualTo("BATCH_APPROVAL_SESSION_CHANGED");
+        assertThatThrownBy(() -> service.confirm(original.id(), ACTOR, current)).isInstanceOf(BusinessException.class);
+
+        var retry = service.retry(original.id(), ACTOR, current);
+        assertThat(retry.id()).isNotEqualTo(original.id());
+        assertThat(retry.targets()).extracting(PreviewTarget::agentId).containsExactly("pending");
+        assertThat(jdbc.queryForObject("SELECT status FROM host_batch_target WHERE batch_id=? AND position=0",
+                String.class, original.id())).isEqualTo("FAILED");
+        verify(socket, never()).sendHostAction(anyString(), anyString(), anyString(), anyLong());
+        service.confirm(retry.id(), ACTOR, current);
+        verify(socket).sendHostAction(eq("pending"), anyString(), eq(HostActionService.RESTART_AGENT), eq(3L));
+        verify(socket, times(1)).sendHostAction(anyString(), anyString(), anyString(), anyLong());
+    }
+
+    @Test
     void expiredOrUnknownWorkCannotBeReplayedAndKnownUnsentWorkNeedsFreshApproval() {
         agent("unknown", 3, true);
         agent("unsent", 3, true);

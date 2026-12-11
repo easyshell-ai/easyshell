@@ -29,13 +29,13 @@ import java.util.function.Consumer;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 工作流 API 的<b>装配</b>回归（真实 Spring 上下文，H2 + 打桩的 Redis）。
+ * Workflow API wiring regression with a real Spring context, H2, and stubbed Redis.
  *
- * <p>为什么要有这个测试：内核落地时 {@code ExpressionEvaluator} 漏登记为 bean，导致
- * {@code DagValidator}/节点执行器/{@code WorkflowEngine} 全都建不起来——
- * <b>应用启动即失败</b>。而既有的全量上下文测试是 {@code @Disabled}（需要 Redis/ClickHouse），
- * 559 个单测全绿也盖不住这个洞。本测试把上下文真正拉起来一次，并顺带锁定
- * "引擎的事件出口 = WS 广播器"（§6.4 的推送链路）。</p>
+ * <p>Missing {@code ExpressionEvaluator} registration previously prevented
+ * {@code DagValidator}, node executors, and {@code WorkflowEngine} from being
+ * created. The full-context test was disabled because it needed Redis and
+ * ClickHouse, so 559 passing unit tests missed the startup failure. Start the
+ * context here and assert that the engine uses the WebSocket event broadcaster (§6.4).</p>
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")

@@ -43,7 +43,7 @@ public class AuditLogServiceImpl implements AuditLogService {
     @Override
     public void logSync(Long userId, String username, String action, String resourceType,
                         String resourceId, String detail, String ip, String result) {
-        // 同步且不吞异常：审计写失败即使业务失败（高危事件留痕纪律）
+        // Write high-risk audit events synchronously and propagate failures to abort the operation.
         AuditLog auditLog = new AuditLog();
         auditLog.setUserId(userId);
         auditLog.setUsername(username);

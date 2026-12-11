@@ -81,7 +81,7 @@ describe('NodeInspector', () => {
     fireEvent.click(screen.getByTestId('node-inspector-tab-docs'));
     await waitFor(() => expect(screen.getByTestId('node-docs')).toBeTruthy());
 
-    // footer 在 Tabs 外层：切到说明页仍可保存
+    // The footer sits outside the tabs, so Save remains available on the docs tab.
     fireEvent.click(screen.getByRole('button', { name: /Save/ }));
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(onSave.mock.calls[0][0]).toBe('wait');

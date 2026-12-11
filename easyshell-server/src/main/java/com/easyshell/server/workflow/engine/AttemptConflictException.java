@@ -1,10 +1,11 @@
 package com.easyshell.server.workflow.engine;
 
 /**
- * attempt 抢占冲突（MF-10 / §3.6）：uk_node_run 挡住本次 INSERT，说明同 JVM
- * （或收养后的旧执行者）已有同一 attempt 在跑。本线程放弃并终止 run——
- * 若无 node_run 行，下波 findReady 会再次看到 pending → 再次同样 attempt →
- * 再次 INSERT 失败 → 无限热循环，无退避无日志。
+ * Attempt claim collision (MF-10 / §3.6). uk_node_run prevents a second INSERT
+ * for an attempt already claimed in this JVM or by an earlier executor before
+ * adoption. Abandon the claim and terminate the run. Without a visible node_run
+ * row, the next findReady could see pending again and retry the same INSERT
+ * indefinitely without backoff or logging.
  */
 public class AttemptConflictException extends RuntimeException {
 

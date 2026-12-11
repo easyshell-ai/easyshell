@@ -9,9 +9,11 @@ import com.easyshell.server.common.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -21,6 +23,7 @@ import static com.easyshell.server.ai.memory.ExperienceGeneration.State.*;
 @Service
 @RequiredArgsConstructor
 public class ExperienceGenerationService {
+    private static final int CANDIDATE_PAGE_SIZE = 100;
     private final AgenticConfigService config;
     private final AiChatSessionRepository sessions;
     private final SessionMutationLease leases;
@@ -35,25 +38,34 @@ public class ExperienceGenerationService {
         return progress == null ? notifications.latestExperienceGeneration(userId) : progress;
     }
 
-    public synchronized ExperienceGeneration start(Long userId) {
-        var current = active.get(userId);
-        if (current != null && (current.active() || !retryCompletion(userId))) return current;
+    public ExperienceGeneration start(Long userId) {
+        var existing = currentGeneration(userId);
+        if (existing != null) return existing;
         if (!config.getBoolean("ai.memory.enabled", true)) {
             throw new BusinessException(409, "MEMORY_DISABLED", "MEMORY_DISABLED");
         }
         int minimum = Math.max(1, config.getInt("ai.memory.min-messages-for-summary", 3));
-        List<String> candidates = sessions.findExperienceCandidates(userId, minimum).stream()
-                .filter(this::idleConversation).toList();
-        if (candidates.isEmpty()) return new ExperienceGeneration(null, NO_ELIGIBLE, 0, 0, 0, 0);
+        boolean hasCandidate = !sessions.findExperienceCandidatesAfter(userId, minimum, "", PageRequest.of(0, 1)).isEmpty();
+        return admit(userId, minimum, hasCandidate);
+    }
 
+    private synchronized ExperienceGeneration currentGeneration(Long userId) {
+        var current = active.get(userId);
+        return current != null && (current.active() || !retryCompletion(userId)) ? current : null;
+    }
+
+    private synchronized ExperienceGeneration admit(Long userId, int minimum, boolean hasCandidate) {
+        var existing = currentGeneration(userId);
+        if (existing != null) return existing;
+        if (!hasCandidate) return new ExperienceGeneration(null, NO_ELIGIBLE, 0, 0, 0, 0);
         String id = UUID.randomUUID().toString();
-        var queued = new ExperienceGeneration(id, QUEUED, candidates.size(), 0, 0, 0);
+        var queued = new ExperienceGeneration(id, QUEUED, 0, 0, 0, 0);
         if (!notifications.experienceGeneration(userId, queued)) {
             throw new BusinessException(503, "Could not start summary generation");
         }
         active.put(userId, queued);
-        if (!tasks.submit("experience-generation", id, () -> run(userId, id, candidates))) {
-            var failed = new ExperienceGeneration(id, FAILED, candidates.size(), 0, 0, 0);
+        if (!tasks.submit("experience-generation", id, () -> run(userId, id, minimum))) {
+            var failed = new ExperienceGeneration(id, FAILED, 0, 0, 0, 0);
             finish(userId, failed);
             return failed;
         }
@@ -67,10 +79,33 @@ public class ExperienceGenerationService {
         return run == null || (run.finalized() && "COMPLETED".equals(run.status()));
     }
 
-    private void run(Long userId, String id, List<String> candidates) {
-        int total = candidates.size();
+    private List<String> idleCandidates(Long userId, int minimum) {
+        var candidates = new ArrayList<String>();
+        var limit = PageRequest.of(0, CANDIDATE_PAGE_SIZE);
+        String after = "";
+        while (!Thread.currentThread().isInterrupted()) {
+            var page = sessions.findExperienceCandidatesAfter(userId, minimum, after, limit);
+            for (String sessionId : page) {
+                if (Thread.currentThread().isInterrupted()) break;
+                if (idleConversation(sessionId)) candidates.add(sessionId);
+            }
+            if (page.size() < CANDIDATE_PAGE_SIZE) break;
+            after = page.get(page.size() - 1);
+        }
+        return candidates;
+    }
+
+    private void run(Long userId, String id, int minimum) {
+        int total = 0;
         int saved = 0, skipped = 0, failed = 0;
         try {
+            var candidates = idleCandidates(userId, minimum);
+            total = candidates.size();
+            if (Thread.currentThread().isInterrupted() || candidates.isEmpty()) {
+                finish(userId, new ExperienceGeneration(id,
+                        Thread.currentThread().isInterrupted() ? INTERRUPTED : NO_ELIGIBLE, total, 0, 0, 0));
+                return;
+            }
             update(userId, new ExperienceGeneration(id, RUNNING, total, saved, skipped, failed));
             for (String candidate : candidates) {
                 if (Thread.currentThread().isInterrupted()) break;

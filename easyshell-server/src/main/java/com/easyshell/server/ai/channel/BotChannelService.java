@@ -1,28 +1,27 @@
 package com.easyshell.server.ai.channel;
 
 /**
- * 机器人渠道服务接口。
- * 每个渠道（Telegram、Discord、钉钉等）实现此接口。
+ * Bot channel service interface, implemented by channels such as Telegram, Discord, and DingTalk.
  */
 public interface BotChannelService {
 
     /**
-     * 渠道标识，如 "telegram"、"discord"、"dingtalk"
+     * Channel identifier, such as "telegram", "discord", or "dingtalk".
      */
     String getChannelKey();
 
     /**
-     * 启动机器人（连接 / 注册 webhook 等）
+     * Start the bot, for example by connecting or registering a webhook.
      */
     void start();
 
     /**
-     * 停止机器人
+     * Stop the bot.
      */
     void stop();
 
     /**
-     * 当前是否运行中
+     * Return whether the bot is currently running.
      */
     boolean isRunning();
 
@@ -32,11 +31,11 @@ public interface BotChannelService {
     }
 
     /**
-     * 主动推送消息到指定目标（如 chatId / channelId / webhook）。
-     * 用于定时任务通知等非交互式场景。
-     * @param targetId 渠道对应的 chat ID、channel ID、应用机器人目标或 "webhook"
-     * @param message 消息内容
-     * @return 是否发送成功
+     * Push a message to a specified destination (chat ID, channel ID, or webhook) for noninteractive use such as scheduled notifications.
+     *
+     * @param targetId the channel's chat ID, channel ID, app bot destination, or "webhook"
+     * @param message the message contents
+     * @return whether the message was sent successfully
      */
     default boolean pushMessage(String targetId, String message) {
         return pushMessageWithOutcome(targetId, message) == PushOutcome.DELIVERED;

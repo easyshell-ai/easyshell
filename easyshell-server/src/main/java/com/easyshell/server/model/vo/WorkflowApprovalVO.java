@@ -7,14 +7,14 @@ import java.time.LocalDateTime;
 import java.util.Map;
 
 /**
- * 审批出站视图（§6.1 GET /approvals/pending、POST /approvals/{approvalId}/decision）。
+ * Approval response for GET /approvals/pending and POST /approvals/{approvalId}/decision (§6.1).
  *
- * <p>实体上 {@code detailJson} 是不可变快照文本列、{@code decisionComment} 是决策备注，
- * 且<b>没有</b> workflow 维度——审批中心要在列表里显示"哪个工作流的哪个节点"，
- * 只能靠 {@code runId} 反查。本 VO 把这三样补齐：{@code detail} 解析成对象、
- * {@code reason} 暴露决策备注、{@code workflowId}/{@code workflowName} 由 run 反查回填。</p>
+ * <p>Decode the immutable {@code detailJson} snapshot as {@code detail}, expose
+ * {@code decisionComment} as {@code reason}, and look up {@code workflowId}
+ * and {@code workflowName} by {@code runId} so the approval center can identify
+ * the workflow and node.</p>
  *
- * <p>{@code riskMatches} 只存模式串（B2 #13 / C-9：禁止存命令原文），原样透出。</p>
+ * <p>Return {@code riskMatches} as stored, with matched patterns and no original command text (B2 #13 / C-9).</p>
  */
 @Data
 @Builder
@@ -24,7 +24,7 @@ public class WorkflowApprovalVO {
 
     private String runId;
 
-    /** 由 run.workflowId 反查回填（审批中心列表要显示工作流名） */
+    /** Look up the workflow using run.workflowId so the approval center can display its name. */
     private Long workflowId;
 
     private String workflowName;
@@ -36,13 +36,13 @@ public class WorkflowApprovalVO {
 
     private String title;
 
-    /** 创建时渲染一次的不可变快照（detail_json 解析） */
+    /** Immutable snapshot rendered once at creation and decoded from detail_json. */
     private Map<String, Object> detail;
 
     /** LOW / MEDIUM / HIGH / BANNED */
     private String riskLevel;
 
-    /** 只存模式串，禁止存命令原文 */
+    /** Store matched patterns only. Do not retain the original command text. */
     private String riskMatches;
 
     /** pending / approved / rejected / timeout / cancelled */
@@ -54,7 +54,7 @@ public class WorkflowApprovalVO {
 
     private LocalDateTime decidedAt;
 
-    /** 决策备注（实体列 decisionComment） */
+    /** Decision note stored as decisionComment on the entity. */
     private String reason;
 
     private LocalDateTime expiresAt;

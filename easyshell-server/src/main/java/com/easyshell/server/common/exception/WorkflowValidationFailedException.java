@@ -4,10 +4,11 @@ import com.easyshell.server.model.vo.WorkflowValidateResultVO;
 import lombok.Getter;
 
 /**
- * 发布校验未通过（§6.1 POST /{id}/publish：存在 ERROR 级 issue）。
+ * Publish validation failed because of an ERROR-level issue (§6.1, POST /{id}/publish).
  *
- * <p>HTTP 422 + {@code issues[]} 结构化响应体（前端 issues 面板直接渲染）。
- * 只带等级/错误码/人读信息，<b>不含脚本原文与参数值</b>。</p>
+ * <p>HTTP 422 with structured {@code issues[]} for the frontend issues panel.
+ * Include only severity, code, and human-readable message; exclude script text
+ * and parameter values.</p>
  */
 @Getter
 public class WorkflowValidationFailedException extends RuntimeException {

@@ -11,8 +11,8 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 类型系统单测（§2.7：string / number / boolean / json 四种 + 四条报错硬规则 +
- * 仅有的两条显式转换）。
+ * Type system unit tests (§2.7): string, number, boolean, and JSON; four strict
+ * error rules; and the only two explicit conversions.
  */
 @DisplayName("类型系统 — 校验规则与显式转换")
 class ValueTypeTest {
@@ -129,7 +129,7 @@ class ValueTypeTest {
             assertThat(ValueType.describe(null)).isEqualTo("null");
             assertThat(ValueType.describe(Map.of())).isEqualTo("json(object)");
             assertThat(ValueType.describe(List.of())).isEqualTo("json(array)");
-            // 超长值截断展示，不把整个值塞进错误信息
+            // Truncate long value descriptions rather than putting the entire value in the error message.
             assertThat(ValueType.describe("x".repeat(200))).endsWith("...\")");
         }
     }

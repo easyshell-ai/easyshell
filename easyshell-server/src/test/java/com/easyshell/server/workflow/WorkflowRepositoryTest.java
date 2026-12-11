@@ -31,12 +31,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 工作流数据层仓储行为（真实 H2，MODE=MySQL）。
+ * Workflow repository behavior with real H2 in MySQL mode.
  *
- * <p>覆盖设计 §3 执行内核要用的关键查询与并发安全写法：
- * uk_node_run 抢占冲突、findMaxAttempt/nextAttempt 分配、markFailedIfPresent 留痕、
- * run 终态条件 UPDATE、waiting 挂起/唤醒的条件 UPDATE、取消置位、checkpoint、
- * uk_wfr_idem 幂等重查、审批的乐观锁决策与悬死清理。</p>
+ * <p>Cover queries and concurrent writes required by design §3: uk_node_run
+ * claim conflicts, attempt allocation with findMaxAttempt/nextAttempt, failure
+ * audit with markFailedIfPresent, conditional terminal transitions, suspension
+ * and wakeup, cancellation, checkpoints, uk_wfr_idem replay lookup, and approval
+ * optimistic locking and cleanup.</p>
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -173,7 +174,7 @@ class WorkflowRepositoryTest {
         assertThat(workflowRepository.incrementRunCountAtomically(workflowId, LocalDateTime.now())).isEqualTo(1);
         assertThat(workflowRepository.incrementSuccessCountAtomically(workflowId)).isEqualTo(1);
         assertThat(workflowRepository.updateCurrentVersionAtomically(workflowId, versionId)).isEqualTo(1);
-        // 不存在的工作流：三个计数器都返回 0 行（调用方放弃后续处理）
+        // All three updates report zero rows for a missing workflow. The caller skips further processing.
         assertThat(workflowRepository.incrementRunCountAtomically(9999L, LocalDateTime.now())).isZero();
         assertThat(workflowRepository.incrementSuccessCountAtomically(9999L)).isZero();
 
@@ -202,12 +203,12 @@ class WorkflowRepositoryTest {
     void nodeRun_uniqueKeyBlocksDuplicateAttempt() {
         workflowNodeRunRepository.saveAndFlush(nodeRun("cleanup", 1, "running"));
 
-        // 同一 attempt 号被占用，但不同 attempt 允许并存（重试链）
+        // The same attempt number cannot be claimed twice, but distinct retry attempts can coexist.
         workflowNodeRunRepository.saveAndFlush(nodeRun("cleanup", 2, "pending"));
         assertThat(workflowNodeRunRepository.findByRunId(runId)).hasSize(2);
 
-        // 不同主键、相同 (runId, nodeKey, attempt)：uk_node_run 必须挡住（MF-10 的兜底）。
-        // 约束冲突后事务已不可再用，故本断言放在最后
+        // uk_node_run rejects matching (runId, nodeKey, attempt) even with different primary keys (MF-10).
+        // Make this the last assertion because the transaction is unusable after the constraint violation.
         WorkflowNodeRun duplicate = nodeRun("cleanup", 1, "pending");
         duplicate.setId("wnr-cleanup-1-dup");
         assertThatThrownBy(() -> workflowNodeRunRepository.saveAndFlush(duplicate))
@@ -222,7 +223,7 @@ class WorkflowRepositoryTest {
         assertThat(workflowNodeRunRepository.findMaxAttempt(runId, "cleanup")).contains(1);
         workflowNodeRunRepository.saveAndFlush(nodeRun("cleanup", 2, "running"));
         assertThat(workflowNodeRunRepository.findMaxAttempt(runId, "cleanup")).contains(2);
-        // 别的 nodeKey 的 attempt 不影响本节点的分配
+        // Another nodeKey's attempts do not affect this node's allocation.
         assertThat(workflowNodeRunRepository.findMaxAttempt(runId, "check")).isEmpty();
     }
 
@@ -266,7 +267,7 @@ class WorkflowRepositoryTest {
 
         assertThat(workflowNodeRunRepository.resumeWaitingAttempt(gate.getId(), runId, approval.getId())).isEqualTo(1);
         assertThat(workflowNodeRunRepository.cancelUnfinishedNodes(runId, "user_cancelled")).isEqualTo(1);
-        // 幂等：第二次取消已没有 pending/waiting 行
+        // Cancellation is idempotent: the second call finds no pending or waiting rows.
         assertThat(workflowNodeRunRepository.cancelUnfinishedNodes(runId, "user_cancelled")).isZero();
 
         entityManager.clear();
@@ -302,7 +303,7 @@ class WorkflowRepositoryTest {
     void run_suspendAndResumeAreConditional() {
         assertThat(workflowRunRepository.suspendIfRunning(runId)).isZero();
 
-        // 先把 run 拉到 running（终态集合用一个不存在的状态占位，等价于"任何状态都可写"）
+        // First mark the run running. A nonexistent status in the terminal set makes every actual state eligible.
         assertThat(workflowRunRepository.finishRunAtomically(
                 runId, "running", LocalDateTime.now(), null, null, null, List.of("__none__"))).isEqualTo(1);
         assertThat(workflowRunRepository.resumeIfWaiting(runId)).isZero();
@@ -400,7 +401,7 @@ class WorkflowRepositoryTest {
         expired.setExpiresAt(now.minusHours(1));
         workflowApprovalRepository.saveAndFlush(expired);
 
-        // 待我审批只返回 pending 且未过期
+        // Only unexpired pending approvals are returned for a decision.
         assertThat(workflowApprovalRepository.findByStatusAndExpiresAtAfter("pending", now))
                 .extracting(WorkflowApproval::getId)
                 .containsExactly(approvalId);
@@ -408,7 +409,7 @@ class WorkflowRepositoryTest {
         assertThat(workflowApprovalRepository.findByRunId(runId)).hasSize(2);
         assertThat(workflowApprovalRepository.findByRunIdAndNodeKey(runId, "gate")).isPresent();
 
-        // 乐观锁决策：版本正确才写得进；重复决策影响 0 行（409 APPROVAL_DECIDED）
+        // The decision write requires the expected version. A duplicate affects zero rows (409 APPROVAL_DECIDED).
         assertThat(workflowApprovalRepository.decideIfPending(
                 approvalId, "approved", 9L, now, "同意", 0)).isEqualTo(1);
         assertThat(workflowApprovalRepository.decideIfPending(
@@ -420,10 +421,10 @@ class WorkflowRepositoryTest {
         assertThat(decided.getDecidedBy()).isEqualTo(9L);
         assertThat(decided.getDecisionComment()).isEqualTo("同意");
         assertThat(decided.getVersion()).isEqualTo(1);
-        // detail_json 是不可变快照：决策语句不碰它
+        // detail_json is an immutable snapshot; the decision update does not touch it.
         assertThat(decided.getDetailJson()).isEqualTo("{\"scriptPreview\":\"...\"}");
 
-        // 悬死审批清理：run 终态时把仍 pending 的批量置 cancelled
+        // When the run becomes terminal, cancel all of its remaining pending approvals.
         assertThat(workflowApprovalRepository.cancelPendingByRunId(runId)).isEqualTo(1);
         entityManager.clear();
         assertThat(workflowApprovalRepository.findByStatusAndExpiresAtAfter("pending", now)).isEmpty();

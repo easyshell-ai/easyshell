@@ -42,8 +42,8 @@ spring:
       hibernate:
         dialect: org.hibernate.dialect.MySQLDialect
         format_sql: true
-        # Hibernate 的 create/drop/migrate 排除 workflow* 和指定的 Flyway JDBC 表；
-        # 其他仅由 JDBC 使用的 Flyway 表目前没有 Hibernate 实体映射。
+        # Exclude workflow* and designated Flyway JDBC tables from Hibernate schema changes.
+        # Other JDBC-only Flyway tables have no Hibernate entity mapping.
         hbm2ddl:
           schema_filter_provider: com.easyshell.server.config.WorkflowSchemaFilterProvider
     show-sql: false
@@ -55,9 +55,9 @@ spring:
     locations: classpath:db/finalmigration
     # Existing released 1.1.2 databases skip its CREATE statements; empty databases run both SQL files.
     baseline-version: 1.1.2
-    # 工作流运行、审批及审计数据须永久保留；回退须另行设计，不以删表代替。
+    # Retain workflow runs, approvals, and audit data permanently, including during rollback.
     baseline-on-migrate: true
-    # 启动即校验：已 applied 的迁移脚本被改动/校验和不一致直接 fail-fast
+    # Fail startup if an applied migration's checksum no longer matches.
     validate-on-migrate: true
 
   data:
@@ -71,9 +71,9 @@ spring:
   ai:
     chat:
       client:
-        enabled: false    # 禁用 ChatClient 自动配置，由 ChatModelFactory 管理
+        enabled: false    # ChatModelFactory manages clients instead of auto-configuration.
     openai:
-      api-key: "placeholder"  # 占位，实际使用 DB 中的加密配置
+      api-key: "placeholder"  # Actual credentials come from encrypted database configuration.
     anthropic:
       api-key: "placeholder"
     ollama:
@@ -194,7 +194,7 @@ easyshell:
       # Explicitly imports configured legacy five-provider slots once; tests disable this.
       auto-migrate: ${PROVIDER_REGISTRY_AUTO_MIGRATE:true}
   workflow:
-    # 启动时把五个工作流实体与 Flyway DDL 逐字段比对，不一致即 fail-fast（不建议关闭）
+    # Keep this enabled to fail startup if any of the five workflow entities differs from the Flyway DDL.
     schema-check:
       enabled: ${WORKFLOW_SCHEMA_CHECK_ENABLED:true}
     # Explicit deployment backend. Disabled outside deployments that configure an isolated runtime.

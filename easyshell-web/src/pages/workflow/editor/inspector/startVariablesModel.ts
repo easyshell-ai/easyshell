@@ -1,21 +1,21 @@
-/** Start 变量编辑器的纯数据层（与组件分开，满足 react-refresh 单组件导出规则）。 */
+/** Data-only Start input model, kept separate from components for react-refresh. */
 
 import { NODE_KEY_PATTERN } from '../../graph';
 import type { VariableSpec, VariableValueType } from '../../types';
 
 export interface StartVariableRow {
   name: string;
-  /** 展示名（触发弹窗优先显示 label，缺省显示 name） */
+  /** Display label in the run dialog. Fall back to the input name. */
   label: string;
   type: VariableValueType;
   required: boolean;
-  /** 仅 type=string 的枚举值 */
+  /** Choices for string inputs only. */
   options: string[];
   default?: unknown;
   description: string;
 }
 
-/** options 只保留非空、去重后的值（顺序保持首次出现） */
+/** Keep nonempty, distinct options in first-occurrence order. */
 export function normalizeOptions(options: string[] | undefined): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
@@ -40,7 +40,7 @@ export function variablesToRows(variables: Record<string, VariableSpec> | undefi
   }));
 }
 
-/** rows → definition.variables；非法/重复名字的行直接跳过（保存前由 invalidVariableNames 拦下） */
+/** Convert rows to definition.variables, skipping invalid or duplicate names. invalidVariableNames prevents saving those rows. */
 export function rowsToVariables(rows: StartVariableRow[]): Record<string, VariableSpec> {
   const result: Record<string, VariableSpec> = {};
   const seen = new Set<string>();

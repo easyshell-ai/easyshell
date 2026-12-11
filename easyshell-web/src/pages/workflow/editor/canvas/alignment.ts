@@ -1,8 +1,9 @@
 /**
- * 对齐辅助线与吸附计算（选项 3）。
+ * Pure alignment-guide and snapping calculation (option 3).
  *
- * 纯函数：拖动中的节点盒子 vs 其它节点盒子，在阈值内找 x/y 各自最近的一条对齐线，
- * 返回要画的辅助线 + 吸附偏移。组件只在 onNodeDrag 里调它，不碰 React Flow store。
+ * Compare the dragged node with other node bounds. Return the nearest alignment
+ * on each axis within tolerance, with the guides and snap offset. The drag
+ * callback uses this without changing the React Flow store.
  */
 
 export interface Box {
@@ -13,18 +14,18 @@ export interface Box {
 }
 
 export interface AlignmentGuide {
-  /** vertical = 一条竖线（对齐左右边/中线），horizontal = 一条横线 */
+  /** A vertical guide aligns left or right edges or horizontal centers; a horizontal guide runs across the canvas. */
   orientation: 'vertical' | 'horizontal';
-  /** 线在流坐标里的位置 */
+  /** Line position in flow coordinates. */
   position: number;
-  /** 线的起止范围（流坐标，垂直于线的方向） */
+  /** Guide endpoints in flow coordinates, along the axis perpendicular to the snap offset. */
   start: number;
   end: number;
 }
 
 export interface AlignmentResult {
   guides: AlignmentGuide[];
-  /** 吸附后节点左上角应处的位置 */
+  /** Expected top-left position after snapping. */
   snapped: { x: number; y: number };
   snappedX: boolean;
   snappedY: boolean;
@@ -38,6 +39,8 @@ export function computeAlignment(moving: Box, others: Box[], threshold = ALIGN_T
 
   let bestX: number | null = null;
   let bestY: number | null = null;
+  let guideX = moving.x;
+  let guideY = moving.y;
   let minX = moving.x;
   let maxX = moving.x + moving.width;
   let minY = moving.y;
@@ -53,8 +56,14 @@ export function computeAlignment(moving: Box, others: Box[], threshold = ALIGN_T
       const otherY = i === 0 ? other.y : i === 1 ? other.y + other.height / 2 : other.y + other.height;
       const deltaX = otherX - movingX[i];
       const deltaY = otherY - movingY[i];
-      if (!(Math.abs(deltaX) > threshold) && (bestX === null || Math.abs(deltaX) < Math.abs(bestX))) bestX = deltaX;
-      if (!(Math.abs(deltaY) > threshold) && (bestY === null || Math.abs(deltaY) < Math.abs(bestY))) bestY = deltaY;
+      if (!(Math.abs(deltaX) > threshold) && (bestX === null || Math.abs(deltaX) < Math.abs(bestX))) {
+        bestX = deltaX;
+        guideX = otherX;
+      }
+      if (!(Math.abs(deltaY) > threshold) && (bestY === null || Math.abs(deltaY) < Math.abs(bestY))) {
+        bestY = deltaY;
+        guideY = otherY;
+      }
     }
   }
 
@@ -62,7 +71,7 @@ export function computeAlignment(moving: Box, others: Box[], threshold = ALIGN_T
   if (bestX !== null) {
     guides.push({
       orientation: 'vertical',
-      position: moving.x + bestX,
+      position: guideX,
       start: minY,
       end: maxY,
     });
@@ -70,7 +79,7 @@ export function computeAlignment(moving: Box, others: Box[], threshold = ALIGN_T
   if (bestY !== null) {
     guides.push({
       orientation: 'horizontal',
-      position: moving.y + bestY,
+      position: guideY,
       start: minX,
       end: maxX,
     });

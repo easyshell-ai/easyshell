@@ -3,6 +3,8 @@ package com.easyshell.server.service;
 import com.easyshell.server.repository.JobRepository;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -126,6 +128,43 @@ class JobLogBufferTest {
         buffer.flushAll();
 
         assertThat(written).containsExactly("old-1\nnew-1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void flushBudgetPreventsASecondBatchFromOvertakingTheFirst(boolean failFirst) throws Exception {
+        var jobs = mock(JobRepository.class);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var written = java.util.Collections.synchronizedList(new ArrayList<String>());
+        when(jobs.appendOutputAtomically(eq("job"), anyString(), eq("\n"), eq(262144))).thenAnswer(call -> {
+            String batch = call.getArgument(1);
+            if ("first".equals(batch)) {
+                entered.countDown();
+                assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+                if (failFirst) throw new IllegalStateException("first write did not commit");
+            }
+            written.add(batch);
+            return 1;
+        });
+        var buffer = new JobLogBuffer(jobs, true, 262144);
+        ReflectionTestUtils.setField(buffer, "taskTrafficBudget", new TaskTrafficBudget(30));
+        var writer = Executors.newSingleThreadExecutor();
+        try {
+            buffer.append("job", "first");
+            var first = writer.submit(buffer::flushAll);
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            buffer.append("job", "second");
+            buffer.flushAll();
+            assertThat(written).isEmpty();
+            release.countDown();
+            first.get(5, TimeUnit.SECONDS);
+            buffer.flushAll();
+            assertThat(written).containsExactlyElementsOf(failFirst ? List.of("first\nsecond") : List.of("first", "second"));
+        } finally {
+            release.countDown();
+            writer.shutdownNow();
+        }
     }
 
     @Test

@@ -1,10 +1,10 @@
 package com.easyshell.server.workflow.model;
 
 /**
- * L2 渲染结果：渲染后全文 + 参数值贡献的字符区间（§2.4.4 N2 修正：区间只覆盖替换值本身）。
+ * L2 rendering result: complete rendered script and character spans contributed by parameter values (§2.4.4, N2).
  *
- * @param rendered    渲染后的脚本全文
- * @param valueRanges 每个 {{NAME}} 替换值在 rendered 中的字符区间（按出现顺序）
+ * @param rendered full rendered script
+ * @param valueRanges character ranges in rendered for each {{NAME}} replacement, in occurrence order and covering only the substituted value
  */
 public record RenderResult(String rendered, java.util.List<ValueRange> valueRanges) {
 

@@ -4,13 +4,12 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import lombok.Data;
 
 /**
- * 工作流连线（definition_json 的 edges[] 元素）。
+ * Workflow edge in definition_json's edges array.
  *
- * <p><b>门控优先级</b>：上游是 condition 且边带 {@code sourceHandle ∈ {true,false}} 时，
- * 按上游 {@code output.result} 的布尔值门控（true handle 只在 result=true 时通行，
- * false handle 只在 result=false 时通行；见 WorkflowEngine）。{@code sourceHandle} 缺省时
- * 沿用旧的 {@code condition} 表达式门控（缺省 = 恒真），旧定义完全兼容。
- * 表达式字段保留在 condition 出边上也不影响 handle 门控——handle 存在即取代它。</p>
+ * <p>For an upstream condition with a true or false {@code sourceHandle}, gate
+ * on the matching boolean {@code output.result} (see WorkflowEngine). Without
+ * a handle, use the legacy {@code condition} expression, which defaults to true.
+ * A retained expression is ignored when an explicit condition handle is present.</p>
  */
 @Data
 @JsonIgnoreProperties(ignoreUnknown = false)
@@ -18,21 +17,22 @@ public class WorkflowEdge {
 
     private String id;
 
-    /** from = 上游 nodeKey */
+    /** from is the upstream nodeKey. */
     private String from;
 
-    /** to = 下游 nodeKey */
+    /** to is the downstream nodeKey. */
     private String to;
 
     /**
-     * 上游输出把手：condition 节点为 {@code true}/{@code false}，其他节点通常为
-     * {@code out}（可省略）。持久化在 definition_json 内，无数据库迁移。
+     * Upstream output handle: {@code true} or {@code false} on condition nodes and
+     * usually an optional {@code out} elsewhere. Stored in definition_json without
+     * a schema migration.
      */
     private String sourceHandle;
 
-    /** 表达式（§2.5 语法）；null/空 = 恒真通行；sourceHandle 存在时被取代 */
+    /** Expression (§2.5). Null or empty allows traversal; an explicit sourceHandle takes precedence. */
     private String condition;
 
-    /** 本边的上游失败策略，覆盖节点的 onFailure 与 definition.defaultOnUpstreamFailure */
+    /** Policy for upstream failure on this edge. Overrides the node's onFailure and definition.defaultOnUpstreamFailure. */
     private String onUpstreamFailure;
 }

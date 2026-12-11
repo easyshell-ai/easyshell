@@ -9,8 +9,8 @@ import { VariableInput } from './VariablePicker';
 import { AiProviderModelFields } from './AiProviderModelFields';
 
 /**
- * 问题分类节点：input / class 列表（1..10）/ instructions / provider / model。
- * 每个 class 对应一个真实出边把手（class 名）+ default 兜底。
+ * Classifier settings: input, one to ten classes, instructions, provider, and model.
+ * Each class name becomes an outgoing handle, with a separate default fallback.
  */
 export interface ClassifierFieldsProps {
   groups: WorkflowVariableGroup[];

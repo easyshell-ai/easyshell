@@ -180,11 +180,32 @@ public class HostBatchService {
     }
 
     public Preview retry(String id, ActiveUser actor, ApprovalSession session) {
-        var receipt = receipt(id, actor, session);
-        var retryable = receipt.targets().stream().filter(ReceiptTarget::retryable)
-                .map(row -> new Target(row.agentId(), row.credentialId())).toList();
-        if (retryable.isEmpty()) throw rejected("BATCH_NO_SAFE_RETRY");
-        return preview(new Request(receipt.action(), retryable, receipt.values()), actor, session);
+        var batch = batch(id, actor, false);
+        if (batch.confirmedAt() == null) throw missing();
+        rows(id).forEach(row -> reconcile(batch, row));
+        return tx.execute(ignored -> {
+            requireCurrentSession(actor, session);
+            var current = rows(id);
+            var retryable = new ArrayList<Target>();
+            for (var row : current) {
+                if (row.retryable()) {
+                    retryable.add(row.target());
+                } else if (!batch.session().sameGrant(session) && "PENDING".equals(row.status())
+                        && withdrawPending(batch, row)) {
+                    retryable.add(row.target());
+                }
+            }
+            if (retryable.isEmpty()) throw rejected("BATCH_NO_SAFE_RETRY");
+            return preview(new Request(batch.action(), retryable, batch.values()), actor, session);
+        });
+    }
+
+    private boolean withdrawPending(Batch batch, Row row) {
+        // A concurrent claim wins over the replacement preview. Only this transaction may move
+        // a never-claimed row out of PENDING before creating the freshly scoped preview.
+        return jdbc.update("UPDATE host_batch_target SET status='FAILED',reason='BATCH_APPROVAL_SESSION_CHANGED',retryable=1 "
+                        + "WHERE batch_id=? AND position=? AND status='PENDING' AND claimed_at IS NULL AND reference_id IS NULL",
+                batch.id(), row.position()) == 1;
     }
 
     public Receipt receipt(String id, ActiveUser actor, ApprovalSession session) {
@@ -193,15 +214,22 @@ public class HostBatchService {
         var rows = rows(id);
         rows.forEach(row -> reconcile(batch, row));
         var current = rows(id);
+        boolean sameGrant = batch.session().sameGrant(session) && session.currentTime();
         boolean canContinue = batch.action() == Action.MIGRATE_CONNECTION
-                && batch.session().sameGrant(session) && session.currentTime() && batch.expandedAt() == null
+                && sameGrant && batch.expandedAt() == null
                 && batch.confirmedAt().plus(EXPANSION_TTL).isAfter(Instant.now())
                 && current.stream().anyMatch(row -> "HELD".equals(row.status())) && verifiedCanary(batch, current);
-        var presented = current.stream().map(row -> new ReceiptTarget(row.target().agentId(), row.target().credentialId(),
-                row.label(), row.ip(), row.applicability(), row.canary(),
-                "CLAIMED".equals(row.status()) ? "PENDING" : row.status(),
-                row.reason(), row.referenceType(), row.referenceId(), row.referenceCredentialId(), row.retryable())).toList();
-        return new Receipt(batch.id(), batch.action(), batch.values(), batch.confirmedAt(), presented, canContinue);
+        boolean canResumePending = sameGrant && current.stream().anyMatch(row -> "PENDING".equals(row.status()));
+        var presented = current.stream().map(row -> receiptTarget(row, sameGrant)).toList();
+        return new Receipt(batch.id(), batch.action(), batch.values(), batch.confirmedAt(), presented, canContinue, canResumePending);
+    }
+
+    private static ReceiptTarget receiptTarget(Row row, boolean sameGrant) {
+        boolean needsApproval = !sameGrant && "PENDING".equals(row.status());
+        String status = needsApproval ? "FAILED" : "CLAIMED".equals(row.status()) ? "PENDING" : row.status();
+        return new ReceiptTarget(row.target().agentId(), row.target().credentialId(), row.label(), row.ip(),
+                row.applicability(), row.canary(), status, needsApproval ? "BATCH_APPROVAL_SESSION_CHANGED" : row.reason(),
+                row.referenceType(), row.referenceId(), row.referenceCredentialId(), needsApproval || row.retryable());
     }
 
     public List<Receipt> recent(ActiveUser actor, ApprovalSession session, int limit) {

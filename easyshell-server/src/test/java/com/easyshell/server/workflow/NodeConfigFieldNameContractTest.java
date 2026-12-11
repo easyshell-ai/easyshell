@@ -61,18 +61,18 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 
 /**
- * 前端配置面板 → 服务端发布门禁的<b>字段名契约</b>回归（真机缺陷：UI 建不出能发布的工作流）。
+ * Regression for the field-name contract between the frontend node form and
+ * server publication validation. This previously prevented users from
+ * publishing workflows created in the UI.
  *
- * <p>背景：`NodeFormPanel` 曾写出 `config.scriptContent` / `config.channel` / `config.message`，
- * 而执行器读的是 `script` / `channels` / `messageTemplate`，且前端完全没有 `targets` 与
- * `parameters` 表单。草稿能存（config 是自由 map），一点发布就是
- * {@code NODE_CONFIG_INVALID}——用户在 UI 上永远建不出可发布的工作流。</p>
+ * <p>NodeFormPanel used scriptContent, channel, and message instead of script,
+ * channels, and messageTemplate. It also lacked targets and parameters. Draft
+ * saves accepted the config map, but publication failed with
+ * {@code NODE_CONFIG_INVALID}.</p>
  *
- * <p>这里把"面板现在写什么"逐字固化：下列每个定义都必须 0 ERROR 通过发布校验。
- * 前端再改一次字段名，这个测试立刻红——比等用户在 UI 上撞 422 早得多。</p>
- *
- * <p><b>反例同样锁定</b>：把任一字段名换回旧名，必须报 {@code NODE_CONFIG_INVALID}，
- * 证明这条契约真的在执法，不是空跑。</p>
+ * <p>Definitions matching the current form must pass with zero ERROR issues.
+ * The negative cases require NODE_CONFIG_INVALID for the former names so the
+ * test proves validation is enforcing the contract.</p>
  */
 @DataJpaTest
 @Import({WorkflowApprovalStore.class, WorkflowApprovalAttemptBinding.class})
@@ -108,8 +108,9 @@ class NodeConfigFieldNameContractTest {
     private ObjectMapper objectMapper;
 
     /**
-     * 面板当前写出的定义（与 `NodeFormPanel.tsx` / `DEFAULT_NODE_CONFIG` 逐字段对齐）：
-     * 五种节点类型各一个，覆盖 targets 四种 mode 与 parameters/rawParams。
+     * Definitions written by the current form, matching NodeFormPanel.tsx and
+     * DEFAULT_NODE_CONFIG field for field. Cover five node types, four target modes,
+     * and parameters/rawParams.
      */
     private static final String UI_BUILT_DEFINITION = """
             {"schemaVersion":1,
@@ -138,7 +139,7 @@ class NodeConfigFieldNameContractTest {
                {"id":"e5","from":"tell","to":"pause"}]}
             """;
 
-    /** 旧契约：scriptContent / channel / message —— 必须被发布门禁拦下 */
+    /** The former scriptContent, channel, and message fields must fail publication validation. */
     private static final String LEGACY_SCRIPT_CONTENT_DEFINITION = """
             {"schemaVersion":1,
              "nodes":[
@@ -276,7 +277,7 @@ class NodeConfigFieldNameContractTest {
     @Test
     @DisplayName("已知枚举但注册表缺执行器：validate 与 publish 都报 NODE_EXECUTOR_MISSING")
     void missingExecutorBlocksValidateAndPublish() {
-        // 本测试的注册表只含旧 5 类执行器；end 是已知枚举但没有执行器 bean
+        // This registry contains only the original five executors. End is a known enum value without an executor bean in this test.
         String definition = """
                 {"schemaVersion":1,
                  "nodes":[
@@ -318,7 +319,7 @@ class NodeConfigFieldNameContractTest {
                 });
     }
 
-    // ---------- 辅助 ----------
+    // ---------- Helpers ----------
 
     private Workflow newWorkflow() {
         WorkflowCreateRequest request = new WorkflowCreateRequest();

@@ -19,7 +19,7 @@ describe('filterSensitive (mirrors the server SensitiveDataFilter rules)', () =>
   it('masks key-value secrets and normalises the delimiter to =', () => {
     expect(filterSensitive('password=hunter2')).toBe('password=***');
     expect(filterSensitive('passwd: hunter2')).toBe('passwd=***');
-    // 与 Java 一致：值组不含引号，收尾引号不在匹配范围内，原样留下
+    // As in Java, the value capture excludes quotes, so the closing quote remains intact.
     expect(filterSensitive('pwd = "s3cret"')).toBe('pwd=***"');
     expect(filterSensitive('API_KEY=abcdef')).toBe('API_KEY=***');
     expect(filterSensitive('auth_token: abc.def')).toBe('auth_token=***');

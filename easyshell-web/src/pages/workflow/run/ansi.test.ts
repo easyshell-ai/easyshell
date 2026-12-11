@@ -31,7 +31,7 @@ describe('parseAnsi', () => {
   });
 
   it('resets on SGR 0 and on individual attribute resets', () => {
-    // SGR 22 同时清 bold/dim（与 xterm 行为一致）
+    // SGR 22 clears both bold and dim, matching xterm.
     expect(parseAnsi('\x1b[1ma\x1b[22mb')[1].style).toEqual({ bold: false, dim: false });
     expect(parseAnsi('\x1b[31ma\x1b[39mb')[1].style).toEqual({ color: undefined });
   });
