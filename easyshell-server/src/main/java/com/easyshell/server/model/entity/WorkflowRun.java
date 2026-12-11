@@ -25,11 +25,11 @@ public class WorkflowRun extends BaseEntity {
     @Column(length = 64)
     private String id;
 
-    /** 软关联 workflow.id（零外键） */
+    /** Application-level reference to workflow.id, with no foreign key. */
     @Column(name = "workflow_id", nullable = false)
     private Long workflowId;
 
-    /** 软关联 workflow_version.id（零外键），不可变版本，复现的基准 */
+    /** Application-level reference to an immutable workflow_version.id for reproducibility, without a foreign key. */
     @Column(name = "version_id", nullable = false)
     private Long versionId;
 
@@ -37,19 +37,20 @@ public class WorkflowRun extends BaseEntity {
     private Integer versionNo;
 
     /**
-     * manual: 手动触发, scheduled: 定时（M2）, replay: 重放（M3）
+     * Trigger types: manual, scheduled (M2), and replay (M3).
      */
     @Column(name = "trigger_type", nullable = false, length = 16)
     private String triggerType = "manual";
 
     /**
-     * pending -> running -> {waiting -> running} -> succeeded | failed | cancelled | timeout；
-     * queued -> running；interrupted -> running（收养，M2）| failed（放弃，M1）
+     * A pending or queued run can start running, suspend in waiting, and resume.
+     * Terminal outcomes are succeeded, failed, cancelled, and timeout. Interrupted runs
+     * can be adopted in M2 or marked failed when M1 abandons them.
      */
     @Column(nullable = false, length = 16)
     private String status = "pending";
 
-    /** 触发入参全量快照；不含渲染后脚本全文（§7.2.1 要素②） */
+    /** Complete trigger input snapshot, excluding the full rendered script (§7.2.1). */
     @Lob
     @Column(name = "input_json", columnDefinition = "MEDIUMTEXT")
     private String inputJson;
@@ -61,35 +62,35 @@ public class WorkflowRun extends BaseEntity {
     @Column(name = "error_message", length = 1024)
     private String errorMessage;
 
-    /** 波末 checkpoint 的标量变量全量快照（上限 512KB，超出截断并置 variablesTruncated） */
+    /** Complete scalar-variable snapshot at the end of a wave. Above 512 KB, truncate it and set variablesTruncated. */
     @Lob
     @Column(name = "variables_json", columnDefinition = "MEDIUMTEXT")
     private String variablesJson;
 
-    /** 变量快照被截断时置 1，被截断的变量按"不存在"处理（G-10） */
+    /** Set when the variable snapshot is truncated. Treat truncated variables as absent (G-10). */
     @Column(name = "variables_truncated", nullable = false)
     private Boolean variablesTruncated = false;
 
-    /** 当前波正在执行的 nodeKey 列表（512 字符快照，监控展示用） */
+    /** Current wave's active nodeKeys, stored as a 512-character snapshot for the monitor. */
     @Column(name = "current_nodes", length = 512)
     private String currentNodes;
 
-    /** 取消请求标记：置位后下一检查点传播取消（B10） */
+    /** Cancellation flag. Propagate the request at the next checkpoint (B10). */
     @Column(name = "cancel_requested", nullable = false)
     private Boolean cancelRequested = false;
 
-    /** 单执行者标识，M1 启动自检多实例用（G-20） */
+    /** Identifier of the single executor, used to detect another active instance at M1 startup (G-20). */
     @Column(name = "owner_instance", length = 128)
     private String ownerInstance;
 
     @Column(name = "heartbeat_at")
     private LocalDateTime heartbeatAt;
 
-    /** 幂等键，与 started_by 组成 uk_wfr_idem；重复触发返回首个 runId */
+    /** Idempotency key scoped by started_by via uk_wfr_idem. Repeated triggers return the first run ID. */
     @Column(name = "idempotency_key", length = 128)
     private String idempotencyKey;
 
-    /** run 开始时的风险规则集合快照（SF-17：只存集合，不存 CommandRisk） */
+    /** Snapshot the risk rule sets when the run starts. Do not store CommandRisk records here (SF-17). */
     @Lob
     @Column(name = "risk_snapshot_json", columnDefinition = "MEDIUMTEXT")
     private String riskSnapshotJson;

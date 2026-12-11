@@ -5474,6 +5474,7 @@
       "submit": "Trigger",
       "success": "Ausgelöster Lauf",
       "failed": "Trigger fehlgeschlagen",
+      "outcomeUnknown": "Der Start konnte nicht bestätigt werden. Prüfen Sie die Liste der Ausführungen oder versuchen Sie es hier mit denselben Eingaben und demselben Idempotenzschlüssel erneut.",
       "notPublished": "Der Workflow ist noch nicht veröffentlicht – zuerst veröffentlichen",
       "concurrency": "Globale Parallelität ist voll; der Lauf steht in der Schlange",
       "noVariables": "Dieser Workflow deklariert keine Eingangsvariablen",

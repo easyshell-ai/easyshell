@@ -9,11 +9,16 @@ import com.easyshell.server.ai.service.ChatNotificationService;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import static com.easyshell.server.ai.memory.ExperienceGeneration.State.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -32,8 +37,74 @@ class ExperienceGenerationServiceTest {
         var service = new ExperienceGenerationService(config, sessions, mock(SessionMutationLease.class),
                 mock(AiChatRuns.class), mock(SessionSummarizer.class), tasks, notifications);
         assertThat(service.start(9L).state()).isEqualTo(NO_ELIGIBLE);
-        verify(sessions).findExperienceCandidates(9L, 3);
+        verify(sessions).findExperienceCandidatesAfter(9L, 3, "", PageRequest.of(0, 1));
         verifyNoInteractions(tasks, notifications);
+    }
+
+    @Test
+    void aSlowCandidateQueryDoesNotBlockAnotherUsersStart() throws Exception {
+        var config = mock(AgenticConfigService.class);
+        var sessions = mock(AiChatSessionRepository.class);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(config.getBoolean("ai.memory.enabled", true)).thenReturn(true);
+        when(config.getInt("ai.memory.min-messages-for-summary", 3)).thenReturn(3);
+        when(sessions.findExperienceCandidatesAfter(9L, 3, "", PageRequest.of(0, 1))).thenAnswer(call -> {
+            entered.countDown();
+            assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+            return List.of();
+        });
+        var service = new ExperienceGenerationService(config, sessions, mock(SessionMutationLease.class),
+                mock(AiChatRuns.class), mock(SessionSummarizer.class), mock(AiBackgroundTasks.class),
+                mock(ChatNotificationService.class));
+        var requests = Executors.newFixedThreadPool(2);
+        try {
+            var first = requests.submit(() -> service.start(9L));
+            assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+            var other = requests.submit(() -> service.start(8L));
+            assertThat(other.get(2, TimeUnit.SECONDS).state()).isEqualTo(NO_ELIGIBLE);
+            release.countDown();
+            assertThat(first.get(5, TimeUnit.SECONDS).state()).isEqualTo(NO_ELIGIBLE);
+        } finally {
+            release.countDown();
+            requests.shutdownNow();
+        }
+    }
+
+    @Test
+    void scansCandidatePagesOnlyInTheWorker() {
+        var config = mock(AgenticConfigService.class);
+        var sessions = mock(AiChatSessionRepository.class);
+        var notifications = mock(ChatNotificationService.class);
+        var tasks = mock(AiBackgroundTasks.class);
+        var leases = mock(SessionMutationLease.class);
+        var runs = mock(AiChatRuns.class);
+        var summaries = mock(SessionSummarizer.class);
+        var job = new AtomicReference<Runnable>();
+        when(config.getBoolean("ai.memory.enabled", true)).thenReturn(true);
+        when(config.getInt("ai.memory.min-messages-for-summary", 3)).thenReturn(3);
+        when(tasks.submit(eq("experience-generation"), anyString(), any())).thenAnswer(call -> {
+            job.set(call.getArgument(2));
+            return true;
+        });
+        when(notifications.experienceGeneration(anyLong(), any())).thenReturn(true);
+        var page = IntStream.range(0, 100).mapToObj(i -> "busy-%03d".formatted(i)).toList();
+        when(sessions.findExperienceCandidatesAfter(9L, 3, "", PageRequest.of(0, 1))).thenReturn(List.of("busy-000"));
+        when(sessions.findExperienceCandidatesAfter(9L, 3, "", PageRequest.of(0, 100))).thenReturn(page);
+        when(sessions.findExperienceCandidatesAfter(9L, 3, "busy-099", PageRequest.of(0, 100))).thenReturn(List.of("ready"));
+        when(leases.isHeld(startsWith("busy-"))).thenReturn(true);
+        when(summaries.summarizeInBackground("ready", 9L)).thenReturn(SessionSummarizer.Outcome.SAVED);
+        var service = new ExperienceGenerationService(config, sessions, leases, runs, summaries, tasks, notifications);
+
+        var queued = service.start(9L);
+        assertThat(queued.state()).isEqualTo(QUEUED);
+        verify(sessions).findExperienceCandidatesAfter(9L, 3, "", PageRequest.of(0, 1));
+        verifyNoMoreInteractions(sessions);
+        verifyNoInteractions(leases, runs, summaries);
+        job.get().run();
+        verify(sessions).findExperienceCandidatesAfter(9L, 3, "busy-099", PageRequest.of(0, 100));
+        verify(runs, times(2)).latest("ready");
+        verify(notifications).experienceGeneration(9L, new ExperienceGeneration(queued.id(), COMPLETED, 1, 1, 0, 0));
     }
 
     @Test
@@ -47,18 +118,23 @@ class ExperienceGenerationServiceTest {
         var tasks = mock(AiBackgroundTasks.class);
         when(config.getBoolean("ai.memory.enabled", true)).thenReturn(true);
         when(config.getInt("ai.memory.min-messages-for-summary", 3)).thenReturn(3);
-        when(sessions.findExperienceCandidates(9L, 3)).thenReturn(List.of("saved", "skipped", "failed", "active"));
+        when(sessions.findExperienceCandidatesAfter(9L, 3, "", PageRequest.of(0, 1))).thenReturn(List.of("saved"));
+        when(sessions.findExperienceCandidatesAfter(9L, 3, "", PageRequest.of(0, 100)))
+                .thenReturn(List.of("saved", "skipped", "failed", "active"));
         var job = new AtomicReference<Runnable>();
         when(tasks.submit(eq("experience-generation"), anyString(), any())).thenAnswer(call -> {
             job.set(call.getArgument(2)); return true;
         });
         var leases = mock(SessionMutationLease.class);
+        var runs = mock(AiChatRuns.class);
         when(leases.isHeld("active")).thenReturn(true);
         var service = new ExperienceGenerationService(config, sessions, leases,
-                mock(AiChatRuns.class), summaries, tasks, notifications);
+                runs, summaries, tasks, notifications);
         var queued = service.start(9L);
         assertThat(queued.state()).isEqualTo(QUEUED);
         assertThat(service.start(9L)).isEqualTo(queued);
+        verifyNoInteractions(leases, runs, summaries);
+        verify(sessions, never()).findExperienceCandidatesAfter(9L, 3, "", PageRequest.of(0, 100));
         assertThat(service.latest(8L)).isNull();
         var notice = notifications.list(9L, "open-chat", 8).get(0);
         assertThat(notice.title()).isEqualTo("QUEUED");
@@ -97,7 +173,8 @@ class ExperienceGenerationServiceTest {
         var notifications = mock(ChatNotificationService.class);
         when(config.getBoolean("ai.memory.enabled", true)).thenReturn(true);
         when(config.getInt("ai.memory.min-messages-for-summary", 3)).thenReturn(3);
-        when(sessions.findExperienceCandidates(9L, 3)).thenReturn(List.of("ready"));
+        when(sessions.findExperienceCandidatesAfter(9L, 3, "", PageRequest.of(0, 1))).thenReturn(List.of("ready"));
+        when(sessions.findExperienceCandidatesAfter(9L, 3, "", PageRequest.of(0, 100))).thenReturn(List.of("ready"));
         when(notifications.experienceGeneration(eq(9L), argThat(p -> p.state() == QUEUED))).thenReturn(false, true);
         var service = new ExperienceGenerationService(config, sessions, mock(SessionMutationLease.class),
                 mock(AiChatRuns.class), summaries, tasks, notifications);

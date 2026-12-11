@@ -152,7 +152,7 @@ class WorkflowEngineGateTest {
         return edge;
     }
 
-    /** 反射调用私有 evaluateGate，返回 PASS/SKIP/CANCEL */
+    /** Call private evaluateGate via reflection; it returns PASS, SKIP, or CANCEL. */
     private String gate(String targetNodeKey) throws Exception {
         Method method = WorkflowEngine.class.getDeclaredMethod("evaluateGate",
                 WorkflowDefinition.class, WorkflowNode.class, Map.class, VariableStore.class);

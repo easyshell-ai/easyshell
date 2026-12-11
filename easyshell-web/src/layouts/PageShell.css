@@ -1,6 +1,5 @@
-/* PageShell 的样式（设计文档 §4.10.3 页面骨架模板）。
-   间距全部读 AntD 全局 token 派生的 --es-padding-*（4px 基数），不手写魔法数字；
-   颜色只读 --es-*，本文件不出现任何 hex。 */
+/* PageShell layout (§4.10.3). Use Ant Design's --es-padding-* tokens on the 4 px
+   spacing scale and --es-* colors instead of hard-coded spacing or hex colors. */
 
 .es-page {
   display: flex;
@@ -8,7 +7,7 @@
   gap: var(--es-page-section-gap, 16px);
 }
 
-/* ─── 标题区 + 操作区 ─── */
+/* Title and actions */
 .es-page-header {
   display: flex;
   align-items: flex-start;
@@ -46,7 +45,7 @@
   flex-wrap: wrap;
 }
 
-/* ─── 说明区 ─── */
+/* Description */
 .es-page-description {
   margin: calc(-1 * var(--es-padding-xs, 8px)) 0 0;
   font-size: var(--es-font-size-sm, 13px);
@@ -54,12 +53,12 @@
   color: var(--es-color-text-tertiary);
 }
 
-/* ─── 筛选区 ─── */
+/* Filters */
 .es-page-filter {
   border-radius: var(--es-border-radius-lg, 8px);
 }
 
-/* ─── 内容区 ─── */
+/* Content */
 .es-page-body {
   min-width: 0;
 }

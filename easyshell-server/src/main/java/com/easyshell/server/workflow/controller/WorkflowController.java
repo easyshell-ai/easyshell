@@ -47,22 +47,21 @@ import java.io.IOException;
 import java.util.List;
 
 /**
- * 工作流引擎 REST API（19 个端点，其中 14 个带路径变量）。
+ * REST API for the workflow engine (19 endpoints, including 14 with path variables).
  *
- * <p><b>权限注解与数据级校验一一对应</b>（硬规则，缺一即漏洞）：方法级注解只做登录门槛
- * （{@code hasRole('USER')} 或 {@code isAuthenticated()}），{@link WorkflowAccess} 检查
- * 当前请求有有效账号且资源真实存在；执行确认额外要求当前执行账号。带路径变量的 14 个
- * 端点全部经过 {@link WorkflowAccess}，没有第二份内联实现（反面教材：
- * {@code TaskController.java:203-211}）。</p>
+ * <p>Method-level annotations require authentication. {@link WorkflowAccess} then
+ * checks for an active account and an existing resource; execution confirmation
+ * also requires the current execution account. All 14 path-variable endpoints
+ * use {@link WorkflowAccess} rather than duplicating those checks in the controller.</p>
  *
- * <p>M1 <b>不做</b>的端点（设计明示）：retry(M2)、replay(M3)、/draft(M3)、/templates(M3)、
- * /{id}/triggers(M2)、webhook(M3)、单节点 test-run 的选项1裁剪版（业主已选选项3，
- * 故本类实现它）、以及 <b>POST /runs（永久删除，N7-d）</b>——触发运行的唯一路径是
- * {@code POST /{id}/runs}，它过 {@code requireWorkflowOwner}。</p>
+ * <p>The M1 design defers retry and custom triggers to M2, and replay, /draft,
+ * /templates, and webhooks to M3. Single-node test-run implements option 3.
+ * {@code POST /{id}/runs} is the only trigger endpoint and uses
+ * {@code requireWorkflowOwner}; the standalone POST /runs was removed (N7-d).</p>
  *
- * <p><b>响应形状不许在这里各自演进</b>：实体 → VO 的翻译（JSON 列解析、出站脱敏、内部字段
- * 收敛）集中在 {@link WorkflowApiPresenter}；每个端点的字段名与嵌套层级由
- * {@code WorkflowApiContractTest} 锁死，改 VO 先看那个测试会不会红。</p>
+ * <p>{@link WorkflowApiPresenter} owns response shaping, JSON decoding, redaction,
+ * and omission of internal fields. {@code WorkflowApiContractTest} pins field
+ * names and nesting across endpoints.</p>
  */
 @Slf4j
 @RestController
@@ -111,7 +110,7 @@ public class WorkflowController {
     }
 
     // ==================================================================
-    // ① GET /page —— 全局分页（任意有效账号看到相同列表）
+    // 1. GET /page: global listing for all active accounts.
     // ==================================================================
 
     @GetMapping("/page")
@@ -128,7 +127,7 @@ public class WorkflowController {
     }
 
     // ==================================================================
-    // ② POST / —— 新建草稿
+    // 2. POST /: create a draft.
     // ==================================================================
 
     @PostMapping
@@ -141,7 +140,7 @@ public class WorkflowController {
     }
 
     // ==================================================================
-    // ③④⑤ GET/PUT/DELETE /{id} —— 详情 / 改元信息 / 软删
+    // 3–5. GET, PUT, and DELETE /{id}: details, metadata updates, and soft deletion.
     // ==================================================================
 
     @GetMapping("/{id}")
@@ -171,7 +170,7 @@ public class WorkflowController {
     }
 
     // ==================================================================
-    // ⑥⑦⑧ 版本：列表 / 版本定义 / 保存草稿（乐观锁 409）
+    // 6–8. List versions, read a version definition, and save a draft (HTTP 409 on optimistic-lock conflict).
     // ==================================================================
 
     @GetMapping("/{id}/versions")
@@ -194,18 +193,18 @@ public class WorkflowController {
                                                 @CurrentUser ActiveUser user, Authentication auth,
                                                 HttpServletRequest httpRequest) {
         access.requireWorkflowOwner(id, user);
-        // 与 validate 同一契约：空 body 由这里给 400（WORKFLOW_PARAM_INVALID），
-        // 否则 Jackson 先抛 HttpMessageNotReadableException → 500，下面的守卫永远轮不到。
+        // As with validation, let this guard return 400 WORKFLOW_PARAM_INVALID for a missing body.
+        // Otherwise Jackson can raise HttpMessageNotReadableException before the guard is reached.
         requireBody(request);
         WorkflowVersion draft = definitionService.saveDraft(id, request, user.id(), auth,
                 httpRequest.getRemoteAddr());
-        // 连同 definition 一起回显：客户端下一次保存必须带回新的 baseVersion 令牌，
-        // 而"服务端存下的到底是什么"也应当在这一步可核对（§4.6 乐观锁契约）。
+        // Return the saved definition with the new baseVersion token.
+        // The client needs the token for its next save and the definition to verify what was stored (§4.6).
         return R.ok(definitionService.detailOf(draft));
     }
 
     // ==================================================================
-    // ⑨⑩⑪ 校验 / 发布 / 触发运行
+    // 9–11. Validate, publish, and trigger a run.
     // ==================================================================
 
     @PostMapping("/{id}/validate")
@@ -214,10 +213,10 @@ public class WorkflowController {
                                                 @RequestBody(required = false) WorkflowValidateRequest request,
                                                 @CurrentUser ActiveUser user) {
         access.requireWorkflowOwner(id, user);
-        // 空 body 走 400（WORKFLOW_PARAM_INVALID），而不是被 Jackson 抛成 500：
-        // 历史上这里没有 required=false，前端调预校验时不发 body，异常先于所有权
-        // 校验被抛出来，前端把 500 当成"无 issues"显示成"校验通过"，ERROR 工作流
-        // 因此被放行到发布按钮（最终仍被 422 拦下，但预校验形同虚设）。
+        // A missing body must return 400 WORKFLOW_PARAM_INVALID rather than a Jackson error surfaced as 500.
+        // Previously, required=false was missing, so an empty validation request failed before the access check.
+        // The client treated the 500 as having no issues and showed failing workflows as valid.
+        // Publish still returned 422, but the preflight check had incorrectly enabled the publish button.
         requireBody(request);
         return R.ok(definitionService.validate(request.getDefinition()));
     }
@@ -262,7 +261,7 @@ public class WorkflowController {
     }
 
     // ==================================================================
-    // ⑫⑬⑭ 运行：列表 / 详情 / 取消
+    // 12–14. List, inspect, and cancel runs.
     // ==================================================================
 
     @GetMapping("/runs")
@@ -295,7 +294,7 @@ public class WorkflowController {
     }
 
     // ==================================================================
-    // ⑮ POST /runs/{runId}/nodes/{nodeKey}/test-run —— 单节点试运行
+    // 15. POST /runs/{runId}/nodes/{nodeKey}/test-run: preview a single node.
     // ==================================================================
 
     @PostMapping("/runs/{runId}/nodes/{nodeKey}/test-run")
@@ -303,8 +302,8 @@ public class WorkflowController {
     public R<WorkflowTestRunVO> testRun(@PathVariable String runId, @PathVariable String nodeKey,
                                         @CurrentUser ActiveUser user) {
         WorkflowRun run = access.requireRunAccess(runId, user);
-        // test-run 会读出渲染后的脚本，但读取仍只要求有效账号 + run/workflow 存在；
-        // script-exec 的最终执行确认才要求当前执行账号本人。
+        // A test run can show a rendered script. This read requires an active account and an existing run/workflow.
+        // Final execution confirmation for script-exec also requires the current execution account.
         Workflow workflow = access.requireWorkflowOwner(run.getWorkflowId(), user);
         WorkflowTestRunVO result = testRunService.testRun(run, workflow, nodeKey,
                 user.id(), user.username());
@@ -312,14 +311,14 @@ public class WorkflowController {
     }
 
     // ==================================================================
-    // ⑯⑰ 审批：待我审批 / 决策
+    // 16–17. List pending approvals and record a decision.
     // ==================================================================
 
     @GetMapping("/approvals/pending")
     @PreAuthorize("isAuthenticated()")
     public R<List<Object>> pendingApprovals(@CurrentUser ActiveUser user) {
         access.requireApprovalAdmin(user);
-        // 只返回 pending 且未过期（过期件由 WorkflowWatchdog 置 timeout）
+        // Return only unexpired pending approvals. WorkflowWatchdog marks expired approvals as timeout.
         List<WorkflowApproval> approvals = approvalRepository.findByStatusAndExpiresAtAfter("pending", LocalDateTime.now());
         return R.ok(approvals.stream()
                 .map(approval -> approvalResponse(approval, access.canViewApproval(user, approval), user))
@@ -389,7 +388,7 @@ public class WorkflowController {
 
     // ------------------------------------------------------------------
 
-    /** 缺请求体一律 400（而不是让 Jackson 抛成 500） */
+    /** Respond with 400 for a missing request body rather than surfacing a Jackson failure as 500. */
     private static void requireBody(Object body) {
         if (body == null) {
             throw new BusinessException(400, "WORKFLOW_PARAM_INVALID: 请求体不能为空");

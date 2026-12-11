@@ -55,8 +55,8 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * 草稿乐观锁冲突：HTTP 409 + 三选一数据契约（§6.1）。
-     * 响应体只有契约本身，不含任何定义内容（避免把他人草稿回显给冲突方）。
+     * Return HTTP 409 with the available draft conflict actions (§6.1).
+     * Exclude definition content so another user's draft is not disclosed.
      */
     @ExceptionHandler(WorkflowVersionConflictException.class)
     public ResponseEntity<R<WorkflowVersionConflictVO>> handleVersionConflict(
@@ -69,7 +69,7 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * 发布校验未通过：HTTP 422 + issues[]（§6.1 / §6.2 WORKFLOW_VALIDATION_FAILED）。
+     * Publish validation failed: HTTP 422 with issues[] (§6.1 and §6.2, WORKFLOW_VALIDATION_FAILED).
      */
     @ExceptionHandler(WorkflowValidationFailedException.class)
     public ResponseEntity<R<WorkflowValidateResultVO>> handleValidationFailed(
@@ -81,8 +81,8 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * 风险门禁：449 响应体（只含等级与模式串，禁止命令原文）。
-     * HTTP 200 + body code 449，与 TaskController 的既有 449 约定一致。
+     * Return the risk level and matched patterns without the original command text.
+     * Use HTTP 200 with envelope code 449, matching TaskController.
      */
     @ExceptionHandler(WorkflowRiskBlockedException.class)
     public ResponseEntity<R<WorkflowRiskBlockedVO>> handleRiskBlocked(WorkflowRiskBlockedException e) {

@@ -12,15 +12,16 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 待唤醒扫描器（§3.8 唤醒路径③ + §3.9 背压①的泵回）。
+ * Scan for runnable work (§3.8 wakeup path 3 and §3.9 backpressure path 1).
  *
- * <p>两件事：① 把 {@code queued} 的 run 在有余量时启动（全局并发上限的排队不是丢弃）；
- * ② 可选地重驱心跳过期的 running run。后者没有持久 fencing，默认关闭；本地锁不能
- * 证明跨实例或崩溃后的执行安全。</p>
+ * <p>Start queued runs when capacity opens. Optionally drive active runs with
+ * expired heartbeats again. That recovery is off by default: there is no durable
+ * fencing, and a local lock cannot establish safety across instances or crashes.</p>
  *
- * <p>注意它<b>不</b>负责审批唤醒（那在 {@code WorkflowResumeService.scanWakeups}，
- * 派生式扫 waiting 节点）——两个扫描器周期不同（10s / 10s 但关注面不同），
- * 合在一起会让"审批等待"与"排队泵回"互相阻塞。</p>
+ * <p>Approval wakeups are handled by {@code WorkflowResumeService.scanWakeups},
+ * which scans waiting nodes separately. Both scans default to 10 seconds but have
+ * different scopes; combining them would let approval and queue processing block
+ * each other.</p>
  */
 @Slf4j
 @Component
@@ -81,7 +82,7 @@ public class WorkflowPendingWakeupScanner {
         return runRepository.startQueued(runId, LocalDateTime.now(), "scanner") == 1 ? runId : null;
     }
 
-    /** 心跳过期的活跃 run 重新驱动（线程死亡/退避丢失的兜底） */
+    /** Drive active runs with expired heartbeats again as a fallback for dead threads or lost retries. */
     private void reDriveStaleHeartbeat() {
         LocalDateTime staleBefore = LocalDateTime.now()
                 .minusSeconds(properties.getEngine().getHeartbeatTimeoutSec());
@@ -95,7 +96,7 @@ public class WorkflowPendingWakeupScanner {
         }
     }
 
-    /** 供测试：手动触发一次扫描 */
+    /** Trigger one scan manually in tests. */
     public void scanOnce() {
         scan();
     }

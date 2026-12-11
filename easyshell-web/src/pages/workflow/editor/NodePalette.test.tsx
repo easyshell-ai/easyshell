@@ -46,7 +46,7 @@ describe('NodePalette', () => {
     fireEvent.mouseEnter(item);
     fireEvent.focus(item);
     await waitFor(() => expect(item.className).toContain('wf-palette-item'));
-    // 旧实现的白色不可读浮层已删除：悬停/聚焦后都不应出现 tooltip 容器
+    // The old unreadable white tooltip was removed. Neither hover nor keyboard focus should create its container.
     expect(document.querySelector('.ant-tooltip')).toBeNull();
     expect(document.body.textContent).toContain('Generate text or structured JSON');
   });

@@ -13,17 +13,18 @@ import {
 } from './conditionBuilderModel';
 
 /**
- * 条件节点构建器：左值（变量选择器，expression 模式）/ 操作符 / 右值（字面量或变量）
- * + 「高级：直接写表达式」raw textarea。
+ * Edit a condition with a left operand, operator, and a literal or variable on
+ * the right, or enter an expression directly in the advanced textarea.
  *
- * raw textarea 是值的唯一来源：结构化字段只负责 compose 出表达式并回写；
- * 解析不了（&& / || / 复合表达式）时保留 raw 原文，并提示使用高级模式。
+ * The raw expression is authoritative. Structured controls only compose and
+ * write it back. Preserve compound or unparseable expressions in the textarea
+ * and prompt the user to use advanced mode.
  */
 export interface ConditionBuilderProps {
   value?: string;
   onChange?: (value: string) => void;
   groups: WorkflowVariableGroup[];
-  /** antd Form.Item 注入的 id（label htmlFor 依赖它） */
+  /** ID injected by Ant Design Form.Item for the label's htmlFor attribute. */
   id?: string;
 }
 
@@ -32,7 +33,7 @@ const EMPTY_PARTS: ConditionParts = { left: '', operator: '==', right: '' };
 export const ConditionBuilder: React.FC<ConditionBuilderProps> = ({ value = '', onChange, groups, id }) => {
   const { t } = useTranslation();
   const parsedValue = useMemo(() => parseCondition(value), [value]);
-  // 用户正在编辑的结构化态：以它 compose 出的表达式为基准；外部值一变即让位给解析结果
+  // Keep the structured edit while it still matches the composed value. An external value change takes precedence.
   const [editing, setEditing] = useState<{ base: string; parts: ConditionParts } | null>(null);
   const parts = editing && editing.base === value ? editing.parts : parsedValue ?? EMPTY_PARTS;
   const advanced = isAdvancedCondition(value);
@@ -40,7 +41,7 @@ export const ConditionBuilder: React.FC<ConditionBuilderProps> = ({ value = '', 
   const update = (next: Partial<ConditionParts>) => {
     const merged = { ...parts, ...next };
     const expression = composeCondition(merged);
-    // 左右没填全时不覆盖 raw（避免用户先点左值、表达式被清空）
+    // Do not replace the raw expression until both operands are set, so starting an edit cannot clear it.
     if (expression) {
       setEditing({ base: expression, parts: merged });
       onChange?.(expression);

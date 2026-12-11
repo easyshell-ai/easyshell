@@ -2,44 +2,37 @@ import { expect, test } from '@playwright/test';
 import { bootstrap, waitStable } from './helpers';
 
 /**
- * 画布性能回归门槛（设计 NF-3，选项 3 归 M1）：
- * 100 节点 + 150 边，拖拽单节点全程的帧时间，不得显著高于同一台机器上的空闲帧时间。
+ * Canvas performance budget (NF-3, M1 option 3): with 100 nodes and 150 edges,
+ * dragging one node should not substantially increase frame times over idle on
+ * the same machine. Playwright measures actual frames.
  *
- * 手段与实现一一对应：onlyRenderVisibleElements、React.memo 节点、拖拽不序列化
- * （只 onNodeDragStop 落一次位置）、边不开 animated、snapToGrid 20px、配置面板是 Drawer。
- * 这里用 Playwright 录真实帧时间作回归门槛。
+ * The full graph is loaded and the viewport starts at 100% zoom. This exercises
+ * onlyRenderVisibleElements in a realistic view. Nodes are memoized, positions
+ * serialize only onNodeDragStop, edges do not animate, the grid snaps at 20 px,
+ * and configuration uses a Drawer.
  *
- * 场景说明：图是全量加载的（100 节点 / 150 边都在 store 里），视口先放大到 100%——
- * 这正是 onlyRenderVisibleElements 的用途（只渲染可见元素），也是使用者真实的工作视角。
+ * Earlier fixed thresholds caused CI false positives. Idle P95 was already
+ * 22.6–26.9 ms on shared CI runners compared with 20.2–21.6 ms locally, making
+ * P95 < 18 ms impractical. Requiring median < 18 ms plus a relative P95 budget
+ * also failed in all three projects at 3c8db5e. CI drag medians ranged from
+ * 16.4 to 19.5 ms (mean 17.9), compared with 16.3–17.4 ms (mean 16.8) locally.
+ * The median differed by about 7%, while CI drag P95 was 53.5–70.5 ms against
+ * 20.4–28.6 ms locally, a roughly two- to threefold increase.
  *
- * ── 为什么门槛是"比率"而不是绝对值（这个阈值改过三轮，前两轮都在 CI 上误报）────────
- * 1) 第一轮 `P95 < 18ms`：CI runner 是共享核，空闲帧 P95 实测已经 22.6–26.9ms，
- *    绝对值完全被环境噪声主导 → 误报。
- * 2) 第二轮 `median < 18ms` + `P95 < max(空闲 P95 × 2, 40ms)`：CI 上 median 也过不去。
- *    HEAD 3c8db5e 那次 CI 实测（3 个 project 全红，其余 20 条全过）：
- *      · 空闲帧 P95：CI 22.6 / 25.4 / 25.7 / 26.1 / 26.4 / 26.9ms，
- *        开发机 20.2–21.6ms → CI 尾延迟约是开发机的 1.25 倍；
- *      · 拖拽 median：CI 16.4 / 17.4 / 17.7 / 17.9 / 18.7 / 19.5ms（均值 17.9ms），
- *        开发机 16.3–17.4ms（均值 16.8ms）→ CI 只慢约 7%，就足以越过 18ms 这条线；
- *      · 拖拽 P95：CI 53.5–70.5ms，开发机 20.4–28.6ms → CI 尾延迟是开发机的 2–3 倍，
- *        所以任何基于 P95 的倍数（×2）在 CI 上都贴着噪声边缘，必然反复误报。
- *    结论：CI 与开发机的差距集中在"尾延迟"，median 只差 7%。拿绝对值划线，
- *    等于按某一台机器的速度给全局定标准，换台机器就翻车。
- * 3) 第三轮（现在）：改成量纲无关的比率——拖拽 median / 空闲 median。
- *    同一个盒子里空闲和拖拽一起变慢，比率不动，所以与机器快慢无关；
- *    而真实回归（把画布改成每次拖拽都全量重渲染 → 帧时间翻倍）会让比率跳到 2 以上，
- *    在 CI 和开发机上都会被抓住。仓库另要求 P95 必须同时满足相对空闲的硬预算。
+ * Compare drag median to idle median so machine-wide slowdown largely cancels
+ * out. A regression that re-renders the graph on every drag event can push the
+ * ratio above two. P95 also has a separate hard budget relative to idle.
  */
 
-/** 拖拽 median 不得超过空闲 median 的这个倍数，即"拖拽比空闲慢不超过 60%"。推导见文末断言处。 */
+/** The drag median may be at most 60% slower than idle; see the assertion for the derivation. */
 const DRAG_IDLE_RATIO_BUDGET = 1.6;
 
 /**
- * 拖拽 median 的绝对护栏（ms）= 2 × 16.7ms（60Hz 的一个 vsync 周期）。
- * 比率抓不到"全局一起变慢"这类回归（空闲基线与拖拽同步变慢时比率仍是 1），
- * 这条护栏兜底：median 超过两个 vsync 周期意味着拖拽中有一半帧在掉帧。
- * 它不是按某台机器标定的速度线，而是按 vsync 量子定的；当前最慢的 CI 实测
- * median 是 19.5ms，距 33.4ms 还有 71% 余量。
+ * Absolute drag median ceiling: 33.4 ms, two 60 Hz vsync periods.
+ * A ratio alone cannot catch slowdown that affects drag and idle equally.
+ * Above this ceiling at least half of drag frame intervals exceed two vsync
+ * periods. The slowest observed CI drag median was 19.5 ms, so the ceiling
+ * allows about 71% headroom over that measurement.
  */
 const DRAG_MEDIAN_CEILING_MS = 33.4;
 
@@ -64,18 +57,18 @@ test('画布性能：100 节点 / 150 边拖拽帧时间不高于空闲基线的
   await expect.poll(async () => nodes.count(), { timeout: 10_000 }).toBeGreaterThanOrEqual(20);
   console.log(`图已加载：可见节点 ${await nodes.count()} / 100，边 ${await page.locator('.react-flow__edge').count()} / 150`);
 
-  // 使用真实 wheel 事件设置 100% 缩放；不能直接改 DOM transform 绕过 React Flow 状态。
+  // Use real wheel events to reach 100% zoom; avoid changing the DOM transform behind React Flow's back.
   const canvas = page.getByTestId('workflow-canvas');
   const viewport = canvas.locator('.react-flow__viewport');
   const zoom = () => viewport.evaluate((element) => new DOMMatrixReadOnly(getComputedStyle(element).transform).a);
   const canvasBox = await canvas.boundingBox();
   expect(canvasBox).not.toBeNull();
   await page.mouse.move(canvasBox!.x + canvasBox!.width / 2, canvasBox!.y + canvasBox!.height / 2);
-  // @xyflow/system 的 pixel-mode wheelDelta = -deltaY * 0.002，d3 按 2^delta 缩放。
+  // For pixel-mode wheel events, @xyflow/system uses -deltaY * 0.002 and d3 applies a 2^delta scale.
   await page.mouse.wheel(0, Math.log2(await zoom()) / 0.002);
   await expect.poll(zoom).toBeCloseTo(1, 4);
 
-  // onlyRenderVisibleElements 不保证首个挂载节点未被画布裁切。
+  // onlyRenderVisibleElements does not guarantee that the first mounted node is fully inside the viewport.
   const targetId = await nodes.evaluateAll((elements) => {
     const canvas = document.querySelector('[data-testid="workflow-canvas"]')!.getBoundingClientRect();
     return elements.find((node) => {
@@ -89,7 +82,7 @@ test('画布性能：100 节点 / 150 边拖拽帧时间不高于空闲基线的
   expect(targetId, '100% zoom must expose a fully visible, hittable node with room to drag').toBeTruthy();
   const target = canvas.locator(`.react-flow__node[data-id="${targetId}"]`);
 
-  // 帧采样器
+  // Frame sampler
   await page.evaluate(() => {
     const win = window as unknown as { __frames: FrameSample[] };
     win.__frames = [];
@@ -122,11 +115,11 @@ test('画布性能：100 节点 / 150 边拖拽帧时间不高于空闲基线的
     return sorted[Math.floor(sorted.length * 0.5)] ?? sorted[sorted.length - 1];
   };
 
-  // 空闲基线（不拖拽）：区分"环境本身有多快"与"拖拽新增的开销"，
-  // 同时它就是比率门槛的分母——同一台机器上测，机器快慢自动抵消。
+  // Measure an idle baseline to separate the machine's frame time from the additional drag cost.
+  // Use it as the ratio's denominator so both samples reflect the same hardware and load.
   await page.waitForTimeout(600);
   const idle = await takeFrames();
-  // 基线采样不足时比率没有意义（分母可能是 NaN），直接判失败而不是放过去
+  // Fail fast if there are too few idle samples to compute a meaningful ratio.
   expect(idle.length).toBeGreaterThan(10);
   const idleMedian = median(idle);
   const idleP95 = p95(idle);
@@ -171,18 +164,18 @@ test('画布性能：100 节点 / 150 边拖拽帧时间不高于空闲基线的
   );
 
   expect(pageErrors).toEqual([]);
-  // CI 的 P95 尾延迟会被共享 runner 放大到开发机的 2–3 倍；保留一个
-  // 宽松的绝对上限只抓灾难性回归，主门槛仍是下面的 median 比率。
+  // Shared CI runners can have two to three times worse P95 than local machines.
+  // Keep a loose absolute limit for severe regressions; the median ratio below remains the primary check.
   expect(measured).toBeLessThanOrEqual(Math.max(80, idleP95 * 3));
-  // 绝对护栏：median 超过两个 vsync 周期 = 拖拽中一半的帧在掉帧（见常量注释）。
+  // Keep the median below two vsync periods; otherwise at least half of drag frame intervals exceed that budget.
   expect(dragMedian).toBeLessThan(DRAG_MEDIAN_CEILING_MS);
-  // 主门槛：拖拽相对空闲的劣化幅度。倍数取 1.6 的推导——
-  //   · 通过侧：开发机（3 核）4 次实测空闲 median 15.9–17.1ms、拖拽 median 16.9–18.0ms，
-  //     比率 0.99–1.07；CI 只打印过空闲 P95（22.6–26.9ms），median 未打印过（本轮才加），
-  //     按开发机量级估，最脏的那个 CI 样本（拖拽 19.5ms）比率约 1.2。健康区间 ≈ 1.0–1.2。
-  //   · 拒绝侧：帧时间翻倍的全量重渲染回归，比率会到 2.0–2.4。
-  //   · 1.6 取两侧的几何中点 √(1.2 × 2.2) ≈ 1.6：离噪声 33%、离回归 25%，两边都留足余量。
-  // 若哪天这条又红了，先看日志里的比率：> 1.6 且拖拽 median 同步上涨 = 真回归；
-  // 比率没动而拖拽/空闲绝对值一起涨 = 机器变慢，该调的是 DRAG_MEDIAN_CEILING_MS。
+  // Primary budget: drag degradation relative to idle. The 1.6 multiplier comes from these observations:
+  //   Passing runs on a three-core dev machine had 15.9–17.1 ms idle and 16.9–18.0 ms drag medians,
+  //     with ratios of 0.99–1.07. CI logged only idle P95 (22.6–26.9 ms) before this check,
+  //     but the slowest CI drag median (19.5 ms) suggests a ratio around 1.2 relative to the local baseline.
+  //   A full re-render regression that doubles frame time produces a ratio around 2.0–2.4.
+  //   The geometric midpoint sqrt(1.2 * 2.2) is about 1.6, 33% above the noise and 25% below the regression.
+  // If the ratio exceeds 1.6 and the drag median rises, investigate a drag regression.
+  // If idle and drag slow down together without a higher ratio, investigate the environment and the absolute ceiling.
   expect(ratio).toBeLessThan(DRAG_IDLE_RATIO_BUDGET);
 });

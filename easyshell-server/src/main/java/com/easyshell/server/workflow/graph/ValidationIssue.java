@@ -4,12 +4,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 校验问题（发布期 issues 面板的条目，§11.1）。
+ * Validation issue shown in the publication issues panel (§11.1).
  *
- * @param severity ERROR = 阻塞发布 / 运行期拒绝执行；WARNING = 可发布，UI 黄标
- * @param code     稳定错误码（如 GRAPH_CYCLE / NODE_KEY_DUPLICATE / EDGE_TYPE_INCOMPATIBLE）
- * @param message  人读信息（不含脚本原文与参数值）
- * @param nodeKey  关联节点（definition 级问题为 null）
+ * @param severity ERROR blocks publication or execution; WARNING permits publication and is marked yellow in the UI
+ * @param code stable error code, such as GRAPH_CYCLE, NODE_KEY_DUPLICATE, or EDGE_TYPE_INCOMPATIBLE
+ * @param message human-readable message without script text or parameter values
+ * @param nodeKey related node, or null for a definition-level issue
  */
 public record ValidationIssue(Severity severity, String code, String message, String nodeKey) {
 
@@ -25,7 +25,7 @@ public record ValidationIssue(Severity severity, String code, String message, St
         return new ValidationIssue(Severity.WARNING, code, message, nodeKey);
     }
 
-    /** 收集器（{@code NodeExecutor.validate} 与 DagValidator 共用） */
+    /** Collector shared by {@code NodeExecutor.validate} and DagValidator. */
     public static class Sink {
         private final List<ValidationIssue> issues = new ArrayList<>();
 

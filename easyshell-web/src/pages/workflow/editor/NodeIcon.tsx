@@ -29,7 +29,7 @@ const ICONS: Record<WorkflowNodeType, React.ReactNode> = {
   end: <StopOutlined />,
 };
 
-/** 12 类节点的唯一图标映射（调色板 / 检查器 / 帮助共用） */
+/** Shared icon mapping for the twelve node types used by the palette, inspector, and help. */
 export const NodeTypeIcon: React.FC<{ type: WorkflowNodeType }> = ({ type }) => <>{ICONS[type]}</>;
 
 export default NodeTypeIcon;

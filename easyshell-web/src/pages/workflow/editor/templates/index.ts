@@ -1,9 +1,11 @@
 /**
- * 两个模拟条件演示、一个服务重启审批模板和一个真实 AI 审阅模板。
+ * Two simulated conditions, a service restart approval template, and an AI review template.
  *
- * 纯 WorkflowDefinition 构造器：结构满足 start 无入边、end 无出边、condition 双出各一条，
- * 变量引用只指向祖先；应用时统一走 editor.commit('template', snapshotOf(def))。
- * 名称/描述在 UI 层按 template.<id> 本地化，这里只保留 key/结构。
+ * Build WorkflowDefinition values without side effects. Start has no incoming
+ * edges, End has no outgoing edges, conditions have one edge per branch, and
+ * variable references point only to ancestors. Apply templates through
+ * editor.commit('template', snapshotOf(def)). The UI localizes names and
+ * descriptions using template.<id>; keep only keys and structure here.
  */
 
 import { createWorkflowNode } from '../../graph';
@@ -45,7 +47,7 @@ const END_OUTPUTS = (summary: string, extra?: { name: string; value: string }[])
   ...(extra || []),
 ];
 
-/** 固定数值的纯条件演示，不采集主机数据或发送通知。 */
+/** Condition demo with fixed numbers. It does not collect host data or send notifications. */
 function diskTemplate(): WorkflowDefinition {
   return {
     schemaVersion: 1,
@@ -84,7 +86,7 @@ function diskTemplate(): WorkflowDefinition {
   };
 }
 
-/** ② 服务重启审批：start → approval → script → transform → notify → end */
+/** 2. Service restart approval: start → approval → script → transform → notify → end. */
 function restartTemplate(): WorkflowDefinition {
   const nodes: WorkflowNode[] = [
     node('start', 'start', 'Start', 0, 140),
@@ -151,7 +153,7 @@ function restartTemplate(): WorkflowDefinition {
   };
 }
 
-/** 固定数量的纯条件演示，不代表健康检查结果。 */
+/** Condition demo with a fixed count, not the result of a health check. */
 function healthTemplate(): WorkflowDefinition {
   return {
     schemaVersion: 1,

@@ -134,15 +134,15 @@ public class ChannelMessageRouter {
     }
 
     /**
-     * 主动推送消息到指定渠道的配置目标。
+     * Push a message to the destinations configured for the specified channel.
      *
-     * <p><b>如实返回结果</b>（P-3）：渠道未注册 / 未启用 / 解析不出目标时只告警不抛异常，
-     * 旧 {@code void} 签名让调用方只能把"没抛异常"当成"已交付"。现在把
-     * {@link PushOutcome} 交回去，只有 {@code DELIVERED} 表示消息真的离开了系统。</p>
+     * <p>Unregistered or disabled channels and channels with no resolvable targets log
+     * a warning without throwing. Check {@link PushOutcome}; only {@code DELIVERED}
+     * confirms delivery.</p>
      *
-     * @param channelKey 渠道标识 (telegram / discord / dingtalk / slack / feishu / wechat-work)
-     * @param content 消息内容
-     * @return 推送结果；{@link PushOutcome#DELIVERED} = 至少一个目标确认接收
+     * @param channelKey channel identifier (telegram, discord, dingtalk, slack, feishu, or wechat-work)
+     * @param content message body
+     * @return outcome; {@link PushOutcome#DELIVERED} means at least one target confirmed receipt
      */
     public PushOutcome pushMessage(String channelKey, String content) {
         return pushMessageDetailed(channelKey,content).outcome();
@@ -208,9 +208,9 @@ public class ChannelMessageRouter {
     }
 
     /**
-     * 异步推送消息到多个渠道。
-     * @param channelKeys 渠道标识列表
-     * @param content 消息内容
+     * Push a message to multiple channels asynchronously.
+     * @param channelKeys channel identifiers
+     * @param content message body
      */
     @Async
     public void pushToChannelsAsync(List<String> channelKeys, String content) {
@@ -220,11 +220,10 @@ public class ChannelMessageRouter {
     }
 
     /**
-     * 根据渠道配置解析推送目标。
-     * Telegram → allowed-chat-ids 配置
-     * Discord → allowed-channel-ids 配置
-     * Slack / WeCom → 单个出站 Webhook
-     * DingTalk / Feishu → Stream 专用目标或已配置的单个出站 Webhook
+     * Resolve push destinations from channel configuration.
+     * Telegram uses allowed-chat-ids; Discord uses allowed-channel-ids.
+     * Slack and WeCom use a single outbound webhook.
+     * DingTalk and Feishu use a dedicated Stream destination or one configured outbound webhook.
      */
     private List<String> resolvePushTargets(String channelKey, boolean streamMode) {
         return switch (channelKey) {

@@ -91,108 +91,110 @@ public class CommandRiskEngine {
     private static final Set<String> RISK_MODIFIERS_CURL = Set.of("-X", "--request", "-d", "--data", "--upload-file");
 
     /**
-     * find 的写操作选项：删除/执行/写文件。与 {@link #isReadOnlySimpleCommand} 的 find
-     * 分支保持同一份名单——解释器 -c 降级路径早已禁掉这些用法，但 classifyCommand 主
-     * 路径此前只查 sed/curl/wget 的风险修饰符，于是裸 {@code find ... -delete} 直接判
-     * LOW 免审（MF-1：直接执行比包一层 bash -c 更危险，后者被判 HIGH）。
+     * Options that let find delete, execute, or write files. Direct commands and
+     * {@link #isReadOnlySimpleCommand} must share this list. Previously the direct
+     * check covered sed, curl, and wget modifiers but not find, so it could mark
+     * the same find operation LOW outside a shell and HIGH inside one (MF-1).
      */
     private static final Set<String> FIND_WRITE_FLAGS =
             Set.of("-delete", "-exec", "-execdir", "-fprint", "-fprintf", "-ok", "-okdir");
 
-    /** 词边界匹配：-delete 不得误伤 --help 或文件名参数里的 "deleted" */
+    /** Match whole option tokens so --help and filenames containing "deleted" are not mistaken for -delete. */
     private static final Pattern FIND_WRITE_FLAG_PATTERN = Pattern.compile(
             "(?<![\\w-])(-delete|-exec|-execdir|-fprint|-fprintf|-ok|-okdir)(?![\\w-])");
 
     /**
-     * 参与“解释器 -c 只读降级”的 shell 解释器。python/perl/node 等属于代码执行而非命令组合，
-     * 无法用命令白名单判定其副作用，一律不放行（保持 HIGH）。
+     * Shell interpreters eligible for the read-only {@code -c} classification.
+     * General-purpose runtimes such as Python, Perl, and Node execute code whose
+     * side effects cannot be classified with a shell command allowlist, so they stay HIGH.
      */
     private static final Set<String> SHELL_INTERPRETERS = Set.of("bash", "sh", "zsh", "dash", "ksh");
 
     /**
-     * 解释器 -c 载荷的只读白名单: 只有当 -c 之后的命令串按 ; && || | 与换行切分后，
-     * 每一段都命中该白名单且参数用法只读时，才把 bash -c "..." 整体降级为 LOW。
-     * 保守起步: 不在表内、参数用法不确定、解析失败的一律不放行（fail-closed 保持 HIGH）。
+     * Allowlist for read-only shell {@code -c} payloads. Split the payload at shell
+     * separators and classify the invocation LOW only when every segment is allowlisted
+     * and its arguments are read-only. Unknown commands, arguments, or parse failures
+     * leave the invocation HIGH.
      */
     private static final Set<String> READONLY_INTERPRETER_COMMANDS = Set.of(
-            // 文件与目录查看
+            // File and directory inspection
             "ls", "pwd", "cat", "head", "tail", "less", "more", "tree", "stat", "file",
             "find", "which", "command",
-            // 文本处理（只读用法）
+            // Read-only text processing
             "grep", "egrep", "fgrep", "sed", "awk", "gawk", "wc", "sort", "uniq", "cut", "tr", "diff",
-            // 系统与进程信息
+            // System and process information
             "uname", "hostname", "uptime", "date", "id", "who", "w", "last", "nproc", "lscpu",
             "lsblk", "mount", "ps", "top", "free", "df", "du", "env", "printenv", "echo", "test", "[",
-            // 网络状态
+            // Network status
             "netstat", "ss", "ip", "ifconfig", "ping", "dig", "nslookup",
-            // 服务、容器与计划任务（仅白名单内的只读子命令）
+            // Services, containers, and scheduled tasks (allowlisted read-only subcommands)
             "systemctl", "journalctl", "docker", "kubectl", "crontab"
     );
 
-    /** 只读降级允许的重定向目标，其它任何 >/>> 写入都视为危险信号 */
+    /** Redirection targets allowed for read-only classification; other write targets are hazardous. */
     private static final Set<String> SAFE_REDIRECT_TARGETS =
             Set.of("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty");
 
     /**
-     * 命令位置前缀: 行首或 ; && || | 换行 ( 之后，确保命中“命令名”而不是文件名或参数
-     * （例如 cat /etc/passwd 不应被 passwd 黑名单误伤）。
+     * Match a command at the start of a line or after a shell separator, so a command
+     * name rule does not accidentally match a filename or argument.
      */
     private static final String CMD_POSITION = "(^|[\\n;&|(]\\s*)";
 
     /**
-     * 解释器 -c 载荷的危险信号: 命中任意一条即放弃降级，交回 classifyCommand 判定。
-     * 这是安全底线，宁可误拦（维持人工审批）也不放过潜在破坏性载荷。
+     * Any dangerous pattern rules out the read-only classification. Defer to
+     * classifyCommand and retain manual review rather than allowing a potentially destructive operation.
      */
     private static final List<Pattern> DANGEROUS_PATTERNS = List.of(
-            // 删除 / 覆盖 / 磁盘操作
+            // Deletion, overwrites, and disk operations
             Pattern.compile(CMD_POSITION + "rm\\s+-\\w*[rf]", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "rm\\s+--(force|recursive)\\b", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "(shred|truncate|mkfs|mkswap|fdisk|parted|dd)\\b", Pattern.CASE_INSENSITIVE),
-            // 下载即执行 / 管道交给 shell 或解释器
+            // Download-and-execute and piping into a shell or interpreter
             Pattern.compile("\\|\\s*(sudo\\s+)?(ba|z|da|a)?sh\\b", Pattern.CASE_INSENSITIVE),
             Pattern.compile("\\|\\s*(python\\d*|perl|ruby|node|php|lua|Rscript)\\b", Pattern.CASE_INSENSITIVE),
             Pattern.compile("\\|\\s*sudo\\b", Pattern.CASE_INSENSITIVE),
             Pattern.compile("\\b(curl|wget)\\b[^\\n]{0,300}\\|\\s*(ba|z|da|a)?sh\\b", Pattern.CASE_INSENSITIVE),
-            // 编码 / 混淆载荷与命令替换
+            // Encoded or obfuscated payloads and command substitution
             Pattern.compile("\\bbase64\\s+(-d|--decode)", Pattern.CASE_INSENSITIVE),
             Pattern.compile("\\b(xxd|od)\\s+-[a-z]*r", Pattern.CASE_INSENSITIVE),
             Pattern.compile("\\$\\(", Pattern.CASE_INSENSITIVE),
             Pattern.compile("`"),
             Pattern.compile("\\$\\{"),
             Pattern.compile(CMD_POSITION + "(eval|exec)\\b", Pattern.CASE_INSENSITIVE),
-            // 权限与属主
+            // Permissions and ownership
             Pattern.compile(CMD_POSITION + "chmod\\s+(-\\S+\\s+)*0*777", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "chmod\\s+-[a-z]*R", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "chmod\\s+(-\\S+\\s+)*[2-7][0-7]{3}", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "chmod\\s+(-\\S+\\s+)*[ugoa]\\+s", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "chown\\s+-[a-z]*R", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "chattr\\b", Pattern.CASE_INSENSITIVE),
-            // 用户与认证
+            // Users and authentication
             Pattern.compile(CMD_POSITION + "(useradd|usermod|userdel|passwd|chpasswd|gpasswd|visudo)\\b", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "(ssh-keygen|ssh-copy-id)\\b", Pattern.CASE_INSENSITIVE),
-            // 服务与系统状态
+            // Service and system state
             Pattern.compile(CMD_POSITION + "systemctl\\s+(stop|disable|mask|restart|reload|kill|set-property|try-restart|preset)\\b", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "service\\s+\\S+\\s+(stop|restart|reload)\\b", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "(reboot|shutdown|poweroff|halt)\\b", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "init\\s+[06]\\b", Pattern.CASE_INSENSITIVE),
-            // 进程杀死
+            // Process termination
             Pattern.compile(CMD_POSITION + "kill\\s+-\\w*(9|KILL|SIGKILL)", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "(killall|pkill)\\b", Pattern.CASE_INSENSITIVE),
-            // 网络与防火墙
+            // Networking and firewall rules
             Pattern.compile(CMD_POSITION + "(iptables|nftables|nft|firewall-cmd|ufw)\\b", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "(nc|ncat)\\s+-[a-z]*e", Pattern.CASE_INSENSITIVE),
             Pattern.compile("/dev/tcp/", Pattern.CASE_INSENSITIVE),
-            // 计划任务（仅放行 -l 列出）
+            // Scheduled tasks: allow listing with -l only.
             Pattern.compile(CMD_POSITION + "crontab\\s+-[a-z]*[re]", Pattern.CASE_INSENSITIVE),
-            // 容器与编排写操作
+            // Container and orchestration writes
             Pattern.compile(CMD_POSITION + "docker\\s+run\\b", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "docker\\s+(-\\S+\\s+)*-(v|volume)\\s+/:", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "kubectl\\s+(delete|apply|exec|edit|patch|drain|cordon|scale|rollout|replace|create|label|annotate|taint|set)\\b", Pattern.CASE_INSENSITIVE),
-            // 提权与痕迹清理
+            // Privilege escalation and history clearing
             Pattern.compile(CMD_POSITION + "sudo\\b", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "su\\b", Pattern.CASE_INSENSITIVE),
             Pattern.compile(CMD_POSITION + "history\\s+-c", Pattern.CASE_INSENSITIVE),
-            // 直接写块设备
+            // Direct writes to block devices
             Pattern.compile(">\\s*/dev/(sd|hd|vd|nvme)", Pattern.CASE_INSENSITIVE)
     );
 
@@ -231,7 +233,7 @@ public class CommandRiskEngine {
                 continue;
             }
 
-            // 引号感知切分: 引号内的 | ; && || 不视为分隔符（避免 grep -E "a|b" file 被误切）
+            // Split at unquoted separators; a pattern such as "a|b" is a single argument.
             for (String segment : splitCommandSegments(trimmed)) {
                 String cmd = segment.trim();
                 if (cmd.isEmpty()) continue;
@@ -239,7 +241,7 @@ public class CommandRiskEngine {
                 RiskLevel level;
                 String reason;
                 if (isReadOnlyInterpreterCommand(cmd)) {
-                    // 解释器 -c 载荷经递归解析后全部命中只读白名单，可安全降级
+                    // Lower the risk only when every recursively parsed segment is allowlisted and read-only.
                     level = RiskLevel.LOW;
                     reason = "解释器 -c 载荷均为只读命令";
                 } else {
@@ -324,9 +326,9 @@ public class CommandRiskEngine {
     private BuiltInRisk classifyBuiltIn(String trimmed) {
         String baseCommand = extractBaseCommand(trimmed);
 
-        // MF-1：find 的写操作（删除/执行/写文件）不是只读用法，排除出 LOW 白名单，
-        // 与解释器 -c 降级路径（isReadOnlySimpleCommand 的 find 分支）同一份名单。
-        // 只读用法（-print/-mtime/-newer/-iname/-type 等）不受影响。
+        // MF-1: Options that let find delete, execute, or write files cannot be classified LOW.
+        // Use the same option list as the interpreter path in isReadOnlySimpleCommand.
+        // Read-only options such as -print, -mtime, -newer, -iname, and -type are unaffected.
         if ("find".equals(baseCommand) && FIND_WRITE_FLAG_PATTERN.matcher(trimmed).find()) {
             return new BuiltInRisk(RiskLevel.MEDIUM, true);
         }
@@ -474,11 +476,10 @@ public class CommandRiskEngine {
     }
 
     /**
-     * 判断一条命令是否属于“解释器 -c 执行纯只读命令”的安全形式，例如 bash -c "df -h && free -m"。
-     * 只有 bash/sh/zsh/dash 参与降级，且必须同时满足:
-     * 1. 整条命令不含任何危险信号（见 DANGEROUS_PATTERNS）；
-     * 2. 不含任何写重定向（> / >>，/dev/null 等标准丢弃口除外）；
-     * 3. -c 之后的命令串递归切分后，每一段都是只读命令（白名单外一律不放行）。
+     * Check whether a shell invoked with {@code -c} runs only read-only commands.
+     * The shell must be allowlisted, the command must match no dangerous patterns,
+     * and redirections can only go to approved targets. Each segment must be read-only,
+     * including segments in nested shell invocations.
      */
     private boolean isReadOnlyInterpreterCommand(String command) {
         if (command == null || command.isBlank()) {
@@ -489,7 +490,7 @@ public class CommandRiskEngine {
         }
         List<String> tokens = tokenizeCommand(command);
         if (tokens.size() < 3) {
-            // 至少需要 解释器 + -c + 载荷 三段
+            // Require an interpreter, the -c flag, and a payload.
             return false;
         }
         if (!SHELL_INTERPRETERS.contains(baseName(tokens.get(0)))) {
@@ -502,10 +503,10 @@ public class CommandRiskEngine {
                 break;
             }
             if (tokens.get(i).startsWith("-")) {
-                // 允许 -e/-l 等前置选项
+                // Allow leading flags such as -e and -l.
                 continue;
             }
-            // -c 之前出现位置参数，形态不标准，不放行
+            // A positional argument before -c is not eligible for the read-only classification.
             return false;
         }
         if (flagIndex < 0 || flagIndex == tokens.size() - 1) {
@@ -518,11 +519,11 @@ public class CommandRiskEngine {
         for (String segment : splitCommandSegments(payload)) {
             String inner = segment.trim();
             if (inner.isEmpty()) continue;
-            // 危险信号在载荷段内同样一票否决
+            // A dangerous pattern within the payload also disqualifies the invocation.
             if (containsDangerousPattern(inner)) {
                 return false;
             }
-            // 递归解析: 嵌套的 bash -c 同样要求载荷全部只读
+            // A nested shell invocation must pass the same read-only check.
             if (isReadOnlyInterpreterCommand(inner)) continue;
             if (!isReadOnlySimpleCommand(inner)) {
                 return false;
@@ -532,10 +533,10 @@ public class CommandRiskEngine {
     }
 
     /**
-     * 判断单个简单命令是否为只读用法: 命令必须命中只读白名单，且参数中不含写入/破坏性选项。
+     * Require an allowlisted simple command and reject write or destructive options.
      */
     private boolean isReadOnlySimpleCommand(String segment) {
-        // 只读降级不接受任何写重定向（如 bash -c "df -h > /tmp/out.txt" 中的载荷写入）
+        // A write redirection disqualifies this segment from read-only classification.
         if (containsWriteRedirection(segment)) {
             return false;
         }
@@ -556,7 +557,7 @@ public class CommandRiskEngine {
                     && !args.stream().anyMatch(a -> a.startsWith("--output="));
             case "top" -> containsToken(args, "-b");
             case "mount" -> args.isEmpty();
-            // hostname 带参数即修改主机名（与 date -s 同类的系统状态修改）
+            // hostname with an argument can change the system hostname, much like date -s can change the clock.
             case "hostname" -> args.isEmpty();
             case "crontab" -> isReadOnlyCrontab(args);
             case "systemctl" -> isReadOnlySubcommand(args, "status", "is-active", "is-enabled");
@@ -577,14 +578,14 @@ public class CommandRiskEngine {
         };
     }
 
-    /** awk 程序里不允许 system()/getline 以及向文件或管道输出 */
+    /** Reject awk programs that use system(), getline, or output to a file or pipe. */
     private boolean isReadOnlyAwkProgram(String segment) {
         String lower = segment.toLowerCase();
         return !lower.contains("system(") && !lower.contains("getline")
                 && !lower.contains("|") && !lower.contains(">");
     }
 
-    /** crontab 仅放行列出: crontab -l / crontab -l -u <user> */
+    /** Allow crontab listing only, optionally for a specific user. */
     private boolean isReadOnlyCrontab(List<String> args) {
         if (args.isEmpty() || (!"-l".equals(args.get(0)) && !"--list".equals(args.get(0)))) {
             return false;
@@ -599,7 +600,7 @@ public class CommandRiskEngine {
         return true;
     }
 
-    /** systemctl/docker/kubectl 仅放行枚举出的只读子命令（跳过前置选项） */
+    /** Skip leading options, then match the subcommand against the systemctl, Docker, or kubectl read-only allowlist. */
     private boolean isReadOnlySubcommand(List<String> args, String... allowed) {
         String subcommand = null;
         for (String arg : args) {
@@ -620,13 +621,13 @@ public class CommandRiskEngine {
         return args.stream().anyMatch(all::contains);
     }
 
-    /** 判断是否存在包含指定字母的短选项（如 date -s、ping -f） */
+    /** Check for the given letter in a short option, including grouped options. */
     private boolean hasShortFlagLetter(List<String> args, char letter) {
         return args.stream()
                 .anyMatch(a -> a.startsWith("-") && !a.startsWith("--") && a.indexOf(letter) > 0);
     }
 
-    /** sed 原地编辑选项: -i / -i.bak / --in-place / --in-place=... */
+    /** Check for in-place sed options, with or without a backup suffix. */
     private boolean containsInPlaceFlag(List<String> args) {
         return args.stream().anyMatch(a ->
                 "-i".equals(a) || a.matches("-i\\..*") || "--in-place".equals(a)
@@ -642,8 +643,8 @@ public class CommandRiskEngine {
     }
 
     /**
-     * 引号感知的命令切分: 单引号/双引号内的 | ; && || 与换行都不作为分隔符，
-     * 引号外的反斜杠转义（如 find -exec ... \;）同样不切分。
+     * Split at unquoted shell separators, including newlines. Do not split inside
+     * single or double quotes, or at characters escaped with a backslash outside quotes.
      */
     private List<String> splitCommandSegments(String command) {
         List<String> segments = new ArrayList<>();
@@ -669,7 +670,7 @@ public class CommandRiskEngine {
                 continue;
             }
             if (c == '\\' && i + 1 < command.length()) {
-                // 引号外的转义: \; \| \& 等保持原样，不当分隔符
+                // Treat escaped characters as literal text, even outside quotes.
                 current.append(c).append(command.charAt(++i));
                 continue;
             }
@@ -684,7 +685,7 @@ public class CommandRiskEngine {
             }
             if (c == '|' || c == ';' || c == '\n') {
                 if (c == '|' && i + 1 < command.length() && command.charAt(i + 1) == '|') {
-                    // || 两个字符作为一个分隔符
+                    // Treat both characters of || as one separator.
                     segments.add(current.toString());
                     current.setLength(0);
                     i++;
@@ -706,7 +707,7 @@ public class CommandRiskEngine {
         return segments;
     }
 
-    /** 引号感知的简单分词: 去掉引号本身，保留引号内的空格与分隔符 */
+    /** Remove the enclosing quotes while preserving the spaces and separators they contain. */
     private List<String> tokenizeCommand(String command) {
         List<String> tokens = new ArrayList<>();
         StringBuilder current = new StringBuilder();
@@ -751,7 +752,7 @@ public class CommandRiskEngine {
         return tokens;
     }
 
-    /** 解释器载荷命中任意危险信号即放弃降级（fail-closed） */
+    /** A matching dangerous pattern rules out read-only classification. */
     private boolean containsDangerousPattern(String command) {
         for (Pattern pattern : DANGEROUS_PATTERNS) {
             if (pattern.matcher(command).find()) {
@@ -762,8 +763,8 @@ public class CommandRiskEngine {
     }
 
     /**
-     * 引号感知的写重定向检测: 只读降级不允许任何写操作，
-     * 仅放行 2>&1 这类文件描述符复制与 >/dev/null 等标准丢弃口。
+     * Detect write redirections outside quotes. File descriptor duplication and
+     * redirection to approved special targets do not count as writes to files.
      */
     private boolean containsWriteRedirection(String command) {
         boolean inSingle = false;
@@ -886,17 +887,17 @@ public class CommandRiskEngine {
         if ("wget".equals(baseCommand) && (command.contains("-O") || command.contains("--output-document"))) {
             return true;
         }
-        // 与 isReadOnlySimpleCommand（解释器 -c 降级路径）同口径的只读用法校验。
-        // 下列命令外表是信息采集，但带写参数时会改文件/改系统状态；主路径此前只查
-        // sed/curl/wget，导致同一用法直接执行判 LOW、包一层 bash -c 反而 HIGH
-        // （MF-1 的 find 写操作只是其中最重的一个，实测还发现了 awk system()/
+        // Apply the same read-only argument checks as isReadOnlySimpleCommand to direct commands.
+        // Inspection commands can still alter files or system state with certain arguments.
+        // The old direct check covered only sed, curl, and wget, so equivalent shell invocations
+        // could receive different risk levels. MF-1 tracks find writes, and testing found the
         // print > file、sort -o、date -s、ping -f、ip set、ifconfig up、
-        // env <cmd>、hostname <新名> 同类漏洞）。
+        // same discrepancy in the other command-specific checks below.
         List<String> tokens = tokenizeCommand(command);
         List<String> args = tokens.size() > 1 ? tokens.subList(1, tokens.size()) : List.of();
         return switch (baseCommand) {
             case "sed" -> containsInPlaceFlag(args);
-            // awk 程序里不允许 system()/getline 以及向文件或管道输出（与降级路径同一判定）
+            // Use the same awk program check as the interpreter path.
             case "awk", "gawk" -> !isReadOnlyAwkProgram(command);
             case "sort" -> containsAnyToken(args, "-o", "--output", "--compress-program")
                     || args.stream().anyMatch(a -> a.startsWith("--output="));

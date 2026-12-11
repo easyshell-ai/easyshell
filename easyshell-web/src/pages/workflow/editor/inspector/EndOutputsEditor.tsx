@@ -7,8 +7,8 @@ import type { WorkflowVariableGroup } from '../../variables';
 import { VariableInput } from './VariablePicker';
 
 /**
- * End 节点配置 = 最终输出映射（config.outputs）。
- * 值支持字面量与 `${path}`；纯 `${path}` 在服务端保留原类型。
+ * Edit the End node's final output mappings in config.outputs.
+ * Support literals and ${path}; a standalone ${path} preserves the value's type on the server.
  */
 
 export interface EndOutputsEditorProps {

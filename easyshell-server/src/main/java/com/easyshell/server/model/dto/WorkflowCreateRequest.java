@@ -5,9 +5,9 @@ import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 /**
- * 新建工作流草稿请求（§6.1 POST /api/v1/workflow）。
+ * Create a workflow draft (§6.1, POST /api/v1/workflow).
  *
- * <p>created_by 一律取当前登录用户，绝不接受请求体指定（与 TaskController.create 同纪律）。</p>
+ * <p>As in TaskController.create, obtain created_by from the current user and never accept it from the request body.</p>
  */
 @Data
 public class WorkflowCreateRequest {
@@ -22,7 +22,7 @@ public class WorkflowCreateRequest {
     @Size(max = 50)
     private String category;
 
-    /** private(默认) / public */
+    /** private (default) or public. */
     @Size(max = 16)
     private String visibility;
 }

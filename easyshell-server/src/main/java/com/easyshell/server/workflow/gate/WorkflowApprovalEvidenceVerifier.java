@@ -29,10 +29,11 @@ import java.util.Objects;
 import java.util.regex.Pattern;
 
 /**
- * 工作流侧 {@link DispatchAuthority#HUMAN_APPROVED} 的证据校验器。
+ * Workflow evidence verifier for {@link DispatchAuthority#HUMAN_APPROVED}.
  *
- * <p>仅同一事务内预先锁定的 attempt 及完整实际派发上下文可消费证据。
- * 旧的无上下文校验入口始终拒绝。</p>
+ * <p>Evidence can be consumed only with the attempt prelocked in the same
+ * transaction and the complete actual dispatch context. The legacy context-free
+ * verification entry point always denies.</p>
  */
 @Service
 public class WorkflowApprovalEvidenceVerifier implements DispatchEvidenceVerifier {
@@ -217,6 +218,6 @@ public class WorkflowApprovalEvidenceVerifier implements DispatchEvidenceVerifie
 
     @Override
     public String verify(String evidenceRef, String scriptContent, Long userId) {
-        return null; // 门禁返回 449：派发授权证据不成立，已拒绝派发。
+        return null; // The gate returned 449 because the evidence was invalid, so dispatch was denied.
     }
 }

@@ -92,15 +92,16 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 /**
- * script-exec 节点的风险门禁（设计要求：工作流里的脚本执行必须过 {@code createAndDispatch}
- * 这道唯一咽喉；当前未绑定脚本和目标的审批证据暂不能授权派发）。
+ * Script-exec risk gate tests. Workflow scripts must pass through the single
+ * {@code createAndDispatch} gate. Approval evidence that is not bound to the
+ * script and targets cannot approve dispatch.
  *
- * <p>驱动<b>真实</b>的 {@link CommandRiskEngine} 与 {@code TaskServiceImpl}，断言：
- * ① 高风险/封禁脚本在无审批授权时节点失败且<b>不落 task 行</b>；
- * ② 参数值注入在 L1 就被拒，走不到派发；
- * ③ LOW 脚本正常派发（task.source=workflow + execToken + agent_versions 快照）；
- * ④ 临时安全限制下，已审批的 approval 祖先仍不能授权 HIGH 脚本；
- * ⑤ MEDIUM 脚本在派发审批绑定不可用时失败。</p>
+ * <p>Use the real {@link CommandRiskEngine} and {@code TaskServiceImpl}. Assert
+ * that unapproved HIGH and BANNED scripts fail without a task row, L1 rejects
+ * unsafe substituted values before dispatch, and LOW scripts dispatch with
+ * source=workflow, execToken, and an agent_versions snapshot. Also verify that
+ * an unbound approval ancestor cannot authorize HIGH risk and that MEDIUM fails
+ * when dispatch approval binding is unavailable.</p>
  */
 @DataJpaTest
 @org.springframework.context.annotation.Import(com.easyshell.server.service.impl.TaskCounterService.class)
@@ -486,7 +487,7 @@ class ScriptExecNodeExecutorTest {
         assertThat(nodeRun.getAgentVersions()).contains("ag-gate");
         Task task = taskRepository.findById(nodeRun.getTaskId()).orElseThrow();
         assertThat(task.getSource()).isEqualTo("workflow");
-        assertThat(task.getName()).contains(run.getId() + ":clean:1");   // execToken（幂等③）
+        assertThat(task.getName()).contains(run.getId() + ":clean:1");   // execToken, the third idempotency mechanism
         assertThat(jobRepository.findByTaskId(task.getId())).hasSize(1);
         assertThat(targetSnapshots.findComplete(task.getId()).orElseThrow().targets())
                 .containsExactly(new com.easyshell.server.model.dto.TaskTargetSnapshot.Target("ag-gate", 1L));
@@ -801,7 +802,7 @@ class ScriptExecNodeExecutorTest {
         VariableStore variables = new VariableStore();
         AtomicBoolean cancelled = new AtomicBoolean();
 
-        // 取消标志先翻掉：LOW 脚本照常派发，但轮询第一轮就该退出
+        // Set the cancellation flag first. The LOW script still dispatches, but polling must exit on its first pass.
         cancelled.set(true);
 
         assertThatThrownBy(() -> executor.execute(context(run, nodeRun,

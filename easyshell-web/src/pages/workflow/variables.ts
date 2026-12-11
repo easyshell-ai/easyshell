@@ -1,14 +1,14 @@
 /**
- * 变量引用目录（设计 §2.3）。
+ * Variable references for the workflow editor (design §2.3).
  *
- * 纯函数、无 React 依赖：把 definition 投影成「工作流入参 / 开始节点输出 / 祖先节点输出 /
- * outputVar 别名」四类可插入引用，供变量选择器搜索、分组、点击插入。
+ * These React-independent functions expose workflow inputs, start-node outputs,
+ * ancestor outputs, and outputVar aliases to the searchable variable picker.
  *
- * 路径口径：
- * - 工作流入参：`run.input.<name>`
- * - 开始节点输出：`nodes.<startKey>.output.<name>`
- * - 普通节点输出：`nodes.<key>.output[.<field>]`
- * - 输出别名：`<alias>[.<field>]`（与 nodes.<key>.output 等价）
+ * Paths:
+ * - Workflow input: `run.input.<name>`
+ * - Start-node output: `nodes.<startKey>.output.<name>`
+ * - Other node output: `nodes.<key>.output[.<field>]`
+ * - Output alias: `<alias>[.<field>]`, equivalent to `nodes.<key>.output`
  */
 
 import type {
@@ -22,26 +22,26 @@ import type {
 export type VariableGroupKind = 'input' | 'start' | 'node' | 'alias';
 
 export interface WorkflowVariableRef {
-  /** 插入模板/表达式的完整路径 */
+  /** Full path to insert into a template or expression. */
   path: string;
-  /** 选择器里的短标签（字段名或节点名，不含 i18n） */
+  /** Short picker label from the field or node name, before localization. */
   label: string;
-  /** 值类型徽章；脚本输出等未知 schema 时缺省 */
+  /** Value type for the badge, omitted when the output schema is unknown. */
   type?: VariableValueType;
   required?: boolean;
   description?: string;
-  /** 所属节点 key（工作流入参为空） */
+  /** Owning node key, absent for workflow inputs. */
   nodeKey?: string;
-  /** 只有整体输出可用、内部字段未知（如 script-exec） */
+  /** Only the full output is available because individual fields are unknown, as with script-exec. */
   opaque?: boolean;
 }
 
 export interface WorkflowVariableGroup {
   id: string;
   kind: VariableGroupKind;
-  /** 分组标题（节点名 / 固定 schema 名，UI 层可再本地化） */
+  /** Group label from the node or fixed schema name. The UI can localize it. */
   label: string;
-  /** 节点分组对应的 key */
+  /** Node key for a node-specific group. */
   nodeKey?: string;
   refs: WorkflowVariableRef[];
 }
@@ -59,7 +59,7 @@ interface KnownField {
   description?: string;
 }
 
-/** 已知输出 schema（§2.3）；start 由 definition.variables 动态生成。 */
+/** Known output schemas (§2.3). Derive the start schema from definition.variables. */
 const KNOWN_OUTPUT_FIELDS: Partial<Record<WorkflowNodeType, KnownField[]>> = {
   condition: [{ name: 'result', type: 'boolean', description: 'workflow.variable.output.condition.result' }],
   notify: [
@@ -97,7 +97,7 @@ function configString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
-/** 从 [{name, value}] 结构里取合法名字（transform.mappings / end.outputs） */
+/** Extract valid names from {name, value} entries in transform.mappings and end.outputs. */
 function namedConfigEntries(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const names: string[] = [];
@@ -110,8 +110,8 @@ function namedConfigEntries(value: unknown): string[] {
 }
 
 /**
- * 单节点已知输出字段。transform / end 从 config 的 name 列动态推导；
- * script-exec 无 schema，返回空数组（调用方只暴露整体 output）。
+ * Return known output fields for a node. Transform and end derive their fields
+ * from config names. Script execution has no output schema, so only the full output is exposed.
  */
 export function knownOutputFieldsOf(node: WorkflowNode): KnownField[] {
   const fields = KNOWN_OUTPUT_FIELDS[node.type];
@@ -130,7 +130,7 @@ export function knownOutputFieldsOf(node: WorkflowNode): KnownField[] {
             });
           return [...fields, ...discovered];
         }
-      } catch { /* 原文不可解析时不推测字段 */ }
+      } catch { /* Do not infer fields if the source cannot be parsed. */ }
     }
     return fields;
   }
@@ -209,7 +209,7 @@ function aliasRefs(node: WorkflowNode): WorkflowVariableRef[] {
   return refs;
 }
 
-/** 拓扑祖先（含间接祖先，不含自身）。旧定义允许环，visited 集合保证终止。 */
+/** List transitive ancestors, excluding the node itself. The visited set terminates traversal even if a legacy definition contains a cycle. */
 export function ancestorKeysOf(definition: WorkflowDefinition, nodeKey: string): Set<string> {
   const incoming = new Map<string, string[]>();
   for (const edge of definition.edges || []) {
@@ -238,7 +238,7 @@ function buildGroups(
     !ancestorFilter || ancestorFilter.has(node.key);
 
   for (const node of definition.nodes || []) {
-    // start 的输出就是工作流入参：即使过滤的是 start 自身，也保留该分组
+    // Start outputs mirror the workflow inputs. Keep the input group even when filtering the start node itself.
     if (node.type !== 'start' || !allowed(node)) continue;
     const refs = startRefs(node, variables);
     if (refs.length > 0) {
@@ -280,12 +280,12 @@ function buildGroups(
   return groups;
 }
 
-/** 整份定义里的全部可用引用（不做拓扑过滤，模板/帮助文档可用）。 */
+/** List all references in the definition without filtering by ancestry, for templates and documentation. */
 export function workflowVariablesOf(definition: WorkflowDefinition): WorkflowVariableGroup[] {
   return buildGroups(definition);
 }
 
-/** 某个节点可安全引用的祖先变量；只列拓扑祖先，避免运行期引用不存在。 */
+/** List only references from a node's ancestors to avoid unavailable values at runtime. */
 export function availableVariablesForNode(
   definition: WorkflowDefinition,
   nodeKey: string

@@ -3,16 +3,17 @@ package com.easyshell.server.workflow.expression;
 import java.util.List;
 
 /**
- * 表达式 import 禁用闸（B5 H1 的运行时一半；源码扫描那一半由
- * {@code ExpressionImportGuardTest} 锁定）。
+ * Runtime denylist for expression imports (B5 H1). {@code ExpressionImportGuardTest}
+ * checks the other half through source scanning.
  *
- * <p>M1 用自研白名单递归下降解析器而不是 SpEL/OGNL——{@code T(java.lang.Runtime)...}
- * 是现成 RCE。本类是第二道纵深防御：即便未来解析器被改宽，
- * 任何表达式里出现"反射/进程/环境/时间随机"语义的 token 都直接拒绝（fail-closed）。</p>
+ * <p>M1 uses an allowlisted recursive-descent parser instead of SpEL or OGNL,
+ * which can expose remote code execution primitives. This is a second line of
+ * defense: reject reflection, process, environment, clock, and randomness tokens
+ * even if the parser is later made more permissive.</p>
  */
 public final class ExpressionImportGuard {
 
-    /** 禁用 token（大小写不敏感；结构字符由词法分析器负责，这里只管"语义类"token） */
+    /** Disallowed tokens, matched case-insensitively. The lexer handles structural characters. */
     private static final List<String> FORBIDDEN_TOKENS = List.of(
             "runtime", "processbuilder", "getclass", "class.forname", "forname",
             "java.lang", "java.io", "java.nio", "java.net",
@@ -26,9 +27,9 @@ public final class ExpressionImportGuard {
     }
 
     /**
-     * 检查表达式是否含禁用 token。
+     * Check an expression for disallowed tokens.
      *
-     * @throws ExpressionException 命中任意一条即拒绝（code = EXPRESSION_FORBIDDEN_TOKEN）
+     * @throws ExpressionException with EXPRESSION_FORBIDDEN_TOKEN if any rule matches
      */
     public static void check(String expression) {
         if (expression == null) {
@@ -43,7 +44,7 @@ public final class ExpressionImportGuard {
         }
     }
 
-    /** 测试与文档用：当前禁用 token 全表 */
+    /** Full list of disallowed tokens, for tests and documentation. */
     public static List<String> forbiddenTokens() {
         return FORBIDDEN_TOKENS;
     }

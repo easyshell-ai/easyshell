@@ -2,7 +2,7 @@ import type { ThemeConfig } from 'antd';
 import { theme } from 'antd';
 import { accentAlpha, DEFAULT_ACCENT, normalizeAccent, readableAccent } from './appearance';
 
-/** 全站 AntD / --es-* 单一来源。 */
+/** Single source for the site's Ant Design and --es-* tokens. */
 const FONT_SANS = "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', 'Noto Sans CJK SC', 'Noto Sans CJK TC', 'Noto Sans CJK JP', 'Noto Sans CJK KR', 'PingFang SC', 'PingFang TC', 'Hiragino Sans', 'Yu Gothic UI', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Microsoft YaHei', 'Microsoft JhengHei', sans-serif";
 const FONT_MONO = "'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans Mono CJK SC', monospace";
 
@@ -13,15 +13,15 @@ const palette = {
   dark: '#181715', darkSoft: '#1f1e1b', darkElevated: '#252320', darkMuted: '#a09d96',
   coral: '#cc785c', coralActive: '#a9583e', white: '#ffffff',
   teal: '#5db8a6', amber: '#e8a55a', green: '#5db872', red: '#c64545',
-  // 已有可访问性语义色；浅色品牌状态点不能直接作为浅底正文。
+  // Use accessible semantic text colors; a light-theme brand status dot is not suitable as body text on a light surface.
   successText: '#007d48', warningText: '#8c4708', errorText: '#a20000', infoText: '#0761d1',
   errorOnDark: '#ff8484',
 } as const;
 
 function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig {
   const p = palette;
-  // 三阶表面光学海拔：L0 画布 / L1 容器 / L2 浮层。浅色下容器与浮层比画布亮 2.8 ΔL*，
-  // 让卡片、表格、输入框与弹窗自然浮起，而不是靠 1px 线框刷存在感。
+  // Three surface levels: canvas, container, and overlay. In light mode the last two are 2.8 L* units lighter than the canvas,
+  // so cards, tables, inputs, and dialogs gain separation without relying on one-pixel borders.
   const surface = isDark ? p.darkSoft : p.white;
   const elevated = isDark ? p.darkElevated : p.white;
   const canvas = isDark ? p.dark : p.canvas;
@@ -35,7 +35,7 @@ function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig
   const custom = accentColor !== DEFAULT_ACCENT;
   const primary = custom ? readableAccent(accentColor, p.white) : p.coralActive;
   const accent = custom ? readableAccent(accentColor, surface) : isDark ? p.coral : p.coralActive;
-  // 深色 coral 叠色会压低对比度：浅色白底可到 7%/10%，深色沿用 AA 安全值。
+  // Coral overlays reduce contrast in dark mode. Light surfaces can use 7% and 10%; keep the dark values within the AA contrast budget.
   const selected = custom
     ? accentAlpha(accentColor, isDark ? 0.03 : 0.07)
     : isDark ? 'rgba(204,120,92,0.03)' : 'rgba(204,120,92,0.07)';
@@ -48,7 +48,7 @@ function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig
   const info = isDark ? p.teal : p.infoText;
 
   return {
-    // darkAlgorithm 会再次压暗 seed 品牌/链接色；固定最终交互色，避免链接失去 AA。
+    // darkAlgorithm darkens the seed brand and link colors again. Set the final interactive colors so links retain AA contrast.
     algorithm: (seed) => ({
       ...(isDark ? theme.darkAlgorithm(seed) : theme.defaultAlgorithm(seed)),
       colorPrimary: primary, colorLink: accent, colorInfo: info,

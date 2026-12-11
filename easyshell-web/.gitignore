@@ -23,6 +23,6 @@ dist-ssr
 *.sln
 *.sw?
 
-# Playwright 视觉回归产物（不入库：CI 用 artifact 上传，见 .github/workflows/frontend-visual.yml）
+# CI uploads Playwright reports as artifacts; see .github/workflows/frontend-visual.yml.
 playwright-report/
 test-results/

@@ -7,17 +7,18 @@ import { parseAnsi } from './ansi';
 import '../workflow.css';
 
 /**
- * 运行实时日志（§6.4：/ws/workflow/run/{runId}，一次性 ticket 走 query——浏览器没法给 WS 设 header，
- * 与 pages/task/index.tsx 修好后的范式一致；script-exec 的节点日志另走 /ws/task/log/{taskId}）。
+ * Stream live run logs through /ws/workflow/run/{runId} (§6.4). Pass the one-use
+ * ticket in the query because browsers cannot set custom WebSocket headers.
+ * script-exec logs use /ws/task/log/{taskId} instead.
  *
- * S6：ANSI 解析产 React 元素（parseAnsi → <span style>），全仓 0 处 dangerouslySetInnerHTML。
+ * parseAnsi produces styled React elements rather than injecting raw HTML (S6).
  */
 
 const MAX_LINES = 5000;
 
 export interface RunLogPanelProps {
   runId: string;
-  /** 运行结束后停止接收（终态由父组件判定） */
+  /** Stop receiving logs when the parent reports a terminal run. */
   active: boolean;
 }
 

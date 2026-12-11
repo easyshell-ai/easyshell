@@ -7,8 +7,7 @@ const box = (x: number, y: number, width = 220, height = 72) => ({ x, y, width, 
 function referenceAlignment(moving: Box, others: Box[], threshold = ALIGN_THRESHOLD) {
   const movingX = [moving.x, moving.x + moving.width / 2, moving.x + moving.width];
   const movingY = [moving.y, moving.y + moving.height / 2, moving.y + moving.height];
-  let bestX: number | null = null;
-  let bestY: number | null = null;
+  const best = new Map<'x' | 'y', { delta: number; coordinate: number }>();
   for (const other of others) {
     const otherX = [other.x, other.x + other.width / 2, other.x + other.width];
     const otherY = [other.y, other.y + other.height / 2, other.y + other.height];
@@ -19,17 +18,18 @@ function referenceAlignment(moving: Box, others: Box[], threshold = ALIGN_THRESH
     for (const [value, movingValue, axis] of pairs) {
       const delta = value - movingValue;
       if (Math.abs(delta) > threshold) continue;
-      if (axis === 'x') {
-        if (bestX === null || Math.abs(delta) < Math.abs(bestX)) bestX = delta;
-      } else if (bestY === null || Math.abs(delta) < Math.abs(bestY)) bestY = delta;
+      const candidate = best.get(axis);
+      if (!candidate || Math.abs(delta) < Math.abs(candidate.delta)) best.set(axis, { delta, coordinate: value });
     }
   }
   const guides: AlignmentGuide[] = [];
-  if (bestX !== null) guides.push({ orientation: 'vertical', position: moving.x + bestX,
+  const bestX = best.get('x');
+  const bestY = best.get('y');
+  if (bestX) guides.push({ orientation: 'vertical', position: bestX.coordinate,
     start: Math.min(moving.y, ...others.map((o) => o.y)), end: Math.max(moving.y + moving.height, ...others.map((o) => o.y + o.height)) });
-  if (bestY !== null) guides.push({ orientation: 'horizontal', position: moving.y + bestY,
+  if (bestY) guides.push({ orientation: 'horizontal', position: bestY.coordinate,
     start: Math.min(moving.x, ...others.map((o) => o.x)), end: Math.max(moving.x + moving.width, ...others.map((o) => o.x + o.width)) });
-  return { guides, snapped: { x: moving.x + (bestX ?? 0), y: moving.y + (bestY ?? 0) }, snappedX: bestX !== null, snappedY: bestY !== null };
+  return { guides, snapped: { x: moving.x + (bestX?.delta ?? 0), y: moving.y + (bestY?.delta ?? 0) }, snappedX: !!bestX, snappedY: !!bestY };
 }
 
 describe('computeAlignment', () => {
@@ -52,9 +52,20 @@ describe('computeAlignment', () => {
     expect(result.guides[0].orientation).toBe('horizontal');
   });
 
-  it('snaps center-to-center', () => {
-    const result = computeAlignment(box(2, 500), [box(0, 0)]);
-    expect(result.snapped.x).toBe(0);
+  it('guides through the matching centers of differently sized nodes', () => {
+    const result = computeAlignment(box(13, 15, 76, 72), [box(0, 0, 100, 96)]);
+    expect(result.snapped).toEqual({ x: 12, y: 12 });
+    expect(result.guides).toEqual([
+      { orientation: 'vertical', position: 50, start: 0, end: 96 },
+      { orientation: 'horizontal', position: 48, start: 0, end: 100 },
+    ]);
+  });
+
+  it('guides through matching right and bottom edges', () => {
+    const result = computeAlignment(box(22, 23, 80, 80), [box(0, 0, 100, 100)]);
+    expect(result.snapped).toEqual({ x: 20, y: 20 });
+    expect(result.guides.map(({ orientation, position }) => [orientation, position]))
+      .toEqual([['vertical', 100], ['horizontal', 100]]);
   });
 
   it('does not snap outside the threshold', () => {

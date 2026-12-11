@@ -24,7 +24,7 @@ export interface VariablePickerProps {
   mode: VariableInsertMode;
   onInsert: (path: string) => void;
   disabled?: boolean;
-  /** 触发器文案覆盖（默认「插入变量」） */
+  /** Override the trigger label, which defaults to "Insert variable". */
   buttonText?: string;
   size?: 'small' | 'middle';
 }
@@ -146,14 +146,14 @@ export const VariablePicker: React.FC<VariablePickerProps> = ({
   );
 };
 
-/* ── 输入框包装：在光标位置插入（Input / TextArea 通用） ────────────── */
+/* Insert at the cursor in either an Input or a TextArea. */
 
 export interface VariableInputProps {
   value?: string;
   onChange?: (value: string) => void;
   groups: WorkflowVariableGroup[];
   mode: VariableInsertMode;
-  /** antd Form.Item 注入的 id（label htmlFor 依赖它） */
+  /** ID injected by Ant Design Form.Item for the label's htmlFor attribute. */
   id?: string;
   ariaLabel?: string;
   placeholder?: string;
@@ -165,8 +165,8 @@ export interface VariableInputProps {
 }
 
 /**
- * 受控文本输入 + 变量选择器。antd Form.Item 注入 value/onChange；
- * 点击变量后把 `${path}` / `path` 插到光标处，并恢复光标到插入文本之后。
+ * Controlled text input with a variable picker. Ant Design Form.Item passes value
+ * and onChange. Insert ${path} or path at the cursor, then place the cursor after it.
  */
 export const VariableInput: React.FC<VariableInputProps> = ({
   value = '',

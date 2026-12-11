@@ -611,7 +611,7 @@
 }
 .prop-link-grid a:hover { border-color: var(--office-primary); color: var(--office-primary); }
 
-/* ── Intuitive Big-Screen Card Board View ("卡片看板") ──────────────────── */
+/* Card board for large screens */
 .card-board {
   height: 100%;
   overflow-y: auto;

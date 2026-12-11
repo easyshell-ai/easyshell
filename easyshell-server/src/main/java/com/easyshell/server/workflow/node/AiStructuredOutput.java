@@ -5,17 +5,18 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 
 /**
- * LLM/classifier 的结构化输出解析工具（工作流 2.1）。
+ * Structured output parser for LLM and classifier nodes (Workflow 2.1).
  *
- * <p>模型经常把 JSON 包在 Markdown 代码块里；这里只做"去围栏 + Jackson 解析"，
- * 不猜语义、不静默修补。解析失败由调用方决定是否 repair 或 fail-closed。</p>
+ * <p>Model responses often wrap JSON in Markdown fences. Strip only the wrapper
+ * and parse with Jackson. Do not infer meaning or repair silently. The caller
+ * chooses whether to attempt repair or reject the output.</p>
  */
 final class AiStructuredOutput {
 
     private AiStructuredOutput() {
     }
 
-    /** 去掉 ```json / ``` 围栏（只处理整段包裹，保留内容原样）。 */
+    /** Remove a json or plain Markdown fence only when it wraps the entire response, preserving the enclosed content. */
     static String stripCodeFences(String text) {
         if (text == null) {
             return "";
@@ -36,7 +37,7 @@ final class AiStructuredOutput {
         return body.trim();
     }
 
-    /** Jackson 解析为通用 Java 值（Map/List/标量）。空串或非法 JSON 抛异常。 */
+    /** Parse with Jackson into generic Java values (map, list, or scalar). Empty or invalid JSON throws. */
     static Object parseJson(String text, ObjectMapper objectMapper) throws Exception {
         String json = stripCodeFences(text);
         if (json.isBlank()) {
@@ -45,7 +46,7 @@ final class AiStructuredOutput {
         return objectMapper.readValue(json, Object.class);
     }
 
-    /** 供输出字段展示的模型标签：provider/model；都缺省时为 default。 */
+    /** Model display label for the output: provider/model, or default when both are absent. */
     static String modelLabel(String provider, String model) {
         boolean noProvider = provider == null || provider.isBlank() || "default".equals(provider);
         boolean noModel = model == null || model.isBlank() || "default".equals(model);
@@ -58,14 +59,15 @@ final class AiStructuredOutput {
     }
 
     /**
-     * 递归脱敏结构化值中的字符串（复用 {@link SensitiveDataFilter}，不建立第二套掩码实现）。
-     * 先解析模型原文再脱敏，避免掩码把 JSON 结构改坏。
+     * Redact nested string values with {@link SensitiveDataFilter} rather than a
+     * second masking implementation. Parse the original response first so masking
+     * cannot damage its JSON structure.
      */
     static Object maskJson(Object value, SensitiveDataFilter filter) {
         return filter.filterJson(value);
     }
 
-    /** json 模式追加到 system prompt 的输出纪律与可选 schema 提示。 */
+    /** Output instructions and optional schema hint appended to the system prompt in JSON mode. */
     static String jsonInstruction(String jsonSchema) {
         StringBuilder sb = new StringBuilder();
         sb.append("输出格式硬性要求：只输出一个合法的 JSON 值，不要输出 Markdown 代码块、")

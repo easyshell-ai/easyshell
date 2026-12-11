@@ -73,12 +73,13 @@ public interface TaskService {
     }
 
     /**
-     * 带显式派发授权的咽喉要道重载（B1-b / C-3）。
+     * Dispatch entry point with explicit authority (B1-b / C-3).
      *
-     * <p>{@code authority} 只能由服务端白名单调用方按调用路径传入（见
-     * {@link DispatchAuthority}），绝不可从请求体绑定；{@code evidenceRef} 是该授权值
-     * 的可验证证据引用（如审批通过的任务 id / 定时任务 id），证据不成立一律 449
-     * （fail-closed），被豁免的派发同步写审计留痕。
+     * <p>Only allowlisted server callers may supply {@code authority} for their call
+     * path (see {@link DispatchAuthority}); never bind it from a request body.
+     * {@code evidenceRef} identifies verifiable evidence, such as an approved task
+     * ID or scheduled task ID. Invalid evidence fails closed with 449. Exempted
+     * dispatches are audited synchronously.</p>
      */
     Task createAndDispatch(TaskCreateRequest request, Long userId,
                            DispatchAuthority authority, String evidenceRef);
@@ -87,15 +88,15 @@ public interface TaskService {
 
     List<Task> listTasks();
 
-    /** 归属过滤（B2）：只返回指定用户创建的任务。 */
+    /** Ownership filter (B2): return only tasks created by the specified user. */
     List<Task> listTasks(Long createdBy);
 
     Page<Task> listTasks(Integer status, Pageable pageable);
 
-    /** 归属过滤（B2）：只返回指定用户创建的任务（分页）。 */
+    /** Paginated ownership filter (B2): return only tasks created by the specified user. */
     Page<Task> listTasksByUser(Long createdBy, Pageable pageable);
 
-    /** 归属过滤（B2）：只返回指定用户创建的指定状态任务（分页）。 */
+    /** Paginated ownership filter (B2): return only tasks in the specified state created by the specified user. */
     Page<Task> listTasksByUser(Integer status, Long createdBy, Pageable pageable);
 
     /**

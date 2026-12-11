@@ -32,13 +32,14 @@ public class Workflow extends BaseEntity {
     private String category;
 
     /**
-     * draft: 草稿, published: 已发布, archived: 已归档（软删，G-18）
+     * Lifecycle states: draft, published, and archived (soft-deleted, G-18).
      */
     @Column(nullable = false, length = 16)
     private String status = "draft";
 
     /**
-     * private: 仅创建者可见, public: 全员可见
+     * Legacy visibility values: private meant creator-only and public meant
+     * everyone. Lite access checks do not use this metadata.
      */
     @Column(name = "visibility", nullable = false, length = 16)
     private String visibility = "private";
@@ -49,16 +50,17 @@ public class Workflow extends BaseEntity {
     @Column(name = "created_by", nullable = false)
     private Long createdBy;
 
-    /** 软关联 workflow_version.id（零外键） */
+    /** Application-level reference to workflow_version.id, without a foreign key. */
     @Column(name = "current_version_id")
     private Long currentVersionId;
 
     /**
-     * 当前发布版本的<b>版本号</b>（{@code currentVersionId} 指向那一行的 version）。
+     * Published version number. {@code currentVersionId} identifies the row whose version is displayed.
      *
-     * <p>不落库（{@code @Transient}）：列表页的"版本"列要显示 {@code v3} 而不是版本行 id，
-     * 而调用方手里只有 {@code current_version_id}。由
-     * {@code WorkflowDefinitionService} 在读路径上批量回填，缺省 null = 从未发布。</p>
+     * <p>This {@code @Transient} field lets the list show a value such as {@code v3}
+     * rather than a row ID. {@code WorkflowDefinitionService} fills it in batches on
+     * reads because callers only have {@code current_version_id}. Null means the
+     * workflow has never been published.</p>
      */
     @Transient
     private Integer currentVersion;

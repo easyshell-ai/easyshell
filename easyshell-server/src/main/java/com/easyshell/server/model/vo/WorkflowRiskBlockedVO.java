@@ -9,10 +9,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 449 风险门禁响应体（§6.2 WORKFLOW_RISK_BLOCKED / RISK_NEED_APPROVAL）。
+ * Risk gate response for application code 449 (§6.2, WORKFLOW_RISK_BLOCKED / RISK_NEED_APPROVAL).
  *
- * <p><b>硬规则（B2 #13 / C-9）</b>：只允许存<b>等级与模式串</b>，禁止存命令原文——
- * 不引用 {@code RiskAssessment.commandRisks}（{@code CommandRisk} 携带命令原文）。</p>
+ * <p>Include only the risk level and matched patterns (B2 #13 / C-9).
+ * Exclude {@code RiskAssessment.commandRisks} because its {@code CommandRisk}
+ * entries contain original command text.</p>
  */
 @Data
 @Builder

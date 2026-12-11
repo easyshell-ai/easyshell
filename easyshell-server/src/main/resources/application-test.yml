@@ -13,8 +13,8 @@ spring:
 
   jpa:
     hibernate:
-      # 存量表仍由 Hibernate create-drop 管理；workflow* 五张新表由 Flyway 建，
-      # 两者管辖范围由 WorkflowSchemaFilterProvider 强制不相交（与生产同一条对冲）
+      # Hibernate manages legacy tables with create-drop; Flyway creates the five workflow tables.
+      # WorkflowSchemaFilterProvider keeps their scopes disjoint, as in production.
       ddl-auto: create-drop
     show-sql: true
     properties:
@@ -23,8 +23,8 @@ spring:
         hbm2ddl:
           schema_filter_provider: com.easyshell.server.config.WorkflowSchemaFilterProvider
 
-  # 测试库同样跑真实迁移脚本：@DataJpaTest 切片包含 FlywayAutoConfiguration，
-  # H2(MODE=MySQL) 上执行 V1_2_0__workflow_engine.sql，与生产同一份 DDL
+  # @DataJpaTest includes FlywayAutoConfiguration and runs the real migrations
+  # against H2 in MySQL mode.
   flyway:
     enabled: true
     locations: classpath:db/migration
@@ -60,15 +60,13 @@ easyshell:
   security:
     encryption-key: easyshell-aes256-encryption-key!!
   workflow:
-    # 生产默认全局并发 3。契约测试里有三个审批用例，每个都会留下一个 waiting 的
-    # run 占住并发位（审批挂起不释放），第三个用例触发的 run 因此挤进不去、
-    # 永远等不到挂起，awaitility 40s 超时后随机失败。测试里把上限抬高，
-    # 让用例之间不再互相挤占——这也是测试配置该做的事，不该让用例靠执行顺序碰运气。
+    # Production allows three concurrent runs by default. Approval waits retain their
+    # slots, so tests that leave runs waiting can block other cases and time out after
+    # 40 seconds. Use a higher test limit so those cases do not depend on execution order.
     #
-    # 注意：这一项对 WorkflowApiContractTest 不生效——它自己的 @TestPropertySource
-    # 把 max-concurrent-runs 设成 4，而内联属性的优先级高于本文件。真正让审批用例
-    # 稳定下来的是 WorkflowEngineConfig.workflowEnginePool 按并发配置推导池大小
-    # （三级嵌套的线程账），不是这个上限。
+    # WorkflowApiContractTest overrides max-concurrent-runs to 4 via @TestPropertySource.
+    # Its approval tests rely on WorkflowEngineConfig.workflowEnginePool sizing the pool
+    # for all three nested levels of execution.
     engine:
       max-concurrent-runs: 16
   provision:

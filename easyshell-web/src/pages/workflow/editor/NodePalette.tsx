@@ -9,10 +9,10 @@ import { CLIPBOARD_MIME } from './canvas/clipboard';
 import type { WorkflowNodeType } from '../types';
 
 /**
- * 节点调色板（设计 §3.1）：按 入口 / 执行 / 流程 / 人工 分组 + 搜索。
- *
- * start/end 是新建工作流自动插入的固定节点，不提供拖入；调色板只展示说明。
- * 其余节点支持 HTML5 拖拽与键盘 Enter（分派 wf:palette-drop 给画布，落点同 drop）。
+ * Searchable palette grouped into entry, execution, flow, and human steps (§3.1).
+ * Start and End are inserted automatically and appear for reference only.
+ * Other nodes support HTML5 dragging and keyboard Enter; wf:palette-drop uses
+ * the same placement calculation as drag and drop.
  */
 
 interface PaletteItem {

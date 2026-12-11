@@ -19,14 +19,15 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * llm / classifier 共用的模型调用边界：解析模型、工作流专用 AI 池、超时与错误码。
+ * Shared LLM and classifier call boundary: model resolution, dedicated workflow
+ * AI pool, timeouts, and error codes.
  *
- * <p>只做模型调用，不注入任务派发或执行授权依赖，不产生任何执行能力。
- * ai-analyze 保持既有实现不动，避免影响 2.0 的回归面。</p>
+ * <p>Only calls the model, with no dispatch or execution authority dependencies.
+ * ai-analyze retains its Workflow 2.0 implementation.</p>
  */
 final class WorkflowAiCaller {
 
-    /** 单次 AI 调用的硬上限：模型 HTTP 读超时 180s，节点等待不能更久 */
+    /** Hard limit for one AI call: the model HTTP read timeout is 180 seconds, and the node must not wait longer. */
     static final int MAX_WAIT_SECONDS = 180;
 
     private final ChatModelFactory chatModelFactory;
@@ -38,7 +39,7 @@ final class WorkflowAiCaller {
         this.aiPool = aiPool;
     }
 
-    /** provider/model/temperature 都可为 null（null = 默认 Provider / 默认模型 / 默认温度）。 */
+    /** Null provider, model, or temperature selects the corresponding default. */
     ChatModel resolveModel(String provider, String model, Double temperature) {
         try {
             ChatModel chatModel = chatModelFactory.getChatModel(
@@ -56,8 +57,7 @@ final class WorkflowAiCaller {
     }
 
     /**
-     * 在 workflowAiPool 中调用模型并等待结果。
-     *
+     * Call the model on workflowAiPool and wait for the result.
      */
     String call(ChatModel chatModel,
                 String systemPrompt, String userPrompt, int waitSec, int maxWaitSeconds) {

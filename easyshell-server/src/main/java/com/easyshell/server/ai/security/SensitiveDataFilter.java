@@ -12,7 +12,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
- * 敏感数据过滤器 — 在文本发送给 AI 模型前，对密码、API Key、Token、私钥等进行脱敏处理。
+ * Redact passwords, API keys, tokens, and private keys before sending text to an AI model.
  */
 @Slf4j
 @Component
@@ -62,10 +62,10 @@ public class SensitiveDataFilter {
     );
 
     /**
-     * 对文本中的敏感信息进行脱敏。
+     * Redact sensitive information from text.
      *
-     * @param text 原始文本
-     * @return 脱敏后的文本
+     * @param text original text
+     * @return redacted text
      */
     public String filter(String text) {
         if (text == null || text.isEmpty()) {

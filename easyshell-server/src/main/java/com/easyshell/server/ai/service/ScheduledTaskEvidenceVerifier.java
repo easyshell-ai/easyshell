@@ -7,10 +7,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 /**
- * {@link DispatchAuthority#USER_SCHEDULED_TASK} 授权的证据校验器。
+ * Evidence verifier for {@link DispatchAuthority#USER_SCHEDULED_TASK}.
  *
- * <p>仅凭任务 ID 和属主无法证明最终脚本及目标与用户授权的配置一致。
- * 在精确绑定和并发边界完成之前，定时任务证据一律拒绝；LOW 风险仍按唯一门禁的规则处理。
+ * <p>The task ID and owner do not prove that the final script and targets match the
+ * configuration the user authorized. Reject scheduled-task evidence until exact
+ * binding and concurrency boundaries are in place. LOW risk still follows the
+ * single dispatch gate's rules.</p>
  */
 @Service
 @RequiredArgsConstructor

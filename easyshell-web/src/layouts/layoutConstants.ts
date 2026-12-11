@@ -1,50 +1,49 @@
 /**
- * 布局框架常量与密度两档（设计文档 frontend-redesign-design-v3.md §4.10.4 / §4.10.2）。
+ * Layout dimensions and density presets (frontend-redesign-design-v3.md §4.10.4 and §4.10.2).
  *
- * 三条纪律：
- * 1. 这里的尺寸与 `src/theme/themeConfig.ts` 的 Layout / Menu token、全局间距 token
- *    **同源同值**；CSS 侧由 index.css 读 AntD cssVar 派生出的 `--es-layout-*` /
- *    `--es-menu-*` / `--es-padding-*`，不再手写第二套数值。改这里必须同步改 token，
- *    两边都由 `layoutConstants.test.ts` 机器守着。
- * 2. 密度两档用 **嵌套 ConfigProvider** 覆写（§4.10.2 的"覆盖机制"），不用 CSS 变量：
- *    AntD 6 把组件 token 声明在组件自己的根类上（`:where(.css-hash).es.ant-table`），
- *    祖先选择器改不了它，只有重新注册一份组件 token 才能生效。
- * 3. 本文件只有数字与 token 名，没有任何颜色——颜色唯一来源仍是 src/theme/。
+ * 1. Keep these dimensions aligned with Layout, Menu, and global spacing tokens in
+ *    src/theme/themeConfig.ts. index.css uses Ant Design's --es-layout-*, --es-menu-*,
+ *    and --es-padding-* variables. Update both sources together; layoutConstants.test.ts
+ *    checks their alignment.
+ * 2. Apply compact density through a nested ConfigProvider. Ant Design 6 defines
+ *    component tokens on the component's own root class, so an ancestor CSS selector
+ *    cannot replace them.
+ * 3. Keep this file limited to dimensions and token names. Colors come from src/theme/.
  */
 
 import type { ThemeConfig } from 'antd';
 
-/* ─── 整体框架尺寸（§4.10.4）────────────────────────────────────────── */
+/* Application frame dimensions (§4.10.4) */
 
-/** 侧边栏展开宽度：240 → **216**（挤占表格的元凶） */
+/** Expanded sidebar: 216 px instead of 240 px, leaving more room for tables. */
 export const SIDEBAR_WIDTH = 216;
-/** 侧边栏折叠宽度：80 → **56**（与 `Menu.collapsedWidth` token 同值；Sider 的 collapsedWidth 默认是 80，必须显式给） */
+/** Collapsed sidebar: 56 px instead of 80 px. Match Menu.collapsedWidth and override the Sider default explicitly. */
 export const SIDEBAR_COLLAPSED_WIDTH = 56;
-/** 顶栏高度：64 → **52**（与 `Layout.headerHeight` token 同值） */
+/** Header: 52 px instead of 64 px, matching Layout.headerHeight. */
 export const HEADER_HEIGHT = 52;
-/** 内容区内边距：24 → **20**（与全局 `paddingContentHorizontalLG` token 同值） */
+/** Content padding: 20 px instead of 24 px, matching paddingContentHorizontalLG. */
 export const CONTENT_PADDING = 20;
-/** 内容区最大宽度：无 → **1600px 居中**（超宽视口里内容居中，两侧留 canvas） */
+/** Limit the content to 1600 px and center it, leaving the canvas visible on wider viewports. */
 export const CONTENT_MAX_WIDTH = 1600;
-/** 移动端导航抽屉宽度：280 → **240** */
+/** Mobile navigation drawer: 240 px instead of 280 px. */
 export const MOBILE_DRAWER_WIDTH = 240;
-/** 顶栏图标按钮：34×34 → **28×28**（`controlHeightSM`，§4.10.2 白名单必改项） */
+/** Header icon buttons: 28×28 px instead of 34×34 px, using controlHeightSM (§4.10.2). */
 export const ICON_BUTTON_SIZE = 28;
 
-/* ─── 页面骨架（§4.10.3）────────────────────────────────────────────── */
+/* Page shell (§4.10.3) */
 
-/** 标题区与操作区之间的间距 */
+/** Spacing between the title and actions. */
 export const PAGE_HEADER_GAP = 12;
-/** 页面各区块（标题区 / 筛选区 / 内容区）之间的间距 */
+/** Spacing between the title, filters, and content. */
 export const PAGE_SECTION_GAP = 16;
 
-/* ─── 密度两档（§4.10.2）────────────────────────────────────────────── */
+/* Default and compact density (§4.10.2) */
 
 type DensityTheme = Pick<ThemeConfig, 'token' | 'components'>;
 
 /**
- * `default` 列与 §3.8.4 实配逐字一致（它只是把已生效的 token 登记成表，供测试锚定）；
- * `compact` 列是唯一的"新增值"，只经嵌套 ConfigProvider 在紧凑筛选区里生效。
+ * The default column records the active tokens from §3.8.4 for tests.
+ * Only compact introduces new values, applied to the compact filter region by a nested ConfigProvider.
  */
 export const DENSITY: Record<'default' | 'compact', DensityTheme> = {
   default: {
@@ -73,7 +72,7 @@ export const DENSITY: Record<'default' | 'compact', DensityTheme> = {
   },
 };
 
-/** CSS 变量名（index.css 里的别名指向这些 AntD 派生变量），集中登记避免散落魔法字符串 */
+/** Registry of Ant Design CSS variable names used by the aliases in index.css. */
 export const CSS_VAR = {
   headerHeight: '--es-layout-header-height',
   contentPadding: '--es-padding-content-horizontal-lg',

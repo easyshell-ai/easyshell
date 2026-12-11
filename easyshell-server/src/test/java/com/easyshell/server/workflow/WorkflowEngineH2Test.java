@@ -133,11 +133,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 执行内核集成测试（真实 H2，MODE=MySQL；{@code @Transactional(NOT_SUPPORTED)} 因为
- * 引擎跑在自己的线程池里、attempt 行用 REQUIRES_NEW 独立事务，测试线程必须看到真实提交）。
+ * Integration tests for the execution engine using H2 in MySQL mode.
+ * {@code @Transactional(NOT_SUPPORTED)} lets the test thread observe real commits:
+ * the engine has its own pool and writes attempts in REQUIRES_NEW transactions.
  *
- * <p>覆盖设计要求的最小集：并发执行、幂等重投、失败三策略、审批挂起/恢复（含 10s 扫描兜底）、
- * 取消（含"取消后不再接受 job 回传"）、超时看门狗、attempt 抢占冲突。</p>
+ * <p>Cover concurrent execution, idempotent replay, the three failure policies,
+ * approval suspension and recovery (including the fallback scan), cancellation
+ * and late result rejection, watchdog timeouts, and attempt conflicts.</p>
  */
 @DataJpaTest
 @Import({WorkflowApprovalStore.class, WorkflowApprovalAttemptBinding.class,
@@ -181,7 +183,7 @@ class WorkflowEngineH2Test {
     private AuditLogService auditLogService;
 
     /**
-     * 取消路径标记：让仓储装饰代理只闩取消线程的写入，不闩引擎线程的同键写入
+     * Mark the cancellation thread so the repository proxy gates only its write, not the engine's write for the same key.
      */
     private static final ThreadLocal<Boolean> CANCEL_PATH = new ThreadLocal<>();
 
@@ -211,7 +213,7 @@ class WorkflowEngineH2Test {
     private Long workflowId;
     private Long versionId;
 
-    /** 可编程桩执行器：按 NodeType 分派，行为由测试注入 */
+    /** Programmable executor stub selected by NodeType. Each test supplies its behavior. */
     static class StubExecutor implements NodeExecutor {
         private final NodeType type;
         private volatile Function<NodeContext, NodeOutcome> behavior = ctx -> NodeOutcome.SUCCEEDED;
@@ -233,7 +235,7 @@ class WorkflowEngineH2Test {
         }
     }
 
-    /** 抢占必然冲突的分配器：用于确定性地验证引擎对 AttemptConflictException 的反应 */
+    /** Allocator that always conflicts, so the engine's handling of AttemptConflictException can be tested deterministically. */
     static class ConflictingAllocator extends AttemptAllocator {
         ConflictingAllocator(WorkflowNodeRunRepository repo, WorkflowRunRepository runs, PlatformTransactionManager tx) {
             super(repo, runs, tx);
@@ -292,8 +294,8 @@ class WorkflowEngineH2Test {
         codeExecutor = new CodeNodeExecutor(expressionEvaluator, objectMapper, new SensitiveDataFilter());
 
         channelMessageRouter = mock(ChannelMessageRouter.class);
-        // notify 节点的推送结果：默认按"已交付"打桩（P-3 之后 pushMessage 返回 PushOutcome，
-        // 不打桩会拿到 null；需要"渠道不可用"的用例在方法内重新打桩）
+        // Stub notify delivery by default. Since P-3, pushMessage returns a PushOutcome;
+        // unstubbed calls return null. Override the stub in tests for unavailable channels.
         lenient().when(channelMessageRouter.pushMessage(anyString(), anyString()))
                 .thenReturn(PushOutcome.DELIVERED);
         Consumer<WorkflowEvent> sink = events::add;
@@ -331,7 +333,7 @@ class WorkflowEngineH2Test {
         retryScheduler.shutdown();
     }
 
-    /** 注册表：本轮用到的执行器（start/transform/condition/end/notify/approval + 两个桩） */
+    /** Registry for start, transform, condition, end, notify, approval, and two executor stubs. */
     private NodeExecutorRegistry registry() {
         stubs.clear();
         StubExecutor scriptExec = new StubExecutor(NodeType.SCRIPT_EXEC);
@@ -394,7 +396,7 @@ class WorkflowEngineH2Test {
         return id;
     }
 
-    /** 线性三节点：check(script-exec) -> gate(condition) -> notify(notify) */
+    /** Linear graph: check (script-exec) → gate (condition) → notify. */
     private String linearDefinition(String defaultOnUpstreamFailure) {
         return """
                 {"schemaVersion":1,"defaultOnUpstreamFailure":"%s","onRejection":"abort",
@@ -409,7 +411,7 @@ class WorkflowEngineH2Test {
                 """.formatted(defaultOnUpstreamFailure);
     }
 
-    /** 并行两分支：start -> gate(condition) -> {a, b} */
+    /** Two parallel branches: start → gate (condition) → {a, b}. */
     private String fanOutDefinition() {
         return """
                 {"schemaVersion":1,"defaultOnUpstreamFailure":"skip",
@@ -427,8 +429,8 @@ class WorkflowEngineH2Test {
     }
 
     /**
-     * 工作流 2.0 主链路：start -> transform -> condition -> {true/false branch} -> end。
-     * 两条分支最终都汇到唯一 end；end 输出只取 condition 结果与 transform 映射值。
+     * Workflow 2.0 main path: start, transform, condition, true or false branch, then end.
+     * Both branches reach the same end node, which outputs only the condition result and transformed value.
      */
     private String startTransformConditionEndDefinition() {
         return """
@@ -458,7 +460,7 @@ class WorkflowEngineH2Test {
                 """;
     }
 
-    /** 审批链：check -> approve(approval) -> notify */
+    /** Approval path: check, approve, then notify. */
     private String approvalDefinition() {
         return """
                 {"schemaVersion":1,"defaultOnUpstreamFailure":"skip","onRejection":"abort",
@@ -536,7 +538,7 @@ class WorkflowEngineH2Test {
         return rows.isEmpty() ? "" : nodeRun(runId, nodeKey).getStatus();
     }
 
-    /** 等待 run 到达指定状态（waiting 是审批挂起的准终态，测试里也要能等） */
+    /** Wait for the specified run state, including waiting while an approval is pending. */
     private WorkflowRun awaitStatus(String runId, String... statuses) {
         long deadline = System.currentTimeMillis() + 20000;
         while (System.currentTimeMillis() < deadline) {
@@ -565,7 +567,7 @@ class WorkflowEngineH2Test {
         }
     }
 
-    /** 等待某个节点的最新 attempt 行到达指定状态 */
+    /** Wait until this node's latest attempt reaches the specified state. */
     private WorkflowNodeRun awaitNodeStatus(String runId, String nodeKey, String... statuses) {
         long deadline = System.currentTimeMillis() + 20000;
         while (System.currentTimeMillis() < deadline) {
@@ -583,7 +585,7 @@ class WorkflowEngineH2Test {
         throw new AssertionError("节点未在 20s 内到达 " + List.of(statuses) + ": " + nodeKey + " " + dumpRun());
     }
 
-    /** 失败信息里带上全部 run 与节点行状态（Gradle 默认不捕获测试 stdout，只能走断言描述） */
+    /** Include run and node row states in the assertion message so diagnostics appear even without test stdout. */
     private String dumpRun() {
         StringBuilder sb = new StringBuilder("状态转储: ");
         for (WorkflowRun run : runRepository.findAll()) {
@@ -600,7 +602,7 @@ class WorkflowEngineH2Test {
         return sb.toString();
     }
 
-    /** 任意定义发布（测试自造节点用） */
+    /** Publish an arbitrary definition for tests with custom nodes. */
     private Long publishNodes(List<WorkflowNode> nodes, List<WorkflowEdge> edges) {
         WorkflowDefinition def = new WorkflowDefinition();
         def.setSchemaVersion(1);
@@ -622,7 +624,7 @@ class WorkflowEngineH2Test {
         AtomicInteger concurrent = new AtomicInteger();
         AtomicInteger maxConcurrent = new AtomicInteger();
         stub(NodeType.SCRIPT_EXEC).behavior = ctx -> {
-            // 只有同一调度波的 a/b 参与并发证明：start 在更早一波，进闩会误伤
+            // Count only a and b, which share a wave. Including start would accidentally count an earlier wave.
             if (!Set.of("a", "b").contains(ctx.node().getKey())) {
                 return NodeOutcome.SUCCEEDED;
             }
@@ -630,7 +632,7 @@ class WorkflowEngineH2Test {
             maxConcurrent.accumulateAndGet(concurrent.get(), Math::max);
             bothArrived.countDown();
             try {
-                // 两个节点必须都到达这里才能继续：串行执行会超时
+                // Both nodes must reach this point before either proceeds. Serial execution times out.
                 assertThat(bothArrived.await(5, TimeUnit.SECONDS)).isTrue();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -686,7 +688,7 @@ class WorkflowEngineH2Test {
         assertThat(statusOf(run.getId(), "bad_branch")).as(dumpRun()).isEqualTo("skipped");
         assertThat(statusOf(run.getId(), "finish")).isEqualTo("succeeded");
 
-        // run.output 只应是 end 的映射，不是各节点输出聚合
+        // The run output must contain only End's mapping, not an aggregation of all node outputs.
         @SuppressWarnings("unchecked")
         Map<String, Object> output = objectMapper.readValue(terminal.getOutputJson(), Map.class);
         assertThat(output.get("ok")).isEqualTo(true);
@@ -718,7 +720,7 @@ class WorkflowEngineH2Test {
         return new ChatResponse(List.of(new Generation(new AssistantMessage(text))));
     }
 
-    /** start -> classifier -> {disk, network, default} -> end（工作流 2.1 动态 handle） */
+    /** Start → classifier → {disk, network, default} → end, exercising Workflow 2.1 dynamic handles. */
     private String classifierDefinition() {
         return """
                 {"schemaVersion":1,"defaultOnUpstreamFailure":"skip","onRejection":"abort",
@@ -834,8 +836,8 @@ class WorkflowEngineH2Test {
     @Test
     @DisplayName("MF-13 / P-1：触发入参与节点渲染参数都快照落库（两级 input_json 均非空）")
     void inputJsonSnapshotsArePersistedAtRunAndNodeLevel() {
-        // 执行体在 attempt 行 INSERT 之后才回填 inputJson（真实 ScriptExecNodeExecutor 的时序），
-        // 这里用桩复现该时序：只有 finishAttemptAtomically 带上 inputJson，库里的列才非空
+        // Like ScriptExecNodeExecutor, the stub sets inputJson after the attempt INSERT.
+        // The column is populated only if finishAttemptAtomically persists the value.
         stub(NodeType.SCRIPT_EXEC).behavior = ctx -> {
             ctx.nodeRun().setInputJson("{\"parameters\":{\"UPSTREAM\":\"PASS-42\"},\"rawParams\":[]}");
             ctx.variables().putNodeOutput(ctx.node().getKey(), ctx.node().getOutputVar(),
@@ -846,12 +848,12 @@ class WorkflowEngineH2Test {
         WorkflowRun run = startRun(linearDefinition("skip"), Map.of("threshold", 90));
         awaitTerminal(run.getId());
 
-        // run 级：触发入参全量快照（§5.2 / 可复现性），规范化后的形态
+        // At run level, retain the complete normalized input snapshot for reproducibility (§5.2).
         WorkflowRun reloaded = runRepository.findById(run.getId()).orElseThrow();
         assertThat(reloaded.getInputJson()).as(dumpRun()).isNotNull();
         assertThat(reloaded.getInputJson()).contains("\"threshold\"");
 
-        // 节点级：渲染后的 parameters Map + rawParams 声明（MF-13），不含渲染后脚本全文
+        // At node level, store the rendered parameters and rawParams declarations without the full rendered script (MF-13).
         WorkflowNodeRun check = nodeRun(run.getId(), "check");
         assertThat(check.getInputJson()).as(dumpRun()).isNotNull();
         assertThat(check.getInputJson()).contains("\"UPSTREAM\":\"PASS-42\"");
@@ -904,7 +906,7 @@ class WorkflowEngineH2Test {
         WorkflowRun run = startRun(linearDefinition("skip"), Map.of("threshold", 90));
         try {
             assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
-            // 确认第一个 drive 持锁执行节点后再重投，避免测试退化为串行调用。
+            // Wait for the first driver to execute the node under lock before replaying, so the test exercises an actual race.
             engine.drive(run);
             engine.drive(run);
         } finally {
@@ -1377,8 +1379,8 @@ class WorkflowEngineH2Test {
     @Test
     @DisplayName("attempt 抢占冲突：引擎捕获 AttemptConflictException 后终止 run 并记审计 ERROR")
     void attemptConflictTerminatesRun() {
-        // uk_node_run 本身挡住重复 INSERT 的行为由 WorkflowRepositoryTest 覆盖；
-        // 这里用必然冲突的分配器确定性地验证引擎的兜底路径（§3.6）
+        // WorkflowRepositoryTest covers uk_node_run rejecting a duplicate INSERT.
+        // Use an allocator that always conflicts to test the engine's fallback deterministically (§3.6).
         WorkflowEngine conflictingEngine = new WorkflowEngine(runRepository, nodeRunRepository,
                 approvalRepository, versionRepository, workflowRepository, jobRepository, registry(), dagValidator,
                 expressionEvaluator, new ConflictingAllocator(nodeRunRepository, runRepository, transactionManager),
@@ -1593,7 +1595,7 @@ class WorkflowEngineH2Test {
         WorkflowApproval approval = approvalRepository.findByRunIdAndNodeKey(run.getId(), "approve")
                 .orElseThrow();
 
-        // 绕过 decide() 的事件路径，直接改库（模拟"事件丢了"）
+        // Update the database directly to simulate a lost decision event rather than calling decide().
         WorkflowApproval decided = new TransactionTemplate(transactionManager).execute(
                 status -> approvalStore.decide(approval.getId(), "approved", 9L, "同意"));
         assertThat(decided).isNotNull();
@@ -1641,7 +1643,7 @@ class WorkflowEngineH2Test {
         engine.requestCancel(run.getId(), 42L);
         release.countDown();
         assertThat(finished.await(10, TimeUnit.SECONDS)).isTrue();
-        // finishNode 在桩返回之后才写库：等到 check 行到达终态再断言，避免读到中间态
+        // finishNode persists after the stub returns. Wait for check to become terminal before asserting its row.
         awaitNodeStatus(run.getId(), "check", "succeeded", "failed", "skipped", "cancelled", "timeout");
 
         WorkflowRun terminal = awaitTerminal(run.getId());
@@ -1652,7 +1654,7 @@ class WorkflowEngineH2Test {
         assertThat(terminal.getErrorMessage()).contains("user_cancelled");
         verify(auditLogService).logSync(eq(42L), any(), eq("WORKFLOW_RUN_CANCEL"), eq("workflow_run"),
                 eq(run.getId()), contains("task_ids="), any(), eq("success"));
-        // 幂等：重复取消不再写第二次终态
+        // Repeated cancellation must not write a second terminal transition.
         engine.requestCancel(run.getId(), 42L);
         assertThat(runRepository.findById(run.getId()).orElseThrow().getStatus()).isEqualTo("cancelled");
     }
@@ -1678,12 +1680,13 @@ class WorkflowEngineH2Test {
     }
 
     /**
-     * node_run 仓储装饰代理：把指定节点的 attempt INSERT / 终态留痕 INSERT 闩住，放行时机
-     * 交给测试线程——"取消 vs 引擎并发 attempt"的竞态不能靠 sleep 赌。
+     * Wrap the node_run repository so the test can pause a selected attempt INSERT
+     * or terminal audit INSERT. This controls the cancellation-versus-attempt race
+     * without relying on sleeps.
      *
-     * <p>为什么用 JDK 动态代理而不是 {@code @MockitoSpyBean}：后者对 Spring Data 仓储接口
-     * 造出的间谍没法 {@code callRealMethod()}（Mockito 报 "Cannot call abstract real method"），
-     * 代理则原样转发给真身，异常也原样透传（不包一层反射异常）。</p>
+     * <p>A JDK proxy delegates to the real Spring Data repository and preserves exceptions.
+     * A {@code @MockitoSpyBean} on the repository interface cannot use
+     * {@code callRealMethod()}, because Mockito sees an abstract method.</p>
      */
     private WorkflowNodeRunRepository latchingNodeRunRepository(
             String nodeKey,
@@ -1712,7 +1715,7 @@ class WorkflowEngineH2Test {
                 });
     }
 
-    /** attempt 抢占行：引擎侧 startAttempt 写的 status=running 行 */
+    /** Attempt claim: the running row written by the engine's startAttempt path. */
     private static boolean isRunningRow(Object candidate, String nodeKey) {
         if (!(candidate instanceof WorkflowNodeRun row)) {
             return false;
@@ -1720,7 +1723,7 @@ class WorkflowEngineH2Test {
         return nodeKey.equals(row.getNodeKey()) && "running".equals(row.getStatus());
     }
 
-    /** 终态留痕行：取消/收尾路径给"从未开始"的节点写的 attempt=1 cancelled/skipped 行 */
+    /** Terminal audit row: cancellation or finalization records an attempt 1 as cancelled or skipped for a node that never started. */
     private static boolean isTerminalRow(Object candidate, String nodeKey) {
         if (!(candidate instanceof WorkflowNodeRun row)) {
             return false;
@@ -1776,7 +1779,7 @@ class WorkflowEngineH2Test {
         WorkflowRun terminal = awaitTerminal(run.getId());
 
         assertThat(terminal.getStatus()).as(dumpRun()).isEqualTo("succeeded");
-        // c 在 master store 里能看到 a（证明 a 确实先产出），但 b 的 resolver 被裁剪
+        // c can read a from the main store, proving that a produced output first, but b's resolver has a restricted view.
         assertThat(statusOf(run.getId(), "c")).isEqualTo("succeeded");
         assertThat(sawSibling.get()).as("b 不得读到非祖先 a 的输出").isFalse();
     }
@@ -1898,7 +1901,7 @@ class WorkflowEngineH2Test {
         Map<String, Object> presented = (Map<String, Object>) presenter.run(terminal).getOutput();
         assertThat(presented).isNotNull();
         assertThat((String) presented.get("summary")).hasSize(9000);
-        // End 从 run.input 复制的秘密在 API 出口被现有 SensitiveDataFilter 掩码
+        // The existing SensitiveDataFilter masks the secret that End copies from run.input before it reaches the API.
         assertThat((String) presented.get("token")).isEqualTo("***");
     }
 
@@ -1960,7 +1963,7 @@ class WorkflowEngineH2Test {
     @DisplayName("condition 输出缺失：true/false 两条边都 fail-closed（不误放行）")
     void missingConditionOutputSkipsBothBranches() {
         StubExecutor conditionStub = new StubExecutor(NodeType.CONDITION);
-        conditionStub.behavior = ctx -> NodeOutcome.SUCCEEDED;   // 故意不写 output
+        conditionStub.behavior = ctx -> NodeOutcome.SUCCEEDED;   // Intentionally omit output.
         NodeExecutorRegistry localRegistry = new NodeExecutorRegistry(List.of(
                 new StubExecutor(NodeType.SCRIPT_EXEC),
                 new StartNodeExecutor(),
@@ -2051,7 +2054,7 @@ class WorkflowEngineH2Test {
         scanner.scanOnce();
 
         assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
-        // 只统计本用例创建的三条 run，避开其它异步收尾任务可能的干扰
+        // Count only the three runs created by this test to exclude unrelated asynchronous finalization.
         long startedCount = queuedIds.stream()
                 .map(id -> runRepository.findById(id).map(WorkflowRun::getStatus).orElse("missing"))
                 .filter(status -> status.equals("running") || status.equals("waiting"))
@@ -2637,7 +2640,7 @@ class WorkflowEngineH2Test {
         return nodeRunRepository.saveAndFlush(row);
     }
 
-    /** 构造恢复测试所需的历史审批，而非调用生产挂起入口。 */
+    /** Construct historical approvals for the recovery test without using the production suspension path. */
     private WorkflowApproval approvalFixture(String runId, String key, String type) {
         WorkflowApproval approval = new WorkflowApproval();
         approval.setRunId(runId);
@@ -2751,7 +2754,7 @@ class WorkflowEngineH2Test {
 
         WorkflowRun run = startRun(linearDefinition("skip"), Map.of("threshold", 90));
         assertThat(nodeStarted.await(5, TimeUnit.SECONDS)).isTrue();
-        // 手动把 started_at 提前到超时线之外（等价于已经跑了 120s）
+        // Backdate started_at past the timeout threshold to simulate a run that has been active for 120 seconds.
         WorkflowRun reloaded = runRepository.findById(run.getId()).orElseThrow();
         reloaded.setStartedAt(LocalDateTime.now().minusSeconds(120));
         runRepository.saveAndFlush(reloaded);
@@ -2804,8 +2807,8 @@ class WorkflowEngineH2Test {
         WorkflowRun run = startRun(linearDefinition("skip"), Map.of("threshold", 90));
         awaitTerminal(run.getId());
 
-        // 造一个"执行线程已死"的 running attempt：started_at 提前到超时线之外。
-        // 节点键必须存在于定义里（看门狗要按节点 timeoutSec 判定），这里复用 check
+        // Simulate a running attempt whose executor died by backdating started_at past the timeout threshold.
+        // Use check, a node in the definition, so the watchdog can look up its timeoutSec.
         String runId = run.getId();
         WorkflowNodeRun zombie = new WorkflowNodeRun();
         zombie.setId("zombie-test");
@@ -2834,7 +2837,7 @@ class WorkflowEngineH2Test {
         assertThat(timedOut.getAttempt()).isEqualTo(2);
         assertThat(timedOut.getStatus()).as(dumpRun()).isEqualTo("timeout");
         assertThat(timedOut.getApprovalId()).isEqualTo(456L);
-        // 看门狗把"为什么超时"写进 error_message（异常终态的原因字段）
+        // The watchdog records the timeout reason in error_message for the terminal state.
         assertThat(timedOut.getErrorMessage()).contains("看门狗兜底");
         assertThat(events.stream().filter(e -> "NODE_FAILED".equals(e.type())
                 && runId.equals(e.runId()) && "check".equals(e.nodeKey())))
@@ -3025,7 +3028,7 @@ class WorkflowEngineH2Test {
         request.setScriptContent("echo late");
         request.setAgentIds(List.of("ag-cancel"));
         request.setTimeoutSeconds(60);
-        // createAndDispatch 里要注册 afterCommit 回调，必须放在事务里跑
+        // Run createAndDispatch within a transaction so it can register its afterCommit callback.
         TransactionTemplate dispatchTx = new TransactionTemplate(transactionManager);
         Task task = dispatchTx.execute(tx -> taskService.createAndDispatch(request, 42L));
         assertThat(targetSnapshots.findComplete(task.getId()).orElseThrow().targets())
@@ -3046,7 +3049,7 @@ class WorkflowEngineH2Test {
         assertThat(jobRepository.findById(job.getId()).orElseThrow().getStatus()).isEqualTo(5);
         assertThat(runRepository.findById(run.getId()).orElseThrow().getStatus()).isEqualTo("cancelled");
 
-        // agent 跑完后回传结果：被 job 终态检查丢弃，任务计数不变
+        // The job's terminal-state check drops the late agent result and leaves task counters unchanged.
         assertThat(sendLedger.result(new JobResultRequest(job.getId(), "ag-cancel", 2, 0, "late output"),
                 "ag-cancel", 1L, "cancel-test-connection")).isTrue();
         Job afterReport = jobRepository.findById(job.getId()).orElseThrow();

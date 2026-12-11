@@ -60,10 +60,10 @@ public interface WorkflowRunRepository extends JpaRepository<WorkflowRun, String
     Page<WorkflowRun> findByWorkflowIdOrderByCreatedAtDesc(Long workflowId, Pageable pageable);
 
     /**
-     * 历史归属过滤：启动人本人或工作流创建人可见。当前 Controller 不再调用；
-     * GET /runs 对所有有效账号返回同一列表。
+     * Legacy ownership filter for the run starter or workflow creator. The controller
+     * does not call it; GET /runs returns the same list to every active account.
      *
-     * <p>{@code status}/{@code workflowId} 为空表示不过滤（HQL 参数化 IS NULL）。</p>
+     * <p>Null {@code status} or {@code workflowId} disables that filter.</p>
      */
     @Query("select r from WorkflowRun r where (r.startedBy = :userId or r.workflowId in " +
             "(select w.id from Workflow w where w.createdBy = :userId)) " +
@@ -75,7 +75,7 @@ public interface WorkflowRunRepository extends JpaRepository<WorkflowRun, String
                                         @Param("workflowId") Long workflowId,
                                         Pageable pageable);
 
-    /** 全局运行分页（§6.1 GET /runs），过滤条件同上；所有有效账号看到相同列表。 */
+    /** Page through all runs for active accounts (GET /runs, §6.1), with the same optional filters. */
     @Query("select r from WorkflowRun r where (:status is null or r.status = :status) " +
             "and (:workflowId is null or r.workflowId = :workflowId) order by r.createdAt desc")
     Page<WorkflowRun> findAllFiltered(@Param("status") String status,
@@ -83,13 +83,13 @@ public interface WorkflowRunRepository extends JpaRepository<WorkflowRun, String
                                       Pageable pageable);
 
     /**
-     * 幂等重查：同 userId 同 idempotency_key 已触发过时返回首个 run，
-     * 重复触发直接返回 200 + 首个 runId（§3.5 幂等①）。
+     * Find the first trigger for this user and idempotency key. Repeated triggers
+     * return HTTP 200 and the original run ID (§3.5).
      */
     Optional<WorkflowRun> findByStartedByAndIdempotencyKey(Long startedBy, String idempotencyKey);
 
     /**
-     * 全局并发 run 数（§3.9：默认 3，超出的 run 置 queued）。
+     * Count runs against the global concurrency limit. The default is three; excess runs are queued (§3.9).
      */
     long countByStatusIn(Collection<String> statuses);
 
@@ -100,27 +100,26 @@ public interface WorkflowRunRepository extends JpaRepository<WorkflowRun, String
     List<String> findQueuedIds(Pageable pageable);
 
     /**
-     * 看门狗：run 级超时扫描（started_at + timeoutSeconds < now，§3.10）。
+     * Find timed-out runs for the watchdog when started_at plus the timeout is before now (§3.10).
      */
     List<WorkflowRun> findByStatusInAndStartedAtBefore(Collection<String> statuses, LocalDateTime startedBefore);
 
     /**
-     * 多实例启动自检（G-20）：发现"其他实例且在 120s 内心跳过"的活跃 run 时拒绝启动。
+     * Startup check (G-20): reject startup if another instance has an active run with a heartbeat in the past 120 seconds.
      */
     List<WorkflowRun> findByOwnerInstanceNotAndHeartbeatAtAfterAndStatusIn(
             String ownerInstance, LocalDateTime heartbeatAfter, Collection<String> statuses);
 
     /**
-     * 原子写 run 终态：仅当当前状态不在终态集合中时才生效。
-     * <p>
-     * 并发回传/看门狗/取消三方都可能算出"该结束了"，用"当前状态仍是非终态"作为竞争条件，
-     * 按返回值判定谁真正写入了终态（1 = 本线程写入；0 = 已有其他线程写过，幂等跳过），
-     * 避免重复写终态、以及后到的结果把已终结状态改写掉。
-     * </p>
+     * Write a terminal state only if the run is not already terminal.
      *
-     * @param terminalStatuses 终态集合；传空集合时等价于"任何状态都可写"（Hibernate 把
-     *                        {@code not in ()} 编译为永真），调用方应显式传入四个终态
-     * @return 受影响行数：1 = 终态已写入；0 = run 不存在或已处于终态
+     * <p>Concurrent results, watchdogs, and cancellation can all try to finish a run.
+     * One update wins; others get zero affected rows. This prevents late results
+     * from overwriting the recorded outcome.</p>
+     *
+     * @param terminalStatuses the four terminal statuses; do not pass an empty set because
+     *     Hibernate treats an empty NOT IN as true
+     * @return 1 if the terminal state was written; 0 if the run is missing or already terminal
      */
     @Modifying(flushAutomatically = true)
     @Query("update WorkflowRun r set r.status = :status, r.finishedAt = :finishedAt, " +
@@ -135,28 +134,29 @@ public interface WorkflowRunRepository extends JpaRepository<WorkflowRun, String
                             @Param("terminalStatuses") Collection<String> terminalStatuses);
 
     /**
-     * 挂起：running -> waiting，仅当本波全部节点都已终态或 waiting 时才可能影响 1 行
-     * （MF-9：同波单 waiting；影响 0 行说明本波还有 running 节点，交给 10s 扫描器二次判定）。
+     * Transition running to waiting only after every node in the wave is terminal
+     * or waiting. Otherwise let the ten-second scanner recheck (MF-9).
      *
-     * @return 1 = 已挂起；0 = run 不存在或已不是 running
+     * @return 1 if suspended; 0 if the run is absent or cannot transition
      */
     @Modifying(flushAutomatically = true)
     @Query("update WorkflowRun r set r.status = 'waiting' where r.id = :id and r.status = 'running'")
     int suspendIfRunning(@Param("id") String runId);
 
     /**
-     * 审批通过后的唤醒：waiting -> running，影响 0 行即幂等返回（§3.8）。
+     * Wake an approved run by transitioning waiting to running (§3.8).
+     * Treat an update affecting no rows as a no-op.
      *
-     * @return 1 = 已唤醒；0 = run 不存在或已不是 waiting
+     * @return 1 if woken; 0 if the run is missing or no longer waiting
      */
     @Modifying(flushAutomatically = true)
     @Query("update WorkflowRun r set r.status = 'running' where r.id = :id and r.status = 'waiting'")
     int resumeIfWaiting(@Param("id") String runId);
 
     /**
-     * 置位取消请求（§3.10）：仅当 run 尚未终态且尚未置位时生效。
+     * Set the cancellation flag only on a nonterminal run with no existing request (§3.10).
      *
-     * @return 1 = 本次置位；0 = run 不存在或已有人先置位
+     * @return 1 if this call set the flag; 0 if the run was absent or ineligible
      */
     @Modifying(flushAutomatically = true)
     @Query("update WorkflowRun r set r.cancelRequested = true where r.id = :id and r.cancelRequested = false " +
@@ -164,9 +164,9 @@ public interface WorkflowRunRepository extends JpaRepository<WorkflowRun, String
     int requestCancelAtomically(@Param("id") String runId);
 
     /**
-     * 波末 checkpoint：心跳 + 当前波节点 + 标量变量全量快照一把写（§3.7）。
+     * Checkpoint the heartbeat, active wave nodes, and complete scalar-variable snapshot in one write (§3.7).
      *
-     * @return 1 = 已写；0 = run 不存在或已终态
+     * @return 1 if updated; 0 if the run was missing or terminal
      */
     @Modifying(flushAutomatically = true)
     @Query("update WorkflowRun r set r.heartbeatAt = :heartbeatAt, r.currentNodes = :currentNodes, " +

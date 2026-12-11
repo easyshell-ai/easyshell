@@ -5,9 +5,9 @@ import type { WorkflowNodeType } from '../../types';
 import { nodeRegistryEntry } from '../nodeRegistry';
 
 /**
- * 说明 Tab：节点用途 / 何时使用 / 输入输出 / 最小示例。
- * 文案全部走 workflow.node.docs.<type>.*，示例是代码（允许保留英文命令）。
- * code 节点同时给出 JavaScript 与 Python 两套 main 骨架。
+ * Document each node's purpose, use cases, inputs, outputs, and minimal example.
+ * Localize prose through workflow.node.docs.<type>.* without translating commands.
+ * The code node includes main function skeletons in JavaScript and Python.
  */
 export interface NodeDocsProps {
   type: WorkflowNodeType;

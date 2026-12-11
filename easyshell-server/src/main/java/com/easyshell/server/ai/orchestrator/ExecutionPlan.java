@@ -45,7 +45,7 @@ public class ExecutionPlan {
     public static class PlanStep {
         /** Step index (0-based) */
         private int index;
-        /** Step description (e.g. "查询所有在线主机") */
+        /** Step description, for example "List all online hosts". */
         private String description;
         /** Which agent handles this step */
         private String agent;

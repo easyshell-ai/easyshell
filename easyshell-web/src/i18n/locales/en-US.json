@@ -5557,6 +5557,7 @@
       "submit": "Trigger",
       "success": "Run triggered",
       "failed": "Trigger failed",
+      "outcomeUnknown": "Could not confirm that the run started. Check the run list, or retry here with the same inputs and idempotency key.",
       "notPublished": "The workflow is not published yet — publish first",
       "concurrency": "Global concurrency is full; the run is queued",
       "noVariables": "This workflow declares no input variables",

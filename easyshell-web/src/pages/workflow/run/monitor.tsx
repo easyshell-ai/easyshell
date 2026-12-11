@@ -37,8 +37,8 @@ const { Title, Text } = Typography;
 const TERMINAL = ['succeeded', 'failed', 'cancelled', 'timeout', 'interrupted'];
 
 /**
- * 运行详情（V0 只读画布）：复用 DagPlanView 的只读渲染范式 + 同一套分层 depth 算法，
- * 节点按 nodeRun 状态着色（pending/running/succeeded/failed/skipped/suspended）。
+ * Read-only run graph. Use the same depth layout as DagPlanView and color
+ * nodes using their run statuses: pending, running, succeeded, failed, skipped, or suspended.
  */
 const WorkflowRunMonitorPage: React.FC = () => {
   const { runId } = useParams<{ runId: string }>();
@@ -100,7 +100,7 @@ const WorkflowRunMonitorPage: React.FC = () => {
     return () => { generation.current++; };
   }, [load]);
 
-  // 画布要画边，需要不可变版本的 definition：run.workflowId + run.versionId 反查
+  // Load the immutable definition by run.workflowId and run.versionId so the canvas can draw the edges.
   useEffect(() => {
     const run = detail?.run;
     setDefinition(null);
@@ -118,7 +118,7 @@ const WorkflowRunMonitorPage: React.FC = () => {
     };
   }, [detail?.run?.workflowId, detail?.run?.versionId]);
 
-  // 终态后停止轮询
+  // Stop polling once the run reaches a terminal state.
   useEffect(() => {
     const status = detail?.run.status;
     if (!status || TERMINAL.includes(status)) return;
@@ -126,7 +126,7 @@ const WorkflowRunMonitorPage: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [detail?.run.status, load]);
 
-  // aria-live 播报：节点状态变化时播报一次
+  // Announce each change in node status through the live region.
   useEffect(() => {
     const running = detail?.nodeRuns?.filter((n) => n.status === 'running').map((n) => n.nodeKey) || [];
     if (running.length > 0) {
@@ -374,7 +374,7 @@ const WorkflowRunMonitorPage: React.FC = () => {
         </Col>
       </Row>
 
-      {/* 可访问性：运行态播报（aria-live polite） */}
+      {/* Announce run status changes using a polite live region. */}
       <div role="status" aria-live="polite" className="wf-sr-only" data-testid="run-announcer">
         {announcement}
       </div>

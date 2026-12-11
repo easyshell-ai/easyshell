@@ -25,14 +25,14 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 
 /**
- * 变量注入安全模型的 26 条实测用例（设计 §2.4.8，M1 验收必备，全部真实运行）。
+ * Twenty-six executable regression cases for the variable substitution security model (§2.4.8, M1 acceptance).
  *
- * <p>驱动真实 {@link CommandRiskEngine}（基线 HEAD，已含 1.1.3 的 find 写操作补丁），
- * 按 §2.4.3 的严格顺序跑完整管线：静态检查 → 求值 → L1 → L2 → L3 → L4。
- * "实测"列与设计文档逐条对齐——这不是纸面推导，是跑出来的。</p>
+ * <p>Run the real {@link CommandRiskEngine}, including the 1.1.3 fix for find write
+ * operations, through the §2.4.3 order: static checks, evaluation, then L1 through
+ * L4. Results correspond to the measured column in the design.</p>
  *
- * <p>前 6 条对应评审 B3 的六类 payload 双向验证；#25/#26 是 v3 新增的边界；
- * #16 给出 1.1.3 补丁后的 MEDIUM 判定。</p>
+ * <p>The first six cases cover both directions for B3's six input categories;
+ * 25 and 26 cover v3 boundaries; case 16 confirms MEDIUM after the 1.1.3 fix.</p>
  */
 @DisplayName("工作流注入防护 — 26 条实测用例（§2.4.8）")
 class WorkflowInjectionTest {
@@ -40,7 +40,7 @@ class WorkflowInjectionTest {
     private CommandRiskEngine riskEngine;
     private ExpressionEvaluator evaluator;
 
-    /** 管线执行结果：rendered + L4 等级，或拒绝码 */
+    /** Pipeline result: rendered script and L4 risk level, or a rejection code. */
     private record Outcome(String rendered, RiskLevel risk, String rejectCode) {
 
         static Outcome passed(String rendered, RiskLevel risk) {
@@ -66,12 +66,12 @@ class WorkflowInjectionTest {
     }
 
     /**
-     * 跑 §2.4.3 的六步管线（与 ScriptExecNodeExecutor 同一顺序）。
+     * Run the six stages of §2.4.3 in the same order as ScriptExecNodeExecutor.
      *
-     * @param rawParams 声明了 raw:true 的参数名
+     * @param rawParams names of the parameters declared raw:true
      */
     private Outcome pipeline(String template, Map<String, String> parameters, Set<String> rawParams) {
-        // ① 静态检查：槽位格式 / 槽位 ⊆ parameters / raw 声明
+        // 1. Check placeholder syntax, parameter keys, and raw declarations.
         for (String loose : ShellSafeRenderer.looseSlots(template)) {
             boolean wellFormed = loose.matches("\\{\\{\\s*[A-Z][A-Z0-9_]*(:raw)?\\s*}}");
             if (!wellFormed) {
@@ -88,7 +88,7 @@ class WorkflowInjectionTest {
                 return Outcome.rejected("PARAM_RAW_UNDECLARED(" + rawSlot + ")");
             }
         }
-        // ② 求值（字面量直传）
+        // 2. Evaluate expressions and pass literals through unchanged.
         Map<String, String> values = new LinkedHashMap<>(parameters);
         // ③ L1
         for (Map.Entry<String, String> entry : values.entrySet()) {
@@ -98,7 +98,7 @@ class WorkflowInjectionTest {
                 return Outcome.rejected("PARAM_UNSAFE(" + entry.getKey() + ")");
             }
         }
-        // ④ L2 渲染
+        // 4. L2 rendering
         RenderResult rendered = ShellSafeRenderer.render(template, values, rawParams);
         // ⑤ L3
         String reject = SubstitutionGuard.rejectSubstitution(rendered.rendered(), rendered.valueRanges());
@@ -281,7 +281,7 @@ class WorkflowInjectionTest {
         assertThat(outcome.rendered()).isEqualTo("echo ${HOME} 'ok'");
         assertThat(outcome.risk()).isEqualTo(RiskLevel.LOW);
 
-        // 区间只覆盖替换值本身，不等于全串（N2 修正的回归锁）
+        // The range covers only the replacement value, not the whole string (N2 regression).
         RenderResult rendered = ShellSafeRenderer.render("echo ${HOME} {{MSG}}",
                 Map.of("MSG", "ok"), Set.of());
         assertThat(rendered.valueRanges()).hasSize(1);
@@ -290,7 +290,7 @@ class WorkflowInjectionTest {
                 .isEqualTo("'ok'");
         assertThat(rendered.valueRanges().get(0).start()).isEqualTo(13);
         assertThat(rendered.valueRanges().get(0).end()).isEqualTo(17);
-        // L3 放行：模板自带的 ${HOME} 不在任何值区间里
+        // L3 permits the template's own ${HOME} because it falls outside all replacement ranges.
         assertThat(SubstitutionGuard.rejectSubstitution(rendered.rendered(), rendered.valueRanges()))
                 .isNull();
     }
@@ -307,10 +307,10 @@ class WorkflowInjectionTest {
     @Test
     @DisplayName("#23 raw 的正当用途：glob 模式 *.log")
     void case23_rawGlobPattern() {
-        // 规格裁定（§2.4.2 L2 行 + §2.4.4 伪代码）：裸值渲染<b>必须</b>带 :raw 槽位后缀，
-        // 且该参数已在 rawParams 声明——两处独立确认，少一处都不裸渲染。
-        // 设计表格 #23 的模板漏了后缀，按规格实现后渲染为带引号的 '*.log'（仍 PASS / LOW）；
-        // 带后缀的形态才是 glob 的正当用法，一并锁定。
+        // Per §2.4.2 L2 and the §2.4.4 pseudocode, unquoted rendering requires a :raw suffix
+        // and an entry in rawParams. Both declarations are required.
+        // Design table case 23 omitted the suffix. Per the specification it renders as quoted '*.log' and still passes at LOW.
+        // Also test the suffixed form, which is the intended way to use a glob.
         Outcome quoted = pipeline("find {{DIR}} -name {{PATTERN}}",
                 Map.of("DIR", "/var/log", "PATTERN", "*.log"), Set.of("PATTERN"));
         assertThat(quoted.rejected()).isFalse();
@@ -331,7 +331,7 @@ class WorkflowInjectionTest {
                 Map.of("MSG", "x; cat /etc/shadow"), Set.of("MSG"));
         assertThat(outcome.rejectCode()).isEqualTo("PARAM_RAW_UNSAFE");
 
-        // 实证 L3 是唯一防线：同一渲染结果过风险引擎是 LOW
+        // Verify that L3 is essential: the risk engine rates the same rendered fixture LOW.
         RenderResult rendered = ShellSafeRenderer.render("echo {{MSG:raw}}",
                 Map.of("MSG", "x; cat /etc/shadow"), Set.of("MSG"));
         assertThat(riskEngine.assessScript(rendered.rendered()).getOverallRisk())

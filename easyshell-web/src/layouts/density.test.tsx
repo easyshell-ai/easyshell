@@ -17,9 +17,8 @@ import { darkTheme } from '../theme/themeConfig';
 afterEach(cleanup);
 
 /**
- * jsdom 没有 matchMedia，而 antd 的 Grid（Row/Col）一挂载就订阅断点。
- * 不补这个桩，任何渲染 antd 布局组件的测试都会以 "window.matchMedia is not a function" 崩，
- * 与断言无关——所以放在 beforeAll 里一次性补掉。
+ * Stub matchMedia once before the suite. Ant Design's responsive Row and Col
+ * subscribe on mount, and jsdom does not provide the API.
  */
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', {
@@ -38,13 +37,13 @@ beforeAll(() => {
 });
 
 /**
- * 布局框架的机器闸门（设计文档 §4.10.4 / §4.10.2）：
- * - 尺寸常量就是文档写的那些数，改 token / 改这里必须同步，否则这里红；
- * - 密度 compact 档必须真的落到 AntD emit 出来的 `--es-*` CSS 变量上——证明 §4.10.2 规定的
- *   "嵌套 ConfigProvider" 这条路在 AntD 6 的 cssVar 模式下有效，而不是写了一组没人用的数字。
+ * Verify the shared layout dimensions and density configuration (§4.10.4 and §4.10.2).
+ * Numeric constants and tokens must change together. Compact density must change the
+ * --es-* variables emitted by Ant Design, proving the nested ConfigProvider applies
+ * the component token overrides.
  *
- * 外层必须包 ConfigProvider theme={darkTheme}：cssVar 的 prefix/key 由最外层 ConfigProvider
- * 决定，不包的话 antd 回落默认主题，emit 出来的是 `--ant-*`（第一版测试就这么错过一次）。
+ * Wrap the test with a darkTheme ConfigProvider. The outer provider sets cssVar's
+ * prefix and key; without it, Ant Design emits its default --ant-* variables.
  */
 const withAppTheme = (ui: React.ReactNode) => (
   <ConfigProvider theme={darkTheme}>{ui}</ConfigProvider>

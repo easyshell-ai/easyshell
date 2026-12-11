@@ -16,12 +16,12 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * wait 节点执行器（{@code config.durationSec} 到点继续）。
+ * Wait node executor. Continue after {@code config.durationSec}.
  *
- * <p>设计文档把 wait 列在 M2（§1.2 N5）；本实现按任务要求纳入 M1，形态是
- * <b>带取消检查点的 sleep-loop</b>（每 500ms 检查一次 {@code ctx.isCancelled()}），
- * 与 §3.13 的 task 轮询同一模式——不是无脑 {@code Thread.sleep}，取消能立刻传播。
- * 上限 3600s（发布期校验），避免一个节点占死引擎线程。</p>
+ * <p>Originally listed for M2 (§1.2 N5), it shipped in M1 with a sleep loop that
+ * checks {@code ctx.isCancelled()} every 500 ms, like task polling in §3.13.
+ * Publication validation caps the delay at 3600 seconds so the node cannot hold
+ * an engine thread indefinitely.</p>
  */
 @Slf4j
 @Component

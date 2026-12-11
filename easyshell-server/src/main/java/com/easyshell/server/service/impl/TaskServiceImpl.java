@@ -62,9 +62,9 @@ import java.util.UUID;
 public class TaskServiceImpl implements TaskService {
 
     /**
-     * job output 单列的最大保留字符数。
-     * output 列是 MEDIUMTEXT（MySQL 约 16MB），取 256K 字符（utf8mb4 最坏约 1MB 字节）
-     * 既足够留住长任务的尾部日志，又远离列上限，保证不会把列写溢出。
+     * Maximum retained characters in a job's output column. A MEDIUMTEXT column
+     * holds roughly 16 MB; 256K UTF-8 characters use at most about 1 MB with utf8mb4,
+     * holding a useful log tail without approaching the column limit.
      */
     private static final int MAX_JOB_OUTPUT_LENGTH = 256 * 1024;
 
@@ -86,7 +86,7 @@ public class TaskServiceImpl implements TaskService {
     private final HostAclService hostAclService;
     private final HostIdentityService hostIdentityService;
     private final TaskTargetSnapshotRepository targetSnapshots;
-    /** 授权证据校验器（按 supports() 分派）；没有校验器的授权值一律 fail-closed */
+    /** Select an authority evidence verifier via supports(). Fail closed if no verifier supports the authority. */
     private final List<DispatchEvidenceVerifier> evidenceVerifiers;
 
     private DispatchConfirmationService confirmations;
@@ -219,7 +219,7 @@ public class TaskServiceImpl implements TaskService {
     @Override
     @Transactional
     public Task createAndDispatch(TaskCreateRequest request, Long userId) {
-        // 无授权调用方（Controller / AI 工具 / AI 自动执行）：门禁默认最严，非 LOW 一律拒绝
+        // A caller without dispatch authority, including the controller and AI tools, may submit only LOW-risk tasks.
         return createAndDispatch(request, userId, (DispatchAuthority) null, null);
     }
 
@@ -285,7 +285,7 @@ public class TaskServiceImpl implements TaskService {
         }
         var reservation = dispatchQueue.reserve(lockedTargets.targets().size());
 
-        // 唯一风险门禁在全部目标 generation 锁定及授权后执行，且在任何任务写入前执行。
+        // Run the sole risk gate after locking and authorizing all target generations and before writing any task rows.
         DispatchEvidenceVerifier.DispatchContext context = new DispatchEvidenceVerifier.DispatchContext(
                 script.content(), userId, lockedTargets.targets(), effectiveTimeout, taskId, script.type(), provenance);
         enforceRiskGate(script.content(), userId, authority, evidenceRef,
@@ -300,7 +300,7 @@ public class TaskServiceImpl implements TaskService {
         return persisted.task();
     }
 
-    /** 解析 scriptId / scriptContent 与参数替换；输出最终脚本文本和解释器。 */
+    /** Resolve scriptId or scriptContent and substitute parameters to produce the final script and interpreter. */
     private ScriptResolution resolveScriptContent(TaskCreateRequest request, Long userId) {
         String scriptContent = request.getScriptContent();
         String scriptType = request.getScriptType() == null ? "shell" : request.getScriptType();
@@ -328,7 +328,7 @@ public class TaskServiceImpl implements TaskService {
         return new ScriptResolution(scriptContent, scriptType);
     }
 
-    /** 准备授权证据并重放 source 校验；证据/source 锁必须先于集群和台账锁。 */
+    /** Prepare authority evidence and recheck the source. Acquire evidence and source locks before cluster and ledger locks. */
     private VerifiedEvidence verifyEvidence(DispatchAuthority authority, String evidenceRef, Long userId,
                                             DispatchProvenance provenance) {
         DispatchEvidenceVerifier workflowVerifier = null;
@@ -347,7 +347,7 @@ public class TaskServiceImpl implements TaskService {
         return new VerifiedEvidence(workflowVerifier, preparedEvidence);
     }
 
-    /** 锁定目标代次并按 agentId 排序生成快照；source 路径由 provenanceService 统一获取目标。 */
+    /** Lock target generations and capture a snapshot ordered by agentId. ProvenanceService resolves targets for source-backed dispatch. */
     private LockedTargets lockTargetsInOrder(TaskCreateRequest request, Long userId,
                                              DispatchProvenance provenance) {
         Set<String> resolvedAgentIds = new LinkedHashSet<>();
@@ -384,7 +384,7 @@ public class TaskServiceImpl implements TaskService {
         return new LockedTargets(resolvedAgentIds, targets);
     }
 
-    /** 写入 task + 目标快照 + 每个 job；失败 job 与 afterCommit 派发动作一并准备好。 */
+    /** Persist the task, target snapshot, and jobs. Prepare failed job records and afterCommit dispatch actions together. */
     private PersistedJobs persistJobs(String taskId, TaskCreateRequest request, Long userId,
                                       ScriptResolution script, LockedTargets lockedTargets,
                                       int effectiveTimeout, DispatchProvenance provenance) {
@@ -476,20 +476,21 @@ public class TaskServiceImpl implements TaskService {
             }, () -> taskCounterService.failPendingDispatch(capturedJob, 4, "Task waited too long for dispatch")));
         }
 
-        // 这里不再统一 recalibrate 任务状态：上面每个失败 job 都已原子累加计数，
-        // 最后一个失败 job 会把任务推到终态；有 job 正常派发时任务保持 running 等回传。
+        // Do not recalculate task status here. Each failed job already updates the counters atomically,
+        // and the last failure can finalize the task. If a job was dispatched, keep waiting for its result.
         return new PersistedJobs(task, postCommitDispatches);
     }
 
     /**
-     * 风险门禁（B1-b 咽喉要道的判定核心）：
+     * Authoritative dispatch risk check (B1-b).
      * <ul>
-     *   <li>无授权（authority == null，Controller / AI 工具 / AI 自动执行）：非 LOW 一律 449；</li>
-     *   <li>带授权：工作流与非人工授权均不能放过 BANNED；其余先过证据校验（不成立 449），
-     *       通过后同步写审计（授权值 + 证据 + 风险等级 + 命中模式，不存脚本原文）。</li>
+     *   <li>Without an authority, any risk other than LOW returns 449.</li>
+     *   <li>Workflow and non-human authorities cannot authorize BANNED commands.
+     *       Validate evidence before authorizing other requests; invalid evidence returns 449.
+     *       Audit authority, evidence, risk, and matched patterns synchronously, without the original script.</li>
      * </ul>
-     * 与 TaskController 的事前校验使用同一引擎、同一份（替换后）脚本，结果一致，
-     * 已放行的 LOW 脚本二次校验不会行为变化（幂等）。
+     * Use the same risk engine and rendered script as TaskController's preflight check,
+     * so rechecking an already cleared LOW script gives the same result.
      */
     private void enforceRiskGate(String scriptContent, Long userId,
                                  DispatchAuthority authority, String evidenceRef,
@@ -506,13 +507,13 @@ public class TaskServiceImpl implements TaskService {
             return;
         }
 
-        // 工作流 BANNED 在唯一门禁中拒绝，不能消费已准备的证据。
+        // Reject workflow BANNED commands at the risk gate without consuming prepared evidence.
         if (risk.getOverallRisk() == RiskLevel.BANNED) {
             log.warn("Blocked banned script dispatch despite authority={}", authority);
             throw new BusinessException(449, "Script is blocked");
         }
 
-        // 授权值只是意图声明，真正放行由证据校验决定（换脚本/换任务/换用户都会失败）
+        // Authority declares the intended authorization path. Verify evidence against the script, task, and user before allowing dispatch.
         String evidence = workflowVerifier != null
                 ? workflowVerifier.verifyAndConsume(preparedEvidence, evidenceRef, context)
                 : verifyDispatchEvidence(authority, evidenceRef, scriptContent, userId);
@@ -521,7 +522,7 @@ public class TaskServiceImpl implements TaskService {
             throw new BusinessException(449, "派发授权证据不成立，已拒绝派发");
         }
 
-        // 被豁免的派发必须留痕：授权值 + 证据 + 风险等级 + 命中模式（不存脚本原文）
+        // Audit an authorized exemption with its authority, evidence, risk, and matched patterns. Omit the original script.
         String actorName = liteUsers.requireActive(userId).getUsername();
         auditLogService.logSync(userId, actorName, "SCRIPT_DISPATCH", "task", context.taskId(),
                 "authority=" + authority + ", evidence=" + evidence
@@ -532,9 +533,9 @@ public class TaskServiceImpl implements TaskService {
     /**
      * Legacy verification is only for non-human server authorities. Human confirmation always
      * requires the prepared, complete dispatch context and atomic consumption above.
-     * 工作流侧的同名授权证据是 {@code workflow_approval:<runId>:<id>}（§6.3.3），
-     * 由注册的 {@link DispatchEvidenceVerifier} 校验；其余授权值交给校验器，
-     * 没有校验器一律 fail-closed。
+     * Workflow evidence uses {@code workflow_approval:<runId>:<id>} (§6.3.3) and is checked
+     * by its registered {@link DispatchEvidenceVerifier}. Send other authorities to their
+     * registered verifiers, and fail closed if no verifier exists.
      */
     private String verifyDispatchEvidence(DispatchAuthority authority, String evidenceRef,
                                           String scriptContent, Long userId) {
@@ -606,9 +607,9 @@ public class TaskServiceImpl implements TaskService {
             return;
         }
 
-        // 原子追加：把"读旧 output → 拼接 → 写回"压成一条 UPDATE，由数据库行锁串行化，
-        // 同一 job 的并发日志行不会再互相覆盖丢失；超过 MAX_JOB_OUTPUT_LENGTH 时只保留尾部，
-        // 保证 MEDIUMTEXT 列不会被写溢出。@Transactional 保证与后续 WebSocket 推送边界一致。
+        // Append output in one UPDATE instead of reading, concatenating, and writing it back.
+        // The row lock serializes concurrent log lines for the same job. Keep only the tail above MAX_JOB_OUTPUT_LENGTH
+        // to stay within MEDIUMTEXT. The transaction preserves the boundary before the WebSocket update.
         if (jobLogBuffer == null || !jobLogBuffer.isEnabled()) {
             int appended = jobRepository.appendOutputAtomically(jobId, logLine, NEWLINE, MAX_JOB_OUTPUT_LENGTH);
             if (appended == 0) {

@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 工作流定义（workflow_version.definition_json 的反序列化形态，schema 见设计 §4.1）。
+ * Workflow definition decoded from workflow_version.definition_json. See design §4.1 for the schema.
  */
 @Data
 @JsonIgnoreProperties(ignoreUnknown = false)
@@ -17,13 +17,13 @@ public class WorkflowDefinition {
 
     private Integer schemaVersion;
 
-    /** abort / skip / partial，默认 skip（§2.8） */
+    /** abort, skip, or partial, with skip as the default (§2.8). */
     private String defaultOnUpstreamFailure;
 
-    /** 审批被拒后的 run 级行为：abort(默认) / continue（§3.8 边界③） */
+    /** Run-level behavior on denied approval: abort (default) or continue (§3.8, case 3). */
     private String onRejection;
 
-    /** 触发入参规格：name -> VariableSpec */
+    /** Trigger input declarations: name -> VariableSpec. */
     private Map<String, VariableSpec> variables = new LinkedHashMap<>();
 
     private List<WorkflowNode> nodes = new ArrayList<>();
@@ -31,7 +31,7 @@ public class WorkflowDefinition {
     private List<WorkflowEdge> edges = new ArrayList<>();
 
     // ------------------------------------------------------------------
-    // 图查询
+    // Graph queries
     // ------------------------------------------------------------------
 
     public WorkflowNode nodeByKey(String key) {
@@ -65,13 +65,13 @@ public class WorkflowDefinition {
         return nodeByKey(key) != null;
     }
 
-    /** 上游失败策略的 run 级默认值（缺省 skip，§2.8） */
+    /** Run-level default for upstream failure (skip when omitted, §2.8). */
     public String defaultOnUpstreamFailureOrSkip() {
         return defaultOnUpstreamFailure == null || defaultOnUpstreamFailure.isBlank()
                 ? FailurePolicy.SKIP.code() : defaultOnUpstreamFailure;
     }
 
-    /** 审批被拒后的 run 级行为（缺省 abort，§3.8） */
+    /** Run-level behavior on denied approval (abort when omitted, §3.8). */
     public String onRejectionOrAbort() {
         return onRejection == null || onRejection.isBlank() ? "abort" : onRejection;
     }

@@ -35,18 +35,17 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 实体 ↔ Flyway DDL 的逐字段一致性（设计 §5.4 / 复核 C-16 的 fail-fast 校验）。
+ * Compare mapped entities to Flyway DDL field by field (design §5.4, C-16 startup validation).
  *
- * <p>正例：真实迁移后的 H2 库上，六个工作流实体与 DDL 零差异；上下文能正常起来、
- * 五个仓储可读可写（证明 Flyway 建出的表就是引擎要用的表）。</p>
+ * <p>After real H2 migrations, the six workflow entities match the DDL, the
+ * context starts, and the five repositories can read and write the resulting
+ * tables. Negative cases introduce missing columns, missing unique keys,
+ * changed nullability, or a missing table; each must be reported at startup.</p>
  *
- * <p>负例（fail-fast 的证据）：迁移后人为制造四类漂移——DROP 列、DROP 唯一键、
- * 改可空性、整表缺失——校验器必须逐条报出，任何一类都不许静默通过。
- * 这正是"实体加了字段忘了改迁移脚本"这类事故要在启动时被拦住的原因。</p>
- *
- * <p>为什么不用 Hibernate 自带的 {@code ddl-auto=validate}：H2 驱动把 MEDIUMTEXT 报成
- * VARCHAR，而 MySQLDialect 对 @Lob String 期望 CLOB，属方言伪差异；本校验器比对
- * 列名/可空性/长度/主键/唯一键/索引，跨方言稳定且覆盖更全。</p>
+ * <p>Hibernate {@code ddl-auto=validate} would report dialect noise: H2 reports
+ * MEDIUMTEXT as VARCHAR, while MySQLDialect expects CLOB for an @Lob String.
+ * Compare column names, nullability, lengths, primary keys, unique keys, and
+ * indexes for stable and broader coverage across dialects.</p>
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -172,7 +171,7 @@ class WorkflowSchemaConsistencyTest {
                 .as("category 被 DROP 后必须报出“实体有、DDL 无”，且不得静默通过")
                 .anyMatch(violation -> violation.contains("workflow.category")
                         && violation.contains("实体有、DDL 无"));
-        // 除该列及其索引 idx_wf_category 外不得有其它误报
+        // No unrelated violations should be reported beyond this column and its idx_wf_category index.
         assertThat(violations).allMatch(violation -> violation.contains("category"));
     }
 
@@ -248,7 +247,7 @@ class WorkflowSchemaConsistencyTest {
         assertThat(verifyOn(url)).isEmpty();
     }
 
-    // ---------- 辅助 ----------
+    // ---------- Helpers ----------
     @Test
     void resourceAndSessionColumnDriftIsDetected() throws Exception {
         String url = freshMigratedSchema("drift-resource-session");
@@ -275,7 +274,7 @@ class WorkflowSchemaConsistencyTest {
     }
 
 
-    /** 起一个独占的内存库并跑真实迁移脚本（与生产同一份 DDL） */
+    /** Start an isolated in-memory database and run the actual production migration scripts. */
     private static String freshMigratedSchema(String dbName) {
         String url = "jdbc:h2:mem:wf-" + dbName + ";MODE=MySQL;DB_CLOSE_DELAY=-1";
         Flyway.configure().dataSource(url, "sa", "").locations("classpath:db/migration").load().migrate();

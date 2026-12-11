@@ -7,11 +7,11 @@ import { fallbackFor } from './fixtures';
 const fixturesRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'api');
 
 export interface BootstrapHooks {
-  /** routeWebSocket 每次接管一条 WS 连接时回调（ws-intercept.spec.ts 用来计数） */
+  /** Called each time routeWebSocket intercepts a connection; ws-intercept.spec.ts uses it to count interceptions. */
   onWebSocket?: (ws: WebSocketRoute) => void;
 }
 
-/** token + 主题 + locale 的会话 stub（站点把 token 放在 sessionStorage，见 src/api/request.ts:10-18） */
+/** Stub the token, theme, and locale. The token lives in sessionStorage (src/api/request.ts). */
 async function bootstrapSession(page: Page, theme: 'dark' | 'light', locale = 'zh-CN'): Promise<void> {
   await page.addInitScript(({ t, locale }) => {
     sessionStorage.setItem('token', 'stub-token');
@@ -20,14 +20,14 @@ async function bootstrapSession(page: Page, theme: 'dark' | 'light', locale = 'z
     localStorage.setItem('easyshell.studio.view.version', 'charts-default-v2');
     localStorage.setItem('easyshell.studio.view', 'scene');
   }, { t: theme, locale });
-  // 防误报：钉死 prefers-reduced-motion，避免运行环境（操作系统"减少动态效果"）泄漏进截图。
-  // config 的 use 里没有这个键（1.49 的 UseOptions 不含 reducedMotion），只能在页面级 emulate。
+  // Fix prefers-reduced-motion so the host operating system's setting does not affect screenshots.
+  // Playwright 1.49 did not support reducedMotion in UseOptions; emulate it on the page.
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 }
 
 /**
- * stub 全部 /api/**：优先 tests/fixtures/api/ 下的同名 fixture，
- * 缺失时按端点真实形状兜底（★ C-4：不用一把梭的 {records,total}）。
+ * Stub API requests using a matching fixture under tests/fixtures/api when present.
+ * Otherwise mirror the endpoint's real response shape instead of returning a generic records/total object (C-4).
  */
 async function stubApi(page: Page): Promise<void> {
   await page.route('**/api/**', async (route) => {
@@ -51,8 +51,8 @@ async function stubApi(page: Page): Promise<void> {
 }
 
 /**
- * 只 stub HTTP API，不碰 WebSocket。ws-intercept.spec.ts 用它复现"没有 routeWebSocket 时
- * WebSocket 直连预览服务器"的对照组。
+ * Stub HTTP only. The control case in ws-intercept.spec.ts leaves routeWebSocket
+ * unregistered so the browser's WebSocket goes directly to the preview server.
  */
 export async function bootstrapApiOnly(page: Page, theme: 'dark' | 'light' = 'dark', locale = 'zh-CN'): Promise<void> {
   await bootstrapSession(page, theme, locale);
@@ -60,24 +60,24 @@ export async function bootstrapApiOnly(page: Page, theme: 'dark' | 'light' = 'da
 }
 
 /**
- * 完整 stub：会话 + HTTP API + WebSocket。
- * 主题键说明：ThemeContext.tsx 用 `easyshell-theme-mode`（值 'dark'/'light'，设计文档 §8.2-W1
- * 起替换旧键 `easyshell-theme`；旧键由 ThemeProvider 一次性迁移清除，不再读取）。
+ * Stub session state, HTTP endpoints, and WebSockets.
+ * ThemeContext.tsx uses easyshell-theme-mode with dark or light values (design §8.2-W1).
+ * ThemeProvider migrates and removes the old easyshell-theme key once.
  */
 export async function bootstrap(page: Page, theme: 'dark' | 'light', hooks: BootstrapHooks = {}, locale = 'zh-CN'): Promise<void> {
   await bootstrapSession(page, theme, locale);
 
-  // ★ C-3 修复：page.route('**/ws/**') 拦不住 WebSocket（复核官实测：WS OPENED、handler 0 命中）。
-  // 模式匹配的坑（实测）：'/ws/**' 不命中（glob 匹配完整 URL ws://host:port/ws/...），必须写 '**/ws/**'。
+  // Use routeWebSocket for C-3. In Chromium, page.route did not intercept any WebSocket connections.
+  // The glob matches the full URL, so '**/ws/**' matches whereas '/ws/**' does not.
   await page.routeWebSocket('**/ws/**', (ws) => {
     hooks.onWebSocket?.(ws);
-    ws.close(); // 确定性地关闭，正是"未连接"稳态
+    ws.close(); // Close deterministically to establish the disconnected state.
   });
 
   await stubApi(page);
 }
 
-/** 等渲染稳态：字体就绪 → 网络空闲 → AntD CSS-in-JS 异步注入收尾（防误报②⑤） */
+/** Wait for fonts, network idle, and Ant Design's asynchronous CSS-in-JS injection before capturing a screenshot. */
 export async function waitStable(page: Page): Promise<void> {
   await page.evaluate(() => document.fonts.ready);
   await page.waitForLoadState('networkidle');
@@ -85,10 +85,10 @@ export async function waitStable(page: Page): Promise<void> {
 }
 
 /**
- * 防误报③：掩码时序不稳定的动态内容。当前集合 = 全局 toast/通知（请求失败时异步弹出，
- * 出现时机与截图时序竞争，掩掉不影响任何稳态断言）。
- * 时间类内容已由"固定 fixture 时间戳 + timezoneId:'Asia/Shanghai'"钉死，无需掩码；
- * 将来哪张图出现时钟/随机数，往这个数组里加对应 locator。
+ * Mask content with unstable timing (design guard 3). Global toasts and notifications
+ * can appear asynchronously on request failure and race the screenshot. Masking them
+ * does not change steady-state assertions. Fixed fixture timestamps and the Asia/Shanghai
+ * time zone already stabilize dates. Add locators here if a screenshot later includes a clock or random value.
  */
 export function maskVolatile(page: Page): Locator[] {
   return [page.locator('.ant-message'), page.locator('.ant-notification')];
@@ -96,16 +96,16 @@ export function maskVolatile(page: Page): Locator[] {
 
 export interface WsProbeEntry {
   url: string;
-  /** 生命周期事件：`new` 之外的 `open` / `close:<code>` / `error` */
+  /** Lifecycle events other than new: open, close:<code>, and error. */
   events: string[];
 }
 
 /**
- * 在页面脚本之前 patch WebSocket，把每个实例的生命周期记到 window.__wsProbe。
+ * Patch WebSocket before page scripts run and record each instance's lifecycle in window.__wsProbe.
  *
- * 注意（实测）：Playwright 自己也会在注册了 routeWebSocket 时替换 window.WebSocket，
- * 所以这个探针**只能在没有 routeWebSocket 的对照组里用**（bootstrapApiOnly）——
- * ws-intercept.spec.ts 的"page.route 拦不住 WS"用例正是这样用的。
+ * Playwright also replaces window.WebSocket when routeWebSocket is registered.
+ * Use this probe only in the HTTP-only control case created by bootstrapApiOnly,
+ * as ws-intercept.spec.ts does when testing that page.route cannot intercept WebSockets.
  */
 export async function installWebSocketProbe(page: Page): Promise<void> {
   await page.addInitScript(() => {
@@ -128,12 +128,12 @@ export async function installWebSocketProbe(page: Page): Promise<void> {
   });
 }
 
-/** 读回 installWebSocketProbe 记录到的 WS 生命周期 */
+/** Read the WebSocket lifecycle recorded by installWebSocketProbe. */
 export async function readWsProbe(page: Page): Promise<WsProbeEntry[]> {
   return page.evaluate(() => (window as unknown as { __wsProbe: WsProbeEntry[] }).__wsProbe);
 }
 
-/** xterm 把连接过程写进了 DOM（.xterm-rows），是页面侧观察 WS 生命周期最直接的证据 */
+/** xterm records connection progress in .xterm-rows, where the test can observe the WebSocket lifecycle. */
 export async function readTerminalText(page: Page): Promise<string> {
   return page.locator('.xterm-rows').innerText();
 }

@@ -70,25 +70,24 @@ import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * script-exec 节点执行器（§2.4.3 六步管线 + §3.13 轮询协议 + §6.3.3 派发授权）。
+ * Execute script-exec nodes using the validation and rendering pipeline (§2.4.3),
+ * polling protocol (§3.13), and dispatch authorization (§6.3.3).
  *
- * <p><b>严格顺序</b>（全部在 Task 行创建之前）：
- * ① 静态检查（占位符合规 + ⊆ parameters 键集合 + raw 声明一致）→
- * ② {@code ExpressionEvaluator} 求值 parameters 得纯字符串 Map →
- * ③ {@link WorkflowValuePolicy}（L1）→
- * ④ {@link ShellSafeRenderer}（L2）→
- * ⑤ {@link SubstitutionGuard}（L3）→
- * ⑥ {@link CommandRiskEngine}（L4，就在 {@code createAndDispatch} 咽喉里）→
- * ⑦ {@code createAndDispatch(rendered, ...)}（落库 + 派发）。</p>
+ * <p>Before creating the task, validate placeholder syntax, parameter keys, and raw
+ * declarations. Resolve parameters to strings with {@code ExpressionEvaluator}, then
+ * apply {@link WorkflowValuePolicy} (L1), {@link ShellSafeRenderer} (L2), and
+ * {@link SubstitutionGuard} (L3). {@code createAndDispatch} applies the authoritative
+ * {@link CommandRiskEngine} check (L4) before persisting and dispatching the rendered script.</p>
  *
- * <p><b>派发授权</b>：精确审批启用时，审批绑定当前 attempt 的实际脚本、目标代次和超时；
- * 唯一风险门禁消费绑定后才能落库派发。祖先审批不能替代该证据。</p>
+ * <p>When exact approval is enabled, the approval binds the attempt's actual script,
+ * target generations, and timeout. The dispatch gate must consume that binding before
+ * persisting or dispatching the task. A workflow ancestor approval cannot substitute for it.</p>
  */
 @Slf4j
 @Component
 public class ScriptExecNodeExecutor implements NodeExecutor {
 
-    /** 单参数值硬上限（§2.10 MAX_VALUE） */
+    /** Hard limit for a single parameter value (§2.10, MAX_VALUE). */
     private static final int PARAM_VALUE_MAX_CHARS = 262144;
 
     private final TaskService taskService;
@@ -109,9 +108,9 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
     private final WorkflowProperties properties;
 
     /**
-     * 派发事务边界：{@code createAndDispatch} 里要注册 afterCommit 回调（派发后置动作），
-     * 而执行体跑在引擎池线程上没有事务——显式包一层，避免"Transaction synchronization
-     * is not active"。
+     * {@code createAndDispatch} schedules dispatch through an afterCommit callback.
+     * Node executors run without a transaction on the engine pool, so open one here
+     * to ensure transaction synchronization is active.
      */
     private final TransactionTemplate dispatchTransactionTemplate;
     private WorkflowRunProvenanceService provenanceService;
@@ -190,7 +189,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
     public void validate(WorkflowNode node,
                          com.easyshell.server.workflow.model.WorkflowDefinition def,
                          ValidationIssue.Sink issues) {
-        // 占位符合规性 + raw 声明一致性（§2.3 契约② / §2.4.4 步骤 0）
+        // Validate placeholder syntax and consistency with the raw parameter declarations (§2.3 and §2.4.4).
         String script = node.configString("script");
         Object rawTimeout = node.getConfig() == null ? null : node.getConfig().get("timeoutSeconds");
         if (rawTimeout != null && (!(rawTimeout instanceof Number number)
@@ -238,7 +237,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
                         "rawParams 声明了 " + raw + "，但脚本里没有 {{" + raw + ":raw}}", node.getKey());
             }
         }
-        // raw 参数强制 riskPolicy >= allow_medium（§2.4.4 raw 定位③）
+        // Raw parameters require a riskPolicy that permits at least allow_medium (§2.4.4).
         if (!rawParams.isEmpty()) {
             String policy = node.configString("riskPolicy", "block");
             if (!"allow_medium".equals(policy) && !"strict".equals(policy)) {
@@ -246,7 +245,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
                         "声明了 raw 参数的节点必须把 riskPolicy 至少设为 allow_medium", node.getKey());
             }
         }
-        // targets 必填
+        // Targets are required.
         Map<String, Object> targets = node.configMap("targets");
         if (targets == null || targets.get("mode") == null) {
             issues.error("NODE_CONFIG_INVALID", "script-exec 节点缺少 targets.mode", node.getKey());
@@ -317,7 +316,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         return created.task().getId();
     }
 
-    /** 锁定 run/attempt；已有绑定 task 时只验证既有证据并复用，绝不重派。 */
+    /** Lock the run and attempt. If a task is already bound, verify its evidence and reuse it without dispatching again. */
     private LockedAttempt findReusableTask(NodeContext ctx) {
         WorkflowNode node = ctx.node();
         String runId = ctx.run().getId();
@@ -341,7 +340,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         return new LockedAttempt(run, attempt, reusableTaskId);
     }
 
-    /** 复用前核对不可变 provenance 与目标快照；不符即失败，不能用重派补救。 */
+    /** Verify immutable provenance and the target snapshot before reuse. A mismatch fails the attempt without redispatching. */
     private String validateReuse(String runId, Long versionId, String taskId) {
         var provenance = provenanceRepository.findComplete(runId)
                 .orElseThrow(() -> new IllegalStateException("Unknown run provenance"));
@@ -354,7 +353,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         return taskId;
     }
 
-    /** 校验版本/审批与节点配置，渲染、风险预判并创建唯一 task；挂起审批时返回 null。 */
+    /** Validate the version, approval, and node configuration, then render, precheck risk, and create the single task. Return null while awaiting approval. */
     private CreatedTask createTask(NodeContext ctx, WorkflowRun run, WorkflowNodeRun attempt) {
         WorkflowNode node = ctx.node();
         String runId = run.getId();
@@ -370,7 +369,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
             return null;
         }
 
-        // ⑧ 派发授权（final 化以便进 lambda：默认无授权，唯一例外是已审批的 approval 祖先）
+        // 8. Capture dispatch authority for the lambda. The default is no authority; an approved ancestor can provide it.
         Optional<WorkflowApproval> approvedAuthority = rendered.exactApprovals()
                 ? Optional.ofNullable(dispatchApproval) : Optional.empty();
         DispatchAuthority authority =
@@ -380,8 +379,8 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
 
         TaskCreateRequest request = new TaskCreateRequest();
         request.setName(execTokenName(ctx));
-        // 渲染后全文直接派发：绝不再传 parameters，否则 ScriptParameterUtils 会做第二次
-        // 无引用裸替换，把 L1/L2/L3 全部绕开（§2.3 契约②的防护对象）
+        // Dispatch the fully rendered script without parameters so ScriptParameterUtils cannot perform
+        // a second unquoted substitution outside L1, L2, and L3 (§2.3).
         request.setScriptContent(rendered.rendered().rendered());
         request.setScriptType(config.scriptType());
         request.setAgentIds(new ArrayList<>(agentIds));
@@ -460,8 +459,8 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         Map<String, String> parameters = config.parameters();
         Set<String> rawParams = config.rawParams();
 
-        // ① 静态检查：槽位格式 / 槽位 ⊆ parameters / raw 声明
-        // 只有"像槽位但不合规格"的才拒绝（合规格的 {{MSG}} 不拦）
+        // 1. Validate placeholder syntax, parameter keys, and raw declarations.
+        // Reject malformed placeholder-like text, not valid tokens such as {{MSG}}.
         for (String loose : ShellSafeRenderer.looseSlots(script)) {
             if (!ShellSafeRenderer.isWellFormedSlot(loose)) {
                 throw new NodeFailedException("PARAM_SLOT_MALFORMED",
@@ -480,7 +479,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
             }
         }
 
-        // ② 参数表达式求值（服务端先求值再进入渲染管线，§2.3 契约④）
+        // 2. Evaluate parameters on the server before starting the rendering pipeline (§2.3).
         Map<String, String> values = new java.util.LinkedHashMap<>();
         for (Map.Entry<String, String> entry : parameters.entrySet()) {
             String value;
@@ -494,7 +493,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
             values.put(entry.getKey(), value);
         }
 
-        // ③ L1 值策略（含 onUnsafeValue 三处置，§2.4.5）
+        // 3. Apply the L1 value policy, including the three onUnsafeValue actions (§2.4.5).
         for (Map.Entry<String, String> entry : values.entrySet()) {
             String name = entry.getKey();
             String value = entry.getValue();
@@ -507,7 +506,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
                 };
                 switch (disposition) {
                     case "accept" -> {
-                        // raw 声明过的参数：字符集由 L3 执法
+                        // L3 enforces character constraints for parameters declared raw.
                     }
                     case "truncate" -> {
                         int keep = safePrefixLength(value);
@@ -522,16 +521,16 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
             }
         }
 
-        // ④ L2 引用渲染（单引号包裹 + 区间只覆盖替换值）
+        // 4. Render quoted values (L2). Wrap values in single quotes and record ranges that cover only the replacements.
         RenderResult rendered = ShellSafeRenderer.render(script, values, rawParams);
 
-        // ⑤ L3 segment 级禁替换
+        // 5. Apply the L3 substitution check to each segment.
         String reject = SubstitutionGuard.rejectSubstitution(rendered.rendered(), rendered.valueRanges());
         if (reject != null) {
             throw new NodeFailedException(reject, "参数值渲染结果被 L3 拒绝: " + reject);
         }
 
-        // ⑥ L4 风险门禁预判 + riskPolicy 三态（真正的门禁在 createAndDispatch 里）
+        // 6. Precheck L4 risk and its three riskPolicy modes. createAndDispatch makes the authoritative decision.
         RiskAssessment risk = riskEngine.assessScript(rendered.rendered());
         boolean exactApprovals = properties.getApproval().isDispatchEnabled();
         return new RenderedScript(rendered, values, risk, exactApprovals);
@@ -615,7 +614,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         ctx.nodeRun().setApprovalId(id);
     }
 
-    /** 绑定 task 到 attempt 并登记 provenance；失败回滚整次派发。 */
+    /** Bind the task to the attempt and record provenance. Roll back the entire dispatch if this fails. */
     private void bindNode(NodeContext ctx, WorkflowNodeRun attempt, Task task, Set<String> agentIds) {
         if (taskRepository.markWorkflowSource(task.getId()) != 1 ||
                 nodeRunRepository.bindTask(attempt.getId(), task.getId()) != 1) {
@@ -634,7 +633,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
     }
 
     // ------------------------------------------------------------------
-    // 内部
+    // Internal helpers
     // ------------------------------------------------------------------
 
     private String inputJson(Map<String, String> values, Set<String> rawParams) {
@@ -648,14 +647,14 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         }
     }
 
-    /** execToken = runId:nodeKey:attempt（§3.5 幂等③，可回溯到具体 Task/Job） */
+    /** execToken = runId:nodeKey:attempt, for idempotency and tracing back to the task and job (§3.5). */
     private String execTokenName(NodeContext ctx) {
         String token = ctx.run().getId() + ":" + ctx.node().getKey() + ":" + ctx.nodeRun().getAttempt();
         String name = ctx.node().getName() == null ? ctx.node().getKey() : ctx.node().getName();
         return truncate("[wf] " + name + " " + token, 120);
     }
 
-    /** agent 版本快照（B12：派发时从 Agent.agentVersion 读取，零 Job 表改动） */
+    /** Record Agent.agentVersion at dispatch without adding columns to the Job table (B12). */
     private String agentVersionsJson(Set<String> agentIds) {
         Map<String, String> versions = new java.util.LinkedHashMap<>();
         for (String agentId : agentIds) {
@@ -670,8 +669,8 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
     }
 
     /**
-     * 目标解析：explicit / cluster / tag / variable 四种 mode。
-     * variable 模式的 host-list 在执行前校验 agentId 存在性（§2.7 报错规范第三条）。
+     * Resolve targets in explicit, cluster, tag, or variable mode.
+     * In variable mode, verify that every agentId in the resolved host list exists before execution (§2.7).
      */
     private Set<String> resolveTargets(NodeContext ctx, WorkflowNode node) {
         Map<String, Object> targets = node.configMap("targets");
@@ -725,7 +724,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         return agentIds;
     }
 
-    /** §3.13 轮询协议：1000ms ±20% jitter + 每轮检查取消 */
+    /** Poll every 1000 ms with ±20% jitter and check for cancellation on every poll (§3.13). */
     private void pollTaskTerminal(NodeContext ctx, String taskId) {
         long deadline = System.currentTimeMillis()
                 + ctx.node().timeoutSecOrDefault(properties.getEngine().getDefaultNodeTimeoutSec()) * 1000L;
@@ -792,7 +791,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         }
     }
 
-    /** 收集 task 的 job 输出为节点 output（可解析为 JSON 则给对象，否则给字符串） */
+    /** Collect job output for the node, using parsed JSON when possible and strings otherwise. */
     private Object collectTaskOutput(String taskId) {
         List<Job> jobs = jobRepository.findByTaskId(taskId);
         StringBuilder text = new StringBuilder();
@@ -810,7 +809,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         return parsed != null ? parsed : raw;
     }
 
-    /** 已审批的授权来源：拓扑祖先 approval 节点，或本节点自己的 MEDIUM 动态审批（§6.3.3） */
+    /** Approval authority comes from a topological approval ancestor or this node's dynamic MEDIUM-risk approval (§6.3.3). */
     private Optional<WorkflowApproval> findApprovedAuthority(NodeContext ctx) {
         Set<String> ancestors = dagValidator.ancestorMap(ctx.definition())
                 .getOrDefault(ctx.node().getKey(), Set.of());
@@ -825,7 +824,7 @@ public class ScriptExecNodeExecutor implements NodeExecutor {
         return Optional.empty();
     }
 
-    /** 值截断到白名单边界（onUnsafeValue=truncate，仅调试用，§2.4.5） */
+    /** For debugging only, onUnsafeValue=truncate stops at the allowed-character boundary (§2.4.5). */
     private static int safePrefixLength(String value) {
         int keep = 0;
         while (keep < value.length()) {

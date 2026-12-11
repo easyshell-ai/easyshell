@@ -15,15 +15,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * B5 H1：表达式 import 禁用闸的两半——运行时 token 黑名单 + 源码扫描。
+ * B5 H1: block expression imports with both the runtime token denylist and source scanning.
  *
- * <p>源码扫描那一半是"未来有人想加一条 {@code Runtime.getRuntime().exec()} 到解析器里"
- * 的报警器：CI 红即构建失败。与 {@code DispatchAuthorityArchTest} 同一思路。</p>
+ * <p>The source check fails CI if process-execution APIs enter the parser,
+ * following the same approach as {@code DispatchAuthorityArchTest}.</p>
  */
 @DisplayName("表达式 import 禁用闸（B5 H1）")
 class ExpressionImportGuardTest {
 
-    /** workflow/expression 包禁止出现的 import / 调用 */
+    /** Imports and calls prohibited in the workflow expression package. */
     private static final Set<String> FORBIDDEN_SOURCE_TOKENS = Set.of(
             "import java.lang.Runtime",
             "import java.lang.ProcessBuilder",

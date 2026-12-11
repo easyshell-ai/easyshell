@@ -46,7 +46,7 @@ const DagPlanView: React.FC<DagPlanViewProps> = ({
     const nodeList: Node[] = [];
     const edgeList: Edge[] = [];
 
-    // Calculate depth via dependsOn（与工作流画布共用 src/utils/dagDepth.ts）
+    // Calculate depth from dependsOn using the same src/utils/dagDepth.ts implementation as the workflow canvas.
     const depthMap = computeDepthMap(
       steps.map((s) => String(s.index)),
       steps.flatMap((s) => (s.dependsOn || []).map((d) => ({ from: String(d), to: String(s.index) })))

@@ -4,7 +4,7 @@ import { ConfigProvider } from 'antd';
 import PageShell from './PageShell';
 import { darkTheme } from '../theme/themeConfig';
 
-/** jsdom 没有 matchMedia，antd 的 Card/Grid 一挂载就订阅断点（同 density.test.tsx） */
+/** Stub matchMedia because Ant Design Card/Grid subscribes to breakpoints and jsdom does not provide it. */
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
@@ -24,7 +24,7 @@ beforeAll(() => {
 const renderShell = (ui: React.ReactNode) =>
   render(<ConfigProvider theme={darkTheme}>{ui}</ConfigProvider>);
 
-/** @testing-library 不会自动卸载（没开 globals:true 的 setupFiles），逐个用例手工清理 */
+/** Testing Library does not auto-unmount under this setup without globals. Clean up each test explicitly. */
 afterEach(cleanup);
 
 describe('PageShell 页面骨架', () => {
@@ -46,7 +46,7 @@ describe('PageShell 页面骨架', () => {
     expect(screen.getByRole('button', { name: '新建' })).toBeTruthy();
     expect(screen.getByTestId('body')).toBeTruthy();
 
-    // 三块必须在同一个 .es-page 容器里，且 DOM 顺序 = 标题 → 说明 → 内容
+    // Title, description, and content must appear in that DOM order within the same .es-page container.
     const page = container.querySelector('.es-page');
     expect(page).toBeTruthy();
     const kids = Array.from(page!.children).map((c) => c.className);
@@ -69,7 +69,7 @@ describe('PageShell 页面骨架', () => {
       </PageShell>,
     );
     expect(screen.getByText('筛选器')).toBeTruthy();
-    // filter 卡存在，且排在内容区之前
+    // The filter card appears before the content.
     const filter = container.querySelector('.es-page-filter');
     expect(filter).toBeTruthy();
     expect(container.querySelector('.es-page-body')).toBeTruthy();
@@ -83,7 +83,7 @@ describe('PageShell 页面骨架', () => {
     );
     expect(screen.queryByText('不该出现')).toBeNull();
     expect(container.querySelector('.es-page-skeleton')).toBeTruthy();
-    // 标题区仍在：骨架只替换内容区
+    // Keep the header visible; the skeleton replaces only the content area.
     expect(screen.getByRole('heading', { level: 3, name: '主机' })).toBeTruthy();
   });
 

@@ -54,14 +54,13 @@ public interface JobRepository extends JpaRepository<Job, String> {
     List<String> findTimedOutJobIds();
 
     /**
-     * 原子写 job 终态（status/exitCode/output/finishedAt 一把更新）。
-     * <p>
-     * status &lt; 2 作为竞争条件：同一 job 被并发回传两次结果时，只有第一个线程能改写
-     * 该行，后到的线程按返回值判定放弃。这样 TaskServiceImpl 的计数累加可以与 job 的
-     * 终态化严格一一对应，不会把同一个 job 重复计进 success/failed。
-     * </p>
+     * Write the job's terminal status, exitCode, output, and finishedAt atomically.
      *
-     * @return 1 = 本线程完成了终态化；0 = job 不存在或已被其他线程置为终态
+     * <p>The status &lt; 2 predicate ensures only one concurrent result can finish
+     * the job. The loser skips further work so TaskServiceImpl increments success or
+     * failure exactly once per finished job.</p>
+     *
+     * @return 1 if this update finished the job; 0 if it does not exist or was already terminal
      */
     @Modifying(flushAutomatically = true)
     @Query("update Job j set j.status = :status, j.exitCode = :exitCode, j.output = :output, " +
@@ -91,22 +90,20 @@ public interface JobRepository extends JpaRepository<Job, String> {
                                 @Param("finishedAt") LocalDateTime finishedAt);
 
     /**
-     * 原子追加一行 job 日志。
-     * <p>
-     * 为什么用 UPDATE 而不是"查出 output 拼接后再 save"：后者是读-改-写，
-     * 同一 job 的并发日志行会互相覆盖丢失（且旧代码还没有事务边界）。
-     * 这里把"读旧值 + 拼接 + 截断 + 写回"压成数据库内部的一条 UPDATE，
-     * 由行锁串行化，每一行日志都能落库。
-     * </p>
-     * <p>
-     * 长度上限：output 列是 MEDIUMTEXT（MySQL 约 16MB），拼接结果超过 maxOutputLength
-     * 个字符时只保留尾部，保证永远不会把列写溢出；首行不补换行，保持旧行为。
-     * RIGHT/CONCAT/COALESCE 在 MySQL 与 H2（测试库 MODE=MySQL）下均可用。
-     * </p>
+     * Append a job log line atomically.
      *
-     * @param newline            换行符（首行输出为空时不会拼接它）
-     * @param maxOutputLength     output 列保留的最大字符数
-     * @return 1 = 已追加；0 = job 不存在或已经终态
+     * <p>One UPDATE reads, concatenates, truncates, and writes under the row lock.
+     * An application-side read-modify-write would lose concurrent lines, particularly
+     * because the old code had no transaction boundary.</p>
+     *
+     * <p>Keep only the last maxOutputLength characters so output fits its MEDIUMTEXT
+     * column (about 16 MB in MySQL). Preserve the original behavior of omitting a
+     * newline on the first line. RIGHT, CONCAT, and COALESCE work in MySQL and H2
+     * in MySQL mode.</p>
+     *
+     * @param newline separator omitted when output is empty
+     * @param maxOutputLength maximum characters kept in output
+     * @return 1 if appended; 0 if the job is absent or already terminal
      */
     @Modifying
     @Query("update Job j set j.output = function('right', " +

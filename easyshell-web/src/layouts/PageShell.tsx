@@ -4,33 +4,30 @@ import { DensityScope } from './density';
 import './PageShell.css';
 
 export interface PageShellProps {
-  /** 页面标题（H3，20px/600） */
+  /** Page title: H3, 20 px, weight 600. */
   title: ReactNode;
-  /** 标题前的 16px colorPrimary 图标，可省略 */
+  /** Optional 16 px colorPrimary icon before the title. */
   icon?: ReactNode;
-  /** 标题下方的 12px colorTextTertiary 说明，可省略 */
+  /** Optional 12 px colorTextTertiary description below the title. */
   description?: ReactNode;
-  /** 标题区右侧操作区：≤1 primary + ≤3 secondary（§4.3） */
+  /** Header actions: at most one primary and three secondary actions (§4.3). */
   extra?: ReactNode;
-  /** 筛选区：紧凑密度 + Card bodyPaddingSM（§4.10.3 列表页骨架） */
+  /** Filter region uses compact density and Card bodyPaddingSM (§4.10.3). */
   filter?: ReactNode;
-  /** true 时用骨架屏替换内容区（§4.10.3；完整 4 变体 PageSkeleton 属 W3） */
+  /** When true, replace content with a loading skeleton. The four complete PageSkeleton variants are planned for W3 (§4.10.3). */
   loading?: boolean;
   children?: ReactNode;
 }
 
 /**
- * 页面骨架模板（设计文档 frontend-redesign-design-v3.md §4.10.3）。
+ * Shared page layout (frontend-redesign-design-v3.md §4.10.3).
  *
- * ```
- * ┌ 标题区（icon + H3 20px/600） ────── 操作区 ┐
- * ├ 说明 12px colorTextTertiary（可选）        │
- * ├ 筛选区（紧凑密度 Card，可选）              │  间距 16px
- * └ 内容区                                   ┘
- * ```
+ * The header pairs a title (20 px, weight 600) and icon with the page actions.
+ * An optional description uses 12 px tertiary text. The optional filters use a compact
+ * Card. Content follows below with 16 px spacing between sections.
  *
- * 三类页面（列表 / 工作台 / 详情）共用这一个外壳：差异只在于 filter 与 children 的组成，
- * 外壳本身不持有任何业务状态，也不做数据请求。
+ * List, workspace, and detail pages supply their own filters and content.
+ * PageShell holds no business state and does not fetch data.
  */
 const PageShell: React.FC<PageShellProps> = ({
   title,

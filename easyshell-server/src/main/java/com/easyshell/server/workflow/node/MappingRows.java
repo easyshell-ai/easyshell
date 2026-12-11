@@ -19,17 +19,17 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * transform {@code config.mappings} 与 end {@code config.outputs} 的共用解析逻辑。
+ * Shared parser for Transform's {@code config.mappings} and End's {@code config.outputs}.
  *
- * <p><b>解析语义（与设计 §2.5 一致）</b>：值恰好是 {@code ${path}} 时保留解析结果的
- * 原类型（对象/数组/数字/布尔不字符串化）；否则按模板插值
- * {@code expressionEvaluator.renderTemplate} 渲染。引用不存在一律 fail-closed，
- * 抛 {@link ExpressionException#REFERENCE_NOT_FOUND}（执行器再包装为
- * {@link NodeFailedException} 并保留错误码）。</p>
+ * <p>A standalone {@code ${path}} preserves the resolved type, including arrays,
+ * objects, numbers, and booleans (§2.5). Otherwise use
+ * {@code expressionEvaluator.renderTemplate}. A missing reference raises
+ * {@code ExpressionException} with REFERENCE_NOT_FOUND; executors wrap it as
+ * {@link NodeFailedException} without changing its code.</p>
  */
 final class MappingRows {
 
-    /** transform 映射名的安全字符集：小写标识符，避免与 JSONPath / 模板变量混淆 */
+    /** Transform mapping names use lowercase identifiers so they are unambiguous in JSONPath and templates. */
     static final Pattern NAME_PATTERN = Pattern.compile("^[a-z][a-z0-9_]{0,63}$");
 
     private static final Pattern EXACT_TEMPLATE = Pattern.compile("^\\$\\{([^{}]+)}$");
@@ -41,12 +41,12 @@ final class MappingRows {
     }
 
     /**
-     * 校验配置并返回结构合法的行（非法行不进入返回值，问题写进 issues）。
+     * Validate configuration and return only structurally valid rows. Report problems in issues.
      *
-     * @param namePattern      映射名格式；null = 只要求非空
-     * @param minRows          最少行数（end 允许 0）
-     * @param maxRows          最多行数（上限 50）
-     * @param valueNonBlank    value 是否必须非空
+     * @param namePattern required name format, or null to require only a nonblank name
+     * @param minRows minimum row count (End allows zero)
+     * @param maxRows maximum row count (at most 50)
+     * @param valueNonBlank whether a value must be nonblank
      */
     static List<Row> validate(WorkflowNode node, String configKey, String label,
                               Pattern namePattern, int minRows, int maxRows, boolean valueNonBlank,
@@ -54,7 +54,7 @@ final class MappingRows {
         Object raw = node.getConfig() == null ? null : node.getConfig().get(configKey);
         List<?> list;
         if (raw == null) {
-            list = List.of();   // 缺省按空数组：end 允许无输出映射；transform 会在行数下限报错
+            list = List.of();   // Default to an empty array. End allows no output mappings; Transform fails its minimum row count.
         } else if (raw instanceof List<?> value) {
             list = value;
         } else {
@@ -120,7 +120,7 @@ final class MappingRows {
         return rows;
     }
 
-    /** 执行期复用同一套校验：任何 ERROR 直接失败（fail-closed） */
+    /** Reuse the same validation at execution and reject any ERROR. */
     static List<Row> requireValid(WorkflowNode node, String configKey, String label,
                                   Pattern namePattern, int minRows, int maxRows, boolean valueNonBlank) {
         ValidationIssue.Sink sink = new ValidationIssue.Sink();
@@ -136,7 +136,7 @@ final class MappingRows {
         return rows;
     }
 
-    /** 解析全部映射；引用不存在抛 {@link ExpressionException}（fail-closed） */
+    /** Resolve all mappings. A missing reference raises {@link ExpressionException}. */
     static Map<String, Object> resolve(List<Row> rows, ExpressionEvaluator expressionEvaluator,
                                        VariableResolver resolver, Consumer<String> warnings) {
         Map<String, Object> output = new LinkedHashMap<>();
@@ -147,7 +147,7 @@ final class MappingRows {
     }
 
     /**
-     * 单值解析：纯 {@code ${path}} 保留类型，其余按模板插值。
+     * A single {@code ${path}} preserves its type. Interpolate all other values as templates.
      */
     static Object resolveValue(String template, ExpressionEvaluator expressionEvaluator,
                                VariableResolver resolver, Consumer<String> warnings) {
@@ -165,7 +165,7 @@ final class MappingRows {
             }
             return resolved.get();
         }
-        // 非纯 ${path} 模板保留原始首尾空白（exact 只匹配完整原串，不做 trim）
+        // Preserve leading and trailing whitespace in other templates. The exact match uses the entire original string without trimming.
         return expressionEvaluator.renderTemplate(template, Map.of(), resolver, warnings);
     }
 }

@@ -9,8 +9,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 节点执行器注册表（§3.3 NodeExecutorRegistry）：按类型分派，一个类型多个实现时
- * 后者覆盖前者并告警（防止有人复制粘贴出第二套 script-exec 实现）。
+ * Registry that dispatches by node type (§3.3). If two implementations register
+ * the same type, the later one replaces the earlier one with a warning, for
+ * example if a second script-exec executor was added by mistake.
  */
 @Slf4j
 @Component

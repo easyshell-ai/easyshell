@@ -17,10 +17,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * VariableStore 单测（§2.1 三条通道 + §2.10 分流规则 + §2.2 作用域）。
+ * VariableStore unit tests for the channels (§2.1), size-based routing (§2.10),
+ * and scope rules (§2.2).
  *
- * <p>M1 只存在标量通道；artifact 引用通道降级为 preview（{@code workflow_artifact}
- * 表在 M2，X15）；secret 通道明确不做（X13）。</p>
+ * <p>M1 supports only scalar values. Artifacts degrade to previews until the
+ * {@code workflow_artifact} table in M2 (X15); there is no secret channel (X13).</p>
  */
 @DisplayName("VariableStore — 三条通道与作用域")
 class VariableStoreTest {
@@ -79,7 +80,7 @@ class VariableStoreTest {
             assertThat(store.resolve("nodes.disk.output")).contains(Map.of("maxPcent", 93.2));
             assertThat(store.resolve("diskInfo.maxPcent")).contains(93.2);
             assertThat(store.resolve("nodes.disk.output.maxPcent")).contains(93.2);
-            // 别名与 nodes 通道读到同一个值
+            // The alias and nodes channel resolve the same value.
             assertThat(store.resolve("diskInfo.maxPcent"))
                     .isEqualTo(store.resolve("nodes.disk.output.maxPcent"));
         }
@@ -215,7 +216,7 @@ class VariableStoreTest {
             assertThat(snapshot.json()).contains("nodes.disk.output");
             assertThat(snapshot.json()).contains("run.id");
 
-            // 超限：保留最近 20 个标量 + truncated=1
+            // When over the limit, retain the 20 most recent scalars and set truncated to 1.
             VariableStore huge = new VariableStore();
             for (int i = 0; i < 40; i++) {
                 huge.putInput("k" + i, "v".repeat(20000));
@@ -248,11 +249,11 @@ class VariableStoreTest {
             assertThat(view.resolve("run.input.threshold").orElse(null)).isEqualTo(90);
             assertThat(view.resolve("nodes.upstream.output.x")).contains(1);
             assertThat(view.resolve("up.x")).contains(1);
-            // 非祖先与自己都读不到
+            // Neither the node itself nor non-ancestors are readable.
             assertThat(view.resolve("nodes.sibling.output.y")).isEmpty();
             assertThat(view.resolve("sib.y")).isEmpty();
             assertThat(view.resolve("nodes.self.output.z")).isEmpty();
-            // 元信息仍然可见（状态查询不是数据通道）
+            // Metadata remains visible because status lookup is separate from the data channel.
             assertThat(view.resolve("nodes.upstream.status")).contains("succeeded");
         }
     }
@@ -268,7 +269,7 @@ class VariableStoreTest {
             VariableResolver resolver = store;
             assertThat(resolver.resolve("run.input.threshold")).isPresent();
             assertThat(resolver.resolve("nodes.nope.output")).isEmpty();
-            // 空/ null 路径
+            // Empty or null paths
             assertThat(resolver.resolve(null)).isEmpty();
             assertThat(resolver.resolve("")).isEmpty();
             assertThat(resolver.resolve("run")).isEmpty();

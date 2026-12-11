@@ -32,7 +32,7 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     Page<Task> findByStatusOrderByCreatedAtDesc(Integer status, Pageable pageable);
 
     /**
-     * 历史归属过滤分页（B2）。当前任务读取端点不再按创建者限制；保留查询以兼容旧调用。
+     * Legacy owner-filtered pagination (B2). Current task read endpoints do not restrict by creator; retain this query for older callers.
      */
     Page<Task> findByCreatedByOrderByCreatedAtDesc(Long createdBy, Pageable pageable);
 
@@ -49,9 +49,9 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     List<Task> findByApprovalStatusInOrderByCreatedAtDesc(java.util.Collection<String> approvalStatuses);
 
     /**
-     * 任务计数（success/failed/total）的只读投影。
-     * 走数据库标量查询，绕开一级缓存里可能已过期的 Task 实体，
-     * 保证终态判断读到的是原子 UPDATE 之后的最新值。
+     * Read-only projection of task success, failure, and total counts.
+     * A scalar database query avoids a stale Task entity in the persistence context
+     * so completion uses the latest counts from the atomic update.
      */
     interface TaskCountProjection {
 
@@ -67,21 +67,17 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     Optional<TaskCountProjection> findCountsById(@Param("id") String taskId);
 
     /**
-     * 原子累加任务的成功/失败计数。
-     * <p>
-     * 为什么用条件 UPDATE 而不是"查出 job 统计完再 save(task)"：
-     * 多个 agent 几乎同时回传结果时，旧写法是典型的读-改-写竞态——两个线程都读到
-     * 旧的 success/failed 计数，后提交的把先提交的覆盖掉，导致计数少计、
-     * completed == total 永远不成立，任务永远卡在 running。
-     * 单条 UPDATE 让"读旧值 + 加一 + 写回"在数据库内部由行锁串行化完成，
-     * 每次回传都能真实落库一次，杜绝丢更新。
-     * </p>
-     * <p>
-     * flushAutomatically = true：先把同一事务内还没刷新的 job/task 变更落库，
-     * 否则 createAndDispatch 里 task 行的 INSERT 尚未执行时，本 UPDATE 会命中 0 行。
-     * </p>
+     * Increment task success and failure counts atomically.
      *
-     * @return 受影响行数：1 = 计数已累加；0 = task 不存在（调用方应放弃后续处理）
+     * <p>A single UPDATE serializes increments under the row lock. Concurrent
+     * read-modify-write operations could lose increments and leave a task running
+     * because the completed count never matches the total.</p>
+     *
+     * <p>flushAutomatically = true persists pending job and task changes in the
+     * same transaction. Otherwise the first update in createAndDispatch can miss
+     * a task row whose INSERT has not yet executed.</p>
+     *
+     * @return 1 if counts were updated; 0 if the task is missing and the caller should stop
      */
     @Modifying(flushAutomatically = true)
     @Query("update Task t set " +
@@ -99,14 +95,13 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     int incrementCountersWhileRunning(@Param("id") String taskId, @Param("status") int status);
 
     /**
-     * 原子写任务终态：仅当任务仍处于 running(1) 时才生效。
-     * <p>
-     * 并发回传下多个线程都可能算出"全部 job 已终态"，用 status = 1 作为竞争条件，
-     * 按返回值判定谁真正写入了终态（1 = 本线程写入；0 = 已有其他线程写过，幂等跳过），
-     * 避免重复写终态、以及后到的计数把已终结状态改写掉。
-     * </p>
+     * Finish a task atomically, only while its status is running (1).
      *
-     * @return 受影响行数：1 = 终态已写入；0 = 任务不存在或已处于终态
+     * <p>Concurrent result handlers may all find that every job has finished.
+     * The status predicate ensures only one writes the terminal state and prevents
+     * later results from overwriting it. A no-op can be skipped safely.</p>
+     *
+     * @return 1 if this update finished the task; 0 if the task is absent or already terminal
      */
     @Modifying(flushAutomatically = true)
     @Query("update Task t set t.status = :status, t.finishedAt = :finishedAt " +

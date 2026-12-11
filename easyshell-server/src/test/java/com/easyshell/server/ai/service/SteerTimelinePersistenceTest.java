@@ -107,7 +107,7 @@ class SteerTimelinePersistenceTest {
                         "call-calc-1", "calculate", "{\"expression\":\"90+3.6\"}"));
             }
             if (step == 2) {
-                // Simulate user clicking send ("等下") while iteration 2 is running / right before iteration 3.
+                // Simulate the user sending "Wait" while iteration 2 is running, just before iteration 3.
                 AiChatRequest steerReq = new AiChatRequest();
                 steerReq.setSessionId(session.getId());
                 steerReq.setMessage("等下");
@@ -135,7 +135,7 @@ class SteerTimelinePersistenceTest {
         assertThat(finalSnap.status()).isEqualTo("COMPLETED");
 
         // Verify persisted message order matches authoritative cross-turn sequence:
-        // U1("看一下磁盘占用") -> A1(pre-steer text + 2 tool segments) -> U2("等下") -> A2("好的，我先停在这里...")
+        // U1 ("Check disk usage") -> A1 (pre-steer text and two tool segments) -> U2 ("Wait") -> A2 ("OK, I'll stop here for now...").
         List<AiChatMessageVO> history = chatService.getSessionMessages(session.getId(), activeUser.getId());
         assertThat(history).hasSize(4);
         assertThat(history).extracting(AiChatMessageVO::getRole)

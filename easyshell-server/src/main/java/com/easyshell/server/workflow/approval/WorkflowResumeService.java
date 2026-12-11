@@ -22,13 +22,13 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 审批挂起/恢复（§3.8：DB 行唯一事实源 + 同 JVM 事件 + 10s 扫描兜底）。
+ * Suspend and resume workflows for approval (§3.8). The database is authoritative.
  *
- * <p>三条唤醒路径：① 同 JVM：决策端点 afterCommit 调 {@link #submitResume}；
- * ② 跨 JVM：Redis PUBLISH（M2）；③ 兜底：{@link #scanWakeups} 每 10s 扫 DB（派生式）。
- * <b>取消与恢复的竞态有确定解</b>：决策用 {@code status='pending' AND version=期望值} 的条件
- * UPDATE，取消把 approval 置 cancelled——先到者赢，后到者影响 0 行；resume 的
- * {@code resumeIfWaiting} 同样带状态条件，run 已终态时影响 0 行，幂等返回。</p>
+ * <p>Decisions wake the local JVM through {@link #submitResume} after commit.
+ * Cross-JVM Redis publish is deferred to M2. {@link #scanWakeups} checks the
+ * database every ten seconds as a fallback. Decision and cancellation race on
+ * approval state and version: only the first update succeeds. Resumption likewise
+ * checks that the run is still waiting and does nothing for a terminal run.</p>
  */
 @Slf4j
 @Service
@@ -58,7 +58,7 @@ public class WorkflowResumeService {
         this.recoveryClaims = recoveryClaims;
     }
 
-    /** 显式事务边界（REQUIRED）：决策与审计同一个提交单元 */
+    /** Use an explicit REQUIRED transaction to commit the decision and its audit together. */
     private final TransactionTemplate transactionTemplate;
 
     public WorkflowResumeService(WorkflowApprovalStore approvalStore,
@@ -78,14 +78,14 @@ public class WorkflowResumeService {
     }
 
     /**
-     * 决策端点唯一入口（MF-8：只做状态迁移，不跑 drive）。
+     * Record an approval decision without running the workflow driver (MF-8).
      *
-     * <p>同一事务里做条件 UPDATE approval + 同步审计；恢复动作注册在 afterCommit——
-     * 事务提交后才唤醒，避免"审批已写但 run 还看不到"的窗口。</p>
+     * <p>In one transaction, update the approval conditionally and audit it
+     * synchronously. Resume only after commit so the engine sees the committed decision.</p>
      *
-     * @param decision approved / rejected
-     * @return 被决策的审批行
-     * @throws BusinessException 409 APPROVAL_DECIDED（重复决策）/ 404 APPROVAL_NOT_FOUND
+     * @param decision approved or rejected
+     * @return the updated approval row
+     * @throws BusinessException for 409 APPROVAL_DECIDED or 404 APPROVAL_NOT_FOUND
      */
     public WorkflowApproval decide(Long approvalId, String decision, Long decidedBy, String comment) {
         return transactionTemplate.execute(status ->
@@ -110,15 +110,15 @@ public class WorkflowResumeService {
         if (!"approved".equals(decision) && !"rejected".equals(decision)) {
             throw new BusinessException(400, "WORKFLOW_PARAM_INVALID: decision 必须是 approved / rejected");
         }
-        // decide 返回决策后的真实行（refresh 过，含推进后的 version）。
-        // 不要就地改 approval 再返回：它在本地事务里是托管实体，提交时的 flush 会拿着
-        // 旧 version 去 UPDATE，把一次成功的决策报成假的乐观锁冲突。
+        // Return the refreshed approval row, including the incremented version.
+        // Do not mutate the managed approval in place. A later flush would issue an UPDATE
+        // with the old version and misreport a successful decision as an optimistic-lock conflict.
         WorkflowApproval decided = approvalStore.decide(approvalId, decision, decidedBy, comment);
         if (decided == null) {
             throw new BusinessException(409, "APPROVAL_DECIDED");
         }
 
-        // 六类高危事件之一：同步审计，写失败即使业务失败（C-13）
+        // One of six high-risk events: audit synchronously and fail the decision if the audit write fails (C-13).
         auditLogService.logSync(decidedBy, actor.getUsername(),
                 "approved".equals(decision) ? "WORKFLOW_APPROVE" : "WORKFLOW_REJECT",
                 "workflow_approval", String.valueOf(approvalId),
@@ -139,16 +139,16 @@ public class WorkflowResumeService {
         return decided;
     }
 
-    /** 同 JVM 事件入口（唤醒路径①） */
+    /** Wakeup path 1: event within the same JVM. */
     public void submitResume(String runId) {
         engine.submitResume(runId);
     }
 
     /**
-     * 兜底扫描（唤醒路径③）：每 10s 找出"还有 waiting 节点"的 run 尝试恢复。
+     * Wakeup path 3: every ten seconds, scan for runs with waiting nodes and try to resume them.
      *
-     * <p>派生式（MF-9）：waiting 集合从 {@code workflow_node_run} 派生，run 级不落
-     * waiting_node_key 字段，因此重启/漏事件都不会丢挂起状态。</p>
+     * <p>Derive waiting nodes from {@code workflow_node_run}, not a run-level
+     * waiting_node_key, so missed events and restarts do not lose waiting state (MF-9).</p>
      */
     @Scheduled(fixedDelayString = "${easyshell.workflow.engine.wakeup-interval-sec:10}000",
             initialDelay = 5000)
@@ -173,7 +173,7 @@ public class WorkflowResumeService {
                 log.warn("兜底恢复失败: run={}", safeRunId(runId));
             }
         }
-        // 被 tryLock 拒绝登记的 run（§3.8 v3 补充：不静默丢弃）
+        // Include runs deferred after tryLock failed so they are not silently dropped (§3.8 v3).
         for (String runId : engine.pendingWakeups()) {
             Optional<WorkflowRun> run = runRepository.findById(runId);
             if (run.isPresent() && !TERMINAL_RUN.contains(run.get().getStatus())) {
@@ -214,10 +214,10 @@ public class WorkflowResumeService {
     }
 
     /**
-     * 恢复一个 run（durable 仅异步提交候选，legacy 同步执行）。
+     * Resume one run. Durable recovery submits a candidate asynchronously; legacy recovery executes synchronously.
      *
-     * <p>本 run 下全部 waiting 节点都已决策才唤醒；任一审pending 都整体放弃，
-     * 等下一轮扫描——避免"唤醒一半"的中间态。</p>
+     * <p>Resume only when every waiting node has a decision. If any approval remains
+     * pending, defer the whole run to the next scan rather than partially resuming it.</p>
      */
     public void resumeIfReady(String runId) {
         WorkflowRun run = runRepository.findById(runId).orElse(null);
@@ -244,7 +244,7 @@ public class WorkflowResumeService {
                     || !java.util.Objects.equals(row.getNodeType(), approval.get().getNodeType())
                     || approval.get().getStatus() == null
                     || !Set.of("approved", "rejected", "timeout", "cancelled").contains(approval.get().getStatus())) {
-                return;   // 还有未决策的审批
+                return;   // An approval is still pending.
             }
         }
         if (properties.getEngine().isDurableResumeEnabled()) {

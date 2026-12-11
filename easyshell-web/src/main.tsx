@@ -5,10 +5,10 @@ import './index.css'
 import App from './App'
 import { i18nReady } from './i18n'
 
-// cssinjs 注入顺序（设计文档 §2.2-C5，拆除 index.css 中 !important 的物理基础）：
-// hashPriority:'low' 让 AntD 运行时样式被 :where(.css-hash) 包裹（哈希不进特异性），
-// prepend:'queue' 是 @ant-design/cssinjs@2.1.2 内置行为（useStyleRegister.js 硬编码，
-// StyleProvider 无可配置项）——运行时样式落在 <head> 前部，index.css 在同特异性下按文档顺序胜出。
+// CSS-in-JS injection order lets index.css override equal-specificity rules without !important (§2.2-C5).
+// hashPriority:'low' wraps the Ant Design runtime hash in :where(), so it adds no specificity.
+// @ant-design/cssinjs 2.1.2 hard-codes prepend:'queue' in useStyleRegister.js, without a StyleProvider setting.
+// Runtime styles enter the head before index.css, so equal-specificity index.css rules win by source order.
 i18nReady.catch((error) => {
   console.error('i18n initialization failed; rendering with bundled fallback strings', error);
 }).then(() => {

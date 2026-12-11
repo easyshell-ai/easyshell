@@ -12,43 +12,44 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 表达式求值器（§2.5：M1 子集，fail-closed）。
+ * Fail-closed workflow expression evaluator (§2.5, M1 subset).
  *
- * <p><b>为什么不用 SpEL/OGNL/exp4j</b>：{@code T(java.lang.Runtime).getRuntime().exec(...)}
- * 是现成 RCE，而表达式的输入是工作流作者——一个可被分享/导入的产物。本类是
- * <b>自研白名单递归下降解析器</b>：词法只认路径、数字、单引号字符串、true/false/null
- * 与六个比较运算符加 contains/&&/||，其它一切字符（含 {@code (} {@code )} {@code ;}
- * {@code $} {@code `} {@code +} {@code *}）都在词法层拒绝。</p>
+ * <p>Workflows can be shared or imported, so their expressions are untrusted.
+ * Use an allowlisted recursive-descent parser instead of a general-purpose expression
+ * engine. The lexer recognizes paths, numbers, single-quoted strings, true, false,
+ * null, comparisons, contains, and boolean operators. It rejects characters and
+ * constructs outside the supported syntax.</p>
  *
- * <p><b>五条硬约束（B5，全部用测试锁定）</b>：H1 import 禁用（{@link ExpressionImportGuard}
- * + {@code ExpressionImportGuardTest} 源码扫描）；H2 JsonPath 只准 {@code read()}；
- * H3/H5 表达式 ≤512 字符、AST 深度 ≤32、禁 now()/random()；H4 ≥200 条逃逸语料全部
- * {@code EXPRESSION_SYNTAX_ERROR}。</p>
+ * <p>Tests enforce the B5 constraints: H1 disallows imports ({@link ExpressionImportGuard}
+ * and {@code ExpressionImportGuardTest}); H2 permits only JsonPath {@code read()};
+ * H3 limits expressions to 512 characters; H5 limits AST depth to 32 and prohibits
+ * time and random functions. H4 checks that at least 200 disallowed expressions
+ * raise {@code EXPRESSION_SYNTAX_ERROR}.</p>
  *
- * <p><b>fail-closed 语义</b>：{@link #evaluate} 只有 true 或抛
- * {@link ExpressionException} 两种返回。边条件求值失败 ⇒ 该边不可通行（下游被跳过），
- * 条件节点求值失败 ⇒ 记 NODE_WARNING 并走 false 分支——两条路径都不会"放行"。</p>
+ * <p>{@link #evaluate} throws {@link ExpressionException} if evaluation fails.
+ * Callers close an invalid edge or record a warning for an invalid condition node
+ * instead of allowing the failure to authorize an edge.</p>
  */
 public final class ExpressionEvaluator {
 
-    /** H3：表达式长度上限 */
+    /** H3: maximum expression length. */
     public static final int MAX_EXPRESSION_LENGTH = 512;
 
-    /** H5：AST 深度上限 */
+    /** H5: maximum AST depth. */
     public static final int MAX_AST_DEPTH = 32;
 
-    /** 模板插值：${path} */
+    /** Template interpolation: ${path}. */
     private static final Pattern TEMPLATE_REF = Pattern.compile("\\$\\{([^{}]*)}");
 
-    /** 节点配置模板里的 {{NAME}} 槽位（notify/approval 用；脚本正文的槽位走 ShellSafeRenderer） */
+    /** {{NAME}} placeholders for notification and approval templates. ShellSafeRenderer handles script bodies. */
     private static final Pattern NAMED_SLOT = Pattern.compile("\\{\\{\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*}}");
 
-    /** 括号路径归一化：nodes['disk'].output.x -> nodes.disk.output.x */
+    /** Normalize bracketed keys: nodes['disk'].output.x becomes nodes.disk.output.x. */
     private static final Pattern BRACKET_KEY = Pattern.compile("\\[\\s*'([^']*)'\\s*]|\\[\\s*\"([^\"]*)\"\\s*]");
 
     private static final Set<String> COMPARISON_OPS = Set.of("==", "!=", ">", "<", ">=", "<=", "contains");
 
-    /** 合法路径：命名空间.段[.段...]，段可以是标识符或带引号的括号键（nodes['disk']） */
+    /** A valid path has a namespace followed by identifiers or quoted bracket keys, such as nodes['disk']. */
     private static final java.util.regex.Pattern VALID_PATH = java.util.regex.Pattern.compile(
             "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*|\\['[^']+']|\\[\"[^\"]+\"])*$");
 
@@ -59,15 +60,15 @@ public final class ExpressionEvaluator {
     }
 
     // ==================================================================
-    // 公开 API
+    // Public API
     // ==================================================================
 
     /**
-     * 条件求值：true 或抛 {@link ExpressionException}（fail-closed，无第三种返回）。
+     * Evaluate a condition, throwing {@link ExpressionException} on invalid input so callers can fail closed.
      */
     public boolean evaluate(String expression, VariableResolver resolver) {
         if (expression == null || expression.isBlank()) {
-            // 空条件 = 恒真（§4.1：边的 condition 缺省 = 恒真）；空白串同样视为缺省
+            // Missing or blank conditions are unconditional (§4.1).
             return true;
         }
         List<Token> tokens = tokenize(expression);
@@ -78,9 +79,9 @@ public final class ExpressionEvaluator {
     }
 
     /**
-     * 发布期静态分析：只解析不求值。
+     * Parse the expression at publish time without evaluating it.
      *
-     * @return 错误清单；空 list = 语法合法
+     * @return validation errors, or an empty list for valid syntax
      */
     public List<String> staticAnalyze(String expression) {
         List<String> errors = new ArrayList<>();
@@ -100,20 +101,21 @@ public final class ExpressionEvaluator {
     }
 
     /**
-     * 模板渲染：把 {@code ${path}} 替换为解析值（§2.5 template = "${" path "}" | literal）。
+     * Replace {@code ${path}} with its resolved value (§2.5).
      *
-     * <p>用于 notify messageTemplate / approval detailTemplate 等非 shell 上下文。
-     * 引用不存在 ⇒ 抛 {@link ExpressionException}（fail-closed，不静默留空）。</p>
+     * <p>Use this for non-shell contexts such as notify messageTemplate and approval
+     * detailTemplate. A missing reference throws {@link ExpressionException} instead
+     * of silently rendering as empty.</p>
      *
-     * @param parameters 可选的 {@code {{NAME}}} 槽位取值（值为表达式或字面量）
-     * @param warnings   非 null 时收集 warning（如 null 值渲染为空串）
+     * @param parameters optional values for {{NAME}} placeholders, as expressions or literals
+     * @param warnings optional warning sink, for example when null renders as an empty string
      */
     public String renderTemplate(String template, java.util.Map<String, String> parameters,
                                  VariableResolver resolver, java.util.function.Consumer<String> warnings) {
         if (template == null || template.isEmpty()) {
             return template;
         }
-        // ① {{NAME}} 槽位：值来自 parameters（表达式或字面量）
+        // 1. Resolve {{NAME}} placeholders from parameters, which may be expressions or literals.
         String step1 = template;
         if (parameters != null && !parameters.isEmpty()) {
             Matcher slot = NAMED_SLOT.matcher(template);
@@ -131,7 +133,7 @@ public final class ExpressionEvaluator {
             slot.appendTail(sb);
             step1 = sb.toString();
         }
-        // ② ${path} 表达式引用
+        // 2. Resolve ${path} references.
         Matcher ref = TEMPLATE_REF.matcher(step1);
         StringBuilder sb = new StringBuilder();
         while (ref.find()) {
@@ -142,16 +144,16 @@ public final class ExpressionEvaluator {
         }
         ref.appendTail(sb);
         String rendered = sb.toString();
-        // ③ fail-closed：残留的 "${" 说明有未闭合的插值，绝不静默当字面量发出
+        // 3. A remaining "${" indicates an unclosed interpolation. Reject it rather than sending it as text.
         if (rendered.contains("${")) {
-            // 不回显渲染结果：模板可能已拼入上游输出/凭据，错误信息会进 node_run 与 API
+            // Do not echo the rendered text: it may contain upstream output or credentials, and the error reaches node_run and the API.
             throw new ExpressionException(ExpressionException.SYNTAX,
                     "模板含未闭合的 ${ 插值（已隐去渲染结果）");
         }
         return rendered;
     }
 
-    /** 单值渲染：表达式或字面量 → 字符串 */
+    /** Render a single expression or literal as a string. */
     public String resolveTemplateValue(String raw, VariableResolver resolver,
                                        java.util.function.Consumer<String> warnings) {
         if (raw == null) {
@@ -166,17 +168,17 @@ public final class ExpressionEvaluator {
     }
 
     /**
-     * 表达式里引用到的 nodeKey 集合（发布期校验"引用集合 ⊆ 祖先集合"，§11.1 ERROR⑦）。
+     * Collect referenced node keys so publish-time validation can require them all to be ancestors (§11.1).
      */
     public Set<String> referencedNodeKeys(String expression) {
         return referencedNodeKeys(expression, java.util.Map.of());
     }
 
     /**
-     * 带 outputVar 别名解析的版本：表达式/边条件里的 {@code <alias>.<path>} 会映射回写者
-     * 节点（与 {@link VariableResolver} 的别名解析保持一致），避免别名绕过祖先校验。
+     * Resolve outputVar aliases to their writer nodes, matching {@link VariableResolver}.
+     * An alias must not let an expression or edge condition bypass ancestor validation.
      *
-     * @param aliases outputVar -> nodeKey
+     * @param aliases map from outputVar to nodeKey
      */
     public Set<String> referencedNodeKeys(String expression, java.util.Map<String, String> aliases) {
         Set<String> keys = new TreeSet<>();
@@ -207,7 +209,7 @@ public final class ExpressionEvaluator {
     }
 
     // ==================================================================
-    // 词法
+    // Lexing
     // ==================================================================
 
     private enum Kind {PATH, NUMBER, STRING, BOOL, NULL, OP, EOF}
@@ -230,7 +232,7 @@ public final class ExpressionEvaluator {
                 i++;
                 continue;
             }
-            // 单引号字符串（'' 转义一个单引号，与 ShellSafeRenderer.singleQuote 的解构对称）
+            // Inside single-quoted strings, two adjacent quotes represent one literal quote, matching ShellSafeRenderer.singleQuote.
             if (c == '\'') {
                 int j = i + 1;
                 StringBuilder sb = new StringBuilder();
@@ -258,7 +260,7 @@ public final class ExpressionEvaluator {
                 i = j;
                 continue;
             }
-            // 数字
+            // Numbers
             if (Character.isDigit(c) || (c == '-' && i + 1 < n && Character.isDigit(expression.charAt(i + 1))
                     && !tokens.isEmpty() && isOperator(tokens.get(tokens.size() - 1)))) {
                 int j = i;
@@ -278,7 +280,7 @@ public final class ExpressionEvaluator {
                 i = j;
                 continue;
             }
-            // 路径 / 关键字
+            // Paths and keywords
             if (isPathStart(c)) {
                 int j = i;
                 while (j < n && isPathChar(expression.charAt(j))) {
@@ -293,8 +295,8 @@ public final class ExpressionEvaluator {
                 } else if (COMPARISON_OPS.contains(text)) {
                     kind = Kind.OP;
                 } else if (!VALID_PATH.matcher(text).matches()) {
-                    // 空段（run..x）、未闭合括号（nodes['a）、无引号键（nodes[a]）都是语法错误，
-                    // 不能让它们活到求值期变成"变量不存在"——fail-closed 要在最早的地方发生
+                    // Empty segments, unclosed brackets, and unquoted bracket keys are syntax errors.
+                    // Reject them during lexing so evaluation cannot mistake them for missing variables.
                     throw new ExpressionException(ExpressionException.SYNTAX,
                             "路径形态非法: " + text + "（位置 " + i + "）");
                 }
@@ -302,7 +304,7 @@ public final class ExpressionEvaluator {
                 i = j;
                 continue;
             }
-            // 运算符（必须在使用路径字符扫描之前判定 contains/&&/||，故放在路径分支后按顺序尝试）
+            // After the path or keyword branch, try to match the next operator in order.
             String op = matchOperator(expression, i);
             if (op != null) {
                 tokens.add(new Token(Kind.OP, op, i));
@@ -329,7 +331,7 @@ public final class ExpressionEvaluator {
                 || c == '\'' || c == '"';
     }
 
-    /** 按长度优先匹配 && || == != >= <= > < contains */
+    /** Match operators longest first: &&, ||, ==, !=, >=, <=, >, <, and contains. */
     private static String matchOperator(String s, int i) {
         for (String op : new String[]{"==", "!=", ">=", "<=", "&&", "||", ">", "<"}) {
             if (s.startsWith(op, i)) {
@@ -343,7 +345,7 @@ public final class ExpressionEvaluator {
     }
 
     // ==================================================================
-    // 语法（递归下降）
+    // Grammar (recursive descent)
     // ==================================================================
 
     private static final class Parser {
@@ -469,7 +471,7 @@ public final class ExpressionEvaluator {
     }
 
     // ==================================================================
-    // 求值
+    // Evaluation
     // ==================================================================
 
     private boolean evaluateNode(Node node, VariableResolver resolver) {
@@ -501,7 +503,7 @@ public final class ExpressionEvaluator {
         };
     }
 
-    /** 取操作数的值：路径不存在 ⇒ REFERENCE_NOT_FOUND（fail-closed） */
+    /** Resolve an operand. A missing path raises REFERENCE_NOT_FOUND instead of producing a value. */
     private Object value(Operand operand, VariableResolver resolver) {
         if (operand instanceof LiteralOperand literal) {
             return literal.value();
@@ -522,7 +524,7 @@ public final class ExpressionEvaluator {
         return resolved.get();
     }
 
-    /** 括号路径归一化 + 去掉首尾空白 */
+    /** Normalize bracketed keys and trim surrounding whitespace. */
     public static String normalizePath(String rawPath) {
         String path = rawPath == null ? "" : rawPath.trim();
         Matcher m = BRACKET_KEY.matcher(path);
@@ -541,7 +543,7 @@ public final class ExpressionEvaluator {
         if (left instanceof Number ln && right instanceof Number rn) {
             return Double.compare(ln.doubleValue(), rn.doubleValue()) == 0;
         }
-        // 显式转换①：一侧 number、另一侧可解析为 number 的 string → 数值比较
+        // If one side is numeric and the other is a string that can be parsed as a number, compare numerically.
         Double ln = com.easyshell.server.workflow.model.ValueType.asDouble(left);
         Double rn = com.easyshell.server.workflow.model.ValueType.asDouble(right);
         if (ln != null && rn != null) {
@@ -587,7 +589,7 @@ public final class ExpressionEvaluator {
                         + com.easyshell.server.workflow.model.ValueType.describe(left));
     }
 
-    /** 裸操作数的真值：Boolean 原样；"true"/"false" 字符串严格解析；number 非零为真 */
+    /** For a bare operand, use its boolean value, parse "true" and "false", or treat a nonzero number as true. */
     private boolean truthiness(Object value) {
         if (value instanceof Boolean b) {
             return b;
@@ -612,13 +614,13 @@ public final class ExpressionEvaluator {
     }
 
     // ==================================================================
-    // JsonPath（H2：只准 read()）
+    // JsonPath (H2: use read() only)
     // ==================================================================
 
     /**
-     * 在 JSON 文本上按路径读取（H2 硬约束：只使用 JsonPath 的 {@code read()}）。
+     * Read from JSON text at the given path using only JsonPath {@code read()} (H2).
      *
-     * @return 读到的值；路径不存在或文本不是合法 JSON 时返回 {@code null}
+     * @return the value, or {@code null} if the path is missing or the JSON is invalid
      */
     public static Object readJsonPath(String json, String path) {
         if (json == null || json.isEmpty() || path == null || path.isEmpty()) {
@@ -626,10 +628,10 @@ public final class ExpressionEvaluator {
         }
         String expression = path.startsWith("$") ? path : "$." + path;
         try {
-            // H2 硬约束：只使用 JsonPath 的 read()（不做写、不做 compile 后的可变操作）
+            // H2 permits only JsonPath read(); do not write values or mutate a compiled path.
             return JsonPath.read(json, expression);
         } catch (Exception e) {
-            // 上游输出不是合法 JSON（如被截断的 preview）：按"不存在"处理，由调用方 fail-closed
+            // Treat invalid upstream JSON, such as a truncated preview, as missing so the caller can fail closed.
             return null;
         }
     }
@@ -637,7 +639,7 @@ public final class ExpressionEvaluator {
     private static final com.fasterxml.jackson.databind.ObjectMapper JSON_MAPPER =
             new com.fasterxml.jackson.databind.ObjectMapper();
 
-    /** Consumer<String> 告警出口与 List<String> 收集器之间的适配（null 安全） */
+    /** Adapt a warning list to a Consumer<String>, including when the list is absent. */
     private static String renderWithWarnings(Object value, java.util.function.Consumer<String> warnings) {
         if (warnings == null) {
             return com.easyshell.server.workflow.model.ValueType.renderToString(value, null);
@@ -648,7 +650,7 @@ public final class ExpressionEvaluator {
         return rendered;
     }
 
-    /** 供测试：把 JSON 文本解析为对象（null = 非法 JSON） */
+    /** Parse JSON as an object for tests. Return null for invalid JSON. */
     public static Object parseJson(String json) {
         try {
             return JSON_MAPPER.readTree(json);

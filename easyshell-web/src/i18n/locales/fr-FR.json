@@ -5474,6 +5474,7 @@
       "submit": "Déclencheur",
       "success": "Exécution déclenchée",
       "failed": "Déclencheur échoué",
+      "outcomeUnknown": "Le démarrage de l’exécution n’a pas pu être confirmé. Consultez la liste des exécutions ou réessayez ici avec les mêmes entrées et la même clé d’idempotence.",
       "notPublished": "Le flux de travail n'est pas encore publié — publier en premier",
       "concurrency": "La concurrence mondiale est pleine; la course est en attente",
       "noVariables": "Ce workflow ne déclare aucune variable d'entrée",

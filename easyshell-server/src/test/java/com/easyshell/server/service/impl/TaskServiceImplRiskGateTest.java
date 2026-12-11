@@ -55,9 +55,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * B1-b 回归：风险门禁必须位于 createAndDispatch 这个唯一咽喉要道上，
- * 任何调用方（AI 工具、定时巡检、未来的工作流）都无法绕过。
- * 使用真实 CommandRiskEngine（配置走 fallback 白名单）驱动判定。
+ * B1-b regression: createAndDispatch is the single risk gate for all dispatch
+ * callers, including AI tools, scheduled inspections, and workflows.
+ * Run the real CommandRiskEngine with its fallback allowlist.
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -112,7 +112,7 @@ class TaskServiceImplRiskGateTest {
     @MockitoBean
     private AgenticConfigService configService;
 
-    /** 门禁现在依赖审计（豁免留痕）；本测试只关心派发结果，审计本身另有断言 */
+    /** The gate audits exemptions. These tests focus on dispatch outcomes, with separate assertions covering audit. */
     @MockitoBean
     private AuditLogService auditLogService;
 
@@ -138,8 +138,9 @@ class TaskServiceImplRiskGateTest {
     }
 
     /**
-     * 证据校验器 mock：只认 USER_SCHEDULED_TASK，其余授权值（如 BUILTIN_READONLY_SCRIPT）
-     * 因"没有校验器"而 fail-closed —— 与生产里漏注册校验器的行为一致。
+     * The mock verifier recognizes only USER_SCHEDULED_TASK. Other authorities,
+     * such as BUILTIN_READONLY_SCRIPT, fail closed because no verifier is registered,
+     * matching production behavior for a missing verifier.
      */
     @MockitoBean
     private DispatchEvidenceVerifier evidenceVerifier;
@@ -237,7 +238,7 @@ class TaskServiceImplRiskGateTest {
         return request;
     }
 
-    /** 造一行审批通过的任务，作为 HUMAN_APPROVED 的证据 */
+    /** Create an approved task row as evidence for HUMAN_APPROVED. */
     private Task approvedTask(String id, String script, Long createdBy) {
         Task task = new Task();
         task.setId(id);
@@ -324,7 +325,7 @@ class TaskServiceImplRiskGateTest {
         Task second = taskService.createAndDispatch(request("echo stable"), 42L);
         assertThat(second.getId()).isNotEqualTo(first.getId());
 
-        // 非 LOW 脚本连续两次都必须在同一位置被拒
+        // Both attempts to dispatch a script with risk other than LOW must be rejected at the same gate.
         for (int i = 0; i < 2; i++) {
             assertThatThrownBy(() -> taskService.createAndDispatch(
                     request("rm /tmp/old.log"), 42L))
@@ -364,7 +365,7 @@ class TaskServiceImplRiskGateTest {
     }
 
     // ------------------------------------------------------------------
-    // P0-2：riskCleared 布尔旁路收窄为 DispatchAuthority 枚举 + 证据校验
+    // P0-2: replace the riskCleared boolean exemption with DispatchAuthority and evidence validation.
     // ------------------------------------------------------------------
 
     @Test
@@ -372,9 +373,9 @@ class TaskServiceImplRiskGateTest {
     void riskClearedInBody_cannotBypassGate() throws Exception {
         onlineAgent("ag-gate");
 
-        // 复核官用的攻击手法：向 POST /api/v1/task 的 body 里塞 "riskCleared": true。
-        // Spring Boot 默认关闭 FAIL_ON_UNKNOWN_PROPERTIES（未知字段被忽略而不是报错），
-        // 字段已从 DTO 移除后这行 JSON 什么也改变不了。
+        // Regression input for the retired riskCleared request field.
+        // Spring Boot disables FAIL_ON_UNKNOWN_PROPERTIES by default, so unknown fields are ignored.
+        // With the field removed from the DTO, the legacy JSON property cannot affect dispatch.
         ObjectMapper mapper = new ObjectMapper()
                 .configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
         String attackBody = """
@@ -386,7 +387,7 @@ class TaskServiceImplRiskGateTest {
         assertThat(ex.getCode()).isEqualTo(449);
         assertThat(taskRepository.count()).isZero();
 
-        // DTO 上不再有该字段（编译期 + 反射双重锁定）
+        // The DTO must not declare that field. Compile-time checks and reflection both guard its absence.
         assertThatThrownBy(() -> TaskCreateRequest.class.getDeclaredField("riskCleared"))
                 .isInstanceOf(NoSuchFieldException.class);
     }

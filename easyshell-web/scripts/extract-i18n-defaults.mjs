@@ -2,7 +2,7 @@
 /**
  * One-time WEB-20 extraction.
  *
- * Scans `t('key', { defaultValue: '中文' })` and `t('key', '中文')`, removes the Chinese
+ * Scans `t('key', { defaultValue: '<Chinese text>' })` and `t('key', '<Chinese text>')`, removes the Chinese
  * fallback, and merges the missing keys into both locale bundles. Missing English values
  * are provided by the reviewed table below; existing translations are never overwritten.
  */

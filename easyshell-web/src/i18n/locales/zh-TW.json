@@ -5474,6 +5474,7 @@
       "submit": "觸發",
       "success": "執行已觸發",
       "failed": "觸發失敗",
+      "outcomeUnknown": "無法確認工作流程是否已啟動。請查看執行清單，或在此視窗以相同輸入和冪等鍵重試。",
       "notPublished": "工作流程尚未釋出——先發布.",
       "concurrency": "全域性貨幣已滿; 執行已排隊",
       "noVariables": "此工作流程宣佈沒有輸入變數",

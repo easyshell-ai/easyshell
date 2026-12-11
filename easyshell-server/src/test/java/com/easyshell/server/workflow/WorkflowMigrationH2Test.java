@@ -35,12 +35,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
 
 /**
- * Flyway 迁移在 H2(MODE=MySQL) 上的落地验证（设计 §5.4 / 复核 C-16 的 CI 门禁）：
- * <p>① 六张工作流表被真实迁移脚本建出，字段/主键/唯一键/索引齐全；
- * ② flyway_schema_history 里每个 version 都能在 db/migration 找到脚本（F3-③）；
- * ③ 迁移脚本零 ALTER / 零 DROP、绝不碰存量 22 张表（MF-6 / MF-7）；
- * ④ Flyway 自身 validate 通过（validate-on-migrate 的启动即 fail-fast 语义）；
- * ⑤ 启动一致性校验器（实体 ↔ DDL 逐字段）在迁移后的库上报告零违规。</p>
+ * Verify Flyway migrations on H2 in MySQL mode (design §5.4, C-16).
+ *
+ * <p>Run the real scripts and check all six workflow tables, their columns, keys,
+ * and indexes. Each version in flyway_schema_history must have a script in
+ * db/migration (F3-3). The original workflow baseline must not ALTER or DROP any
+ * of the 22 legacy tables (MF-6 / MF-7). Flyway validation must pass for
+ * validate-on-migrate, and the startup entity-to-DDL checker must report no
+ * violations against the migrated database.</p>
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -49,12 +51,12 @@ import static org.assertj.core.api.Assertions.assertThatNoException;
 @DisplayName("Flyway 迁移 — H2(MODE=MySQL) 上建出六张工作流表")
 class WorkflowMigrationH2Test {
 
-    /** Flyway 纳管的工作流 JPA 表 */
+    /** Flyway-managed workflow JPA tables. */
     private static final Set<String> WORKFLOW_TABLES = Set.of(
             "workflow", "workflow_version", "workflow_run", "workflow_node_run", "workflow_approval",
             "workflow_dispatch_approval_binding");
 
-    /** 存量 22 张表：迁移脚本一个都不许碰（零 ALTER 旧表原则） */
+    /** The 22 legacy tables that the workflow baseline migrations must not alter. */
     private static final Set<String> LEGACY_TABLES = Set.of(
             "agent", "agent_definitions", "agent_tag", "ai_chat_message", "ai_chat_session",
             "ai_inspect_report", "ai_iteration_message", "ai_scheduled_task", "ai_session_summary",
@@ -62,13 +64,13 @@ class WorkflowMigrationH2Test {
             "host_software_inventory", "job", "metric_snapshot", "script", "system_config",
             "sys_user", "tag", "task");
 
-    /** 唯一键：表 -> 键名 -> 列集合（设计 §5.2） */
+    /** Unique constraints by table, constraint name, and column set (design §5.2). */
     private static final Map<String, Map<String, List<String>>> EXPECTED_UNIQUE_KEY_COLUMNS = Map.of(
             "workflow_version", Map.of("uk_wv_workflow_version", List.of("WORKFLOW_ID", "VERSION")),
             "workflow_run", Map.of("uk_wfr_idem", List.of("STARTED_BY", "IDEMPOTENCY_KEY")),
             "workflow_node_run", Map.of("uk_node_run", List.of("RUN_ID", "NODE_KEY", "ATTEMPT")));
 
-    /** 索引：表 -> 索引名 -> 列集合（设计 §5.2） */
+    /** Indexes by table, index name, and column set (design §5.2). */
     private static final Map<String, Map<String, List<String>>> EXPECTED_INDEX_COLUMNS = Map.of(
             "workflow", Map.of(
                     "idx_wf_category", List.of("CATEGORY"),
@@ -181,8 +183,8 @@ class WorkflowMigrationH2Test {
             DatabaseMetaData meta = connection.getMetaData();
             for (String table : WORKFLOW_TABLES) {
                 Map<String, List<String>> indexes = readIndexColumns(meta, table);
-                // 唯一键按列集合断言：H2 会把 UNIQUE KEY 的支撑索引改名（uk_node_run -> UK_NODE_RUN_INDEX_E），
-                // MySQL 保留原名，列集合才是跨方言稳定的语义
+                // Assert unique constraints by column set. H2 renames the backing index, for example uk_node_run to UK_NODE_RUN_INDEX_E.
+                // MySQL retains the original name; the column set is stable across dialects.
                 for (Map.Entry<String, List<String>> uniqueKey : EXPECTED_UNIQUE_KEY_COLUMNS
                         .getOrDefault(table, Map.of()).entrySet()) {
                     assertThat(indexes)
@@ -508,7 +510,7 @@ class WorkflowMigrationH2Test {
         assertThat(checker.verify()).isEmpty();
     }
 
-    // ---------- 脚本解析辅助 ----------
+    // ---------- Script parsing helpers ----------
 
     private static Resource[] migrationScripts() throws IOException {
         // Java migrations also create db/migration under classes/. Search every root,
@@ -536,7 +538,7 @@ class WorkflowMigrationH2Test {
         }
     }
 
-    /** 去掉 -- 行注释后压成单行，便于正则比对 */
+    /** Strip SQL line comments and flatten to one line for regex matching. */
     private static String stripComments(String sql) {
         StringBuilder result = new StringBuilder();
         for (String line : sql.split("\n")) {
@@ -546,7 +548,7 @@ class WorkflowMigrationH2Test {
         return result.toString();
     }
 
-    // ---------- JDBC 元数据辅助 ----------
+    // ---------- JDBC metadata helpers ----------
 
     private Map<String, Map<String, Boolean>> readColumns() throws SQLException {
         Map<String, Map<String, Boolean>> result = new LinkedHashMap<>();
@@ -554,7 +556,7 @@ class WorkflowMigrationH2Test {
             DatabaseMetaData meta = connection.getMetaData();
             for (String table : WORKFLOW_TABLES) {
                 Map<String, Boolean> columns = new LinkedHashMap<>();
-                // H2 的元数据匹配大小写敏感（未加引号的标识符存成大写），两种大小写都试一次
+                // H2 matches metadata case-sensitively and stores unquoted identifiers in uppercase. Try both cases.
                 for (String pattern : List.of(table, table.toUpperCase(Locale.ROOT))) {
                     try (ResultSet rs = meta.getColumns(null, null, pattern, null)) {
                         while (rs.next()) {
@@ -573,7 +575,7 @@ class WorkflowMigrationH2Test {
         return result;
     }
 
-    /** 索引名（大写）-> 列集合（按 ORDINAL_POSITION 排序） */
+    /** Uppercase index names mapped to columns ordered by ORDINAL_POSITION. */
     private static Map<String, List<String>> readIndexColumns(DatabaseMetaData meta, String table) throws SQLException {
         Map<String, List<String>> result = new LinkedHashMap<>();
         for (boolean unique : new boolean[]{true, false}) {
@@ -603,7 +605,7 @@ class WorkflowMigrationH2Test {
         return result;
     }
 
-    // ---------- 期望列构造 ----------
+    // ---------- Expected column definitions ----------
 
     private static Map<String, Boolean> cols(Map.Entry<String, Boolean>... entries) {
         Map<String, Boolean> result = new LinkedHashMap<>();

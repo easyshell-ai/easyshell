@@ -61,7 +61,7 @@ public class CodeNodeExecutor implements NodeExecutor, AutoCloseable {
     }
 
     // ==================================================================
-    // 发布期校验
+    // Publish-time validation
     // ==================================================================
 
     @Override
@@ -102,7 +102,7 @@ public class CodeNodeExecutor implements NodeExecutor, AutoCloseable {
     private void validateInputs(WorkflowNode node, ValidationIssue.Sink issues) {
         Object raw = node.getConfig() == null ? null : node.getConfig().get("inputs");
         if (raw == null) {
-            return;   // inputs 可选，默认空对象
+            return;   // inputs is optional and defaults to an empty object.
         }
         if (!(raw instanceof Map<?, ?> map)) {
             issues.error("NODE_CONFIG_INVALID", "code 节点 inputs 必须是对象", node.getKey());
@@ -123,7 +123,7 @@ public class CodeNodeExecutor implements NodeExecutor, AutoCloseable {
     }
 
     // ==================================================================
-    // 执行
+    // Execute the code.
     // ==================================================================
 
     @Override

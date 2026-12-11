@@ -9,10 +9,10 @@ import { NodeDocs } from './NodeDocs';
 import { DataFlowTab } from './DataFlowTab';
 
 /**
- * 节点检查器（设计 §3.1/§3.3）：配置 / 数据 / 说明三 Tab。
+ * The node inspector provides Config, Data, and Docs tabs (§3.1 and §3.3).
  *
- * 外层布局（420px 侧栏或窄屏 Drawer）由 editor/index.tsx 决定；本组件只负责内容，
- * 避免在检查器内部再套一层 Drawer 造成小屏双抽屉。
+ * The editor controls whether this content appears in the 420 px sidebar or a
+ * Drawer on narrow screens. Do not nest an additional Drawer here.
  */
 export interface NodeInspectorProps {
   node: WorkflowNode;

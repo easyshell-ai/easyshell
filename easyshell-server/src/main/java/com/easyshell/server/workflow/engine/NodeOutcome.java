@@ -1,10 +1,11 @@
 package com.easyshell.server.workflow.engine;
 
 /**
- * 节点执行结果。
+ * Node execution result.
  *
- * <p>WAITING 表示"本节点自行挂起"——实现必须已落库（approval 行 + node_run.status=waiting）
- * 且不占线程；抛任何异常由调用方统一转 FAILED。</p>
+ * <p>WAITING means the node suspended itself. It must already have persisted an
+ * approval and a waiting node_run and released its thread. The caller maps
+ * exceptions to FAILED.</p>
  */
 public enum NodeOutcome {
 

@@ -70,22 +70,22 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * §6.1 REST 端点清单的行为测试（Mockito 风格，与 {@code TaskControllerTest} 同范式）。
+ * Behavior tests for the REST endpoints in §6.1, using the same Mockito approach as {@code TaskControllerTest}.
  *
- * <p><b>Lite 访问契约</b>：14 个带路径变量的端点，未认证请求由 Controller 返回 401；
- * 任意有效账号都可读写真实资源；{@code script-exec} 审批仍只允许执行账号本人确认。
- * {@link WorkflowAccess} 是真实对象（仓库与审计打桩），确保断言打的是真正的数据级校验
- * 而不是 mock。</p>
+ * <p>Lite access allows active accounts to read or update existing resources, but
+ * only the execution account can confirm script-exec approval. Unauthenticated
+ * requests to the 14 path-variable endpoints return 401. Use the real
+ * {@link WorkflowAccess} with stubbed repositories and audit so resource checks are exercised.</p>
  */
 @ExtendWith(MockitoExtension.class)
 @DisplayName("WorkflowController — 19 个端点")
 class WorkflowControllerTest {
 
-    /** 资源创建者（仅数据字段，不参与授权） */
+    /** Resource creator. This field is metadata and does not grant access. */
     private static final Long OWNER = 42L;
-    /** 另一个有效账号（与创建者能力相同） */
+    /** Another active account with the same access as the creator. */
     private static final Long OTHER_ACCOUNT = 99L;
-    /** 审批决策账号（任意有效账号均可） */
+    /** The deciding account for an ordinary approval can be any active account. */
     private static final Long APPROVER = 7L;
 
     private static final Long WORKFLOW_ID = 1L;
@@ -122,7 +122,7 @@ class WorkflowControllerTest {
     private final MockHttpServletRequest httpRequest = new MockHttpServletRequest();
 
     // ------------------------------------------------------------------
-    // 14 个带路径变量的端点（§6.1 权限注解 ↔ 数据级校验一一对应）
+    // Cover each of the 14 path-variable endpoints with both authentication and resource-level checks (§6.1).
     // ------------------------------------------------------------------
 
     static Stream<String> pathVariableEndpoints() {
@@ -167,7 +167,7 @@ class WorkflowControllerTest {
         assertThat(invoke(endpoint, user(OTHER_ACCOUNT))).isNotNull();
     }
 
-    /** 按端点名调用真实 Controller 方法（用户身份由 @CurrentUser 注入） */
+    /** Call the real controller method for this endpoint. @CurrentUser supplies the user in production. */
     private Object invoke(String endpoint, ActiveUser user) throws Exception {
         WorkflowDraftSaveRequest draft = new WorkflowDraftSaveRequest();
         draft.setDefinition(new TextNode("{}"));
@@ -202,7 +202,7 @@ class WorkflowControllerTest {
     }
 
     // ------------------------------------------------------------------
-    // 正常路径（17 个端点每个至少一条）
+    // Successful requests, with at least one case per endpoint.
     // ------------------------------------------------------------------
 
     @BeforeEach
@@ -381,7 +381,7 @@ class WorkflowControllerTest {
         WorkflowVersionDetailVO detail = controller
                 .versionDefinition(WORKFLOW_ID, VERSION_ID, user(OWNER)).getData();
 
-        // 平铺契约：摘要字段与 definition 同级（前端 WorkflowVersionDetail 就是这个形状）
+        // Return the summary fields alongside definition, matching WorkflowVersionDetail.
         assertThat(detail.getId()).isEqualTo(VERSION_ID);
         assertThat(detail.getVersion()).isEqualTo(2);
         assertThat(detail.getBaseVersion()).isEqualTo(1);
@@ -405,7 +405,7 @@ class WorkflowControllerTest {
         controller.saveDraft(WORKFLOW_ID, request, user(OWNER), auth(OWNER), httpRequest);
 
         verify(definitionService).saveDraft(eq(WORKFLOW_ID), any(), eq(OWNER), any(), any());
-        // 保存成功后必须把新的 baseVersion 令牌回给客户端（下一个保存的原样带回值）
+        // Return the new baseVersion on a successful save; the client must echo it on the next save.
         verify(definitionService).detailOf(draft);
     }
 
@@ -424,7 +424,7 @@ class WorkflowControllerTest {
                 .isInstanceOfSatisfying(WorkflowVersionConflictException.class, e -> {
                     assertThat(e.getConflict().getCode()).isEqualTo("VERSION_CONFLICT");
                     assertThat(e.getConflict().getCurrentBaseVersion()).isEqualTo(3);
-                    // 三选一：覆盖保存 / 另存副本 / 放弃重载；不做自动合并
+                    // Offer overwrite, save a copy, or discard and reload. Never merge automatically.
                     assertThat(e.getConflict().getOptions())
                             .extracting(WorkflowVersionConflictVO.ConflictOption::getAction)
                             .containsExactly("overwrite", "copy", "reload");
@@ -454,23 +454,23 @@ class WorkflowControllerTest {
     @Test
     @DisplayName("POST /{id}/validate：空 body → 400 WORKFLOW_PARAM_INVALID（不是 500）")
     void validate_missingBody_is400() {
-        // 回归：@RequestBody 曾漏掉 required=false，前端调预校验不发 body 时 Spring 抛
-        // HttpMessageNotReadableException → 500，而前端把非 200 一律当成"无 issues"，
-        // 于是 ERROR 工作流在发布弹窗里显示成"校验通过"并放行发布按钮。
+        // Regression: without required=false on @RequestBody, the empty preflight body raised
+        // HttpMessageNotReadableException and surfaced as 500. The editor treated it as having no issues,
+        // which made a failing workflow appear valid and enabled the publish button.
         assertThatThrownBy(() -> controller.validate(WORKFLOW_ID, null, user(OWNER)))
                 .isInstanceOfSatisfying(BusinessException.class, e -> {
                     assertThat(e.getCode()).isEqualTo(400);
                     assertThat(e.getMessage()).contains("WORKFLOW_PARAM_INVALID");
                 });
-        // 没有 definition 就无从校验：不得悄悄退化成"用草稿校验"或"直接放行"
+        // Reject validation without a definition. Do not silently substitute the stored draft or allow publication.
         verifyNoInteractions(definitionService);
     }
 
     @Test
     @DisplayName("PUT /{id}/versions/draft：空 body → 400 WORKFLOW_PARAM_INVALID（不是 500）")
     void saveDraft_missingBody_is400() {
-        // 与 validate 同一模式：没有 required=false 时 Jackson 先抛
-        // HttpMessageNotReadableException → 500，控制器里的 requireBody 守卫永远轮不到执行。
+        // As in validate, omitting required=false would let Jackson fail before the controller's
+        // requireBody guard, surfacing the missing body as 500.
         assertThatThrownBy(() -> controller.saveDraft(WORKFLOW_ID, null, user(OWNER), auth(OWNER), httpRequest))
                 .isInstanceOfSatisfying(BusinessException.class, e -> {
                     assertThat(e.getCode()).isEqualTo(400);
@@ -562,8 +562,8 @@ class WorkflowControllerTest {
     @Test
     @DisplayName("GET /runs/{runId}：input_json 出站前脱敏（P-1 之后节点参数列才有值，凭据不得明文外泄）")
     void runDetail_masksSensitiveInputSnapshots() {
-        // MF-13：input_json 存渲染后的 parameters Map，值可能就是 PAT 之类的凭据。
-        // P-1 修好之后这一列第一次真正有值，出站口径必须与 run 级快照一致（出口 1/2）
+        // MF-13: input_json holds rendered parameters that may include credentials such as a personal access token.
+        // After P-1 populated that column, its outbound redaction must match the run-level snapshots (outputs 1 and 2).
         WorkflowNodeRun nodeRun = new WorkflowNodeRun();
         nodeRun.setId("wnr_secret");
         nodeRun.setRunId(RUN_ID);
@@ -576,10 +576,10 @@ class WorkflowControllerTest {
 
         var detail = controller.runDetail(RUN_ID, user(OWNER)).getData();
 
-        // 节点级：MF-13 的 parameters Map 脱敏后再出站
+        // Node-level response: redact the rendered parameters before returning them (MF-13).
         assertThat(detail.getNodeRuns().get(0).getInput())
                 .containsEntry("parameters", Map.of("PAT", "password=***"));
-        // run 级：触发入参快照同样脱敏（既有口径，回归保护）
+        // Run-level trigger input snapshots must still be redacted.
         assertThat(detail.getRun().getInput()).containsEntry("PAT", "password=***");
     }
 
@@ -634,7 +634,7 @@ class WorkflowControllerTest {
                     WorkflowRiskBlockedVO body = e.getBlocked();
                     assertThat(body.getRiskLevel()).isEqualTo("BANNED");
                     assertThat(body.getRiskMatches()).containsExactly("rm -rf /");
-                    // 序列化后的响应体不得包含命令原文（B2 #13 / C-9）
+                    // Do not expose command text in the serialized response (B2 #13, C-9).
                     String json = json(body);
                     assertThat(json).doesNotContain("commandRisks");
                     assertThat(json).doesNotContain("scriptContent");
@@ -829,8 +829,8 @@ class WorkflowControllerTest {
     @Test
     @DisplayName("清单哨兵：19 端点 / 14 路径变量（只锁 HTTP 方法和路径）")
     void endpointInventory_matchesDesign() {
-        // POST /runs（body 带 workflowId 的重复触发路径）按 N7-d 永久删除，
-        // 触发运行的唯一路径是 POST /{id}/runs。这里只钉死 HTTP 方法和路径。
+        // The standalone POST /runs route with workflowId in the body was removed (N7-d).
+        // POST /{id}/runs is the only trigger route. This assertion pins just the HTTP method and path.
         Set<String> expected = Set.of(
                 "GET /page",
                 "POST /",

@@ -28,12 +28,13 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * 工作流看门狗（§3.10 四级超时 + 僵尸 attempt 兜底）。
+ * Workflow watchdog (§3.10, four timeout levels and recovery for stuck attempts).
  *
- * <p>扫描项：① run 级超时（{@code started_at + timeout < now}，默认 3600s）；
- * ② 审批超时（{@code expires_at} 到点，按 onTimeout 语义由 resume 收尾）；
- * ③ 节点 attempt 超时（兜底置 timeout 再驱动，因未知副作用默认关闭）。
- * ④ Task 级超时零成本继承 {@code TaskServiceImpl.timeoutStaleJobs()}——本类不重复实现。</p>
+ * <p>Scan run timeouts ({@code started_at + timeout < now}, default 3600 seconds),
+ * approval timeouts at expires_at (resume applies onTimeout), and stale attempts
+ * (mark timeout and drive again; disabled by default because side effects may be
+ * unknown). Task-level timeouts already come from
+ * {@code TaskServiceImpl.timeoutStaleJobs()} and are not duplicated here.</p>
  */
 @Slf4j
 @Component
@@ -52,8 +53,9 @@ public class WorkflowWatchdog {
     private final ObjectMapper objectMapper;
 
     /**
-     * 显式事务边界：看门狗跑在 {@code workflow-scheduler-} 线程上，没有线程绑定的事务，
-     * 而僵尸 attempt 的收尾是一条 {@code @Modifying} UPDATE——没有事务会被 Hibernate 拒绝。
+     * Use an explicit transaction. The workflow-scheduler- thread has no bound
+     * transaction, and Hibernate rejects the {@code @Modifying} UPDATE that finishes
+     * a stuck attempt without one.
      */
     private final TransactionTemplate transactionTemplate;
 
@@ -111,7 +113,7 @@ public class WorkflowWatchdog {
         }
     }
 
-    /** ① run 级超时（waiting 的 run 由审批 expires_at 兜底，不在这里杀） */
+    /** 1. Run timeout. Approval expires_at handles waiting runs. */
     private void timeoutRuns() {
         LocalDateTime deadline = LocalDateTime.now()
                 .minusSeconds(properties.getEngine().getDefaultRunTimeoutSec());
@@ -123,7 +125,7 @@ public class WorkflowWatchdog {
         }
     }
 
-    /** ② 审批超时：expires_at 到点置 timeout，然后唤醒 run 让节点按 onTimeout 收尾 */
+    /** 2. At expires_at, time out the approval and wake the run so the node applies onTimeout. */
     private void expireApprovals() {
         LocalDateTime now = LocalDateTime.now();
         for (WorkflowApproval approval : approvalRepository.findByStatusAndExpiresAtBefore("pending", now)) {
@@ -141,9 +143,10 @@ public class WorkflowWatchdog {
     }
 
     /**
-     * ③ 僵尸 attempt 兜底：running 的 attempt 行超过节点 timeoutSec 仍没终态，
-     * 说明执行线程已经死了（线程池被打满/异常吞掉）。置 timeout 后再驱动一次，
-     * 让下游按失败策略收敛——否则这些行会永远挡住后续调度波。
+     * 3. Recover a stuck attempt that has remained running past the node's timeoutSec,
+     * for example after its executor stopped making progress. Mark it timeout and
+     * drive again so downstream failure policy can resolve it instead of permanently
+     * blocking later waves.
      */
     private void timeoutStaleAttempts() {
         LocalDateTime now = LocalDateTime.now();
@@ -218,7 +221,7 @@ public class WorkflowWatchdog {
                 .orElse(null);
     }
 
-    /** 供测试：手动触发一次扫描 */
+    /** Trigger one scan manually in tests. */
     public void scanOnce() {
         scan();
     }

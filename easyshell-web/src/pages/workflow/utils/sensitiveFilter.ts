@@ -1,9 +1,9 @@
 /**
- * 草稿 localStorage 脱敏（设计 §4.3 / B2 #16）。
+ * Redact workflow drafts before storing them in localStorage (§4.3, B2 #16).
  *
- * 与 easyshell-server 的 ai/security/SensitiveDataFilter.java 同规则正则的 JS 镜像：
- * M1 没有 secret 类型的变量，但用户完全可能把凭据写进 script / parameters，
- * 而草稿是按 `wf-draft-{id}` 落盘的。单测与 Java 的行为逐条对齐（见 *.test.ts）。
+ * Mirror the Java SensitiveDataFilter patterns. Although M1 has no secret input type,
+ * users can paste credentials into script or parameters in drafts stored as
+ * wf-draft-{id}. Unit tests check parity with the Java filter.
  */
 
 const MASK = '***';
@@ -70,13 +70,13 @@ const RULES: Rule[] = [
   },
 ];
 
-/** 对单段文本脱敏（与 Java filter() 等价：按规则顺序各跑一遍全局替换） */
+/** Apply each redaction rule globally in order, matching the Java filter(). */
 export function filterSensitive(text: string): string {
   if (!text) return text;
   let filtered = text;
   for (const rule of RULES) {
     filtered = filtered.replace(rule.pattern, (...args: unknown[]) => {
-      // replace 回调签名 (match, p1..pn, offset, string)，丢掉后两个就是匹配组数组
+      // The replace callback ends with offset and source string. Remove those two arguments to keep only capture groups.
       const groups = args.slice(0, -2) as unknown as RegExpMatchArray;
       return rule.replace(groups);
     });
@@ -84,7 +84,7 @@ export function filterSensitive(text: string): string {
   return filtered;
 }
 
-/** 整个 definition 落盘前的脱敏：序列化后扫一遍，凭据不会以任何形态进 localStorage */
+/** Serialize the whole definition and redact recognized credentials before persisting it. */
 export function sanitizeDefinitionForStorage(definition: unknown): string {
   return filterSensitive(JSON.stringify(definition));
 }

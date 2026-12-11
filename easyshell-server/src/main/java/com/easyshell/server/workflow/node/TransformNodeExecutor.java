@@ -16,12 +16,12 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * transform 节点执行器（工作流 2.0 §2.1 / §2.5）。
+ * Transform node executor (Workflow 2.0 §2.1 and §2.5).
  *
- * <p>{@code config.mappings = [{name, value}]}，1..50 行，name 必须是安全的小写标识符
- * {@code ^[a-z][a-z0-9_]{0,63}$}，且行内去重。值恰好是 {@code ${path}} 时保留原类型，
- * 否则模板插值；任何引用不存在都 fail-closed（错误码保留
- * {@link ExpressionException#REFERENCE_NOT_FOUND}）。</p>
+ * <p>{@code config.mappings = [{name, value}]} accepts one to 50 rows with unique
+ * lowercase identifiers matching {@code ^[a-z][a-z0-9_]{0,63}$}. A standalone
+ * {@code ${path}} keeps its type; other values use template interpolation.
+ * A missing reference fails with REFERENCE_NOT_FOUND.</p>
  */
 @Component
 public class TransformNodeExecutor implements NodeExecutor {

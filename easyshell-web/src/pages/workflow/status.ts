@@ -1,4 +1,4 @@
-/** 工作流运行态状态 → 标签色与 i18n 键（与 src/utils/status.ts 同风格） */
+/** Map workflow run statuses to tag colors and i18n keys, following src/utils/status.ts. */
 export const runStatusMap: Record<string, { color: string; text: string }> = {
   pending: { color: 'default', text: 'workflow.nodeStatus.pending' },
   queued: { color: 'default', text: 'workflow.nodeStatus.pending' },

@@ -166,7 +166,7 @@ class AttemptAllocatorH2Test {
         run(id);
         AttemptAllocator allocator = new AttemptAllocator(nodes, runs, transactions);
         WorkflowNodeRun attempt = allocator.startAttempt(id, "node", "wait", 0);
-        // 模拟调用方持有旧快照，而恢复后的 running 行已有审批绑定。
+        // Simulate a stale caller snapshot while the recovered running row already has an approval binding.
         WorkflowNodeRun persisted = nodes.findById(attempt.getId()).orElseThrow();
         persisted.setApprovalId(123L);
         nodes.saveAndFlush(persisted);

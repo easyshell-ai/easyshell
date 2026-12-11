@@ -8,8 +8,8 @@ import lombok.NoArgsConstructor;
 import java.util.List;
 
 /**
- * 409 VERSION_CONFLICT 的三选一数据契约（§6.1：覆盖保存 + 审计 WORKFLOW_OVERWRITE /
- * 另存副本 / 放弃重载；<b>不做自动三方合并</b>）。
+ * 409 VERSION_CONFLICT offers three options (§6.1): overwrite with WORKFLOW_OVERWRITE
+ * audit, save a copy, or discard and reload. Do not merge automatically.
  */
 @Data
 @Builder
@@ -20,18 +20,18 @@ public class WorkflowVersionConflictVO {
     private String code;
     private String message;
 
-    /** 服务端当前草稿的 base_version（客户端据此决定放弃重载） */
+    /** Current server draft's base_version, which the client uses when deciding whether to discard changes and reload. */
     private Integer currentBaseVersion;
 
     private Long draftVersionId;
 
-    /** 仅来自锁内读取的当前草稿；null 表示未提供可信快照。 */
+    /** Current draft read while holding the lock. Null means no trusted snapshot was supplied. */
     private String currentDefinitionSha256;
 
-    /** true/false 表示锁内确认存在/不存在；null 表示状态未知。 */
+    /** True or false confirms presence or absence under lock; null means the state is unknown. */
     private Boolean currentDraftExists;
 
-    /** 固定三个选项，顺序即前端弹窗的展示顺序 */
+    /** Three fixed options in display order for the frontend dialog. */
     private List<ConflictOption> options;
 
     @Data

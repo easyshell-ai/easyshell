@@ -4,13 +4,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 工作流类型系统（§2.7，M1 四种：string / number / boolean / json）。
+ * Workflow type system (§2.7): string, number, boolean, and JSON in M1.
  *
- * <p>四条硬规则：不静默截断、不静默转换、host-list 执行前校验、错误必须带
- * nodeKey + attempt + runId。仅有的两条显式转换：
- * ① condition 比较时一侧 number、另一侧可解析为 number 的 string → 数值比较；
- * ② 模板渲染时 number/boolean 渲染为字符串，null 渲染为空串并记 warning
- * （该空串随后会被 L1 以 PARAM_UNSAFE 拒绝——fail-closed，刻意行为）。</p>
+ * <p>Do not silently truncate or convert. Validate host lists before execution
+ * and include nodeKey, attempt, and runId on errors. There are two explicit
+ * conversions: a condition may compare a number to a numeric string as numbers;
+ * template rendering converts numbers and booleans to strings. Null renders as
+ * an empty string with a warning; L1 then rejects that string with PARAM_UNSAFE.</p>
  */
 public enum ValueType {
 
@@ -29,7 +29,7 @@ public enum ValueType {
         return code;
     }
 
-    /** VariableSpec.type → 枚举；未知类型返回 null（发布期 ERROR） */
+    /** Convert VariableSpec.type to an enum. Unknown types return null and become an ERROR at publication. */
     public static ValueType fromSpec(String code) {
         if (code == null) {
             return null;
@@ -44,9 +44,9 @@ public enum ValueType {
     }
 
     /**
-     * 校验一个值是否属于本类型。
+     * Check whether a value belongs to this type.
      *
-     * @return null = 合法；非 null = 不合法的原因（actual 描述，供错误信息使用）
+     * @return null if valid, otherwise a description of the actual value for the error message
      */
     public String validate(Object value) {
         return switch (this) {
@@ -59,7 +59,7 @@ public enum ValueType {
         };
     }
 
-    /** 把入参规整成该类型的规范形态（Double / Boolean / String / 解析后的 JSON）；不合法返回 null */
+    /** Normalize an input to Double, Boolean, String, or parsed JSON as appropriate. Return null for invalid input. */
     public Object normalize(Object value) {
         return switch (this) {
             case STRING -> value instanceof String s ? s : null;
@@ -86,7 +86,7 @@ public enum ValueType {
         return (t.startsWith("{") && t.endsWith("}")) || (t.startsWith("[") && t.endsWith("]"));
     }
 
-    /** 值的可读描述（用于错误信息，绝不把值当命令或表达式解释） */
+    /** Human-readable value description for errors. Never interpret the value as a command or expression. */
     public static String describe(Object value) {
         if (value == null) {
             return "null";
@@ -110,8 +110,8 @@ public enum ValueType {
     }
 
     /**
-     * 尝试把值按 double 解释（显式转换①：可解析为 number 的 string 参与数值比较）。
-     * NaN / Infinity 一律不接受（§2.7 number 禁 NaN/Infinity）。
+     * Try to read a double. Explicit conversion 1 allows numeric strings in numeric
+     * comparisons. NaN and infinity are invalid (§2.7).
      */
     public static Double asDouble(Object value) {
         if (value instanceof Number n) {
@@ -134,9 +134,9 @@ public enum ValueType {
     }
 
     /**
-     * 模板渲染用的字符串化（显式转换②）。
+     * Convert a value to a template string (explicit conversion 2).
      *
-     * @param warnings 非 null 时收集 warning（null 值渲染为空串会记一条 warning）
+     * @param warnings optional warning collector; rendering null as an empty string adds a warning
      */
     public static String renderToString(Object value, List<String> warnings) {
         if (value == null) {
@@ -167,7 +167,7 @@ public enum ValueType {
             }
             return n.toString();
         }
-        // json 形态：序列化为紧凑 JSON（下游按需 JsonPath 读取）
+        // Serialize JSON values compactly so downstream nodes can read them with JsonPath as needed.
         try {
             return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(value);
         } catch (Exception e) {

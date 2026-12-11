@@ -14,7 +14,7 @@ vi.mock('@uiw/react-codemirror', () => ({
   }) => <textarea id={id} aria-label={label} value={value} onChange={(event) => onChange(event.target.value)} />,
 }));
 
-// LLM / classifier 表单会拉 AI 配置；测试里固定返回，避免真实 XHR 在 jsdom 拆环境后回调
+// Stub AI configuration for LLM and classifier forms so real XHR cannot finish after jsdom teardown.
 vi.mock('../../../../api/ai', () => ({
   getAiConfig: vi.fn(async () => ({
     code: 200,
@@ -200,7 +200,7 @@ describe('Start variables editor', () => {
     expect(screen.getByTestId('start-options')).toBeTruthy();
     fireEvent.change(screen.getByTestId('start-label'), { target: { value: 'Deploy environment' } });
 
-    // 初始有 2 个枚举值，添加第 3 个并填写
+    // Start with two enum options, then add and fill a third.
     fireEvent.click(screen.getByRole('button', { name: /Add option/ }));
     const optionInputs = screen.getAllByLabelText('Option value') as HTMLInputElement[];
     expect(optionInputs).toHaveLength(3);
@@ -371,7 +371,7 @@ describe('AI analyze fields', () => {
   });
 });
 
-/* ── Workflow 2.1 新节点：llm / classifier / code ─────────────────── */
+/* Workflow 2.1 nodes: llm, classifier, and code */
 
 describe('LLM node fields', () => {
   it('renders provider/model prompts and writes text mode config', async () => {

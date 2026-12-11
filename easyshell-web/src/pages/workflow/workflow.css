@@ -1,6 +1,6 @@
-/* src/pages/workflow/workflow.css —— 工作流页面样式（颜色全部读 --es-* token，禁硬编码 hex） */
+/* Workflow pages use --es-* color tokens instead of hard-coded hex values. */
 
-/* ── 节点调色板 ─────────────────────────────────────────────────── */
+/* Node palette */
 .wf-palette-item {
   display: flex;
   align-items: center;
@@ -53,7 +53,7 @@
   line-height: 1.5;
 }
 
-/* ── 定义 JSON / 行内 JSON ───────────────────────────────────────── */
+/* Definition JSON and inline JSON */
 .wf-definition-json {
   margin: 0;
   padding: 12px;
@@ -82,7 +82,7 @@
   word-break: break-all;
 }
 
-/* ── 发布 issues 列表 ───────────────────────────────────────────── */
+/* Publish validation issues */
 .wf-issue-list {
   display: flex;
   flex-direction: column;
@@ -105,7 +105,7 @@
   border: 1px solid var(--es-color-warning-border);
 }
 
-/* ── 实时日志 ───────────────────────────────────────────────────── */
+/* Live logs */
 .wf-log-pane {
   height: 300px;
   overflow-y: auto;
@@ -123,7 +123,7 @@
   min-height: 18px;
 }
 
-/* ── 编辑器三栏布局（设计 §3.1）──────────────────────────────────── */
+/* Three-column editor layout (§3.1) */
 .wf-editor-page {
   min-height: 100vh;
 }
@@ -150,7 +150,7 @@
   min-height: 560px;
   height: calc(100vh - 230px);
 }
-/* 未保存提示占用编辑器顶部空间，不能把检查器底栏挤出视口。 */
+/* Reserve space above the editor for the unsaved-changes notice without pushing the inspector footer below the viewport. */
 .wf-editor-page:has(> .wf-unsaved-notice) .wf-editor-main {
   height: calc(100vh - 320px);
 }
@@ -235,7 +235,7 @@
   white-space: nowrap;
 }
 
-/* ── 节点检查器（420px 侧栏 / 窄屏 Drawer 共用）──────────────────── */
+/* Node inspector shared by the 420 px sidebar and the narrow-screen Drawer. */
 .wf-inspector {
   display: flex;
   flex-direction: column;
@@ -298,7 +298,7 @@
   overflow-y: auto;
   padding: 10px 14px 64px;
 }
-/* AntD 6 Tabs 不再渲染 .ant-tabs-tabpane，面板本体是 .ant-tabs-content-active */
+/* Ant Design 6 Tabs uses .ant-tabs-content-active for the panel, rather than .ant-tabs-tabpane. */
 .wf-inspector-tabs .ant-tabs-content-active {
   overflow-y: auto;
   padding: 10px 14px 64px;
@@ -368,7 +368,7 @@
   line-height: 1.4;
 }
 
-/* ── 条件构建器 ─────────────────────────────────────────────────── */
+/* Condition builder */
 .wf-condition-builder {
   display: flex;
   flex-direction: column;
@@ -396,7 +396,7 @@
   border-top: 1px dashed var(--es-color-border-secondary);
 }
 
-/* ── 变量选择器 ─────────────────────────────────────────────────── */
+/* Variable picker */
 .wf-variable-field {
   display: flex;
   flex-direction: column;
@@ -532,7 +532,7 @@
   white-space: nowrap;
 }
 
-/* ── 空态引导（不拦截画布交互）────────────────────────────────── */
+/* Empty-state guidance must not intercept canvas interactions. */
 .wf-canvas-empty {
   position: absolute;
   inset: 0;
@@ -559,7 +559,7 @@
   line-height: 1.9;
 }
 
-/* ── 模板库 / 帮助 ──────────────────────────────────────────────── */
+/* Template library and help */
 .wf-template-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
@@ -613,7 +613,7 @@
   }
 }
 
-/* ── 运行监控节点详情 / 单节点试运行 ─────────────────────────────── */
+/* Run monitor node details and single-node test runs */
 .wf-run-inspector {
   display: flex;
   flex-direction: column;
@@ -631,7 +631,7 @@
   gap: 8px;
 }
 
-/* ── 可访问性：只给读屏用的播报区 ───────────────────────────────── */
+/* Status announcements for screen readers only */
 .wf-sr-only {
   position: absolute;
   width: 1px;

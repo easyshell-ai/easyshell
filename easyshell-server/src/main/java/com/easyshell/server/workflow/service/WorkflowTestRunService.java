@@ -39,14 +39,16 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * 单节点试运行（§6.1 POST /runs/{runId}/nodes/{nodeKey}/test-run，业主选选项3 故进 M1）。
+ * Single-node test runs (POST /runs/{runId}/nodes/{nodeKey}/test-run, §6.1, M1 option 3).
  *
- * <p><b>M1 的实现边界（对设计的一处显式降级，需在汇报中说明）</b>：test-run 是
- * <b>不派发的预演</b>——完整走 §2.4.3 的六步管线（静态检查 → 求值 → L1 → L2 → L3 → L4
- * 风险门禁），返回渲染结果与风险判定，但<b>不创建 Task/Job 行、不打扰 agent</b>。
- * 真正的"试运行并回收输出"需要 run 上下文 + attempt 语义，属 M2 的 E2 完整版。</p>
+ * <p>M1 only previews: it renders the input and assesses risk through the
+ * six-step pipeline (§2.4.3), including static checks, expression evaluation,
+ * and L1 through L4. It does not create Task or Job rows or send work to agents.
+ * Actual execution and output collection need run context and attempt tracking
+ * and are deferred to M2 (E2).</p>
  *
- * <p>好处是安全边界完全不变：L1/L2/L3/L4 一层不少，449 的响应体同样只含等级与模式串。</p>
+ * <p>Keep every validation layer. A 449 response contains only the risk level
+ * and matched patterns.</p>
  */
 @Slf4j
 @Service
@@ -86,9 +88,9 @@ public class WorkflowTestRunService {
     }
 
     /**
-     * 试运行一个节点（run 已过 {@code requireRunAccess}/{@code requireWorkflowOwner}）。
+     * Preview a node after the run passes access checks.
      *
-     * @throws BusinessException 400（参数/表达式/插值问题）/ 449（风险门禁）
+     * @throws BusinessException for invalid parameters, expressions, or interpolation (400), or failed risk checks (449)
      */
     public WorkflowTestRunVO testRun(WorkflowRun run, Workflow workflow, String nodeKey,
                                      Long userId, String username) {
@@ -245,7 +247,7 @@ public class WorkflowTestRunService {
     }
 
     // ------------------------------------------------------------------
-    // script-exec：§2.4.3 六步管线（不派发）
+    // Preview script-exec through the six-step pipeline without dispatching (§2.4.3).
     // ------------------------------------------------------------------
 
     private WorkflowTestRunVO previewScriptExec(WorkflowNode node, VariableResolver resolver,
@@ -259,7 +261,7 @@ public class WorkflowTestRunService {
         Set<String> rawParams = Set.copyOf(stringList(config.get("rawParams")));
         String riskPolicy = node.configString("riskPolicy", "block");
 
-        // ① 静态检查
+        // 1. Static checks
         for (String loose : ShellSafeRenderer.looseSlots(script)) {
             if (!ShellSafeRenderer.isWellFormedSlot(loose)) {
                 throw new BusinessException(400, "PARAM_SLOT_MALFORMED: 占位符 " + loose
@@ -278,7 +280,7 @@ public class WorkflowTestRunService {
             }
         }
 
-        // ② 参数表达式求值
+        // 2. Evaluate parameter expressions.
         Map<String, String> values = new LinkedHashMap<>();
         for (Map.Entry<String, String> entry : parameters.entrySet()) {
             try {
@@ -291,7 +293,7 @@ public class WorkflowTestRunService {
             }
         }
 
-        // ③ L1 值策略
+        // 3. L1 value policy
         for (Map.Entry<String, String> entry : values.entrySet()) {
             if (WorkflowValuePolicy.check(entry.getKey(), entry.getValue(), rawParams.contains(entry.getKey()))
                     == WorkflowValuePolicy.ValueDisposition.REJECT) {
@@ -301,14 +303,14 @@ public class WorkflowTestRunService {
             }
         }
 
-        // ④ L2 渲染 + ⑤ L3 segment 级禁替换
+        // 4–5. Render quoted values (L2), then check substituted segments (L3).
         RenderResult rendered = ShellSafeRenderer.render(script, values, rawParams);
         String reject = SubstitutionGuard.rejectSubstitution(rendered.rendered(), rendered.valueRanges());
         if (reject != null) {
             throw new BusinessException(400, reject + ": 参数值渲染结果被 L3 拒绝");
         }
 
-        // ⑥ L4 风险门禁（与 ScriptExecNodeExecutor 同口径：BANNED/HIGH 拒，MEDIUM 看 riskPolicy）
+        // 6. Apply the same risk policy as ScriptExecNodeExecutor: reject BANNED and HIGH, and check riskPolicy for MEDIUM.
         RiskAssessment risk = riskEngine.assessScript(rendered.rendered());
         RiskLevel level = risk.getOverallRisk();
         List<String> matches = risk.getBannedMatches() == null ? List.of() : risk.getBannedMatches();
@@ -343,7 +345,7 @@ public class WorkflowTestRunService {
                 .build();
     }
 
-    /** 出站统一过 SensitiveDataFilter（§6.7.1：掩码 ***，禁止第二套掩码实现） */
+    /** Apply SensitiveDataFilter before returning data. Use the shared *** mask (§6.7.1). */
     private List<String> filterWarnings(List<String> warnings) {
         if (warnings == null || warnings.isEmpty()) {
             return List.of();
@@ -385,7 +387,7 @@ public class WorkflowTestRunService {
                 .build();
     }
 
-    /** start：按 definition.variables 预览从 run.input.* 能读到哪些入参 */
+    /** For Start, preview the run.input.* values declared in definition.variables. */
     private WorkflowTestRunVO previewStart(WorkflowNode node, WorkflowDefinition def,
                                            VariableResolver resolver, List<String> warnings) {
         Map<String, String> resolved = new LinkedHashMap<>();
@@ -407,8 +409,9 @@ public class WorkflowTestRunService {
     }
 
     /**
-     * transform/end 映射预览：试运行没有上游节点输出，解析不到的引用保留原模板并记 warning，
-     * 不把整个 test-run 判失败（用户仍能看到"将要映射成什么"）。
+     * Preview Transform and End mappings without upstream execution. Keep unresolved
+     * references as template text and warn so the user can see the intended mapping
+     * without failing the entire preview.
      */
     private WorkflowTestRunVO previewMappings(WorkflowNode node, String configKey,
                                               VariableResolver resolver, List<String> warnings) {
@@ -458,7 +461,7 @@ public class WorkflowTestRunService {
                 .build();
     }
 
-    /** 预览结果同样可能含凭据：出站前统一复用 SensitiveDataFilter（禁止第二套掩码） */
+    /** Preview results can also contain credentials. Reuse SensitiveDataFilter to redact them before returning. */
     private Map<String, String> masked(Map<String, String> values) {
         if (values == null || values.isEmpty()) {
             return Map.of();
@@ -469,12 +472,12 @@ public class WorkflowTestRunService {
     }
 
     // ------------------------------------------------------------------
-    // 内部
+    // Internal helpers
     // ------------------------------------------------------------------
 
     /**
-     * 449 风险门禁：响应体<b>只含等级与模式串</b>（B2 #13 / C-9）。
-     * 刻意不引用 {@link RiskAssessment}——它携带 {@code CommandRisk.command} 原文。
+     * A 449 response contains only the risk level and matched patterns (B2 #13, C-9).
+     * Do not return {@link RiskAssessment}: it includes the original {@code CommandRisk.command} text.
      */
     private WorkflowRiskBlockedException riskBlocked(String code, String message, RiskLevel level,
                                                      List<String> matches, String riskPolicy,
@@ -489,7 +492,7 @@ public class WorkflowTestRunService {
                 .build());
     }
 
-    /** 目标 agent 数（试运行只报数，不校验 agent 在线性——真校验在派发前） */
+    /** Return only the target agent count. Check agent availability before actual dispatch. */
     private Integer countTargets(WorkflowNode node) {
         Map<String, Object> targets = node.configMap("targets");
         if (targets == null || targets.get("mode") == null) {
@@ -541,7 +544,7 @@ public class WorkflowTestRunService {
         }
     }
 
-    /** run.input.* 与 run 元信息的只读解析器（nodes.* 一律不存在——试运行没有上游执行） */
+    /** Read-only resolver for run.input.* and run metadata. No nodes.* values exist because upstream nodes were not executed. */
     private record RunInputResolver(WorkflowRun run, Workflow workflow, Map<String, Object> input)
             implements VariableResolver {
 
@@ -593,7 +596,7 @@ public class WorkflowTestRunService {
                     try {
                         result.add(Long.valueOf(s.trim()));
                     } catch (NumberFormatException ignored) {
-                        // 非法 id 交由服务层校验，这里只计数
+                        // Count targets here. The service layer validates invalid IDs.
                     }
                 }
             }

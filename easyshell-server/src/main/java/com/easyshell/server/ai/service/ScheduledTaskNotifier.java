@@ -40,12 +40,12 @@ public class ScheduledTaskNotifier {
     private static final DateTimeFormatter DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     /**
-     * 根据策略决定是否推送通知。
+     * Decide whether to send a push notification under the configured policy.
      *
-     * @param task           定时任务
-     * @param report         巡检报告
-     * @param notifyStrategy 通知策略: none / always / on_alert / on_failure / ai_decide
-     * @param notifyChannels 通知渠道列表
+     * @param task the scheduled task
+     * @param report the inspection report
+     * @param notifyStrategy none, always, on_alert, on_failure, or ai_decide
+     * @param notifyChannels the notification channels
      */
     public void notify(AiScheduledTask task, AiInspectReport report,
                         String notifyStrategy, List<String> notifyChannels) {
@@ -125,7 +125,7 @@ public class ScheduledTaskNotifier {
     }
 
     /**
-     * 格式化通知消息。
+     * Format the notification message.
      */
     private String formatNotification(AiScheduledTask task, AiInspectReport report) {
         String status = report.getStatus();
@@ -172,7 +172,7 @@ public class ScheduledTaskNotifier {
     }
 
     /**
-     * 检测 AI 分析结果中是否包含告警关键词。
+     * Check the AI analysis result for alert keywords.
      */
     private boolean isAlertDetected(String aiAnalysis) {
         if (aiAnalysis == null || aiAnalysis.isBlank()) return false;
@@ -181,7 +181,7 @@ public class ScheduledTaskNotifier {
     }
 
     /**
-     * 调用 AI 判断当前分析结果是否需要发送通知。
+     * Ask the AI whether the current analysis result warrants a notification.
      */
     private boolean askAiIfShouldNotify(String aiAnalysis, String userNotifyPrompt) {
         if (aiAnalysis == null || aiAnalysis.isBlank()) return false;

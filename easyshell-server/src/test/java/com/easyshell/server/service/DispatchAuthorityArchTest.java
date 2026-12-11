@@ -13,12 +13,12 @@ import java.util.TreeSet;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * DispatchAuthority 架构锁（C-6 / 收窄设计 §6.3.2）。
+ * Architectural guard for DispatchAuthority (C-6, dispatch scope design §6.3.2).
  *
- * <p>授权枚举是不可从请求体绑定的服务端内部机制：引用它的类集合必须精确等于白名单
- * （调度入口、已审查的授权调用方和证据校验器）。任何新增调用方/校验器都必须
- * 显式修改本测试——滥用变成一个有意识的、进 code review 的动作，CI 红即构建失败。
- * 同时锁定 TaskCreateRequest 永不再出现豁免字段（1.1.2 riskCleared 旁路不回退）。
+ * <p>The authority enum is server-internal and cannot be bound from a request body.
+ * Its callers must match the allowlist of dispatch entry points, reviewed callers
+ * and evidence verifiers. Adding a caller must update this test for review.
+ * TaskCreateRequest must not regain an exemption field such as riskCleared.</p>
  */
 class DispatchAuthorityArchTest {
 
@@ -33,7 +33,7 @@ class DispatchAuthorityArchTest {
             "HostInventoryService.java",            // BUILTIN_READONLY_SCRIPT（固定脚本的主机清单采集）
             "BuiltinDetectionScriptVerifier.java",  // BUILTIN_READONLY_SCRIPT 证据
             "ScheduledTaskEvidenceVerifier.java",   // USER_SCHEDULED_TASK：未完成意图绑定，恒拒绝
-            // 1.2.0 工作流：approval 祖先授权 script-exec 派发（设计 §6.3.2 初始白名单即含工作流执行器）
+            // A workflow approval ancestor authorizes script-exec dispatch (§6.3.2).
             "ScriptExecNodeExecutor.java",          // HUMAN_APPROVED（工作流审批祖先授权）
             "WorkflowApprovalEvidenceVerifier.java", // HUMAN_APPROVED 证据（workflow_approval 行）
             "MonitorProbeService.java",              // MONITOR_PROBE：用户启用的 Shell 监控

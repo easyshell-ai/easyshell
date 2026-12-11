@@ -5474,6 +5474,7 @@
       "submit": "Desencadenar",
       "success": "Corre disparado",
       "failed": "Trigger falló",
+      "outcomeUnknown": "No se pudo confirmar el inicio de la ejecución. Consulta la lista de ejecuciones o vuelve a intentarlo aquí con las mismas entradas y la misma clave de idempotencia.",
       "notPublished": "El flujo de trabajo aún no se publica — publica primero",
       "concurrency": "La concurrencia global está llena; la carrera se apaga",
       "noVariables": "Este flujo de trabajo no declara variables de entrada",

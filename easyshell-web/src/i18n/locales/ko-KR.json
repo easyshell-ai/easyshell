@@ -5474,6 +5474,7 @@
       "submit": "Trigger의 특징",
       "success": "트리거를 실행",
       "failed": "Trigger 실패",
+      "outcomeUnknown": "워크플로 실행이 시작되었는지 확인할 수 없습니다. 실행 목록을 확인하거나 여기에서 같은 입력값과 멱등성 키로 다시 시도하세요.",
       "notPublished": "워크플로우가 아직 게시되지 않았습니다 — 첫 게시글",
       "concurrency": "Global concurrency는 가득합니다; 런은 퀴즈입니다.",
       "noVariables": "이 워크플로우는 입력 변수를 선언하지 않습니다.",

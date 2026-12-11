@@ -15,16 +15,16 @@ import type { WorkflowVariableGroup } from '../variables';
 import { VariableInput } from './inspector/VariablePicker';
 
 /**
- * 节点配置表单的复合控件：targets 寻址 + parameters 键值对 + notify 渠道多选。
+ * Composite node fields for target selection, parameter pairs, and notification channels.
  *
- * 这三个字段都不是标量，antd 的 `Form.Item` 托管不了（值形态是对象/数组，且
- * targets 要按 mode 动态显隐），所以与 `EdgeEditModal` 同一套路：受控 state +
- * `value`/`onChange`，由 `NodeFormPanel` 在提交时合成进 `node.config`。
+ * Targets change shape by mode, and parameters and channels are objects or arrays.
+ * Like EdgeEditModal, use controlled value/onChange fields and let NodeFormPanel
+ * assemble them into node.config on submit instead of treating them as scalar form fields.
  */
 
 const { Text } = Typography;
 
-/* ── targets 寻址表单 ───────────────────────────────────────────── */
+/* Target selection */
 
 export interface TargetOption {
   value: string;
@@ -35,7 +35,7 @@ export interface TargetOptions {
   hosts?: TargetOption[];
   clusters?: TargetOption[];
   tags?: TargetOption[];
-  /** 某个列表 API 失败时，该字段回落到自由输入（不阻断编辑） */
+  /** If a list API fails, use free-form input for that field where permitted so editing can continue. */
   hostStatus?: 'loading' | 'ready' | 'error';
   fallbackClusters?: boolean;
   fallbackTags?: boolean;
@@ -50,12 +50,11 @@ export interface TargetsEditorProps {
 }
 
 /**
- * 寻址表单：mode 下拉 + 按 mode 动态显隐的对应字段。
+ * Select a target mode and display only the fields for that mode. NodeFormPanel
+ * persists only the active key so a previous mode cannot leave stale IDs behind.
  *
- * 只渲染当前 mode 的字段（`NodeFormPanel` 提交时也只写那一个键），
- * 这样 definition JSON 里不会残留"上次选过 cluster 留下的 clusterIds"。
- *
- * 显式主机永不回退自由输入；动态目标在运行时重新校验。
+ * Explicit host selection never falls back to free-form input. Dynamic targets
+ * are validated again at runtime.
  */
 export const TargetsEditor: React.FC<TargetsEditorProps> = ({ value, onChange, options, groups, onRetryHosts }) => {
   const { t } = useTranslation();
@@ -156,16 +155,16 @@ export const TargetsEditor: React.FC<TargetsEditorProps> = ({ value, onChange, o
   );
 };
 
-/* ── parameters 键值对编辑器 ────────────────────────────────────── */
+/* Parameter key/value editor */
 
 export interface ParametersEditorProps {
   value?: Record<string, string>;
   onChange?: (next: Record<string, string>) => void;
-  /** 整组的可访问名（Form.Item 没有 name 时 antd 不会把 label 绑到控件上） */
+  /** Accessible name for the group. An unnamed Ant Design Form.Item does not bind its label to the control. */
   ariaLabel?: string;
-  /** 上游可插入变量（值字段使用 VariablePicker） */
+  /** Upstream variables available to the value field's VariablePicker. */
   groups?: WorkflowVariableGroup[];
-  /** 文案覆盖（code 节点复用同一控件时用 inputs 口径） */
+  /** Label overrides for reuse as the code node's inputs editor. */
   addLabel?: string;
   emptyText?: string;
   keyPlaceholder?: string;
@@ -175,11 +174,11 @@ export interface ParametersEditorProps {
 }
 
 /**
- * 键值对编辑器：键 = 脚本里的 `{{NAME}}` 槽位名，值 = 字面量或 `${path}` 表达式。
+ * Edit script placeholder names ({{NAME}}) and values, which may be literals or ${path} expressions.
  *
- * 空键行是"刚点添加、还没取名"的中间态，保留在表单 state 里让用户能继续输入；
- * 落进 definition 前由 `NodeFormPanel` 统一滤掉（服务端把空键当噪声）。
- * 已有空键行时不允许再添加—— Record 装不下两个空键，加了也会被 quietly 吞掉一行。
+ * Keep an empty key in form state while the user names a newly added row.
+ * NodeFormPanel strips it before persisting the definition. Do not add a second
+ * empty key, because a Record can only hold one and would silently lose a row.
  */
 export const ParametersEditor: React.FC<ParametersEditorProps> = ({
   value,
@@ -272,14 +271,14 @@ export const ParametersEditor: React.FC<ParametersEditorProps> = ({
   );
 };
 
-/* ── notify 渠道多选 ────────────────────────────────────────────── */
+/* Notification channel selection */
 
 export interface ChannelsEditorProps {
   value?: string[];
   onChange?: (next: string[]) => void;
 }
 
-/** 渠道多选：选项就是服务端 6 个真实 key，不提供自由输入（拼错 = 运行期 skipped） */
+/** Offer only the six channel keys supported by the server. Typos entered as free text would be skipped at runtime. */
 export const ChannelsEditor: React.FC<ChannelsEditorProps> = ({ value, onChange }) => {
   const { t } = useTranslation();
   const selected = value || [];

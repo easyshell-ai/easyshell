@@ -53,14 +53,13 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
 /**
- * TaskServiceImpl 并发场景回归测试：agent 并发回传结果、并发写日志。
- * <p>
- * 用真实 H2 库（application-test.yml，MODE=MySQL）驱动 repository，覆盖
- * updateTaskStatus 的读-改-写竞态与 appendJobLog 的并发丢日志 / output 无上限，
- * 以及 createAndDispatch 派发失败（agent 在派发瞬间掉线）时 post-commit 回调的落库。
- * 测试方法不加事务（NOT_SUPPORTED），让每次服务调用独立提交，和生产里
- * WebSocket 逐条消息处理的行为一致，竞态才能真正暴露出来。
- * </p>
+ * TaskServiceImpl regression tests for concurrent agent results and log writes.
+ *
+ * <p>Real H2 repositories (application-test.yml, MySQL mode) cover lost task
+ * counter updates, lost or unbounded appended logs, and state persistence in
+ * a post-commit dispatch failure when an agent disconnects. The tests use
+ * NOT_SUPPORTED so each service call commits independently, like production
+ * WebSocket handling, allowing the races to occur.</p>
  */
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -117,14 +116,14 @@ class TaskServiceImplConcurrencyTest {
     @MockitoBean private com.easyshell.server.security.ScriptAccess scriptAccess;
 
     /**
-     * 咽喉要道的风险门禁引擎（B1-b 下沉后 TaskServiceImpl 的新依赖）。
-     * 本测试关注计数/日志/派发的并发语义，脚本统一为 echo hi（LOW），
-     * 因此 mock 恒返回 LOW，不改变任何既有断言。
+     * Risk engine at the dispatch gate, added to TaskServiceImpl in B1-b.
+     * Stub LOW for every echo hi script so these tests can focus on concurrent
+     * counters, logs, and dispatch without changing their assertions.
      */
     @MockitoBean
     private CommandRiskEngine riskEngine;
 
-    /** 门禁依赖审计（豁免留痕）；本测试只跑无授权的 LOW 脚本，审计不会被触发 */
+    /** The gate depends on audit for exemptions. These tests use LOW scripts without authority, so audit is not invoked. */
     @MockitoBean
     private com.easyshell.server.service.AuditLogService auditLogService;
 
@@ -163,7 +162,7 @@ class TaskServiceImplConcurrencyTest {
                 "agent-" + i));
 
         Task reloaded = taskRepository.findById(task.getId()).orElseThrow();
-        // 旧实现是读-改-写竞态：并发回传互相覆盖，successCount 少于 8、任务卡在 running
+        // The original read-modify-write race could lose concurrent results, leaving successCount below eight and the task running.
         assertThat(reloaded.getSuccessCount()).isEqualTo(CONCURRENCY);
         assertThat(reloaded.getFailedCount()).isZero();
         assertThat(reloaded.getStatus()).isEqualTo(2);
@@ -214,7 +213,7 @@ class TaskServiceImplConcurrencyTest {
         }
         jobRepository.saveAll(jobs);
 
-        // 4 个线程回传 3 个 job：job 0 被并发回传两次，job 1/2 各一次
+        // Four reports from four threads for three jobs: two for job 0 and one each for jobs 1 and 2.
         List<Integer> jobIndexes = List.of(0, 0, 1, 2);
         runConcurrently(jobIndexes.size(), i -> {
             int jobIndex = jobIndexes.get(i);
@@ -248,7 +247,7 @@ class TaskServiceImplConcurrencyTest {
         runConcurrently(CONCURRENCY, i -> taskService.appendJobLog(job.getId(), lines.get(i), "agent-log"));
 
         Job reloaded = jobRepository.findById(job.getId()).orElseThrow();
-        // 旧实现是读-改-写且无事务：并发日志行互相覆盖，最终只剩零星几行
+        // The old nontransactional read-modify-write could overwrite concurrent log lines, leaving only a few.
         assertThat(reloaded.getOutput()).isNotNull();
         assertThat(reloaded.getOutput().split("\n"))
                 .containsExactlyInAnyOrderElementsOf(lines);
@@ -261,7 +260,7 @@ class TaskServiceImplConcurrencyTest {
         int maxLength = 256 * 1024;
         Task task = newTask("log-output-cap", 1);
         Job job = newJob(task.getId(), "agent-cap");
-        // 预置一份远超上限的历史输出
+        // Seed historical output well above the limit.
         job.setOutput("h".repeat(maxLength * 2));
         jobRepository.save(job);
 
@@ -321,7 +320,7 @@ class TaskServiceImplConcurrencyTest {
         Task created = taskService.createAndDispatch(request, 1L);
 
         Task reloaded = taskRepository.findById(created.getId()).orElseThrow();
-        // 失败 job 的计数必须落到刚 INSERT 的 task 行上，否则任务永远卡在 running
+        // Count the failed job against the freshly inserted task row so it cannot remain running indefinitely.
         assertThat(reloaded.getFailedCount()).isEqualTo(1);
         assertThat(reloaded.getSuccessCount()).isZero();
         assertThat(reloaded.getStatus()).isEqualTo(4);
@@ -337,7 +336,7 @@ class TaskServiceImplConcurrencyTest {
         online.setIp("127.0.0.1");
         online.setStatus(1);
         agentRepository.save(online);
-        // 循环里看起来在线（放行），真正派发时 agent 已经掉线
+        // The agent appears online during iteration but is disconnected when dispatch actually occurs.
         when(agentWebSocketHandler.isAgentConnected("agent-dispatch-drop")).thenReturn(true);
         when(agentWebSocketHandler.dispatchJobDetailed(any(), any(), any(), anyInt(),org.mockito.ArgumentMatchers.anyLong(),eq(false)))
                 .thenReturn(AgentWebSocketHandler.DispatchResult.notSent(AgentWebSocketHandler.DispatchFailure.NOT_CONNECTED, null, null, null));
@@ -347,7 +346,7 @@ class TaskServiceImplConcurrencyTest {
         request.setScriptContent("echo hi");
         request.setAgentIds(List.of("agent-dispatch-drop"));
 
-        // 不抛异常：post-commit 里即便没有活动事务，状态也必须正确落库
+        // Persist state after commit without throwing even when there is no active transaction.
         Task created = taskService.createAndDispatch(request, 1L);
 
         org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() -> {
@@ -371,7 +370,7 @@ class TaskServiceImplConcurrencyTest {
         when(agentWebSocketHandler.isAgentConnected(anyString())).thenReturn(true);
         when(agentWebSocketHandler.dispatchJobDetailed(eq("agent-dispatch-ok"), any(), any(), anyInt(),eq(1L),eq(false)))
                 .thenReturn(AgentWebSocketHandler.DispatchResult.sent());
-        // 只有这一个 agent 在派发瞬间掉线
+        // Only this agent disconnects at the moment of dispatch.
         when(agentWebSocketHandler.dispatchJobDetailed(eq("agent-dispatch-drop2"), any(), any(), anyInt(),eq(1L),eq(false)))
                 .thenReturn(AgentWebSocketHandler.DispatchResult.notSent(AgentWebSocketHandler.DispatchFailure.NOT_CONNECTED, null, null, null));
 
@@ -382,7 +381,7 @@ class TaskServiceImplConcurrencyTest {
 
         Task created = taskService.createAndDispatch(request, 1L);
 
-        // post-commit 之后：掉线的 job 已终态，任务只累加了一次失败，仍在 running
+        // After commit, the disconnected agent's job is terminal and counted once as failed; the task is still running.
         org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() -> {
             List<Job> jobsAfterDispatch = jobRepository.findByTaskId(created.getId());
             assertThat(jobsAfterDispatch).hasSize(2);
@@ -402,7 +401,7 @@ class TaskServiceImplConcurrencyTest {
                 .findFirst().orElseThrow();
         assertThat(pendingJob.getStatus()).isZero();
 
-        // 剩下的 job 正常回传成功后，任务必须能收敛（post-commit 的累加没有把任务写坏）
+        // When the other job reports success, the task must finish with the post-commit counter update intact.
         acceptedResult(
                 JobResultRequest.builder()
                         .jobId(pendingJob.getId())
@@ -463,7 +462,7 @@ class TaskServiceImplConcurrencyTest {
     }
 
     /**
-     * 用同一条起跑线并发执行 action，任意一个 action 抛异常都会让测试失败。
+     * Start concurrent actions from one barrier. An exception in any action fails the test.
      */
     private void runConcurrently(int threads, IndexedAction action) throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(threads);

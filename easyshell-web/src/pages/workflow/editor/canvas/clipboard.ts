@@ -1,9 +1,11 @@
 /**
- * 复制粘贴（选项 3）：Ctrl+C / Ctrl+V，key 自动重生成避免与画布既有节点冲突。
+ * Copy and paste with Ctrl+C and Ctrl+V (option 3). Regenerate pasted keys to
+ * avoid collisions with existing nodes.
  *
- * 跨画布粘贴 = 同一浏览器内的系统剪贴板：写一份 JSON 到 navigator.clipboard（异步、
- * 可能被权限拒绝），同时留一份模块级兜底缓冲——Playwright / 无权限环境下粘贴仍然可用，
- * 且两条路径都过同一套 parse + 校验，不会把不可信文本塞进 definition。
+ * Write serialized data to the browser clipboard for pasting across canvases
+ * and retain a module-level fallback if the API is denied or unavailable,
+ * including in Playwright. Both sources use the same parsing and validation
+ * before any clipboard text enters the definition.
  */
 
 import { edgeHandleOf, edgeIdFor, nextNodeKey, sourceHandlesForNode } from '../../graph';
@@ -20,7 +22,7 @@ export const PASTE_OFFSET = { x: 40, y: 40 };
 
 let fallbackClipboard: string | null = null;
 
-/** 只收画布内联的边（两端都在复制集合里），跨集合的边不跟过去 */
+/** Copy only edges whose two endpoints are both in the selection. */
 export function buildClipboardPayload(nodes: WorkflowNode[], edges: WorkflowEdge[]): ClipboardPayload {
   const keys = new Set(nodes.map((n) => n.key));
   return {
@@ -63,12 +65,13 @@ export function parseClipboard(text: string): ClipboardPayload | null {
 export interface PasteResult {
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
-  /** 旧 key -> 新 key，供调用方把选中态切到新节点 */
+  /** Map old keys to fresh keys so the caller can select the pasted nodes. */
   keyMap: Record<string, string>;
 }
 
 /**
- * 粘贴：key 全部重生成（n1/n2……跳过既有与本次已生成），位置整体偏移避免完全重合。
+ * Regenerate keys, skipping both existing and newly assigned keys. Offset pasted
+ * positions as a group so they do not exactly overlap the originals.
  */
 export function pasteWithNewKeys(
   payload: ClipboardPayload,
@@ -95,12 +98,12 @@ export function pasteWithNewKeys(
       const from = keyMap[e.from];
       const to = keyMap[e.to];
       const sourceNode = nodes.find((node) => node.key === from);
-      // 显式 handle 必须原样保留（condition true/false、classifier class/default），
-      // 只在旧边确实没有 handle 时才按 condition 文本回退。
+      // Preserve explicit condition true/false and classifier class/default handles.
+      // Infer a legacy handle from the condition only if no handle was stored.
       const handle = e.sourceHandle
         ? e.sourceHandle
         : edgeHandleOf(nodes, { from, condition: e.condition });
-      // 动态 handle（classifier class）必须仍存在于复制后的节点配置里，避免粘贴出不可发布的边
+      // Check dynamic classifier handles against the copied node's config so pasted edges can still be published.
       const valid = !sourceNode || sourceHandlesForNode(sourceNode).includes(handle);
       return valid
         ? ({ ...e, id: edgeIdFor(from, handle, to), from, to } as WorkflowEdge)
@@ -111,30 +114,30 @@ export function pasteWithNewKeys(
   return { nodes, edges, keyMap };
 }
 
-/** 写剪贴板：系统剪贴板 + 兜底缓冲（两条路都写，读取时任一路可用即可） */
+/** Write the clipboard payload to both the system clipboard and the fallback buffer; either can be read later. */
 export async function writeClipboard(payload: ClipboardPayload): Promise<void> {
   const text = serializeClipboard(payload);
   fallbackClipboard = text;
   try {
     await navigator.clipboard?.writeText(text);
   } catch {
-    // 权限被拒 / 非安全上下文：兜底缓冲已经写好
+    // Permission was denied or the context is insecure. The fallback buffer already has the value.
   }
 }
 
-/** 读剪贴板：优先系统剪贴板，失败回落到兜底缓冲 */
+/** Read from the system clipboard first, falling back to the buffer if needed. */
 export async function readClipboard(): Promise<ClipboardPayload | null> {
   try {
     const text = await navigator.clipboard?.readText();
     const parsed = parseClipboard(text || '');
     if (parsed) return parsed;
   } catch {
-    // 权限被拒 / 非安全上下文：走兜底缓冲
+    // Permission was denied or the context is insecure. Read the fallback buffer.
   }
   return parseClipboard(fallbackClipboard || '');
 }
 
-/** 供测试重置兜底缓冲 */
+/** Reset the fallback buffer in tests. */
 export function resetClipboardFallback(): void {
   fallbackClipboard = null;
 }

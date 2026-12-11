@@ -38,10 +38,11 @@ export const StructuredSchemaEditor: React.FC<{ value?: string; onChange?: (valu
 };
 
 /**
- * 通用 LLM 节点字段：provider/model / systemPrompt / userPrompt / outputMode /
- * jsonSchema / temperature / maxInputChars。
+ * LLM settings: provider, model, systemPrompt, userPrompt, outputMode, jsonSchema,
+ * temperature, and maxInputChars.
  *
- * 安全边界：LLM 只生成文本或 JSON，不执行命令；输出不能直接作为 script-exec 的 raw 参数。
+ * This node generates text or JSON without executing commands. Its output cannot
+ * be passed directly to script-exec as a raw parameter.
  */
 export interface LlmFieldsProps {
   groups: WorkflowVariableGroup[];

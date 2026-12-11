@@ -12,15 +12,15 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * llm / classifier / code 的模板解析（与 ai-analyze / DagValidator 的静态引用识别保持一致）。
+ * Template resolution for LLM, classifier, and code nodes. Match static reference detection in ai-analyze and DagValidator.
  *
- * <p>纯路径（无 {@code ${}}）按一条路径取值并字符串化；其余走
- * {@link ExpressionEvaluator#renderTemplate}。code 的输入若整串正好是一个
- * {@code ${path}}，保留原始类型（number/boolean/json），让数据变换拿到结构化值。</p>
+ * <p>Resolve a plain path without {@code ${}} and stringify its value. Otherwise
+ * use {@link ExpressionEvaluator#renderTemplate}. For code inputs, preserve the
+ * original number, boolean, or JSON type when the entire string is {@code ${path}}.</p>
  */
 final class NodeTemplateResolver {
 
-    /** 与 DagValidator.PURE_PATH 保持一致 */
+    /** Keep aligned with DagValidator.PURE_PATH. */
     private static final Pattern PURE_PATH = Pattern.compile(
             "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$");
 
@@ -46,8 +46,8 @@ final class NodeTemplateResolver {
     }
 
     /**
-     * 解析 code 节点的输入值：整串只有一个 {@code ${path}} 时保留原始类型，
-     * 其余模板渲染为字符串（含字面量）。
+     * For a code input consisting only of {@code ${path}}, preserve its type.
+     * Render all other templates and literals as strings.
      */
     static Object resolveValue(String template, NodeContext ctx, ExpressionEvaluator evaluator) {
         String source = template == null ? "" : template;

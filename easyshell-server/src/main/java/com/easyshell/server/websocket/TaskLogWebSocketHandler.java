@@ -75,8 +75,8 @@ public class TaskLogWebSocketHandler extends TextWebSocketHandler {
             return;
         }
 
-        // 认证不等于资源存在：握手通过只证明"登录了"，这里再检查有效账号 + task 存在。
-        //  task 不存在同样拒绝（fail-closed，不向探测方泄露 taskId 是否存在）。
+        // The handshake authenticates the connection. Check that the account is still active and the task exists.
+        //  Reject missing tasks too. Fail closed without revealing whether a task ID exists.
         if (!canRead(userId, taskId, null)) {
             log.warn("Rejected task log WebSocket: user {} is not allowed to subscribe task {}",
                     userId, taskId);

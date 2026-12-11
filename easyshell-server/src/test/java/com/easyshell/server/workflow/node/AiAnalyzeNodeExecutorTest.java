@@ -127,7 +127,7 @@ class AiAnalyzeNodeExecutorTest {
         WorkflowNode node = node("分析磁盘输出", "${nodes.up.output}", 1000, 60);
         assertThat(executor.execute(context(node, variables))).isEqualTo(NodeOutcome.SUCCEEDED);
 
-        // 输入先脱敏：模型看到的 prompt 不含明文密码
+        // Redact input before the model sees the prompt so it receives no plaintext password.
         ArgumentCaptor<Prompt> prompt = ArgumentCaptor.forClass(Prompt.class);
         verify(chatModel).call(prompt.capture());
         List<Message> messages = prompt.getValue().getInstructions();
@@ -135,7 +135,7 @@ class AiAnalyzeNodeExecutorTest {
         assertThat(promptText).doesNotContain("hunter2");
         assertThat(promptText).contains("***");
 
-        // 输出也脱敏
+        // Redact output as well.
         @SuppressWarnings("unchecked")
         Map<String, Object> output = (Map<String, Object>) variables.nodeOutput("ai").value();
         assertThat(output.get("model")).isEqualTo("default");

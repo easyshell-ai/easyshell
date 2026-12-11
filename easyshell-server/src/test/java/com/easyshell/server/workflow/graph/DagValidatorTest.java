@@ -19,11 +19,13 @@ import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * DagValidator 单测（设计 §8.1 S4：环 + 可达性 + 孤立 + nodeKey 唯一 + 重复依赖去重）。
+ * DagValidator unit tests (design §8.1 S4): cycles, reachability, isolated nodes,
+ * unique node keys, and duplicate dependency handling.
  *
- * <p>覆盖：环检测（Kahn + DFS 三色，重复依赖不再误报）、缺失入口/出口、孤立节点、
- * 重复 ID、节点类型未知、连线端点不存在、类型不兼容的连线（把手契约）、
- * nodeKey/outputVar 格式与冲突、表达式静态分析、引用非祖先节点。</p>
+ * <p>Cover Kahn and three-color DFS cycle detection without false positives from
+ * duplicate edges, missing entries/exits, isolated nodes, duplicate IDs, unknown
+ * node types, missing endpoints, incompatible handles, nodeKey/outputVar formats
+ * and conflicts, static expression checks, and nonancestor references.</p>
  */
 @DisplayName("DagValidator — 工作流图结构校验")
 class DagValidatorTest {
@@ -152,7 +154,7 @@ class DagValidatorTest {
     }
 
     // ------------------------------------------------------------------
-    // 环检测
+    // Cycle detection
     // ------------------------------------------------------------------
 
     @Nested
@@ -176,7 +178,7 @@ class DagValidatorTest {
             assertThat(validator.hasCycle(definition(nodes, edges))).isTrue();
             List<ValidationIssue> issues = validate(nodes, edges);
             assertThat(hasError(issues, "GRAPH_CYCLE")).isTrue();
-            // 环路径要能指认（a -> b -> a）
+            // Report an identifiable cycle path, such as a -> b -> a.
             assertThat(issues).anySatisfy(i -> assertThat(i.message()).contains("a -> b"));
         }
 
@@ -200,8 +202,8 @@ class DagValidatorTest {
         @Test
         @DisplayName("SF-1 回归：重复依赖（同一对节点两条同向边）不误报有环")
         void duplicateDependencyIsNotACycle() {
-            // DagExecutor.hasCycle 在 dependsOn=[0,0] 时误报有环（inDegree.merge 计数而 adj 用 Set 去重）；
-            // 本实现邻接表去重后入度按去重边计数，重复连线只报 EDGE_DUPLICATE 不报环
+            // DagExecutor.hasCycle gave a false cycle for dependsOn=[0,0] by incrementing indegree while deduplicating adjacency with a Set.
+            // Here indegree counts deduplicated edges too, so duplicate links report EDGE_DUPLICATE without reporting a cycle.
             List<WorkflowNode> nodes = List.of(node("a", "script-exec"), node("b", "notify"));
             List<WorkflowEdge> edges = new ArrayList<>(List.of(edge("a", "b"), edge("a", "b")));
             assertThat(validator.hasCycle(definition(nodes, edges))).isFalse();
@@ -246,7 +248,7 @@ class DagValidatorTest {
     }
 
     // ------------------------------------------------------------------
-    // 入口/出口/孤立
+    // Entry, exit, and isolated nodes
     // ------------------------------------------------------------------
 
     @Nested
@@ -256,8 +258,8 @@ class DagValidatorTest {
         @Test
         @DisplayName("入口被自环吃掉 → EDGE_SELF_LOOP + GRAPH_NO_ENTRY 同时报告")
         void missingEntry() {
-            // 有限 DAG 必然有出口，因此"无出口"只可能伴随环出现；"无入口"则可以由
-            // 自环独立造成（a 自环后没有任何节点入度为 0）——两项判定互不依赖
+            // A finite DAG has an exit, so a graph with no exit also has a cycle.
+            // A self-loop can leave no node with indegree zero. The checks for entry and exit are independent.
             List<WorkflowNode> nodes = List.of(node("a", "script-exec"), node("b", "notify"));
             List<WorkflowEdge> edges = new ArrayList<>(List.of(edge("a", "a"), edge("a", "b")));
             List<ValidationIssue> issues = validate(nodes, edges);
@@ -280,7 +282,7 @@ class DagValidatorTest {
         void missingExit() {
             List<WorkflowNode> nodes = List.of(node("a", "script-exec"), node("b", "condition"));
             List<WorkflowEdge> edges = new ArrayList<>(List.of(edge("a", "b"), edge("b", "a")));
-            // 有环时环错误优先，但 NO_EXIT 也成立（所有节点都有出边）
+            // The cycle error takes precedence, but NO_EXIT also applies because every node has an outgoing edge.
             List<ValidationIssue> issues = validate(nodes, edges);
             assertThat(hasError(issues, "GRAPH_CYCLE")).isTrue();
             assertThat(hasError(issues, "GRAPH_NO_EXIT")).isTrue();
@@ -375,7 +377,7 @@ class DagValidatorTest {
     }
 
     // ------------------------------------------------------------------
-    // 节点与连线结构
+    // Node and edge structure
     // ------------------------------------------------------------------
 
     @Nested
@@ -479,7 +481,7 @@ class DagValidatorTest {
             trueEdge.setCondition("nodes.gate.output.result == true");
             WorkflowEdge falseEdge = edge("gate", "no");
             falseEdge.setSourceHandle("false");
-            // handle 存在时旧 condition 字段允许保留（被 handle 取代），即使两条都带也不报错
+            // An explicit handle supersedes the legacy condition field, which may still be present without causing an error.
             falseEdge.setCondition("nodes.gate.output.result == false");
             assertThat(hasError(validate(nodes, List.of(trueEdge, falseEdge)),
                     "EDGE_TYPE_INCOMPATIBLE")).isFalse();
@@ -506,7 +508,7 @@ class DagValidatorTest {
     }
 
     // ------------------------------------------------------------------
-    // outputVar 与表达式
+    // outputVar and expressions
     // ------------------------------------------------------------------
 
     @Nested
@@ -585,7 +587,7 @@ class DagValidatorTest {
                     node("a", "script-exec"), node("b", "notify"), node("c", "notify"),
                     node("other", "script-exec"));
             WorkflowEdge bc = edge("b", "c");
-            bc.setCondition("nodes.other.output.x > 1");   // other 与 c 同层，不是祖先
+            bc.setCondition("nodes.other.output.x > 1");   // other is on the same layer as c, so it is not an ancestor.
             List<WorkflowEdge> edges = List.of(edge("a", "b"), edge("a", "other"), bc);
             assertThat(hasError(validate(nodes, edges), "EXPRESSION_REFERENCE_NOT_ANCESTOR")).isTrue();
         }
@@ -780,7 +782,7 @@ class DagValidatorTest {
     }
 
     // ------------------------------------------------------------------
-    // 工作流 2.1：classifier / code / llm
+    // Workflow 2.1: classifier, code, and LLM
     // ------------------------------------------------------------------
 
     @Nested
@@ -975,7 +977,7 @@ class DagValidatorTest {
     }
 
     // ------------------------------------------------------------------
-    // 祖先集合
+    // Ancestor set
     // ------------------------------------------------------------------
 
     @Nested

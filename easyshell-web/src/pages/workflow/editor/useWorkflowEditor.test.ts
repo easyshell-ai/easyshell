@@ -323,9 +323,9 @@ describe('useWorkflowEditor', () => {
     await act(async () => {
       vi.advanceTimersByTime(SAVE_DEBOUNCE_MS);
     });
-    // 第一次保存带初始令牌 4
+    // The first save uses the initial token 4.
     expect(saveWorkflowDraft.mock.calls[0][1].baseVersion).toBe(4);
-    // 保存成功后令牌换成服务端回传的 baseVersion(7)，而不是 version(5)
+    // Use the saved baseVersion (7) as the new token, not the version number (5).
     act(() => {
       result.current.commit('add-node', nextSnapshot(2));
     });
@@ -411,7 +411,7 @@ describe('useWorkflowEditor', () => {
     expect(view.result.current.dirty).toBe(false);
     expect(view.result.current.canUndo).toBe(false);
 
-    // 新工作流的 baseVersion 必须是 9，而不是上一个工作流的 4
+    // The new workflow must use baseVersion 9, not the previous workflow's 4.
     act(() => {
       view.result.current.commit('add-node', nextSnapshot(1));
     });
@@ -437,7 +437,7 @@ describe('useWorkflowEditor', () => {
     });
     expect(saveWorkflowDraft).toHaveBeenCalledTimes(1);
 
-    // 请求在飞时继续编辑：generation 变了，旧响应不能清 dirty
+    // Continue editing during the save. The generation change prevents the old response from clearing dirty.
     act(() => {
       result.current.commit('add-node', nextSnapshot(2));
     });
@@ -448,7 +448,7 @@ describe('useWorkflowEditor', () => {
     expect(saveWorkflowDraft).toHaveBeenCalledTimes(1);
     expect(result.current.definition.nodes).toHaveLength(3);
 
-    // trailing save：带服务端回传的新令牌，且包含保存期间的新编辑
+    // The trailing save uses the returned token and includes edits made during the first request.
     await act(async () => {
       vi.advanceTimersByTime(SAVE_DEBOUNCE_MS);
     });

@@ -1,8 +1,8 @@
 /**
- * ANSI 转义解析（S6：必须产 React 元素，全仓维持 0 处 dangerouslySetInnerHTML）。
+ * Parse ANSI escapes into styled text segments for React.
  *
- * agent 原始日志带 SGR 颜色/加粗序列。这里只解析 \x1b[...m（其余 CSI 序列直接丢弃），
- * 输出带样式描述符的文本段，由组件渲染成 <span style>——不产生 HTML 字符串，XSS 面为零。
+ * Agent logs carry SGR color and emphasis sequences. Interpret only \x1b[...m and discard other CSI sequences.
+ * React renders the styled segments as spans without interpreting the log text as HTML.
  */
 
 export interface AnsiStyle {
@@ -20,10 +20,10 @@ export interface AnsiSegment {
   style: AnsiStyle;
 }
 
-// eslint-disable-next-line no-control-regex -- 解析 ANSI 转义就必须匹配 ESC (0x1b)
+// eslint-disable-next-line no-control-regex -- ANSI escapes begin with the ESC character (0x1b).
 const ANSI_PATTERN = /\x1b\[([0-9;?]*)([A-Za-z])/g;
 
-/** 30-37 / 90-97 -> CSS 颜色；只映射标准 16 色，其余按默认色处理 */
+/** Map SGR codes 30-37 and 90-97 to the 16 standard foreground colors. */
 const FOREGROUND: Record<number, string> = {
   30: '#000000', 31: '#cd3131', 32: '#0dbc79', 33: '#e5e510',
   34: '#2472c8', 35: '#bc3fbc', 36: '#11a8cd', 37: '#e5e5e5',
@@ -38,7 +38,7 @@ const BACKGROUND: Record<number, string> = {
   104: '#3b8eea', 105: '#d670d6', 106: '#29b8db', 107: '#ffffff',
 };
 
-/** 解析一行日志为带样式的文本段（无转义时返回单段） */
+/** Parse one log line into styled segments, or a single segment if it has no escapes. */
 export function parseAnsi(line: string): AnsiSegment[] {
   if (!line) return [];
   const segments: AnsiSegment[] = [];
@@ -64,7 +64,7 @@ export function parseAnsi(line: string): AnsiSegment[] {
     if (final === 'm') {
       style = applySgr(style, params);
     }
-    // 其余 CSI（光标移动/清屏等）在只读日志里直接丢弃
+    // Discard cursor movement, screen clearing, and other CSI control sequences in read-only logs.
   }
   push(line.slice(cursor));
   return segments;
@@ -108,7 +108,7 @@ function sameStyle(a: AnsiStyle, b: AnsiStyle): boolean {
   );
 }
 
-/** 去掉所有转义序列（用于复制/搜索） */
+/** Strip ANSI escapes for copying and searching. */
 export function stripAnsi(line: string): string {
   return line.replace(ANSI_PATTERN, '');
 }

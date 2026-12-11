@@ -6,8 +6,8 @@ import type { WorkflowDefinition, WorkflowNode } from '../../types';
 import { availableVariablesForNode, knownOutputFieldsOf, type WorkflowVariableGroup } from '../../variables';
 
 /**
- * 数据 Tab：上游可用变量（可复制）、本节点输出路径、输入契约。
- * 变量目录唯一来源是 variables.ts（availableVariablesForNode），这里不另建目录。
+ * Show upstream variables, this node's output path, and its input contract.
+ * Use availableVariablesForNode in variables.ts as the single variable inventory.
  */
 export interface DataFlowTabProps {
   definition: WorkflowDefinition;

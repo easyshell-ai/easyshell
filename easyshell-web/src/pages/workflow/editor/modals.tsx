@@ -21,12 +21,12 @@ import { sourceHandlesForNode } from '../graph';
 
 const { Text } = Typography;
 
-/* ── 发布弹窗：issues 列表（ERROR 红 / WARNING 黄） ───────────────── */
+/* Publish dialog: red for errors and yellow for warnings. */
 
 export interface PublishModalProps {
   open: boolean;
   issues: ValidationIssue[];
-  /** 只有 WARNING 时才允许继续发布 */
+  /** Allow publication to continue when the issues contain warnings only. */
   onCancel: () => void;
   onConfirm: () => void;
   onRevalidate: () => void;
@@ -90,7 +90,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({ open, issues, onCanc
   );
 };
 
-/* ── 触发弹窗：input 表单 + Idempotency-Key ───────────────────────── */
+/* Run dialog: inputs and idempotency key */
 
 export interface TriggerModalProps {
   open: boolean;
@@ -98,13 +98,13 @@ export interface TriggerModalProps {
   workflowName: string;
   version?: number;
   onCancel: () => void;
-  onSubmit: (inputs: Record<string, unknown>, idempotencyKey: string) => void;
+  onSubmit: (inputs: Record<string, unknown>, idempotencyKey: string) => void | Promise<void>;
   loading: boolean;
 }
 
 /**
- * 触发弹窗的表单值：入参变量（schema 限定 `^[a-z][a-z0-9_]{0,63}$`，不可能以 `_` 开头）
- * + 由 antd 托管的幂等键字段。
+ * The form holds workflow inputs and an Ant Design-managed idempotency key.
+ * Input names match ^[a-z][a-z0-9_]{0,63}$ and therefore cannot collide with an underscore-prefixed key.
  */
 interface TriggerFormValues extends Record<string, unknown> {
   __idem?: string;
@@ -115,12 +115,12 @@ function newIdempotencyKey(): string {
   return `idem-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
 }
 
-/** antd `validateFields` 的 reject 形如 `{ errorFields, values, outOfDate }`，据此区分校验失败与其它异常 */
+/** Ant Design validateFields rejects with { errorFields, values, outOfDate }, which distinguishes validation errors from other failures. */
 function isValidationRejection(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'errorFields' in error;
 }
 
-/** JSON 入参编辑框的初值：对象/数组序列化成文本，字符串原样展示 */
+/** Serialize objects and arrays for the JSON input field. Display strings as provided. */
 function jsonInitialValue(value: unknown): string {
   if (value == null) return '';
   if (typeof value === 'string') return value;
@@ -137,7 +137,7 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
   const { t } = useTranslation();
   const [form] = Form.useForm<TriggerFormValues>();
 
-  // 每次打开弹窗都换一把新幂等键（字段由 antd 托管，直接写 store，Input 同步刷新）
+  // Generate a new idempotency key on each opening. Updating the Ant Design form store also updates the input.
   useEffect(() => {
     if (open) form.setFieldValue('__idem', newIdempotencyKey());
   }, [open, form]);
@@ -145,11 +145,14 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
   const variables = useMemo(() => Object.entries(definition.variables || {}), [definition.variables]);
 
   const handleOk = async () => {
+    let inputs: Record<string, unknown>;
+    let key: string;
     try {
-      // 无入参变量时表单同样已挂载（至少含幂等键字段），validateFields 直接放行，inputs 为 {}
+      // The form stays mounted even without workflow variables. It contains the idempotency key, and the validated inputs are then {}.
       const { __idem, ...raw } = await form.validateFields();
-      const inputs: Record<string, unknown> = { ...raw };
-      // JSON 字段在 TextArea 里是文本；提交前转成对象/数组，空串表示未提供
+      inputs = { ...raw };
+      key = __idem ?? '';
+      // JSON input is text in the form. Parse it before submission and treat blank text as an omitted value.
       for (const [name, spec] of variables) {
         if (spec.type !== 'json') continue;
         const value = inputs[name];
@@ -157,12 +160,16 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
           inputs[name] = value.trim() ? JSON.parse(value) : undefined;
         }
       }
-      onSubmit(inputs, __idem ?? '');
     } catch (error) {
-      // 校验失败（含幂等键被清空）或提交回调抛错：都必须给用户可见反馈，绝不再静默吞掉
       message.error(
         isValidationRejection(error) ? t('workflow.trigger.validationFailed') : t('workflow.trigger.failed'),
       );
+      return;
+    }
+    try {
+      await onSubmit(inputs, key);
+    } catch {
+      message.warning(t('workflow.trigger.outcomeUnknown'));
     }
   };
 
@@ -256,7 +263,7 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
   );
 };
 
-/* ── 409 三选一（不做自动合并，设计 §4.3） ─────────────────────────── */
+/* Three draft conflict choices, without an automatic merge (design §4.3) */
 
 export interface VersionConflictModalProps {
   open: boolean;
@@ -297,7 +304,7 @@ export const VersionConflictModal: React.FC<VersionConflictModalProps> = ({
   );
 };
 
-/* ── 连线条件编辑（双击边打开） ───────────────────────────────────── */
+/* Edit an edge condition by double-clicking the edge */
 
 export interface EdgeEditModalProps {
   open: boolean;
@@ -328,8 +335,8 @@ export const EdgeEditModal: React.FC<EdgeEditModalProps> = ({ open, edge, nodes,
 
   const sourceNode = nodes.find((n) => n.key === edge?.from);
   const sourceType = sourceNode?.type;
-  // condition 的 IF/ELSE、classifier 的 class/default 都由 sourceHandle 真实门控（§2.2）：
-  // 不再要求用户把表达式/分类写两遍，边编辑弹窗直接展示分支。
+  // sourceHandle controls condition IF/ELSE branches and classifier class/default branches (§2.2).
+  // Show the branch directly so users do not have to enter a second expression or class.
   const conditionGated = sourceType === 'condition';
   const classifierGated = sourceType === 'classifier';
   const branchGated = conditionGated || classifierGated;

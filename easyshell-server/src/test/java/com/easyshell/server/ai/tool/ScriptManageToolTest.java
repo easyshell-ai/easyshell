@@ -19,8 +19,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * B1-a 回归：ScriptManageTool 曾把 userId 硬编码成 1L 写入脚本库。
- * 修复后从会话上下文取真实用户，上下文缺失时拒绝创建（fail-closed）。
+ * B1-a regression: ScriptManageTool used to save scripts with a hardcoded userId of 1L.
+ * Use the actual session user and refuse creation if the context is missing.
  */
 @ExtendWith(MockitoExtension.class)
 @DisplayName("ScriptManageTool — 用户上下文")

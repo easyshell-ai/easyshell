@@ -18,17 +18,19 @@ import type {
 } from './types';
 
 /**
- * 工作流 REST 客户端（设计 §6.1，M1 17 个端点）。
+ * Workflow REST client for the 17 M1 endpoints (design §6.1).
  *
- * 路径/方法/权限严格对齐设计文档：
- *   基础路径 /api/v1/workflow；POST /runs 在 v3 已删除（触发唯一入口是 POST /{id}/runs）。
- * 错误表现按 §6.2：调用方拿到 { code, message } 信封后自行分流（400 表单红字 / 403 页 /
- * 404 页 / 409 三选一弹窗 / 422 issues 面板 / 449 审批确认 / 429 排队 / 500 错误页）。
+ * Endpoints are rooted at /api/v1/workflow. Since v3, trigger runs only through
+ * POST /{id}/runs; the standalone POST /runs endpoint was removed.
+ * Callers interpret the code/message envelope (§6.2): 400 for form errors, 403 and
+ * 404 for error pages, 409 for draft conflict choices, 422 for validation issues,
+ * 449 for approval confirmation, 429 for queuing, and 500 for server errors.
  *
- * 响应形状以服务端契约为权威（后端 WorkflowApiContractTest 锁死）：详情是
- * {workflow, versions, draft}；草稿/版本详情是平铺的版本摘要 + definition；草稿的乐观锁
- * 令牌叫 baseVersion（不是 version）；validate 返回 {valid, issues, estimatedRisk, riskMatches}；
- * 触发请求体是 {input, idempotencyKey, versionId}；run/nodeRun 的 input/output/variables 是解析后的对象。
+ * WorkflowApiContractTest verifies the server contract. Details contain
+ * {workflow, versions, draft}. Draft and version details add definition to a flat
+ * version summary. The optimistic lock token is baseVersion. Validation returns
+ * {valid, issues, estimatedRisk, riskMatches}. The trigger body contains input,
+ * idempotencyKey, and versionId. Run and node run data use parsed JSON values.
  */
 
 export interface WorkflowPageQuery {
@@ -68,7 +70,7 @@ export interface SaveDraftRequest {
   definitionSha256?: string;
   expectedAbsent?: true;
   changelog?: string;
-  /** 409 三选一：reject(默认) / overwrite 覆盖保存 / copy 另存副本 */
+  /** Conflict handling: reject by default, overwrite the draft, or save a copy. */
   onConflict?: 'reject' | 'overwrite' | 'copy';
 }
 
@@ -85,7 +87,7 @@ export interface PublishRequest {
   changelog?: string;
 }
 
-/** 触发运行：服务端字段名是 input / idempotencyKey（幂等键在 body，不在请求头） */
+/** Send input and idempotencyKey in the request body. The server does not read the key from a header. */
 export interface TriggerRunRequest {
   input: Record<string, unknown>;
   idempotencyKey: string;
@@ -97,7 +99,7 @@ export interface ApprovalDecisionRequest {
   comment?: string;
 }
 
-/* ── 工作流 CRUD ─────────────────────────────────────────────────── */
+/* Workflow CRUD */
 
 export function getWorkflowPage(params: WorkflowPageQuery = {}): Promise<ApiResponse<PageResponse<WorkflowSummary>>> {
   return request.get('/v1/workflow/page', { params });
@@ -115,12 +117,12 @@ export function updateWorkflow(id: number, data: WorkflowUpdateRequest): Promise
   return request.put(`/v1/workflow/${id}`, data);
 }
 
-/** 软删 → archived（G-18） */
+/** Soft-delete by switching the status to archived (G-18). */
 export function archiveWorkflow(id: number): Promise<ApiResponse<null>> {
   return request.delete(`/v1/workflow/${id}`);
 }
 
-/* ── 版本 / 草稿 ─────────────────────────────────────────────────── */
+/* Versions and drafts */
 
 export function getWorkflowVersions(id: number): Promise<ApiResponse<WorkflowVersionSummary[]>> {
   return request.get(`/v1/workflow/${id}/versions`);
@@ -134,12 +136,12 @@ export function saveWorkflowDraft(id: number, data: SaveDraftRequest): Promise<A
   return request.put(`/v1/workflow/${id}/versions/draft`, data);
 }
 
-/* ── 校验 / 发布 / 触发 ──────────────────────────────────────────── */
+/* Validation, publication, and triggers */
 
 /**
- * 从响应体里取 issues[]：200 的 validate 是 {valid, issues, …}，422 的 publish 也是同一形状，
- * 而两者的 TS 类型一个是 WorkflowValidationResult、一个是 WorkflowVersionSummary——
- * 按运行时形态取，别让类型把 issues 面板逼成空。
+ * Read issues from the runtime payload. A successful validate response and a
+ * 422 publish response both carry issues, even though the declared response types
+ * are WorkflowValidationResult and WorkflowVersionSummary, respectively.
  */
 export function issuesOf(data: unknown): ValidationIssue[] {
   const issues = (data as { issues?: unknown } | null | undefined)?.issues;
@@ -147,15 +149,15 @@ export function issuesOf(data: unknown): ValidationIssue[] {
 }
 
 /**
- * 预校验：必须把要校验的 definition 放进请求体。
+ * Include the exact definition to validate in the request body.
  *
- * <p>服务端 {@code POST /{id}/validate} 只校验请求体里的 definition，空 body 是
- * 400 WORKFLOW_PARAM_INVALID（历史上漏了 {@code required=false}，空 body 被 Jackson
- * 抛成 500，而调用方把非 200 一律当成"无 issues"，于是 ERROR 工作流在发布弹窗里
- * 显示成"校验通过"并放行发布按钮）。</p>
+ * <p>POST /{id}/validate rejects a missing body with 400 WORKFLOW_PARAM_INVALID.
+ * Previously, when required=false was missing, Jackson raised an error that surfaced
+ * as 500. A caller treated any non-200 response as having no issues and incorrectly
+ * presented a failing definition as ready to publish.</p>
  *
- * <p>编辑器传本地草稿（含未保存改动，校验的必须是用户眼前这份）；列表页没有编辑器
- * 状态，先拉详情取服务端草稿 definition。</p>
+ * <p>The editor submits its current draft, including unsaved edits. The list page
+ * has no local editor state, so it first fetches the server's draft definition.</p>
  */
 export function validateWorkflow(
   id: number,
@@ -170,14 +172,15 @@ export function publishWorkflow(id: number, data: PublishRequest): Promise<ApiRe
 }
 
 /**
- * 触发运行。幂等键在<b>请求体</b>里（服务端 uk_wfr_idem(started_by, idempotency_key)），
- * 同 userId 同 key 重复触发返回首个 run；同 key 不同入参 → 400 IDEMPOTENCY_CONFLICT。
+ * Trigger a run with an idempotency key in the request body. The server's
+ * uk_wfr_idem constraint scopes keys to started_by. Repeating a key with the same
+ * inputs returns the first run; different inputs return 400 IDEMPOTENCY_CONFLICT.
  */
 export function triggerWorkflowRun(id: number, data: TriggerRunRequest): Promise<ApiResponse<WorkflowRunControlSummary>> {
   return request.post(`/v1/workflow/${id}/runs`, data);
 }
 
-/* ── 运行 ────────────────────────────────────────────────────────── */
+/* Workflow runs */
 
 export function getWorkflowRuns(
   params: { page?: number; size?: number; workflowId?: number; status?: string } = {}
@@ -189,7 +192,7 @@ export function getWorkflowRun(runId: string): Promise<ApiResponse<WorkflowRunDe
   return request.get(`/v1/workflow/runs/${runId}`);
 }
 
-/** B10：取消是"下一检查点传播"，强披露 */
+/** Cancellation propagates at the next checkpoint. Make that delay clear to the user (B10). */
 export function cancelWorkflowRun(runId: string): Promise<ApiResponse<WorkflowRunControlSummary>> {
   return request.post(`/v1/workflow/runs/${runId}/cancel`);
 }
@@ -207,7 +210,7 @@ export function testWorkflowCode(id: number, data: {
   return request.post(`/v1/workflow/${id}/nodes/code/test`, data);
 }
 
-/* ── 审批 ────────────────────────────────────────────────────────── */
+/* Approvals */
 
 export function getPendingWorkflowApprovals(): Promise<ApiResponse<WorkflowApproval[]>> {
   return request.get('/v1/workflow/approvals/pending');

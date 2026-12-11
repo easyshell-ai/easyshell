@@ -199,7 +199,7 @@ class WorkflowResumeServiceTest {
                     assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
                     assertThatThrownBy(() -> competing.get(300, TimeUnit.MILLISECONDS))
                             .isInstanceOf(TimeoutException.class);
-                    // REQUIRED 必须加入当前事务，而不是在持有 run 锁时开启 REQUIRES_NEW。
+                    // REQUIRED must join the current transaction rather than opening REQUIRES_NEW while holding the run lock.
                     assertThat(store.expire(approval.getId())).isTrue();
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();

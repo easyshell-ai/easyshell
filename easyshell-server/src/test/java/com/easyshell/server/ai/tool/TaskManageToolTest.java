@@ -17,9 +17,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -31,8 +34,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * B1-a 回归：AI 工具曾把 userId 硬编码成 1L，审计永远记成"用户 1"。
- * 修复后必须从会话上下文取真实用户，上下文缺失时拒绝执行（fail-closed）。
+ * B1-a regression: AI tools used to hardcode userId to 1L, attributing every audit entry to user 1.
+ * Use the actual session user and refuse execution if the context is missing.
  */
 @ExtendWith(MockitoExtension.class)
 @DisplayName("TaskManageTool — 用户上下文与归属校验")
@@ -165,24 +168,26 @@ class TaskManageToolTest {
     }
 
     @Test
-    @DisplayName("listRecentTasks 只列当前用户的任务")
-    void listRecentTasks_scopedToCurrentUser() {
-        allow("task_mine");
-        when(taskService.listTasks()).thenReturn(List.of(task("task_mine", 99L)));
+    void listRecentTasksReadsOnePageForAnActiveLiteAccount() {
+        var page = PageRequest.of(0, 20);
+        var newest = IntStream.rangeClosed(1, 20).mapToObj(i -> task("task_" + i, 99L)).toList();
+        when(taskService.listTasks(null, page)).thenReturn(new PageImpl<>(newest, page, 250));
 
         tool = tool.forUser(42L, "10.0.0.1");
         String result = tool.listRecentTasks();
 
-        assertThat(result).contains("task_mine");
+        assertThat(result).contains("[task_1]", "[task_20]", "共 250 条").doesNotContain("[task_21]");
+        assertThat(result.indexOf("[task_1]")).isLessThan(result.indexOf("[task_20]"));
         verify(taskService,never()).listTasks(42L);
-        verify(taskService).listTasks();
+        verify(taskService,never()).listTasks();
+        verify(taskService).listTasks(null, page);
     }
 
     @Test
     void incompleteOrUnauthorizedSnapshotsNeverExposeTask() {
         Task visible = task("visible", 42L);
         Task hidden = task("hidden", 42L);
-        when(taskService.listTasks()).thenReturn(List.of(visible, hidden));
+        when(taskService.listTasks(null, PageRequest.of(0, 20))).thenReturn(new PageImpl<>(List.of(visible, hidden)));
         allow("visible");
         String result = tool.forUser(42L, "").listRecentTasks();
         assertThat(result).contains("visible","hidden");

@@ -3,9 +3,9 @@ package com.easyshell.server.model.dto;
 import lombok.Data;
 
 /**
- * 发布请求（§6.1 POST /api/v1/workflow/{id}/publish）。
+ * Publish request (§6.1, POST /api/v1/workflow/{id}/publish).
  *
- * <p>必须绑定预校验的草稿令牌；旧客户端缺少令牌时返回冲突。</p>
+ * <p>Bind publication to the prevalidated draft token. Older clients that omit the token receive a conflict.</p>
  */
 @Data
 public class WorkflowPublishRequest {

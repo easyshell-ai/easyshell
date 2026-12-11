@@ -1,9 +1,9 @@
 /**
- * definition_json 的 TS 镜像（服务端权威 schema = workflow/model/*.java，未知字段一律拒绝，
- * 设计 §4.1 / NF-4：schema 冻结为 definition.schema.json 进 Git）。
+ * TypeScript representation of definition_json. The server models in workflow/model
+ * define the schema and reject unknown fields. See definition.schema.json (§4.1 / NF-4).
  *
- * 字段名与服务端 WorkflowDefinition / WorkflowNode / WorkflowEdge / VariableSpec 一一对应，
- * 前端镜像仅供编辑体验；权威校验在服务端。
+ * Field names mirror WorkflowDefinition, WorkflowNode, WorkflowEdge, and VariableSpec.
+ * The editor uses these types; the server performs authoritative validation.
  */
 
 export type WorkflowNodeType =
@@ -24,12 +24,12 @@ export type VariableValueType = 'string' | 'number' | 'boolean' | 'json';
 
 export interface VariableSpec {
   type: VariableValueType;
-  /** 展示名；触发弹窗优先显示 label，缺省显示 name */
+  /** Display name in the run dialog. Defaults to the variable name. */
   label?: string;
   required?: boolean;
   default?: unknown;
   description?: string;
-  /** 仅 type=string：下拉枚举值；非空时触发弹窗渲染 Select */
+  /** Allowed values for string inputs. The run dialog renders a Select when nonempty. */
   options?: string[];
 }
 
@@ -37,7 +37,7 @@ export interface VariableSpec {
 export type FailurePolicyCode = 'abort' | 'skip' | 'partial' | 'compensate';
 
 /**
- * 节点私有 config 的字段名口径（服务端权威，逐字对齐执行器的读取键）：
+ * Node-specific configuration keys match the server executors exactly:
  * script-exec → `ScriptExecNodeExecutor.configString("script")` /
  *   `configMap("targets")` / `config.get("parameters")` / `config.get("rawParams")`
  * notify       → `NotifyNodeExecutor.configList("channels")` / `configString("messageTemplate")`
@@ -50,33 +50,33 @@ export type TargetsMode = 'explicit' | 'cluster' | 'tag' | 'variable';
 
 export interface TargetsConfig {
   mode: TargetsMode;
-  /** explicit 模式：agent id 列表 */
+  /** Agent IDs in explicit mode. */
   agentIds?: string[];
-  /** cluster 模式：集群 id 列表 */
+  /** Cluster IDs in cluster mode. */
   clusterIds?: number[];
-  /** tag 模式：标签 id 列表 */
+  /** Tag IDs in tag mode. */
   tagIds?: number[];
-  /** variable 模式：上游产出主机列表的表达式路径 */
+  /** Expression path to an upstream host list in variable mode. */
   variableRef?: string;
 }
 
 export interface ScriptExecConfig {
-  /** 预校验文本；库来源发布时由服务端核对并快照。 */
+  /** Text used for preflight validation. On publish, the server verifies and snapshots library sources. */
   script?: string;
-  /** 旧草稿字段，不用于启用脚本库来源。 */
+  /** Legacy draft field. It does not enable the script library as a source. */
   scriptId?: string;
   scriptSource?: ScriptLibrarySource;
-  /** 槽位取值：字面量或 ${path} 表达式 */
+  /** Parameter values: literals or ${path} expressions. */
   parameters?: Record<string, string>;
-  /** 声明为 `{{NAME:raw}}` 的参数名（必须同时 riskPolicy >= allow_medium） */
+  /** Parameters declared as `{{NAME:raw}}`. Requires riskPolicy to allow medium risk. */
   rawParams?: string[];
-  /** 寻址（必填，mode 缺失 → 发布 ERROR） */
+  /** Target selection. Publishing fails if the mode is missing. */
   targets?: TargetsConfig;
-  /** reject(默认) / raw / truncate */
+  /** Defaults to reject. */
   onUnsafeValue?: 'reject' | 'raw' | 'truncate';
-  /** block(默认) / allow_medium / strict */
+  /** Defaults to block. */
   riskPolicy?: 'block' | 'allow_medium' | 'strict';
-  /** task 派发超时秒（节点级 timeoutSec 之外的第二口径，见执行器 :328） */
+  /** Task dispatch timeout in seconds, separate from the node's timeoutSec. */
   timeoutSeconds?: number;
 }
 
@@ -88,31 +88,31 @@ export interface ScriptLibrarySource {
 }
 
 export interface NotifyConfig {
-  /** 渠道 key 数组（1..6）：telegram / discord / dingtalk / slack / feishu / wechat-work */
+  /** One to six channel keys: telegram, discord, dingtalk, slack, feishu, or wechat-work. */
   channels?: string[];
-  /** 消息模板：支持 ${path} 与 {{NAME}}（NAME 取自 parameters） */
+  /** Message template: supports ${path} and {{NAME}} values from parameters. */
   messageTemplate?: string;
-  /** {{NAME}} 槽位取值 */
+  /** Values for {{NAME}} placeholders. */
   parameters?: Record<string, string>;
-  /** info(默认) / warning / error，非 info 时给内容加前缀 */
+  /** Defaults to info. Other levels prefix the message. */
   level?: 'info' | 'warning' | 'error';
 }
 
 export type ApprovalMode = 'approval' | 'human-confirm';
 
 export interface ApprovalConfig {
-  /** approval(默认) / human-confirm（后者标题加"人工确认"前缀） */
+  /** Defaults to approval. The human-confirm mode adds a manual confirmation prefix to the title. */
   mode?: ApprovalMode;
-  /** 审批标题（必填，支持模板渲染） */
+  /** Required approval title. Supports template rendering. */
   title?: string;
-  /** 详情模板；缺省用执行器内置快照 */
+  /** Details template. Defaults to the executor's built-in snapshot. */
   detailTemplate?: string;
-  /** ADMIN(默认) / SUPER_ADMIN */
+  /** Approver roles: ADMIN by default, or SUPER_ADMIN. */
   /** 60..604800 */
   timeoutSec?: number;
-  /** approve / reject(默认) / fail */
+  /** Defaults to reject. */
   onTimeout?: 'approve' | 'reject' | 'fail';
-  /** 标题/详情模板里的 {{NAME}} 槽位取值 */
+  /** Values for {{NAME}} placeholders in the title and details templates. */
   parameters?: Record<string, string>;
 }
 
@@ -122,20 +122,20 @@ export interface WaitConfig {
 }
 
 export interface ConditionConfig {
-  /** 条件表达式（≤512 字符，白名单子集） */
+  /** Condition expression, limited to 512 characters and the allowed syntax. */
   expression?: string;
 }
 
 /**
- * start 的入参不在 config 里：工作流入参统一写 definition.variables（§2.1）。
- * 保留空接口是为了让 NodeFormPanel / inspector 的按类型分派有一致的类型出口。
+ * Start-node inputs are defined in definition.variables (§2.1).
+ * This empty interface keeps the type-based dispatch in NodeFormPanel and the inspector consistent.
  */
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface StartConfig {}
 
 export interface TransformMapping {
   name: string;
-  /** 字面量或 ${path}；纯 ${path} 保留原类型 */
+  /** A literal or ${path}. A standalone ${path} preserves the original value type. */
   value: string;
 }
 
@@ -147,28 +147,28 @@ export type AiOutputMode = 'text' | 'json' | 'json_schema_v1' | (string & {});
 
 export interface AiAnalyzeConfig {
   instructions?: string;
-  /** 上游输入表达式，如 ${nodes.check.output}；可截断到 maxInputChars */
+  /** Expression such as ${nodes.check.output}. The resolved input can be truncated to maxInputChars. */
   input?: string;
-  /** 8000 默认；AI 只做分析，不执行命令 */
+  /** Defaults to 8000. The model analyzes input without executing commands. */
   maxInputChars?: number;
-  /** text(默认) / json：json 模式要求模型返回结构化 JSON */
+  /** Defaults to text. JSON mode requests structured JSON from the model. */
   outputMode?: AiOutputMode;
-  /** 旧 json 模式为提示词；json_schema_v1 由服务端校验。 */
+  /** A prompt hint in legacy JSON mode; validated by the server in json_schema_v1 mode. */
   jsonSchema?: string;
 }
 
-/** LLM 节点：通用文本 / 结构化 JSON 生成，不执行任何命令 */
+/** LLM node for text or structured JSON generation without command execution. */
 export interface LlmConfig {
-  /** null = 默认 AI provider */
+  /** null selects the default AI provider. */
   provider?: string | null;
-  /** null = provider 默认模型 */
+  /** null selects the provider's default model. */
   model?: string | null;
   systemPrompt?: string;
-  /** 必填模板，支持 ${path} */
+  /** Required template; supports ${path}. */
   userPrompt?: string;
-  /** text(默认) / json */
+  /** Defaults to text. */
   outputMode?: AiOutputMode;
-  /** json 模式下的 schema 提示 */
+  /** Schema hint in JSON mode. */
   jsonSchema?: string;
   /** 0..2 */
   temperature?: number;
@@ -181,7 +181,7 @@ export interface ClassifierClass {
   description?: string;
 }
 
-/** 问题分类节点：每个 class 一个出边把手 + default */
+/** Classifier node with one outgoing handle per class, plus default. */
 export interface ClassifierConfig {
   input?: string;
   classes?: ClassifierClass[];
@@ -192,7 +192,7 @@ export interface ClassifierConfig {
 
 export type CodeLanguage = 'javascript' | 'python';
 
-/** 沙箱数据转换节点：只做数据变换，不做主机操作 */
+/** Sandbox node for data transformations without host operations. */
 export interface CodeConfig {
   language?: CodeLanguage;
   code?: string;
@@ -203,7 +203,7 @@ export interface CodeConfig {
 
 export interface EndOutput {
   name: string;
-  /** 字面量或 ${path}；纯 ${path} 保留原类型 */
+  /** A literal or ${path}. A standalone ${path} preserves the original value type. */
   value: string;
 }
 
@@ -212,22 +212,22 @@ export interface EndConfig {
 }
 
 export interface WorkflowNode {
-  /** ^[a-z][a-z0-9_]{0,63}$，图内稳定 ID */
+  /** Stable ID within the graph, matching ^[a-z][a-z0-9_]{0,63}$. */
   key: string;
   type: WorkflowNodeType;
   name: string;
   position: { x: number; y: number };
-  /** 节点类型私有配置 */
+  /** Node-specific configuration. */
   config: Record<string, unknown>;
   retryMax?: number;
   retryIntervalSec?: number;
-  /** null = 用 engine.default-node-timeout-sec */
+  /** null uses engine.default-node-timeout-sec. */
   timeoutSec?: number | null;
   onFailure?: FailurePolicyCode;
   outputVar?: string;
-  /** reject(默认) / raw / truncate */
+  /** Defaults to reject. */
   onUnsafeValue?: 'reject' | 'raw' | 'truncate';
-  /** block(默认) / allow_medium / strict */
+  /** Defaults to block. */
   riskPolicy?: 'block' | 'allow_medium' | 'strict';
 }
 
@@ -236,11 +236,11 @@ export interface WorkflowEdge {
   from: string;
   to: string;
   /**
-   * 出边语义（§2.2）：condition 节点写 `true` / `false`；其他节点写 `out`（可省略）。
-   * 旧定义没有该字段时，condition 节点回落到 condition 表达式映射。
+   * Outgoing handle (§2.2): use `true` or `false` for condition nodes, named handles
+   * for classifiers, and an optional `out` elsewhere. Legacy condition edges infer it from the expression.
    */
   sourceHandle?: string;
-  /** 旧语义门控；condition 的 true/false handle 优先于它 */
+  /** Legacy edge gate. A condition node's true/false handle takes precedence. */
   condition?: string;
   onUpstreamFailure?: 'abort' | 'skip' | 'partial';
 }
@@ -254,7 +254,7 @@ export interface WorkflowDefinition {
   edges: WorkflowEdge[];
 }
 
-/* ── API 镜像（§6.1 / §6.2） ─────────────────────────────────────────── */
+/* API types (§6.1 / §6.2) */
 
 import type { PageResponse } from '../../types';
 
@@ -306,7 +306,7 @@ export interface WorkflowVersionDetail extends WorkflowVersionSummary {
 export interface WorkflowDetail {
   workflow: WorkflowSummary;
   versions: WorkflowVersionSummary[];
-  /** 草稿行；不存在时为 null（发布后会自动新建，G-14） */
+  /** Draft version, or null if absent. Publishing creates a new draft automatically (G-14). */
   draft: WorkflowVersionDetail | null;
 }
 
@@ -318,8 +318,8 @@ export interface ValidationIssue {
 }
 
 /**
- * 校验结果（POST /{id}/validate 与发布 422 的响应体）。
- * 不是裸 issues[]：estimatedRisk 是插值前估算值（G-16：UI 必须标注"估算值"）。
+ * Response to POST /{id}/validate and to a 422 publish failure.
+ * estimatedRisk is computed before interpolation and must be labeled as an estimate (G-16).
  */
 export interface WorkflowValidationResult {
   valid: boolean;
@@ -349,7 +349,7 @@ export type NodeRunStatus =
   | 'cancelled'
   | 'timeout';
 
-/** 列表、触发和取消只返回控制字段，不包含运行快照。 */
+/** List, trigger, and cancel responses contain control fields without the run snapshot. */
 export interface WorkflowRunControlSummary {
   id: string;
   workflowId: number;
@@ -395,17 +395,17 @@ export interface WorkflowRunDetail {
   nodeRuns: WorkflowNodeRun[];
 }
 
-/** 单节点试运行结果（POST /runs/{runId}/nodes/{nodeKey}/test-run） */
+/** Result of testing one node (POST /runs/{runId}/nodes/{nodeKey}/test-run). */
 export interface WorkflowTestRun {
   nodeKey: string;
   nodeType: WorkflowNodeType | string;
   /** incomplete is input-only preview, not execution proof. */
   status: 'ok' | 'blocked' | 'incomplete' | 'unavailable' | string;
   riskLevel?: string | null;
-  /** 只存模式串，禁止存命令原文（§6.2 / B2 #13） */
+  /** Retains matched patterns only, without the original command text (§6.2 / B2 #13). */
   riskMatches?: string[] | null;
   riskPolicy?: string | null;
-  /** 渲染后的脚本全文（L2 之后）；condition 节点为 null */
+  /** Full script after L2 rendering. null for condition nodes. */
   renderedScript?: string | null;
   resolvedParameters?: Record<string, string> | null;
   conditionResult?: boolean | null;
@@ -429,7 +429,7 @@ export interface WorkflowApproval {
   title: string;
   detail?: Record<string, unknown> | null;
   riskLevel?: string | null;
-  /** 只存模式串，禁止存命令原文（§6.2 / B2 #13） */
+  /** Retains matched patterns only, without the original command text (§6.2 / B2 #13). */
   riskMatches?: string | null;
   status: ApprovalStatus;
   decidedBy?: number | null;

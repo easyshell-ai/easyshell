@@ -8,19 +8,16 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 运行出站视图（§6.1 POST /{id}/runs、GET /runs、GET /runs/{runId}、
- * POST /runs/{runId}/cancel 的 {@code run} 部分）。
+ * Run response (§6.1): POST /{id}/runs, GET /runs, and the {@code run} field in
+ * GET /runs/{runId} and POST /runs/{runId}/cancel.
  *
- * <p><b>为什么不直接序列化实体</b>：实体上落库用的是 {@code *_json} 文本列与逗号/JSON
- * 快照（{@code inputJson}、{@code variablesJson}、{@code currentNodes}），还有
- * {@code ownerInstance}、{@code heartbeatAt}、{@code riskSnapshotJson}、{@code idempotencyKey}
- * 这些内部字段。把它们原样透出去，前端拿到的 {@code input} 永远是 undefined、
- * {@code currentNodes} 是字符串却要被当数组 {@code join}（直接抛 TypeError），
- * 变量面板永远是空的。本 VO 把存储形态翻译成 API 形态：JSON 列解析成对象、
- * {@code currentNodes} 解析成字符串数组、内部字段不外泄。</p>
+ * <p>Decode the stored JSON into API objects and {@code currentNodes} into an array
+ * so the editor can read the inputs and variables and join the node names. Keep
+ * internal fields such as {@code ownerInstance}, {@code heartbeatAt},
+ * {@code riskSnapshotJson}, and {@code idempotencyKey} out of the response.</p>
  *
- * <p>{@code input}/{@code variables} 在解析前过 {@code SensitiveDataFilter}
- * （§6.7.3 出口 1/2：出站前掩码，统一掩码为 {@code ***}，禁止第二套掩码实现）。</p>
+ * <p>Pass {@code input} and {@code variables} through {@code SensitiveDataFilter}
+ * before parsing (§6.7.3, outputs 1 and 2). Use the shared {@code ***} mask.</p>
  */
 @Data
 @Builder
@@ -39,24 +36,24 @@ public class WorkflowRunVO {
 
     private String status;
 
-    /** 触发入参全量快照（input_json 解析，出站前脱敏） */
+    /** Full trigger input snapshot decoded from input_json and redacted before being returned. */
     private Map<String, Object> input;
 
-    /** run 级输出（output_json 解析） */
+    /** Run output decoded from output_json. */
     private Map<String, Object> output;
 
     private String errorMessage;
 
-    /** 波末 checkpoint 的标量变量全量快照（variables_json 解析，出站前脱敏） */
+    /** Full scalar-variable snapshot from the end-of-wave checkpoint, decoded from variables_json and redacted before being returned. */
     private Map<String, Object> variables;
 
-    /** 变量快照被截断（G-10：被截断的变量按不存在处理） */
+    /** Whether the variable snapshot was truncated. Treat truncated variables as absent (G-10). */
     private Boolean variablesTruncated;
 
-    /** 当前波正在执行的 nodeKey 列表（快照列解析成数组） */
+    /** Keys of nodes executing in the current wave, decoded from the snapshot column into an array. */
     private List<String> currentNodes;
 
-    /** 取消请求标记（B10：下一检查点传播） */
+    /** Cancellation request flag, propagated at the next checkpoint (B10). */
     private Boolean cancelRequested;
 
     private Long startedBy;

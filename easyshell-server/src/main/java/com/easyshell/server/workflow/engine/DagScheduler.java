@@ -12,24 +12,24 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * 调度波计算（算法复制自 {@code ai/orchestrator/DagExecutor.findReadySteps}：
- * 遍历全部节点，入边全部"已出结果"的 pending 节点构成本波 ready 集合）。
+ * Find ready nodes for the next wave, following {@code ai/orchestrator/DagExecutor.findReadySteps}.
+ * A pending node is ready once every incoming edge's source has reached an outcome.
  *
- * <p>与旧实现的差异：① 状态来自持久化的 {@code workflow_node_run}（attempt 链取最新一行），
- * 不是内存 map；② 增加"失败但还有重试额度"的再就绪判定（由调用方通过
- * {@code retryDue} 谓词控制退避到期）；③ 上游为 skipped 也算"已出结果"——
- * 下游按失败策略决定自己是 skipped 还是继续（§2.8）。</p>
+ * <p>Use the latest persisted {@code workflow_node_run} attempt for each node.
+ * Failed attempts are eligible if they have retries left and {@code retryDue} allows
+ * them past backoff. A skipped upstream node also has an outcome; the downstream
+ * failure policy decides whether to skip or continue (§2.8).</p>
  */
 public final class DagScheduler {
 
-    /** 已出结果的上游状态：本波不再等待它们 */
+    /** Upstream statuses that already have an outcome and no longer block this wave. */
     private static final Set<String> SETTLED = Set.of(
             "succeeded", "failed", "skipped", "cancelled", "timeout");
 
     private DagScheduler() {
     }
 
-    /** 每个 nodeKey 的最新 attempt 行 */
+    /** Latest attempt row for each nodeKey. */
     public static Map<String, com.easyshell.server.model.entity.WorkflowNodeRun> latestByKey(
             List<com.easyshell.server.model.entity.WorkflowNodeRun> rows) {
         Map<String, com.easyshell.server.model.entity.WorkflowNodeRun> latest = new LinkedHashMap<>();
@@ -43,10 +43,10 @@ public final class DagScheduler {
     }
 
     /**
-     * 本波可执行的节点（保持 definition 声明顺序，便于测试与审计）。
+     * Return nodes ready for this wave in definition order for testing and audit.
      *
-     * @param retryDue 谓词：返回 true 表示该节点的退避已到期（可以重试）。
-     *                 传 {@code n -> true} 时等价于"失败即可立刻重试"
+     * @param retryDue predicate indicating that a node's retry backoff has elapsed;
+     *     {@code n -> true} allows immediate retries
      */
     public static List<WorkflowNode> findReady(WorkflowDefinition def,
                                         Map<String, com.easyshell.server.model.entity.WorkflowNodeRun> latest,
@@ -55,7 +55,7 @@ public final class DagScheduler {
         for (WorkflowNode node : def.getNodes()) {
             com.easyshell.server.model.entity.WorkflowNodeRun row = latest.get(node.getKey());
             if (row == null) {
-                // 从未开始：只要入边全部已出结果就可就绪
+                // A node that has never started is ready once all incoming sources have outcomes.
                 if (allPredecessorsSettled(def, node, latest)) {
                     ready.add(node);
                 }
@@ -63,16 +63,16 @@ public final class DagScheduler {
             }
             String status = row.getStatus();
             if ("pending".equals(status) || "running".equals(status) || "waiting".equals(status)) {
-                continue;   // 已在进行中（waiting 由 resume 唤醒，不进 ready）
+                continue;   // A node is already in progress. Resume wakes waiting nodes separately.
             }
             if ("failed".equals(status) || "timeout".equals(status)) {
-                // 重试额度未尽且退避已到期 → 再就绪
+                // Retry only when attempts remain and backoff has elapsed.
                 if (hasRetryRemaining(node, row) && retryDue.test(node)) {
                     ready.add(node);
                 }
                 continue;
             }
-            // succeeded / skipped / cancelled：终态，不再就绪
+            // Succeeded, skipped, and cancelled nodes are terminal and do not become ready again.
         }
         return ready;
     }
@@ -82,16 +82,16 @@ public final class DagScheduler {
         for (var edge : def.inEdges(node.getKey())) {
             com.easyshell.server.model.entity.WorkflowNodeRun upstream = latest.get(edge.getFrom());
             if (upstream == null) {
-                return false;   // 上游还没开始
+                return false;   // The upstream node has not started yet.
             }
             if (!SETTLED.contains(upstream.getStatus())) {
-                return false;   // 上游还在 pending/running/waiting
+                return false;   // The upstream node is still pending, running, or waiting.
             }
         }
         return true;
     }
 
-    /** 是否还有"失败但重试额度未尽"的节点（决定 drive() 是该退出还是等退避） */
+    /** Detect failed nodes with retries left so drive() knows whether to wait for backoff or stop. */
     public static boolean hasPendingRetry(WorkflowDefinition def,
                                           Map<String, com.easyshell.server.model.entity.WorkflowNodeRun> latest) {
         for (WorkflowNode node : def.getNodes()) {

@@ -58,7 +58,7 @@ class TokenEstimatorTest {
 
     @Test
     void chineseText_countsByCharLength() {
-        // "你好世界" = 4 Java chars (String.length() == 4), 4/3.0 = 1.33 → ceil = 2
+        // The four-character Chinese sample has String.length() == 4; ceil(4 / 3.0) = 2.
         assertThat(estimator.estimate("你好世界")).isEqualTo(2);
     }
 

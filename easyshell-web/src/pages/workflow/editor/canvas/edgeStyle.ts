@@ -1,10 +1,10 @@
 /**
- * 自定义边的纯逻辑（设计 §3.5 / §2.2 / Workflow 2.1）。
+ * Presentation logic for custom edges (design §3.5, §2.2, and Workflow 2.1).
  *
- * condition 节点的出边按 sourceHandle 显示 IF(true) / ELSE(false)；
- * classifier 节点的出边按 sourceHandle 显示 class 名 / default（不伪装成 IF/ELSE）；
- * 旧定义没有 sourceHandle、但保留了 condition 文本时，回落到紧凑的 IF 胶囊。
- * 普通边不常驻标签；有 condition 的只在 hover / 选中时显示「条件」徽标。
+ * Condition edges display IF or ELSE from sourceHandle. Classifier edges display
+ * the class name or default. For legacy definitions with condition text but no
+ * sourceHandle, show a compact IF pill. Ordinary edges with a condition show a
+ * condition badge only on hover or selection.
  */
 
 import { HANDLE_CLASSIFIER_DEFAULT, HANDLE_FALSE, HANDLE_TRUE } from '../../graph';
@@ -15,11 +15,11 @@ export type EdgePillKind = 'if' | 'else' | 'legacy-if' | 'class' | 'none';
 
 export interface EdgePillInfo {
   kind: EdgePillKind;
-  /** 常驻标签文案；none 时不渲染 */
+  /** Persistent label text; render nothing for none. */
   text: string;
-  /** 悬停 tooltip（condition 全文 / class 说明） */
+  /** Hover tooltip with the full condition or class description. */
   title?: string;
-  /** CSS 修饰类 */
+  /** CSS modifier class. */
   className: string;
 }
 
@@ -30,9 +30,9 @@ function withCondition(base: string, condition?: string): string {
 }
 
 /**
- * @param sourceType   连线源节点类型（store 里查到的优先）
- * @param sourceHandle React Flow 的 sourceHandleId
- * @param condition    edge.data.condition（旧语义表达式）
+ * @param sourceType type of the source node, preferring the value in the store
+ * @param sourceHandle React Flow source handle ID
+ * @param condition legacy edge expression from edge.data.condition
  */
 export function edgePillOf(
   sourceType: WorkflowNodeType | undefined,
@@ -68,7 +68,7 @@ export function edgePillOf(
       className: 'wf-edge-pill--else',
     };
   }
-  // 旧定义/手工粘贴的边：没有 handle，但 condition 表达式仍在
+  // Legacy definitions and manually pasted edges may retain a condition expression without a handle.
   if (condition) {
     return {
       kind: 'legacy-if',
@@ -80,7 +80,7 @@ export function edgePillOf(
   return NONE;
 }
 
-/** 普通边上的「条件」徽标 tooltip */
+/** Tooltip for the condition badge on an ordinary edge. */
 export function conditionBadgeTitle(condition: string | undefined, t: TFunction): string {
   return condition
     ? t('workflow.edge.conditionBadgeWithValue', { condition })

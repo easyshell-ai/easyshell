@@ -17,12 +17,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * end 节点执行器（工作流 2.0 §2.1 / §2.4）。
+ * End node executor (Workflow 2.0 §2.1 and §2.4).
  *
- * <p>{@code config.outputs = [{name, value}]}：值恰好是 {@code ${path}} 时保留解析结果的
- * 原类型，否则按模板插值。解析出的 {@code {name: value}} 就是工作流最终输出
- * （{@code WorkflowEngine.buildRunOutput} 在本节点有 output_json 时直接用它，
- * 不再汇总各节点输出）。引用不存在 fail-closed。</p>
+ * <p>Resolve {@code config.outputs = [{name, value}]}. A standalone {@code ${path}}
+ * keeps the original type; other values use string interpolation. The resulting
+ * {@code {name: value}} map is the final run output. WorkflowEngine.buildRunOutput
+ * uses this node's output_json when present rather than aggregating every node.
+ * Reject missing references.</p>
  */
 @Component
 public class EndNodeExecutor implements NodeExecutor {
@@ -42,7 +43,7 @@ public class EndNodeExecutor implements NodeExecutor {
 
     @Override
     public void validate(WorkflowNode node, WorkflowDefinition def, ValidationIssue.Sink issues) {
-        // end 允许空 outputs（等价于空对象输出）；名字只要求非空、去重
+        // End accepts empty outputs, which produce an empty object. Names must be nonblank and unique.
         MappingRows.validate(node, "outputs", "end", null, 0, MAX_OUTPUTS, false, issues);
     }
 
@@ -60,7 +61,7 @@ public class EndNodeExecutor implements NodeExecutor {
         if (output == null) {
             output = new LinkedHashMap<>();
         }
-        // 专用 64KB 通道：普通 node 输出仍按 8192B preview 截断，运行输出保留完整对象
+        // Use the dedicated 64 KB channel for the complete run output object. Ordinary node outputs still use an 8192-byte preview limit.
         ctx.variables().setRunOutput(output);
         ctx.variables().putNodeOutput(ctx.node().getKey(), ctx.node().getOutputVar(), output);
         return NodeOutcome.SUCCEEDED;

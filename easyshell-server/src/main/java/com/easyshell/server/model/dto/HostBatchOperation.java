@@ -29,7 +29,7 @@ public final class HostBatchOperation {
                                 Map<String, Object> currentValues, boolean canary) { }
 
     public record Receipt(String id, Action action, Map<String, Object> values, Instant createdAt,
-                          List<ReceiptTarget> targets, boolean canContinue) { }
+                          List<ReceiptTarget> targets, boolean canContinue, boolean canResumePending) { }
 
     public record ReceiptTarget(String agentId, Long credentialId, String label, String ip,
                                 Applicability applicability, boolean canary, String status,

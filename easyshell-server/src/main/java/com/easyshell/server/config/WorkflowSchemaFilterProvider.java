@@ -9,21 +9,21 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * "双主管"对冲（MF-6 / 复核官结论）：存量 22 张表仍由 Hibernate 的 ddl-auto 管理，
- * workflow*、资源身份/会话表与指定 JDBC 表只归 Flyway 纳管——两个 schema 主管的管辖范围必须不相交。
+ * Keep Hibernate and Flyway schema ownership disjoint. Hibernate manages legacy tables;
+ * Flyway owns workflow tables, identity and session tables, and designated JDBC tables.
  *
- * <p>做法：create / drop / migrate 三个动作只放行仍由 Hibernate 管理的存量表，
- * 让 Hibernate 永远不建、不改、不删 Flyway 受管表；validate 动作反过来只放行受管 JPA 表，
- * 使得一旦把 ddl-auto 切成 validate，Hibernate 校验的是 Flyway 纳管的 JPA 表
- * （存量表留待 M2 全量 baseline 后再纳入全局 validate）。</p>
+ * <p>Create, drop, and migrate only apply to Hibernate-managed tables. Validate can check
+ * Flyway-managed tables mapped to JPA entities. Legacy tables were deferred until the
+ * full baseline.</p>
  *
- * <p>配置方式：{@code spring.jpa.properties.hibernate.hbm2ddl.schema_filter_provider}，
- * 由 application.yml 与 application-test.yml 同时声明——测试切片（@DataJpaTest）不扫描
- * @Configuration，只有 YAML 属性能保证 Flyway 与 Hibernate 在测试里同样不相交。</p>
+ * <p>Both application.yml and application-test.yml set
+ * {@code spring.jpa.properties.hibernate.hbm2ddl.schema_filter_provider}.
+ * This also applies to {@code @DataJpaTest} slices, which do not scan
+ * application {@code @Configuration} classes.</p>
  */
 public class WorkflowSchemaFilterProvider implements SchemaFilterProvider {
 
-    /** 工作流表及 JDBC 表均由 Flyway 管辖。 */
+    /** Flyway manages both workflow and JDBC tables. */
     private static final String WORKFLOW_TABLE_PREFIX = "workflow";
     // The session FK belongs to Flyway too. Retaining only its referenced table would
     // let Hibernate recreate the session table and silently discard that FK/index.
@@ -65,7 +65,7 @@ public class WorkflowSchemaFilterProvider implements SchemaFilterProvider {
                 || normalized.startsWith(TASK_TARGET_SNAPSHOT_PREFIX);
     }
 
-    /** Hibernate 侧（存量表）：建、删、改都只归它 */
+    /** Hibernate owns create, drop, and update operations for legacy tables only. */
     private static final SchemaFilter LEGACY_ONLY = new SchemaFilter() {
         @Override
         public boolean includeNamespace(Namespace namespace) {
@@ -83,7 +83,7 @@ public class WorkflowSchemaFilterProvider implements SchemaFilterProvider {
         }
     };
 
-    /** Flyway 侧：validate 校验映射为 JPA 实体的受管表。 */
+    /** Validate Flyway-managed tables that are mapped to JPA entities. */
     private static final SchemaFilter WORKFLOW_ONLY = new SchemaFilter() {
         @Override
         public boolean includeNamespace(Namespace namespace) {
