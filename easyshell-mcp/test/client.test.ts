@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EasyShellClient } from "../src/client.js";
 
 const config = {
@@ -23,6 +23,44 @@ describe("EasyShellClient path handling", () => {
     await expect(client.get("/api/v1/host/..\\..\\v3/api-docs")).rejects.toMatchObject({
       code: "INVALID_PATH",
     });
+  });
+});
+
+describe("EasyShellClient response handling", () => {
+  function stubApiResponse(response: Response) {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(Response.json({
+        code: 200, message: "", data: { accessToken: "test-token", refreshToken: "test-refresh" },
+      }))
+      .mockResolvedValueOnce(response));
+  }
+
+  it("recognizes an approval gate reported in an HTTP 200 API envelope", async () => {
+    stubApiResponse(Response.json({ code: 449, message: "Review required", data: null }));
+    try {
+      await expect(new EasyShellClient(config).post("/api/v1/task", {})).rejects.toMatchObject({
+        statusCode: 449,
+        code: "APPROVAL_REQUIRED",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("returns the same chat request ID when the acknowledgement body cannot be read", async () => {
+    const brokenBody = new ReadableStream({
+      start(controller) {
+        controller.error(new Error("connection closed while reading the body"));
+      },
+    });
+    stubApiResponse(new Response(brokenBody));
+    try {
+      const requestId = "original-request-id";
+      await expect(new EasyShellClient(config).chat({ message: "Summarize status" }, requestId))
+        .resolves.toEqual({ requestId, status: "UNKNOWN" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

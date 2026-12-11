@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "mcpName": "io.github.easyshell-ai/mcp-server",
-  "homepage": "https://github.com/easyshell-ai/easyshell",
+  "homepage": "https://github.com/easyshell-ai/easyshell/tree/main/easyshell-mcp",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/easyshell-ai/easyshell.git",
@@ -23,8 +23,7 @@
     "dist",
     "README.md",
     "LICENSE",
-    "server.json",
-    "smithery.yaml"
+    "server.json"
   ],
   "scripts": {
     "build": "tsup",
@@ -66,7 +65,7 @@
     "opencode"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "overrides": {
     "esbuild": "^0.28.1",

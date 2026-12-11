@@ -3,6 +3,7 @@ import {
   idNumberParam,
   idParam,
   isSafeId,
+  longIdParam,
   pageParam,
   sizeParam,
   timeoutSecondsParam,
@@ -63,6 +64,14 @@ describe("pagination params", () => {
     expect(timeoutSecondsParam().safeParse(999_999).success).toBe(false);
     expect(timeoutSecondsParam().safeParse(600).success).toBe(true);
   });
+});
+
+it("supports backend Long IDs without accepting precision loss", () => {
+  const schema = longIdParam("id");
+  expect(schema.safeParse(3_000_000_000).success).toBe(true);
+  expect(schema.safeParse(Number.MAX_SAFE_INTEGER).success).toBe(true);
+  expect(schema.safeParse(Number.MAX_SAFE_INTEGER + 1).success).toBe(false);
+  expect(schema.safeParse(0).success).toBe(false);
 });
 
 describe("isSafeId", () => {

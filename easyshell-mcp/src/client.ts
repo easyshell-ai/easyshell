@@ -19,6 +19,7 @@ interface ChatRequest {
   sessionId?: string;
   targetAgentIds?: string[];
   skipPlanning?: boolean;
+  executionMode?: "PLAN" | "BUILD";
 }
 
 interface ChatRun {
@@ -31,9 +32,11 @@ interface ChatRun {
 
 interface ChatSubmission {
   status: string;
+  retryable?: boolean;
   runId: string | null;
   sessionId: string | null;
   run: ChatRun | null;
+  canRetire?: boolean;
   sessionUnavailable?: boolean;
 }
 
@@ -70,6 +73,10 @@ export class EasyShellClient {
     return this.request<T>("DELETE", path);
   }
 
+  public async getChatSubmission(requestId: string): Promise<ChatSubmission> {
+    return this.request("GET", `${CHAT_RUNS}/submission`, undefined, undefined, { idempotencyKey: requestId });
+  }
+
   public async chat(request: ChatRequest, requestId: string = randomUUID()) {
     const signal = AbortSignal.timeout(CHAT_WAIT_MS);
     let submission: ChatSubmission;
@@ -77,7 +84,8 @@ export class EasyShellClient {
       submission = await this.request<ChatSubmission>("POST", CHAT_RUNS, { ...request, enableTools: true },
         undefined, { idempotencyKey: requestId, signal });
     } catch (error) {
-      if (!signal.aborted && (!(error instanceof EasyShellError) || (error.statusCode > 0 && error.statusCode < 500))) {
+      if (!signal.aborted && (!(error instanceof EasyShellError)
+        || (error.statusCode > 0 && error.statusCode < 500 && error.code !== "INVALID_RESPONSE"))) {
         throw error;
       }
       return { requestId, status: "UNKNOWN" };
@@ -157,13 +165,12 @@ export class EasyShellClient {
       );
     }
 
-    const responseBody = await this.parseJson(response);
-
     if (response.status === 401 && retryOnUnauthorized) {
       await this.refreshOrLogin(options.signal);
       return this.request(method, path, body, params, options, false);
     }
 
+    const responseBody = await this.parseJson(response);
     if (!response.ok) {
       throw mapHttpError(response.status, responseBody);
     }
@@ -173,6 +180,9 @@ export class EasyShellClient {
     }
 
     if (responseBody.code !== 200) {
+      if (responseBody.code >= 400 && responseBody.code < 600) {
+        throw mapHttpError(responseBody.code, responseBody);
+      }
       throw new EasyShellError(responseBody.message || "EasyShell API returned an error.", response.status, "API_ERROR");
     }
 
@@ -262,7 +272,12 @@ export class EasyShellClient {
   }
 
   private async parseJson(response: Response): Promise<unknown> {
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await response.text();
+    } catch {
+      throw new EasyShellError("EasyShell response body could not be read.", 0, "NETWORK_ERROR");
+    }
     if (!text.trim()) {
       return {};
     }

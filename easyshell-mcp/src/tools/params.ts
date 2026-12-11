@@ -28,6 +28,11 @@ export function idNumberParam(description: string): z.ZodNumber {
     .describe(description);
 }
 
+/** IDs in new Long-based APIs must also be exactly representable in JSON clients. */
+export function longIdParam(description: string): z.ZodNumber {
+  return z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).describe(description);
+}
+
 export function pageParam(): z.ZodOptional<z.ZodDefault<z.ZodNumber>> {
   return z.number().int().min(0).max(100_000).default(0).optional();
 }
@@ -53,7 +58,7 @@ export function timeoutSecondsParam(): z.ZodOptional<z.ZodDefault<z.ZodNumber>> 
 }
 
 export const chatRequestId = z.string().regex(/^[A-Za-z0-9._:-]{16,128}$/).optional()
-  .describe("Reuse the returned requestId with the same original inputs to check the same chat run after a timeout or incomplete result.");
+  .describe("Set and record a unique requestId before sending. If the reply is lost, use get_chat_submission with that ID; do not resend to recover.");
 
 export function isSafeId(value: string): boolean {
   return ID_PATTERN.test(value);

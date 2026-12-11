@@ -12,6 +12,7 @@ export class EasyShellError extends Error {
 
 type HttpBody = {
   message?: unknown;
+  errorCode?: unknown;
 };
 
 function getMessageFromBody(body: unknown, fallback: string): string {
@@ -26,6 +27,17 @@ function getMessageFromBody(body: unknown, fallback: string): string {
 }
 
 export function mapHttpError(status: number, body: unknown): EasyShellError {
+  if (status !== 449 && typeof body === "object" && body !== null) {
+    const { errorCode } = body as HttpBody;
+    if (typeof errorCode === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(errorCode)) {
+      return new EasyShellError(
+        getMessageFromBody(body, `EasyShell request failed (${status}).`),
+        status,
+        errorCode,
+      );
+    }
+  }
+
   if (status === 401) {
     return new EasyShellError(
       getMessageFromBody(body, "Authentication expired. Please verify credentials and retry."),
@@ -47,6 +59,22 @@ export function mapHttpError(status: number, body: unknown): EasyShellError {
       getMessageFromBody(body, "Resource not found."),
       status,
       "NOT_FOUND",
+    );
+  }
+
+  if (status === 409) {
+    return new EasyShellError(
+      getMessageFromBody(body, "The request conflicts with current EasyShell state."),
+      status,
+      "CONFLICT",
+    );
+  }
+
+  if (status === 410) {
+    return new EasyShellError(
+      getMessageFromBody(body, "The requested record is no longer available."),
+      status,
+      "GONE",
     );
   }
 

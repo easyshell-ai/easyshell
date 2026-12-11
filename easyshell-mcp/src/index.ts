@@ -5,6 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -12,7 +13,7 @@ import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { EasyShellClient } from "./client.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, normalizeUrl } from "./config.js";
 import { registerHostTools } from "./tools/host.js";
 import { registerScriptTools } from "./tools/script.js";
 import { registerTaskTools } from "./tools/task.js";
@@ -24,6 +25,12 @@ import { registerAuditTools } from "./tools/audit.js";
 import { registerNotificationTools } from "./tools/notification.js";
 import { registerTagTools } from "./tools/tag.js";
 import { registerKnowledgeTools } from "./tools/knowledge.js";
+import { registerWorkflowTools } from "./tools/workflow.js";
+import { registerSecurityResultTools } from "./tools/security-results.js";
+import { registerInventoryTools } from "./tools/inventory.js";
+import { registerClusterRuleTools } from "./tools/cluster-rules.js";
+import { registerMonitorProbeTools } from "./tools/monitor-probes.js";
+import { registerPlatformTools } from "./tools/platform.js";
 
 type InstallArgs = {
   url: string;
@@ -101,7 +108,7 @@ function usage(): string {
     "  --host            Bind address (default: 127.0.0.1)",
     "  --token           Bearer token required by HTTP clients (or MCP_AUTH_TOKEN)",
     "  --allow-remote    Permit binding to a non-loopback address (requires --token)",
-    "  --allowed-origin  Origin allowed for browser CORS (repeatable, or MCP_ALLOWED_ORIGINS)",
+    "  --allowed-origin  Origin allowed for browser CORS (or comma-separated MCP_ALLOWED_ORIGINS)",
     "",
     "Install options:",
     "  --url   EasyShell server URL (default: http://localhost:18080)",
@@ -156,15 +163,15 @@ function parseInstallArgs(args: Map<string, string | boolean>): InstallArgs {
     throw new Error("--pass or MCP_PASSWORD is required for --install");
   }
 
-  if (!url.startsWith("http://") && !url.startsWith("https://")) {
-    throw new Error("--url must start with http:// or https://");
-  }
-
   return {
-    url: url.replace(/\/+$/, ""),
+    url: normalizeUrl(url),
     user,
     pass,
   };
+}
+
+function isJsonObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 async function readJsonFile(path: string): Promise<JsonObject> {
@@ -178,7 +185,7 @@ async function readJsonFile(path: string): Promise<JsonObject> {
   }
 
   const parsed = JSON.parse(raw) as unknown;
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+  if (!isJsonObject(parsed)) {
     throw new Error(`Invalid JSON object in ${path}`);
   }
 
@@ -195,32 +202,29 @@ async function runInstall(args: Map<string, string | boolean>): Promise<void> {
   const parsed = parseInstallArgs(args);
   const target = detectInstallTarget(process.cwd());
   const config = await readJsonFile(target.path);
-
-  const entry = {
-    command: "npx",
-    args: ["-y", "@easyshell/mcp-server"],
-    env: {
-      EASYSHELL_URL: parsed.url,
-      EASYSHELL_USER: parsed.user,
-      EASYSHELL_PASS: parsed.pass,
-    },
+  const command = process.execPath;
+  const script = fileURLToPath(import.meta.url);
+  const environment = {
+    EASYSHELL_URL: parsed.url,
+    EASYSHELL_USER: parsed.user,
+    EASYSHELL_PASS: parsed.pass,
   };
 
   if (target.kind === "opencode") {
-    const mcp = (typeof config.mcp === "object" && config.mcp !== null && !Array.isArray(config.mcp)
-      ? (config.mcp as JsonObject)
-      : {}) as JsonObject;
-    mcp.easyshell = {
-      type: "local",
-      ...entry,
-    };
+    const mcp = isJsonObject(config.mcp) ? config.mcp : {};
+    const localServer = { type: "local", command: [command, script], environment };
+    if (isJsonObject(mcp.servers)) {
+      mcp.servers.easyshell = { ...localServer, protocol: "legacy" };
+    } else if (Object.values(mcp).some(value => isJsonObject(value) && ("type" in value || "enabled" in value))) {
+      // Existing OpenCode V1 configurations keep their flat MCP layout.
+      mcp.easyshell = localServer;
+    } else {
+      mcp.servers = { easyshell: { ...localServer, protocol: "legacy" } };
+    }
     config.mcp = mcp;
   } else {
-    const mcpServers =
-      typeof config.mcpServers === "object" && config.mcpServers !== null && !Array.isArray(config.mcpServers)
-        ? (config.mcpServers as JsonObject)
-        : {};
-    mcpServers.easyshell = entry;
+    const mcpServers = isJsonObject(config.mcpServers) ? config.mcpServers : {};
+    mcpServers.easyshell = { command, args: [script], env: environment };
     config.mcpServers = mcpServers;
   }
 
@@ -233,7 +237,9 @@ async function runInstall(args: Map<string, string | boolean>): Promise<void> {
 
   console.log(`✅ EasyShell MCP configured for ${target.kind}.`);
   console.log(`Config file: ${target.path}`);
-  console.log("Restart your AI client or reload MCP settings to apply changes.");
+  if (target.kind !== "opencode") {
+    console.log("Restart your AI client or reload MCP settings to apply changes.");
+  }
 }
 
 async function createMcpServer(): Promise<McpServer> {
@@ -257,6 +263,12 @@ async function createMcpServer(): Promise<McpServer> {
   registerNotificationTools(server, client);
   registerTagTools(server, client);
   registerKnowledgeTools(server, client);
+  registerWorkflowTools(server, client);
+  registerSecurityResultTools(server, client);
+  registerInventoryTools(server, client);
+  registerClusterRuleTools(server, client);
+  registerMonitorProbeTools(server, client);
+  registerPlatformTools(server, client);
 
   return server;
 }
@@ -294,7 +306,8 @@ async function runHttpServer(
     );
   }
 
-  const expectedHosts = new Set<string>([host]);
+  const address = host.includes(":") ? `[${host.toLowerCase()}]` : host.toLowerCase();
+  const expectedHosts = new Set<string>([address, `${address}:${port}`]);
   for (const origin of allowedOrigins) {
     try {
       expectedHosts.add(new URL(origin).host);
@@ -323,7 +336,7 @@ async function runHttpServer(
     if (typeof origin === "string" && allowedOrigins.includes(origin)) {
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-      res.setHeader("Access-Control-Allow-Headers", "Content-Type, mcp-session-id, Authorization");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, MCP-Session-Id, MCP-Protocol-Version, Authorization");
       res.setHeader("Access-Control-Expose-Headers", "mcp-session-id");
       res.setHeader("Vary", "Origin");
     }
@@ -432,10 +445,6 @@ async function runHttpServer(
           transports[sid] = transport!;
           transportCreatedAt[sid] = Date.now();
         },
-        // Belt and braces: the Host/Origin check above is the primary defence.
-        enableDnsRebindingProtection: true,
-        allowedHosts: Array.from(expectedHosts),
-        allowedOrigins,
       });
 
       transport.onclose = () => {
@@ -511,14 +520,6 @@ async function runHttpServer(
   }
 
   const httpServer = createServer(async (req, res) => {
-    setCorsHeaders(req, res);
-
-    if (req.method === "OPTIONS") {
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-
     const pathname = (req.url ?? "/").split("?")[0];
 
     try {
@@ -527,10 +528,20 @@ async function runHttpServer(
         return;
       }
 
-      // Everything below carries EasyShell credentials, so it is authenticated and
-      // restricted to expected Host headers.
+      // Use the same exact Host and Origin checks for both transports and preflight.
       if (!isHostAllowed(req)) {
         sendJson(res, 421, { error: "Misdirected Request: unexpected Host header" });
+        return;
+      }
+      const origin = req.headers.origin;
+      if (origin !== undefined && !allowedOrigins.includes(origin)) {
+        sendJson(res, 403, { error: "Forbidden: unexpected Origin header" });
+        return;
+      }
+      setCorsHeaders(req, res);
+      if (req.method === "OPTIONS") {
+        res.writeHead(204);
+        res.end();
         return;
       }
       if (!isAuthorized(req)) {
@@ -567,13 +578,14 @@ async function runHttpServer(
   idleSweeper.unref?.();
 
   httpServer.listen(port, host, () => {
-    console.log(`EasyShell MCP server listening on http://${host}:${port}`);
+    const url = `http://${address}:${port}`;
+    console.log(`EasyShell MCP server listening on ${url}`);
     console.log("");
     console.log("Transport endpoints:");
-    console.log(`  Streamable HTTP  POST/GET/DELETE  http://${host}:${port}/mcp`);
-    console.log(`  Legacy SSE       GET              http://${host}:${port}/sse`);
-    console.log(`  Legacy SSE       POST             http://${host}:${port}/messages?sessionId=<id>`);
-    console.log(`  Health check     GET              http://${host}:${port}/health`);
+    console.log(`  Streamable HTTP  POST/GET/DELETE  ${url}/mcp`);
+    console.log(`  Legacy SSE       GET              ${url}/sse`);
+    console.log(`  Legacy SSE       POST             ${url}/messages?sessionId=<id>`);
+    console.log(`  Health check     GET              ${url}/health`);
   });
 
   process.on("SIGINT", async () => {

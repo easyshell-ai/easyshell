@@ -16,6 +16,15 @@ describe("mapHttpError", () => {
     expect(mapHttpError(404, {}).code).toBe("NOT_FOUND");
     expect(mapHttpError(503, {}).code).toBe("SERVER_ERROR");
   });
+
+  it("keeps typed backend conflict and availability errors", () => {
+    expect(mapHttpError(409, {
+      errorCode: "CLUSTER_CANDIDATE_CHANGED", message: "The reviewed membership changed",
+    })).toMatchObject({ statusCode: 409, code: "CLUSTER_CANDIDATE_CHANGED" });
+    expect(mapHttpError(502, { errorCode: "MARKET_UNAVAILABLE" }).code).toBe("MARKET_UNAVAILABLE");
+    expect(mapHttpError(410, {}).code).toBe("GONE");
+    expect(mapHttpError(449, { errorCode: "OTHER" }).code).toBe("APPROVAL_REQUIRED");
+  });
 });
 
 describe("toMcpError", () => {

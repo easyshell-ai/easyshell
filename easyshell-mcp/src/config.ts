@@ -17,7 +17,7 @@ function isLoopback(hostname: string): boolean {
   );
 }
 
-function normalizeUrl(rawUrl: string): string {
+export function normalizeUrl(rawUrl: string): string {
   const value = rawUrl.trim();
   if (!value.startsWith("http://") && !value.startsWith("https://")) {
     throw new Error("EASYSHELL_URL must start with http:// or https://");

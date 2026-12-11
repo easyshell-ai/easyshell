@@ -3,6 +3,7 @@ import { z } from "zod";
 import { idParam } from "./params.js";
 import type { EasyShellClient } from "../client.js";
 import { toMcpError } from "../errors.js";
+import { pickFields, readOnlyHints, toolResult } from "./result.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -52,7 +53,7 @@ export function registerHostTools(server: McpServer, client: EasyShellClient) {
 
   server.tool(
     "get_host_detail",
-    "Get detailed information about a specific host including tags, metrics, and system info.",
+    "Read the registered host record, including system information, last heartbeat, reported resource usage and Agent runtime when available. Tags and historical metrics are separate tools.",
     {
       hostId: idParam("The agent/host ID"),
     },
@@ -67,4 +68,23 @@ export function registerHostTools(server: McpServer, client: EasyShellClient) {
       }
     }
   );
+
+  server.registerTool("get_host_connectivity", {
+    description: "Read one host's current Agent connection flag, stored status, heartbeat and deployment address metadata without returning raw addresses. A reported or recommended server address does not prove the origin of the current connection.",
+    inputSchema: { hostId: idParam("The agent/host ID") },
+    annotations: readOnlyHints,
+  }, ({ hostId }) => toolResult(
+    client.get<{ runtime?: { serverUrl?: string | null } | null }>(`/api/v1/host/${hostId}`)
+      .then(async host => {
+        const serverInfo = await client.get("/api/v1/system/server-info");
+        return {
+          ...pickFields(host, [
+            "id", "hostname", "status", "connected", "ipSource", "lastHeartbeat", "lastHeartbeatEpochMs",
+            "lastHeartbeatAgeSeconds", "runtimeUpdatedAt", "authMode", "generation", "lifecyclePending", "lifecycleState",
+          ]),
+          agentServerUrlReported: Boolean(host.runtime?.serverUrl),
+          deploymentAddress: pickFields(serverInfo, ["source", "effectiveUrlSecure", "localOnly"]),
+        };
+      }),
+  ));
 }

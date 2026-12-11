@@ -1,35 +1,42 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.easyshell-ai/mcp-server",
-  "display_name": "EasyShell",
-  "description": "AI-Native Server Operations — manage hosts, execute scripts, orchestrate multi-host tasks, schedule inspections with AI-powered analysis.",
-  "homepage": "https://easyshell.ai",
-  "repository": "https://github.com/easyshell-ai/easyshell",
-  "icon": "https://easyshell.ai/logo.png",
-  "categories": ["devops", "cloud", "automation"],
-  "artifacts": {
-    "npm": {
-      "package": "@easyshell/mcp-server"
-    }
+  "title": "EasyShell",
+  "description": "Manage EasyShell hosts, run scoped scripts, and review tasks and AI inspection reports.",
+  "version": "2.0.0",
+  "websiteUrl": "https://easyshell.ai",
+  "repository": {
+    "url": "https://github.com/easyshell-ai/easyshell",
+    "source": "github",
+    "subfolder": "easyshell-mcp"
   },
-  "configuration": {
-    "properties": {
-      "EASYSHELL_URL": {
-        "type": "string",
-        "description": "EasyShell Server URL (e.g. http://localhost:18080)",
-        "required": true
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@easyshell/mcp-server",
+      "version": "2.0.0",
+      "transport": {
+        "type": "stdio"
       },
-      "EASYSHELL_USER": {
-        "type": "string",
-        "description": "EasyShell username",
-        "required": true
-      },
-      "EASYSHELL_PASS": {
-        "type": "string",
-        "description": "EasyShell password",
-        "sensitive": true,
-        "required": true
-      }
+      "environmentVariables": [
+        {
+          "name": "EASYSHELL_URL",
+          "description": "EasyShell API origin; remote hosts require HTTPS.",
+          "default": "http://localhost:18080"
+        },
+        {
+          "name": "EASYSHELL_USER",
+          "description": "Username of the EasyShell account you set up.",
+          "isRequired": true
+        },
+        {
+          "name": "EASYSHELL_PASS",
+          "description": "Password for the chosen EasyShell account.",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
     }
-  }
+  ]
 }

@@ -1,98 +1,155 @@
-# EasyShell Deployment Guide
+# EasyShell Deployment and MCP Setup
 
-This guide covers deployment and operational setup for EasyShell and MCP usage.
+## 1. Deploy and initialize EasyShell 2.0.7
 
-## 1) Docker Compose Quick Start
+On a host you administer with Docker Engine and Docker Compose v2, use the
+release Compose file. A fresh installation generates secrets and a one-time
+setup token in private volumes; copying `.env.example` is optional.
 
 ```bash
-git clone https://github.com/easyshell-ai/easyshell.git
-cd easyshell
-cp .env.example .env
+git clone --branch v2.0.7 --depth 1 https://github.com/easyshell-ai/easyshell.git easyshell-deploy
+cd easyshell-deploy
 docker compose up -d
+docker compose ps
 ```
 
-Default login:
-- Web: `http://localhost:18880`
-- Username: `easyshell`
-- Password: `easyshell@changeme`
+If you already have EasyShell, keep its data and secrets volumes and sign in
+with your existing account. To initialize a fresh instance:
 
-## 2) Environment Variables (`.env`)
+1. From the deployment machine, open `http://localhost:18880/setup`. For a
+   remote deployment use your trusted HTTPS Web UI's `/setup` page.
+2. The deployer reads the setup token in a private terminal with
+   `easyshell token` if installed, or `docker compose exec -T easyshell-server cat /secrets/setup_token`
+   from the Compose directory. Enter it on the setup page. Keep the token out
+   of chat, shared logs, and MCP configuration.
+3. Choose the first account's username and password and sign in. There is no
+   built-in login. If prompted for a public URL for managed Agents, use the Web
+   entry the Agents can reach, preferably HTTPS.
 
-Typical settings to review before first boot:
+The direct backend API at `http://127.0.0.1:18080` is bound to the Compose
+host's loopback by default. Use that API origin when the MCP process runs on
+the same host. For MCP on a different host, use an EasyShell HTTPS origin such
+as `https://ops.example.com` that routes `/api/` through the Web reverse proxy.
+Use the origin alone for `EASYSHELL_URL`. `/setup` is a browser page and
+`/mcp` is a separate MCP transport endpoint. Keep port `18080` on loopback when
+using a reverse proxy.
 
-| Variable | Purpose | Example |
-|---|---|---|
-| `MYSQL_ROOT_PASSWORD` | MySQL root password | `change-me` |
-| `MYSQL_DATABASE` | App database name | `easyshell` |
-| `MYSQL_USER` | App database user | `easyshell` |
-| `MYSQL_PASSWORD` | App database password | `change-me` |
-| `REDIS_PASSWORD` | Redis auth password | `change-me` |
-| `JWT_SECRET` | Authentication signing secret | `replace-with-long-random-secret` |
-| `EASYSHELL_SERVER_IMAGE` | Server image override | `laolupaojiao/easyshell-server:latest` |
-| `EASYSHELL_WEB_IMAGE` | Web image override | `laolupaojiao/easyshell-web:latest` |
+To manage a host, add only a host you are authorized to administer using the
+EasyShell Web host enrollment flow. Verify it appears online before running
+anything. Configure an EasyShell AI model in the Web UI if you intend to use
+chat or AI inspection analysis; the basic host list does not require a model.
 
-For MCP server usage, configure your assistant with:
-- `EASYSHELL_URL`
-- `EASYSHELL_USER`
-- `EASYSHELL_PASS`
+## 2. Build the MCP package used by this Skill
 
-## 3) Port Mapping
+With Node.js `^22.18.0`, `^24.11.0`, or `>=26.0.0` for development, use the
+[`easyshell-mcp` source](https://github.com/easyshell-ai/easyshell/tree/main/easyshell-mcp)
+that accompanies this Skill:
 
-| Component | Default Port | Notes |
-|---|---:|---|
-| EasyShell Server API | `18080` | REST API endpoint for UI and MCP |
-| EasyShell Web UI | `18880` | Browser access |
-| MySQL | `13306` | Internal data store |
-| Redis | `16379` | Cache/session/queue support |
+```bash
+cd /path/to/easyshell-checkout/easyshell-mcp
+npm ci
+npm run build
+node dist/index.js --version
+```
 
-Ensure host firewalls and cloud security groups allow required ingress.
+The source version is `2.0.0`. The public npm `latest` was `1.1.0` when
+checked, so an unversioned `npx @easyshell/mcp-server` does not select this
+build. Use the absolute path to `dist/index.js` below, or install a matching
+tarball in a persistent directory with
+`npm install /absolute/path/easyshell-mcp-server-2.0.0.tgz` and point the
+client to that directory's `node_modules/@easyshell/mcp-server/dist/index.js`.
+The packaged runtime requires Node.js `>=20`. Compare `tools/list` with the
+[tool catalog](tool-catalog.md) even if MCP reports `2.0.0`.
 
-## 4) Agent Deployment on Managed Hosts
+## 3. Connect an MCP client
 
-1. Add host entries in EasyShell Web.
-2. Download or copy the EasyShell Agent binary for target OS.
-3. Configure agent with server URL and host token/credentials.
-4. Start agent as a background service (systemd recommended on Linux).
-5. Confirm host appears online in `list_hosts` and dashboard.
+Set `EASYSHELL_URL`, `EASYSHELL_USER`, and `EASYSHELL_PASS` for the MCP process.
+Use the EasyShell account created or assigned to you, not the setup token.
+Supply the password from your local environment or a secret store available to
+the process running the client.
 
-Recommended:
-- Use least-privilege runtime users.
-- Restrict outbound network egress to required endpoints.
-- Keep agent versions aligned with server releases.
+### OpenCode V2: local stdio
 
-## 5) AI Model Configuration
+Add the `easyshell` entry to `mcp.servers` in your project's `opencode.json` or
+`opencode.jsonc`, preserving existing entries:
 
-EasyShell supports multiple model providers for script generation and analysis:
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "easyshell": {
+        "type": "local",
+        "command": ["node", "/absolute/path/to/easyshell-mcp/dist/index.js"],
+        "protocol": "legacy",
+        "environment": {
+          "EASYSHELL_URL": "{env:EASYSHELL_URL}",
+          "EASYSHELL_USER": "{env:EASYSHELL_USER}",
+          "EASYSHELL_PASS": "{env:EASYSHELL_PASS}"
+        }
+      }
+    }
+  }
+}
+```
 
-- OpenAI
-- Gemini
-- GitHub Copilot
-- Custom OpenAI-compatible API
+Use `opencode mcp list` from that project to check discovery and connection,
+then ask for the read-only `list_hosts` with `{"status":"online"}` to verify
+backend authentication and visibility. A connected MCP session by itself only
+verifies the transport and discovery. `get_platform_version` checks the
+connected Server and its target Agent version; `get_ai_readiness` checks AI
+configuration without calling a model.
 
-Setup checklist:
-1. Add provider endpoint and API key in system AI settings.
-2. Select default model and token limits.
-3. Validate with a non-destructive test prompt.
-4. Set fallback provider if high availability is required.
+This example uses the [OpenCode V2 config format](https://opencode.ai/docs/mcp-servers/).
+[OpenCode V1](https://opencode.ai/v1/docs/mcp-servers/) placed `easyshell`
+directly under `mcp` and also used an array `command` and `environment`. The V2
+`protocol` setting belongs only in the V2 example.
 
-## 6) Production Considerations
+### Other clients
 
-### SSL/TLS
-- Terminate TLS with Nginx, Caddy, or cloud load balancer.
-- Enforce HTTPS and redirect HTTP.
+Register `node` with `/absolute/path/to/easyshell-mcp/dist/index.js` as its
+argument and supply the same three environment variables in the client's
+stdio configuration. Use the client-specific guides for
+[Claude Code](https://code.claude.com/docs/en/mcp#option-3-add-a-local-stdio-server),
+[Cursor](https://cursor.com/docs/context/mcp), or
+[GitHub Copilot in VS Code](https://code.visualstudio.com/docs/agent-customization/mcp-servers).
+The `mcpServers` / `command` / `args` / `env` layout used by some clients is
+separate from the OpenCode V2 configuration above.
 
-### Reverse Proxy
-- Route Web and API paths cleanly.
-- Preserve WebSocket upgrade headers for terminal and streaming logs.
+### About `--install`
 
-### Backup and Recovery
-- Schedule regular MySQL backups (logical + periodic snapshot).
-- Backup Redis if persistence is enabled for your setup.
-- Version-control `.env` templates (without secrets) and deployment manifests.
-- Test restore procedures regularly.
+The MCP binary's `--install` writes client configuration only. It does not
+deploy EasyShell, initialize an account, or copy the Skill. Its password
+input is `MCP_PASSWORD` (prefer this over `--pass`, which appears in process
+arguments). Supply the actual account and API origin with `--user` and `--url`.
+See the [MCP auto-install instructions](https://github.com/easyshell-ai/easyshell/tree/main/easyshell-mcp#auto-install)
+for the source-build command and target selection. The installer writes the
+password into the selected config and points at the running Node.js executable
+and MCP build. Use the manual configuration above to keep the password in an
+environment variable.
 
-### Security hardening
-- Rotate default credentials immediately.
-- Store secrets in a secret manager, not plain files.
-- Enable strict firewall and network segmentation.
-- Review audit logs and approval workflows continuously.
+### Remote MCP transport
+
+Use stdio unless you need to host the MCP process separately. For HTTP, the
+source binary listens on loopback by default. If you need a non-loopback bind,
+inject `MCP_AUTH_TOKEN` along with the EasyShell environment variables and
+explicitly allow remote access:
+
+```bash
+MCP_ALLOWED_ORIGINS=https://mcp-ops.example.com \
+  node /absolute/path/to/easyshell-mcp/dist/index.js --port 3000 --host 0.0.0.0 --allow-remote
+```
+
+Place this listener behind a TLS reverse proxy and limit direct access to the
+listener. Have the proxy forward `Host: mcp-ops.example.com`; it must match
+the host in `MCP_ALLOWED_ORIGINS`, including any non-default public port.
+Configure remote clients for Streamable HTTP at
+`https://mcp-ops.example.com/mcp`, sending
+`Authorization: Bearer <MCP_AUTH_TOKEN>`. This token protects MCP itself;
+all HTTP clients use the MCP process's configured EasyShell account for
+operations and account-scoped reads. Lite also shares workflow records and
+shared knowledge across active business accounts.
+Follow the [MCP server transport guide](https://github.com/easyshell-ai/easyshell/tree/main/easyshell-mcp#streamable-http-and-legacy-sse)
+for Host/Origin settings and older clients that require the legacy SSE
+endpoint `/sse`. When the EasyShell backend is remote from MCP, its own
+`EASYSHELL_URL` must also use HTTPS.
