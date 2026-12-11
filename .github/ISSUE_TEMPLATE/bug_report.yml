@@ -46,6 +46,8 @@ body:
         - easyshell-server
         - easyshell-web
         - easyshell-agent
+        - easyshell-mcp
+        - easyshell-skill
         - 部署 / 文档 / Deployment & docs
     validations:
       required: true
