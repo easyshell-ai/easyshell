@@ -23,21 +23,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DispatchAuthorityArchTest {
 
     private static final Set<String> ALLOWED_REFERENCES = Set.of(
-            "DispatchAuthority.java",               // 枚举自身
-            "DispatchEvidenceVerifier.java",        // 证据校验接口
-            "DispatchConfirmationService.java",     // 持久化本人最终意图确认
-            "TaskService.java",                     // 门禁重载签名
-            "TaskServiceImpl.java",                 // 门禁实现（BANNED 硬规则 + HUMAN_APPROVED 证据）
-            "HostIntelligenceService.java",         // BUILTIN_READONLY_SCRIPT（内置探测脚本）
-            "HostFactsService.java",                // BUILTIN_READONLY_SCRIPT（主机分类事实探测）
-            "HostInventoryService.java",            // BUILTIN_READONLY_SCRIPT（固定脚本的主机清单采集）
-            "BuiltinDetectionScriptVerifier.java",  // BUILTIN_READONLY_SCRIPT 证据
-            "ScheduledTaskEvidenceVerifier.java",   // USER_SCHEDULED_TASK：未完成意图绑定，恒拒绝
+            "DispatchAuthority.java",               // The enum itself
+            "DispatchEvidenceVerifier.java",        // Evidence verification interface
+            "DispatchConfirmationService.java",     // Persists the user's final confirmation
+            "TaskService.java",                     // Dispatch overloads
+            "TaskServiceImpl.java",                 // Enforces BANNED and checks HUMAN_APPROVED evidence
+            "HostIntelligenceService.java",         // BUILTIN_READONLY_SCRIPT for detection
+            "HostFactsService.java",                // BUILTIN_READONLY_SCRIPT for classification facts
+            "HostInventoryService.java",            // BUILTIN_READONLY_SCRIPT for host inventory
+            "BuiltinDetectionScriptVerifier.java",  // BUILTIN_READONLY_SCRIPT evidence
+            "ScheduledTaskEvidenceVerifier.java",   // Rejects USER_SCHEDULED_TASK until intent binding is supported
             // A workflow approval ancestor authorizes script-exec dispatch (§6.3.2).
-            "ScriptExecNodeExecutor.java",          // HUMAN_APPROVED（工作流审批祖先授权）
-            "WorkflowApprovalEvidenceVerifier.java", // HUMAN_APPROVED 证据（workflow_approval 行）
-            "MonitorProbeService.java",              // MONITOR_PROBE：用户启用的 Shell 监控
-            "MonitorProbeEvidenceVerifier.java"      // MONITOR_PROBE 证据
+            "ScriptExecNodeExecutor.java",          // HUMAN_APPROVED via a workflow approval ancestor
+            "WorkflowApprovalEvidenceVerifier.java", // HUMAN_APPROVED evidence from workflow_approval
+            "MonitorProbeService.java",              // MONITOR_PROBE for user-enabled shell monitoring
+            "MonitorProbeEvidenceVerifier.java"      // MONITOR_PROBE evidence
     );
 
     @Test

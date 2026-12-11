@@ -60,22 +60,22 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
 /**
- * 工作流执行引擎（§3 执行内核，M1 <b>同步阻塞实现</b>，不走 Redis/补偿）。
+ * Blocking execution loop for workflows (§3). The original M1 loop ran without Redis or compensation.
  *
- * <p><b>算法来源</b>：{@code ai/orchestrator/DagExecutor.executeDag} 的拓扑就绪计算 +
- * 并发主循环照搬（ Kahn 环检测 → findReady → 一波并发执行 → join → 波末 checkpoint →
- * abort 判定），外围加持久化、版本化、失败策略、attempt 语义与取消传播。
- * {@code ai/orchestrator/} 下一行未改（AI Chat 零回归）。</p>
+ * <p>The engine follows the readiness and concurrent execution loop from
+ * {@code ai/orchestrator/DagExecutor.executeDag}: detect cycles, find ready nodes,
+ * run them in parallel, join, checkpoint, and decide whether to stop. It adds
+ * durable versions, failure policies, attempt tracking, and cancellation.</p>
  *
- * <p><b>线程与事务边界（§3.2）</b>：{@code drive()} 永远不跑在 HTTP 线程上（触发端点
- * submit 后立即返回）；节点跑在 {@code workflow-engine} 池；{@code startAttempt} /
- * {@code finishAttempt} 各是独立短事务；波末 {@code checkpoint()} 单事务；
- * <b>明确禁止</b>在 drive() 循环上开 @Transactional、在持有 DB 行锁时派发 agent。</p>
+ * <p>{@code drive()} and node execution run on the workflow engine pool, away from
+ * the HTTP request thread (§3.2). Starting or finishing an attempt and checkpointing
+ * each use a short transaction. Keep the execution loop outside a transaction and
+ * never dispatch to an agent while holding a database row lock.</p>
  *
- * <p><b>幂等三重（§3.5）</b>：① 触发 {@code uk_wfr_idem(user_id, idempotency_key)}；
- * ② 节点 {@code uk_node_run(run_id, node_key, attempt)} + startAttempt 捕获重复键异常；
- * ③ 脚本 {@code execToken = runId:nodeKey:attempt} 写进 Task.name，
- * {@code reportJobResult} 已按 job 终态幂等。消息重投不重复执行。</p>
+ * <p>Run triggers use the user-scoped {@code uk_wfr_idem} key (§3.5).
+ * Attempt claims use {@code uk_node_run(run_id, node_key, attempt)} and handle duplicate keys.
+ * Script dispatch records {@code execToken = runId:nodeKey:attempt} in the task name;
+ * {@code reportJobResult} treats repeat results for a terminal job as duplicates.</p>
  */
 @Slf4j
 @Component
@@ -105,12 +105,12 @@ public class WorkflowEngine {
     private final ObjectMapper objectMapper;
 
     /**
-     * 状态迁移的短事务模板（PROPAGATION_REQUIRED）。
+     * Short transactions for state transitions (PROPAGATION_REQUIRED).
      *
-     * <p><b>为什么不用 @Transactional 包住 drive()</b>：设计 §3.2.2 明确禁止——
-     * drive() 循环里要调 createAndDispatch 派发 agent，"持有 DB 行锁时调用 agent 派发"
-     * 是硬禁。因此每个状态迁移点（checkpoint / finalize / cancel / resume）各自开一个
-     * 短事务，节点执行体（可能跑几分钟）完全在事务之外。</p>
+     * <p>Do not wrap {@code drive()} in a transaction (§3.2.2): it dispatches agent
+     * work and must not hold database row locks while doing so. Checkpoints,
+     * finalization, cancellation, and resumption use separate short transactions.
+     * Node execution stays outside those transactions.</p>
      */
     private final TransactionTemplate transactionTemplate;
 
@@ -217,10 +217,10 @@ public class WorkflowEngine {
     }
 
     /**
-     * 唤醒：DB 行唯一事实源 + 同 JVM 事件 + 10s 扫描兜底（§3.8）。
+     * Wakeup uses database state, in-process events, and a ten-second scan as a fallback (§3.8).
      *
-     * <p>读取的 waiting 节点全部已决策才唤醒；run 或任一 attempt 条件更新失败时
-     * 整个事务回滚，不执行节点。其他写入未共享锁，不能保证读取后没有新增 waiting。</p>
+     * <p>Resume only after all observed waiting nodes have decisions. If the run or any
+     * attempt cannot be claimed, roll back without executing nodes. Other writers can add waits after this read.</p>
      */
     public void resumeRun(String runId) {
         // REQUIRED would otherwise join the caller's transaction: returning from the
@@ -313,10 +313,10 @@ public class WorkflowEngine {
     }
 
     /**
-     * resume 第二步：把被唤醒的节点重新执行（<b>沿用既有 attempt 行，不新开 attempt</b>）。
+     * Resume the woken nodes using their existing attempt rows.
      *
-     * <p>为什么不让 drive() 的 findReady 去捡这些节点：它们的状态是 running（不是 pending），
-     * 而 attempt 号必须保持不变——审计链上"这一次 attempt 包含等待审批的时间"。</p>
+     * <p>The nodes are running rather than pending, so the normal readiness scan
+     * cannot pick them up. The same attempt must account for time waiting for approval.</p>
      */
     public void resumeNodes(String runId, List<String> nodeKeys) {
         resumeNodes(runId, nodeKeys, Map.of());
@@ -1024,11 +1024,10 @@ public class WorkflowEngine {
     }
 
     /**
-     * condition / classifier 出边 handle 门控（工作流 2.0 §2.2 + 2.1 §3）。
+     * Evaluate a condition or classifier's outgoing handle (Workflow 2.0 §2.2 and 2.1 §3).
      *
-     * @return null = 本边不适用 handle 门控（上游不是 condition/classifier，或旧 condition 边使用表达式），
-     *         交由旧 edge.condition 语义处理；TRUE/FALSE = handle 的通行判定。
-     *         <b>fail-closed</b>：上游输出缺失/result 不是布尔值/handle 非法时返回 false。
+     * @return null when legacy edge.condition should decide, otherwise whether the handle is open.
+     *         Return false if the output is missing, the result is not boolean, or the handle is invalid.
      */
     private Boolean evaluateConditionHandle(WorkflowDefinition def, WorkflowEdge edge,
                                             VariableStore store) {
@@ -1070,13 +1069,13 @@ public class WorkflowEngine {
     }
 
     /**
-     * classifier 动态 handle 门控（工作流 2.1 §3）。
+     * Gate dynamic classifier handles (Workflow 2.1 §3).
      *
      * <ul>
-     *   <li>类别 handle：{@code output.class} 与 handle 精确相等才通行；</li>
-     *   <li>{@code default}：无有效类别时也不能通行；</li>
-     *   <li>分类器输出整体缺失 / 不可读：<b>所有</b> handle 一律不通行（fail-closed）；</li>
-     *   <li>handle 不在配置类别中：不通行（发布期已报 ERROR，这里是运行期兜底）。</li>
+     *   <li>A class handle opens only on an exact match with {@code output.class}.</li>
+     *   <li>{@code default} cannot open without a valid class either.</li>
+     *   <li>Missing or unreadable classifier output closes every handle.</li>
+     *   <li>An unconfigured class handle is rejected at runtime as well as at publish time.</li>
      * </ul>
      */
     private Boolean evaluateClassifierHandle(WorkflowNode upstream, WorkflowEdge edge,
@@ -1183,9 +1182,9 @@ public class WorkflowEngine {
     // ==================================================================
 
     /**
-     * 波后判定。
+     * Decide whether execution continues after a wave.
      *
-     * @return true = 主循环继续；false = 已终态/已挂起/已终止，调用方应返回
+     * @return true to continue; false if the run has finished, suspended, or stopped
      */
     private boolean postWave(WorkflowRun run, WorkflowDefinition def, AtomicBoolean cancelled) {
         String runId = run.getId();
@@ -1318,11 +1317,11 @@ public class WorkflowEngine {
     }
 
     /**
-     * 运行输出契约（工作流 2.0 §2.4）：
-     * 定义里恰好一个 succeeded 的 end 节点时，优先用 {@link VariableStore#runOutput()}
-     * 专用通道（完整对象，超过 8KB 也不会被 preview 破坏）；其次用有效的 output_json。
-     * 否则沿用旧的"各节点 output_json 聚合"。end 未执行/失败/输出无法解析、
-     * 定义缺失、或有多个 end（校验器会拦，但旧数据防御）时都安全回退到聚合。
+     * Run output contract (Workflow 2.0 §2.4).
+     * With exactly one successful end node, prefer {@link VariableStore#runOutput()}
+     * for the full object without preview truncation, then fall back to valid output_json.
+     * Use the legacy aggregation of node output_json when the definition is missing, the
+     * end node did not succeed or is unreadable, or there are multiple end nodes.
      */
     private String buildRunOutput(String runId, WorkflowDefinition def,
                                   Map<String, WorkflowNodeRun> latest) {
@@ -1397,11 +1396,11 @@ public class WorkflowEngine {
     // ==================================================================
 
     /**
-     * 用户取消（B10 诚实处理：agent 无 cancel 消息，已派发作业只能<b>逻辑取消</b>）。
+     * Cancel the workflow without assuming already dispatched jobs have stopped (B10).
      *
-     * <p>取消 = "我不等了"，不是"它停了"：job.status 置 5(cancelled)，agent 跑完后回传的
-     * result 被 {@code TaskServiceImpl.reportJobResult} 的 {@code job.getStatus() >= 2}
-     * 检查丢弃——"取消后不再接受该 job 回传"由此保证，且不需要改 agent 协议（X4）。</p>
+     * <p>Set job.status to 5 (cancelled). {@code TaskServiceImpl.reportJobResult}
+     * drops late results because the job is already terminal. This requires no
+     * cancellation message in the agent protocol (X4).</p>
      */
     public void requestCancel(String runId, Long userId) {
         var actor = executionUsers.requireActive(userId);
@@ -1424,19 +1423,19 @@ public class WorkflowEngine {
     }
 
     /**
-     * 取消/终止传播（§3.10 取消传播矩阵 + §2.8 ABORT 惰性传播）。
+     * Propagate cancellation or termination to outstanding work (§3.10 and §2.8).
      *
-     * @param runStatus run 终态：cancelled（用户取消）/ failed（节点失败、审批拒绝、attempt 冲突）/ timeout
-     * @param nodeReason 未开始与等待中节点的取消原因
+     * @param runStatus terminal status: cancelled, failed, or timeout
+     * @param nodeReason cancellation reason for nodes that have not started or are waiting
      */
     public void cancelRun(WorkflowRun run, String runStatus, String nodeReason) {
         cancelRun(run, runStatus, nodeReason, nodeReason);
     }
 
     /**
-     * @param runStatus  run 终态：cancelled / failed / timeout
-     * @param nodeReason 未开始与等待中节点的取消原因（审计与 UI 展示"为什么没执行"）
-     * @param runError   run 行 error_message（"是哪个节点/什么事件终止了整条 run"）
+     * @param runStatus terminal status: cancelled, failed, or timeout
+     * @param nodeReason reason an unstarted or waiting node will not execute, for audit and UI
+     * @param runError node or event that ended the run, stored in error_message
      */
     public void cancelRun(WorkflowRun run, String runStatus, String nodeReason, String runError) {
         terminalTransaction(() -> {
@@ -1811,13 +1810,13 @@ public class WorkflowEngine {
     }
 
     /**
-     * 引擎入口兜底播种：仅当该 run 尚未在内存中建立变量存储时，从 run 行
-     * （{@code input_json} + 版本定义）重建 {@code run.input.*} 与 run 元信息。
+     * If the run has no in-memory variable store, reconstruct {@code run.input.*}
+     * and run metadata from {@code input_json} and the versioned definition.
      *
-     * <p>为什么必须放在引擎而不是只放在 {@code WorkflowRunService}：queued run 由
-     * {@code WorkflowPendingWakeupScanner} 泵回、心跳过期 run 由扫描器重驱动，这两条路径
-     * 都不经过立即启动分支。没有这次兜底，它们会在"入参不存在"的状态下执行——
-     * condition/transform/ai 都会 fail-closed 跳过，表现为"从队列启动的 run 永远走 false"。</p>
+     * <p>{@code WorkflowPendingWakeupScanner} starts queued runs and the recovery scanner
+     * resumes runs with expired heartbeats. Both bypass the immediate start path in
+     * {@code WorkflowRunService}, so seeding inputs here prevents downstream nodes from
+     * treating them as absent.</p>
      */
     public void initVariablesIfAbsent(WorkflowRun run) {
         if (run == null || run.getId() == null) {
@@ -1852,12 +1851,12 @@ public class WorkflowEngine {
     }
 
     /**
-     * 重驱动前从 {@code workflow_node_run} 恢复已成功节点的输出。
+     * Restore successful node outputs from {@code workflow_node_run} before resuming.
      *
-     * <p>重启/队列泵回时内存 store 为空；只恢复 run.input 会让已完成节点变成"输出不存在"，
-     * 下游 condition 会静默走 false 分支。succeeded 行按 output_json 反序列化回
-     * {@link VariableStore#putNodeOutput}（含 outputVar 别名）。condition 输出无法恢复时
-     * 无法证明输出完整时直接失败（VARIABLE_RESTORE_FAILED），不执行下游。</p>
+     * <p>After a restart or a queued start, the variable store is empty. Rehydrate
+     * output_json via {@link VariableStore#putNodeOutput}, including outputVar aliases.
+     * If a condition output cannot be restored or its completeness cannot be verified,
+     * fail with VARIABLE_RESTORE_FAILED before following any downstream branch.</p>
      */
     private boolean initVariablesIfAbsentOrFail(WorkflowRun run) {
         if (run != null && TERMINAL_RUN.contains(run.getStatus())) {
