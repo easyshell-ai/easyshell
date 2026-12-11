@@ -24,12 +24,15 @@
   <a href="#quick-start">Quick start</a> · <a href="#product-tour">Product tour</a> · <a href="#4-hosts-and-clusters">Hosts and clusters</a> · <a href="https://docs.easyshell.ai">Docs</a>
 </p>
 
-## Benchmark: 100 managed RCA containers
+<a name="benchmark-100-managed-rca-containers"></a>
 
-In a Tokyo RainYun RCA test, an EasyShell 2.0.7 controller capped at
-**2 vCPU / 2 GiB** kept **100/100 Linux application containers** online across
-18 idle checks. Host-list latency was **783 ms P50 / 1456 ms P95**.
-A single `df -h` task succeeded on **100/100 targets** in **25.917 s**.
+## Performance benchmark: 100 Linux containers
+
+We ran one Agent in each of **100 Linux containers** and connected them to one
+EasyShell 2.0.7 controller with **2 vCPUs / 2 GiB of RAM**. All 100 were online
+in each of 18 idle checks, with host-list latency at **783 ms P50 / 1456 ms P95**.
+One read-only disk usage query (`df -h`) succeeded on **100/100 targets**,
+with whole-task completion in **25.917 s**.
 
 [Read the full benchmark, methodology, and source data](https://easyshell.ai/benchmarks/easyshell-2-0-7-rca-100)
 
