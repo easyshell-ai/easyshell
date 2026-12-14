@@ -77,7 +77,7 @@ dependencies {
     implementation("org.springframework.ai:spring-ai-vector-store")
 
     // SSH
-    implementation("com.github.mwiede:jsch:2.28.8")
+    implementation("com.github.mwiede:jsch:2.28.9")
 
     // API Docs
     implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1")
@@ -113,7 +113,7 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-jdbc-test")
     testImplementation("org.springframework.security:spring-security-test")
     // The current MySQL migration fixtures still require the behavior of H2 2.3.
-    testRuntimeOnly("com.h2database:h2:2.3.232")
+    testRuntimeOnly("com.h2database:h2:2.5.252")
 }
 
 tasks.withType<Test> {
