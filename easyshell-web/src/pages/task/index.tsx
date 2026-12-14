@@ -1,11 +1,11 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Table, Button, Tag, Space, Drawer, Card, Tabs, Input, Select, DatePicker,
-  message, Divider, Descriptions, theme, Modal, Alert, Typography,
+  Table, Button, Tag, Space, Card, Tabs, Input, Select, DatePicker,
+  message, Modal, Alert, Empty, Spin, Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { PlayCircleOutlined, EyeOutlined, ReloadOutlined, SearchOutlined, PartitionOutlined } from '@ant-design/icons';
+import { PlayCircleOutlined, EyeOutlined, ReloadOutlined, SearchOutlined, PartitionOutlined, RightOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -17,14 +17,17 @@ import type { WorkflowDefinition, WorkflowSummary, WorkflowRunControlSummary } f
 import { getTaskPage, getTaskDetail, getTaskStats, type TaskStats } from '../../api/task';
 import { useReconnectingWebSocket } from '../../hooks/useReconnectingWebSocket';
 import { usePoller } from '../../hooks/usePolling';
+import { useMediaQuery } from '../../hooks/useResponsive';
 import { buildTaskLogWsUrl } from '../../utils/ws';
 import { formatTaskLogLines } from '../../utils/taskLog';
 import type { Task, TaskDetail, Job, PageResponse } from '../../types';
 import { taskStatusEntry, taskStatusMap, jobStatusMap } from '../../utils/status';
 import PageShell from '../../layouts/PageShell';
 import PageStats from '../../components/common/PageStats';
+import DetailDrawer from '../../components/common/DetailDrawer';
 import TaskComposer from './TaskComposer';
 import '../../styles/ops-table.css';
+import './task.css';
 
 /**
  * Cap on the real-time log buffer: a long-running task can stream tens of thousands
@@ -35,14 +38,26 @@ const MAX_TASK_LOG_LINES = 5000;
 const TASK_PAGE_SIZE = 20;
 const RUN_PAGE_SIZE = 20;
 const { RangePicker } = DatePicker;
+const taskTime = (value?: string | null) => value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '—';
 
 const emptyPage = <T,>(size: number, page: number): PageResponse<T> => ({
   content: [], totalElements: 0, totalPages: 0, size, number: page,
 });
 
+function JobDetails({ job }: { job: Job }) {
+  const { t } = useTranslation();
+  return <div className="task-job-detail">
+    <dl className="es-detail-facts">
+      <div><dt>{t('task.job.startedAt')}</dt><dd>{taskTime(job.startedAt)}</dd></div>
+      <div><dt>{t('task.job.finishedAt')}</dt><dd>{taskTime(job.finishedAt)}</dd></div>
+    </dl>
+    <pre className="es-detail-code"><code>{job.output || t('task.noOutput')}</code></pre>
+  </div>;
+}
+
 const TaskPage: React.FC = () => {
   const { t } = useTranslation();
-  const { token } = theme.useToken();
+  const compactDetail = useMediaQuery('(max-width: 767px)');
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const taskIdFromUrl = searchParams.get('taskId');
@@ -381,30 +396,19 @@ const TaskPage: React.FC = () => {
     },
   ];
 
+  const jobStatus = (status: number) => {
+    const entry = jobStatusMap[status] || { color: 'warning', text: 'common.unknown' };
+    return <Tag className="ops-chip" color={entry.color}>{t(entry.text)}</Tag>;
+  };
   const jobColumns: ColumnsType<Job> = [
-    { title: t('task.job.agentId'), dataIndex: 'agentId', key: 'agentId', width: 200, ellipsis: true },
+    { title: t('task.job.agentId'), dataIndex: 'agentId', key: 'agentId', render: value => value || '—' },
     {
-      title: t('task.col.status'), dataIndex: 'status', key: 'status', width: 100,
-      render: (status: number) => {
-        const s = jobStatusMap[status] || { color: 'warning', text: 'common.unknown' };
-        return <Tag className="ops-chip" color={s.color}>{t(s.text)}</Tag>;
-      },
+      title: t('task.col.status'), dataIndex: 'status', key: 'status', width: '24%',
+      render: jobStatus,
     },
     {
-      title: t('task.job.exitCode'), dataIndex: 'exitCode', key: 'exitCode', width: 80,
-      render: (val: number) => (val !== null && val !== undefined ? val : '-'),
-    },
-    {
-      title: t('task.job.startedAt'), dataIndex: 'startedAt', key: 'startedAt', width: 170,
-      render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
-    },
-    {
-      title: t('task.job.finishedAt'), dataIndex: 'finishedAt', key: 'finishedAt', width: 170,
-      render: (val: string) => val ? dayjs(val).format('YYYY-MM-DD HH:mm:ss') : '-',
-    },
-    {
-      title: t('taskCenter.shellPreview'), dataIndex: 'output', key: 'output',
-      render: (value: string) => value ? <Typography.Text ellipsis style={{ maxWidth: 260, display: 'inline-block' }}>{value.split('\n').slice(0, 2).join(' · ')}</Typography.Text> : '—',
+      title: t('task.job.exitCode'), dataIndex: 'exitCode', key: 'exitCode', width: '20%',
+      render: (value: number | null) => value ?? '—',
     },
   ];
 
@@ -422,6 +426,24 @@ const TaskPage: React.FC = () => {
     if (historyTab === 'tasks') loadTaskPage(taskPageIndex);
     else loadRunPage(runPageIndex);
   };
+
+  const displayLogs: string[] = [];
+  if (taskDetail) {
+    if (wsDisplayStatus === 'connected') {
+      displayLogs.push(`[${t('task.system')}] ${t('task.logConnected')}`);
+    }
+    if (hasRealLogs && logs.length > 0) {
+      displayLogs.push(...logs);
+    } else {
+      // Until the first live log arrives, show the output captured by each job.
+      for (const job of taskDetail.jobs ?? []) {
+        if (job.output) displayLogs.push(`[${job.agentId?.slice(0, 12) || 'agent'}] ${job.output}`);
+      }
+    }
+    if (wsDisplayStatus === 'disconnected') {
+      displayLogs.push(`[${t('task.system')}] ${t('task.logDisconnected')}`);
+    }
+  }
 
   return (
     <PageShell
@@ -574,46 +596,32 @@ const TaskPage: React.FC = () => {
       </Modal>
       {triggerTarget && <TriggerModal open definition={triggerTarget.definition} workflowName={triggerTarget.name} version={triggerTarget.version} loading={triggerLoading} onCancel={() => setTriggerTarget(null)} onSubmit={(inputs, key) => void handleTriggerWorkflow(inputs, key)} />}
 
-      <Drawer
-        title={
-          <Space>
-            <span>{t('task.taskDetail')}</span>
-            {taskDetail && (
-              <Button type="link" size="small" icon={<ReloadOutlined />}
-                onClick={() => refreshTaskDetail(taskDetail.task.id)}>
-                {t('task.refresh')}
-              </Button>
-            )}
-          </Space>
-        }
-        placement="right"
-        width={800}
-        open={drawerOpen}
-        onClose={handleCloseDrawer}
-        destroyOnClose
-      >
+      <DetailDrawer title={t('task.taskDetail')} open={drawerOpen} onClose={handleCloseDrawer}>
         {taskDetail && (
           <>
-            <Descriptions bordered size="small" column={2}>
-              <Descriptions.Item label={t('task.col.name')}>{taskDetail.task.name}</Descriptions.Item>
-              <Descriptions.Item label={t('task.col.status')}>
+            <div className="es-detail-panel">
+              <h3 className="es-detail-heading">{taskDetail.task.name}</h3>
+              <div className="es-detail-meta">
                 <Tag className="ops-chip" color={taskStatusEntry(taskDetail.task).color}>
                   {t(taskStatusEntry(taskDetail.task).text)}
                 </Tag>
-              </Descriptions.Item>
-              <Descriptions.Item label={t('task.successFailedTotal')}>
-                {t('task.successFailedTotal', { success: taskDetail.task.successCount, failed: taskDetail.task.failedCount, total: taskDetail.task.totalCount })}
-              </Descriptions.Item>
-              <Descriptions.Item label={t('task.col.createdAt')}>
-                {taskDetail.task.createdAt ? dayjs(taskDetail.task.createdAt).format('YYYY-MM-DD HH:mm:ss') : '-'}
-              </Descriptions.Item>
-            </Descriptions>
-            {taskDetail.task.status === 7 && <Alert type="warning" showIcon title={t('status.task.unknown')} description={t('task.unknownHint')} />}
+                <span>{t('task.successFailedTotal', { success: taskDetail.task.successCount, failed: taskDetail.task.failedCount, total: taskDetail.task.totalCount })}</span>
+                {taskDetail.task.createdAt && <time dateTime={taskDetail.task.createdAt}>
+                  {taskTime(taskDetail.task.createdAt)}
+                </time>}
+              </div>
+              {taskDetail.task.status === 7 && <Alert type="warning" showIcon title={t('status.task.unknown')} description={t('task.unknownHint')} />}
+              <div className="es-detail-actions">
+                <Button icon={<ReloadOutlined />} onClick={() => refreshTaskDetail(taskDetail.task.id)}>
+                  {t('task.refresh')}
+                </Button>
+              </div>
+            </div>
 
-            {taskDetail.confirmation && <Alert style={{ marginTop: 16 }} showIcon
+            {taskDetail.confirmation && <Alert showIcon
               type={taskDetail.confirmation.dispatchedTaskId ? 'success' : taskDetail.confirmation.confirmable ? 'warning' : 'info'}
               title={t('task.confirmation.status', { status: t(`task.confirmation.${taskDetail.confirmation.status}`, { defaultValue: t('common.unknown') }) })}
-              description={<Space direction="vertical">
+              description={<Space orientation="vertical">
                 <span>{t('task.confirmation.expiresAt')}: {dayjs(taskDetail.confirmation.expiresAt).format('YYYY-MM-DD HH:mm:ss Z')}</span>
                 {taskDetail.confirmation.dispatchedTaskId ? <Button onClick={() => handleViewDetail(taskDetail.confirmation!.dispatchedTaskId!)}>{t('task.confirmation.openDispatched')}</Button>
                   : taskDetail.confirmation.confirmable ? <Button onClick={() => navigate('/ai/approval')}>{t('task.confirmation.review')}</Button>
@@ -621,100 +629,59 @@ const TaskPage: React.FC = () => {
               </Space>} />}
 
             {taskDetail.task.scriptContent && (
-              <>
-                <Divider style={{ marginTop: 16 }}>{t('task.scriptContent')}</Divider>
-                <pre style={{
-                  background: token.colorFillAlter,
-                  padding: 12,
-                  borderRadius: 6,
-                  maxHeight: 300,
-                  overflow: 'auto',
-                  fontSize: 12,
-                  margin: 0,
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-all',
-                  color: token.colorText,
-                  fontFamily: "'Cascadia Code', 'Fira Code', 'Consolas', monospace",
-                }}>
-                  {taskDetail.task.scriptContent}
-                </pre>
-              </>
+              <section className="es-detail-section">
+                <h4 className="es-detail-section-title">{t('task.scriptContent')}</h4>
+                <pre className="es-detail-code">{taskDetail.task.scriptContent}</pre>
+              </section>
             )}
 
-            <Divider style={{ marginTop: 16 }}>{t('task.executionNodes')}</Divider>
-            <Table<Job>
-              className="ops-table"
-              columns={jobColumns}
-              dataSource={taskDetail.jobs || []}
-              rowKey="id"
-              size="small"
-              pagination={false}
-              loading={detailLoading}
-              expandable={{
-                expandedRowRender: (record) => (
-                  <pre style={{
-                    background: token.colorFillAlter, padding: 12, borderRadius: 6,
-                    maxHeight: 200, overflow: 'auto', fontSize: 12, margin: 0,
-                    whiteSpace: 'pre-wrap', wordBreak: 'break-all', color: token.colorText,
-                  }}>
-                    {record.output || t('task.noOutput')}
-                  </pre>
-                ),
-              }}
-            />
+            <section className="es-detail-section task-execution-nodes">
+              <h4 className="es-detail-section-title">{t('task.executionNodes')}</h4>
+              {compactDetail ? <Spin spinning={detailLoading}>
+                {taskDetail.jobs?.length ? <div className="es-detail-entries">
+                  {taskDetail.jobs.map(job => <details className="es-detail-entry" key={job.id}>
+                    <summary>
+                      <span className="es-detail-entry-label">
+                        <span className="es-detail-meta">{jobStatus(job.status)}</span>
+                        <span>{job.agentId || '—'}</span>
+                      </span>
+                      <RightOutlined className="es-detail-entry-arrow" aria-hidden="true" />
+                    </summary>
+                    <div className="es-detail-entry-body">
+                      <div className="es-detail-meta">{t('task.job.exitCode')}: {job.exitCode ?? '—'}</div>
+                      <JobDetails job={job} />
+                    </div>
+                  </details>)}
+                </div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} />}
+              </Spin> : <Table<Job>
+                className="ops-table"
+                columns={jobColumns}
+                dataSource={taskDetail.jobs || []}
+                rowKey="id"
+                size="small"
+                tableLayout="fixed"
+                pagination={false}
+                loading={detailLoading}
+                expandable={{
+                  expandedRowRender: record => <JobDetails job={record} />,
+                }}
+              />}
+            </section>
 
-            <Divider style={{ marginTop: 16 }}>{t('task.realTimeLogs')}</Divider>
-            <div
-              ref={logContainerRef}
-              style={{
-                background: token.colorFillAlter,
-                color: token.colorText,
-                fontFamily: "'Cascadia Code', 'Fira Code', 'Consolas', monospace",
-                fontSize: 13,
-                lineHeight: '1.6',
-                padding: 16,
-                borderRadius: 8,
-                height: 360,
-                overflowY: 'auto',
-                whiteSpace: 'pre-wrap',
-                wordBreak: 'break-all',
-              }}
-            >
-              {(() => {
-                const jobOutputs = (taskDetail.jobs || [])
-                  .filter((j) => j.output)
-                  .map((j) => `[${j.agentId?.slice(0, 12) || 'agent'}] ${j.output}`);
-
-                // Show real-time WS logs if we received actual log data
-                // Otherwise fall back to job outputs from the API
-                const displayLogs: string[] = [];
-
-                if (wsDisplayStatus === 'connected') {
-                  displayLogs.push(`[${t('task.system')}] ${t('task.logConnected')}`);
-                }
-
-                if (hasRealLogs && logs.length > 0) {
-                  displayLogs.push(...logs);
-                } else if (jobOutputs.length > 0) {
-                  displayLogs.push(...jobOutputs);
-                }
-
-                if (wsDisplayStatus === 'disconnected') {
-                  displayLogs.push(`[${t('task.system')}] ${t('task.logDisconnected')}`);
-                }
-
-                if (displayLogs.length === 0) {
-                  return <span style={{ color: token.colorTextTertiary }}>{t('task.waitingLogs')}</span>;
-                }
-                return displayLogs.map((line, i) => <div key={i}>{line}</div>);
-              })()}
-            </div>
+            <section className="es-detail-section">
+              <h4 className="es-detail-section-title">{t('task.realTimeLogs')}</h4>
+              <div ref={logContainerRef} className="es-detail-code" tabIndex={0}>
+                {displayLogs.length
+                  ? displayLogs.map((line, index) => <div key={index}>{line}</div>)
+                  : <span className="es-detail-code-muted">{t('task.waitingLogs')}</span>}
+              </div>
+            </section>
           </>
         )}
         {!taskDetail && detailLoading && (
-          <div style={{ textAlign: 'center', padding: 16, color: token.colorTextTertiary }}>{t('common.loading')}</div>
+          <Typography.Text type="secondary" role="status">{t('common.loading')}</Typography.Text>
         )}
-      </Drawer>
+      </DetailDrawer>
     </PageShell>
   );
 };

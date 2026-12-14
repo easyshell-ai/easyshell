@@ -12,3 +12,27 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.task-execution-nodes,
+.task-job-detail {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.task-job-detail {
+  display: grid;
+  gap: 8px;
+}
+
+.task-execution-nodes .ops-table .ant-table-cell {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.task-execution-nodes .ops-chip {
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
+.task-execution-nodes .ops-table .ant-table-content {
+  scrollbar-gutter: auto;
+}

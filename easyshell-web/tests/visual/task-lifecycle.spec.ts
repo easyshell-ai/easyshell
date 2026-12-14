@@ -28,3 +28,36 @@ test('task lifecycle: history first, explicit review and execute', async ({ page
   await page.getByRole('button', { name: '执行任务', exact: true }).click();
   await expect.poll(() => writes).toBe(1);
 });
+
+test('task execution nodes fit the drawer with a long host ID and output', async ({ page }, info) => {
+  test.skip(info.project.name !== 'dark-1440', 'Checks desktop and mobile geometry in one run');
+  await bootstrap(page, 'dark');
+  const agentId = 'long-host-id-'.repeat(16);
+  const output = 'long-output-'.repeat(160);
+  await page.route('**/api/v1/task/long-job', route => route.fulfill({
+    json: { code: 200, data: {
+      task: { id: 'long-job', name: 'Completed task', status: 2, successCount: 1, failedCount: 0, totalCount: 1 },
+      jobs: [{
+        id: 'job-1', agentId, output, status: 2, exitCode: 0,
+        startedAt: '2026-12-14T10:00:00', finishedAt: '2026-12-14T10:00:01',
+      }],
+    } },
+  }));
+
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/task?taskId=long-job');
+    const drawer = page.locator('.es-detail-body');
+    const nodes = drawer.locator('.task-execution-nodes');
+    await expect(nodes.getByText(agentId, { exact: true })).toBeVisible();
+    if (width > 767) await nodes.locator('.ant-table-row-expand-icon').click();
+    else await nodes.locator('summary').click();
+    await expect(nodes.getByText(output, { exact: true })).toBeVisible();
+    await expect(nodes.getByText('结束时间', { exact: true })).toBeVisible();
+    await expect.poll(() => drawer.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    if (width > 767) {
+      await expect.poll(() => nodes.locator('.ant-table-content')
+        .evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    }
+  }
+});
