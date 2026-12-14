@@ -40,8 +40,21 @@ class AiOpsIncidents {
     }
 
     List<Incident> list(Long planId, String hostId, String repairStatus, int limit) {
-        return store.incidents(planId, hostId, repairStatus, Math.min(Math.max(limit, 1), 500)).stream()
+        return store.incidents(planId, hostId, repairStatus, null, Math.min(Math.max(limit, 1), 500), 0).stream()
                 .map(row -> view(row.incident(), row.repairStatus())).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public IncidentPage page(Long planId, String hostId, String repairStatus, String eventStatus, int page, int size) {
+        // Totals reflect the selected scope, independent of page and status tab.
+        var counts = store.incidentCounts(planId, hostId, repairStatus);
+        long total = eventStatus == null ? counts.values().stream().mapToLong(Long::longValue).sum()
+                : counts.getOrDefault(eventStatus, 0L);
+        int limit = Math.min(Math.max(size, 1), 100);
+        int current = (int) Math.max(1, Math.min(page, (total + limit - 1) / limit));
+        var items = store.incidents(planId, hostId, repairStatus, eventStatus, limit, (current - 1L) * limit).stream()
+                .map(row -> view(row.incident(), row.repairStatus())).toList();
+        return new IncidentPage(items, counts, current);
     }
 
     Incident detail(long id) {

@@ -30,12 +30,13 @@ export interface WorkspaceModelSelectProps extends WorkspaceModelsState {
   reload?: () => void;
   disabled?: boolean;
   mobile?: boolean;
+  inForm?: boolean;
 }
 
 /** Empty strings deliberately delegate provider/model resolution to the selected agent. */
 export default function WorkspaceModelSelect({
   provider, model, onChange, reasoningEffort = '', onReasoningEffortChange,
-  groups, status, failedProviders, configurationUnavailable, reload, disabled, mobile = false,
+  groups, status, failedProviders, configurationUnavailable, reload, disabled, mobile = false, inForm = false,
 }: WorkspaceModelSelectProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -201,8 +202,9 @@ export default function WorkspaceModelSelect({
       )}
       popupMatchSelectWidth={false}
       className="workspace-model"
-      size="small"
-      variant="borderless"
+      size={inForm ? 'middle' : 'small'}
+      variant={inForm ? 'outlined' : 'borderless'}
+      style={inForm ? { width: '100%' } : undefined}
     />
     {hint && <Tooltip title={hint}>
       <span role="status" className="workspace-model-warning" tabIndex={0}>

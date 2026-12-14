@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { visibleError } from '../i18n/visibleError';
 import { getChatSessions, getChatMessages, deleteChatSession, updateChatSession, sendChatStream, steerChat, approveExecution, rejectExecution, saveProcessData, confirmPlan, rejectPlan, approveCheckpoint, rejectCheckpoint, decidePlatformOperation } from '../api/ai';
 import * as aiApi from '../api/ai';
+import { isOpsIncidentSession } from '../api/aiOps';
 import * as agentApi from '../api/agent';
 import { getMe } from '../api/auth';
 import { newIdempotencyKey } from '../utils/idempotencyKey';
@@ -671,6 +672,7 @@ export function useAiChat(options?: {
   const [targetsStatus, setTargetsStatus] = useState<'loading' | 'ready' | 'error'>('loading');
 
   const [liveReplyStore] = useState(createLiveReplyStore);
+  const [investigationFailure, setInvestigationFailure] = useState<{ sessionId: string; epoch: number; error: string }>();
   const [terminalReply, setTerminalReplyState] = useState<TerminalChatReply>();
   const terminalReplyRef = useRef<TerminalChatReply>(undefined);
   const setTerminalReply = useCallback((reply?: TerminalChatReply) => {
@@ -861,7 +863,7 @@ export function useAiChat(options?: {
       setMessages([...stream.messages]);
     }
     abortRef.current = stream.controller;
-    liveReplyStore.publish(stream.content, stream.segments);
+    liveReplyStore.publish(stream.content, stream.segments, stream.reasoningActive);
     const listener = (controlsChanged: boolean) => {
       if (!mountedRef.current || epoch !== getSessionEpoch() || activeStream !== stream || attachedStreamRef.current !== stream) return;
       // Stop bumps the command/view fence before notifying this still-attached
@@ -900,7 +902,7 @@ export function useAiChat(options?: {
         }
         syncControls();
       }
-      liveReplyStore.publish(stream.content, stream.segments);
+      liveReplyStore.publish(stream.content, stream.segments, stream.reasoningActive);
     };
     let subscribers = streamSubscribers.get(stream);
     if (!subscribers) {
@@ -1168,7 +1170,7 @@ export function useAiChat(options?: {
       let msgs: AiChatMessage[] | null = null;
       let pageHasMore = false;
       let pageNextBeforeId: number | null = null;
-      let run: ChatRunSnapshot | null = null;
+      let run: aiApi.RecoverableChatRun | null = null;
       // Prefer the recovery read: it carries the live run plus only the newest page.
       if ('getChatRecovery' in aiApi) {
         try {
@@ -1242,6 +1244,15 @@ export function useAiChat(options?: {
       if (history.length) cacheSessionTranscript(sessionId, epoch, history, newProcessDataMap, pagination);
       else sessionMessageCache.delete(sessionId);
       setProcessDataMap(prev => ({ ...prev, ...newProcessDataMap }));
+      if (run && isOpsIncidentSession(sessionId)) {
+        if (run.status === 'FAILED' && run.finalized !== false) {
+          setInvestigationFailure({ sessionId, epoch, error: run.error || t('common.error') });
+          // Keep the saved investigation instead of reattaching a live reader to replay the error.
+          if (findTerminalAssistant(history, sessionId, run.assistantMessageId)) return true;
+        } else {
+          setInvestigationFailure(undefined);
+        }
+      }
       if (sameTerminal) return true; // History refresh must not reattach a settled reader.
       if (run && !['INTERRUPTED', 'UNKNOWN'].includes(run.status)) {
         // Attaching the recovered run advances the view version, so this read's
@@ -1804,6 +1815,7 @@ export function useAiChat(options?: {
     const currentMessages = retryMessages ?? [...messages, userMsg];
     setMessages(currentMessages);
     setTerminalReply();
+    if (!recovered) setInvestigationFailure(undefined);
     if (!recovered) {
       const fromComposer = !retryMessages && (inputValueRef.current.trim() === text
         || (!inputValueRef.current.trim() && sentAttachments.length > 0));
@@ -1967,6 +1979,9 @@ export function useAiChat(options?: {
 
             }
             break;
+          case 'MODEL_REASONING':
+            singletonState.reasoningActive = event.reasoningActive === true;
+            break;
           case 'TOOL_CALL': {
             const toolCallId = event.callId ?? event.toolCallId ?? event.metadata?.callId;
             if (toolCallId && isShellTool(event.toolName)
@@ -2030,8 +2045,10 @@ export function useAiChat(options?: {
 
             break;
           case 'ERROR':
-            streamError = visibleError(t, event.content, t('common.error'));
-            if (!fromSnapshot && isViewingRun()) message.error(streamError);
+            streamError = event.content || t('common.error');
+            if (!fromSnapshot && isViewingRun() && !isOpsIncidentSession(singletonState.sessionId)) {
+              message.error(visibleError(t, streamError, t('common.error')));
+            }
             break;
           case 'AWAITING_INPUT':
             if (event.waitKind === 'RISK_CONFIRMATION' && typeof event.waitRef === 'string' && event.waitRef) {
@@ -2413,7 +2430,8 @@ export function useAiChat(options?: {
             id: tempMsgId,
             sessionId: streamSessionId,
             role: 'assistant',
-            content: streamError ? `${singletonState.content}\n\n> ${streamError}` : singletonState.content,
+            content: streamError && !isOpsIncidentSession(streamSessionId)
+              ? `${singletonState.content}\n\n> ${visibleError(t, streamError, t('common.error'))}` : singletonState.content,
             toolResults: liveToolResults(singletonState.toolCalls),
             ...(tempSegments ? { segments: tempSegments } : {}),
             createdAt: nextOptimisticCreatedAt(singletonState.messages),
@@ -2444,6 +2462,9 @@ export function useAiChat(options?: {
         const isViewingThisSession = hasSubscriber || (mountedRef.current && attachedStreamRef.current === singletonState);
 
         if (isViewingThisSession && mountedRef.current && currentSessionIdRef.current === streamSessionId) {
+          if (isOpsIncidentSession(streamSessionId)) {
+            setInvestigationFailure(streamError ? { sessionId: streamSessionId, epoch, error: streamError } : undefined);
+          }
           setMessages([...singletonState.messages]);
           if (Object.keys(localProcessData).length > 0) {
             setProcessDataMap(prev => ({ ...prev, ...localProcessData }));
@@ -2586,8 +2607,8 @@ export function useAiChat(options?: {
         singletonState.runId = run.runId;
         singletonState.assistantMessageId = run.assistantMessageId;
         streamError = (run as aiApi.RecoverableChatRun).error || (run.status === 'FAILED' ? t('common.error') : null);
-        if (run.status === 'FAILED' && attachedStreamRef.current === singletonState)
-          message.error(streamError || t('common.error'));
+        if (run.status === 'FAILED' && attachedStreamRef.current === singletonState && !isOpsIncidentSession(run.sessionId))
+          message.error(visibleError(t, streamError, t('common.error')));
         pendingRunStops.get(singletonState)?.();
         pendingRunStops.delete(singletonState);
       },
@@ -2604,6 +2625,7 @@ export function useAiChat(options?: {
         }
         singletonState.content = '';
         singletonState.segments = [];
+        singletonState.reasoningActive = undefined;
         singletonState.plan = null;
         singletonState.thinkingLog = [];
         singletonState.toolCalls = [];
@@ -3132,6 +3154,8 @@ export function useAiChat(options?: {
     targetSelectionMode, resetTargetSelection, targetPersistence: targetSelection.persistence, setTargetPersistence,
     targetPreferencesLoading: !!currentSessionId && !targetPreferencesLoaded,
     liveReply: liveReplyStore.reader, terminalReply, acceptTerminalContext, streamingHasDelegate, streamingPlan, streamingStepIndex,
+    investigationFailure: investigationFailure?.sessionId === currentSessionId && investigationFailure?.epoch === sessionEpoch
+      ? investigationFailure.error : undefined,
     streamingThinkingLog, streamingAgent, streamingStepDescription,
     streamingToolCalls, streamingRunId, isStreaming, pendingApprovals, pendingPlatformOperations, approvalLoading, decidingApprovalTaskIds,
     planConfirmationStatus, reviewResult, parallelProgress, planConfirmLoading,

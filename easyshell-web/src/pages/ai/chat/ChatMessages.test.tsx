@@ -29,9 +29,10 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 type TestProps = Omit<React.ComponentProps<typeof Transcript>, 'liveReply' | 'streamingHasDelegate'> & {
   streamingContent: string;
   streamingSegments: StreamSegment[];
+  reasoningActive?: boolean;
 };
-function ChatMessages({ streamingContent, streamingSegments, ...props }: TestProps) {
-  const snapshot = { content: streamingContent, segments: streamingSegments };
+function ChatMessages({ streamingContent, streamingSegments, reasoningActive, ...props }: TestProps) {
+  const snapshot = { content: streamingContent, segments: streamingSegments, reasoningActive };
   return <Transcript {...props} liveReply={{ getSnapshot: () => snapshot, subscribe: () => () => {} }}
     streamingHasDelegate={streamingSegments.some(segment => segment.kind === 'tool' && segment.call.toolName === 'delegateTask')} />;
 }
@@ -52,6 +53,23 @@ function props(): React.ComponentProps<typeof ChatMessages> {
 }
 
 const thinking = 'ai.chat.thinking';
+
+it('shows investigation progress after tool evidence and a terminal timeout without a live spinner', () => {
+  const input = { ...props(), currentSessionId: 'ops_incident_timeout-fixture' };
+  const view = render(<ChatMessages {...input} loading
+    streamingSegments={[{ kind: 'tool', call: { toolName: 'readOpsIncident', toolArgs: '{}' } }]} />);
+  expect(screen.getByText('workspace.investigationRunning')).toBeTruthy();
+  expect(screen.getByTestId('tool-call')).toBeTruthy();
+  view.rerender(<ChatMessages {...input} loading reasoningActive
+    streamingSegments={[{ kind: 'tool', call: { toolName: 'readOpsIncident', toolArgs: '{}' } }]} />);
+  expect(within(screen.getByRole('status')).getByText('workspace.modelReasoningRunning')).toBeTruthy();
+  expect(screen.getByTestId('tool-call')).toBeTruthy();
+  view.rerender(<ChatMessages {...input} investigationFailure="MODEL_STREAM_TIMEOUT" />);
+  expect(screen.getByText('workspace.investigationFailed')).toBeTruthy();
+  expect(screen.getByText('errors.MODEL_STREAM_TIMEOUT')).toBeTruthy();
+  expect(screen.queryByText('workspace.investigationRunning')).toBeNull();
+  expect(screen.queryByText('workspace.modelReasoningRunning')).toBeNull();
+});
 
 it('announces the initial wait outside the busy reply, then clears it when the run is no longer loading', () => {
   const input = { ...props(), messages: [] };

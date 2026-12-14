@@ -90,6 +90,7 @@ export type StreamSegment =
 
 export interface ActiveStreamState {
   runId?: string;
+  reasoningActive?: boolean;
   assistantMessageId?: number | null;
   sessionId: string;
   controller: AbortController;

@@ -1,5 +1,19 @@
 {
   "aiOps": {
+    "allIncidents": "All incidents",
+    "approvalScope": "Automatically approve recurring collection and one-time repairs at the selected risk levels for this plan, including pending requests. Runs even after you close the page.",
+    "affectedPlans": "Plans with open incidents",
+    "setupFailures": "AI setup failed",
+    "firingCount": "Open incidents: {{count}}",
+    "openIncidents": "Open incidents",
+    "targetHosts": "Target hosts",
+    "activeRules": "Active rules",
+    "activeMonitors": "Active monitors",
+    "missingMonitors": "Unconfigured addresses",
+    "hostList": "Hosts in scope",
+    "linkedRules": "Linked rules",
+    "noLinkedPlans": "No linked plans",
+    "searchPlans": "Search plans or objectives",
     "feedback": {
       "invalidName": "Enter a valid name.",
       "invalidSettings": "Check the configuration and try again.",
@@ -29,6 +43,8 @@
       "diagnostic": "Diagnostic details"
     },
     "planView": {
+      "nameHint": "Optional. Defaults to the first line of the objective (up to 64 characters).",
+      "everyMinute": "Check every minute",
       "ruleHistoryHelp": "These events belong to one rule. Its configuration was saved first, then it was enabled.",
       "title": "Plan details",
       "overview": "Overview",
@@ -928,6 +944,9 @@
     "users": "Users & access"
   },
   "workspace": {
+    "investigationRunning": "Investigation in progress. Waiting for the model or a tool to respond.",
+    "modelReasoningRunning": "The model is reasoning before answering or calling a tool.",
+    "investigationFailed": "Investigation turn did not finish",
     "history": {
       "loadEarlier": "Load earlier messages",
       "loadingEarlier": "Loading earlier messages…",
@@ -3681,6 +3700,12 @@
     "masterSwitchHint": "When AI is off, chat, embeddings, and connection tests are rejected. Turn it on when you are ready to use a model."
   },
   "scheduled": {
+    "builtInScript": "Built-in",
+    "scriptSnapshot": "Preview script (saves the current version)",
+    "scriptRequired": "Enter a script",
+    "searchTasks": "Search by task name or type",
+    "preset": "Common schedules",
+    "runTime": "Run times",
     "templateDescription": {
       "inspect": "Check CPU, memory, disks, load, and zombie processes.",
       "detect": "Identify software and Docker containers running on the host.",
@@ -3881,6 +3906,7 @@
     "fetchError": "Failed to fetch inspection reports",
     "detailError": "Failed to fetch report details",
     "noReports": "No execution logs",
+    "noPageMatches": "No matching logs on this page.",
     "detailTitle": "Execution details",
     "col": {
       "taskName": "Task Name",
@@ -3899,7 +3925,7 @@
       "aiAnalysis": "AI Analysis",
       "noAnalysis": "No AI analysis yet"
     },
-    "search": "Search execution logs"
+    "search": "Filter tasks, targets or log IDs on this page"
   },
   "approval": {
     "frozenIntent": "Frozen execution intent and targets",
@@ -6907,6 +6933,7 @@
     }
   },
   "errors": {
+    "MODEL_STREAM_TIMEOUT": "The model response timed out. Saved messages and tool results remain available.",
     "MEMORY_DISABLED": "Enable long-term memory in AI settings first.",
     "EXPERIENCE_NOT_FOUND": "This experience could not be found.",
     "ACCESS_DENIED": "You do not have permission to perform this action.",

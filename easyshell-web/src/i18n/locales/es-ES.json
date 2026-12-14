@@ -1,5 +1,19 @@
 {
   "aiOps": {
+    "allIncidents": "Todas las incidencias",
+    "approvalScope": "Aprobar automáticamente la recopilación periódica y las reparaciones puntuales de este plan para los riesgos seleccionados, incluidas las solicitudes pendientes, incluso después de cerrar la página.",
+    "affectedPlans": "Planes con incidencias abiertas",
+    "setupFailures": "Fallos de configuración de IA",
+    "firingCount": "Incidencias abiertas: {{count}}",
+    "openIncidents": "Incidencias abiertas",
+    "targetHosts": "Hosts de destino",
+    "activeRules": "Reglas activas",
+    "activeMonitors": "Monitores activos",
+    "missingMonitors": "Direcciones sin configurar",
+    "hostList": "Lista de hosts",
+    "linkedRules": "Reglas vinculadas",
+    "noLinkedPlans": "Sin planes vinculados",
+    "searchPlans": "Buscar planes u objetivos",
     "feedback": {
       "invalidName": "Introduce un nombre válido.",
       "invalidSettings": "Revisa la configuración y vuelve a intentarlo.",
@@ -29,6 +43,8 @@
       "diagnostic": "Detalles del diagnóstico"
     },
     "planView": {
+      "nameHint": "Opcional. Por defecto, la primera línea del objetivo (hasta 64 caracteres).",
+      "everyMinute": "Comprobar cada minuto",
       "ruleHistoryHelp": "Son cambios de la misma regla. Primero se guardó la configuración y después se activó.",
       "title": "Detalles del plan",
       "overview": "Resumen",
@@ -845,6 +861,9 @@
     "users": "Usuarios y acceso"
   },
   "workspace": {
+    "investigationRunning": "Investigación en curso. Esperando al modelo o a una herramienta.",
+    "modelReasoningRunning": "El modelo está razonando antes de responder o llamar a una herramienta.",
+    "investigationFailed": "La ronda de investigación no se completó",
     "history": {
       "loadEarlier": "Cargar mensajes anteriores",
       "loadingEarlier": "Cargando mensajes anteriores…",
@@ -3598,6 +3617,12 @@
     "masterSwitchHint": "Con la AI desactivada se rechazan el chat, los embeddings y las pruebas de conexión. Actívala cuando vayas a usar un modelo."
   },
   "scheduled": {
+    "builtInScript": "Integrado",
+    "scriptSnapshot": "Vista previa del script (se guarda la versión actual)",
+    "scriptRequired": "Introduce un script",
+    "searchTasks": "Buscar por nombre o tipo de tarea",
+    "preset": "Horarios frecuentes",
+    "runTime": "Horas de ejecución",
     "templateDescription": {
       "inspect": "Comprueba CPU, memoria, discos, carga y procesos zombis.",
       "detect": "Identifica el software y los contenedores Docker que se ejecutan en el host.",
@@ -3798,6 +3823,7 @@
     "fetchError": "No se han presentado informes de inspección",
     "detailError": "No ha conseguido detalles del informe",
     "noReports": "No hay registros de ejecución",
+    "noPageMatches": "No hay registros que coincidan en esta página.",
     "detailTitle": "Detalles de ejecución",
     "col": {
       "taskName": "Nombre de la tarea",
@@ -6824,6 +6850,7 @@
     }
   },
   "errors": {
+    "MODEL_STREAM_TIMEOUT": "El modelo no respondió a tiempo. Los mensajes y resultados de herramientas guardados siguen disponibles.",
     "MEMORY_DISABLED": "Activa primero la memoria a largo plazo en los ajustes de IA.",
     "EXPERIENCE_NOT_FOUND": "No se encontró esta experiencia.",
     "ACCESS_DENIED": "No tiene permiso para realizar esta acción.",

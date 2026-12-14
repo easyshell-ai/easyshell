@@ -7,6 +7,7 @@ import com.easyshell.server.ai.usage.ActualUsageRecorder;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.part.ReasoningPart;
 import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.DefaultUsage;
@@ -30,8 +31,9 @@ class ModelStreamDiagnosticTest {
     }
 
     private Generation generation(String text, String reasoning, String finish) {
-        var message = AssistantMessage.builder().content(text).properties(Map.of("reasoningContent", reasoning)).build();
-        return new Generation(message, ChatGenerationMetadata.builder().finishReason(finish).build());
+        var message = AssistantMessage.builder().content(text);
+        if (!reasoning.isEmpty()) message.reasoning(ReasoningPart.of(reasoning));
+        return new Generation(message.build(), ChatGenerationMetadata.builder().finishReason(finish).build());
     }
 
     @Test void reasoningLimitKeepsReportedUsageAndNeverLogsPayload() throws Exception {
@@ -78,6 +80,32 @@ class ModelStreamDiagnosticTest {
         assertThat(OrchestratorEngine.safeDiagnosticFailure(new RuntimeException(new RuntimeException(known))))
                 .isSameAs(known);
         assertThat(OrchestratorEngine.safeDiagnosticFailure(new RuntimeException("private-error"))).isNull();
+    }
+
+    @Test void sdkDeadlineIsDistinguishedFromAnInterruptedNonTimeoutRequest() {
+        var timeout = new java.io.InterruptedIOException("timeout");
+        assertThat(OrchestratorEngine.safeDiagnosticFailure(new RuntimeException("Stream failed", timeout)))
+                .isSameAs(timeout);
+        assertThat(OrchestratorEngine.safeDiagnosticFailure(new RuntimeException("Stream failed",
+                new java.io.InterruptedIOException("cancelled")))).isNull();
+    }
+
+    @Test void operationsStreamsHaveSeparateIdleAndTotalDeadlines() {
+        var source = Flux.just("reasoning fragment").concatWith(Flux.never());
+        var fragments = new java.util.ArrayList<String>();
+        assertThatThrownBy(() -> OrchestratorEngine.boundOperationsModelStream(source,
+                        java.time.Duration.ofSeconds(1), java.time.Duration.ofMillis(25))
+                .doOnNext(fragments::add).blockLast(java.time.Duration.ofSeconds(3)))
+                .hasRootCauseMessage("Operations model deadline");
+        assertThat(fragments).containsExactly("reasoning fragment");
+        assertThatThrownBy(() -> OrchestratorEngine.boundOperationsModelStream(Flux.<String>never(),
+                        java.time.Duration.ofMillis(25), java.time.Duration.ofSeconds(1))
+                .blockLast(java.time.Duration.ofSeconds(3)))
+                .hasRootCauseInstanceOf(java.util.concurrent.TimeoutException.class)
+                .hasMessageNotContaining("Operations model deadline");
+        assertThat(OrchestratorEngine.boundOperationsModelStream(Flux.just("answer"),
+                java.time.Duration.ofSeconds(1), java.time.Duration.ofSeconds(2))
+                .blockLast(java.time.Duration.ofSeconds(3))).isEqualTo("answer");
     }
 
     @Test void successfulTextProducesNoEmptyDiagnostic() throws Exception {

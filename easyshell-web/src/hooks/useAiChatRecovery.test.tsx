@@ -64,6 +64,22 @@ beforeEach(() => {
 afterEach(() => { cleanup(); act(() => { mocks.epoch++; mocks.listeners.forEach(listener => listener()); }); });
 
 describe('chat run hook recovery', () => {
+  it('recovers provider reasoning as progress and clears it before the next answer', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('session'));
+    const [, onEvent, , , , , onSnapshot] = mocks.send.mock.calls[0];
+    act(() => onSnapshot({ ...run, oldestSequence: 2, latestSequence: 2,
+      presentationEvents: [{ type: 'MODEL_REASONING', reasoningActive: true }] }));
+    const reply = hook.result.current.liveReply;
+    expect(reply.getSnapshot()).toMatchObject({ reasoningActive: true, content: '' });
+    act(() => {
+      onEvent({ type: 'MODEL_REASONING', reasoningActive: false });
+      onEvent({ type: 'CONTENT', content: 'Investigation result' });
+    });
+    expect(reply.getSnapshot()).toMatchObject({ reasoningActive: false, content: 'Investigation result' });
+    expect(mocks.error).not.toHaveBeenCalled();
+  });
+
   it('replaces snapshot display rather than appending and recovery completion never writes process data', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
@@ -380,6 +396,20 @@ describe('chat run hook recovery', () => {
     expect(hook.result.current.messages.at(-1)?.content).toBe('partial\n\n> Quota exceeded');
     expect(mocks.error).toHaveBeenCalledWith('Quota exceeded');
     expect(saveProcessData).not.toHaveBeenCalled();
+  });
+
+  it('restores a failed investigation as saved evidence without reconnecting or replaying an error toast', async () => {
+    const sessionId = 'ops_incident_timeout-fixture';
+    const assistant = { id: 21, sessionId, role: 'assistant', content: 'Collected the probe sample.', createdAt: '2026-12-14T16:00:00' };
+    const failed = { ...run, sessionId, status: 'FAILED', finalized: true, assistantMessageId: assistant.id, error: 'MODEL_STREAM_TIMEOUT' };
+    mocks.recovery.mockResolvedValue({ code: 200, data: { sessionId, messages: [assistant], run: failed } });
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession(sessionId));
+    expect(hook.result.current.messages).toEqual([assistant]);
+    expect(hook.result.current.investigationFailure).toBe('MODEL_STREAM_TIMEOUT');
+    expect(hook.result.current.loading).toBe(false);
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.error).not.toHaveBeenCalled();
   });
   it('blocks sends until authenticated restoration and removes persistence when switching to once', async () => {
     let resolve!: (value: unknown) => void;

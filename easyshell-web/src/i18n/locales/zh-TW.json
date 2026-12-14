@@ -1,5 +1,19 @@
 {
   "aiOps": {
+    "allIncidents": "全部故障",
+    "approvalScope": "在背景自動核准此計畫所選風險等級的週期收集與單次修復，包含待審核的請求。關閉頁面後仍生效。",
+    "affectedPlans": "有故障的計畫",
+    "setupFailures": "AI 設定失敗",
+    "firingCount": "{{count}} 起故障",
+    "openIncidents": "尚未恢復的故障",
+    "targetHosts": "目標主機",
+    "activeRules": "生效規則",
+    "activeMonitors": "生效監控",
+    "missingMonitors": "待設定的位址",
+    "hostList": "主機清單",
+    "linkedRules": "關聯規則",
+    "noLinkedPlans": "尚未關聯值守計畫",
+    "searchPlans": "搜尋計畫名稱或維運目標",
     "feedback": {
       "invalidName": "請輸入有效的名稱。",
       "invalidSettings": "請檢查設定後再試一次。",
@@ -29,6 +43,8 @@
       "diagnostic": "診斷詳細資料"
     },
     "planView": {
+      "nameHint": "選填，留空時使用維運目標的第一行（最多 64 字）",
+      "everyMinute": "每分鐘檢查",
       "ruleHistoryHelp": "這是同一條規則的紀錄：先儲存設定，再另外啟用。",
       "title": "計畫詳情",
       "overview": "總覽",
@@ -845,6 +861,9 @@
     "users": "使用者存取"
   },
   "workspace": {
+    "investigationRunning": "調查進行中，正在等待模型或工具回覆。",
+    "modelReasoningRunning": "模型正在推理，尚未回覆這一步或呼叫工具。",
+    "investigationFailed": "此輪調查未完成",
     "history": {
       "loadEarlier": "載入更早訊息",
       "loadingEarlier": "正在載入更早訊息…",
@@ -3598,6 +3617,12 @@
     "masterSwitchHint": "關閉 AI 後，對話、Embedding 和連線測試都會被拒絕；準備使用模型時再開啟。"
   },
   "scheduled": {
+    "builtInScript": "內建指令碼",
+    "scriptSnapshot": "預覽指令碼（儲存目前版本）",
+    "scriptRequired": "請輸入指令碼",
+    "searchTasks": "搜尋工作名稱或類型",
+    "preset": "常用時間",
+    "runTime": "執行時間",
     "templateDescription": {
       "inspect": "檢查 CPU、記憶體、磁碟、負載及殭屍程序。",
       "detect": "識別主機上執行的軟體及 Docker 容器。",
@@ -3798,6 +3823,7 @@
     "fetchError": "獲取檢查報告失敗",
     "detailError": "獲取報告細節失敗",
     "noReports": "尚無執行記錄",
+    "noPageMatches": "本頁沒有相符的執行記錄",
     "detailTitle": "執行詳情",
     "col": {
       "taskName": "任務名稱",
@@ -6824,6 +6850,7 @@
     }
   },
   "errors": {
+    "MODEL_STREAM_TIMEOUT": "等待模型回覆逾時。已儲存的訊息和工具結果仍可查看。",
     "MEMORY_DISABLED": "請先在 AI 設定中啟用長期記憶。",
     "EXPERIENCE_NOT_FOUND": "找不到這條經驗。",
     "ACCESS_DENIED": "您沒有執行此操作的權限。",

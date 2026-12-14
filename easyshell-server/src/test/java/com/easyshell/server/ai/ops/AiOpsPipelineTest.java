@@ -17,12 +17,15 @@ import com.easyshell.server.monitor.model.MonitorProbe;
 import com.easyshell.server.monitor.service.MonitorObservation;
 import com.easyshell.server.monitor.service.MonitorProbeExecutor.Metric;
 import com.easyshell.server.monitor.service.MonitorProbeService;
+import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.ClusterAgentRepository;
 import com.easyshell.server.repository.ClusterRepository;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.HostIdentityService;
+import com.easyshell.server.service.HostPermissionQueryService;
 import com.easyshell.server.support.TemplateH2Database;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -58,6 +61,7 @@ class AiOpsPipelineTest {
     private JdbcTemplate jdbc;
     private TransactionTemplate tx;
     private AiOpsStore store;
+    private AiOpsTargets targets;
     private AiOpsController api;
     private AiOpsRuleReconciler reconciler;
     private AiOpsIncidents incidents;
@@ -78,13 +82,14 @@ class AiOpsPipelineTest {
         tx = new TransactionTemplate(new DataSourceTransactionManager(data));
         store = new AiOpsStore(jdbc, new ObjectMapper().findAndRegisterModules());
         members = mock(ClusterAgentRepository.class);
-        identities = mock(HostIdentityService.class);
+        identities = new HostIdentityService(jdbc, mock(AgentRepository.class));
         acl = mock(HostAclService.class);
         var users = mock(UserRepository.class);
         var user = new User();
         user.setStatus(1);
         when(users.findById(ACTOR)).thenReturn(Optional.of(user));
-        var targets = new AiOpsTargets(members, acl, identities, users, jdbc);
+        var permissions = new HostPermissionQueryService(new LiteUserAccess(users), jdbc);
+        targets = new AiOpsTargets(members, acl, permissions, users, jdbc);
         var clusters = mock(ClusterRepository.class);
         when(clusters.existsById(9L)).thenReturn(true);
         monitor = mock(MonitorProbeService.class);
@@ -166,6 +171,13 @@ class AiOpsPipelineTest {
         Incident newVersion = incidents.list(plan.id(), null, 100).get(0);
         assertThat(incidents.detail(repeated.id()).status()).isEqualTo("RETIRED");
         assertThat(newVersion.previousSessionId()).isNull();
+        var page = incidents.page(plan.id(), null, null, null, 2, 1);
+        assertThat(page.counts()).containsEntry("FIRING", 1L).containsEntry("RETIRED", 1L).containsEntry("RECOVERED", 1L);
+        assertThat(page.items()).extracting(Incident::id).containsExactly(repeated.id());
+        var recovered = incidents.page(plan.id(), null, null, "RECOVERED", 2, 1);
+        assertThat(recovered.counts()).isEqualTo(page.counts());
+        assertThat(recovered.page()).isOne();
+        assertThat(recovered.items()).extracting(Incident::id).containsExactly(initial.id());
         jdbc.update("DELETE FROM monitor_metric_point WHERE probe_id=?", probe);
         jdbc.update("DELETE FROM monitor_probe_run WHERE probe_id=?", probe);
         assertThat(incidents.detail(initial.id()).trigger().value()).isEqualTo(503);
@@ -275,7 +287,7 @@ class AiOpsPipelineTest {
         when(acl.requireActiveAgentIds(ACTOR)).thenReturn(Set.of("a"));
         when(acl.activeGeneration(ACTOR, "a")).thenReturn(OptionalLong.of(7));
         when(acl.isActiveGeneration(ACTOR, "a", 7)).thenReturn(true);
-        when(identities.activeGeneration("a")).thenReturn(OptionalLong.of(7));
+        host("a", 7);
         var input = new PlanInput("Watch", "Investigate unavailability", "agent", List.of("a"), List.of(probe, auxiliary, unbound),
                 true, false, List.of(), null, null, List.of(new NetworkBinding(probe, "a"), new NetworkBinding(auxiliary, "a")));
         long plan = tx.execute(status -> api.create(input, USER).getData().id());
@@ -313,12 +325,12 @@ class AiOpsPipelineTest {
         long bound = networkProbe("HTTP", "https://external.example/bound");
         long website = networkProbe("HTTP", "https://external.example/unbound");
         var member = member("a");
-        when(members.findByClusterId(9L)).thenReturn(List.of(member));
+        jdbc.update("INSERT INTO cluster_agent(cluster_id,agent_id) VALUES(9,'a')");
         when(members.findByAgentId("a")).thenReturn(List.of(member));
         when(acl.requireActiveAgentIds(ACTOR)).thenReturn(Set.of("a"));
         when(acl.activeGeneration(ACTOR, "a")).thenReturn(OptionalLong.of(7));
         when(acl.isActiveGeneration(ACTOR, "a", 7)).thenReturn(true);
-        when(identities.activeGeneration("a")).thenReturn(OptionalLong.of(7));
+        host("a", 7);
         var input = new PlanInput("Watch", "Investigate unavailability", "cluster", List.of("9"), List.of(bound, website),
                 true, false, List.of(), null, null, List.of(new NetworkBinding(bound, "a")));
         long plan = tx.execute(status -> api.create(input, USER).getData().id());
@@ -377,7 +389,7 @@ class AiOpsPipelineTest {
     void aNewAiCollectorRequiresAHealthyCurrentTrialAndKeepsActualUnits() {
         when(acl.requireActiveAgentIds(ACTOR)).thenReturn(Set.of("a"));
         when(acl.isActiveGeneration(ACTOR, "a", 1)).thenReturn(true);
-        when(identities.activeGeneration("a")).thenReturn(OptionalLong.of(1));
+        host("a", 1);
         when(monitor.createManaged(eq(ACTOR), any())).thenAnswer(call -> {
             MonitorProbeService.ProbeInput input = call.getArgument(1);
             assertThat(input.resultContractJson()).contains("GiB");
@@ -422,11 +434,11 @@ class AiOpsPipelineTest {
     @Test
     void ruleInstancesFollowDynamicClusterMembershipAndKeepUserLockAndRevisionHistory() {
         when(acl.requireActiveAgentIds(ACTOR)).thenReturn(Set.of("a", "b"));
-        when(identities.activeGeneration("a")).thenReturn(OptionalLong.of(1));
-        when(identities.activeGeneration("b")).thenReturn(OptionalLong.of(2));
+        host("a", 1);
+        host("b", 2);
         when(acl.isActiveGeneration(ACTOR, "a", 1)).thenReturn(true);
         when(acl.isActiveGeneration(ACTOR, "b", 2)).thenReturn(true);
-        when(members.findByClusterId(9L)).thenReturn(List.of(member("a")));
+        jdbc.update("INSERT INTO cluster_agent(cluster_id,agent_id) VALUES(9,'a')");
         when(members.findByAgentId("a")).thenReturn(List.of(member("a")));
         when(members.findByAgentId("b")).thenReturn(List.of(member("b")));
         when(monitor.createManaged(eq(ACTOR), any())).thenAnswer(call -> {
@@ -476,19 +488,44 @@ class AiOpsPipelineTest {
         assertThat(api.runRule(id, rule.id(), new RunRule("a"), USER).getData().probeId()).isEqualTo(aProbe);
         verify(monitor).runNow(aProbe);
 
-        when(members.findByClusterId(9L)).thenReturn(List.of(member("b")));
+        jdbc.update("UPDATE cluster_agent SET agent_id='b' WHERE cluster_id=9 AND agent_id='a'");
         when(members.findByAgentId("a")).thenReturn(List.of());
         reconciler.reconcile(id);
         var changed = api.rule(id, rule.id(), USER).getData();
         assertThat(changed.instances()).extracting(Instance::status).containsExactly("RETIRED", "ACTIVE");
         verify(monitor).retireManaged(aProbe);
         long oldB = changed.instances().get(1).probeId();
-        when(identities.activeGeneration("b")).thenReturn(OptionalLong.of(3));
+        jdbc.update("UPDATE host_identity SET generation=3 WHERE agent_id='b'");
         reconciler.reconcile(id);
         Instance newB = api.rule(id, rule.id(), USER).getData().instances().get(1);
         assertThat(newB.generation()).isEqualTo(3);
         assertThat(newB.probeId()).isNotEqualTo(oldB);
         verify(monitor).retireManaged(oldB);
+
+        jdbc.update("INSERT INTO cluster_agent(cluster_id,agent_id) VALUES(9,'a')");
+        when(members.findByAgentId("a")).thenReturn(List.of(member("a")));
+        reconciler.reconcile(id);
+        var returned = api.rule(id, rule.id(), USER).getData().instances();
+        assertThat(returned).extracting(Instance::status).containsExactly("ACTIVE", "ACTIVE");
+        assertThat(returned.get(0).probeId()).isNotEqualTo(aProbe);
+        assertThat(returned.get(1).probeId()).isEqualTo(newB.probeId());
+    }
+
+    @Test
+    void overlappingClustersCountOnlyDistinctLiveIdentitiesAndRejectOverflowWithoutTruncating() {
+        for (int i = 1; i <= 51; i++) {
+            host("host-" + i, i);
+            jdbc.update("INSERT INTO cluster_agent(cluster_id,agent_id) VALUES(9,?),(10,?)", "host-" + i, "host-" + i);
+        }
+        jdbc.update("UPDATE host_identity SET active=0 WHERE agent_id='host-51'");
+        jdbc.update("INSERT INTO host_identity(agent_id,generation,active) VALUES('missing',1,1)");
+        jdbc.update("INSERT INTO cluster_agent(cluster_id,agent_id) VALUES(9,'missing')");
+        var input = plan("cluster", List.of("9", "10"), List.of());
+        assertThat(targets.generations(input, ACTOR)).hasSize(50).containsEntry("host-50", 50L)
+                .doesNotContainKeys("host-51", "missing");
+        assertThat(targets.generations(input, 999)).isEmpty();
+        jdbc.update("UPDATE host_identity SET active=1 WHERE agent_id='host-51'");
+        assertThatThrownBy(() -> targets.generations(input, ACTOR)).hasMessage("AI_OPS_TARGET_LIMIT");
     }
 
     @Test
@@ -596,7 +633,7 @@ class AiOpsPipelineTest {
         assertThat(incidents.detail(grouped.id()).status()).isEqualTo("FIRING");
         assertThat(incidents.list(plan.id(), "a", 20)).hasSize(2);
 
-        when(identities.activeGeneration("a")).thenReturn(OptionalLong.of(2));
+        jdbc.update("UPDATE host_identity SET generation=2 WHERE agent_id='a'");
         when(acl.isActiveGeneration(ACTOR, "a", 1)).thenReturn(false);
         when(acl.isActiveGeneration(ACTOR, "a", 2)).thenReturn(true);
         reconciler.reconcile(plan.id());
@@ -609,9 +646,15 @@ class AiOpsPipelineTest {
         assertThat(newGeneration.previousSessionId()).isNull();
     }
 
+    private void host(String id, long generation) {
+        jdbc.update("INSERT INTO agent(id,hostname,ip,status) VALUES(?,?,'192.0.2.1',1)", id, id);
+        jdbc.update("INSERT INTO host_identity(agent_id,generation,active) VALUES(?,?,1)", id, generation);
+    }
+
     private Plan managedPlan() {
         when(acl.requireActiveAgentIds(ACTOR)).thenReturn(Set.of("a", "b"));
-        when(identities.activeGeneration(anyString())).thenReturn(OptionalLong.of(1));
+        host("a", 1);
+        host("b", 1);
         when(acl.isActiveGeneration(eq(ACTOR), anyString(), eq(1L))).thenReturn(true);
         when(monitor.createManaged(eq(ACTOR), any())).thenAnswer(call -> {
             MonitorProbeService.ProbeInput input = call.getArgument(1);

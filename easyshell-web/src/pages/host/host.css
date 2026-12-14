@@ -379,3 +379,11 @@
 
 .host-batch-tag-content { display: grid; gap: 12px; }
 .host-batch-tag-content .ant-select { width: 100%; }
+.host-ops-link {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  overflow-wrap: anywhere;
+}
+.host-ops-link .ant-typography { font-size: var(--es-font-size-sm); }

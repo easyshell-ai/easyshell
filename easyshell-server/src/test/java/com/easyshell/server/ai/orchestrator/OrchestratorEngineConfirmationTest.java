@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.part.ReasoningPart;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -192,6 +193,44 @@ class OrchestratorEngineConfirmationTest {
         assertThat(events).extracting(AgentEvent::getType).contains(AgentEvent.Type.TOOL_RESULT, AgentEvent.Type.CONTENT, AgentEvent.Type.DONE)
                 .doesNotContain(AgentEvent.Type.ERROR);
         verify(model, times(2)).stream(any(Prompt.class));
+    }
+
+    @Test
+    void automaticDeepSeekInvestigationContinuesAfterReasoningAndReplaysItWithTheToolResult() {
+        ChatModel model = (ChatModel) dependencies.get(ChatModel.class);
+        request.setSessionId("ops_incident_fixture");
+        request.setSourceIp("ai-ops");
+        request.setToolContext(new com.easyshell.server.ai.tool.scope.AiToolContext(1L, "ai-ops", "ops_incident_fixture",
+                new com.easyshell.server.ai.tool.scope.AiToolContext.Global()));
+        request.setReasoningEffort("high");
+        when(model.getDefaultOptions()).thenReturn(org.springframework.ai.openai.OpenAiChatOptions.builder()
+                .baseUrl("https://api.deepseek.com/v1").model("deepseek-v4-pro").build());
+        when(model.stream(any(Prompt.class))).thenReturn(
+                Flux.just(response(AssistantMessage.builder().reasoning(ReasoningPart.of("fixture-private")).build()),
+                        response(AssistantMessage.builder().reasoning(ReasoningPart.of(" \nreasoning")).build()), toolResponse()),
+                Flux.just(response(new AssistantMessage("finished"))));
+
+        List<AgentEvent> events = runLoop(model);
+
+        var prompts = org.mockito.ArgumentCaptor.forClass(Prompt.class);
+        verify(model, times(2)).stream(prompts.capture());
+        var initialOptions = (org.springframework.ai.openai.OpenAiChatOptions) prompts.getAllValues().get(0).getOptions();
+        assertThat(initialOptions.getReasoningEffort()).isEqualTo("high");
+        var next = prompts.getAllValues().get(1).getInstructions();
+        var previous = (AssistantMessage) next.get(1);
+        assertThat(previous.getReasoning()).extracting(ReasoningPart::text).containsExactly("fixture-private \nreasoning");
+        assertThat(previous.getToolCalls()).hasSize(1);
+        assertThat(next.get(2)).isInstanceOf(org.springframework.ai.chat.messages.ToolResponseMessage.class);
+        var suspended = ContinuationPayload.message(previous).restoreAssistant();
+        assertThat(suspended.getReasoning()).isEqualTo(previous.getReasoning());
+        assertThat(suspended.getToolCalls()).isEqualTo(previous.getToolCalls());
+        assertThat(events).filteredOn(event -> event.getType() == AgentEvent.Type.MODEL_REASONING)
+                .extracting(AgentEvent::getReasoningActive).containsExactly(true, false);
+        assertThat(events).extracting(AgentEvent::getType)
+                .containsSubsequence(AgentEvent.Type.MODEL_REASONING, AgentEvent.Type.MODEL_REASONING,
+                        AgentEvent.Type.TOOL_RESULT, AgentEvent.Type.CONTENT)
+                .doesNotContain(AgentEvent.Type.ERROR);
+        assertThat(events.toString()).doesNotContain("fixture-private");
     }
 
     private List<AgentEvent> runLoop(ChatModel model) {

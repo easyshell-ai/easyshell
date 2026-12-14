@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 public final class AiOpsModels {
     private AiOpsModels() {}
@@ -13,7 +14,32 @@ public final class AiOpsModels {
     public record PlanInput(String name, String objective, String targetType, List<String> targetIds,
                             List<Long> probeIds, Boolean enabled, Boolean notifyCompleted, List<String> notifyChannels,
                             String provider, String model, List<NetworkBinding> networkProbes, List<String> networkTargets,
-                            Boolean autoConfigure) {
+                            Boolean autoConfigure, List<String> autoApproveLevels, String reasoningEffort) {
+        public PlanInput(String name, String objective, String targetType, List<String> targetIds,
+                         List<Long> probeIds, Boolean enabled, Boolean notifyCompleted, List<String> notifyChannels,
+                         String provider, String model, List<NetworkBinding> networkProbes, List<String> networkTargets,
+                         Boolean autoConfigure, List<String> autoApproveLevels) {
+            this(name, objective, targetType, targetIds, probeIds, enabled, notifyCompleted, notifyChannels,
+                    provider, model, networkProbes, networkTargets, autoConfigure, autoApproveLevels, null);
+        }
+
+        public PlanInput(String name, String objective, String targetType, List<String> targetIds,
+                         List<Long> probeIds, Boolean enabled, Boolean notifyCompleted, List<String> notifyChannels,
+                         String provider, String model, List<NetworkBinding> networkProbes, List<String> networkTargets,
+                         Boolean autoConfigure) {
+            this(name, objective, targetType, targetIds, probeIds, enabled, notifyCompleted, notifyChannels,
+                    provider, model, networkProbes, networkTargets, autoConfigure, null);
+        }
+
+        PlanInput withApprovals(List<String> levels) {
+            return new PlanInput(name, objective, targetType, targetIds, probeIds, enabled, notifyCompleted,
+                    notifyChannels, provider, model, networkProbes, networkTargets, autoConfigure, levels, reasoningEffort);
+        }
+
+        List<String> approvalLevels() {
+            return autoApproveLevels == null ? List.of() : autoApproveLevels;
+        }
+
         public PlanInput(String name, String objective, String targetType, List<String> targetIds,
                          List<Long> probeIds, Boolean enabled, Boolean notifyCompleted, List<String> notifyChannels,
                          String provider, String model, List<NetworkBinding> networkProbes, List<String> networkTargets) {
@@ -38,7 +64,10 @@ public final class AiOpsModels {
                        List<String> notifyChannels, String provider, String model, List<NetworkBinding> networkProbes,
                        List<String> networkTargets,
                        boolean deleted, String initializationSessionId, String status, String lastError,
-                       Start configuration, LocalDateTime createdAt, LocalDateTime updatedAt, boolean autoConfigure) {}
+                       Start configuration, LocalDateTime createdAt, LocalDateTime updatedAt, boolean autoConfigure,
+                       List<String> autoApproveLevels, long firingIncidents, String reasoningEffort) {}
+
+    public record ApprovalSettings(long version, List<String> levels) {}
 
     public record PlanMonitor(long probeId, String name, String kind, String target, boolean enabled, boolean owned,
                               int intervalSeconds, String alertJson, String configJson,
@@ -71,7 +100,7 @@ public final class AiOpsModels {
     public record Start(String sessionId, String runId, String status, String error) {}
 
     public record ConfigurationSession(long planId, String planName, boolean planDeleted, String objective,
-                                       Start configuration) {}
+                                       Start configuration, ApprovalSettings approvals) {}
 
     public record RuleInput(String name, String collector, String comparator, Double threshold, Integer intervalSeconds,
                             Integer timeoutSeconds, Boolean enabled, String reason, String agentId, Long relatedRuleId,
@@ -117,6 +146,8 @@ public final class AiOpsModels {
                         long durationSeconds) {}
 
     public record RelatedEvidence(long ruleId, String status, Evidence latest, Evidence recovery) {}
+
+    public record IncidentPage(List<Incident> items, Map<String, Long> counts, int page) {}
 
     public record Incident(long id, long planId, Long ruleId, long probeId, String status, String target,
                            String hostId, String agentId, Long generation, String observationAgentId,

@@ -13,8 +13,13 @@ import org.springframework.stereotype.Component;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static com.easyshell.server.ai.ops.AiOpsModels.*;
@@ -131,6 +136,24 @@ class AiOpsStore {
 
     List<Instance> instances(long ruleId) {
         return jdbc.query("SELECT * FROM ai_ops_rule_instance WHERE rule_id=? ORDER BY agent_id", this::instance, ruleId);
+    }
+
+    /** Keep live rows to retire departed hosts, and retired rows only where a host might rejoin. */
+    Map<Long, Map<String, Instance>> reconciliationInstances(long planId, Set<String> hosts) {
+        String returning = hosts.isEmpty() ? "" : " OR (r.deleted=FALSE AND i.agent_id IN ("
+                + String.join(",", java.util.Collections.nCopies(hosts.size(), "?")) + "))";
+        var args = new ArrayList<Object>();
+        args.add(planId);
+        args.addAll(hosts);
+        var instances = new HashMap<Long, Map<String, Instance>>();
+        jdbc.query("""
+                SELECT i.* FROM ai_ops_rule_instance i JOIN ai_ops_rule r ON r.id=i.rule_id AND r.plan_id=i.plan_id
+                WHERE i.plan_id=? AND (i.status<>'RETIRED'%s) ORDER BY i.rule_id,i.agent_id
+                """.formatted(returning), rs -> {
+            var row = instance(rs, 0);
+            instances.computeIfAbsent(rs.getLong("rule_id"), id -> new LinkedHashMap<>()).put(row.agentId(), row);
+        }, args.toArray());
+        return instances;
     }
 
     record TrialSample(String status, String errorCode, LocalDateTime startedAt, LocalDateTime finishedAt,
@@ -300,16 +323,14 @@ class AiOpsStore {
 
     record IncidentListRow(IncidentRow incident, String repairStatus) {}
 
-    List<IncidentListRow> incidents(Long planId, String hostId, String repairStatus, int limit) {
-        StringBuilder sql = new StringBuilder("""
-                SELECT i.*, a.state AS repair_status
-                FROM ai_ops_incident i
+    private static final String LATEST_REPAIR = """
                 LEFT JOIN ai_ops_repair_attempt a ON a.id=(
                     SELECT MAX(attempt.id) FROM ai_ops_repair_attempt attempt WHERE attempt.incident_id=i.id
                 )
-                WHERE 1=1
-                """);
-        var args = new java.util.ArrayList<>();
+                """;
+
+    private static String incidentScope(Long planId, String hostId, String repairStatus, List<Object> args) {
+        StringBuilder sql = new StringBuilder(" WHERE 1=1");
         if (planId != null) {
             sql.append(" AND i.plan_id=?");
             args.add(planId);
@@ -322,9 +343,30 @@ class AiOpsStore {
             sql.append(" AND a.state=?");
             args.add(repairStatus);
         }
-        sql.append(" ORDER BY i.id DESC LIMIT ?");
+        return sql.toString();
+    }
+
+    Map<String, Long> incidentCounts(Long planId, String hostId, String repairStatus) {
+        var args = new java.util.ArrayList<>();
+        String sql = "SELECT i.status, COUNT(*) FROM ai_ops_incident i "
+                + (repairStatus == null || repairStatus.isBlank() ? "" : LATEST_REPAIR)
+                + incidentScope(planId, hostId, repairStatus, args) + " GROUP BY i.status";
+        Map<String, Long> result = new java.util.HashMap<>();
+        jdbc.query(sql, rs -> { result.put(rs.getString(1), rs.getLong(2)); }, args.toArray());
+        return result;
+    }
+
+    List<IncidentListRow> incidents(Long planId, String hostId, String repairStatus, String eventStatus, int limit, long offset) {
+        var args = new java.util.ArrayList<>();
+        String sql = "SELECT i.*, a.state AS repair_status FROM ai_ops_incident i " + LATEST_REPAIR
+                + incidentScope(planId, hostId, repairStatus, args);
+        if (eventStatus != null) {
+            sql += " AND i.status=?";
+            args.add(eventStatus);
+        }
         args.add(limit);
-        return jdbc.query(sql.toString(), (rs, n) -> new IncidentListRow(mapIncident(rs, n),
+        args.add(offset);
+        return jdbc.query(sql + " ORDER BY i.id DESC LIMIT ? OFFSET ?", (rs, n) -> new IncidentListRow(mapIncident(rs, n),
                 rs.getString("repair_status")), args.toArray());
     }
 

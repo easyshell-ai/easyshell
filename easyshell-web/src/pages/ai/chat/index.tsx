@@ -36,6 +36,7 @@ import { CHAT_QUEUE_REFRESH_EVENT, needsCancelQuestionConfirm, requestQueueSendN
 import { useChatResumeSignals } from './useChatResumeSignals';
 import { useOpsSetupChat } from './useOpsSetupChat';
 import OpsCollectorProgress from './OpsCollectorProgress';
+import OpsAutoApproval from '../OpsAutoApproval';
 import { setupErrorKey } from '../opsPlanActions';
 import { opsPlanPath, opsPlansPath, readOpsPlanReturn } from '../../../router/paths';
 import ChatQueueStrip from './ChatQueueStrip';
@@ -1384,7 +1385,11 @@ const AiChat: React.FC = () => {
             </div>
           </header>
         {(setupWaiting || setupStarting) && <Alert showIcon type="info" className="workspace-ops-setup-notice"
-          title={t(setupWaiting ? 'aiOps.setupWaitingForDecision' : `aiOps.status.${opsSetup.status ?? 'STARTING'}`)} />}
+          title={<div className="workspace-ops-setup-line">
+            <span>{t(setupWaiting ? 'aiOps.setupWaitingForDecision' : `aiOps.status.${opsSetup.status ?? 'STARTING'}`)}</span>
+            {setupPlan?.approvals && <OpsAutoApproval key={setupPlan.planId} planId={setupPlan.planId}
+              settings={setupPlan.approvals} disabled={opsSetup.error} reload={opsSetup.reload} />}
+          </div>} />}
         {pendingObjective && <div className="workspace-ops-setup-notice workspace-ops-objective">
           <strong>{t('aiOps.planView.userGoal')}</strong>
           <p>{maskChatSecrets(pendingObjective)}</p>
@@ -1543,6 +1548,7 @@ const AiChat: React.FC = () => {
           currentSessionId={chat.currentSessionId || ''}
           pendingQuestions={chatSnapshot.questions.filter(item => !item.sessionId || item.sessionId === chat.currentSessionId)}
           questionHistory={chatSnapshot.history.filter(item => !item.sessionId || item.sessionId === chat.currentSessionId)}
+          investigationFailure={chat.investigationFailure}
           approvalHistory={chatSnapshot.approvalHistory}
           shellInvocations={chatSnapshot.shellInvocations}
           answeringQuestionId={chatSnapshot.answering}

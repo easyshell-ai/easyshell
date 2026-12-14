@@ -29,6 +29,7 @@ const state = vi.hoisted(() => ({
   contextRead: vi.fn(), contextRevert: vi.fn(), contextRestore: vi.fn(), contextCommit: vi.fn(), contextFork: vi.fn(),
   reloadContext: vi.fn(),
   opsSetup: vi.fn(),
+  saveOpsApprovals: vi.fn(),
   messages: [{ id: 21, sessionId: 'alpha', role: 'user', content: 'Reverted user question', createdAt: '' }],
 }));
 vi.mock('../../../hooks/useChatSnapshot', () => ({
@@ -60,7 +61,8 @@ vi.mock('../../../api/request', () => ({
       if (url.includes('/work')) return Promise.resolve({ code: 200, data: [] });
       return Promise.resolve({ code: 200, data: [] });
     },
-    put: () => Promise.resolve({ code: 200, data: { mode: 'OFF', levels: [] } }),
+    put: (url: string, data: unknown) => url.includes('/ops/plans/')
+      ? state.saveOpsApprovals(url, data) : Promise.resolve({ code: 200, data: { mode: 'OFF', levels: [] } }),
     post: () => Promise.resolve({ code: 200, data: {} }),
   },
   getSessionEpoch: () => state.epoch,
@@ -202,12 +204,18 @@ it('opens the configuring plan immediately and attaches its server-started run w
 
 it('keeps configuration waiting for its original decision instead of starting a new message', async () => {
   const sessionId = 'ops_config_waiting';
+  state.saveOpsApprovals.mockResolvedValue({ code: 200, data: { version: 3, levels: ['LOW', 'MEDIUM'] } });
   state.opsSetup.mockResolvedValue({ code: 200, data: {
     planId: 18, planName: 'Web monitoring', planDeleted: false,
+    approvals: { version: 3, levels: [] },
     configuration: { sessionId, status: 'WAITING', runId: 'waiting-run' },
   } });
   mount(`/ai/chat?session=${sessionId}`);
   expect(await screen.findByText('aiOps.setupWaitingForDecision')).toBeTruthy();
+  fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
+  expect(state.saveOpsApprovals).toHaveBeenCalledExactlyOnceWith('/v1/ai/ops/plans/18/auto-approve',
+    { version: 3, levels: ['LOW', 'MEDIUM'] });
+  expect(state.approve).not.toHaveBeenCalled();
   const send = screen.queryByRole<HTMLButtonElement>('button', { name: 'Send' });
   expect(send?.disabled ?? true).toBe(true);
   const composer = screen.queryByRole('textbox', { name: 'Composer' });

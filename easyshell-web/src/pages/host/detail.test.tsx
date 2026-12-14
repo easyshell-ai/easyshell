@@ -4,11 +4,14 @@ import HostDetail from './detail';
 import * as host from '../../api/host';
 import type { HostInventoryEntry, HostInventorySnapshotView } from '../../api/host';
 import { getAgentClusters } from '../../api/cluster';
+import { listOpsPlans } from '../../api/aiOps';
 import { getTagList, createTag, addTagToAgent, getAgentTags } from '../../api/tag';
 
 const route = vi.hoisted(() => ({ id: 'a', hash: '', navigate: vi.fn() }));
 const translate = vi.hoisted(() => ({ t: (key: string) => key }));
-vi.mock('react-router-dom', () => ({ useParams: () => ({ agentId: route.id }), useLocation: () => ({ hash: route.hash }), useNavigate: () => route.navigate }));
+vi.mock('react-router-dom', () => ({ useParams: () => ({ agentId: route.id }), useLocation: () => ({ hash: route.hash }), useNavigate: () => route.navigate,
+  Link: ({ to, children }: { to: string; children: string }) => <a href={to}>{children}</a> }));
+vi.mock('../../api/aiOps', () => ({ listOpsPlans: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => translate }));
 vi.mock('@ant-design/charts', () => ({ Line: () => null }));
 vi.mock('../../api/host', () => ({
@@ -44,6 +47,7 @@ beforeEach(() => {
     vi.mocked(fn).mockResolvedValue({ code: 200, data: [] } as never);
   }
   vi.mocked(getAgentClusters).mockResolvedValue({ code: 200, data: [] } as never);
+  vi.mocked(listOpsPlans).mockResolvedValue({ code: 200, data: [], message: '' });
   vi.mocked(host.getHostInventorySnapshot).mockReset().mockImplementation(async id => inventory(id));
   vi.mocked(host.getHostInventoryEntries).mockReset();
   vi.mocked(host.collectHostInventory).mockReset();
@@ -51,6 +55,21 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 const button = () => screen.getByRole('button', { name: /hostDetail\.webTerminal/ }) as HTMLButtonElement;
+
+it('links direct, cluster and monitor-bound plans once per host, including paused plans', async () => {
+  vi.mocked(getAgentClusters).mockResolvedValue({ code: 200, data: [{ id: 7, name: 'Database' }] } as never);
+  vi.mocked(listOpsPlans).mockResolvedValue({ code: 200, data: [
+    { id: 12, targetType: 'agent', targetIds: ['a'], name: 'Storage', enabled: true, networkProbes: [{ agentId: 'a' }] },
+    { id: 15, targetType: 'cluster', targetIds: ['7'], name: 'Capacity', enabled: false },
+    { id: 16, targetType: null, targetIds: [], name: 'Endpoint', enabled: true, networkProbes: [{ agentId: 'a' }] },
+    { id: 17, targetType: 'agent', targetIds: ['b'], name: 'Unrelated', enabled: true },
+  ] } as never);
+  render(<HostDetail />);
+  expect((await screen.findByRole('link', { name: 'Capacity' })).getAttribute('href')).toBe('/ai/ops/plans/15');
+  expect(screen.getByRole('link', { name: 'Storage' }).getAttribute('href')).toBe('/ai/ops/plans/12');
+  expect(screen.getByRole('link', { name: 'Endpoint' }).getAttribute('href')).toBe('/ai/ops/plans/16');
+  expect(screen.queryByText('Unrelated')).toBeNull();
+});
 
 describe('manual host tagging', () => {
   const tag = { id: 5, name: 'env:manual', color: 'blue', agentCount: 0 };

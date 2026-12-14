@@ -74,8 +74,12 @@ class AiOpsRuleReconciler {
             }
         }
         var retirements = new ArrayList<Retirement>();
-        for (RuleRow rule : store.rules(plan.id(), true)) {
-            reconcileRule(plan, rule, hosts, retirements);
+        var rules = store.rules(plan.id(), true);
+        if (!rules.isEmpty()) {
+            var instances = store.reconciliationInstances(plan.id(), hosts.keySet());
+            for (RuleRow rule : rules) {
+                reconcileRule(plan, rule, hosts, instances.getOrDefault(rule.id(), Map.of()), retirements);
+            }
         }
         nativeMonitors.reconcile(plan);
         reconcileNetwork(plan);
@@ -94,13 +98,12 @@ class AiOpsRuleReconciler {
                 """, error, plan.id());
     }
 
-    private void reconcileRule(PlanRow plan, RuleRow rule, Map<String, Long> hosts, List<Retirement> retirements) {
+    private void reconcileRule(PlanRow plan, RuleRow rule, Map<String, Long> hosts, Map<String, Instance> existing,
+                               List<Retirement> retirements) {
         String pinnedHost = rule.definition().agentId();
         Map<String, Long> desired = rule.deleted() ? Map.of() : pinnedHost == null ? hosts
                 : hosts.containsKey(pinnedHost) ? Map.of(pinnedHost, hosts.get(pinnedHost)) : Map.of();
-        Map<String, Instance> existing = new java.util.HashMap<>();
-        for (Instance instance : store.instances(rule.id())) {
-            existing.put(instance.agentId(), instance);
+        for (Instance instance : existing.values()) {
             if (!Objects.equals(desired.get(instance.agentId()), instance.generation())) {
                 if (!"RETIRED".equals(instance.status())) {
                     retire(plan, rule.id(), instance);

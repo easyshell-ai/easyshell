@@ -1,5 +1,19 @@
 {
   "aiOps": {
+    "allIncidents": "Alle Störungen",
+    "approvalScope": "Regelmäßige Erfassungen und einmalige Reparaturen dieses Plans für die gewählten Risikostufen automatisch genehmigen, auch für offene Anfragen und nach Schließen der Seite.",
+    "affectedPlans": "Pläne mit offenen Störungen",
+    "setupFailures": "KI-Einrichtung fehlgeschlagen",
+    "firingCount": "Offene Störungen: {{count}}",
+    "openIncidents": "Offene Störungen",
+    "targetHosts": "Zielhosts",
+    "activeRules": "Aktive Regeln",
+    "activeMonitors": "Aktive Monitore",
+    "missingMonitors": "Nicht konfigurierte Adressen",
+    "hostList": "Hostliste",
+    "linkedRules": "Verknüpfte Regeln",
+    "noLinkedPlans": "Keine verknüpften Pläne",
+    "searchPlans": "Plan oder Ziel suchen",
     "feedback": {
       "invalidName": "Geben Sie einen gültigen Namen ein.",
       "invalidSettings": "Prüfen Sie die Einstellungen und versuchen Sie es erneut.",
@@ -29,6 +43,8 @@
       "diagnostic": "Diagnosedetails"
     },
     "planView": {
+      "nameHint": "Optional. Standard: erste Zeile des Ziels (bis zu 64 Zeichen).",
+      "everyMinute": "Jede Minute prüfen",
       "ruleHistoryHelp": "Beide Einträge gehören zur selben Regel. Zuerst wurde sie gespeichert, danach aktiviert.",
       "title": "Plandetails",
       "overview": "Übersicht",
@@ -845,6 +861,9 @@
     "users": "Nutzer & Zugang"
   },
   "workspace": {
+    "investigationRunning": "Die Untersuchung läuft. Es wird auf das Modell oder ein Werkzeug gewartet.",
+    "modelReasoningRunning": "Das Modell denkt nach, bevor es antwortet oder ein Werkzeug aufruft.",
+    "investigationFailed": "Der Untersuchungsschritt wurde nicht abgeschlossen",
     "history": {
       "loadEarlier": "Frühere Nachrichten laden",
       "loadingEarlier": "Frühere Nachrichten werden geladen…",
@@ -3598,6 +3617,12 @@
     "masterSwitchHint": "Ist AI aus, werden Chat, Embeddings und Verbindungstests abgelehnt. Schalte AI ein, wenn du ein Modell nutzen möchtest."
   },
   "scheduled": {
+    "builtInScript": "Integriert",
+    "scriptSnapshot": "Skriptvorschau (aktuelle Version wird gespeichert)",
+    "scriptRequired": "Skript eingeben",
+    "searchTasks": "Aufgabenname oder Typ suchen",
+    "preset": "Häufige Zeitpläne",
+    "runTime": "Ausführungszeiten",
     "templateDescription": {
       "inspect": "Prüft CPU, Arbeitsspeicher, Datenträger, Auslastung und Zombieprozesse.",
       "detect": "Ermittelt Software und Docker-Container, die auf dem Host ausgeführt werden.",
@@ -3798,6 +3823,7 @@
     "fetchError": "Nichtholung von Inspektionsberichten",
     "detailError": "Meldungsdetails nicht abrufen",
     "noReports": "Keine Ausführungsprotokolle",
+    "noPageMatches": "Keine passenden Protokolle auf dieser Seite.",
     "detailTitle": "Ausführungsdetails",
     "col": {
       "taskName": "Aufgabenname",
@@ -6824,6 +6850,7 @@
     }
   },
   "errors": {
+    "MODEL_STREAM_TIMEOUT": "Das Modell hat nicht rechtzeitig geantwortet. Gespeicherte Nachrichten und Werkzeugergebnisse bleiben verfügbar.",
     "MEMORY_DISABLED": "Aktiviere zuerst das Langzeitgedächtnis in den KI-Einstellungen.",
     "EXPERIENCE_NOT_FOUND": "Diese Erfahrung wurde nicht gefunden.",
     "ACCESS_DENIED": "Sie haben keine Berechtigung für diese Aktion.",

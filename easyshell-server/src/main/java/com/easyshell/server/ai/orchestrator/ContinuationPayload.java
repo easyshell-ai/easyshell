@@ -8,6 +8,7 @@ import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.messages.part.ReasoningPart;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -59,14 +60,33 @@ public record ContinuationPayload(
                                ResourceScope parent, List<ResourceScope.HostTarget> selectedHosts) { }
 
     public record MessagePayload(String role, String text, List<ToolCallPayload> toolCalls,
-                                 List<ToolResponsePayload> toolResponses, Long attachmentMessageId) { }
+                                 List<ToolResponsePayload> toolResponses, Long attachmentMessageId,
+                                 @JsonInclude(JsonInclude.Include.NON_NULL) String providerReasoning) {
+        public MessagePayload(String role, String text, List<ToolCallPayload> toolCalls,
+                              List<ToolResponsePayload> toolResponses, Long attachmentMessageId) {
+            this(role, text, toolCalls, toolResponses, attachmentMessageId, null);
+        }
+
+        public AssistantMessage restoreAssistant() {
+            var builder = AssistantMessage.builder().content(text == null ? "" : text)
+                    .toolCalls(toolCalls.stream()
+                            .map(call -> new AssistantMessage.ToolCall(call.id(), call.type(), call.name(), call.arguments()))
+                            .toList());
+            if (providerReasoning != null) builder.reasoning(ReasoningPart.of(providerReasoning));
+            return builder.build();
+        }
+    }
 
     public record ToolCallPayload(String id, String type, String name, String arguments) { }
 
     public record ToolResponsePayload(String id, String name, String responseData) { }
 
     public record LoopPayload(int iteration, int consecutiveErrors, int totalToolCalls,
-                              String fullResponseText) { }
+                              String fullResponseText, @JsonInclude(JsonInclude.Include.NON_NULL) String reasoningEffort) {
+        public LoopPayload(int iteration, int consecutiveErrors, int totalToolCalls, String fullResponseText) {
+            this(iteration, consecutiveErrors, totalToolCalls, fullResponseText, null);
+        }
+    }
 
     public record GuardPayload(Map<String, Integer> counts, List<String> prompted) { }
 
@@ -136,7 +156,12 @@ public record ContinuationPayload(
                     : assistant.getToolCalls().stream()
                     .map(call -> new ToolCallPayload(call.id(), call.type(), call.name(), call.arguments()))
                     .toList();
-            return new MessagePayload("assistant", assistant.getText(), calls, List.of(), null);
+            // Only our own replay messages contain provider reasoning. This is continuation state,
+            // cleared on resume, not part of the conversation transcript or event stream.
+            var reasoning = assistant.getReasoning();
+            return new MessagePayload("assistant", assistant.getText(), calls, List.of(), null,
+                    reasoning.isEmpty() ? null : reasoning.stream().map(ReasoningPart::text)
+                            .collect(java.util.stream.Collectors.joining()));
         }
         if (message instanceof ToolResponseMessage tools) {
             List<ToolResponsePayload> responses = tools.getResponses().stream()

@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { useLocation, useParams, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Card, Descriptions, Tag, Progress, Row, Col, Table, Button, Space, Spin, Typography, theme, Segmented, Empty, message, Input, Alert, Dropdown,
@@ -16,6 +16,9 @@ import { getHostDetail, getAgentTags, getAgentJobs, getAgentMetrics } from '../.
 import type { Agent, TagVO, Job, MetricSnapshot, ClusterVO } from '../../types';
 import { jobStatusMap } from '../../utils/status';
 import { getAgentClusters } from '../../api/cluster';
+import { listOpsPlans } from '../../api/aiOps';
+import { useOpsResource } from '../../hooks/useOpsResource';
+import { opsPlanPath } from '../../router/paths';
 import { AssetAppearanceEditButton, AssetAppearanceGlyph } from '../../components/common/AssetAppearance';
 import { useAssetAppearance } from '../../hooks/useInventoryAppearance';
 import PageShell from '../../layouts/PageShell';
@@ -87,6 +90,12 @@ const HostDetail: React.FC = () => {
   const [actionsRefresh, setActionsRefresh] = useState(0);
   const [clusterMembership, setClusterMembership] = useState<{ agentId: string; items: ClusterVO[]; failed: boolean }>();
   const clusters = clusterMembership?.agentId === agentId ? clusterMembership?.items ?? [] : [];
+  const plans = useOpsResource(listOpsPlans, 30000, !!agentId);
+  const clusterIds = new Set(clusters.map(cluster => String(cluster.id)));
+  const relatedPlans = (plans.data ?? []).filter(plan =>
+    (plan.targetType === 'agent' && plan.targetIds.includes(agentId!))
+    || (plan.targetType === 'cluster' && plan.targetIds.some(id => clusterIds.has(id)))
+    || plan.networkProbes?.some(probe => probe.agentId === agentId));
   const [inventoryOs, setInventoryOs] = useState<InventoryOperatingSystem>();
   const [editingCluster, setEditingCluster] = useState<ClusterVO | null>(null);
   const [clusterModalOpen, setClusterModalOpen] = useState(false);
@@ -368,6 +377,23 @@ const HostDetail: React.FC = () => {
               {t(membershipUnavailable ? 'inventoryDetailExperience.membershipUnavailable'
                 : clusterMembership?.agentId === agentId ? 'hostDetail.noCluster' : 'inventoryDetailExperience.membershipLoading')}
             </Typography.Text>}
+          </Descriptions.Item>
+          <Descriptions.Item label={t('nav.ai_ops')} span="filled">
+            <Space wrap size={[20, 6]}>
+              {relatedPlans.map(plan => <span className="host-ops-link" key={plan.id}>
+                <Link to={opsPlanPath(plan.id)}>{plan.name}</Link>
+                <Typography.Text type="secondary">
+                  {t(plans.stale ? 'common.unknown' : plan.enabled ? 'security.schedules.enabled' : 'aiOps.paused')}
+                </Typography.Text>
+              </span>)}
+              {plans.error || membershipUnavailable
+                ? <Button size="small" type="link" onClick={() => { plans.reload(); fetchClusters(); }}>
+                  {t('aiOps.plansUnavailable')} · {t('common.retry')}
+                </Button>
+                : !relatedPlans.length && <Typography.Text type="secondary">
+                  {t(plans.loading || clusterMembership?.agentId !== agentId ? 'common.loading' : 'aiOps.noLinkedPlans')}
+                </Typography.Text>}
+            </Space>
           </Descriptions.Item>
           <Descriptions.Item label={t('host.os')}>
             <Space size={[6, 4]} wrap>

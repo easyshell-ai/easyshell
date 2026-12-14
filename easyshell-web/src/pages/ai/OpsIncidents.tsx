@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { Alert, Button, Card, Popconfirm, Select, Space, Spin, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Pagination, Popconfirm, Select, Space, Spin, Table, Typography } from 'antd';
 import { AimOutlined, HistoryOutlined, LineChartOutlined, MessageOutlined, PlayCircleOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { operationError } from '../../i18n/visibleError';
@@ -17,7 +17,9 @@ import DetailActionLink from '../../components/common/DetailActionLink';
 import HelpTip from '../../components/common/HelpTip';
 import OpsScriptVersion from './OpsScriptVersion';
 import OpsCompactList, { opsListPageSize } from './OpsCompactList';
+import OpsStats from './OpsStats';
 import { opsComparator } from './opsPresentation';
+import { opsNetworkMetricLabels } from './opsProbeWakeup';
 import './ops-plan-detail.css';
 
 function positiveId(value: string | null): number | undefined {
@@ -33,30 +35,33 @@ function formatTime(value?: string | null): string {
 function IncidentStatus({ status }: { status: string }) {
   const { t } = useTranslation();
   const key = status === 'UNVERIFIED' ? 'NOT_VERIFIED' : status.toUpperCase();
-  return <Tag color={key === 'RECOVERED' || key === 'VERIFIED' ? 'success'
-    : ['FIRING', 'UNKNOWN', 'NOT_VERIFIED'].includes(key) ? 'warning'
-      : key === 'FAILED' ? 'error' : undefined}>
+  return <span className="ops-plan-state" data-tone={['RECOVERED', 'VERIFIED', 'ACTIVE', 'APPROVED'].includes(key) ? 'active'
+    : ['FIRING', 'UNKNOWN', 'NOT_VERIFIED', 'PENDING_VERIFICATION'].includes(key) ? 'warning'
+      : key === 'FAILED' ? 'error' : ['VERIFYING', 'DISPATCHED'].includes(key) ? 'processing' : undefined}>
     {t(`aiOps.status.${key}`, { defaultValue: status })}
-  </Tag>;
+  </span>;
 }
 
 function Metric({ value }: { value: Pick<OpsEvidence, 'metric' | 'value' | 'unit'> }) {
   const { t } = useTranslation();
-  const label = value.metric === 'status_code' ? t('aiOps.httpStatus') : value.metric;
+  const label = Object.hasOwn(opsNetworkMetricLabels, value.metric) ? t(opsNetworkMetricLabels[value.metric][0]) : value.metric;
   const unit = value.unit === 'code' ? '' : value.unit;
-  return <Typography.Text className="ops-evidence-number">{`${label}: ${value.value}${unit ? ` ${unit}` : ''}`}</Typography.Text>;
+  return <span className="ops-evidence-number">{`${label} ${value.value}${unit === '%' ? '%' : unit ? ` ${unit}` : ''}`}</span>;
 }
 
 function Evidence({ title, value, tone }: { title: string; value: OpsEvidence; tone?: 'trigger' | 'recovery' }) {
   const { t } = useTranslation();
   return <div className="ops-evidence" data-tone={tone}>
-    <Typography.Text>{title}</Typography.Text>
+    <div className="ops-work-toolbar">
+      <span>{title}</span>
+      <time className="ops-record-meta" dateTime={value.observedAt}>{formatTime(value.observedAt)}</time>
+    </div>
     <Metric value={value} />
-    <Typography.Text>{t('aiOps.thresholdCondition', {
-      comparator: opsComparator(value.comparator), threshold: value.threshold, unit: value.unit === 'code' ? '' : value.unit ?? '',
+    <Typography.Text type="secondary">{t('aiOps.thresholdCondition', {
+      comparator: opsComparator(value.comparator), threshold: value.unit === '%' ? `${value.threshold}%` : value.threshold,
+      unit: value.unit === 'code' || value.unit === '%' ? '' : value.unit ?? '',
     })}</Typography.Text>
-    <Typography.Text type="secondary">{formatTime(value.observedAt)}</Typography.Text>
-    <Typography.Text type="secondary">{t('aiOps.evidenceSource', { ...value })}</Typography.Text>
+    <small className="ops-record-meta">{t('aiOps.evidenceSource', { ...value })}</small>
   </div>;
 }
 
@@ -114,8 +119,11 @@ function RepairVerification({ result }: { result: OpsRepairVerification }) {
 
 const revocable = new Set(['ACTIVE', 'PENDING', 'PENDING_VERIFICATION', 'PENDING_ACTIVATION', 'STALE']);
 const repairFilters = ['UNKNOWN', 'FAILED', 'NOT_VERIFIED', 'VERIFYING', 'VERIFIED', 'PENDING', 'REJECTED'];
+const eventFilters = [undefined, 'FIRING', 'RECOVERED', 'RETIRED'];
 
-function IncidentDetail({ id, planLink }: { id: number; planLink: (planId: number) => string | undefined }) {
+function IncidentDetail({ id, planLink, hostLabel }: {
+  id: number; planLink: (planId: number) => string | undefined; hostLabel: (id: string) => string;
+}) {
   const { t } = useTranslation();
   const load = useCallback(() => getOpsIncident(id), [id]);
   const resource = useOpsResource(load, 15000);
@@ -129,7 +137,10 @@ function IncidentDetail({ id, planLink }: { id: number; planLink: (planId: numbe
   const triggerProbe = !probes.error && probes.data?.find(probe => probe.id === triggerProbeId);
   const originalPlanPath = incident && planLink(incident.planId);
   const result = repair.data?.verification;
-  const unknown = result?.status === 'UNKNOWN';
+  const repairStatus = result?.status || incident?.repairStatus;
+  const unknown = repairStatus === 'UNKNOWN';
+  const executionHost = incident?.hostId && hostLabel(incident.hostId);
+  const target = incident?.target || executionHost;
   const executionLink = result?.taskId && <DetailActionLink icon={<PlayCircleOutlined />}
     to={`/task?taskId=${encodeURIComponent(result.taskId)}`}>{t('aiOps.executionTask')}</DetailActionLink>;
   const latest = incident?.latest;
@@ -159,16 +170,23 @@ function IncidentDetail({ id, planLink }: { id: number; planLink: (planId: numbe
     {error && <Alert type="error" showIcon title={error} />}
     {resource.loading && <Spin />}
     {incident && <>
-      <div className="es-detail-panel">
-        <h3 className="es-detail-heading ops-incident-target">
-          {incident.target || incident.hostId || t('aiOps.incidentTitle', { id })}
-        </h3>
+      <section className="es-detail-section">
+        {target && <h3 className="es-detail-heading ops-incident-target">{target}</h3>}
         <div className="es-detail-meta">
-          {result && <Space size={6}><Typography.Text type="secondary">{t('aiOps.repairStatus')}</Typography.Text><IncidentStatus status={result.status} /></Space>}
-          <Space size={6}><Typography.Text type="secondary">{t('aiOps.eventStatus')}</Typography.Text><IncidentStatus status={incident.status} /></Space>
+          <IncidentStatus status={incident.status} />
+          {repairStatus && <Space size={8}>{t('aiOps.repairStatus')} <IncidentStatus status={repairStatus} /></Space>}
         </div>
+        {incident.summary && <Typography.Paragraph>{maskChatSecrets(incident.summary)}</Typography.Paragraph>}
+        <dl className="es-detail-facts">
+          <div><dt>{t('aiOps.startedAt')}</dt><dd>{formatTime(incident.startedAt)}</dd></div>
+          {incident.recoveredAt && <div><dt>{t('aiOps.recoveredAt')}</dt><dd>{formatTime(incident.recoveredAt)}</dd></div>}
+          {(!executionHost || executionHost !== target) && <div><dt>{t('aiOps.executionHost')}</dt>
+            <dd>{executionHost || t('aiOps.investigateOnly')}</dd></div>}
+          {incident.observationAgentId && <div><dt>{t('aiOps.observationLocation')}</dt><dd>{hostLabel(incident.observationAgentId)}</dd></div>}
+          {repair.data?.approvalStatus && <div><dt>{t('aiOps.approvalStatus')}</dt><dd><IncidentStatus status={repair.data.approvalStatus} /></dd></div>}
+        </dl>
         {unknown && <Alert type="warning" showIcon title={t('aiOps.unknownHint')} />}
-        <div className="es-detail-actions">
+        <div className="es-detail-actions ops-incident-actions">
           {unknown && executionLink}
           {originalPlanPath && <DetailActionLink icon={<AimOutlined />} to={originalPlanPath}>{t('aiOps.openPlan')}</DetailActionLink>}
           {triggerProbe && <DetailActionLink icon={<LineChartOutlined />} to={monitorProbePath(triggerProbe.id)}>
@@ -186,20 +204,20 @@ function IncidentDetail({ id, planLink }: { id: number; planLink: (planId: numbe
         {triggerProbeId != null && !triggerProbe && <Typography.Text type="secondary">
           {t(probes.error ? 'monitor.loadFailed' : probes.loading ? 'common.loading' : 'aiOps.triggerProbeUnavailable')}
         </Typography.Text>}
-      </div>
+      </section>
       {repair.error && <Alert showIcon type="warning" title={t('aiOps.repairUnavailable')}
         action={<Button size="small" onClick={repair.reload}>{t('common.retry')}</Button>} />}
-      {(incident.trigger || incident.recovery || showLatest || incident.summary) && <section className="es-detail-section">
+      {(incident.trigger || incident.recovery || showLatest || incident.evidence != null) && <section className="es-detail-section">
         <div className="es-detail-section-bar">
           <h4 className="es-detail-section-title">{t('aiOps.evidence')}</h4>
           <HelpTip interactive title={t('aiOps.planView.wakeHint')} ariaLabel={t('header.help')} />
         </div>
         {(incident.trigger || incident.recovery || showLatest) && <div className="ops-evidence-grid">
           {incident.trigger && <Evidence title={t('aiOps.trigger')} value={incident.trigger} tone="trigger" />}
-          {incident.recovery && <Evidence title={t('aiOps.recoveryEvidence')} value={incident.recovery} tone="recovery" />}
           {showLatest && <Evidence title={t('aiOps.latestEvidence')} value={latest} />}
+          {incident.recovery && <Evidence title={t('aiOps.recoveryEvidence')} value={incident.recovery} tone="recovery" />}
         </div>}
-        {incident.summary && <Typography.Paragraph>{maskChatSecrets(incident.summary)}</Typography.Paragraph>}
+        {incident.evidence != null && <RawEvidence label={t('aiOps.rawEvidence', { label: t('aiOps.evidence') })} value={incident.evidence} />}
       </section>}
       {result && <RepairVerification result={result} />}
       {incident.relatedEvidence?.map(signal => <section key={signal.ruleId} className="es-detail-section">
@@ -218,22 +236,12 @@ function IncidentDetail({ id, planLink }: { id: number; planLink: (planId: numbe
         <Typography.Text>{t('aiOps.trendSummary', { ...incident.trend, unit: incident.trigger?.unit ?? '' })}</Typography.Text>
         <Typography.Text type="secondary">{formatTime(incident.trend.from)} — {formatTime(incident.trend.to)}</Typography.Text>
       </section>}
-      <section className="es-detail-section">
-        <dl className="es-detail-facts">
-          <div><dt>{t('aiOps.executionHost')}</dt><dd>{incident.hostId || t('aiOps.investigateOnly')}</dd></div>
-          {incident.observationAgentId && <div><dt>{t('aiOps.observationLocation')}</dt><dd>{incident.observationAgentId}</dd></div>}
-          <div><dt>{t('aiOps.startedAt')}</dt><dd>{formatTime(incident.startedAt)}</dd></div>
-          {incident.recoveredAt && <div><dt>{t('aiOps.recoveredAt')}</dt><dd>{formatTime(incident.recoveredAt)}</dd></div>}
-          {repair.data?.approvalStatus && <div><dt>{t('aiOps.approvalStatus')}</dt><dd><IncidentStatus status={repair.data.approvalStatus} /></dd></div>}
-        </dl>
-        {incident.evidence != null && <RawEvidence label={t('aiOps.rawEvidence', { label: t('aiOps.evidence') })} value={incident.evidence} />}
-      </section>
       {!!repair.data?.authorizations.length && <section className="es-detail-section">
         <h4 className="es-detail-section-title">{t('aiOps.authorization')}</h4>
         <Space orientation="vertical">
           {repair.data.authorizations.map(item => <Space key={item.id} wrap>
             <IncidentStatus status={item.status} />
-            {item.hostId}
+            {item.hostId && hostLabel(item.hostId)}
             {item.scriptVersion != null && <Typography.Text>{t('aiOps.scriptVersion')}: {item.scriptVersion}</Typography.Text>}
             {revocable.has(item.status) && <Popconfirm title={t('aiOps.revokeConfirm')} okText={t('aiOps.revoke')}
               cancelText={t('common.cancel')} onConfirm={() => revoke(item.id)}>
@@ -257,9 +265,14 @@ export default function OpsIncidents() {
   const requestedResult = params.get('repairStatus');
   const repairStatus = repairFilters.find(status => status === requestedResult);
   const incidentId = positiveId(params.get('incident'));
-  const load = useCallback(() => listOpsIncidents({ planId, hostId, ...(repairStatus ? { repairStatus } : {}) }),
-    [planId, hostId, repairStatus]);
+  const eventStatus = eventFilters.find(status => status === params.get('eventStatus'));
+  const page = positiveId(params.get('eventsPage')) ?? 1;
+  const load = useCallback(() => listOpsIncidents({ planId, hostId, repairStatus, eventStatus, page, size: opsListPageSize }),
+    [planId, hostId, repairStatus, eventStatus, page]);
   const items = useOpsResource(load, 15000);
+  const counts = items.data?.counts;
+  const count = (status?: string) => counts && (status ? counts[status] ?? 0
+    : Object.values(counts).reduce((sum, value) => sum + value, 0));
   const plans = useOpsResource(listOpsPlans, 15000);
   const hosts = useOpsResource(getHostList);
   const plansPage = readOpsPlansPage(params);
@@ -273,6 +286,7 @@ export default function OpsIncidents() {
       if (value != null) next.set(key, String(value));
       else next.delete(key);
       if (key === 'planId') next.delete('section');
+      if (key !== 'eventsPage' && key !== 'incident') next.delete('eventsPage');
       return next;
     }, { replace: true });
   };
@@ -285,17 +299,33 @@ export default function OpsIncidents() {
     if (location.state?.opsRecordList === true) navigate(-1);
     else setFilter('incident');
   };
-  const itemTitle = (item: OpsIncident) => item.target || item.hostId || t('aiOps.incidentTitle', { id: item.id });
+  const hostNames = new Map(hosts.data?.map(host => [host.id, host.hostname || host.ip || host.id]));
+  const hostLabel = (id: string) => hostNames.get(id) ?? id;
+  const target = (item: OpsIncident) => item.target || (item.hostId && hostLabel(item.hostId));
   const planName = (item: OpsIncident) => plans.data?.find(plan => plan.id === item.planId)?.name ?? `#${item.planId}`;
   const empty = t('aiOps.noIncidents');
-  const recordButton = (item: OpsIncident) => <Button type="text" className="ops-record-title ops-incident-open"
-    onClick={() => open(item.id)} aria-label={`${t('aiOps.incidentTitle', { id: item.id })}: ${itemTitle(item)}`}>
-    <span className="ops-incident-id">#{item.id}</span>
-    <span>{itemTitle(item)}</span>
-    <RightOutlined aria-hidden />
-  </Button>;
+  const recordButton = (item: OpsIncident) => {
+    const name = target(item);
+    const title = t('aiOps.incidentTitle', { id: item.id });
+    return <div className="ops-cell">
+      <Button type="text" className="ops-record-title" onClick={() => open(item.id)}
+        aria-label={name ? `${title}: ${name}` : title}>
+        <span>{name || title}</span><RightOutlined aria-hidden />
+      </Button>
+      {(name || item.trigger) && <small>
+        {name && `#${item.id}`}{name && item.trigger && ' · '}{item.trigger && <Metric value={item.trigger} />}
+      </small>}
+    </div>;
+  };
 
   return <div className="ops-stack">
+    <OpsStats items={[
+      { label: t('aiOps.allIncidents') },
+      { label: t('aiOps.openIncidents'), tone: 'warning' as const },
+      { label: t('aiOps.status.RECOVERED'), tone: 'active' as const },
+      { label: t('aiOps.status.RETIRED'), tone: 'neutral' as const },
+    ].map((metric, index) => ({ ...metric, value: items.stale ? undefined : count(eventFilters[index]) }))}
+      selected={eventFilters.indexOf(eventStatus)} onSelect={index => setFilter('eventStatus', eventFilters[index])} />
     <div className="ops-filter-bar">
       <div className="ops-filter-field">
         <span>{t('aiOps.plan')}</span>
@@ -315,37 +345,37 @@ export default function OpsIncidents() {
           value={repairStatus} onChange={value => setFilter('repairStatus', value)}
           options={repairFilters.map(value => ({ value, label: t(`aiOps.status.${value}`) }))} />
       </div>
-      <Button icon={<ReloadOutlined />} onClick={items.reload}>{t('common.refresh')}</Button>
+      <Button type="text" icon={<ReloadOutlined aria-hidden />} onClick={items.reload}>{t('common.refresh')}</Button>
       {filteredPlanPath && <Link to={filteredPlanPath}>{t('aiOps.openPlan')}</Link>}
     </div>
     {items.error && <Alert showIcon type="error" title={t('aiOps.incidentsUnavailable')}
       action={<Button onClick={items.reload}>{t('common.retry')}</Button>} />}
-    {mobile ? <OpsCompactList key={`${planId ?? ''}:${hostId ?? ''}:${repairStatus ?? ''}`} items={items.data ?? []} loading={items.loading}
+    {mobile ? <OpsCompactList items={items.data?.items ?? []} loading={items.loading}
       empty={empty} itemKey={item => item.id} renderItem={item => <article className="ops-record">
-        <div className="ops-record-main">{recordButton(item)}</div>
+        <div className="ops-record-main">{recordButton(item)}<IncidentStatus status={item.status} /></div>
         <div className="ops-record-meta">
           <span>{planName(item)}</span>
           <time dateTime={item.startedAt}>{formatTime(item.startedAt)}</time>
         </div>
-        <div className="ops-record-meta">
-          <span className="ops-labeled-status">{t('aiOps.eventStatus')}: <IncidentStatus status={item.status} /></span>
-          <span className="ops-labeled-status">{t('aiOps.repairStatus')}: {item.repairStatus
-            ? <IncidentStatus status={item.repairStatus} /> : '—'}</span>
-        </div>
-        {item.trigger && <Metric value={item.trigger} />}
+        {item.repairStatus && <div className="ops-record-meta">{t('aiOps.repairStatus')}
+          <IncidentStatus status={item.repairStatus} /></div>}
       </article>} /> : <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
-      <Table<OpsIncident> rowKey="id" loading={items.loading} dataSource={items.data ?? []} scroll={{ x: 700 }}
-        locale={{ emptyText: empty }} pagination={{ pageSize: opsListPageSize }} columns={[
+      <Table<OpsIncident> rowKey="id" loading={items.loading} dataSource={items.data?.items ?? []} tableLayout="fixed"
+        locale={{ emptyText: empty }} pagination={false} columns={[
           { title: t('aiOps.observedTarget'), render: (_, item) => recordButton(item) },
           { title: t('aiOps.plan'), render: (_, item) => planName(item) },
-          { title: t('aiOps.eventStatus'), width: 120, render: (_, item) => <IncidentStatus status={item.status} /> },
-          { title: t('aiOps.repairStatus'), width: 136, render: (_, item) => item.repairStatus ? <IncidentStatus status={item.repairStatus} /> : '—' },
-          { title: t('aiOps.startedAt'), render: (_, item) => formatTime(item.startedAt), width: 190 },
+          { title: t('aiOps.eventStatus'), width: '15%', render: (_, item) => <IncidentStatus status={item.status} /> },
+          { title: t('aiOps.repairStatus'), width: '16%', render: (_, item) => item.repairStatus ? <IncidentStatus status={item.repairStatus} /> : '—' },
+          { title: t('aiOps.startedAt'), render: (_, item) =>
+            <time className="ops-record-meta" dateTime={item.startedAt}>{formatTime(item.startedAt)}</time>, width: 184 },
         ]} />
     </Card>}
+    <Pagination className="ops-record-pagination" simple={mobile} hideOnSinglePage showSizeChanger={false}
+      current={items.data?.page ?? page} pageSize={opsListPageSize} total={count(eventStatus) ?? 0}
+      onChange={next => setFilter('eventsPage', next > 1 ? next : undefined)} />
     <DetailDrawer open={incidentId != null} onClose={close}
       title={t('aiOps.incidentTitle', { id: incidentId })}>
-      {incidentId != null && <IncidentDetail key={incidentId} id={incidentId} planLink={planLink} />}
+      {incidentId != null && <IncidentDetail key={incidentId} id={incidentId} planLink={planLink} hostLabel={hostLabel} />}
     </DetailDrawer>
   </div>;
 }

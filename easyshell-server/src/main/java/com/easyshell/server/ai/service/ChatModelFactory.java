@@ -25,6 +25,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.reactive.function.client.WebClient;
 
 import java.net.InetAddress;
+import java.net.URI;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,6 +38,8 @@ public class ChatModelFactory {
 
     /** Matches the previous RestClient read timeout for long model calls. */
     private static final Duration MODEL_TIMEOUT = Duration.ofSeconds(180);
+    public static final Duration OPERATIONS_MODEL_IDLE_TIMEOUT = MODEL_TIMEOUT;
+    public static final Duration OPERATIONS_MODEL_DEADLINE = MODEL_TIMEOUT.multipliedBy(2);
 
     private final SystemConfigRepository systemConfigRepository;
     private final CryptoUtils cryptoUtils;
@@ -535,6 +538,11 @@ public class ChatModelFactory {
 
     public static ChatOptions toolChatOptions(ChatModel model, List<ToolCallback> callbacks,
                                               @Nullable String reasoningEffort) {
+        return toolChatOptions(model, callbacks, reasoningEffort, false);
+    }
+
+    public static ChatOptions toolChatOptions(ChatModel model, List<ToolCallback> callbacks,
+                                              @Nullable String reasoningEffort, boolean backgroundOperations) {
         ChatOptions toolOptions = ToolCallingChatOptions.builder().toolCallbacks(callbacks).build();
         ChatOptions defaults = model.getDefaultOptions();
         if (defaults == null) {
@@ -542,14 +550,34 @@ public class ChatModelFactory {
         }
         String normalizedEffort = normalizeReasoningEffort(reasoningEffort);
         ChatOptions.Builder builder = defaults.mutate().combineWith(toolOptions.mutate());
-        if (normalizedEffort != null) {
-            if (builder instanceof OpenAiChatOptions.Builder openAiBuilder) {
-                openAiBuilder.reasoningEffort(normalizedEffort);
-            } else if (builder instanceof AnthropicChatOptions.Builder anthropicBuilder) {
+        // These SDKs otherwise impose a whole-call limit at the normal idle deadline.
+        if (builder instanceof OpenAiChatOptions.Builder openAiBuilder) {
+            if (backgroundOperations) openAiBuilder.timeout(OPERATIONS_MODEL_DEADLINE);
+            if (normalizedEffort != null) openAiBuilder.reasoningEffort(normalizedEffort);
+        } else if (builder instanceof AnthropicChatOptions.Builder anthropicBuilder) {
+            if (backgroundOperations) anthropicBuilder.timeout(OPERATIONS_MODEL_DEADLINE);
+            if (normalizedEffort != null) {
                 anthropicBuilder.effort(com.anthropic.models.messages.OutputConfig.Effort.of(normalizedEffort));
             }
         }
         return builder.build();
+    }
+
+    public static boolean replaysOpenAiToolReasoning(ChatOptions options) {
+        if (!(options instanceof OpenAiChatOptions openAi) || Boolean.FALSE.equals(openAi.getReplayReasoningContent())) {
+            return false;
+        }
+        // Chat Completions has no standard reasoning replay field. Only send it when
+        // opted in or when the endpoint is known to require it for tool use.
+        if (Boolean.TRUE.equals(openAi.getReplayReasoningContent())) return true;
+        if (openAi.getBaseUrl() == null) return false;
+        try {
+            URI endpoint = URI.create(openAi.getBaseUrl());
+            return "https".equalsIgnoreCase(endpoint.getScheme())
+                    && "api.deepseek.com".equalsIgnoreCase(endpoint.getHost());
+        } catch (IllegalArgumentException invalidUrl) {
+            return false;
+        }
     }
 
     public static @Nullable String normalizeReasoningEffort(@Nullable String value) {

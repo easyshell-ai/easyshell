@@ -792,6 +792,7 @@ export type AgentEventType =
   | 'ERROR'
   // Phase 1 agentic additions
   | 'ITERATION_START'
+  | 'MODEL_REASONING'
   | 'REFLECTION'
   | 'SUBTASK_STARTED'
   | 'SUBTASK_COMPLETED'
@@ -845,6 +846,7 @@ export interface ExecutionPlan {
 
 export interface AgentEvent {
   type: AgentEventType;
+  reasoningActive?: boolean;
   agent?: string;
   stepIndex?: number;
   stepDescription?: string;

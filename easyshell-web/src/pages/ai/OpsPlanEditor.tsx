@@ -10,11 +10,14 @@ import { getMonitorProbes, type MonitorProbe } from '../../api/monitor';
 import HelpTip from '../../components/common/HelpTip';
 import { useAiReadiness } from '../../hooks/useAiReadiness';
 import { useOpsResource } from '../../hooks/useOpsResource';
+import { useWorkspaceModels } from '../../hooks/useWorkspaceModels';
 import { businessErrorCode, operationError } from '../../i18n/visibleError';
 import { opsPlanPath, readOpsPlansPage } from '../../router/paths';
 import { requestSettings } from '../../utils/settingsNavigation';
 import MonitorProbeEditor from '../monitor/MonitorProbeEditor';
 import OpsFormField from './OpsFormField';
+import WorkspaceModelSelect from './chat/WorkspaceModelSelect';
+import { OpsApprovalField } from './OpsAutoApproval';
 import { activePlanStates, configurationStatus } from './opsPlanActions';
 
 const defaults: OpsPlanInput = {
@@ -69,8 +72,8 @@ function CatalogHint({ reload }: { reload: () => void }) {
   </div>;
 }
 
-export default function OpsPlanEditor({ plan, startManual = false, close, saved }: {
-  plan: OpsPlan | null; startManual?: boolean; close: () => void; saved: (result: OpsPlan) => void;
+export default function OpsPlanEditor({ plan, startManual = false, approvalDisabled, close, saved }: {
+  plan: OpsPlan | null; startManual?: boolean; approvalDisabled?: boolean; close: () => void; saved: (result: OpsPlan) => void;
 }) {
   const { t } = useTranslation();
   const [form] = Form.useForm<PlanFields>();
@@ -83,6 +86,12 @@ export default function OpsPlanEditor({ plan, startManual = false, close, saved 
   const selectedTargetIds = Form.useWatch('targetIds', form) ?? plan?.targetIds ?? [];
   const selectedProbeIds = Form.useWatch('probeIds', form) ?? plan?.probeIds ?? [];
   const selectedObjective = Form.useWatch('objective', form) ?? plan?.objective ?? '';
+  const reasoningEffort = Form.useWatch('reasoningEffort', form) ?? plan?.reasoningEffort ?? '';
+  const initialProvider = plan?.provider === 'default' ? '' : plan?.provider ?? '';
+  const initialModel = plan?.model ?? '';
+  const [modelSelection, selectModel] = useState({ provider: initialProvider, model: initialModel });
+  const workspaceModels = useWorkspaceModels();
+  const modelChanged = modelSelection.provider !== initialProvider || modelSelection.model !== initialModel;
   const selectedAddresses = Form.useWatch('networkTargets', form);
   const bindings = Form.useWatch('bindings', { form, preserve: true });
   const drafts = useRef<Partial<Record<Scope, ScopeDraft>>>({});
@@ -118,8 +127,8 @@ export default function OpsPlanEditor({ plan, startManual = false, close, saved 
   const latestStatus = plan && configurationStatus(plan);
   const latestError = plan?.configuration ? plan.configuration.error : plan?.lastError;
   const currentAddresses = showAddresses ? addresses(selectedAddresses ?? draftForScope(plan, type).networkTargets) : [];
-  const usesDefaultProvider = !plan?.provider || plan.provider === 'default' || plan.provider === readiness?.chatProvider;
-  const usesDefaultModel = !plan?.model || plan.model === readiness?.chatModel;
+  const usesDefaultProvider = !modelSelection.provider || modelSelection.provider === readiness?.chatProvider;
+  const usesDefaultModel = !modelSelection.model || modelSelection.model === readiness?.chatModel;
   const modelBlocked = readiness && (!readiness.aiEnabled || (usesDefaultProvider && usesDefaultModel && !readiness.chatReady));
   const selectedClusters = type === 'cluster' && legacyMonitors && selectedProbeIds.length ? clusterKey(selectedTargetIds) : '';
   const loadClusterHosts = useCallback(async () => {
@@ -170,22 +179,22 @@ export default function OpsPlanEditor({ plan, startManual = false, close, saved 
       old.probeId === binding.probeId && old.agentId === binding.agentId));
   };
   const willStartAi = (setup: boolean, isEnabled: boolean, scope: Scope, hosts: string[],
-    monitors: number[], targets: string[], goal: string, rebind: boolean) => {
+    monitors: number[], targets: string[], goal: string, rebind: boolean, effortChanged: boolean) => {
     if (!setup || !isEnabled) return false;
     if (!plan?.enabled || plan.autoConfigure === false || !sameSelection(targets, previousAddresses)) return true;
     const changed = scope !== initialScope || !sameSelection(hosts, plan.targetIds)
-      || !sameSelection(monitors, plan.probeIds) || goal.trim() !== plan.objective || rebind;
+      || !sameSelection(monitors, plan.probeIds) || goal.trim() !== plan.objective || rebind || modelChanged || effortChanged;
     return changed && (activePlanStates.has(latestStatus ?? '') || latestError === 'AI_OPS_PLAN_CHANGED');
   };
   const startsAi = willStartAi(autoConfigure, enabled, type, selectedTargetIds, showMonitors ? selectedProbeIds : [],
     currentAddresses, selectedObjective, bindingsChanged(selectedProbeIds,
-      networkBindings(type, selectedProbeIds, bindings ?? draftForScope(plan, type).bindings)));
+      networkBindings(type, selectedProbeIds, bindings ?? draftForScope(plan, type).bindings)),
+    reasoningEffort !== (plan?.reasoningEffort ?? ''));
   const setupBlocked = startsAi && modelBlocked;
 
   type FieldName = Parameters<typeof form.scrollToField>[0];
   const focusField = (name: FieldName) => {
     const field = Array.isArray(name) ? name[0] : name;
-    if (field === 'name' && advancedSection.current) advancedSection.current.open = true;
     if ((field === 'bindings' || field === 'networkTargets' && !primaryAddress || field === 'probeIds' && !primaryMonitor)
       && legacySection.current) {
       if (advancedSection.current) advancedSection.current.open = true;
@@ -219,8 +228,10 @@ export default function OpsPlanEditor({ plan, startManual = false, close, saved 
     const networkProbes = legacyMonitors ? networkBindings(values.targetType, probeIds, values.bindings) : [];
     const changedBindings = bindingsChanged(probeIds, networkProbes)
       || (targetType === null && Boolean(plan?.networkProbes?.some(binding => binding.agentId)));
+    const effort = values.reasoningEffort ?? '';
+    const effortChanged = effort !== (plan?.reasoningEffort ?? '');
     if ((checkingModel || modelBlocked) && willStartAi(useAi, values.enabled, values.targetType, targetIds, probeIds,
-      networkTargets, values.objective, changedBindings)) return;
+      networkTargets, values.objective, changedBindings, effortChanged)) return;
     const objective = values.objective.trim();
     const name = values.name?.trim() || Array.from(objective.split(/\r?\n/, 1)[0]).slice(0, 64).join('');
     const input: OpsPlanInput = {
@@ -229,10 +240,15 @@ export default function OpsPlanEditor({ plan, startManual = false, close, saved 
       ...(networkTargets.length || previousAddresses.length ? { networkTargets } : {}),
       enabled: values.enabled, notifyCompleted: values.notifyCompleted, notifyChannels: values.notifyChannels ?? [],
       ...(useAi !== (plan?.autoConfigure !== false) ? { autoConfigure: useAi } : {}),
+      ...(!sameSelection(values.autoApproveLevels ?? [], plan?.autoApproveLevels ?? [])
+        ? { autoApproveLevels: values.autoApproveLevels ?? [] } : {}),
       // Omit unchanged mappings so routine edits do not rebind an existing host generation.
       ...(changedBindings ? { networkProbes } : {}),
-      ...(plan?.provider ? { provider: plan.provider } : {}),
-      ...(plan?.model ? { model: plan.model } : {}),
+      ...(modelChanged ? { provider: modelSelection.provider || null, model: modelSelection.model || null } : {
+        ...(plan?.provider ? { provider: plan.provider } : {}),
+        ...(plan?.model ? { model: plan.model } : {}),
+      }),
+      ...(effortChanged ? { reasoningEffort: effort } : {}),
     };
     saveInFlight.current = true;
     setSaving(true);
@@ -278,7 +294,10 @@ export default function OpsPlanEditor({ plan, startManual = false, close, saved 
       const plans = Array.isArray(response.data) ? response.data : [response.data];
       setCheckedPlans(plans.filter(candidate => candidate.name === unconfirmed.name && candidate.objective === unconfirmed.objective
         && candidate.targetType === unconfirmed.targetType && sameSelection(candidate.targetIds, unconfirmed.targetIds)
-        && sameSelection(candidate.probeIds, unconfirmed.probeIds)));
+        && sameSelection(candidate.probeIds, unconfirmed.probeIds)
+        && (candidate.provider ?? '') === (unconfirmed.provider ?? '')
+        && (candidate.model ?? '') === (unconfirmed.model ?? '')
+        && (candidate.reasoningEffort ?? '') === (unconfirmed.reasoningEffort ?? plan?.reasoningEffort ?? '')));
     } catch {
       setCheckError(true);
     } finally {
@@ -365,55 +384,71 @@ export default function OpsPlanEditor({ plan, startManual = false, close, saved 
      mask={{ closable: !saving && !creatingMonitor }} keyboard={!saving && !creatingMonitor} width="min(640px, calc(100vw - 24px))">
     <Form form={form} layout="vertical" className="ops-form" disabled={saving}
        initialValues={{ ...defaults, ...plan, ...draftForScope(plan, initialScope), targetType: initialScope,
-         autoConfigure: !startManual && plan?.autoConfigure !== false }} onFinish={submit}
+          autoConfigure: !startManual && plan?.autoConfigure !== false, reasoningEffort: plan?.reasoningEffort ?? '' }} onFinish={submit}
       onFinishFailed={({ errorFields }) => { if (errorFields[0]) focusField(errorFields[0].name); }}
       onValuesChange={() => { if (error) setError(''); }}>
       {((type === 'agent' && hosts.error) || (type === 'cluster' && clusters.error)
         || showMonitors && probes.error || advanced && config.error) && <Alert showIcon type="warning" title={t('aiOps.optionsUnavailable')}
         action={<Button size="small" onClick={() => { hosts.reload(); clusters.reload(); probes.reload(); config.reload(); }}>{t('common.retry')}</Button>} />}
-       <OpsFormField name="autoConfigure" label={t('aiOps.setupMethod')} hint={t('aiOps.manualSetupHint')}>
+      <Form.Item name="name" label={t('aiOps.name')} rules={plan ? [{ required: true, whitespace: true, max: 128 }] : []}>
+        <Input maxLength={128} placeholder={plan ? undefined : t('aiOps.planView.nameHint')} />
+      </Form.Item>
+      <OpsFormField name="autoConfigure" label={t('aiOps.setupMethod')} hint={t('aiOps.manualSetupHint')}>
         <Radio.Group aria-label={t('aiOps.setupMethod')} options={[
           { value: true, label: t('aiOps.aiSetup') },
           { value: false, label: t('aiOps.manualSetup') },
         ]} />
        </OpsFormField>
-      {setupBlocked && <Alert showIcon type="warning" className="ops-setup-blocked"
+       <Form.Item label={t('workspaceModels.label')}>
+         <WorkspaceModelSelect {...workspaceModels} {...modelSelection} inForm disabled={saving}
+           onChange={(provider, model) => selectModel({ provider, model })} />
+       </Form.Item>
+       <Form.Item name="reasoningEffort" label={t('workspace.reasoningEffort.label')}>
+         <Select options={[
+           { value: '', label: t('workspace.reasoningEffort.default') },
+           { value: 'low', label: t('workspace.reasoningEffort.low') },
+           { value: 'medium', label: t('workspace.reasoningEffort.medium') },
+           { value: 'high', label: t('workspace.reasoningEffort.high') },
+         ]} />
+       </Form.Item>
+       {setupBlocked && <Alert showIcon type="warning" className="ops-setup-blocked"
         title={t(readiness?.aiEnabled ? 'workspace.aiNotConfiguredTitle' : 'workspace.aiDisabledTitle')}
         action={<Button size="small" onClick={() => requestSettings('ai')}>{t('workspace.aiOpenSettings')}</Button>} />}
-      <Form.Item name="targetType" label={t('aiOps.targetType')}>
-        <Select onChange={switchScope} options={[
-          { value: 'agent', label: t('aiOps.hosts') },
-          { value: 'cluster', label: t('aiOps.clusters') },
-          { value: 'network', label: t('aiOps.networkOnly') },
-        ]} />
-      </Form.Item>
-      {type !== 'network' && <Form.Item key={type} name="targetIds" label={t(type === 'cluster' ? 'aiOps.clusters' : 'aiOps.hosts')}
-        rules={[{ required: true, message: t(type === 'cluster' ? 'task.pleaseSelectCluster' : 'task.pleaseSelectHost') }]}
-        extra={!targetOptions.length && targetCatalog.data && !targetCatalog.error
-           ? <CatalogHint reload={targetCatalog.reload} /> : undefined}>
-        <Select mode="multiple" showSearch={{ optionFilterProp: 'label' }} loading={targetCatalog.loading}
-          placeholder={t(type === 'cluster' ? 'task.pleaseSelectCluster' : 'task.pleaseSelectHost')}
-          options={[...targetOptions, ...unavailableTargets.map(value => ({
-            value, label: `${value}${targetCatalog.data && !targetCatalog.error ? ` · ${t('aiOps.referenceUnavailable')}` : ''}`,
-          }))]} />
-      </Form.Item>}
+      <div className="ops-target-fields">
+        <Form.Item name="targetType" label={t('aiOps.targetType')}>
+          <Select onChange={switchScope} options={[
+            { value: 'agent', label: t('aiOps.hosts') },
+            { value: 'cluster', label: t('aiOps.clusters') },
+            { value: 'network', label: t('aiOps.networkOnly') },
+          ]} />
+        </Form.Item>
+        {type !== 'network' && <Form.Item key={type} name="targetIds" label={t(type === 'cluster' ? 'aiOps.clusters' : 'aiOps.hosts')}
+          rules={[{ required: true, message: t(type === 'cluster' ? 'task.pleaseSelectCluster' : 'task.pleaseSelectHost') }]}
+          extra={!targetOptions.length && targetCatalog.data && !targetCatalog.error
+             ? <CatalogHint reload={targetCatalog.reload} /> : undefined}>
+          <Select mode="multiple" showSearch={{ optionFilterProp: 'label' }} loading={targetCatalog.loading}
+            placeholder={t(type === 'cluster' ? 'task.pleaseSelectCluster' : 'task.pleaseSelectHost')}
+            options={[...targetOptions, ...unavailableTargets.map(value => ({
+              value, label: `${value}${targetCatalog.data && !targetCatalog.error ? ` · ${t('aiOps.referenceUnavailable')}` : ''}`,
+            }))]} />
+        </Form.Item>}
+      </div>
       {primaryAddress && networkAddress}
       {primaryMonitor && networkChecks}
-      <OpsFormField name="objective" label={t('aiOps.objective')} rules={[{ required: true, whitespace: true }]}
-        hint={type === 'network' ? undefined : t('aiOps.objectiveExample')}>
-        <Input.TextArea aria-label={t('aiOps.objective')} rows={3} maxLength={4000} />
+      <OpsFormField name="objective" label={t('aiOps.objective')} rules={[{ required: true, whitespace: true }]}>
+        <Input.TextArea aria-label={t('aiOps.objective')} placeholder={type === 'network' ? undefined : t('aiOps.objectiveExample')} rows={3} maxLength={4000} />
       </OpsFormField>
-       <details ref={advancedSection} className="ops-raw ops-advanced" onToggle={event => setAdvanced(event.currentTarget.open)}>
-         <summary>{t('settingsDialog.advanced')}</summary>
-         {legacyMonitors && !primaryMonitor && <details ref={legacySection}
-           className="ops-raw ops-existing-monitors">
-           <summary>{t('aiOps.linkNetworkMonitors')}</summary>
-           {networkChecks}
-         </details>}
-        <Form.Item name="name" label={t('aiOps.name')} rules={plan ? [{ required: true, whitespace: true, max: 128 }] : []}>
-          <Input maxLength={128} />
-        </Form.Item>
-        <Form.Item name="enabled" label={t('monitor.enabled')} valuePropName="checked"><Switch /></Form.Item>
+      <Form.Item className="ops-switch-field" name="enabled" label={t('monitor.enabled')} valuePropName="checked"><Switch /></Form.Item>
+      <Form.Item name="autoApproveLevels">
+        <OpsApprovalField disabled={saving || approvalDisabled} />
+      </Form.Item>
+      <details ref={advancedSection} className="ops-raw ops-advanced" onToggle={event => setAdvanced(event.currentTarget.open)}>
+        <summary>{t('settingsDialog.advanced')}</summary>
+        {legacyMonitors && !primaryMonitor && <details ref={legacySection}
+          className="ops-raw ops-existing-monitors">
+          <summary>{t('aiOps.linkNetworkMonitors')}</summary>
+          {networkChecks}
+        </details>}
         <OpsFormField name="notifyChannels" label={t('monitor.notifyChannels')}
           hint={config.data && !config.error && channelOptions.length === 1 ? t('aiOps.noExternalChannels') : undefined}>
           <Select aria-label={t('monitor.notifyChannels')} mode="multiple" loading={config.loading} options={channelOptions}

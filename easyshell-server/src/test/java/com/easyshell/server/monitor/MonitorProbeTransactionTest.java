@@ -209,6 +209,41 @@ class MonitorProbeTransactionTest {
     }
 
     @Test
+    void summaryCountsOnlyLiveProbesAndSeparatesEnabledHealthFromAlertState() {
+        assertThat(probes.summary()).isEqualTo(new MonitorProbeService.Summary(0, 0, 0, 0, 0));
+        jdbc.update("""
+                INSERT INTO monitor_probe(name,kind,target,interval_seconds,timeout_seconds,created_by,
+                                          enabled,last_status,alert_state,retired_at) VALUES
+                ('ok','HTTP','a',60,5,7,TRUE,'HEALTHY','FIRING',NULL),
+                ('stale','HTTP','b',60,5,7,TRUE,'STALE',NULL,NULL),
+                ('unknown','HTTP','c',60,5,7,TRUE,'UNKNOWN',NULL,NULL),
+                ('new','HTTP','d',60,5,7,TRUE,NULL,NULL,NULL),
+                ('off','HTTP','e',60,5,7,FALSE,'UNHEALTHY','FIRING',NULL),
+                ('old','HTTP','f',60,5,7,FALSE,'FAILED',NULL,CURRENT_TIMESTAMP)
+                """);
+        assertThat(probes.summary()).isEqualTo(new MonitorProbeService.Summary(5, 4, 1, 2, 1));
+    }
+
+    @Test
+    void oneManualShellResultCanSupplyMultipleIndependentPathsWithoutProducingRepairEvidence() {
+        when(identities.activeGeneration("agent-1")).thenReturn(OptionalLong.of(8));
+        shellJob("""
+                {"queue":{"length":17,"age":25},"workers":3}
+                """, 8, 0);
+        var probe = probes.create(7L, new ProbeInput("queue", "SHELL", true, "agent-1", null, 60, 5,
+                "agent-1", "read-queue", """
+                {"metrics":[{"key":"depth","jsonPath":"$.queue.length"},{"key":"missing","jsonPath":"$.none"},
+                            {"key":"age","jsonPath":"$.queue.age","unit":"s"},{"key":"workers","jsonPath":"$.workers"}]}
+                """, null));
+        probes.runNow(probe.getId());
+        awaitStatus(probe.getId(), "HEALTHY");
+        assertThat(jdbc.queryForList("""
+                SELECT value_double FROM monitor_metric_point WHERE probe_id=? ORDER BY metric_key
+                """, Double.class, probe.getId())).containsExactly(25., 17., 3.);
+        assertThat(probes.latestObservation(probe.getId())).isEmpty();
+    }
+
+    @Test
     void onlyManagedScalarShellWithMatchingJobAndLiveGenerationCanBeTrusted() {
         when(identities.activeGeneration("agent-1")).thenReturn(OptionalLong.of(8));
         when(identities.lock("agent-1")).thenReturn(new HostIdentityService.Identity("agent-1", 8, true));

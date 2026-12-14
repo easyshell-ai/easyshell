@@ -663,6 +663,7 @@ public class AiChatService {
             request.setAgentKey(payload.agentKey());
             request.setProvider(payload.provider());
             request.setModel(payload.model());
+            request.setReasoningEffort(payload.loop().reasoningEffort());
             request.setEnableTools(payload.enableTools());
             request.setSelectedMcpId(payload.selectedMcpId());
             request.setSelectedKnowledgeBaseId(payload.selectedKnowledgeBaseId());
@@ -745,11 +746,7 @@ public class AiChatService {
                                 .metadata(Map.of("attachmentMessageId", stored.attachmentMessageId())).build());
                     }
                 }
-                case "assistant" -> messages.add(AssistantMessage.builder()
-                        .content(stored.text() == null ? "" : stored.text())
-                        .toolCalls(stored.toolCalls().stream()
-                                .map(call -> new AssistantMessage.ToolCall(call.id(), call.type(), call.name(), call.arguments()))
-                                .toList()).build());
+                case "assistant" -> messages.add(stored.restoreAssistant());
                 case "tool" -> messages.add(ToolResponseMessage.builder().responses(stored.toolResponses().stream()
                         .map(response -> new ToolResponseMessage.ToolResponse(response.id(), response.name(), response.responseData()))
                         .toList()).build());

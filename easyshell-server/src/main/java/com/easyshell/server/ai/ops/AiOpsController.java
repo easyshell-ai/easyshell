@@ -58,6 +58,12 @@ public class AiOpsController {
         return R.ok(null);
     }
 
+    @PutMapping("/plans/{planId}/auto-approve")
+    public R<ApprovalSettings> approvals(@PathVariable long planId, @RequestBody ApprovalSettings input,
+                                         @CurrentUser ActiveUser actor) {
+        return R.ok(plans.setApprovals(actor.id(), planId, input));
+    }
+
     @PostMapping("/plans/{planId}/run")
     public R<Start> run(@PathVariable long planId, @CurrentUser ActiveUser actor) {
         return R.ok(plans.run(planId));
@@ -66,6 +72,11 @@ public class AiOpsController {
     @GetMapping("/plans/{planId}/monitors")
     public R<List<PlanMonitor>> monitors(@PathVariable long planId) {
         return R.ok(nativeMonitors.list(planId, null));
+    }
+
+    @GetMapping("/plans/{planId}/hosts")
+    public R<List<String>> hosts(@PathVariable long planId, @CurrentUser ActiveUser actor) {
+        return R.ok(plans.hosts(planId, actor.id()));
     }
 
     @PostMapping("/plans/{planId}/monitors")
@@ -115,6 +126,16 @@ public class AiOpsController {
                                          @RequestParam(required = false) String repairStatus,
                                          @RequestParam(defaultValue = "100") int limit, @CurrentUser ActiveUser actor) {
         return R.ok(incidents.list(planId, hostId, repairStatus, limit));
+    }
+
+    @GetMapping("/incidents/page")
+    public R<IncidentPage> incidentPage(@RequestParam(required = false) Long planId,
+                                        @RequestParam(required = false) String hostId,
+                                        @RequestParam(required = false) String repairStatus,
+                                        @RequestParam(required = false) String eventStatus,
+                                        @RequestParam(defaultValue = "1") int page,
+                                        @RequestParam(defaultValue = "12") int size, @CurrentUser ActiveUser actor) {
+        return R.ok(incidents.page(planId, hostId, repairStatus, eventStatus, page, size));
     }
 
     @GetMapping("/incidents/{id}")

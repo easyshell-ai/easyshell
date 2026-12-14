@@ -81,7 +81,7 @@ describe('MainLayout session epoch', () => {
     expect(screen.getByRole('menuitem', { name: /nav.host/ })).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: /nav.cluster/ })).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: /nav\.ai_ops/ })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /scheduled\.title/ })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /nav\.ai_scheduled/ })).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: /nav.approval_center/ })).toBeTruthy();
     expect(screen.queryByText('nav.system_ai')).toBeNull();
   });

@@ -1,199 +1,158 @@
 .ops-plan-page {
-  display: grid;
-  gap: 16px;
   max-inline-size: 1280px;
   min-inline-size: 0;
   line-break: strict;
+  overflow-wrap: anywhere;
 }
 
-.ops-plan-header,
-.ops-plan-header-context,
+.ops-plan-page .es-page-header,
+.ops-plan-page .es-page-title-text,
 .ops-plan-toolbar-actions,
-.ops-plan-nav {
+.ops-plan-setup-label,
+.ops-plan-page h4 {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
 }
 
-.ops-plan-header { justify-content: space-between; gap: 12px 16px; }
-.ops-plan-header-context .ant-tag { margin-inline-end: 0; }
-
+.ops-plan-page .es-page-title-text > :first-child { text-wrap: balance; }
+.ops-plan-page .es-page-body { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.ops-plan-page .es-page-title-icon { flex: none; }
+.ops-plan-page .ant-btn { box-shadow: none; }
+.ops-plan-toolbar-actions { gap: 8px; }
+.ops-plan-toolbar-actions > a,
 .ops-plan-back,
 .ops-plan-list-link,
-.ops-plan-card-link,
-.ops-plan-resource-link {
+.ops-plan-setup-label > a {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-block-size: 32px;
+  color: var(--es-color-text);
+}
+.ops-plan-back { color: var(--es-color-text-secondary); justify-content: center; min-inline-size: 32px; }
+.ops-plan-toolbar-actions > a { padding-inline: 12px; }
+.ops-plan-list-link {
+  min-block-size: 24px;
   max-inline-size: 100%;
-  overflow-wrap: anywhere;
-  font-weight: 500;
-}
-
-.ops-plan-list-link { min-block-size: 32px; font-weight: 600; }
-.ops-plan-list-link .anticon { flex: none; font-size: 12px; }
-.ops-plan-back { color: var(--es-color-text-secondary); min-block-size: 32px; }
-.ops-plan-action-note { margin: 0; color: var(--es-color-text-secondary); }
-.ops-labeled-status { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-.ops-labeled-status .ant-tag { margin-inline-end: 0; }
-
-.ops-plan-nav {
-  gap: 8px;
-  border-block-end: 1px solid var(--es-color-border-secondary);
-}
-
-.ops-plan-nav a {
-  display: inline-flex;
-  align-items: center;
-  min-block-size: 40px;
-  padding: 4px 8px;
-  border-block-end: 2px solid transparent;
-  color: var(--es-color-text-secondary);
-  overflow-wrap: anywhere;
-}
-
-.ops-plan-nav a:hover { color: var(--es-color-text); }
-.ops-plan-nav a[aria-current="page"] {
-  border-block-end-color: var(--es-color-primary);
-  color: var(--es-color-primary-text);
+  justify-self: start;
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
+.ops-plan-list-link .anticon,
+.ops-plan-setup-label .anticon { color: var(--es-color-text-tertiary); font-size: 12px; flex: none; }
+.ops-plan-page a:hover, .ops-plan-list-link:hover { color: var(--es-color-primary-text); }
 
-.ops-plan-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.9fr) minmax(288px, 1fr);
-  align-items: start;
-  gap: 24px;
-}
-
-.ops-plan-primary, .ops-plan-secondary {
-  display: grid;
-  gap: 16px;
-  min-inline-size: 0;
-}
-
-.ops-plan-card {
-  display: grid;
-  gap: 12px;
-  min-inline-size: 0;
-  padding: 20px 24px;
+.ops-plan-sheet {
+  padding-inline: 24px;
   border: 1px solid var(--es-color-border-secondary);
   border-radius: var(--es-border-radius-lg);
   background: var(--es-color-bg-container);
-  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
-
-.ops-plan-secondary > .ops-plan-card {
-  border: 0;
-  border-radius: 0;
-  padding: 12px 0 16px;
-  border-block-end: 1px solid var(--es-color-border-secondary);
-  background: transparent;
-}
-
-.ops-plan-card-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-}
-
-.ops-plan-card h4,
-.ops-plan-card h5,
-.ops-plan-card p { margin: 0; }
-
-.ops-plan-card h4 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 16px;
-  line-height: 1.4;
-}
-
-.ops-plan-card h4 .anticon { color: var(--es-color-text-tertiary); }
-.ops-plan-card h5 { font-size: 14px; }
-.ops-plan-primary > .ops-plan-card:first-child h4 { font-size: 20px; }
-.ops-plan-overview-group + .ops-plan-overview-group { margin-block-start: 12px; }
-.ops-plan-overview-group h5 { color: var(--es-color-text-secondary); font-weight: 500; }
-
-.ops-plan-card-content { min-inline-size: 0; }
-.ops-plan-card-content .ant-tag { margin-block-end: 8px; }
-.ops-plan-muted { color: var(--es-color-text-secondary); }
-.ops-plan-card-link { justify-self: start; min-block-size: 32px; }
-
-.ops-plan-preview {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
-  overflow: hidden;
-  white-space: pre-line;
-}
-
-.ops-plan-section { grid-template-rows: none; }
-.ops-plan-section > .ant-btn { justify-self: start; }
-.ops-plan-section > section { display: grid; gap: 8px; min-inline-size: 0; }
-.ops-plan-section > .ops-trigger-source {
-  padding-block-start: 16px;
-  border-block-start: 1px solid var(--es-color-border);
-}
-.ops-plan-text { white-space: pre-wrap; }
-.ops-plan-resources { list-style: none; padding: 0; margin: 0; }
-
-.ops-plan-resources li {
-  display: grid;
-  justify-items: start;
+.ops-rule-panel + .ops-trigger-source {
   border-block-start: 1px solid var(--es-color-border-secondary);
+}
+.ops-plan-sheet p { margin: 0; }
+.ops-plan-intro, .ops-plan-clusters { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.ops-plan-intro:empty { display: none; }
+.ops-plan-intro .ops-plan-objective {
+  flex: 1 1 320px;
+  margin: 0;
+  white-space: pre-wrap;
+  color: var(--es-color-text-secondary);
+  line-height: 1.6;
+}
+.ops-plan-muted, .ops-plan-clusters, .ops-plan-setup-label { color: var(--es-color-text-secondary); }
+.ops-plan-clusters { font-size: var(--es-font-size-sm); }
+.ops-host-table { display: grid; gap: 12px; padding-block: 16px 8px; grid-template-columns: minmax(0, 1fr); }
+.ops-host-table .ops-toolbar-actions { display: flex; flex-wrap: nowrap; gap: 4px; width: min(296px, 100%); }
+.ops-host-table .ant-input-prefix { color: var(--es-color-text-tertiary); margin-inline-end: 8px; }
+.ops-host-table .ant-table { min-width: 0; }
+.ops-host-table .ant-table-thead th { font-size: var(--es-font-size-sm); }
+.ops-host-table .ant-table-wrapper .ant-table-tbody .ant-table-cell { padding-block: 9px; }
+.ops-host-table .ant-table-tbody tr:last-child td { border-block-end: none; }
+.ops-host-table .ops-cell a { justify-self: start; }
+.ops-host-table .ant-table-pagination { margin-block: 8px; }
+.ops-plan-resources, .ops-rule-instances { margin: 0; padding: 0; list-style: none; }
+.ops-plan-resource-copy { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.ops-plan-resource-copy > span:not(.ops-plan-resource-name) {
+  color: var(--es-color-text-secondary);
+  font-size: var(--es-font-size-sm);
+}
+.ops-plan-resource-link { font-weight: 500; color: var(--es-color-primary-text); }
+.ops-plan-resource-link:hover { text-decoration: underline; }
+.ops-plan-triggers { padding-block: 16px 8px; }
+.ops-plan-triggers > p { margin-block-end: 12px; }
+.ops-plan-triggers .ops-rule-panel { gap: 8px; }
+.ops-plan-sheet h4 { font-size: 16px; font-weight: 600; margin: 0; gap: 4px; }
+.ops-plan-sheet h4 .es-help-tip { color: var(--es-color-text-tertiary); }
+.ops-plan-triggers .ops-toolbar-actions { gap: 4px; }
+.ops-rule-panel + .ops-trigger-source { padding-block-start: 16px; }
+.ops-trigger-source > .ops-plan-resources { margin-block-start: 8px; }
+.ops-trigger-source li, .ops-rule-instances li {
+  display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
-  gap: 4px 12px;
-  padding: 12px 0;
+  gap: 8px 16px;
+  padding-block: 12px;
 }
-.ops-plan-resource-link { min-block-size: 28px; }
-.ops-plan-resource-name { font-weight: 500; }
-.ops-plan-resource-copy { display: grid; justify-items: start; min-inline-size: 0; gap: 4px; font-variant-numeric: tabular-nums; }
-.ops-plan-monitor-links { display: flex; gap: 4px 12px; flex-wrap: wrap; }
-.ops-plan-resource-copy > span:not(.ops-plan-resource-name) { color: var(--es-color-text-secondary); font-size: 13px; line-height: 1.55; }
-.ops-plan-resource-link:hover { text-decoration: underline; }
-.ops-plan-resource-link .anticon { flex: none; font-size: 12px; }
-.ops-plan-state {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 8px;
-  padding-block-start: 4px;
-  color: var(--es-color-text-secondary);
-  font-size: 13px;
-}
-.ops-plan-state::before { content: ''; inline-size: 8px; block-size: 8px; flex: none; border-radius: 50%; background: var(--es-color-text-tertiary); }
-.ops-plan-state[data-tone="active"]::before { background: var(--es-color-success); }
-.ops-plan-state[data-tone="unknown"]::before { background: var(--es-color-warning); }
-.ops-plan-rule-list.ant-collapse { background: var(--es-color-bg-container); border-color: var(--es-color-border-secondary); }
-.ops-rule-instances { list-style: none; padding: 0; margin: 8px 0 0; }
-.ops-rule-instances li {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 12px;
-  padding: 8px 0;
+.ops-trigger-source li + li, .ops-rule-instances li {
   border-block-start: 1px solid var(--es-color-border-secondary);
 }
-.ops-rule-instances small { display: block; color: var(--es-color-text-secondary); font-size: 13px; }
-.ops-plan-footer { justify-self: end; color: var(--es-color-text-secondary); }
-.ops-plan-footer summary { cursor: pointer; min-block-size: 32px; }
-
-@media (max-width: 840px) {
-  .ops-plan-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-  .ops-plan-card { padding: 16px; gap: 12px; }
-  .ops-plan-secondary > .ops-plan-card { padding: 12px 4px; }
-  .ops-plan-nav a,
-  .ops-plan-back,
-  .ops-plan-toolbar-actions .ant-btn,
-  .ops-plan-card-link,
-  .ops-plan-list-link { min-block-size: 44px; }
-  .ops-plan-resource-link { min-block-size: 36px; }
+.ops-trigger-source .ops-plan-muted { display: grid; flex-basis: 100%; gap: 4px; }
+.ops-network-condition { text-wrap: pretty; }
+.ops-plan-rule-list.ant-collapse { background: transparent; border: none; }
+.ops-plan-rule-list .ant-collapse-item { border-color: var(--es-color-border-secondary); }
+.ops-plan-rule-list.ant-collapse > .ant-collapse-item > .ant-collapse-header { padding: 12px 0; }
+.ops-plan-rule-list .ant-collapse-header:hover { background: var(--es-color-fill-quaternary); }
+.ops-plan-rule-list.ant-collapse .ant-collapse-item .ant-collapse-body { padding: 0 12px 12px 24px; }
+.ops-rule-detail { gap: 8px; }
+.ops-rule-detail .ops-detail-actions { gap: 4px; }
+.ops-rule-detail .ops-detail-actions .ant-btn {
+  padding-inline: 8px;
+  font-size: var(--es-font-size-sm);
 }
+.ops-plan-rule-list .ops-rule-heading {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 16px;
+}
+.ops-rule-heading > .ops-plan-state { grid-column: 2; grid-row: 1 / 3; }
+.ops-rule-heading > .ant-typography { grid-column: 1; }
+.ops-rule-instances li { align-items: center; }
+.ops-rule-instances .ops-plan-resource-copy { gap: 4px 16px; }
+.ops-plan-setup { padding-block: 12px; }
+.ops-plan-setup-label { font-size: var(--es-font-size-sm); }
+.ops-plan-setup-label > a { font-size: 16px; font-weight: 600; }
+.ops-plan-setup .ant-btn-link { padding-inline: 0; }
+.ops-plan-setup > p { margin-block: 8px; }
+.ops-plan-summary { display: grid; justify-items: start; gap: 12px; padding-block: 12px 4px; }
+.ops-plan-summary > * { max-inline-size: 100%; min-inline-size: 0; }
 
-@media (max-width: 480px) {
-  .ops-plan-resources li, .ops-rule-instances li { grid-template-columns: minmax(0, 1fr); gap: 4px; }
-  .ops-plan-state { padding-block-start: 0; }
+@media (max-width: 767px) {
+  .ops-plan-page .es-page-header { gap: 8px; }
+  .ops-plan-page .es-page-title { gap: 8px; }
+  .ops-plan-page .es-page-extra { margin-inline-start: auto; }
+  .ops-plan-page .ant-btn, .ops-plan-toolbar-actions > a, .ops-plan-back,
+  .ops-plan-setup-label > a, .ops-plan-list-link { min-block-size: 44px; }
+  .ops-plan-sheet { padding-inline: 16px; }
+  .ops-host-table .ops-toolbar-actions { width: 100%; }
+  .ops-host-table .ant-table-cell { overflow-wrap: anywhere; }
+  .ops-host-table .ops-cell { gap: 0; }
+  .ops-host-table .ops-cell a { min-block-size: 28px; }
+  .ops-plan-resource-link { display: inline-flex; align-items: center; min-block-size: 36px; }
+  .ops-plan-rule-list .ops-rule-heading, .ops-trigger-source li, .ops-rule-instances li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .ops-rule-heading > .ops-plan-state { grid-area: auto; }
+  .ops-plan-rule-list.ant-collapse .ant-collapse-item .ant-collapse-body { padding-inline: 0; }
+  .ops-rule-detail > .ops-work-toolbar { gap: 4px; }
+  .ops-rule-detail .ops-detail-actions { gap: 0; }
+  .ops-rule-detail .ops-detail-actions .ant-btn { min-inline-size: 44px; padding-inline: 6px; }
+  .ops-plan-setup-label { gap: 4px 8px; }
+  .ops-plan-setup > .ops-work-toolbar { gap: 4px; }
+  .ops-plan-setup .ant-btn-text { padding-inline: 4px; }
 }

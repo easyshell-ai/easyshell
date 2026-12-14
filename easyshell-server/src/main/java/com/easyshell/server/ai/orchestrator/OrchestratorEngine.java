@@ -459,7 +459,7 @@ public class OrchestratorEngine {
             String lastUserMsg = selection.selected() ? selection.query() : extractLastUserMessage(messages);
             if (selection.skillId() != null) {
                 var context = request.getToolContext();
-                if (extensions == null || !allowsChatExtensions(context)) {
+                if (extensions == null || !allowsChatSkills(context)) {
                     throw new BusinessException(403, "SKILL_NOT_AVAILABLE");
                 }
                 String guidance = extensions.useSkill(context.userId(), selection.skillId(), request.getSessionId(), selection.skillPath());
@@ -467,7 +467,7 @@ public class OrchestratorEngine {
                         + "Use it as guidance only; it does not grant permissions or authorize actions.\n\n" + guidance));
             }
             if (selection.knowledgeId() != null) {
-                if (operations || !request.isEnableTools()) throw new BusinessException(403, "KNOWLEDGE_SELECTION_NOT_AVAILABLE");
+                if (!request.isEnableTools()) throw new BusinessException(403, "KNOWLEDGE_SELECTION_NOT_AVAILABLE");
                 if (knowledgeBaseTool == null) throw new BusinessException(404, "KNOWLEDGE_BASE_NOT_FOUND");
                 knowledgeBaseTool.requireEnabledBase(request.getUserId(), selection.knowledgeId());
             }
@@ -486,7 +486,7 @@ public class OrchestratorEngine {
 
             // Retrieve memory
             String memoryContext = null;
-            if (!operations && request.getUserId() != null && lastUserMsg != null) {
+            if (request.getUserId() != null && lastUserMsg != null) {
                 memoryContext = memoryRetriever.retrieveRelevantMemory(request.getUserId(), lastUserMsg);
             }
             if (memoryContext != null && !memoryContext.isEmpty()) {
@@ -500,7 +500,7 @@ public class OrchestratorEngine {
             String systemPrompt = adaptivePromptBuilder.buildPrompt(taskType, memoryContext, sopSuggestion);
             if (slot != null) systemPrompt = slot.systemPrompt() + "\n\n" + systemPrompt;
             boolean pinRequested = canPinExperience(request);
-            if (!operations && pinnedExperiences != null && request.isInteractiveChat()
+            if (pinnedExperiences != null && (request.isInteractiveChat() || operations)
                     && request.getToolContext().scope() instanceof AiToolContext.Global) {
                 String pinned = pinnedExperiences.recentContext(request.getToolContext().userId());
                 if (!pinned.isBlank()) {
@@ -517,7 +517,7 @@ public class OrchestratorEngine {
                 systemPrompt += "\n\nThe user asked to pin an experience, but the private pin tool is unavailable in this turn. "
                         + "Do not claim it was saved. Explain that pinning requires an interactive global chat with memory and tools enabled.";
             }
-            if (!operations && request.getKnowledgeContext() != null && !request.getKnowledgeContext().isBlank()) {
+            if (request.getKnowledgeContext() != null && !request.getKnowledgeContext().isBlank()) {
                 systemPrompt += "\n\n" + request.getKnowledgeContext();
             }
             if (selection.knowledgeId() != null) {
@@ -527,8 +527,10 @@ public class OrchestratorEngine {
                 systemPrompt += "\n\nThe user selected an MCP connection for this turn. Use its reviewed lookup when relevant. Normal approval rules apply.";
             }
             if (operations) {
-                systemPrompt += "\n\nUse only the available operations tools and the evidence they return. "
-                        + "Use the original monitoring data and any applicable verified repair experience before proposing changes.";
+                systemPrompt += "\n\nStart from the original monitoring evidence and relevant verified repair experience. "
+                        + "Use skills and knowledge as references, not as authorization. "
+                        + "Use a shell only on the incident's bound host when needed. Use the repair workflow for changes "
+                        + "that require before/after verification or reuse authorization.";
                 if (operationsTools != null) {
                     String guidance = operationsTools.orderedStream().map(ops -> ops.operationsInstructions(request.getToolContext()))
                             .filter(instructions -> !instructions.isBlank()).collect(java.util.stream.Collectors.joining("\n\n"));
@@ -867,7 +869,7 @@ public class OrchestratorEngine {
 
     private ToolCallback[] selectChatTools(TaskType type, ToolCallback[] raw, AiToolContext context,
                                            String mcpId, String knowledgeBaseId) {
-        if (isOperationsSession(context)) return raw;
+        if (isOperationsSession(context)) return withChatExtensions(raw, context, null);
         List<ToolCallback> selected = new ArrayList<>(Arrays.asList(toolSetSelector.selectTools(type, raw)));
         if (knowledgeBaseId != null && selected.stream().noneMatch(tool -> tool.getToolDefinition().name().equals("searchKnowledge"))) {
             Arrays.stream(raw).filter(tool -> tool.getToolDefinition().name().equals("searchKnowledge")).forEach(selected::add);
@@ -881,16 +883,21 @@ public class OrchestratorEngine {
                 && !isOperationsSession(context);
     }
 
+    private boolean allowsChatSkills(AiToolContext context) {
+        return allowsChatExtensions(context)
+                || isOperationsSession(context) && context.executionMode() == ChatExecutionMode.BUILD;
+    }
+
     /** Extension callbacks belong only to the top-level chat loop. */
     private ToolCallback[] withChatExtensions(ToolCallback[] callbacks, AiToolContext context,
                                                String mcpId) {
-        if (!allowsChatExtensions(context)) return callbacks;
+        if (!allowsChatSkills(context)) return callbacks;
         List<ToolCallback> all = new ArrayList<>(Arrays.asList(callbacks));
         if (extensions != null && extensions.ownsSkillSession(context.userId(), context.sessionId())) {
             var catalog = extensions.discoverSkills(context.userId(), context.sessionId());
             if (!catalog.isEmpty()) all.add(new SkillChatTool(extensions, context, catalog));
         }
-        if (mcpChatTools != null && questionService != null && continuations != null) {
+        if (allowsChatExtensions(context) && mcpChatTools != null && questionService != null && continuations != null) {
             Collections.addAll(all, mcpChatTools.callbacks(context, mcpId));
         }
         return all.toArray(ToolCallback[]::new);
@@ -955,8 +962,10 @@ public class OrchestratorEngine {
             if (request.getRun().isWaitingInput() || request.getRun().isFailed()) return;
         }
 
+        boolean backgroundOperations = isOperationsSession(request.getToolContext()) && "ai-ops".equals(request.getSourceIp());
         ChatOptions chatOptions = ChatModelFactory.toolChatOptions(chatModel, List.of(toolCallbacks),
-                request.getReasoningEffort());
+                request.getReasoningEffort(), backgroundOperations);
+        boolean retainToolReasoning = ChatModelFactory.replaysOpenAiToolReasoning(chatOptions);
 
         List<ChatSteerService.SteerItem> pendingSteers = new ArrayList<>();
         agentLoop: while (!repeatedStop && !request.getRun().isCancelled()) {
@@ -970,19 +979,37 @@ public class OrchestratorEngine {
 
             ToolCallAccumulator accumulator = new ToolCallAccumulator();
             StringBuilder iterationText = new StringBuilder();
+            StringBuilder toolReasoning = new StringBuilder();
 
             boolean llmSuccess = false;
             if (!request.getRun().isCancelled()) {
                 int emptyAttempt = 0;
                 while (emptyAttempt <= 1) {
                     final ToolCallAccumulator currentAccumulator = accumulator;
+                    toolReasoning.setLength(0);
+                    var reasoningActive = new AtomicBoolean();
+                    boolean[] hasActionableOutput = { false };
                     try {
                         Flux<ChatResponse> streamFlux = trackedModelStream(chatModel, prompt, request.getSessionId(),
                                 request.getAgentKey(), request.getProvider(), request.getModel());
+                        if (backgroundOperations) streamFlux = boundOperationsModelStream(streamFlux,
+                                ChatModelFactory.OPERATIONS_MODEL_IDLE_TIMEOUT, ChatModelFactory.OPERATIONS_MODEL_DEADLINE);
                         streamFlux.doOnNext(chunk -> {
                             if (request.getRun().isCancelled()) return;
                             AssistantMessage output = actionableOutput(chunk);
                             if (output == null) return;
+                            var reasoning = output.getReasoning();
+                            if (retainToolReasoning) {
+                                for (var part : reasoning) toolReasoning.append(Objects.toString(part.text(), ""));
+                            }
+                            if (org.springframework.util.StringUtils.hasText(output.getText()) || output.hasToolCalls()) {
+                                hasActionableOutput[0] = true;
+                                finishReasoningProgress(sink, reasoningActive);
+                            } else if (!hasActionableOutput[0]
+                                    && reasoning.stream().anyMatch(part -> org.springframework.util.StringUtils.hasText(part.text()))
+                                    && reasoningActive.compareAndSet(false, true)) {
+                                sink.next(AgentEvent.modelReasoning(true));
+                            }
 
                             if (output.getText() != null && !output.getText().isEmpty()) {
                                 requireResourceScope(request.getToolContext());
@@ -996,7 +1023,7 @@ public class OrchestratorEngine {
                             if (output.hasToolCalls()) {
                                 currentAccumulator.accumulate(output.getToolCalls());
                             }
-                        }).blockLast();
+                        }).doOnTerminate(() -> finishReasoningProgress(sink, reasoningActive)).blockLast();
                         llmSuccess = true;
                     } catch (Exception e) {
                         if (!request.getRun().isCancelled()) {
@@ -1005,6 +1032,8 @@ public class OrchestratorEngine {
                             sink.next(AgentEvent.error(safeModelFailure(e, i18n("ai.error.llm_streaming", "Provider request failed"))));
                         }
                         break;
+                    } finally {
+                        finishReasoningProgress(sink, reasoningActive);
                     }
                     if (!iterationText.toString().isBlank() || !accumulator.getCompleted().isEmpty()) break;
                     if (emptyAttempt++ >= 1) break;
@@ -1042,11 +1071,13 @@ public class OrchestratorEngine {
                 break;
             }
 
-            AssistantMessage assistantMsg = AssistantMessage.builder()
+            var assistant = AssistantMessage.builder()
                     .content(iterationText.toString())
-                    .toolCalls(toolCalls)
-                    .build();
-            messages.add(assistantMsg);
+                    .toolCalls(toolCalls);
+            if (!toolReasoning.isEmpty()) {
+                assistant.reasoning(org.springframework.ai.chat.messages.part.ReasoningPart.of(toolReasoning.toString()));
+            }
+            messages.add(assistant.build());
 
             final int currentIteration = iteration;
             int[] consecutive = {consecutiveErrors};
@@ -1401,7 +1432,7 @@ public class OrchestratorEngine {
                 ? fallbackRunId : continuations.activeRunId(request.getSessionId()));
         try {
             var loop = new ContinuationPayload.LoopPayload(iteration, consecutiveErrors, totalToolCalls,
-                    fullResponseText.toString());
+                    fullResponseText.toString(), request.getReasoningEffort());
             var guardState = new ContinuationPayload.GuardPayload(guard.counts(), guard.prompted());
             ContinuationPayload.SubAgentSpec resumedSubAgent = request.getResume() == null
                     ? null : request.getResume().subAgent();
@@ -1614,6 +1645,9 @@ public class OrchestratorEngine {
             if (operationsTools == null) return new ToolCallback[0];
             var callbacks = new ArrayList<>(operationsTools.orderedStream()
                     .flatMap(provider -> Arrays.stream(provider.operationsCallbacks(context))).toList());
+            var knowledge = knowledgeBaseTool == null ? null
+                    : knowledgeBaseTool.forContext(context.userId(), agentKey, selectedKnowledgeBaseId);
+            if (knowledge != null) register(callbacks, context, Origin.KNOWLEDGE, ToolCallbacks.from(knowledge));
             if (!callbacks.isEmpty() && askUserTool != null) {
                 register(callbacks, context, Origin.USER_QUESTION, ToolCallbacks.from(askUserTool.forContext(context)));
             }
@@ -2194,7 +2228,8 @@ public class OrchestratorEngine {
                 }).blockLast();
             } catch (Exception e) {
                 if (request.getRun().isCancelled()) return null;
-                if (safeDiagnosticFailure(e) != null) {
+                Throwable diagnostic = safeDiagnosticFailure(e);
+                if (diagnostic != null && !isModelTimeout(diagnostic)) {
                     request.getRun().fail();
                     sink.next(AgentEvent.error(safeModelFailure(e, "Planning model request failed")));
                     throw new IllegalStateException("Planning model output unavailable");
@@ -2325,6 +2360,16 @@ public class OrchestratorEngine {
         return fallback;
     }
 
+    private static void finishReasoningProgress(FluxSink<AgentEvent> sink, AtomicBoolean active) {
+        if (active.compareAndSet(true, false) && !sink.isCancelled()) sink.next(AgentEvent.modelReasoning(false));
+    }
+
+    static <T> Flux<T> boundOperationsModelStream(Flux<T> stream, java.time.Duration idle, java.time.Duration total) {
+        var deadline = reactor.core.publisher.Mono.delay(total)
+                .flatMap(tick -> reactor.core.publisher.Mono.error(new TimeoutException("Operations model deadline")));
+        return stream.timeout(idle).takeUntilOther(deadline);
+    }
+
     /** One compatibility retry after a provider returns a normal finish with no text/tool call. */
     private static Prompt emptyResponseRetryPrompt(Prompt prompt) {
         List<Message> messages = new ArrayList<>(prompt.getInstructions());
@@ -2449,8 +2494,9 @@ public class OrchestratorEngine {
                 if (output == null) continue;
                 if (output.getText() != null && !output.getText().isBlank()) textChunks++;
                 toolFragments += output.getToolCalls().size();
-                Object reasoning = output.getMetadata().get("reasoningContent");
-                if (reasoning instanceof String value && !value.isBlank()) reasoningChunks++;
+                if (output.getReasoning().stream().anyMatch(part -> org.springframework.util.StringUtils.hasText(part.text()))) {
+                    reasoningChunks++;
+                }
             }
         }
 
@@ -2487,14 +2533,24 @@ public class OrchestratorEngine {
         Throwable current = reactor.core.Exceptions.unwrap(error);
         var visited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
         for (int depth = 0; current != null && depth < 16 && visited.add(current); depth++) {
-            if (current instanceof ReasoningOutputLimitException || current instanceof UnconsumedGenerationException) return current;
+            if (current instanceof ReasoningOutputLimitException || current instanceof UnconsumedGenerationException
+                    || isModelTimeout(current)) return current;
             current = current.getCause();
         }
         return null;
     }
 
+    private static boolean isModelTimeout(Throwable error) {
+        return error instanceof TimeoutException || error instanceof java.net.SocketTimeoutException
+                || error instanceof java.net.http.HttpTimeoutException
+                // OkHttp uses InterruptedIOException for a whole-call deadline.
+                || (error instanceof java.io.InterruptedIOException && "timeout".equalsIgnoreCase(error.getMessage()));
+    }
+
     private String safeModelFailure(Throwable error, String fallback) {
         Throwable known = safeDiagnosticFailure(error);
+        if (isModelTimeout(known)) return i18n("ai.error.model_stream_timeout",
+                "The model response timed out. Saved messages and tool results remain available.");
         if (known instanceof ReasoningOutputLimitException) return i18n("ai.error.reasoning_output_limit",
                 "Model reached the single-request output limit during reasoning without an answer or tool call. Review that limit before submitting again. No automatic retry was performed.");
         if (known instanceof UnconsumedGenerationException) return i18n("ai.error.unconsumed_generation",

@@ -90,6 +90,7 @@ class AiOpsSessionWorker {
             request.setSessionId(start.sessionId());
             request.setProvider(plan.definition().provider());
             request.setModel(plan.definition().model());
+            request.setReasoningEffort(plan.definition().reasoningEffort());
             request.setEnableTools(true);
             request.setSkipPlanning(true);
             request.setMessage(incident == null ? plan.definition().objective() : incidentPrompt(plan, incident));

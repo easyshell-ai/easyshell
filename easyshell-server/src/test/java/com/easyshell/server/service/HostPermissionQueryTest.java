@@ -43,6 +43,18 @@ class HostPermissionQueryTest {
         assertEquals(400,assertThrows(BusinessException.class,()->service.executeTargets(1,null,101)).getCode());
     }
 
+    @Test void clusterMembershipRequiresAnExactIdentityEvenOnCaseInsensitiveStorage() {
+        jdbc.execute("CREATE TABLE cluster_agent(cluster_id BIGINT,agent_id VARCHAR_IGNORECASE(64))");
+        jdbc.update("INSERT INTO agent VALUES ('host-α'),('host-A')");
+        jdbc.update("INSERT INTO host_identity VALUES ('host-α',4,1),('host-A',5,1)");
+        jdbc.update("INSERT INTO cluster_agent VALUES (1,'host-α'),(2,'host-α'),(2,'host-a'),(2,'missing'),(2,'retired')");
+        assertEquals(List.of(new HostPermissionQueryVO("host-α", 4, true, true, true)),
+                service.queryClusters(1, List.of(1L, 2L), 51));
+        jdbc.execute("DROP TABLE cluster_agent");
+        assertEquals(503, assertThrows(BusinessException.class,
+                () -> service.queryClusters(1, List.of(1L), 51)).getCode());
+    }
+
     @Test void inactiveAccountAndUnavailableStorageFailClosed() {
         doThrow(new BusinessException(401,"Active account required")).when(users).requireActive(3L);
         assertThrows(BusinessException.class,()->service.query(3,List.of("a")));

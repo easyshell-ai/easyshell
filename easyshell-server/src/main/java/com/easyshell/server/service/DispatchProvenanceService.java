@@ -2,6 +2,7 @@ package com.easyshell.server.service;
 
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.resource.ResourceType;
+import com.easyshell.server.ai.ops.AiOpsIncidentContext;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -23,6 +24,12 @@ public class DispatchProvenanceService {
     private final ClusterMembershipService memberships;
     private final HostIdentityService identities;
     private final ObjectMapper json;
+    private AiOpsIncidentContext operationsIncidents;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setOperationsIncidents(AiOpsIncidentContext operationsIncidents) {
+        this.operationsIncidents = operationsIncidents;
+    }
 
     public DispatchProvenanceService(JdbcTemplate jdbc, ClusterMembershipService memberships,
                                     HostIdentityService identities, ObjectMapper json) {
@@ -42,6 +49,9 @@ public class DispatchProvenanceService {
     public DispatchProvenance captureSelected(DispatchSource source, Long actor, List<ResourceScope> expectedProofs) {
         check(source != null && source.type() == DispatchSource.Type.CHAT_SESSION);
         check(session(source.id()).binding() == null);
+        if (source.id().startsWith("ops_incident_")) {
+            check(operationsIncidents != null && operationsIncidents.permitsChatOperation(source.id(), actor, expectedProofs));
+        }
         try {
             return new DispatchProvenance(2, DispatchProvenance.Mode.HOST_SELECTION, actor, source,
                     source.id(), null, null, null, null, 0, 0, null, expectedProofs);

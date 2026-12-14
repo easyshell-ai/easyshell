@@ -3,6 +3,7 @@ import type { StreamSegment } from './types';
 export interface LiveReplySnapshot {
   readonly content: string;
   readonly segments: readonly StreamSegment[];
+  readonly reasoningActive?: boolean;
 }
 
 export interface LiveReplyReader {
@@ -25,11 +26,11 @@ export function createLiveReplyStore() {
   };
   return {
     reader,
-    publish(content: string, segments: readonly StreamSegment[]) {
+    publish(content: string, segments: readonly StreamSegment[], reasoningActive?: boolean) {
       const nextSegments = segments.length ? segments : EMPTY_SEGMENTS;
       // The stream replaces arrays, segments and tool calls rather than mutating them.
-      if (snapshot.content === content && snapshot.segments === nextSegments) return;
-      snapshot = { content, segments: nextSegments };
+      if (snapshot.content === content && snapshot.segments === nextSegments && snapshot.reasoningActive === reasoningActive) return;
+      snapshot = { content, segments: nextSegments, reasoningActive };
       listeners.forEach(listener => listener());
     },
   };

@@ -617,9 +617,9 @@ public class AiChatRuns {
                         displayObject.put("replyTextOffset", content.length());
                     }
                     String displayType = display.path("type").asText();
-                    Set<String> diagnostics = Set.of("THINKING", "ITERATION_START", "SUBTASK_PROGRESS", "REFLECTION");
+                    Set<String> diagnostics = Set.of("THINKING", "MODEL_REASONING", "ITERATION_START", "SUBTASK_PROGRESS", "REFLECTION");
                     // Replace superseded singleton state before applying the display budget.
-                    Set<String> singletonTypes = Set.of("PLAN", "STEP_START", "REVIEW_COMPLETE", "ERROR");
+                    Set<String> singletonTypes = Set.of("PLAN", "STEP_START", "REVIEW_COMPLETE", "ERROR", "MODEL_REASONING");
                     Set<String> sealedSegmentTypes = Set.of("TOOL_CALL", "TOOL_RESULT", "PLAN_SUMMARY", "PLATFORM_OPERATION_CONFIRMATION");
                     var iterator = presentation.iterator();
                     while (iterator.hasNext()) {

@@ -1,5 +1,6 @@
 import request from './request';
 import type { ApiResponse } from '../types';
+import type { AutoApproveLevel } from './autoApprove';
 
 const root = '/v1/ai/ops';
 const planPath = (id: number) => `${root}/plans/${id}`;
@@ -14,10 +15,12 @@ export interface OpsPlanInput {
   networkProbes?: OpsNetworkBinding[];
   enabled: boolean;
   autoConfigure?: boolean;
+  autoApproveLevels?: AutoApproveLevel[];
   notifyCompleted: boolean;
   notifyChannels: string[];
   provider?: string | null;
   model?: string | null;
+  reasoningEffort?: '' | 'low' | 'medium' | 'high' | null;
 }
 
 export interface OpsNetworkBinding {
@@ -27,6 +30,8 @@ export interface OpsNetworkBinding {
 
 export interface OpsPlan extends OpsPlanInput {
   id: number;
+  actorId?: number;
+  firingIncidents?: number;
   version?: number;
   initializationSessionId?: string | null;
   status?: string | null;
@@ -47,6 +52,16 @@ export interface OpsConfigurationSession {
   planDeleted: boolean;
   objective?: string | null;
   configuration: OpsStart;
+  approvals?: OpsApprovalSettings | null;
+}
+
+export interface OpsApprovalSettings {
+  version: number;
+  levels: AutoApproveLevel[];
+}
+
+export function saveOpsApprovals(id: number, settings: OpsApprovalSettings): Promise<ApiResponse<OpsApprovalSettings>> {
+  return request.put(`${planPath(id)}/auto-approve`, settings);
 }
 
 export interface OpsEvidence {
@@ -82,7 +97,8 @@ export interface OpsIncident {
   trend?: { from: string; to: string; samples: number; min: number; max: number; latest: number } | null;
 }
 
-export type OpsIncidentFilters = { planId?: number; hostId?: string; repairStatus?: string };
+export type OpsIncidentFilters = { planId?: number; hostId?: string; repairStatus?: string; eventStatus?: string; page: number; size: number };
+export type OpsIncidentPage = { items: OpsIncident[]; counts: Record<string, number>; page: number };
 
 export function listOpsPlans(): Promise<ApiResponse<OpsPlan[]>> {
   return request.get(`${root}/plans`);
@@ -113,6 +129,10 @@ export function listOpsPlanMonitors(id: number): Promise<ApiResponse<OpsPlanMoni
   return request.get(`${planPath(id)}/monitors`);
 }
 
+export function listOpsPlanHosts(id: number): Promise<ApiResponse<string[]>> {
+  return request.get(`${planPath(id)}/hosts`);
+}
+
 export function saveOpsPlan(input: OpsPlanInput, id?: number): Promise<ApiResponse<OpsPlan>> {
   return id == null ? request.post(`${root}/plans`, input) : request.put(planPath(id), input);
 }
@@ -125,8 +145,8 @@ export function runOpsPlan(id: number): Promise<ApiResponse<OpsStart>> {
   return request.post(`${planPath(id)}/run`);
 }
 
-export function listOpsIncidents(params: OpsIncidentFilters): Promise<ApiResponse<OpsIncident[]>> {
-  return request.get(`${root}/incidents`, { params });
+export function listOpsIncidents(params: OpsIncidentFilters): Promise<ApiResponse<OpsIncidentPage>> {
+  return request.get(`${root}/incidents/page`, { params });
 }
 
 export interface OpsRuleInput {

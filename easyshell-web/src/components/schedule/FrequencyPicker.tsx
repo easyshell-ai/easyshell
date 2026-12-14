@@ -1,11 +1,10 @@
 import { useMemo, useState } from 'react';
-import { Input, Segmented, Select, Space, Tag, Typography } from 'antd';
+import { Input, Segmented, Select, Space, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import {
   EVEN_HOUR_INTERVALS,
   buildCronSchedule,
   computeNextCronRuns,
-  describeCronSchedule,
   parseCronSchedule,
   type EvenHourInterval,
   type ScheduleFrequencyMode,
@@ -26,7 +25,7 @@ export default function FrequencyPicker({
   timeZone = 'Asia/Shanghai',
   onChange,
 }: FrequencyPickerProps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
 
   const parsed = useMemo(() => parseCronSchedule(value), [value]);
   const [forceCustom, setForceCustom] = useState(false);
@@ -34,13 +33,8 @@ export default function FrequencyPicker({
   const effectiveMode: ScheduleFrequencyMode = forceCustom ? 'custom' : parsed.mode;
 
   const nextRuns = useMemo(
-    () => computeNextCronRuns(value || '0 0 2 * * ?', timeZone, 3),
+    () => computeNextCronRuns(value, timeZone, 3),
     [value, timeZone],
-  );
-
-  const summary = useMemo(
-    () => describeCronSchedule(value || '0 0 2 * * ?', t, i18n.language),
-    [value, t, i18n.language],
   );
 
   const handleModeSwitch = (nextMode: ScheduleFrequencyMode) => {
@@ -93,19 +87,9 @@ export default function FrequencyPicker({
   }, [parsed.minute, t]);
 
   return (
-    <div data-testid="schedule-frequency-picker">
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: 8,
-          flexWrap: 'wrap',
-          marginBottom: 10,
-        }}
-      >
+    <div className="ops-cron" data-testid="schedule-frequency-picker">
+      <div className="ops-work-toolbar">
         <Segmented<ScheduleFrequencyMode>
-          size="small"
           value={effectiveMode}
           onChange={handleModeSwitch}
           options={[
@@ -115,12 +99,23 @@ export default function FrequencyPicker({
             { value: 'custom', label: t('security.schedUx.freq.custom') },
           ]}
         />
-        <Tag>{value || '0 0 2 * * ?'}</Tag>
       </div>
 
-      {effectiveMode === 'daily' && (
+      {effectiveMode === 'weekly' && (
+        <Select
+          mode="multiple"
+          aria-label={t('security.schedUx.freq.weekdaysLabel')}
+          value={parsed.weekdays}
+          options={WEEKDAYS.map(day => ({
+            value: day,
+            label: t(`security.schedUx.freq.weekday.${day}`),
+          }))}
+          onChange={(weekdays: number[]) => updateFields({ weekdays: weekdays.length ? weekdays : [1] })}
+        />
+      )}
+
+      {(effectiveMode === 'daily' || effectiveMode === 'weekly') && (
         <Space wrap>
-          <Typography.Text>{t('security.schedUx.freq.atTime')}</Typography.Text>
           <Select
             aria-label={t('security.schedUx.freq.hourLabel')}
             style={{ width: 100 }}
@@ -135,41 +130,6 @@ export default function FrequencyPicker({
             options={minuteOptions}
             onChange={(minute: number) => updateFields({ minute })}
           />
-        </Space>
-      )}
-
-      {effectiveMode === 'weekly' && (
-        <Space orientation="vertical" size={8} style={{ width: '100%' }}>
-          <Select
-            mode="multiple"
-            aria-label={t('security.schedUx.freq.weekdaysLabel')}
-            style={{ width: '100%' }}
-            value={parsed.weekdays}
-            options={WEEKDAYS.map((day) => ({
-              value: day,
-              label: t(`security.schedUx.freq.weekday.${day}`),
-            }))}
-            onChange={(weekdays: number[]) =>
-              updateFields({ weekdays: weekdays.length > 0 ? weekdays : [1] })
-            }
-          />
-          <Space wrap>
-            <Typography.Text>{t('security.schedUx.freq.atTime')}</Typography.Text>
-            <Select
-              aria-label={t('security.schedUx.freq.hourLabel')}
-              style={{ width: 100 }}
-              value={parsed.hour}
-              options={hourOptions}
-              onChange={(hour: number) => updateFields({ hour })}
-            />
-            <Select
-              aria-label={t('security.schedUx.freq.minuteLabel')}
-              style={{ width: 100 }}
-              value={parsed.minute}
-              options={minuteOptions}
-              onChange={(minute: number) => updateFields({ minute })}
-            />
-          </Space>
         </Space>
       )}
 
@@ -216,31 +176,11 @@ export default function FrequencyPicker({
         </div>
       )}
 
-      <div
-        data-testid="schedule-frequency-preview"
-        style={{
-          marginTop: 10,
-          padding: '8px 10px',
-          borderRadius: 6,
-          background: 'var(--es-color-fill-quaternary, rgba(0,0,0,0.02))',
-          fontSize: 12,
-        }}
-      >
-        <div>
-          <Typography.Text strong>{summary}</Typography.Text>{' '}
-          <Typography.Text type="secondary">({timeZone})</Typography.Text>
-        </div>
-        {nextRuns.length > 0 ? (
-          <div style={{ marginTop: 4 }}>
-            <Typography.Text type="secondary">
-              {t('security.schedUx.freq.nextRunsLabel')}: {nextRuns.join(' · ')}
-            </Typography.Text>
-          </div>
-        ) : (
-          <Typography.Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
-            {t('security.schedUx.freq.previewUnavailable')}
-          </Typography.Text>
-        )}
+      <div data-testid="schedule-frequency-preview" className="ops-record-meta">
+        {nextRuns.length ? <>
+          <span>{t('security.schedUx.freq.nextRunsLabel')}</span>
+          {nextRuns.map((time, index) => <time key={index} dateTime={time.replace(' ', 'T')}>{time}</time>)}
+        </> : t('security.schedUx.freq.previewUnavailable')}
       </div>
     </div>
   );

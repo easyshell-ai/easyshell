@@ -36,7 +36,7 @@ import static com.easyshell.server.ai.ops.AiOpsModels.RuleInput;
 import static com.easyshell.server.ai.ops.AiOpsStore.PlanRow;
 import static com.easyshell.server.ai.ops.AiOpsStore.RuleRow;
 
-/** Human approval for one collector definition and its current probe instances. */
+/** Plan owner approval for one collector definition and its current probe instances. */
 @Service
 @RequiredArgsConstructor
 public class AiOpsCollectorApprovals {
@@ -126,7 +126,7 @@ public class AiOpsCollectorApprovals {
                 Arrays.asList(store.read(rs.getString("probes_json"), ProbeGrant[].class)), rs.getBoolean("completed"));
     }
 
-    /** Called only by personal confirmation, with the signed confirmation row locked. No dispatch occurs here. */
+    /** Called with the signed confirmation row locked. No dispatch occurs here. */
     public long confirm(DispatchConfirmation confirmation, long actor) {
         Consent consent = store.optional("SELECT * FROM ai_ops_collector_consent WHERE pending_task_id=?",
                 this::readConsent, confirmation.getPendingTaskId()).orElseThrow(AiOpsCollectorApprovals::unavailable);
@@ -163,10 +163,10 @@ public class AiOpsCollectorApprovals {
 
     DispatchConfirmation approved(Consent consent, RuleRow rule, long actor) {
         var approval = confirmations.findByPendingTaskId(consent.taskId()).orElse(null);
-        return personallyApproved(approval, actor) && matches(consent, rule, approval, actor) ? approval : null;
+        return ownerApproved(approval, actor) && matches(consent, rule, approval, actor) ? approval : null;
     }
 
-    private static boolean personallyApproved(DispatchConfirmation approval, long actor) {
+    private static boolean ownerApproved(DispatchConfirmation approval, long actor) {
         return approval != null && "approved".equals(approval.getStatus()) && approval.getDecidedAt() != null
                 && Objects.equals(approval.getDecidedBy(), actor);
     }
@@ -215,7 +215,7 @@ public class AiOpsCollectorApprovals {
             return scopeChanged("AI_OPS_COLLECTOR_RISK_CHANGED");
         }
         boolean wholeScope = completeScope && consent.probes().equals(probes);
-        if (personallyApproved(approval, plan.actorId())) {
+        if (ownerApproved(approval, plan.actorId())) {
             // As in the send path, an existing grant still applies after unrelated plan edits
             // while its definition and all probe/host identities still match.
             var blocked = wholeScope ? null : new CollectorTrial(SCOPE_CHANGED, "AI_OPS_COLLECTOR_APPROVAL_SCOPE_CHANGED");

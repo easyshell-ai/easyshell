@@ -1,4 +1,9 @@
 import type { RecoverableChatRun } from '../../api/ai';
+import type { Agent } from '../../types';
+
+export function opsHostConnection(host?: Agent) {
+  return host?.connected === false ? 0 : host?.status;
+}
 
 export const opsComparators = { GT: '>', GTE: '≥', LT: '<', LTE: '≤', EQ: '=' } as const;
 

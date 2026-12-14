@@ -115,6 +115,7 @@ export const approvalStatusMap: Record<string, StatusEntry> = {
  * AI task type mappings
  */
 export const taskTypeMap: Record<string, StatusEntryWithLabel> = {
+  SECURITY_SCAN: { color: 'default', label: 'scheduled.taskType.securityScan' },
   inspect: { color: 'blue', label: 'status.taskType.inspect' },
   detect: { color: 'cyan', label: 'status.taskType.detect' },
   security: { color: 'orange', label: 'status.taskType.security' },

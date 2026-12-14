@@ -29,6 +29,8 @@ public class AgentEvent {
         STEP_START,
         /** Agent thinking / reasoning text (streamed tokens) */
         THINKING,
+        /** Provider reasoning activity, without the model's private text. */
+        MODEL_REASONING,
         /** Tool being called */
         TOOL_CALL,
         /** Tool returned result */
@@ -154,6 +156,7 @@ public class AgentEvent {
     private Integer iteration;
     private Integer maxIterations;
     private Integer iterationToolCallCount;
+    private Boolean reasoningActive;
 
     /** Parallel group number (for PARALLEL_* events) */
     private Integer parallelGroup;
@@ -168,6 +171,10 @@ public class AgentEvent {
 
     public static AgentEvent session(String sessionId) {
         return AgentEvent.builder().type(Type.SESSION).sessionId(sessionId).build();
+    }
+
+    public static AgentEvent modelReasoning(boolean active) {
+        return AgentEvent.builder().type(Type.MODEL_REASONING).reasoningActive(active).build();
     }
 
     public static AgentEvent plan(ExecutionPlan plan) {

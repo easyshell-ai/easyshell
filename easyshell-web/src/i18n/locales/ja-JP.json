@@ -1,5 +1,19 @@
 {
   "aiOps": {
+    "allIncidents": "すべての障害",
+    "approvalScope": "このプランで選択したリスクレベルの定期収集と単発の修復を、承認待ちのものも含め自動承認します。ページを閉じても有効です。",
+    "affectedPlans": "障害発生中のプラン",
+    "setupFailures": "AI 設定失敗",
+    "firingCount": "障害 {{count}} 件",
+    "openIncidents": "未復旧の障害",
+    "targetHosts": "対象ホスト",
+    "activeRules": "有効なルール",
+    "activeMonitors": "監視中",
+    "missingMonitors": "未設定のアドレス",
+    "hostList": "ホスト一覧",
+    "linkedRules": "関連ルール",
+    "noLinkedPlans": "関連プランなし",
+    "searchPlans": "プラン名または目的で検索",
     "feedback": {
       "invalidName": "有効な名前を入力してください。",
       "invalidSettings": "設定を確認してもう一度お試しください。",
@@ -29,6 +43,8 @@
       "diagnostic": "診断の詳細"
     },
     "planView": {
+      "nameHint": "任意。空欄の場合は目標の先頭行（最大 64 文字）を使用します。",
+      "everyMinute": "毎分チェック",
       "ruleHistoryHelp": "同じルールの履歴です。先に設定を保存し、その後に有効化しました。",
       "title": "計画の詳細",
       "overview": "概要",
@@ -845,6 +861,9 @@
     "users": "ユーザとアクセス"
   },
   "workspace": {
+    "investigationRunning": "調査中です。モデルまたはツールの応答を待っています。",
+    "modelReasoningRunning": "モデルが推論中です。このステップの回答やツールの呼び出しはまだありません。",
+    "investigationFailed": "今回の調査は完了しませんでした",
     "history": {
       "loadEarlier": "以前のメッセージを読み込む",
       "loadingEarlier": "以前のメッセージを読み込み中…",
@@ -3598,6 +3617,12 @@
     "masterSwitchHint": "AI をオフにすると、チャット、Embedding、接続テストは拒否されます。モデルを使う準備ができたらオンにしてください。"
   },
   "scheduled": {
+    "builtInScript": "組み込み",
+    "scriptSnapshot": "スクリプトを確認（現在の版を保存）",
+    "scriptRequired": "スクリプトを入力してください",
+    "searchTasks": "タスク名または種類で検索",
+    "preset": "よく使う時間",
+    "runTime": "実行日時",
     "templateDescription": {
       "inspect": "CPU、メモリ、ディスク、負荷、ゾンビプロセスを確認します。",
       "detect": "ホスト上で実行中のソフトウェアと Docker コンテナを検出します。",
@@ -3798,6 +3823,7 @@
     "fetchError": "検査レポートの取得失敗",
     "detailError": "レポートの詳細を取得できなかった",
     "noReports": "実行ログはありません",
+    "noPageMatches": "このページに一致するログはありません。",
     "detailTitle": "実行の詳細",
     "col": {
       "taskName": "タスク名",
@@ -6824,6 +6850,7 @@
     }
   },
   "errors": {
+    "MODEL_STREAM_TIMEOUT": "モデルの応答がタイムアウトしました。保存済みのメッセージやツールの結果は引き続き確認できます。",
     "MEMORY_DISABLED": "まず AI 設定で長期記憶を有効にしてください。",
     "EXPERIENCE_NOT_FOUND": "この経験が見つかりませんでした。",
     "ACCESS_DENIED": "この操作を実行する権限がありません。",

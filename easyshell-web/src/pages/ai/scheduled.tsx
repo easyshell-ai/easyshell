@@ -3,7 +3,6 @@ import {
   Card,
   Button,
   Table,
-  Tag,
   Switch,
   Modal,
   Form,
@@ -16,19 +15,22 @@ import {
   theme,
   Segmented,
   Alert,
+  Tooltip,
 } from 'antd';
 import {
-  PlusOutlined,
   EditOutlined,
   DeleteOutlined,
-  PlayCircleOutlined,
-  ReloadOutlined,
-  HistoryOutlined,
-  MoreOutlined,
+  DownOutlined,
+  EllipsisOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { operationError } from '../../i18n/visibleError';
 import { useTheme } from '../../contexts/themeContext';
+import { useMediaQuery } from '../../hooks/useResponsive';
+import OpsListToolbar from './OpsListToolbar';
+import OpsStats from './OpsStats';
+import DetailDrawer from '../../components/common/DetailDrawer';
+import ScheduledHistory from './ScheduledHistory';
 import {
   getScheduledTasks,
   createScheduledTask,
@@ -39,7 +41,6 @@ import {
   runScheduledTask,
   getTemplates,
   getAiConfig,
-  getScheduledOccurrences,
   getScheduledTask,
 } from '../../api/ai';
 import { getHostList } from '../../api/host';
@@ -48,8 +49,7 @@ import { getTagList } from '../../api/tag';
 import { getScriptList } from '../../api/script';
 import { getUserDirectory } from '../../api/system';
 import { getMe } from '../../api/auth';
-import type { UserDirectoryVO } from '../../types';
-import type { AiScheduledTask, AiScheduledTaskRequest, AiScheduleOccurrence, BuiltInTemplate, Agent, ClusterVO, TagVO, Script } from '../../types';
+import type { AiScheduledTask, AiScheduledTaskRequest, ApiResponse, BuiltInTemplate, Agent, ClusterVO, TagVO, Script, UserDirectoryVO } from '../../types';
 import {
   SECURITY_POLICY_EVENTS,
   buildSecurityPolicyJson,
@@ -58,13 +58,9 @@ import {
   type SecurityPolicySeverity,
 } from '../security/securityPolicy';
 import FrequencyPicker from '../../components/schedule/FrequencyPicker';
-import {
-  classifyScheduleReason,
-  describeCronSchedule,
-} from '../../components/schedule/cronSchedule';
+import { describeCronSchedule } from '../../components/schedule/cronSchedule';
 import { taskTypeMap } from '../../utils/status';
-import { formatTime } from '../../utils/format';
-import { maskChatSecrets } from '../../utils/chatDisplay';
+import { formatDateTime } from '../../utils/format';
 import CodeMirror from '@uiw/react-codemirror';
 import { StreamLanguage } from '@codemirror/language';
 import { shell } from '@codemirror/legacy-modes/mode/shell';
@@ -88,6 +84,11 @@ type ScheduledTaskWithPolicy = AiScheduledTask & {
 
 type ScheduledTaskRequestWithPolicy = AiScheduledTaskRequest & {
   securityPolicyJson?: string;
+};
+
+type ScriptSource = 'default' | 'library' | 'manual';
+type TemplateDraft = Pick<AiScheduledTask, 'description' | 'scriptTemplate' | 'aiPrompt'> & {
+  scriptSource: ScriptSource; libraryId?: number;
 };
 
 // --- CronBuilder Component (react-js-cron wrapper for Spring 6-field cron) ---
@@ -118,8 +119,8 @@ const toSpring6Field = (fiveField: string): string => {
 };
 
 const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
-  const { token } = theme.useToken();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const chinese = i18n.language.startsWith('zh');
   const [mode, setMode] = useState<'visual' | 'raw'>('visual');
   const [cronError, setCronError] = useState<CronError>();
 
@@ -154,12 +155,12 @@ const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
     hourOption: t('cron.hourOption'),
     minuteOption: t('cron.minuteOption'),
     rebootOption: t('cron.rebootOption'),
-    prefixPeriod: t('cron.prefixPeriod'),
+    prefixPeriod: chinese ? '' : t('cron.prefixPeriod'),
     prefixMonths: t('cron.prefixMonths'),
     prefixMonthDays: t('cron.prefixMonthDays'),
     prefixWeekDays: t('cron.prefixWeekDays'),
     prefixWeekDaysForMonthAndYearPeriod: t('cron.prefixWeekDaysForMonthAndYearPeriod'),
-    prefixHours: t('cron.prefixHours'),
+    prefixHours: chinese ? '' : t('cron.prefixHours'),
     prefixMinutes: t('cron.prefixMinutes'),
     prefixMinutesForHourPeriod: t('cron.prefixMinutesForHourPeriod'),
     suffixMinutesForHourPeriod: t('cron.suffixMinutesForHourPeriod'),
@@ -169,15 +170,24 @@ const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
     months: t('cron.months', { returnObjects: true }) as unknown as string[],
     altWeekDays: t('cron.altWeekDays', { returnObjects: true }) as unknown as string[],
     altMonths: t('cron.altMonths', { returnObjects: true }) as unknown as string[],
-  }), [t]);
+  }), [chinese, t]);
 
-  if (mode === 'raw') {
-    return (
-      <div>
-        <div style={{ marginBottom: 8 }}>
-          <Segmented size="small" value={mode} onChange={(v) => setMode(v as 'visual' | 'raw')} options={[{ label: t('scheduled.cron.visual'), value: 'visual' }, { label: t('scheduled.cron.raw'), value: 'raw' }]} />
-        </div>
+  return (
+    <div className="ops-cron">
+      <div className="ops-work-toolbar">
+        <Segmented<'visual' | 'raw'> value={mode} onChange={setMode} options={[
+          { label: t('scheduled.cron.visual'), value: 'visual' }, { label: t('scheduled.cron.raw'), value: 'raw' },
+        ]} />
+        {mode === 'visual' && <Dropdown trigger={['click']} menu={{
+          items: CRON_PRESETS_LABELS.map(({ label, value }) => ({ key: value, label })),
+          onClick: ({ key }) => onChange?.(key),
+        }}>
+          <Button type="text">{t('scheduled.preset')}<DownOutlined aria-hidden /></Button>
+        </Dropdown>}
+      </div>
+      {mode === 'raw' ? <>
         <Input
+          aria-label={t('scheduled.cron.raw')}
           value={value}
           onChange={(e) => onChange?.(e.target.value)}
           placeholder="0 0 2 * * ?"
@@ -186,42 +196,20 @@ const CronBuilder: React.FC<CronBuilderProps> = ({ value, onChange }) => {
         <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
           {t('scheduled.cron.hint')}
         </Text>
-      </div>
-    );
-  }
-
-  return (
-    <div>
-      <div style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Segmented size="small" value={mode} onChange={(v) => setMode(v as 'visual' | 'raw')} options={[{ label: t('scheduled.cron.visual'), value: 'visual' }, { label: t('scheduled.cron.raw'), value: 'raw' }]} />
-        <code style={{ fontSize: 12, padding: '2px 8px', borderRadius: 4, background: token.colorFillTertiary }}>{value || '0 0 2 * * ?'}</code>
-      </div>
-
-      <div style={{ marginBottom: 8 }}>
-        <Space size={4} wrap>
-          {CRON_PRESETS_LABELS.map(p => (
-            <Button key={p.value} size="small" type={value === p.value ? 'primary' : 'default'} onClick={() => onChange?.(p.value)}>
-              {p.label}
-            </Button>
-          ))}
-        </Space>
-      </div>
-
-      <Cron
-        value={fiveFieldValue}
-        setValue={handleCronChange}
-        onError={setCronError}
-        clearButton={false}
-        allowEmpty="never"
-        humanizeLabels
-        locale={cronLocale}
-        allowedPeriods={['year', 'month', 'week', 'day', 'hour', 'minute']}
-      />
-      {cronError && (
-        <Text type="danger" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-          {t('cron.errorInvalidCron')}
-        </Text>
-      )}
+      </> : <>
+        <Cron
+          value={fiveFieldValue}
+          setValue={handleCronChange}
+          onError={setCronError}
+          clearButton={false}
+          allowEmpty="never"
+          humanizeLabels
+          leadingZero
+          locale={cronLocale}
+          allowedPeriods={['year', 'month', 'week', 'day', 'hour', 'minute']}
+        />
+        {cronError && <Text type="danger">{t('cron.errorInvalidCron')}</Text>}
+      </>}
     </div>
   );
 };
@@ -232,17 +220,24 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
   const { token } = theme.useToken();
   const { isDark } = useTheme();
   const { t, i18n } = useTranslation();
-  const [loading, setLoading] = useState(false);
-  const [tasks, setTasks] = useState<AiScheduledTask[]>([]);
+  const compact = useMediaQuery('(max-width: 1119px)');
+  const [modal, contextHolder] = Modal.useModal();
+  const [loading, setLoading] = useState(true);
+  const [revision, setRevision] = useState(0);
+  const [result, setResult] = useState<ApiResponse<AiScheduledTask[]> | null>();
+  const tasks = result?.code === 200 && result.data ? result.data : [];
+  const listError = result === null ? t('scheduled.fetchError')
+    : result && (result.code !== 200 || !result.data) ? operationError(t, result, 'scheduled.fetchError') : '';
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState(0);
+  const [saveError, setSaveError] = useState('');
   const [templates, setTemplates] = useState<BuiltInTemplate[]>([]);
+  const drafts = useRef(new Map<string, TemplateDraft>());
   const [modalVisible, setModalVisible] = useState(false);
   const [editingTask, setEditingTask] = useState<AiScheduledTask | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [runningIds, setRunningIds] = useState<Set<number>>(new Set());
   const [occurrenceTask, setOccurrenceTask] = useState<AiScheduledTask | null>(null);
-  const [occurrences, setOccurrences] = useState<AiScheduleOccurrence[]>([]);
-  const [occurrencesLoading, setOccurrencesLoading] = useState(false);
-  const occurrenceRequest = useRef(0);
   const [form] = Form.useForm();
   const [accounts, setAccounts] = useState<UserDirectoryVO[]>([]);
   const [currentAccountId, setCurrentAccountId] = useState<number>();
@@ -263,19 +258,40 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
   const [hosts, setHosts] = useState<Agent[]>([]);
   const [clusters, setClusters] = useState<ClusterVO[]>([]);
   const [tags, setTags] = useState<TagVO[]>([]);
-  const [loadingTargets, setLoadingTargets] = useState(false);
+  const [loadingTargets, setLoadingTargets] = useState(true);
   const [scripts, setScripts] = useState<Script[]>([]);
 
   const shellExtensions = useMemo(() => [StreamLanguage.define(shell)], []);
-  const scriptContent = Form.useWatch('scriptTemplate', form);
+  const scriptSource = Form.useWatch('scriptSource', { form, preserve: true }) as ScriptSource;
+  const libraryId = Form.useWatch('libraryId', { form, preserve: true });
+  const libraryScript = scripts.find(script => script.id === libraryId);
 
   const targetType = Form.useWatch('targetType', form);
-  const notifyStrategy = Form.useWatch('notifyStrategy', form);
+  const notifyStrategy = Form.useWatch('notifyStrategy', { form, preserve: true });
   const analysisEnabled = Form.useWatch('analysisEnabled', form);
   const taskType = Form.useWatch('taskType', form);
   const watchedTimeZone = Form.useWatch('timeZone', form);
-  const securityNotifyMode = Form.useWatch('securityNotifyMode', form);
+  const cron = Form.useWatch('cronExpression', form);
+  const enabled = Form.useWatch('enabled', form);
+  const targetIds = Form.useWatch('targetIds', form);
+  const notificationLabels: Record<string, string> = {
+    none: t('scheduled.field.notifyStrategyNone'),
+    always: t('scheduled.field.notifyStrategyAlways'),
+    on_alert: t('scheduled.field.notifyStrategyOnAlert'),
+    on_failure: t('scheduled.field.notifyStrategyOnFailure'),
+    ai_decide: t('scheduled.field.notifyStrategyAiDecide'),
+  };
+  const securityNotifyMode = Form.useWatch('securityNotifyMode', { form, preserve: true });
+  const securityEvents = Form.useWatch('securityEvents', { form, preserve: true });
+  const hasSecurityChannels = Form.useWatch(values => values.securityNotifyMode === 'bySeverity'
+    ? [values.securityHighChannels, values.securityMediumChannels, values.securityLowChannels].some(list => list?.length)
+    : !!values.securityChannels?.length, { form, preserve: true });
   const isSecurityScan = taskType === SECURITY_TASK_TYPE;
+  const notificationSummary = !isSecurityScan ? notificationLabels[notifyStrategy]
+    : !hasSecurityChannels ? t('security.policy.dashboardOnly')
+    : !securityEvents?.length ? t('security.policy.noEvents')
+    : [t(securityNotifyMode === 'bySeverity' ? 'security.schedUx.routing.modeBySeverity' : 'security.schedUx.routing.modeThreshold'),
+      t('security.policy.eventsSummary', { count: securityEvents.length })].join(' · ');
   const [enabledChannels, setEnabledChannels] = useState<{ key: string; label: string }[]>([]);
 
   const CHANNEL_LABELS: Record<string, string> = useMemo(() => ({
@@ -294,17 +310,18 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
     ...configuredChannels.filter((channel) => channel.key !== IN_APP_CHANNEL),
   ], [configuredChannels, t]);
 
-  const fetchTasks = useCallback(() => {
+  const fetchTasks = () => {
     setLoading(true);
+    setRevision(value => value + 1);
+  };
+  useEffect(() => {
+    let active = true;
     getScheduledTasks()
-      .then((res) => {
-        if (res.code === 200 && res.data) {
-          setTasks(res.data);
-        } else message.error(operationError(t, res, 'scheduled.fetchError'));
-      })
-      .catch(() => message.error(t('scheduled.fetchError')))
-      .finally(() => setLoading(false));
-  }, [t]);
+      .then(response => { if (active) setResult(response); })
+      .catch(() => { if (active) setResult(null); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [revision]);
 
   const fetchTemplates = useCallback(() => {
     getTemplates()
@@ -317,7 +334,6 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
   }, []);
 
   const fetchTargets = useCallback(() => {
-    setLoadingTargets(true);
     Promise.all([
       getHostList().then(r => { if (r.code === 200) setHosts(r.data || []); }),
       getClusterList().then(r => { if (r.code === 200) setClusters(r.data || []); }),
@@ -349,11 +365,10 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
   }, [targetType, hosts, clusters, tags]);
 
   useEffect(() => {
-    fetchTasks();
     fetchTemplates();
     fetchTargets();
     fetchScripts();
-  }, [fetchTasks, fetchTemplates, fetchTargets, fetchScripts]);
+  }, [fetchTemplates, fetchTargets, fetchScripts]);
 
   useEffect(() => {
     getAiConfig()
@@ -376,24 +391,9 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const openOccurrences = (task: AiScheduledTask) => {
-    const request = ++occurrenceRequest.current;
-    setOccurrenceTask(task);
-    setOccurrences([]);
-    setOccurrencesLoading(true);
-    getScheduledOccurrences(task.id, 30)
-      .then(response => {
-        if (request !== occurrenceRequest.current) return;
-        if (response.code === 200) setOccurrences(response.data || []);
-        else message.error(operationError(t, response, 'scheduled.occurrence.loadFailed'));
-      })
-      .catch(() => {
-        if (request === occurrenceRequest.current) message.error(t('scheduled.occurrence.loadFailed'));
-      })
-      .finally(() => { if (request === occurrenceRequest.current) setOccurrencesLoading(false); });
-  };
-
   const handleCreate = (initialTaskType = 'inspect') => {
+    drafts.current.clear();
+    setSaveError('');
     setEditingTask(null);
     setPolicyBase({});
     setPolicyNotifyBase({});
@@ -401,6 +401,7 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
     form.resetFields();
     form.setFieldsValue({
       taskType: initialTaskType,
+      scriptSource: 'default',
       analysisEnabled: false,
       targetType: 'agent',
       enabled: true,
@@ -419,6 +420,8 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
   };
 
   const handleEdit = (task: AiScheduledTask) => {
+    drafts.current.clear();
+    setSaveError('');
     setEditingTask(task);
     const securityTask = task as ScheduledTaskWithPolicy;
     const parsed = parseSecurityPolicy(
@@ -441,6 +444,8 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
     );
     form.setFieldsValue({
       name: task.name,
+      scriptSource: task.scriptTemplate?.trim() || task.taskType === 'custom' ? 'manual' : 'default',
+      libraryId: undefined,
       description: task.description,
       taskType: task.taskType,
       cronExpression: task.cronExpression,
@@ -470,6 +475,7 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
   };
 
   const handleSubmit = async () => {
+    setSaveError('');
     try {
       const values = await form.validateFields();
       const isSecurity = values.taskType === SECURITY_TASK_TYPE;
@@ -512,7 +518,9 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
           notifyBase: policyNotifyBase,
         });
       } else {
-        data.scriptTemplate = values.scriptTemplate;
+        data.scriptTemplate = values.scriptSource === 'library'
+          ? scripts.find(script => script.id === values.libraryId)?.content
+          : values.scriptSource === 'manual' ? values.scriptTemplate : '';
         data.aiPrompt = values.analysisEnabled
           ? values.aiPrompt?.trim() || t('scheduled.defaultAnalysisPrompt')
           : '';
@@ -528,10 +536,12 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
         setModalVisible(false);
         fetchTasks();
       } else {
-        message.error(operationError(t, res, 'scheduled.saveError'));
+        setSaveError(operationError(t, res, 'scheduled.saveError'));
       }
-    } catch {
-      message.error(t('scheduled.saveError'));
+    } catch (error) {
+      const first = (error as { errorFields?: { name: string[] }[] })?.errorFields?.[0];
+      if (first) form.scrollToField(first.name, { focus: true });
+      else setSaveError(t('scheduled.saveError'));
     } finally {
       setSubmitting(false);
     }
@@ -565,12 +575,15 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
     }
   };
 
-  const handleRun = async (id: number) => {
+  const handleRun = async (task: AiScheduledTask) => {
+    const { id } = task;
     setRunningIds(prev => new Set(prev).add(id));
     try {
       const res = await runScheduledTask(id);
       if (res.code === 200) {
-        message.success(t('scheduled.runSuccess'));
+        message.success(<>{t('scheduled.runSuccess')} <Button size="small" type="link" onClick={() => setOccurrenceTask(task)}>
+          {t('scheduled.occurrence.title')}
+        </Button></>);
         fetchTasks();
       } else {
         message.error(operationError(t, res, 'scheduled.runError'));
@@ -587,25 +600,22 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
   };
 
   const handleTaskTypeChange = (nextTaskType: string) => {
-    if (nextTaskType === SECURITY_TASK_TYPE) {
-      setPolicyProblem(null);
-      form.setFieldsValue({
-        scriptTemplate: '',
-        aiPrompt: '',
-        analysisEnabled: false,
-        notifyStrategy: 'none',
-        securityMinimumSeverity: form.getFieldValue('securityMinimumSeverity') ?? 'MEDIUM',
-        securityChannels: form.getFieldValue('securityChannels') ?? [],
-        securityEvents: form.getFieldValue('securityEvents')?.length
-          ? form.getFieldValue('securityEvents')
-          : DEFAULT_SECURITY_EVENTS,
-      });
+    // Only the template fields vary by script type. The form preserves the hidden
+    // policy / notification controls; handleSubmit sends just the active branch.
+    drafts.current.set(taskType, {
+      description: form.getFieldValue('description') ?? '',
+      scriptTemplate: form.getFieldValue('scriptTemplate'),
+      scriptSource: form.getFieldValue('scriptSource'),
+      libraryId: form.getFieldValue('libraryId'),
+      aiPrompt: form.getFieldValue('aiPrompt'),
+    });
+    const draft = drafts.current.get(nextTaskType);
+    if (draft) {
+      form.setFieldsValue(draft);
       return;
     }
-
-    setPolicyBase({});
-    setPolicyNotifyBase({});
-    setPolicyProblem(null);
+    if (nextTaskType === SECURITY_TASK_TYPE) return;
+    form.setFieldsValue({ scriptSource: nextTaskType === 'custom' ? 'manual' : 'default', libraryId: undefined });
     const tpl = templates.find((t) => t.type === nextTaskType);
     if (tpl) {
       form.setFieldsValue({
@@ -649,279 +659,226 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const columns = [
-    { title: t('scheduled.creator'), dataIndex: 'createdBy', key: 'createdBy',
-      render: (id: number | null) => id == null ? '—' : accounts.find(account => account.id === id)?.username || `#${id}` },
-    {
-      title: t('scheduled.col.name'),
-      dataIndex: 'name',
-      key: 'name',
-      width: 200,
-      ellipsis: true,
-      render: (text: string) => (
-        <span title={text} style={{ fontWeight: 500 }}>{text}</span>
-      ),
-    },
-    {
-      title: t('scheduled.col.taskType'),
-      dataIndex: 'taskType',
-      key: 'taskType',
-      width: 120,
-      render: (type: string) => {
-        const info = type === SECURITY_TASK_TYPE
-          ? { color: 'magenta', label: 'scheduled.taskType.securityScan' }
-          : taskTypeMap[type] || { color: 'default', label: type };
-        return <Tag color={info.color}>{t(info.label)}</Tag>;
-      },
-    },
-    {
-      title: t('scheduled.col.cronExpression'),
-      dataIndex: 'cronExpression',
-      key: 'cronExpression',
-      width: 190,
-      render: (text: string, record: AiScheduledTask) => (
-        <Space orientation="vertical" size={2}>
-          {record.taskType === SECURITY_TASK_TYPE && (
-            <span style={{ fontSize: 12, fontWeight: 500 }}>
-              {describeCronSchedule(text, t, i18n.language)}
-            </span>
-          )}
-          <code style={{ padding: '2px 6px', borderRadius: 4, background: token.colorFillTertiary, fontSize: 12 }}>
-            {text}
-          </code>
-        </Space>
-      ),
-    },
-    {
-      title: t('scheduled.col.timeZone'),
-      dataIndex: 'timeZone',
-      key: 'timeZone',
-      width: 130,
-      render: (zone: string | undefined) => <span style={{ color: token.colorTextSecondary, fontSize: 12 }}>{zone || 'Asia/Shanghai'}</span>,
-    },
-    {
-      title: t('scheduled.col.targetType'),
-      dataIndex: 'targetType',
-      key: 'targetType',
-      width: 80,
-      render: (type: string) => t(`scheduled.targetType.${type}`, { defaultValue: t('common.unknown') }),
-    },
-    {
-      title: t('scheduled.col.status'),
-      dataIndex: 'enabled',
-      key: 'enabled',
-      width: 80,
-      render: (enabled: boolean, record: AiScheduledTask) => record.creatorReviewRequired
-        ? <Tag color="warning">{t('scheduled.creatorReview')}</Tag> : (
-        <Switch
-          checked={enabled}
-          size="small"
-          disabled={!enabled && currentAccountId !== record.createdBy}
-          onChange={(checked) => handleToggleEnabled(record, checked)}
-        />
-      ),
-    },
-    {
-      title: t('scheduled.col.lastRun'),
-      dataIndex: 'lastRunAt',
-      key: 'lastRunAt',
-      width: 170,
-      render: (time: string | null, task: AiScheduledTask) => (
-        <Space orientation="vertical" size={0}>
-          <span style={{ color: token.colorTextSecondary, fontSize: 13 }}>{formatTime(time)}</span>
-          {task.taskType === SECURITY_TASK_TYPE && task.nextRunAt && (
-            <span style={{ color: token.colorTextSecondary, fontSize: 12 }}>
-              {t('security.schedUx.freq.nextRunCol')}{' '}{task.nextRunAt.slice(0, 16).replace('T', ' ')}
-            </span>
-          )}
-        </Space>
-      ),
-    },
-    {
-      title: t('scheduled.col.actions'),
-      key: 'action',
-      width: 206,
-      fixed: 'right' as const,
-      align: 'right' as const,
-      render: (_: unknown, record: AiScheduledTask) => (
-        <Space size={4} wrap={false} className="es-row-actions">
-          <Button type="link" size="small" icon={<PlayCircleOutlined />} loading={runningIds.has(record.id)}
-            disabled={currentAccountId !== record.createdBy || record.creatorReviewRequired}
-            onClick={() => void handleRun(record.id)}>
-            {t('scheduled.runNow')}
-          </Button>
-          <Dropdown trigger={['click']} menu={{ items: [
-            { key: 'edit', icon: <EditOutlined />, label: t('common.edit'),
-              disabled: currentAccountId !== record.createdBy, onClick: () => handleEdit(record) },
-            { key: 'history', icon: <HistoryOutlined />, label: t('scheduled.occurrence.title'), onClick: () => openOccurrences(record) },
-            { type: 'divider' as const },
-            { key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('common.delete'), onClick: () => handleDelete(record.id) },
-          ] }}>
-            <Button type="text" size="small" icon={<MoreOutlined />} aria-label={t('common.actions')} />
-          </Dropdown>
-        </Space>
-      ),
-    },
+  const scheduleLabel = (value: string) => {
+    if (!value?.trim()) return '—';
+    if (/^0 \*\/30 \* \* \* [*?]$/.test(value)) return t('scheduled.cron.presets.every30min');
+    if (/^0 0 \* \* \* [*?]$/.test(value)) return t('scheduled.cron.presets.hourly');
+    return describeCronSchedule(value, t, i18n.language);
+  };
+  const scopeLabel = (type: string, count: number) => type === 'agent'
+    ? t('security.invest.launch.clusterHostCount', { count })
+    : `${t(`scheduled.targetType.${type}`, { defaultValue: t('common.unknown') })} ${count}`;
+  const typeLabel = (type: string) => t(taskTypeMap[type]?.label ?? type);
+  const term = query.trim().toLowerCase();
+  const groups = [tasks, tasks.filter(task => task.enabled && !task.creatorReviewRequired),
+    tasks.filter(task => !task.enabled && !task.creatorReviewRequired), tasks.filter(task => task.creatorReviewRequired)];
+  const visibleTasks = groups[filter].filter(task => !term || [task.name, typeLabel(task.taskType)].some(text => text.toLowerCase().includes(term)));
+  const taskInfo = (task: AiScheduledTask) => {
+    const creator = accounts.find(account => account.id === task.createdBy)?.username;
+    const otherOwner = currentAccountId != null && task.createdBy != null && task.createdBy !== currentAccountId;
+    return <div className="ops-cell">
+      <strong>{task.name}</strong>
+      <small>{typeLabel(task.taskType)} · {scopeLabel(task.targetType, task.targetIds?.split(',').filter(id => id.trim()).length ?? 0)}
+        {otherOwner && ` · ${t('scheduled.creator')} ${creator ?? `#${task.createdBy}`}`}</small>
+      {otherOwner && <small>{t('scheduled.creatorOnly')}</small>}
+    </div>;
+  };
+  const cadence = (task: AiScheduledTask) => <div className="ops-cell">
+    <span title={task.cronExpression}>{scheduleLabel(task.cronExpression)}</span>
+    <small>{task.timeZone || 'Asia/Shanghai'}</small>
+  </div>;
+  const times = (task: AiScheduledTask) => <div className="ops-cell ops-times">
+    <span>{t('monitor.nextRun')} {task.enabled && !task.creatorReviewRequired
+      ? task.nextRunAt ? <time dateTime={task.nextRunAt}>{task.nextRunAt.slice(0, 16).replace('T', ' ')}</time> : t('common.unknown')
+      : '—'}</span>
+    <small>{t('scheduled.col.lastRun')} {task.lastRunAt ? <time dateTime={task.lastRunAt}>{formatDateTime(task.lastRunAt)}</time> : '—'}</small>
+  </div>;
+  const taskStatus = (task: AiScheduledTask) => task.creatorReviewRequired
+    ? <span className="ops-plan-state" data-tone="warning">{t('scheduled.creatorReview')}</span>
+    : <Tooltip title={!task.enabled && currentAccountId !== task.createdBy ? t('scheduled.creatorOnly') : undefined}>
+      <Switch checked={task.enabled} aria-label={`${t('scheduled.col.status')} · ${task.name}`}
+        disabled={!task.enabled && currentAccountId !== task.createdBy}
+        onChange={checked => handleToggleEnabled(task, checked)} />
+    </Tooltip>;
+  const actions = (task: AiScheduledTask) => {
+    const blocked = currentAccountId !== task.createdBy ? t('scheduled.creatorOnly')
+      : task.creatorReviewRequired ? t('scheduled.creatorReview') : undefined;
+    return <div className="ops-row-actions">
+      <Button type="text" className="ops-row-action" size="small" onClick={() => setOccurrenceTask(task)}>{t('scheduled.occurrence.title')}</Button>
+      <Tooltip title={blocked}>
+        <Button type="text" size="small" loading={runningIds.has(task.id)} disabled={!!blocked}
+          onClick={() => void handleRun(task)}>{t('scheduled.runNow')}</Button>
+      </Tooltip>
+      <Dropdown trigger={['click']} menu={{ items: [
+        { key: 'edit', icon: <EditOutlined />, label: t('common.edit'),
+          disabled: currentAccountId !== task.createdBy, onClick: () => handleEdit(task) },
+        { type: 'divider' },
+        { key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('common.delete'), onClick: () => {
+          modal.confirm({ title: t('scheduled.confirmDelete'), content: task.name, okText: t('common.delete'),
+            cancelText: t('common.cancel'), okButtonProps: { danger: true }, focusable: { autoFocusButton: 'cancel' },
+            onOk: () => handleDelete(task.id) });
+        } },
+      ] }}>
+        <Button type="text" size="small" icon={<EllipsisOutlined />} aria-label={`${t('common.actions')} · ${task.name}`} />
+      </Dropdown>
+    </div>;
+  };
+  const columns = compact ? [{
+    key: 'task', render: (_: unknown, task: AiScheduledTask) => <article className="ops-compact-row ops-task-row">
+      <div className="ops-record-main">{taskInfo(task)}{taskStatus(task)}</div>
+      {cadence(task)}{times(task)}{actions(task)}
+    </article>,
+  }] : [
+    { title: t('scheduled.col.name'), key: 'name', render: (_: unknown, task: AiScheduledTask) => taskInfo(task) },
+    { title: t('scheduled.field.cronExpression'), key: 'frequency', width: '18%', render: (_: unknown, task: AiScheduledTask) => cadence(task) },
+    { title: t('scheduled.runTime'), key: 'time', width: 224, render: (_: unknown, task: AiScheduledTask) => times(task) },
+    { title: t('scheduled.col.status'), key: 'status', width: 80, render: (_: unknown, task: AiScheduledTask) => taskStatus(task) },
+    { title: t('scheduled.col.actions'), key: 'actions', align: 'right' as const, width: 236, render: (_: unknown, task: AiScheduledTask) => actions(task) },
   ];
 
   return (
-    <div>
-      <div style={{ marginBottom: embedded ? 12 : 16, display: 'flex', justifyContent: embedded ? 'flex-end' : 'space-between', alignItems: 'center' }}>
-        {!embedded && <Title level={4} style={{ margin: 0, color: token.colorText }}>
-          {t('scheduled.title')}
-        </Title>}
-        <Space>
-          <Button icon={<ReloadOutlined />} onClick={fetchTasks}>
-            {t('common.refresh')}
-          </Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => handleCreate()}>
-            {t('scheduled.createTask')}
-          </Button>
-        </Space>
-      </div>
-
-      <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
-        <Table
+    <div className="ops-stack">
+      {contextHolder}
+      {!embedded && <Title level={4} style={{ margin: 0 }}>{t('scheduled.title')}</Title>}
+      <OpsStats items={[
+        { label: t('taskCenter.stats.total') },
+        { label: t('security.schedules.enabled'), tone: 'active' as const },
+        { label: t('aiOps.paused'), tone: 'neutral' as const },
+        { label: t('scheduled.creatorReview'), tone: 'warning' as const },
+      ].map((item, index) => ({ ...item, value: listError || !result ? undefined : groups[index].length }))}
+        selected={filter} onSelect={setFilter} />
+      <OpsListToolbar search={t('scheduled.searchTasks')} query={query} onSearch={setQuery} refresh={fetchTasks}
+        create={() => handleCreate()} label={t('scheduled.createTask')} />
+      {listError ? <Alert showIcon type="error" title={listError} action={<Button onClick={fetchTasks}>{t('common.retry')}</Button>} />
+        : <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
+        <Table<AiScheduledTask>
           className="ops-table"
-          dataSource={tasks}
+          dataSource={visibleTasks}
           columns={columns}
           rowKey="id"
           loading={loading}
-          scroll={{ x: 1080 }}
-          pagination={{ pageSize: 20, showSizeChanger: true }}
-          locale={{ emptyText: t('scheduled.noTasks') }}
+          tableLayout="fixed"
+          showHeader={!compact}
+          pagination={{ defaultPageSize: 20, showSizeChanger: !compact, hideOnSinglePage: visibleTasks.length <= 10 }}
+          locale={{ emptyText: t(term || filter ? 'host.noMatchingRecords' : 'scheduled.noTasks') }}
         />
-      </Card>
+      </Card>}
 
       <Modal
+        className="ops-editor ops-schedule-editor"
         title={editingTask ? t('scheduled.editTask') : t('scheduled.createTask')}
         open={modalVisible}
-        onCancel={() => setModalVisible(false)}
+        onCancel={() => { if (!submitting) setModalVisible(false); }}
+        cancelButtonProps={{ disabled: submitting }}
+        closable={!submitting}
         onOk={handleSubmit}
         confirmLoading={submitting}
         okText={editingTask ? t('common.save') : t('common.create')}
         cancelText={t('common.cancel')}
         width="min(680px, calc(100vw - 24px))"
-        destroyOnClose
-        styles={{ body: { maxHeight: '70vh', overflowY: 'auto' } }}
+        destroyOnHidden
+        footer={buttons => <>
+          {saveError && <Alert className="ops-form-error" type="error" showIcon title={saveError} />}
+          <div className="ops-schedule-footer">
+            <div className="ops-cell" aria-live="polite">
+              <span>{enabled ? scheduleLabel(cron) : t('security.schedules.disabled')} {enabled && watchedTimeZone}</span>
+              <small>{[targetIds?.length ? scopeLabel(targetType, targetIds.length) : null, notificationSummary].filter(Boolean).join(' · ')}</small>
+            </div>
+            <div>{buttons}</div>
+          </div>
+        </>}
       >
-        <Form form={form} layout="vertical" style={{ marginTop: 16 }}>
-          {editingTask?.creatorReviewRequired && <Alert showIcon type="warning" message={t('scheduled.creatorReviewHint')} />}
-          <Form.Item name="name" label={t('scheduled.field.name')} rules={[{ required: true, message: t('scheduled.field.nameRequired') }]}>
-            <Input aria-label={t('scheduled.field.name')} placeholder={t('scheduled.field.namePlaceholder')} />
-          </Form.Item>
-
+        <Form form={form} layout="vertical" className="ops-form" disabled={submitting} onValuesChange={() => setSaveError('')}>
+          {editingTask?.creatorReviewRequired && <Alert showIcon type="warning" title={t('scheduled.creatorReviewHint')} />}
+          <div className="ops-target-fields ops-schedule-identity">
+            <Form.Item name="name" label={t('scheduled.field.name')} rules={[{ required: true, whitespace: true, message: t('scheduled.field.nameRequired') }]}>
+              <Input aria-label={t('scheduled.field.name')} placeholder={t('scheduled.field.namePlaceholder')} />
+            </Form.Item>
+            <Form.Item name="taskType" label={t('scheduled.field.taskType')} rules={[{ required: true, message: t('scheduled.field.taskTypeRequired') }]}>
+              <Select aria-label={t('scheduled.field.taskType')} onChange={handleTaskTypeChange}>
+                <Select.Option value="inspect">{t('scheduled.taskType.inspect')}</Select.Option>
+                <Select.Option value="detect">{t('scheduled.taskType.detect')}</Select.Option>
+                <Select.Option value="security">{t('scheduled.taskType.security')}</Select.Option>
+                <Select.Option value="disk">{t('scheduled.taskType.disk')}</Select.Option>
+                <Select.Option value="docker_health">{t('scheduled.taskType.docker_health')}</Select.Option>
+                <Select.Option value="custom">{t('scheduled.taskType.custom')}</Select.Option>
+                <Select.Option value={SECURITY_TASK_TYPE}>{t('scheduled.taskType.securityScan')}</Select.Option>
+              </Select>
+            </Form.Item>
+          </div>
           <Form.Item name="description" label={t('scheduled.field.description')}>
-            <TextArea rows={2} placeholder={t('scheduled.field.descriptionPlaceholder')} />
+            <TextArea autoSize={{ minRows: 1, maxRows: 4 }} placeholder={t('scheduled.field.descriptionPlaceholder')} />
           </Form.Item>
 
-          <Form.Item name="taskType" label={t('scheduled.field.taskType')} rules={[{ required: true, message: t('scheduled.field.taskTypeRequired') }]}>
-            <Select aria-label={t('scheduled.field.taskType')} onChange={handleTaskTypeChange}>
-              <Select.Option value="inspect">{t('scheduled.taskType.inspect')}</Select.Option>
-              <Select.Option value="detect">{t('scheduled.taskType.detect')}</Select.Option>
-              <Select.Option value="security">{t('scheduled.taskType.security')}</Select.Option>
-              <Select.Option value="disk">{t('scheduled.taskType.disk')}</Select.Option>
-              <Select.Option value="docker_health">{t('scheduled.taskType.docker_health')}</Select.Option>
-              <Select.Option value="custom">{t('scheduled.taskType.custom')}</Select.Option>
-              <Select.Option value={SECURITY_TASK_TYPE}>{t('scheduled.taskType.securityScan')}</Select.Option>
-            </Select>
-          </Form.Item>
-
-          <Form.Item name="cronExpression" label={t('scheduled.field.cronExpression')} rules={[{ required: true, message: t('scheduled.field.cronRequired') }]}>
-            {isSecurityScan ? (
-              <FrequencyPicker timeZone={watchedTimeZone || 'Asia/Shanghai'} />
-            ) : (
-              <CronBuilder />
-            )}
-          </Form.Item>
-
-          <Form.Item name="timeZone" label={t('scheduled.field.timeZone')}
-            rules={[{ required: true }]}>
-            <Select showSearch options={[
-              { value: 'Asia/Shanghai', label: 'Asia/Shanghai (UTC+8)' },
-              { value: 'UTC', label: 'UTC' },
-              { value: 'Asia/Tokyo', label: 'Asia/Tokyo (UTC+9)' },
-              { value: 'Europe/London', label: 'Europe/London' },
-              { value: 'America/New_York', label: 'America/New_York' },
-            ]} />
-          </Form.Item>
-
-          <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-            <Form.Item name="targetType" label={t('scheduled.field.targetType')} rules={[{ required: true, message: t('scheduled.field.targetTypeRequired') }]} style={{ flex: '1 1 160px', minWidth: 140 }}>
+          <div className="ops-target-fields">
+            <Form.Item name="targetType" label={t('scheduled.field.targetType')} rules={[{ required: true, message: t('scheduled.field.targetTypeRequired') }]}>
               <Select onChange={() => form.setFieldsValue({ targetIds: [] })}>
                 <Select.Option value="agent">{t('scheduled.targetType.agent')}</Select.Option>
                 <Select.Option value="cluster">{t('scheduled.targetType.cluster')}</Select.Option>
                 <Select.Option value="tag">{t('scheduled.targetType.tag')}</Select.Option>
               </Select>
             </Form.Item>
-
-            <Form.Item name="targetIds" label={t('scheduled.field.targetIds')} rules={[{ required: true, message: t('scheduled.field.targetIdsRequired') }]} style={{ flex: '2 1 240px', minWidth: 200 }}>
-              <Select
-                aria-label={t('scheduled.field.targetIds')}
-                mode="multiple"
-                placeholder={t('scheduled.field.targetIdsPlaceholder')}
-                loading={loadingTargets}
-                options={targetOptions}
-                showSearch
-                filterOption={(input, option) =>
-                  (option?.label as string)?.toLowerCase().includes(input.toLowerCase()) ?? false
-                }
-              />
+            <Form.Item name="targetIds" label={t('scheduled.field.targetIds')} rules={[{ required: true, message: t('scheduled.field.targetIdsRequired') }]}>
+              <Select aria-label={t('scheduled.field.targetIds')} mode="multiple" placeholder={t('scheduled.field.targetIdsPlaceholder')}
+                loading={loadingTargets} options={targetOptions} showSearch={{ optionFilterProp: 'label' }} />
             </Form.Item>
           </div>
 
-          <Form.Item label={t('scheduled.field.scriptTemplate')} hidden={isSecurityScan}>
-            <Select
-              aria-label={t('scheduled.field.scriptTemplate')}
-              placeholder={t('scheduled.field.scriptFromLibraryPlaceholder')}
-              allowClear
-              showSearch
-              filterOption={(input, option) =>
-                (option?.label as string)?.toLowerCase().includes(input.toLowerCase()) ?? false
-              }
-              options={scripts.map((s) => ({
-                label: `${s.name}${s.description ? ` - ${s.description}` : ''}`,
-                value: s.id,
-              }))}
-              onChange={(scriptId: number | undefined) => {
-                if (scriptId != null) {
-                  const selected = scripts.find((s) => s.id === scriptId);
-                  if (selected) {
-                    form.setFieldsValue({ scriptTemplate: selected.content });
-                  }
-                }
-              }}
-              style={{ marginBottom: 8 }}
-            />
-            <Form.Item name="scriptTemplate" noStyle>
-              <Input type="hidden" />
+          <div className="ops-form-section">
+            <Form.Item name="cronExpression" label={t('scheduled.field.cronExpression')} rules={[{ required: true, message: t('scheduled.field.cronRequired') }]}>
+              {isSecurityScan ? <FrequencyPicker timeZone={watchedTimeZone || 'Asia/Shanghai'} /> : <CronBuilder />}
             </Form.Item>
-            <div style={{
-              border: `1px solid ${token.colorBorder}`,
-              borderRadius: token.borderRadius,
-              overflow: 'hidden',
-            }}>
-              <CodeMirror
-                value={scriptContent || ''}
-                height="200px"
-                extensions={shellExtensions}
-                onChange={(val) => form.setFieldsValue({ scriptTemplate: val })}
-                theme={isDark ? 'dark' : 'light'}
-                style={{ overflow: 'auto' }}
-                basicSetup={{
-                  lineNumbers: true,
-                  foldGutter: true,
-                  highlightActiveLine: true,
-                  autocompletion: false,
-                }}
-              />
-            </div>
-          </Form.Item>
+            <Form.Item name="timeZone" label={t('scheduled.field.timeZone')} rules={[{ required: true }]}>
+              <Select showSearch options={[
+                { value: 'Asia/Shanghai', label: 'Asia/Shanghai (UTC+8)' },
+                { value: 'UTC', label: 'UTC' },
+                { value: 'Asia/Tokyo', label: 'Asia/Tokyo (UTC+9)' },
+                { value: 'Europe/London', label: 'Europe/London' },
+                { value: 'America/New_York', label: 'America/New_York' },
+              ]} />
+            </Form.Item>
+            <Form.Item className="ops-switch-field" name="enabled" label={t('scheduled.field.enabled')} valuePropName="checked">
+              <Switch />
+            </Form.Item>
+          </div>
 
-          <Form.Item name="analysisEnabled" label={t('reports.detail.aiAnalysis')} valuePropName="checked" hidden={isSecurityScan}>
-            <Switch aria-label={t('reports.detail.aiAnalysis')} onChange={checked => {
-              if (!checked && usesAiNotification(notifyStrategy)) form.setFieldValue('notifyStrategy', 'none');
-            }} />
+          {!isSecurityScan && <Form.Item label={t('scheduled.field.scriptTemplate')} className="ops-script-source">
+            <Form.Item name="scriptSource" noStyle>
+              <Segmented block options={[
+                ...(taskType === 'custom' ? [] : [{ value: 'default', label: t('scheduled.builtInScript') }]),
+                { value: 'library', label: t('nav.script_library') },
+                { value: 'manual', label: t('task.manualInput') },
+              ]} />
+            </Form.Item>
+            {scriptSource === 'library' && <>
+              <Form.Item name="libraryId" noStyle rules={[{ validator: (_, id) =>
+                scripts.find(script => script.id === id)?.content?.trim()
+                  ? Promise.resolve() : Promise.reject(new Error(t('task.pleaseSelectScript'))) }]}>
+                <Select aria-label={t('task.selectScript')} placeholder={t('task.pleaseSelectScript')}
+                  allowClear showSearch={{ optionFilterProp: 'label' }}
+                  options={scripts.map(script => ({ value: script.id, disabled: !script.content?.trim(),
+                    label: `${script.name}${script.version != null ? ` · v${script.version}` : ''}` }))} />
+              </Form.Item>
+              {libraryScript && <details key={libraryScript.id} className="ops-raw">
+                <summary>{t('scheduled.scriptSnapshot')}</summary>
+                <pre>{libraryScript.content}</pre>
+              </details>}
+            </>}
+            {scriptSource === 'manual' && <div style={{
+              border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadius, overflow: 'hidden',
+            }}>
+              <Form.Item name="scriptTemplate" noStyle getValueProps={value => ({ value: value ?? '' })}
+                rules={[{ required: true, whitespace: true, message: t('scheduled.scriptRequired') }]}>
+                <CodeMirror height="160px" extensions={shellExtensions} theme={isDark ? 'dark' : 'light'}
+                  style={{ overflow: 'auto' }} basicSetup={{
+                    lineNumbers: true, foldGutter: true, highlightActiveLine: true, autocompletion: false,
+                  }} />
+              </Form.Item>
+            </div>}
+          </Form.Item>}
+
+          <Form.Item className="ops-switch-field" name="analysisEnabled" label={t('reports.detail.aiAnalysis')} valuePropName="checked" hidden={isSecurityScan}>
+            <Switch aria-label={t('reports.detail.aiAnalysis')} />
           </Form.Item>
 
           <Form.Item name="aiPrompt" label={t('scheduled.field.aiPrompt')} hidden={isSecurityScan || !analysisEnabled}>
@@ -932,17 +889,9 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
             />
           </Form.Item>
 
-          <Form.Item name="enabled" label={t('scheduled.field.enabled')} valuePropName="checked">
-            <Switch />
-          </Form.Item>
-
           {isSecurityScan ? (
-            <Card
-              size="small"
-              title={t('security.policy.title')}
-              data-testid="security-policy-section"
-              style={{ marginBottom: 16 }}
-            >
+            <section className="ops-security-policy" data-testid="security-policy-section">
+              <h4>{t('security.policy.title')}</h4>
               {policyProblem === 'missing' && (
                 <Alert
                   type="warning"
@@ -968,10 +917,8 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
                 />
               )}
 
-              <div style={{ marginBottom: 8 }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginBottom: 4 }}>
-                  {t('security.schedUx.templates.label')}
-                </Typography.Text>
+              <div className="ops-policy-templates">
+                <span className="ops-record-meta">{t('security.schedUx.templates.label')}</span>
                 <Space size={6} wrap>
                   {(['ssh', 'exposure', 'baseline'] as const).map((tplKey) => (
                     <Button
@@ -985,7 +932,7 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
                         });
                       }}
                     >
-                      + {t(`security.schedUx.templates.${tplKey}.label`)}
+                      {t(`security.schedUx.templates.${tplKey}.label`)}
                     </Button>
                   ))}
                 </Space>
@@ -995,7 +942,7 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
                 name="securityObjective"
                 label={t('security.policy.objective')}
                 rules={[
-                  { required: true, message: t('security.policy.objectiveRequired') },
+                  { required: true, whitespace: true, message: t('security.policy.objectiveRequired') },
                   { max: 2000, message: t('security.policy.tooLong') },
                 ]}
               >
@@ -1109,7 +1056,7 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
                   <Form.Item
                     name="securityChannels"
                     label={t('security.policy.channels')}
-                    extra={securityChannelOptions.length === 1 ? t('security.policy.dashboardOnlyHint') : undefined}
+                    extra={t('security.policy.dashboardOnlyHint')}
                   >
                     <Select
                       mode="multiple"
@@ -1134,21 +1081,16 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
                 />
               )}
 
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                {t('security.policy.hint')} {t('security.schedUx.routing.healthSeparationNote')}
-              </Typography.Text>
-            </Card>
+              <span className="ops-record-meta">{t('security.schedUx.routing.healthSeparationNote')}</span>
+            </section>
           ) : (
             <>
-              <Form.Item name="notifyStrategy" label={t('scheduled.field.notifyStrategy')}
-                rules={[{ validator: (_, strategy: string) => usesAiNotification(strategy) && !analysisEnabled
+              <Form.Item name="notifyStrategy" label={t('scheduled.field.notifyStrategy')} dependencies={['analysisEnabled']}
+                rules={[{ validator: (_, strategy: string) => usesAiNotification(strategy) && !form.getFieldValue('analysisEnabled')
                   ? Promise.reject(t('scheduled.analysisRequiredForNotification')) : Promise.resolve() }]}>
                 <Select virtual={false} aria-label={t('scheduled.field.notifyStrategy')} placeholder={t('scheduled.field.notifyStrategyPlaceholder')}>
-                  <Select.Option value="none">{t('scheduled.field.notifyStrategyNone')}</Select.Option>
-                  <Select.Option value="always">{t('scheduled.field.notifyStrategyAlways')}</Select.Option>
-                  <Select.Option value="on_alert" disabled={!analysisEnabled}>{t('scheduled.field.notifyStrategyOnAlert')}</Select.Option>
-                  <Select.Option value="on_failure">{t('scheduled.field.notifyStrategyOnFailure')}</Select.Option>
-                  <Select.Option value="ai_decide" disabled={!analysisEnabled}>{t('scheduled.field.notifyStrategyAiDecide')}</Select.Option>
+                  {Object.entries(notificationLabels).map(([value, label]) =>
+                    <Select.Option key={value} value={value} disabled={usesAiNotification(value) && !analysisEnabled}>{label}</Select.Option>)}
                 </Select>
               </Form.Item>
 
@@ -1175,44 +1117,9 @@ const AiScheduled: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => 
         </Form>
       </Modal>
 
-      <Modal title={`${t('scheduled.occurrence.title')} · ${occurrenceTask?.name || ''}`}
-        open={!!occurrenceTask} onCancel={() => { ++occurrenceRequest.current; setOccurrenceTask(null); }}
-        footer={null} width={760} destroyOnClose>
-        <Table size="small" rowKey="id" loading={occurrencesLoading} dataSource={occurrences} pagination={false}
-          scroll={{ x: 680 }}
-          expandable={{
-            rowExpandable: record => Boolean(record.skipReason || record.error),
-            expandedRowRender: record => <pre className="es-detail-code">{maskChatSecrets(record.skipReason || record.error || '')}</pre>,
-          }}
-          columns={[
-            { title: t('scheduled.occurrence.time'), dataIndex: 'createdAt', width: 170,
-              render: (value: string, record: AiScheduleOccurrence) => formatTime(record.createdAtEpochMs ? new Date(record.createdAtEpochMs).toISOString() : value) },
-            { title: t('scheduled.occurrence.state'), dataIndex: 'state', width: 110,
-              render: (state: string) => <Tag color={state === 'SENT' || state === 'COMPLETED' ? 'green' : state === 'FAILED' ? 'red' : state === 'UNKNOWN' ? 'orange' : 'blue'}>
-                {t(`security.occurrenceState.${state}`, { defaultValue: t('common.unknown') })}</Tag> },
-            { title: t('hostDetail.taskId'), dataIndex: 'taskId', width: 156,
-              render: (value: string | null) => value ? <Typography.Text copyable={{ text: value }} style={{ fontSize: 12 }}>{value.slice(0, 16)}</Typography.Text> : '-' },
-            { title: t('reports.title'), dataIndex: 'reportId', width: 90, render: (value: number | null) => value ?? '-' },
-            { title: t('security.scans.scanId'), key: 'scanId', width: 90,
-              render: (_: unknown, record: AiScheduleOccurrence) =>
-                record.scanId ? <a href={`/security/scans/${record.scanId}`}>#{record.scanId}</a> : '-' },
-            { title: t('scheduled.occurrence.error'), key: 'error', ellipsis: true,
-              render: (_: unknown, record: AiScheduleOccurrence) => {
-                const raw = record.skipReason || record.error;
-                if (!raw) return '-';
-                const classified = classifyScheduleReason(raw);
-                if (!classified || classified.codeKey === 'OTHER') {
-                  return operationError(t, { message: raw }, 'aiOps.feedback.diagnostic');
-                }
-                return t(`security.schedUx.reasons.${classified.codeKey}`, {
-                  detail: classified.detail ?? '',
-                });
-              } },
-          ]} />
-        <Typography.Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 0 }}>
-          {t('scheduled.occurrence.hint')}
-        </Typography.Paragraph>
-      </Modal>
+      <DetailDrawer title={t('scheduled.occurrence.title')} open={!!occurrenceTask} onClose={() => setOccurrenceTask(null)}>
+        {occurrenceTask && <ScheduledHistory key={occurrenceTask.id} task={occurrenceTask} />}
+      </DetailDrawer>
     </div>
   );
 };

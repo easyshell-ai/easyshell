@@ -34,6 +34,10 @@ export function opsPlanIncidentsPath(id: number, page = 1, section?: string): st
   return `${OPS_INCIDENTS_PATH}&${params}`;
 }
 
+export function opsOpenIncidentsPath(id: number, page = 1, section?: string): string {
+  return `${opsPlanIncidentsPath(id, page, section)}&eventStatus=FIRING`;
+}
+
 export function opsIncidentPath(id: number | string): string {
   return `${OPS_INCIDENTS_PATH}&incident=${encodeURIComponent(id)}`;
 }

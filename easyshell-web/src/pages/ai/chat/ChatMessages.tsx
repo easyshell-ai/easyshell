@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Alert, Button, Spin, theme } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import { visibleError } from '../../../i18n/visibleError';
 import { isOwnChatMessage, maskChatSecrets } from '../../../utils/chatDisplay';
 import { ApprovalCard } from './components';
 import LiveReply from './LiveReply';
@@ -110,6 +111,7 @@ interface ChatMessagesProps {
   answeringQuestionId?: string | null;
   onDecideQuestion?: (questionId: string, decision: ChatQuestionDecision) => Promise<boolean>;
   runEnded?: boolean;
+  investigationFailure?: string;
   /** Optimistic user turns that the server has not persisted yet. */
   pendingMessages?: PendingChatMessage[];
   chatView?: number;
@@ -171,7 +173,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   decidingApprovalTaskIds, pendingApprovals, liveApprovals, approvalHistory = EMPTY_APPROVAL_HISTORY,
   shellInvocations = EMPTY_SHELL_INVOCATIONS, planConfirmLoading, currentSessionId,
   pendingQuestions = EMPTY_QUESTIONS, questionHistory = EMPTY_QUESTIONS,
-  answeringQuestionId = null, onDecideQuestion, runEnded = false, pendingMessages = EMPTY_PENDING_MESSAGES, chatView,
+  answeringQuestionId = null, onDecideQuestion, runEnded = false, investigationFailure, pendingMessages = EMPTY_PENDING_MESSAGES, chatView,
   onCopyMessage, onSuggestedPrompt,
   onViewProcess, onConfirmPlan, onRejectPlan, onApprove, onAlwaysApprove, onReject,
   checkpointSteps, onApproveCheckpoint, onRejectCheckpoint, checkpointLoading,
@@ -412,7 +414,8 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
 
   const actionsDisabled = contextActionsDisabled || loading || isStreaming;
   // Never flash the New Chat welcome view while switching/hydrating an existing session.
-  const showWelcome = showSuggestions && timelineEntries.length === 0 && afterLivePending.length === 0 && !loading && !loadingMessages;
+  const showWelcome = showSuggestions && timelineEntries.length === 0 && afterLivePending.length === 0
+    && !loading && !loadingMessages && !investigationFailure;
   const liveOwnsChildren = liveActive && streamingHasDelegate;
   // Only a rendered interactive card tied to this run can replace the status.
   // Neither session-level WAITING_INPUT nor snapshot-only approvals prove that.
@@ -667,6 +670,9 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
             />
           ))}
           {runEnded && <Alert type="warning" showIcon title={t('questions.runEnded')} style={showWelcome ? undefined : { marginBottom: 16 }} />}
+          {investigationFailure && !liveActive && <Alert type="error" showIcon className="workspace-run-failure"
+            title={t('workspace.investigationFailed')}
+            description={maskChatSecrets(visibleError(t, investigationFailure, t('common.error')))} />}
           {setupDetails}
           {!showWelcome && <>
             {!loading && !orderedMessages.some(message => message.role === 'assistant') && childSessions}

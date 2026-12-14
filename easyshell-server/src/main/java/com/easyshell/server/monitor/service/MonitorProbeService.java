@@ -306,15 +306,14 @@ public class MonitorProbeService {
     }
 
     public Summary summary() {
-        Long total = jdbc.queryForObject("SELECT COUNT(*) FROM monitor_probe WHERE retired_at IS NULL", Long.class);
-        Long enabled = jdbc.queryForObject("SELECT COUNT(*) FROM monitor_probe WHERE enabled=TRUE", Long.class);
-        Long failing = jdbc.queryForObject("SELECT COUNT(*) FROM monitor_probe WHERE enabled=TRUE "
-                + "AND last_status IN ('FAILED','UNKNOWN','UNHEALTHY','STALE')", Long.class);
-        Long healthy = jdbc.queryForObject("SELECT COUNT(*) FROM monitor_probe WHERE enabled=TRUE "
-                + "AND last_status='HEALTHY'", Long.class);
-        Long alerting = jdbc.queryForObject("SELECT COUNT(*) FROM monitor_probe WHERE enabled=TRUE "
-                + "AND alert_state='FIRING'", Long.class);
-        return new Summary(value(total), value(enabled), value(healthy), value(failing), value(alerting));
+        return jdbc.queryForObject("""
+                SELECT COUNT(*),
+                       COUNT(CASE WHEN enabled=TRUE THEN 1 END),
+                       COUNT(CASE WHEN enabled=TRUE AND last_status='HEALTHY' THEN 1 END),
+                       COUNT(CASE WHEN enabled=TRUE AND last_status IN ('FAILED','UNKNOWN','UNHEALTHY','STALE') THEN 1 END),
+                       COUNT(CASE WHEN enabled=TRUE AND alert_state='FIRING' THEN 1 END)
+                FROM monitor_probe WHERE retired_at IS NULL
+                """, (rs, row) -> new Summary(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5)));
     }
 
     public List<RunView> runs(Long id, int limit) {
@@ -722,11 +721,12 @@ public class MonitorProbeService {
         try {
             JsonNode contract = json.readTree(probe.getResultContractJson() == null ? "{}" : probe.getResultContractJson());
             JsonNode documented = contract.path("metrics");
+            JsonNode parsed = json.readTree(output);
             if (documented.isArray() && !documented.isEmpty()) {
                 for (JsonNode item : documented) {
                     String key = item.path("key").asText("");
                     String path = item.path("jsonPath").asText("");
-                    JsonNode value = json.readTree(output);
+                    JsonNode value = parsed;
                     for (String part : path.replaceFirst("^\\$\\.?", "").split("\\.")) {
                         if (!part.isBlank()) value = value == null ? null : value.path(part);
                     }
@@ -736,7 +736,6 @@ public class MonitorProbeService {
                     }
                 }
             } else {
-                JsonNode parsed = json.readTree(output);
                 if (parsed != null && parsed.isObject()) {
                     parsed.fields().forEachRemaining(entry -> {
                         if (entry.getValue().isNumber()) {
@@ -876,10 +875,6 @@ public class MonitorProbeService {
         } catch (Exception invalid) {
             log.debug("MONITOR_ALERT_CHANNELS_INVALID probe={}", probe.getId());
         }
-    }
-
-    private static long value(Long value) {
-        return value == null ? 0 : value;
     }
 
     private static String time(Timestamp timestamp) {

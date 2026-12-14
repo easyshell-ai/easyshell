@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { deleteOpsPlan, getOpsConfigurationSession, getOpsPlan, runOpsPlan, type OpsPlan, type OpsRule } from '../../api/aiOps';
+import { deleteOpsPlan, getOpsConfigurationSession, getOpsPlan, runOpsPlan, type OpsPlan } from '../../api/aiOps';
 import { getMe } from '../../api/auth';
 import { getSessionEpoch } from '../../api/request';
 import { opsSetupChatPath } from '../../router/paths';
@@ -30,17 +30,6 @@ export function newConfigurationSession(previous: OpsPlan | null, plan: OpsPlan)
 
 export function planOwnerId(plan: OpsPlan): number | undefined {
   return 'actorId' in plan && typeof plan.actorId === 'number' ? plan.actorId : undefined;
-}
-
-export function hostMonitoringActive(rules: OpsRule[] | undefined): boolean | undefined {
-  const liveRules = rules?.filter(rule => !rule.deleted);
-  if (liveRules?.some(rule => (rule.activeInstanceCount ?? 0) > 0)) return true;
-  if (liveRules?.every(rule => rule.activeInstanceCount === 0)) return false;
-}
-
-export function monitoringStatusKey(active: boolean | undefined): string {
-  if (active === undefined) return 'aiOps.monitoringUnconfirmed';
-  return active ? 'aiOps.monitoringActive' : 'aiOps.monitoringInactive';
 }
 
 export function setupErrorKey(code?: string | null): string {

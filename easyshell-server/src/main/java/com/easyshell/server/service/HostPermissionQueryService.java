@@ -52,4 +52,29 @@ public class HostPermissionQueryService {
             throw new BusinessException(503, "Host permissions unavailable");
         }
     }
+
+    /** Resolve overlapping clusters in one snapshot. Callers request one extra host to detect overflow. */
+    public List<HostPermissionQueryVO> queryClusters(long userId, List<Long> clusterIds, int limit) {
+        users.requireActive(userId);
+        if (limit < 1 || limit > 101) throw new BusinessException(400, "Invalid pagination");
+        if (clusterIds.isEmpty()) return List.of();
+        String placeholders = String.join(",", java.util.Collections.nCopies(clusterIds.size(), "?"));
+        var args = new java.util.ArrayList<Object>(clusterIds);
+        args.add(limit);
+        try {
+            // Retain the indexed join, then enforce the old exact Java membership comparison even
+            // on case-insensitive collations. Allow all 64 utf8mb4 characters; H2 BINARY defaults to 1 byte.
+            return jdbc.query("""
+                    SELECT DISTINCT i.agent_id,i.generation
+                    FROM cluster_agent c JOIN host_identity i ON i.agent_id=c.agent_id
+                    JOIN agent a ON a.id=i.agent_id
+                    WHERE i.active=1 AND i.generation>0 AND c.cluster_id IN (%s)
+                      AND CAST(c.agent_id AS BINARY(256))=CAST(i.agent_id AS BINARY(256))
+                    LIMIT ?
+                    """.formatted(placeholders),
+                    (rs, n) -> new HostPermissionQueryVO(rs.getString(1), rs.getLong(2), true, true, true), args.toArray());
+        } catch (DataAccessException ex) {
+            throw new BusinessException(503, "Host permissions unavailable");
+        }
+    }
 }

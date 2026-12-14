@@ -3,7 +3,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import AiScheduled from './scheduled';
 import {
   createScheduledTask,
+  deleteScheduledTask,
   getAiConfig,
+  getInspectReport,
+  getScheduledOccurrences,
   getScheduledTask,
   getScheduledTasks,
   getTemplates,
@@ -28,6 +31,7 @@ vi.mock('../../api/ai', () => ({
   getTemplates: vi.fn(),
   getAiConfig: vi.fn(),
   getScheduledOccurrences: vi.fn(),
+  getInspectReport: vi.fn(),
   getScheduledTask: vi.fn(),
 }));
 vi.mock('../../api/host', () => ({ getHostList: vi.fn() }));
@@ -37,7 +41,8 @@ vi.mock('../../api/script', () => ({ getScriptList: vi.fn() }));
 vi.mock('../../api/system', () => ({ getUserDirectory: vi.fn(), getUserList: vi.fn() }));
 vi.mock('../../api/auth', () => ({ getMe: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' } }) }));
-vi.mock('@uiw/react-codemirror', () => ({ default: () => null }));
+vi.mock('@uiw/react-codemirror', () => ({ default: ({ value, onChange }: { value: string; onChange: (value: string) => void }) =>
+  <textarea aria-label="Manual script" value={value} onChange={event => onChange(event.target.value)} /> }));
 vi.mock('react-js-cron', () => ({ Cron: () => null }));
 
 const securityPolicyJson = JSON.stringify({
@@ -160,6 +165,70 @@ async function chooseSecurityTaskType() {
 }
 
 describe('scheduled script options', () => {
+  it('keeps a manual draft separate from the library and submits only the selected snapshot', async () => {
+    vi.mocked(getScriptList).mockResolvedValue({ code: 200, data: [{ id: 4, name: 'Disk check', version: 2, content: 'df -h' }] } as never);
+    await openCreate();
+    await fillCommonFields();
+    fireEvent.click(screen.getByText('task.manualInput'));
+    fireEvent.change(await screen.findByLabelText('Manual script'), { target: { value: 'printf draft' } });
+    fireEvent.click(screen.getByText('nav.script_library'));
+    const library = await screen.findByRole('combobox', { name: 'task.selectScript' });
+    expect(screen.queryByLabelText('Manual script')).toBeNull();
+    fireEvent.mouseDown(library);
+    fireEvent.click(await screen.findByText('Disk check · v2', { selector: '.ant-select-item-option-content' }));
+    expect((await screen.findByText('df -h')).closest('details')?.open).toBe(false);
+    fireEvent.click(screen.getByText('task.manualInput'));
+    expect((await screen.findByLabelText('Manual script') as HTMLTextAreaElement).value).toBe('printf draft');
+    fireEvent.click(screen.getByText('nav.script_library'));
+    await screen.findByText('df -h');
+    expect(screen.queryByLabelText('Manual script')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'common.create' }));
+    await waitFor(() => expect(createScheduledTask).toHaveBeenCalledWith(expect.objectContaining({ scriptTemplate: 'df -h' })));
+  });
+
+  it('opens the exact report from a run and returns to the history after a failed load and retry', async () => {
+    vi.mocked(getScheduledTasks).mockResolvedValue({ code: 200, message: '', data: [securityTask] });
+    vi.mocked(getScheduledOccurrences).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({
+      code: 200, message: '', data: [
+        { id: 'waiting', scheduledTaskId: 5, slotKey: 'new', state: 'SENT', createdAt: '2026-12-12T02:00:00' },
+        { id: 'previous', scheduledTaskId: 5, slotKey: 'old', state: 'COMPLETED', createdAt: '2026-12-11T02:00:00', reportId: 37 },
+      ],
+    });
+    vi.mocked(getInspectReport).mockResolvedValueOnce({ code: 200, message: '', data: {
+      id: 37, scheduledTaskId: 5, taskName: securityTask.name, taskType: securityTask.taskType, targetSummary: 'web-1',
+      status: 'success', createdAt: '2026-12-11T02:00:00', createdBy: 7, aiAnalysis: null, scriptOutput: 'Output for run 37',
+    } });
+    render(<AiScheduled />);
+    fireEvent.click(await screen.findByRole('button', { name: 'scheduled.occurrence.title' }));
+    expect(await screen.findByText('scheduled.occurrence.loadFailed')).toBeTruthy();
+    expect(screen.queryByText('security.schedules.noOccurrence')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'common.retry' }));
+    const link = await screen.findByRole('button', { name: 'reports.title #37' });
+    expect(getScheduledOccurrences).toHaveBeenLastCalledWith(5, 30);
+    expect(getInspectReport).not.toHaveBeenCalled();
+    fireEvent.click(link);
+    expect(await screen.findByText('Output for run 37')).toBeTruthy();
+    expect(getInspectReport).toHaveBeenCalledExactlyOnceWith(37);
+    const report = screen.getByText('Output for run 37').closest('[role="dialog"]')!;
+    fireEvent.click(within(report as HTMLElement).getByRole('button', { name: /close/i }));
+    await waitFor(() => expect(screen.queryByText('Output for run 37')).toBeNull());
+    expect(screen.getByText('security.occurrenceState.SENT')).toBeTruthy();
+  });
+
+  it.each(['cancel', 'delete'])('requires a named confirmation before deleting a task: %s', async action => {
+    vi.mocked(getScheduledTasks).mockResolvedValue({ code: 200, data: [securityTask] } as never);
+    vi.mocked(deleteScheduledTask).mockResolvedValue({ code: 200 } as never);
+    render(<AiScheduled />);
+    fireEvent.click(await screen.findByRole('button', { name: /common\.actions/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /common\.delete/ }));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText(securityTask.name)).toBeTruthy();
+    expect(deleteScheduledTask).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: `common.${action}` }));
+    if (action === 'cancel') expect(deleteScheduledTask).not.toHaveBeenCalled();
+    else await waitFor(() => expect(deleteScheduledTask).toHaveBeenCalledExactlyOnceWith(securityTask.id));
+  });
+
   it('saves a script-only schedule with no executor, analysis or notifications', async () => {
     await openCreate();
     await fillCommonFields('Script only');
@@ -301,6 +370,10 @@ describe('security scan policy form', () => {
       target: { value: 'legacy prompt' },
     });
 
+    await chooseSecurityTaskType();
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'scheduled.field.taskType' }));
+    fireEvent.click(await screen.findByText('scheduled.taskType.inspect', { selector: '.ant-select-item-option-content' }));
+    expect((await screen.findByLabelText('scheduled.field.aiPrompt') as HTMLTextAreaElement).value).toBe('legacy prompt');
     fireEvent.click(screen.getByRole('button', { name: 'common.create' }));
     await waitFor(() => expect(createScheduledTask).toHaveBeenCalledTimes(1));
 

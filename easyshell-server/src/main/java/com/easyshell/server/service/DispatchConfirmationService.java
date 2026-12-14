@@ -3,6 +3,7 @@ package com.easyshell.server.service;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairService;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairService.Decision;
 import com.easyshell.server.ai.ops.AiOpsCollectorApprovals;
+import com.easyshell.server.ai.ops.AiOpsAutoApproval;
 
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
@@ -66,6 +67,10 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
     private ShellInvocationService shellInvocations;
     private AiOpsRepairService opsRepairs;
     private AiOpsCollectorApprovals collectorApprovals;
+    private AiOpsAutoApproval opsAutoApproval;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setOpsAutoApproval(AiOpsAutoApproval opsAutoApproval) { this.opsAutoApproval = opsAutoApproval; }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setCollectorApprovals(@Lazy AiOpsCollectorApprovals collectorApprovals) {
@@ -228,35 +233,50 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         return pending;
     }
 
+    private enum ApprovalMode { PERSONAL, ACCOUNT, OPS_PLAN }
+
     @Transactional
     public Task confirm(String pendingTaskId, Long actor) {
-        return confirmDecision(pendingTaskId, actor, Decision.ONCE, false);
+        return confirmDecision(pendingTaskId, actor, Decision.ONCE, ApprovalMode.PERSONAL);
     }
 
     @Transactional
     public Task confirm(String pendingTaskId, Long actor, Decision decision) {
-        return confirmDecision(pendingTaskId, actor, decision == null ? Decision.ONCE : decision, false);
+        return confirmDecision(pendingTaskId, actor, decision == null ? Decision.ONCE : decision, ApprovalMode.PERSONAL);
     }
 
     @Transactional
     public Task confirmAutomatically(String pendingTaskId, Long actor) {
-        return confirmDecision(pendingTaskId, actor, Decision.ONCE, true);
+        return confirmDecision(pendingTaskId, actor, Decision.ONCE, ApprovalMode.ACCOUNT);
     }
 
-    private Task confirmDecision(String pendingTaskId, Long actor, Decision decision, boolean automatic) {
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public Task confirmForOpsPlan(String pendingTaskId, Long actor) {
+        return confirmDecision(pendingTaskId, actor, Decision.ONCE, ApprovalMode.OPS_PLAN);
+    }
+
+    private Task confirmDecision(String pendingTaskId, Long actor, Decision decision, ApprovalMode mode) {
         var user = users.requireActive(actor);
         try {
-            return confirmInTransaction(pendingTaskId, actor, user.getUsername(), decision, automatic);
+            return confirmInTransaction(pendingTaskId, actor, user.getUsername(), decision, mode);
         } catch (BusinessException e) {
             failureAudit.record(actor, user.getUsername(), pendingTaskId, "DISPATCH_CONFIRMATION_APPROVE", e.getCode());
             throw e;
         }
     }
 
-    private Task confirmInTransaction(String pendingTaskId, Long actor, String username, Decision decision, boolean automatic) {
+    private Task confirmInTransaction(String pendingTaskId, Long actor, String username, Decision decision, ApprovalMode mode) {
         var c = pending(pendingTaskId, actor);
         boolean repair = AiOpsRepairService.SOURCE.equals(c.getSource());
-        if (automatic && !"ai_auto".equals(c.getSource())) throw invalid("Confirmation requires a personal decision");
+        if (mode == ApprovalMode.ACCOUNT && !"ai_auto".equals(c.getSource())) throw invalid("Confirmation requires a personal decision");
+        if (mode == ApprovalMode.OPS_PLAN) {
+            if (opsAutoApproval == null || !opsAutoApproval.allows(c, provenance(c).source())
+                    || !risks.assessScript(c.getFinalScript()).getOverallRisk().name().equals(c.getRiskLevel())) {
+                throw invalid("Confirmation requires a personal decision");
+            }
+            audit.logSync(actor, username, "DISPATCH_CONFIRMATION_AUTO_APPROVE", "task", pendingTaskId,
+                    "risk=" + c.getRiskLevel() + ";mode=OPS_PLAN;source=" + c.getSource(), null, "success");
+        }
         if (AiOpsCollectorApprovals.SOURCE.equals(c.getSource())) {
             if (collectorApprovals == null || decision != Decision.ONCE) throw invalid("Collector confirmation unavailable");
             return confirmCollector(c, actor, username);

@@ -2,12 +2,15 @@ package com.easyshell.server.ai.ops;
 
 import com.easyshell.server.ai.ops.repair.AiOpsRepairScope;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairScope.Scope;
+import com.easyshell.server.ai.resource.ResourceScope;
+import com.easyshell.server.ai.resource.ResourceType;
 import com.easyshell.server.monitor.service.MonitorReadOnlyProbeScripts;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.util.Objects;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -38,6 +41,15 @@ public class AiOpsIncidentContext {
                             admitted(start) && current(plan, row, true), sessionId, row.trigger(),
                             store.latest(row).orElse(row.latest()));
                 }));
+    }
+
+    public boolean permitsChatOperation(String sessionId, Long actor, List<ResourceScope> proofs) {
+        if (proofs == null || proofs.size() != 1) return false;
+        var proof = proofs.get(0);
+        if (proof.resourceType() != ResourceType.HOST || !Objects.equals(proof.userId(), actor)) return false;
+        return findBySession(sessionId).filter(incident -> incident.active() && Objects.equals(actor, incident.actorId())
+                && Objects.equals(incident.agentId(), proof.resourceId())
+                && Objects.equals(incident.generation(), proof.resourceGeneration())).isPresent();
     }
 
     public Optional<Scope> resolveRepairScope(AiOpsRepairScope.Binding binding, boolean requireFiring) {

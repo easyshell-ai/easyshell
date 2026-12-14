@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Collapse, Empty, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Spin, Switch, Tag, Typography, message } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { operationError } from '../../i18n/visibleError';
 import { Link, useSearchParams } from 'react-router-dom';
 import dayjs from 'dayjs';
@@ -106,45 +107,48 @@ function RuleEditor({ rule, rules, save, close, saving, unconfirmed, readRules, 
           <Select options={Object.entries(opsComparators).map(([value, label]) => ({ value, label }))} />
         </Form.Item>
         <Form.Item name="threshold" label={t('monitor.alertThreshold')} rules={[{ required: true, type: 'number' }]}>
-           <InputNumber suffix={opsCollectorUnit(collector, custom ? metricUnit ?? '' : current?.unit)} />
+          <InputNumber suffix={opsCollectorUnit(collector, custom ? metricUnit ?? '' : current?.unit)} />
         </Form.Item>
         <Form.Item name="intervalSeconds" label={t('monitor.interval')} rules={[{ required: true, type: 'integer', min: 5, max: 86400 }]}>
-          <InputNumber min={5} max={86400} suffix="s" />
+          <InputNumber min={5} max={86400} suffix={t('common.seconds')} />
         </Form.Item>
       </div>
+      <Form.Item className="ops-switch-field" name="enabled" label={t('monitor.enabled')} valuePropName="checked">
+        <Switch />
+      </Form.Item>
       <details ref={advanced} className="ops-raw ops-advanced">
         <summary>{t('settingsDialog.advanced')}</summary>
-        <Form.Item name="name" label={t('aiOps.name')} rules={rule ? [{ required: true, whitespace: true }] : []}>
+        <Form.Item name="name" label={t('monitor.name')} rules={rule ? [{ required: true, whitespace: true }] : []}>
           <Input maxLength={128} />
         </Form.Item>
         {custom && <Form.Item name="metricUnit" label={t('monitor.metricUnit')}>
           <Input maxLength={32} onChange={() => form.setFieldValue('enabled', false)} />
         </Form.Item>}
         <Form.Item name="timeoutSeconds" label={t('monitor.timeout')} rules={[{ required: true, type: 'integer', min: 1, max: 120 }]}>
-          <InputNumber min={1} max={120} suffix="s" />
+          <InputNumber min={1} max={120} suffix={t('common.seconds')} />
         </Form.Item>
         {!custom && <OpsFormField name="relatedRuleId" label={t('aiOps.relatedRule')}
           hint={t('aiOps.planView.relatedRuleHint')}>
           <Select aria-label={t('aiOps.relatedRule')} allowClear options={roots.map(item => ({ value: item.id, label: item.name }))} />
         </OpsFormField>}
-        <Form.Item name="enabled" label={t('monitor.enabled')} valuePropName="checked"><Switch /></Form.Item>
         {rule && <Form.Item name="reason" label={t('aiOps.changeReason')}><Input.TextArea rows={2} maxLength={512} /></Form.Item>}
       </details>
     </Form>
   </Modal>;
 }
 
-export default function OpsRules({ planId, plansPage = 1, planEnabled = true, hostNames, probeNames, refreshInterval, onChanged }: {
-  planId: number; plansPage?: number; planEnabled?: boolean;
+export default function OpsRules({ planId, plansPage = 1, planEnabled = true, planStale, hostNames, probeNames, probeTimes, resource }: {
+  planId: number; plansPage?: number; planEnabled?: boolean; planStale?: boolean;
   hostNames?: ReadonlyMap<string, string>;
   probeNames?: ReadonlyMap<number, string>;
-  refreshInterval?: number;
-  onChanged?: () => void;
+  probeTimes?: ReadonlyMap<number, string | null | undefined>;
+  resource?: ReturnType<typeof useOpsResource<OpsRule[]>>;
 }) {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
   const load = useCallback(() => listOpsRules(planId), [planId]);
-  const rules = useOpsResource(load, refreshInterval);
+  const standalone = useOpsResource(load, undefined, !resource);
+  const rules = resource ?? standalone;
   const { data: definitions, stale: readFailed } = rules;
   const selectedRules = params.getAll('rule');
   const [selectedRule] = selectedRules;
@@ -181,7 +185,6 @@ export default function OpsRules({ planId, plansPage = 1, planEnabled = true, ho
       }
       success?.(response.data);
       rules.reload();
-      onChanged?.();
     } catch {
       onUnknown();
     } finally {
@@ -191,7 +194,12 @@ export default function OpsRules({ planId, plansPage = 1, planEnabled = true, ho
   };
 
   const rows = (definitions ?? []).map(rule => {
-    const activeCount = readFailed ? undefined : rule.activeInstanceCount;
+    const activeCount = readFailed || planStale ? undefined : planEnabled ? rule.activeInstanceCount : 0;
+    const metric = t(`aiOps.collectors.${rule.collector}`, { defaultValue: rule.collector });
+    const condition = `${metric} ${opsComparator(rule.comparator)} ${rule.threshold}`;
+    const unit = opsCollectorUnit(rule.collector, rule.unit);
+    const measurement = `${condition}${unit === '%' ? '%' : unit ? ` ${unit}` : ''}`;
+    const automaticName = rule.name === condition || rule.name === measurement;
     const storedActiveCount = rule.instances.filter(instance => instance.status === 'ACTIVE').length;
     // The projection confirms a subset of the stored ACTIVE instances without identifying which ones.
     const activeInstanceLabel = activeCount === 0 ? 'aiOps.status.INACTIVE'
@@ -199,7 +207,7 @@ export default function OpsRules({ planId, plansPage = 1, planEnabled = true, ho
     const trialStatus = readFailed && rule.collectorTrial ? 'UNKNOWN' : rule.collectorTrial?.status;
     const trialInProgress = trialStatus === 'PENDING' || trialStatus === 'RUNNING';
     const trialHosts = [...new Set(rule.instances.filter(instance => instance.status !== 'RETIRED').map(instance => instance.agentId))];
-    const trialUnavailable = !planEnabled || !trialHosts.length;
+    const trialUnavailable = planStale || !planEnabled || !trialHosts.length;
     const relatedRule = definitions?.find(item => item.id === rule.relatedRuleId);
     const historyHelp = rule.changes.some(change => change.action === 'CREATE' && change.definition?.enabled === false)
       && rule.changes.some(change => change.action === 'ENABLE');
@@ -207,12 +215,11 @@ export default function OpsRules({ planId, plansPage = 1, planEnabled = true, ho
         key: rule.id,
         label: <div className="ops-rule-heading" id={`ops-rule-${rule.id}`}>
           <Space wrap size={[8, 4]}>
-            <Typography.Text strong>{rule.name}</Typography.Text>
+            <Typography.Text strong>{automaticName ? measurement : maskChatSecrets(rule.name)}</Typography.Text>
             {rule.locked && <Tag color="gold">{t('aiOps.locked')}</Tag>}
             {rule.deleted && <Tag>{t('aiOps.removed')}</Tag>}
-            {!rule.deleted && !readFailed && <Tag>{t(rule.enabled ? 'aiOps.ruleSwitchOn' : 'aiOps.ruleSwitchOff')}</Tag>}
-            {!rule.deleted && <Tag>{activeCount === undefined ? t('aiOps.monitoringUnconfirmed')
-              : activeCount === 0 ? t('aiOps.status.INACTIVE') : t('aiOps.activeInstances', { count: activeCount })}</Tag>}
+            {!rule.deleted && !readFailed && !planStale && (!rule.enabled || !activeCount) &&
+              <Tag>{t(rule.enabled ? 'aiOps.ruleSwitchOn' : 'aiOps.ruleSwitchOff')}</Tag>}
             {!rule.deleted && !readFailed && !rule.enabled && rule.approvalStatus && <Tag
               color={rule.approvalStatus === 'approved' ? undefined : 'warning'}>
               {t(`approval.filter.${rule.approvalStatus}`)}
@@ -222,14 +229,41 @@ export default function OpsRules({ planId, plansPage = 1, planEnabled = true, ho
             }>{t(`aiOps.collectorTrial.${trialStatus}`)}</Tag>}
           </Space>
           <Typography.Text type="secondary">
-             {t(`aiOps.collectors.${rule.collector}`, { defaultValue: rule.collector })} {opsComparator(rule.comparator)} {rule.threshold} {opsCollectorUnit(rule.collector, rule.unit)}
-            {' · '}{t('aiOps.planView.frequency', { seconds: rule.intervalSeconds })}
+            {!automaticName && `${measurement} · `}
+            {rule.intervalSeconds === 60 ? t('aiOps.planView.everyMinute') : t('aiOps.planView.frequency', { seconds: rule.intervalSeconds })}
           </Typography.Text>
+          {!rule.deleted && <span className="ops-plan-state" data-tone={activeCount ? 'active' : activeCount == null ? 'unknown' : undefined}>
+            {activeCount == null ? t('aiOps.monitoringUnconfirmed')
+              : activeCount === 0 ? t('aiOps.status.INACTIVE') : t('aiOps.activeInstances', { count: activeCount })}
+          </span>}
         </div>,
-        children: <div className="ops-stack">
-          <div className="ops-record-meta">
-            <span>{t('aiOps.version', { version: rule.version })}</span>
-            {rule.agentId && <span>{t('aiOps.executionHost')}: {hostReference(rule.agentId)}</span>}
+        children: <div className="ops-stack ops-rule-detail">
+          <div className="ops-work-toolbar">
+            <div className="ops-record-meta">
+              <span>{t('aiOps.version', { version: rule.version })}</span>
+              {rule.agentId && <span>{t('aiOps.executionHost')}: {hostReference(rule.agentId)}</span>}
+            </div>
+            {!rule.deleted && <div className="ops-detail-actions">
+              <Button type="text" disabled={busy} onClick={() => { setUnconfirmed(undefined); setEditor({ rule }); }}>
+                {t('common.edit')}
+              </Button>
+              <Button type="text" disabled={busy} onClick={() => void mutate(() =>
+                setOpsRuleLocked(planId, rule.id, !rule.locked), 'aiOps.ruleSaveFailed')}>
+                {t(rule.locked ? 'aiOps.unlockRule' : 'aiOps.lockRule')}
+              </Button>
+              <Button type="text" disabled={busy || readFailed || trialUnavailable || trialInProgress || rule.approvalStatus === 'pending'}
+                onClick={() => {
+                  setTrial({ id: rule.id, hosts: trialHosts });
+                  setTrialHost(trialHosts.length === 1 ? trialHosts[0] : undefined);
+                }}>{t('aiOps.trialRun')}</Button>
+              {!readFailed && trialUnavailable && <HelpTip interactive title={t('aiOps.trialUnavailable')}
+                ariaLabel={t('aiOps.fieldHelp', { field: t('aiOps.trialRun') })} />}
+              <Popconfirm title={t('aiOps.deleteRule')} description={maskChatSecrets(rule.name)}
+                okText={t('common.delete')} okButtonProps={{ danger: true }} cancelText={t('common.cancel')}
+                onConfirm={() => mutate(() => deleteOpsRule(planId, rule.id), 'common.deleteFailed')}>
+                <Button type="text" disabled={busy} danger>{t('common.delete')}</Button>
+              </Popconfirm>
+            </div>}
           </div>
           {rule.relatedRuleId != null && <Typography.Text type="secondary">
             {t('aiOps.relatedRule')}: {relatedRule
@@ -241,37 +275,27 @@ export default function OpsRules({ planId, plansPage = 1, planEnabled = true, ho
             <pre>{maskChatSecrets(rule.scriptContent)}</pre>
           </details>}
           {!rule.deleted && !readFailed && rule.approvalStatus === 'pending' && <Link to="/approvals">{t('approval.title')}</Link>}
-          {!rule.deleted && <div className="ops-detail-actions">
-            <Button size="small" disabled={busy} onClick={() => { setUnconfirmed(undefined); setEditor({ rule }); }}>{t('common.edit')}</Button>
-            <Button size="small" disabled={busy} onClick={() => void mutate(() => setOpsRuleLocked(planId, rule.id, !rule.locked), 'aiOps.ruleSaveFailed')}>
-              {t(rule.locked ? 'aiOps.unlockRule' : 'aiOps.lockRule')}
-            </Button>
-            <Button size="small" disabled={busy || readFailed || trialUnavailable || trialInProgress || rule.approvalStatus === 'pending'} onClick={() => {
-              setTrial({ id: rule.id, hosts: trialHosts });
-              setTrialHost(trialHosts.length === 1 ? trialHosts[0] : undefined);
-            }}>{t('aiOps.trialRun')}</Button>
-            {!readFailed && trialUnavailable && <HelpTip interactive title={t('aiOps.trialUnavailable')}
-              ariaLabel={t('aiOps.fieldHelp', { field: t('aiOps.trialRun') })} />}
-            <Popconfirm title={t('aiOps.deleteRule')} okText={t('common.delete')} cancelText={t('common.cancel')}
-              onConfirm={() => mutate(() => deleteOpsRule(planId, rule.id), 'common.deleteFailed')}>
-              <Button size="small" disabled={busy} danger>{t('common.delete')}</Button>
-            </Popconfirm>
-          </div>}
-           {!readFailed && !!rule.instances.length && <div>
-             <Typography.Text strong>{t('aiOps.instances')}</Typography.Text>
-             <ul className="ops-rule-instances">{rule.instances.map(instance => {
-                const status = instance.status === 'ACTIVE' ? t(activeInstanceLabel)
-                  : t(`aiOps.status.${instance.status}`, { defaultValue: instance.status });
-                const name = probeNames?.get(instance.probeId) ?? hostLabel(instance.agentId);
-               return <li key={instance.probeId}>
-                 <div>{instance.status === 'RETIRED' ? <span>{name}</span>
-                   : <Link to={monitorProbePath(instance.probeId, planId, plansPage, 'rules', rule.id)}>{name}</Link>}
-                   {hostNames?.has(instance.agentId) && <small>{t('monitor.agent')}: {hostReference(instance.agentId)}</small>}
-                 </div>
-                 <span className="ops-plan-state" data-tone={status === t('aiOps.status.ACTIVE') ? 'active' : undefined}>{status}</span>
-               </li>;
-            })}</ul>
-          </div>}
+          {!readFailed && !!rule.instances.length && <ul className="ops-rule-instances" aria-label={t('aiOps.instances')}>
+            {rule.instances.map(instance => {
+              const status = instance.status === 'ACTIVE' ? activeInstanceLabel : `aiOps.status.${instance.status}`;
+              const host = hostNames?.get(instance.agentId);
+              const name = probeNames?.get(instance.probeId) ?? hostLabel(instance.agentId);
+              const showHost = host && instance.agentId !== rule.agentId && name !== host && !name.split(/\s+/).includes(host);
+              const lastRun = probeTimes?.get(instance.probeId);
+              return <li key={instance.probeId}>
+                <div className="ops-plan-resource-copy">
+                  {instance.status === 'RETIRED' ? <span>{name}</span>
+                    : <Link to={monitorProbePath(instance.probeId, planId, plansPage, 'rules', rule.id)}>{name}</Link>}
+                  {showHost && <span>{t('monitor.agent')}: {hostReference(instance.agentId)}</span>}
+                  {lastRun && <span>{t('monitor.lastRun')} <time dateTime={lastRun}>{dayjs(lastRun).format('YYYY-MM-DD HH:mm:ss')}</time></span>}
+                </div>
+                <span className="ops-plan-state" data-tone={status === 'aiOps.status.ACTIVE' ? 'active'
+                  : status === 'aiOps.monitoringUnconfirmed' ? 'unknown' : undefined}>
+                  {t(status, { defaultValue: instance.status })}
+                </span>
+              </li>;
+            })}
+          </ul>}
           {!!rule.changes.length && <details className="ops-raw">
              <summary>{t('aiOps.history')} · {rule.changes.length}</summary>
              {historyHelp && <p className="ops-plan-muted">{t('aiOps.planView.ruleHistoryHelp')}</p>}
@@ -302,22 +326,22 @@ export default function OpsRules({ planId, plansPage = 1, planEnabled = true, ho
 
   return <div className="ops-stack ops-rule-panel">
     <div className="ops-work-toolbar">
-      <Space size={4}>
-        <Typography.Text strong>{t('aiOps.rules')}</Typography.Text>
-        <HelpTip interactive title={t('aiOps.planView.hostRuleHint')} ariaLabel={t('aiOps.fieldHelp', { field: t('aiOps.rules') })} />
-      </Space>
-      <Space wrap>
-        <Button onClick={() => { setUnconfirmed(undefined); setEditor({ rule: null }); }}>{t('aiOps.newRule')}</Button>
-        <Button onClick={rules.reload}>{t('common.refresh')}</Button>
-      </Space>
+      <h4>{t('aiOps.planView.wakeRules')}
+        <HelpTip interactive title={t('aiOps.planView.wakeHint')} ariaLabel={t('aiOps.fieldHelp', { field: t('aiOps.planView.wakeRules') })} />
+      </h4>
+      <div className="ops-toolbar-actions">
+        <Button type="text" icon={<ReloadOutlined aria-hidden />} aria-label={t('common.refresh')} title={t('common.refresh')} onClick={rules.reload} />
+        <Button icon={<PlusOutlined aria-hidden />} onClick={() => { setUnconfirmed(undefined); setEditor({ rule: null }); }}>{t('aiOps.newRule')}</Button>
+      </div>
     </div>
     {readFailed && <Alert type="error" showIcon title={t('aiOps.rulesUnavailable')}
       action={<Button onClick={rules.reload}>{t('common.retry')}</Button>} />}
     <Spin spinning={rules.loading}>
       {!readFailed && definitions?.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('aiOps.noRules')} />}
-      {!!rows.length && <Collapse className="ops-plan-rule-list" items={rows}
+      {!!rows.length && <Collapse bordered={false} className="ops-plan-rule-list" items={rows}
         activeKey={selectedRules} onChange={keys => {
           const next = new URLSearchParams(params);
+          next.set('section', 'rules');
           next.delete('rule');
           keys.forEach(key => next.append('rule', key));
           setParams(next, { replace: true });

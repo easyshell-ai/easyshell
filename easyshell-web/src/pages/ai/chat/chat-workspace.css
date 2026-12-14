@@ -161,6 +161,7 @@
 .workspace-conversation-header { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 24px; flex-shrink: 0; }
 .workspace-ops-plan-link { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .workspace-ops-setup-notice { flex-shrink: 0; margin: 12px 16px 0; }
+.workspace-ops-setup-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
 .workspace-ops-objective p { margin: 4px 0 0; max-height: 6rem; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .workspace-collector-progress {
   border-top: 1px solid var(--es-color-border-secondary);
@@ -479,6 +480,7 @@
 /* Pinned approvals sit above the composer, never in the transcript. */
 .workspace-approval-dock { width: 100%; max-width: 856px; margin: 0 auto; padding: 0 28px 8px; box-sizing: border-box; max-height: 42vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
 .workspace-shell-approval-dock { flex: 0 0 auto; max-height: min(30vh, 260px); }
+.workspace-shell-approval-dock:has(.ops-collector-card) { max-height: min(44dvh, 360px); }
 @media (max-width: 600px) { .workspace-approval-dock { max-width: none; padding-inline: 12px; } }
 
 /* Shell execution section disclosure. */
@@ -999,7 +1001,31 @@
 .workspace-approval-details-toggle { padding: 3px 4px; font-size: 0.76rem; font-weight: 500; }
 .workspace-approval-details-body { margin-top: 4px; padding-left: 16px; }
 .workspace-approval-details-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
-.workspace-collector-review { display: grid; gap: 6px; overflow-wrap: anywhere; }
+.ops-collector-card {
+  background: var(--es-color-bg-container);
+  padding: 12px 16px;
+  border: 1px solid var(--es-color-border);
+  border-radius: var(--es-border-radius-lg);
+}
+.workspace-collector-review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; overflow-wrap: anywhere; }
+.ops-collector-heading, .ops-collector-meta, .ops-collector-actions { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; }
+.ops-collector-heading .ant-btn { margin-inline-start: auto; }
+.ops-collector-heading .ant-tag { margin: 0; }
+.ops-collector-meta, .workspace-collector-review small { font-size: var(--es-font-size-sm); color: var(--es-color-text-secondary); }
+.ops-collector-meta:empty { display: none; }
+.ops-collector-actions { justify-content: end; margin-top: 4px; }
+.ops-collector-actions .workspace-approval-details-toggle { margin-inline-end: auto; width: auto; padding-inline: 0; }
+.workspace-collector-review .workspace-approval-details-meta { max-height: 84px; overflow-y: auto; margin: 0; }
+.workspace-collector-review .workspace-collector-target { font-size: var(--es-font-size-sm); }
+.workspace-collector-review .workspace-collector-target code { color: var(--es-color-text); }
+@media (max-width: 600px) {
+  .workspace-conversation-header:has(.workspace-ops-plan-link) :is(.workspace-context-title, .workspace-conversation-separator) { display: none; }
+  .workspace-conversation-header:has(.workspace-ops-plan-link) .workspace-conversation-title { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .workspace-ops-setup-notice.ant-alert { padding: 8px 12px; margin: 8px 12px 0; align-items: start; }
+  .ops-collector-card { padding: 8px 12px; }
+  .ops-collector-actions { column-gap: 6px; }
+  .ops-collector-actions .ant-btn { padding-inline: 10px; min-height: 44px; }
+}
 .workspace-collector-review .workspace-approval-details-body { margin: 0; padding-inline-start: 0; }
 .workspace-collector-target { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .workspace-approval-script-pre {
