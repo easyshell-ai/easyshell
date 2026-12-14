@@ -68,6 +68,19 @@ describe('task center notification panel', () => {
     const link = await screen.findByRole('link', { name: /host\.history\.uninstall.*Test host.*host\.history\.finalized/ });
     expect(link.getAttribute('href')).toBe('/host?credentialId=46&attemptId=uninstall-1');
   });
+  it('opens operations waits in their chat and outcomes at the exact operations record', async () => {
+    const notice = { kind: 'AI_OPS' as const, state: 'UNREAD' as const, createdAt: '2026-12-12T05:10:28Z' };
+    notificationState.items = [
+      { ...notice, id: 'wait', title: 'Awaiting approval', requestId: 'ai-ops-wait:91', sessionId: 'ops/id' },
+      { ...notice, id: 'outcome', title: 'Recovery confirmed', requestId: 'ai-ops:91', sessionId: 'ops/id' },
+      { ...notice, id: 'no-session', title: 'Session unavailable', requestId: 'ai-ops-wait:92' },
+    ];
+    render(<MemoryRouter><TaskCenter /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.title' }));
+    expect((await screen.findByRole('link', { name: /Awaiting approval/ })).getAttribute('href')).toBe('/ai/chat?session=ops%2Fid');
+    expect(screen.getByRole('link', { name: /Recovery confirmed/ }).getAttribute('href')).toBe('/ai/inspection?tab=operations&incident=91');
+    expect(screen.getByRole('link', { name: /Session unavailable/ }).getAttribute('href')).toBe('/ai/inspection?tab=operations&incident=92');
+  });
   it('keeps the footer actions reachable and closes only on an explicit outside click', async () => {
     vi.mocked(getTaskPage).mockResolvedValue({ code: 200, data: emptyTaskPage } as never);
     vi.mocked(getWorkflowRuns).mockResolvedValue({ code: 200, data: emptyRunPage } as never);

@@ -97,6 +97,12 @@ public class TaskServiceImpl implements TaskService {
     private com.easyshell.server.service.JobLogBuffer jobLogBuffer;
     private ShellInvocationService shellInvocations;
     private AgentConnectionFence connectionFence;
+    private com.easyshell.server.monitor.service.MonitorDispatchGuard monitorDispatch;
+
+    @Autowired(required = false)
+    void setMonitorDispatch(com.easyshell.server.monitor.service.MonitorDispatchGuard guard) {
+        this.monitorDispatch = guard;
+    }
 
     @Autowired(required = false)
     void setDispatchQueue(TaskDispatchQueue dispatchQueue) { this.dispatchQueue = dispatchQueue; }
@@ -153,8 +159,9 @@ public class TaskServiceImpl implements TaskService {
     @Transactional
     public Task createAndDispatch(TaskCreateRequest request, Long actor, DispatchAuthority authority,
             String evidenceRef, DispatchProvenance provenance) {
-        if (authority != DispatchAuthority.HUMAN_APPROVED || evidenceRef == null
-                || !evidenceRef.startsWith("dispatch_confirmation:") || provenance == null)
+        if (evidenceRef == null || provenance == null
+                || !((authority == DispatchAuthority.HUMAN_APPROVED && evidenceRef.startsWith("dispatch_confirmation:"))
+                    || (authority == DispatchAuthority.AI_OPS_REUSE && evidenceRef.startsWith("ai_ops_repair:"))))
             throw new BusinessException(449, "Invalid frozen dispatch evidence");
         return dispatch(request, actor, authority, evidenceRef, provenance);
     }
@@ -173,6 +180,12 @@ public class TaskServiceImpl implements TaskService {
     @Override
     public Task confirmExecution(String pendingTaskId, Long actor) {
         return confirmations.confirm(pendingTaskId, actor);
+    }
+
+    @Override
+    public Task confirmExecution(String pendingTaskId, Long actor,
+            com.easyshell.server.ai.ops.repair.AiOpsRepairService.Decision decision) {
+        return confirmations.confirm(pendingTaskId, actor, decision);
     }
 
     @Override
@@ -291,10 +304,17 @@ public class TaskServiceImpl implements TaskService {
         enforceRiskGate(script.content(), userId, authority, evidenceRef,
                 evidence.verifier(), evidence.prepared(), context);
 
+        boolean repairReuse = authority == DispatchAuthority.AI_OPS_REUSE;
         PersistedJobs persisted = persistJobs(taskId, request, userId, script, lockedTargets,
-                effectiveTimeout, provenance);
-        if (authority == null && shellInvocations != null) {
+                effectiveTimeout, provenance, repairReuse);
+        if ((authority == null || repairReuse) && shellInvocations != null) {
             shellInvocations.bindTask(provenance, userId, taskId, false);
+        }
+        if (authority == DispatchAuthority.MONITOR_PROBE) {
+            if (monitorDispatch == null) throw new BusinessException(449, "Monitor dispatch guard unavailable");
+            // The JDBC binding references the Task written by JPA in this transaction.
+            taskRepository.flush();
+            monitorDispatch.bind(taskId, evidenceRef);
         }
         reservation.stage(persisted.postCommitDispatches());
         return persisted.task();
@@ -331,20 +351,20 @@ public class TaskServiceImpl implements TaskService {
     /** Prepare authority evidence and recheck the source. Acquire evidence and source locks before cluster and ledger locks. */
     private VerifiedEvidence verifyEvidence(DispatchAuthority authority, String evidenceRef, Long userId,
                                             DispatchProvenance provenance) {
-        DispatchEvidenceVerifier workflowVerifier = null;
+        DispatchEvidenceVerifier preparedVerifier = null;
         DispatchEvidenceVerifier.PreparedEvidence preparedEvidence = null;
-        if (authority == DispatchAuthority.HUMAN_APPROVED) {
+        if (authority == DispatchAuthority.HUMAN_APPROVED || authority == DispatchAuthority.AI_OPS_REUSE) {
             for (DispatchEvidenceVerifier verifier : evidenceVerifiers) {
                 if (verifier.supports() == authority && verifier.acceptsEvidence(evidenceRef)) {
-                    if (workflowVerifier != null) throw new BusinessException(449, "Invalid dispatch evidence");
-                    workflowVerifier = verifier;
+                    if (preparedVerifier != null) throw new BusinessException(449, "Invalid dispatch evidence");
+                    preparedVerifier = verifier;
                 }
             }
-            if (workflowVerifier == null || (preparedEvidence = workflowVerifier.prepare(evidenceRef, userId)) == null)
+            if (preparedVerifier == null || (preparedEvidence = preparedVerifier.prepare(evidenceRef, userId)) == null)
                 throw new BusinessException(449, "Invalid dispatch evidence");
         }
         if (provenance.source() != null) sourceVerifier().revalidateSource(provenance, userId);
-        return new VerifiedEvidence(workflowVerifier, preparedEvidence);
+        return new VerifiedEvidence(preparedVerifier, preparedEvidence);
     }
 
     /** Lock target generations and capture a snapshot ordered by agentId. ProvenanceService resolves targets for source-backed dispatch. */
@@ -387,7 +407,7 @@ public class TaskServiceImpl implements TaskService {
     /** Persist the task, target snapshot, and jobs. Prepare failed job records and afterCommit dispatch actions together. */
     private PersistedJobs persistJobs(String taskId, TaskCreateRequest request, Long userId,
                                       ScriptResolution script, LockedTargets lockedTargets,
-                                      int effectiveTimeout, DispatchProvenance provenance) {
+                                      int effectiveTimeout, DispatchProvenance provenance, boolean repairReuse) {
         Task task = new Task();
         task.setId(taskId);
         task.setName(request.getName());
@@ -400,6 +420,7 @@ public class TaskServiceImpl implements TaskService {
         task.setSuccessCount(0);
         task.setFailedCount(0);
         task.setCreatedBy(userId);
+        if (repairReuse) task.setSource(com.easyshell.server.ai.ops.repair.AiOpsRepairService.SOURCE);
         task.setProvenanceJson(provenanceCodec.encode(provenance));
         task.setStartedAt(LocalDateTime.now());
         taskRepository.save(task);
@@ -494,7 +515,7 @@ public class TaskServiceImpl implements TaskService {
      */
     private void enforceRiskGate(String scriptContent, Long userId,
                                  DispatchAuthority authority, String evidenceRef,
-                                 DispatchEvidenceVerifier workflowVerifier,
+                                 DispatchEvidenceVerifier preparedVerifier,
                                  DispatchEvidenceVerifier.PreparedEvidence preparedEvidence,
                                  DispatchEvidenceVerifier.DispatchContext context) {
         RiskAssessment risk = riskEngine.assessScript(scriptContent);
@@ -507,16 +528,19 @@ public class TaskServiceImpl implements TaskService {
             return;
         }
 
-        // Reject workflow BANNED commands at the risk gate without consuming prepared evidence.
+        // Reject blocked commands without consuming prepared evidence.
         if (risk.getOverallRisk() == RiskLevel.BANNED) {
             log.warn("Blocked banned script dispatch despite authority={}", authority);
             throw new BusinessException(449, "Script is blocked");
         }
+        if (authority == DispatchAuthority.AI_OPS_REUSE && risk.getOverallRisk() == RiskLevel.HIGH) {
+            throw new BusinessException(449, "Current risk requires a personal confirmation");
+        }
 
         // Authority declares the intended authorization path. Verify evidence against the script, task, and user before allowing dispatch.
-        String evidence = workflowVerifier != null
-                ? workflowVerifier.verifyAndConsume(preparedEvidence, evidenceRef, context)
-                : verifyDispatchEvidence(authority, evidenceRef, scriptContent, userId);
+        String evidence = preparedVerifier != null
+                ? preparedVerifier.verifyAndConsume(preparedEvidence, evidenceRef, context)
+                : verifyDispatchEvidence(authority, evidenceRef, context);
         if (evidence == null) {
             log.warn("Blocked dispatch: authority={} evidence verification failed", authority);
             throw new BusinessException(449, "派发授权证据不成立，已拒绝派发");
@@ -534,17 +558,19 @@ public class TaskServiceImpl implements TaskService {
      * Legacy verification is only for non-human server authorities. Human confirmation always
      * requires the prepared, complete dispatch context and atomic consumption above.
      * Workflow evidence uses {@code workflow_approval:<runId>:<id>} (§6.3.3) and is checked
-     * by its registered {@link DispatchEvidenceVerifier}. Send other authorities to their
-     * registered verifiers, and fail closed if no verifier exists.
+     * by its registered {@link DispatchEvidenceVerifier}. Monitor probes also verify that
+     * the actual target snapshot matches the authorized probe.
      */
     private String verifyDispatchEvidence(DispatchAuthority authority, String evidenceRef,
-                                          String scriptContent, Long userId) {
-        if (authority == DispatchAuthority.HUMAN_APPROVED) {
+                                          DispatchEvidenceVerifier.DispatchContext context) {
+        if (authority == DispatchAuthority.HUMAN_APPROVED || authority == DispatchAuthority.AI_OPS_REUSE) {
             return null;
         }
         for (DispatchEvidenceVerifier verifier : evidenceVerifiers) {
             if (verifier.supports() == authority) {
-                return verifier.verify(evidenceRef, scriptContent, userId);
+                return authority == DispatchAuthority.MONITOR_PROBE
+                        ? verifier.verifyAndConsume(null, evidenceRef, context)
+                        : verifier.verify(evidenceRef, context.scriptContent(), context.userId());
             }
         }
         return null;

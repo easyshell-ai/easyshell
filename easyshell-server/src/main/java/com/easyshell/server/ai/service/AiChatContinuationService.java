@@ -174,18 +174,18 @@ public class AiChatContinuationService {
     }
 
     private record CreatedSuspension(String id, boolean ready) { }
-    private record ShellApprovalDecision(String status, String dispatchedTaskId) { }
+    private record ShellApprovalDecision(String status, String dispatchedTaskId, String source) { }
 
     /** Acquire the approval row before the continuation, in the same order as a Task Center decision. */
     private String lockShellApprovalDecision(String sessionId, Long userId, String invocationId, String approvalTaskId) {
         var decisions = jdbc.query("""
-                SELECT c.status,c.dispatched_task_id FROM dispatch_confirmation c
+                SELECT c.status,c.dispatched_task_id,c.source FROM dispatch_confirmation c
                  WHERE c.pending_task_id=? AND c.submitted_by=? AND EXISTS (
                      SELECT 1 FROM ai_chat_shell_invocation i
                       WHERE i.invocation_id=? AND i.session_id=? AND i.actor_user_id=c.submitted_by
                         AND i.approval_task_id=c.pending_task_id
                  ) FOR UPDATE
-                """, (rs, n) -> new ShellApprovalDecision(rs.getString(1), rs.getString(2)),
+                """, (rs, n) -> new ShellApprovalDecision(rs.getString(1), rs.getString(2), rs.getString(3)),
                 approvalTaskId, userId, invocationId, sessionId);
         if (decisions.size() != 1) throw new BusinessException(409, "Shell approval invocation does not match");
         ShellApprovalDecision decision = decisions.get(0);
@@ -193,7 +193,9 @@ public class AiChatContinuationService {
         var answer = json.createObjectNode().put("confirmationTaskId", approvalTaskId);
         switch (decision.status()) {
             case "approved" -> {
-                if (decision.dispatchedTaskId() == null) {
+                if (com.easyshell.server.ai.ops.AiOpsCollectorApprovals.SOURCE.equals(decision.source())) {
+                    answer.put("status", "COLLECTOR_APPROVED");
+                } else if (decision.dispatchedTaskId() == null) {
                     answer.put("status", "OUTCOME_UNKNOWN");
                 } else {
                     answer.put("status", "DISPATCHED");

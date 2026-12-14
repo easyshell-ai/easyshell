@@ -31,6 +31,7 @@ import {
   AgentConfig,
   AiChat,
   AiInspection,
+  OpsPlanDetail,
   Security,
   SecurityScanDetail,
   KnowledgePage,
@@ -163,6 +164,7 @@ const router = createBrowserRouter([
             element: <LazyLoad><AiCapabilities /></LazyLoad>,
           },
           { path: 'ai/inspection', element: <LazyLoad><AiInspection /></LazyLoad> },
+          { path: 'ai/inspection/plans/:planId', element: <LazyLoad><OpsPlanDetail /></LazyLoad> },
           {
             path: 'ai/scheduled',
             element: <LazyLoad><AiInspection defaultTab="schedules" /></LazyLoad>,

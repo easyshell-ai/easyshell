@@ -3,6 +3,7 @@ package com.easyshell.server.ai.service;
 import com.easyshell.server.ai.model.dto.AiExecutionRequest;
 import com.easyshell.server.ai.model.vo.AiExecutionResult;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
+import com.easyshell.server.ai.ops.repair.AiOpsRepairService;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.common.utils.ScriptParameterUtils;
 import com.easyshell.server.model.dto.TaskCreateRequest;
@@ -35,9 +36,13 @@ public class AiExecutionService {
             new com.easyshell.server.service.DispatchProvenanceCodec();
 
     private com.easyshell.server.security.LiteUserAccess liteUsers;
+    private AiOpsRepairService opsRepairs;
 
     @org.springframework.beans.factory.annotation.Autowired
     void setLiteUsers(com.easyshell.server.security.LiteUserAccess liteUsers) { this.liteUsers = liteUsers; }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setOpsRepairs(AiOpsRepairService opsRepairs) { this.opsRepairs = opsRepairs; }
 
     @Transactional
     public AiExecutionResult execute(AiExecutionRequest request) {
@@ -153,6 +158,8 @@ public class AiExecutionService {
 
     private com.easyshell.server.ai.model.vo.PendingApprovalVO approvalView(Task task, String sessionId) {
         var confirmation = confirmationSummary(task.getId());
+        var repair = AiOpsRepairService.SOURCE.equals(task.getSource()) && opsRepairs != null
+                ? opsRepairs.review(task.getId(), task.getCreatedBy(), task.getRiskLevel()) : null;
         return new com.easyshell.server.ai.model.vo.PendingApprovalVO(
                 task.getId(), task.getName(), task.getRiskLevel(), task.getApprovalStatus(),
                 task.getCreatedAt() == null ? null : task.getCreatedAt().toString(), sessionId,
@@ -161,7 +168,8 @@ public class AiExecutionService {
                 confirmation == null || confirmation.expiresAt() == null ? null : confirmation.expiresAt().toString(),
                 confirmation != null && confirmation.confirmable(),
                 confirmation == null ? null : confirmation.dispatchedTaskId(),
-                task.getSource());
+                task.getSource(), confirmation != null && confirmation.confirmable() && repair != null && repair.eligible(),
+                repair == null ? null : repair.repairEvidence());
     }
 
     private com.easyshell.server.model.vo.TaskDetailVO.Confirmation confirmationSummary(String taskId) {
@@ -175,6 +183,12 @@ public class AiExecutionService {
     @Transactional
     public void approveExecution(String taskId, Long userId) {
         taskService.confirmExecution(taskId, userId);
+    }
+
+    @Transactional
+    public void approveExecution(String taskId, Long userId,
+            com.easyshell.server.ai.ops.repair.AiOpsRepairService.Decision decision) {
+        taskService.confirmExecution(taskId, userId, decision);
     }
 
     @Transactional

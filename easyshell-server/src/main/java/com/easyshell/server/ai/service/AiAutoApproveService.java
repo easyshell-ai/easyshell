@@ -185,7 +185,7 @@ public class AiAutoApproveService {
         try {
             // AFTER_COMMIT listeners still have the completed transaction bound; use a new
             // transaction so the confirmation's own @Transactional method is not joined to it.
-            transaction.executeWithoutResult(status -> confirmations.confirm(pendingTaskId, userId));
+            transaction.executeWithoutResult(status -> confirmations.confirmAutomatically(pendingTaskId, userId));
             var user = users.requireActive(userId);
             audit.logSync(userId, user.getUsername(), "DISPATCH_CONFIRMATION_AUTO_APPROVE",
                     "task", pendingTaskId, "risk=" + risk + ";mode=BACKEND", null, "success");

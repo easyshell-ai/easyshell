@@ -10,6 +10,7 @@ import './MarkdownContent.css';
 interface MarkdownContentProps {
   content: string;
   deferHighlight?: boolean;
+  hideImages?: boolean;
 }
 
 interface CodeBlockProps {
@@ -87,12 +88,14 @@ const markdownComponents: Components = {
 const remarkPlugins = [remarkGfm];
 const highlightPlugins = [rehypeHighlight];
 const noHighlightPlugins: [] = [];
+const noImages = ['img'];
 
-const MarkdownContent: React.FC<MarkdownContentProps> = React.memo(({ content, deferHighlight }) => (
+const MarkdownContent: React.FC<MarkdownContentProps> = React.memo(({ content, deferHighlight, hideImages }) => (
   <div className="markdown-container" style={{ userSelect: 'text', cursor: 'text' }}>
     <ReactMarkdown
       remarkPlugins={remarkPlugins}
       rehypePlugins={deferHighlight ? noHighlightPlugins : highlightPlugins}
+      disallowedElements={hideImages ? noImages : undefined}
       components={markdownComponents}
     >
       {content}

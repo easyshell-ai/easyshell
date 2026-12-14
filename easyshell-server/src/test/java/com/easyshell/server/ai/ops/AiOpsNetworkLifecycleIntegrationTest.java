@@ -1,0 +1,1038 @@
+package com.easyshell.server.ai.ops;
+
+import com.easyshell.server.ai.context.SessionMutationLease;
+import com.easyshell.server.ai.service.ChatModelFactory;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.entity.Agent;
+import com.easyshell.server.model.entity.Cluster;
+import com.easyshell.server.model.entity.User;
+import com.easyshell.server.monitor.service.MonitorReadOnlyProbeScripts;
+import com.easyshell.server.monitor.service.MonitorCustomReadOnlyScript;
+import com.easyshell.server.monitor.service.MonitorProbeExecutor;
+import com.easyshell.server.repository.AgentRepository;
+import com.easyshell.server.repository.ClusterRepository;
+import com.easyshell.server.repository.UserRepository;
+import com.easyshell.server.security.JwtUtils;
+import com.easyshell.server.service.DispatchConfirmationHmac;
+import com.easyshell.server.service.ClusterMembershipService;
+import com.easyshell.server.service.HostIdentityService;
+import com.easyshell.server.support.TemplateH2Database;
+import com.easyshell.server.websocket.AgentWebSocketHandler;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.convention.TestBean;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.support.TransactionTemplate;
+import reactor.core.publisher.Flux;
+
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.WebSocket;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "server.address=127.0.0.1", "spring.jpa.hibernate.ddl-auto=none", "spring.jpa.show-sql=false"
+})
+@ActiveProfiles("test")
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+class AiOpsNetworkLifecycleIntegrationTest {
+    private static final String OPS = "/api/v1/ai/ops";
+    private static final Duration TIMEOUT = Duration.ofSeconds(25);
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) {
+        String mysql = System.getenv("EASYSHELL_OPS_PROOF_MYSQL_URL");
+        if (mysql != null) {
+            if (!mysql.matches("jdbc:mysql://127\\.0\\.0\\.1:[0-9]{2,5}/easyshell_ops_test(?:_[a-z0-9]+)?"
+                    + "\\?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC")) {
+                throw new IllegalArgumentException("An isolated loopback database is required for the ops proof");
+            }
+            registry.add("spring.datasource.url", () -> mysql);
+            registry.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
+            registry.add("spring.datasource.username", () -> "root");
+            registry.add("spring.datasource.password", () -> System.getenv("EASYSHELL_OPS_PROOF_MYSQL_PASSWORD"));
+            registry.add("spring.flyway.locations", () -> "classpath:db/finalmigration");
+            registry.add("spring.jpa.mapping-resources", () -> "db/final-schema/chat-orm.xml");
+            return;
+        }
+        String url = TemplateH2Database.newUrl();
+        registry.add("spring.datasource.url", () -> url);
+    }
+
+    @TestBean DispatchConfirmationHmac dispatchConfirmationHmac;
+    static DispatchConfirmationHmac dispatchConfirmationHmac() {
+        return new DispatchConfirmationHmac(Base64.getEncoder().encodeToString(new byte[32]));
+    }
+
+    @MockitoBean StringRedisTemplate redis;
+    @MockitoBean ChatModelFactory models;
+    @MockitoSpyBean MonitorProbeExecutor executor;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired ObjectMapper json;
+    @Autowired UserRepository users;
+    @Autowired AgentRepository agents;
+    @Autowired ClusterRepository clusters;
+    @Autowired ClusterMembershipService memberships;
+    @Autowired TransactionTemplate transactions;
+    @Autowired AiOpsTargets opsTargets;
+    @Autowired AiOpsNativeMonitors nativeMonitors;
+    @Autowired AiOpsNativeMonitorAccess nativeAccess;
+    @Autowired AiOpsPlans opsPlans;
+    @Autowired AiOpsRules opsRules;
+    @Autowired SessionMutationLease sessionMutationLease;
+    @Autowired com.easyshell.server.service.DispatchConfirmationService confirmations;
+    @Autowired HostIdentityService identities;
+    @Autowired AgentWebSocketHandler agentHandler;
+    @Autowired JwtUtils jwt;
+    @LocalServerPort int port;
+
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    @Test
+    void configurationQuestionKeepsTheSameSessionUntilItsResumedTurnCompletes() throws Exception {
+        String token = createActorToken();
+        String host = "ops-ask-" + UUID.randomUUID().toString().substring(0, 8);
+        createAgent(host);
+        var model = mock(ChatModel.class);
+        var calls = new AtomicInteger();
+        var done = new ChatResponse(List.of(new Generation(new AssistantMessage("Configuration complete."))));
+        when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
+            if (calls.getAndIncrement() != 0) return Flux.just(done);
+            Prompt prompt = invocation.getArgument(0);
+            assertThat(prompt.getUserMessage().getText()).isEqualTo("Pick retention");
+            assertThat(prompt.getSystemMessage().getText()).contains("describeOpsPlan", "整理概览");
+            return Flux.just(toolCall("ops-config-question", "askUser",
+                    Map.of("question", "Which retention period?", "options", List.of("One week", "One month"))));
+        });
+        when(model.call(any(Prompt.class))).thenReturn(done);
+        when(models.resolveModel(any(), any())).thenReturn(new ChatModelFactory.ResolvedModel(model, "test", "configuration"));
+        when(models.getContextWindowSize(any())).thenReturn(32_000);
+        var plan = request(token, OPS + "/plans", Map.of("name", "Configuration wait", "objective", "Pick retention",
+                "targetType", "agent", "targetIds", List.of(host), "enabled", true));
+        String planPath = OPS + "/plans/" + plan.required("id").asLong();
+        String session = plan.required("initializationSessionId").asText();
+        assertThat(plan.required("configuration").required("status").asText()).isEqualTo("PENDING");
+        assertThat(request(token, "/api/v1/ai/chat/sessions/" + session, null).required("session").required("id").asText())
+                .isEqualTo(session);
+        String setupPath = OPS + "/configurations/" + session;
+        assertThat(request(token, setupPath, null).path("planName").asText()).isEqualTo("Configuration wait");
+        var other = send(createActorToken(), setupPath, null);
+        assertThat(json.readTree(other.body()).path("code").asInt()).isEqualTo(404);
+        await().atMost(TIMEOUT).untilAsserted(() -> assertThat(
+                request(token, planPath, null).path("configuration").path("status").asText()).isEqualTo("WAITING"));
+        var stillWaiting = request(token, planPath + "/run", Map.of());
+        assertThat(stillWaiting.required("sessionId").asText()).isEqualTo(session);
+        assertThat(stillWaiting.required("status").asText()).isEqualTo("WAITING");
+        var question = request(token, "/api/v1/ai/chat/questions?sessionId=" + session, null).required(0);
+
+        var edited = opsPlans.update(plan.required("actorId").asLong(), plan.required("id").asLong(),
+                new AiOpsModels.PlanInput("Renamed while waiting", "Pick retention", "agent", List.of(host), List.of(),
+                        true, true, List.of("inapp"), null, null, null));
+        assertThat(edited.name()).isEqualTo("Renamed while waiting");
+        assertThat(edited.notifyCompleted()).isTrue();
+        assertThat(edited.version()).isEqualTo(plan.required("version").asLong());
+        assertThat(edited.configuration().sessionId()).isEqualTo(session);
+        assertThat(edited.configuration().status()).isEqualTo("WAITING");
+        assertThat(request(token, "/api/v1/ai/chat/questions?sessionId=" + session, null).required(0)).isEqualTo(question);
+
+        var firstSend = sendChatRun(token, session, "Start over");
+        var secondSend = sendChatRun(token, session, "Do something else");
+        for (var send : List.of(firstSend, secondSend)) {
+            assertThat(json.readTree(send.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS).body()).path("code").asInt())
+                    .isEqualTo(409);
+        }
+        assertThat(request(token, "/api/v1/ai/chat/questions?sessionId=" + session, null).required(0)).isEqualTo(question);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_run_attempt WHERE session_id=?", Integer.class, session))
+                .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_message WHERE session_id=? AND role='user'",
+                Integer.class, session)).isEqualTo(1);
+        assertThat(calls.get()).isEqualTo(1);
+
+        request(token, "/api/v1/ai/chat/questions/" + question.required("id").asText() + "/answer",
+                Map.of("action", "ANSWER", "values", List.of("One week"), "expectedVersion", question.required("version").asLong()));
+        await().atMost(TIMEOUT).untilAsserted(() -> {
+            var setup = request(token, planPath, null).required("configuration");
+            assertThat(setup.required("status").asText()).isEqualTo("COMPLETED");
+            String finalRunId = setup.required("runId").asText();
+            assertThat(finalRunId).isNotEqualTo(stillWaiting.required("runId").asText());
+            assertThat(request(token, "/api/v1/ai/chat/runs/" + finalRunId, null).path("content").asText())
+                    .contains("Configuration complete.");
+        });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_run_attempt WHERE session_id=?", Integer.class, session))
+                .isEqualTo(2);
+        await().atMost(TIMEOUT).until(() -> !sessionMutationLease.isHeld(session));
+        var followUp = sendChatRun(token, session, "Thanks").get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        assertThat(json.readTree(followUp.body()).path("code").asInt()).isEqualTo(200);
+        await().atMost(TIMEOUT).until(() -> !sessionMutationLease.isHeld(session));
+    }
+
+    @Test
+    void openingAConfigurationWithoutAModelKeepsItsGoalReadableAndCannotStartAClientRun() throws Exception {
+        String token = createActorToken();
+        String goal = "Check HTTP availability";
+        when(models.resolveModel(any(), any())).thenThrow(new IllegalStateException("No model"));
+        var plan = request(token, OPS + "/plans", Map.of("name", "Unavailable model", "objective", goal,
+                "networkTargets", List.of("https://status.example.test/health"), "enabled", true));
+        String session = plan.required("initializationSessionId").asText();
+
+        var response = sendChatRun(token, session, goal).get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        assertThat(json.readTree(response.body()).path("code").asInt()).isEqualTo(409);
+        await().atMost(TIMEOUT).untilAsserted(() -> {
+            var setup = request(token, OPS + "/configurations/" + session, null);
+            assertThat(setup.path("objective").asText()).isEqualTo(goal);
+            assertThat(setup.path("configuration").path("status").asText()).isEqualTo("FAILED");
+            assertThat(setup.path("configuration").path("error").asText()).isEqualTo("AI_OPS_MODEL_UNAVAILABLE");
+        });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_run_attempt WHERE session_id=?", Integer.class, session))
+                .isZero();
+    }
+
+    @Test
+    void membershipUnderRemovalCannotAuthorizeASendClaim() throws Exception {
+        String host = "ops-race-" + UUID.randomUUID().toString().substring(0, 8);
+        createAgent(host);
+        long clusterId = createCluster(host);
+        long actor = createActor().getId();
+        var plan = new AiOpsModels.PlanInput("Membership race", "Check scope", "cluster",
+                List.of(String.valueOf(clusterId)), List.of(), true, false, List.of(), null, null, List.of());
+        assertThat(Boolean.TRUE.equals(transactions.execute(tx -> opsTargets.lockSendTarget(plan, actor, host)))).isTrue();
+
+        var removed = new CompletableFuture<Void>();
+        var commit = new CompletableFuture<Void>();
+        var deletion = CompletableFuture.runAsync(() -> transactions.executeWithoutResult(tx -> {
+            memberships.removeAgent(clusterId, host);
+            removed.complete(null);
+            commit.orTimeout(TIMEOUT.toSeconds(), TimeUnit.SECONDS).join();
+        }));
+        try {
+            removed.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertThat(Boolean.FALSE.equals(transactions.execute(tx -> opsTargets.lockSendTarget(plan, actor, host)))).isTrue();
+        } finally {
+            commit.complete(null);
+            deletion.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        }
+        assertThat(Boolean.FALSE.equals(transactions.execute(tx -> opsTargets.lockSendTarget(plan, actor, host)))).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void configurationCreatesTrialsAndEnablesAManagedProbeThroughTheClusterAndAgent(boolean custom) throws Exception {
+        String token = createActorToken();
+        String host = "ops-rule-" + UUID.randomUUID().toString().substring(0, 8);
+        createAgent(host);
+        long clusterId = createCluster(host);
+        var frames = new LinkedBlockingQueue<JsonNode>();
+        WebSocket agent = connectAgent(host, frames);
+        try {
+            await().atMost(TIMEOUT).until(() -> agentHandler.isAgentConnected(host));
+            String collector = custom ? AiOpsCollectors.CUSTOM_SHELL : MonitorReadOnlyProbeScripts.DISK_ROOT_PERCENT;
+            String source = "awk 'NR == 1 { print $1 / 3600 }' /proc/uptime";
+            var definition = new java.util.HashMap<String, Object>(Map.of(
+                    "name", custom ? "Uptime" : "Root usage", "collector", collector, "comparator", "GTE",
+                    "threshold", 75, "intervalSeconds", 86400, "timeoutSeconds", 5, "enabled", false,
+                    "reason", "Check the requested signal"));
+            if (custom) {
+                definition.put("scriptContent", source);
+                definition.put("metricUnit", "h");
+            }
+            var model = mock(ChatModel.class);
+            var trialFinished = new CompletableFuture<Void>();
+            var ruleId = new CompletableFuture<Long>();
+            var done = new ChatResponse(List.of(new Generation(new AssistantMessage("Monitoring is active."))));
+            when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
+                Prompt prompt = invocation.getArgument(0);
+                var response = prompt.getInstructions().stream().filter(ToolResponseMessage.class::isInstance)
+                        .map(ToolResponseMessage.class::cast).reduce((previous, latest) -> latest);
+                if (response.isEmpty()) {
+                    return Flux.just(toolCall("create-collector", "createOpsRule", Map.of("rule", definition)));
+                }
+                var tool = response.orElseThrow().getResponses().get(0);
+                return switch (tool.name()) {
+                    case "createOpsRule" -> {
+                        long id = json.readTree(tool.responseData()).required("id").asLong();
+                        ruleId.complete(id);
+                        yield Flux.just(toolCall("trial-collector", "tryOpsRule", Map.of("ruleId", id, "agentId", host)));
+                    }
+                    case "tryOpsRule" -> {
+                        trialFinished.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                        yield Flux.just(toolCall("read-trial", "readOpsRuleSample", Map.of("ruleId", ruleId.join(), "agentId", host)));
+                    }
+                    case "readOpsRuleSample" -> {
+                        assertThat(json.readTree(tool.responseData()).required("status").asText()).isEqualTo("HEALTHY");
+                        yield Flux.just(toolCall("enable-collector", "setOpsRuleEnabled",
+                                Map.of("ruleId", ruleId.join(), "enabled", true, "reason", "Trial produced a valid value")));
+                    }
+                    default -> Flux.just(done);
+                };
+            });
+            when(model.call(any(Prompt.class))).thenReturn(done);
+            when(models.resolveModel(any(), any())).thenReturn(new ChatModelFactory.ResolvedModel(model, "test", "collector"));
+            when(models.getContextWindowSize(any())).thenReturn(32_000);
+            var plan = request(token, OPS + "/plans", Map.of("name", "Cluster capacity",
+                    "objective", custom ? "Investigate uptime of 75 hours or more" : "Monitor disk usage",
+                    "targetType", "cluster", "targetIds", List.of(String.valueOf(clusterId)), "enabled", true));
+            String planPath = OPS + "/plans/" + plan.required("id").asLong();
+            var trial = frames.poll(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertThat(trial).isNotNull();
+            assertThat(trial.path("script").asText()).isEqualTo(custom
+                    ? MonitorCustomReadOnlyScript.compile(source) : MonitorReadOnlyProbeScripts.script(collector));
+            returnSuccess(agent, trial, "42\n");
+            long id = ruleId.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            await().atMost(TIMEOUT).untilAsserted(() -> assertThat(jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM ai_ops_rule_instance i JOIN monitor_probe_run r ON r.probe_id=i.probe_id
+                    WHERE i.rule_id=? AND r.status='HEALTHY' AND r.trusted=FALSE
+                    """, Integer.class, id)).isEqualTo(1));
+            trialFinished.complete(null);
+            await().atMost(TIMEOUT).untilAsserted(() -> {
+                assertThat(request(token, planPath, null).path("configuration").path("status").asText()).isEqualTo("COMPLETED");
+                assertThat(request(token, planPath + "/rules", null).required(0).required("enabled").asBoolean()).isTrue();
+            });
+            var sampling = frames.poll(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertThat(sampling).isNotNull();
+            returnSuccess(agent, sampling, custom ? "80\n" : "42\n");
+            if (custom) {
+                await().atMost(TIMEOUT).untilAsserted(() -> {
+                    var incidentRows = incidents(token, plan.required("id").asLong());
+                    assertThat(incidentRows).hasSize(1);
+                    var trigger = incidentRows.required(0).required("trigger");
+                    assertThat(trigger.required("value").asDouble()).isEqualTo(80);
+                    assertThat(trigger.required("unit").asText()).isEqualTo("h");
+                });
+            }
+            await().atMost(TIMEOUT).untilAsserted(() -> assertThat(jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM ai_ops_rule_instance i JOIN monitor_probe_observation o ON o.probe_id=i.probe_id
+                    WHERE i.rule_id=? AND i.agent_id=? AND i.generation=1
+                    """, Integer.class, id, host)).isEqualTo(custom ? 0 : 1));
+        } finally {
+            agent.abort();
+        }
+    }
+
+    @Test
+    void authoredShellRequestsPersonalApprovalThenTrialsAndStartsMonitoringWithoutAnotherDecision() throws Exception {
+        String token = createActorToken();
+        String host = "ops-approved-collector-" + UUID.randomUUID().toString().substring(0, 8);
+        createAgent(host);
+        var frames = new LinkedBlockingQueue<JsonNode>();
+        WebSocket agent = connectAgent(host, frames);
+        try {
+            await().atMost(TIMEOUT).until(() -> agentHandler.isAgentConnected(host));
+            String script = "awk 'NR == 1 { printf \"%.2f\\n\", $2 }' /proc/uptime";
+            assertThat(MonitorCustomReadOnlyScript.accepts(script)).isFalse();
+            var model = mock(ChatModel.class);
+            var proposed = new java.util.concurrent.atomic.AtomicBoolean();
+            var resumed = new CompletableFuture<Boolean>();
+            var done = new ChatResponse(List.of(new Generation(new AssistantMessage("Monitoring is configured."))));
+            when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
+                if (proposed.compareAndSet(false, true)) {
+                    return Flux.just(toolCall("create-custom", "createOpsRule", Map.of("rule", Map.of(
+                            "name", "Idle time", "collector", "CUSTOM_SHELL", "scriptContent", script, "metricUnit", "s",
+                            "comparator", "GT", "threshold", 1, "intervalSeconds", 86400,
+                            "enabled", true, "reason", "Observe the isolated host"))));
+                }
+                Prompt prompt = invocation.getArgument(0);
+                if (prompt.getInstructions().stream().filter(ToolResponseMessage.class::isInstance)
+                        .map(ToolResponseMessage.class::cast).flatMap(message -> message.getResponses().stream())
+                        .anyMatch(answer -> answer.responseData().contains("COLLECTOR_APPROVED"))) resumed.complete(true);
+                return Flux.just(done);
+            });
+            when(model.call(any(Prompt.class))).thenReturn(done);
+            when(models.resolveModel(any(), any())).thenReturn(new ChatModelFactory.ResolvedModel(model, "test", "collector"));
+            when(models.getContextWindowSize(any())).thenReturn(32_000);
+            var plan = request(token, OPS + "/plans", Map.of("name", "Idle observation", "objective", "Watch idle seconds",
+                    "targetType", "agent", "targetIds", List.of(host), "enabled", true));
+            long id = plan.required("id").asLong();
+            String path = OPS + "/plans/" + id;
+            await().atMost(TIMEOUT).untilAsserted(() -> {
+                assertThat(request(token, path, null).path("configuration").path("status").asText()).isEqualTo("WAITING");
+                assertThat(jdbc.queryForList("SELECT pending_task_id FROM ai_ops_collector_consent WHERE plan_id=?",
+                        String.class, id)).hasSize(1);
+            });
+            String approval = jdbc.queryForObject("SELECT pending_task_id FROM ai_ops_collector_consent WHERE plan_id=?",
+                    String.class, id);
+            long actor = plan.required("actorId").asLong();
+            var pendingRule = request(token, path + "/rules", null).required(0);
+            assertThat(pendingRule.path("approvalStatus").asText()).isEqualTo("pending");
+            assertThat(pendingRule.required("activeInstanceCount").asInt()).isZero();
+            assertThat(pendingRule.path("collectorTrial").isNull()).isTrue();
+            assertThatThrownBy(() -> confirmations.confirmAutomatically(approval, actor))
+                    .hasMessage("Confirmation requires a personal decision");
+            assertThat(frames.poll(300, TimeUnit.MILLISECONDS)).isNull();
+            request(token, "/api/v1/ai/chat/approve/" + approval, Map.of());
+            assertThat(resumed.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isTrue();
+            JsonNode draftRun = frames.poll(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertThat(draftRun).isNotNull();
+            assertThat(draftRun.path("script").asText()).isEqualTo(script);
+            var runningRule = request(token, path + "/rules", null).required(0);
+            assertThat(runningRule.required("collectorTrial").required("status").asText()).isEqualTo("RUNNING");
+            assertThat(runningRule.required("activeInstanceCount").asInt()).isZero();
+            returnSuccess(agent, draftRun, "2\n");
+            await().atMost(TIMEOUT).untilAsserted(() -> {
+                var rule = request(token, path + "/rules", null).required(0);
+                assertThat(rule.path("approvalStatus").asText()).isEqualTo("approved");
+                assertThat(rule.path("enabled").asBoolean()).isTrue();
+                assertThat(rule.required("activeInstanceCount").asInt()).isEqualTo(1);
+                assertThat(rule.path("collectorTrial").isNull()).isTrue();
+            });
+            JsonNode periodicRun = frames.poll(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertThat(periodicRun).isNotNull();
+            assertThat(periodicRun.path("script").asText()).isEqualTo(script);
+            returnSuccess(agent, periodicRun, "3\n");
+            await().atMost(TIMEOUT).untilAsserted(() -> {
+                var rows = incidents(token, id);
+                assertThat(rows).hasSize(1);
+                assertThat(rows.required(0).required("trigger").required("value").asDouble()).isEqualTo(3);
+            });
+            assertThat(jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM monitor_probe_observation o
+                    JOIN ai_ops_rule_instance i ON i.probe_id=o.probe_id WHERE i.plan_id=?
+                    """, Integer.class, id)).isZero();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM job WHERE task_id=?", Integer.class, approval)).isZero();
+
+            long ruleId = request(token, path + "/rules", null).required(0).required("id").asLong();
+            var edited = opsRules.update(id, ruleId, actor, new AiOpsModels.RuleInput("Idle time", "CUSTOM_SHELL",
+                    "GT", 1d, 43200, 10, true, null, null, null, script, "s"), null);
+            assertThat(edited.enabled()).isFalse();
+            assertThat(edited.approvalStatus()).isEqualTo("pending");
+            assertThat(edited.activeInstanceCount()).isZero();
+            assertThat(edited.collectorTrial()).isNull();
+            String replacement = jdbc.queryForObject("SELECT pending_task_id FROM ai_ops_collector_consent WHERE rule_id=?",
+                    String.class, ruleId);
+            assertThat(replacement).isNotEqualTo(approval);
+            opsRules.advanceApprovedCollector(id, ruleId, approval);
+            assertThat(jdbc.queryForObject("SELECT completed FROM ai_ops_collector_consent WHERE rule_id=?",
+                    Boolean.class, ruleId)).isFalse();
+            assertThatThrownBy(() -> opsRules.run(id, ruleId, new AiOpsModels.RunRule(host), null))
+                    .hasMessage("AI_OPS_COLLECTOR_APPROVAL_REQUIRED");
+            transactions.executeWithoutResult(tx -> {
+                confirmations.confirm(replacement, actor);
+                var awaitingTrial = opsRules.detail(id, ruleId, null);
+                assertThat(awaitingTrial.collectorTrial().status()).isEqualTo(AiOpsModels.CollectorTrialStatus.PENDING);
+                assertThat(awaitingTrial.activeInstanceCount()).isZero();
+                // The scheduler cannot see these synthetic readings before the transaction commits.
+                assertThat(jdbc.update("""
+                        INSERT INTO monitor_probe_run(probe_id,probe_version,status,started_at,finished_at,result_json)
+                        SELECT p.id,p.version,'HEALTHY',TIMESTAMPADD(MICROSECOND,1,c.decided_at),
+                               TIMESTAMPADD(MICROSECOND,2,c.decided_at),?
+                        FROM ai_ops_rule_instance i JOIN monitor_probe p ON p.id=i.probe_id
+                        JOIN dispatch_confirmation c ON c.pending_task_id=?
+                        WHERE i.rule_id=?
+                        """, "{\"value\":{\"value\":2,\"unit\":\"s\"}}", replacement, ruleId)).isEqualTo(1);
+                var passed = opsRules.detail(id, ruleId, null);
+                assertThat(passed.collectorTrial().status()).isEqualTo(AiOpsModels.CollectorTrialStatus.PASSED);
+                assertThat(passed.activeInstanceCount()).isZero();
+                assertThat(jdbc.update("""
+                        INSERT INTO monitor_probe_run(probe_id,probe_version,status,started_at,finished_at,error_code)
+                        SELECT p.id,p.version,'UNKNOWN',TIMESTAMPADD(MICROSECOND,3,c.decided_at),
+                               TIMESTAMPADD(MICROSECOND,4,c.decided_at),'TASK_6'
+                        FROM ai_ops_rule_instance i JOIN monitor_probe p ON p.id=i.probe_id
+                        JOIN dispatch_confirmation c ON c.pending_task_id=?
+                        WHERE i.rule_id=?
+                        """, replacement, ruleId)).isEqualTo(1);
+            });
+            opsRules.advanceApprovedCollector(id, ruleId, replacement);
+            var unknown = request(token, path + "/rules/" + ruleId, null);
+            assertThat(unknown.required("collectorTrial").required("status").asText()).isEqualTo("UNKNOWN");
+            assertThat(unknown.required("collectorTrial").required("errorCode").asText()).isEqualTo("TASK_6");
+            assertThat(unknown.required("activeInstanceCount").asInt()).isZero();
+            assertThat(frames.poll(300, TimeUnit.MILLISECONDS)).isNull();
+
+            opsRules.update(id, ruleId, actor, new AiOpsModels.RuleInput("Idle time", "CUSTOM_SHELL",
+                    "GT", 1d, 21600, 10, false, null, null, null, script, "s"), null);
+            String nextApproval = jdbc.queryForObject("SELECT pending_task_id FROM ai_ops_collector_consent WHERE rule_id=?",
+                    String.class, ruleId);
+            opsPlans.update(actor, id, new AiOpsModels.PlanInput("Idle observation", "Paused test", "agent",
+                    List.of(host), List.of(), false, false, List.of(), null, null, null));
+            var scopeChanged = request(token, path + "/rules/" + ruleId, null);
+            assertThat(scopeChanged.required("collectorTrial").required("status").asText()).isEqualTo("SCOPE_CHANGED");
+            assertThat(scopeChanged.required("activeInstanceCount").asInt()).isZero();
+            assertThatThrownBy(() -> confirmations.confirm(nextApproval, actor))
+                    .hasMessage("AI_OPS_COLLECTOR_APPROVAL_SCOPE_CHANGED");
+            confirmations.reject(nextApproval, actor);
+            assertThat(frames.poll(300, TimeUnit.MILLISECONDS)).isNull();
+        } finally {
+            agent.abort();
+        }
+    }
+
+    @Test
+    void endpointOnlyConfigurationTrialsTheExactRevisionAndWakesWithoutAHost() throws Exception {
+        String token = createActorToken();
+        String endpoint = "https://native-ops.example.test/health";
+        doReturn(new MonitorProbeExecutor.Outcome("UNHEALTHY", "Synthetic response", "HTTP_STATUS",
+                Map.of("status_code", new MonitorProbeExecutor.Metric("status_code", 503d, "code"))))
+                .when(executor).execute(argThat(probe -> probe.isManaged() && endpoint.equals(probe.getTarget())));
+        var model = mock(ChatModel.class);
+        var created = new CompletableFuture<Long>();
+        var done = new ChatResponse(List.of(new Generation(new AssistantMessage("Monitoring is active."))));
+        when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
+            Prompt prompt = invocation.getArgument(0);
+            var response = prompt.getInstructions().stream().filter(ToolResponseMessage.class::isInstance)
+                    .map(ToolResponseMessage.class::cast).reduce((previous, latest) -> latest);
+            if (response.isEmpty()) {
+                if (created.isDone()) return Flux.just(done);
+                assertThat(((ToolCallingChatOptions) prompt.getOptions()).getToolCallbacks())
+                        .extracting(tool -> tool.getToolDefinition().name())
+                        .contains("createOpsNetworkMonitor").doesNotContain("createOpsRule", "executeScript");
+                return Flux.just(toolCall("create-native", "createOpsNetworkMonitor", Map.of("monitor", Map.of(
+                        "name", "HTTP errors", "kind", "HTTP", "target", endpoint, "metric", "status_code",
+                        "comparator", "GTE", "threshold", 500, "intervalSeconds", 86400, "timeoutSeconds", 5,
+                        "reason", "Monitor the selected health endpoint"))));
+            }
+            var tool = response.orElseThrow().getResponses().get(0);
+            return switch (tool.name()) {
+                case "createOpsNetworkMonitor" -> {
+                    var result = json.readTree(tool.responseData());
+                    long probeId = result.required("monitor").required("probeId").asLong();
+                    assertThat(result.path("monitor").path("enabled").asBoolean()).isFalse();
+                    created.complete(probeId);
+                    yield Flux.just(toolCall("try-native", "tryOpsNetworkMonitor", Map.of("probeId", probeId)));
+                }
+                case "tryOpsNetworkMonitor" -> {
+                    long probeId = created.join();
+                    await().atMost(TIMEOUT).untilAsserted(() -> {
+                        assertThat(jdbc.queryForObject("""
+                                SELECT COUNT(*) FROM monitor_probe_run WHERE probe_id=? AND status='UNHEALTHY' AND trusted=FALSE
+                                """, Integer.class, probeId)).isEqualTo(1);
+                        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_incident WHERE probe_id=?",
+                                Integer.class, probeId)).isZero();
+                    });
+                    yield Flux.just(toolCall("inspect-native", "inspectOpsNetworkMonitor", Map.of("probeId", probeId)));
+                }
+                case "inspectOpsNetworkMonitor" -> {
+                    var result = json.readTree(tool.responseData());
+                    assertThat(result.path("trialPassed").asBoolean()).isTrue();
+                    yield Flux.just(toolCall("enable-native", "setOpsNetworkMonitorEnabled", Map.of(
+                            "probeId", created.join(), "enabled", true, "reason", "Current revision measured status")));
+                }
+                default -> Flux.just(done);
+            };
+        });
+        when(model.call(any(Prompt.class))).thenReturn(done);
+        when(models.resolveModel(any(), any())).thenReturn(new ChatModelFactory.ResolvedModel(model, "test", "native"));
+        when(models.getContextWindowSize(any())).thenReturn(32_000);
+
+        JsonNode plan = request(token, OPS + "/plans", Map.of("name", "Native endpoint", "objective",
+                "Watch errors; https://ignored.example.test is mentioned only in the goal.",
+                "networkTargets", List.of(" HTTPS://NATIVE-OPS.example.test/health ", endpoint)));
+        assertThat(plan.required("networkTargets")).hasSize(1);
+        assertThat(plan.required("networkTargets").required(0).asText()).isEqualTo(endpoint);
+        assertThat(plan.required("probeIds")).isEmpty();
+        long planId = plan.required("id").asLong();
+        String path = OPS + "/plans/" + planId + "/monitors";
+        assertThatThrownBy(() -> json.readValue("""
+                {"target":"https://native-ops.example.test/health","configJson":{"url":"https://different.example.test"}}
+                """, AiOpsModels.NativeMonitorInput.class))
+                .hasMessageContaining("Unsupported native monitor field: configJson");
+        long probeId = created.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        awaitCompleted(plan.required("initializationSessionId").asText());
+        JsonNode owned = request(token, path, null).required(0);
+        assertThat(owned.path("enabled").asBoolean()).isTrue();
+        assertThat(owned.path("owned").asBoolean()).isTrue();
+        assertThat(owned.required("triggerEligible").asBoolean()).isTrue();
+        assertThat(owned.path("target").asText()).isEqualTo(endpoint);
+        assertThat(request(token, "/api/v1/monitor/probes", null))
+                .anyMatch(probe -> probe.path("id").asLong() == probeId && probe.path("managed").asBoolean());
+        await().atMost(TIMEOUT).untilAsserted(() -> {
+            var rows = incidents(token, planId);
+            assertThat(rows).hasSize(1);
+            var incident = rows.required(0);
+            assertThat(incident.path("target").asText()).isEqualTo(endpoint);
+            assertThat(incident.path("hostId").asText(null)).isNull();
+            assertThat(incident.path("trigger").path("probeId").asLong()).isEqualTo(probeId);
+        });
+
+        var original = request(token, path + "/" + probeId, null);
+        assertThat(original.required("monitor").required("triggerEligible").asBoolean()).isTrue();
+        long activeVersion = original.required("probeVersion").asLong();
+        var activation = original.required("changes").required(0);
+        assertThat(activation.required("action").asText()).isEqualTo("ENABLE");
+        assertThat(activation.required("trial").required("probeVersion").asLong()).isLessThan(activeVersion);
+        assertThat(nativeAccess.permits(probeId, activeVersion)).isTrue();
+        assertThat(nativeAccess.permits(probeId, activeVersion - 1)).isFalse();
+
+        long actor = plan.required("actorId").asLong();
+        var config = new AiToolContext(actor, "ai-ops", plan.required("initializationSessionId").asText(),
+                new AiToolContext.Global());
+        var outOfScope = new AiOpsModels.NativeMonitorInput("Other", "HTTP", "https://ignored.example.test",
+                "status_code", "GTE", 500d, 60, 5, "Outside the saved endpoints");
+        assertThatThrownBy(() -> nativeMonitors.update(0, probeId, actor, outOfScope, config))
+                .isInstanceOf(BusinessException.class).hasMessage("AI_OPS_NATIVE_MONITOR_SCOPE_UNAVAILABLE");
+        nativeMonitors.lock(planId, probeId, actor, new AiOpsModels.LockRule(true));
+        assertThatThrownBy(() -> nativeMonitors.delete(0, probeId, actor, "Locked", config))
+                .isInstanceOf(BusinessException.class).hasMessage("AI_OPS_NATIVE_MONITOR_USER_LOCKED");
+        assertThatThrownBy(() -> opsPlans.create(actor, new AiOpsModels.PlanInput("Other plan", "Watch", null,
+                List.of(), List.of(probeId), false, false, List.of(), null, null, null)))
+                .isInstanceOf(BusinessException.class).hasMessage("AI_OPS_NETWORK_PROBE_NOT_FOUND");
+
+        var kept = opsPlans.update(actor, planId, new AiOpsModels.PlanInput("Native endpoint", "Check", null,
+                List.of(), List.of(), false, false, List.of(), null, null, null));
+        assertThat(kept.networkTargets()).containsExactly(endpoint);
+        var suspended = nativeMonitors.detail(planId, probeId, null);
+        assertThat(suspended.monitor().enabled()).isFalse();
+        assertThat(suspended.monitor().triggerEligible()).isFalse();
+        assertThat(suspended.probeVersion()).isGreaterThan(activeVersion);
+        assertThat(nativeAccess.permits(probeId, suspended.probeVersion())).isFalse();
+        assertThat(incidents(token, planId).required(0).path("status").asText()).isEqualTo("RETIRED");
+        opsPlans.update(actor, planId, new AiOpsModels.PlanInput("Native endpoint", "Check", null,
+                List.of(), List.of(), true, false, List.of(), null, null, null));
+        var resumed = nativeMonitors.detail(planId, probeId, null);
+        assertThat(resumed.monitor().enabled()).isTrue();
+        assertThat(resumed.probeVersion()).isGreaterThan(suspended.probeVersion());
+
+        var newRevision = nativeMonitors.update(planId, probeId, actor, new AiOpsModels.NativeMonitorInput(
+                "Response time", "HTTP", endpoint, "response_ms", "GT", 1000d, 86400, 5, "Check latency"), null);
+        assertThat(newRevision.probeVersion()).isGreaterThan(resumed.probeVersion());
+        assertThat(newRevision.monitor().enabled()).isFalse();
+        assertThat(newRevision.trialPassed()).isFalse();
+        var enable = new AiOpsModels.EnableRule(true, "A prior trial and other metric cannot qualify");
+        assertThatThrownBy(() -> nativeMonitors.enabled(planId, probeId, actor, enable, null))
+                .isInstanceOf(BusinessException.class).hasMessage("AI_OPS_NATIVE_MONITOR_TRIAL_REQUIRED");
+        nativeMonitors.run(planId, probeId, null);
+        await().atMost(TIMEOUT).untilAsserted(() -> {
+            var trial = nativeMonitors.detail(planId, probeId, null);
+            assertThat(trial.sample()).isNotNull();
+            assertThat(trial.sample().status()).isEqualTo("UNHEALTHY");
+            assertThat(trial.sample().observedAt()).isNotNull();
+            assertThat(trial.trialPassed()).isFalse();
+        });
+        assertThatThrownBy(() -> nativeMonitors.enabled(planId, probeId, actor, enable, null))
+                .isInstanceOf(BusinessException.class).hasMessage("AI_OPS_NATIVE_MONITOR_TRIAL_REQUIRED");
+
+        opsPlans.update(actor, planId, new AiOpsModels.PlanInput("Native endpoint", "New port", null,
+                List.of(), List.of(), false, false, List.of(), null, null, null, List.of("example.test:443")));
+        assertThat(nativeAccess.permits(probeId, newRevision.probeVersion())).isFalse();
+        assertThat(request(token, path, null)).isEmpty();
+        assertThat(request(token, path + "/" + probeId, null).path("retired").asBoolean()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM monitor_probe_run WHERE probe_id=?",
+                Integer.class, probeId)).isGreaterThanOrEqualTo(2);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP", "BANDWIDTH"})
+    void existingNetworkProbeWakesOnceAndRecurrenceUsesANewReadOnlySession(String kind) throws Exception {
+        int jobsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM job", Integer.class);
+        var advertisedTools = new ConcurrentLinkedQueue<String>();
+        var model = mock(ChatModel.class);
+        ChatResponse response = new ChatResponse(List.of(new Generation(new AssistantMessage("Only an observation."))));
+        when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
+            Prompt prompt = invocation.getArgument(0);
+            if (prompt.getOptions() instanceof ToolCallingChatOptions options) {
+                options.getToolCallbacks().forEach(tool -> advertisedTools.add(tool.getToolDefinition().name()));
+            }
+            return Flux.just(response);
+        });
+        when(model.call(any(Prompt.class))).thenReturn(response);
+        when(models.getChatModel(any())).thenReturn(model);
+        when(models.resolveModel(any(), any())).thenReturn(new ChatModelFactory.ResolvedModel(model, "test", "monitor"));
+        when(models.getContextWindowSize(any())).thenReturn(32_000);
+
+        var fixtureStatus = new AtomicInteger(200);
+        HttpServer fixture = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        fixture.createContext("/service", exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(fixtureStatus.get(), 1);
+                exchange.getResponseBody().write('x');
+            }
+        });
+        fixture.start();
+        try {
+            String token = createActorToken();
+            String endpoint = "http://127.0.0.1:" + fixture.getAddress().getPort() + "/service";
+            JsonNode probe = request(token, "/api/v1/monitor/probes", Map.of(
+                    "name", "Loopback " + kind, "kind", kind, "target", endpoint, "intervalSeconds", 86400));
+            long probeId = probe.required("id").asLong();
+            JsonNode plan = request(token, OPS + "/plans", Map.of(
+                    "name", "Network operations test", "objective", "Diagnose HTTP errors",
+                    "targetIds", List.of(), "probeIds", List.of(probeId), "enabled", true));
+            long planId = plan.required("id").asLong();
+
+            sampleNetwork(token, probeId, fixtureStatus, 200, kind);
+            assertThat(incidents(token, planId)).isEmpty();
+
+            sampleNetwork(token, probeId, fixtureStatus, 503, kind);
+            await().atMost(TIMEOUT).untilAsserted(() -> {
+                assertThat(incidents(token, planId).size()).isEqualTo(1);
+                assertThat(launchedIncidents(planId)).isEqualTo(1);
+            });
+            JsonNode first = incidents(token, planId).required(0);
+            String firstSession = first.required("sessionId").asText();
+            awaitCompleted(firstSession);
+
+            sampleNetwork(token, probeId, fixtureStatus, 503, kind);
+            assertThat(incidents(token, planId).size()).isEqualTo(1);
+            assertThat(launchedIncidents(planId)).isEqualTo(1);
+
+            sampleNetwork(token, probeId, fixtureStatus, 200, kind);
+            await().atMost(TIMEOUT).untilAsserted(() -> {
+                JsonNode recovered = incidents(token, planId).required(0);
+                assertThat(recovered.path("status").asText()).isEqualTo("RECOVERED");
+                assertThat(recovered.required("sessionId").asText()).isEqualTo(firstSession);
+            });
+
+            sampleNetwork(token, probeId, fixtureStatus, 502, kind);
+            await().atMost(TIMEOUT).untilAsserted(() -> {
+                assertThat(incidents(token, planId).size()).isEqualTo(2);
+                assertThat(launchedIncidents(planId)).isEqualTo(2);
+            });
+            JsonNode recurrence = incidents(token, planId).required(0);
+            assertThat(recurrence.required("previousSessionId").asText()).isEqualTo(firstSession);
+            String recurrenceSession = recurrence.required("sessionId").asText();
+            assertThat(recurrenceSession).isNotEqualTo(firstSession);
+            awaitCompleted(recurrenceSession);
+            assertThat(advertisedTools).noneMatch(tool -> tool.equals("executeScript") || tool.equals("createTask")
+                    || tool.toLowerCase(java.util.Locale.ROOT).contains("repair"));
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM job", Integer.class)).isEqualTo(jobsBefore);
+            assertThat(jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM ai_chat_notification WHERE session_id IN (?,?) AND kind='RUN_COMPLETED'
+                    """, Integer.class, firstSession, recurrenceSession)).isZero();
+        } finally {
+            fixture.stop(0);
+        }
+    }
+
+    @Test
+    void approvedRepairSurvivesReadOnlyInquiryAndReusesOnlyAfterAnIndependentRetest() throws Exception {
+        String token = createActorToken();
+        String host = "ops-agent-" + UUID.randomUUID().toString().substring(0, 8);
+        createAgent(host);
+        var frames = new LinkedBlockingQueue<JsonNode>();
+        WebSocket agent = connectAgent(host, frames);
+        var mainStatus = new AtomicInteger(200);
+        var causeStatus = new AtomicInteger(200);
+        var fixture = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        fixture.createContext("/symptom", exchange -> {
+            try (exchange) { exchange.sendResponseHeaders(mainStatus.get(), -1); }
+        });
+        fixture.createContext("/cause", exchange -> {
+            try (exchange) { exchange.sendResponseHeaders(causeStatus.get(), -1); }
+        });
+        fixture.start();
+        try {
+            await().atMost(TIMEOUT).until(() -> agentHandler.isAgentConnected(host));
+            String base = "http://127.0.0.1:" + fixture.getAddress().getPort();
+            long symptom = probe(token, base + "/symptom", 500);
+            long cause = probe(token, base + "/cause", 600);
+            var firstCause = new CompletableFuture<Void>();
+            var nextAuthorization = new LinkedBlockingQueue<Long>();
+            String script = "printf '%s' operations-repair-fixture";
+            var proposals = new AtomicInteger();
+            var model = mock(ChatModel.class);
+            ChatResponse explanation = new ChatResponse(List.of(new Generation(new AssistantMessage("Review the recorded evidence."))));
+            when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
+                Prompt prompt = invocation.getArgument(0);
+                if (prompt.getInstructions().stream().anyMatch(ToolResponseMessage.class::isInstance)
+                        || !(prompt.getOptions() instanceof ToolCallingChatOptions options)
+                        || options.getToolCallbacks().stream()
+                        .noneMatch(tool -> "proposeOpsRepair".equals(tool.getToolDefinition().name()))) {
+                    return Flux.just(explanation);
+                }
+                if (proposals.getAndIncrement() == 0) {
+                    firstCause.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                    return Flux.just(toolCall("repair-test", "proposeOpsRepair", Map.of(
+                            "title", "Recover fixture", "cause", "Independent cause endpoint is unavailable",
+                            "scriptContent", script,
+                            "before", List.of(condition(symptom, "GTE", 500), condition(cause, "EQ", 503)),
+                            "after", List.of(condition(symptom, "LT", 400), condition(cause, "LT", 400)))));
+                }
+                Long authorization = nextAuthorization.poll(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                if (authorization == null) throw new IllegalStateException("Test did not supply an authorization");
+                return Flux.just(toolCall("reuse-test", "reuseOpsRepair", Map.of("authorizationId", authorization)));
+            });
+            when(model.call(any(Prompt.class))).thenReturn(explanation);
+            when(models.getChatModel(any())).thenReturn(model);
+            when(models.getChatModel(any(), any())).thenReturn(model);
+            when(models.resolveModel(any(), any())).thenReturn(new ChatModelFactory.ResolvedModel(model, "test", "repair"));
+            when(models.getContextWindowSize(any())).thenReturn(32_000);
+
+            JsonNode plan = request(token, OPS + "/plans", Map.of(
+                    "name", "Repair test", "objective", "Recover the service if the known cause is present",
+                    "targetType", "agent", "targetIds", List.of(host), "probeIds", List.of(symptom, cause),
+                    "networkProbes", List.of(Map.of("probeId", symptom, "agentId", host),
+                            Map.of("probeId", cause, "agentId", host)), "enabled", true));
+            long planId = plan.required("id").asLong();
+            sample(token, symptom, mainStatus, 503);
+            sample(token, cause, causeStatus, 503);
+            firstCause.complete(null);
+
+            await().atMost(TIMEOUT).untilAsserted(() -> assertThat(jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM ai_ops_repair_attempt a
+                    JOIN ai_chat_continuation c ON c.wait_ref=a.pending_task_id
+                    WHERE a.plan_id=? AND a.state='PENDING' AND c.state='WAITING'
+                    """, Integer.class, planId)).isEqualTo(1));
+            JsonNode first = incidents(token, planId).required(0);
+            String session = first.required("sessionId").asText();
+            String pending = jdbc.queryForObject(
+                    "SELECT pending_task_id FROM ai_ops_repair_attempt WHERE session_id=?", String.class, session);
+            String inquiries = OPS + "/sessions/" + session + "/inquiries";
+            var staleInquiry = send(token, inquiries, Map.of("question", "What will run?", "taskId", "stale-task"));
+            assertThat(staleInquiry.statusCode()).isEqualTo(409);
+            assertThat(request(token, inquiries, null)).isEmpty();
+            JsonNode inquiry = request(token, inquiries, Map.of("question", "What will run?", "taskId", pending));
+            assertThat(inquiry.required("answer").asText()).isEqualTo("Review the recorded evidence.");
+            assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_continuation WHERE wait_ref=?", String.class, pending))
+                    .isEqualTo("WAITING");
+            assertThat(frames).isEmpty();
+
+            request(token, "/api/v1/ai/chat/approve/" + pending, Map.of("decision", "ALWAYS"));
+            JsonNode firstJob = frames.poll(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertThat(firstJob).isNotNull();
+            assertThat(firstJob.path("script").asText()).isEqualTo(script);
+            long grant = jdbc.queryForObject(
+                    "SELECT authorization_id FROM ai_ops_repair_attempt WHERE session_id=?", Long.class, session);
+            assertThat(grantState(grant)).isEqualTo("PENDING");
+            mainStatus.set(200);
+            causeStatus.set(200);
+            returnSuccess(agent, firstJob);
+            waitForReceipt(firstJob.path("jobId").asText());
+            // The scheduled interval is 24 hours. Only a fresh probe run requested by the
+            // accepted receipt can activate the authorization within this test window.
+            await().atMost(TIMEOUT).untilAsserted(() -> assertThat(grantState(grant)).isEqualTo("ACTIVE"));
+            assertThat(request(token, OPS + "/incidents?planId=" + planId + "&repairStatus=VERIFIED", null)
+                    .required(0).required("repairStatus").asText()).isEqualTo("VERIFIED");
+            assertThat(request(token, OPS + "/incidents?planId=" + planId + "&repairStatus=UNKNOWN", null)).isEmpty();
+
+            sample(token, symptom, mainStatus, 503);
+            sample(token, cause, causeStatus, 503);
+            nextAuthorization.add(grant);
+            JsonNode reusedJob = frames.poll(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            assertThat(reusedJob).isNotNull();
+            assertThat(reusedJob.path("script").asText()).isEqualTo(script);
+            assertThat(reusedJob.path("jobId").asText()).isNotEqualTo(firstJob.path("jobId").asText());
+            assertThat(jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM ai_ops_repair_attempt WHERE plan_id=? AND pending_task_id IS NOT NULL
+                    """, Integer.class, planId)).isEqualTo(1);
+            mainStatus.set(200);
+            causeStatus.set(200);
+            returnSuccess(agent, reusedJob);
+            waitForReceipt(reusedJob.path("jobId").asText());
+            await().atMost(TIMEOUT).untilAsserted(() -> assertThat(jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM ai_ops_repair_attempt WHERE plan_id=? AND state='VERIFIED'
+                    """, Integer.class, planId)).isEqualTo(2));
+
+            sample(token, symptom, mainStatus, 503);
+            sample(token, cause, causeStatus, 200);
+            nextAuthorization.add(grant);
+            awaitCompleted(incidents(token, planId).required(0).required("sessionId").asText());
+            sample(token, symptom, mainStatus, 200);
+
+            assertThat(jdbc.update("""
+                    UPDATE script SET version=version+1,content='printf updated'
+                    WHERE id=(SELECT a.script_id FROM ai_ops_repair_authorization g
+                              JOIN ai_ops_repair_asset a ON a.id=g.asset_id WHERE g.id=?)
+                    """, grant)).isEqualTo(1);
+            sample(token, symptom, mainStatus, 503);
+            sample(token, cause, causeStatus, 503);
+            nextAuthorization.add(grant);
+            awaitCompleted(incidents(token, planId).required(0).required("sessionId").asText());
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_repair_attempt WHERE plan_id=?", Integer.class, planId))
+                    .isEqualTo(2);
+            assertThat(frames).isEmpty();
+        } finally {
+            agent.abort();
+            fixture.stop(0);
+        }
+    }
+
+    private long probe(String token, String target, int threshold) throws Exception {
+        return request(token, "/api/v1/monitor/probes", Map.of("name", target, "kind", "HTTP", "target", target,
+                "intervalSeconds", 86400, "alertJson",
+                json.writeValueAsString(Map.of("metric", "status_code", "comparator", "GTE", "threshold", threshold))))
+                .required("id").asLong();
+    }
+
+    private static Map<String, Object> condition(long probeId, String operator, int threshold) {
+        return Map.of("probeId", probeId, "metric", "status_code", "operator", operator, "threshold", threshold);
+    }
+
+    private ChatResponse toolCall(String id, String name, Map<String, ?> arguments) throws Exception {
+        return new ChatResponse(List.of(new Generation(AssistantMessage.builder().content("")
+                .toolCalls(List.of(new AssistantMessage.ToolCall(id, "function", name, json.writeValueAsString(arguments))))
+                .build())));
+    }
+
+    private String grantState(long id) {
+        return jdbc.queryForObject("SELECT state FROM ai_ops_repair_authorization WHERE id=?", String.class, id);
+    }
+
+    private void returnSuccess(WebSocket agent, JsonNode execute) throws Exception {
+        returnSuccess(agent, execute, "operations-repair-fixture");
+    }
+
+    private void returnSuccess(WebSocket agent, JsonNode execute, String output) throws Exception {
+        agent.sendText(json.writeValueAsString(Map.of("type", "result", "jobId", execute.required("jobId").asText(),
+                "status", 2, "exitCode", 0, "output", output)), true).join();
+    }
+
+    private void waitForReceipt(String jobId) {
+        await().atMost(TIMEOUT).untilAsserted(() -> assertThat(jdbc.queryForObject(
+                "SELECT status FROM job WHERE id=?", Integer.class, jobId)).isEqualTo(2));
+    }
+
+    private void createAgent(String agentId) {
+        Agent agent = new Agent();
+        agent.setId(agentId);
+        agent.setHostname("ops-test-agent");
+        agent.setIp("127.0.0.1");
+        agent.setOs("linux");
+        agent.setStatus(1);
+        agent.observeHeartbeat(Instant.now());
+        agents.saveAndFlush(agent);
+        identities.initializeExisting(List.of(agentId));
+    }
+
+    private long createCluster(String host) {
+        var cluster = new Cluster();
+        cluster.setName(host);
+        long id = clusters.saveAndFlush(cluster).getId();
+        memberships.addAgents(id, List.of(host));
+        return id;
+    }
+
+    private WebSocket connectAgent(String agentId, LinkedBlockingQueue<JsonNode> frames) throws Exception {
+        return http.newWebSocketBuilder().header("Authorization", "Bearer " + jwt.generateBoundAgentToken(agentId, 1))
+                .connectTimeout(TIMEOUT).buildAsync(URI.create("ws://127.0.0.1:" + port + "/ws/agent/" + agentId),
+                        new WebSocket.Listener() {
+                            private final StringBuilder buffer = new StringBuilder();
+
+                            @Override
+                            public CompletionStage<?> onText(WebSocket socket, CharSequence data, boolean last) {
+                                buffer.append(data);
+                                if (last) {
+                                    try {
+                                        var frame = json.readTree(buffer.toString());
+                                        if ("execute".equals(frame.path("type").asText())) frames.add(frame);
+                                    } catch (java.io.IOException invalid) {
+                                        return CompletableFuture.failedFuture(invalid);
+                                    }
+                                    buffer.setLength(0);
+                                }
+                                socket.request(1);
+                                return CompletableFuture.completedFuture(null);
+                            }
+                        }).get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+    }
+
+    private JsonNode incidents(String token, long planId) throws Exception {
+        return request(token, OPS + "/incidents?planId=" + planId, null);
+    }
+
+    private int launchedIncidents(long planId) {
+        return jdbc.queryForObject("""
+                SELECT COUNT(*) FROM ai_ops_start
+                WHERE plan_id=? AND incident_id IS NOT NULL AND run_id IS NOT NULL
+                """, Integer.class, planId);
+    }
+
+    private void awaitCompleted(String sessionId) {
+        await().atMost(TIMEOUT).untilAsserted(() -> assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM ai_chat_turn WHERE session_id=? AND status='COMPLETED'
+                """, Integer.class, sessionId)).isEqualTo(1));
+    }
+
+    private void sample(String token, long probeId, AtomicInteger fixtureStatus, int status) throws Exception {
+        sampleNetwork(token, probeId, fixtureStatus, status, "HTTP");
+    }
+
+    private void sampleNetwork(String token, long probeId, AtomicInteger fixtureStatus, int status, String kind) throws Exception {
+        fixtureStatus.set(status);
+        boolean bandwidth = "BANDWIDTH".equals(kind);
+        String metric = bandwidth ? "success_percent" : "status_code";
+        int value = bandwidth ? (status == 200 ? 100 : 0) : status;
+        long previousRun = jdbc.queryForObject(
+                "SELECT COALESCE(MAX(id),0) FROM monitor_probe_run WHERE probe_id=?", Long.class, probeId);
+        request(token, "/api/v1/monitor/probes/" + probeId + "/run", Map.of());
+        await().atMost(TIMEOUT).untilAsserted(() -> assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM monitor_metric_point
+                WHERE probe_id=? AND run_id>? AND metric_key=? AND value_double=?
+                """, Integer.class, probeId, previousRun, metric, value)).isPositive());
+    }
+
+    private String createActorToken() {
+        User actor = createActor();
+        return jwt.generateAccessToken(actor.getId(), actor.getUsername(), 0L);
+    }
+
+    private User createActor() {
+        User actor = new User();
+        actor.setUsername("ai-ops-test-" + UUID.randomUUID().toString().substring(0, 8));
+        actor.setPassword("{noop}unused");
+        actor.setRole("super_admin");
+        actor.setStatus(1);
+        users.saveAndFlush(actor);
+        jdbc.update("INSERT INTO user_refresh_generation(user_id,generation) VALUES (?,0)", actor.getId());
+        jdbc.update("UPDATE lite_setup_state SET initialized=1 WHERE id=1");
+        return actor;
+    }
+
+    private JsonNode request(String token, String path, Object body) throws Exception {
+        var response = send(token, path, body);
+        assertThat(response.statusCode()).as("%s: %s", path, response.body()).isEqualTo(200);
+        JsonNode envelope = json.readTree(response.body());
+        assertThat(envelope.path("code").asInt()).as("%s: %s", path, envelope.path("message")).isEqualTo(200);
+        return envelope.path("data");
+    }
+
+    private CompletableFuture<HttpResponse<String>> sendChatRun(String token, String session, String message) throws Exception {
+        return http.sendAsync(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/ai/chat/runs"))
+                .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
+                .header("Idempotency-Key", UUID.randomUUID().toString()).timeout(TIMEOUT)
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("sessionId", session, "message", message))))
+                .build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> send(String token, String path, Object body) throws Exception {
+        var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .header("Authorization", "Bearer " + token).timeout(TIMEOUT);
+        if (body != null) {
+            builder.header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+        }
+        return http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+}

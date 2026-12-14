@@ -27,6 +27,7 @@ const AiChat = lazy(() => import('../pages/ai/chat'));
 const AiScheduled = lazy(() => import('../pages/ai/scheduled'));
 const AiReports = lazy(() => import('../pages/ai/reports'));
 const AiInspection = lazy(() => import('../pages/ai/inspection'));
+const OpsPlanDetail = lazy(() => import('../pages/ai/OpsPlanDetail'));
 const Security = lazy(() => import('../pages/security/SecurityRoute'));
 const KnowledgePage = lazy(() => import('../pages/knowledge'));
 const Monitor = lazy(() => import('../pages/monitor'));
@@ -69,6 +70,7 @@ export {
   AiScheduled,
   AiReports,
   AiInspection,
+  OpsPlanDetail,
   Security,
   SecurityScanDetail,
   KnowledgePage,

@@ -1,0 +1,182 @@
+package com.easyshell.server.ai.ops;
+
+import com.easyshell.server.common.result.R;
+import com.easyshell.server.monitor.service.MonitorReadOnlyProbeScripts;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.CurrentUser;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+
+import static com.easyshell.server.ai.ops.AiOpsModels.*;
+
+@RestController
+@RequiredArgsConstructor
+@PreAuthorize("hasRole('USER')")
+@RequestMapping("/api/v1/ai/ops")
+public class AiOpsController {
+    private final AiOpsPlans plans;
+    private final AiOpsIncidents incidents;
+    private final AiOpsRules rules;
+    private final AiOpsNativeMonitors nativeMonitors;
+
+    @GetMapping("/collectors")
+    public R<List<MonitorReadOnlyProbeScripts.Definition>> collectors() {
+        return R.ok(AiOpsCollectors.available());
+    }
+
+    @GetMapping("/plans")
+    public R<List<Plan>> plans(@CurrentUser ActiveUser actor) {
+        return R.ok(plans.list());
+    }
+
+    @GetMapping("/plans/{planId}")
+    public R<Plan> plan(@PathVariable long planId, @CurrentUser ActiveUser actor) {
+        return R.ok(plans.detail(planId));
+    }
+
+    @GetMapping("/configurations/{sessionId}")
+    public R<ConfigurationSession> configuration(@PathVariable String sessionId, @CurrentUser ActiveUser actor) {
+        return R.ok(plans.configurationSession(sessionId, actor.id()));
+    }
+
+    @PostMapping("/plans")
+    public R<Plan> create(@RequestBody PlanInput input, @CurrentUser ActiveUser actor) {
+        return R.ok(plans.create(actor.id(), input));
+    }
+
+    @PutMapping("/plans/{planId}")
+    public R<Plan> update(@PathVariable long planId, @RequestBody PlanInput input, @CurrentUser ActiveUser actor) {
+        return R.ok(plans.update(actor.id(), planId, input));
+    }
+
+    @DeleteMapping("/plans/{planId}")
+    public R<Void> delete(@PathVariable long planId, @CurrentUser ActiveUser actor) {
+        plans.delete(planId);
+        return R.ok(null);
+    }
+
+    @PostMapping("/plans/{planId}/run")
+    public R<Start> run(@PathVariable long planId, @CurrentUser ActiveUser actor) {
+        return R.ok(plans.run(planId));
+    }
+
+    @GetMapping("/plans/{planId}/monitors")
+    public R<List<PlanMonitor>> monitors(@PathVariable long planId) {
+        return R.ok(nativeMonitors.list(planId, null));
+    }
+
+    @PostMapping("/plans/{planId}/monitors")
+    public R<NativeMonitor> createMonitor(@PathVariable long planId, @RequestBody NativeMonitorInput input,
+                                          @CurrentUser ActiveUser actor) {
+        return R.ok(nativeMonitors.create(planId, actor.id(), input, null));
+    }
+
+    @GetMapping("/plans/{planId}/monitors/{probeId}")
+    public R<NativeMonitor> monitor(@PathVariable long planId, @PathVariable long probeId) {
+        return R.ok(nativeMonitors.detail(planId, probeId, null));
+    }
+
+    @PutMapping("/plans/{planId}/monitors/{probeId}")
+    public R<NativeMonitor> updateMonitor(@PathVariable long planId, @PathVariable long probeId,
+                                          @RequestBody NativeMonitorInput input, @CurrentUser ActiveUser actor) {
+        return R.ok(nativeMonitors.update(planId, probeId, actor.id(), input, null));
+    }
+
+    @DeleteMapping("/plans/{planId}/monitors/{probeId}")
+    public R<Void> deleteMonitor(@PathVariable long planId, @PathVariable long probeId,
+                                 @RequestParam(required = false) String reason, @CurrentUser ActiveUser actor) {
+        nativeMonitors.delete(planId, probeId, actor.id(), reason, null);
+        return R.ok(null);
+    }
+
+    @PostMapping("/plans/{planId}/monitors/{probeId}/run")
+    public R<NativeTrial> runMonitor(@PathVariable long planId, @PathVariable long probeId) {
+        return R.ok(nativeMonitors.run(planId, probeId, null));
+    }
+
+    @PutMapping("/plans/{planId}/monitors/{probeId}/enabled")
+    public R<NativeMonitor> enableMonitor(@PathVariable long planId, @PathVariable long probeId,
+                                          @RequestBody EnableRule input, @CurrentUser ActiveUser actor) {
+        return R.ok(nativeMonitors.enabled(planId, probeId, actor.id(), input, null));
+    }
+
+    @PutMapping("/plans/{planId}/monitors/{probeId}/lock")
+    public R<NativeMonitor> lockMonitor(@PathVariable long planId, @PathVariable long probeId,
+                                        @RequestBody LockRule input, @CurrentUser ActiveUser actor) {
+        return R.ok(nativeMonitors.lock(planId, probeId, actor.id(), input));
+    }
+
+    @GetMapping("/incidents")
+    public R<List<Incident>> incidents(@RequestParam(required = false) Long planId,
+                                         @RequestParam(required = false) String hostId,
+                                         @RequestParam(required = false) String repairStatus,
+                                         @RequestParam(defaultValue = "100") int limit, @CurrentUser ActiveUser actor) {
+        return R.ok(incidents.list(planId, hostId, repairStatus, limit));
+    }
+
+    @GetMapping("/incidents/{id}")
+    public R<Incident> incident(@PathVariable long id, @CurrentUser ActiveUser actor) {
+        return R.ok(incidents.detail(id));
+    }
+
+    @GetMapping("/plans/{planId}/rules")
+    public R<List<Rule>> rules(@PathVariable long planId, @CurrentUser ActiveUser actor) {
+        return R.ok(rules.list(planId, null));
+    }
+
+    @PostMapping("/plans/{planId}/rules")
+    public R<Rule> createRule(@PathVariable long planId, @RequestBody RuleInput input, @CurrentUser ActiveUser actor) {
+        return R.ok(rules.create(planId, actor.id(), input, null));
+    }
+
+    @GetMapping("/plans/{planId}/rules/{ruleId}")
+    public R<Rule> rule(@PathVariable long planId, @PathVariable long ruleId, @CurrentUser ActiveUser actor) {
+        return R.ok(rules.detail(planId, ruleId, null));
+    }
+
+    @PutMapping("/plans/{planId}/rules/{ruleId}")
+    public R<Rule> updateRule(@PathVariable long planId, @PathVariable long ruleId, @RequestBody RuleInput input,
+                              @CurrentUser ActiveUser actor) {
+        return R.ok(rules.update(planId, ruleId, actor.id(), input, null));
+    }
+
+    @DeleteMapping("/plans/{planId}/rules/{ruleId}")
+    public R<Void> deleteRule(@PathVariable long planId, @PathVariable long ruleId,
+                              @RequestParam(required = false) String reason, @CurrentUser ActiveUser actor) {
+        rules.delete(planId, ruleId, actor.id(), reason, null);
+        return R.ok(null);
+    }
+
+    @PostMapping("/plans/{planId}/rules/{ruleId}/run")
+    public R<Trial> runRule(@PathVariable long planId, @PathVariable long ruleId,
+                            @RequestBody(required = false) RunRule input, @CurrentUser ActiveUser actor) {
+        return R.ok(rules.run(planId, ruleId, input, null));
+    }
+
+    @GetMapping("/plans/{planId}/rules/{ruleId}/sample")
+    public R<AiOpsRules.Sample> sample(@PathVariable long planId, @PathVariable long ruleId,
+                                       @RequestParam(required = false) String agentId, @CurrentUser ActiveUser actor) {
+        return R.ok(rules.sample(planId, ruleId, agentId, null));
+    }
+
+    @PutMapping("/plans/{planId}/rules/{ruleId}/lock")
+    public R<Rule> lockRule(@PathVariable long planId, @PathVariable long ruleId, @RequestBody LockRule input,
+                            @CurrentUser ActiveUser actor) {
+        return R.ok(rules.lock(planId, ruleId, actor.id(), input));
+    }
+
+    @PostMapping("/plans/{planId}/rules/{ruleId}/rollback")
+    public R<Rule> rollbackRule(@PathVariable long planId, @PathVariable long ruleId, @RequestBody RollbackRule input,
+                                @CurrentUser ActiveUser actor) {
+        return R.ok(rules.rollback(planId, ruleId, actor.id(), input));
+    }
+
+    @PutMapping("/plans/{planId}/rules/{ruleId}/enabled")
+    public R<Rule> enableRule(@PathVariable long planId, @PathVariable long ruleId, @RequestBody EnableRule input,
+                              @CurrentUser ActiveUser actor) {
+        return R.ok(rules.enabled(planId, ruleId, actor.id(), input, null));
+    }
+}

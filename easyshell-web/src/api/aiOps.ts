@@ -1,0 +1,314 @@
+import request from './request';
+import type { ApiResponse } from '../types';
+
+const root = '/v1/ai/ops';
+const planPath = (id: number) => `${root}/plans/${id}`;
+
+export interface OpsPlanInput {
+  name: string;
+  objective: string;
+  targetType: 'agent' | 'cluster' | null;
+  targetIds: string[];
+  networkTargets?: string[];
+  probeIds: number[];
+  networkProbes?: OpsNetworkBinding[];
+  enabled: boolean;
+  autoConfigure?: boolean;
+  notifyCompleted: boolean;
+  notifyChannels: string[];
+  provider?: string | null;
+  model?: string | null;
+}
+
+export interface OpsNetworkBinding {
+  probeId: number;
+  agentId?: string | null;
+}
+
+export interface OpsPlan extends OpsPlanInput {
+  id: number;
+  version?: number;
+  initializationSessionId?: string | null;
+  status?: string | null;
+  lastError?: string | null;
+  configuration?: OpsStart | null;
+}
+
+export interface OpsStart {
+  sessionId: string;
+  runId?: string | null;
+  status: string;
+  error?: string | null;
+}
+
+export interface OpsConfigurationSession {
+  planId: number;
+  planName: string;
+  planDeleted: boolean;
+  objective?: string | null;
+  configuration: OpsStart;
+}
+
+export interface OpsEvidence {
+  probeId: number;
+  probeVersion: number;
+  runId: number;
+  observedAt: string;
+  metric: string;
+  value: number;
+  unit?: string | null;
+  comparator: string;
+  threshold: number;
+}
+
+export interface OpsIncident {
+  id: number;
+  planId: number;
+  sessionId?: string | null;
+  previousSessionId?: string | null;
+  hostId?: string | null;
+  target?: string | null;
+  observationAgentId?: string | null;
+  status: string;
+  repairStatus?: string | null;
+  startedAt: string;
+  recoveredAt?: string | null;
+  summary?: string | null;
+  evidence?: unknown;
+  trigger?: OpsEvidence | null;
+  latest?: OpsEvidence | null;
+  recovery?: OpsEvidence | null;
+  relatedEvidence?: { ruleId: number; status: string; latest: OpsEvidence; recovery?: OpsEvidence | null }[];
+  trend?: { from: string; to: string; samples: number; min: number; max: number; latest: number } | null;
+}
+
+export type OpsIncidentFilters = { planId?: number; hostId?: string; repairStatus?: string };
+
+export function listOpsPlans(): Promise<ApiResponse<OpsPlan[]>> {
+  return request.get(`${root}/plans`);
+}
+
+export function getOpsPlan(id: number): Promise<ApiResponse<OpsPlan>> {
+  return request.get(planPath(id));
+}
+
+export function getOpsConfigurationSession(sessionId: string): Promise<ApiResponse<OpsConfigurationSession>> {
+  return request.get(`${root}/configurations/${encodeURIComponent(sessionId)}`);
+}
+
+export interface OpsPlanMonitor {
+  probeId: number;
+  name: string;
+  kind: string;
+  target: string;
+  enabled: boolean;
+  owned: boolean;
+  triggerEligible?: boolean;
+  intervalSeconds: number;
+  alertJson?: string | null;
+  configJson?: string | null;
+}
+
+export function listOpsPlanMonitors(id: number): Promise<ApiResponse<OpsPlanMonitor[]>> {
+  return request.get(`${planPath(id)}/monitors`);
+}
+
+export function saveOpsPlan(input: OpsPlanInput, id?: number): Promise<ApiResponse<OpsPlan>> {
+  return id == null ? request.post(`${root}/plans`, input) : request.put(planPath(id), input);
+}
+
+export function deleteOpsPlan(id: number): Promise<ApiResponse<void>> {
+  return request.delete(planPath(id));
+}
+
+export function runOpsPlan(id: number): Promise<ApiResponse<OpsStart>> {
+  return request.post(`${planPath(id)}/run`);
+}
+
+export function listOpsIncidents(params: OpsIncidentFilters): Promise<ApiResponse<OpsIncident[]>> {
+  return request.get(`${root}/incidents`, { params });
+}
+
+export interface OpsRuleInput {
+  name: string;
+  collector: string;
+  comparator: string;
+  threshold: number;
+  intervalSeconds: number;
+  timeoutSeconds: number;
+  enabled: boolean;
+  reason?: string;
+  agentId?: string | null;
+  relatedRuleId?: number | null;
+  scriptContent?: string | null;
+  metricUnit?: string | null;
+}
+
+export interface OpsRule extends OpsRuleInput {
+  id: number;
+  locked: boolean;
+  deleted?: boolean;
+  version: number;
+  unit?: string;
+  approvalStatus?: 'pending' | 'approved' | 'rejected' | 'expired' | null;
+  collectorTrial?: {
+    status: 'PENDING' | 'RUNNING' | 'PASSED' | 'FAILED' | 'UNKNOWN' | 'SCOPE_CHANGED';
+    errorCode?: string | null;
+  } | null;
+  activeInstanceCount?: number;
+  changes: OpsRuleVersion[];
+  instances: { agentId: string; probeId: number; status: string }[];
+}
+
+export interface OpsRuleVersion {
+  version: number;
+  action: string;
+  actorId?: number;
+  reason?: string | null;
+  sourceSessionId?: string | null;
+  changedAt?: string | null;
+  definition: OpsRuleInput;
+  unit?: string;
+}
+
+// Projections for recorded remediation, authorization and reusable experience.
+export interface OpsAuthorization {
+  id: number;
+  status: string;
+  hostId?: string | null;
+  scriptVersion?: string | number | null;
+}
+
+export interface OpsRepairVerification {
+  attemptId: number;
+  status: string;
+  taskId?: string | null;
+  jobId?: string | null;
+  cause?: string | null;
+  before?: unknown;
+  atSend?: unknown;
+  after?: unknown;
+  receiptAt?: string | null;
+  releaseBasis?: string | null;
+}
+
+export interface OpsRepairDetail {
+  authorizations: OpsAuthorization[];
+  approvalStatus?: string | null;
+  scriptVersion?: string | number | null;
+  verification?: OpsRepairVerification | null;
+}
+
+export interface OpsScriptVersion {
+  id: number;
+  interpreter: string;
+  scriptPreview: string;
+}
+
+export function getOpsScriptVersion(id: number): Promise<ApiResponse<OpsScriptVersion>> {
+  return request.get(`${root}/script-versions/${id}`);
+}
+
+export type OpsExperienceScope = 'HOST' | 'CLUSTER' | 'GENERAL';
+
+export interface OpsExperience {
+  id: number;
+  scope: OpsExperienceScope;
+  title: string;
+  summary?: string | null;
+  cause?: string | null;
+  conditions?: string | null;
+  hostId?: string | null;
+  clusterId?: number | null;
+  verifiedHostIds?: string[];
+  incidentId?: number | null;
+  scriptId?: string | number | null;
+  scriptVersion?: string | number | null;
+}
+
+export function getOpsIncident(id: number): Promise<ApiResponse<OpsIncident>> {
+  return request.get(`${root}/incidents/${id}`);
+}
+
+export function getOpsRepairDetail(id: number): Promise<ApiResponse<OpsRepairDetail>> {
+  return request.get(`${root}/incidents/${id}/repair`);
+}
+
+const rulesPath = (planId: number) => `${planPath(planId)}/rules`;
+const rulePath = (planId: number, ruleId: number) => `${rulesPath(planId)}/${ruleId}`;
+
+export interface OpsCollector {
+  id: string;
+  unit: string;
+}
+
+export function listOpsCollectors(): Promise<ApiResponse<OpsCollector[]>> {
+  return request.get(`${root}/collectors`);
+}
+
+export function listOpsRules(planId: number): Promise<ApiResponse<OpsRule[]>> {
+  return request.get(rulesPath(planId));
+}
+
+export function saveOpsRule(planId: number, input: OpsRuleInput, ruleId?: number): Promise<ApiResponse<OpsRule>> {
+  return ruleId == null
+    ? request.post(rulesPath(planId), input)
+    : request.put(rulePath(planId, ruleId), input);
+}
+
+export function deleteOpsRule(planId: number, ruleId: number): Promise<ApiResponse<void>> {
+  return request.delete(rulePath(planId, ruleId));
+}
+
+export function setOpsRuleLocked(planId: number, ruleId: number, locked: boolean): Promise<ApiResponse<OpsRule>> {
+  return request.put(`${rulePath(planId, ruleId)}/lock`, { locked });
+}
+
+export function rollbackOpsRule(planId: number, ruleId: number, version: number, reason?: string): Promise<ApiResponse<OpsRule>> {
+  return request.post(`${rulePath(planId, ruleId)}/rollback`, { version, reason });
+}
+
+export function runOpsRule(planId: number, ruleId: number, agentId: string): Promise<ApiResponse<{ status: string }>> {
+  return request.post(`${rulePath(planId, ruleId)}/run`, { agentId });
+}
+
+export function listOpsExperiences(): Promise<ApiResponse<OpsExperience[]>> {
+  return request.get(`${root}/experiences`);
+}
+
+export function revokeOpsAuthorization(id: number): Promise<ApiResponse<void>> {
+  return request.post(`${root}/authorizations/${id}/revoke`);
+}
+
+export function isOpsSession(id?: string | null): boolean {
+  return isOpsIncidentSession(id) || isOpsConfigurationSession(id);
+}
+
+export function isOpsConfigurationSession(id?: string | null): boolean {
+  return id?.startsWith('ops_config_') === true;
+}
+
+export function isOpsIncidentSession(id?: string | null): boolean {
+  return id?.startsWith('ops_incident_') === true;
+}
+
+export function isOpsApproval(approval: { sessionId?: string | null; source?: string | null; eligible?: boolean }): boolean {
+  return isOpsSession(approval.sessionId) || approval.source === 'ai_ops' || approval.eligible === true;
+}
+
+export const isCollectorApproval = (approval: { source?: string | null }) => approval.source === 'ai_ops_collector';
+
+export interface OpsInquiry {
+  id: number;
+  question: string;
+  answer: string;
+  createdAt: string;
+}
+
+export function listOpsInquiries(sessionId: string): Promise<ApiResponse<OpsInquiry[]>> {
+  return request.get(`${root}/sessions/${encodeURIComponent(sessionId)}/inquiries`);
+}
+
+export function askAboutOpsApproval(sessionId: string, taskId: string, question: string, signal: AbortSignal): Promise<ApiResponse<OpsInquiry>> {
+  return request.post(`${root}/sessions/${encodeURIComponent(sessionId)}/inquiries`, { question, taskId }, { signal, timeout: 120_000 });
+}

@@ -333,8 +333,9 @@ export interface ChatDecisionResult {
   resumedRunId?: string | null;
 }
 
-export function approveExecution(taskId: string): Promise<ApiResponse<ChatDecisionResult>> {
-  return request.post(`/v1/ai/chat/approve/${taskId}`);
+export function approveExecution(taskId: string, decision?: 'ALWAYS'): Promise<ApiResponse<ChatDecisionResult>> {
+  const path = `/v1/ai/chat/approve/${encodeURIComponent(taskId)}`;
+  return decision ? request.post(path, { decision }) : request.post(path);
 }
 
 export function rejectExecution(taskId: string): Promise<ApiResponse<ChatDecisionResult>> {
@@ -381,8 +382,9 @@ export interface SessionApproval {
   expiresAt?: string | null;
   canConfirm?: boolean;
   dispatchedTaskId?: string | null;
-  /** `security_script` identifies verification runs that may be approved after the scan ends. */
+  /** Server-assigned provenance; AI operations never use the risk-based page policy. */
   source?: string | null;
+  eligible?: boolean;
 }
 
 /** Session-scoped pending approvals; the server derives them from frozen provenance. */

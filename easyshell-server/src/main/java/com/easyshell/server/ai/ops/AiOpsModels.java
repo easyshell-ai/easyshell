@@ -1,0 +1,127 @@
+package com.easyshell.server.ai.ops;
+
+import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.JsonNode;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+public final class AiOpsModels {
+    private AiOpsModels() {}
+
+    public record PlanInput(String name, String objective, String targetType, List<String> targetIds,
+                            List<Long> probeIds, Boolean enabled, Boolean notifyCompleted, List<String> notifyChannels,
+                            String provider, String model, List<NetworkBinding> networkProbes, List<String> networkTargets,
+                            Boolean autoConfigure) {
+        public PlanInput(String name, String objective, String targetType, List<String> targetIds,
+                         List<Long> probeIds, Boolean enabled, Boolean notifyCompleted, List<String> notifyChannels,
+                         String provider, String model, List<NetworkBinding> networkProbes, List<String> networkTargets) {
+            this(name, objective, targetType, targetIds, probeIds, enabled, notifyCompleted, notifyChannels,
+                    provider, model, networkProbes, networkTargets, null);
+        }
+
+        public PlanInput(String name, String objective, String targetType, List<String> targetIds,
+                         List<Long> probeIds, Boolean enabled, Boolean notifyCompleted, List<String> notifyChannels,
+                         String provider, String model, List<NetworkBinding> networkProbes) {
+            this(name, objective, targetType, targetIds, probeIds, enabled, notifyCompleted, notifyChannels,
+                    provider, model, networkProbes, null);
+        }
+
+        boolean usesAutomaticSetup() { return !Boolean.FALSE.equals(autoConfigure); }
+    }
+
+    public record NetworkBinding(Long probeId, String agentId) {}
+
+    public record Plan(long id, long actorId, long version, String name, String objective, String targetType,
+                       List<String> targetIds, List<Long> probeIds, boolean enabled, boolean notifyCompleted,
+                       List<String> notifyChannels, String provider, String model, List<NetworkBinding> networkProbes,
+                       List<String> networkTargets,
+                       boolean deleted, String initializationSessionId, String status, String lastError,
+                       Start configuration, LocalDateTime createdAt, LocalDateTime updatedAt, boolean autoConfigure) {}
+
+    public record PlanMonitor(long probeId, String name, String kind, String target, boolean enabled, boolean owned,
+                              int intervalSeconds, String alertJson, String configJson,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) Boolean triggerEligible) {
+        PlanMonitor withTriggerEligibility(Boolean eligible) {
+            return new PlanMonitor(probeId, name, kind, target, enabled, owned, intervalSeconds, alertJson, configJson, eligible);
+        }
+    }
+
+    public record NativeMonitorInput(String name, String kind, String target, String metric, String comparator,
+                                     Double threshold, Integer intervalSeconds, Integer timeoutSeconds, String reason) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, Object value) {
+            throw new IllegalArgumentException("Unsupported native monitor field: " + name);
+        }
+    }
+
+    public record NativeMonitor(PlanMonitor monitor, long probeVersion, boolean locked, boolean retired,
+                                MonitorSample sample, boolean trialPassed, List<NativeMonitorChange> changes) {}
+
+    public record MonitorSample(long probeId, long probeVersion, long runId, String status, boolean trusted,
+                                LocalDateTime observedAt, String errorCode, JsonNode metrics) {}
+
+    public record NativeMonitorChange(long version, long probeVersion, String action, long actorId,
+                                      String sourceSessionId, String reason, NativeMonitorInput definition,
+                                      MonitorSample trial, LocalDateTime changedAt) {}
+
+    public record NativeTrial(long probeId, long probeVersion, String status) {}
+
+    public record Start(String sessionId, String runId, String status, String error) {}
+
+    public record ConfigurationSession(long planId, String planName, boolean planDeleted, String objective,
+                                       Start configuration) {}
+
+    public record RuleInput(String name, String collector, String comparator, Double threshold, Integer intervalSeconds,
+                            Integer timeoutSeconds, Boolean enabled, String reason, String agentId, Long relatedRuleId,
+                            String scriptContent, String metricUnit) {
+        public RuleInput(String name, String collector, String comparator, Double threshold, Integer intervalSeconds,
+                         Integer timeoutSeconds, Boolean enabled, String reason, String agentId, Long relatedRuleId) {
+            this(name, collector, comparator, threshold, intervalSeconds, timeoutSeconds, enabled, reason, agentId,
+                    relatedRuleId, null, null);
+        }
+
+        public RuleInput(String name, String collector, String comparator, Double threshold, Integer intervalSeconds,
+                         Integer timeoutSeconds, Boolean enabled, String reason, String agentId) {
+            this(name, collector, comparator, threshold, intervalSeconds, timeoutSeconds, enabled, reason, agentId, null);
+        }
+    }
+
+    public record Rule(long id, long planId, long version, String name, String collector, String unit, String comparator,
+                       double threshold, int intervalSeconds, int timeoutSeconds, boolean enabled, boolean locked,
+                       boolean deleted, String agentId, Long relatedRuleId, List<Change> changes, List<Instance> instances,
+                       String scriptContent, String approvalStatus, CollectorTrial collectorTrial,
+                       long activeInstanceCount) {}
+
+    public enum CollectorTrialStatus { PENDING, RUNNING, PASSED, FAILED, UNKNOWN, SCOPE_CHANGED }
+
+    public record CollectorTrial(CollectorTrialStatus status, String errorCode) {}
+
+    public record Change(long version, String action, long actorId, String sourceSessionId, String reason,
+                         LocalDateTime changedAt, RuleInput definition, String unit) {}
+
+    public record Instance(String agentId, long generation, long probeId, long ruleVersion, String status) {}
+
+    public record RunRule(String agentId) {}
+    public record LockRule(Boolean locked) {}
+    public record RollbackRule(Long version, String reason) {}
+    public record EnableRule(Boolean enabled, String reason) {}
+    public record Trial(long probeId, String agentId, long generation, String status) {}
+
+    public record Evidence(long probeId, long probeVersion, long runId, String kind, String target,
+                           String observationAgentId, Long observationGeneration, LocalDateTime observedAt,
+                           String metric, double value, String unit, String comparator, double threshold) {}
+
+    public record Trend(LocalDateTime from, LocalDateTime to, long samples, double min, double max, double latest,
+                        long durationSeconds) {}
+
+    public record RelatedEvidence(long ruleId, String status, Evidence latest, Evidence recovery) {}
+
+    public record Incident(long id, long planId, Long ruleId, long probeId, String status, String target,
+                           String hostId, String agentId, Long generation, String observationAgentId,
+                           Long observationGeneration, String sessionId, String previousSessionId, Start start,
+                           Evidence trigger, Evidence latest, Evidence recovery, Trend trend, LocalDateTime startedAt,
+                           LocalDateTime updatedAt, LocalDateTime recoveredAt, List<RelatedEvidence> relatedEvidence,
+                           String repairStatus) {}
+}

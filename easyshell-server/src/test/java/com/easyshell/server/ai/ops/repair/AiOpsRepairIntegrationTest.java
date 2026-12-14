@@ -1,0 +1,463 @@
+package com.easyshell.server.ai.ops.repair;
+
+import com.easyshell.server.ai.model.entity.AiChatSession;
+import com.easyshell.server.ai.model.vo.RiskAssessment;
+import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.risk.CommandRiskEngine;
+import com.easyshell.server.ai.risk.RiskLevel;
+import com.easyshell.server.ai.service.AiExecutionService;
+import com.easyshell.server.ai.service.ShellInvocationService;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.dto.JobResultRequest;
+import com.easyshell.server.model.entity.Agent;
+import com.easyshell.server.model.entity.Job;
+import com.easyshell.server.model.entity.User;
+import com.easyshell.server.monitor.service.MonitorReadOnlyProbeScripts;
+import com.easyshell.server.monitor.service.MonitorProbeService;
+import com.easyshell.server.repository.AgentRepository;
+import com.easyshell.server.repository.UserRepository;
+import com.easyshell.server.security.JwtUtils;
+import com.easyshell.server.service.DispatchConfirmationHmac;
+import com.easyshell.server.service.DispatchConfirmationService;
+import com.easyshell.server.service.HostIdentityService;
+import com.easyshell.server.service.JobSendLedger;
+import com.easyshell.server.support.TemplateH2Database;
+import com.easyshell.server.websocket.AgentWebSocketHandler;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.convention.TestBean;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.when;
+
+/** Real tool, HTTP, confirmation, task, and receipt stores. The transport never executes a command. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "server.address=127.0.0.1", "spring.jpa.hibernate.ddl-auto=none", "spring.jpa.show-sql=false",
+        "easyshell.ai.ops.repair-reconcile-ms=3600000"
+})
+@ActiveProfiles("test")
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+class AiOpsRepairIntegrationTest {
+    private static final String SCRIPT = "printf '%s\\n' '{{marker}}'";
+    private static final String RENDERED = "printf '%s\\n' 'ops-repair-fixture'";
+    private static final String CONNECTION = "ops-test-agent";
+    private static final String METRIC = "used_percent";
+    private static final Duration WAIT = Duration.ofSeconds(15);
+    private static final AtomicLong IDS = new AtomicLong(42500);
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) {
+        String url = TemplateH2Database.newUrl(";MODE=MySQL");
+        registry.add("spring.datasource.url", () -> url);
+    }
+
+    @TestBean DispatchConfirmationHmac dispatchConfirmationHmac;
+
+    static DispatchConfirmationHmac dispatchConfirmationHmac() {
+        return new DispatchConfirmationHmac(Base64.getEncoder().encodeToString(new byte[32]));
+    }
+
+    @MockitoBean StringRedisTemplate redis;
+    @MockitoBean AgentWebSocketHandler agentTransport;
+    @MockitoBean AiOpsRepairScope scopeOwner;
+    @MockitoSpyBean CommandRiskEngine risks;
+    @MockitoSpyBean MonitorProbeService monitor;
+    @Autowired AiOpsRepairTools tools;
+    @Autowired AiOpsRepairService repairs;
+    @Autowired AiOpsRepairResults results;
+    @Autowired AiOpsRepairLibrary library;
+    @Autowired AiExecutionService executions;
+    @Autowired DispatchConfirmationService approvals;
+    @Autowired ShellInvocationService invocations;
+    @Autowired JobSendLedger ledger;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired UserRepository users;
+    @Autowired AgentRepository agents;
+    @Autowired AiChatSessionRepository sessions;
+    @Autowired HostIdentityService identities;
+    @Autowired JwtUtils jwt;
+    @Autowired ObjectMapper json;
+    @LocalServerPort int port;
+
+    private final HttpClient http = HttpClient.newHttpClient();
+    private final LinkedBlockingQueue<Job> sent = new LinkedBlockingQueue<>();
+    private final AtomicReference<Runnable> beforeClaim = new AtomicReference<>();
+
+    @BeforeEach
+    void transport() {
+        doCallRealMethod().when(scopeOwner).resolveAtSend(any());
+        doNothing().when(monitor).requestRetest(anyLong(), anyLong(), any());
+        when(agentTransport.isAgentConnected(anyString())).thenReturn(true);
+        when(agentTransport.dispatchJobDetailed(anyString(), any(Job.class), anyString(), anyInt(), anyLong(), anyBoolean()))
+                .thenAnswer(call -> {
+                    String agent = call.getArgument(0);
+                    Job job = call.getArgument(1);
+                    String script = call.getArgument(2);
+                    int timeout = call.getArgument(3);
+                    long generation = call.getArgument(4);
+                    boolean bound = call.getArgument(5);
+                    Runnable hook = beforeClaim.getAndSet(null);
+                    if (hook != null) hook.run();
+                    if (ledger.start(job.getId(), agent, generation, CONNECTION, "BOUND", bound, timeout) == null) {
+                        return AgentWebSocketHandler.DispatchResult.notSent(
+                                AgentWebSocketHandler.DispatchFailure.CLAIM_REJECTED, generation, generation, "BOUND");
+                    }
+                    if (!RENDERED.equals(script)) throw new AssertionError("Unexpected script fixture");
+                    sent.add(job);
+                    return AgentWebSocketHandler.DispatchResult.sent();
+                });
+    }
+
+    @Test
+    void alwaysActivatesOnlyOnExactReceiptAndIndependentAfterSampleAndReusesWithoutHumanAudit() throws Exception {
+        var fixture = fixture();
+        var incident = incident(fixture);
+        sample(fixture, 84, true, -8, -6);
+        var proposal = propose(incident);
+        assertThat(proposal.status()).isEqualTo("WAITING_CONFIRMATION");
+        var approval = executions.getPendingApprovalsForSession(incident.context().sessionId()).get(0);
+        assertThat(approval.eligible()).isTrue();
+        assertThat(approval.repairEvidence().prerequisites()).hasSize(2);
+        assertThat(invocations.approvalTaskId(incident.context(), proposal.invocation()))
+                .isEqualTo(proposal.admission().confirmationTaskId());
+        assertThatThrownBy(() -> approvals.confirmAutomatically(proposal.admission().confirmationTaskId(), fixture.actor().getId()))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("personal");
+        assertThat(approve(incident, proposal.admission(), "{\"decision\":\"ALWAYS\"}")).isEqualTo(200);
+        Job first = sent.poll(WAIT.toSeconds(), TimeUnit.SECONDS);
+        assertThat(first).isNotNull();
+        var pending = library.details(fixture.actor().getId(), incident.binding().incidentId());
+        long authorizationId = pending.authorizations().get(0).id();
+        assertThat(pending.authorizations().get(0).status()).isEqualTo("PENDING");
+        var wrong = receipt(first, 0);
+        assertThat(ledger.result(wrong, fixture.agentId(), 1, "wrong-connection")).isFalse();
+        results.reconcile();
+        assertThat(state(proposal)).isEqualTo("DISPATCHED");
+        assertThat(ledger.result(wrong, fixture.agentId(), 1, CONNECTION)).isTrue();
+        sample(fixture, 60, true, -1, 0); // Run started before the receipt.
+        results.reconcile();
+        assertThat(state(proposal)).isEqualTo("VERIFYING");
+        sample(fixture, 75, true, 0, 0); // Independent, but still above the frozen recovery target.
+        results.reconcile();
+        assertThat(state(proposal)).isEqualTo("VERIFYING");
+        sample(fixture, 60, true, 0, 0);
+        results.reconcile();
+        assertThat(state(proposal)).isEqualTo("VERIFYING");
+        when(scopeOwner.resolve(incident.binding(), true)).thenReturn(Optional.empty());
+        results.reconcile();
+        results.reconcile();
+        assertThat(state(proposal)).isEqualTo("VERIFIED");
+        var detail = library.details(fixture.actor().getId(), incident.binding().incidentId());
+        assertThat(detail.authorizations().get(0).status()).isEqualTo("ACTIVE");
+        assertThat(detail.verification().atSend().get(0).path("value").asDouble()).isEqualTo(84);
+        assertThat(detail.verification().after().get(0).path("value").asDouble()).isEqualTo(60);
+        var experience = library.list(fixture.actor().getId()).stream()
+                .filter(row -> row.incidentId() == incident.binding().incidentId()).toList();
+        assertThat(experience).hasSize(1);
+        assertThat(jdbc.queryForObject("SELECT content FROM script WHERE id=?", String.class, experience.get(0).scriptId()))
+                .isEqualTo(RENDERED);
+
+        var recurrence = incident(fixture);
+        assertThatThrownBy(() -> reuse(recurrence, authorizationId)).hasMessageContaining("prerequisite");
+        sample(fixture, 84, true, 0, 0);
+        var reused = reuse(recurrence, authorizationId);
+        assertThat(reused.status()).isEqualTo("DISPATCHED");
+        Job second = sent.poll(WAIT.toSeconds(), TimeUnit.SECONDS);
+        assertThat(second).isNotNull();
+        assertThat(second.getTaskId()).isEqualTo(reused.taskId());
+        assertThat(jdbc.queryForObject("SELECT source FROM task WHERE id=?", String.class, second.getTaskId())).isEqualTo("ai_ops");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM dispatch_confirmation WHERE dispatched_task_id=?",
+                Long.class, second.getTaskId())).isZero();
+        var reusedDetail = library.details(fixture.actor().getId(), recurrence.binding().incidentId());
+        assertThat(reusedDetail.verification().releaseBasis()).isEqualTo("REUSE_AUTHORIZATION");
+        assertThatThrownBy(() -> reuse(recurrence, authorizationId)).hasMessageContaining("existing repair");
+        ledger.unknown(second.getId());
+        results.reconcile();
+        assertThat(library.details(fixture.actor().getId(), recurrence.binding().incidentId()).verification().status())
+                .isEqualTo("UNKNOWN");
+        assertThatThrownBy(() -> reuse(incident(fixture), authorizationId)).hasMessageContaining("unresolved result");
+        assertThat(sent).isEmpty();
+
+        var differentHost = incident(fixture());
+        assertThatThrownBy(() -> reuse(differentHost, authorizationId)).hasMessageContaining("does not apply");
+        library.revoke(fixture.actor().getId(), authorizationId);
+        assertThatThrownBy(() -> reuse(incident(fixture), authorizationId)).hasMessageContaining("inactive");
+
+        library.share(incident.binding(), experience.get(0).id(), AiOpsRepairLibrary.ScopeKind.CLUSTER, 88L,
+                "Cluster reference", "May investigate the same threshold");
+        library.share(incident.binding(), experience.get(0).id(), AiOpsRepairLibrary.ScopeKind.GENERAL, null,
+                "General reference", "Check independent evidence");
+        var references = library.references(differentHost.binding());
+        assertThat(references.authorizations()).isEmpty();
+        assertThat(references.experiences()).extracting(AiOpsRepairLibrary.Experience::scope)
+                .containsExactly(AiOpsRepairLibrary.ScopeKind.CLUSTER, AiOpsRepairLibrary.ScopeKind.GENERAL);
+
+        var other = differentHost.fixture();
+        sample(other, 84, true, 0, 0);
+        var copy = repairs.propose(differentHost.context(), differentHost.binding(), UUID.randomUUID().toString(),
+                new AiOpsRepairService.Proposal("Copied repair", "Measured threshold exceeded", null, null,
+                        references.experiences().get(0).scriptVersion(), null, null,
+                        List.of(new AiOpsRepairEvidence.Condition(other.probeId(), METRIC, AiOpsRepairEvidence.Operator.GT, 80)),
+                        List.of(new AiOpsRepairEvidence.Condition(other.probeId(), METRIC, AiOpsRepairEvidence.Operator.LT, 70))));
+        assertThat(copy.status()).isEqualTo("WAITING_CONFIRMATION");
+        assertThat(sent).isEmpty();
+        assertThat(approve(differentHost, copy, null)).isEqualTo(200);
+        Job copied = sent.poll(WAIT.toSeconds(), TimeUnit.SECONDS);
+        assertThat(copied).isNotNull();
+        assertThat(ledger.result(receipt(copied, 0), other.agentId(), 1, CONNECTION)).isTrue();
+        sample(other, 60, true, 0, 0);
+        when(scopeOwner.resolve(differentHost.binding(), true)).thenReturn(Optional.empty());
+        results.reconcile();
+        var copiedDetail = library.details(other.actor().getId(), differentHost.binding().incidentId());
+        assertThat(copiedDetail.verification().status()).isEqualTo("VERIFIED");
+        assertThat(copiedDetail.scriptVersion()).isEqualTo(detail.scriptVersion());
+        assertThat(copiedDetail.authorizations()).isEmpty();
+    }
+
+    @Test
+    void unchangedGateBlocksUntrustedChangedAndExpiredWorkAndOldEmptyDecisionRemainsOneTime() throws Exception {
+        var fixture = fixture();
+        var incident = incident(fixture);
+        sample(fixture, 85, false, -7, -6);
+        assertThatThrownBy(() -> propose(incident)).hasMessageContaining("verified sample");
+        sample(fixture, 85, true, -5, -4);
+        var stale = propose(incident);
+        sample(fixture, 60, true, -3, -2);
+        assertThat(approve(incident, stale.admission(), "{\"decision\":\"ALWAYS\"}")).isEqualTo(409);
+        assertThat(state(stale)).isEqualTo("PENDING");
+        assertThat(sent).isEmpty();
+        approvals.reject(stale.admission().confirmationTaskId(), fixture.actor().getId());
+        assertThat(state(stale)).isEqualTo("REJECTED");
+
+        sample(fixture, 85, true, -1, 0);
+        var expired = propose(incident);
+        jdbc.update("UPDATE dispatch_confirmation SET expires_at=? WHERE pending_task_id=?",
+                LocalDateTime.now().minusSeconds(1), expired.admission().confirmationTaskId());
+        assertThat(approve(incident, expired.admission(), null)).isEqualTo(409);
+        approvals.expirePending();
+        assertThat(state(expired)).isEqualTo("EXPIRED");
+        assertThat(sent).isEmpty();
+
+        var blockedAtClaim = propose(incident);
+        beforeClaim.set(() -> sample(fixture, 60, true, 0, 0));
+        assertThat(approve(incident, blockedAtClaim.admission(), null)).isEqualTo(200);
+        await().atMost(WAIT).untilAsserted(() -> {
+            results.reconcile();
+            assertThat(state(blockedAtClaim)).isEqualTo("FAILED");
+        });
+        assertThat(sent).isEmpty();
+        assertThat(library.details(fixture.actor().getId(), incident.binding().incidentId()).authorizations()).isEmpty();
+    }
+
+    @Test
+    void revocationDuringQueueWaitPreventsTheFirstSend() throws Exception {
+        var fixture = fixture();
+        var incident = incident(fixture);
+        sample(fixture, 84, true, -8, -6);
+        var proposal = propose(incident);
+        beforeClaim.set(() -> {
+            long actor = fixture.actor().getId();
+            var grant = library.details(actor, incident.binding().incidentId()).authorizations().get(0);
+            library.revoke(actor, grant.id());
+        });
+        assertThat(approve(incident, proposal.admission(), "{\"decision\":\"ALWAYS\"}")).isEqualTo(200);
+        await().atMost(WAIT).untilAsserted(() -> {
+            results.reconcile();
+            assertThat(state(proposal)).isEqualTo("FAILED");
+        });
+        var detail = library.details(fixture.actor().getId(), incident.binding().incidentId());
+        assertThat(detail.authorizations().get(0).status()).isEqualTo("REVOKED");
+        assertThat(detail.verification().atSend()).isNull();
+        assertThat(sent).isEmpty();
+    }
+
+    @Test
+    void duplicateCollectorAndHighRiskCannotAcquireReusableApproval() throws Exception {
+        var duplicate = fixture();
+        jdbc.update("UPDATE monitor_probe SET script_content=? WHERE id=?",
+                MonitorReadOnlyProbeScripts.script(MonitorReadOnlyProbeScripts.DISK_ROOT_PERCENT), duplicate.diagnosticProbeId());
+        var first = incident(duplicate);
+        sample(duplicate, 84, true, -8, -6);
+        var duplicateProposal = propose(first);
+        assertThat(executions.getPendingApprovalsForSession(first.context().sessionId()).get(0).eligible()).isFalse();
+        assertThat(approve(first, duplicateProposal.admission(), "{\"decision\":\"ALWAYS\"}")).isEqualTo(409);
+        assertThat(sent).isEmpty();
+
+        var high = fixture();
+        var second = incident(high);
+        sample(high, 84, true, -8, -6);
+        doReturn(RiskAssessment.of(RiskLevel.HIGH, List.of())).when(risks).assessScript(RENDERED);
+        var highProposal = propose(second);
+        var approval = executions.getPendingApprovalsForSession(second.context().sessionId()).get(0);
+        assertThat(approval.eligible()).isFalse();
+        assertThat(approval.riskLevel()).isEqualTo("HIGH");
+        assertThat(approve(second, highProposal.admission(), "{\"decision\":\"ALWAYS\"}")).isEqualTo(409);
+        assertThat(sent).isEmpty();
+        assertThat(approve(second, highProposal.admission(), null)).isEqualTo(200);
+        Job job = sent.poll(WAIT.toSeconds(), TimeUnit.SECONDS);
+        assertThat(job).isNotNull();
+        assertThat(ledger.result(receipt(job, 0), high.agentId(), 1, CONNECTION)).isTrue();
+        sample(high, 60, true, 0, 0);
+        when(scopeOwner.resolve(second.binding(), true)).thenReturn(Optional.empty());
+        results.reconcile();
+        assertThat(state(highProposal)).isEqualTo("VERIFIED");
+        assertThat(library.details(high.actor().getId(), second.binding().incidentId()).authorizations()).isEmpty();
+    }
+
+    private Fixture fixture() {
+        long id = IDS.incrementAndGet();
+        var actor = new User();
+        actor.setUsername("ops-repair-" + id);
+        actor.setPassword("{noop}unused");
+        actor.setRole("super_admin");
+        actor.setStatus(1);
+        users.saveAndFlush(actor);
+        jdbc.update("INSERT INTO user_refresh_generation(user_id,generation) VALUES (?,0)", actor.getId());
+        jdbc.update("UPDATE lite_setup_state SET initialized=1 WHERE id=1");
+        String agentId = "ag-ops-repair-" + id;
+        var agent = new Agent();
+        agent.setId(agentId);
+        agent.setHostname(agentId);
+        agent.setIp("127.0.0.1");
+        agent.setOs("linux");
+        agent.setStatus(1);
+        agent.observeHeartbeat(Instant.now());
+        agents.saveAndFlush(agent);
+        identities.initializeExisting(List.of(agentId));
+        long diagnosticProbeId = IDS.incrementAndGet();
+        probe(actor, agentId, id, MonitorReadOnlyProbeScripts.DISK_ROOT_PERCENT);
+        probe(actor, agentId, diagnosticProbeId, MonitorReadOnlyProbeScripts.INODE_ROOT_PERCENT);
+        return new Fixture(actor, agentId, id, diagnosticProbeId);
+    }
+
+    private void probe(User actor, String agentId, long id, String collector) {
+        jdbc.update("""
+                INSERT INTO monitor_probe(id,name,kind,enabled,target,interval_seconds,timeout_seconds,next_run_at,
+                    created_by,version,target_agent_id,target_generation,managed,script_content)
+                VALUES (?,?,'SHELL',TRUE,?,60,10,?,?,1,?,1,TRUE,?)
+                """, id, agentId, agentId, LocalDateTime.now().plusDays(1), actor.getId(), agentId,
+                MonitorReadOnlyProbeScripts.script(collector));
+    }
+
+    private Incident incident(Fixture fixture) {
+        long id = IDS.incrementAndGet();
+        var session = new AiChatSession();
+        session.setId("ops_incident_fixture_" + id);
+        session.setTitle("AI Ops test " + id);
+        session.setUserId(fixture.actor().getId());
+        sessions.saveAndFlush(session);
+        var binding = new AiOpsRepairScope.Binding(fixture.actor().getId(), session.getId(),
+                fixture.probeId(), id, fixture.agentId(), 1);
+        var qualification = new AiOpsRepairScope.Scope("plan-v1", LocalDateTime.now().minusMinutes(1),
+                fixture.probeId(), METRIC, Map.of(fixture.probeId(), 1L, fixture.diagnosticProbeId(), 1L), Set.of(88L));
+        when(scopeOwner.resolve(eq(binding), anyBoolean())).thenReturn(Optional.of(qualification));
+        return new Incident(fixture, binding, new AiToolContext(binding.actorId(), null, binding.sessionId(), new AiToolContext.Global()));
+    }
+
+    private void sample(Fixture fixture, double value, boolean trusted, int startOffset, int endOffset) {
+        sample(fixture.probeId(), value, trusted, startOffset, endOffset);
+        sample(fixture.diagnosticProbeId(), 94, trusted, startOffset, endOffset);
+    }
+
+    private void sample(long probeId, double value, boolean trusted, int startOffset, int endOffset) {
+        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
+        long run = IDS.incrementAndGet();
+        jdbc.update("""
+                INSERT INTO monitor_probe_run(id,probe_id,probe_version,status,started_at,finished_at,trusted)
+                VALUES (?,?,1,'HEALTHY',?,?,?)
+                """, run, probeId, now.plusSeconds(startOffset), now.plusSeconds(endOffset), trusted);
+        jdbc.update("""
+                INSERT INTO monitor_metric_point(probe_id,run_id,metric_key,value_double,unit,recorded_at)
+                VALUES (?,?,?,?,'%',?)
+                """, probeId, run, METRIC, value, now.plusSeconds(endOffset));
+    }
+
+    private Proposal propose(Incident incident) throws Exception {
+        var binding = incident.binding();
+        String input = json.writeValueAsString(Map.of("title", "Repair fixture", "cause", "Measured threshold exceeded",
+                "scriptContent", SCRIPT, "parameters", Map.of("marker", "ops-repair-fixture"),
+                "before", List.of(new AiOpsRepairEvidence.Condition(binding.planId(), METRIC, AiOpsRepairEvidence.Operator.GT, 80),
+                        new AiOpsRepairEvidence.Condition(incident.fixture().diagnosticProbeId(), METRIC,
+                                AiOpsRepairEvidence.Operator.GT, 90)),
+                "after", List.of(new AiOpsRepairEvidence.Condition(binding.planId(), METRIC, AiOpsRepairEvidence.Operator.LT, 70))));
+        var bound = Arrays.stream(tools.callbacks(incident.context(), binding.planId(), binding.incidentId(), binding.agentId(), binding.generation()))
+                .filter(callback -> "proposeOpsRepair".equals(callback.getToolDefinition().name())).findFirst().orElseThrow();
+        String invocation = UUID.randomUUID().toString();
+        invocations.recordCall(incident.context(), UUID.randomUUID().toString(), invocation, "proposeOpsRepair", input);
+        String output = ServerToolInvocation.call(invocation, incident.context(), "proposeOpsRepair", () -> bound.call(input));
+        return new Proposal(json.readValue(output, AiOpsRepairService.Admission.class), invocation);
+    }
+
+    private AiOpsRepairService.Admission reuse(Incident incident, long id) {
+        return repairs.reuse(incident.context(), incident.binding(), UUID.randomUUID().toString(), id);
+    }
+
+    private String state(Proposal proposal) {
+        return jdbc.queryForObject("SELECT state FROM ai_ops_repair_attempt WHERE id=?", String.class, proposal.admission().attemptId());
+    }
+
+    private int approve(Incident incident, AiOpsRepairService.Admission admission, String body) throws Exception {
+        var actor = incident.fixture().actor();
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + "/api/v1/ai/chat/approve/" + admission.confirmationTaskId()))
+                .timeout(WAIT).header("Authorization", "Bearer " + jwt.generateAccessToken(actor.getId(), actor.getUsername(), 0L));
+        if (body == null) request.POST(HttpRequest.BodyPublishers.noBody());
+        else request.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body));
+        var response = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        return response.statusCode();
+    }
+
+    private JobResultRequest receipt(Job job, int exitCode) {
+        var result = new JobResultRequest();
+        result.setJobId(job.getId());
+        result.setStatus(2);
+        result.setExitCode(exitCode);
+        result.setOutput("fixture");
+        return result;
+    }
+
+    private record Fixture(User actor, String agentId, long probeId, long diagnosticProbeId) {}
+    private record Incident(Fixture fixture, AiOpsRepairScope.Binding binding, AiToolContext context) {}
+    private record Proposal(AiOpsRepairService.Admission admission, String invocation) {
+        String status() { return admission.status(); }
+    }
+}

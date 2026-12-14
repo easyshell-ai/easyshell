@@ -8,7 +8,7 @@ import { useVersion } from '../hooks/useVersion';
 
 const session = vi.hoisted(() => ({ epoch: 0, token: 'present' as string | null, navigate: vi.fn(), listeners: new Set<() => void>(), unmount: vi.fn() }));
 const appearance = vi.hoisted(() => ({ dark: false, language: 'en-US' }));
-const responsive = vi.hoisted(() => ({ mobile: false, pathname: '/' }));
+const responsive = vi.hoisted(() => ({ mobile: false, pathname: '/', search: '' }));
 vi.mock('../api/request', () => ({
   getToken: () => session.token,
   clearSession: vi.fn(),
@@ -16,7 +16,12 @@ vi.mock('../api/request', () => ({
   subscribeSessionEpoch: (listener: () => void) => { session.listeners.add(listener); return () => { session.listeners.delete(listener); }; },
 }));
 vi.mock('../api/auth', () => ({ getMe: vi.fn() }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => session.navigate, useLocation: () => ({ pathname: responsive.pathname }), Link: ({ children }: { children: React.ReactNode }) => <>{children}</>, Outlet: () => <TestOutlet /> }));
+vi.mock('react-router-dom', () => ({
+  useNavigate: () => session.navigate,
+  useLocation: () => ({ pathname: responsive.pathname, search: responsive.search }),
+  Link: ({ children, to }: { children: React.ReactNode; to: string }) => <a href={to}>{children}</a>,
+  Outlet: () => <TestOutlet />,
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: appearance.language, changeLanguage: vi.fn() } }) }));
 vi.mock('../contexts/themeContext', () => ({ useTheme: () => ({ isDark: appearance.dark, toggleTheme: vi.fn(), resetTheme: vi.fn() }) }));
 vi.mock('../hooks/useResponsive', () => ({ useResponsive: () => ({ isMobile: responsive.mobile }) }));
@@ -47,7 +52,7 @@ Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ ma
 
 beforeEach(() => {
   appearance.language = 'en-US';
-  session.epoch = 0; session.token = 'present'; responsive.mobile = false; responsive.pathname = '/'; vi.resetAllMocks();
+  session.epoch = 0; session.token = 'present'; responsive.mobile = false; responsive.pathname = '/'; responsive.search = ''; vi.resetAllMocks();
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -77,6 +82,16 @@ describe('MainLayout session epoch', () => {
     expect(screen.getByRole('menuitem', { name: /nav.cluster/ })).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: /nav.approval_center/ })).toBeTruthy();
     expect(screen.queryByText('nav.system_ai')).toBeNull();
+  });
+  it.each([
+    ['/ai/inspection/plans/13', 'nav.ai_inspection', '/ai/inspection?plansPage=2'],
+    ['/host/agent-1', 'nav.host', '/host'],
+  ])('sets the parent breadcrumb for %s', async (pathname, label, href) => {
+    responsive.pathname = pathname;
+    responsive.search = '?section=rules&plansPage=2';
+    vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
+    render(<MainLayout />);
+    expect((await screen.findByRole('link', { name: label })).getAttribute('href')).toBe(href);
   });
   it.each([false, true])('opens the settings dialog beside the version in the sidebar footer (mobile: %s)', async mobile => {
     responsive.mobile = mobile;

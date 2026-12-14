@@ -54,6 +54,14 @@ public final class FinalSchemaContract {
         tables.addAll(HOST_INVENTORY_COLUMNS.keySet());
         tables.add(CHAT_SHELL_INVOCATION);
         tables.add(WORKFLOW_RUN_ADMISSION);
+        tables.addAll(Set.of("monitor_probe_observation", "monitor_probe_trend", "monitor_retention_settings",
+                "monitor_probe_dispatch",
+                "ai_ops_plan", "ai_ops_network_probe", "ai_ops_rule", "ai_ops_rule_change", "ai_ops_rule_instance",
+                "ai_ops_signal_state", "ai_ops_incident", "ai_ops_start", "ai_ops_repair_attempt",
+                "ai_ops_repair_asset", "ai_ops_repair_authorization", "ai_ops_repair_experience",
+                 "ai_ops_notice", "ai_ops_inquiry", "ai_ops_fault_group", "ai_ops_fault_signal",
+                  "ai_ops_native_monitor", "ai_ops_native_monitor_change", "ai_ops_network_reuse",
+                  "ai_ops_collector_consent"));
         var failures = new ArrayList<>(verify(c, tables));
         if (!failures.contains("MISSING_TABLE:" + WORKFLOW_RUN_ADMISSION)) {
             try (var statement = c.createStatement();
@@ -77,7 +85,18 @@ public final class FinalSchemaContract {
                 Map.entry("host_batch_target", List.of("idx_host_batch_config_evidence")),
                  Map.entry("ai_session_summary", List.of("idx_session_summary_pin")),
                  Map.entry("ai_chat_continuation", List.of("uk_chat_continuation_successor")),
-                 Map.entry(CHAT_SHELL_INVOCATION, List.of("idx_chat_shell_invocation_scope")),
+                  Map.entry(CHAT_SHELL_INVOCATION, List.of("idx_chat_shell_invocation_scope")),
+                 Map.entry("ai_ops_notice", List.of("idx_ai_ops_notice_pending")),
+                 Map.entry("ai_ops_inquiry", List.of("idx_ai_ops_inquiry_session")),
+                 Map.entry("monitor_probe_run", List.of("idx_monitor_run_probe_finished")),
+                 Map.entry("monitor_metric_point", List.of("idx_monitor_point_probe_recorded")),
+                 Map.entry("monitor_probe_trend", List.of("idx_monitor_trend_probe_bucket")),
+                  Map.entry("ai_ops_start", List.of("idx_ai_ops_start_status")),
+                  Map.entry("ai_ops_rule", List.of("idx_ai_ops_rule_related")),
+                   Map.entry("ai_ops_fault_signal", List.of("idx_ai_ops_fault_signal_probe")),
+                  Map.entry("ai_ops_native_monitor", List.of("idx_ai_ops_native_monitor_plan")),
+                 Map.entry("ai_ops_incident", List.of("idx_ai_ops_incident_plan", "idx_ai_ops_incident_host")),
+                 Map.entry("ai_ops_repair_attempt", List.of("idx_ai_ops_repair_state")),
                 Map.entry("host_inventory_entry", List.of("idx_inventory_entry_name")),
                 Map.entry("host_inventory_run", List.of("idx_inventory_run_current", "idx_inventory_run_snapshot",
                         "idx_inventory_run_sweep")));
@@ -226,7 +245,15 @@ public final class FinalSchemaContract {
                continuationColumns.add("parent_link_required");
                checkedColumns.put("ai_chat_continuation", continuationColumns);
            }
-         checkedColumns.forEach((table,names)->{
+            if (expected.contains("monitor_probe_observation")) {
+                var probeColumns = new HashSet<>(checkedColumns.get("monitor_probe"));
+                probeColumns.addAll(Set.of("managed", "retention_days", "retention_enabled", "retired_at"));
+                checkedColumns.put("monitor_probe", probeColumns);
+                var runColumns = new HashSet<>(checkedColumns.get("monitor_probe_run"));
+                runColumns.addAll(Set.of("lease_until", "probe_version", "trusted"));
+                checkedColumns.put("monitor_probe_run", runColumns);
+            }
+          checkedColumns.forEach((table,names)->{
               if ((HOST_FACTS_TABLES.contains(table) || RULE_TABLES.contains(table) || TAG_SUGGESTION_TABLES.contains(table))
                       && !expected.contains(table)) return;
             var found=columns.getOrDefault(table,Set.of());

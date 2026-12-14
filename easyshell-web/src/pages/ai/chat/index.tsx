@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { visibleError } from '../../../i18n/visibleError';
 import { Alert, Drawer, Button, Input, Modal, Tag, Tooltip, message } from 'antd';
-import { ArrowLeftOutlined, BookOutlined, CloseOutlined, CodeOutlined, DesktopOutlined, HistoryOutlined, InfoCircleOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, BookOutlined, CloseOutlined, CodeOutlined, DesktopOutlined, FileTextOutlined, HistoryOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { useAiChat } from '../../../hooks/useAiChat';
 import { useAiReadiness } from '../../../hooks/useAiReadiness';
 import { useResponsive } from '../../../hooks/useResponsive';
@@ -24,6 +24,7 @@ import { getClusterDetail } from '../../../api/cluster';
 import type { ClusterDetailVO } from '../../../types';
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
 import { getChatRun, getChatTrace } from '../../../api/ai';
+import { isCollectorApproval, isOpsApproval, isOpsConfigurationSession, isOpsSession } from '../../../api/aiOps';
 import { contextContainsTerminalAssistant, exactRunAssistantId } from './terminalReply';
 import { parseChatTimestamp } from './timeline';
 import type { TerminalChatReply } from './types';
@@ -33,6 +34,10 @@ import {
 import type { AiChatQueueItem } from '../../../api/ai';
 import { CHAT_QUEUE_REFRESH_EVENT, needsCancelQuestionConfirm, requestQueueSendNow } from './queueSendNow';
 import { useChatResumeSignals } from './useChatResumeSignals';
+import { useOpsSetupChat } from './useOpsSetupChat';
+import OpsCollectorProgress from './OpsCollectorProgress';
+import { setupErrorKey } from '../opsPlanActions';
+import { opsPlanPath, opsPlansPath, readOpsPlanReturn } from '../../../router/paths';
 import ChatQueueStrip from './ChatQueueStrip';
 import { useFindingPrefill } from './findingPrefill';
 import { hasRuleClusterCreateIntent, useRuleClusterPrefill } from './useRuleClusterPrefill';
@@ -60,9 +65,21 @@ const AiChat: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const renderEpoch = getSessionEpoch();
-  const routeSessionId = new URLSearchParams(location.search).get('session') || null;
+  const routeParams = new URLSearchParams(location.search);
+  const routeSessionId = routeParams.get('session') || null;
   const admission = useResourceSessionAdmission(routeSessionId, location.key, renderEpoch);
   const chat = useAiChat({ resourceSession: admission });
+  const opsSetup = useOpsSetupChat(routeSessionId, chat, renderEpoch);
+  const setupPlan = opsSetup.context;
+  const setupReturn = setupPlan && readOpsPlanReturn(setupPlan.planId, routeParams);
+  const setupListPath = opsPlansPath(setupReturn?.page);
+  const setupRulesPath = setupPlan ? opsPlanPath(setupPlan.planId, 'rules', setupReturn?.page) : setupListPath;
+  const setupLocked = opsSetup.composerLocked
+    || (isOpsConfigurationSession(chat.currentSessionId) && chat.currentSessionId !== opsSetup.sessionId);
+  const setupError = opsSetup.context?.configuration.error;
+  const setupFailed = !!setupError || ['FAILED', 'CANCELLED', 'INTERRUPTED'].includes(opsSetup.status ?? '');
+  const pendingObjective = opsSetup.context?.objective && (setupFailed || !chat.messages.some(item =>
+    item.sessionId === opsSetup.sessionId && item.role === 'user')) ? opsSetup.context.objective : undefined;
   const [retireSubmissionEpoch, setRetireSubmissionEpoch] = useState<number | null>(null);
   const aiReadiness = useAiReadiness();
   const aiBlocked = !aiReadiness.loading && !aiReadiness.error && !!aiReadiness.readiness
@@ -608,27 +625,38 @@ const AiChat: React.FC = () => {
 
   const approvalActionRef = useRef<{
     canUseLegacyActions: () => boolean;
-    pendingApprovals: ApprovalRequest[];
+    liveApprovals: ApprovalRequest[];
+    approvals: ApprovalRequest[];
     recordLiveApproval: typeof chat.recordLiveApproval;
     approve: typeof chatSnapshot.approve;
     reject: typeof chatSnapshot.reject;
   } | null>(null);
-  const decideApprovalTask = useCallback((taskId: string, decision: 'approved' | 'rejected', onSettled?: (ok: boolean) => void) => {
+  const decideApprovalTask = useCallback((taskId: string, decision: 'approved' | 'rejected', onSettled?: (ok: boolean) => void, permission?: 'ALWAYS') => {
     const current = approvalActionRef.current;
     if (!current || !current.canUseLegacyActions()) {
       onSettled?.(false);
       return;
     }
-    const live = current.pendingApprovals.find(approval => approval.taskId === taskId && approval.status === 'pending');
-    const decide = decision === 'approved' ? current.approve : current.reject;
-    void decide(taskId, live && { name: live.description, sessionId: live.sessionId, runId: live.runId }).then(result => {
+    const approval = current.approvals.find(item => item.taskId === taskId);
+    const collector = !!approval && isCollectorApproval(approval);
+    if (collector && (approval.status !== 'pending' || permission === 'ALWAYS')) {
+      onSettled?.(false);
+      return;
+    }
+    const live = current.liveApprovals.find(item => item.taskId === taskId && item.status === 'pending');
+    const anchor = live && { name: live.description, sessionId: live.sessionId, runId: live.runId };
+    const resultPromise = decision === 'rejected' ? current.reject(taskId, anchor)
+      : permission ? current.approve(taskId, anchor, permission) : current.approve(taskId, anchor);
+    void resultPromise.then(result => {
       if (result.duplicate) {
         onSettled?.(true);
         return;
       }
       if (result.ok) {
         if (live) current.recordLiveApproval(taskId, decision, live);
-        message.success(t(decision === 'approved' ? 'chat.executionConfirmed' : 'chat.executionCancelled'));
+        message.success(t(decision === 'approved'
+          ? collector ? 'aiOps.collectorApprovedNotice' : 'chat.executionConfirmed'
+          : collector ? 'approval.filter.rejected' : 'chat.executionCancelled'));
         onSettled?.(true);
       } else {
         message.error(result.message || t('common.error'));
@@ -642,6 +670,7 @@ const AiChat: React.FC = () => {
   const handleApproveTask = useCallback((taskId: string, onSettled?: (ok: boolean) => void) => {
     decideApprovalTask(taskId, 'approved', onSettled);
   }, [decideApprovalTask]);
+  const handleAlwaysApproveTask = useCallback((taskId: string) => decideApprovalTask(taskId, 'approved', undefined, 'ALWAYS'), [decideApprovalTask]);
   const handleRejectTask = useCallback((taskId: string) => decideApprovalTask(taskId, 'rejected'), [decideApprovalTask]);
   const liveApprovals = chat.pendingApprovals;
   const snapshotApprovals = chatSnapshot.approvals;
@@ -679,6 +708,9 @@ const AiChat: React.FC = () => {
         confirmationStatus: snapshot.confirmationStatus,
         expiresAt: snapshot.expiresAt,
         canConfirm: status === 'pending' ? snapshot.canConfirm : false,
+        sessionId: snapshot.sessionId,
+        source: snapshot.source,
+        eligible: snapshot.eligible,
         dispatchedTaskId: snapshot.dispatchedTaskId,
         awaitingDetails: isOptimisticBridge ? Boolean(pending.awaitingDetails) : false,
         createdAt: snapshot.createdAt ?? pending.createdAt,
@@ -694,11 +726,13 @@ const AiChat: React.FC = () => {
         createdAt: approval.createdAt,
         confirmationStatus: approval.confirmationStatus, expiresAt: approval.expiresAt,
         canConfirm: approval.canConfirm, dispatchedTaskId: approval.dispatchedTaskId,
+        source: approval.source, eligible: approval.eligible,
         awaitingDetails: isOptimisticBridge });
     }
     return merged;
   }, [liveApprovals, snapshotApprovals, snapshotApprovalHistory]);
   const decidingApprovalTaskIds = chatSnapshot.decidingTaskIds;
+  const opsSession = isOpsSession(chat.currentSessionId);
 
   const onAutoApproveSaveError = useCallback(() => {
     message.error(t('workspace.autoApprove.saveFailed'));
@@ -713,14 +747,15 @@ const AiChat: React.FC = () => {
     // Backend mode is executed by the server; the page must never duplicate approvals.
     // Wait for the server policy read so a stale localStorage value cannot approve work
     // that the account has already restricted elsewhere.
-    return new Set<string>(autoApproveReady && autoApprove.enabled && autoApprove.mode === 'frontend'
+    return new Set<string>(!opsSession && autoApproveReady && autoApprove.enabled && autoApprove.mode === 'frontend'
       ? autoApprove.levels : []);
-  }, [autoApprove, autoApproveReady]);
+  }, [autoApprove, autoApproveReady, opsSession]);
 
   useEffect(() => {
     if (autoApproveLevels.size === 0) return;
     const unhydrated = mergedApprovals
-      .filter(a => a.status === 'pending' && !a.riskLevel && (a.awaitingDetails || a.canConfirm === false) && !hydrationExpiredIds.has(a.taskId))
+      .filter(a => !isOpsApproval(a) && !isCollectorApproval(a) && a.status === 'pending' && !a.riskLevel
+        && (a.awaitingDetails || a.canConfirm === false) && !hydrationExpiredIds.has(a.taskId))
       .map(a => a.taskId);
     if (unhydrated.length === 0) return;
     const timer = window.setTimeout(() => {
@@ -738,7 +773,7 @@ const AiChat: React.FC = () => {
     if (!approvalActionRef.current?.canUseLegacyActions()) return;
     const toStart: string[] = [];
     for (const approval of mergedApprovals) {
-      if (approval.status !== 'pending' || approval.canConfirm !== true) continue;
+      if (isOpsApproval(approval) || isCollectorApproval(approval) || approval.status !== 'pending' || approval.canConfirm !== true) continue;
       const risk = (approval.riskLevel || '').toUpperCase();
       if (!autoApproveLevels.has(risk)) continue;
       if (decidingApprovalTaskIds.has(approval.taskId) || autoApprovedTaskIdsRef.current.has(approval.taskId)) continue;
@@ -775,7 +810,8 @@ const AiChat: React.FC = () => {
   const visibleApprovals = useMemo(() => {
     if (autoApproveLevels.size === 0 || resourceScopeLocked) return mergedApprovals;
     const filtered = mergedApprovals.filter(approval => {
-      if (approval.status !== 'pending' || autoApproveFailedIds.has(approval.taskId)) return true;
+      if (isOpsApproval(approval) || isCollectorApproval(approval) || approval.status !== 'pending'
+        || autoApproveFailedIds.has(approval.taskId)) return true;
       if (autoApproveInFlightIds.has(approval.taskId)) return false;
       if (!approval.riskLevel
         && (approval.awaitingDetails || approval.canConfirm === false) && !hydrationExpiredIds.has(approval.taskId)) {
@@ -825,7 +861,7 @@ const AiChat: React.FC = () => {
     resetToGlobalDraft();
   };
 
-  const rawSessionTitle = admission.detail?.session.title
+  const rawSessionTitle = opsSetup.context?.planName || admission.detail?.session.title
     || chat.sessions.find(session => session.id === chat.currentSessionId)?.title;
   const sessionTitle = rawSessionTitle === 'New chat'
     ? t('ai.chat.new_chat') : maskChatSecrets(rawSessionTitle || t('ai.chat.new_chat'));
@@ -843,7 +879,8 @@ const AiChat: React.FC = () => {
     if (fromChatHosts.length > 0) return fromChatHosts;
     return activeClusterDetail?.agents || [];
   }, [activeClusterDetail, chat.activeWorkspaceClusterId, chat.hosts, workspaceCluster]);
-  const workspaceTitle = resource ? maskChatSecrets(resource.displayName)
+  const workspaceTitle = opsSetup.sessionId ? t('aiOps.plans')
+    : resource ? maskChatSecrets(resource.displayName)
     : workspaceCluster ? maskChatSecrets(workspaceCluster.title)
     : activeTargetContext?.status === 'ready' && !targetBlocked
       ? t('workspace.targetContext', { target: maskChatSecrets(activeTargetContext.label), count: chat.selectedTargetIds.length })
@@ -864,7 +901,7 @@ const AiChat: React.FC = () => {
     ready: renderEpoch === getSessionEpoch() && !hasTargetQuery && !chat.loadingMessages
       && chat.targetsStatus !== 'loading' && admission.status !== 'loading'
       && (admission.status === 'blocked' || routeSessionId === chat.currentSessionId),
-    available: !childReadOnly && !resourceScopeLocked && !workspaceLocator
+    available: !childReadOnly && !resourceScopeLocked && !opsSetup.sessionId && !workspaceLocator
       && chat.activeWorkspaceClusterId == null && chat.targetSelectionMode === 'default'
       && !targetBlocked && !skillSelection && !targetParams.has('finding'),
     hasDraft: chat.inputValue.length > 0 || chat.attachments.length > 0 || chat.submissionPending || chat.submitting,
@@ -872,14 +909,16 @@ const AiChat: React.FC = () => {
     onConsumed: clearRuleClusterIntent,
   });
   const canSend = () => !contextMutation.current && !childReadOnly && !aiBlocked && renderEpoch === getSessionEpoch() && !synced.current.resetting && !targetBlocked
-    && !resourceBlocked && !chat.loadingMessages && (!routeSessionId || chat.currentSessionId === routeSessionId);
+    && !resourceBlocked && !setupLocked && !chat.loadingMessages
+    && (!routeSessionId || chat.currentSessionId === routeSessionId);
   const canUseLegacyActions = () => !contextMutation.current && !knownContext?.canRestore && !knownContext?.branchSourceSessionId
     && !resourceScopeLocked && renderEpoch === getSessionEpoch()
     && !synced.current.resetting && (!routeSessionId || chat.currentSessionId === routeSessionId);
   useLayoutEffect(() => {
     approvalActionRef.current = {
       canUseLegacyActions,
-      pendingApprovals: chat.pendingApprovals,
+      liveApprovals,
+      approvals: mergedApprovals,
       recordLiveApproval: chat.recordLiveApproval,
       approve: chatSnapshot.approve,
       reject: chatSnapshot.reject,
@@ -897,11 +936,19 @@ const AiChat: React.FC = () => {
     && chat.streamingToolCalls.some(call => call.toolResult === undefined);
   const currentSessionWorkspaceStatus = currentWorkspaceStatus?.snapshot?.sessions
     .find(status => status.sessionId === chat.currentSessionId);
+  const setupIsCurrent = !!opsSetup.sessionId && opsSetup.sessionId === chat.currentSessionId;
+  const setupWaiting = opsSetup.status === 'WAITING' || (setupIsCurrent && setupLocked && !setupFailed && (
+    currentSessionWorkspaceStatus?.runStatus === 'WAITING_INPUT'
+    || chatSnapshot.questions.some(item => !item.sessionId || item.sessionId === opsSetup.sessionId)
+    || mergedApprovals.some(item => item.status === 'pending' && (!item.sessionId || item.sessionId === opsSetup.sessionId))
+    || (chat.pendingPlatformOperations?.length ?? 0) > 0 || chat.planConfirmationStatus === 'awaiting'
+  ));
+  const setupStarting = !setupWaiting && (opsSetup.preparing || (opsSetup.status === 'RUNNING' && !chat.isStreaming));
   useChatResumeSignals({
     sessionId: chat.currentSessionId,
     isStreaming: chat.isStreaming,
     hasPendingQueue: currentQueuedMessages.some(item => item.state === 'PENDING'),
-    waitingForInput: currentSessionWorkspaceStatus?.runStatus === 'WAITING_INPUT'
+    waitingForInput: setupWaiting || currentSessionWorkspaceStatus?.runStatus === 'WAITING_INPUT'
       || chatSnapshot.questions.length > 0,
     workspaceStatus: currentSessionWorkspaceStatus,
   });
@@ -974,7 +1021,7 @@ const AiChat: React.FC = () => {
   const enqueueMessage = async (text: string) => {
     const value = text.trim();
     const sessionId = chat.currentSessionId;
-    if (!value || !sessionId || queueRequestInFlight.current) return false;
+    if (!value || !sessionId || setupLocked || queueRequestInFlight.current) return false;
     if (currentQueuedMessages.length >= 20) {
       message.warning(t('workspace.queue.full'));
       return false;
@@ -1000,11 +1047,12 @@ const AiChat: React.FC = () => {
     }
   };
   const openQueueEdit = (item: AiChatQueueItem) => {
+    if (setupLocked) return;
     setEditingQueue(item);
     setQueueDraft(splitDraftResources(item.message).body);
   };
   const saveQueueEdit = async () => {
-    if (!editingQueue || !queueDraft.trim()) return;
+    if (!editingQueue || !queueDraft.trim() || setupLocked) return;
     try {
       const response = await editChatQueue(editingQueue.id,
         composeResourceDraft(splitDraftResources(editingQueue.message).selected, queueDraft.trim()));
@@ -1022,8 +1070,14 @@ const AiChat: React.FC = () => {
     setQueuedMessages(previous => previous.filter(item => item.id !== id));
     void deleteChatQueue(id).catch(() => { if (queueSessionId) void refreshQueue(queueSessionId); });
   };
+  const queueDeliveryView = useRef({ setupLocked, sessionId: queueSessionId });
+  useLayoutEffect(() => {
+    queueDeliveryView.current = { setupLocked, sessionId: queueSessionId };
+  }, [setupLocked, queueSessionId]);
   const sendQueuedNow = async (item: AiChatQueueItem) => {
-    if (item.sessionId !== chat.currentSessionId) return;
+    const canDeliver = () => renderEpoch === getSessionEpoch() && !queueDeliveryView.current.setupLocked
+      && item.sessionId === queueDeliveryView.current.sessionId;
+    if (!canDeliver()) return;
     const optimistic = chat.addPendingOutgoing(item.message, 'sending', item.id);
     const outcome = (action: 'STEER' | 'DISPATCHED' | 'QUEUED' | 'QUEUED_AFTER_RUN' | 'REJECTED' | 'FAILED') => {
       if (action === 'DISPATCHED') {
@@ -1055,12 +1109,13 @@ const AiChat: React.FC = () => {
         currentSessionWorkspaceStatus?.runStatus, chatSnapshot.questions.length),
       confirmQuestionCancel: () => confirmCancelWaitingQuestion(t),
       gate: { inFlight: queueRequestInFlight, confirming: queueConfirmPending },
+      canDeliver,
     });
     if (!sent && optimistic) chat.removePendingOutgoing(optimistic.id);
   };
   const sendSteer = (text: string) => {
     const value = text.trim();
-    if (!value) return;
+    if (!value || setupLocked) return;
     const optimistic = chat.addPendingOutgoing(value, 'sending');
     void chat.handleSteer(buildQueueRequest(value)).then(item => {
       if (!item) {
@@ -1116,7 +1171,7 @@ const AiChat: React.FC = () => {
   }, [currentQueuedMessages, queueSessionId, chat.isStreaming, chat.loading]);
 
   const contextActionsDisabled = contextBusy || childReadOnly || !chat.currentSessionId || chat.loading || chat.isStreaming
-    || chat.submissionPending || chat.submissionChecking
+    || chat.submissionPending || chat.submissionChecking || setupLocked
     || sessionExecutionActive || targetBlocked || resourceBlocked || !activeContext || activeContextError === 'unavailable'
     || (!!routeSessionId && routeSessionId !== chat.currentSessionId);
   const isContextActionAvailable = (kind: ContextAction['kind'], messageId?: number, boundary?: ChatBranchBoundary) => {
@@ -1305,6 +1360,10 @@ const AiChat: React.FC = () => {
               <span className="workspace-conversation-separator" aria-hidden="true">/</span>
               <h1 className="workspace-conversation-title">{sessionTitle}</h1>
             </div>
+            {setupPlan && !setupPlan.planDeleted &&
+              <Link className="workspace-ops-plan-link" to={opsPlanPath(setupPlan.planId, setupReturn?.section, setupReturn?.page)}>
+                <FileTextOutlined aria-hidden />{t('aiOps.planView.title')}
+              </Link>}
 
             <div className="workspace-header-panel-tools" role="group" aria-label={t('workspace.panelTools')}>
               <Tooltip title={t('workspace.sessionInfo')}>
@@ -1324,6 +1383,21 @@ const AiChat: React.FC = () => {
               </Tooltip>
             </div>
           </header>
+        {(setupWaiting || setupStarting) && <Alert showIcon type="info" className="workspace-ops-setup-notice"
+          title={t(setupWaiting ? 'aiOps.setupWaitingForDecision' : `aiOps.status.${opsSetup.status ?? 'STARTING'}`)} />}
+        {pendingObjective && <div className="workspace-ops-setup-notice workspace-ops-objective">
+          <strong>{t('aiOps.planView.userGoal')}</strong>
+          <p>{maskChatSecrets(pendingObjective)}</p>
+        </div>}
+        {opsSetup.error && !resourceBlocked && <Alert showIcon type="warning" className="workspace-ops-setup-notice"
+          title={t('aiOps.plansUnavailable')} action={<Button size="small" onClick={opsSetup.reload}>{t('common.retry')}</Button>} />}
+        {setupFailed && opsSetup.context && <Alert showIcon type="warning" className="workspace-ops-setup-notice"
+          title={t(setupErrorKey(setupError))}
+          action={setupError === 'AI_OPS_MODEL_UNAVAILABLE'
+            ? <Button size="small" onClick={() => requestSettings('ai')}>{t('workspace.aiOpenSettings')}</Button>
+            : <Link to={opsSetup.context.planDeleted ? setupListPath : setupRulesPath}>
+              {t(opsSetup.context.planDeleted ? 'aiOps.plans' : 'aiOps.setupReturnToRules')}
+            </Link>} />}
         {chat.activeWorkspaceClusterId != null && !currentSession?.parentSessionId && (
           <div className="workspace-cluster-summary" aria-label={workspaceCluster?.title || activeClusterDetail?.name || t('workspace.projects')}>
             <div className="workspace-cluster-summary-head">
@@ -1377,7 +1451,7 @@ const AiChat: React.FC = () => {
             </Button>
           </div>
         )}
-        {aiBlocked && (
+        {aiBlocked && !setupFailed && (
           <Alert
             showIcon
             type="warning"
@@ -1431,6 +1505,10 @@ const AiChat: React.FC = () => {
           onRevertMessage={messageId => prepareContextAction('revert', messageId)}
           onBranchMessage={(messageId, boundary) => prepareContextAction('fork', messageId, boundary)}
           messages={transcriptMessages}
+          showSuggestions={!opsSetup.sessionId}
+          setupDetails={opsSetup.context && !opsSetup.context.planDeleted && <OpsCollectorProgress
+            epoch={renderEpoch} planId={opsSetup.context.planId} rulesPath={setupRulesPath}
+            sessionId={opsSetup.context.configuration.sessionId} />}
           childSessions={<ChildSessionsPanel key={chat.currentSessionId} parentSessionId={resourceBlocked ? null : chat.currentSessionId}
             running={chat.isStreaming} workspaceStatus={currentWorkspaceStatus?.snapshot}
             onOpenSession={selectSessionFromUi} />}
@@ -1475,6 +1553,7 @@ const AiChat: React.FC = () => {
           onCopyMessage={chat.handleCopyMessage}
           onRetry={(...args) => { if (canSend()) chat.handleRetry(...args); }}
           onSuggestedPrompt={(...args) => {
+            if (opsSetup.sessionId) return;
             if (aiBlocked) { requestSettings('ai'); return; }
             if (canSend()) chat.handleSuggestedPrompt(...args);
           }}
@@ -1488,6 +1567,7 @@ const AiChat: React.FC = () => {
             }
           }}
           onApprove={(...args) => handleApproveTask(args[0])}
+          onAlwaysApprove={handleAlwaysApproveTask}
           onReject={(...args) => handleRejectTask(args[0])}
           onConfirmPlan={(...args) => { if (canUseLegacyActions()) chat.handleConfirmPlan(...args); }}
           onRejectPlan={(...args) => { if (canUseLegacyActions()) chat.handleRejectPlan(...args); }}
@@ -1525,10 +1605,14 @@ const AiChat: React.FC = () => {
             <ChatQueueStrip
               items={currentQueuedMessages}
               toolExecutionActive={toolExecutionActive}
+              deliveryLocked={setupLocked}
               onEdit={openQueueEdit}
               onSendNow={item => void sendQueuedNow(item)}
-              onRetry={id => { void retryChatQueue(id).then(() => { if (queueSessionId) void refreshQueue(queueSessionId); })
-                .catch(() => message.error(t('common.error'))); }}
+              onRetry={id => {
+                if (setupLocked) return;
+                void retryChatQueue(id).then(() => { if (queueSessionId) void refreshQueue(queueSessionId); })
+                  .catch(() => message.error(t('common.error')));
+              }}
               onRemove={removeQueuedMessage}
             />
           )}
@@ -1547,26 +1631,27 @@ const AiChat: React.FC = () => {
           onAgentChange={key => {
             if (key === 'expert' || key === 'operations' || key === 'security') chat.setAgentKey(key);
           }}
-          resourceScopeLocked={resourceScopeLocked}
+           resourceScopeLocked={resourceScopeLocked || !!opsSetup.sessionId}
           resourceScopeLoading={admission.status === 'loading'}
-          extensionsAllowed={chat.activeWorkspaceClusterId == null && !chat.currentSessionId?.startsWith('scan_')
+           extensionsAllowed={!opsSetup.sessionId && chat.activeWorkspaceClusterId == null && !chat.currentSessionId?.startsWith('scan_')
             && chat.targetSelectionMode === 'default'}
           provider={chat.provider}
           model={chat.model}
           reasoningEffort={chat.reasoningEffort}
           onReasoningEffortChange={chat.setReasoningEffort}
-          autoApprove={autoApprove}
-          onAutoApproveChange={setAutoApprove}
+          autoApprove={opsSession ? undefined : autoApprove}
+          onAutoApproveChange={opsSession ? undefined : setAutoApprove}
           enableTools={chat.enableTools}
           inputValue={chat.inputValue}
-           loading={(!chat.isStreaming && chat.loading) || chat.loadingMessages || contextBusy || chat.targetPreferencesLoading || targetBlocked || resourceBlocked
+           loading={setupLocked || (!chat.isStreaming && chat.loading) || chat.loadingMessages || contextBusy || chat.targetPreferencesLoading || targetBlocked || resourceBlocked
              || chat.submissionPending || chat.submissionChecking}
+           readOnly={setupLocked}
            submitting={chat.submitting}
           isStreaming={chat.isStreaming}
           blocked={aiBlocked}
           blockedHint={t(aiBlockedKey === 'aiDisabled' ? 'workspace.aiDisabledDescription' : 'workspace.aiNotConfiguredDescription')}
           followUpMode={followUpMode}
-          onFollowUpModeChange={setFollowUpMode}
+           onFollowUpModeChange={setupLocked ? undefined : setFollowUpMode}
           targetTreeData={resourceScopeLocked ? [] : chat.targetTreeData}
           selectedTargetIds={resourceScopeLocked ? [] : chat.selectedTargetIds}
           targetSelectionMode={chat.targetSelectionMode}
@@ -1586,7 +1671,8 @@ const AiChat: React.FC = () => {
           onSend={sendOrQueue}
           onStop={chat.handleStop}
            onKeyDown={(event) => {
-             if (event.key === 'Enter' && !event.shiftKey && (chat.submitting || chat.submissionPending || chat.submissionChecking)) {
+             if (event.key === 'Enter' && (setupLocked
+               || (!event.shiftKey && (chat.submitting || chat.submissionPending || chat.submissionChecking)))) {
                event.preventDefault();
                return;
              }
@@ -1632,6 +1718,7 @@ const AiChat: React.FC = () => {
             approvalLoading={chatSnapshot.loading}
             decidingTaskIds={decidingApprovalTaskIds}
             onApprove={handleApproveTask}
+            onAlwaysApprove={handleAlwaysApproveTask}
             onReject={handleRejectTask}
           />}
           {rightMode === 'knowledge' && <ProjectKnowledgePanel active
@@ -1688,7 +1775,7 @@ const AiChat: React.FC = () => {
         <p>{t('workspace.context.externalNotice')}</p>
         {activeContextError && <Alert showIcon type="error" title={t(`workspace.context.${activeContextError}`)} />}
       </Modal>
-      <Modal open={!!editingQueue} title={t('workspace.queue.editTitle')}
+       <Modal open={!!editingQueue && !setupLocked} title={t('workspace.queue.editTitle')}
         onCancel={() => setEditingQueue(null)} onOk={() => void saveQueueEdit()}
         okText={t('common.save')} cancelText={t('common.cancel')}>
         <Input.TextArea value={queueDraft} onChange={event => setQueueDraft(event.target.value)} rows={4} maxLength={60000}

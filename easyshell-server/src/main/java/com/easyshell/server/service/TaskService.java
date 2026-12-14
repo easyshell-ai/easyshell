@@ -63,6 +63,11 @@ public interface TaskService {
         throw new UnsupportedOperationException("Dispatch confirmation unavailable");
     }
 
+    default Task confirmExecution(String pendingTaskId, Long userId,
+            com.easyshell.server.ai.ops.repair.AiOpsRepairService.Decision decision) {
+        throw new UnsupportedOperationException("Dispatch confirmation decision unavailable");
+    }
+
     default void rejectExecution(String pendingTaskId, Long userId) {
         throw new UnsupportedOperationException("Dispatch confirmation unavailable");
     }

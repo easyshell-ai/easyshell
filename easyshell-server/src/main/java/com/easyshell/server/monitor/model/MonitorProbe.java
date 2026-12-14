@@ -72,6 +72,18 @@ public class MonitorProbe {
     @Column(name = "alert_state", length = 16)
     private String alertState;
 
+    @Column(name = "retention_enabled", nullable = false)
+    private boolean retentionEnabled;
+
+    @Column(name = "retention_days", nullable = false)
+    private int retentionDays = 7;
+
+    @Column(nullable = false)
+    private boolean managed;
+
+    @Column(name = "retired_at")
+    private LocalDateTime retiredAt;
+
     @Column(name = "created_by", nullable = false)
     private Long createdBy;
 

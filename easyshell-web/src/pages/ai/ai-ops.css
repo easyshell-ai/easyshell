@@ -1,0 +1,451 @@
+.ops-stack {
+  display: grid;
+  gap: 16px;
+  min-inline-size: 0;
+}
+
+.ops-workspace .ant-tabs-tabpane,
+.ops-record-list li,
+.ops-record-main,
+.ops-field,
+.ops-filter-field {
+  min-inline-size: 0;
+}
+
+.ops-work-toolbar,
+.ops-record-actions,
+.ops-detail-actions,
+.ops-chat-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ops-work-toolbar {
+  justify-content: space-between;
+}
+
+.ops-plan-toolbar {
+  gap: 12px 20px;
+}
+
+.ops-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ops-work-toolbar .ant-typography {
+  margin-block-end: 0;
+}
+
+.ops-record-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ops-record {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  padding: 12px 16px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: var(--es-border-radius-lg, 8px);
+  background: var(--es-color-bg-container);
+}
+
+.ops-record-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+}
+
+.ops-record-title.ant-btn {
+  justify-content: flex-start;
+  align-items: center;
+  block-size: auto;
+  padding-inline: 0;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.ops-record-main .ant-tag {
+  margin-inline-end: 0;
+  white-space: normal;
+}
+
+.ops-record-main .ant-tag {
+  margin-block-start: 6px;
+  max-inline-size: 9em;
+}
+
+.ops-record-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--es-color-text-secondary);
+  font-size: var(--es-font-size-sm, 13px);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.ops-record-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  margin: 0;
+  color: var(--es-color-text-secondary);
+}
+
+.ops-record-actions {
+  margin-block-start: auto;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--es-color-border-secondary);
+}
+
+.ops-record-pagination {
+  margin-block-start: 16px;
+  justify-content: center;
+}
+
+.ops-filter-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 220px)) auto;
+  align-items: end;
+  justify-content: start;
+  gap: 8px 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--es-color-border);
+  border-radius: var(--es-border-radius-lg);
+  background: var(--es-color-bg-container);
+}
+
+.ops-filter-field {
+  display: grid;
+  gap: 4px;
+  color: var(--es-color-text-secondary);
+}
+
+.ops-filter-field .ant-select,
+.ops-fields .ant-input-number {
+  inline-size: 100%;
+}
+
+.ops-form {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.ops-form-error {
+  margin-block-end: 8px;
+  text-align: start;
+}
+
+.ops-catalog-hint {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 8px;
+  flex-wrap: wrap;
+}
+
+.ops-catalog-hint .ant-btn {
+  padding-inline: 0;
+}
+
+.ops-rule-heading {
+  display: grid;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
+.ops-probe-bindings {
+  margin-block-start: 8px;
+}
+
+.ops-form > .ant-form-item,
+.ops-form-field > .ant-form-item,
+.ops-advanced .ant-form-item,
+.ops-existing-monitors .ant-form-item {
+  margin-block-end: 12px;
+}
+
+.ops-form-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 24px;
+  margin-block-end: 8px;
+  color: var(--es-color-text);
+}
+
+.ops-form-label label > span {
+  margin-inline-end: 4px;
+  color: var(--es-color-error-text);
+}
+
+.ops-form-label .es-help-tip {
+  flex: none;
+  color: var(--es-color-text-secondary);
+}
+
+.ops-setup-blocked { margin-block-end: 12px; }
+.ops-no-monitors { margin-block-end: 4px; }
+.ops-network-actions { margin-block-end: 8px; }
+
+.ops-fields,
+.ops-evidence-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ops-editor.ant-modal {
+  top: 24px;
+}
+
+.ops-editor .ant-modal-body {
+  max-block-size: calc(100dvh - 168px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-inline: 2px;
+}
+
+.ops-editor .ant-modal-footer {
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--es-color-border-secondary);
+}
+
+.ops-rule-panel {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.ops-record-title.ops-incident-open {
+  gap: 8px;
+  color: var(--es-color-text);
+}
+
+.ops-incident-open .anticon {
+  flex: none;
+  color: var(--es-color-text-tertiary);
+  font-size: 12px;
+}
+
+.ops-incident-id {
+  flex: none;
+  padding: 2px 4px;
+  border-radius: var(--es-border-radius-xs);
+  background: var(--es-color-fill-tertiary);
+  color: var(--es-color-text-secondary);
+  font-family: var(--es-font-family-code);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.ops-incident-target {
+  font-size: 20px;
+}
+
+.ops-evidence-grid {
+  gap: 12px;
+}
+
+.ops-evidence {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-inline-size: 0;
+  padding: 12px;
+  border: 1px solid var(--es-color-border);
+  border-radius: var(--es-border-radius);
+  background: var(--es-color-bg-container);
+  font-variant-numeric: tabular-nums;
+}
+
+.ops-evidence[data-tone="trigger"] .ops-evidence-number {
+  color: var(--es-color-warning-text);
+}
+
+.ops-evidence[data-tone="recovery"] .ops-evidence-number {
+  color: var(--es-color-success-text);
+}
+
+.ops-evidence-grid .ops-evidence-number {
+  font-size: 16px;
+}
+
+.ops-evidence .ant-typography,
+.ops-data-points .ant-typography {
+  margin: 0;
+}
+
+.ops-evidence:only-child {
+  grid-column: 1 / -1;
+}
+
+.ops-evidence-number {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.ops-data-points {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ops-data-points li {
+  display: grid;
+  gap: 4px;
+}
+
+.ops-raw {
+  min-inline-size: 0;
+}
+
+.ops-existing-monitors,
+.ops-advanced {
+  padding-block: 8px;
+  border-block-start: 1px solid var(--es-color-border-secondary);
+}
+
+.ops-raw summary {
+  padding-block: 4px;
+  cursor: pointer;
+  color: var(--es-color-text-secondary);
+}
+
+.ops-raw pre {
+  margin: 0;
+  padding: 8px;
+  background: var(--es-color-fill-tertiary);
+  border-radius: var(--es-border-radius);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ops-inquiry-answer {
+  margin-block-end: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ops-approval-card,
+.ops-inquiry-reply {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.ops-inquiry-reply {
+  display: grid;
+  gap: 8px;
+  margin-block-end: 8px;
+  padding: 12px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: var(--es-border-radius);
+}
+
+.ops-rule-panel .ant-collapse-title {
+  min-inline-size: 0;
+}
+
+.ops-rule-history {
+  margin-block: 4px 0;
+  padding-inline-start: 16px;
+}
+
+.ops-rule-history li + li {
+  margin-block-start: 8px;
+}
+
+.ops-rule-heading .ant-tag {
+  margin-inline-end: 0;
+  white-space: normal;
+}
+
+@media (max-width: 767px) {
+  .ops-workspace > .ant-tabs-nav {
+    margin-block-end: 12px;
+  }
+
+  .ops-workspace > .ant-tabs-nav .ant-tabs-tab + .ant-tabs-tab {
+    margin-inline-start: 12px;
+  }
+
+  .ops-record-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ops-filter-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 12px;
+  }
+
+  .ops-filter-bar > .ant-btn {
+    justify-self: end;
+  }
+
+  .ops-work-toolbar .ant-btn,
+  .ops-record .ant-btn,
+  .ops-filter-bar .ant-btn,
+  .ops-detail-actions > *,
+  .ops-chat-actions .ant-btn,
+  .ops-editor .ant-modal-footer .ant-btn {
+    min-block-size: 44px;
+  }
+
+  .ops-filter-bar .ant-select,
+  .ops-form .ant-select,
+  .ops-form .ant-input:not(textarea),
+  .ops-form .ant-input-number {
+    min-block-size: 44px;
+    font-size: 16px;
+  }
+
+  .ops-form textarea {
+    font-size: 16px;
+  }
+
+  .ops-form-label {
+    min-block-size: 44px;
+  }
+
+  .ops-form-label .es-help-tip {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+
+  .ops-editor.ant-modal {
+    top: max(12px, env(safe-area-inset-top));
+    margin-block-end: 0;
+  }
+
+  .ops-editor .ant-modal-container {
+    padding: 16px;
+  }
+
+  .ops-chat-actions > .ant-btn {
+    flex: 1 1 128px;
+  }
+}
+
+@media (max-width: 359px) {
+  .ops-filter-bar,
+  .ops-evidence-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

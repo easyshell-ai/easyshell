@@ -23,6 +23,7 @@ import {
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { getPendingApprovals, approveExecution, rejectExecution } from '../../api/ai';
+import { isCollectorApproval } from '../../api/aiOps';
 import { getTaskDetail } from '../../api/task';
 import { getMe } from '../../api/auth';
 import type { Task, TaskDetail } from '../../types';
@@ -122,7 +123,7 @@ const AiApproval: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
       }
       const res = await approveExecution(taskId);
       if (res.code === 200) {
-        message.success(t('approval.approveSuccess'));
+        message.success(t(isCollectorApproval(detail.data.task) ? 'approval.filter.approved' : 'approval.approveSuccess'));
         fetchTasks();
       } else {
         message.error(res.message || t('approval.approveError'));
@@ -244,14 +245,14 @@ const AiApproval: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
               {t('common.detail')}
             </Button>
             <Popconfirm
-              title={t('approval.confirmApprove')}
-              description={t('approval.confirmApproveDesc')}
+              title={t(isCollectorApproval(record) ? 'aiOps.planView.approveCollector' : 'approval.confirmApprove')}
+              description={t(isCollectorApproval(record) ? 'aiOps.planView.collectorApprovalScope' : 'approval.confirmApproveDesc')}
               onConfirm={() => handleApprove(record.id)}
               okText={t('common.confirm')}
               cancelText={t('common.cancel')}
             >
               <Button type="primary" size="small" disabled={confirmable[record.id] !== true || accountId === undefined || accountId !== submitterId(details[record.id], record)} title={accountId !== submitterId(details[record.id], record) ? t('approval.submitterOnly') : confirmable[record.id] !== true ? t('task.confirmation.unavailable') : undefined} icon={<CheckCircleOutlined />}>
-                {t('approval.approve')}
+                {t(isCollectorApproval(record) ? 'aiOps.planView.approveCollector' : 'approval.approve')}
               </Button>
             </Popconfirm>
             <Popconfirm

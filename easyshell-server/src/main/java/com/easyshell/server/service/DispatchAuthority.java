@@ -25,5 +25,8 @@ public enum DispatchAuthority {
     USER_SCHEDULED_TASK,
 
     /** Monitoring shell explicitly enabled by the user and bound to script hash, targets, and generations. BANNED scripts are never exempt. */
-    MONITOR_PROBE
+    MONITOR_PROBE,
+
+    /** A previous verified repair and a live, exact host-specific authorization. */
+    AI_OPS_REUSE
 }

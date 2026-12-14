@@ -9,6 +9,8 @@ export interface ApprovalRequest {
   confirmationStatus?: string | null;
   expiresAt?: string | null;
   canConfirm?: boolean;
+  source?: string | null;
+  eligible?: boolean;
   dispatchedTaskId?: string | null;
   /** Execution state from approval history, kept distinct from approval decision. */
   taskState?: string | null;

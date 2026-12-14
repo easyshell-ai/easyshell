@@ -37,3 +37,41 @@
 .monitor-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
 .monitor-form-grid .ant-form-item { margin-bottom: 14px; }
 @media (max-width: 640px) { .monitor-form-grid { grid-template-columns: 1fr; } }
+
+.monitor-name-cell { display: grid; gap: 4px; min-inline-size: 0; }
+.monitor-name-cell .ant-typography { color: var(--es-color-text-secondary); font-size: 13px; }
+.monitor-name-link { justify-self: start; font-weight: 600; overflow-wrap: anywhere; }
+.monitor-name-link:hover { text-decoration: underline; }
+.monitor-detail-intro { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.monitor-settings, .monitor-settings dt, .monitor-settings dd { margin: 0; }
+.monitor-settings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-block-start: 1px solid var(--es-color-border-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.monitor-settings > div { display: grid; gap: 4px; padding: 12px 16px 12px 0; border-block-end: 1px solid var(--es-color-border-secondary); }
+.monitor-settings dt { color: var(--es-color-text-secondary); font-size: 13px; }
+.monitor-settings dd { font-weight: 500; overflow-wrap: anywhere; }
+.monitor-script, .monitor-run-result { display: grid; gap: 8px; min-inline-size: 0; }
+.monitor-run-result p, .monitor-script p { margin: 0; }
+.monitor-code {
+  margin: 0;
+  padding: 12px 16px;
+  max-inline-size: 100%;
+  overflow: auto;
+  background: var(--es-color-bg-container);
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: var(--es-border-radius);
+  font: 13px/1.65 ui-monospace, 'SFMono-Regular', Consolas, monospace;
+  tab-size: 4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.monitor-raw-settings summary { inline-size: fit-content; min-block-size: 32px; color: var(--es-color-text-secondary); cursor: pointer; }
+.monitor-raw-settings[open] > summary { margin-block-end: 8px; }
+@media (max-width: 440px) {
+  .monitor-detail-intro .es-detail-actions { inline-size: 100%; }
+  .monitor-code { padding: 12px; }
+}

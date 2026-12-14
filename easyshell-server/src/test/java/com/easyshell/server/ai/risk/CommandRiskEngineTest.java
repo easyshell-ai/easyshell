@@ -68,6 +68,17 @@ class CommandRiskEngineTest {
         assertThat(engine.assessScript("docker psomething").getOverallRisk()).isNotEqualTo(RiskLevel.LOW);
     }
 
+    @Test
+    void fixedDockerCacheCollectorIsReadOnlyWithoutPermittingDockerSystemChanges() {
+        String collector = com.easyshell.server.monitor.service.MonitorReadOnlyProbeScripts.script(
+                com.easyshell.server.monitor.service.MonitorReadOnlyProbeScripts.DOCKER_BUILD_CACHE_RECLAIMABLE_GIB);
+        assertThat(engine.assessScript(collector).getOverallRisk()).isEqualTo(RiskLevel.LOW);
+        assertThat(engine.classifyCommand("docker --host unix:///var/run/docker.sock system prune"))
+                .isNotEqualTo(RiskLevel.LOW);
+        assertThat(engine.classifyCommand("docker --host tcp://other-host:2375 system df"))
+                .isNotEqualTo(RiskLevel.LOW);
+    }
+
     @Nested
     @DisplayName("classifyCommand")
     class ClassifyCommand {

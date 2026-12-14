@@ -9,9 +9,12 @@ import type { AiChatMessage, AiToolCall, ChatTraceEntry } from '../../../types';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { riskLevelMap } from '../../../utils/status';
 import { ApprovalScriptDetails } from './components';
+import { isCollectorApproval, isOpsApproval } from '../../../api/aiOps';
+import OpsApprovalExtras from './OpsApprovalExtras';
 import { sessionShellRows } from './sessionShellRows';
 import { formatShellStatus } from './shellStatus';
 import { EMPTY_SHELL_INVOCATIONS, mergeShellInvocations, shellApprovalStatus } from './shellInvocations';
+import CollectorApprovalReview from './CollectorApprovalReview';
 
 interface ShellSource {
   id: string;
@@ -43,7 +46,7 @@ function stateTone(state?: string | null) {
 
 const SessionShellInline = React.memo(function SessionShellInline({
   sessionId, isStreaming = false, approvals, approvalHistory = EMPTY_HISTORY, invocations = EMPTY_SHELL_INVOCATIONS,
-  messages, completeMessages, liveCalls, approvalLoading, decidingTaskIds, onApprove, onReject,
+  messages, completeMessages, liveCalls, approvalLoading, decidingTaskIds, onApprove, onAlwaysApprove, onReject,
 }: {
   sessionId: string | null;
   isStreaming?: boolean;
@@ -56,6 +59,7 @@ const SessionShellInline = React.memo(function SessionShellInline({
   approvalLoading: boolean;
   decidingTaskIds?: ReadonlySet<string>;
   onApprove: (taskId: string) => void;
+  onAlwaysApprove?: (taskId: string) => void;
   onReject: (taskId: string) => void;
 }) {
   const { t } = useTranslation();
@@ -208,30 +212,46 @@ const SessionShellInline = React.memo(function SessionShellInline({
         <Tag>{pendingApprovals.length}</Tag>
       </div>
       {!pendingApprovals.length ? <Typography.Text type="secondary">{t('workspace.noPendingApprovals')}</Typography.Text>
-        : <div className="workspace-approval-list">{pendingApprovals.map(approval => <div key={approval.id} className="workspace-approval-card">
-          <div style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{maskChatSecrets(approval.name)}</div>
-          <div className="workspace-shell-meta" style={{ marginTop: 4 }}>
-            {approval.riskLevel && <Tag color={riskLevelMap[approval.riskLevel]?.color || 'warning'}>{t(riskLevelMap[approval.riskLevel]?.text || approval.riskLevel)}</Tag>}
-            <span className="workspace-shell-status" data-state="pending" />
-          </div>
-          <div style={{ marginTop: 4 }}>
-            <ApprovalScriptDetails taskId={approval.id} />
-          </div>
-          <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-            <Button size="small" type="primary"
-              loading={decidingTaskIds ? decidingTaskIds.has(approval.id) : approvalLoading}
-              disabled={approval.canConfirm !== true}
-              title={approval.canConfirm !== true ? t('task.confirmation.unavailable') : undefined}
-              onClick={() => onApprove(approval.id)}>
-              {t('workspace.approveAndContinue')}
-            </Button>
-            <Button size="small" danger
-              loading={decidingTaskIds ? decidingTaskIds.has(approval.id) : approvalLoading}
-              onClick={() => onReject(approval.id)}>
-              {t('workspace.reject')}
-            </Button>
-          </div>
-        </div>)}</div>}
+        : <div className="workspace-approval-list">{pendingApprovals.map(approval => {
+          const collectorApproval = isCollectorApproval(approval);
+          const opsApproval = isOpsApproval(approval);
+          const deciding = decidingTaskIds ? decidingTaskIds.has(approval.id) : approvalLoading;
+          return <div key={approval.id} className="workspace-approval-card">
+            {!collectorApproval && <div style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{maskChatSecrets(approval.name)}</div>}
+            <div className="workspace-shell-meta" style={{ marginTop: 4 }}>
+              {approval.riskLevel && <Tag color={riskLevelMap[approval.riskLevel]?.color || 'warning'}>{t(riskLevelMap[approval.riskLevel]?.text || approval.riskLevel)}</Tag>}
+              <span className="workspace-shell-status" data-state="pending" />
+            </div>
+            {collectorApproval
+              ? <CollectorApprovalReview compact taskId={approval.id} sessionId={sessionId} name={approval.name}
+                loading={deciding} onApprove={onApprove} onReject={onReject} />
+              : <>
+                <div style={{ marginTop: 4 }}>
+                  <ApprovalScriptDetails taskId={approval.id} />
+                </div>
+                <div className={opsApproval ? 'ops-chat-actions' : undefined}
+                  style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                  <Button size="small" type="primary"
+                    loading={deciding}
+                    disabled={approval.canConfirm !== true}
+                    title={approval.canConfirm !== true ? t('task.confirmation.unavailable') : undefined}
+                    onClick={() => onApprove(approval.id)}>
+                    {t(opsApproval ? 'aiOps.allowOnce' : 'workspace.approveAndContinue')}
+                  </Button>
+                  {opsApproval && <OpsApprovalExtras sessionId={approval.sessionId} taskId={approval.id}
+                    reviewScript={onReady => <ApprovalScriptDetails taskId={approval.id} initiallyOpen onReady={onReady} />}
+                    loading={deciding}
+                    onAlwaysApprove={approval.eligible === true && approval.canConfirm === true && onAlwaysApprove
+                      ? () => onAlwaysApprove(approval.id) : undefined} />}
+                  <Button size="small" danger
+                    loading={deciding}
+                    onClick={() => onReject(approval.id)}>
+                    {t('workspace.reject')}
+                  </Button>
+                </div>
+              </>}
+          </div>;
+        })}</div>}
       <div className="workspace-shell-subhead" style={{ marginTop: 12 }}>
         <span>{t('workspace.approved')}</span>
         <Tag>{approved.length}</Tag>
@@ -264,7 +284,7 @@ const SessionShellInline = React.memo(function SessionShellInline({
       { key: 'approvals', label: `${t('workspace.approvalsTab')} ${pendingApprovals.length + approved.length}`, children: approvalsPane },
       { key: 'children', label: `${t('workspace.childAgents')} ${childRows.length}`, children: childrenPane },
     ];
-  }, [rows, pendingApprovals, approved, childRows, approvalLoading, decidingTaskIds, onApprove, onReject, t]);
+  }, [rows, pendingApprovals, approved, childRows, approvalLoading, decidingTaskIds, onApprove, onAlwaysApprove, onReject, sessionId, t]);
 
   return <aside className="workspace-info-panel workspace-shell-column" aria-label={t('workspace.shellExecution')}>
     <div className="workspace-info-heading">

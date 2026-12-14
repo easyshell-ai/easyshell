@@ -13,7 +13,7 @@ import { Link, useLocation } from 'react-router-dom';
 
 import './TaskCenter.css';
 import { useChatNotifications } from '../../hooks/useChatNotifications';
-import { resolveSecurityNotificationPath, type ChatNotification } from '../../api/notifications';
+import { resolveOpsNotificationPath, resolveSecurityNotificationPath, type ChatNotification } from '../../api/notifications';
 import { isGeneratingExperience } from '../../api/memory';
 import { KNOWLEDGE_EXPERIENCE_PATH } from '../../router/paths';
 import { attemptOperationKey } from '../../pages/host/provisionHistoryPresentation';
@@ -265,6 +265,9 @@ function localizedNotification(item: ChatNotification, t: NotificationTranslate)
   if (item.kind === 'APPROVAL_PENDING') {
     return { title: t('notifications.approvalPending.title'), body: t('notifications.approvalPending.body') };
   }
+  if (item.kind === 'AI_OPS') {
+    return { title: item.title || t('aiOps.incidents'), body: item.body || null };
+  }
   if (item.kind === 'HOST_DEPLOY') {
     return { title: t('notifications.hostDeploy.title'), body: hostOperationBody(item, t) };
   }
@@ -300,15 +303,15 @@ function localizedNotification(item: ChatNotification, t: NotificationTranslate)
 function NotificationRow({ item, onClose, onRead }: { item: ChatNotification; onClose: () => void; onRead: () => void }) {
   const { t } = useTranslation();
   const unread = item.state === 'UNREAD';
-  const securityHref = resolveSecurityNotificationPath(item);
-  const href = item.kind === 'EXPERIENCE_GENERATION' ? KNOWLEDGE_EXPERIENCE_PATH : securityHref
+  const relatedHref = resolveOpsNotificationPath(item) ?? resolveSecurityNotificationPath(item);
+  const href = item.kind === 'EXPERIENCE_GENERATION' ? KNOWLEDGE_EXPERIENCE_PATH : relatedHref
     ?? (item.sessionId ? `/ai/chat?session=${encodeURIComponent(item.sessionId)}` : '/ai/approval');
   const requestState = requestStateKey(item.requestState);
   const state = requestState ? t(requestState) : null;
   const copy = localizedNotification(item, t);
   const icon = item.kind === 'EXPERIENCE_GENERATION'
     ? isGeneratingExperience(item.title) ? <LoadingOutlined /> : item.title === 'COMPLETED' ? <CheckCircleOutlined /> : <ExclamationCircleOutlined />
-    : item.kind === 'MONITOR_ALERT' ? <LineChartOutlined />
+    : item.kind === 'MONITOR_ALERT' || item.kind === 'AI_OPS' ? <LineChartOutlined />
     : item.kind === 'SECURITY_ALERT' ? <SecurityScanOutlined />
     : item.kind === 'RUN_FAILED' ? <CloseCircleOutlined />
       : item.kind === 'QUESTION_PENDING' ? <MessageOutlined />

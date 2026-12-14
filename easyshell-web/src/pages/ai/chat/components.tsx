@@ -1,4 +1,4 @@
-import { useRef, useEffect, useState } from 'react';
+import { useCallback, useRef, useEffect, useState } from 'react';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { riskLevelMap } from '../../../utils/status';
@@ -26,6 +26,10 @@ import { THINKING_MARKERS, thinkingDisplayText } from './thinkingMarkers';
 import { formatShellStatus } from './shellStatus';
 import { isShellTool, shellApprovalStatus, shellExecutionStatus } from './shellInvocations';
 import type { ShellInvocation } from '../../../api/shellInvocations';
+import { isCollectorApproval, isOpsApproval } from '../../../api/aiOps';
+import OpsApprovalExtras from './OpsApprovalExtras';
+import CollectorApprovalReview from './CollectorApprovalReview';
+import { parseCollectorApprovalName } from './collectorApprovalName';
 
 const TASK_DETAIL_CACHE_MAX = 64;
 const taskDetailCache = new Map<string, TaskDetail>();
@@ -42,27 +46,25 @@ function parseTargetIds(raw?: string): string[] {
 }
 
 /** Lazy, one-shot Shell script detail disclosure for confirmation cards (never polls). */
-export const ApprovalScriptDetails: React.FC<{ taskId: string }> = ({ taskId }) => {
+export const ApprovalScriptDetails: React.FC<{
+  taskId: string; initiallyOpen?: boolean; onReady?: (ready: boolean) => void;
+}> = ({ taskId, initiallyOpen = false, onReady }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initiallyOpen);
   const [fetchState, setFetchState] = useState<{
     taskId: string;
     detail: TaskDetail | null;
     loading: boolean;
     failed: boolean;
-  }>(() => ({ taskId, detail: taskDetailCache.get(taskId) ?? null, loading: false, failed: false }));
+  }>(() => ({ taskId, detail: taskDetailCache.get(taskId) ?? null, loading: initiallyOpen && !taskDetailCache.has(taskId), failed: false }));
 
   const current = fetchState.taskId === taskId
     ? fetchState
     : { taskId, detail: taskDetailCache.get(taskId) ?? null, loading: false, failed: false };
   const detail = current.detail ?? taskDetailCache.get(taskId) ?? null;
 
-  const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    if (!next || detail || current.loading) return;
-    setFetchState({ taskId, detail: null, loading: true, failed: false });
+  const fetchDetail = useCallback(() => {
     void getTaskDetail(taskId).then(res => {
       if (res.code === 200 && res.data) {
         if (taskDetailCache.size >= TASK_DETAIL_CACHE_MAX) {
@@ -77,6 +79,17 @@ export const ApprovalScriptDetails: React.FC<{ taskId: string }> = ({ taskId }) 
     }).catch(() => {
       setFetchState({ taskId, detail: null, loading: false, failed: true });
     });
+  }, [taskId]);
+
+  useEffect(() => {
+    if (initiallyOpen && !taskDetailCache.has(taskId)) fetchDetail();
+  }, [fetchDetail, initiallyOpen, taskId]);
+
+  const toggle = () => {
+    setOpen(!open);
+    if (open || detail || current.loading) return;
+    setFetchState({ taskId, detail: null, loading: true, failed: false });
+    fetchDetail();
   };
 
   const scriptText = detail?.confirmation?.scriptPreview || detail?.task?.scriptContent || '';
@@ -86,6 +99,8 @@ export const ApprovalScriptDetails: React.FC<{ taskId: string }> = ({ taskId }) 
       ? detail.jobs.map(job => job.agentId)
       : parseTargetIds(detail?.task?.targetAgentIds);
   const timeoutSeconds = detail?.confirmation?.timeoutSeconds ?? detail?.task?.timeoutSeconds;
+  const ready = !!scriptText && targets.length > 0;
+  useEffect(() => { onReady?.(ready); }, [onReady, ready]);
 
   return (
     <div className="workspace-approval-script-details" data-approval-details-task-id={taskId}>
@@ -218,7 +233,9 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const [open, setOpen] = useState(false);
-  const label = approval.status === 'approved' ? t('components.approval.approved')
+  const schedule = parseCollectorApprovalName(approval.description);
+  const collector = isCollectorApproval(approval) || (!approval.source && !!schedule);
+  const label = approval.status === 'approved' ? t(collector ? 'approval.filter.approved' : 'components.approval.approved')
     : approval.status === 'rejected' ? t('components.approval.rejected')
       : approval.status === 'expired' ? t('components.approval.expired')
         : t('components.approval.needConfirm');
@@ -246,15 +263,15 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
           </Tag>
         )}
         <span className="workspace-disclosure-summary">
-          {maskChatSecrets(approval.description || approval.taskId)}
+          {maskChatSecrets(schedule?.ruleName || approval.description || approval.taskId)}
         </span>
-        {approval.taskState && approval.status !== 'pending' && (
+        {!collector && approval.taskState && approval.status !== 'pending' && (
           <span className="tool-call-status" data-approval-task-state={approval.taskState}>{formatShellStatus(approval.taskState, t)}</span>
         )}
       </button>
       {open && (
         <div className="tool-call-body workspace-approval-inline-body">
-          {approval.description && (
+          {schedule ? <div>{t('aiOps.planView.frequency', { seconds: schedule.seconds })}</div> : approval.description && (
             <div style={{ marginBottom: 6, fontSize: 12, color: token.colorText }}>
               {maskChatSecrets(approval.description)}
             </div>
@@ -266,7 +283,7 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
                 <code>{approval.dispatchedTaskId}</code>
               </a>
             )}
-            {approval.taskState && (
+            {!collector && approval.taskState && (
               <Tag
                 color={approval.taskState === 'SUCCESS' || approval.taskState === 'COMPLETED' ? 'green'
                   : approval.taskState === 'FAILED' ? 'red' : 'default'}
@@ -280,7 +297,7 @@ export const ApprovalInlineRow: React.FC<{ approval: ApprovalRequest }> = ({ app
               <span>{t('workspace.confirmationExpiry')}: {approval.expiresAt}</span>
             )}
           </div>
-          <ApprovalScriptDetails taskId={approval.taskId} />
+          {!collector && <ApprovalScriptDetails taskId={approval.taskId} />}
         </div>
       )}
     </div>
@@ -314,7 +331,10 @@ export const ToolCallView: React.FC<{
   }) : undefined;
   const runningWithoutResult = active && toolResult === undefined && !decided
     && !historicalShell && (!shellStatus || (shellStatus === 'UNKNOWN' && !executionId));
-  const status = shellStatus && !runningWithoutResult ? formatShellStatus(shellStatus, t)
+  const collectorApproved = approvalStatus === 'approved' && approval
+    && (isCollectorApproval(approval) || (!approval.source && parseCollectorApprovalName(approval.description)));
+  const status = collectorApproved ? t('approval.filter.approved')
+    : shellStatus && !runningWithoutResult ? formatShellStatus(shellStatus, t)
     : executionId && approval?.taskState ? formatShellStatus(approval.taskState, t)
     : decided ? t(`components.approval.${approval.status}`)
       : toolResult !== undefined ? t('components.toolCall.received')
@@ -527,18 +547,22 @@ export const AgentStatusHeader: React.FC<{ agent: string; stepDescription: strin
 export const ApprovalCard: React.FC<{
   approval: ApprovalRequest;
   onApprove: (taskId: string) => void;
+  onAlwaysApprove?: (taskId: string) => void;
   onReject: (taskId: string) => void;
   loading: boolean;
-}> = ({ approval, onApprove, onReject, loading }) => {
+}> = ({ approval, onApprove, onAlwaysApprove, onReject, loading }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const { isDark } = useTheme();
   if (approval.status !== 'pending') {
     return <ApprovalInlineRow approval={approval} />;
   }
-  // Confirmation state comes from the page-level chat snapshot poll; a card must not
-  // start its own getTaskDetail loop (N cards would mean N polling streams).
+  // Ordinary approvals use the page-level snapshot. Recurring collection also
+  // requires an explicit review of the signed detail for this pending task.
   const confirmable = approval.canConfirm === true;
+  const collectorApproval = isCollectorApproval(approval);
+  const opsApproval = collectorApproval || isOpsApproval(approval);
+  const canAlwaysApprove = confirmable && approval.eligible === true && onAlwaysApprove;
   const confirmationStatus = approval.confirmationStatus?.toLowerCase();
   const showConfirmationStatus = !!confirmationStatus
     && ['pending', 'approved', 'rejected', 'expired', 'cancelled'].includes(confirmationStatus)
@@ -546,7 +570,7 @@ export const ApprovalCard: React.FC<{
   const risk = (approval.riskLevel || '').toUpperCase();
   const riskMeta = risk ? riskLevelMap[risk] : undefined;
   return (
-    <div style={{
+    <div className={opsApproval ? 'ops-approval-card' : undefined} style={{
       border: `1px solid ${token.colorWarningBorder}`,
       borderRadius: 8,
       padding: 12,
@@ -562,9 +586,9 @@ export const ApprovalCard: React.FC<{
           </Tag>
         )}
       </div>
-      <div style={{ fontSize: 13, color: token.colorTextSecondary, marginBottom: 12 }}>
+      {!collectorApproval && <div style={{ fontSize: 13, color: token.colorTextSecondary, marginBottom: 12 }}>
         {maskChatSecrets(approval.description || '')}
-      </div>
+      </div>}
       <div style={{ fontSize: 12, color: token.colorTextTertiary, marginBottom: 12, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
         <span>
           {t('components.approval.taskId')} <code style={{ background: token.colorFillTertiary, color: token.colorText, padding: '1px 4px', borderRadius: 2 }}>{approval.taskId}</code>
@@ -591,32 +615,41 @@ export const ApprovalCard: React.FC<{
       {approval.expiresAt && <div style={{ marginBottom: 8, fontSize: 13 }}>
         <div style={{ color: token.colorTextSecondary }}>{t('workspace.confirmationExpiry')}: {approval.expiresAt}</div>
       </div>}
-      <div style={{ marginBottom: 10 }}>
-        <ApprovalScriptDetails taskId={approval.taskId} />
-      </div>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-        <Button
-          type="primary"
-          icon={<CheckCircleOutlined />}
-          onClick={() => onApprove(approval.taskId)}
-          loading={loading}
-          disabled={!confirmable}
-          title={!confirmable ? t('task.confirmation.unavailable') : undefined}
-          style={isDark
-            ? { background: token.colorSuccessBg, borderColor: token.colorSuccessBorder, color: token.colorSuccessText }
-            : { background: token.colorSuccess, borderColor: token.colorSuccess, color: token.colorTextLightSolid }}
-        >
-          {t('components.approval.confirmExecute')}
-        </Button>
-        <Button
-          danger
-          icon={<StopOutlined />}
-          onClick={() => onReject(approval.taskId)}
-          loading={loading}
-        >
-          {t('components.approval.cancelExecute')}
-        </Button>
-      </div>
+      {collectorApproval
+        ? <CollectorApprovalReview taskId={approval.taskId} sessionId={approval.sessionId} name={approval.description}
+          loading={loading} onApprove={onApprove} onReject={onReject} />
+        : <>
+          <div style={{ marginBottom: 10 }}>
+            <ApprovalScriptDetails taskId={approval.taskId} />
+          </div>
+          <div className={opsApproval ? 'ops-chat-actions' : undefined} style={opsApproval ? undefined : { display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <Button
+              type="primary"
+              icon={<CheckCircleOutlined />}
+              onClick={() => onApprove(approval.taskId)}
+              loading={loading}
+              disabled={!confirmable}
+              title={!confirmable ? t('task.confirmation.unavailable') : undefined}
+              style={isDark
+                ? { background: token.colorSuccessBg, borderColor: token.colorSuccessBorder, color: token.colorSuccessText }
+                : { background: token.colorSuccess, borderColor: token.colorSuccess, color: token.colorTextLightSolid }}
+            >
+              {t(opsApproval ? 'aiOps.allowOnce' : 'components.approval.confirmExecute')}
+            </Button>
+            {opsApproval && <OpsApprovalExtras loading={loading} sessionId={approval.sessionId} taskId={approval.taskId}
+              reviewScript={onReady => <ApprovalScriptDetails taskId={approval.taskId} initiallyOpen onReady={onReady} />}
+              onAlwaysApprove={canAlwaysApprove ? () => canAlwaysApprove(approval.taskId) : undefined} />}
+            <Button
+              danger
+              icon={<StopOutlined />}
+              onClick={() => onReject(approval.taskId)}
+              loading={loading}
+            >
+              {t('components.approval.cancelExecute')}
+            </Button>
+          </div>
+          {canAlwaysApprove && <div style={{ marginTop: 8, fontSize: 12, color: token.colorTextSecondary }}>{t('aiOps.alwaysAllowHint')}</div>}
+        </>}
     </div>
   );
 };

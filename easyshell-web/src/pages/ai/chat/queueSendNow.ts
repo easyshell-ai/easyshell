@@ -24,6 +24,7 @@ export interface QueueSendNowOptions {
   /** WAITING_INPUT or a pending question: cancelling it needs explicit consent. */
   requiresQuestionCancelConfirm?: boolean;
   confirmQuestionCancel?: () => Promise<boolean>;
+  canDeliver?: () => boolean;
   gate?: QueueSendNowGate;
 }
 
@@ -56,7 +57,7 @@ export async function requestQueueSendNow(
       if (gate) gate.confirming.current = false;
     }
   }
-  if (gate?.inFlight.current) return false;
+  if (gate?.inFlight.current || options.canDeliver?.() === false) return false;
   if (gate) gate.inFlight.current = true;
   try {
     await deliverQueueSendNow(item, deps);

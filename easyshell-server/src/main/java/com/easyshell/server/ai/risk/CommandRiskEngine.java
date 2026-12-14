@@ -326,6 +326,11 @@ public class CommandRiskEngine {
     private BuiltInRisk classifyBuiltIn(String trimmed) {
         String baseCommand = extractBaseCommand(trimmed);
 
+        // The managed collector uses only this fixed local-socket summary, not a Docker system prefix.
+        if (trimmed.equals("docker --host unix:///var/run/docker.sock system df --format '{{.Type}}:{{.Reclaimable}}'")) {
+            return new BuiltInRisk(RiskLevel.LOW, true);
+        }
+
         // MF-1: Options that let find delete, execute, or write files cannot be classified LOW.
         // Use the same option list as the interpreter path in isReadOnlySimpleCommand.
         // Read-only options such as -print, -mtime, -newer, -iname, and -type are unaffected.

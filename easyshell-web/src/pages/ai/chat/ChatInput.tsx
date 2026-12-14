@@ -51,6 +51,7 @@ interface ChatInputProps {
   enableTools: boolean;
   inputValue: string;
   loading: boolean;
+  readOnly?: boolean;
   isStreaming: boolean;
   submitting?: boolean;
   /** AI is explicitly unavailable (disabled or no chat model); the parent shows why. */
@@ -82,7 +83,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   resourceScopeLocked = false, resourceScopeLoading = false, extensionsAllowed = true,
   provider, model, reasoningEffort = '', onReasoningEffortChange,
   autoApprove, onAutoApproveChange,
-  inputValue, enableTools, loading, isStreaming, submitting = false, blocked = false, blockedHint,
+  inputValue, enableTools, loading, readOnly = false, isStreaming, submitting = false, blocked = false, blockedHint,
   targetTreeData, selectedTargetIds, loadingTargets, inputRef,
   targetSelectionMode = selectedTargetIds.length ? 'selected' : 'default', defaultTargetScope = 'global',
   onResetTargetSelection,
@@ -116,7 +117,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     && (enableTools || executionMode === 'PLAN');
   const unavailableSelection = [...draft.selected.keys()].some(kind => kind === 'knowledge'
     ? !canSelectKnowledge : !canSelectExtensions || (kind === 'mcp' && !enableTools));
-  const sendDisabled = blocked || (!inputValue.trim() && !hasReadyAttachment)
+  const sendDisabled = blocked || readOnly || (!inputValue.trim() && !hasReadyAttachment)
     || (draft.selected.size > 0 && !draft.body.trim())
     || unavailableSelection || loading || attachmentsUploading || attachments.some(item => item.status !== 'ready');
   const hasImageAttachment = attachments.some(item => item.attachment?.mediaType?.startsWith('image/'));
@@ -302,6 +303,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
         <TextArea
           ref={inputRef}
           value={draft.body}
+          readOnly={readOnly}
           onChange={(e) => onInputChange(composeResourceDraft(draft.selected, e.target.value))}
           onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && sendDisabled) { event.preventDefault(); return; }

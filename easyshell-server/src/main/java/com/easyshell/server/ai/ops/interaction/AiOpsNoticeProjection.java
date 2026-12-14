@@ -1,0 +1,108 @@
+package com.easyshell.server.ai.ops.interaction;
+
+import com.easyshell.server.ai.ops.AiOpsModels.PlanInput;
+import com.easyshell.server.ai.ops.interaction.AiOpsNotifications.Kind;
+import com.easyshell.server.ai.ops.interaction.AiOpsNotifications.Notice;
+import com.easyshell.server.ai.ops.repair.AiOpsRepairOutcome;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
+
+import java.util.List;
+
+/** Derives notifications from durable waiting states, including after a restart. */
+@Component
+@RequiredArgsConstructor
+public class AiOpsNoticeProjection {
+    private final JdbcTemplate jdbc;
+    private final ObjectMapper json;
+    private final AiOpsNotifications notices;
+
+    @TransactionalEventListener(phase = TransactionPhase.BEFORE_COMMIT)
+    public void projectRepairOutcome(AiOpsRepairOutcome outcome) {
+        List<String> definitions = jdbc.queryForList(
+                "SELECT definition_json FROM ai_ops_plan WHERE id=?", String.class, outcome.planId());
+        if (definitions.isEmpty()) return;
+        PlanInput plan = plan(definitions.get(0));
+        if (outcome.state() == AiOpsRepairOutcome.State.VERIFIED
+                && (plan == null || !Boolean.TRUE.equals(plan.notifyCompleted()))) return;
+        Kind kind = switch (outcome.state()) {
+            case UNKNOWN -> Kind.UNKNOWN;
+            case VERIFIED -> Kind.COMPLETED;
+            case NOT_VERIFIED, FAILED -> Kind.FAILED;
+        };
+        String title = switch (outcome.state()) {
+            case UNKNOWN -> "AI 运维修复结果未知";
+            case VERIFIED -> "AI 运维修复已通过复测";
+            case NOT_VERIFIED -> "AI 运维修复未通过复测";
+            case FAILED -> "AI 运维修复失败";
+        };
+        notices.queue(new Notice(outcome.incidentId(), outcome.actorId(), outcome.sessionId(), kind,
+                "repair:" + outcome.attemptId(), title, "任务：" + outcome.taskId(), channels(plan)));
+    }
+
+    @Scheduled(fixedDelay = 5000)
+    public void projectWaiting() {
+        queue(Kind.APPROVAL, "AI 运维等待审批", """
+                SELECT i.id,i.actor_id,i.session_id,c.pending_task_id AS event_key,i.target AS detail,p.definition_json
+                FROM ai_chat_continuation w JOIN dispatch_confirmation c ON c.pending_task_id=w.wait_ref
+                JOIN ai_ops_incident i ON i.session_id=w.session_id JOIN ai_ops_plan p ON p.id=i.plan_id
+                WHERE w.wait_kind='RISK_CONFIRMATION' AND w.state='WAITING' AND c.source='ai_ops'
+                    AND c.status='pending' AND c.expires_at>CURRENT_TIMESTAMP(6)
+                    AND i.status='FIRING'
+                    AND NOT EXISTS (SELECT 1 FROM ai_ops_notice n WHERE n.incident_id=i.id
+                        AND n.notice_type='APPROVAL' AND n.event_key=c.pending_task_id AND n.channel='inapp')
+                ORDER BY c.created_at LIMIT 25
+                """);
+        queue(Kind.QUESTION, "AI 运维需要你的回答", """
+                SELECT i.id,i.actor_id,i.session_id,q.id AS event_key,q.question_text AS detail,p.definition_json
+                FROM ai_chat_question q JOIN ai_ops_incident i ON i.session_id=q.session_id
+                JOIN ai_ops_plan p ON p.id=i.plan_id
+                WHERE q.state='PENDING' AND q.expires_at>CURRENT_TIMESTAMP(6)
+                    AND i.status='FIRING'
+                    AND NOT EXISTS (SELECT 1 FROM ai_ops_notice n WHERE n.incident_id=i.id
+                        AND n.notice_type='QUESTION' AND n.event_key=q.id AND n.channel='inapp')
+                ORDER BY q.created_at LIMIT 25
+                """);
+        queue(Kind.FAILED, "AI 运维调查未能启动", """
+                SELECT i.id,i.actor_id,i.session_id,s.session_id AS event_key,i.target AS detail,p.definition_json
+                FROM ai_ops_start s JOIN ai_ops_incident i ON i.id=s.incident_id JOIN ai_ops_plan p ON p.id=i.plan_id
+                WHERE s.status='FAILED' AND s.run_id IS NULL AND i.status='FIRING'
+                    AND NOT EXISTS (SELECT 1 FROM ai_ops_notice n WHERE n.incident_id=i.id
+                        AND n.notice_type='FAILED' AND n.event_key=s.session_id AND n.channel='inapp')
+                ORDER BY s.created_at LIMIT 25
+                """);
+        queue(Kind.FAILED, "AI 运维调查中断", """
+                SELECT i.id,i.actor_id,i.session_id,r.run_id AS event_key,i.target AS detail,p.definition_json
+                FROM ai_chat_run_snapshot r JOIN ai_ops_incident i ON i.session_id=r.session_id
+                JOIN ai_ops_plan p ON p.id=i.plan_id
+                WHERE r.status IN ('FAILED','INTERRUPTED') AND i.status='FIRING'
+                    AND NOT EXISTS (SELECT 1 FROM ai_ops_notice n WHERE n.incident_id=i.id
+                        AND n.notice_type='FAILED' AND n.event_key=r.run_id AND n.channel='inapp')
+                ORDER BY r.run_id LIMIT 25
+                """);
+    }
+
+    private void queue(Kind kind, String title, String query) {
+        jdbc.query(query, (rs, row) -> new Notice(rs.getLong("id"), rs.getLong("actor_id"), rs.getString("session_id"),
+                kind, rs.getString("event_key"), title, rs.getString("detail"), channels(plan(rs.getString("definition_json")))))
+                .forEach(notices::queue);
+    }
+
+    private PlanInput plan(String definition) {
+        try {
+            return json.readValue(definition, PlanInput.class);
+        } catch (JsonProcessingException malformed) {
+            return null;
+        }
+    }
+
+    private static List<String> channels(PlanInput plan) {
+        return plan == null || plan.notifyChannels() == null ? List.of() : plan.notifyChannels();
+    }
+}

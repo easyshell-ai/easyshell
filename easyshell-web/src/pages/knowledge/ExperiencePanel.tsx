@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Empty, Form, Input, Modal, Popconfirm, Progress, Select, Space, Tag, Tooltip, Typography, message } from 'antd';
+import { Alert, Button, Checkbox, Collapse, Empty, Form, Input, Modal, Popconfirm, Progress, Select, Space, Tag, Tooltip, Typography, message } from 'antd';
 import { DeleteOutlined, EditOutlined, EyeOutlined, PushpinFilled, PushpinOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -13,6 +13,7 @@ import HelpTip from '../../components/common/HelpTip';
 import type { AiSessionSummary, AiSopTemplate } from '../../types';
 import { checked, failureMessage } from './remote';
 import { useExperiencePages } from './experiencePages';
+import OpsExperiencePanel from './OpsExperiencePanel';
 
 interface Props {
   bases: KnowledgeBase[];
@@ -263,6 +264,7 @@ export default function ExperiencePanel({ bases, basesLoading, basesError, onDra
 
   return <>
     {error && <Alert showIcon type="error" title={error} closable onClose={() => setError('')} />}
+    <Collapse items={[{ key: 'ops', label: t('aiOps.experience'), children: <OpsExperiencePanel /> }]} />
     <section className="knowledge-section">
       <div className="knowledge-section-header">
         <Space size={4}>

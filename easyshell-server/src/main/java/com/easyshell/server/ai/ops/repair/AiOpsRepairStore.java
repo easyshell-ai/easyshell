@@ -1,0 +1,166 @@
+package com.easyshell.server.ai.ops.repair;
+
+import com.easyshell.server.ai.ops.repair.AiOpsRepairEvidence.Frozen;
+import com.easyshell.server.ai.ops.repair.AiOpsRepairEvidence.Sample;
+import com.easyshell.server.ai.ops.repair.AiOpsRepairScope.Binding;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.stereotype.Component;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.LocalDateTime;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
+
+@Component
+@RequiredArgsConstructor
+class AiOpsRepairStore {
+    final JdbcTemplate jdbc;
+    private final ObjectMapper json;
+
+    record Execution(String script, String type, Map<String, String> parameters, Long scriptId, Integer libraryVersion) {
+        Execution {
+            parameters = Collections.unmodifiableMap(new TreeMap<>(parameters));
+        }
+    }
+    record Intent(String title, String cause, Execution execution, int timeout, Frozen evidence) {}
+    record Attempt(long id, Binding binding, String invocation, String revision, String state, Intent intent,
+                   String pendingTask, String dispatchedTask, Long authorizationId, Long assetId,
+                   String jobId, LocalDateTime receiptAt, LocalDateTime createdAt, boolean reuseEligibleAtSend) {}
+    record Authorization(long id, long originId, long actorId, String agentId, long generation, String state, Long assetId) {}
+    record Asset(long id, Long scriptId, Integer libraryVersion, Execution execution) {}
+    record Receipt(String jobId, int jobStatus, String sendState, Integer resultStatus, Integer exitCode, LocalDateTime finishedAt) {
+        boolean success() {
+            return jobStatus == 2 && "RESULT".equals(sendState) && Integer.valueOf(2).equals(resultStatus)
+                    && Integer.valueOf(0).equals(exitCode) && finishedAt != null;
+        }
+    }
+
+    Optional<Attempt> attempt(long id, boolean lock) {
+        return one("SELECT * FROM ai_ops_repair_attempt WHERE id=?" + (lock ? " FOR UPDATE" : ""), this::attempt, id);
+    }
+
+    Optional<Attempt> byInvocation(String invocation) {
+        return one("SELECT * FROM ai_ops_repair_attempt WHERE invocation_id=?", this::attempt, invocation);
+    }
+
+    Optional<Attempt> byPending(String task, boolean lock) {
+        return one("SELECT * FROM ai_ops_repair_attempt WHERE pending_task_id=?" + (lock ? " FOR UPDATE" : ""), this::attempt, task);
+    }
+
+    Optional<Attempt> byDispatched(String task) {
+        return one("SELECT * FROM ai_ops_repair_attempt WHERE dispatched_task_id=? FOR UPDATE", this::attempt, task);
+    }
+
+    List<Attempt> byIncident(long incidentId) {
+        return jdbc.query("SELECT * FROM ai_ops_repair_attempt WHERE incident_id=? ORDER BY id DESC LIMIT 20",
+                this::attempt, incidentId);
+    }
+
+    long create(Binding binding, String invocation, String revision, Intent intent) {
+        return insert("""
+                INSERT INTO ai_ops_repair_attempt
+                   (incident_id,active_incident_id,invocation_id,plan_id,session_id,actor_id,agent_id,generation,
+                    scope_revision,state,intent_json,before_json,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,'PROPOSED',?,?,?)
+                """, binding.incidentId(), binding.incidentId(), invocation, binding.planId(), binding.sessionId(),
+                binding.actorId(), binding.agentId(), binding.generation(), revision, json(intent),
+                json(intent.evidence().baseline()), LocalDateTime.now());
+    }
+
+    private Attempt attempt(ResultSet rs, int n) throws SQLException {
+        var binding = new Binding(rs.getLong("actor_id"), rs.getString("session_id"), rs.getLong("plan_id"),
+                rs.getLong("incident_id"), rs.getString("agent_id"), rs.getLong("generation"));
+        return new Attempt(rs.getLong("id"), binding, rs.getString("invocation_id"), rs.getString("scope_revision"),
+                rs.getString("state"), read(rs.getString("intent_json"), Intent.class), rs.getString("pending_task_id"),
+                rs.getString("dispatched_task_id"), rs.getObject("authorization_id", Long.class),
+                rs.getObject("asset_id", Long.class), rs.getString("job_id"),
+                rs.getObject("receipt_at", LocalDateTime.class), rs.getObject("created_at", LocalDateTime.class),
+                rs.getBoolean("reuse_eligible_at_send"));
+    }
+
+    Optional<Authorization> authorization(long id, boolean lock) {
+        return one("SELECT * FROM ai_ops_repair_authorization WHERE id=?" + (lock ? " FOR UPDATE" : ""),
+                this::authorization, id);
+    }
+
+    private Authorization authorization(ResultSet rs, int row) throws SQLException {
+        return new Authorization(rs.getLong("id"), rs.getLong("originating_attempt_id"), rs.getLong("actor_id"),
+                rs.getString("agent_id"), rs.getLong("generation"), rs.getString("state"), rs.getObject("asset_id", Long.class));
+    }
+
+    Optional<Asset> asset(long id) {
+        return one("SELECT * FROM ai_ops_repair_asset WHERE id=?", this::asset, id);
+    }
+
+    Optional<Asset> latestAsset(String executionDigest) {
+        return one("SELECT * FROM ai_ops_repair_asset WHERE execution_digest=? ORDER BY id DESC LIMIT 1",
+                this::asset, executionDigest);
+    }
+
+    Asset lockAsset(String digest) {
+        return one("SELECT * FROM ai_ops_repair_asset WHERE digest=? FOR UPDATE", this::asset, digest).orElseThrow();
+    }
+
+    private Asset asset(ResultSet rs, int row) throws SQLException {
+        return new Asset(rs.getLong("id"), rs.getObject("script_id", Long.class),
+                rs.getObject("library_version", Integer.class), read(rs.getString("execution_json"), Execution.class));
+    }
+
+    List<Receipt> receipts(Attempt attempt) {
+        return jdbc.query("""
+                SELECT j.id,j.status,s.state,s.result_status,s.result_exit_code,s.finished_at
+                  FROM job j LEFT JOIN job_send_attempt s
+                   ON s.job_id=j.id AND s.task_id=j.task_id AND s.agent_id=j.agent_id AND s.generation=j.target_generation
+                 WHERE j.task_id=? AND j.agent_id=? AND j.target_generation=?
+                """, (rs, n) -> new Receipt(rs.getString(1), rs.getInt(2), rs.getString(3),
+                rs.getObject(4, Integer.class), rs.getObject(5, Integer.class), rs.getObject(6, LocalDateTime.class)),
+                attempt.dispatchedTask(), attempt.binding().agentId(), attempt.binding().generation());
+    }
+
+    void recordSend(Attempt attempt, List<Sample> samples, boolean reuseEligible) {
+        jdbc.update("UPDATE ai_ops_repair_attempt SET send_before_json=?,reuse_eligible_at_send=? WHERE id=?",
+                json(samples), reuseEligible, attempt.id());
+    }
+
+    <T> Optional<T> one(String sql, RowMapper<T> mapper, Object... args) {
+        return jdbc.query(sql, mapper, args).stream().findFirst();
+    }
+
+    long insert(String sql, Object... args) {
+        var keys = new GeneratedKeyHolder();
+        jdbc.update(connection -> {
+            var statement = connection.prepareStatement(sql, new String[] {"id"});
+            for (int i = 0; i < args.length; i++) {
+                statement.setObject(i + 1, args[i]);
+            }
+            return statement;
+        }, keys);
+        return keys.getKey().longValue();
+    }
+
+    String json(Object value) {
+        try {
+            return json.writeValueAsString(value);
+        } catch (JsonProcessingException error) {
+            throw new IllegalStateException("Cannot encode repair data", error);
+        }
+    }
+
+    <T> T read(String value, Class<T> type) {
+        if (value == null) return null;
+        try {
+            return json.readValue(value, type);
+        } catch (JsonProcessingException error) {
+            throw new IllegalStateException("Cannot decode repair data", error);
+        }
+    }
+}

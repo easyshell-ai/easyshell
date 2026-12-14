@@ -1,0 +1,129 @@
+import { useCallback, useState, type ReactNode } from 'react';
+import { Alert, Button, Empty, Select, Spin, Table, Tag } from 'antd';
+import { Line } from '@ant-design/charts';
+import dayjs from 'dayjs';
+import { Link } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import { getMonitorRuns, getMonitorSeries, type MonitorProbe, type MonitorRun } from '../../api/monitor';
+import { useOpsResource } from '../../hooks/useOpsResource';
+import type { Agent } from '../../types';
+import { maskChatSecrets } from '../../utils/chatDisplay';
+import { opsComparator } from '../ai/opsPresentation';
+import { opsNetworkMetricLabels, opsProbeWakeup } from '../ai/opsProbeWakeup';
+import { monitorMetrics, monitorStatusColors, readProbeJson } from './probeFields';
+
+function SavedSettings({ title, value }: { title: string; value: string }) {
+  let formatted = value;
+  try {
+    formatted = JSON.stringify(JSON.parse(value), null, 2);
+  } catch {
+    // Keep the saved text visible even when it is not valid JSON.
+  }
+  return <details className="monitor-raw-settings">
+    <summary>{title}</summary>
+    <pre className="monitor-code"><code>{maskChatSecrets(formatted)}</code></pre>
+  </details>;
+}
+
+export default function MonitorDetails({ probe, host, returnPath, onRetention }: {
+  probe: MonitorProbe; host?: Agent; returnPath?: string; onRetention: () => void;
+}) {
+  const { t } = useTranslation();
+  const metrics = monitorMetrics(probe);
+  const [metric, setMetric] = useState(metrics[0].key);
+  const currentMetric = metrics.find(item => item.key === metric) ?? metrics[0];
+  const probeId = probe.id;
+  const metricKey = currentMetric.key;
+  const loadRuns = useCallback(() => getMonitorRuns(probeId, 30), [probeId]);
+  const loadSeries = useCallback(() => getMonitorSeries(probeId, metricKey,
+    dayjs().subtract(24, 'hour').toISOString(), dayjs().toISOString()), [probeId, metricKey]);
+  const runs = useOpsResource(loadRuns);
+  const series = useOpsResource(loadSeries);
+  const chartData = (series.data ?? []).flatMap(point => point.value != null && point.recordedAt
+    ? [{ time: point.recordedAt, value: point.value }] : []);
+  const metricLabel = (item: typeof currentMetric) => item.labelKey ? t(item.labelKey) : item.key;
+  const localTime = (date?: string | null) => date ? dayjs(date).format('YYYY-MM-DD HH:mm:ss') : '—';
+  const safe = (value?: string | null) => value ? maskChatSecrets(value) : '—';
+  const config = readProbeJson(probe.configJson);
+  const condition = probe.alertJson && opsProbeWakeup(probe);
+  const conditionLabel = condition && (Object.hasOwn(opsNetworkMetricLabels, condition.metric)
+    ? t(opsNetworkMetricLabels[condition.metric][0]) : condition.metric);
+  const conditionSummary = condition ? `${conditionLabel} ${opsComparator(condition.comparator)} ${condition.threshold}` : undefined;
+  const value = (entry: unknown, fallback: string | number = '—') =>
+    typeof entry === 'number' && Number.isFinite(entry) ? entry : fallback;
+  const settings: [string, ReactNode][] = [
+    [t(probe.kind === 'SHELL' ? 'monitor.agent' : 'monitor.target'),
+      host ? <Link to={`/host/${encodeURIComponent(host.id)}`}>{safe(host.hostname || host.ip || host.id)}</Link>
+        : safe(probe.targetAgentId || probe.target)],
+    [t('monitor.interval'), `${probe.intervalSeconds} s`],
+    [t('monitor.timeout'), `${probe.timeoutSeconds} s`],
+  ];
+  if (probe.retentionEnabled) settings.push([t('aiOps.retentionDays'), probe.retentionDays ?? '—']);
+  else settings.push([t('aiOps.retention'), probe.retentionEnabled === false ? t('aiOps.paused') : '—']);
+  if (probe.kind === 'HTTP') {
+    const expectedStatus = Number(config.expectedStatus);
+    settings.push([t('monitor.expectedStatus'), expectedStatus > 0 ? expectedStatus : '200–399']);
+  }
+  if (probe.kind === 'TCP') settings.push([t('monitor.port'), value(config.port)], [t('monitor.attempts'), value(config.attempts, 3)]);
+  if (probe.kind === 'PING') settings.push([t('monitor.pingCount'), value(config.count, 5)]);
+  if (conditionSummary) settings.push([t('monitor.alertThreshold'), conditionSummary]);
+  const status = (state: string) => <Tag color={monitorStatusColors[state] || 'default'}>{t(`monitor.status.${state}`, { defaultValue: state })}</Tag>;
+  return <>
+    <div className="monitor-detail-intro">
+      <div className="es-detail-meta">
+        <span>{t(`monitor.kind.${probe.kind}`)}</span>
+        <span>{t('aiOps.version', { version: probe.version })}</span>
+        {probe.targetGeneration != null && <span>{t('approval.targetGeneration', { generation: probe.targetGeneration })}</span>}
+        <Tag>{t(probe.enabled ? 'monitor.enabled' : 'aiOps.paused')}</Tag>
+        {probe.lastStatus && status(probe.lastStatus)}
+      </div>
+      <div className="es-detail-actions">
+        {returnPath && <Link to={returnPath}>{t('aiOps.openPlan')}</Link>}
+        <Button size="small" onClick={onRetention}>{t('aiOps.retention')}</Button>
+      </div>
+    </div>
+    <section className="es-detail-section" aria-label={t('monitor.configuration')}>
+      <h3 className="es-detail-section-title">{t('monitor.configuration')}</h3>
+      <dl className="monitor-settings">{settings.map(([label, content]) => <div key={label}>
+        <dt>{label}</dt><dd>{content}</dd>
+      </div>)}</dl>
+      {probe.kind === 'SHELL' && <div className="monitor-script">
+        <h4 className="es-detail-section-title">{t('monitor.script')}</h4>
+        {probe.scriptContent ? <pre className="monitor-code"><code>{safe(probe.scriptContent)}</code></pre> : <p>—</p>}
+      </div>}
+      {probe.configJson && <SavedSettings title={t('monitor.config')} value={probe.configJson} />}
+      {probe.resultContractJson && <SavedSettings title={t('monitor.contract')} value={probe.resultContractJson} />}
+      {probe.alertJson && <SavedSettings title={t('monitor.alert')} value={probe.alertJson} />}
+    </section>
+    <section className="es-detail-section">
+      <div className="es-detail-section-bar">
+        <h3 className="es-detail-section-title">{t('monitor.last24h')}</h3>
+        <Select aria-label={t('monitor.metricKey')} value={currentMetric.key} onChange={setMetric} style={{ width: 'min(192px, 100%)' }}
+          options={metrics.map(item => ({ value: item.key, label: metricLabel(item) }))} />
+      </div>
+      {series.error ? <Alert type="warning" title={t('monitor.loadFailed')} action={<Button size="small" onClick={series.reload}>{t('common.retry')}</Button>} />
+        : series.loading ? <Spin /> : chartData.length
+          ? <Line data={chartData} xField={(point: { time: string }) => new Date(point.time)} yField="value"
+            height={220} axis={{ y: { title: metricLabel(currentMetric) } }} />
+          : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('monitor.noSeries')} />}
+    </section>
+    <section className="es-detail-section">
+      <h3 className="es-detail-section-title">{t('monitor.recentRuns')}</h3>
+      {runs.error && <Alert type="warning" title={t('monitor.loadFailed')} action={<Button size="small" onClick={runs.reload}>{t('common.retry')}</Button>} />}
+      <Table<MonitorRun> rowKey="id" size="small" loading={runs.loading} dataSource={runs.data ?? []}
+        expandable={{
+          rowExpandable: run => Boolean(run.resultJson || run.errorCode || run.message),
+          expandedRowRender: run => <div className="monitor-run-result">
+            {run.message && <p>{safe(run.message)}</p>}
+            {run.errorCode && <code>{safe(run.errorCode)}</code>}
+            {run.resultJson && <pre className="monitor-code"><code>{safe(run.resultJson)}</code></pre>}
+          </div>,
+        }}
+        scroll={{ x: 480 }} columns={[
+          { title: t('monitor.started'), dataIndex: 'startedAt', render: localTime },
+          { title: t('monitor.statusLabel'), dataIndex: 'status', render: status },
+          { title: t('monitor.duration'), dataIndex: 'durationMs', render: ms => ms == null ? '—' : `${ms} ms` },
+        ]} pagination={{ pageSize: 10, hideOnSinglePage: true }} />
+    </section>
+  </>;
+}

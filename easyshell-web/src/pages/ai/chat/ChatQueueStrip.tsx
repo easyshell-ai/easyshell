@@ -23,6 +23,7 @@ interface ChatQueueStripProps {
   items: AiChatQueueItem[];
   /** A tool call is currently running; steering waits for it to finish. */
   toolExecutionActive?: boolean;
+  deliveryLocked?: boolean;
   onEdit: (item: AiChatQueueItem) => void;
   onSendNow: (item: AiChatQueueItem) => void;
   onRetry: (id: number) => void;
@@ -34,7 +35,7 @@ interface ChatQueueStripProps {
  * expose "send now"; queue rows wait for the current answer to finish.
  */
 const ChatQueueStrip: React.FC<ChatQueueStripProps> = ({
-  items, toolExecutionActive = false, onEdit, onSendNow, onRetry, onRemove,
+  items, toolExecutionActive = false, deliveryLocked = false, onEdit, onSendNow, onRetry, onRemove,
 }) => {
   const { t } = useTranslation();
   const groups = groupChatQueue(items);
@@ -45,13 +46,13 @@ const ChatQueueStrip: React.FC<ChatQueueStripProps> = ({
     return <div className="workspace-queued-item" key={item.id} data-delivery={steer ? 'steer' : 'queue'}>
       <span className="workspace-queued-text">{maskChatSecrets(splitDraftResources(item.message).body)}</span>
       {item.state === 'FAILED' && <span className="workspace-queued-state">{t('workspace.queue.failedState')}</span>}
-      {item.state === 'FAILED' && <Button type="text" size="small" onClick={() => onRetry(item.id)}>
+      {item.state === 'FAILED' && <Button type="text" size="small" disabled={deliveryLocked} onClick={() => onRetry(item.id)}>
         {t('common.retry')}
       </Button>}
-      {!steer && <Button type="text" size="small" onClick={() => onEdit(item)} disabled={item.state !== 'PENDING'}>
+      {!steer && <Button type="text" size="small" onClick={() => onEdit(item)} disabled={deliveryLocked || item.state !== 'PENDING'}>
         {t('common.edit')}
       </Button>}
-      {!steer && <Button type="text" size="small" onClick={() => onSendNow(item)} disabled={item.state !== 'PENDING'}>
+      {!steer && <Button type="text" size="small" onClick={() => onSendNow(item)} disabled={deliveryLocked || item.state !== 'PENDING'}>
         {t('workspace.sendNow')}
       </Button>}
       <Button type="text" size="small" icon={<CloseOutlined />} aria-label={t('workspace.removeQueued')}

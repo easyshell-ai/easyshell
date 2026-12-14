@@ -1,5 +1,6 @@
 import request from './request';
 import type { ApiResponse } from '../types';
+import { OPS_INCIDENTS_PATH, chatSessionPath, opsIncidentPath } from '../router/paths';
 
 export const CHAT_NOTIFICATIONS_CHANGED = 'easyshell-chat-notifications-changed';
 
@@ -8,6 +9,7 @@ export type ChatNotificationKind =
   | 'RUN_FAILED'
   | 'QUESTION_PENDING'
   | 'APPROVAL_PENDING'
+  | 'AI_OPS'
   | 'SECURITY_ALERT'
   | 'MONITOR_ALERT'
   | 'EXPERIENCE_GENERATION'
@@ -34,6 +36,13 @@ export interface ChatNotification {
 export interface ChatNotificationList {
   items: ChatNotification[];
   unread: number;
+}
+
+export function resolveOpsNotificationPath(item: Pick<ChatNotification, 'kind' | 'requestId' | 'sessionId'>): string | null {
+  if (item.kind !== 'AI_OPS') return null;
+  const incident = /^ai-ops(-wait)?:([1-9]\d*)$/.exec(item.requestId ?? '');
+  if (incident?.[1] && item.sessionId) return chatSessionPath(item.sessionId);
+  return incident ? opsIncidentPath(incident[2]) : OPS_INCIDENTS_PATH;
 }
 
 /**

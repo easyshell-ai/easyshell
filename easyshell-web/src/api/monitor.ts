@@ -22,6 +22,9 @@ export interface MonitorProbe {
   resultContractJson: string | null;
   alertJson: string | null;
   alertState: string | null;
+  managed?: boolean;
+  retentionEnabled?: boolean;
+  retentionDays?: number;
   createdBy: number;
   createdAt: string;
   updatedAt: string;
@@ -68,6 +71,30 @@ export interface MonitorProbeInput {
   scriptContent?: string | null;
   resultContractJson?: string | null;
   alertJson?: string | null;
+  retentionEnabled?: boolean;
+  retentionDays?: number;
+}
+
+export interface MonitorRetention {
+  retentionEnabled: boolean;
+  retentionDays: number;
+}
+
+export interface MonitorCleanupSettings {
+  cleanupTime: string;
+  lastCleanedOn?: string | null;
+}
+
+export function getMonitorCleanupSettings(): Promise<ApiResponse<MonitorCleanupSettings>> {
+  return request.get('/v1/monitor/settings/retention');
+}
+
+export function saveMonitorCleanupSettings(cleanupTime: string): Promise<ApiResponse<MonitorCleanupSettings>> {
+  return request.put('/v1/monitor/settings/retention', { cleanupTime });
+}
+
+export function saveMonitorProbeRetention(id: number, settings: MonitorRetention): Promise<ApiResponse<MonitorProbe>> {
+  return request.put(`/v1/monitor/probes/${id}/retention`, settings);
 }
 
 export function getMonitorSummary(): Promise<ApiResponse<MonitorSummary>> {

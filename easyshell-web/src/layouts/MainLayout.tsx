@@ -11,6 +11,7 @@ import { getMe } from '../api/auth';
 import { useResponsive } from '../hooks/useResponsive';
 import { useVersion } from '../hooks/useVersion';
 import { useReleaseUpdate } from '../hooks/useReleaseUpdate';
+import { OPS_PLANS_PATH, opsPlansPath, readOpsPlansPage } from '../router/paths';
 import { HEADER_HEIGHT, MOBILE_DRAWER_WIDTH, SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_WIDTH } from './layoutConstants';
 import { navigationSections, primaryNavigationDestinations, resolveNavigation, getNavigationBreadcrumbs } from './navigation';
 import HeaderActions from './HeaderActions';
@@ -92,10 +93,14 @@ const MainLayout: React.FC = () => {
         .map(item => ({ key: item.path, icon: icons[item.path], label: t(item.label) })),
     })),
   ], [t]);
-  const breadcrumbItems = getNavigationBreadcrumbs(location.pathname).map((crumb, index) => ({
-    key: `${index}-${crumb.label}`,
-    title: crumb.path ? <Link to={crumb.path}>{t(crumb.label)}</Link> : t(crumb.label),
-  }));
+  const breadcrumbItems = getNavigationBreadcrumbs(location.pathname).map((crumb, index) => {
+    const path = crumb.path === OPS_PLANS_PATH
+      ? opsPlansPath(readOpsPlansPage(new URLSearchParams(location.search))) : crumb.path;
+    return {
+      key: `${index}-${crumb.label}`,
+      title: path ? <Link to={path}>{t(crumb.label)}</Link> : t(crumb.label),
+    };
+  });
 
   const updateNavHighlight = useCallback(() => {
     const surface = menuSurfaceRef.current;

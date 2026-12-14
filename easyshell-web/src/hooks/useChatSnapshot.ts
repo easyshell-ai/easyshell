@@ -322,6 +322,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     taskId: string,
     decision: 'approved' | 'rejected',
     live?: { name: string; sessionId?: string | null; runId?: string | null },
+    permission?: 'ALWAYS',
   ): Promise<ChatApprovalDecisionResult> => {
     if (renderEpoch !== getSessionEpoch() || sessionRef.current !== sessionId) return { ok: false };
     const decisionKey = `${renderEpoch}:${taskId}`;
@@ -339,7 +340,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     setDecisionOwners(new Map(owners));
     try {
       const response = decision === 'approved'
-        ? await approveExecution(taskId)
+        ? await (permission ? approveExecution(taskId, permission) : approveExecution(taskId))
         : await rejectExecution(taskId);
       if (epoch !== getSessionEpoch()) return { ok: false };
       if (sessionRef.current !== targetSessionId) {
@@ -385,7 +386,8 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
     }
   }, [approvals, markApprovalDecided, refresh, renderEpoch, sessionId]);
 
-  const approve = useCallback((taskId: string, live?: Parameters<typeof decideApproval>[2]) => decideApproval(taskId, 'approved', live), [decideApproval]);
+  const approve = useCallback((taskId: string, live?: Parameters<typeof decideApproval>[2], permission?: 'ALWAYS') =>
+    decideApproval(taskId, 'approved', live, permission), [decideApproval]);
   const reject = useCallback((taskId: string, live?: Parameters<typeof decideApproval>[2]) => decideApproval(taskId, 'rejected', live), [decideApproval]);
 
   const decide = useCallback(async (questionId: string, decision: ChatQuestionDecision) => {

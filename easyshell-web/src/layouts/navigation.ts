@@ -57,6 +57,7 @@ const detailRoutes: DetailRoute[] = [
   { pattern: '/workflow/view/:id/versions/:versionId', destination: '/workflow', label: 'workflowVersionViewer.title' },
   { pattern: '/workflow/run/:runId', destination: '/workflow/run', label: 'nav.run_detail' },
   { pattern: '/security/scans/:scanId', destination: '/security', label: 'security.invest.detailCrumb' },
+  { pattern: '/ai/inspection/plans/:planId', destination: '/ai/inspection', label: 'aiOps.planView.title' },
 ];
 function matches(pattern: string, pathname: string): boolean {
   const expected = pattern.split('/').filter(Boolean);

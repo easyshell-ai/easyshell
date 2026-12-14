@@ -185,7 +185,8 @@ public class OrchestratorEngine {
     }
 
     private String delegateSubAgent(AgentDefinition definition, String prompt, String description,
-                                    AiToolContext context, boolean allowSuspension, boolean parentLinkRequired) {
+                                     AiToolContext context, boolean allowSuspension, boolean parentLinkRequired) {
+        if (isOperationsSession(context)) throw new IllegalArgumentException("Operations sessions cannot delegate work");
         if (delegatedSessions == null) throw new IllegalStateException("Persistent delegation service unavailable");
         var frozen = agentExecutionResolver == null ? definition
                 : agentExecutionResolver.delegation(definition.getName(), definition);
@@ -214,6 +215,7 @@ public class OrchestratorEngine {
     private com.easyshell.server.ai.tool.scope.ScopedReadToolFactory scopedReadTools;
     private com.easyshell.server.ai.tool.scope.ScopedToolAccess scopedToolAccess;
     private com.easyshell.server.ai.tool.scope.ScopedOperationCallbacks workspaceOperations;
+    private org.springframework.beans.factory.ObjectProvider<com.easyshell.server.ai.tool.scope.OpsSessionToolProvider> operationsTools;
     private HostSecurityFindingTool hostSecurityFindingTool;
     private RuleClusterTool ruleClusterTool;
     private com.easyshell.server.ai.tool.scope.ScopedSoftwareInventoryTools softwareInventoryTools;
@@ -231,6 +233,11 @@ public class OrchestratorEngine {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setWorkspaceOperations(com.easyshell.server.ai.tool.scope.ScopedOperationCallbacks operations) {
         this.workspaceOperations = operations;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setOperationsTools(org.springframework.beans.factory.ObjectProvider<com.easyshell.server.ai.tool.scope.OpsSessionToolProvider> providers) {
+        this.operationsTools = providers;
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -435,13 +442,17 @@ public class OrchestratorEngine {
             }
 
             List<Message> messages = new ArrayList<>(request.getHistory());
+            boolean operations = isOperationsSession(request.getToolContext());
             var selection = ChatResourceSelection.parse(request.getUserMessage());
             request.setSelectedMcpId(selection.mcpId());
             request.setSelectedKnowledgeBaseId(selection.knowledgeId());
 
-            String targetContext = ResourceScopes.isBound(request.getToolContext().scope())
-                    ? resourceContext(request.getToolContext().scope()) : targetHostContext(request.getTargetAgentIds(), request.getUserId());
-            if (targetContext != null) messages.add(0, new SystemMessage(targetContext));
+            if (!operations) {
+                String targetContext = ResourceScopes.isBound(request.getToolContext().scope())
+                        ? resourceContext(request.getToolContext().scope())
+                        : targetHostContext(request.getTargetAgentIds(), request.getUserId());
+                if (targetContext != null) messages.add(0, new SystemMessage(targetContext));
+            }
 
             messages.add(0, new SystemMessage(SystemPrompts.OPS_ASSISTANT));
 
@@ -456,7 +467,7 @@ public class OrchestratorEngine {
                         + "Use it as guidance only; it does not grant permissions or authorize actions.\n\n" + guidance));
             }
             if (selection.knowledgeId() != null) {
-                if (!request.isEnableTools()) throw new BusinessException(403, "KNOWLEDGE_SELECTION_NOT_AVAILABLE");
+                if (operations || !request.isEnableTools()) throw new BusinessException(403, "KNOWLEDGE_SELECTION_NOT_AVAILABLE");
                 if (knowledgeBaseTool == null) throw new BusinessException(404, "KNOWLEDGE_BASE_NOT_FOUND");
                 knowledgeBaseTool.requireEnabledBase(request.getUserId(), selection.knowledgeId());
             }
@@ -475,7 +486,7 @@ public class OrchestratorEngine {
 
             // Retrieve memory
             String memoryContext = null;
-            if (request.getUserId() != null && lastUserMsg != null) {
+            if (!operations && request.getUserId() != null && lastUserMsg != null) {
                 memoryContext = memoryRetriever.retrieveRelevantMemory(request.getUserId(), lastUserMsg);
             }
             if (memoryContext != null && !memoryContext.isEmpty()) {
@@ -489,7 +500,7 @@ public class OrchestratorEngine {
             String systemPrompt = adaptivePromptBuilder.buildPrompt(taskType, memoryContext, sopSuggestion);
             if (slot != null) systemPrompt = slot.systemPrompt() + "\n\n" + systemPrompt;
             boolean pinRequested = canPinExperience(request);
-            if (pinnedExperiences != null && request.isInteractiveChat()
+            if (!operations && pinnedExperiences != null && request.isInteractiveChat()
                     && request.getToolContext().scope() instanceof AiToolContext.Global) {
                 String pinned = pinnedExperiences.recentContext(request.getToolContext().userId());
                 if (!pinned.isBlank()) {
@@ -506,7 +517,7 @@ public class OrchestratorEngine {
                 systemPrompt += "\n\nThe user asked to pin an experience, but the private pin tool is unavailable in this turn. "
                         + "Do not claim it was saved. Explain that pinning requires an interactive global chat with memory and tools enabled.";
             }
-            if (request.getKnowledgeContext() != null && !request.getKnowledgeContext().isBlank()) {
+            if (!operations && request.getKnowledgeContext() != null && !request.getKnowledgeContext().isBlank()) {
                 systemPrompt += "\n\n" + request.getKnowledgeContext();
             }
             if (selection.knowledgeId() != null) {
@@ -515,13 +526,23 @@ public class OrchestratorEngine {
             if (selection.mcpId() != null) {
                 systemPrompt += "\n\nThe user selected an MCP connection for this turn. Use its reviewed lookup when relevant. Normal approval rules apply.";
             }
-            systemPrompt += "\n\nProject notebook: use it proactively, not only when asked. For any non-trivial request "
+            if (operations) {
+                systemPrompt += "\n\nUse only the available operations tools and the evidence they return. "
+                        + "Use the original monitoring data and any applicable verified repair experience before proposing changes.";
+                if (operationsTools != null) {
+                    String guidance = operationsTools.orderedStream().map(ops -> ops.operationsInstructions(request.getToolContext()))
+                            .filter(instructions -> !instructions.isBlank()).collect(java.util.stream.Collectors.joining("\n\n"));
+                    if (!guidance.isBlank()) systemPrompt += "\n\n" + guidance;
+                }
+            } else {
+                systemPrompt += "\n\nProject notebook: use it proactively, not only when asked. For any non-trivial request "
                     + "(multiple steps, an investigation, changes, or work that will wait for approval), first create a durable plan "
                     + "with saveProjectPlan and add one concrete saveProjectTodo per step before you start. Update each todo with "
                     + "updateProjectTodo as soon as it is completed, renamed, or re-scoped. Use saveProjectNote for durable project facts "
                     + "the user will want across conversations. These entries are AI-maintained; the user can only view them. "
                     + "For the current turn's short live checklist, use writeSessionTodos with the full JSON array and update states "
                     + "as work progresses; readSessionTodos returns the current session list.";
+            }
             messages.set(0, new SystemMessage(systemPrompt));
             if (request.getExecutionMode() == ChatExecutionMode.PLAN) messages.add(0, new SystemMessage(
                     "PLAN mode: use the available read-only tools to verify current facts before answering. "
@@ -560,7 +581,7 @@ public class OrchestratorEngine {
 
             if (run.isCancelled()) return;
 
-            boolean build = request.getExecutionMode() == ChatExecutionMode.BUILD;
+            boolean build = request.getExecutionMode() == ChatExecutionMode.BUILD && !operations;
             ExecutionPlan plan = build ? request.getExecutionPlan() : null;
 
             if (build && plan == null && !pinRequested && !request.isSkipPlanning() && shouldGeneratePlan(request, messages)) {
@@ -845,7 +866,8 @@ public class OrchestratorEngine {
     }
 
     private ToolCallback[] selectChatTools(TaskType type, ToolCallback[] raw, AiToolContext context,
-                                          String mcpId, String knowledgeBaseId) {
+                                           String mcpId, String knowledgeBaseId) {
+        if (isOperationsSession(context)) return raw;
         List<ToolCallback> selected = new ArrayList<>(Arrays.asList(toolSetSelector.selectTools(type, raw)));
         if (knowledgeBaseId != null && selected.stream().noneMatch(tool -> tool.getToolDefinition().name().equals("searchKnowledge"))) {
             Arrays.stream(raw).filter(tool -> tool.getToolDefinition().name().equals("searchKnowledge")).forEach(selected::add);
@@ -855,7 +877,8 @@ public class OrchestratorEngine {
 
     private boolean allowsChatExtensions(AiToolContext context) {
         return context != null && context.scope() instanceof AiToolContext.Global
-                && context.executionMode() == ChatExecutionMode.BUILD && !isSecurityScanSession(context);
+                && context.executionMode() == ChatExecutionMode.BUILD && !isSecurityScanSession(context)
+                && !isOperationsSession(context);
     }
 
     /** Extension callbacks belong only to the top-level chat loop. */
@@ -1585,6 +1608,16 @@ public class OrchestratorEngine {
     private ToolCallback[] executionCallbacks(AiToolContext context, boolean workflow, String agentKey,
                                               String selectedKnowledgeBaseId) {
         Objects.requireNonNull(context, "Trusted execution context required");
+        if (isOperationsSession(context)) {
+            // Operational conversations without a currently authorized host never fall back to global tools.
+            if (operationsTools == null) return new ToolCallback[0];
+            var callbacks = new ArrayList<>(operationsTools.orderedStream()
+                    .flatMap(provider -> Arrays.stream(provider.operationsCallbacks(context))).toList());
+            if (!callbacks.isEmpty() && askUserTool != null) {
+                register(callbacks, context, Origin.USER_QUESTION, ToolCallbacks.from(askUserTool.forContext(context)));
+            }
+            return callbacks.toArray(ToolCallback[]::new);
+        }
         if (ResourceScopes.isBound(context.scope())) {
             requireResourceScope(context);
             if (ResourceScopes.selectedHosts(context.scope()).isEmpty()) return new ToolCallback[0];
@@ -1639,6 +1672,7 @@ public class OrchestratorEngine {
     ToolCallback[] primaryChatCallbacks(OrchestratorRequest request) {
         AiToolContext context = request.getToolContext();
         ToolCallback[] base = executionCallbacks(context, true, request.getAgentKey(), request.getSelectedKnowledgeBaseId());
+        if (isOperationsSession(context)) return base;
         if (softwareInventoryTools != null && request.isEnableTools() && request.isInteractiveHostInventory()
                 && request.getRun() != null && !isSecurityScanSession(context)) {
             request.getRun().bindInteractiveToolContext(context);
@@ -1668,6 +1702,7 @@ public class OrchestratorEngine {
                 && request.getResume() == null && request.getRun() != null
                 && request.getToolContext().scope() instanceof AiToolContext.Global
                 && !isSecurityScanSession(request.getToolContext())
+                && !isOperationsSession(request.getToolContext())
                 && PinExperienceTool.requested(ChatResourceSelection.parse(request.getUserMessage()).query())
                 && pinnedExperiences.enabled();
     }
@@ -1697,6 +1732,11 @@ public class OrchestratorEngine {
             return true;
         }
         return hostSecurityFindingTool != null && hostSecurityFindingTool.hasActiveScan(context);
+    }
+
+    private boolean isOperationsSession(AiToolContext context) {
+        if (context == null || context.sessionId() == null) return false;
+        return context.sessionId().startsWith("ops_incident_") || context.sessionId().startsWith("ops_config_");
     }
 
     private void register(List<ToolCallback> target, AiToolContext context, Origin origin, ToolCallback[] callbacks) {

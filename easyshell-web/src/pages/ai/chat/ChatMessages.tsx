@@ -64,6 +64,8 @@ interface ChatMessagesProps {
   onRevertMessage?: (messageId: number) => void;
   onBranchMessage?: (messageId: number, boundary: 'BEFORE' | 'THROUGH') => void;
   messages: ChatContextMessage[];
+  showSuggestions?: boolean;
+  setupDetails?: React.ReactNode;
   childSessions?: React.ReactNode;
   /** Creation time of the earliest visible child session; stable fallback for legacy turns. */
   childAnchorAt?: string | null;
@@ -117,6 +119,7 @@ interface ChatMessagesProps {
   onSuggestedPrompt: (text: string) => void;
   onViewProcess: (msgId: number) => void;
   onApprove: (taskId: string) => void;
+  onAlwaysApprove?: (taskId: string) => void;
   onReject: (taskId: string) => void;
   onConfirmPlan: () => void;
   onRejectPlan: () => void;
@@ -159,7 +162,7 @@ function timestamp(value?: string | null): number {
 
 const ChatMessages: React.FC<ChatMessagesProps> = ({
   contextActionsDisabled = false, trustedContextMessages, onRevertMessage, onBranchMessage, isStreaming,
-  messages, childSessions, childAnchorAt, loading, loadingMessages = false, liveReplySelected = true, liveReply, streamingPlan, streamingStepIndex,
+  messages, showSuggestions = true, setupDetails, childSessions, childAnchorAt, loading, loadingMessages = false, liveReplySelected = true, liveReply, streamingPlan, streamingStepIndex,
   hasOlderMessages = false, loadingOlderMessages = false, onLoadOlderMessages,
   compaction,
   streamingRunId, streamingAgent, streamingStepDescription, streamingToolCalls, streamingHasDelegate,
@@ -169,7 +172,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   pendingQuestions = EMPTY_QUESTIONS, questionHistory = EMPTY_QUESTIONS,
   answeringQuestionId = null, onDecideQuestion, runEnded = false, pendingMessages = EMPTY_PENDING_MESSAGES, chatView,
   onCopyMessage, onSuggestedPrompt,
-  onViewProcess, onConfirmPlan, onRejectPlan, onApprove, onReject,
+  onViewProcess, onConfirmPlan, onRejectPlan, onApprove, onAlwaysApprove, onReject,
   checkpointSteps, onApproveCheckpoint, onRejectCheckpoint, checkpointLoading,
 }) => {
   const { token } = theme.useToken();
@@ -385,7 +388,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
 
   const actionsDisabled = contextActionsDisabled || loading || isStreaming;
   // Never flash the New Chat welcome view while switching/hydrating an existing session.
-  const showWelcome = timelineEntries.length === 0 && afterLivePending.length === 0 && !loading && !loadingMessages;
+  const showWelcome = showSuggestions && timelineEntries.length === 0 && afterLivePending.length === 0 && !loading && !loadingMessages;
   const liveOwnsChildren = liveActive && streamingHasDelegate;
   // Only a rendered interactive card tied to this run can replace the status.
   // Neither session-level WAITING_INPUT nor snapshot-only approvals prove that.
@@ -559,7 +562,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
               }
               if (entry.kind === 'approval') {
                 return <div className="workspace-timeline-card" key={entry.key} data-approval-task-id={entry.approval.taskId}>
-                  <ApprovalCard approval={entry.approval} onApprove={onApprove} onReject={onReject}
+                  <ApprovalCard approval={entry.approval} onApprove={onApprove} onAlwaysApprove={onAlwaysApprove} onReject={onReject}
                     loading={decidingApprovalTaskIds ? decidingApprovalTaskIds.has(entry.approval.taskId) : approvalLoading} />
                 </div>;
               }
@@ -636,6 +639,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
             />
           ))}
           {runEnded && <Alert type="warning" showIcon title={t('questions.runEnded')} style={showWelcome ? undefined : { marginBottom: 16 }} />}
+          {setupDetails}
           {!showWelcome && <>
             {!loading && !orderedMessages.some(message => message.role === 'assistant') && childSessions}
           </>}
@@ -644,8 +648,8 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
       {detached && <Button aria-label={t('workspace.jumpToLatest')} shape="circle" icon={<ArrowDownOutlined />} onClick={jumpToLatest} style={{ position: 'absolute', bottom: 16, right: 24, zIndex: 10, boxShadow: 'none' }} />}
       </div>
       {approvalDock.length > 0 && <section className="workspace-approval-dock workspace-shell-approval-dock" aria-label={t('workspace.pendingApprovalsTitle')}>
-        {approvalDock.map(approval => <div key={approval.taskId} data-approval-task-id={approval.taskId}>
-          <ApprovalCard approval={approval} onApprove={onApprove} onReject={onReject}
+        {approvalDock.map(approval => <div key={`${currentSessionId}:${approval.taskId}`} data-approval-task-id={approval.taskId}>
+          <ApprovalCard approval={approval} onApprove={onApprove} onAlwaysApprove={onAlwaysApprove} onReject={onReject}
             loading={decidingApprovalTaskIds ? decidingApprovalTaskIds.has(approval.taskId) : approvalLoading} />
         </div>)}
       </section>}

@@ -309,11 +309,15 @@ public class AiChatController {
     @PostMapping("/approve/{taskId}")
     @PreAuthorize("hasRole('USER')")
     public R<java.util.Map<String, Object>> approveExecution(@PathVariable String taskId,
+                                     @RequestBody(required = false) ApprovalDecisionRequest body,
                                      Authentication auth) {
         Long userId = (Long) auth.getPrincipal();
-        aiExecutionService.approveExecution(taskId, userId);
+        if (body == null || body.decision() == null) aiExecutionService.approveExecution(taskId, userId);
+        else aiExecutionService.approveExecution(taskId, userId, body.decision());
         return R.ok(riskDecision(taskId));
     }
+
+    public record ApprovalDecisionRequest(com.easyshell.server.ai.ops.repair.AiOpsRepairService.Decision decision) {}
 
     @PostMapping("/reject/{taskId}")
     @PreAuthorize("hasRole('USER')")

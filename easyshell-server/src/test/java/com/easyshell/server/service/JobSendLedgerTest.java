@@ -81,6 +81,17 @@ public class JobSendLedgerTest {
         verifyNoInteractions(counters);
     }
 
+    @Test void monitorRevocationPreventsTheSendClaim() {
+        var guard = mock(com.easyshell.server.monitor.service.MonitorDispatchGuard.class);
+        when(guard.allowSend("t", "host", 3)).thenReturn(false);
+        ledger.setMonitorDispatch(guard);
+
+        assertThat(ledger.start("j", "host", 3, "c1", "LEGACY", false, 30)).isNull();
+        assertThat(ledger.hasAttempt("j")).isFalse();
+        assertThat(jdbc.queryForObject("SELECT status FROM job WHERE id='j'", Integer.class)).isZero();
+        verify(guard).allowSend("t", "host", 3);
+    }
+
     @Test void frozenGenerationAndResourceBoundRequirementArePersistentlyEnforced() {
         assertThat(ledger.start("j", "host", 4, "c", "BOUND", false, 30)).isNull();
         insert("resource", 3, true);

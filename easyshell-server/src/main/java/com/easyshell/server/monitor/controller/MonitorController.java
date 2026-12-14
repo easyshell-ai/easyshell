@@ -3,6 +3,7 @@ package com.easyshell.server.monitor.controller;
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.monitor.model.MonitorProbe;
 import com.easyshell.server.monitor.service.MonitorProbeService;
+import com.easyshell.server.monitor.service.MonitorRetentionService;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.CurrentUser;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -16,9 +17,11 @@ import java.util.List;
 @PreAuthorize("hasRole('USER')")
 public class MonitorController {
     private final MonitorProbeService service;
+    private final MonitorRetentionService retention;
 
-    public MonitorController(MonitorProbeService service) {
+    public MonitorController(MonitorProbeService service, MonitorRetentionService retention) {
         this.service = service;
+        this.retention = retention;
     }
 
     @GetMapping("/summary")
@@ -50,6 +53,13 @@ public class MonitorController {
         return R.ok(null);
     }
 
+    @PutMapping("/probes/{id}/retention")
+    public R<MonitorProbe> updateProbeRetention(@PathVariable Long id,
+                                                @RequestBody MonitorProbeService.RetentionInput input,
+                                                @CurrentUser ActiveUser actor) {
+        return R.ok(service.updateRetention(id, input));
+    }
+
     @PostMapping("/probes/{id}/run")
     public R<Void> run(@PathVariable Long id, @CurrentUser ActiveUser actor) {
         service.runNow(id);
@@ -72,6 +82,27 @@ public class MonitorController {
         LocalDateTime end = parse(to, LocalDateTime.now());
         LocalDateTime start = parse(from, end.minusHours(24));
         return R.ok(service.series(id, metric, start, end));
+    }
+
+    @GetMapping("/probes/{id}/trends")
+    public R<List<MonitorProbeService.TrendView>> trends(@PathVariable Long id,
+                                                         @RequestParam(required = false) String metric,
+                                                         @RequestParam(required = false) String from,
+                                                         @RequestParam(required = false) String to,
+                                                         @CurrentUser ActiveUser actor) {
+        LocalDateTime end = parse(to, LocalDateTime.now());
+        return R.ok(service.trends(id, metric, parse(from, end.minusDays(7)), end));
+    }
+
+    @GetMapping("/settings/retention")
+    public R<MonitorRetentionService.Settings> retention(@CurrentUser ActiveUser actor) {
+        return R.ok(retention.settings());
+    }
+
+    @PutMapping("/settings/retention")
+    public R<MonitorRetentionService.Settings> updateRetention(@RequestBody MonitorRetentionService.SettingsInput input,
+                                                                @CurrentUser ActiveUser actor) {
+        return R.ok(retention.update(input));
     }
 
     private static LocalDateTime parse(String value, LocalDateTime fallback) {

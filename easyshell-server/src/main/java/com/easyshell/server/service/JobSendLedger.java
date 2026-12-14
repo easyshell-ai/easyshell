@@ -27,6 +27,17 @@ public class JobSendLedger {
     private AgentConnectionFence connectionFence;
     private AuditLogService audit;
     private TaskDispatchQueue dispatchQueue;
+    private com.easyshell.server.ai.ops.repair.AiOpsRepairService opsRepairs;
+    private com.easyshell.server.monitor.service.MonitorDispatchGuard monitorDispatch;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setMonitorDispatch(com.easyshell.server.monitor.service.MonitorDispatchGuard guard) {
+        this.monitorDispatch = guard;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setOpsRepairs(@org.springframework.context.annotation.Lazy
+            com.easyshell.server.ai.ops.repair.AiOpsRepairService opsRepairs) { this.opsRepairs = opsRepairs; }
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setAuditLogService(AuditLogService audit) { this.audit = audit; }
@@ -153,6 +164,9 @@ public class JobSendLedger {
             if (candidates.size() != 1) return null;
             if (!jdbc.queryForList("SELECT job_id FROM job_send_attempt WHERE job_id = ? FOR UPDATE", jobId).isEmpty()) return null;
             if (boundRequired && !"BOUND".equals(authKind)) return null;
+            String taskId = candidates.get(0);
+            if (monitorDispatch != null && !monitorDispatch.allowSend(taskId, agentId, generation)) return null;
+            if (opsRepairs != null && !opsRepairs.allowTaskSend(taskId, agentId, generation)) return null;
             String attempt = UUID.randomUUID().toString();
             LocalDateTime now = LocalDateTime.now();
             jdbc.update("INSERT INTO job_send_attempt (job_id,attempt_id,task_id,agent_id,generation,connection_id,auth_kind,state,started_at,lease_until) VALUES (?,?,?,?,?,?,?,'SEND_STARTED',?,?)",

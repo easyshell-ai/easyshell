@@ -1,0 +1,301 @@
+package com.easyshell.server.ai.ops;
+
+import com.easyshell.server.ai.risk.CommandRiskEngine;
+import com.easyshell.server.ai.risk.RiskLevel;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.ResourceScopes;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.dto.DispatchSource;
+import com.easyshell.server.model.dto.TaskCreateRequest;
+import com.easyshell.server.model.dto.TaskTargetSnapshot;
+import com.easyshell.server.model.entity.DispatchConfirmation;
+import com.easyshell.server.model.entity.Task;
+import com.easyshell.server.monitor.model.MonitorProbe;
+import com.easyshell.server.monitor.service.MonitorCustomReadOnlyScript;
+import com.easyshell.server.monitor.service.MonitorProbeEvidenceVerifier;
+import com.easyshell.server.repository.DispatchConfirmationRepository;
+import com.easyshell.server.service.DispatchConfirmationHmac;
+import com.easyshell.server.service.DispatchConfirmationService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Comparator;
+import java.time.LocalDateTime;
+
+import static com.easyshell.server.ai.ops.AiOpsModels.CollectorTrial;
+import static com.easyshell.server.ai.ops.AiOpsModels.CollectorTrialStatus.SCOPE_CHANGED;
+import static com.easyshell.server.ai.ops.AiOpsModels.CollectorTrialStatus.UNKNOWN;
+import static com.easyshell.server.ai.ops.AiOpsModels.Instance;
+import static com.easyshell.server.ai.ops.AiOpsModels.RuleInput;
+import static com.easyshell.server.ai.ops.AiOpsStore.PlanRow;
+import static com.easyshell.server.ai.ops.AiOpsStore.RuleRow;
+
+/** Human approval for one collector definition and its current probe instances. */
+@Service
+@RequiredArgsConstructor
+public class AiOpsCollectorApprovals {
+    public static final String SOURCE = "ai_ops_collector";
+    private final AiOpsStore store;
+    private final AiOpsTargets targets;
+    private final CommandRiskEngine risks;
+    private final DispatchConfirmationHmac signatures;
+    private final DispatchConfirmationRepository confirmations;
+    private final ObjectProvider<DispatchConfirmationService> approvalService;
+    private final ObjectProvider<AiOpsRules> rules;
+
+    record ProbeGrant(long probeId, String agentId, long generation) {}
+    record Consent(long ruleId, long planId, long planVersion, String taskId, String fingerprint,
+                   List<ProbeGrant> probes, boolean completed) {}
+
+    record CollectorAuthorization(String status, LocalDateTime approvedAt, boolean completed, CollectorTrial blocked,
+                                  List<ProbeGrant> approvedProbes) {
+        static CollectorAuthorization notRequired() {
+            return new CollectorAuthorization(null, null, false, null, null);
+        }
+
+        boolean permitsTrial() {
+            return blocked == null && (status == null || approvedAt != null);
+        }
+
+        boolean permitsInstance(Instance instance) {
+            return approvedProbes == null || approvedProbes.contains(
+                    new ProbeGrant(instance.probeId(), instance.agentId(), instance.generation()));
+        }
+    }
+
+    boolean needsApproval(RuleInput definition) {
+        if (!AiOpsCollectors.custom(definition)) return false;
+        String script = AiOpsCollectors.script(definition);
+        RiskLevel risk = risks.assessScript(script).getOverallRisk();
+        if (risk == RiskLevel.BANNED) throw new BusinessException(449, "AI_OPS_COLLECTOR_SCRIPT_BLOCKED");
+        return risk != RiskLevel.LOW || !MonitorCustomReadOnlyScript.accepts(script);
+    }
+
+    void request(PlanRow plan, RuleRow rule, long actor, AiToolContext context) {
+        if (!needsApproval(rule.definition())) {
+            clear(rule.id());
+            return;
+        }
+        if (actor != plan.actorId()) throw unavailable();
+        List<ProbeGrant> probes = grants(plan, rule);
+        if (probes.isEmpty()) throw new BusinessException(409, "AI_OPS_COLLECTOR_NO_TARGETS");
+        var request = new TaskCreateRequest();
+        request.setScriptType("shell");
+        request.setScriptContent(AiOpsCollectors.script(rule.definition()));
+        request.setAgentIds(probes.stream().map(ProbeGrant::agentId).toList());
+        request.setTimeoutSeconds(Math.max(5, rule.definition().timeoutSeconds()));
+        String name = rule.definition().name();
+        int end = name.offsetByCodePoints(0, Math.min(80, name.codePointCount(0, name.length())));
+        request.setName("[AI 运维周期采集 / Every " + rule.definition().intervalSeconds() + "s] " + name.substring(0, end));
+        var service = approvalService.getObject();
+        Task task;
+        if (context == null) {
+            task = service.submit(request, actor, SOURCE, null);
+        } else {
+            var source = DispatchSource.chatSession(context.sessionId(), context.sourceIp());
+            task = context.scope() instanceof AiToolContext.Hosts
+                    ? service.submitSelected(request, actor, SOURCE, context.sourceIp(), source,
+                        ResourceScopes.parentProofs(context.scope()))
+                    : service.submit(request, actor, SOURCE, context.sourceIp(), source,
+                        ResourceScopes.isBound(context.scope()) ? ResourceScopes.parentProof(context.scope()) : null);
+        }
+        clear(rule.id());
+        store.jdbc.update("""
+                INSERT INTO ai_ops_collector_consent(rule_id,plan_id,plan_version,pending_task_id,rule_fingerprint,probes_json)
+                VALUES (?,?,?,?,?,?)
+                """, rule.id(), plan.id(), plan.version(), task.getId(), fingerprint(rule), store.json(probes));
+    }
+
+    void clear(long ruleId) {
+        store.jdbc.update("DELETE FROM ai_ops_collector_consent WHERE rule_id=?", ruleId);
+    }
+
+    Consent consent(long ruleId) {
+        return store.optional("SELECT * FROM ai_ops_collector_consent WHERE rule_id=?", this::readConsent, ruleId).orElse(null);
+    }
+
+    private Consent readConsent(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
+        return new Consent(rs.getLong("rule_id"), rs.getLong("plan_id"), rs.getLong("plan_version"),
+                rs.getString("pending_task_id"), rs.getString("rule_fingerprint"),
+                Arrays.asList(store.read(rs.getString("probes_json"), ProbeGrant[].class)), rs.getBoolean("completed"));
+    }
+
+    /** Called only by personal confirmation, with the signed confirmation row locked. No dispatch occurs here. */
+    public long confirm(DispatchConfirmation confirmation, long actor) {
+        Consent consent = store.optional("SELECT * FROM ai_ops_collector_consent WHERE pending_task_id=?",
+                this::readConsent, confirmation.getPendingTaskId()).orElseThrow(AiOpsCollectorApprovals::unavailable);
+        var plan = store.plan(consent.planId(), true);
+        var rule = store.rule(plan.id(), consent.ruleId(), true);
+        if (!plan.enabled() || plan.version() != consent.planVersion() || rule.enabled() || rule.deleted()
+                || plan.actorId() != actor || !Objects.equals(consent, consent(rule.id()))
+                || !matches(consent, rule, confirmation, plan.actorId())
+                || !consent.probes().equals(grants(plan, rule))) throw unavailable();
+        RiskLevel currentRisk = risks.assessScript(confirmation.getFinalScript()).getOverallRisk();
+        if (currentRisk == RiskLevel.BANNED || currentRisk.getLevel() > RiskLevel.valueOf(confirmation.getRiskLevel()).getLevel()) {
+            throw new BusinessException(449, "AI_OPS_COLLECTOR_RISK_CHANGED");
+        }
+        return rule.id();
+    }
+
+    /** Called at monitor admission and send, with the current probe identity already verified. */
+    public boolean permits(MonitorProbe probe, RiskLevel currentRisk) {
+        if (currentRisk == RiskLevel.BANNED) return false;
+        record InstanceOwner(long ruleId, long planId) {}
+        var owner = store.optional("""
+                SELECT i.rule_id,i.plan_id FROM ai_ops_rule_instance i WHERE i.probe_id=? AND i.status IN ('ACTIVE','PAUSED')
+                """, (rs, n) -> new InstanceOwner(rs.getLong(1), rs.getLong(2)), probe.getId()).orElse(null);
+        if (owner == null) return false;
+        RuleRow row = store.rule(owner.planId(), owner.ruleId());
+        if (!AiOpsCollectors.custom(row.definition())
+                || !Objects.equals(AiOpsCollectors.script(row.definition()), probe.getScriptContent())) return false;
+        Consent consent = consent(row.id());
+        if (consent == null || !consent.probes().contains(new ProbeGrant(probe.getId(),
+                probe.getTargetAgentId(), probe.getTargetGeneration()))) return false;
+        var approval = approved(consent, row, probe.getCreatedBy());
+        return approval != null && currentRisk.getLevel() <= RiskLevel.valueOf(approval.getRiskLevel()).getLevel();
+    }
+
+    DispatchConfirmation approved(Consent consent, RuleRow rule, long actor) {
+        var approval = confirmations.findByPendingTaskId(consent.taskId()).orElse(null);
+        return personallyApproved(approval, actor) && matches(consent, rule, approval, actor) ? approval : null;
+    }
+
+    private static boolean personallyApproved(DispatchConfirmation approval, long actor) {
+        return approval != null && "approved".equals(approval.getStatus()) && approval.getDecidedAt() != null
+                && Objects.equals(approval.getDecidedBy(), actor);
+    }
+
+    boolean needsNewRequest(PlanRow plan, RuleRow rule) {
+        if (!needsApproval(rule.definition())) return false;
+        Consent consent = consent(rule.id());
+        if (consent == null || !consent.probes().equals(grants(plan, rule))) return true;
+        if (approved(consent, rule, plan.actorId()) != null) return false;
+        var pending = confirmations.findByPendingTaskId(consent.taskId()).orElse(null);
+        return consent.planVersion() != plan.version() || pending == null || !"pending".equals(pending.getStatus())
+                || !pending.getExpiresAt().isAfter(LocalDateTime.now());
+    }
+
+    boolean needsApprovalBeforeTrial(PlanRow plan, RuleRow rule) {
+        if (!needsApproval(rule.definition())) return false;
+        Consent consent = consent(rule.id());
+        return consent == null || approved(consent, rule, plan.actorId()) == null
+                || !consent.probes().equals(grants(plan, rule));
+    }
+
+    CollectorAuthorization currentAuthorization(PlanRow plan, RuleRow rule, String script, List<ProbeGrant> probes,
+                                                boolean completeScope, LocalDateTime now) {
+        RiskLevel risk = risks.assessScript(script).getOverallRisk();
+        if (risk == RiskLevel.BANNED) return scopeChanged("AI_OPS_COLLECTOR_RISK_CHANGED");
+        if (risk == RiskLevel.LOW && MonitorCustomReadOnlyScript.accepts(script)) {
+            return CollectorAuthorization.notRequired();
+        }
+        var consent = consent(rule.id());
+        if (consent == null) return unknownAuthorization();
+        if (!plan.enabled() || consent.planId() != plan.id()) {
+            return scopeChanged("AI_OPS_COLLECTOR_APPROVAL_SCOPE_CHANGED");
+        }
+        var approval = confirmations.findByPendingTaskId(consent.taskId()).orElse(null);
+        if (approval == null) return unknownAuthorization();
+        try {
+            if (!matches(consent, rule, approval, plan.actorId())) {
+                return scopeChanged("AI_OPS_COLLECTOR_APPROVAL_SCOPE_CHANGED");
+            }
+        } catch (BusinessException unavailable) {
+            // Without the deployment signing key there is no verified projection of this approval.
+            if (unavailable.getCode() != 503) throw unavailable;
+            return unknownAuthorization();
+        }
+        if (risk.getLevel() > RiskLevel.valueOf(approval.getRiskLevel()).getLevel()) {
+            return scopeChanged("AI_OPS_COLLECTOR_RISK_CHANGED");
+        }
+        boolean wholeScope = completeScope && consent.probes().equals(probes);
+        if (personallyApproved(approval, plan.actorId())) {
+            // As in the send path, an existing grant still applies after unrelated plan edits
+            // while its definition and all probe/host identities still match.
+            var blocked = wholeScope ? null : new CollectorTrial(SCOPE_CHANGED, "AI_OPS_COLLECTOR_APPROVAL_SCOPE_CHANGED");
+            return new CollectorAuthorization(wholeScope ? "approved" : null, approval.getDecidedAt(),
+                    consent.completed(), blocked, consent.probes());
+        }
+        if (!wholeScope) return scopeChanged("AI_OPS_COLLECTOR_APPROVAL_SCOPE_CHANGED");
+        return switch (approval.getStatus()) {
+            case "pending" -> consent.planVersion() != plan.version()
+                    ? scopeChanged("AI_OPS_COLLECTOR_APPROVAL_SCOPE_CHANGED")
+                    : new CollectorAuthorization(approval.getExpiresAt().isAfter(now) ? "pending" : "expired",
+                            null, consent.completed(), null, List.of());
+            case "rejected", "expired" -> new CollectorAuthorization(approval.getStatus(), null, consent.completed(), null, List.of());
+            default -> unknownAuthorization();
+        };
+    }
+
+    private static CollectorAuthorization scopeChanged(String errorCode) {
+        return new CollectorAuthorization(null, null, false, new CollectorTrial(SCOPE_CHANGED, errorCode), List.of());
+    }
+
+    private static CollectorAuthorization unknownAuthorization() {
+        return new CollectorAuthorization(null, null, false, new CollectorTrial(UNKNOWN, null), List.of());
+    }
+
+    private boolean matches(Consent consent, RuleRow rule, DispatchConfirmation approval, long actor) {
+        if (!SOURCE.equals(approval.getSource()) || !Objects.equals(approval.getSubmittedBy(), actor)
+                || !consent.fingerprint().equals(fingerprint(rule)) || !AiOpsCollectors.custom(rule.definition())
+                || !Objects.equals(approval.getFinalScript(), AiOpsCollectors.script(rule.definition()))
+                || !Objects.equals(approval.getTimeoutSeconds(), Math.max(5, rule.definition().timeoutSeconds()))
+                || !signatures.valid(approval)) return false;
+        var frozen = store.read(approval.getTargetsJson(), TaskTargetSnapshot.Target[].class);
+        var bound = consent.probes().stream().map(probe ->
+                new TaskTargetSnapshot.Target(probe.agentId(), probe.generation())).toList();
+        return frozen.length == bound.size() && new HashSet<>(Arrays.asList(frozen)).equals(new HashSet<>(bound));
+    }
+
+    List<ProbeGrant> grants(PlanRow plan, RuleRow rule) {
+        var hosts = targets.generations(plan.definition(), plan.actorId());
+        return store.instances(rule.id()).stream().filter(i -> !"RETIRED".equals(i.status())
+                        && i.ruleVersion() == rule.probeRevision() && Objects.equals(hosts.get(i.agentId()), i.generation()))
+                .sorted(Comparator.comparing(Instance::agentId))
+                .map(i -> new ProbeGrant(i.probeId(), i.agentId(), i.generation())).toList();
+    }
+
+    private String fingerprint(RuleRow rule) {
+        var d = rule.definition();
+        var frozen = new RuleInput(d.name(), d.collector(), d.comparator(), d.threshold(), d.intervalSeconds(),
+                d.timeoutSeconds(), false, null, d.agentId(), d.relatedRuleId(), d.scriptContent(), d.metricUnit());
+        return MonitorProbeEvidenceVerifier.sha256(store.json(frozen));
+    }
+
+    void markCompleted(long ruleId) {
+        store.jdbc.update("UPDATE ai_ops_collector_consent SET completed=TRUE WHERE rule_id=?", ruleId);
+    }
+
+    @Scheduled(fixedDelayString = "${easyshell.ai.ops.collector-approval-ms:5000}", initialDelay = 5000)
+    public void advanceApproved() {
+        record Ready(long planId, long ruleId, String taskId) {}
+        var ready = store.jdbc.query("""
+                SELECT a.plan_id,a.rule_id,a.pending_task_id FROM ai_ops_collector_consent a JOIN dispatch_confirmation c
+                    ON c.pending_task_id=a.pending_task_id
+                JOIN ai_ops_plan p ON p.id=a.plan_id JOIN ai_ops_rule r ON r.id=a.rule_id
+                WHERE a.completed=FALSE AND p.enabled=TRUE AND p.deleted=FALSE AND r.deleted=FALSE AND c.status='approved'
+                ORDER BY a.last_checked_at,a.rule_id LIMIT 20
+                """, (rs, n) -> new Ready(rs.getLong(1), rs.getLong(2), rs.getString(3)));
+        for (var item : ready) {
+            try {
+                store.jdbc.update("""
+                        UPDATE ai_ops_collector_consent SET last_checked_at=CURRENT_TIMESTAMP(6)
+                        WHERE rule_id=? AND pending_task_id=?
+                        """, item.ruleId(), item.taskId());
+                rules.getObject().advanceApprovedCollector(item.planId(), item.ruleId(), item.taskId());
+            } catch (BusinessException error) {
+                // Busy or changing instances are fenced again on the next sweep.
+            }
+        }
+    }
+
+    private static BusinessException unavailable() {
+        return new BusinessException(409, "AI_OPS_COLLECTOR_APPROVAL_SCOPE_CHANGED");
+    }
+}

@@ -42,6 +42,9 @@ public class ChatNotificationService {
     /** Terminal run notification; child storms collapse into one unread group event per minute. */
     public void runFinished(String sessionId, String runId, String status) {
         if (!"COMPLETED".equals(status) && !"FAILED".equals(status)) return;
+        // Finishing a model turn is not a verified operations outcome.
+        if (managedOperationsSession(sessionId)
+                && (sessionId.startsWith("ops_incident_") || "COMPLETED".equals(status))) return;
         SessionInfo session = session(sessionId);
         if (session == null) return;
         String kind = "FAILED".equals(status) ? "RUN_FAILED" : "RUN_COMPLETED";
@@ -57,6 +60,7 @@ public class ChatNotificationService {
     }
 
     public void questionPending(Long userId, String sessionId, String runId, String questionId, String text) {
+        if (sessionId != null && sessionId.startsWith("ops_incident_") && managedOperationsSession(sessionId)) return;
         SessionInfo session = session(sessionId);
         if (session == null) return;
         String summary = excerpt(text, 240);
@@ -96,6 +100,13 @@ public class ChatNotificationService {
         return create(userId, null, null, null, "monitor-probe:" + probeId, "MONITOR_ALERT",
                 title == null || title.isBlank() ? "监控告警" : title,
                 body == null ? "" : body, dedupeKey);
+    }
+
+    public boolean operationsNotice(Long userId, String sessionId, long incidentId, boolean actionRequired,
+                                    String title, String body, String dedupeKey) {
+        if (userId == null || userId <= 0 || incidentId <= 0) return false;
+        String requestId = actionRequired ? "ai-ops-wait:" + incidentId : "ai-ops:" + incidentId;
+        return create(userId, sessionId, sessionId, null, requestId, "AI_OPS", title, body, dedupeKey);
     }
 
     /** Host lifecycle fact in the same durable bell/task center. Title/body are stable codes. */
@@ -287,6 +298,13 @@ public class ChatNotificationService {
         return jdbc.query("SELECT user_id,title,parent_session_id FROM ai_chat_session WHERE id=?",
                 rs -> rs.next() ? new SessionInfo(rs.getLong(1), rs.getString(2), rs.getString(3)) : null,
                 sessionId);
+    }
+
+    private boolean managedOperationsSession(String sessionId) {
+        if (sessionId == null || !(sessionId.startsWith("ops_incident_") || sessionId.startsWith("ops_config_"))) {
+            return false;
+        }
+        return !jdbc.queryForList("SELECT session_id FROM ai_ops_start WHERE session_id=?", String.class, sessionId).isEmpty();
     }
 
     private Optional<String> root(SessionInfo session) {

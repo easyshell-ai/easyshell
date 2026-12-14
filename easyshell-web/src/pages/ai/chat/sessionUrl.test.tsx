@@ -5,6 +5,8 @@ import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import AiChat from './index';
 import type { TreeNode } from './types';
 import type { ResourceChatSessionDetailVO } from '../../../types/resourceAgent';
+import type { SessionApproval } from '../../../api/ai';
+import { AUTO_APPROVE_STORAGE_KEY } from '../../../hooks/useAutoApprovePolicy';
 
 vi.mock('../../../components/conversation/ChildSessionsPanel', () => ({ default: () => null, RunningSubagentsStrip: () => null }));
 vi.mock('./components', () => ({ ApprovalCard: () => null }));
@@ -23,13 +25,15 @@ const state = vi.hoisted(() => ({
   draft: 'Investigate',
   confirmPlan: vi.fn(), rejectPlan: vi.fn(), approveCheckpoint: vi.fn(), rejectCheckpoint: vi.fn(),
   approve: vi.fn(), reject: vi.fn(),
+  approvals: [] as SessionApproval[],
   contextRead: vi.fn(), contextRevert: vi.fn(), contextRestore: vi.fn(), contextCommit: vi.fn(), contextFork: vi.fn(),
   reloadContext: vi.fn(),
+  opsSetup: vi.fn(),
   messages: [{ id: 21, sessionId: 'alpha', role: 'user', content: 'Reverted user question', createdAt: '' }],
 }));
 vi.mock('../../../hooks/useChatSnapshot', () => ({
   useChatSnapshot: () => ({
-    approvals: [], questions: [], history: [], workStates: {}, answering: null, runEnded: false,
+    approvals: state.approvals, questions: [], history: [], workStates: {}, answering: null, runEnded: false,
     loading: false, refresh: vi.fn(), approve: state.approve, reject: state.reject, decide: vi.fn(), act: vi.fn(),
   }),
 }));
@@ -47,6 +51,7 @@ vi.mock('../../../api/resourceAgent', () => ({ getResourceChatSessionDetail: (id
 vi.mock('../../../api/request', () => ({
   default: {
     get: (url: string) => {
+      if (url.includes('/ops/configurations/')) return state.opsSetup(url);
       if (url.includes('/auto-approve')) return Promise.resolve({ code: 200, data: { mode: 'OFF', levels: [] } });
       if (url.includes('/snapshot')) return Promise.resolve({ code: 200, data: { approvals: [], questions: [], history: [], workStates: [], securityInvestigation: false } });
       if (url.includes('/ai/usage')) return Promise.resolve({ code: 200, data: { totals: { complete: false, knownInputTokens: 0, knownOutputTokens: 0, inputTokens: null, outputTokens: null }, own: null, descendants: null, items: [] } });
@@ -113,6 +118,8 @@ vi.mock('./ChatMessages', () => ({ default: (props: {
   onConfirmPlan: () => void; onRejectPlan: () => void;
   onApproveCheckpoint: (index: number) => void; onRejectCheckpoint: (index: number) => void;
   onApprove: (taskId: string) => void; onReject: (taskId: string) => void;
+  onAlwaysApprove: (taskId: string) => void;
+  pendingApprovals: { taskId: string; eligible?: boolean }[];
   contextActionsDisabled: boolean; onRevertMessage: (id: number) => void;
   onBranchMessage: (id: number, boundary: 'BEFORE' | 'THROUGH') => void;
 }) => <>
@@ -125,6 +132,8 @@ vi.mock('./ChatMessages', () => ({ default: (props: {
   <button onClick={() => props.onRejectCheckpoint(2)}>Reject checkpoint</button>
   <button onClick={() => props.onApprove('pending-task')}>Approve pending task</button>
   <button onClick={() => props.onReject('pending-task')}>Reject pending task</button>
+  {props.pendingApprovals.filter(approval => approval.eligible).map(approval =>
+    <button key={approval.taskId} onClick={() => props.onAlwaysApprove(approval.taskId)}>Always allow {approval.taskId}</button>)}
   <button disabled={props.contextActionsDisabled} onClick={() => props.onRevertMessage(21)}>Revert message</button>
   <button disabled={props.contextActionsDisabled} onClick={() => props.onBranchMessage(21, 'BEFORE')}>Branch before</button>
   <button disabled={props.contextActionsDisabled} onClick={() => props.onBranchMessage(22, 'THROUGH')}>Branch through</button>
@@ -166,6 +175,48 @@ function changeEpoch() {
   state.epoch++;
   state.listeners.forEach(listener => listener());
 }
+
+it('opens the configuring plan immediately and attaches its server-started run without sending again', async () => {
+  const sessionId = 'ops_config_web';
+  const response = {
+    code: 200,
+    data: { planId: 18, planName: 'Web monitoring', planDeleted: false, objective: 'Investigate 5xx responses',
+      configuration: { sessionId, status: 'PENDING', runId: null as string | null } },
+  };
+  state.opsSetup.mockResolvedValue(response);
+  mount(`/ai/chat?session=${sessionId}&returnPlan=18&plansPage=2&section=rules`);
+  expect(await screen.findByRole('heading', { name: 'Web monitoring' })).toBeTruthy();
+  expect(screen.getByText('Investigate 5xx responses')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'aiOps.planView.title' }).getAttribute('href'))
+    .toBe('/ai/inspection/plans/18?section=rules&plansPage=2');
+  expect(screen.getByTestId('scope-locked').textContent).toBe('true');
+  expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(state.reloadContext).not.toHaveBeenCalled();
+  state.opsSetup.mockResolvedValue({ ...response, data: { ...response.data,
+    configuration: { sessionId, status: 'COMPLETED', runId: 'background-setup-run' },
+  } });
+  await waitFor(() => expect(state.reloadContext).toHaveBeenCalledExactlyOnceWith(true), { timeout: 4000 });
+  expect(state.newChat).not.toHaveBeenCalled();
+  expect(state.send).not.toHaveBeenCalled();
+});
+
+it('keeps configuration waiting for its original decision instead of starting a new message', async () => {
+  const sessionId = 'ops_config_waiting';
+  state.opsSetup.mockResolvedValue({ code: 200, data: {
+    planId: 18, planName: 'Web monitoring', planDeleted: false,
+    configuration: { sessionId, status: 'WAITING', runId: 'waiting-run' },
+  } });
+  mount(`/ai/chat?session=${sessionId}`);
+  expect(await screen.findByText('aiOps.setupWaitingForDecision')).toBeTruthy();
+  const send = screen.queryByRole<HTMLButtonElement>('button', { name: 'Send' });
+  expect(send?.disabled ?? true).toBe(true);
+  const composer = screen.queryByRole('textbox', { name: 'Composer' });
+  if (composer) fireEvent.keyDown(composer, { key: 'Enter', code: 'Enter' });
+  fireEvent.click(screen.getByRole('button', { name: 'Suggested' }));
+  expect(state.send).not.toHaveBeenCalled();
+  expect(state.suggested).not.toHaveBeenCalled();
+});
+
 it('reverts immediately without a dialog or top alert, then restores inline', async () => {
   state.contextRevert.mockResolvedValue({ code: 200, data: {
     sessionId: 'alpha', revision: 8, canRestore: true, activeMessages: [], revertedMessages: [], externalOperationsReverted: false,
@@ -260,7 +311,10 @@ it('makes a server-identified child conversation read-only and returns to its pa
 });
 beforeEach(() => {
   vi.clearAllMocks();
+  state.opsSetup.mockResolvedValue({ code: 404 });
   state.approve.mockResolvedValue({ ok: true });
+  state.approvals = [];
+  localStorage.removeItem(AUTO_APPROVE_STORAGE_KEY);
   state.reject.mockResolvedValue({ ok: true });
   state.child = false;
   state.epoch = 0;
@@ -474,6 +528,24 @@ function attemptEverySend() {
 }
 
 describe('resource session admission', () => {
+  it('leaves AI operations approvals out of the risk policy and sends ALWAYS only on explicit selection', async () => {
+    const sessionId = 'ops_incident_example';
+    state.approvals = [{
+      id: 'repair', sessionId, name: 'Proposed repair', riskLevel: 'MEDIUM', canConfirm: true, source: 'ai_ops', eligible: true,
+    }, {
+      id: 'once-only', sessionId, name: 'Other pending change', riskLevel: 'MEDIUM', canConfirm: true, source: 'ai_ops', eligible: false,
+    }];
+    localStorage.setItem(AUTO_APPROVE_STORAGE_KEY, JSON.stringify({ enabled: true, levels: ['MEDIUM'], mode: 'frontend' }));
+    state.restored = sessionId;
+    mount(`/ai/chat?session=${sessionId}`);
+    await waitFor(() => expect(screen.getByTestId('scope-locked').textContent).toBe('false'));
+    const always = await screen.findByRole('button', { name: 'Always allow repair' });
+    expect(screen.queryByRole('button', { name: 'Always allow once-only' })).toBeNull();
+    expect(state.approve).not.toHaveBeenCalled();
+    fireEvent.click(always);
+    expect(state.approve).toHaveBeenCalledExactlyOnceWith('repair', undefined, 'ALWAYS');
+  });
+
   it.each(['loading', 'bound-available', 'bound-readonly', 'blocked'])('does not call approval handlers for restored visible pending cards in %s', async status => {
     if (status === 'loading') state.detail.mockReturnValue(new Promise(() => {}));
     else if (status === 'blocked') state.detail.mockRejectedValue(new Error('Unavailable'));

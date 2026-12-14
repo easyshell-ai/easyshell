@@ -37,7 +37,9 @@ class DispatchAuthorityArchTest {
             "ScriptExecNodeExecutor.java",          // HUMAN_APPROVED via a workflow approval ancestor
             "WorkflowApprovalEvidenceVerifier.java", // HUMAN_APPROVED evidence from workflow_approval
             "MonitorProbeService.java",              // MONITOR_PROBE for user-enabled shell monitoring
-            "MonitorProbeEvidenceVerifier.java"      // MONITOR_PROBE evidence
+            "MonitorProbeEvidenceVerifier.java",     // MONITOR_PROBE evidence
+            "AiOpsRepairService.java",              // Exact reuse in a new event, scoped to the same host generation
+            "AiOpsRepairReuseVerifier.java"         // AI_OPS_REUSE evidence consumption
     );
 
     @Test
