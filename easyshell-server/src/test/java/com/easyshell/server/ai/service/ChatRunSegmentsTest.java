@@ -113,6 +113,23 @@ class ChatRunSegmentsTest {
         assertThat(segments.get(1).getPartStatus()).isEqualTo("WAITING_APPROVAL");
     }
 
+    @Test
+    void attachesAQuestionOnlyToTheWaitingToolCallInNewAndLegacyTranscripts() {
+        var first = json.createObjectNode().put("type", "TOOL_CALL").put("toolName", "askUser").put("callId", "first");
+        var second = first.deepCopy().put("callId", "second");
+        var waiting = json.createObjectNode().put("type", "AWAITING_INPUT").put("waitKind", "QUESTION")
+                .put("callId", "second").put("waitRef", "question-2");
+        var run = snapshot(1, false, List.of(new AiChatRuns.Event(1, first),
+                new AiChatRuns.Event(2, second), new AiChatRuns.Event(3, waiting)));
+        assertThat(ChatRunSegments.build(run)).extracting(AiChatSegmentVO::getQuestionId)
+                .containsExactly(null, "question-2");
+
+        var stored = List.of(AiChatSegmentVO.builder().kind("tool").toolCallId("first").build(),
+                AiChatSegmentVO.builder().kind("tool").toolCallId("second").build());
+        ChatRunSegments.attachQuestionLinks(run, stored);
+        assertThat(stored).extracting(AiChatSegmentVO::getQuestionId).containsExactly(null, "question-2");
+    }
+
     @ParameterizedTest
     @CsvSource({
             ", task_0e325e78945645eb, WAITING_APPROVAL",

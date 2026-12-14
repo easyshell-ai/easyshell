@@ -137,7 +137,7 @@ class AiOpsPlans {
         String session = newSession(false);
         store.queue(plan.id(), plan.version(), plan.actorId(), null, session);
         // The create response already links to a readable conversation; admission still belongs to the worker.
-        chatSessions.ensure(session, plan.actorId(), "运维计划配置: " + plan.definition().name());
+        chatSessions.ensure(session, plan.actorId(), plan.definition().name(), false);
         return new Start(session, null, "PENDING", null);
     }
 

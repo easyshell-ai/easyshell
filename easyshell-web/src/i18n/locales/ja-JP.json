@@ -1,5 +1,33 @@
 {
   "aiOps": {
+    "feedback": {
+      "invalidName": "有効な名前を入力してください。",
+      "invalidSettings": "設定を確認してもう一度お試しください。",
+      "invalidAddress": "有効なウェブサイトまたはネットワークアドレスを入力してください。",
+      "targetUnavailable": "選択した対象は利用できません。更新して選び直してください。",
+      "scopeChanged": "監視範囲が変更されました。更新して対象を確認してください。",
+      "invalidBinding": "このネットワークチェックには、計画の範囲内にあるホストを選択してください。",
+      "planPaused": "運用計画を再開してから実行してください。",
+      "limitReached": "設定の上限に達しました。既存の項目を削除してもう一度お試しください。",
+      "locked": "この設定はロックされています。編集するには解除してください。",
+      "relatedRuleActive": "この設定を変更する前に、関連するルールを一時停止してください。",
+      "pauseForTrial": "試行する前に監視を一時停止してください。",
+      "reasonRequired": "変更理由を入力してください。",
+      "addressForbidden": "監視ポリシーでこのアドレスまたはポートは許可されていません。",
+      "managedMonitor": "この監視を管理する AI 運用計画で確認してください。",
+      "invalidRetention": "有効な保持期間を入力してください。",
+      "invalidCleanupTime": "有効なクリーンアップ時刻を入力してください。",
+      "busy": "監視処理が混み合っています。しばらくしてからもう一度お試しください。",
+      "dnsFailed": "対象のホスト名を解決できませんでした。",
+      "networkFailure": "対象と通信できませんでした。",
+      "timedOut": "チェックが制限時間を超えました。",
+      "invalidReading": "チェックで有効な測定値が得られませんでした。",
+      "invalidSchedule": "有効な Cron 式を入力してください。",
+      "invalidTimeZone": "有効なタイムゾーンを選択してください。",
+      "trialDetail": "ルールを開いて試行結果を確認してください。",
+      "monitorRunDetail": "監視チェックで問題が検出されました。診断の詳細を確認してください。",
+      "diagnostic": "診断の詳細"
+    },
     "planView": {
       "ruleHistoryHelp": "同じルールの履歴です。先に設定を保存し、その後に有効化しました。",
       "title": "計画の詳細",
@@ -2861,7 +2889,7 @@
     "workflow_editor": "ワークフローエディタ",
     "workflow_run": "ワークフローの実行",
     "workflow_approvals": "ワークフローの承認",
-    "ai_inspection": "AI 運用",
+    "ai_ops": "AI 運用",
     "files": "ファイル",
     "script_market": "スクリプトマーケット"
   },
@@ -3570,9 +3598,26 @@
     "masterSwitchHint": "AI をオフにすると、チャット、Embedding、接続テストは拒否されます。モデルを使う準備ができたらオンにしてください。"
   },
   "scheduled": {
-    "executionAccount": "実行アカウント",
-    "executionAccountHint": "実行は、このアクティブアカウントを使用します。 無効な場合、ここでリバインドします。 クリエイターは変更されません。",
-    "executionAccountRequired": "アクティブな実行アカウントを選択する",
+    "templateDescription": {
+      "inspect": "CPU、メモリ、ディスク、負荷、ゾンビプロセスを確認します。",
+      "detect": "ホスト上で実行中のソフトウェアと Docker コンテナを検出します。",
+      "security": "SSH とファイアウォールの設定、ユーザーアカウント、SUID ファイルを確認します。",
+      "disk": "ディスクと inode の使用状況を確認し、容量の大きいファイルやディレクトリを探します。",
+      "docker_health": "Docker Engine、コンテナの稼働状態、イメージ、ネットワーク、ボリュームを確認します。"
+    },
+    "templatePrompt": {
+      "inspect": "システム点検の結果を分析し、異常箇所と改善案を示してください。",
+      "detect": "検出されたソフトウェアをまとめ、古いバージョンやセキュリティ上のリスクがある可能性のあるコンポーネントを示してください。",
+      "security": "監査の結果を重大度別にまとめ、対処方法を提案してください。",
+      "disk": "空き容量の少ないパーティションを特定し、クリーンアップ方法を提案してください。",
+      "docker_health": "異常なコンテナと、クリーンアップが必要な可能性のあるリソースを特定してください。"
+    },
+    "creator": "作成者",
+    "creatorOnly": "編集、有効化、実行は作成者のみ行えます。",
+    "creatorReview": "作成者の確認待ち",
+    "creatorReviewHint": "このタスクは以前、別のアカウントで実行されていました。スクリプト、対象、スケジュールを確認して保存してください。以降はあなたのアカウントで実行されます。",
+    "defaultAnalysisPrompt": "スクリプトの出力を要約し、根拠のある異常や確認事項を挙げてください。",
+    "analysisRequiredForNotification": "この通知方法には AI 分析が必要です。",
     "title": "スケジュールされたタスク",
     "createTask": "新規タスク",
     "editTask": "スケジュールされたタスクの編集",
@@ -3711,7 +3756,7 @@
       "time": "申し立て",
       "state": "ステータス",
       "error": "詳細",
-      "hint": "SENTは、実行のみを提出したことを意味します。実際の完了はタスク/レポートに従います。 UNKNOWN は、自動的に取得されることはありません。"
+      "hint": "送信済みの実行は待ち行列に入っています。完了したかどうかはタスクまたは実行ログで確認してください。結果が不明な実行は自動で再試行されません。"
     },
     "channel": {
       "telegram": "Telegram",
@@ -3748,12 +3793,12 @@
     "pendingConfirmationHint": "このスケジュールされた実行は、その正確な実行の意図とターゲットの確認を待っています。 故障や派遣がされていない",
     "reviewConfirmation": "保留確認の確認",
     "historyUnavailable": "ソースのアイデンティティが検証できないため、いくつかの履歴レポートは使用できません。 履歴データは削除されていません。",
-    "detailUnavailable": "レポートの詳細は利用できません。 再試行してください。",
-    "title": "検査レポート",
+    "detailUnavailable": "実行ログを取得できません。もう一度お試しください。",
+    "title": "実行ログ",
     "fetchError": "検査レポートの取得失敗",
     "detailError": "レポートの詳細を取得できなかった",
-    "noReports": "検査レポートなし",
-    "detailTitle": "検査レポート詳細",
+    "noReports": "実行ログはありません",
+    "detailTitle": "実行の詳細",
     "col": {
       "taskName": "タスク名",
       "taskType": "タスクタイプ",
@@ -3771,7 +3816,7 @@
       "aiAnalysis": "AI解析",
       "noAnalysis": "AI解析はまだありません"
     },
-    "search": "検査レポートを検索"
+    "search": "実行ログを検索"
   },
   "approval": {
     "frozenIntent": "冷凍の実行意図とターゲット",
@@ -6500,7 +6545,7 @@
     "workflows": "ワークフロー",
     "schedules": "スケジュール",
     "auditLogs": "監査ログ",
-    "inspectReports": "AIレポート",
+    "inspectReports": "実行ログ",
     "taskCenter": "タスクセンター",
     "noAttentionHosts": "オンラインのホストは、現在スムーズに運営されています。",
     "allOnlineNoWc": "素晴らしい! ゼロオフラインホスト — レストルームは完全に空です。",
@@ -6547,6 +6592,9 @@
     "noData": "プロセスデータが表示されない"
   },
   "questions": {
+    "repeatedTool": "AI が同じ引数で {{tool}} を {{calls}} 回呼び出しました。続行しますか、それとも停止しますか？",
+    "continueTool": "続行",
+    "stopTool": "停止",
     "title": "あなたの答えは必要です",
     "fromChild": "サブエージェントは、あなたの答えを必要としています",
     "multiple": "複数の選択",
@@ -6715,6 +6763,17 @@
     }
   },
   "notifications": {
+    "operations": {
+      "approval": "AI 運用は承認を待っています",
+      "question": "AI 運用から回答が求められています",
+      "startFailed": "AI 運用の調査を開始できませんでした",
+      "interrupted": "AI 運用の調査が中断されました",
+      "repairUnknown": "AI 運用の修復結果は不明です",
+      "repairVerified": "AI 運用の修復は検証に合格しました",
+      "repairUnverified": "AI 運用の修復は検証に合格しませんでした",
+      "repairFailed": "AI 運用の修復に失敗しました",
+      "task": "タスク：{{id}}"
+    },
     "hostOperation": {
       "action": "操作",
       "target": "対象",
@@ -6754,6 +6813,11 @@
       "body": "ホストセキュリティイベントは注意が必要です。 セキュリティコンソールを開き、それを見直します。"
     },
     "monitor": {
+      "alertNamed": "監視アラート：{{name}}",
+      "recovered": "監視対象が復旧しました",
+      "recoveredNamed": "監視対象が復旧しました：{{name}}",
+      "recoveredBody": "{{metric}} がしきい値の範囲内に戻りました。現在値：{{current}}。",
+      "recoveredGeneric": "監視対象がしきい値の範囲内に戻りました。詳細は監視画面で確認してください。",
       "title": "モニターアラート",
       "body": "{{metric}} {{comparator}} {{threshold}}の現在の{{current}}",
       "bodyGeneric": "モニターのしきい値が交差しました。 監視を開き、それを見直します。"

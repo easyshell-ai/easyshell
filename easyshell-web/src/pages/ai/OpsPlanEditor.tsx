@@ -10,7 +10,7 @@ import { getMonitorProbes, type MonitorProbe } from '../../api/monitor';
 import HelpTip from '../../components/common/HelpTip';
 import { useAiReadiness } from '../../hooks/useAiReadiness';
 import { useOpsResource } from '../../hooks/useOpsResource';
-import { businessErrorCode } from '../../i18n/visibleError';
+import { businessErrorCode, operationError } from '../../i18n/visibleError';
 import { opsPlanPath, readOpsPlansPage } from '../../router/paths';
 import { requestSettings } from '../../utils/settingsNavigation';
 import MonitorProbeEditor from '../monitor/MonitorProbeEditor';
@@ -248,7 +248,7 @@ export default function OpsPlanEditor({ plan, startManual = false, close, saved 
       }
       if (response.code !== 200) {
         const code = businessErrorCode(response);
-        const message = response.message || t('aiOps.saveFailed');
+        const message = operationError(t, response, 'aiOps.saveFailed');
         if (code === 'AI_OPS_NAME_INVALID') showFieldError('name', message);
         else if (code === 'AI_OPS_NETWORK_TARGET_INVALID' || code === 'AI_OPS_NETWORK_TARGETS_INVALID') showFieldError('networkTargets', message);
         else if (code === 'AI_OPS_NETWORK_PROBE_NOT_FOUND') showFieldError('probeIds', message);
@@ -348,7 +348,7 @@ export default function OpsPlanEditor({ plan, startManual = false, close, saved 
     </div>}
   </>;
   return <><Modal open className="ops-editor" title={t(plan ? 'aiOps.editPlan' : 'aiOps.newPlan')} onCancel={close} onOk={() => form.submit()}
-    okText={t(saveLabel)} confirmLoading={saving} closable={!saving} cancelButtonProps={{ disabled: saving }}
+    okText={t(saveLabel)} cancelText={t('common.cancel')} confirmLoading={saving} closable={!saving} cancelButtonProps={{ disabled: saving }}
      okButtonProps={{ disabled: !!unconfirmed || Boolean(setupBlocked) || startsAi && checkingModel }}
      footer={buttons => <>
        {unconfirmed && <Alert className="ops-form-error" type="warning" showIcon title={t('aiOps.saveOutcomeUnknown')}

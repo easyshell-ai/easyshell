@@ -1,5 +1,33 @@
 {
   "aiOps": {
+    "feedback": {
+      "invalidName": "Geben Sie einen gültigen Namen ein.",
+      "invalidSettings": "Prüfen Sie die Einstellungen und versuchen Sie es erneut.",
+      "invalidAddress": "Geben Sie eine gültige Web- oder Netzwerkadresse ein.",
+      "targetUnavailable": "Das ausgewählte Ziel ist nicht verfügbar. Aktualisieren Sie die Liste und wählen Sie erneut.",
+      "scopeChanged": "Der Überwachungsumfang hat sich geändert. Aktualisieren und prüfen Sie die Ziele.",
+      "invalidBinding": "Wählen Sie einen Host im Geltungsbereich des Plans für diese Netzwerkprüfung aus.",
+      "planPaused": "Setzen Sie den Überwachungsplan fort, bevor Sie ihn ausführen.",
+      "limitReached": "Das Limit dieser Konfiguration ist erreicht. Entfernen Sie einen vorhandenen Eintrag und versuchen Sie es erneut.",
+      "locked": "Diese Konfiguration ist gesperrt. Entsperren Sie sie vor der Bearbeitung.",
+      "relatedRuleActive": "Pausieren Sie die zugehörige Regel, bevor Sie diese Konfiguration ändern.",
+      "pauseForTrial": "Pausieren Sie die Überwachung vor dem Testlauf.",
+      "reasonRequired": "Geben Sie einen Grund für die Änderung an.",
+      "addressForbidden": "Die Überwachungsrichtlinie erlaubt diese Adresse oder diesen Port nicht.",
+      "managedMonitor": "Prüfen Sie diese Überwachung im zuständigen AI-Ops-Plan.",
+      "invalidRetention": "Geben Sie eine gültige Aufbewahrungsdauer ein.",
+      "invalidCleanupTime": "Geben Sie eine gültige Uhrzeit für die Bereinigung ein.",
+      "busy": "Die Überwachung ist ausgelastet. Versuchen Sie es gleich noch einmal.",
+      "dnsFailed": "Der Hostname des Ziels konnte nicht aufgelöst werden.",
+      "networkFailure": "Die Kommunikation mit dem Ziel ist fehlgeschlagen.",
+      "timedOut": "Die Prüfung hat das Zeitlimit überschritten.",
+      "invalidReading": "Die Prüfung hat keinen gültigen Messwert geliefert.",
+      "invalidSchedule": "Geben Sie einen gültigen Cron-Ausdruck ein.",
+      "invalidTimeZone": "Wählen Sie eine gültige Zeitzone aus.",
+      "trialDetail": "Öffnen Sie die Regel, um das Ergebnis des Testlaufs zu prüfen.",
+      "monitorRunDetail": "Die Überwachung hat ein Problem gemeldet. Prüfen Sie die Diagnosedetails.",
+      "diagnostic": "Diagnosedetails"
+    },
     "planView": {
       "ruleHistoryHelp": "Beide Einträge gehören zur selben Regel. Zuerst wurde sie gespeichert, danach aktiviert.",
       "title": "Plandetails",
@@ -2861,7 +2889,7 @@
     "workflow_editor": "Workflow Editor",
     "workflow_run": "Workflowläufe",
     "workflow_approvals": "Arbeitsablaufgenehmigungen",
-    "ai_inspection": "KI-Betrieb",
+    "ai_ops": "KI-Betrieb",
     "files": "Dateien",
     "script_market": "Skriptmarkt"
   },
@@ -3570,9 +3598,26 @@
     "masterSwitchHint": "Ist AI aus, werden Chat, Embeddings und Verbindungstests abgelehnt. Schalte AI ein, wenn du ein Modell nutzen möchtest."
   },
   "scheduled": {
-    "executionAccount": "Ausführungskonto",
-    "executionAccountHint": "Runs verwenden dieses aktive Konto. Rebind hier, wenn es deaktiviert ist; der Schöpfer bleibt unverändert.",
-    "executionAccountRequired": "Wählen Sie ein aktives Ausführungskonto",
+    "templateDescription": {
+      "inspect": "Prüft CPU, Arbeitsspeicher, Datenträger, Auslastung und Zombieprozesse.",
+      "detect": "Ermittelt Software und Docker-Container, die auf dem Host ausgeführt werden.",
+      "security": "Prüft SSH, Firewall, Benutzerkonten und SUID-Dateien.",
+      "disk": "Prüft die Datenträger- und Inode-Belegung und sucht große Dateien und Verzeichnisse.",
+      "docker_health": "Prüft Docker Engine, Containerzustand, Images, Netzwerke und Volumes."
+    },
+    "templatePrompt": {
+      "inspect": "Analysiere die Ergebnisse der Systemprüfung, erkenne Auffälligkeiten und schlage Verbesserungen vor.",
+      "detect": "Fasse die erkannte Software zusammen und weise auf veraltete Versionen sowie mögliche Sicherheitsrisiken hin.",
+      "security": "Fasse die Prüfergebnisse nach Schweregrad zusammen und schlage Maßnahmen vor.",
+      "disk": "Ermittle Partitionen mit knappem Speicherplatz und schlage Möglichkeiten zur Bereinigung vor.",
+      "docker_health": "Ermittle fehlerhafte Container und Ressourcen, die möglicherweise bereinigt werden müssen."
+    },
+    "creator": "Erstellt von",
+    "creatorOnly": "Nur die Person, die die Aufgabe erstellt hat, kann sie bearbeiten, aktivieren oder ausführen.",
+    "creatorReview": "Überprüfung erforderlich",
+    "creatorReviewHint": "Diese Aufgabe lief bisher unter einem anderen Konto. Prüfen Sie Skript, Ziele und Zeitplan. Nach dem Speichern wird sie mit Ihrem Konto ausgeführt.",
+    "defaultAnalysisPrompt": "Fasse die Skriptausgabe zusammen. Nenne belegte Auffälligkeiten und Punkte, die geprüft werden sollten.",
+    "analysisRequiredForNotification": "Diese Benachrichtigungsstrategie erfordert eine KI-Analyse.",
     "title": "Geplante Aufgaben",
     "createTask": "Neue Aufgabe",
     "editTask": "Bearbeiten von Scheduled Task",
@@ -3711,7 +3756,7 @@
       "time": "Beantragt bei",
       "state": "Status",
       "error": "Details",
-      "hint": "SENT bedeutet, dass nur die Ausführung eingereicht wurde; die tatsächliche Fertigstellung folgt der Aufgabe / dem Bericht. UNKNOWN wird nie automatisch wiederholt."
+      "hint": "Bei einer eingereichten Ausführung wurde der Lauf in die Warteschlange aufgenommen. Prüfen Sie den Abschluss in der Aufgabe oder im Ausführungsprotokoll. Läufe mit unbekanntem Ergebnis werden nicht automatisch wiederholt."
     },
     "channel": {
       "telegram": "Telegram",
@@ -3748,12 +3793,12 @@
     "pendingConfirmationHint": "Dieser geplante Lauf wartet auf die Bestätigung seiner genauen Ausführungsabsicht und -ziele. Es ist nicht fehlgeschlagen oder wurde versandt.",
     "reviewConfirmation": "Überprüfung noch ausstehender Bestätigungen",
     "historyUnavailable": "Einige historische Berichte sind nicht verfügbar, weil ihre Quellenidentitäten nicht verifiziert werden können. Historische Daten wurden nicht gelöscht.",
-    "detailUnavailable": "Details zum Bericht sind nicht verfügbar. Bitte versuchen Sie es noch einmal.",
-    "title": "Inspektionsberichte",
+    "detailUnavailable": "Das Ausführungsprotokoll ist nicht verfügbar. Bitte versuchen Sie es erneut.",
+    "title": "Ausführungsprotokolle",
     "fetchError": "Nichtholung von Inspektionsberichten",
     "detailError": "Meldungsdetails nicht abrufen",
-    "noReports": "Keine Inspektionsberichte",
-    "detailTitle": "Einzelheiten des Inspektionsberichts",
+    "noReports": "Keine Ausführungsprotokolle",
+    "detailTitle": "Ausführungsdetails",
     "col": {
       "taskName": "Aufgabenname",
       "taskType": "Aufgabentyp",
@@ -3771,7 +3816,7 @@
       "aiAnalysis": "AI-Analyse",
       "noAnalysis": "Noch keine KI-Analyse"
     },
-    "search": "Prüfberichte suchen"
+    "search": "Ausführungsprotokolle suchen"
   },
   "approval": {
     "frozenIntent": "Eingefrorene Ausführungsabsicht und Ziele",
@@ -6500,7 +6545,7 @@
     "workflows": "Workflows",
     "schedules": "Fahrpläne",
     "auditLogs": "Prüfprotokolle",
-    "inspectReports": "AI-Berichte",
+    "inspectReports": "Ausführungsprotokolle",
     "taskCenter": "Task Center",
     "noAttentionHosts": "Alle Online-Hosts laufen derzeit reibungslos.",
     "allOnlineNoWc": "Großartig! Null Offline-Hosts - die Toilette ist völlig leer.",
@@ -6547,6 +6592,9 @@
     "noData": "Keine Prozessdaten zu zeigen"
   },
   "questions": {
+    "repeatedTool": "Die KI hat {{tool}} {{calls}}-mal mit denselben Argumenten aufgerufen. Fortfahren oder stoppen?",
+    "continueTool": "Fortfahren",
+    "stopTool": "Stoppen",
     "title": "Ihre Antwort ist notwendig",
     "fromChild": "Ein Subagent braucht Ihre Antwort",
     "multiple": "Mehrfachauswahl",
@@ -6715,6 +6763,17 @@
     }
   },
   "notifications": {
+    "operations": {
+      "approval": "AI Ops wartet auf Genehmigung",
+      "question": "AI Ops benötigt Ihre Antwort",
+      "startFailed": "Die AI-Ops-Untersuchung konnte nicht gestartet werden",
+      "interrupted": "Die AI-Ops-Untersuchung wurde unterbrochen",
+      "repairUnknown": "Das Ergebnis der AI-Ops-Reparatur ist unbekannt",
+      "repairVerified": "Die AI-Ops-Reparatur wurde erfolgreich verifiziert",
+      "repairUnverified": "Die AI-Ops-Reparatur hat die Überprüfung nicht bestanden",
+      "repairFailed": "Die AI-Ops-Reparatur ist fehlgeschlagen",
+      "task": "Aufgabe: {{id}}"
+    },
     "hostOperation": {
       "action": "Aktion",
       "target": "Ziel",
@@ -6754,6 +6813,11 @@
       "body": "Ein Host-Sicherheitsereignis braucht Aufmerksamkeit. Öffnen Sie die Sicherheitskonsole, um es zu überprüfen."
     },
     "monitor": {
+      "alertNamed": "Überwachungsalarm: {{name}}",
+      "recovered": "Überwachung wieder im Normalbereich",
+      "recoveredNamed": "Überwachung wieder im Normalbereich: {{name}}",
+      "recoveredBody": "{{metric}} liegt wieder innerhalb des Grenzwerts. Aktueller Wert: {{current}}.",
+      "recoveredGeneric": "Die Messwerte liegen wieder im zulässigen Bereich. Öffnen Sie die Überwachung für Details.",
       "title": "Überwachungsalarm",
       "body": "{{metric}} {{comparator}} {{threshold}}, aktuell {{current}}",
       "bodyGeneric": "Eine Monitorschwelle wurde überschritten. Offene Überwachung, um es zu überprüfen."

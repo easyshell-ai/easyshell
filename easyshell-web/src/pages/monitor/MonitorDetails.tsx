@@ -6,6 +6,7 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { getMonitorRuns, getMonitorSeries, type MonitorProbe, type MonitorRun } from '../../api/monitor';
 import { useOpsResource } from '../../hooks/useOpsResource';
+import { operationError } from '../../i18n/visibleError';
 import type { Agent } from '../../types';
 import { maskChatSecrets } from '../../utils/chatDisplay';
 import { opsComparator } from '../ai/opsPresentation';
@@ -39,8 +40,11 @@ export default function MonitorDetails({ probe, host, returnPath, onRetention }:
     dayjs().subtract(24, 'hour').toISOString(), dayjs().toISOString()), [probeId, metricKey]);
   const runs = useOpsResource(loadRuns);
   const series = useOpsResource(loadSeries);
-  const chartData = (series.data ?? []).flatMap(point => point.value != null && point.recordedAt
-    ? [{ time: point.recordedAt, value: point.value }] : []);
+  const chartData = (series.data ?? []).flatMap(point => {
+    if (!point.recordedAt || point.value == null || !Number.isFinite(point.value)) return [];
+    const time = new Date(point.recordedAt);
+    return Number.isFinite(time.getTime()) ? [{ time, value: point.value }] : [];
+  });
   const metricLabel = (item: typeof currentMetric) => item.labelKey ? t(item.labelKey) : item.key;
   const localTime = (date?: string | null) => date ? dayjs(date).format('YYYY-MM-DD HH:mm:ss') : '—';
   const safe = (value?: string | null) => value ? maskChatSecrets(value) : '—';
@@ -103,7 +107,8 @@ export default function MonitorDetails({ probe, host, returnPath, onRetention }:
       </div>
       {series.error ? <Alert type="warning" title={t('monitor.loadFailed')} action={<Button size="small" onClick={series.reload}>{t('common.retry')}</Button>} />
         : series.loading ? <Spin /> : chartData.length
-          ? <Line data={chartData} xField={(point: { time: string }) => new Date(point.time)} yField="value"
+          ? <Line data={chartData} xField="time" yField="value" scale={{ x: { type: 'time' } }}
+            point={{ size: 3 }} tooltip={{ items: [{ field: 'value', name: metricLabel(currentMetric) }] }}
             height={220} axis={{ y: { title: metricLabel(currentMetric) } }} />
           : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('monitor.noSeries')} />}
     </section>
@@ -114,8 +119,12 @@ export default function MonitorDetails({ probe, host, returnPath, onRetention }:
         expandable={{
           rowExpandable: run => Boolean(run.resultJson || run.errorCode || run.message),
           expandedRowRender: run => <div className="monitor-run-result">
-            {run.message && <p>{safe(run.message)}</p>}
-            {run.errorCode && <code>{safe(run.errorCode)}</code>}
+            {run.errorCode && <p>{operationError(t, run, 'aiOps.feedback.monitorRunDetail')}</p>}
+            {(run.errorCode || run.message) && <details>
+              <summary>{t('aiOps.feedback.diagnostic')}</summary>
+              {run.errorCode && <code>{safe(run.errorCode)}</code>}
+              {run.message && <p>{safe(run.message)}</p>}
+            </details>}
             {run.resultJson && <pre className="monitor-code"><code>{safe(run.resultJson)}</code></pre>}
           </div>,
         }}

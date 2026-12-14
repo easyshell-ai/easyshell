@@ -48,8 +48,8 @@ public class ChatNotificationService {
         SessionInfo session = session(sessionId);
         if (session == null) return;
         String kind = "FAILED".equals(status) ? "RUN_FAILED" : "RUN_COMPLETED";
-        String label = "FAILED".equals(status) ? "运行失败" : "运行完成";
-        String body = "FAILED".equals(status) ? "AI 运行未完成，打开会话查看失败原因。" : "AI 运行已完成。";
+        String label = "FAILED".equals(status) ? "Run failed" : "Run completed";
+        String body = "FAILED".equals(status) ? "The AI run did not complete. Open the session to see why." : "The AI run completed.";
         if (session.parentSessionId() != null) {
             root(session).ifPresent(rootId -> createGrouped(session.userId(), rootId, sessionId, runId,
                     null, kind, label, body));
@@ -65,15 +65,15 @@ public class ChatNotificationService {
         if (session == null) return;
         String summary = excerpt(text, 240);
         create(userId, sessionId, rootId(session), runId, questionId, "QUESTION_PENDING",
-                "需要你的回答", summary, "question:" + questionId);
+                "Your answer is needed", summary, "question:" + questionId);
     }
 
     public void approvalPending(Long userId, String sessionId, String taskId, String confirmationId,
                                 String risk, int targetCount) {
         SessionInfo session = sessionId == null ? null : session(sessionId);
-        String title = "等待风险确认";
-        String body = "高风险操作需要确认" + (risk == null || risk.isBlank() ? "" : "（" + excerpt(risk, 24) + "）")
-                + "，目标 " + targetCount + " 台。";
+        String title = "Risk approval required";
+        String body = "This operation requires approval" + (risk == null || risk.isBlank() ? "" : " (" + excerpt(risk, 24) + ")")
+                + ". Target hosts: " + targetCount + ".";
         create(userId, sessionId, rootId(session), null, confirmationId, "APPROVAL_PENDING",
                 title, body, "approval:" + confirmationId);
     }
@@ -98,7 +98,7 @@ public class ChatNotificationService {
         if (userId == null || userId <= 0 || probeId == null || probeId <= 0
                 || dedupeKey == null || dedupeKey.isBlank()) return false;
         return create(userId, null, null, null, "monitor-probe:" + probeId, "MONITOR_ALERT",
-                title == null || title.isBlank() ? "监控告警" : title,
+                title == null || title.isBlank() ? "Monitor alert" : title,
                 body == null ? "" : body, dedupeKey);
     }
 

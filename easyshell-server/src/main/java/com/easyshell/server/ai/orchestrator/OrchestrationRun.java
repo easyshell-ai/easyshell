@@ -238,6 +238,18 @@ public final class OrchestrationRun {
             if (target.getToolResult() == null) target.setPartStatus("WAITING_APPROVAL");
         }
     }
+
+    public synchronized void recordQuestionWait(String callId, String questionId) {
+        if (cancelled || callId == null || questionId == null) return;
+        for (int index = segmentEntries.size() - 1; index >= 0; index--) {
+            var segment = segmentEntries.get(index);
+            if ("tool".equals(segment.getKind()) && callId.equals(segment.getToolCallId())) {
+                segment.setQuestionId(questionId);
+                return;
+            }
+        }
+    }
+
     public synchronized SegmentSnapshot snapshotSegment() {
         var copy = new ArrayList<com.easyshell.server.ai.model.vo.AiChatSegmentVO>(segmentEntries.size());
         for (var seg : segmentEntries) {
@@ -250,6 +262,7 @@ public final class OrchestrationRun {
                     .toolArgs(seg.getToolArgs())
                     .toolResult(seg.getToolResult())
                     .approvalTaskId(seg.getApprovalTaskId())
+                    .questionId(seg.getQuestionId())
                     .partStatus(partStatus(seg))
                     .build());
         }

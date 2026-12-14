@@ -335,7 +335,7 @@ public class MonitorProbeService {
                         + "AND recorded_at>=? AND recorded_at<=? ORDER BY recorded_at ASC LIMIT 5000",
                 (rs, n) -> new PointView(rs.getLong(1), rs.getString(2),
                         rs.getObject(3, Double.class), rs.getString(4), rs.getString(5),
-                        time(rs.getTimestamp(6))),
+                        rs.getTimestamp(6).toInstant().toString()),
                 id, key, key, Timestamp.valueOf(from), Timestamp.valueOf(to));
     }
 
@@ -842,10 +842,10 @@ public class MonitorProbeService {
         if (breach == wasFiring) return null;
         jdbc.update("UPDATE monitor_probe SET alert_state=? WHERE id=?", breach ? "FIRING" : "RESOLVED", probe.getId());
         return breach
-                ? new Alert(probe, "监控告警: " + probe.getName(),
-                        metricKey + " " + comparator + " " + threshold + "，当前 " + metric.value())
-                : new Alert(probe, "监控恢复: " + probe.getName(),
-                        metricKey + " 已恢复到阈值内，当前 " + metric.value());
+                ? new Alert(probe, "Monitor alert: " + probe.getName(),
+                        metricKey + " " + comparator + " " + threshold + "; current value: " + metric.value())
+                : new Alert(probe, "Monitor recovered: " + probe.getName(),
+                        metricKey + " is back within the threshold; current value: " + metric.value());
     }
 
     private void notifyAlert(MonitorProbe probe, String title, String body, long runId) {

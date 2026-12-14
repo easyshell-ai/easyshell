@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useSyncExternalStore, useRef, useLayoutEf
 import { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 import { Outlet, useNavigate, useLocation, Link } from 'react-router-dom';
 import { Layout, Menu, Space, Breadcrumb, theme, Divider, Drawer, Button, Tooltip } from 'antd';
-import { ArrowUpOutlined, SettingOutlined } from '@ant-design/icons';
+import { ArrowUpOutlined, RadarChartOutlined, SettingOutlined } from '@ant-design/icons';
 import { DashboardOutlined, DesktopOutlined, CodeOutlined, PlayCircleOutlined, ClusterOutlined, AuditOutlined, MenuFoldOutlined, MenuUnfoldOutlined, TeamOutlined, ToolOutlined, RobotOutlined, SafetyCertificateOutlined, MessageOutlined, ClockCircleOutlined, FileTextOutlined, CheckSquareOutlined, BulbOutlined, FileProtectOutlined, MenuOutlined, ApiOutlined, PartitionOutlined, FieldTimeOutlined, SafetyOutlined, SecurityScanOutlined, FolderOpenOutlined, ShopOutlined, BookOutlined } from '@ant-design/icons';
 import type { MenuProps } from 'antd';
 import { useTheme } from '../contexts/themeContext';
@@ -38,6 +38,7 @@ const icons: Record<string, React.ReactNode> = {
   '/system/usage': <FileTextOutlined />, '/system/appearance': <BulbOutlined />, '/overview': <DashboardOutlined />, '/host': <DesktopOutlined />, '/cluster': <ClusterOutlined />,
   '/script': <CodeOutlined />, '/market': <ShopOutlined />, '/task': <PlayCircleOutlined />, '/workflow': <PartitionOutlined />,
   '/workflow/run': <FieldTimeOutlined />, '/ai/scheduled': <ClockCircleOutlined />, '/ai/inspection': <FileProtectOutlined />,
+  [OPS_PLANS_PATH]: <RadarChartOutlined />,
   '/ai/chat': <MessageOutlined />, '/ai/reports': <FileTextOutlined />, '/security': <SecurityScanOutlined />, '/knowledge': <BookOutlined />, '/monitor': <SafetyOutlined />, '/terminal': <CodeOutlined />, '/files': <FolderOpenOutlined />, '/system/agents': <RobotOutlined />,
   '/system/ai': <RobotOutlined />,
    '/approvals': <CheckSquareOutlined />, '/ai/approval': <CheckSquareOutlined />, '/workflow/approvals': <SafetyOutlined />, '/audit': <AuditOutlined />,
@@ -210,13 +211,13 @@ const MainLayout: React.FC = () => {
   }, [navigate, sessionEpoch]);
 
   const iconRail = collapsed && !isMobile;
-  const sidebarContent = <>
-    <div className={`sidebar-header${iconRail ? ' is-icon-rail' : ''}`}>
-      <div className="sidebar-brand-mark">
-        <img className="sidebar-brand-logo" src="/logo.png" alt="EasyShell" width={28} height={28} />
-      </div>
-      {(isMobile || !collapsed) && <span className="sidebar-brand-name">EasyShell</span>}
+  const sidebarBrand = <div className={`sidebar-brand${iconRail ? ' is-icon-rail' : ''}`}>
+    <div className="sidebar-brand-mark">
+      <img className="sidebar-brand-logo" src="/logo.png" alt={iconRail ? 'EasyShell' : ''} width={28} height={28} />
     </div>
+    {!iconRail && <span className="sidebar-brand-name">EasyShell</span>}
+  </div>;
+  const sidebarContent = <>
     <nav className="sidebar-menu-wrapper workspace-menu" aria-label={t('header.sidebar_navigation')}>
       <div className="sidebar-menu-surface" ref={menuSurfaceRef}>
         {outgoingHighlight && (
@@ -282,11 +283,14 @@ const MainLayout: React.FC = () => {
   const sidebarLabel = t(isMobile ? 'header.open_menu' : collapsed ? 'header.expand_sidebar' : 'header.collapse_sidebar');
   return <Layout className="workspace-layout" style={{ minHeight: '100vh' }} data-testid="main-layout">
     <a href="#main-content" className="es-skip-link">{t('header.skip_to_content')}</a>
-    {!isMobile && <Sider trigger={null} collapsible collapsed={collapsed} collapsedWidth={SIDEBAR_COLLAPSED_WIDTH} width={SIDEBAR_WIDTH} className="main-layout-sider workspace-sider" aria-label={t('header.sidebar_navigation')}>{sidebarContent}</Sider>}
-    {isMobile && <Drawer placement="left" open={drawerVisible} onClose={() => setDrawerVisible(false)} width={MOBILE_DRAWER_WIDTH}
+    {!isMobile && <Sider trigger={null} collapsible collapsed={collapsed} collapsedWidth={SIDEBAR_COLLAPSED_WIDTH} width={SIDEBAR_WIDTH} className="main-layout-sider workspace-sider" aria-label={t('header.sidebar_navigation')}>
+      {sidebarBrand}
+      {sidebarContent}
+    </Sider>}
+    {isMobile && <Drawer placement="left" open={drawerVisible} onClose={() => setDrawerVisible(false)} size={MOBILE_DRAWER_WIDTH}
       afterOpenChange={open => { if (!open) sidebarButtonRef.current?.focus(); }}
-      title={t('header.sidebar_navigation')} className="mobile-nav-drawer" styles={{ body: { padding: 0 } }}>
-      <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: token.colorBgLayout }}>{sidebarContent}</div>
+      title={sidebarBrand} closable={{ placement: 'end' }} className="mobile-nav-drawer">
+      {sidebarContent}
     </Drawer>}
     <Layout style={{ background: token.colorBgLayout }}>
       <Header style={{ height: HEADER_HEIGHT, padding: isMobile ? '0 12px' : '0 20px', background: token.colorBgLayout, borderBottom: `1px solid ${token.colorSplit}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', position: 'sticky', top: 0, zIndex: 10 }} role="banner" aria-label={t('header.top_navigation')}>

@@ -49,17 +49,17 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
     public String operationsInstructions(AiToolContext context) {
         if (context.sessionId() == null || !context.sessionId().startsWith("ops_config_")) return "";
         return """
-                与用户一起配置这个运维计划。先用 describeOpsPlan 核对已选范围，检查已有规则以避免重复创建。
-                用用户的语言简短说明正在配置什么；有实际进展时说明已复用、创建、试采或待审批的监控。
-                仅使用用户已选的主机和端点。对于网络，先用 findReusableOpsNetworkMonitors 查找条件合适的规则；
-                有合适规则就调用 reuseOpsNetworkMonitor，否则用 createOpsNetworkMonitor 原样复制 networkTargets 中的端点。
-                HTTP URL 可用 HTTP 或 BANDWIDTH，host:port 用 TCP，host 用 PING。
-                新建规则先禁用，试采得到有效数值后再启用。网络规则用 tryOpsNetworkMonitor、inspectOpsNetworkMonitor 和 setOpsNetworkMonitorEnabled。
-                内置主机指标不够时，用 CUSTOM_SHELL 编写只读脚本并输出单一数值。服务器判断风险，需要时发起原生审批。
-                等待用户决定，不要另发普通执行请求。COLLECTOR_APPROVED 表示服务器会试采，有有效读数才启用。
-                只有明确观察同一故障的规则才用 relatedRuleId 关联。自定义读数只用于唤醒调查，不作为处置或复测证据，也不与其他规则合并故障。
-                遇到会影响配置的歧义时，通过现有提问工具请用户确认。不要把待审批、试采中或尚未启用的规则说成已经生效。
-                完成这一轮时，简洁整理概览：监控对象、指标与阈值、采样频率、何时开始调查，以及仍需处理的事项。
+                Configure this operations plan with the user. First use describeOpsPlan to check the selected scope and review existing rules to avoid duplicates.
+                Briefly explain what you are configuring in the user's language. When there is real progress, report which monitors were reused, created, trialed, or are awaiting approval.
+                Use only the hosts and endpoints selected by the user. For network monitoring, first check for suitable rules with findReusableOpsNetworkMonitors.
+                Reuse a suitable rule with reuseOpsNetworkMonitor; otherwise use createOpsNetworkMonitor and copy the endpoint exactly from networkTargets.
+                Use HTTP or BANDWIDTH for an HTTP URL, TCP for host:port, and PING for a host.
+                Create new rules disabled, then enable them only after a trial produces a valid reading. For network rules, use tryOpsNetworkMonitor, inspectOpsNetworkMonitor, and setOpsNetworkMonitorEnabled.
+                If the built-in host metrics are insufficient, use CUSTOM_SHELL with a read-only script that outputs a single number. The server assesses risk and requests built-in approval when necessary.
+                Wait for the user's decision instead of submitting a separate execution request. COLLECTOR_APPROVED means the server will run a trial and enable the rule only after a valid reading.
+                Use relatedRuleId only when rules clearly observe the same fault. Custom readings can trigger an investigation, but cannot serve as remediation or verification evidence and must not be used to group faults with other rules.
+                If ambiguity affects the configuration, use the existing question tool to ask the user. Do not describe rules awaiting approval, being trialed, or still disabled as active.
+                End this round with a concise overview of what is monitored, metrics and thresholds, sampling frequency, when an investigation starts, and what still needs attention.
                 """;
     }
 

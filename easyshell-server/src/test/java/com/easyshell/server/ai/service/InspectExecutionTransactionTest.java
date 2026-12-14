@@ -54,6 +54,6 @@ class InspectExecutionTransactionTest {
         var service=new InspectExecutionService(tasks,reports,jdbc);
         org.springframework.test.util.ReflectionTestUtils.setField(service,"transactionManager",new DataSourceTransactionManager(jdbc.getDataSource()));return service;
     }
-    private AiScheduledTask schedule(){var value=new AiScheduledTask();value.setId(1L);value.setCreatedBy(99L);value.setExecutionUserId(2L);return value;}
+    private AiScheduledTask schedule(){var value=new AiScheduledTask();value.setId(1L);value.setCreatedBy(2L);return value;}
     private Task task(String id){var task=new Task();task.setId(id);return task;}
 }

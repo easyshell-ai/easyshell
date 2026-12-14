@@ -1,5 +1,33 @@
 {
   "aiOps": {
+    "feedback": {
+      "invalidName": "请输入有效的名称。",
+      "invalidSettings": "请检查配置后重试。",
+      "invalidAddress": "请输入有效的网站或网络地址。",
+      "targetUnavailable": "所选目标不可用。请刷新后重新选择。",
+      "scopeChanged": "监控范围已变更。请刷新并核对目标。",
+      "invalidBinding": "请为此网络检查选择计划范围内的主机。",
+      "planPaused": "请先恢复值守计划，再发起运行。",
+      "limitReached": "已达到配置上限。请移除一个现有项目后重试。",
+      "locked": "此配置已锁定。请解锁后再修改。",
+      "relatedRuleActive": "请先暂停关联规则，再修改此配置。",
+      "pauseForTrial": "请先暂停监控，再运行试采。",
+      "reasonRequired": "请输入变更原因。",
+      "addressForbidden": "监控策略不允许使用此地址或端口。",
+      "managedMonitor": "请在管理此监控的 AI 运维计划中查看。",
+      "invalidRetention": "请输入有效的保留期限。",
+      "invalidCleanupTime": "请输入有效的清理时间。",
+      "busy": "监控繁忙，请稍后重试。",
+      "dnsFailed": "无法解析目标主机名。",
+      "networkFailure": "无法与目标通信。",
+      "timedOut": "检查超出时限。",
+      "invalidReading": "检查未返回有效的采样值。",
+      "invalidSchedule": "请输入有效的 Cron 表达式。",
+      "invalidTimeZone": "请选择有效的时区。",
+      "trialDetail": "请打开规则查看试采结果。",
+      "monitorRunDetail": "本次监控检查发现问题，请查看诊断详情。",
+      "diagnostic": "诊断详情"
+    },
     "planView": {
       "ruleHistoryHelp": "这是同一条规则的记录：先保存配置，再单独启用。",
       "title": "计划详情",
@@ -2944,7 +2972,7 @@
     "workflow_editor": "工作流编辑",
     "workflow_run": "工作流运行",
     "workflow_approvals": "工作流审批",
-    "ai_inspection": "AI 运维",
+    "ai_ops": "AI 运维",
     "files": "文件",
     "script_market": "脚本市场"
   },
@@ -3653,9 +3681,26 @@
     "masterSwitchHint": "关闭 AI 后，对话、Embedding 和连接测试都会被拒绝；准备使用模型时再开启。"
   },
   "scheduled": {
-    "executionAccount": "执行账号",
-    "executionAccountHint": "计划以此有效账号执行。账号禁用后可在此重新绑定，创建者记录保持不变。",
-    "executionAccountRequired": "请选择有效执行账号",
+    "templateDescription": {
+      "inspect": "检查 CPU、内存、磁盘、负载和僵尸进程。",
+      "detect": "识别主机上运行的软件和 Docker 容器。",
+      "security": "检查 SSH、防火墙、用户账号和 SUID 文件。",
+      "disk": "检查磁盘和 inode 使用情况，找出较大的文件和目录。",
+      "docker_health": "检查 Docker 引擎、容器健康、镜像、网络和卷。"
+    },
+    "templatePrompt": {
+      "inspect": "分析系统巡检结果，指出异常并给出改进建议。",
+      "detect": "汇总检测到的软件，标记版本过旧或可能存在安全风险的组件。",
+      "security": "按严重程度汇总审计发现，并给出修复建议。",
+      "disk": "找出空间不足的分区，并给出清理建议。",
+      "docker_health": "指出不健康的容器，以及可能需要清理的资源。"
+    },
+    "creator": "创建人",
+    "creatorOnly": "只有创建人可以编辑、启用或执行此任务。",
+    "creatorReview": "待创建人核对",
+    "creatorReviewHint": "此任务以前使用了其他执行账号。请核对脚本、目标和排程，保存后任务将由你执行。",
+    "defaultAnalysisPrompt": "简要总结脚本输出，指出有证据支持的异常和需要核对的事项。",
+    "analysisRequiredForNotification": "此通知策略需要开启 AI 分析。",
     "title": "定时任务",
     "createTask": "新建任务",
     "editTask": "编辑定时任务",
@@ -3794,7 +3839,7 @@
       "time": "认领时间",
       "state": "状态",
       "error": "说明",
-      "hint": "SENT 只代表执行已提交，实际完成状态以任务/报告为准；UNKNOWN 不会被自动重派。"
+      "hint": "「已提交」表示运行已排队。请在任务或执行日志中确认是否完成。结果未知的运行不会自动重试。"
     },
     "channel": {
       "telegram": "Telegram",
@@ -3831,12 +3876,12 @@
     "pendingConfirmationHint": "本次计划正在等待核对最终执行意图和目标，尚未失败或派发。",
     "reviewConfirmation": "核对待确认操作",
     "historyUnavailable": "部分历史报告的来源身份无法验证，暂不可用；历史数据未删除。",
-    "detailUnavailable": "报告详情暂不可用，请重试。",
-    "title": "巡检报告",
+    "detailUnavailable": "执行日志暂不可用，请重试。",
+    "title": "执行日志",
     "fetchError": "获取巡检报告失败",
     "detailError": "获取报告详情失败",
-    "noReports": "暂无巡检报告",
-    "detailTitle": "巡检报告详情",
+    "noReports": "暂无执行日志",
+    "detailTitle": "执行详情",
     "col": {
       "taskName": "任务名称",
       "taskType": "任务类型",
@@ -3854,7 +3899,7 @@
       "aiAnalysis": "AI 分析",
       "noAnalysis": "暂无 AI 分析"
     },
-    "search": "搜索巡检报告"
+    "search": "搜索执行日志"
   },
   "approval": {
     "frozenIntent": "冻结的执行意图与目标",
@@ -6583,7 +6628,7 @@
     "workflows": "工作流",
     "schedules": "定时任务",
     "auditLogs": "审计日志",
-    "inspectReports": "AI 巡检报告",
+    "inspectReports": "执行日志",
     "taskCenter": "任务中心",
     "noAttentionHosts": "当前所有在线主机均运行平稳，暂无告警项。",
     "allOnlineNoWc": "太棒了！当前无离线主机，卫生间空无一人。",
@@ -6630,6 +6675,9 @@
     "noData": "没有可展示的过程数据"
   },
   "questions": {
+    "repeatedTool": "AI 已用相同的参数调用 {{tool}} {{calls}} 次。要继续还是停止？",
+    "continueTool": "继续",
+    "stopTool": "停止",
     "title": "需要你的回答",
     "fromChild": "子 Agent 需要你的回答",
     "multiple": "多选",
@@ -6798,6 +6846,17 @@
     }
   },
   "notifications": {
+    "operations": {
+      "approval": "AI 运维等待审批",
+      "question": "AI 运维需要你的回答",
+      "startFailed": "AI 运维调查未能启动",
+      "interrupted": "AI 运维调查中断",
+      "repairUnknown": "AI 运维修复结果未知",
+      "repairVerified": "AI 运维修复已通过复测",
+      "repairUnverified": "AI 运维修复未通过复测",
+      "repairFailed": "AI 运维修复失败",
+      "task": "任务：{{id}}"
+    },
     "hostOperation": {
       "action": "动作",
       "target": "对象",
@@ -6838,6 +6897,11 @@
     },
     "monitor": {
       "title": "监控告警",
+      "alertNamed": "监控告警：{{name}}",
+      "recovered": "监控已恢复",
+      "recoveredNamed": "监控已恢复：{{name}}",
+      "recoveredBody": "{{metric}} 已恢复到阈值范围内。当前值：{{current}}。",
+      "recoveredGeneric": "监控指标已恢复到阈值范围内，请打开监控查看详情。",
       "body": "{{metric}} {{comparator}} {{threshold}}，当前 {{current}}",
       "bodyGeneric": "监控阈值已触发，打开监控查看详情。"
     }

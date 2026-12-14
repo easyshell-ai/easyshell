@@ -83,7 +83,9 @@ export function mergeTimelineQuestions(
 ): ChatQuestion[] {
   const byId = new Map<string, ChatQuestion>();
   for (const question of history) byId.set(question.id, question);
-  for (const question of pendingQuestions) byId.set(question.id, question);
+  for (const question of pendingQuestions) {
+    if ((byId.get(question.id)?.version ?? 0) <= question.version) byId.set(question.id, question);
+  }
   return [...byId.values()].sort((left, right) => compareTimelineOrder(
     { at: finiteTimestamp(left.createdAt), id: left.id },
     { at: finiteTimestamp(right.createdAt), id: right.id },
@@ -220,7 +222,10 @@ export function buildChatTimeline(input: {
     const at = finiteTimestamp(createdAt);
     return at == null || at >= conversationStart;
   };
-  const visibleQuestionHistory = (input.questionHistory || []).filter(question => historyIsCurrent(question.createdAt));
+  const anchoredQuestionIds = new Set(orderedMessages.flatMap(message =>
+    message.segments?.flatMap(segment => segment.questionId ? [segment.questionId] : []) ?? []));
+  const visibleQuestionHistory = (input.questionHistory || []).filter(question =>
+    anchoredQuestionIds.has(question.id) || historyIsCurrent(question.createdAt));
   const visibleApprovalHistory = (input.approvalHistory || []).filter(approval =>
     (approval.assistantMessageId != null && seenMessages.has(approval.assistantMessageId))
     || historyIsCurrent(approval.createdAt));

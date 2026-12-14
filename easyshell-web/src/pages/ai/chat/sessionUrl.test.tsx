@@ -188,7 +188,7 @@ it('opens the configuring plan immediately and attaches its server-started run w
   expect(await screen.findByRole('heading', { name: 'Web monitoring' })).toBeTruthy();
   expect(screen.getByText('Investigate 5xx responses')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'aiOps.planView.title' }).getAttribute('href'))
-    .toBe('/ai/inspection/plans/18?section=rules&plansPage=2');
+    .toBe('/ai/ops/plans/18?section=rules&plansPage=2');
   expect(screen.getByTestId('scope-locked').textContent).toBe('true');
   expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
   expect(state.reloadContext).not.toHaveBeenCalled();

@@ -374,7 +374,7 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
       </section>}
       <details className="ops-plan-footer">
         <summary>{t('workspace.moreActions')}</summary>
-        <Popconfirm title={t('aiOps.deletePlan')} onConfirm={() => remove(plan.id)}>
+        <Popconfirm title={t('aiOps.deletePlan')} okText={t('common.delete')} cancelText={t('common.cancel')} onConfirm={() => remove(plan.id)}>
           <Button type="text" danger>{t('common.delete')}</Button>
         </Popconfirm>
       </details>

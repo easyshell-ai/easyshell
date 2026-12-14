@@ -53,7 +53,7 @@ public class AiScheduledTaskController {
     @PreAuthorize("hasRole('USER')")
     public R<List<AiScheduleOccurrenceService.Occurrence>> occurrences(@PathVariable Long id,
             @RequestParam(value = "limit", defaultValue = "20") int limit) {
-        taskRepository.findById(id).orElseThrow(() -> new BusinessException(404, "定时任务不存在"));
+        requireTask(id);
         return R.ok(occurrences.list(id, limit));
     }
 
@@ -70,6 +70,7 @@ public class AiScheduledTaskController {
     public R<AiScheduledTaskVO> create(@Valid @RequestBody AiScheduledTaskRequest request,
                                        Authentication auth, HttpServletRequest httpRequest) {
         Long userId = requireUserId(auth);
+        requireCreatorAsExecutor(request, userId);
         String cronExpression = AiSchedulerService.normalizeCronExpression(request.getCronExpression());
 
         AiScheduledTask task = new AiScheduledTask();
@@ -89,9 +90,7 @@ public class AiScheduledTaskController {
         task.setSecurityPolicyJson(request.getSecurityPolicyJson());
         task.setDefinitionVersion(1);
         task.setCreatedBy(userId);
-        Long executionActor=request.getExecutionUserId()!=null ? request.getExecutionUserId() : userId;
-        users.requireActive(executionActor);
-        task.setExecutionUserId(executionActor);
+        task.setExecutionUserId(userId);
 
         task = taskRepository.save(task);
 
@@ -113,13 +112,11 @@ public class AiScheduledTaskController {
                                        @Valid @RequestBody AiScheduledTaskRequest request,
                                        Authentication auth, HttpServletRequest httpRequest) {
         Long userId = requireUserId(auth);
-        AiScheduledTask task = requireAccess(id, auth);
+        AiScheduledTask task = requireOwned(id, userId);
+        requireCreatorAsExecutor(request, userId);
         String cronExpression = AiSchedulerService.normalizeCronExpression(request.getCronExpression());
-        if (request.getExecutionUserId()!=null) {
-            users.requireActive(request.getExecutionUserId());
-            task.setExecutionUserId(request.getExecutionUserId());
-        }
 
+        task.setExecutionUserId(userId);
         task.setName(request.getName());
         task.setDescription(request.getDescription());
         task.setTaskType(request.getTaskType());
@@ -177,11 +174,13 @@ public class AiScheduledTaskController {
     @org.springframework.transaction.annotation.Transactional
     @PreAuthorize("hasRole('USER')")
     public R<Void> enable(@PathVariable Long id, Authentication auth, HttpServletRequest httpRequest) {
-        AiScheduledTask task = requireAccess(id, auth);
+        Long userId = requireUserId(auth);
+        AiScheduledTask task = requireOwned(id, userId);
+        AiSchedulerService.requireCreatorReviewComplete(task);
         task.setEnabled(true);
         taskRepository.save(task);
         scheduleAfterCommit(task);
-        auditLogService.logSync(requireUserId(auth), AuditUsers.name(auth), "ENABLE_SCHEDULED_TASK", "ai_scheduled_task",
+        auditLogService.logSync(userId, AuditUsers.name(auth), "ENABLE_SCHEDULED_TASK", "ai_scheduled_task",
                 String.valueOf(id), null, httpRequest.getRemoteAddr(), "success");
         return R.ok();
     }
@@ -204,8 +203,7 @@ public class AiScheduledTaskController {
     public R<Void> runNow(@PathVariable Long id, Authentication auth, HttpServletRequest httpRequest) {
         Long userId = requireUserId(auth);
 
-        AiScheduledTask task = requireAccess(id, auth);
-
+        AiScheduledTask task = requireOwned(id, userId);
         schedulerService.executeScheduledTaskAsync(id, userId);
 
         auditLogService.log(userId, AuditUsers.name(auth), "MANUAL_RUN_SCHEDULED_TASK", "ai_scheduled_task",
@@ -213,23 +211,6 @@ public class AiScheduledTaskController {
                 httpRequest.getRemoteAddr(), "success");
 
         return R.ok();
-    }
-
-    public record ExecutionAccountRequest(Long executionUserId) { }
-
-    @PutMapping("/{id}/execution-account")
-    @PreAuthorize("hasRole('USER')")
-    @org.springframework.transaction.annotation.Transactional
-    public R<AiScheduledTaskVO> rebindExecutionAccount(@PathVariable Long id,
-            @RequestBody ExecutionAccountRequest body, Authentication auth, HttpServletRequest httpRequest) {
-        Long actor=requireUserId(auth);
-        if(body==null || body.executionUserId()==null) throw new BusinessException(400,"Execution account required");
-        users.requireActive(body.executionUserId());
-        var task=requireAccess(id,auth);
-        task.setExecutionUserId(body.executionUserId());taskRepository.save(task);
-        auditLogService.logSync(actor,AuditUsers.name(auth),"REBIND_SCHEDULED_EXECUTION_ACCOUNT","ai_scheduled_task",
-                String.valueOf(id),"executionAccount="+body.executionUserId(),httpRequest.getRemoteAddr(),"success");
-        return R.ok(toVO(task));
     }
 
     @GetMapping("/templates")
@@ -274,14 +255,29 @@ public class AiScheduledTaskController {
 
     private AiScheduledTask requireAccess(Long id, Authentication auth) {
         requireUserId(auth);
-        return taskRepository.findById(id)
-                .orElseThrow(() -> new BusinessException(404, "定时任务不存在"));
+        return requireTask(id);
+    }
+
+    private AiScheduledTask requireOwned(Long id, Long userId) {
+        AiScheduledTask task = requireTask(id);
+        AiSchedulerService.requireCreator(task, userId);
+        return task;
+    }
+
+    private AiScheduledTask requireTask(Long id) {
+        return taskRepository.findById(id).orElseThrow(() -> new BusinessException(404, "NOT_FOUND"));
+    }
+
+    private static void requireCreatorAsExecutor(AiScheduledTaskRequest request, Long creatorId) {
+        if (request.getExecutionUserId() != null && !creatorId.equals(request.getExecutionUserId())) {
+            throw new BusinessException(400, "SCHEDULE_EXECUTOR_MUST_BE_CREATOR");
+        }
     }
 
     private static String normalizeZone(String value) {
         String zone = value == null || value.isBlank() ? "Asia/Shanghai" : value.trim();
         try { java.time.ZoneId.of(zone); } catch (RuntimeException invalid) {
-            throw new BusinessException(400, "无效的时区");
+            throw new BusinessException(400, "SCHEDULE_TIME_ZONE_INVALID");
         }
         return zone;
     }
@@ -304,6 +300,7 @@ public class AiScheduledTaskController {
                 .timeZone(task.getTimeZone() == null ? "Asia/Shanghai" : task.getTimeZone())
                 .createdBy(task.getCreatedBy())
                 .executionUserId(task.executionActor())
+                .creatorReviewRequired(task.requiresCreatorReview())
                 .createdAt(task.getCreatedAt())
                 .notifyStrategy(task.getNotifyStrategy())
                 .notifyChannels(task.getNotifyChannels())

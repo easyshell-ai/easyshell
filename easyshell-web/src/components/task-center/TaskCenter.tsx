@@ -18,6 +18,7 @@ import { isGeneratingExperience } from '../../api/memory';
 import { KNOWLEDGE_EXPERIENCE_PATH } from '../../router/paths';
 import { attemptOperationKey } from '../../pages/host/provisionHistoryPresentation';
 import { provisionStatusMap } from '../../utils/status';
+import { localizeMonitorNotice, localizeOperationsNotice } from './operationsNotifications';
 
 type View = 'active' | 'completed' | 'history';
 type MainView = 'notifications' | 'tasks';
@@ -131,10 +132,10 @@ export default function TaskCenter() {
       </Space>
     </div>
     {!notes.items.length && <div className="task-center-notification-empty">{t('nav.taskCenter.noNotifications')}</div>}
-    {notes.items.slice(0, 8).map(item => <NotificationRow key={item.id} item={item} onClose={() => setOpen(false)} onRead={() => void notes.markRead([item.id])} />)}
+    {notes.items.map(item => <NotificationRow key={item.id} item={item} onClose={() => setOpen(false)} onRead={() => void notes.markRead([item.id])} />)}
   </div>;
 
-  const tasksPane = <>
+  const tasksPane = <div className="task-center-tasks-pane">
     <div className="task-center-tabbar">
       <Segmented size="small" value={view} onChange={next => { generation.current++; setState({ entries: [], approvals: 0, pages: 1, error: false }); setView(next as View); setPage(0); }}
         options={[
@@ -161,7 +162,7 @@ export default function TaskCenter() {
       </div>
       {state.pages > 1 && <Pagination size="small" simple current={page + 1} total={state.pages * 5} pageSize={5} onChange={next => { generation.current++; setState({ entries: [], approvals: 0, pages: state.pages, error: false }); setPage(next - 1); }} />}
     </Spin>
-  </>;
+  </div>;
 
   const content = <div
     ref={panelRef}
@@ -173,6 +174,8 @@ export default function TaskCenter() {
     style={{ background: token.colorBgElevated, color: token.colorText }}
   >
     <Tabs
+      className="task-center-tabs"
+      classNames={{ body: 'task-center-tabs-body', content: 'task-center-tabs-content' }}
       activeKey={mainView}
       onChange={key => setMainView(key as MainView)}
       size="small"
@@ -266,7 +269,7 @@ function localizedNotification(item: ChatNotification, t: NotificationTranslate)
     return { title: t('notifications.approvalPending.title'), body: t('notifications.approvalPending.body') };
   }
   if (item.kind === 'AI_OPS') {
-    return { title: item.title || t('aiOps.incidents'), body: item.body || null };
+    return localizeOperationsNotice(item, t);
   }
   if (item.kind === 'HOST_DEPLOY') {
     return { title: t('notifications.hostDeploy.title'), body: hostOperationBody(item, t) };
@@ -289,13 +292,7 @@ function localizedNotification(item: ChatNotification, t: NotificationTranslate)
     };
   }
   if (item.kind === 'MONITOR_ALERT') {
-    const parsed = /^(.+?)\s+(GT|GTE|LT|LTE|EQ)\s+([\d.]+)[，,]\s*(?:当前\s*)?([\d.]+)$/.exec((item.body || '').trim());
-    return {
-      title: t('notifications.monitor.title'),
-      body: parsed
-        ? t('notifications.monitor.body', { metric: parsed[1], comparator: parsed[2], threshold: parsed[3], current: parsed[4] })
-        : t('notifications.monitor.bodyGeneric'),
-    };
+    return localizeMonitorNotice(item, t);
   }
   return { title: item.title, body: item.body || null };
 }

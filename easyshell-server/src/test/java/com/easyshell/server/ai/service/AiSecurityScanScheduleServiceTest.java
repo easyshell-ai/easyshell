@@ -217,7 +217,7 @@ class AiSecurityScanScheduleServiceTest {
         task.setTargetType("agent");
         task.setTargetIds("host-1");
         task.setEnabled(true);
-        task.setExecutionUserId(7L);
+        task.setCreatedBy(7L);
         task.setDefinitionVersion(1);
         task.setSecurityPolicyJson("{\"objective\":\"check ssh\",\"scope\":\"linux\","
                 + "\"executionMode\":\"BUILD\",\"provider\":\"provider-a\",\"model\":\"model-a\","

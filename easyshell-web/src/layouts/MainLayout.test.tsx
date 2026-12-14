@@ -80,11 +80,14 @@ describe('MainLayout session epoch', () => {
     expect(screen.getByText('nav.group.infrastructure')).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: /nav.host/ })).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: /nav.cluster/ })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /nav\.ai_ops/ })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /scheduled\.title/ })).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: /nav.approval_center/ })).toBeTruthy();
     expect(screen.queryByText('nav.system_ai')).toBeNull();
   });
   it.each([
-    ['/ai/inspection/plans/13', 'nav.ai_inspection', '/ai/inspection?plansPage=2'],
+    ['/ai/ops/plans/13', 'nav.ai_ops', '/ai/ops?plansPage=2'],
+    ['/ai/inspection/plans/13', 'nav.ai_ops', '/ai/ops?plansPage=2'],
     ['/host/agent-1', 'nav.host', '/host'],
   ])('sets the parent breadcrumb for %s', async (pathname, label, href) => {
     responsive.pathname = pathname;

@@ -4,7 +4,6 @@ import {
   Button,
   Table,
   Tag,
-  Drawer,
   Typography,
   Spin,
   Tooltip,
@@ -14,17 +13,23 @@ import {
   Alert,
 } from 'antd';
 import {
-  EyeOutlined,
+  AuditOutlined,
+  PlayCircleOutlined,
   ReloadOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import { operationError } from '../../i18n/visibleError';
+import { maskChatSecrets } from '../../utils/chatDisplay';
 import { getInspectReports, getInspectReport } from '../../api/ai';
 import type { AiInspectReport } from '../../types';
 import { taskTypeMap, reportStatusMap } from '../../utils/status';
 import { formatTime } from '../../utils/format';
 import MarkdownContent from '../../components/MarkdownContent';
+import DetailDrawer from '../../components/common/DetailDrawer';
+import DetailActionLink from '../../components/common/DetailActionLink';
 
 const { Title, Text } = Typography;
+const diagnosticStates = new Set(['blocked', 'unknown', 'running', 'pending_confirmation']);
 
 const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { token } = theme.useToken();
@@ -43,6 +48,8 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const [detailError, setDetailError] = useState(false);
   const [query, setQuery] = useState('');
   const detailRequestRef = useRef(0);
+  const diagnostic = detail && diagnosticStates.has(detail.status) ? detail.aiAnalysis : null;
+  const analysis = !diagnostic ? detail?.aiAnalysis?.trim() : undefined;
 
   useEffect(() => () => { ++detailRequestRef.current; }, []);
 
@@ -109,7 +116,12 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
       key: 'taskName',
       width: 220,
       ellipsis: true,
-      render: (text: string) => <span title={text} style={{ fontWeight: 500 }}>{text}</span>,
+      render: (text: string, record: AiInspectReport) => (
+        <Button type="link" title={text} onClick={() => handleViewDetail(record.id)}
+          style={{ padding: 0, maxWidth: '100%' }}>
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{text}</span>
+        </Button>
+      ),
     },
     {
       title: t('reports.col.taskType'),
@@ -144,29 +156,12 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
       },
     },
     {
-      title: t('reports.postprocess'),
-      dataIndex: 'postprocessState',
-      key: 'postprocessState',
-      render: (state: string | null) => state ? t(`reports.postprocessStates.${state}`, { defaultValue: t('common.unknown') }) : '-',
-    },
-    {
       title: t('reports.col.createdAt'),
       dataIndex: 'createdAt',
       key: 'createdAt',
       width: 170,
       render: (time: string) => (
         <span style={{ color: token.colorTextSecondary, fontSize: 13 }}>{formatTime(time)}</span>
-      ),
-    },
-    {
-      title: t('reports.col.actions'),
-      key: 'action',
-      width: 152,
-      fixed: 'right' as const,
-      render: (_: unknown, record: AiInspectReport) => (
-        <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => handleViewDetail(record.id)}>
-          {t('reports.detail.viewDetail')}
-        </Button>
       ),
     },
   ];
@@ -200,7 +195,7 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
           columns={columns}
           rowKey="id"
           loading={loading}
-          scroll={{ x: 1100 }}
+          scroll={{ x: 810 }}
           locale={{ emptyText: t('reports.noReports') }}
           pagination={{
             current: page + 1,
@@ -216,11 +211,10 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
         />}
       </Card>
 
-      <Drawer
+      <DetailDrawer
         title={t('reports.detailTitle')}
         open={drawerVisible}
         onClose={handleCloseDetail}
-        width="min(700px, calc(100vw - 24px))"
       >
         {detailLoading ? (
           <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 80 }}>
@@ -236,74 +230,60 @@ const AiReports: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
             </Button>}
           />
         ) : detail ? (
-          <div>
-            {detail.status === 'pending_confirmation' && <Alert type="warning" showIcon style={{ marginBottom: 16 }} message={t('reports.pendingConfirmation')} description={t('reports.pendingConfirmationHint')} action={<Button href={detail.pendingTaskId ? `/task?taskId=${encodeURIComponent(detail.pendingTaskId)}` : '/ai/approval'}>{t('reports.reviewConfirmation')}</Button>} />}
-            <div style={{ marginBottom: 20 }}>
-              <Space size={12} style={{ marginBottom: 12 }}>
-                <Text strong style={{ fontSize: 16 }}>{detail.taskName}</Text>
+          <>
+            <div className="es-detail-panel">
+              <h3 className="es-detail-heading">{detail.taskName}</h3>
+              <div className="es-detail-meta">
                 <Tag color={(taskTypeMap[detail.taskType] || { color: 'default' }).color}>
                   {t((taskTypeMap[detail.taskType] || { label: detail.taskType }).label)}
                 </Tag>
                 <Tag color={(reportStatusMap[detail.status] || { color: 'default' }).color}>
                   {t((reportStatusMap[detail.status] || { label: detail.status }).label)}
                 </Tag>
-              </Space>
-              <div style={{ color: token.colorTextSecondary, fontSize: 13 }}>
-                <div>{t('reports.detail.target')}: {detail.targetSummary || '-'}</div>
-                <div>{t('reports.detail.createdAt')}: {formatTime(detail.createdAt)}</div>
-                <div>{t('reports.postprocess')}: {detail.postprocessState ? t(`reports.postprocessStates.${detail.postprocessState}`, { defaultValue: t('common.unknown') }) : '-'}</div>
-                <div>{t('reports.deliveryHint')}</div>
               </div>
+              <dl className="es-detail-facts">
+                <div><dt>{t('reports.detail.target')}</dt><dd>{detail.targetSummary || '—'}</dd></div>
+                <div><dt>{t('reports.detail.createdAt')}</dt><dd>{formatTime(detail.createdAt)}</dd></div>
+              </dl>
+              {detail.executionTaskId && <div className="es-detail-actions">
+                <DetailActionLink icon={<PlayCircleOutlined />} to={`/task?taskId=${encodeURIComponent(detail.executionTaskId)}`}>
+                  {t('aiOps.executionTask')}
+                </DetailActionLink>
+              </div>}
+              {detail.status === 'pending_confirmation' && <>
+                <Alert type="warning" showIcon title={t('reports.pendingConfirmation')} description={t('reports.pendingConfirmationHint')} />
+                <div className="es-detail-actions"><DetailActionLink icon={<AuditOutlined />}
+                  href={detail.pendingTaskId ? `/task?taskId=${encodeURIComponent(detail.pendingTaskId)}` : '/ai/approval'}>
+                  {t('reports.reviewConfirmation')}
+                </DetailActionLink></div>
+              </>}
             </div>
 
-            <div style={{ marginBottom: 20 }}>
-              <Title level={5} style={{ color: token.colorText, marginBottom: 8 }}>
-                {t('reports.detail.scriptOutput')}
-              </Title>
-              <pre
-                style={{
-                  background: token.colorFillTertiary,
-                  border: `1px solid ${token.colorBorderSecondary}`,
-                  borderRadius: 8,
-                  padding: 16,
-                  maxHeight: 400,
-                  overflow: 'auto',
-                  fontSize: 12,
-                  fontFamily: 'monospace',
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-all',
-                  color: token.colorText,
-                  margin: 0,
-                }}
-              >
-                {detail.scriptOutput || t('reports.detail.noOutput')}
-              </pre>
-            </div>
+            <section className="es-detail-section">
+              <h4 className="es-detail-section-title">{t('reports.detail.scriptOutput')}</h4>
+              {diagnostic && <>
+                <Alert showIcon type="warning" title={operationError(t, { message: diagnostic }, 'aiOps.feedback.diagnostic')} />
+                <details>
+                  <summary>{t('aiOps.feedback.diagnostic')}</summary>
+                  <pre className="es-detail-code">{maskChatSecrets(diagnostic)}</pre>
+                </details>
+              </>}
+              <pre className="es-detail-code">{detail.scriptOutput || t('reports.detail.noOutput')}</pre>
+            </section>
 
-            <div>
-              <Title level={5} style={{ color: token.colorText, marginBottom: 8 }}>
-                {t('reports.detail.aiAnalysis')}
-              </Title>
-              {detail.aiAnalysis ? (
-                <div
-                  style={{
-                    background: token.colorBgContainer,
-                    border: `1px solid ${token.colorBorderSecondary}`,
-                    borderRadius: 8,
-                    padding: 16,
-                    lineHeight: 1.8,
-                    color: token.colorText,
-                  }}
-                >
-                  <MarkdownContent content={detail.aiAnalysis} />
-                </div>
-              ) : (
-                <Text type="secondary">{t('reports.detail.noAnalysis')}</Text>
-              )}
-            </div>
-          </div>
+            {analysis && <section className="es-detail-section">
+              <h4 className="es-detail-section-title">{t('reports.detail.aiAnalysis')}</h4>
+              <div className="es-detail-panel"><MarkdownContent content={analysis} /></div>
+            </section>}
+            {detail.postprocessState && <details>
+              <summary>{t('reports.postprocess')}</summary>
+              <Text>{t(`reports.postprocessStates.${detail.postprocessState}`, { defaultValue: t('common.unknown') })}</Text>
+              <br />
+              <Text type="secondary">{t('reports.deliveryHint')}</Text>
+            </details>}
+          </>
         ) : null}
-      </Drawer>
+      </DetailDrawer>
     </div>
   );
 };

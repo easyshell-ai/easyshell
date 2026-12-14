@@ -5,6 +5,9 @@ import TaskCenter from './TaskCenter';
 import { getTaskPage } from '../../api/task';
 import { getPendingWorkflowApprovals, getWorkflowRuns } from '../../pages/workflow/api';
 import type { ChatNotification } from '../../api/notifications';
+import { localizeMonitorNotice, localizeOperationsNotice } from './operationsNotifications';
+import { translateForTest } from '../../i18n/testTranslate';
+import { operationError } from '../../i18n/visibleError';
 
 const notificationState = vi.hoisted(() => ({ items: [] as ChatNotification[] }));
 
@@ -71,15 +74,44 @@ describe('task center notification panel', () => {
   it('opens operations waits in their chat and outcomes at the exact operations record', async () => {
     const notice = { kind: 'AI_OPS' as const, state: 'UNREAD' as const, createdAt: '2026-12-12T05:10:28Z' };
     notificationState.items = [
-      { ...notice, id: 'wait', title: 'Awaiting approval', requestId: 'ai-ops-wait:91', sessionId: 'ops/id' },
-      { ...notice, id: 'outcome', title: 'Recovery confirmed', requestId: 'ai-ops:91', sessionId: 'ops/id' },
+      { ...notice, id: 'wait', title: 'AI Ops is awaiting approval', requestId: 'ai-ops-wait:91', sessionId: 'ops/id' },
+      { ...notice, id: 'outcome', title: 'AI 运维修复已通过复测', requestId: 'ai-ops:91', sessionId: 'ops/id' },
       { ...notice, id: 'no-session', title: 'Session unavailable', requestId: 'ai-ops-wait:92' },
     ];
     render(<MemoryRouter><TaskCenter /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.title' }));
-    expect((await screen.findByRole('link', { name: /Awaiting approval/ })).getAttribute('href')).toBe('/ai/chat?session=ops%2Fid');
-    expect(screen.getByRole('link', { name: /Recovery confirmed/ }).getAttribute('href')).toBe('/ai/inspection?tab=operations&incident=91');
-    expect(screen.getByRole('link', { name: /Session unavailable/ }).getAttribute('href')).toBe('/ai/inspection?tab=operations&incident=92');
+    expect((await screen.findByRole('link', { name: /notifications\.operations\.approval/ })).getAttribute('href')).toBe('/ai/chat?session=ops%2Fid');
+    expect(screen.getByRole('link', { name: /notifications\.operations\.repairVerified/ }).getAttribute('href')).toBe('/ai/ops?tab=operations&incident=91');
+    expect(screen.getByRole('link', { name: /Session unavailable/ }).getAttribute('href')).toBe('/ai/ops?tab=operations&incident=92');
+  });
+
+  it('translates old and new monitor records without confusing recovery with an alert', () => {
+    const base = { id: 'probe', kind: 'MONITOR_ALERT', state: 'UNREAD', createdAt: '2026-12-12T05:10:28Z' } as const;
+    const t = (key: string, values?: Record<string, unknown>) => translateForTest('zh-CN', key, values);
+    const alert = localizeMonitorNotice({
+      ...base, title: 'Monitor alert: 原始名称', body: 'custom_metric LT -2e-5; current value: -1.2',
+    }, t);
+    const recovery = localizeMonitorNotice({
+      ...base, title: '监控恢复: 原始名称', body: 'custom_metric 已恢复到阈值内，当前 0.5',
+    }, t);
+    expect(alert.title).toBe('监控告警：原始名称');
+    expect(alert.body).toContain('custom_metric < -2e-5');
+    expect(alert.body).toContain('-1.2');
+    expect(recovery).toEqual({ title: '监控已恢复：原始名称', body: 'custom_metric 已恢复到阈值范围内。当前值：0.5。' });
+  });
+
+  it('leaves the question content intact and localizes system feedback', () => {
+    const notice = { id: 'question', kind: 'AI_OPS', state: 'UNREAD', createdAt: '2026-12-12T05:10:28Z',
+      title: 'AI 运维需要你的回答', body: 'Which host should I inspect?' } as const;
+    const t = (key: string, values?: Record<string, unknown>) => {
+      const text = translateForTest('en-US', key, values);
+      return text === key && typeof values?.defaultValue === 'string' ? values.defaultValue : text;
+    };
+    expect(localizeOperationsNotice(notice, t)).toEqual({ title: 'AI Ops needs your answer', body: notice.body });
+    expect(operationError(t, { code: 400, message: 'AI_OPS_HOST_UNAVAILABLE: details' }, 'aiOps.saveFailed'))
+      .toBe('The selected target is unavailable. Refresh and select it again.');
+    expect(operationError(t, { code: 400, message: 'unexpected server prose' }, 'aiOps.saveFailed'))
+      .toBe('Could not save the duty plan');
   });
   it('keeps the footer actions reachable and closes only on an explicit outside click', async () => {
     vi.mocked(getTaskPage).mockResolvedValue({ code: 200, data: emptyTaskPage } as never);

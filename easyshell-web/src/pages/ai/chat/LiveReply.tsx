@@ -33,6 +33,7 @@ interface LiveReplyProps {
   approvalsByCallId?: ReadonlyMap<string, ApprovalRequest>;
   shellInvocationsById?: ReadonlyMap<string, ShellInvocation>;
   renderPlatformOperation?: (id: string) => ReactNode;
+  renderQuestion?: (id: string) => ReactNode;
   platformOperationIds?: string[];
   planConfirmationStatus?: 'awaiting' | 'confirmed' | 'rejected';
   reviewResult?: string;
@@ -50,7 +51,7 @@ export default function LiveReply({
   active, reply, waitingForInput, childSessions, currentSessionId, streamingPlan, streamingStepIndex,
   streamingAgent, streamingStepDescription, streamingToolCalls, streamingResults, approvalsByCallId, shellInvocationsById, planConfirmationStatus,
   reviewResult, parallelProgress, planConfirmLoading, onConfirmPlan, onRejectPlan, checkpointSteps,
-  onApproveCheckpoint, onRejectCheckpoint, checkpointLoading, renderPlatformOperation, platformOperationIds,
+  onApproveCheckpoint, onRejectCheckpoint, checkpointLoading, renderPlatformOperation, renderQuestion, platformOperationIds,
 }: LiveReplyProps) {
   const { token } = theme.useToken();
   const { t } = useTranslation();
@@ -80,10 +81,14 @@ export default function LiveReply({
         {reviewResult && <ReviewResultCard content={maskChatSecrets(reviewResult)} />}
         {useSegments
           ? <StreamingSegments live segments={segments} results={streamingResults} childSessions={childSessions} approvalsByCallId={approvalsByCallId}
-              shellInvocationsById={shellInvocationsById} renderPlatformOperation={renderPlatformOperation} />
+              shellInvocationsById={shellInvocationsById} renderPlatformOperation={renderPlatformOperation} renderQuestion={renderQuestion} />
           : <>
-            <StreamingToolGroup calls={streamingToolCalls} results={streamingResults} approvalsByCallId={approvalsByCallId}
-              shellInvocationsById={shellInvocationsById} live />
+            {streamingToolCalls.some(call => call.questionId) ? <StreamingSegments live
+              segments={streamingToolCalls.map(call => ({ kind: 'tool', call }))}
+              results={streamingResults} approvalsByCallId={approvalsByCallId}
+              shellInvocationsById={shellInvocationsById} renderQuestion={renderQuestion} />
+              : <StreamingToolGroup calls={streamingToolCalls} results={streamingResults} approvalsByCallId={approvalsByCallId}
+                shellInvocationsById={shellInvocationsById} live />}
             {fallbackContent && <MarkdownContent content={maskChatSecrets(fallbackContent)} deferHighlight />}
           </>}
         {platformOperationIds?.filter(id => !segments.some(segment => segment.kind === 'platformOperation'

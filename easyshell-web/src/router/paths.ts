@@ -1,5 +1,5 @@
 export const KNOWLEDGE_EXPERIENCE_PATH = '/knowledge?section=experience';
-export const OPS_PLANS_PATH = '/ai/inspection';
+export const OPS_PLANS_PATH = '/ai/ops';
 export const OPS_INCIDENTS_PATH = `${OPS_PLANS_PATH}?tab=operations`;
 export const MONITOR_PATH = '/monitor';
 export const MONITOR_RULES_PATH = `${MONITOR_PATH}?tab=rules`;

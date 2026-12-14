@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Alert, AutoComplete, Form, Input, InputNumber, Modal, Select, Space, Switch, Typography, message } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { operationError } from '../../i18n/visibleError';
 import { createMonitorProbe, updateMonitorProbe, type MonitorProbe, type MonitorProbeInput } from '../../api/monitor';
 import type { Agent } from '../../types';
 import { RetentionFields } from './RetentionSettings';
@@ -126,7 +127,7 @@ function ProbeEditorForm({ probe, networkOnly = false, hosts = [], probes = [], 
     try {
       const response = probe ? await updateMonitorProbe(probe.id, payload) : await createMonitorProbe(payload);
       if (response.code === 200 && response.data) saved = response.data;
-      else message.error(response.message || t('monitor.saveFailed'));
+      else message.error(operationError(t, response, 'monitor.saveFailed'));
     } catch {
       message.error(t('monitor.saveFailed'));
     } finally {

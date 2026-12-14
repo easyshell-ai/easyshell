@@ -37,18 +37,18 @@ public class AiOpsNoticeProjection {
             case NOT_VERIFIED, FAILED -> Kind.FAILED;
         };
         String title = switch (outcome.state()) {
-            case UNKNOWN -> "AI 运维修复结果未知";
-            case VERIFIED -> "AI 运维修复已通过复测";
-            case NOT_VERIFIED -> "AI 运维修复未通过复测";
-            case FAILED -> "AI 运维修复失败";
+            case UNKNOWN -> "AI Ops repair outcome is unknown";
+            case VERIFIED -> "AI Ops repair passed verification";
+            case NOT_VERIFIED -> "AI Ops repair did not pass verification";
+            case FAILED -> "AI Ops repair failed";
         };
         notices.queue(new Notice(outcome.incidentId(), outcome.actorId(), outcome.sessionId(), kind,
-                "repair:" + outcome.attemptId(), title, "任务：" + outcome.taskId(), channels(plan)));
+                "repair:" + outcome.attemptId(), title, "Task: " + outcome.taskId(), channels(plan)));
     }
 
     @Scheduled(fixedDelay = 5000)
     public void projectWaiting() {
-        queue(Kind.APPROVAL, "AI 运维等待审批", """
+        queue(Kind.APPROVAL, "AI Ops is awaiting approval", """
                 SELECT i.id,i.actor_id,i.session_id,c.pending_task_id AS event_key,i.target AS detail,p.definition_json
                 FROM ai_chat_continuation w JOIN dispatch_confirmation c ON c.pending_task_id=w.wait_ref
                 JOIN ai_ops_incident i ON i.session_id=w.session_id JOIN ai_ops_plan p ON p.id=i.plan_id
@@ -59,7 +59,7 @@ public class AiOpsNoticeProjection {
                         AND n.notice_type='APPROVAL' AND n.event_key=c.pending_task_id AND n.channel='inapp')
                 ORDER BY c.created_at LIMIT 25
                 """);
-        queue(Kind.QUESTION, "AI 运维需要你的回答", """
+        queue(Kind.QUESTION, "AI Ops needs your answer", """
                 SELECT i.id,i.actor_id,i.session_id,q.id AS event_key,q.question_text AS detail,p.definition_json
                 FROM ai_chat_question q JOIN ai_ops_incident i ON i.session_id=q.session_id
                 JOIN ai_ops_plan p ON p.id=i.plan_id
@@ -69,7 +69,7 @@ public class AiOpsNoticeProjection {
                         AND n.notice_type='QUESTION' AND n.event_key=q.id AND n.channel='inapp')
                 ORDER BY q.created_at LIMIT 25
                 """);
-        queue(Kind.FAILED, "AI 运维调查未能启动", """
+        queue(Kind.FAILED, "AI Ops investigation could not start", """
                 SELECT i.id,i.actor_id,i.session_id,s.session_id AS event_key,i.target AS detail,p.definition_json
                 FROM ai_ops_start s JOIN ai_ops_incident i ON i.id=s.incident_id JOIN ai_ops_plan p ON p.id=i.plan_id
                 WHERE s.status='FAILED' AND s.run_id IS NULL AND i.status='FIRING'
@@ -77,7 +77,7 @@ public class AiOpsNoticeProjection {
                         AND n.notice_type='FAILED' AND n.event_key=s.session_id AND n.channel='inapp')
                 ORDER BY s.created_at LIMIT 25
                 """);
-        queue(Kind.FAILED, "AI 运维调查中断", """
+        queue(Kind.FAILED, "AI Ops investigation was interrupted", """
                 SELECT i.id,i.actor_id,i.session_id,r.run_id AS event_key,i.target AS detail,p.definition_json
                 FROM ai_chat_run_snapshot r JOIN ai_ops_incident i ON i.session_id=r.session_id
                 JOIN ai_ops_plan p ON p.id=i.plan_id

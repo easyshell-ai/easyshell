@@ -411,7 +411,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
       }
       const resumed = response.data;
       if (resumed?.suspended && targetSessionId) window.dispatchEvent(new CustomEvent('easyshell:chat-resumed', {
-        detail: { sessionId: targetSessionId, runId: resumed.resumedRunId ?? null },
+        detail: { sessionId: targetSessionId, runId: resumed.resumedRunId ?? null, afterRunId: decided?.runId ?? null },
       }));
       await refresh();
       return true;

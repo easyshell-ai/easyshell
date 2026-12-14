@@ -2,6 +2,7 @@ import { createBrowserRouter, Navigate } from 'react-router-dom';
 import MainLayout from '../layouts/MainLayout';
 import LazyLoad from './LazyLoad';
 import SetupGate from './SetupGate';
+import LegacyOpsPlan from './LegacyOpsPlan';
 import RouteErrorPage from './RouteErrorPage';
 import { KNOWLEDGE_EXPERIENCE_PATH } from './paths';
 import Setup from '../pages/setup';
@@ -31,6 +32,7 @@ import {
   AgentConfig,
   AiChat,
   AiInspection,
+  OpsWorkspace,
   OpsPlanDetail,
   Security,
   SecurityScanDetail,
@@ -163,8 +165,10 @@ const router = createBrowserRouter([
             path: 'ai-capabilities',
             element: <LazyLoad><AiCapabilities /></LazyLoad>,
           },
+          { path: 'ai/ops', element: <LazyLoad><OpsWorkspace /></LazyLoad> },
+          { path: 'ai/ops/plans/:planId', element: <LazyLoad><OpsPlanDetail /></LazyLoad> },
           { path: 'ai/inspection', element: <LazyLoad><AiInspection /></LazyLoad> },
-          { path: 'ai/inspection/plans/:planId', element: <LazyLoad><OpsPlanDetail /></LazyLoad> },
+          { path: 'ai/inspection/plans/:planId', element: <LegacyOpsPlan /> },
           {
             path: 'ai/scheduled',
             element: <LazyLoad><AiInspection defaultTab="schedules" /></LazyLoad>,

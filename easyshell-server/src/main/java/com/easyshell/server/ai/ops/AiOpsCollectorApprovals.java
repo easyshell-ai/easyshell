@@ -92,7 +92,7 @@ public class AiOpsCollectorApprovals {
         request.setTimeoutSeconds(Math.max(5, rule.definition().timeoutSeconds()));
         String name = rule.definition().name();
         int end = name.offsetByCodePoints(0, Math.min(80, name.codePointCount(0, name.length())));
-        request.setName("[AI 运维周期采集 / Every " + rule.definition().intervalSeconds() + "s] " + name.substring(0, end));
+        request.setName("[AI Ops recurring collection / Every " + rule.definition().intervalSeconds() + "s] " + name.substring(0, end));
         var service = approvalService.getObject();
         Task task;
         if (context == null) {

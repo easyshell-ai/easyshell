@@ -8,6 +8,7 @@ import { getSessionEpoch } from '../../api/request';
 import { opsSetupChatPath } from '../../router/paths';
 import { useAiReadiness } from '../../hooks/useAiReadiness';
 import { useOpsResource } from '../../hooks/useOpsResource';
+import { operationError } from '../../i18n/visibleError';
 
 export const activePlanStates = new Set(['PENDING', 'QUEUED', 'INITIALIZING', 'STARTING', 'RUNNING', 'WAITING']);
 
@@ -112,7 +113,7 @@ export function useOpsPlanActions(reload: () => void, hasPlanOwners: boolean, on
         navigate(opsSetupChatPath(id, plan.id, page, section));
         return;
       }
-      setError(t(response.code === 401 || response.code === 403 ? 'errors.ACCESS_DENIED' : 'aiOps.referenceUnavailable'));
+      setError(operationError(t, response, 'aiOps.referenceUnavailable'));
     } catch {
       if (current()) setError(t('common.requestFailed'));
     }
@@ -124,8 +125,6 @@ export function useOpsPlanActions(reload: () => void, hasPlanOwners: boolean, on
     if (sessionId) return openSetupSession(plan, sessionId);
     return performSetupAction(plan, async current => {
       const rejected = (code: number | undefined) => code != null && code >= 400 && code < 500 && code !== 408;
-      const errorText = (code: number | undefined) =>
-        t(code === 401 || code === 403 ? 'errors.ACCESS_DENIED' : 'aiOps.runFailed');
       try {
         const response = await runOpsPlan(plan.id);
         if (!current()) return;
@@ -134,14 +133,14 @@ export function useOpsPlanActions(reload: () => void, hasPlanOwners: boolean, on
           return;
         }
         if (rejected(response.code)) {
-          setError(response.message || errorText(response.code));
+          setError(operationError(t, response, 'aiOps.runFailed'));
           return;
         }
       } catch (failure) {
         if (!current()) return;
         const status = isAxiosError(failure) ? failure.response?.status : undefined;
         if (rejected(status)) {
-          setError(errorText(status));
+          setError(operationError(t, { code: status }, 'aiOps.runFailed'));
           return;
         }
       }
@@ -168,7 +167,7 @@ export function useOpsPlanActions(reload: () => void, hasPlanOwners: boolean, on
     try {
       const response = await deleteOpsPlan(id);
       if (response.code !== 200) {
-        setError(response.message || t('common.deleteFailed'));
+        setError(operationError(t, response, 'common.deleteFailed'));
         return;
       }
       onDeleted();

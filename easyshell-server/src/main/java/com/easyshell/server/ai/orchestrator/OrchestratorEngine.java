@@ -1177,7 +1177,7 @@ public class OrchestratorEngine {
     }
 
     private static final String NOT_EXECUTED = "{\"status\":\"NOT_EXECUTED\",\"reason\":\"WAITING_FOR_USER\","
-            + "\"message\":\"该调用因等待用户输入未执行，如仍需要请重新调用\"}";
+            + "\"message\":\"This call was not executed while waiting for user input. Call it again if it is still needed.\"}";
 
     boolean replaySuspendedTurn(ContinuationResume resume, Map<String, ToolCallback> toolMap,
                                         List<Message> messages, OrchestratorRequest request,
@@ -1194,7 +1194,7 @@ public class OrchestratorEngine {
             String result;
             if (call.id().equals(resume.pendingToolCallId())) {
                 if ("REPEATED_CALL".equals(resume.waitKind())) {
-                    if (continueRepeatedCall(resume.pendingAnswer())) {
+                    if (RepeatedToolCallGuard.choseContinue(resume.pendingAnswer())) {
                         var toolDispatch = new ToolDispatchLoop(guard, questionService, continuations, shellInvocations);
                         var resumed = executeResumedCall(toolMap.get(call.name()), call, request, sink, resume, toolDispatch);
                         if (resumed.approvalTaskId() != null) {
@@ -1208,7 +1208,7 @@ public class OrchestratorEngine {
                         }
                         result = resumed.result();
                     } else {
-                        result = "用户因重复调用中止";
+                        result = RepeatedToolCallGuard.STOPPED_MESSAGE;
                         repeatedStop = true;
                         emitResumedResult(call.name(), result, request, sink, resume);
                     }
@@ -1303,10 +1303,6 @@ public class OrchestratorEngine {
     private static String admittedRunId(OrchestrationRun run, java.util.function.Supplier<String> fallback) {
         return run != null && run.runId() != null && !run.runId().isBlank()
                 ? run.runId() : Objects.toString(fallback.get(), "");
-    }
-
-    private static boolean continueRepeatedCall(String answer) {
-        return answer != null && answer.contains("继续") && !answer.contains("停止");
     }
 
     void suspendParentPlan(ExecutionPlan plan, List<Message> messages,
@@ -1447,6 +1443,8 @@ public class OrchestratorEngine {
                     ? suspension.invocationId() : suspension.pendingCall().id();
             if ("RISK_CONFIRMATION".equals(suspension.waitKind())) {
                 request.getRun().recordRiskApprovalWait(eventCallId, suspension.waitRef());
+            } else if ("QUESTION".equals(suspension.waitKind()) || "REPEATED_CALL".equals(suspension.waitKind())) {
+                request.getRun().recordQuestionWait(eventCallId, suspension.waitRef());
             }
             request.getRun().markWaitingInput();
             sink.next(AgentEvent.awaitingInput(suspension.waitKind(), suspension.waitRef(), eventCallId));
@@ -1537,6 +1535,9 @@ public class OrchestratorEngine {
                 ? suspension.invocationId() : suspension.pendingCall().id();
         if (run != null) {
             if ("RISK_CONFIRMATION".equals(suspension.waitKind())) run.recordRiskApprovalWait(eventCallId, suspension.waitRef());
+            else if ("QUESTION".equals(suspension.waitKind()) || "REPEATED_CALL".equals(suspension.waitKind())) {
+                run.recordQuestionWait(eventCallId, suspension.waitRef());
+            }
             run.markWaitingInput();
         }
         events.accept(AgentEvent.awaitingInput(suspension.waitKind(), suspension.waitRef(), eventCallId));

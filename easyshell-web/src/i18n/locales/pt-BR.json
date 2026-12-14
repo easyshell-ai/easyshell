@@ -1,5 +1,33 @@
 {
   "aiOps": {
+    "feedback": {
+      "invalidName": "Digite um nome válido.",
+      "invalidSettings": "Revise a configuração e tente novamente.",
+      "invalidAddress": "Digite um endereço web ou de rede válido.",
+      "targetUnavailable": "O destino selecionado está indisponível. Atualize a lista e selecione-o novamente.",
+      "scopeChanged": "O escopo de monitoramento mudou. Atualize e revise os destinos.",
+      "invalidBinding": "Selecione um host no escopo do plano para essa verificação de rede.",
+      "planPaused": "Retome o plano de plantão antes de executá-lo.",
+      "limitReached": "Esta configuração atingiu o limite. Remova um item existente e tente novamente.",
+      "locked": "Esta configuração está bloqueada. Desbloqueie-a antes de editar.",
+      "relatedRuleActive": "Pause a regra relacionada antes de alterar esta configuração.",
+      "pauseForTrial": "Pause o monitoramento antes de executar um teste.",
+      "reasonRequired": "Informe o motivo da alteração.",
+      "addressForbidden": "A política de monitoramento não permite esse endereço ou porta.",
+      "managedMonitor": "Consulte este monitor no plano de operações com IA que o gerencia.",
+      "invalidRetention": "Digite um período de retenção válido.",
+      "invalidCleanupTime": "Digite um horário de limpeza válido.",
+      "busy": "O monitoramento está ocupado. Tente novamente em instantes.",
+      "dnsFailed": "Não foi possível resolver o nome do host de destino.",
+      "networkFailure": "Não foi possível se comunicar com o destino.",
+      "timedOut": "A verificação excedeu o limite de tempo.",
+      "invalidReading": "A verificação não retornou uma medição válida.",
+      "invalidSchedule": "Digite uma expressão cron válida.",
+      "invalidTimeZone": "Selecione um fuso horário válido.",
+      "trialDetail": "Abra a regra para verificar o resultado do teste.",
+      "monitorRunDetail": "A verificação detectou um problema. Consulte os detalhes do diagnóstico.",
+      "diagnostic": "Detalhes do diagnóstico"
+    },
     "planView": {
       "ruleHistoryHelp": "Estes eventos são da mesma regra. Primeiro a configuração foi salva, depois a regra foi ativada.",
       "title": "Detalhes do plano",
@@ -2861,7 +2889,7 @@
     "workflow_editor": "Editor de fluxo de trabalho",
     "workflow_run": "Fluxo de trabalho",
     "workflow_approvals": "Homologação do fluxo de trabalho",
-    "ai_inspection": "Operações com IA",
+    "ai_ops": "Operações com IA",
     "files": "Arquivos",
     "script_market": "Mercado de scripts"
   },
@@ -3570,9 +3598,26 @@
     "masterSwitchHint": "Com a AI desativada, chat, embeddings e testes de conexão são recusados. Ative quando for usar um modelo."
   },
   "scheduled": {
-    "executionAccount": "Conta de execução",
-    "executionAccountHint": "Executa- se a usar esta conta activa. Religar aqui se estiver desactivado; o criador permanece inalterado.",
-    "executionAccountRequired": "Escolha uma conta de execução ativa",
+    "templateDescription": {
+      "inspect": "Verifica CPU, memória, discos, carga e processos zumbis.",
+      "detect": "Identifica softwares e contêineres Docker em execução no host.",
+      "security": "Revisa a configuração de SSH e do firewall, contas de usuário e arquivos SUID.",
+      "disk": "Verifica o uso de disco e de inodes e localiza arquivos e diretórios grandes.",
+      "docker_health": "Verifica o Docker Engine, a integridade dos contêineres, as imagens, as redes e os volumes."
+    },
+    "templatePrompt": {
+      "inspect": "Analise os resultados da inspeção do sistema, identifique anomalias e sugira melhorias.",
+      "detect": "Resuma o software detectado e sinalize versões desatualizadas e componentes que possam representar riscos.",
+      "security": "Resuma as constatações da auditoria por gravidade e proponha medidas corretivas.",
+      "disk": "Identifique partições com pouco espaço e sugira opções de limpeza.",
+      "docker_health": "Identifique os contêineres com problemas e os recursos que possam precisar de limpeza."
+    },
+    "creator": "Criado por",
+    "creatorOnly": "Somente quem criou a tarefa pode editá-la, ativá-la ou executá-la.",
+    "creatorReview": "Aguardando revisão",
+    "creatorReviewHint": "Esta tarefa usava outra conta. Revise o script, os destinos e o agendamento antes de salvar. Ela passará a ser executada com sua conta.",
+    "defaultAnalysisPrompt": "Resuma a saída do script e aponte anomalias sustentadas por evidências e pontos a verificar.",
+    "analysisRequiredForNotification": "Esta estratégia de notificação requer análise por IA.",
     "title": "Tarefas Agendadas",
     "createTask": "Nova Tarefa",
     "editTask": "Editar Tarefa Agendada",
@@ -3711,7 +3756,7 @@
       "time": "Alegado em",
       "state": "Status",
       "error": "Detalhes",
-      "hint": "O SENT significa que a execução foi submetida apenas; o preenchimento real segue a tarefa/relato. O DESCONHECIDO nunca é automaticamente tentado."
+      "hint": "Uma execução enviada foi colocada na fila. Abra a tarefa ou o registro de execução para confirmar a conclusão. Execuções com resultado desconhecido não são repetidas automaticamente."
     },
     "channel": {
       "telegram": "Telegram",
@@ -3748,12 +3793,12 @@
     "pendingConfirmationHint": "Esta execução programada está à espera da confirmação da sua intenção de execução exacta e dos seus alvos. Não falhou nem foi enviado.",
     "reviewConfirmation": "Revisão das confirmações pendentes",
     "historyUnavailable": "Alguns relatórios históricos não estão disponíveis porque suas identidades de origem não podem ser verificadas. Os dados históricos não foram apagados.",
-    "detailUnavailable": "Os detalhes do relatório não estão disponíveis. Por favor, tente novamente.",
-    "title": "Relatórios de inspecção",
+    "detailUnavailable": "O registro de execução está indisponível. Tente novamente.",
+    "title": "Registros de execução",
     "fetchError": "Falha ao obter os relatórios de inspeção",
     "detailError": "Não foi possível obter os detalhes do relatório",
-    "noReports": "Sem relatórios de inspecção",
-    "detailTitle": "Detalhes do relatório de inspeção",
+    "noReports": "Não há registros de execução",
+    "detailTitle": "Detalhes da execução",
     "col": {
       "taskName": "Nome da Tarefa",
       "taskType": "Tipo de Tarefa",
@@ -3771,7 +3816,7 @@
       "aiAnalysis": "Análise de IA",
       "noAnalysis": "Sem análise de IA ainda"
     },
-    "search": "Pesquisar relatórios"
+    "search": "Pesquisar registros de execução"
   },
   "approval": {
     "frozenIntent": "Intenção e alvos de execução congelados",
@@ -6500,7 +6545,7 @@
     "workflows": "Fluxos de trabalho",
     "schedules": "Agendamentos",
     "auditLogs": "Registos de Auditoria",
-    "inspectReports": "Relatórios de IA",
+    "inspectReports": "Registros de execução",
     "taskCenter": "Centro de Tarefa",
     "noAttentionHosts": "Todos os anfitriões online estão a funcionar bem.",
     "allOnlineNoWc": "Óptimo! Zero hosts offline — o banheiro está completamente vazio.",
@@ -6547,6 +6592,9 @@
     "noData": "Nenhum dado do processo a mostrar"
   },
   "questions": {
+    "repeatedTool": "A IA chamou {{tool}} {{calls}} vezes com os mesmos argumentos. Continuar ou parar?",
+    "continueTool": "Continuar",
+    "stopTool": "Parar",
     "title": "Sua resposta é necessária",
     "fromChild": "Um subagente precisa da sua resposta",
     "multiple": "Escolha múltipla",
@@ -6715,6 +6763,17 @@
     }
   },
   "notifications": {
+    "operations": {
+      "approval": "Operações com IA aguarda aprovação",
+      "question": "Operações com IA precisa da sua resposta",
+      "startFailed": "Não foi possível iniciar a investigação de operações com IA",
+      "interrupted": "A investigação de operações com IA foi interrompida",
+      "repairUnknown": "O resultado do reparo por IA é desconhecido",
+      "repairVerified": "O reparo por IA passou na verificação",
+      "repairUnverified": "O reparo por IA não passou na verificação",
+      "repairFailed": "O reparo por IA falhou",
+      "task": "Tarefa: {{id}}"
+    },
     "hostOperation": {
       "action": "Ação",
       "target": "Destino",
@@ -6754,6 +6813,11 @@
       "body": "Um evento de segurança do anfitrião precisa de atenção. Abra o console de segurança para revê-lo."
     },
     "monitor": {
+      "alertNamed": "Alerta de monitoramento: {{name}}",
+      "recovered": "Monitoramento voltou ao normal",
+      "recoveredNamed": "Monitoramento voltou ao normal: {{name}}",
+      "recoveredBody": "{{metric}} voltou à faixa permitida. Valor atual: {{current}}.",
+      "recoveredGeneric": "A medição voltou à faixa permitida. Abra o monitoramento para ver os detalhes.",
       "title": "Alerta de monitorização",
       "body": "{{metric}} {{comparator}} {{threshold}}, {{current}} atual",
       "bodyGeneric": "Um limiar de monitor foi cruzado. Monitoramento aberto para revê-lo."

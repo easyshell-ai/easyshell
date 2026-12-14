@@ -24,6 +24,7 @@ public class AiScheduledTaskVO {
     private String timeZone;
     private Long createdBy;
     private Long executionUserId;
+    private boolean creatorReviewRequired;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
     private String notifyStrategy;

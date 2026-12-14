@@ -6,6 +6,7 @@ import {
   ReloadOutlined, ThunderboltOutlined, SearchOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import { operationError } from '../../i18n/visibleError';
 import { Link, useSearchParams } from 'react-router-dom';
 import dayjs from 'dayjs';
 import PageShell from '../../layouts/PageShell';
@@ -32,9 +33,9 @@ import {
 const kindColor: Record<MonitorKind, string> = { PING: 'blue', TCP: 'cyan', HTTP: 'green', BANDWIDTH: 'purple', SHELL: 'magenta' };
 const emptySummary: MonitorSummary = { total: 0, enabled: 0, healthy: 0, failing: 0, alerting: 0 };
 
-function Sparkline({ points }: { points: MonitorPoint[] }) {
+function Sparkline({ points, label }: { points: MonitorPoint[]; label: string }) {
   const values = points.map(point => point.value).filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
-  if (values.length < 2) return <span className="monitor-spark-empty">—</span>;
+  if (!values.length) return <span className="monitor-spark-empty">—</span>;
   const min = Math.min(...values);
   const max = Math.max(...values);
   const width = 104;
@@ -45,8 +46,9 @@ function Sparkline({ points }: { points: MonitorPoint[] }) {
     const y = height - 3 - (value - min) * (height - 6) / span;
     return `${x.toFixed(1)},${y.toFixed(1)}`;
   }).join(' ');
-  return <svg className="monitor-spark" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="trend">
-    <polyline points={line} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+  return <svg className="monitor-spark" width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={label}>
+    {values.length === 1 ? <circle cx={width / 2} cy={height / 2} r={2.5} fill="currentColor" />
+      : <polyline points={line} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />}
   </svg>;
 }
 
@@ -74,6 +76,7 @@ export default function MonitorPage() {
   const [query, setQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<MonitorKind | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'healthy' | 'unhealthy' | 'firing'>('all');
+  const [pagination, setPagination] = useState({ current: 1, pageSize: 20 });
   const detail = linkedProbeId ? probes.find(probe => String(probe.id) === linkedProbeId) : undefined;
 
   const load = useCallback(async () => {
@@ -96,21 +99,6 @@ export default function MonitorPage() {
     return () => window.clearInterval(timer);
   }, [load, rulesTab]);
 
-  useEffect(() => {
-    if (!probes.length) { setSeriesByProbe({}); return; }
-    let cancelled = false;
-    const from = dayjs().subtract(6, 'hour').toISOString();
-    const to = dayjs().toISOString();
-    void Promise.all(probes.slice(0, 40).map(probe => {
-      const current = monitorMetrics(probe)[0];
-      return getMonitorSeries(probe.id, current.key, from, to)
-        .then(response => [probe.id, response.code === 200 ? (response.data ?? []) : []] as const)
-        .catch(() => [probe.id, []] as const);
-    })).then(entries => {
-      if (!cancelled) setSeriesByProbe(Object.fromEntries(entries));
-    });
-    return () => { cancelled = true; };
-  }, [probes]);
   const closeEditor = () => {
     setEditor(undefined);
     if (!creatingNetworkProbe) return;
@@ -120,11 +108,15 @@ export default function MonitorPage() {
   };
 
   const run = async (probe: MonitorProbe) => {
-    const response = await runMonitorProbe(probe.id);
-    if (response.code === 200) {
-      message.success(t('monitor.runAccepted'));
-      window.setTimeout(() => void load(), 1200);
-    } else message.error(response.message || t('monitor.runFailed'));
+    try {
+      const response = await runMonitorProbe(probe.id);
+      if (response.code === 200) {
+        message.success(t('monitor.runAccepted'));
+        window.setTimeout(() => void load(), 1200);
+      } else message.error(operationError(t, response, 'monitor.runFailed'));
+    } catch {
+      message.error(t('monitor.runFailed'));
+    }
   };
 
   const remove = (probe: MonitorProbe) => {
@@ -134,9 +126,13 @@ export default function MonitorPage() {
       okButtonProps: { danger: true },
       cancelText: t('common.cancel'),
       onOk: async () => {
-        const response = await deleteMonitorProbe(probe.id);
-        if (response.code === 200) { message.success(t('monitor.deleted')); await load(); }
-        else message.error(response.message || t('monitor.deleteFailed'));
+        try {
+          const response = await deleteMonitorProbe(probe.id);
+          if (response.code === 200) { message.success(t('monitor.deleted')); await load(); }
+          else message.error(operationError(t, response, 'monitor.deleteFailed'));
+        } catch {
+          message.error(t('monitor.deleteFailed'));
+        }
       },
     });
   };
@@ -175,7 +171,7 @@ export default function MonitorPage() {
         const pointsForProbe = seriesByProbe[probe.id] ?? [];
         const last = pointsForProbe.filter(point => point.value != null).at(-1);
         return <div className="monitor-inline-trend">
-          <Sparkline points={pointsForProbe} />
+          <Sparkline points={pointsForProbe} label={t('monitor.trend')} />
           {last?.value != null && <small>{Number(last.value).toFixed(last.value >= 100 ? 0 : 2)}{current.unit ? ` ${current.unit}` : ''}</small>}
         </div>;
       },
@@ -214,6 +210,25 @@ export default function MonitorPage() {
       return `${probe.name} ${probe.target}`.toLowerCase().includes(term);
     });
   }, [probes, query, kindFilter, statusFilter]);
+  const currentPage = Math.min(pagination.current, Math.max(1, Math.ceil(filteredProbes.length / pagination.pageSize)));
+
+  useEffect(() => {
+    if (rulesTab || !filteredProbes.length) return;
+    let cancelled = false;
+    const now = dayjs();
+    const from = now.subtract(6, 'hour').toISOString();
+    const to = now.toISOString();
+    const first = (currentPage - 1) * pagination.pageSize;
+    void Promise.all(filteredProbes.slice(first, first + pagination.pageSize).map(probe => {
+      const metric = monitorMetrics(probe)[0];
+      return getMonitorSeries(probe.id, metric.key, from, to)
+        .then(response => [probe.id, response.code === 200 ? (response.data ?? []) : []] as const)
+        .catch(() => [probe.id, []] as const);
+    })).then(entries => {
+      if (!cancelled) setSeriesByProbe(Object.fromEntries(entries));
+    });
+    return () => { cancelled = true; };
+  }, [currentPage, filteredProbes, pagination.pageSize, rulesTab]);
 
   return <PageShell
     title={<><LineChartOutlined style={{ marginRight: 8 }} />{t('monitor.title')}</>}
@@ -241,10 +256,19 @@ export default function MonitorPage() {
       { key: 'alerting', label: t('monitor.summary.alerting'), value: summary.alerting, tone: 'warning' },
     ]} />
     <div className="monitor-filter-bar">
-      <Input allowClear prefix={<SearchOutlined />} value={query} onChange={event => setQuery(event.target.value)} placeholder={t('monitor.search')} aria-label={t('monitor.search')} style={{ width: 260 }} />
-      <Select value={kindFilter} onChange={value => setKindFilter(value)} style={{ width: 140 }}
+      <Input allowClear prefix={<SearchOutlined />} value={query} onChange={event => {
+        setQuery(event.target.value);
+        setPagination(previous => ({ ...previous, current: 1 }));
+      }} placeholder={t('monitor.search')} aria-label={t('monitor.search')} style={{ width: 260 }} />
+      <Select value={kindFilter} onChange={value => {
+        setKindFilter(value);
+        setPagination(previous => ({ ...previous, current: 1 }));
+      }} style={{ width: 140 }}
         options={[{ value: 'all', label: t('host.filterAll') }, ...monitorKinds.map(kind => ({ value: kind, label: t(`monitor.kind.${kind}`) }))]} />
-      <Select value={statusFilter} onChange={value => setStatusFilter(value)} style={{ width: 150 }}
+      <Select value={statusFilter} onChange={value => {
+        setStatusFilter(value);
+        setPagination(previous => ({ ...previous, current: 1 }));
+      }} style={{ width: 150 }}
         options={[
           { value: 'all', label: t('host.filterAll') },
           { value: 'healthy', label: t('monitor.summary.healthy') },
@@ -257,7 +281,8 @@ export default function MonitorPage() {
     {linkedProbeId && !loading && !error && !detail && <Alert type="warning" showIcon title={t('aiOps.triggerProbeUnavailable')} />}
     <Card className="ops-table-shell monitor-table-shell" styles={{ body: { padding: 0 } }}>
       <Table<MonitorProbe> rowKey="id" className="ops-table" columns={columns} dataSource={filteredProbes} loading={loading}
-        pagination={{ pageSize: 20, showSizeChanger: true }}
+         pagination={{ ...pagination, current: currentPage, showSizeChanger: true,
+           onChange: (current, pageSize) => setPagination({ current, pageSize }) }}
         locale={{ emptyText: <Empty description={t('monitor.empty')} /> }} scroll={{ x: 1100 }} />
     </Card>
 

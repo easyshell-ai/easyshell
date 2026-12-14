@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { Alert, Button, Card, Popconfirm, Select, Space, Spin, Table, Tag, Typography } from 'antd';
 import { AimOutlined, HistoryOutlined, LineChartOutlined, MessageOutlined, PlayCircleOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import { operationError } from '../../i18n/visibleError';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import dayjs from 'dayjs';
 import { getOpsIncident, getOpsRepairDetail, listOpsIncidents, listOpsPlans, revokeOpsAuthorization, type OpsEvidence, type OpsIncident, type OpsRepairVerification } from '../../api/aiOps';
@@ -141,7 +142,7 @@ function IncidentDetail({ id, planLink }: { id: number; planLink: (planId: numbe
     try {
       const response = await revokeOpsAuthorization(authorizationId);
       if (response.code !== 200) {
-        setError(response.message || t('aiOps.revokeFailed'));
+        setError(operationError(t, response, 'aiOps.revokeFailed'));
         return;
       }
       repair.reload();
@@ -234,7 +235,8 @@ function IncidentDetail({ id, planLink }: { id: number; planLink: (planId: numbe
             <IncidentStatus status={item.status} />
             {item.hostId}
             {item.scriptVersion != null && <Typography.Text>{t('aiOps.scriptVersion')}: {item.scriptVersion}</Typography.Text>}
-            {revocable.has(item.status) && <Popconfirm title={t('aiOps.revokeConfirm')} onConfirm={() => revoke(item.id)}>
+            {revocable.has(item.status) && <Popconfirm title={t('aiOps.revokeConfirm')} okText={t('aiOps.revoke')}
+              cancelText={t('common.cancel')} onConfirm={() => revoke(item.id)}>
               <Button size="small" danger loading={revoking === item.id} disabled={revoking != null}>{t('aiOps.revoke')}</Button>
             </Popconfirm>}
           </Space>)}

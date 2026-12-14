@@ -164,6 +164,23 @@ it('anchors a decided approval to its live tool call instead of stacking it abov
   expect(screen.getByTestId('tool-call').getAttribute('data-inline-approval')).toBe('task_live:approved');
 });
 
+it.each([
+  ['The AI has called `read` 3 times with the same arguments. It may be stuck in a loop. Continue or stop?', ['Continue', 'Stop']],
+  ['AI 已经第 3 次用同样的参数调用 `read`，可能陷入了循环。继续还是停止？', ['继续', '停止']],
+])('localizes the repeated-call prompt while submitting the stored option', (question, options) => {
+  const input = props();
+  const item = {
+    id: 'repeat', sessionId: input.currentSessionId, question, options,
+    multiple: false, allowText: false, allowSkip: false, state: 'PENDING' as const, version: 1, createdAt: '', expiresAt: '',
+  };
+  const decide = vi.fn().mockResolvedValue(true);
+  render(<ChatMessages {...input} pendingQuestions={[item]} onDecideQuestion={decide} />);
+  expect(screen.getByText('questions.repeatedTool')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'questions.stopTool' }));
+  fireEvent.click(screen.getByRole('button', { name: 'questions.submit' }));
+  expect(decide).toHaveBeenCalledWith('repeat', { action: 'ANSWER', values: [options[1]], text: undefined, expectedVersion: 1 });
+});
+
 it('ignores snapshot-only approval cards and questions from older runs of the same session', () => {
   const input = props();
   const approval = { taskId: 'approval', description: 'Approve?', status: 'pending' as const, canConfirm: true };
@@ -515,6 +532,37 @@ it('keeps questions inline and moves the Shell decision from the bottom dock to 
   expect(before.compareDocumentPosition(movedQuestion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(movedQuestion.compareDocumentPosition(movedApproval) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(movedApproval.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it('keeps the question after its live assistant text and at the same tool slot after answer and recovery', () => {
+  const input = props();
+  const user = { id: 1, sessionId: 'source', role: 'user' as const, content: 'Start', createdAt: '2026-12-14T10:00:00' };
+  const question = {
+    id: 'question-2', sessionId: 'source', runId: 'run-before', question: 'Confirm the selection?', options: ['yes'],
+    state: 'PENDING' as const, version: 1, createdAt: '2026-12-14T02:00:10Z', expiresAt: '',
+    multiple: false, allowText: false, allowSkip: false,
+  };
+  const call = { toolCallId: 'call-2', toolName: 'askUser', toolArgs: '{}', questionId: question.id };
+  const before = 'Before this question';
+  const view = render(<ChatMessages {...input} loading messages={[user]} streamingRunId={question.runId}
+    streamingToolCalls={[call]} streamingSegments={[{ kind: 'text', text: before }, { kind: 'tool', call }]}
+    pendingQuestions={[question]} />);
+  const located = () => screen.getByText(question.question).closest('.workspace-timeline-card')!;
+  expect(located().closest('.workspace-live-reply')).toBeTruthy();
+  expect(screen.getByText(before).compareDocumentPosition(located()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByText('askUser')).toBeNull();
+
+  const paused = { id: 2, sessionId: 'source', role: 'assistant' as const, content: before,
+    createdAt: '2026-12-14T10:00:10',
+    segments: [{ kind: 'text' as const, text: before }, { kind: 'tool' as const, ...call }] };
+  const resolved = { ...question, state: 'ANSWERED' as const, version: 2, answerValues: ['yes'] };
+  view.rerender(<ChatMessages {...input} loading messages={[user, paused]} streamingRunId="run-after"
+    streamingSegments={[{ kind: 'text', text: 'Resumed in the same conversation' }]}
+    pendingQuestions={[question]} questionHistory={[resolved]} />);
+  expect(located().closest('.workspace-assistant-message')).toBeTruthy();
+  expect(within(located() as HTMLElement).getByText('questions.answered')).toBeTruthy();
+  expect(located().compareDocumentPosition(screen.getByText('Resumed in the same conversation')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(view.container.querySelectorAll('[data-question-id="question-2"]')).toHaveLength(1);
 });
 
 it('shows an optimistic send-now turn immediately and removes it after persistence', () => {

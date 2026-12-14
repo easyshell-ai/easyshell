@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Alert, Button, Form, Input, InputNumber, Modal, Spin, Switch } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { operationError } from '../../i18n/visibleError';
 import { getMonitorCleanupSettings, saveMonitorCleanupSettings, saveMonitorProbeRetention, type MonitorProbe, type MonitorRetention } from '../../api/monitor';
 import { useOpsResource } from '../../hooks/useOpsResource';
 
@@ -28,7 +29,7 @@ export function ProbeRetentionSettings({ probe, close, saved }: { probe: Monitor
     try {
       const response = await saveMonitorProbeRetention(probe.id, values);
       if (response.code === 200) saved();
-      else setError(response.message || t('aiOps.retentionSaveFailed'));
+      else setError(operationError(t, response, 'aiOps.retentionSaveFailed'));
     } catch {
       setError(t('aiOps.retentionSaveFailed'));
     } finally {
@@ -58,7 +59,7 @@ export function CleanupSettings({ close }: { close: () => void }) {
     try {
       const response = await saveMonitorCleanupSettings(time);
       if (response.code === 200) close();
-      else setError(response.message || t('aiOps.retentionSaveFailed'));
+      else setError(operationError(t, response, 'aiOps.retentionSaveFailed'));
     } catch {
       setError(t('aiOps.retentionSaveFailed'));
     } finally {

@@ -2063,6 +2063,20 @@ export function useAiChat(options?: {
                   },
                 }));
               }
+            } else if ((event.waitKind === 'QUESTION' || event.waitKind === 'REPEATED_CALL')
+                && typeof event.waitRef === 'string' && event.waitRef) {
+              const questionId = event.waitRef;
+              const callId = event.callId ?? event.toolCallId;
+              if (callId) {
+                singletonState.toolCalls = singletonState.toolCalls.map(call =>
+                  call.toolCallId === callId ? { ...call, questionId } : call);
+                singletonState.segments = singletonState.segments.map(segment =>
+                  segment.kind === 'tool' && segment.call.toolCallId === callId
+                    ? { ...segment, call: { ...segment.call, questionId } } : segment);
+              }
+              if (!fromSnapshot) window.dispatchEvent(new CustomEvent(CHAT_SNAPSHOT_REFRESH_EVENT, {
+                detail: { sessionId: singletonState.sessionId },
+              }));
             }
             break;
           case 'APPROVAL':
@@ -2390,6 +2404,7 @@ export function useAiChat(options?: {
                 toolName: seg.call.toolName,
                 toolArgs: seg.call.toolArgs,
                 toolResult: seg.call.toolResult,
+                ...(seg.call.questionId ? { questionId: seg.call.questionId } : {}),
                 ...(seg.call.partStatus ? { partStatus: seg.call.partStatus } : {}),
                 ...(seg.approvalTaskId ? { approvalTaskId: seg.approvalTaskId } : {}),
               })
@@ -2659,7 +2674,8 @@ export function useAiChat(options?: {
           const isNewRun = detail.afterRunId
             ? (run != null && run.runId !== detail.afterRunId)
             : (run != null && (!!detail.runId || run.status !== 'WAITING_INPUT'));
-          if (run && isNewRun && (!detail.runId || run.runId === detail.runId)
+          if (recovery.code === 200 && recovery.data?.sessionId === targetSessionId
+              && run?.sessionId === targetSessionId && isNewRun && (!detail.runId || run.runId === detail.runId)
               && !['INTERRUPTED', 'UNKNOWN'].includes(run.status)) {
             const pageMessages = sortChatMessages(recovery.data.messages || []);
             let pageHasMore = typeof recovery.data.hasMoreMessages === 'boolean'

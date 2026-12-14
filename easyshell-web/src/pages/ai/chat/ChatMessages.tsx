@@ -141,6 +141,7 @@ function messageStreamSegments(msg: ChatContextMessage): StreamSegment[] | null 
         call: {
           toolCallId: segment.toolCallId, toolName: segment.toolName,
           toolArgs: segment.toolArgs || '', toolResult: segment.toolResult,
+          ...(segment.questionId ? { questionId: segment.questionId } : {}),
           ...(segment.partStatus ? { partStatus: segment.partStatus } : {}),
         },
         ...(segment.approvalTaskId ? { approvalTaskId: segment.approvalTaskId } : {}),
@@ -244,13 +245,14 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   const pendingMessageIds = useMemo(() => new Set(pendingMessages.map(message => message.id)), [pendingMessages]);
   const {
     resultsByMessage, storedSegmentsByMessage, shownCallIds, lastSegmentedDelegateId,
-    storedToolCallIdsByMessage, storedAnchorByApprovalTaskId,
+    storedToolCallIdsByMessage, storedAnchorByApprovalTaskId, storedQuestionOwner,
   } = useMemo(() => {
     const shown = new Set<string>();
     const results = new Map<number, WorkflowDraftResultEnvelope[]>();
     const segmentsByMessage = new Map<number, StreamSegment[]>();
     const callIdsByMessage = new Map<number, Set<string>>();
     const anchorByTaskId = new Map<string, { messageId: number; toolCallId: string }>();
+    const questionOwner = new Map<string, number>();
     const ambiguousTaskIds = new Set<string>();
     for (const msg of orderedMessages) {
       results.set(msg.id, msg.role === 'assistant' && msg.sessionId === currentSessionId
@@ -266,7 +268,10 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
         if (msg.role === 'assistant' && isOwnChatMessage(msg, currentSessionId)) {
           let callIds: Set<string> | undefined;
           for (const segment of segments) {
-            if (segment.kind !== 'tool' || !segment.call.toolCallId) continue;
+            if (segment.kind !== 'tool') continue;
+            const questionId = segment.call.questionId;
+            if (questionId && !questionOwner.has(questionId)) questionOwner.set(questionId, msg.id);
+            if (!segment.call.toolCallId) continue;
             if (!callIds) {
               callIds = new Set();
               callIdsByMessage.set(msg.id, callIds);
@@ -292,8 +297,27 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
       resultsByMessage: results, storedSegmentsByMessage: segmentsByMessage,
       shownCallIds: shown, lastSegmentedDelegateId: lastDelegateId,
       storedToolCallIdsByMessage: callIdsByMessage, storedAnchorByApprovalTaskId: anchorByTaskId,
+      storedQuestionOwner: questionOwner,
     };
   }, [orderedMessages, currentSessionId]);
+  const questionsById = useMemo(() => new Map(timelineEntries.flatMap(entry => entry.kind === 'question'
+    && (!entry.question.sessionId || entry.question.sessionId === currentSessionId)
+    ? [[entry.id, entry.question] as const] : [])), [timelineEntries, currentSessionId]);
+  const liveQuestionIds = useMemo(() => new Set(liveActive ? streamingToolCalls.flatMap(call =>
+    call.questionId && !storedQuestionOwner.has(call.questionId) ? [call.questionId] : []) : []),
+    [liveActive, storedQuestionOwner, streamingToolCalls]);
+  const liveEndQuestions = useMemo(() => liveActive && streamingRunId
+    ? [...questionsById.values()].filter(question => question.runId === streamingRunId
+      && !storedQuestionOwner.has(question.id) && !liveQuestionIds.has(question.id)) : [],
+    [liveActive, liveQuestionIds, questionsById, storedQuestionOwner, streamingRunId]);
+  const renderQuestion = useCallback((id: string) => {
+    const question = questionsById.get(id);
+    return question && <ChatQuestionTimelineCard key={id} question={question}
+      currentSessionId={currentSessionId || null} busy={answeringQuestionId === id}
+      onDecide={onDecideQuestion || (async () => false)} />;
+  }, [answeringQuestionId, currentSessionId, onDecideQuestion, questionsById]);
+  const renderLiveQuestion = useCallback((id: string) => liveQuestionIds.has(id) ? renderQuestion(id) : null,
+    [liveQuestionIds, renderQuestion]);
   const { historyEntries, approvalDock, liveApprovalsByCallId, historicalApprovalsByMessage } = useMemo(() => {
     const history: typeof timelineEntries = [];
     const pending: ApprovalRequest[] = [];
@@ -555,10 +579,9 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
             )}
             {historyEntries.map((entry) => {
               if (entry.kind === 'question') {
-                return <ChatQuestionTimelineCard key={entry.key} question={entry.question}
-                  currentSessionId={currentSessionId || null}
-                  busy={answeringQuestionId === entry.question.id}
-                  onDecide={onDecideQuestion || (async () => false)} />;
+                if (storedQuestionOwner.has(entry.id) || liveQuestionIds.has(entry.id)
+                    || liveEndQuestions.some(question => question.id === entry.id)) return null;
+                return renderQuestion(entry.id);
               }
               if (entry.kind === 'approval') {
                 return <div className="workspace-timeline-card" key={entry.key} data-approval-task-id={entry.approval.taskId}>
@@ -591,6 +614,9 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   actionsDisabled={actionsDisabled}
                   copied={copiedMsgId === msg.id}
                   storedSegments={storedSegments}
+                  renderQuestion={storedSegments?.some(segment => segment.kind === 'tool' && segment.call.questionId
+                    && storedQuestionOwner.get(segment.call.questionId) === msg.id)
+                    ? id => storedQuestionOwner.get(id) === msg.id ? renderQuestion(id) : null : undefined}
                   approvalsByCallId={isPending ? undefined : historicalApprovalsByMessage?.get(msg.id)}
                    shellInvocationsById={isOwnChatMessage(msg, currentSessionId) ? shellInvocationsById : undefined}
                   draftResults={isPending ? [] : resultsByMessage.get(msg.id) ?? EMPTY_DRAFT_RESULTS}
@@ -613,6 +639,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
             streamingAgent={streamingAgent} streamingStepDescription={streamingStepDescription}
             streamingToolCalls={streamingToolCalls} streamingResults={streamingResults}
             approvalsByCallId={liveApprovalsByCallId}
+            renderQuestion={renderLiveQuestion}
             shellInvocationsById={shellInvocationsById}
             renderPlatformOperation={renderPlatformOperation}
             platformOperationIds={pendingPlatformOperations.map(operation => operation.operationId)}
@@ -621,6 +648,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
             onConfirmPlan={onConfirmPlan} onRejectPlan={onRejectPlan} checkpointSteps={checkpointSteps}
             onApproveCheckpoint={onApproveCheckpoint} onRejectCheckpoint={onRejectCheckpoint}
             checkpointLoading={checkpointLoading} />
+          {liveEndQuestions.map(question => renderQuestion(question.id))}
           {!liveActive && pendingPlatformOperations.map(operation => renderPlatformOperation(operation.operationId))}
           {afterLivePending.map(pendingMsg => (
             <MessageRow

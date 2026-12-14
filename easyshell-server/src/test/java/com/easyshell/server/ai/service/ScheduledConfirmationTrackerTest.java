@@ -52,7 +52,16 @@ class ScheduledConfirmationTrackerTest {
         when(jobs.findByTaskId("low")).thenReturn(List.of());
         var tracker=new ScheduledConfirmationTracker(reports,tasks,executions,jobs,new SensitiveDataFilter(),mock(org.springframework.jdbc.core.JdbcTemplate.class));
         tracker.refresh();assertEquals("running",report.getStatus());assertNull(report.getPostprocessState());
-        var job=new Job();job.setStatus(2);job.setExitCode(0);when(jobs.findByTaskId("low")).thenReturn(List.of(job));
-        tracker.refresh();assertEquals("success",report.getStatus());assertEquals("pending",report.getPostprocessState());verifyNoInteractions(tasks);
+        var job = new Job();
+        job.setStatus(2);
+        job.setExitCode(0);
+        job.setOutput("scheduled script finished");
+        when(jobs.findByTaskId("low")).thenReturn(List.of(job));
+        tracker.refresh();
+        assertEquals("success", report.getStatus());
+        assertEquals("scheduled script finished", report.getScriptOutput());
+        assertNull(report.getAiAnalysis());
+        assertEquals("pending", report.getPostprocessState());
+        verifyNoInteractions(tasks);
     }
 }

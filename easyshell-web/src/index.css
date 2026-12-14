@@ -350,13 +350,6 @@ b {
   overflow: hidden;
 }
 
-.sidebar-header {
-  height: var(--es-header-height);
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-}
-
 .sidebar-menu-wrapper {
   flex: 1;
   overflow-y: auto;
@@ -600,30 +593,6 @@ b {
   .ai-chat-messages {
     padding: 12px 16px;
   }
-}
-
-/* ─── Mobile Drawer Styles ─── */
-.mobile-nav-drawer .ant-drawer-body {
-  padding: 0 !important;
-}
-
-.mobile-nav-drawer .sidebar-header {
-  height: var(--es-header-height);
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-}
-
-.mobile-nav-drawer .sidebar-menu-wrapper {
-  flex: 1;
-  overflow-y: auto;
-  overflow-x: hidden;
-  min-height: 0;
-}
-
-.mobile-nav-drawer .sidebar-footer {
-  flex-shrink: 0;
-  padding: 12px 16px;
 }
 
 /* ─── Responsive Table Styles ─── */

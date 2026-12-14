@@ -92,7 +92,7 @@ class ToolDispatchLoopTest {
         var batch = loop.dispatch(List.of(call("3", "x")), Map.of("x", callback("x", "a")), context, host);
 
         assertThat(batch.stopped()).isTrue();
-        assertThat(batch.responses().get(0).responseData()).contains("重复调用");
+        assertThat(batch.responses().get(0).responseData()).contains("stopped the repeated tool call");
         assertThat(events).endsWith("call:x", "stop:x");
     }
 

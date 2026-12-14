@@ -11,7 +11,7 @@
 .task-center-loading { padding: 24px; text-align: center; }
 .task-center-history { justify-content: center; color: var(--es-color-primary); }
 
-.task-center-notifications { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.task-center-notifications { height: 100%; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .task-center-notifications-head { display: flex; align-items: center; justify-content: space-between; font-size: 0.75rem; color: var(--es-color-text-secondary); padding: 2px 4px 6px; position: sticky; top: 0; background: var(--es-color-bg-elevated); z-index: 1; }
 .task-center-notification-empty { padding: 6px 4px; color: var(--es-color-text-tertiary); font-size: 0.75rem; }
 .task-center-notification { display: flex; gap: 8px; align-items: flex-start; padding: 8px 6px; border-radius: 8px; color: inherit; text-decoration: none; position: relative; }
@@ -23,9 +23,6 @@
 .task-center-notification .task-center-main small.notification-detail { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.45; }
 .task-center-unread-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--es-color-primary); margin-top: 6px; flex: none; }
 .task-center-items { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; }
-.task-center-panel .ant-tabs { flex-shrink: 0; }
-.task-center-panel .ant-tabs-nav { margin-bottom: 8px; }
-.task-center-panel > .ant-space { flex-shrink: 0; margin-top: 10px !important; }
 .task-center-panel .ant-pagination { flex-shrink: 0; margin: 8px 0 0 !important; }
 .task-center-tabbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .task-center-pending {
@@ -37,16 +34,16 @@
 .task-center-pending a { margin-inline-start: auto; color: inherit; font-weight: 600; }
 .task-center-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--es-color-border-secondary); padding-top: 8px; margin-top: 8px; }
 
-.task-center-panel > .ant-tabs { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.task-center-panel > .ant-tabs > .ant-tabs-nav { flex-shrink: 0; }
-.task-center-panel .ant-tabs-content-holder { flex: 1; min-height: 0; overflow: hidden; }
-.task-center-panel .ant-tabs-content { height: 100%; }
-.task-center-panel .ant-tabs-tabpane { height: 100%; min-height: 0; display: flex; flex-direction: column; }
-.task-center-panel .ant-tabs-tabpane > .task-center-notifications,
-.task-center-panel .ant-tabs-tabpane > .task-center-tabbar,
-.task-center-panel .ant-tabs-tabpane > .ant-alert { flex-shrink: 0; }
-.task-center-panel .ant-tabs-tabpane .ant-spin-nested-loading,
-.task-center-panel .ant-tabs-tabpane .ant-spin-container { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.task-center-tabs { flex: 1; min-height: 0; }
+.task-center-tabs > .ant-tabs-nav { flex-shrink: 0; margin-bottom: 8px; }
+.task-center-tabs > .ant-tabs-body-holder { flex: 1; min-height: 0; overflow: hidden; }
+.task-center-tabs-body, .task-center-tabs-content { height: 100%; }
+.task-center-tasks-pane { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.task-center-tasks-pane > .task-center-tabbar,
+.task-center-tasks-pane > .task-center-pending,
+.task-center-tasks-pane > .ant-alert { flex-shrink: 0; }
+.task-center-tasks-pane .ant-spin-nested-loading,
+.task-center-tasks-pane .ant-spin-container { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
 /* Keep the footer reachable and visually anchored even when the notification list scrolls. */
 .task-center-panel {

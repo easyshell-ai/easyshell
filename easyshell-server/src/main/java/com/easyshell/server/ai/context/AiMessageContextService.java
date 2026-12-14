@@ -311,18 +311,28 @@ public class AiMessageContextService {
                     .readServerSegments(view.getProcessData());
             if (!persisted.isEmpty()) {
                 view.setSegments(persisted);
+                if (persisted.stream().anyMatch(segment -> "askUser".equals(segment.getToolName())
+                        && segment.getQuestionId() == null)) fallbackIds.add(view.getId());
             } else {
                 fallbackIds.add(view.getId());
             }
         }
         if (chatRuns == null || fallbackIds.isEmpty()) return visible;
         try {
-            var segments = ChatRunSegments.byMessage(chatRuns.finalized(sessionId, fallbackIds));
-            if (segments.isEmpty()) return visible;
+            var runs = chatRuns.finalized(sessionId, fallbackIds);
+            var segmentsByMessage = ChatRunSegments.byMessage(runs);
             for (ContextMessage view : visible) {
-                if (!"assistant".equals(view.getRole()) || view.getId() == null || view.getSegments() != null) continue;
-                var ordered = segments.get(view.getId());
-                if (ordered != null) view.setSegments(ordered);
+                if (!"assistant".equals(view.getRole()) || view.getId() == null) continue;
+                if (view.getSegments() == null) {
+                    var ordered = segmentsByMessage.get(view.getId());
+                    if (ordered != null) view.setSegments(ordered);
+                } else {
+                    for (AiChatRuns.Snapshot run : runs) {
+                        if (view.getId().equals(run.assistantMessageId())) {
+                            ChatRunSegments.attachQuestionLinks(run, view.getSegments());
+                        }
+                    }
+                }
             }
         } catch (RuntimeException unavailable) {
             // Presentation never blocks the authorized message list.

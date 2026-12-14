@@ -5,6 +5,25 @@ import { useTranslation } from 'react-i18next';
 import type { ChatQuestion, ChatQuestionDecision } from '../../../api/questions';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 
+// The stored option values are submitted verbatim, including in older sessions.
+function questionCopy(question: ChatQuestion, t: ReturnType<typeof useTranslation>['t']) {
+  const current = /^The AI has called `([^`]+)` (\d+) times with the same arguments\. It may be stuck in a loop\. Continue or stop\?$/.exec(question.question);
+  const legacy = /^AI 已经第 (\d+) 次用同样的参数调用 `([^`]+)`，可能陷入了循环。继续还是停止？$/.exec(question.question);
+  const tool = current?.[1] ?? legacy?.[2];
+  const calls = current?.[2] ?? legacy?.[1];
+  const [proceed, stop] = question.options;
+  const systemQuestion = question.options.length === 2 && (current
+    ? proceed === 'Continue' && stop === 'Stop'
+    : !!legacy && /^继续$/.test(proceed) && /^停止$/.test(stop));
+  return {
+    text: systemQuestion && tool && calls
+      ? t('questions.repeatedTool', { tool: maskChatSecrets(tool), calls })
+      : maskChatSecrets(question.question),
+    option: (value: string) => systemQuestion && value === proceed ? t('questions.continueTool')
+      : systemQuestion && value === stop ? t('questions.stopTool') : maskChatSecrets(value),
+  };
+}
+
 export function PendingQuestionCard({ question, currentSessionId, busy, onDecide }: {
   question: ChatQuestion;
   currentSessionId: string | null;
@@ -24,6 +43,7 @@ export function PendingQuestionCard({ question, currentSessionId, busy, onDecide
   };
   const canSubmit = selected.length > 0 || text.trim().length > 0;
   const isMcpApproval = question.requestType === 'MCP_APPROVAL';
+  const copy = questionCopy(question, t);
   const decide = (action: 'ANSWER' | 'SKIP' | 'REJECT') => {
     void onDecide(question.id, {
       action, values: action === 'ANSWER' ? selected : undefined,
@@ -51,11 +71,11 @@ export function PendingQuestionCard({ question, currentSessionId, busy, onDecide
         : t('questions.fromChild')}</span>
       <Tag>{question.multiple ? t('questions.multiple') : t('questions.single')}</Tag>
     </div>
-    <div className="workspace-question-text">{maskChatSecrets(question.question)}</div>
+    <div className="workspace-question-text">{copy.text}</div>
     {question.options.length > 0 && <div className="workspace-question-options">
       {question.options.map(option => <button key={option} type="button"
         className={`workspace-question-option${selected.includes(option) ? ' is-selected' : ''}`}
-        aria-pressed={selected.includes(option)} onClick={() => toggle(option)}>{maskChatSecrets(option)}</button>)}
+        aria-pressed={selected.includes(option)} onClick={() => toggle(option)}>{copy.option(option)}</button>)}
     </div>}
     {question.allowText && <Input.TextArea value={text} onChange={event => setText(event.target.value)} autoSize={{ minRows: 1, maxRows: 4 }}
       placeholder={t('questions.textPlaceholder')} aria-label={t('questions.text')} />}
@@ -75,9 +95,10 @@ export function QuestionHistoryCard({ question, currentSessionId }: {
   currentSessionId: string | null;
 }) {
   const { t } = useTranslation();
+  const copy = questionCopy(question, t);
   const answered = question.state === 'ANSWERED';
   const answer = answered
-    ? [...(question.answerValues || []), question.answerText || ''].filter(Boolean).join(' · ')
+    ? [...(question.answerValues || []).map(copy.option), maskChatSecrets(question.answerText || '')].filter(Boolean).join(' · ')
     : question.state === 'SKIPPED' ? t('questions.skipped')
       : question.state === 'REJECTED' ? t('questions.rejected')
         : question.state === 'EXPIRED' ? t('questions.expired')
@@ -87,12 +108,12 @@ export function QuestionHistoryCard({ question, currentSessionId }: {
   return <div className="workspace-question-history-card">
     <div className="workspace-question-history-q">
       <QuestionCircleOutlined />
-      <span>{maskChatSecrets(question.question)}</span>
+      <span>{copy.text}</span>
       {question.sessionId !== currentSessionId && <Tag>{t('questions.fromChild')}</Tag>}
     </div>
     <div className="workspace-question-history-a">
       {icon}
-      <span>{maskChatSecrets(answer || '—')}</span>
+      <span>{answer || '—'}</span>
       <Tag color={answered ? 'green' : question.state === 'EXPIRED' ? 'orange' : 'default'}>
         {question.state === 'ANSWERED' ? t('questions.answered')
           : question.state === 'SKIPPED' ? t('questions.skippedShort')
@@ -128,7 +149,7 @@ export default function ChatQuestionsDock({ questions, currentSessionId, answeri
 }) {
   const { t } = useTranslation();
   if (questions.length === 0 && !runEnded) return null;
-  return <div className="workspace-questions-dock" aria-label="questions">
+  return <div className="workspace-questions-dock" aria-label={t('questions.title')}>
     {runEnded && <Alert type="warning" showIcon title={t('questions.runEnded')} />}
     {questions.length > 0 && <div className="workspace-questions-hint">
       {t('questions.newMessageDiscards')}

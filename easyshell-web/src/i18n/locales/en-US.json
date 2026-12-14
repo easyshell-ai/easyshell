@@ -1,5 +1,33 @@
 {
   "aiOps": {
+    "feedback": {
+      "invalidName": "Enter a valid name.",
+      "invalidSettings": "Check the configuration and try again.",
+      "invalidAddress": "Enter a valid website or network address.",
+      "targetUnavailable": "The selected target is unavailable. Refresh and select it again.",
+      "scopeChanged": "The monitored scope changed. Refresh and review the targets.",
+      "invalidBinding": "Select a host in the plan's scope for this network check.",
+      "planPaused": "Resume the duty plan before running it.",
+      "limitReached": "This configuration has reached its limit. Remove an existing item and try again.",
+      "locked": "This configuration is locked. Unlock it before editing.",
+      "relatedRuleActive": "Pause the related rule before changing this configuration.",
+      "pauseForTrial": "Pause the monitor before running a trial.",
+      "reasonRequired": "Enter a reason for the change.",
+      "addressForbidden": "The monitoring policy does not allow this address or port.",
+      "managedMonitor": "Review this monitor in the AI Ops plan that manages it.",
+      "invalidRetention": "Enter a valid retention period.",
+      "invalidCleanupTime": "Enter a valid cleanup time.",
+      "busy": "Monitoring is busy. Try again in a moment.",
+      "dnsFailed": "The target hostname could not be resolved.",
+      "networkFailure": "Could not communicate with the target.",
+      "timedOut": "The check exceeded its time limit.",
+      "invalidReading": "The check did not return a valid reading.",
+      "invalidSchedule": "Enter a valid cron expression.",
+      "invalidTimeZone": "Select a valid time zone.",
+      "trialDetail": "Open the rule to review the trial result.",
+      "monitorRunDetail": "The monitor reported an issue. See the diagnostic details.",
+      "diagnostic": "Diagnostic details"
+    },
     "planView": {
       "ruleHistoryHelp": "These events belong to one rule. Its configuration was saved first, then it was enabled.",
       "title": "Plan details",
@@ -2944,7 +2972,7 @@
     "workflow_editor": "Workflow editor",
     "workflow_run": "Workflow runs",
     "workflow_approvals": "Workflow approvals",
-    "ai_inspection": "AI operations",
+    "ai_ops": "AI operations",
     "files": "Files",
     "script_market": "Script market"
   },
@@ -3653,9 +3681,26 @@
     "masterSwitchHint": "When AI is off, chat, embeddings, and connection tests are rejected. Turn it on when you are ready to use a model."
   },
   "scheduled": {
-    "executionAccount": "Execution account",
-    "executionAccountHint": "Runs use this active account. Rebind here if it is disabled; the creator remains unchanged.",
-    "executionAccountRequired": "Choose an active execution account",
+    "templateDescription": {
+      "inspect": "Check CPU, memory, disks, load, and zombie processes.",
+      "detect": "Identify software and Docker containers running on the host.",
+      "security": "Review SSH and firewall configuration, user accounts, and SUID files.",
+      "disk": "Check disk and inode usage and locate large files and directories.",
+      "docker_health": "Check Docker Engine, container health, images, networks, and volumes."
+    },
+    "templatePrompt": {
+      "inspect": "Analyze the system inspection results. Identify anomalies and suggest improvements.",
+      "detect": "Summarize the detected software. Flag outdated versions and components that may pose security risks.",
+      "security": "Summarize the audit findings by severity and suggest remediation.",
+      "disk": "Identify partitions running low on space and suggest cleanup options.",
+      "docker_health": "Identify unhealthy containers and resources that may need cleanup."
+    },
+    "creator": "Creator",
+    "creatorOnly": "Only the creator can edit, enable, or run this task.",
+    "creatorReview": "Needs creator review",
+    "creatorReviewHint": "This task used to run under another account. Review the script, targets, and schedule before saving. Future runs will use your account.",
+    "defaultAnalysisPrompt": "Summarize the script output and identify evidence of anomalies and anything that needs checking.",
+    "analysisRequiredForNotification": "This notification strategy requires AI analysis.",
     "title": "Scheduled Tasks",
     "createTask": "New Task",
     "editTask": "Edit Scheduled Task",
@@ -3794,7 +3839,7 @@
       "time": "Claimed at",
       "state": "Status",
       "error": "Details",
-      "hint": "SENT means execution was submitted only; actual completion follows the task/report. UNKNOWN is never automatically retried."
+      "hint": "Submitted means the run was queued. Open the task or execution log to confirm completion. Runs with an unknown outcome are never retried automatically."
     },
     "channel": {
       "telegram": "Telegram",
@@ -3831,12 +3876,12 @@
     "pendingConfirmationHint": "This scheduled run is waiting for confirmation of its exact execution intent and targets. It has not failed or been dispatched.",
     "reviewConfirmation": "Review pending confirmations",
     "historyUnavailable": "Some historical reports are unavailable because their source identities cannot be verified. Historical data has not been deleted.",
-    "detailUnavailable": "Report details are unavailable. Please retry.",
-    "title": "Inspection Reports",
+    "detailUnavailable": "The execution log is unavailable. Please retry.",
+    "title": "Execution logs",
     "fetchError": "Failed to fetch inspection reports",
     "detailError": "Failed to fetch report details",
-    "noReports": "No inspection reports",
-    "detailTitle": "Inspection Report Details",
+    "noReports": "No execution logs",
+    "detailTitle": "Execution details",
     "col": {
       "taskName": "Task Name",
       "taskType": "Task Type",
@@ -3854,7 +3899,7 @@
       "aiAnalysis": "AI Analysis",
       "noAnalysis": "No AI analysis yet"
     },
-    "search": "Search inspection reports"
+    "search": "Search execution logs"
   },
   "approval": {
     "frozenIntent": "Frozen execution intent and targets",
@@ -6583,7 +6628,7 @@
     "workflows": "Workflows",
     "schedules": "Schedules",
     "auditLogs": "Audit Logs",
-    "inspectReports": "AI Reports",
+    "inspectReports": "Execution logs",
     "taskCenter": "Task Center",
     "noAttentionHosts": "All online hosts are running smoothly right now.",
     "allOnlineNoWc": "Great! Zero offline hosts — the restroom is completely empty.",
@@ -6630,6 +6675,9 @@
     "noData": "No process data to show"
   },
   "questions": {
+    "repeatedTool": "The AI has called {{tool}} {{calls}} times with the same arguments. Continue or stop?",
+    "continueTool": "Continue",
+    "stopTool": "Stop",
     "title": "Your answer is needed",
     "fromChild": "A subagent needs your answer",
     "multiple": "Multiple choice",
@@ -6798,6 +6846,17 @@
     }
   },
   "notifications": {
+    "operations": {
+      "approval": "AI Ops is awaiting approval",
+      "question": "AI Ops needs your answer",
+      "startFailed": "AI Ops investigation could not start",
+      "interrupted": "AI Ops investigation was interrupted",
+      "repairUnknown": "AI Ops repair outcome is unknown",
+      "repairVerified": "AI Ops repair passed verification",
+      "repairUnverified": "AI Ops repair did not pass verification",
+      "repairFailed": "AI Ops repair failed",
+      "task": "Task: {{id}}"
+    },
     "hostOperation": {
       "action": "Action",
       "target": "Target",
@@ -6838,6 +6897,11 @@
     },
     "monitor": {
       "title": "Monitor alert",
+      "alertNamed": "Monitor alert: {{name}}",
+      "recovered": "Monitor recovered",
+      "recoveredNamed": "Monitor recovered: {{name}}",
+      "recoveredBody": "{{metric}} is back within the threshold. Current value: {{current}}.",
+      "recoveredGeneric": "The monitor is back within its threshold. Open monitoring for details.",
       "body": "{{metric}} {{comparator}} {{threshold}}, current {{current}}",
       "bodyGeneric": "A monitor threshold was crossed. Open monitoring to review it."
     }

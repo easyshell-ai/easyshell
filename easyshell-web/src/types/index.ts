@@ -689,6 +689,7 @@ export interface ChatTraceEntry {
 
 export interface AiToolCall {
   toolCallId?: string;
+  questionId?: string;
   toolName: string;
   toolArgs: string;
   toolResult?: string;
@@ -730,6 +731,7 @@ export interface AiChatSegment {
   toolArgs?: string;
   toolResult?: string;
   approvalTaskId?: string | null;
+  questionId?: string;
   partStatus?: 'RUNNING' | 'WAITING_APPROVAL' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
 }
 
@@ -936,6 +938,7 @@ export interface HostSoftwareInventory {
 
 export interface AiScheduledTask {
   executionUserId?: number;
+  creatorReviewRequired?: boolean;
   id: number;
   name: string;
   description: string;
@@ -958,7 +961,6 @@ export interface AiScheduledTask {
 }
 
 export interface AiScheduledTaskRequest {
-  executionUserId?: number;
   name: string;
   description?: string;
   taskType: string;
@@ -983,7 +985,7 @@ export interface AiInspectReport {
   taskType: string;
   taskName: string;
   targetSummary: string;
-  scriptOutput: string;
+  scriptOutput: string | null;
   aiAnalysis: string | null;
   status: string;
   createdBy: number;
@@ -1017,9 +1019,11 @@ export interface AiScheduleOccurrence {
   id: string;
   scheduledTaskId: number;
   slotKey: string;
-  state: 'CLAIMED' | 'SENT' | 'COMPLETED' | 'FAILED' | 'UNKNOWN';
+  state: 'CLAIMED' | 'SENT' | 'WAITING' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'SKIPPED' | 'SKIPPED_OVERLAP' | 'UNKNOWN';
   reportId?: number | null;
   taskId?: string | null;
+  scanId?: number | null;
+  skipReason?: string | null;
   error?: string | null;
   createdAt: string;
   createdAtEpochMs?: number | null;

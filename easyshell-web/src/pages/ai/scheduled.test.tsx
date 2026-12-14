@@ -21,7 +21,6 @@ vi.mock('../../api/ai', () => ({
   getScheduledTasks: vi.fn(),
   createScheduledTask: vi.fn(),
   updateScheduledTask: vi.fn(),
-  rebindScheduledExecutionAccount: vi.fn(),
   deleteScheduledTask: vi.fn(),
   enableScheduledTask: vi.fn(),
   disableScheduledTask: vi.fn(),
@@ -142,14 +141,6 @@ async function fillCommonFields(name = 'Nightly security') {
   fireEvent.change(screen.getByLabelText('scheduled.field.name'), {
     target: { value: name },
   });
-  fireEvent.mouseDown(
-    screen.getByRole('combobox', { name: 'scheduled.executionAccount' }),
-  );
-  fireEvent.click(
-    await screen.findByText('scheduler-account', {
-      selector: '.ant-select-item-option-content',
-    }),
-  );
   fireEvent.mouseDown(screen.getByRole('combobox', { name: 'scheduled.field.targetIds' }));
   fireEvent.click(
     await screen.findByText('web-1 (10.0.0.1)', {
@@ -168,12 +159,19 @@ async function chooseSecurityTaskType() {
   await screen.findByTestId('security-policy-section');
 }
 
-describe('scheduled task execution accounts', () => {
-  it('uses the active user directory instead of the account-administration list', async () => {
-    render(<AiScheduled />);
-
-    await waitFor(() => expect(getUserDirectory).toHaveBeenCalled());
+describe('scheduled script options', () => {
+  it('saves a script-only schedule with no executor, analysis or notifications', async () => {
+    await openCreate();
+    await fillCommonFields('Script only');
+    expect(screen.queryByRole('combobox', { name: 'scheduled.executionAccount' })).toBeNull();
+    expect(screen.getByRole('switch', { name: 'reports.detail.aiAnalysis' }).getAttribute('aria-checked')).toBe('false');
+    expect(screen.queryByRole('combobox', { name: 'scheduled.field.notifyChannels' })).toBeNull();
     expect(getUserList).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'common.create' }));
+    await waitFor(() => expect(createScheduledTask).toHaveBeenCalledOnce());
+    const [request] = vi.mocked(createScheduledTask).mock.calls[0];
+    expect(request).toMatchObject({ aiPrompt: '', notifyStrategy: 'none', notifyChannels: '' });
+    expect(request).not.toHaveProperty('executionUserId');
   });
 });
 
@@ -278,19 +276,22 @@ describe('security scan policy form', () => {
     });
   });
 
-  it('keeps the legacy SCRIPT form unchanged and sends no security policy', async () => {
+  it('opts into AI analysis and a notification strategy for a scheduled script', async () => {
     await openCreate();
     await fillCommonFields('Legacy script plan');
 
     expect(screen.queryByTestId('security-policy-section')).toBeNull();
+    fireEvent.click(screen.getByRole('switch', { name: 'reports.detail.aiAnalysis' }));
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'scheduled.field.notifyStrategy' }));
+    const alertPolicy = await screen.findByRole('option', { name: 'scheduled.field.notifyStrategyOnAlert' });
+    await waitFor(() => expect(alertPolicy.getAttribute('aria-disabled')).not.toBe('true'));
+    fireEvent.click(alertPolicy);
     fireEvent.mouseDown(
-      screen.getByRole('combobox', { name: 'scheduled.field.notifyChannels' }),
+      await screen.findByRole('combobox', { name: 'scheduled.field.notifyChannels' }),
     );
-    expect(
-      await screen.findByText('scheduled.channel.feishu', {
-        selector: '.ant-select-item-option-content',
-      }),
-    ).toBeTruthy();
+    fireEvent.click(await screen.findByText('scheduled.channel.feishu', {
+      selector: '.ant-select-item-option-content',
+    }));
     expect(
       screen.queryByText('scheduled.channel.inapp', {
         selector: '.ant-select-item-option-content',
@@ -305,7 +306,8 @@ describe('security scan policy form', () => {
 
     const request = vi.mocked(createScheduledTask).mock.calls[0][0];
     expect(request.taskType).toBe('inspect');
-    expect(request.notifyStrategy).toBe('none');
+    expect(request.notifyStrategy).toBe('on_alert');
+    expect(request.notifyChannels).toBe('feishu');
     expect(request.aiPrompt).toBe('legacy prompt');
     expect(
       Object.prototype.hasOwnProperty.call(request, 'securityPolicyJson'),

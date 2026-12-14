@@ -88,7 +88,11 @@ public class AiScheduledTask extends BaseEntity {
     @Column(name = "execution_user_id")
     private Long executionUserId;
 
-    public Long executionActor() { return executionUserId != null ? executionUserId : createdBy; }
+    public Long executionActor() { return createdBy; }
+
+    public boolean requiresCreatorReview() {
+        return executionUserId != null && !executionUserId.equals(createdBy);
+    }
 
     /**
      * Notification policy: none, always, on_alert, on_failure, or ai_decide.

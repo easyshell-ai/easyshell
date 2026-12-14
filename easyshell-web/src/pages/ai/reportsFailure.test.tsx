@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 
 vi.mock('react-i18next', async () => {
   const { translateForTest } = await import('../../i18n/testTranslate');
@@ -17,15 +18,36 @@ beforeAll(() => {
 
 describe('report detail failures', () => {
   const report = (id: number, taskName: string) => ({ id, taskName, taskType: 'inspect', status: 'SUCCESS', targetSummary: 'host', createdAt: '2026-01-01', scriptOutput: `secret ${id}` });
-  const unavailable = 'Report details are unavailable. Please retry.';
+  const unavailable = 'The execution log is unavailable. Please retry.';
 
   beforeEach(() => {
     vi.mocked(getInspectReports).mockResolvedValue({ code: 200, data: { content: [report(1, 'first'), report(2, 'second')], totalElements: 2 } } as never);
   });
+  it('shows saved output and the execution task without an AI analysis', async () => {
+    vi.mocked(getInspectReport).mockResolvedValueOnce({ code: 200, data: {
+      ...report(1, 'first'), status: 'success', aiAnalysis: null, executionTaskId: 'task/1', scriptOutput: 'plain run output',
+    } } as never);
+    render(<MemoryRouter><AiReports /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'first' }));
+    expect(await screen.findByText('plain run output')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open execution task' }).getAttribute('href')).toBe('/task?taskId=task%2F1');
+    expect(screen.queryByRole('heading', { name: 'AI Analysis' })).toBeNull();
+  });
+
+  it('shows an analysis section when the execution has AI results', async () => {
+    vi.mocked(getInspectReport).mockResolvedValueOnce({ code: 200, data: {
+      ...report(1, 'first'), status: 'success', aiAnalysis: 'Stored analysis',
+    } } as never);
+    render(<AiReports />);
+    fireEvent.click(await screen.findByRole('button', { name: 'first' }));
+    expect(await screen.findByRole('heading', { name: /AI Analysis/i })).toBeTruthy();
+    expect(screen.getByText('secret 1')).toBeTruthy();
+  });
+
   it('shows a waiting confirmation with a link to its exact request task', async () => {
     vi.mocked(getInspectReport).mockResolvedValueOnce({ code: 200, data: { ...report(1, 'waiting'), status: 'pending_confirmation', pendingTaskId: 'request/1', scriptOutput: '' } } as never);
     render(<AiReports />);
-    fireEvent.click((await screen.findAllByRole('button', { name: /View Details/ }))[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'first' }));
     expect(await screen.findByText('This scheduled run is waiting for confirmation of its exact execution intent and targets. It has not failed or been dispatched.')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Review pending confirmations' }).getAttribute('href')).toBe('/task?taskId=request%2F1');
   });
@@ -35,8 +57,7 @@ describe('report detail failures', () => {
     else vi.mocked(getInspectReport).mockRejectedValueOnce(new Error('offline'));
     vi.mocked(getInspectReport).mockResolvedValueOnce({ code: 200, data: report(2, 'second') } as never);
     render(<AiReports />);
-    const buttons = await screen.findAllByRole('button', { name: /View Details/ });
-    fireEvent.click(buttons[1]);
+    fireEvent.click(await screen.findByRole('button', { name: 'second' }));
     expect(await screen.findByText(unavailable)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('secret 2')).toBeTruthy();
@@ -53,16 +74,17 @@ describe('report detail failures', () => {
       .mockResolvedValueOnce({ code: 200, data: report(1, 'first') } as never)
       .mockImplementationOnce(() => new Promise((resolve) => { resolveClosed = resolve; }));
     render(<AiReports />);
-    const buttons = await screen.findAllByRole('button', { name: /View Details/ });
-    fireEvent.click(buttons[0]);
+    const first = await screen.findByRole('button', { name: 'first' });
+    const second = screen.getByRole('button', { name: 'second' });
+    fireEvent.click(first);
     expect(await screen.findByText('secret 1')).toBeTruthy();
-    fireEvent.click(buttons[1]);
+    fireEvent.click(second);
     expect(screen.queryByText('secret 1')).toBeNull();
-    fireEvent.click(buttons[0]);
+    fireEvent.click(first);
     expect(await screen.findByText('secret 1')).toBeTruthy();
     await act(async () => { resolveSecond({ code: 200, data: report(2, 'second') } as never); });
     expect(screen.queryByText('secret 2')).toBeNull();
-    fireEvent.click(buttons[1]);
+    fireEvent.click(second);
     expect(screen.queryByText('secret 1')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /close/i }));
     await act(async () => { resolveClosed({ code: 200, data: report(2, 'second') } as never); });

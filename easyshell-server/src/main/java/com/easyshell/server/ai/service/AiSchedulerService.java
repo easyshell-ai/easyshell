@@ -57,6 +57,10 @@ public class AiSchedulerService {
 
     public void scheduleTask(AiScheduledTask task) {
         cancelTask(task.getId());
+        if (task.requiresCreatorReview()) {
+            log.info("Scheduled task {} needs review by its creator before it can run", task.getId());
+            return;
+        }
         try {
             String cronExpr = normalizeCronExpression(task.getCronExpression());
             java.time.ZoneId zone;
@@ -99,8 +103,24 @@ public class AiSchedulerService {
 
     public void executeScheduledTaskAsync(Long scheduledTaskId, Long actorId) {
         users.requireActive(actorId);
+        AiScheduledTask task = scheduledTaskRepository.findById(scheduledTaskId)
+                .orElseThrow(() -> new com.easyshell.server.common.exception.BusinessException(404, "NOT_FOUND"));
+        requireCreator(task, actorId);
+        requireCreatorReviewComplete(task);
         taskScheduler.schedule(() -> executeScheduledTask(scheduledTaskId, true, actorId),
                 java.time.Instant.now());
+    }
+
+    public static void requireCreator(AiScheduledTask task, Long actorId) {
+        if (actorId == null || !actorId.equals(task.getCreatedBy())) {
+            throw new com.easyshell.server.common.exception.BusinessException(403, "SCHEDULE_CREATOR_ONLY");
+        }
+    }
+
+    public static void requireCreatorReviewComplete(AiScheduledTask task) {
+        if (task.requiresCreatorReview()) {
+            throw new com.easyshell.server.common.exception.BusinessException(409, "SCHEDULE_CREATOR_REVIEW_REQUIRED");
+        }
     }
 
     public void executeScheduledTask(Long scheduledTaskId) {
@@ -111,6 +131,10 @@ public class AiSchedulerService {
         AiScheduledTask scheduledTask = scheduledTaskRepository.findById(scheduledTaskId).orElse(null);
         if (scheduledTask == null) {
             log.warn("Scheduled task {} not found, skipping", scheduledTaskId);
+            return;
+        }
+        if (scheduledTask.requiresCreatorReview() || (manualRun && !triggerActor.equals(scheduledTask.getCreatedBy()))) {
+            log.warn("Scheduled task {} failed its creator check, skipping", scheduledTaskId);
             return;
         }
         if (!manualRun && !scheduledTask.getEnabled()) {
@@ -393,30 +417,30 @@ public class AiSchedulerService {
 
     public static final Map<String, BuiltInTemplate> BUILT_IN_TEMPLATES = Map.copyOf(Map.of(
             "inspect", new BuiltInTemplate(
-                    "inspect", "系统健康巡检",
-                    "检查 CPU、内存、磁盘、负载、僵尸进程等系统指标",
+                    "inspect", "System Inspection",
+                    "Check CPU, memory, disks, load, and zombie processes.",
                     SYSTEM_HEALTH_SCRIPT,
-                    "请分析以下系统健康巡检结果，指出异常项并给出优化建议："),
+                    "Analyze the system inspection results. Identify anomalies and suggest improvements."),
             "detect", new BuiltInTemplate(
-                    "detect", "软件资产扫描",
-                    "探测主机上运行的软件和 Docker 容器",
+                    "detect", "Software Detection",
+                    "Identify software and Docker containers running on the host.",
                     SOFTWARE_DETECT_SCRIPT,
-                    "请分析以下软件资产扫描结果，总结软件清单并指出版本过旧或存在安全风险的组件："),
+                    "Summarize the detected software. Flag outdated versions and components that may pose security risks."),
             "security", new BuiltInTemplate(
-                    "security", "安全审计",
-                    "检查 SSH 配置、防火墙、可疑用户、SUID 文件等安全项",
+                    "security", "Security Audit",
+                    "Review SSH and firewall configuration, user accounts, and SUID files.",
                     SECURITY_AUDIT_SCRIPT,
-                    "请分析以下安全审计结果，识别安全风险并按严重程度排列，给出修复建议："),
+                    "Summarize the audit findings by severity and suggest remediation."),
             "disk", new BuiltInTemplate(
-                    "disk", "磁盘容量检查",
-                    "检查磁盘使用率、inode 使用率、大文件、大目录",
+                    "disk", "Disk Check",
+                    "Check disk and inode usage and locate large files and directories.",
                     DISK_CAPACITY_SCRIPT,
-                    "请分析以下磁盘容量检查结果，指出磁盘空间紧张的分区并给出清理建议："),
+                    "Identify partitions running low on space and suggest cleanup options."),
             "docker_health", new BuiltInTemplate(
-                    "docker_health", "Docker 健康检查",
-                    "检查 Docker 引擎状态、容器健康、镜像清理、网络和卷",
+                    "docker_health", "Docker Health Check",
+                    "Check Docker Engine, container health, images, networks, and volumes.",
                     DOCKER_HEALTH_SCRIPT,
-                    "请分析以下 Docker 健康检查结果，指出异常容器和需要清理的资源：")));
+                    "Identify unhealthy containers and resources that may need cleanup.")));
 
     public static String getBuiltInTemplate(String taskType) {
         BuiltInTemplate template = BUILT_IN_TEMPLATES.get(taskType);

@@ -1,5 +1,33 @@
 {
   "aiOps": {
+    "feedback": {
+      "invalidName": "請輸入有效的名稱。",
+      "invalidSettings": "請檢查設定後再試一次。",
+      "invalidAddress": "請輸入有效的網站或網路位址。",
+      "targetUnavailable": "選取的目標無法使用。請重新整理並重新選取。",
+      "scopeChanged": "監控範圍已變更。請重新整理並核對目標。",
+      "invalidBinding": "請為此網路檢查選取計畫範圍內的主機。",
+      "planPaused": "請先恢復值守計畫，再啟動執行。",
+      "limitReached": "已達設定上限。請移除一個現有項目後再試。",
+      "locked": "此設定已鎖定。請解除鎖定後再編輯。",
+      "relatedRuleActive": "請先暫停相關規則，再更改此設定。",
+      "pauseForTrial": "請先暫停監控，再執行試採。",
+      "reasonRequired": "請輸入變更原因。",
+      "addressForbidden": "監控原則不允許使用此位址或連接埠。",
+      "managedMonitor": "請在管理此監控的 AI 維運計畫中查看。",
+      "invalidRetention": "請輸入有效的保留期限。",
+      "invalidCleanupTime": "請輸入有效的清理時間。",
+      "busy": "監控忙碌中，請稍後再試。",
+      "dnsFailed": "無法解析目標主機名稱。",
+      "networkFailure": "無法與目標通訊。",
+      "timedOut": "檢查超出時間限制。",
+      "invalidReading": "檢查未傳回有效的取樣值。",
+      "invalidSchedule": "請輸入有效的 Cron 運算式。",
+      "invalidTimeZone": "請選取有效的時區。",
+      "trialDetail": "請開啟規則以查看試採結果。",
+      "monitorRunDetail": "本次監控檢查發現問題，請查看診斷詳細資料。",
+      "diagnostic": "診斷詳細資料"
+    },
     "planView": {
       "ruleHistoryHelp": "這是同一條規則的紀錄：先儲存設定，再另外啟用。",
       "title": "計畫詳情",
@@ -2861,7 +2889,7 @@
     "workflow_editor": "工作流程編輯器",
     "workflow_run": "工作流程執行",
     "workflow_approvals": "工作流程核准",
-    "ai_inspection": "AI 維運",
+    "ai_ops": "AI 維運",
     "files": "檔案",
     "script_market": "腳本市場"
   },
@@ -3570,9 +3598,26 @@
     "masterSwitchHint": "關閉 AI 後，對話、Embedding 和連線測試都會被拒絕；準備使用模型時再開啟。"
   },
   "scheduled": {
-    "executionAccount": "執行賬戶",
-    "executionAccountHint": "執行使用此活動賬戶 。 如果已禁用, 則在此複選; 建立者保持不變 。",
-    "executionAccountRequired": "選擇活動執行賬戶",
+    "templateDescription": {
+      "inspect": "檢查 CPU、記憶體、磁碟、負載及殭屍程序。",
+      "detect": "識別主機上執行的軟體及 Docker 容器。",
+      "security": "檢查 SSH、防火牆、使用者帳號和 SUID 檔案。",
+      "disk": "檢查磁碟和 inode 的使用情況，找出大型檔案和目錄。",
+      "docker_health": "檢查 Docker 引擎、容器健康狀態、映像檔、網路和磁碟區。"
+    },
+    "templatePrompt": {
+      "inspect": "分析系統巡檢結果，找出異常並提出改進建議。",
+      "detect": "彙整偵測到的軟體，標示版本過舊或可能有安全風險的元件。",
+      "security": "依嚴重程度彙整稽核發現，並提出修正建議。",
+      "disk": "找出空間不足的分割區，並提出清理建議。",
+      "docker_health": "指出不健康的容器以及可能需要清理的資源。"
+    },
+    "creator": "建立者",
+    "creatorOnly": "只有建立者可以編輯、啟用或執行此任務。",
+    "creatorReview": "待建立者確認",
+    "creatorReviewHint": "此任務原本使用其他帳號執行。請核對指令碼、目標和排程；儲存後會使用你的帳號執行。",
+    "defaultAnalysisPrompt": "摘要指令碼輸出，指出有證據支持的異常和需要核對的事項。",
+    "analysisRequiredForNotification": "此通知策略需要啟用 AI 分析。",
     "title": "計劃任務",
     "createTask": "新任務",
     "editTask": "編輯已排定的任務",
@@ -3711,7 +3756,7 @@
       "time": "索賠日期:",
       "state": "狀態",
       "error": "詳細資料",
-      "hint": "SENT意味著只提交執行;實際完成是在任務/報告之後。 UNKNOWN從未被自動複試."
+      "hint": "「已提交」表示執行已排入佇列。請在任務或執行記錄中確認是否完成。結果未知的執行不會自動重試。"
     },
     "channel": {
       "telegram": "Telegram",
@@ -3748,12 +3793,12 @@
     "pendingConfirmationHint": "這一預定的執行正在等待確認其確切的處決意圖和目標。 它沒有失敗,也沒有被髮出。",
     "reviewConfirmation": "審查待確認事項",
     "historyUnavailable": "一些歷史報告是無法提供的,因為其來源身份無法核實。 歷史資料尚未刪除 。",
-    "detailUnavailable": "報告細節不詳。 請重試.",
-    "title": "檢查報告",
+    "detailUnavailable": "暫時無法載入執行記錄，請重試。",
+    "title": "執行記錄",
     "fetchError": "獲取檢查報告失敗",
     "detailError": "獲取報告細節失敗",
-    "noReports": "無檢查報告",
-    "detailTitle": "檢查報告詳情",
+    "noReports": "尚無執行記錄",
+    "detailTitle": "執行詳情",
     "col": {
       "taskName": "任務名稱",
       "taskType": "任務型別",
@@ -3771,7 +3816,7 @@
       "aiAnalysis": "AI 分析",
       "noAnalysis": "還沒有AI分析"
     },
-    "search": "搜尋巡檢報告"
+    "search": "搜尋執行記錄"
   },
   "approval": {
     "frozenIntent": "凍結的處決意圖和目標",
@@ -6500,7 +6545,7 @@
     "workflows": "工作流程",
     "schedules": "附表",
     "auditLogs": "審計日誌",
-    "inspectReports": "AI 報告",
+    "inspectReports": "執行記錄",
     "taskCenter": "任務中心",
     "noAttentionHosts": "所有線上主機現在執行順利.",
     "allOnlineNoWc": "不錯! 0離線主機——洗手間完全空置.",
@@ -6547,6 +6592,9 @@
     "noData": "沒有要顯示的程序資料"
   },
   "questions": {
+    "repeatedTool": "AI 已用相同的參數呼叫 {{tool}} {{calls}} 次。要繼續還是停止？",
+    "continueTool": "繼續",
+    "stopTool": "停止",
     "title": "需要你的回答嗎?",
     "fromChild": "副特工需要你的回答",
     "multiple": "多重選擇",
@@ -6715,6 +6763,17 @@
     }
   },
   "notifications": {
+    "operations": {
+      "approval": "AI 維運正在等待核准",
+      "question": "AI 維運需要你的回答",
+      "startFailed": "AI 維運調查未能啟動",
+      "interrupted": "AI 維運調查已中斷",
+      "repairUnknown": "AI 維運修復結果未知",
+      "repairVerified": "AI 維運修復已通過驗證",
+      "repairUnverified": "AI 維運修復未通過驗證",
+      "repairFailed": "AI 維運修復失敗",
+      "task": "任務：{{id}}"
+    },
     "hostOperation": {
       "action": "動作",
       "target": "對象",
@@ -6754,6 +6813,11 @@
       "body": "主辦安保活動需要注意。 開啟安全控制檯審查."
     },
     "monitor": {
+      "alertNamed": "監控警示：{{name}}",
+      "recovered": "監控已恢復",
+      "recoveredNamed": "監控已恢復：{{name}}",
+      "recoveredBody": "{{metric}} 已恢復到閾值範圍內。目前值：{{current}}。",
+      "recoveredGeneric": "監控指標已恢復到閾值範圍內，請開啟監控查看詳細資料。",
       "title": "監視器提示",
       "body": "{{metric}} {{comparator}} {{threshold}},現為{{current}} .",
       "bodyGeneric": "越過了監視器的門檻。 開放監控審查."

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Collapse, Empty, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Spin, Switch, Tag, Typography, message } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { operationError } from '../../i18n/visibleError';
 import { Link, useSearchParams } from 'react-router-dom';
 import dayjs from 'dayjs';
 import {
@@ -58,7 +59,7 @@ function RuleEditor({ rule, rules, save, close, saving, unconfirmed, readRules, 
     }
   };
   return <Modal open className="ops-editor" title={t(rule ? 'aiOps.editRule' : 'aiOps.newRule')} onCancel={close} onOk={() => form.submit()}
-    width="min(560px, calc(100vw - 24px))" okText={t('common.save')} confirmLoading={saving}
+    width="min(560px, calc(100vw - 24px))" okText={t('common.save')} cancelText={t('common.cancel')} confirmLoading={saving}
     okButtonProps={{ disabled: !current || !!unconfirmed }} cancelButtonProps={{ disabled: saving }}
     footer={buttons => <>
       {unconfirmed && <Alert className="ops-form-error" type="warning" showIcon title={t('aiOps.saveOutcomeUnknown')}
@@ -163,8 +164,8 @@ export default function OpsRules({ planId, plansPage = 1, planEnabled = true, ho
   const hostReference = (id: string) => hostNames?.has(id)
     ? <Link to={`/host/${encodeURIComponent(id)}`}>{hostLabel(id)}</Link> : hostLabel(id);
 
-  const mutate = async <T,>(action: () => Promise<ApiResponse<T>>, success?: (result: T) => void,
-    onUnknown: () => void = () => { message.error(t('aiOps.ruleSaveFailed')); }) => {
+  const mutate = async <T,>(action: () => Promise<ApiResponse<T>>, failureKey: string,
+    success?: (result: T) => void, onUnknown: () => void = () => { message.error(t(failureKey)); }) => {
     if (mutationInFlight.current) return;
     mutationInFlight.current = true;
     setBusy(true);
@@ -175,12 +176,7 @@ export default function OpsRules({ planId, plansPage = 1, planEnabled = true, ho
         return;
       }
       if (response.code !== 200) {
-        const code = response.errorCode ?? response.message;
-        const messageKey = code === 'AI_OPS_RULE_TRIAL_REQUIRED' ? 'aiOps.planView.trialRequired'
-          : code === 'AI_OPS_COLLECTOR_APPROVAL_REQUIRED' ? 'components.approval.needConfirm'
-          : code === 'AI_OPS_CUSTOM_COLLECTOR_SCRIPT_INVALID' || code === 'AI_OPS_COLLECTOR_SCRIPT_BLOCKED'
-            ? 'aiOps.planView.customShellRejected' : undefined;
-        message.error(messageKey ? t(messageKey) : response.message || t('aiOps.ruleSaveFailed'));
+        message.error(operationError(t, response, failureKey));
         return;
       }
       success?.(response.data);
@@ -247,7 +243,7 @@ export default function OpsRules({ planId, plansPage = 1, planEnabled = true, ho
           {!rule.deleted && !readFailed && rule.approvalStatus === 'pending' && <Link to="/approvals">{t('approval.title')}</Link>}
           {!rule.deleted && <div className="ops-detail-actions">
             <Button size="small" disabled={busy} onClick={() => { setUnconfirmed(undefined); setEditor({ rule }); }}>{t('common.edit')}</Button>
-            <Button size="small" disabled={busy} onClick={() => void mutate(() => setOpsRuleLocked(planId, rule.id, !rule.locked))}>
+            <Button size="small" disabled={busy} onClick={() => void mutate(() => setOpsRuleLocked(planId, rule.id, !rule.locked), 'aiOps.ruleSaveFailed')}>
               {t(rule.locked ? 'aiOps.unlockRule' : 'aiOps.lockRule')}
             </Button>
             <Button size="small" disabled={busy || readFailed || trialUnavailable || trialInProgress || rule.approvalStatus === 'pending'} onClick={() => {
@@ -256,7 +252,8 @@ export default function OpsRules({ planId, plansPage = 1, planEnabled = true, ho
             }}>{t('aiOps.trialRun')}</Button>
             {!readFailed && trialUnavailable && <HelpTip interactive title={t('aiOps.trialUnavailable')}
               ariaLabel={t('aiOps.fieldHelp', { field: t('aiOps.trialRun') })} />}
-            <Popconfirm title={t('aiOps.deleteRule')} onConfirm={() => mutate(() => deleteOpsRule(planId, rule.id))}>
+            <Popconfirm title={t('aiOps.deleteRule')} okText={t('common.delete')} cancelText={t('common.cancel')}
+              onConfirm={() => mutate(() => deleteOpsRule(planId, rule.id), 'common.deleteFailed')}>
               <Button size="small" disabled={busy} danger>{t('common.delete')}</Button>
             </Popconfirm>
           </div>}
@@ -334,16 +331,16 @@ export default function OpsRules({ planId, plansPage = 1, planEnabled = true, ho
         setEditor(undefined);
       }}
       save={values => {
-        void mutate(() => saveOpsRule(planId, values, editor.rule?.id), result => {
+        void mutate(() => saveOpsRule(planId, values, editor.rule?.id), 'aiOps.ruleSaveFailed', result => {
           if (result) setEditor(undefined);
           else setUnconfirmed(values);
         }, () => setUnconfirmed(values));
       }} />}
     {trial && <Modal open className="ops-editor" title={t('aiOps.trialRun')} onCancel={() => { if (!busy) setTrial(undefined); }}
-      okText={t('aiOps.trialRun')}
+      okText={t('aiOps.trialRun')} cancelText={t('common.cancel')}
        confirmLoading={busy} okButtonProps={{ disabled: readFailed || !trialHost }} onOk={() => {
-         if (!readFailed && trialHost) void mutate(() => runOpsRule(planId, trial.id, trialHost), result => {
-          message.success(result?.status ? t(`aiOps.status.${result.status}`, { defaultValue: result.status }) : t('aiOps.runAccepted'));
+         if (!readFailed && trialHost) void mutate(() => runOpsRule(planId, trial.id, trialHost), 'monitor.runFailed', result => {
+          message.success(result?.status ? t(`aiOps.status.${result.status}`, { defaultValue: t('aiOps.runAccepted') }) : t('aiOps.runAccepted'));
           setTrial(undefined);
         });
       }}>
@@ -353,8 +350,10 @@ export default function OpsRules({ planId, plansPage = 1, planEnabled = true, ho
            options={trial.hosts.map(hostId => ({ value: hostId, label: hostLabel(hostId) }))} />}
     </Modal>}
     {version && <Modal open className="ops-editor" title={`${t('aiOps.rollbackRule')} · ${t('aiOps.version', { version: version.version })}`}
-      confirmLoading={busy} onCancel={() => { if (!busy) setVersion(undefined); }}
-      onOk={() => void mutate(() => rollbackOpsRule(planId, version.ruleId, version.version, rollbackReason.trim()), () => setVersion(undefined))}>
+      confirmLoading={busy} okText={t('aiOps.rollbackRule')} cancelText={t('common.cancel')}
+      onCancel={() => { if (!busy) setVersion(undefined); }}
+      onOk={() => void mutate(() => rollbackOpsRule(planId, version.ruleId, version.version, rollbackReason.trim()),
+        'aiOps.ruleSaveFailed', () => setVersion(undefined))}>
       <Input.TextArea aria-label={t('aiOps.changeReason')} placeholder={t('aiOps.changeReason')} rows={2} maxLength={512}
         value={rollbackReason} onChange={event => setRollbackReason(event.target.value)} />
     </Modal>}

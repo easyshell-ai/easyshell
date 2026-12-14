@@ -20,19 +20,21 @@ class RepeatedToolCallGuardTest {
     @Test
     void thirdIdenticalCallAsksAndStopEndsTheTurn() {
         when(questions.ask(any(), anyString(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()))
-                .thenReturn("{\"values\":[\"停止\"]}");
+                .thenReturn("{\"values\":[\"Stop\"]}");
         var guard = new RepeatedToolCallGuard(3, Set.of());
         assertThat(guard.check("createTask", "{\"b\":2,\"a\":1}", context, questions).stop()).isFalse();
         assertThat(guard.check("createTask", "{\"a\":1,\"b\":2}", context, questions).stop()).isFalse();
         var decision = guard.check("createTask", "{\"a\":1,\"b\":2}", context, questions);
         assertThat(decision.stop()).isTrue();
-        assertThat(decision.message()).contains("重复调用");
+        assertThat(decision.message()).contains("stopped the repeated tool call");
+        verify(questions).ask(eq(context), contains("Continue or stop?"), eq(List.of("Continue", "Stop")),
+                eq(false), eq(false), eq(false), isNull());
     }
 
     @Test
     void alternatingAbCallsStillTriggerOnEachThirdOccurrence() {
         when(questions.ask(any(), anyString(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any()))
-                .thenReturn("{\"values\":[\"继续\"]}");
+                .thenReturn("{\"values\":[\"Continue\"]}");
         var guard = new RepeatedToolCallGuard(3, Set.of());
         for (int i = 0; i < 2; i++) {
             assertThat(guard.check("a", "{}", context, questions).stop()).isFalse();
@@ -41,6 +43,14 @@ class RepeatedToolCallGuardTest {
         assertThat(guard.check("a", "{}", context, questions).stop()).isFalse();
         assertThat(guard.check("b", "{}", context, questions).stop()).isFalse();
         verify(questions, times(2)).ask(any(), anyString(), any(), anyBoolean(), anyBoolean(), anyBoolean(), any());
+    }
+
+    @Test
+    void continuesOnlyAfterTheCurrentOrLegacyContinueChoice() {
+        assertThat(RepeatedToolCallGuard.choseContinue("{\"answer\":{\"values\":[\"Continue\"]}}")).isTrue();
+        assertThat(RepeatedToolCallGuard.choseContinue("{\"answer\":{\"values\":[\"继续\"]}}")).isTrue();
+        assertThat(RepeatedToolCallGuard.choseContinue("{\"answer\":{\"values\":[\"Stop\"]}}")).isFalse();
+        assertThat(RepeatedToolCallGuard.choseContinue("{\"answer\":{\"values\":[\"停止\"]}}")).isFalse();
     }
 
     @Test

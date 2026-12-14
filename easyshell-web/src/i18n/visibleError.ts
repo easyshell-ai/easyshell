@@ -1,3 +1,5 @@
+import { operationErrorLabels } from './operationErrorLabels';
+
 const CODE_PREFIX = /^([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)(?=$|[:\s])/;
 const BARE_CODE = /^[A-Z][A-Z0-9_]{2,}$/;
 const TRANSLATION_KEY = /^[a-z][\w-]*(?:\.[\w-]+)+$/;
@@ -28,8 +30,10 @@ export function businessErrorCode(response: { errorCode?: unknown; message?: unk
   return CODE_PREFIX.exec(text)?.[1] ?? (BARE_CODE.test(text) ? text : undefined);
 }
 
+type TranslateError = (key: string, options?: { defaultValue: string }) => string;
+
 /** Translate known codes and show an actionable fallback for unknown technical values. */
-export function visibleError(t: (key: string, options?: { defaultValue: string }) => string,
+export function visibleError(t: TranslateError,
   message: unknown, fallback: string, errorCode?: unknown): string {
   const text = typeof message === 'string' ? message.trim() : '';
   const code = businessErrorCode({ errorCode, message: text });
@@ -38,6 +42,15 @@ export function visibleError(t: (key: string, options?: { defaultValue: string }
 
   const messageOrFallback = !text || machineText ? fallback : text;
   if (!code) return messageOrFallback;
-  const label = Object.hasOwn(errorLabels, code) ? errorLabels[code] : undefined;
+  const labels = Object.hasOwn(operationErrorLabels, code) ? operationErrorLabels : errorLabels;
+  const label = Object.hasOwn(labels, code) ? labels[code] : undefined;
   return t(`errors.${code}`, { defaultValue: label ? t(label) : messageOrFallback });
+}
+
+/** Use the action-specific fallback for untranslated server prose or technical codes. */
+export function operationError(t: TranslateError, response: { code?: number; message?: unknown; errorCode?: unknown },
+  fallbackKey: string): string {
+  const stableCode = businessErrorCode(response);
+  const fallback = t(response.code === 401 || response.code === 403 ? 'errors.ACCESS_DENIED' : fallbackKey);
+  return visibleError(t, '', fallback, stableCode);
 }

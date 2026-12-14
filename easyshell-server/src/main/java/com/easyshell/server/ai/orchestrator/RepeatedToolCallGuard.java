@@ -18,6 +18,8 @@ import java.util.TreeMap;
 
 /** Detects the same tool call repeating across a whole user turn, not only adjacent calls. */
 public final class RepeatedToolCallGuard {
+    static final String STOPPED_MESSAGE = "The user stopped the repeated tool call.";
+
     record Decision(boolean stop, String message, String waitKind, String waitRef) {
         Decision(boolean stop, String message) { this(stop, message, null, null); }
         boolean suspended() { return waitKind != null && waitRef != null; }
@@ -57,21 +59,30 @@ public final class RepeatedToolCallGuard {
         if (count < threshold || prompted.contains(key)) return new Decision(false, null);
         prompted.add(key);
         String answer = questions == null ? null : questions.ask(context,
-                "AI 已经第 " + count + " 次用同样的参数调用 `" + toolName + "`，可能陷入了循环。继续还是停止？",
-                List.of("继续", "停止"), false, false, false, null);
+                "The AI has called `" + toolName + "` " + count + " times with the same arguments. It may be stuck in a loop. Continue or stop?",
+                List.of("Continue", "Stop"), false, false, false, null);
         if (answer != null && questions != null && questions.isWaitingResult("askUser", answer)) {
             String waitRef = questions.waitingQuestionId(context, "askUser", answer);
             if (allowSuspension && waitRef != null)
                 return new Decision(false, null, "REPEATED_CALL", waitRef);
-            return new Decision(true, "重复调用确认记录不可用，本轮已停止");
+            return new Decision(true, "The confirmation for the repeated tool call is unavailable. This turn has stopped.");
         }
-        if (answer != null && answer.contains("停止")) {
-            return new Decision(true, "用户因重复调用中止");
+        if (answer != null && choseStop(answer)) {
+            return new Decision(true, STOPPED_MESSAGE);
         }
         if (answer == null || answer.contains("TIMEOUT") || answer.contains("CANCELLED")) {
-            return new Decision(true, "重复调用等待超时，本轮已停止");
+            return new Decision(true, "No answer was received for the repeated tool call. This turn has stopped.");
         }
         return new Decision(false, null);
+    }
+
+    // Unresolved questions from older sessions can still contain the previous labels.
+    static boolean choseContinue(String answer) {
+        return answer != null && (answer.contains("\"Continue\"") || answer.contains("继续")) && !choseStop(answer);
+    }
+
+    private static boolean choseStop(String answer) {
+        return answer.contains("\"Stop\"") || answer.contains("停止");
     }
 
     private String normalize(String arguments) {

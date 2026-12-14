@@ -58,6 +58,18 @@ class AiSchedulerSecurityBranchTest {
         verifyNoInteractions(securitySchedules, inspect);
     }
 
+    @Test
+    void legacyExecutorCannotStartScheduledWorkBeforeOwnerReview() {
+        var task = task(AiScheduledTask.SECURITY_SCAN);
+        task.setExecutionUserId(8L);
+        when(tasks.findById(5L)).thenReturn(Optional.of(task));
+
+        scheduler.scheduleTask(task);
+        scheduler.executeScheduledTask(5L);
+
+        verifyNoInteractions(taskScheduler, securitySchedules, occurrences, inspect);
+    }
+
     private static AiScheduledTask task(String type) {
         AiScheduledTask task = new AiScheduledTask();
         task.setId(5L);
@@ -68,7 +80,7 @@ class AiSchedulerSecurityBranchTest {
         task.setTargetType("agent");
         task.setTargetIds("host-1");
         task.setEnabled(true);
-        task.setExecutionUserId(7L);
+        task.setCreatedBy(7L);
         return task;
     }
 }

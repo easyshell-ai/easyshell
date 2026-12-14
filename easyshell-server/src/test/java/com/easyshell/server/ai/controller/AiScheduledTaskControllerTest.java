@@ -78,16 +78,24 @@ class AiScheduledTaskControllerTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"view", "update", "delete", "enable", "disable", "run"})
-    void anyActiveAccountCanOperateScheduleAsActualActor(String action) {
+    @CsvSource({"view", "delete", "disable"})
+    void keepsSharedReadAndStopActions(String action) {
         AiScheduledTask task = task(1L);
         when(repository.findById(7L)).thenReturn(Optional.of(task));
-        if (action.equals("update")) when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
         invoke(action, auth(2L));
         verify(users, atLeastOnce()).requireActive(2L);
-        if (action.equals("run")) verify(scheduler).executeScheduledTaskAsync(7L, 2L);
         if (action.equals("disable") || action.equals("delete")) verify(scheduler).cancelTask(7L);
         assertThat(task.getCreatedBy()).isEqualTo(1L);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"update", "enable", "run"})
+    void onlyCreatorCanChangeOrStartExecution(String action) {
+        when(repository.findById(7L)).thenReturn(Optional.of(task(1L)));
+        assertThatThrownBy(() -> invoke(action, auth(2L)))
+                .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getCode()).isEqualTo(403));
+        verify(repository, never()).save(any());
+        verifyNoInteractions(scheduler);
     }
 
     @Test
@@ -131,7 +139,9 @@ class AiScheduledTaskControllerTest {
         body.setTargetType("agent");
         body.setTargetIds("agent-1");
         body.setEnabled(false);
-        assertThat(controller.create(body, auth(5L), request).getData().getCreatedBy()).isEqualTo(5L);
+        var created = controller.create(body, auth(5L), request).getData();
+        assertThat(created.getCreatedBy()).isEqualTo(5L);
+        assertThat(created.getExecutionUserId()).isEqualTo(5L);
     }
 
     @Test
@@ -211,18 +221,31 @@ class AiScheduledTaskControllerTest {
         body.setTargetType("agent");
         body.setTargetIds("host-1");
 
-        controller.update(7L, body, auth(2L), request);
+        controller.update(7L, body, auth(1L), request);
 
         assertThat(task.getDefinitionVersion()).isEqualTo(4);
     }
 
-    @Test void rebindChangesExecutionAccountWithoutRewritingCreatorAndAuditsActualActor() {
-        var task=task(1L);when(repository.findById(7L)).thenReturn(Optional.of(task));
-        var result=controller.rebindExecutionAccount(7L,new AiScheduledTaskController.ExecutionAccountRequest(3L),auth(2L),request);
-        assertThat(result.getData().getCreatedBy()).isEqualTo(1L);
-        assertThat(result.getData().getExecutionUserId()).isEqualTo(3L);
-        verify(users).requireActive(3L);
-        verify(audit).logSync(eq(2L),anyString(),eq("REBIND_SCHEDULED_EXECUTION_ACCOUNT"),eq("ai_scheduled_task"),eq("7"),eq("executionAccount=3"),anyString(),eq("success"));
+    @Test void legacyExecutorRequiresCreatorReviewAndCannotBeSelectedAgain() {
+        var task = task(1L);
+        task.setExecutionUserId(2L);
+        when(repository.findById(7L)).thenReturn(Optional.of(task));
+        var view = controller.getById(7L, auth(1L), request).getData();
+        assertThat(view.isCreatorReviewRequired()).isTrue();
+        assertThat(view.getExecutionUserId()).isEqualTo(1L);
+        assertThatThrownBy(() -> controller.enable(7L, auth(1L), request))
+                .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getCode()).isEqualTo(409));
+        var body = new AiScheduledTaskRequest();
+        body.setCronExpression("0 0 4 * * *");
+        body.setExecutionUserId(2L);
+        assertThatThrownBy(() -> controller.update(7L, body, auth(1L), request))
+                .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getCode()).isEqualTo(400));
+        assertThat(task.requiresCreatorReview()).isTrue();
+        verify(repository, never()).save(any());
+        when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
+        body.setExecutionUserId(null);
+        assertThat(controller.update(7L, body, auth(1L), request).getData().isCreatorReviewRequired()).isFalse();
+        assertThat(task.getExecutionUserId()).isEqualTo(1L);
     }
 
     @Test void auditFailureCannotChangeLiveSchedulerBeforeCommit() {

@@ -22,6 +22,8 @@ public class AiChatSegmentVO {
     private String toolResult;
     /** Durable risk-confirmation task id when this tool call suspended for human confirmation. */
     private String approvalTaskId;
+    /** Durable question id for a tool call that waited for the user. */
+    private String questionId;
     /** RUNNING, WAITING_APPROVAL, COMPLETED, FAILED or CANCELLED; server-owned. */
     private String partStatus;
 }

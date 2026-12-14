@@ -1,3 +1,5 @@
+import { OPS_PLANS_PATH } from '../router/paths';
+
 /** Presentation metadata only: URLs and page ownership remain in the router. */
 export interface NavigationDestination {
   path: string;
@@ -22,7 +24,8 @@ export const navigationSections: NavigationSection[] = [
     { ...destination('/market', 'nav.script_market'), hidden: true },
     destination('/workflow', 'nav.workflow'),
     { ...destination('/workflow/run', 'nav.workflow_run'), hidden: true },
-    destination('/ai/inspection', 'nav.ai_inspection'),
+    destination(OPS_PLANS_PATH, 'nav.ai_ops'),
+    destination('/ai/inspection', 'scheduled.title'),
     destination('/security', 'nav.security'),
     destination('/knowledge', 'nav.knowledge'),
     { ...destination('/ai-capabilities', 'header.ai_capabilities'), hidden: true },
@@ -57,7 +60,8 @@ const detailRoutes: DetailRoute[] = [
   { pattern: '/workflow/view/:id/versions/:versionId', destination: '/workflow', label: 'workflowVersionViewer.title' },
   { pattern: '/workflow/run/:runId', destination: '/workflow/run', label: 'nav.run_detail' },
   { pattern: '/security/scans/:scanId', destination: '/security', label: 'security.invest.detailCrumb' },
-  { pattern: '/ai/inspection/plans/:planId', destination: '/ai/inspection', label: 'aiOps.planView.title' },
+  { pattern: `${OPS_PLANS_PATH}/plans/:planId`, destination: OPS_PLANS_PATH, label: 'aiOps.planView.title' },
+  { pattern: '/ai/inspection/plans/:planId', destination: OPS_PLANS_PATH, label: 'aiOps.planView.title' },
 ];
 function matches(pattern: string, pathname: string): boolean {
   const expected = pattern.split('/').filter(Boolean);

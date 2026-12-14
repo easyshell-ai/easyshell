@@ -28,6 +28,22 @@ public final class ChatRunSegments {
         return byMessage;
     }
 
+    /** Old persisted segments did not copy the question link from the run. Match exact call ids. */
+    public static void attachQuestionLinks(AiChatRuns.Snapshot run, List<AiChatSegmentVO> segments) {
+        Map<String, String> questionsByCall = new LinkedHashMap<>();
+        for (JsonNode event : run.presentationEvents()) {
+            String waitKind = event.path("waitKind").asText();
+            if (!"AWAITING_INPUT".equals(event.path("type").asText())
+                    || !("QUESTION".equals(waitKind) || "REPEATED_CALL".equals(waitKind))) continue;
+            String callId = textOrNull(event, "callId");
+            String questionId = textOrNull(event, "waitRef");
+            if (callId != null && questionId != null) questionsByCall.put(callId, questionId);
+        }
+        for (AiChatSegmentVO segment : segments) {
+            if (segment.getQuestionId() == null) segment.setQuestionId(questionsByCall.get(segment.getToolCallId()));
+        }
+    }
+
     public static List<AiChatSegmentVO> build(AiChatRuns.Snapshot run) {
         // A partial event ring or truncated content cannot reproduce the turn faithfully.
         if (run == null || run.contentTruncated() || run.oldestSequence() > 1) return List.of();
@@ -115,6 +131,7 @@ public final class ChatRunSegments {
             }
         }
         flushText(segments, text);
+        attachQuestionLinks(run, segments);
         for (AiChatSegmentVO segment : segments) {
             if (!"tool".equals(segment.getKind()) || segment.getPartStatus() != null) continue;
             if (segment.getToolResult() != null) segment.setPartStatus("COMPLETED");

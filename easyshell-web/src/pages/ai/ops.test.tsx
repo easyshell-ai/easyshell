@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import AiInspection from './inspection';
+import OpsWorkspace from './OpsWorkspace';
 import OpsPlanDetail from './OpsPlanDetail';
 import OpsRules from './OpsRules';
 import { ApprovalCard } from './chat/components';
@@ -21,6 +22,7 @@ import {
   saveMonitorCleanupSettings, saveMonitorProbeRetention,
 } from '../../api/monitor';
 import { opsProbeWakeup } from './opsProbeWakeup';
+import LegacyOpsPlan from '../../router/LegacyOpsPlan';
 
 vi.mock('../../api/aiOps', async importOriginal => ({
   ...await importOriginal<typeof import('../../api/aiOps')>(),
@@ -46,8 +48,8 @@ vi.mock('./reports', () => ({ default: () => <div>Legacy reports</div> }));
 vi.mock('./scheduled', () => ({ default: () => <div>Legacy schedules</div> }));
 vi.mock('react-i18next', async importOriginal => ({
   ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string, options?: { name?: string; id?: number; version?: number; field?: string; count?: number }) => {
-    const value = options?.name ?? options?.version ?? options?.id ?? options?.field ?? options?.count;
+  useTranslation: () => ({ t: (key: string, options?: { name?: string; id?: number; version?: number; field?: string; count?: number; seconds?: number }) => {
+    const value = options?.name ?? options?.version ?? options?.id ?? options?.field ?? options?.count ?? options?.seconds;
     return value == null ? key : `${key} ${value}`;
   } }),
 }));
@@ -107,9 +109,11 @@ async function choose(label: string, option: string | RegExp) {
 
 function PlanRoutes() {
   return <Routes>
-    <Route path="/" element={<AiInspection />} />
+    <Route path="/" element={<OpsWorkspace />} />
+    <Route path="/ai/ops" element={<OpsWorkspace />} />
+    <Route path="/ai/ops/plans/:planId" element={<OpsPlanDetail />} />
     <Route path="/ai/inspection" element={<AiInspection />} />
-    <Route path="/ai/inspection/plans/:planId" element={<OpsPlanDetail />} />
+    <Route path="/ai/inspection/plans/:planId" element={<LegacyOpsPlan />} />
     <Route path="/ai/chat" element={<SetupChatRoute />} />
     <Route path="/monitor" element={<MonitorPage />} />
   </Routes>;
@@ -142,7 +146,7 @@ it('opens a shareable plan page and separates the original goal, AI conclusion, 
 
   render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
   const planLink = await screen.findByRole('link', { name: 'Web availability' });
-  expect(planLink.getAttribute('href')).toBe('/ai/inspection/plans/4');
+  expect(planLink.getAttribute('href')).toBe('/ai/ops/plans/4');
   fireEvent.click(planLink);
   expect(await screen.findByText('Checks were configured from the availability objective.')).toBeTruthy();
   expect(getChatRun).toHaveBeenCalledWith('setup-run');
@@ -200,7 +204,7 @@ it('drills from the plan into one rule, shows creation and activation in order, 
   expect(within(drawer).getByText('printf "42\\n"')).toBeTruthy();
   expect(within(drawer).getByRole('link', { name: 'Docker host' }).getAttribute('href')).toBe('/host/host-1');
   const back = within(drawer).getByRole('link', { name: 'aiOps.openPlan' });
-  expect(back.getAttribute('href')).toBe('/ai/inspection/plans/4?section=rules&plansPage=2&rule=3');
+  expect(back.getAttribute('href')).toBe('/ai/ops/plans/4?section=rules&plansPage=2&rule=3');
   fireEvent.click(back);
   expect(await screen.findByRole('link', { name: 'Actual disk monitor' })).toBeTruthy();
 });
@@ -296,13 +300,21 @@ it('describes the configured and default probe conditions without treating malfo
   expect(opsProbeWakeup({ kind: 'PING', configJson: null, alertJson: '{"threshold":"50"}' })).toBeUndefined();
 });
 
-it('retains the report and scheduled inspection entry points', async () => {
-  render(<MemoryRouter initialEntries={['/ai/inspection?tab=reports']}><AiInspection /></MemoryRouter>);
-  expect(await screen.findByText('Legacy reports')).toBeTruthy();
-  expect(screen.queryByRole('tab', { name: 'scheduled.title' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'workspace.moreActions' }));
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'scheduled.title' }));
+it('shows schedule and report tabs in the inspections module', async () => {
+  render(<MemoryRouter initialEntries={['/ai/inspection']}><PlanRoutes /></MemoryRouter>);
   expect(await screen.findByText('Legacy schedules')).toBeTruthy();
+  expect(screen.queryByRole('tab', { name: 'aiOps.plans' })).toBeNull();
+  fireEvent.click(screen.getByRole('tab', { name: 'scheduled.title' }));
+  expect(await screen.findByText('Legacy schedules')).toBeTruthy();
+  fireEvent.click(screen.getByRole('tab', { name: 'reports.title' }));
+  expect(await screen.findByText('Legacy reports')).toBeTruthy();
+});
+
+it('keeps only plans and operations records in the AI operations workspace', async () => {
+  render(<MemoryRouter initialEntries={['/ai/ops']}><PlanRoutes /></MemoryRouter>);
+  expect(await screen.findByRole('link', { name: initialPlan.name })).toBeTruthy();
+  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['aiOps.plans', 'aiOps.incidents']);
+  expect(screen.getByRole('tab', { name: 'aiOps.plans' }).getAttribute('aria-selected')).toBe('true');
 });
 
 it('checks a lost plan save in place without submitting it twice', async () => {
@@ -325,7 +337,7 @@ it('checks a lost plan save in place without submitting it twice', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'aiOps.checkSave' }));
   const dialog = screen.getByRole('dialog');
   expect((await within(dialog).findByRole('link', { name: objective })).getAttribute('href'))
-    .toBe('/ai/inspection/plans/26?section=rules');
+    .toBe('/ai/ops/plans/26?section=rules');
   expect(goal.value).toBe(objective);
   expect(saveOpsPlan).toHaveBeenCalledTimes(1);
   expect(runOpsPlan).not.toHaveBeenCalled();
@@ -369,7 +381,7 @@ it('switches a website plan with failed AI setup to manual from the rules withou
 
 it('explains unavailable external channels and refreshes them without losing the plan draft', async () => {
   vi.mocked(getAiConfig).mockResolvedValue(ok({ channels: { slack: { enabled: false } } }) as never);
-  render(<MemoryRouter><AiInspection /></MemoryRouter>);
+  render(<MemoryRouter><OpsWorkspace /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: /aiOps\.newPlan/ }));
   const advanced = screen.getByText('settingsDialog.advanced');
   expect(advanced.closest('details')?.open).toBe(false);
@@ -440,7 +452,7 @@ it('creates and selects a network monitor inside the manual plan without losing 
     id: 19, name: 'New health check', kind: 'HTTP', target: 'https://example.test/health', enabled: true,
   }) as never);
   vi.mocked(saveOpsPlan).mockResolvedValue(ok(initialPlan));
-  render(<MemoryRouter><AiInspection /></MemoryRouter>);
+  render(<MemoryRouter><OpsWorkspace /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: /aiOps\.newPlan/ }));
   fireEvent.click(await screen.findByRole('radio', { name: 'aiOps.manualSetup' }));
   await choose('aiOps.targetType', 'aiOps.networkOnly');
@@ -491,7 +503,7 @@ it('creates a manual plan, opens its rules, and only starts AI setup when explic
 
 it('blocks AI setup before saving when no model is ready and still allows manual host plans', async () => {
   vi.mocked(getAiReadiness).mockResolvedValue(ok({ aiEnabled: true, chatReady: false }) as never);
-  render(<MemoryRouter><AiInspection /></MemoryRouter>);
+  render(<MemoryRouter><OpsWorkspace /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: /aiOps\.newPlan/ }));
   expect(await screen.findByText('workspace.aiNotConfiguredTitle')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'workspace.aiOpenSettings' })).toBeTruthy();
@@ -562,7 +574,7 @@ it('returns from a plan to the same page of the list', async () => {
   fireEvent.click(await screen.findByRole('link', { name: 'Watch 13' }));
   await screen.findByRole('heading', { name: 'Watch 13' });
   const back = await screen.findByRole('link', { name: 'aiOps.plans' });
-  expect(back.getAttribute('href')).toContain('plansPage=2');
+  expect(back.getAttribute('href')).toBe('/ai/ops?plansPage=2');
   fireEvent.click(back);
   expect(await screen.findByRole('link', { name: 'Watch 13' })).toBeTruthy();
   expect(screen.queryByRole('link', { name: /^Watch 1$/ })).toBeNull();
@@ -637,7 +649,7 @@ it('removes an existing explicit mapping when a plan is switched to network-only
   const mapped = { ...initialPlan, probeIds: [8], networkProbes: [{ probeId: 8, agentId: 'host-1' }] };
   vi.mocked(listOpsPlans).mockResolvedValue(ok([mapped]));
   vi.mocked(saveOpsPlan).mockResolvedValue(ok({ ...mapped, targetType: null, targetIds: [], networkProbes: [] }));
-  render(<MemoryRouter><AiInspection /></MemoryRouter>);
+  render(<MemoryRouter><OpsWorkspace /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: 'common.edit' }));
   fireEvent.click(screen.getByText('settingsDialog.advanced'));
   fireEvent.change(screen.getByLabelText('aiOps.name'), { target: { value: 'Network-only watch' } });
@@ -667,7 +679,7 @@ it('opens the notification deep link independently of the filtered list and revo
     verification: { attemptId: 10, status: 'VERIFIED', after: { value: 66 } },
   })).mockResolvedValue(ok({ authorizations: [{ id: 5, status: 'REVOKED' }] }));
   vi.mocked(revokeOpsAuthorization).mockResolvedValue(ok(undefined));
-  render(<MemoryRouter initialEntries={['/ai/inspection?tab=operations&incident=27&planId=4&hostId=host-1']}><AiInspection /></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/ai/inspection?tab=operations&incident=27&planId=4&hostId=host-1']}><PlanRoutes /></MemoryRouter>);
   expect((await screen.findByRole('link', { name: 'aiOps.sourceSession' })).getAttribute('href')).toBe('/ai/chat?session=live%2Fid');
   expect(screen.getByRole('link', { name: 'aiOps.previousSession' }).getAttribute('href')).toBe('/ai/chat?session=previous%2Bid');
   expect(screen.getByText('disk: 84 %')).toBeTruthy();
@@ -678,7 +690,8 @@ it('opens the notification deep link independently of the filtered list and revo
   expect(listOpsIncidents).toHaveBeenCalledWith({ planId: 4, hostId: 'host-1' });
   expect(getOpsIncident).toHaveBeenCalledWith(27);
   fireEvent.click(screen.getByRole('button', { name: 'aiOps.revoke' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'OK' }));
+  const confirmation = await screen.findByText('aiOps.revokeConfirm');
+  fireEvent.click(within(confirmation.closest('.ant-popconfirm-inner-content') as HTMLElement).getByRole('button', { name: 'aiOps.revoke' }));
   await waitFor(() => expect(revokeOpsAuthorization).toHaveBeenCalledWith(5));
   expect(await screen.findByText('aiOps.status.REVOKED')).toBeTruthy();
 });
@@ -696,7 +709,7 @@ it('locks a rule and restores the selected historical version', async () => {
   fireEvent.click(screen.getByText(/aiOps\.history/));
   fireEvent.click(screen.getByRole('button', { name: 'aiOps.rollbackRule' }));
   fireEvent.change(await screen.findByRole('textbox', { name: 'aiOps.changeReason' }), { target: { value: 'Restore the last known threshold' } });
-  fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'aiOps.rollbackRule' }));
   await waitFor(() => expect(rollbackOpsRule).toHaveBeenCalledWith(4, 3, 1, 'Restore the last known threshold'));
 });
 
@@ -767,10 +780,10 @@ it('offers persistent authorization only when eligible and asks without deciding
   expect(onApprove).toHaveBeenCalledWith('task-5');
 });
 
-it('requires the signed script and frozen host to be visible before approving a collector', async () => {
+it.each(['AI Ops recurring collection', 'AI 运维周期采集'])('reviews the signed collector before approving a %s task', async (prefix) => {
   const onApprove = vi.fn();
   vi.mocked(getTaskDetail).mockResolvedValue(ok({
-    task: { id: 'collector-5', name: '[AI 运维周期采集 / Every 15s] Disk reading', source: 'ai_ops_collector' },
+    task: { id: 'collector-5', name: `[${prefix} / Every 15s] Disk reading`, source: 'ai_ops_collector' },
     confirmation: { id: 'signed-approval', status: 'pending', confirmable: true, expiresAt: '2099-01-01T00:00:00',
       scriptPreview: 'printf 5', targets: [{ agentId: 'host-5', generation: 3 }] },
   }) as never);
@@ -785,6 +798,8 @@ it('requires the signed script and frozen host to be visible before approving a 
   const reveal = screen.queryByRole('button', { name: 'approval.col.scriptContent' });
   if (reveal?.getAttribute('aria-expanded') === 'false') fireEvent.click(reveal);
   expect(await screen.findByText('printf 5')).toBeTruthy();
+  expect(screen.getByText('Disk reading')).toBeTruthy();
+  expect(screen.getByText('aiOps.planView.frequency 15')).toBeTruthy();
   expect(screen.getByText(/host-5/)).toBeTruthy();
   await waitFor(() => expect(confirm.disabled).toBe(false));
   fireEvent.click(confirm);
@@ -818,7 +833,7 @@ it('distinguishes host, cluster, and general experience and deep-links to the or
   vi.mocked(getOpsScriptVersion).mockResolvedValue(ok({ id: 6, interpreter: '/bin/sh', scriptPreview: 'printf verified' }));
   render(<MemoryRouter><OpsExperiencePanel /></MemoryRouter>);
   expect(await screen.findByText('Local finding')).toBeTruthy();
-  expect((await screen.findByRole('link', { name: 'aiOps.incidentTitle 27' })).getAttribute('href')).toBe('/ai/inspection?tab=operations&incident=27');
+  expect((await screen.findByRole('link', { name: 'aiOps.incidentTitle 27' })).getAttribute('href')).toBe('/ai/ops?tab=operations&incident=27');
   fireEvent.click(screen.getByRole('button', { name: 'aiOps.scriptVersion #6' }));
   expect(await within(screen.getByRole('dialog')).findByText('printf verified')).toBeTruthy();
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }));

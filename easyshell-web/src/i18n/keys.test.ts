@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
 import { classificationGuideFor } from './classificationGuide';
 import { loadLocale, SUPPORTED_LANGUAGES } from './localeResources';
+import { operationErrorLabels } from './operationErrorLabels';
 
 const LOCALES: Record<string, Record<string, unknown>> = Object.fromEntries(
   await Promise.all(SUPPORTED_LANGUAGES.map(async ({ code }) => [code, await loadLocale(code)] as const)),
@@ -93,6 +94,15 @@ describe('i18n bundles', () => {
       }
     }
     expect(missing).toEqual([]);
+  });
+
+  it('localizes all operation error labels and notification variants', () => {
+    const keys = [...new Set(Object.values(operationErrorLabels)),
+      ...['approval', 'question', 'startFailed', 'interrupted', 'repairUnknown', 'repairVerified', 'repairUnverified', 'repairFailed']
+        .map(event => `notifications.operations.${event}`)];
+    for (const [locale, bundle] of Object.entries(LOCALES)) {
+      expect(keys.filter(key => !hasKey(bundle, key)), locale).toEqual([]);
+    }
   });
 
   it('keeps nav.group structured and the office surface complete', () => {

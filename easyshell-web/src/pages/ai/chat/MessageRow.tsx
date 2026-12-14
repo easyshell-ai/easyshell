@@ -74,6 +74,7 @@ const actionIcon = (icon: React.ReactNode) => <span aria-hidden="true">{icon}</s
 type SegmentGroup =
   | { kind: 'text'; text: string }
   | { kind: 'tools'; calls: AiToolCall[] }
+  | { kind: 'questionTool'; call: AiToolCall; question: React.ReactNode }
   | { kind: 'platformOperation'; operationId: string }
   | { kind: 'delegate' };
 
@@ -86,7 +87,7 @@ function shellCallFact(call: AiToolCall, byId?: ReadonlyMap<string, ShellInvocat
   return fact?.toolName === call.toolName ? fact : undefined;
 }
 
-function groupStreamSegments(segments: readonly StreamSegment[]): SegmentGroup[] {
+function groupStreamSegments(segments: readonly StreamSegment[], renderQuestion?: (id: string) => React.ReactNode): SegmentGroup[] {
   const groups: SegmentGroup[] = [];
   for (const segment of segments) {
     if (segment.kind === 'platformOperation') {
@@ -99,6 +100,11 @@ function groupStreamSegments(segments: readonly StreamSegment[]): SegmentGroup[]
     }
     if (segment.call.toolName === 'delegateTask') {
       groups.push({ kind: 'delegate' });
+      continue;
+    }
+    const question = segment.call.questionId && renderQuestion?.(segment.call.questionId);
+    if (question) {
+      groups.push({ kind: 'questionTool', call: segment.call, question });
       continue;
     }
     const last = groups[groups.length - 1];
@@ -117,19 +123,25 @@ export const StreamingSegments: React.FC<{
   approvalsByCallId?: ReadonlyMap<string, ApprovalRequest>;
   shellInvocationsById?: ReadonlyMap<string, ShellInvocation>;
   renderPlatformOperation?: (id: string) => React.ReactNode;
-}> = ({ segments, results, childSessions, live, approvalsByCallId, shellInvocationsById, renderPlatformOperation }) => {
-  const groups = groupStreamSegments(segments);
+  renderQuestion?: (id: string) => React.ReactNode;
+}> = ({ segments, results, childSessions, live, approvalsByCallId, shellInvocationsById, renderPlatformOperation, renderQuestion }) => {
+  const groups = groupStreamSegments(segments, renderQuestion);
   const lastDelegate = groups.reduce((last, group, index) => group.kind === 'delegate' ? index : last, -1);
+  const tool = (call: AiToolCall) => <ToolCallView active={toolCallActive(call)}
+    toolName={call.toolName} toolArgs={maskChatSecrets(call.toolArgs)}
+    toolResult={call.toolResult === undefined ? undefined : maskChatSecrets(call.toolResult)}
+    trustedWorkflowDraftResult={call.toolCallId ? results.get(call.toolCallId) : undefined}
+    shellInvocation={shellCallFact(call, shellInvocationsById)} shellHistory={!live}
+    approval={call.toolCallId ? approvalsByCallId?.get(call.toolCallId) : undefined} />;
   return <>
     {groups.map((group, index) => <React.Fragment key={`${group.kind}-${index}`}>
       {group.kind === 'text' ? <MarkdownContent content={maskChatSecrets(group.text)} deferHighlight={live && index === groups.length - 1} />
+        : group.kind === 'questionTool' ? <>
+            {group.call.toolName !== 'askUser' && tool(group.call)}
+            {group.question}
+          </>
         : group.kind === 'tools' ? (group.calls.length === 1
-          ? <ToolCallView active={toolCallActive(group.calls[0])}
-              toolName={group.calls[0].toolName} toolArgs={maskChatSecrets(group.calls[0].toolArgs)}
-              toolResult={group.calls[0].toolResult === undefined ? undefined : maskChatSecrets(group.calls[0].toolResult)}
-              trustedWorkflowDraftResult={group.calls[0].toolCallId ? results.get(group.calls[0].toolCallId) : undefined}
-              shellInvocation={shellCallFact(group.calls[0], shellInvocationsById)} shellHistory={!live}
-              approval={group.calls[0].toolCallId ? approvalsByCallId?.get(group.calls[0].toolCallId) : undefined} />
+          ? tool(group.calls[0])
           : <StreamingToolGroup calls={group.calls} results={results} approvalsByCallId={approvalsByCallId}
               shellInvocationsById={shellInvocationsById} live={live} />)
         : group.kind === 'platformOperation' ? renderPlatformOperation?.(group.operationId) : null}
@@ -146,6 +158,7 @@ export interface MessageRowProps {
   copied: boolean;
   storedSegments?: StreamSegment[];
   approvalsByCallId?: ReadonlyMap<string, ApprovalRequest>;
+  renderQuestion?: (id: string) => React.ReactNode;
   shellInvocationsById?: ReadonlyMap<string, ShellInvocation>;
   draftResults: WorkflowDraftResultEnvelope[];
   userBubbleBackground: string;
@@ -162,7 +175,7 @@ export interface MessageRowProps {
 const MessageRow: React.FC<MessageRowProps> = ({
   message, currentSessionId, canBranch, actionsDisabled, copied, storedSegments, approvalsByCallId, shellInvocationsById, draftResults,
   userBubbleBackground, labelColor, childSessions, onViewProcess, onCopy, onBranch, onRevert,
-  pendingLabel,
+  pendingLabel, renderQuestion,
 }) => {
   const { t } = useTranslation();
   const isUser = message.role === 'user';
@@ -223,7 +236,7 @@ const MessageRow: React.FC<MessageRowProps> = ({
         <div className="workspace-message-body">
           {storedSegments
             ? <StreamingSegments segments={storedSegments} results={storedResults} childSessions={childSessions}
-                approvalsByCallId={approvalsByCallId} shellInvocationsById={shellInvocationsById} />
+                approvalsByCallId={approvalsByCallId} shellInvocationsById={shellInvocationsById} renderQuestion={renderQuestion} />
             : <MarkdownContent content={maskChatSecrets(message.content)} />}
         </div>
         {!storedSegments && draftResults.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}

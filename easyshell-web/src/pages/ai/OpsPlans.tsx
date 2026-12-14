@@ -57,7 +57,7 @@ export default function OpsPlans() {
           disabled={!!issue || runningId != null} onClick={() => void run(plan)}>{t(label)}</Button>
       </span>
       <Button size="small" onClick={() => setEditor({ plan })}>{t('common.edit')}</Button>
-      <Popconfirm title={t('aiOps.deletePlan')} onConfirm={() => remove(plan.id)}>
+      <Popconfirm title={t('aiOps.deletePlan')} okText={t('common.delete')} cancelText={t('common.cancel')} onConfirm={() => remove(plan.id)}>
         <Button size="small" type="text" danger>{t('common.delete')}</Button>
       </Popconfirm>
     </>;

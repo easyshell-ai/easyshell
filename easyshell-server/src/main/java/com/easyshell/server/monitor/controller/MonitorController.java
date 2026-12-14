@@ -108,7 +108,9 @@ public class MonitorController {
     private static LocalDateTime parse(String value, LocalDateTime fallback) {
         if (value == null || value.isBlank()) return fallback;
         try {
-            return java.time.OffsetDateTime.parse(value).toLocalDateTime();
+            // Stored samples use server-local timestamps. Preserve the requested instant.
+            return java.time.OffsetDateTime.parse(value)
+                    .atZoneSameInstant(java.time.ZoneId.systemDefault()).toLocalDateTime();
         } catch (RuntimeException invalid) {
             try {
                 return LocalDateTime.parse(value);

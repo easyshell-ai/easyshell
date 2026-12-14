@@ -1,5 +1,33 @@
 {
   "aiOps": {
+    "feedback": {
+      "invalidName": "Saisissez un nom valide.",
+      "invalidSettings": "Vérifiez la configuration et réessayez.",
+      "invalidAddress": "Saisissez une adresse web ou réseau valide.",
+      "targetUnavailable": "La cible sélectionnée est indisponible. Actualisez la liste et sélectionnez-la à nouveau.",
+      "scopeChanged": "Le périmètre de surveillance a changé. Actualisez et vérifiez les cibles.",
+      "invalidBinding": "Pour ce contrôle réseau, sélectionnez un hôte qui fait partie du périmètre du plan.",
+      "planPaused": "Réactivez le plan de veille avant de l’exécuter.",
+      "limitReached": "Cette configuration a atteint sa limite. Supprimez un élément existant et réessayez.",
+      "locked": "Cette configuration est verrouillée. Déverrouillez-la avant de la modifier.",
+      "relatedRuleActive": "Mettez en pause la règle associée avant de modifier cette configuration.",
+      "pauseForTrial": "Mettez la surveillance en pause avant de lancer l’essai.",
+      "reasonRequired": "Indiquez le motif de la modification.",
+      "addressForbidden": "La politique de surveillance n’autorise pas cette adresse ou ce port.",
+      "managedMonitor": "Consultez ce contrôle dans le plan d’exploitation avec IA qui le gère.",
+      "invalidRetention": "Saisissez une durée de conservation valide.",
+      "invalidCleanupTime": "Saisissez une heure de nettoyage valide.",
+      "busy": "Le service de surveillance est occupé. Réessayez dans un instant.",
+      "dnsFailed": "Impossible de résoudre le nom d’hôte cible.",
+      "networkFailure": "Impossible de communiquer avec la cible.",
+      "timedOut": "Le contrôle a dépassé le délai imparti.",
+      "invalidReading": "Le contrôle n’a renvoyé aucune mesure valide.",
+      "invalidSchedule": "Saisissez une expression cron valide.",
+      "invalidTimeZone": "Sélectionnez un fuseau horaire valide.",
+      "trialDetail": "Ouvrez la règle pour examiner le résultat de l’essai.",
+      "monitorRunDetail": "Le contrôle a détecté un problème. Consultez les détails du diagnostic.",
+      "diagnostic": "Détails du diagnostic"
+    },
     "planView": {
       "ruleHistoryHelp": "Ces événements concernent la même règle. Elle a d’abord été enregistrée, puis activée.",
       "title": "Détails du plan",
@@ -2861,7 +2889,7 @@
     "workflow_editor": "Éditeur de flux de travail",
     "workflow_run": "Exécutions de flux de travail",
     "workflow_approvals": "Approbations de flux de travail",
-    "ai_inspection": "Exploitation avec l’IA",
+    "ai_ops": "Exploitation avec l’IA",
     "files": "Fichiers",
     "script_market": "Marché de scripts"
   },
@@ -3570,9 +3598,26 @@
     "masterSwitchHint": "Lorsque l’AI est désactivée, le chat, les embeddings et les tests de connexion sont refusés. Activez-la lorsque vous voulez utiliser un modèle."
   },
   "scheduled": {
-    "executionAccount": "Compte d'exécution",
-    "executionAccountHint": "Exécute utiliser ce compte actif. Rebind ici si elle est désactivée ; le créateur reste inchangé.",
-    "executionAccountRequired": "Choisissez un compte d'exécution actif",
+    "templateDescription": {
+      "inspect": "Vérifie le processeur, la mémoire, les disques, la charge et les processus zombies.",
+      "detect": "Identifie les logiciels et les conteneurs Docker en cours d’exécution sur l’hôte.",
+      "security": "Vérifie SSH, le pare-feu, les comptes utilisateur et les fichiers SUID.",
+      "disk": "Vérifie l’utilisation des disques et des inodes et repère les fichiers et répertoires volumineux.",
+      "docker_health": "Vérifie Docker Engine, l’état des conteneurs, les images, les réseaux et les volumes."
+    },
+    "templatePrompt": {
+      "inspect": "Analyse les résultats de l’inspection du système, identifie les anomalies et propose des améliorations.",
+      "detect": "Résume les logiciels détectés et signale les versions obsolètes et les composants présentant des risques potentiels.",
+      "security": "Résume les constats d’audit par gravité et propose des mesures correctives.",
+      "disk": "Identifie les partitions qui manquent d’espace et propose des options de nettoyage.",
+      "docker_health": "Identifie les conteneurs défaillants et les ressources qui pourraient nécessiter un nettoyage."
+    },
+    "creator": "Créé par",
+    "creatorOnly": "Seule la personne qui a créé cette tâche peut la modifier, l’activer ou l’exécuter.",
+    "creatorReview": "À vérifier",
+    "creatorReviewHint": "Cette tâche utilisait un autre compte. Vérifiez le script, les cibles et la planification avant d’enregistrer. Les prochaines exécutions utiliseront votre compte.",
+    "defaultAnalysisPrompt": "Résume la sortie du script et indique les anomalies étayées et les points à vérifier.",
+    "analysisRequiredForNotification": "Cette stratégie de notification nécessite une analyse par IA.",
     "title": "Tâches programmées",
     "createTask": "Nouvelle tâche",
     "editTask": "Modifier la tâche programmée",
@@ -3711,7 +3756,7 @@
       "time": "Réclamation faite au",
       "state": "Statut",
       "error": "Détails",
-      "hint": "SENT signifie que l'exécution n'a été présentée qu'à la suite d'une tâche ou d'un rapport. UNKNOWN n'est jamais automatiquement rejugé."
+      "hint": "Une exécution soumise a été mise en file d’attente. Ouvrez la tâche ou le journal d’exécution pour confirmer qu’elle est terminée. Les exécutions au résultat inconnu ne sont jamais relancées automatiquement."
     },
     "channel": {
       "telegram": "Telegram",
@@ -3748,12 +3793,12 @@
     "pendingConfirmationHint": "Cette exécution programmée attend la confirmation de son intention d'exécution exacte et de ses cibles. Il n'a pas échoué ou n'a pas été envoyé.",
     "reviewConfirmation": "Examen en attente de confirmation",
     "historyUnavailable": "Certains rapports historiques ne sont pas disponibles parce que leur identité de source ne peut pas être vérifiée. Les données historiques n'ont pas été supprimées.",
-    "detailUnavailable": "Les détails du rapport ne sont pas disponibles. Réessayez.",
-    "title": "Rapports d'inspection",
+    "detailUnavailable": "Le journal d’exécution est indisponible. Réessayez.",
+    "title": "Journaux d’exécution",
     "fetchError": "Échec de la réception des rapports d'inspection",
     "detailError": "Impossible de trouver les détails du rapport",
-    "noReports": "Aucun rapport d ' inspection",
-    "detailTitle": "Détails du rapport d'inspection",
+    "noReports": "Aucun journal d’exécution",
+    "detailTitle": "Détails de l’exécution",
     "col": {
       "taskName": "Nom de la tâche",
       "taskType": "Type de tâche",
@@ -3771,7 +3816,7 @@
       "aiAnalysis": "Analyse de l'IA",
       "noAnalysis": "Pas encore d'analyse de l'IA"
     },
-    "search": "Rechercher des rapports"
+    "search": "Rechercher dans les journaux d’exécution"
   },
   "approval": {
     "frozenIntent": "Objet et cibles de l'exécution surgelée",
@@ -6500,7 +6545,7 @@
     "workflows": "Workflows",
     "schedules": "Tableaux",
     "auditLogs": "Registres d'audit",
-    "inspectReports": "Rapports d'IA",
+    "inspectReports": "Journaux d’exécution",
     "taskCenter": "Centre des tâches",
     "noAttentionHosts": "Tous les hôtes en ligne fonctionnent bien en ce moment.",
     "allOnlineNoWc": "Génial ! Zéro hôte hors ligne — les toilettes sont complètement vides.",
@@ -6547,6 +6592,9 @@
     "noData": "Aucune donnée de processus à afficher"
   },
   "questions": {
+    "repeatedTool": "L’IA a appelé {{tool}} {{calls}} fois avec les mêmes arguments. Continuer ou arrêter ?",
+    "continueTool": "Continuer",
+    "stopTool": "Arrêter",
     "title": "Votre réponse est nécessaire",
     "fromChild": "Un sous-agent a besoin de votre réponse",
     "multiple": "Choix multiple",
@@ -6715,6 +6763,17 @@
     }
   },
   "notifications": {
+    "operations": {
+      "approval": "L’exploitation avec IA attend une approbation",
+      "question": "L’exploitation avec IA a besoin de votre réponse",
+      "startFailed": "Impossible de lancer l’enquête d’exploitation avec IA",
+      "interrupted": "L’enquête d’exploitation avec IA a été interrompue",
+      "repairUnknown": "Le résultat de la réparation par l’IA est inconnu",
+      "repairVerified": "La réparation par l’IA a passé la vérification",
+      "repairUnverified": "La réparation par l’IA n’a pas passé la vérification",
+      "repairFailed": "La réparation par l’IA a échoué",
+      "task": "Tâche : {{id}}"
+    },
     "hostOperation": {
       "action": "Action",
       "target": "Cible",
@@ -6754,6 +6813,11 @@
       "body": "Un événement de sécurité d'hôte doit être examiné. Ouvrez la console de sécurité pour l'examiner."
     },
     "monitor": {
+      "alertNamed": "Alerte de surveillance : {{name}}",
+      "recovered": "Retour à la normale",
+      "recoveredNamed": "Retour à la normale : {{name}}",
+      "recoveredBody": "{{metric}} est de nouveau dans les limites définies. Valeur actuelle : {{current}}.",
+      "recoveredGeneric": "La mesure est de nouveau dans les limites définies. Ouvrez la surveillance pour en savoir plus.",
       "title": "Surveiller l'alerte",
       "body": "{{metric}} {{comparator}} {{threshold}}, {{current}} actuel",
       "bodyGeneric": "Un seuil de surveillance a été franchi. Une surveillance ouverte pour l'examiner."

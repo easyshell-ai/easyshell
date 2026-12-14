@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom';
 import { listOpsRules } from '../../../api/aiOps';
 import { getSessionEpoch } from '../../../api/request';
 import { useOpsResource } from '../../../hooks/useOpsResource';
-import { visibleError } from '../../../i18n/visibleError';
+import { operationError } from '../../../i18n/visibleError';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 
 export default function OpsCollectorProgress({ planId, rulesPath, sessionId, epoch }: {
@@ -37,7 +37,7 @@ export default function OpsCollectorProgress({ planId, rulesPath, sessionId, epo
         const status = trial?.status ?? 'UNKNOWN';
         const pendingApproval = !trial && rule.approvalStatus === 'pending';
         const needsReview = status === 'FAILED' || status === 'UNKNOWN' || status === 'SCOPE_CHANGED';
-        const error = trial?.errorCode && visibleError(t, trial.errorCode, trial.errorCode);
+        const error = trial?.errorCode && operationError(t, trial, 'aiOps.feedback.trialDetail');
         return <li key={rule.id}>
           <strong>{maskChatSecrets(rule.name)}</strong>
           <Tag color={activeCount > 0 ? 'success' : undefined}>
@@ -45,7 +45,7 @@ export default function OpsCollectorProgress({ planId, rulesPath, sessionId, epo
               : pendingApproval ? t('approval.filter.pending') : t(`aiOps.collectorTrial.${status}`)}
           </Tag>
           {activeCount <= 0 && !pendingApproval && needsReview && <>
-            {error && <span>{maskChatSecrets(error)}</span>}
+            {error && <span title={maskChatSecrets(trial.errorCode ?? '')}>{error}</span>}
             <Link to={rulesPath}>{t('aiOps.setupReturnToRules')}</Link>
           </>}
         </li>;

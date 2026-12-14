@@ -15,7 +15,7 @@ class AiOpsChatSessions {
     private final AiChatSessionRepository sessions;
     private final AiSessionWorkspaceService workspaces;
 
-    void ensure(String id, long actorId, String title) {
+    void ensure(String id, long actorId, String planName, boolean investigation) {
         var existing = sessions.findById(id).orElse(null);
         if (existing != null) {
             if (!Objects.equals(existing.getUserId(), actorId)) {
@@ -26,6 +26,7 @@ class AiOpsChatSessions {
         var session = new AiChatSession();
         session.setId(id);
         session.setUserId(actorId);
+        String title = (investigation ? "Operations incident investigation: " : "Operations plan configuration: ") + planName;
         int end = title.offsetByCodePoints(0, Math.min(128, title.codePointCount(0, title.length())));
         session.setTitle(title.substring(0, end));
         session.setProvider("default");

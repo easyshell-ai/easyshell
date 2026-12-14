@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert, Button, Form, Input, Modal, Space, Spin, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { operationError } from '../../../i18n/visibleError';
 import { askAboutOpsApproval, isOpsIncidentSession, listOpsInquiries, type OpsInquiry } from '../../../api/aiOps';
 import { getSessionEpoch } from '../../../api/request';
 import { useOpsResource } from '../../../hooks/useOpsResource';
@@ -31,7 +32,7 @@ function InquiryModal({ sessionId, taskId, close }: { sessionId: string; taskId:
       const response = await askAboutOpsApproval(sessionId, taskId, question.trim(), controller.signal);
       if (controller.signal.aborted || epoch !== getSessionEpoch()) return;
       if (response.code !== 200 || !response.data) {
-        setError(response.code === 409 ? t('task.confirmation.unavailable') : response.message || t('aiOps.inquiryFailed'));
+        setError(operationError(t, response, response.code === 409 ? 'task.confirmation.unavailable' : 'aiOps.inquiryFailed'));
         return;
       }
       setLatest(response.data);
