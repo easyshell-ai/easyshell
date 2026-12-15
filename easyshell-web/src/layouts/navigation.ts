@@ -5,6 +5,7 @@ export interface NavigationDestination {
   path: string;
   label: string;
   hidden?: boolean;
+  menuParent?: string;
 }
 export interface NavigationSection {
   key: string;
@@ -15,30 +16,39 @@ export interface NavigationSection {
 }
 const destination = (path: string, label: string): NavigationDestination => ({ path, label });
 export const primaryNavigationDestinations: NavigationDestination[] = [
-  destination('/ai/chat', 'nav.ai_chat'), destination('/overview', 'nav.dashboard'),
+  destination('/overview', 'nav.dashboard'),
+  destination('/ai/chat', 'nav.ai_chat'),
+  destination('/knowledge', 'nav.knowledge'),
 ];
 export const navigationSections: NavigationSection[] = [
-  { key: 'infrastructure', label: 'nav.group.infrastructure', destinations: [destination('/host', 'nav.host'), destination('/cluster', 'nav.cluster')] },
-  { key: 'intelligence', label: 'nav.group.ai_workspace', showGroupCrumb: true, destinations: [
-    destination('/script', 'nav.script_library'),
-    { ...destination('/market', 'nav.script_market'), hidden: true },
-    destination('/workflow', 'nav.workflow'),
-    { ...destination('/workflow/run', 'nav.workflow_run'), hidden: true },
+  { key: 'infrastructure', label: 'nav.group.infrastructure', showGroupCrumb: true, destinations: [
+    destination('/host', 'nav.host'),
+    destination('/cluster', 'nav.cluster'),
+    destination('/terminal', 'nav.terminal'),
+    destination('/files', 'nav.files'),
+  ] },
+  { key: 'operations', label: 'nav.group.response', showGroupCrumb: true, destinations: [
+    destination('/monitor', 'nav.monitor'),
     destination(OPS_PLANS_PATH, 'nav.ai_ops'),
-    destination('/ai/inspection', 'nav.ai_scheduled'),
     destination('/security', 'nav.security'),
-    destination('/knowledge', 'nav.knowledge'),
-    { ...destination('/ai-capabilities', 'header.ai_capabilities'), hidden: true },
-    { ...destination('/system/agents', 'nav.system_agents'), hidden: true },
   ] },
-  { key: 'common_tools', label: 'nav.group.common_tools', showGroupCrumb: true, destinations: [
-    destination('/terminal', 'nav.terminal'), destination('/files', 'nav.files'), destination('/monitor', 'nav.monitor'),
+  { key: 'automation', label: 'nav.group.automation', showGroupCrumb: true, destinations: [
+    destination('/ai/inspection', 'nav.ai_scheduled'),
+    destination('/script', 'nav.script_library'),
+    { ...destination('/market', 'nav.script_market'), hidden: true, menuParent: '/script' },
+    destination('/workflow', 'nav.workflow'),
+    { ...destination('/workflow/run', 'nav.workflow_run'), hidden: true, menuParent: '/workflow' },
+    destination('/task', 'nav.task_center'),
   ] },
-  { key: 'operations', label: 'nav.group.operations', destinations: [
-    destination('/task', 'nav.task_center'), destination('/approvals', 'nav.approval_center'),
-    { ...destination('/ai/approval', 'nav.task_confirmations'), hidden: true }, { ...destination('/workflow/approvals', 'nav.workflow_confirmations'), hidden: true }, destination('/audit', 'nav.audit'),
+  { key: 'review', label: 'nav.group.operations', destinations: [
+    destination('/approvals', 'nav.approval_center'),
+    { ...destination('/ai/approval', 'nav.task_confirmations'), hidden: true, menuParent: '/approvals' },
+    { ...destination('/workflow/approvals', 'nav.workflow_confirmations'), hidden: true, menuParent: '/approvals' },
+    destination('/audit', 'nav.audit'),
   ] },
   { key: 'settings', label: 'nav.system', showGroupCrumb: true, destinations: [
+    destination('/ai-capabilities', 'header.ai_capabilities'),
+    destination('/system/agents', 'nav.system_agents'),
     destination('/system/appearance', 'nav.system_appearance'),
     destination('/system/usage', 'nav.system_usage'),
     destination('/system/config', 'nav.system_config'), destination('/system/ai', 'nav.system_ai'), destination('/system/users', 'nav.system_users'),
@@ -76,13 +86,13 @@ const NAVIGATION_ALIASES: Record<string, string> = {
 };
 
 export function resolveNavigation(url: string) {
-  const raw = url.split(/[?#]/)[0];
+  const raw = url.split(/[?#]/)[0].replace(/\/+$/, '');
   const pathname = NAVIGATION_ALIASES[raw] ?? raw;
   const direct = navigationDestinations.find(item => matches(item.path, pathname));
   const detail = direct ? undefined : detailRoutes.find(item => matches(item.pattern, pathname));
   const selected = direct ?? navigationDestinations.find(item => item.path === detail?.destination);
   const section = selected ? navigationSections.find(item => item.destinations.includes(selected)) : undefined;
-  return { selected, detail, section };
+  return { selected, detail, section, menuPath: selected?.menuParent ?? selected?.path };
 }
 export interface NavigationCrumb { label: string; path?: string }
 export function getNavigationBreadcrumbs(pathname: string): NavigationCrumb[] {

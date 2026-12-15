@@ -1,11 +1,16 @@
 package com.easyshell.server.model.entity;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 import org.hibernate.annotations.DynamicUpdate;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.List;
 
 @Getter
@@ -48,4 +53,16 @@ public class Script extends BaseEntity {
 
     @Column(name = "is_template", nullable = false)
     private Boolean isTemplate = false;
+
+    /** Bind workflow selections to the exact detail response, even without browser Web Crypto. */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getContentSha256() {
+        if (content == null) return null;
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(content.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
 }

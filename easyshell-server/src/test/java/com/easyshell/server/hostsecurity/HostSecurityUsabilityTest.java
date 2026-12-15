@@ -148,6 +148,10 @@ class HostSecurityUsabilityTest {
     void manualStartAndZeroFindingCompletion() {
         HostSecurityScan scan = manualScan(11L, "chat_ca531cc0d4d5476d");
         scan.setDefinitionSnapshotJson("{\"agentKey\":\"operations\",\"agentDisplayName\":\"My Operations\"}");
+        scan.setRequestSnapshotJson("""
+                {"schemaVersion":1,"objective":"Inspect SSH","targetAgentIds":["host-1"],
+                 "provider":"connection-a","model":"selected","reasoningEffort":"high"}
+                """);
         HostSecurityScanTarget target = scanTarget(11L, "host-1", 3L);
         when(scans.findById(11L)).thenReturn(Optional.of(scan));
         when(scans.lockById(11L)).thenReturn(Optional.of(scan));
@@ -185,6 +189,9 @@ class HostSecurityUsabilityTest {
         var request = ArgumentCaptor.forClass(com.easyshell.server.ai.model.dto.AiChatRequest.class);
         verify(chatSubmissions).submit(request.capture(), eq(7L), eq("security-scan-start:11"), any(), any());
         assertThat(request.getValue().getAgentKey()).isEqualTo("operations");
+        assertThat(request.getValue().getProvider()).isEqualTo("connection-a");
+        assertThat(request.getValue().getModel()).isEqualTo("selected");
+        assertThat(request.getValue().getReasoningEffort()).isEqualTo("high");
 
         // Zero-finding completion via closeScan
         when(observations.countDistinctFindingIdsByScanId(11L)).thenReturn(0L);

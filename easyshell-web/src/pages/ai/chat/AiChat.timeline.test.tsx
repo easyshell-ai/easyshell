@@ -6,7 +6,9 @@ import { sendChatRunStream } from '../../../api/ai';
 import type { RecoverableChatRun } from '../../../api/ai';
 import type { ChatSnapshot } from '../../../api/chatSnapshot';
 import request from '../../../api/request';
-import { clearSession } from '../../../api/request';
+import { clearSession, getSessionEpoch } from '../../../api/request';
+import { VerifiedSessionContext } from '../../../contexts/verifiedSession';
+import { autoApproveStorageKey } from '../../../hooks/useAutoApprovePolicy';
 import type { AiChatMessage, AiChatSession } from '../../../types';
 import AiChat from './index';
 import { buildChatTimeline } from './timeline';
@@ -729,7 +731,7 @@ it('keeps a HIGH approval card continuously mounted across suspended stream end 
 });
 
 it('auto-approves MEDIUM tasks without flashing a pending dock card while still surfacing HIGH cards once', async () => {
-  window.localStorage.setItem('easyshell-chat-auto-approve', JSON.stringify({ enabled: true, levels: ['LOW', 'MEDIUM'] }));
+  window.localStorage.setItem(autoApproveStorageKey(1), JSON.stringify({ enabled: true, levels: ['LOW', 'MEDIUM'], mode: 'frontend' }));
   try {
     const { reads, sessionId, sessionPath } = setupTimeline();
     let releasePendingSnapshot = false;
@@ -770,7 +772,9 @@ it('auto-approves MEDIUM tasks without flashing a pending dock card while still 
     const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
 
     await act(async () => {
-      render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>);
+      render(<VerifiedSessionContext.Provider value={{ epoch: getSessionEpoch(), userId: 1 }}>
+        <MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>
+      </VerifiedSessionContext.Provider>);
     });
 
     fireEvent.change(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { target: { value: 'Run medium command' } });
@@ -797,6 +801,6 @@ it('auto-approves MEDIUM tasks without flashing a pending dock card while still 
     expect(post).toHaveBeenCalledWith('/v1/ai/chat/approve/task-med-1');
     expect(document.querySelector('.workspace-shell-approval-dock [data-approval-task-id="task-med-1"]')).toBeNull();
   } finally {
-    window.localStorage.removeItem('easyshell-chat-auto-approve');
+    window.localStorage.removeItem(autoApproveStorageKey(1));
   }
 });

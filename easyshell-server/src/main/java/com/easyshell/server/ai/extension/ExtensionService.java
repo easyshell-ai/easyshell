@@ -23,7 +23,6 @@ import java.security.NoSuchAlgorithmException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -512,7 +511,7 @@ public class ExtensionService {
                 closePendingChatLookup(intent.id(), "NOT_EXECUTED");
                 return new Decision("NOT_EXECUTED", null);
             }
-            LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+            LocalDateTime now = LocalDateTime.now();
             if (cancelled.getAsBoolean()) return new Decision("NOT_EXECUTED", null);
             if (!intent.expiresAt().isAfter(now)) {
                 closePendingChatLookup(intent.id(), "EXPIRED");
@@ -531,10 +530,10 @@ public class ExtensionService {
         ChatInvocation intent = decision.invocation();
         String outcome = "NOT_EXECUTED";
         String summary = null;
-        if (!cancelled.getAsBoolean() && intent.expiresAt().isAfter(LocalDateTime.now(ZoneOffset.UTC))) {
+        if (!cancelled.getAsBoolean() && intent.expiresAt().isAfter(LocalDateTime.now())) {
             try {
                 summary = sanitizeMcpResult(remote.callFixedLookup(callback.endpoint(), callback.toolName(), callback.digest(),
-                                () -> !cancelled.getAsBoolean() && intent.expiresAt().isAfter(LocalDateTime.now(ZoneOffset.UTC))
+                                () -> !cancelled.getAsBoolean() && intent.expiresAt().isAfter(LocalDateTime.now())
                                         && Boolean.TRUE.equals(dispatchTx.execute(status -> currentChatLookup(context, callback)
                                                 && currentChatConsent(context.userId(), intent)))),
                         sensitiveData);

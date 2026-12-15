@@ -155,7 +155,7 @@ const AuditPage: React.FC = () => {
       result: filterResult,
       keyword: keyword.trim() || undefined,
       from: range?.[0]?.startOf('day').toISOString(),
-      to: range?.[1]?.endOf('day').toISOString(),
+      to: range?.[1]?.add(1, 'day').startOf('day').toISOString(),
       page,
       size: pageSize,
     })

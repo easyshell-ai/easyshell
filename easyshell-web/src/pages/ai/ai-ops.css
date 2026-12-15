@@ -18,7 +18,7 @@
   display: grid;
   gap: 6px;
   align-content: space-between;
-  padding: 14px 24px;
+  padding: 14px 18px;
   background: none;
   border: 0;
   text-align: start;
@@ -31,7 +31,8 @@
 .ops-stats > button { cursor: pointer; }
 .ops-stats > :is(button, a):hover { background: var(--es-color-fill-quaternary); }
 .ops-stats > button[aria-pressed="true"] {
-  box-shadow: inset 0 -2px var(--es-color-primary);
+  background: var(--es-color-primary-bg);
+  box-shadow: inset 0 -2px var(--es-color-primary-text);
   color: var(--es-color-primary-text);
 }
 .ops-stats > :is(button, a):focus-visible { outline-offset: -3px; }
@@ -50,7 +51,7 @@
 .ops-stats [data-tone="warning"] > span::before { background: var(--es-color-warning); }
 .ops-stats strong {
   color: var(--es-color-text);
-  font-size: 25px;
+  font-size: 24px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
@@ -71,10 +72,15 @@
 .ops-approval-options p { margin: 0; font-size: var(--es-font-size-sm); color: var(--es-color-text-secondary); }
 .ops-approval-options .ant-checkbox-group { gap: 4px 12px; }
 .ops-script-source .ant-form-item-control-input-content { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+.ops-script-source .ops-raw pre { max-block-size: 240px; overflow: auto; }
 .ops-script-source .ant-select { width: 100%; }
 .ops-script-source .ant-segmented-item-label { white-space: normal; overflow-wrap: anywhere; }
+.ops-original-script { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.ops-original-script details { flex: 1 1 240px; }
+.ops-original-script details[open] { flex-basis: 100%; }
+.ops-script-source .ant-btn { justify-self: start; }
 
-@media (max-width: 640px) {
+@media (max-width: 640px), (min-width: 768px) and (max-width: 900px) {
   .ops-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ops-stats > * { padding: 10px 14px; gap: 4px; }
   .ops-stats > :nth-child(odd) { border-inline-start: none; }
@@ -121,13 +127,16 @@
 }
 
 .ops-workspace > .ant-tabs-nav .ant-tabs-tab {
-  padding-block: 8px 12px;
-  font-weight: 500;
+  padding-block: 7px 11px;
+}
+.ops-workspace > .ant-tabs-nav .ant-tabs-tab:hover {
+  color: var(--es-color-primary-text);
 }
 
 .ops-workspace > .ant-tabs-nav .ant-tabs-tab-active .ant-tabs-tab-btn {
   color: var(--es-color-primary-text);
   text-shadow: none;
+  font-weight: 600;
 }
 
 .ops-workspace .ops-table-shell.ant-card {
@@ -483,6 +492,10 @@ a.ops-setup-failed:hover { text-decoration: underline; }
 
 .ops-schedule-identity {
   grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+}
+
+.ops-calendar-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .ops-target-fields .ant-form-item,

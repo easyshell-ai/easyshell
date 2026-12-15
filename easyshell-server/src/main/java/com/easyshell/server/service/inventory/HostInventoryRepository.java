@@ -1,6 +1,7 @@
 package com.easyshell.server.service.inventory;
 
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.service.HostAclService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -12,7 +13,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 
@@ -159,7 +159,7 @@ class HostInventoryRepository {
     static LocalDateTime now() { return LocalDateTime.now().truncatedTo(ChronoUnit.MICROS); }
 
     static Instant instant(LocalDateTime time) {
-        return time.atZone(ZoneId.systemDefault()).toInstant();
+        return StorageTime.instant(time);
     }
 
     static LocalDateTime time(ResultSet rs, String field) throws SQLException {

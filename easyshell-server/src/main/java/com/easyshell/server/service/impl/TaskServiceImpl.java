@@ -4,6 +4,7 @@ import com.easyshell.server.service.AgentConnectionFence;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
+import com.easyshell.server.ai.service.ScheduledDispatchWaves;
 import com.easyshell.server.ai.service.ShellInvocationService;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.utils.ScriptParameterUtils;
@@ -98,6 +99,10 @@ public class TaskServiceImpl implements TaskService {
     private ShellInvocationService shellInvocations;
     private AgentConnectionFence connectionFence;
     private com.easyshell.server.monitor.service.MonitorDispatchGuard monitorDispatch;
+    private ScheduledDispatchWaves scheduledWaves;
+
+    @Autowired(required = false)
+    void setScheduledWaves(ScheduledDispatchWaves waves) { this.scheduledWaves = waves; }
 
     @Autowired(required = false)
     void setMonitorDispatch(com.easyshell.server.monitor.service.MonitorDispatchGuard guard) {
@@ -305,8 +310,9 @@ public class TaskServiceImpl implements TaskService {
                 evidence.verifier(), evidence.prepared(), context);
 
         boolean repairReuse = authority == DispatchAuthority.AI_OPS_REUSE;
+        boolean scheduled = scheduledWaves != null && scheduledWaves.submitting();
         PersistedJobs persisted = persistJobs(taskId, request, userId, script, lockedTargets,
-                effectiveTimeout, provenance, repairReuse);
+                effectiveTimeout, provenance, authority, scheduled);
         if ((authority == null || repairReuse) && shellInvocations != null) {
             shellInvocations.bindTask(provenance, userId, taskId, false);
         }
@@ -316,7 +322,13 @@ public class TaskServiceImpl implements TaskService {
             taskRepository.flush();
             monitorDispatch.bind(taskId, evidenceRef);
         }
-        reservation.stage(persisted.postCommitDispatches());
+        if (scheduled) {
+            taskRepository.flush();
+            scheduledWaves.stage(persisted.task(), authority, evidenceRef, lockedTargets.targets(),
+                    persisted.postCommitDispatches(), reservation);
+        } else {
+            reservation.stage(persisted.postCommitDispatches());
+        }
         return persisted.task();
     }
 
@@ -407,7 +419,8 @@ public class TaskServiceImpl implements TaskService {
     /** Persist the task, target snapshot, and jobs. Prepare failed job records and afterCommit dispatch actions together. */
     private PersistedJobs persistJobs(String taskId, TaskCreateRequest request, Long userId,
                                       ScriptResolution script, LockedTargets lockedTargets,
-                                      int effectiveTimeout, DispatchProvenance provenance, boolean repairReuse) {
+                                      int effectiveTimeout, DispatchProvenance provenance, DispatchAuthority authority,
+                                      boolean scheduled) {
         Task task = new Task();
         task.setId(taskId);
         task.setName(request.getName());
@@ -420,7 +433,13 @@ public class TaskServiceImpl implements TaskService {
         task.setSuccessCount(0);
         task.setFailedCount(0);
         task.setCreatedBy(userId);
-        if (repairReuse) task.setSource(com.easyshell.server.ai.ops.repair.AiOpsRepairService.SOURCE);
+        if (scheduled) {
+            task.setSource(ScheduledDispatchWaves.SOURCE);
+        } else if (authority == DispatchAuthority.AI_OPS_REUSE) {
+            task.setSource(com.easyshell.server.ai.ops.repair.AiOpsRepairService.SOURCE);
+        } else if (authority == DispatchAuthority.MONITOR_PROBE) {
+            task.setSource(com.easyshell.server.monitor.service.MonitorDispatchGuard.SOURCE);
+        }
         task.setProvenanceJson(provenanceCodec.encode(provenance));
         task.setStartedAt(LocalDateTime.now());
         taskRepository.save(task);
@@ -487,6 +506,9 @@ public class TaskServiceImpl implements TaskService {
                     return sendLedger.hasAttempt(capturedJob.getId());
                 }
                 if (dispatch.outcome() == AgentWebSocketHandler.DispatchOutcome.NOT_SENT) {
+                    if (scheduled && dispatch.failure() == AgentWebSocketHandler.DispatchFailure.CLAIM_REJECTED
+                            && connectionFence != null && !connectionFence.heldByCurrentThread()
+                            && scheduledWaves.deferScheduleClaim(capturedJob.getId())) return false;
                     String output = dispatchFailureOutput(capturedAgentId, dispatch);
                     log.warn("Agent {} dispatch rejected ({}), marking job {} as failed",
                             capturedAgentId, dispatch.failure(), capturedJob.getId());

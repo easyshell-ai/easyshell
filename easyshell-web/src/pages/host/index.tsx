@@ -1230,7 +1230,8 @@ const Host: React.FC = () => {
 
   return (
     <PageShell
-      title={<><DesktopOutlined style={{ marginRight: 8, color: token.colorPrimary }} />{t('host.management')}</>}
+      title={t('host.management')}
+      icon={<DesktopOutlined aria-hidden />}
       extra={
         <Space wrap>
           <HelpTip title={t('host.summaryHint')} ariaLabel={t('host.summaryHintAria')} />

@@ -57,7 +57,23 @@ public class RuleService {
         users.requireActive(actorId);
         validateDraft(clusterId, draft);
         Current current = clusterId == null ? null : current(clusterId);
+        if (current != null && needsCalendarDefaults(draft.schedule())) {
+            Schedule schedule = inheritCalendar(draft.schedule(), version(current).schedule());
+            draft = new Draft(draft.name(), draft.description(), draft.rule(), schedule,
+                    draft.autoAddFieldValues(), draft.baseRuleVersion(), draft.execution(), draft.customFields());
+        }
         return preview(clusterId, actorId, draft, current, false);
+    }
+
+    private static boolean needsCalendarDefaults(Schedule schedule) {
+        return schedule != null && (schedule.zone() == null || schedule.overlapPolicy() == null);
+    }
+
+    private static Schedule inheritCalendar(Schedule schedule, Schedule previous) {
+        if (previous == null || schedule == null) return schedule;
+        return new Schedule(schedule.frequency(), schedule.time(), schedule.dayOfWeek(),
+                schedule.zone() == null ? previous.zone() : schedule.zone(),
+                schedule.overlapPolicy() == null ? previous.overlapPolicy() : schedule.overlapPolicy());
     }
 
     @Transactional(isolation = Isolation.REPEATABLE_READ)
@@ -66,6 +82,7 @@ public class RuleService {
         users.requireActive(actorId);
         Current current = clusterId == null ? null : current(clusterId);
         Version previous = current == null ? null : requireAiEditable(current, actorId);
+        if (previous != null) schedule = inheritCalendar(schedule, previous.schedule());
         String effectiveDescription = description == null && previous != null ? previous.description() : description;
         Draft draft = new Draft(name, effectiveDescription, proposedRule, schedule,
                 previous == null ? null : previous.autoAddFieldValues(), baseRuleVersion,

@@ -264,7 +264,7 @@ export default function RuleClusterDetail({ initial }: { initial: ClusterDetailV
             disabled: !rule,
             destroyOnHidden: true,
             children: rule && <RuleRefreshHistory
-              clusterId={id} zone={rule.schedule.zone} page={page} batchId={batchId} latest={latest}
+              clusterId={id} page={page} batchId={batchId} latest={latest}
               active={active ?? null} successful={rule.latestSuccessfulBatch} canRetry={canRetry} busy={pending !== null}
               onPage={next => setParams({ tab: 'history', page: String(next) })}
               onOpen={batch => viewBatch(batch, true)}
@@ -380,7 +380,7 @@ function RuleOverview({ rule, latest, historyAvailable, awaitingRead, onEdit, ca
               {formatRuleTime(next, i18n.language, zone)}
             </time>
           : <strong className="cluster-rule-overview-value">{t('inventoryDetailExperience.notScheduled')}</strong>}
-        {(next || recentAt) && <span id="cluster-rule-overview-zone" className="cluster-rule-overview-muted">
+        {next && <span id="cluster-rule-overview-zone" className="cluster-rule-overview-muted">
           {t('inventoryDetailExperience.timeZone', { zone })}
         </span>}
       </div>
@@ -391,8 +391,8 @@ function RuleOverview({ rule, latest, historyAvailable, awaitingRead, onEdit, ca
             : awaitingRead ? <Tag color="processing">{t('ruleCluster.batch.QUEUED')}</Tag>
               : <span>{historyAvailable === undefined ? t('common.loading')
                 : historyAvailable ? t('ruleCluster.noHistory') : historyHint}</span>}
-          {recentAt && <time dateTime={recentAt} aria-describedby="cluster-rule-overview-zone" className="cluster-rule-overview-muted">
-            {formatRuleTime(recentAt, i18n.language, zone)}
+          {recentAt && <time dateTime={recentAt} className="cluster-rule-overview-muted">
+            {formatRuleTime(recentAt, i18n.language)}
           </time>}
         </div>
         {running && <strong className="cluster-rule-overview-value">

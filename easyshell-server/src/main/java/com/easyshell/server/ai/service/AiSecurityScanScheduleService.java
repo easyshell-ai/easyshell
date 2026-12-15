@@ -8,6 +8,7 @@ import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.repository.AiScheduledTaskRepository;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
@@ -23,14 +24,16 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.TreeSet;
 
@@ -94,10 +97,27 @@ public class AiSecurityScanScheduleService {
         this.json = json;
     }
 
-    public void execute(AiScheduledTask task, boolean manualRun, Long triggerActor) {
+    public record ManualRun(Long actor, String occurrenceKey) {}
+
+    /** Reject a racing edit synchronously. Release the lock before target discovery and scan admission. */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public ManualRun prepareManual(long id, int expectedVersion, Long actor, String requestKey) {
+        AiScheduledTask task = scheduledTasks.lockById(id)
+                .orElseThrow(() -> new BusinessException(404, "NOT_FOUND"));
+        AiSchedulerService.requireCreator(task, actor);
+        if (!task.isSecurityScan() || expectedVersion < 1 || !Objects.equals(expectedVersion, task.getDefinitionVersion())) {
+            throw new BusinessException(409, "SCHEDULE_DEFINITION_CHANGED");
+        }
+        AiSchedulerService.requireCreatorReviewComplete(task);
+        ScheduledScriptCron.calendar(task);
+        return new ManualRun(actor, SecurityScanPlanKey.manual(id, actor, expectedVersion, requestKey));
+    }
+
+    public void execute(AiScheduledTask task, Instant planTime, ManualRun manual) {
+        boolean manualRun = manual != null;
+        Long triggerActor = manualRun ? manual.actor() : null;
         int version = SecurityScanPlanKey.definitionVersion(task);
-        Instant planTime = SecurityScanPlanKey.scheduledFor(task, manualRun, Instant.now());
-        String occurrenceKey = SecurityScanPlanKey.key(task, planTime, version, manualRun, triggerActor);
+        String occurrenceKey = manualRun ? manual.occurrenceKey() : SecurityScanPlanKey.scheduled(task, planTime, version);
         AiSecurityScanPolicy policy = parsePolicy(task);
         TargetResolution resolution = resolveTargets(task);
         List<Map<String, Object>> targetSnapshots = buildTargetSnapshots(resolution);
@@ -156,11 +176,14 @@ public class AiSecurityScanScheduleService {
 
         HostSecurityScanService.ScheduledAdmission admission;
         try {
-            admission = scans.admitScheduled(actorId, actorName, sessionId, task.getId(),
+            var schedule = new HostSecurityScanAdmissionWriter.ScheduleRef(task.getId(), version, manualRun);
+            admission = scans.admitScheduled(actorId, actorName, sessionId, schedule,
                     occurrenceId, occurrenceKey, json(requestSnapshot), definitionJson,
                     resolution.targetGenerations(), "scheduler");
         } catch (BusinessException conflict) {
-            if (conflict.getCode() == 409) {
+            if ("SCHEDULE_DEFINITION_CHANGED".equals(conflict.getErrorCode())) {
+                skip(task, occurrenceId, conflict.getErrorCode(), manualRun, triggerActor);
+            } else if (conflict.getCode() == 409) {
                 Long original = scanRepository.findFirstByScheduledTaskIdAndStatusInOrderByIdDesc(
                         task.getId(), ACTIVE_SCAN_STATUSES).map(HostSecurityScan::getId).orElse(null);
                 overlap(task, occurrenceId, original, manualRun, triggerActor);
@@ -189,6 +212,7 @@ public class AiSecurityScanScheduleService {
         chat.setTargetAgentIds(resolution.activeAgentIds());
         chat.setProvider(policy.provider());
         chat.setModel(policy.model());
+        chat.setReasoningEffort(policy.reasoningEffort());
         chat.setExecutionMode(policy.executionMode());
         chat.setEnableTools(true);
 
@@ -201,7 +225,7 @@ public class AiSecurityScanScheduleService {
                         scan.getId(), bookkeeping.getClass().getSimpleName());
             }
             try {
-                task.setLastRunAt(LocalDateTime.now());
+                task.setLastRunAt(StorageTime.now());
                 scheduledTasks.updateLastRunAt(task.getId(), task.getLastRunAt());
             } catch (RuntimeException bookkeeping) {
                 log.warn("Security schedule lastRunAt failed task={} class={}",
@@ -310,7 +334,8 @@ public class AiSecurityScanScheduleService {
         snapshot.put("scheduledFor", planTime.toString());
         snapshot.put("manual", manualRun);
         snapshot.put("cronExpression", task.getCronExpression());
-        snapshot.put("timeZone", task.getTimeZone());
+        snapshot.put("timeZone", ScheduledScriptCron.storedZone(task));
+        snapshot.put("calendar", ScheduledScriptCron.snapshot(task, planTime));
         snapshot.put("targetType", task.getTargetType());
         snapshot.put("targetIds", task.getTargetIds());
         snapshot.put("targets", targetSnapshots);

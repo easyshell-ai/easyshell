@@ -10,8 +10,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.support.DefaultTransactionStatus;
 
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
+import com.easyshell.server.common.time.StorageTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -55,7 +54,7 @@ class AiChatContinuationServiceTest {
 
     private String create(String session, String ref) {
         return service.createWaiting(session, 1L, "run-1", "MAIN", "QUESTION", ref, "call-1",
-                "askUser", payload(), "fingerprint", LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
+                "askUser", payload(), "fingerprint", StorageTime.now().plusMinutes(10));
     }
 
     @Test void riskSuspensionRequiresTheOwnerAndAPendingUnexpiredConfirmation() {
@@ -102,10 +101,10 @@ class AiChatContinuationServiceTest {
     @Test void finishedChildMakesTheWaitingParentReadyWithItsResult() {
         String child = service.createWaiting("child", 1L, "run-child", "SUBAGENT", "QUESTION",
                 "q1", "call-1", "askUser", payload(), "child-fp",
-                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
+                StorageTime.now().plusMinutes(10));
         String parent = service.createWaiting("parent", 1L, "run-parent", "MAIN", "QUESTION",
                 "child:" + child, "plan-step-1", "delegateTask", payload(), "parent-fp",
-                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
+                StorageTime.now().plusMinutes(10));
         service.linkParent(child, parent);
 
         assertThat(service.childFinished(child, "COMPLETED", "child answer")).isEqualTo(parent);
@@ -118,10 +117,10 @@ class AiChatContinuationServiceTest {
     @Test void finishedChildWakesToolLoopChildWaitParent() {
         String child = service.createWaiting("child-2", 1L, "run-child-2", "SUBAGENT", "RISK_CONFIRMATION",
                 "task_2db013a7858e45e4", "call-1", "executeScript", payload(), "child-fp",
-                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
+                StorageTime.now().plusMinutes(10));
         String parent = service.createWaiting("parent-2", 1L, "run-parent-2", "MAIN", "QUESTION",
                 "child:" + child, "call-delegate", "delegateTask", payload(), "parent-fp",
-                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
+                StorageTime.now().plusMinutes(10));
         service.linkParent(child, parent);
 
         assertThat(service.childFinished(child, "COMPLETED", "cpu root cause found")).isEqualTo(parent);
@@ -160,13 +159,13 @@ class AiChatContinuationServiceTest {
     private String createSynchronousChild(String ref) {
         return service.createWaitingWithFingerprint("child", 1L, "run-child", "SUBAGENT", "QUESTION",
                 ref, "call-1", "askUser", payload(), new AiChatContinuationService.Fingerprint(null, null, "fp"),
-                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10), null, true);
+                StorageTime.now().plusMinutes(10), null, true);
     }
 
     @Test void planDecisionMovesOnlyTheMatchingWaitingRecordToReady() {
         String id = service.createWaiting("chat_1", 1L, "run-1", "PLAN_CONFIRM", "PLAN_CONFIRMATION",
                 "plan-1", "", "plan", payload(), "fingerprint",
-                LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10));
+                StorageTime.now().plusMinutes(10));
 
         assertThat(service.decidePlan("chat_1", "plan-1", 2L, true)).isNull();
         var ready = service.decidePlan("chat_1", "plan-1", 1L, true);
@@ -179,7 +178,7 @@ class AiChatContinuationServiceTest {
     @Test void expiredPlanBecomesReadyForTheModelToRejectIt() {
         String id = service.createWaiting("chat_1", 1L, "run-1", "PLAN_CONFIRM", "PLAN_CONFIRMATION",
                 "plan-1", "", "plan", payload(), "fingerprint",
-                LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1));
+                StorageTime.now().minusSeconds(1));
 
         assertThat(service.expireDue()).isZero();
         assertThat(service.find(id).state()).isEqualTo("READY");
@@ -243,7 +242,7 @@ class AiChatContinuationServiceTest {
         insertQuestion("q1", "PENDING");
         String id = service.createWaiting("chat_1", 1L, "run-1", "MAIN", "QUESTION", "q1",
                 "call-1", "askUser", payload(), "fingerprint",
-                LocalDateTime.now(ZoneOffset.UTC).minusSeconds(5));
+                StorageTime.now().minusSeconds(5));
 
         assertThat(service.expireDue()).isEqualTo(1);
         assertThat(service.find(id).state()).isEqualTo("EXPIRED");

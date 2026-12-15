@@ -7,45 +7,38 @@ const FONT_SANS = "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
 const FONT_MONO = "'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans Mono CJK SC', monospace";
 
 const palette = {
-  canvas: '#faf9f5', soft: '#f5f0e8', card: '#efe9de', creamStrong: '#e8e0d2',
-  ink: '#141413', body: '#3d3d3a', strong: '#252523', muted: '#6c6a64',
-  hairline: '#e6dfd8', hairlineSoft: '#ebe6df',
-  dark: '#181715', darkSoft: '#1f1e1b', darkElevated: '#252320', darkMuted: '#a09d96',
-  coral: '#cc785c', coralActive: '#a9583e', white: '#ffffff',
-  teal: '#5db8a6', amber: '#e8a55a', green: '#5db872', red: '#c64545',
-  // Use accessible semantic text colors; a light-theme brand status dot is not suitable as body text on a light surface.
-  successText: '#007d48', warningText: '#8c4708', errorText: '#a20000', infoText: '#0761d1',
-  errorOnDark: '#ff8484',
+  canvas: '#f5f7f9', soft: '#eff3f6', fillStrong: '#e3eaf0', white: '#ffffff',
+  ink: '#172435', body: '#3f5064', muted: '#5c6b7d',
+  hairline: '#cdd6df', hairlineSoft: '#dfe6ec',
+  dark: '#101720', darkSoft: '#17212d', darkElevated: '#1e2b39', darkFill: '#253344',
+  darkBorder: '#405064', darkSplit: '#2e3c4d', darkText: '#ebf1f7', darkBody: '#cbd6e2', darkMuted: '#a3b3c6',
+  teal: '#00645e', mint: '#60d6c2', amber: '#ffc477', green: '#64d49b', red: '#ff9292', blue: '#86bfff',
+  successText: '#137345', warningText: '#914b0a', errorText: '#b52232', infoText: '#155bb6',
 } as const;
 
 function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig {
   const p = palette;
-  // Three surface levels: canvas, container, and overlay. In light mode the last two are 2.8 L* units lighter than the canvas,
-  // so cards, tables, inputs, and dialogs gain separation without relying on one-pixel borders.
   const surface = isDark ? p.darkSoft : p.white;
   const elevated = isDark ? p.darkElevated : p.white;
   const canvas = isDark ? p.dark : p.canvas;
   const fill = isDark ? p.darkElevated : p.soft;
-  const fillStrong = isDark ? p.body : p.card;
-  const text = isDark ? p.canvas : p.ink;
-  const secondary = isDark ? p.hairline : p.body;
+  const fillStrong = isDark ? p.darkFill : p.fillStrong;
+  const text = isDark ? p.darkText : p.ink;
+  const secondary = isDark ? p.darkBody : p.body;
   const muted = isDark ? p.darkMuted : p.muted;
-  const border = isDark ? p.body : p.hairline;
-  const split = isDark ? p.strong : p.hairlineSoft;
+  const border = isDark ? p.darkBorder : p.hairline;
+  const split = isDark ? p.darkSplit : p.hairlineSoft;
   const custom = accentColor !== DEFAULT_ACCENT;
-  const primary = custom ? readableAccent(accentColor, p.white) : p.coralActive;
-  const accent = custom ? readableAccent(accentColor, surface) : isDark ? p.coral : p.coralActive;
-  // Coral overlays reduce contrast in dark mode. Light surfaces can use 7% and 10%; keep the dark values within the AA contrast budget.
-  const selected = custom
-    ? accentAlpha(accentColor, isDark ? 0.03 : 0.07)
-    : isDark ? 'rgba(204,120,92,0.03)' : 'rgba(204,120,92,0.07)';
-  const selectedHover = custom
-    ? accentAlpha(accentColor, isDark ? 0.04 : 0.10)
-    : isDark ? 'rgba(204,120,92,0.04)' : 'rgba(204,120,92,0.10)';
+  const primary = readableAccent(accentColor, p.white);
+  // Leave contrast headroom for the same link on tinted rows, tabs and selected menu items.
+  const accent = custom ? readableAccent(accentColor, isDark ? elevated : canvas, isDark ? 6.9 : 5.8)
+    : isDark ? p.mint : p.teal;
+  const selected = accentAlpha(accent, isDark ? 0.10 : 0.08);
+  const selectedHover = accentAlpha(accent, isDark ? 0.14 : 0.12);
   const success = isDark ? p.green : p.successText;
   const warning = isDark ? p.amber : p.warningText;
   const error = isDark ? p.red : p.errorText;
-  const info = isDark ? p.teal : p.infoText;
+  const info = isDark ? p.blue : p.infoText;
 
   return {
     // darkAlgorithm darkens the seed brand and link colors again. Set the final interactive colors so links retain AA contrast.
@@ -68,16 +61,16 @@ function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig
       colorWarningText: warning, colorWarningTextHover: warning,
       colorErrorBg: isDark ? 'rgba(198,69,69,0.15)' : 'rgba(162,0,0,0.06)',
       colorErrorBorder: isDark ? 'rgba(198,69,69,0.30)' : 'rgba(162,0,0,0.22)',
-      colorErrorText: isDark ? p.errorOnDark : error, colorErrorTextHover: isDark ? p.errorOnDark : error,
-      colorInfoBg: isDark ? 'rgba(93,184,166,0.15)' : 'rgba(7,97,209,0.05)',
-      colorInfoBorder: isDark ? 'rgba(93,184,166,0.30)' : 'rgba(7,97,209,0.22)',
+      colorErrorText: error, colorErrorTextHover: error,
+      colorInfoBg: accentAlpha(info, isDark ? 0.12 : 0.06),
+      colorInfoBorder: accentAlpha(info, isDark ? 0.30 : 0.22),
       colorInfoText: info, colorInfoTextHover: info,
       colorLink: accent, colorLinkHover: accent, colorLinkActive: accent,
       colorHighlight: error, colorIcon: muted, colorIconHover: text,
       colorTextBase: text, colorBgBase: canvas,
       colorBgLayout: canvas, colorBgContainer: surface, colorBgElevated: elevated,
       colorBgSpotlight: p.darkElevated,
-      colorBgMask: isDark ? 'rgba(20,20,19,0.72)' : 'rgba(20,20,19,0.45)',
+      colorBgMask: accentAlpha(p.dark, isDark ? 0.72 : 0.38),
       colorBgContainerDisabled: fill,
       colorText: text, colorTextSecondary: secondary, colorTextTertiary: muted,
       colorTextQuaternary: muted, colorTextDisabled: muted, colorTextPlaceholder: muted,
@@ -94,7 +87,7 @@ function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig
       lineHeight: 1.55, lineHeightSM: 1.43, lineHeightLG: 1.55,
       lineHeightHeading1: 1.25, lineHeightHeading2: 1.3, lineHeightHeading3: 1.33,
       lineHeightHeading4: 1.4, lineHeightHeading5: 1.5,
-      borderRadius: 8, borderRadiusSM: 6, borderRadiusLG: 12, borderRadiusXS: 4,
+      borderRadius: 7, borderRadiusSM: 5, borderRadiusLG: 10, borderRadiusXS: 4,
       lineWidth: 1, lineWidthBold: 1, controlHeight: 32, controlHeightSM: 28, controlHeightLG: 40,
       sizeUnit: 4, sizeStep: 4, sizePopupArrow: 16,
       padding: 12, paddingSM: 12, paddingMD: 16, paddingLG: 16, paddingXL: 24,
@@ -106,8 +99,7 @@ function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig
     },
     components: {
       Layout: {
-        headerBg: canvas, bodyBg: canvas,
-        siderBg: isDark ? p.darkSoft : p.soft, lightSiderBg: isDark ? p.darkSoft : p.soft,
+        headerBg: surface, bodyBg: canvas, siderBg: surface, lightSiderBg: surface,
         headerHeight: 52, headerPadding: '0 20px', triggerBg: fill, triggerColor: muted,
         zeroTriggerWidth: 40, zeroTriggerHeight: 52,
       },
@@ -120,7 +112,7 @@ function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig
         darkItemHoverColor: text, darkItemSelectedColor: accent, darkGroupTitleColor: muted,
         itemHeight: 32, itemMarginInline: 8, itemMarginBlock: 1,
         itemBorderRadius: 8, subMenuItemBorderRadius: 8, itemPaddingInline: 10,
-        iconSize: 14, iconMarginInlineEnd: 8, groupTitleFontSize: 12,
+        iconSize: 16, iconMarginInlineEnd: 11, groupTitleFontSize: 12,
         groupTitleLineHeight: '16px', collapsedWidth: 56, collapsedIconSize: 18,
         activeBarWidth: 2, activeBarHeight: 18, activeBarBorderWidth: 0,
       },
@@ -128,11 +120,11 @@ function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig
         colorBgContainer: surface, headerBg: 'transparent', headerFontSize: 14,
         headerFontSizeSM: 13, headerHeight: 40, headerHeightSM: 36,
         headerPadding: 16, headerPaddingSM: 12, bodyPadding: 16, bodyPaddingSM: 12,
-        borderRadiusLG: 12, actionsBg: fill, extraColor: muted, tabsMarginBottom: 12,
+        borderRadiusLG: 10, actionsBg: fill, extraColor: muted, tabsMarginBottom: 12,
       },
       Table: {
-        colorBgContainer: surface, headerBg: fill, headerColor: muted,
-        headerSplitColor: 'transparent', headerBorderRadius: 12, borderColor: split,
+        colorBgContainer: surface, headerBg: fill, headerColor: secondary,
+        headerSplitColor: 'transparent', headerBorderRadius: 10, borderColor: split,
         rowHoverBg: fill, rowSelectedBg: selected, rowSelectedHoverBg: selectedHover,
         rowExpandedBg: fill, footerBg: fill, headerSortActiveBg: fillStrong, bodySortBg: fill,
         cellPaddingBlock: 8, cellPaddingInline: 12, cellPaddingBlockMD: 8,
@@ -154,7 +146,7 @@ function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig
       Input: {
         colorBgContainer: surface, activeBg: surface, hoverBg: surface,
         activeBorderColor: accent, hoverBorderColor: muted, addonBg: fill,
-        activeShadow: `0 0 0 3px ${custom ? accentAlpha(accentColor, 0.15) : 'rgba(204,120,92,0.15)'}`, paddingBlock: 5, paddingInline: 11,
+        activeShadow: `0 0 0 3px ${accentAlpha(accent, 0.15)}`, paddingBlock: 5, paddingInline: 11,
       },
       Select: {
         colorBgContainer: surface, selectorBg: surface, optionSelectedBg: selected,
@@ -176,7 +168,7 @@ function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig
       },
       Segmented: {
         trackBg: isDark ? p.dark : p.soft, itemColor: muted, itemHoverBg: fillStrong, itemHoverColor: secondary,
-        itemSelectedBg: isDark ? p.strong : p.white, itemSelectedColor: text, trackPadding: 3,
+        itemSelectedBg: elevated, itemSelectedColor: text, trackPadding: 3,
       },
       Form: {
         labelColor: secondary, labelFontSize: 13, labelHeight: 24, itemMarginBottom: 14,

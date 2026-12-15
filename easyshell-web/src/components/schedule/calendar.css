@@ -1,0 +1,23 @@
+.schedule-calendar-preview {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 14px;
+  min-width: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.schedule-calendar-preview > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+}
+
+.schedule-calendar-preview > div span,
+.schedule-plan-time {
+  display: block;
+  color: var(--ant-color-text-secondary, inherit);
+  overflow-wrap: anywhere;
+}

@@ -25,7 +25,7 @@ import java.util.regex.Pattern;
 @Service
 public class MonitorProbeEvidenceVerifier implements DispatchEvidenceVerifier {
     private static final Pattern REF = Pattern.compile(
-            "monitor_probe:(\\d+):(.+):(\\d+):([0-9a-f]{64})(?::(\\d+)(:trial)?)?");
+            "monitor_probe:(\\d+):(.+):(\\d+):([0-9a-f]{64})(?::(\\d+)(:trial)?)?(?::run:(\\d+))?");
     private final MonitorProbeRepository probes;
     private final CommandRiskEngine riskEngine;
     private AiOpsManagedProbeAccess managedAccess;
@@ -87,7 +87,8 @@ public class MonitorProbeEvidenceVerifier implements DispatchEvidenceVerifier {
         var target = context.targets().get(0);
         if (!evidence.agentId().equals(target.agentId()) || evidence.generation() != target.generation()) return null;
         MonitorProbe probe = probes.findLocked(evidence.probeId()).orElse(null);
-        if (!matches(evidence, probe, context.scriptContent(), context.userId())) return null;
+        if (!matches(evidence, probe, context.scriptContent(), context.userId())
+                || context.timeoutSeconds() != Math.max(5, probe.getTimeoutSeconds())) return null;
         if (probe.isManaged() && (evidence.version() == null
                 || managedAccess == null
                 || !(sending ? managedAccess.permitsAtSend(evidence.probeId(), evidence.version(), context.userId(),
@@ -102,7 +103,7 @@ public class MonitorProbeEvidenceVerifier implements DispatchEvidenceVerifier {
 
     private static boolean matches(Evidence evidence, MonitorProbe probe, String scriptContent, Long userId) {
         return probe != null && probe.getRetiredAt() == null && "SHELL".equals(probe.getKind())
-                && (probe.isEnabled() || evidence.trial())
+                && (probe.isEnabled() != evidence.trial())
                 && userId != null && userId.equals(probe.getCreatedBy())
                 && evidence.agentId().equals(probe.getTargetAgentId())
                 && Objects.equals(probe.getTargetGeneration(), evidence.generation())
@@ -111,13 +112,14 @@ public class MonitorProbeEvidenceVerifier implements DispatchEvidenceVerifier {
                 && evidence.scriptHash().equals(sha256(scriptContent));
     }
 
-    static String reference(MonitorProbe probe) {
+    static String reference(MonitorProbe probe, long runId) {
         return "monitor_probe:" + probe.getId() + ":" + probe.getTargetAgentId() + ":"
                 + probe.getTargetGeneration() + ":" + sha256(probe.getScriptContent()) + ":" + probe.getVersion()
-                + (probe.isEnabled() ? "" : ":trial");
+                + (probe.isEnabled() ? "" : ":trial") + ":run:" + runId;
     }
 
-    private record Evidence(long probeId, String agentId, long generation, String scriptHash, Long version, boolean trial) {
+    record Evidence(long probeId, String agentId, long generation, String scriptHash, Long version,
+                    boolean trial, Long runId) {
         static Evidence parse(String ref) {
             if (ref == null) return null;
             var match = REF.matcher(ref);
@@ -125,7 +127,7 @@ public class MonitorProbeEvidenceVerifier implements DispatchEvidenceVerifier {
             try {
                 return new Evidence(Long.parseLong(match.group(1)), match.group(2), Long.parseLong(match.group(3)),
                         match.group(4), match.group(5) == null ? null : Long.valueOf(match.group(5)),
-                        match.group(6) != null);
+                        match.group(6) != null, match.group(7) == null ? null : Long.valueOf(match.group(7)));
             } catch (NumberFormatException invalid) {
                 return null;
             }
@@ -133,7 +135,7 @@ public class MonitorProbeEvidenceVerifier implements DispatchEvidenceVerifier {
 
         String auditRef() {
             return "monitor_probe:" + probeId + ":" + agentId + ":" + generation
-                    + (version == null ? "" : ":" + version);
+                    + (version == null ? "" : ":" + version) + (runId == null ? "" : ":run:" + runId);
         }
     }
 

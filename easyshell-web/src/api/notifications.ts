@@ -23,6 +23,7 @@ export interface ChatNotification {
   groupSessionId?: string | null;
   runId?: string | null;
   requestId?: string | null;
+  pendingTaskId?: string | null;
   kind: ChatNotificationKind;
   title: string;
   body?: string | null;
@@ -36,6 +37,14 @@ export interface ChatNotification {
 export interface ChatNotificationList {
   items: ChatNotification[];
   unread: number;
+}
+
+export function resolveApprovalNotificationPath(item: Pick<ChatNotification, 'kind' | 'pendingTaskId' | 'sessionId'>): string | null {
+  if (item.kind !== 'APPROVAL_PENDING') return null;
+  if (item.sessionId?.trim()) return chatSessionPath(item.sessionId);
+  const taskId = item.pendingTaskId ?? '';
+  // An explicit empty scope shows the unavailable review instead of unrelated requests.
+  return `/approvals?kind=task&taskId=${/^task_[a-f0-9]{16}$/.test(taskId) ? encodeURIComponent(taskId) : ''}`;
 }
 
 export function resolveOpsNotificationPath(item: Pick<ChatNotification, 'kind' | 'requestId' | 'sessionId'>): string | null {

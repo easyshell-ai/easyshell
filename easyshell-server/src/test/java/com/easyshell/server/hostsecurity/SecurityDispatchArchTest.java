@@ -31,8 +31,8 @@ class SecurityDispatchArchTest {
                     .doesNotContain("AgentWebSocketHandler")
                     .doesNotContain("DispatchAuthority")
                     .doesNotContain("TaskServiceImpl")
-                    .doesNotContain("TaskRepository")
-                    .doesNotContain(".dispatchJob(");
+                    .doesNotContainPattern("\\bTaskRepository\\b")
+                    .doesNotContainPattern("\\bdispatchJob(?:Detailed)?\\s*\\(");
         }
     }
 

@@ -4,28 +4,22 @@ import { DensityScope } from './density';
 import './PageShell.css';
 
 export interface PageShellProps {
-  /** Page title: H3, 20 px, weight 600. */
+  /** The page heading, also used for assistive navigation. */
   title: ReactNode;
-  /** Optional 16 px colorPrimary icon before the title. */
+  /** Leading icon or labelled navigation control. */
   icon?: ReactNode;
-  /** Optional 12 px colorTextTertiary description below the title. */
+  /** Supporting text below the title. */
   description?: ReactNode;
   /** Header actions: at most one primary and three secondary actions (§4.3). */
   extra?: ReactNode;
   /** Filter region uses compact density and Card bodyPaddingSM (§4.10.3). */
   filter?: ReactNode;
-  /** When true, replace content with a loading skeleton. The four complete PageSkeleton variants are planned for W3 (§4.10.3). */
+  /** Replace the body with a loading skeleton. */
   loading?: boolean;
   children?: ReactNode;
 }
 
 /**
- * Shared page layout (frontend-redesign-design-v3.md §4.10.3).
- *
- * The header pairs a title (20 px, weight 600) and icon with the page actions.
- * An optional description uses 12 px tertiary text. The optional filters use a compact
- * Card. Content follows below with 16 px spacing between sections.
- *
  * List, workspace, and detail pages supply their own filters and content.
  * PageShell holds no business state and does not fetch data.
  */
@@ -42,7 +36,7 @@ const PageShell: React.FC<PageShellProps> = ({
     <div className="es-page-header">
       <div className="es-page-title">
         {icon && <span className="es-page-title-icon">{icon}</span>}
-        <h3 className="es-page-title-text">{title}</h3>
+        <h1 className="es-page-title-text">{title}</h1>
       </div>
       {extra && <div className="es-page-extra">{extra}</div>}
     </div>

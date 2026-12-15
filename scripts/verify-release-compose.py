@@ -19,6 +19,9 @@ from urllib.request import build_opener, ProxyHandler
 
 images = importlib.import_module("release-images")
 ROOT = Path(__file__).resolve().parents[1]
+# These disposable baselines use Asia/Shanghai in both the server image and JDBC.
+# Require a reviewed storage clock for each new pin, independently of the runner.
+UPGRADE_STORAGE_OFFSETS = {"2.0.3": "+08:00", "2.0.5": "+08:00", "2.0.6": "+08:00", "2.0.7": "+08:00"}
 UPGRADE_BASES = {
     "2.0.3": ("1.2.42", "fd1e4006b046de8e2bcfecbcc33c22f97aec2cb1", {
         "server": images.HUB + "server:2.0.3@sha256:53ac7b0c5396444efdde155947abf47f40f78dbeb618da2d43ccbbe50ab8a14d",
@@ -36,6 +39,12 @@ UPGRADE_BASES = {
         "server": images.HUB + "server:2.0.6@sha256:8425c00ce9328b00f4ad57970084f64c1a9ef4c29dd7051d19bc2fd1d1011aa9",
         "web": images.HUB + "web:2.0.6@sha256:27564614c4d9c69f8b155c597aafa35aa3d9d17b70406a3e9c7e2071cad977bf",
         "code-sandbox": images.HUB + "code-sandbox:2.0.6@sha256:1017e6e5675d802109dbf5708cec176f53674ad71874023a9ec24d42279120df",
+    }),
+    # The v2.0.7 bundle pins the repaired server from f3321276 alongside the tagged Compose sources.
+    "2.0.7": ("1.2.69", "c8cd23e3ff09e63293ca39aa81e497b047de6143", {
+        "server": images.HUB + "server:2.0.7@sha256:cc1e7ac27a26bd9cfdfc993431a7bddca4c0ff9c74298afb838d202ad2cd9e50",
+        "web": images.HUB + "web:2.0.7@sha256:ac9ca6f6053e49f500483e8d58d1018e8513d08e67014500050a8aeac64eacb3",
+        "code-sandbox": images.HUB + "code-sandbox:2.0.7@sha256:28bfce632fdaf3792b966fafb60d9213fd85ed50b750a020c8b69d8234adc5fb",
     }),
 }
 REGISTRY = "docker.io/library/registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
@@ -135,14 +144,20 @@ def isolated(config, directory, project, pinned, *, arch, candidate=True):
     return config
 
 
-def prepare(directory, project, pinned, commit=None, *, arch):
+def prepare(directory, project, pinned, commit=None, *, arch, upgrade_from=None):
     (directory / "scripts").mkdir(parents=True)
     for name in sorted(BIND_FILES | {"docker-compose.yml"}):
         content = run("git", "-C", str(ROOT), "show", f"{commit}:{name}") if commit else (ROOT / name).read_bytes()
         (directory / name).write_bytes(content)
     env = {f"EASYSHELL_{component.upper().replace('-', '_')}_IMAGE": ref for component, ref in pinned.items()}
+    if upgrade_from is not None:
+        env["EASYSHELL_STORAGE_OFFSET"] = UPGRADE_STORAGE_OFFSETS[upgrade_from]
     config = json.loads(compose(directory, project, directory / "docker-compose.yml",
                                 "config", "--format", "json", env=env))
+    if commit is None:
+        actual = config["services"]["easyshell-server"]["environment"].get("EASYSHELL_STORAGE_OFFSET")
+        if actual != env.get("EASYSHELL_STORAGE_OFFSET"):
+            raise ValueError("Compose did not preserve the requested storage clock")
     config_path = directory / "isolated.json"
     # Compose's rendered config already escapes container-time `$` for subsequent reads.
     config_path.write_text(json.dumps(isolated(config, directory, project, pinned, arch=arch,
@@ -223,6 +238,112 @@ def history(dc):
                "ORDER BY installed_rank;").splitlines()
 
 
+def check_storage_clock(dc, base_version=None):
+    expected = "+00:00" if base_version is None else UPGRADE_STORAGE_OFFSETS[base_version]
+    if sql(dc, "SELECT storage_offset FROM storage_clock WHERE id=1;") != expected:
+        raise ValueError(f"unexpected storage clock after startup (expected {expected})")
+
+
+def seed_legacy_schedules(dc):
+    # Keep both definitions paused: an upgrade must not dispatch work to a fixture host.
+    sql(dc, f"""
+        INSERT INTO ai_scheduled_task
+            (name, task_type, enabled, created_by, execution_user_id, definition_version,
+             cron_expression, time_zone, target_type, target_ids, security_policy_json)
+        SELECT 'release-script', 'inspect', FALSE, id, id, 3, '0 30 1 * * *', 'CET', 'agent', 'fixture', NULL
+        FROM sys_user WHERE username='{USER}'
+        UNION ALL
+        SELECT 'release-scan', 'SECURITY_SCAN', FALSE, id, id, 7, '0 0 9 * * *', '+05:45', 'agent', 'fixture',
+               JSON_OBJECT('objective', 'review')
+        FROM sys_user WHERE username='{USER}';
+    """)
+
+
+def check_upgraded_schedules(dc, base_version=None):
+    rows = sql(dc, """
+        SELECT task_type, definition_version, time_zone, overlap_policy,
+               (SELECT COUNT(*) FROM ai_schedule_occurrence WHERE scheduled_task_id=ai_scheduled_task.id)
+        FROM ai_scheduled_task
+        WHERE name IN ('release-script', 'release-scan') AND enabled=FALSE AND script_due_epoch IS NULL
+          AND ai_provider IS NULL AND ai_model IS NULL AND reasoning_effort IS NULL
+        ORDER BY name;
+    """).splitlines()
+    retained = 1 if base_version == "2.0.7" else 0
+    if rows != [f"SECURITY_SCAN\t7\t+05:45\tBOTH\t{retained}", "inspect\t3\tCET\tBOTH\t0"]:
+        raise ValueError("legacy schedules changed or ran during upgrade")
+
+
+def seed_207_history(dc):
+    # Exercise a real DATETIME and a TIMESTAMP at the same instant without scheduling work.
+    sql(dc, f"""
+        SET time_zone = '+08:00';
+        SET @owner = (SELECT id FROM sys_user WHERE username='{USER}');
+        SET @at = '2026-11-01 13:30:00.123456';
+        INSERT INTO script (name, content, script_type, version, is_public, is_template, created_by, created_at)
+        VALUES ('release-library', 'printf retained', 'shell', 4, FALSE, FALSE, @owner, @at);
+        INSERT INTO ai_inspect_report (scheduled_task_id, task_name, task_type, created_by, status,
+                                       script_output, ai_analysis, created_at)
+        SELECT id, name, task_type, @owner, 'success', 'retained', 'reviewed', @at
+        FROM ai_scheduled_task WHERE name='release-script';
+        INSERT INTO monitor_probe (name, kind, enabled, target, interval_seconds, timeout_seconds,
+                                   last_status, last_run_at, created_by, created_at)
+        VALUES ('release-probe', 'HTTP', FALSE, 'https://example.invalid', 60, 5, 'HEALTHY', @at, @owner, @at);
+        SET @probe = LAST_INSERT_ID();
+        INSERT INTO monitor_probe_run (probe_id, status, started_at, finished_at, created_at)
+        VALUES (@probe, 'HEALTHY', @at, @at, @at);
+        INSERT INTO monitor_metric_point (probe_id, run_id, metric_key, value_double, recorded_at)
+        VALUES (@probe, LAST_INSERT_ID(), 'http_status', 200, @at);
+        SET @scan_plan = (SELECT id FROM ai_scheduled_task WHERE name='release-scan');
+        INSERT INTO host_security_scan (scan_type, actor_user_id, ai_session_id, submission_key_digest,
+            request_digest, status, request_snapshot_json, scheduled_task_id, occurrence_id, created_at, finished_at)
+        VALUES ('SCHEDULED', @owner, 'release-session', SHA2('submission',256), SHA2('request',256),
+            'COMPLETED', '{{}}', @scan_plan, 'release-occurrence', @at, @at);
+        INSERT INTO ai_schedule_occurrence (id, scheduled_task_id, slot_key, state, definition_version,
+            scheduled_for, definition_snapshot_json, target_snapshot_json, scan_id, run_id, created_at)
+        VALUES ('release-occurrence', @scan_plan, 'security:release', 'COMPLETED', 7, @at,
+            '{{"objective":"review"}}', '["fixture"]', LAST_INSERT_ID(), 'release-run', @at);
+        INSERT INTO task (id, name, status, timeout_seconds, script_id, created_by, approval_status,
+                          source, created_at, finished_at)
+        SELECT 'release-task', 'release-task', 5, 60, MIN(id), @owner, 'rejected', 'manual', @at, @at
+        FROM script WHERE is_template=TRUE;
+        INSERT INTO dispatch_confirmation (id, pending_task_id, submitted_by, submitted_username, source,
+            script_type, final_script, targets_json, script_preview, timeout_seconds, intent_hmac, risk_level,
+            status, created_at, expires_at, decided_at, decided_by)
+        VALUES ('release-decision', 'release-task', @owner, '{USER}', 'manual', 'shell',
+            'printf historical', '["fixture"]', 'printf historical', 60, SHA2('opaque historical evidence',256),
+            'HIGH', 'rejected', @at, DATE_ADD(@at, INTERVAL 15 MINUTE), @at, @owner);
+    """)
+
+
+def read_207_history(dc):
+    data = sql(dc, f"""
+        SET time_zone = '+08:00';
+        SELECT u.id, s.id, s.version, SHA2(s.content,256), r.id, r.status, r.script_output, r.ai_analysis,
+               t.id, p.id, m.id, m.status, v.id, v.metric_key, v.value_double,
+               a.script_id, SHA2(b.content,256), d.intent_hmac, d.expires_at,
+               o.id, o.scan_id, o.run_id, o.definition_snapshot_json, o.target_snapshot_json, UNIX_TIMESTAMP(r.created_at)
+        FROM sys_user u JOIN script s ON s.created_by=u.id
+            JOIN ai_inspect_report r ON r.created_by=u.id JOIN ai_scheduled_task t ON t.id=r.scheduled_task_id
+            JOIN monitor_probe p ON p.created_by=u.id JOIN monitor_probe_run m ON m.probe_id=p.id
+            JOIN monitor_metric_point v ON v.probe_id=p.id AND v.run_id=m.id
+            JOIN task a ON a.created_by=u.id AND a.id='release-task' AND a.status=5 AND a.approval_status='rejected'
+            JOIN script b ON b.id=a.script_id AND b.is_template
+            JOIN dispatch_confirmation d ON d.pending_task_id=a.id AND d.status='rejected'
+            JOIN host_security_scan h ON h.actor_user_id=u.id AND h.status='COMPLETED'
+            JOIN ai_schedule_occurrence o ON o.id=h.occurrence_id AND o.scan_id=h.id
+                AND o.scheduled_task_id=h.scheduled_task_id AND o.state='COMPLETED' AND o.definition_version=7
+        WHERE u.username='{USER}' AND s.name='release-library' AND NOT s.is_template AND NOT s.is_public
+            AND t.name='release-script' AND p.name='release-probe' AND NOT p.enabled
+            AND s.created_at=r.created_at AND r.created_at=m.started_at AND m.started_at=v.recorded_at
+            AND d.dispatched_task_id IS NULL AND d.consumed_at IS NULL AND d.decided_at=r.created_at
+            AND o.scheduled_for=r.created_at AND h.finished_at=r.created_at
+            AND p.last_run_at=m.started_at AND r.created_at='2026-11-01 13:30:00.123456';
+    """)
+    if len(data.splitlines()) != 1:
+        raise ValueError("missing or duplicated 2.0.7 history, or inconsistent historical timestamps")
+    return data
+
+
 def version_key(version):
     return tuple(map(int, version.split(".")))
 
@@ -278,6 +399,7 @@ def exercise(project, candidate, release=None, *, base_version=None, base_schema
         versions = migration_versions()
         if release is None:
             check_fresh_history(history(active), versions)
+            check_storage_clock(active)
             setup_status(active, False)
             active("exec", "-T", "-u", "10001:10001", "easyshell-server",
                    "ping", "-c", "1", "-W", "2", "127.0.0.1")
@@ -292,10 +414,26 @@ def exercise(project, candidate, release=None, *, base_version=None, base_schema
         user = sql(active, user_query)
         if not user:
             raise ValueError(f"setup account missing from {base_version} database")
+        seed_legacy_schedules(active)
+        if base_version == "2.0.7":
+            seed_207_history(active)
+            evidence = read_207_history(active)
         active("down", "--remove-orphans")  # Keep project volumes for the upgrade.
         active = commands(candidate)
         start(active)
         check_upgrade_history(before, history(active), versions)
+        check_storage_clock(active, base_version)
+        check_upgraded_schedules(active, base_version)
+        if base_version == "2.0.7":
+            if read_207_history(active) != evidence:
+                raise ValueError("2.0.7 script, report or monitor history changed")
+            applied = history(active)
+            active("restart", "easyshell-server")
+            active("up", "-d", "--no-build", "--wait", "--wait-timeout", "480")
+            check_storage_clock(active, base_version)
+            check_upgraded_schedules(active, base_version)
+            if history(active) != applied or read_207_history(active) != evidence:
+                raise ValueError("2.0.7 upgrade is not stable across restart")
         if sql(active, user_query) != user:
             raise ValueError(f"{base_version} setup account did not survive the upgrade")
         setup_status(active, True)
@@ -349,7 +487,8 @@ def main():
         for base_version, (schema, commit, pinned) in UPGRADE_BASES.items():
             stage = directory / base_version
             upgrade_project = f"es-release-upgrade-{base_version.replace('.', '-')}-{nonce}"
-            exercise(upgrade_project, prepare(stage / "target", upgrade_project, candidate, arch=arch),
+            exercise(upgrade_project, prepare(stage / "target", upgrade_project, candidate, arch=arch,
+                                             upgrade_from=base_version),
                      prepare(stage / "released", upgrade_project, pinned, commit, arch=arch),
                      base_version=base_version, base_schema=schema)
     receipt = {"platform": f"linux/{arch}", "releaseSet": proof}

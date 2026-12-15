@@ -42,6 +42,24 @@ class ScriptDashboardCountTest {
     }
 
     @Test
+    void retainedLegacyTemplatesRemainReadableButAreNotLibraryEntries() {
+        var legacy = new Script();
+        legacy.setName("Legacy");
+        legacy.setContent("true");
+        legacy.setIsTemplate(true);
+        scripts.saveAndFlush(legacy);
+        save("Imported", 1L, true);
+        save("Custom", 1L, false);
+        entityManager.clear();
+
+        assertEquals(List.of("Custom", "Imported"), scriptService.findLibrarySummaries().stream()
+                .map(summary -> summary.name()).toList());
+        assertEquals(2, scripts.countByIsTemplateFalse());
+        assertEquals(2, scripts.countReadable(1L, true));
+        assertEquals("true", scriptService.findById(legacy.getId()).orElseThrow().getContent());
+    }
+
+    @Test
     void retainsOperatingSystemLabelsWhenLegacyClientsEditAndAllowsExplicitClearing() {
         var create = new ScriptRequest();
         create.setName("Disk space");

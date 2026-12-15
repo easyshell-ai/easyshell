@@ -5,6 +5,7 @@ import MainLayout from './MainLayout';
 import { getMe } from '../api/auth';
 import { getLatestSystemVersion } from '../api/system';
 import { useVersion } from '../hooks/useVersion';
+import { useVerifiedSession } from '../contexts/verifiedSession';
 
 const session = vi.hoisted(() => ({ epoch: 0, token: 'present' as string | null, navigate: vi.fn(), listeners: new Set<() => void>(), unmount: vi.fn() }));
 const appearance = vi.hoisted(() => ({ dark: false, language: 'en-US' }));
@@ -31,8 +32,9 @@ vi.mock('./SettingsModal', () => ({ default: ({ open }: { open: boolean }) =>
   open ? <div role="dialog" aria-label="settings dialog">settings dialog</div> : null }));
 
 function TestOutlet() {
+  const verified = useVerifiedSession();
   useEffect(() => () => session.unmount(), []);
-  return <div>private outlet</div>;
+  return <div data-user={verified?.userId}>private outlet</div>;
 }
 
 function changeSession(token: string | null = 'present') {
@@ -183,18 +185,18 @@ describe('MainLayout session epoch', () => {
   });
   it('isolates and unmounts the old session until the new session is verified', async () => {
     const next = deferred();
-    vi.mocked(getMe).mockResolvedValueOnce({ code: 200, data: { username: 'old-user', role: 'admin' } } as never).mockReturnValueOnce(next.promise);
+    vi.mocked(getMe).mockResolvedValueOnce({ code: 200, data: { id: 1, username: 'old-user', role: 'admin' } } as never).mockReturnValueOnce(next.promise);
     render(<MainLayout />);
     expect(await screen.findByText('old-user')).toBeTruthy();
-    expect(screen.getByText('private outlet')).toBeTruthy();
+    expect(screen.getByText('private outlet').dataset.user).toBe('1');
     act(() => changeSession());
     expect(screen.queryByText('old-user')).toBeNull();
     expect(screen.queryByText('private outlet')).toBeNull();
     expect(session.unmount).toHaveBeenCalledOnce();
     expect(getMe).toHaveBeenCalledTimes(2);
-    await act(async () => next.resolve({ code: 200, data: { username: 'new-user', role: 'user' } } as never));
+    await act(async () => next.resolve({ code: 200, data: { id: 2, username: 'new-user', role: 'user' } } as never));
     expect(screen.getByText('new-user')).toBeTruthy();
-    expect(screen.getByText('private outlet')).toBeTruthy();
+    expect(screen.getByText('private outlet').dataset.user).toBe('2');
   });
 
   it('ignores stale responses and rejections across rapid session changes', async () => {

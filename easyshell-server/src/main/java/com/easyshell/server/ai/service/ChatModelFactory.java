@@ -548,8 +548,13 @@ public class ChatModelFactory {
         if (defaults == null) {
             return toolOptions;
         }
-        String normalizedEffort = normalizeReasoningEffort(reasoningEffort);
         ChatOptions.Builder builder = defaults.mutate().combineWith(toolOptions.mutate());
+        return applyReasoning(builder, reasoningEffort, backgroundOperations);
+    }
+
+    static ChatOptions applyReasoning(ChatOptions.Builder builder, @Nullable String reasoningEffort,
+                                      boolean backgroundOperations) {
+        String normalizedEffort = normalizeReasoningEffort(reasoningEffort);
         // These SDKs otherwise impose a whole-call limit at the normal idle deadline.
         if (builder instanceof OpenAiChatOptions.Builder openAiBuilder) {
             if (backgroundOperations) openAiBuilder.timeout(OPERATIONS_MODEL_DEADLINE);

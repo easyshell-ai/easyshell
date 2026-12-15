@@ -2,6 +2,7 @@ package com.easyshell.server.service;
 
 import com.easyshell.server.model.dto.ScriptRequest;
 import com.easyshell.server.model.entity.Script;
+import com.easyshell.server.model.vo.ScriptSummaryVO;
 
 import java.util.List;
 import java.util.Optional;
@@ -16,11 +17,5 @@ public interface ScriptService {
 
     Optional<Script> findById(Long id);
 
-    List<Script> findAll();
-
-    List<com.easyshell.server.model.vo.ScriptSummaryVO> findAllSummaries();
-
-    List<Script> findTemplates();
-
-    List<Script> findUserScripts();
+    List<ScriptSummaryVO> findLibrarySummaries();
 }

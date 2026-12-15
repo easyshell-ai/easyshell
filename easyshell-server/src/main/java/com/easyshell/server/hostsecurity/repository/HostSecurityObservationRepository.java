@@ -20,6 +20,9 @@ public interface HostSecurityObservationRepository extends Repository<HostSecuri
 
     List<HostSecurityObservation> findByFindingIdOrderByReceivedAtDescIdDesc(Long findingId);
 
+    List<HostSecurityObservation> findByScanIdAndFindingIdOrderByReceivedAtDescIdDesc(
+            Long scanId, Long findingId);
+
     List<HostSecurityObservation> findTop5ByFindingIdOrderByReceivedAtDescIdDesc(Long findingId);
 
     Optional<HostSecurityObservation> findTopByFindingIdOrderByIdDesc(Long findingId);

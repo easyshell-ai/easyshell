@@ -246,6 +246,10 @@ func TestBoundUnsafeDirectoryAndToken(t *testing.T) {
 	if err := os.Mkdir(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
+	// The runner's umask may have removed the unsafe bits under test.
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := NewBoundHTTPClient("http://localhost", dir, "ag", 1); err == nil {
 		t.Fatal("unsafe dir accepted")
 	}
@@ -253,8 +257,17 @@ func TestBoundUnsafeDirectoryAndToken(t *testing.T) {
 	if err := os.WriteFile(file, []byte(strings.Repeat("a", 43)), 0644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(file, 0644); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := identity.ReadEnrollmentFile(file); err == nil {
 		t.Fatal("world readable token accepted")
+	}
+	if err := os.Chmod(file, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := identity.ReadEnrollmentFile(file); err != nil {
+		t.Fatal(err)
 	}
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(file, link); err != nil {

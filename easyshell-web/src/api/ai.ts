@@ -983,8 +983,8 @@ export function getScheduledTasks(): Promise<ApiResponse<AiScheduledTask[]>> {
   return request.get('/v1/ai/scheduled-tasks');
 }
 
-export function getScheduledOccurrences(id: number, limit = 20): Promise<ApiResponse<import('../types').AiScheduleOccurrence[]>> {
-  return request.get(`/v1/ai/scheduled-tasks/${id}/occurrences`, { params: { limit } });
+export function getScheduledOccurrences(id: number, limit = 20, source?: import('../router/paths').ScheduleHistorySource): Promise<ApiResponse<import('../types').AiScheduleOccurrence[]>> {
+  return request.get(`/v1/ai/scheduled-tasks/${id}/occurrences`, { params: { limit, ...source } });
 }
 
 export function getScheduledTask(id: number): Promise<ApiResponse<AiScheduledTask>> {
@@ -1011,8 +1011,11 @@ export function disableScheduledTask(id: number): Promise<ApiResponse<null>> {
   return request.post(`/v1/ai/scheduled-tasks/${id}/disable`);
 }
 
-export function runScheduledTask(id: number): Promise<ApiResponse<null>> {
-  return request.post(`/v1/ai/scheduled-tasks/${id}/run`);
+export function runScheduledTask(id: number, intent: { key: string; definitionVersion: number }): Promise<ApiResponse<null>> {
+  const url = `/v1/ai/scheduled-tasks/${id}/run`;
+  return request.post(url, { definitionVersion: intent.definitionVersion }, {
+    headers: { 'Idempotency-Key': intent.key },
+  });
 }
 
 export function getTemplates(): Promise<ApiResponse<BuiltInTemplate[]>> {

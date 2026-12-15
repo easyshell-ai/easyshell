@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.agent;
 
+import com.easyshell.server.ai.model.dto.AiModelSelection;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -21,6 +22,18 @@ public class AgentExecutionResolver {
     }
 
     public boolean allowsLegacyDefinitions() { return false; }
+
+    /** Resolve a fresh role snapshot before applying the investigation's model choices. */
+    public AgentDefinition planAgent(String name, AiModelSelection override) {
+        var agent = delegation(name, null);
+        if (agent == null || override == null) return agent;
+        if (override.provider() != null) {
+            agent.setModelProvider(override.provider());
+            agent.setModelName(override.model());
+        }
+        agent.setReasoningEffort(override.reasoningEffort());
+        return agent;
+    }
 
     public AgentDefinition delegation(String name, AgentDefinition legacy) {
         if (name == null || !AgentDefinitionCatalog.KEYS.contains(name)

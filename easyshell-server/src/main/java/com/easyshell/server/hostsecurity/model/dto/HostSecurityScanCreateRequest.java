@@ -26,6 +26,10 @@ public class HostSecurityScanCreateRequest {
     @Size(max = 64)
     private String agentKey;
 
+    private String provider;
+    private String model;
+    private String reasoningEffort;
+
     @NotEmpty(message = "targetAgentIds is required")
     @Size(max = 50, message = "at most 50 targets are allowed")
     private List<@NotBlank @Size(max = 64) String> targetAgentIds;

@@ -59,6 +59,9 @@ func TestAgentTokenFileMissingAndUnsafe(t *testing.T) {
 	if err := os.WriteFile(worldReadable, []byte("token"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(worldReadable, 0644); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := LoadAgentToken(worldReadable); err == nil {
 		t.Fatal("world-readable token file accepted")
 	}

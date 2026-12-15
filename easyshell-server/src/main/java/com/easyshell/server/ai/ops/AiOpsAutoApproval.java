@@ -9,8 +9,10 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.event.EventListener;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 /** A plan owner's opt-in applies only to the plan's suspended collector and repair requests. */
 @Component
@@ -21,7 +23,8 @@ public class AiOpsAutoApproval {
     private final ObjectProvider<DispatchConfirmationService> confirmations;
 
     private static final String WAITING = """
-            SELECT c.pending_task_id,c.submitted_by,c.risk_level,s.plan_id,s.plan_version,p.definition_json
+            SELECT c.pending_task_id,c.submitted_by,c.risk_level,s.plan_id,s.plan_version,s.session_id,
+                CASE WHEN s.incident_id IS NOT NULL THEN p.wake_version END AS incident_wake
             FROM ai_chat_continuation w
             JOIN dispatch_confirmation c ON c.pending_task_id=w.wait_ref AND c.submitted_by=w.user_id
             JOIN ai_ops_start s ON s.session_id=w.session_id AND s.actor_id=c.submitted_by
@@ -35,6 +38,7 @@ public class AiOpsAutoApproval {
                     SELECT 1 FROM ai_ops_start newer WHERE newer.plan_id=s.plan_id
                       AND newer.incident_id IS NULL AND newer.start_order>s.start_order))
                 OR EXISTS (SELECT 1 FROM ai_ops_incident i WHERE i.id=s.incident_id AND i.plan_id=s.plan_id
+                      AND i.subscription_id IS NULL AND p.wake_enabled=TRUE AND COALESCE(i.wake_version,1)=p.wake_version
                       AND i.session_id=s.session_id AND i.actor_id=s.actor_id AND i.status='FIRING'))
               AND ((c.source='ai_ops_collector' AND EXISTS (
                     SELECT 1 FROM ai_ops_collector_consent g WHERE g.pending_task_id=c.pending_task_id
@@ -45,17 +49,30 @@ public class AiOpsAutoApproval {
                       AND a.incident_id=s.incident_id AND a.state='PENDING')))
             """;
 
+    private record Pending(String task, long actor, String risk, long planId, long version, String session,
+                           Long incidentWake) {}
+
+    private static final RowMapper<Pending> PENDING = (rs, n) -> new Pending(rs.getString("pending_task_id"),
+            rs.getLong("submitted_by"), rs.getString("risk_level"), rs.getLong("plan_id"), rs.getLong("plan_version"),
+            rs.getString("session_id"), rs.getObject("incident_wake", Long.class));
+
     /** Called with the signed confirmation locked. Serialize the decision against edits and revocation. */
+    @Transactional
     public boolean allows(DispatchConfirmation confirmation, DispatchSource source) {
         if (source == null || source.type() != DispatchSource.Type.CHAT_SESSION) return false;
-        record Scope(long planId, long version) {}
-        var scope = store.optional(WAITING + " AND c.pending_task_id=? AND c.submitted_by=? AND w.session_id=?", (rs, n) ->
-                new Scope(rs.getLong("plan_id"), rs.getLong("plan_version")),
+        var item = store.optional(WAITING + " AND c.pending_task_id=? AND c.submitted_by=? AND w.session_id=?", PENDING,
                 confirmation.getPendingTaskId(), confirmation.getSubmittedBy(), source.id()).orElse(null);
-        if (scope == null) return false;
-        var plan = store.plan(scope.planId(), true);
-        return plan.enabled() && plan.version() == scope.version() && confirmation.getSubmittedBy() == plan.actorId()
-                && plan.definition().approvalLevels().contains(confirmation.getRiskLevel());
+        return item != null && item.session().equals(source.id()) && item.risk().equals(confirmation.getRiskLevel())
+                && eligible(item, true);
+    }
+
+    private boolean eligible(Pending item, boolean lock) {
+        var plan = store.plan(item.planId(), lock);
+        if (!plan.enabled() || plan.version() != item.version() || plan.actorId() != item.actor()
+                || !plan.definition().approvalLevels().contains(item.risk())) return false;
+        if (item.incidentWake() != null) return plan.wakeEnabled() && plan.wakeVersion() == item.incidentWake();
+        return store.latestConfiguration(plan.id()).filter(start -> start.sessionId().equals(item.session())
+                && start.configurationAllowed(plan)).isPresent();
     }
 
     @EventListener
@@ -70,15 +87,12 @@ public class AiOpsAutoApproval {
         process(" ORDER BY c.created_at");
     }
 
-    private record Pending(String task, long actor, String risk, String definition) {}
-
     private void process(String filter, Object... parameters) {
-        var pending = store.jdbc.query(WAITING + filter, (rs, n) -> new Pending(rs.getString("pending_task_id"),
-                rs.getLong("submitted_by"), rs.getString("risk_level"), rs.getString("definition_json")), parameters);
+        var pending = store.jdbc.query(WAITING + filter, PENDING, parameters);
         for (Pending item : pending) {
             try {
-                var definition = store.read(item.definition(), AiOpsModels.PlanInput.class);
-                if (definition.approvalLevels().contains(item.risk())) {
+                // Skip stale waits without holding a plan lock across confirmForOpsPlan's separate transaction.
+                if (eligible(item, false)) {
                     confirmations.getObject().confirmForOpsPlan(item.task(), item.actor());
                 }
             } catch (BusinessException rejected) {

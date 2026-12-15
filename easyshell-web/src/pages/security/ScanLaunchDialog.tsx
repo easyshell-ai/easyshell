@@ -17,7 +17,9 @@ import { useTranslation } from 'react-i18next';
 import { getHostList } from '../../api/host';
 import { getClusterDetail, getClusterList } from '../../api/cluster';
 import { createChatSession } from '../../api/ai';
-import { getAgentDefaults, type WorkspaceAgentSettings } from '../../api/agent';
+import { getAgentDefaults } from '../../api/agent';
+import { getSessionEpoch } from '../../api/request';
+import { useVerifiedSession, type VerifiedSession } from '../../contexts/verifiedSession';
 import {
   createSecurityScan,
   getSecurityScan,
@@ -26,7 +28,11 @@ import {
   type SecurityScan,
 } from '../../api/security';
 import { newIdempotencyKey } from '../../utils/idempotencyKey';
-import type { Agent, AiChatSession, ClusterVO } from '../../types';
+import type { Agent, AiChatSession, AiModelSettings } from '../../types';
+import { useOpsResource } from '../../hooks/useOpsResource';
+import HelpTip from '../../components/common/HelpTip';
+import ModelSettingsField from '../ai/ModelSettingsField';
+import OpsFormField from '../ai/OpsFormField';
 import HostIdentity from './HostIdentity';
 import {
   agentToPeer,
@@ -56,6 +62,14 @@ export interface ScanLaunchDialogProps {
 
 type SubmitStage = 'SESSION' | 'SCAN' | 'START' | null;
 
+interface LaunchFields {
+  clusterIds?: number[];
+  objective: string;
+  scope?: string;
+  agentKey?: string;
+  aiSettings?: AiModelSettings;
+}
+
 function sessionTitle(base: string, objective: string): string {
   const compact = objective.replace(/\s+/g, ' ').trim();
   return (compact ? `${base} · ${compact}` : base).slice(0, 128);
@@ -80,35 +94,29 @@ function isUnknownStartOutcome(error: unknown, message: string): boolean {
   return message.toUpperCase().includes('UNKNOWN');
 }
 
-export default function ScanLaunchDialog({
-  open,
-  onClose,
-  hosts,
-  onLaunched,
-}: ScanLaunchDialogProps) {
+export default function ScanLaunchDialog(props: ScanLaunchDialogProps) {
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const onAutoApproveSaveError = useCallback(() => {
     message.error(t('workspace.autoApprove.saveFailed'));
   }, [t]);
-  const {
-    policy: autoApprove,
-    setPolicy: setAutoApprove,
-    flush: flushAutoApprove,
-  } = useAutoApprovePolicy(onAutoApproveSaveError);
-  const [loadedHosts, setLoadedHosts] = useState<Agent[]>([]);
-  const [hostsLoading, setHostsLoading] = useState(false);
-  const [hostsError, setHostsError] = useState(false);
-  const [clusters, setClusters] = useState<ClusterVO[]>([]);
-  const [clusterIds, setClusterIds] = useState<number[]>([]);
-  const [clustersLoading, setClustersLoading] = useState(false);
-  const [targetAgentIds, setTargetAgentIds] = useState<string[]>([]);
-  const [objective, setObjective] = useState('');
-  const [scope, setScope] = useState('');
-  const [agentKey, setAgentKey] = useState('');
-  const [agentSettings, setAgentSettings] = useState<WorkspaceAgentSettings | null>(null);
-  const [agentSettingsLoading, setAgentSettingsLoading] = useState(false);
-  const [agentSettingsError, setAgentSettingsError] = useState(false);
+  const approvals = useAutoApprovePolicy(onAutoApproveSaveError);
+  const session = useVerifiedSession();
+  // Keep pending policy writes across opens, but give each investigation a fresh form and submission key.
+  return props.open && session
+    ? <LaunchForm key={session.epoch} {...props} session={session} approvals={approvals} /> : null;
+}
+
+function LaunchForm({ onClose, hosts, onLaunched, approvals, session }: ScanLaunchDialogProps & {
+  approvals: ReturnType<typeof useAutoApprovePolicy>;
+  session: VerifiedSession;
+}) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const { policy: autoApprove, setPolicy: setAutoApprove, flush: flushAutoApprove } = approvals;
+  const hostList = useOpsResource(getHostList, undefined, !hosts);
+  const hostsLoading = !hosts && hostList.loading;
+  const { data: clusters = [], loading: clustersLoading, error: clustersError, reload: retryClusters } = useOpsResource(getClusterList);
+  const { data: agentSettings, loading: agentSettingsLoading, error: agentSettingsError } = useOpsResource(getAgentDefaults);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitErrorDetail, setSubmitErrorDetail] = useState<string | null>(null);
   const [submitStage, setSubmitStage] = useState<SubmitStage>(null);
@@ -118,98 +126,22 @@ export default function ScanLaunchDialog({
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [rechecking, setRechecking] = useState(false);
   const inFlightRef = useRef(false);
-  const [launchForm] = Form.useForm();
+  const [launchForm] = Form.useForm<LaunchFields>();
+  const [{ ids: targetAgentIds, status: clusterStatus, revision }, setSelection] = useState<{
+    ids: string[]; status: 'ready' | 'pending' | 'failed'; revision: number;
+  }>({ ids: [], status: 'ready', revision: 0 });
   const idempotencyKeyRef = useRef<string | null>(null);
   const createdSessionIdRef = useRef<string | null>(null);
-  const openRef = useRef(open);
-  const clusterRequestRef = useRef(0);
-
-  const loadHosts = useCallback(async () => {
-    setHostsLoading(true);
-    setHostsError(false);
-    try {
-      const response = await getHostList();
-      if (response.code === 200) setLoadedHosts(response.data ?? []);
-      else setHostsError(true);
-    } catch {
-      setHostsError(true);
-    } finally {
-      setHostsLoading(false);
-    }
-  }, []);
-
-  const loadClusters = useCallback(async () => {
-    setClustersLoading(true);
-    try {
-      const response = await getClusterList();
-      if (response.code === 200) setClusters(response.data ?? []);
-    } catch {
-      // Cluster shortcuts are optional; host selection remains available.
-    } finally {
-      setClustersLoading(false);
-    }
-  }, []);
+  const openRef = useRef(true);
+  const selectionRevision = useRef(0);
+  const isCurrent = () => openRef.current && session.epoch === getSessionEpoch();
 
   useEffect(() => {
-    openRef.current = open;
+    openRef.current = true;
     return () => { openRef.current = false; };
-  }, [open]);
+  }, []);
 
-  useEffect(() => {
-    if (!open) return;
-    setTargetAgentIds([]);
-    setClusterIds([]);
-    clusterRequestRef.current++;
-    setObjective('');
-    setScope('');
-    setAgentKey('');
-    setSubmitError(null);
-    setSubmitErrorDetail(null);
-    setSubmitStage(null);
-    setSubmitting(false);
-    setRecoveryScan(null);
-    setRecoveryUnknown(false);
-    setRecoveryError(null);
-    setRechecking(false);
-    launchForm.resetFields();
-    launchForm.setFieldsValue({ targetAgentIds: [], objective: '', scope: '', agentKey: '' });
-    inFlightRef.current = false;
-    idempotencyKeyRef.current = null;
-    createdSessionIdRef.current = null;
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    let current = true;
-    setAgentSettings(null);
-    setAgentSettingsLoading(true);
-    setAgentSettingsError(false);
-    void (async () => {
-      try {
-        const response = await getAgentDefaults();
-        if (!current) return;
-        if (response.code === 200 && response.data) setAgentSettings(response.data);
-        else setAgentSettingsError(true);
-      } catch {
-        if (current) setAgentSettingsError(true);
-      } finally {
-        if (current) setAgentSettingsLoading(false);
-      }
-    })();
-    return () => { current = false; };
-  }, [open]);
-
-  useEffect(() => {
-    if (!open || hosts) return;
-    void loadHosts();
-  }, [open, hosts, loadHosts]);
-
-  useEffect(() => {
-    if (!open) return;
-    void loadClusters();
-  }, [open, loadClusters]);
-
-  const hostChoices = useMemo(() => hosts ?? loadedHosts, [hosts, loadedHosts]);
+  const hostChoices = useMemo(() => hosts ?? hostList.data ?? [], [hosts, hostList.data]);
   const hostPeerMap = useMemo(
     () => buildHostIdentityMap(hostChoices.map(agentToPeer)),
     [hostChoices],
@@ -234,44 +166,38 @@ export default function ScanLaunchDialog({
     navigate(securityScanDetailPath(scanId));
   };
 
-  const selectAllOnline = () => {
-    const ids = onlineHosts.slice(0, 50).map((host) => host.id);
-    setTargetAgentIds(ids);
-    launchForm.setFieldValue('targetAgentIds', ids);
+  const selectHosts = (ids: string[]) => {
+    setSelection({ ids, status: 'ready', revision: ++selectionRevision.current });
+    launchForm.setFieldValue('clusterIds', []);
     resetKey();
   };
 
   const applyClusterSelection = async (ids: number[]) => {
-    const request = ++clusterRequestRef.current;
-    setClusterIds(ids);
+    const request = ++selectionRevision.current;
+    // A cluster selection replaces, rather than augments, the previous host list.
+    setSelection({ ids: [], status: ids.length ? 'pending' : 'ready', revision: request });
+    resetKey();
     if (ids.length === 0) return;
     try {
-      const details = await Promise.all(ids.map(id => getClusterDetail(id)));
-      if (request !== clusterRequestRef.current) return;
-      const selected = new Map<string, Agent>();
-      let skipped = 0;
-      for (const response of details) {
-        if (response.code !== 200 || !response.data) continue;
-        for (const member of response.data.agents ?? []) {
-          const rawHost = hostChoices.find(host => host.id === member.id);
-          if (rawHost && (rawHost.connected ?? rawHost.status === 1)) {
-            selected.set(rawHost.id, rawHost);
-          } else {
-            skipped += 1;
-          }
+      const members = await Promise.all([...new Set(ids)].map(async id => {
+        const response = await getClusterDetail(id);
+        if (response.code !== 200 || response.data?.id !== id || !Array.isArray(response.data.agents)) {
+          throw new Error('CLUSTER_UNAVAILABLE');
         }
-      }
-      const next = Array.from(selected.keys()).slice(0, 50);
-      if (selected.size > 50) skipped += selected.size - 50;
-      setTargetAgentIds(next);
-      launchForm.setFieldValue('targetAgentIds', next);
-      resetKey();
+        return response.data.agents;
+      }));
+      if (!isCurrent() || request !== selectionRevision.current) return;
+      const online = new Set(onlineHosts.map(host => host.id));
+      const unique = [...new Set(members.flat().map(member => member.id))];
+      const next = unique.filter(id => online.has(id)).slice(0, 50);
+      const skipped = unique.length - next.length;
+      setSelection({ ids: next, status: 'ready', revision: request });
       if (skipped > 0) {
         message.warning(t('security.invest.launch.clusterSkipped', { count: skipped }));
       }
     } catch {
-      if (request === clusterRequestRef.current) {
-        message.error(t('security.invest.launch.clusterLoadFailed'));
+      if (isCurrent() && request === selectionRevision.current) {
+        setSelection({ ids: [], status: 'failed', revision: request });
       }
     }
   };
@@ -287,19 +213,24 @@ export default function ScanLaunchDialog({
   };
 
   const startAdmittedScan = async (admitted: SecurityScan) => {
+    if (!isCurrent()) return;
+    if (admitted.actorUserId !== session.userId) {
+      setRecoveryScan(admitted);
+      setRecoveryError(t('security.invest.detail.startFailed'));
+      return;
+    }
     setSubmitStage('START');
     try {
       const startResponse = await startSecurityScan(admitted.id);
+      if (!isCurrent()) return;
       if (startResponse.code === 200 && startResponse.data) {
         const updated = startResponse.data;
         onLaunched?.(updated);
         if (isStartConfirmed(updated)) {
-          if (!openRef.current) return;
           onClose();
           navigate(securityScanDetailPath(updated.id));
           return;
         }
-        if (!openRef.current) return;
         setRecoveryScan(updated);
         setRecoveryUnknown(updated.launchState === 'UNKNOWN');
         setRecoveryError(
@@ -321,11 +252,12 @@ export default function ScanLaunchDialog({
       } catch {
         // Keep admitted scan record when status re-query fails.
       }
-      if (!openRef.current) return;
+      if (!isCurrent()) return;
       setRecoveryScan(latest);
       setRecoveryUnknown(unknownFlag || latest.launchState === 'UNKNOWN');
       setRecoveryError(errMsg);
     } catch (error) {
+      if (!isCurrent()) return;
       const errMsg = scanErrorMessage(securityRequestError(error, t('security.invest.detail.startFailed')));
       const unknownFlag = isUnknownStartOutcome(error, errMsg);
       let latest = admitted;
@@ -337,7 +269,7 @@ export default function ScanLaunchDialog({
       } catch {
         // Keep admitted scan record when status re-query fails.
       }
-      if (!openRef.current) return;
+      if (!isCurrent()) return;
       setRecoveryScan(latest);
       setRecoveryUnknown(unknownFlag || latest.launchState === 'UNKNOWN');
       setRecoveryError(unknownFlag ? null : errMsg);
@@ -345,13 +277,17 @@ export default function ScanLaunchDialog({
   };
 
   const submit = async () => {
-    if (inFlightRef.current || submitting || recoveryScan) return;
+    const stillSelected = () => isCurrent() && revision === selectionRevision.current;
+    if (!stillSelected() || inFlightRef.current || submitting || recoveryScan || clusterStatus !== 'ready' || !approvals.ready) return;
+    let fields: LaunchFields;
     try {
-      await launchForm.validateFields();
+      fields = await launchForm.validateFields();
     } catch {
       return;
     }
-    const targets = Array.from(new Set(targetAgentIds));
+    if (inFlightRef.current || !stillSelected()) return;
+    const { objective, scope, agentKey, aiSettings } = fields;
+    const targets = [...new Set(targetAgentIds)];
     if (targets.length === 0 || !objective.trim()) {
       setSubmitError(t('security.scan.errors.required'));
       setSubmitErrorDetail(null);
@@ -365,7 +301,7 @@ export default function ScanLaunchDialog({
     try {
       // The investigation uses the same auto-approve policy as chat. Do not start it
       // against a policy that is still being persisted or that failed to save.
-      if (!(await flushAutoApprove())) return;
+      if (!(await flushAutoApprove()) || !stillSelected()) return;
 
       let sessionId = createdSessionIdRef.current;
       if (!sessionId) {
@@ -374,6 +310,7 @@ export default function ScanLaunchDialog({
           const sessionResponse = await createChatSession({
             title: sessionTitle(t('security.scan.sessionTitle'), objective),
           });
+          if (!stillSelected()) return;
           if (sessionResponse.code === 200 && sessionResponse.data?.id) {
             sessionId = sessionResponse.data.id;
             createdSessionIdRef.current = sessionId;
@@ -398,8 +335,10 @@ export default function ScanLaunchDialog({
           {
             aiSessionId: sessionId,
             objective: objective.trim(),
-            scope: scope.trim() || undefined,
+            scope: scope?.trim() || undefined,
             ...(agentKey ? { agentKey } : {}),
+            ...(aiSettings?.provider ? { provider: aiSettings.provider, model: aiSettings.model } : {}),
+            ...(aiSettings?.reasoningEffort ? { reasoningEffort: aiSettings.reasoningEffort } : {}),
             targetAgentIds: targets,
           },
           idempotencyKey,
@@ -442,6 +381,7 @@ export default function ScanLaunchDialog({
   const retryStartExistingScan = async () => {
     if (
       !recoveryScan ||
+      recoveryScan.actorUserId !== session.userId ||
       inFlightRef.current ||
       submitting ||
       recoveryUnknown ||
@@ -463,10 +403,11 @@ export default function ScanLaunchDialog({
   };
 
   const recheckExistingScan = async () => {
-    if (!recoveryScan || rechecking || submitting) return;
+    if (!isCurrent() || !recoveryScan || rechecking || submitting) return;
     setRechecking(true);
     try {
       const response = await Promise.resolve(getSecurityScan(recoveryScan.id));
+      if (!isCurrent()) return;
       if (response?.code === 200 && response.data) {
         const refreshed = response.data;
         setRecoveryScan(refreshed);
@@ -498,6 +439,7 @@ export default function ScanLaunchDialog({
     (recoveryUnknown || recoveryScan.launchState === 'UNKNOWN');
   const canOfferExplicitStart =
     recoveryScan !== null &&
+    recoveryScan.actorUserId === session.userId &&
     !isUnknownRecovery &&
     recoveryScan.canStart === true;
 
@@ -511,9 +453,17 @@ export default function ScanLaunchDialog({
 
   return (
     <Modal
-      open={open}
-      title={t('security.invest.launch.title')}
-      width={720}
+      open
+      className="security-launch-modal"
+      title={<div className="security-launch-heading">
+        {t('security.invest.launch.title')}
+        {!recoveryScan && <HelpTip interactive popoverTitle={t('security.invest.launch.safetyTitle')}
+          title={<div className="security-launch-help">
+            <div>{t('security.invest.launch.safetyNote')}</div>
+            <div>{t('security.invest.launch.autoSessionNote')}</div>
+          </div>} />}
+      </div>}
+      width={680}
       onCancel={handleClose}
       closable={!submitting && !rechecking}
       mask={{ closable: !submitting && !rechecking }}
@@ -569,6 +519,7 @@ export default function ScanLaunchDialog({
               type="primary"
               size="large"
               loading={submitting}
+              disabled={!approvals.ready || clusterStatus !== 'ready' || !targetAgentIds.length}
               aria-label={t('security.invest.launch.submit')}
               onClick={() => void submit()}
               data-testid="security-launch-submit"
@@ -640,20 +591,11 @@ export default function ScanLaunchDialog({
         </div>
       ) : (
         <div className="security-launch-form">
-          <Form form={launchForm} layout="vertical" onValuesChange={(changed, all) => {
-            if ('targetAgentIds' in changed) setTargetAgentIds(all.targetAgentIds ?? []);
-            if ('objective' in changed) setObjective(all.objective ?? '');
-            if ('scope' in changed) setScope(all.scope ?? '');
-            if ('agentKey' in changed) setAgentKey(all.agentKey ?? '');
-            resetKey();
-          }}>
-          <Alert
-            type="info"
-            showIcon
-            title={t('security.invest.launch.safetyNote')}
-            description={t('security.invest.launch.autoSessionNote')}
-            data-testid="security-launch-safety-notice"
-          />
+          <Form form={launchForm} layout="vertical" disabled={submitting} clearOnDestroy
+            initialValues={{ agentKey: '' }} onValuesChange={changed => {
+              if ('clusterIds' in changed) void applyClusterSelection(changed.clusterIds ?? []);
+              else resetKey();
+            }}>
 
           {submitError && (
             <Alert
@@ -669,38 +611,21 @@ export default function ScanLaunchDialog({
             </Typography.Text>
           )}
 
+          <div className="security-launch-hosts">
           <Form.Item
-            label={t('security.invest.launch.clustersLabel')}
-            extra={t('security.invest.launch.clustersHint')}
-          >
-            <Select
-              id="security-scan-clusters"
-              aria-label={t('security.invest.launch.clustersLabel')}
-              mode="multiple"
-              style={{ width: '100%' }}
-              loading={clustersLoading}
-              disabled={hostsLoading}
-              placeholder={t('security.invest.launch.clustersPlaceholder')}
-              value={clusterIds}
-              onChange={(value: number[]) => void applyClusterSelection(value)}
-              options={clusters.map(cluster => ({
-                value: cluster.id,
-                label: `${cluster.name} · ${t('security.invest.launch.clusterHostCount', { count: cluster.agentCount })}`,
-              }))}
-            />
-          </Form.Item>
-
-          <Form.Item
-            name="targetAgentIds"
+            required
+            htmlFor="security-scan-targets"
             label={t('security.invest.launch.targetsLabel')}
-            rules={[{ required: true, message: t('security.scan.errors.required') }]}
           >
             <Select
               id="security-scan-targets"
               aria-label={t('security.invest.launch.targetsLabel')}
+              value={targetAgentIds}
+              onChange={selectHosts}
               mode="multiple"
               showSearch
               maxCount={50}
+              maxTagCount="responsive"
               style={{ width: '100%' }}
               loading={hostsLoading}
               placeholder={t('security.invest.launch.targetsPlaceholder')}
@@ -735,32 +660,73 @@ export default function ScanLaunchDialog({
               }}
             />
           </Form.Item>
+          {(clusters.length > 0 || clustersLoading) && (
+            <OpsFormField name="clusterIds" fieldId="security-scan-clusters"
+              label={t('security.invest.launch.clustersLabel')} hint={t('security.invest.launch.clustersHint')}>
+              <Select
+                id="security-scan-clusters"
+                aria-label={t('security.invest.launch.clustersLabel')}
+                mode="multiple"
+                maxTagCount="responsive"
+                loading={clustersLoading || clusterStatus === 'pending'}
+                disabled={hostsLoading || submitting}
+                allowClear
+                placeholder={t('security.invest.launch.clustersPlaceholder')}
+                options={clusters.map(cluster => ({
+                  value: cluster.id,
+                  label: `${cluster.name} · ${t('security.invest.launch.clusterHostCount', { count: cluster.agentCount })}`,
+                }))}
+              />
+            </OpsFormField>
+          )}
+          </div>
           <div className="security-launch-field-head security-launch-target-actions">
             {targetAgentIds.length > 0 && <Typography.Text type="secondary">{t('security.invest.launch.selectedCount', { count: targetAgentIds.length })}</Typography.Text>}
-            {onlineHosts.length > 1 && <Button size="small" type="link" onClick={selectAllOnline} data-testid="security-select-all-online">
+            {onlineHosts.length > 1 && <Button size="small" type="link" onClick={() => selectHosts(onlineHosts.slice(0, 50).map(host => host.id))} data-testid="security-select-all-online">
               {t('security.invest.launch.selectAllOnline', { count: Math.min(onlineHosts.length, 50) })}
             </Button>}
-            {targetAgentIds.length > 0 && <Button size="small" type="link" onClick={() => { clusterRequestRef.current++; setTargetAgentIds([]); setClusterIds([]); launchForm.setFieldValue('targetAgentIds', []); resetKey(); }}>
+            {(targetAgentIds.length > 0 || clusterStatus !== 'ready') && <Button size="small" type="link" onClick={() => selectHosts([])}>
               {t('security.invest.launch.clearSelectedHosts')}
             </Button>}
           </div>
-          {hostsError && (
+          {(clusterStatus === 'failed' || clustersError) && (
+            <Alert
+              type="error"
+              showIcon
+              title={t('security.invest.launch.clusterLoadFailed')}
+              action={clustersError && <Button size="small" onClick={retryClusters}>{t('security.scan.retry')}</Button>}
+            />
+          )}
+          {!hosts && hostList.error && (
             <Alert
               type="error"
               showIcon
               title={t('security.scan.hostsLoadFailed')}
               action={
-                <Button size="small" onClick={() => void loadHosts()}>
+                <Button size="small" onClick={hostList.reload}>
                   {t('security.scan.retry')}
                 </Button>
               }
             />
           )}
 
-          <Form.Item
+          <OpsFormField name="objective" fieldId="security-scan-objective"
+            label={t('security.invest.launch.objectiveLabel')} hint={t('security.invest.launch.objectiveExamples')}
+            rules={[{ required: true, whitespace: true, message: t('security.scan.errors.required') }]}>
+            <Input.TextArea id="security-scan-objective" aria-label={t('security.invest.launch.objectiveLabel')}
+              autoSize={{ minRows: 3, maxRows: 7 }} maxLength={2000} placeholder={t('security.invest.launch.objectivePlaceholder')} />
+          </OpsFormField>
+          <Form.Item name="scope" label={t('security.invest.launch.scopeLabel')}>
+            <Input.TextArea id="security-scan-scope" aria-label={t('security.invest.launch.scopeLabel')}
+              autoSize={{ minRows: 1, maxRows: 5 }} maxLength={2000} placeholder={t('security.invest.launch.scopePlaceholder')} />
+          </Form.Item>
+
+          <div className="security-launch-ai">
+          <OpsFormField
             name="agentKey"
+            fieldId="security-scan-agent"
             label={t('security.invest.launch.agentLabel')}
-            extra={t('security.invest.launch.agentHint')}
+            hint={t('security.invest.launch.agentHint')}
           >
             <Select
               id="security-scan-agent"
@@ -774,29 +740,13 @@ export default function ScanLaunchDialog({
                 ...(agentSettings?.slots.filter((slot) => slot.canBePrimary).map((slot) => ({ value: slot.key, label: slot.displayName })) ?? []),
               ]}
             />
+          </OpsFormField>
+          {agentSettingsError && <Alert showIcon type="warning" title={t('security.invest.launch.agentLoadFailed')} />}
+          <Form.Item name="aiSettings" noStyle>
+            <ModelSettingsField disabled={submitting} />
           </Form.Item>
-          {agentSettingsError && <Typography.Text type="secondary">{t('security.invest.launch.agentLoadFailed')}</Typography.Text>}
-          <Form.Item label={t('workspace.autoApprove.title')}>
-            <ScanAutoApproveField
-              policy={autoApprove}
-              onChange={setAutoApprove}
-              disabled={submitting}
-            />
-          </Form.Item>
-          <Form.Item
-            name="objective"
-            label={t('security.invest.launch.objectiveLabel')}
-            rules={[{ required: true, message: t('security.scan.errors.required') }]}
-            extra={t('security.invest.launch.objectiveExamples')}
-          >
-            <Input.TextArea id="security-scan-objective" aria-label={t('security.invest.launch.objectiveLabel')}
-              rows={4} maxLength={2000} placeholder={t('security.invest.launch.objectivePlaceholder')} />
-          </Form.Item>
-
-          <Form.Item name="scope" label={t('security.invest.launch.scopeLabel')}>
-            <Input.TextArea id="security-scan-scope" aria-label={t('security.invest.launch.scopeLabel')}
-              rows={2} maxLength={2000} placeholder={t('security.invest.launch.scopePlaceholder')} />
-          </Form.Item>
+          </div>
+          <ScanAutoApproveField policy={autoApprove} onChange={setAutoApprove} disabled={submitting || !approvals.ready} />
           </Form>
         </div>
       )}

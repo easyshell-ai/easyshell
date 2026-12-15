@@ -193,19 +193,23 @@ export interface Agent {
   runtime?: AgentRuntimeInfo | null;
 }
 
-export interface Script {
+export interface ScriptSummary {
   id: number;
   name: string;
   description: string;
-  content: string;
   scriptType: string;
   supportedOS?: string[];
   isPublic: boolean;
   isTemplate: boolean;
-  createdBy: string;
   version: number;
-  createdAt: string;
   updatedAt: string;
+}
+
+export interface Script extends ScriptSummary {
+  content: string;
+  contentSha256?: string;
+  createdBy: string;
+  createdAt: string;
 }
 
 export interface ScriptRequest {
@@ -938,15 +942,26 @@ export interface HostSoftwareInventory {
   dockerPorts: string | null;
 }
 
-export interface AiScheduledTask {
+export type OverlapPolicy = 'FIRST' | 'BOTH';
+
+export interface AiModelSettings {
+  provider?: string | null;
+  model?: string | null;
+  reasoningEffort?: '' | 'low' | 'medium' | 'high' | null;
+}
+
+export interface AiScheduledTask extends AiModelSettings {
+  securityPolicyJson?: string | null;
   executionUserId?: number;
   creatorReviewRequired?: boolean;
+  definitionVersion?: number | null;
   id: number;
   name: string;
   description: string;
   taskType: string;
   cronExpression: string;
   timeZone?: string;
+  overlapPolicy?: OverlapPolicy;
   targetType: string;
   targetIds: string;
   scriptTemplate: string | null;
@@ -954,6 +969,7 @@ export interface AiScheduledTask {
   enabled: boolean;
   lastRunAt: string | null;
   nextRunAt: string | null;
+  nextRunAtEpochMs?: number | null;
   createdBy: number;
   createdAt: string;
   updatedAt: string;
@@ -962,12 +978,15 @@ export interface AiScheduledTask {
   notifyAiPrompt: string | null;
 }
 
-export interface AiScheduledTaskRequest {
+export interface AiScheduledTaskRequest extends AiModelSettings {
+  securityPolicyJson?: string;
+  definitionVersion?: number;
   name: string;
   description?: string;
   taskType: string;
   cronExpression: string;
   timeZone?: string;
+  overlapPolicy?: OverlapPolicy;
   targetType: string;
   targetIds: string;
   scriptTemplate?: string;
@@ -1021,12 +1040,15 @@ export interface AiScheduleOccurrence {
   id: string;
   scheduledTaskId: number;
   slotKey: string;
-  state: 'CLAIMED' | 'SENT' | 'WAITING' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'SKIPPED' | 'SKIPPED_OVERLAP' | 'UNKNOWN';
+  scheduledFor?: string | null;
+  calendar?: { local: string; offset: string; timeZone: string; overlapPolicy: OverlapPolicy } | null;
+  definitionVersion?: number | null;
+  state: 'CLAIMED' | 'SENT' | 'WAITING' | 'COMPLETED' | 'PARTIAL' | 'WAITING_EXPIRED' | 'FAILED' | 'CANCELLED' | 'SKIPPED' | 'SKIPPED_OVERLAP' | 'UNKNOWN';
   reportId?: number | null;
   taskId?: string | null;
   scanId?: number | null;
   skipReason?: string | null;
   error?: string | null;
-  createdAt: string;
+  createdAt?: string | null;
   createdAtEpochMs?: number | null;
 }

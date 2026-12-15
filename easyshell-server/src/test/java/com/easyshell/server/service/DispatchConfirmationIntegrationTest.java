@@ -251,7 +251,9 @@ class DispatchConfirmationIntegrationTest {
         when(filter.filter("echo PRIVATE_VALUE")).thenReturn("echo [REDACTED]");
         var request = new TaskCreateRequest(); request.setName("preview"); request.setScriptContent("echo PRIVATE_VALUE");
         request.setAgentIds(List.of("host")); request.setTimeoutSeconds(45);
-        var pending = service.submit(request, 42L, "scheduled", null);
+        assertThatThrownBy(() -> service.submit(request, 42L, "scheduled", null))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("occurrence");
+        var pending = service.submit(request, 42L, "manual", null);
         var summary = service.summary(pending.getId());
         assertThat(summary.scriptPreview()).isEqualTo("echo [REDACTED]");
         assertThat(summary.targets()).containsExactly(new com.easyshell.server.model.dto.TaskTargetSnapshot.Target("host", 7));

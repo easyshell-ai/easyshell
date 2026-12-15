@@ -1,24 +1,25 @@
 import { useCallback, useRef, useState } from 'react';
-import { Alert, Button, Form, Input, Modal, Radio, Select, Switch } from 'antd';
+import { Alert, Button, Form, Input, Modal, Pagination, Radio, Select, Switch } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import { getAiConfig } from '../../api/ai';
 import { getOpsPlan, listOpsPlans, saveOpsPlan, type OpsNetworkBinding, type OpsPlan, type OpsPlanInput } from '../../api/aiOps';
 import { getClusterDetail, getClusterList } from '../../api/cluster';
 import { getHostList } from '../../api/host';
-import { getMonitorProbes, type MonitorProbe } from '../../api/monitor';
+import { getMonitorPage, type MonitorProbe, type ProbeSummary } from '../../api/monitor';
 import HelpTip from '../../components/common/HelpTip';
 import { useAiReadiness } from '../../hooks/useAiReadiness';
 import { useOpsResource } from '../../hooks/useOpsResource';
-import { useWorkspaceModels } from '../../hooks/useWorkspaceModels';
+import type { AiModelSettings } from '../../types';
 import { businessErrorCode, operationError } from '../../i18n/visibleError';
 import { opsPlanPath, readOpsPlansPage } from '../../router/paths';
 import { requestSettings } from '../../utils/settingsNavigation';
 import MonitorProbeEditor from '../monitor/MonitorProbeEditor';
 import OpsFormField from './OpsFormField';
-import WorkspaceModelSelect from './chat/WorkspaceModelSelect';
+import ModelSettingsField from './ModelSettingsField';
 import { OpsApprovalField } from './OpsAutoApproval';
 import { activePlanStates, configurationStatus } from './opsPlanActions';
+import { matchesPlanSave, sameBindings, sameSelection } from './opsPlanSave';
 
 const defaults: OpsPlanInput = {
   name: '',
@@ -60,10 +61,6 @@ function addresses(targets?: string[]): string[] {
   return [...new Set(targets?.map(value => value.trim()).filter(Boolean))];
 }
 
-function sameSelection<T>(first: T[], second: T[]): boolean {
-  return first.length === second.length && first.every((value, index) => value === second[index]);
-}
-
 function CatalogHint({ reload }: { reload: () => void }) {
   const { t } = useTranslation();
   return <div className="ops-catalog-hint">
@@ -86,11 +83,12 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
   const selectedTargetIds = Form.useWatch('targetIds', form) ?? plan?.targetIds ?? [];
   const selectedProbeIds = Form.useWatch('probeIds', form) ?? plan?.probeIds ?? [];
   const selectedObjective = Form.useWatch('objective', form) ?? plan?.objective ?? '';
-  const reasoningEffort = Form.useWatch('reasoningEffort', form) ?? plan?.reasoningEffort ?? '';
   const initialProvider = plan?.provider === 'default' ? '' : plan?.provider ?? '';
   const initialModel = plan?.model ?? '';
-  const [modelSelection, selectModel] = useState({ provider: initialProvider, model: initialModel });
-  const workspaceModels = useWorkspaceModels();
+  const [modelSelection, selectModel] = useState<AiModelSettings>({
+    provider: initialProvider, model: initialModel, reasoningEffort: plan?.reasoningEffort,
+  });
+  const reasoningEffort = modelSelection.reasoningEffort ?? '';
   const modelChanged = modelSelection.provider !== initialProvider || modelSelection.model !== initialModel;
   const selectedAddresses = Form.useWatch('networkTargets', form);
   const bindings = Form.useWatch('bindings', { form, preserve: true });
@@ -106,7 +104,8 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
   const [checkingSave, setCheckingSave] = useState(false);
   const [checkError, setCheckError] = useState(false);
   const [creatingMonitor, setCreatingMonitor] = useState(false);
-  const [createdMonitors, setCreatedMonitors] = useState<MonitorProbe[]>([]);
+  const [probePage, setProbePage] = useState(1);
+  const [retainedMonitors, setRetainedMonitors] = useState<Pick<ProbeSummary, 'id' | 'name' | 'kind' | 'target'>[]>([]);
   const createMonitorButton = useRef<HTMLButtonElement>(null);
 
   const hasLegacyFields = plan != null && (initialScope !== 'network' || type === 'network');
@@ -120,7 +119,8 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
   const monitorRequired = primaryMonitor && !(legacyAddresses && addresses(selectedAddresses).length);
   const hosts = useOpsResource(getHostList, undefined, type === 'agent');
   const clusters = useOpsResource(getClusterList, undefined, type === 'cluster');
-  const probes = useOpsResource(getMonitorProbes, undefined, showMonitors);
+  const loadProbes = useCallback(() => getMonitorPage({ page: probePage, size: 100 }), [probePage]);
+  const probes = useOpsResource(loadProbes, undefined, showMonitors);
   const config = useOpsResource(getAiConfig, undefined, advanced);
   const { readiness, loading: checkingModel } = useAiReadiness();
   const previousAddresses = plan?.networkTargets ?? [];
@@ -142,9 +142,11 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
   })) : (hosts.data ?? []).map(host => ({
     value: host.id, label: `${host.hostname || host.id}${host.ip ? ` · ${host.ip}` : ''}`,
   }));
-  const networkMonitors = (probes.data ?? []).filter(probe => probe.kind !== 'SHELL' && !probe.managed);
-  const probeOptions = [...networkMonitors, ...createdMonitors.filter(created => !networkMonitors.some(probe => probe.id === created.id))]
-    .map(probe => ({ value: probe.id, label: `${probe.name} · ${probe.target}` }));
+  const pageMonitors = (probes.data?.items ?? []).map(row => row.probe)
+    .filter(probe => ['HTTP', 'PING', 'TCP', 'BANDWIDTH'].includes(probe.kind) && !probe.managed);
+  const networkMonitors = [...pageMonitors, ...retainedMonitors.filter(item => !pageMonitors.some(probe => probe.id === item.id))];
+  const probeOptions = networkMonitors.map(probe => ({ value: probe.id, label: `${probe.name} · ${probe.target}` }));
+  const paged = !!probes.data && probes.data.total > probes.data.size;
   const targetCatalog = type === 'cluster' ? clusters : hosts;
   const unavailableTargets = selectedTargetIds.filter(id => !targetOptions.some(option => option.value === id));
   const unavailableProbes = selectedProbeIds.filter(id => !probeOptions.some(option => option.value === id));
@@ -175,12 +177,11 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
     });
   const bindingsChanged = (probeIds: number[], next: OpsNetworkBinding[]) => {
     const previous = (plan?.networkProbes ?? []).filter(binding => binding.agentId && probeIds.includes(binding.probeId));
-    return previous.length !== next.length || next.some(binding => !previous.some(old =>
-      old.probeId === binding.probeId && old.agentId === binding.agentId));
+    return !sameBindings(previous, next);
   };
   const willStartAi = (setup: boolean, isEnabled: boolean, scope: Scope, hosts: string[],
     monitors: number[], targets: string[], goal: string, rebind: boolean, effortChanged: boolean) => {
-    if (!setup || !isEnabled) return false;
+    if (!setup || !isEnabled || plan?.wakeEnabled === false) return false;
     if (!plan?.enabled || plan.autoConfigure === false || !sameSelection(targets, previousAddresses)) return true;
     const changed = scope !== initialScope || !sameSelection(hosts, plan.targetIds)
       || !sameSelection(monitors, plan.probeIds) || goal.trim() !== plan.objective || rebind || modelChanged || effortChanged;
@@ -211,7 +212,7 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
     requestAnimationFrame(() => createMonitorButton.current?.focus());
   };
   const selectCreatedMonitor = (probe: MonitorProbe) => {
-    setCreatedMonitors(previous => [...previous, probe]);
+    setRetainedMonitors(previous => [...previous, probe]);
     form.setFieldValue('probeIds', [...(form.getFieldValue('probeIds') ?? []), probe.id]);
     probes.reload();
     setCreatingMonitor(false);
@@ -228,7 +229,7 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
     const networkProbes = legacyMonitors ? networkBindings(values.targetType, probeIds, values.bindings) : [];
     const changedBindings = bindingsChanged(probeIds, networkProbes)
       || (targetType === null && Boolean(plan?.networkProbes?.some(binding => binding.agentId)));
-    const effort = values.reasoningEffort ?? '';
+    const effort = reasoningEffort;
     const effortChanged = effort !== (plan?.reasoningEffort ?? '');
     if ((checkingModel || modelBlocked) && willStartAi(useAi, values.enabled, values.targetType, targetIds, probeIds,
       networkTargets, values.objective, changedBindings, effortChanged)) return;
@@ -292,12 +293,7 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
       const response = plan ? await getOpsPlan(plan.id) : await listOpsPlans();
       if (response.code !== 200 || !response.data) throw new Error();
       const plans = Array.isArray(response.data) ? response.data : [response.data];
-      setCheckedPlans(plans.filter(candidate => candidate.name === unconfirmed.name && candidate.objective === unconfirmed.objective
-        && candidate.targetType === unconfirmed.targetType && sameSelection(candidate.targetIds, unconfirmed.targetIds)
-        && sameSelection(candidate.probeIds, unconfirmed.probeIds)
-        && (candidate.provider ?? '') === (unconfirmed.provider ?? '')
-        && (candidate.model ?? '') === (unconfirmed.model ?? '')
-        && (candidate.reasoningEffort ?? '') === (unconfirmed.reasoningEffort ?? plan?.reasoningEffort ?? '')));
+      setCheckedPlans(plans.filter(candidate => matchesPlanSave(candidate, unconfirmed, plan)));
     } catch {
       setCheckError(true);
     } finally {
@@ -324,10 +320,15 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
       <Select aria-label={t('aiOps.planView.networkChecks')} mode="multiple" showSearch={{ optionFilterProp: 'label' }}
         placeholder={t('aiOps.networkProbes')} loading={probes.loading}
         options={[...probeOptions, ...unavailableProbes.map(value => ({
-          value, label: `#${value}${probes.data && !probes.error ? ` · ${t('aiOps.referenceUnavailable')}` : ''}`,
+          value, label: `#${value}${probes.data && !paged && !probes.error ? ` · ${t('aiOps.referenceUnavailable')}` : ''}`,
         }))]} />
     </OpsFormField>
-    {probes.data && !probes.error && !probeOptions.length && <Alert className="ops-no-monitors" showIcon type="info"
+    {paged && probes.data && <Pagination simple size="small" current={probes.data.page} pageSize={probes.data.size}
+      total={probes.data.total} showSizeChanger={false} onChange={page => {
+        setRetainedMonitors(networkMonitors.filter(probe => selectedProbeIds.includes(probe.id)));
+        setProbePage(page);
+      }} />}
+    {probes.data && !paged && !probes.error && !probeOptions.length && <Alert className="ops-no-monitors" showIcon type="info"
       title={t('aiOps.noLinkableMonitors')} />}
     <div className="ops-catalog-hint ops-network-actions">
       <Button ref={createMonitorButton} type="link" size="small" onClick={() => setCreatingMonitor(true)}>{t('monitor.create')}</Button>
@@ -384,7 +385,7 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
      mask={{ closable: !saving && !creatingMonitor }} keyboard={!saving && !creatingMonitor} width="min(640px, calc(100vw - 24px))">
     <Form form={form} layout="vertical" className="ops-form" disabled={saving}
        initialValues={{ ...defaults, ...plan, ...draftForScope(plan, initialScope), targetType: initialScope,
-          autoConfigure: !startManual && plan?.autoConfigure !== false, reasoningEffort: plan?.reasoningEffort ?? '' }} onFinish={submit}
+          autoConfigure: !startManual && plan?.autoConfigure !== false }} onFinish={submit}
       onFinishFailed={({ errorFields }) => { if (errorFields[0]) focusField(errorFields[0].name); }}
       onValuesChange={() => { if (error) setError(''); }}>
       {((type === 'agent' && hosts.error) || (type === 'cluster' && clusters.error)
@@ -399,18 +400,7 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
           { value: false, label: t('aiOps.manualSetup') },
         ]} />
        </OpsFormField>
-       <Form.Item label={t('workspaceModels.label')}>
-         <WorkspaceModelSelect {...workspaceModels} {...modelSelection} inForm disabled={saving}
-           onChange={(provider, model) => selectModel({ provider, model })} />
-       </Form.Item>
-       <Form.Item name="reasoningEffort" label={t('workspace.reasoningEffort.label')}>
-         <Select options={[
-           { value: '', label: t('workspace.reasoningEffort.default') },
-           { value: 'low', label: t('workspace.reasoningEffort.low') },
-           { value: 'medium', label: t('workspace.reasoningEffort.medium') },
-           { value: 'high', label: t('workspace.reasoningEffort.high') },
-         ]} />
-       </Form.Item>
+       <ModelSettingsField value={modelSelection} onChange={selectModel} disabled={saving} />
        {setupBlocked && <Alert showIcon type="warning" className="ops-setup-blocked"
         title={t(readiness?.aiEnabled ? 'workspace.aiNotConfiguredTitle' : 'workspace.aiDisabledTitle')}
         action={<Button size="small" onClick={() => requestSettings('ai')}>{t('workspace.aiOpenSettings')}</Button>} />}

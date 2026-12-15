@@ -27,10 +27,13 @@ public interface HostSecurityScanRepository extends JpaRepository<HostSecuritySc
     @Query("select s from HostSecurityScan s where s.id = :id")
     Optional<HostSecurityScan> lockById(@Param("id") Long id);
 
-    /** Report status is a projection of host_security_report; it must not rewrite scan state. */
+    /** A late outcome for an older version must not replace a supplement's state. */
     @Modifying
-    @Query("update HostSecurityScan s set s.reportState = :state where s.id = :id")
-    int updateReportState(@Param("id") Long id, @Param("state") String state);
+    @Query("update HostSecurityScan s set s.reportState = :state where s.id = :id "
+            + "and not exists (select r.id from HostSecurityReport r "
+            + "where r.scanId = :id and r.reportVersion > :version)")
+    int updateLatestReportState(@Param("id") Long id, @Param("version") int version,
+                                @Param("state") String state);
 
     boolean existsByAiSessionIdIn(Collection<String> aiSessionIds);
 

@@ -1,11 +1,14 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InternalAxiosRequestConfig } from 'axios';
+import type { ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import ScanDetailPage from './ScanDetailPage';
 import SecurityPage from './SecurityPage';
 import ScanLaunchDialog from './ScanLaunchDialog';
-import request, { clearSession, setToken } from '../../api/request';
+import request, { clearSession, getSessionEpoch, setToken } from '../../api/request';
+import { VerifiedSessionContext } from '../../contexts/verifiedSession';
+import { autoApproveStorageKey } from '../../hooks/useAutoApprovePolicy';
 import {
   createSecurityScan,
   startSecurityScan,
@@ -86,6 +89,9 @@ vi.mock('../../api/security', async (importOriginal) => {
 });
 vi.mock('../../api/host', () => ({ getHostList: vi.fn() }));
 vi.mock('../../api/agent', () => ({ getAgentDefaults: vi.fn() }));
+vi.mock('../../hooks/useWorkspaceModels', () => ({ useWorkspaceModels: () => ({
+  status: 'ready', groups: [{ provider: 'gateway', models: [{ provider: 'gateway', model: 'audit-v2', label: 'Audit model' }] }],
+}) }));
 vi.mock('../../api/cluster', () => ({ getClusterList: vi.fn(), getClusterDetail: vi.fn() }));
 vi.mock('../../api/autoApprove', () => ({
   getAutoApprovePolicy: vi.fn(),
@@ -518,13 +524,19 @@ function Location() {
   return <output data-testid="location">{location.pathname}{location.search}</output>;
 }
 
+function renderVerified(children: ReactNode) {
+  return render(<VerifiedSessionContext.Provider value={{ epoch: getSessionEpoch(), userId: 1 }}>
+    {children}
+  </VerifiedSessionContext.Provider>);
+}
+
 function mountPage(props: {
   onAddToChat?: (findingId: number, title: string) => void;
   onOpenChat?: (value: SecurityScan) => void;
   hosts?: Agent[];
   sessions?: AiChatSession[];
 } = {}) {
-  return render(
+  return renderVerified(
     <MemoryRouter>
       <Routes>
         <Route path="/security/scans/:scanId" element={<ScanDetailPage />} />
@@ -537,7 +549,7 @@ function mountPage(props: {
 }
 
 function mountInvestigation(id = 42) {
-  return render(
+  return renderVerified(
     <MemoryRouter initialEntries={[`/security/scans/${id}`]}>
       <Routes>
         <Route path="/security/scans/:scanId" element={<ScanDetailPage />} />
@@ -552,7 +564,7 @@ function mountDialog(props: {
   onOpenChat?: (value: SecurityScan) => void;
   sessions?: AiChatSession[];
 } = {}) {
-  return render(
+  return renderVerified(
     <MemoryRouter>
       <ScanLaunchDialog
         open
@@ -583,7 +595,23 @@ async function chooseTargets() {
 }
 
 function submitButton() {
-  return screen.getByRole('button', { name: 'security.invest.launch.submit' });
+  return screen.getByRole<HTMLButtonElement>('button', { name: 'security.invest.launch.submit' });
+}
+
+function clusterDetail(id: number, agents: Agent[]) {
+  return response({ id, name: `Cluster ${id}`, description: '', createdBy: 1, agents, customFields: [] });
+}
+
+function delayNextCluster() {
+  let release!: (value: Awaited<ReturnType<typeof getClusterDetail>>) => void;
+  vi.mocked(getClusterDetail).mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+  return release;
+}
+
+async function toggleCluster(name: RegExp) {
+  const input = screen.getByRole('combobox', { name: 'security.invest.launch.clustersLabel' });
+  if (input.getAttribute('aria-expanded') !== 'true') fireEvent.mouseDown(input);
+  fireEvent.click(await screen.findByText(name, { selector: '.ant-select-item-option-content' }));
 }
 
 beforeAll(() => {
@@ -671,6 +699,7 @@ beforeEach(() => {
   vi.mocked(getHostList).mockResolvedValue(response([hostOne, hostTwo]));
   vi.mocked(getClusterList).mockResolvedValue(response([
     { id: 1, name: 'Cluster A', description: '', agentCount: 2, createdBy: 1, createdAt: '2026-11-01T00:00:00' },
+    { id: 2, name: 'Cluster B', description: '', agentCount: 1, createdBy: 1, createdAt: '2026-11-01T00:00:00' },
   ]));
   vi.mocked(getClusterDetail).mockResolvedValue(response({
     id: 1, name: 'Cluster A', description: '', createdBy: 1, agents: [hostOne, hostTwo], customFields: [],
@@ -686,7 +715,7 @@ afterEach(() => {
   request.defaults.adapter = originalRequestAdapter;
   URL.createObjectURL = originalCreateObjectURL;
   URL.revokeObjectURL = originalRevokeObjectURL;
-  window.localStorage.removeItem('easyshell-chat-auto-approve');
+  window.localStorage.removeItem(autoApproveStorageKey(1));
   clearSession();
   vi.restoreAllMocks();
   vi.resetAllMocks();
@@ -797,6 +826,21 @@ describe('security risk dashboard', () => {
 
     await waitFor(() => expect(getSecurityFinding).toHaveBeenCalledWith(1));
     expect(screen.getByTestId('location').textContent).toBe('/security/scans/42');
+  });
+
+  it('keeps shared history and detail links readable while only linking to the actor’s own chat', async () => {
+    vi.mocked(getSecurityScans).mockResolvedValue(response({ ...scanPage, items: [
+      { ...scanSummaryManual, aiSessionId: 'mine' },
+      { ...scanSummaryScheduled, actorUserId: 2, aiSessionId: 'other' },
+    ] }));
+    mountPage();
+    fireEvent.click(screen.getByText('security.tabs.scans'));
+    const mine = await screen.findByTestId('security-scan-row-42');
+    const shared = screen.getByTestId('security-scan-row-41');
+    expect(within(mine).getByText('security.invest.history.openChat')).toBeTruthy();
+    expect(within(shared).queryByText('security.invest.history.openChat')).toBeNull();
+    fireEvent.click(within(shared).getByText('security.invest.active.viewDetail'));
+    await waitFor(() => expect(getSecurityScan).toHaveBeenCalledWith(41));
   });
 
   it('filters and sorts the scan risk register without leaving the page', async () => {
@@ -1613,15 +1657,19 @@ describe('security scan launch', () => {
     const picker = screen.getByRole('combobox', { name: 'security.invest.launch.agentLabel' });
     fireEvent.mouseDown(picker);
     fireEvent.click(await screen.findByText('My Operations'));
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'workspaceModels.formLabel' }));
+    fireEvent.click(await screen.findByText('Audit model'));
+    fireEvent.click(screen.getByText('workspace.reasoningEffort.medium'));
     fireEvent.click(submitButton());
     await waitFor(() => expect(createSecurityScan).toHaveBeenCalledWith(
-      expect.objectContaining({ agentKey: 'operations', targetAgentIds: ['h1', 'h2'] }), expect.any(String),
+      expect.objectContaining({ agentKey: 'operations', targetAgentIds: ['h1', 'h2'],
+        provider: 'gateway', model: 'audit-v2', reasoningEffort: 'medium' }), expect.any(String),
     ));
   });
 
   it('lets an online legacy Agent be selected for investigation', async () => {
     const legacyHost: Agent = { ...hostOne, id: 'h3', hostname: 'legacy-1', ip: '10.0.0.3', authMode: 'legacy' };
-    render(
+    renderVerified(
       <MemoryRouter>
         <ScanLaunchDialog open onClose={() => undefined} hosts={[hostOne, legacyHost]} />
       </MemoryRouter>,
@@ -1647,7 +1695,7 @@ describe('security scan launch', () => {
       id: 1, name: 'Cluster A', description: '', createdBy: 1,
       agents: [hostOne, legacyHost], customFields: [],
     }));
-    render(
+    renderVerified(
       <MemoryRouter>
         <ScanLaunchDialog open onClose={() => undefined} hosts={[hostOne, legacyHost]} />
       </MemoryRouter>,
@@ -1659,6 +1707,100 @@ describe('security scan launch', () => {
       'security.invest.launch.selectedCount {"count":2}',
     )).toBeTruthy());
     expect(screen.queryByText(/security\.invest\.launch\.clusterSkipped/)).toBeNull();
+  });
+
+  it('clears previous hosts immediately and lets a manual host selection supersede a pending cluster', async () => {
+    const release = delayNextCluster();
+    mountDialog();
+    await chooseTargets();
+    expect(submitButton().disabled).toBe(false);
+    await toggleCluster(/Cluster A/);
+    expect(screen.queryByText(/security\.invest\.launch\.selectedCount/)).toBeNull();
+    expect(submitButton().disabled).toBe(true);
+    fireEvent.click(submitButton());
+    expect(createChatSession).not.toHaveBeenCalled();
+    const hosts = screen.getByRole('combobox', { name: 'security.invest.launch.targetsLabel' });
+    if (hosts.getAttribute('aria-expanded') !== 'true') fireEvent.mouseDown(hosts);
+    fireEvent.click(await screen.findByText('web-2', { selector: '.security-host-name' }));
+    await act(async () => release(clusterDetail(1, [hostOne])));
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(createSecurityScan).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ targetAgentIds: ['h2'] }), expect.any(String),
+    ));
+  });
+
+  it('requires the full latest cluster set and ignores an older result arriving last', async () => {
+    const stale = delayNextCluster();
+    vi.mocked(getClusterDetail).mockResolvedValueOnce(clusterDetail(1, [hostOne]));
+    const latest = delayNextCluster();
+    mountDialog();
+    await chooseTargets();
+    await toggleCluster(/Cluster A/);
+    await toggleCluster(/Cluster B/);
+    expect(submitButton().disabled).toBe(true);
+    fireEvent.click(submitButton());
+    expect(createChatSession).not.toHaveBeenCalled();
+    await act(async () => latest(clusterDetail(2, [hostOne, hostTwo, hostTwo])));
+    expect(submitButton().disabled).toBe(false);
+    await act(async () => stale(clusterDetail(1, [hostTwo])));
+    fireEvent.click(submitButton());
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(createSecurityScan).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ targetAgentIds: ['h1', 'h2'] }), expect.any(String),
+    ));
+    expect(createChatSession).toHaveBeenCalledOnce();
+  });
+
+  it('invalidates an in-progress form validation when the selected targets change', async () => {
+    const release = delayNextCluster();
+    mountDialog();
+    await chooseTargets();
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'security.invest.launch.clustersLabel' }));
+    const cluster = await screen.findByText(/Cluster A/, { selector: '.ant-select-item-option-content' });
+    fireEvent.click(submitButton());
+    fireEvent.click(cluster);
+    await act(async () => release(clusterDetail(1, [hostTwo])));
+    expect(createChatSession).not.toHaveBeenCalled();
+    expect(createSecurityScan).not.toHaveBeenCalled();
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(createSecurityScan).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ targetAgentIds: ['h2'] }), expect.any(String),
+    ));
+  });
+
+  it.each(['envelope', 'network', 'wrong cluster'])('blocks partial cluster launches on %s failure until hosts are reselected', async failure => {
+    vi.mocked(getClusterDetail).mockImplementation(async id => {
+      if (id === 1) return clusterDetail(1, [hostOne]);
+      if (failure === 'network') throw new Error('offline');
+      if (failure === 'wrong cluster') return clusterDetail(3, [hostTwo]);
+      return { ...clusterDetail(2, [hostTwo]), code: 403 };
+    });
+    mountDialog();
+    await chooseTargets();
+    await toggleCluster(/Cluster A/);
+    await screen.findByText('security.invest.launch.selectedCount {"count":1}');
+    await toggleCluster(/Cluster B/);
+    expect(await screen.findByText('security.invest.launch.clusterLoadFailed')).toBeTruthy();
+    expect(screen.queryByText(/security\.invest\.launch\.selectedCount/)).toBeNull();
+    expect(submitButton().disabled).toBe(true);
+    fireEvent.click(submitButton());
+    expect(createChatSession).not.toHaveBeenCalled();
+    expect(createSecurityScan).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('security-select-all-online'));
+    expect(screen.queryByText('security.invest.launch.clusterLoadFailed')).toBeNull();
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(createSecurityScan).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ targetAgentIds: ['h1', 'h2'] }), expect.any(String),
+    ));
+  });
+
+  it('drops the resolved host list when the last cluster is removed', async () => {
+    mountDialog();
+    await toggleCluster(/Cluster A/);
+    await screen.findByText('security.invest.launch.selectedCount {"count":2}');
+    await toggleCluster(/Cluster A/);
+    expect(submitButton().disabled).toBe(true);
+    expect(screen.queryByText(/security\.invest\.launch\.selectedCount/)).toBeNull();
   });
 
   it('reuses one idempotency key, sends once on double click, and freezes targets', async () => {
@@ -1675,7 +1817,9 @@ describe('security scan launch', () => {
     await chooseTargets();
 
     expect(screen.queryByRole('combobox', { name: 'security.scan.session' })).toBeNull();
-    expect(screen.getByText('security.invest.launch.autoSessionNote')).toBeTruthy();
+    expect(screen.queryByText('security.invest.launch.autoSessionNote')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'security.invest.launch.safetyTitle' }));
+    expect(await screen.findByText('security.invest.launch.autoSessionNote')).toBeTruthy();
 
     fireEvent.click(submitButton());
     fireEvent.click(submitButton());
@@ -1804,6 +1948,48 @@ describe('security scan launch', () => {
     expect(createSecurityScan).toHaveBeenCalledTimes(1);
   });
 
+  it('does not start or offer retry for an admitted record from a different actor', async () => {
+    vi.mocked(createSecurityScan).mockResolvedValue(response({ ...scan, actorUserId: 99, canStart: true }));
+    mountDialog();
+    await chooseTargets();
+    fireEvent.click(submitButton());
+    expect(await screen.findByTestId('security-recovery-open-detail')).toBeTruthy();
+    expect(screen.queryByTestId('security-recovery-start')).toBeNull();
+    expect(startSecurityScan).not.toHaveBeenCalled();
+  });
+
+  it('does not start an admitted record if the session changed during admission', async () => {
+    let release!: (value: ApiResponse<SecurityScan>) => void;
+    vi.mocked(createSecurityScan).mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    mountDialog();
+    await chooseTargets();
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(createSecurityScan).toHaveBeenCalledOnce());
+    await act(async () => {
+      clearSession();
+      release(response(scan));
+    });
+    expect(startSecurityScan).not.toHaveBeenCalled();
+  });
+
+  it('allows the verified actor to explicitly start a pending investigation', async () => {
+    vi.mocked(getSecurityScan).mockResolvedValue(response({ ...scan, canStart: true, launchState: 'NOT_STARTED' }));
+    mountInvestigation();
+    fireEvent.click(await screen.findByTestId('security-scan-start-btn'));
+    fireEvent.click(await screen.findByText('security.invest.detail.startConfirmOk'));
+    await waitFor(() => expect(startSecurityScan).toHaveBeenCalledExactlyOnceWith(42));
+  });
+
+  it('only archives on explicit confirmation by the actor', async () => {
+    vi.mocked(getSecurityScan).mockResolvedValue(response({ ...scan, canStop: false }));
+    mountInvestigation();
+    fireEvent.click(await screen.findByText('security.invest.detail.moreActions'));
+    fireEvent.click(await screen.findByText('security.invest.detail.archiveCompleted'));
+    expect(finishSecurityScan).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByText('common.confirm'));
+    await waitFor(() => expect(finishSecurityScan).toHaveBeenCalledExactlyOnceWith(42, 'COMPLETED'));
+  });
+
   it('requires confirmation to stop a scan and shows the remaining host tasks', async () => {
     const running: SecurityScan = { ...scanDetail, status: 'RUNNING', canStop: true };
     vi.mocked(getSecurityScan).mockResolvedValue(response(running));
@@ -1834,10 +2020,13 @@ describe('security scan launch', () => {
   it('shares the chat auto-approve policy from the investigation launch form', async () => {
     mountDialog();
     const toggle = screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' });
+    await waitFor(() => expect((toggle as HTMLButtonElement).disabled).toBe(false));
     expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(screen.queryByText('workspace.autoApprove.modeServer')).toBeNull();
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
-    expect(JSON.parse(window.localStorage.getItem('easyshell-chat-auto-approve') || '{}').enabled).toBe(true);
+    expect(screen.getByText('workspace.autoApprove.modeServer')).toBeTruthy();
+    await waitFor(() => expect(JSON.parse(window.localStorage.getItem(autoApproveStorageKey(1)) || '{}').enabled).toBe(true));
     expect(saveAutoApprovePolicy).toHaveBeenCalled();
   });
 
@@ -1881,28 +2070,53 @@ describe('security scan launch', () => {
     expect(approveExecution).toHaveBeenCalledTimes(1);
   });
 
-  it('does not surface another account\'s approval permissions as a page error', async () => {
+  it.each([99, null])('keeps shared scan data readable without personal actions for actor %s', async actorUserId => {
+    window.localStorage.setItem(autoApproveStorageKey(1), JSON.stringify({
+      enabled: true, levels: ['HIGH'], mode: 'frontend',
+    }));
     const waiting: SecurityScan = {
       ...scanDetail,
       status: 'WAITING',
       waitingSummary: '等待命令风险二次确认',
-      actorUserId: 99,
+      actorUserId,
+      canStart: true,
+      canStop: false,
     };
     vi.mocked(getSecurityScan).mockResolvedValue(response(waiting));
-    vi.mocked(getSessionApprovals).mockResolvedValue({
-      code: 403,
-      message: 'Access denied',
-      data: null,
-    } as never);
+    vi.mocked(getSessionApprovals).mockResolvedValue(response([{
+      id: 'private', sessionId: 'sess-1', name: 'Private approval', approvalStatus: 'pending',
+      riskLevel: 'HIGH', canConfirm: true,
+    }]));
 
     mountInvestigation();
     expect(await screen.findByText('等待命令风险二次确认')).toBeTruthy();
-    expect(screen.queryByText('common.error')).toBeNull();
-    expect(screen.queryByText('Access denied')).toBeNull();
+    expect(await screen.findByText(highFinding.title)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'scheduled.occurrence.title' }).getAttribute('href'))
+      .toBe('/ai/inspection?tab=schedules&history=5&scanId=42');
+    expect(screen.queryByTestId('security-scan-start-btn')).toBeNull();
+    expect(screen.queryByTestId('security-scan-auto-approve')).toBeNull();
+    expect(screen.queryByText('security.invest.detail.handleWaitingCta')).toBeNull();
+    fireEvent.click(screen.getByText('security.invest.detail.moreActions'));
+    expect(await screen.findByText('security.invest.copyLink')).toBeTruthy();
+    expect(screen.queryByText('security.invest.detail.archiveCompleted')).toBeNull();
+    expect(screen.queryByText('security.invest.detail.archiveCancelled')).toBeNull();
+    expect(getSessionApprovals).not.toHaveBeenCalled();
+    expect(getAutoApprovePolicy).not.toHaveBeenCalled();
+    expect(approveExecution).not.toHaveBeenCalled();
+  });
+
+  it('does not let another actor stop a running scan even if it is stoppable', async () => {
+    vi.mocked(getSecurityScan).mockResolvedValue(response({
+      ...scanDetail, actorUserId: 2, status: 'RUNNING', canStop: true,
+    }));
+    mountInvestigation();
+    expect(await screen.findByText('security.invest.detail.aiSummary')).toBeTruthy();
+    expect(screen.queryByTestId('security-scan-stop-btn')).toBeNull();
+    expect(getSessionApprovals).not.toHaveBeenCalled();
   });
 
   it('never auto-approves a stale pending command after the investigation is terminal', async () => {
-    window.localStorage.setItem('easyshell-chat-auto-approve', JSON.stringify({
+    window.localStorage.setItem(autoApproveStorageKey(1), JSON.stringify({
       enabled: true,
       levels: ['HIGH'],
       mode: 'frontend',
@@ -1958,7 +2172,7 @@ describe('security scan launch', () => {
   });
 
   it('auto-approves matching investigation commands on the detail page like chat', async () => {
-    window.localStorage.setItem('easyshell-chat-auto-approve', JSON.stringify({
+    window.localStorage.setItem(autoApproveStorageKey(1), JSON.stringify({
       enabled: true,
       levels: ['HIGH'],
       mode: 'frontend',
@@ -1991,7 +2205,7 @@ describe('security scan launch', () => {
   });
 
   it('does not auto-approve from a stale local policy before the server policy loads', async () => {
-    window.localStorage.setItem('easyshell-chat-auto-approve', JSON.stringify({
+    window.localStorage.setItem(autoApproveStorageKey(1), JSON.stringify({
       enabled: true,
       levels: ['HIGH'],
       mode: 'frontend',

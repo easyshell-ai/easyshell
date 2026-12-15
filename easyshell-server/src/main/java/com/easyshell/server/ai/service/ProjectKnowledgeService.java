@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.security.AiSessionAccess;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.common.exception.BusinessException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -14,7 +15,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.*;
 
 /** Project notes/plans/todos and per-session pins; text is reference, never a tool grant. */
@@ -75,11 +75,11 @@ public class ProjectKnowledgeService {
         try {
             jdbc.update("INSERT INTO ai_session_knowledge_pin(user_id,session_id,knowledge_id,created_at) "
                             + "VALUES(?,?,?,?)",
-                    userId, sessionId, knowledgeId, LocalDateTime.now(ZoneOffset.UTC));
+                    userId, sessionId, knowledgeId, LocalDateTime.now());
         } catch (org.springframework.dao.DuplicateKeyException duplicate) {
             jdbc.update("UPDATE ai_session_knowledge_pin SET created_at=? "
                     + "WHERE user_id=? AND session_id=? AND knowledge_id=?",
-                    LocalDateTime.now(ZoneOffset.UTC), userId, sessionId, knowledgeId);
+                    LocalDateTime.now(), userId, sessionId, knowledgeId);
         }
     }
 
@@ -116,7 +116,7 @@ public class ProjectKnowledgeService {
         if ("TODO".equals(kind) && parent != null) requirePlan(scope, parent);
         if ("TODO".equals(kind)) validateDependencies(scope, null, parent, deps);
         String id = UUID.randomUUID().toString();
-        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        LocalDateTime now = LocalDateTime.now();
         return transaction.execute(status -> {
             jdbc.update("INSERT INTO ai_project_knowledge(id,workspace_cluster_id,kind,title,body,parent_plan_id,completed,"
                             + "depends_on_json,origin_session_id,linked_session_id,version,created_by,created_at,updated_at) "
@@ -147,7 +147,7 @@ public class ProjectKnowledgeService {
             validateDependencies(scope, current.id(), newPlan, deps);
             int updated = jdbc.update("UPDATE ai_project_knowledge SET title=?,parent_plan_id=?,completed=?,"
                             + "depends_on_json=?,version=version+1,updated_at=? WHERE id=? AND version=?",
-                    newTitle, newPlan, newCompleted, encode(deps), LocalDateTime.now(ZoneOffset.UTC), current.id(),
+                    newTitle, newPlan, newCompleted, encode(deps), LocalDateTime.now(), current.id(),
                     current.version());
             if (updated != 1) throw new BusinessException(409, "KNOWLEDGE_VERSION_CONFLICT");
             Map<String, Row> updatedRows = rows(scope);
@@ -184,7 +184,7 @@ public class ProjectKnowledgeService {
                         + "FROM ai_chat_source_context WHERE session_id=? ORDER BY created_at ASC LIMIT 100",
                 (rs, n) -> new SourceView(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
                         rs.getString(5), rs.getString(6), rs.getString(7), rs.getLong(8),
-                        rs.getTimestamp(9).toLocalDateTime().toString(), epoch(rs.getTimestamp(9).toLocalDateTime())),
+                        rs.getTimestamp(9).toInstant().toString(), rs.getTimestamp(9).getTime()),
                 sessionId);
     }
 
@@ -202,7 +202,7 @@ public class ProjectKnowledgeService {
         String content = request.content() == null ? "" : request.content().trim();
         if (content.length() > 50_000) throw new BusinessException(400, "SOURCE_CONTENT_TOO_LARGE");
         String id = UUID.randomUUID().toString();
-        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        LocalDateTime now = LocalDateTime.now();
         jdbc.update("INSERT INTO ai_chat_source_context(id,session_id,user_id,kind,title,reference,content,"
                         + "content_digest,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,1,?,?)",
                 id, sessionId, userId, kind, title, reference, content, sha256(content), now, now);
@@ -425,9 +425,9 @@ public class ProjectKnowledgeService {
         return compact;
     }
 
-    private static String text(LocalDateTime value) { return value == null ? null : value.toString(); }
+    private static String text(LocalDateTime value) { return StorageTime.iso(value); }
     private static Long epoch(LocalDateTime value) {
-        return value == null ? null : value.toInstant(ZoneOffset.UTC).toEpochMilli();
+        return value == null ? null : StorageTime.instant(value).toEpochMilli();
     }
     private static String blank(String value) { return value == null || value.isBlank() ? null : value.trim(); }
 }

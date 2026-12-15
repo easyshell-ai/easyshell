@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.security.LiteUserAccess;
 import lombok.RequiredArgsConstructor;
@@ -93,16 +94,16 @@ public class WorkspaceStatusService {
                     : fact == null ? null : fact.runId();
             long version = fact == null ? 0 : fact.statusVersion();
             Long started = fact != null && fact.startedAt() != null
-                    ? fact.startedAt().toInstant(java.time.ZoneOffset.UTC).toEpochMilli()
+                    ? StorageTime.instant(fact.startedAt()).toEpochMilli()
                     : turn.createdAt() == null ? null
-                    : turn.createdAt().toInstant(java.time.ZoneOffset.UTC).toEpochMilli();
+                    : StorageTime.instant(turn.createdAt()).toEpochMilli();
             return new Projection(runId, status, finalized, version, !finalized, started,
                     turn.id(), turn.status());
         }
         if (fact == null) return new Projection(null, "IDLE", true, 0, false, null, null, null);
         return new Projection(fact.runId(), fact.status(), fact.finalized(), fact.statusVersion(),
                 !fact.finalized(), fact.startedAt() == null ? null
-                : fact.startedAt().toInstant(java.time.ZoneOffset.UTC).toEpochMilli(), null, null);
+                : StorageTime.instant(fact.startedAt()).toEpochMilli(), null, null);
     }
 
     static final org.springframework.jdbc.core.RowMapper<RunFact> RUN_MAPPER = (row, index) ->

@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Spin, theme } from 'antd';
-import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons';
+import {
+  ArrowDownOutlined, ArrowUpOutlined, DesktopOutlined, HistoryOutlined, LineChartOutlined, SecurityScanOutlined,
+} from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { visibleError } from '../../../i18n/visibleError';
 import { isOwnChatMessage, maskChatSecrets } from '../../../utils/chatDisplay';
 import { ApprovalCard } from './components';
 import LiveReply from './LiveReply';
 import type { LiveReplyReader } from './liveReplyStore';
-import { SUGGESTED_PROMPTS } from './constants';
 import type { AiToolCall, ExecutionPlan } from '../../../types';
 import MessageRow from './MessageRow';
 import { uniqueWorkflowDraftResults } from './workflowToolResult';
@@ -23,6 +24,13 @@ import { buildChatTimeline, sortChatMessages } from './timeline';
 import { useChatScroll } from './useChatScroll';
 import { EMPTY_SHELL_INVOCATIONS } from './shellInvocations';
 import './chat-workspace.css';
+
+const suggestedPrompts = [
+  { icon: DesktopOutlined, text: 'chat.prompt1' },
+  { icon: HistoryOutlined, text: 'chat.prompt2' },
+  { icon: LineChartOutlined, text: 'chat.prompt3' },
+  { icon: SecurityScanOutlined, text: 'chat.prompt4' },
+];
 
 const PLATFORM_ACTION_KEYS: Record<string, string> = {
   ADD_CLUSTER_MEMBERS: 'add',
@@ -554,14 +562,14 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
               {t('workspace.welcomeDescription')}
             </p>
             <div className="workspace-suggestions">
-              {SUGGESTED_PROMPTS.map((item) => (
+              {suggestedPrompts.map(({ icon: Icon, text }) => (
                 <button
-                  type="button" key={item.text} className="workspace-suggestion"
-                  onClick={() => onSuggestedPrompt(t(item.text))}
+                  type="button" key={text} className="workspace-suggestion"
+                  onClick={() => onSuggestedPrompt(t(text))}
                   style={{ color: token.colorText, background: token.colorBgContainer, border: `1px solid ${token.colorBorderSecondary}`, borderRadius: token.borderRadiusLG }}
                 >
-                  <span aria-hidden="true">{item.icon}</span>
-                  <span style={{ flex: 1 }}>{t(item.text)}</span>
+                  <Icon aria-hidden className="workspace-suggestion-icon" />
+                  <span style={{ flex: 1 }}>{t(text)}</span>
                   <ArrowUpOutlined aria-hidden="true" rotate={45} style={{ color: token.colorTextTertiary, marginTop: 5 }} />
                 </button>
               ))}

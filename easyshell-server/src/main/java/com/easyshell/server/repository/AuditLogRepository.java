@@ -27,7 +27,7 @@ public interface AuditLogRepository extends JpaRepository<AuditLog, Long> {
             + "OR LOWER(a.resourceId) LIKE LOWER(CONCAT('%', :keyword, '%')) "
             + "OR a.detail LIKE CONCAT('%', :keyword, '%')) "
             + "AND (:fromTime IS NULL OR a.createdAt >= :fromTime) "
-            + "AND (:toTime IS NULL OR a.createdAt <= :toTime) "
+            + "AND (:toTime IS NULL OR a.createdAt < :toTime) "
             + "ORDER BY a.createdAt DESC, a.id DESC")
     Page<AuditLog> searchAdvanced(@org.springframework.data.repository.query.Param("userId") Long userId,
                           @org.springframework.data.repository.query.Param("resourceType") String resourceType,
@@ -49,6 +49,8 @@ public interface AuditLogRepository extends JpaRepository<AuditLog, Long> {
 
     @org.springframework.data.jpa.repository.Query("SELECT COUNT(a) FROM AuditLog a WHERE a.createdAt >= :from")
     long countSince(@org.springframework.data.repository.query.Param("from") java.time.LocalDateTime from);
+
+    long countByCreatedAtGreaterThanEqualAndCreatedAtLessThan(java.time.LocalDateTime start, java.time.LocalDateTime end);
 
     @org.springframework.data.jpa.repository.Query("SELECT a.action, COUNT(a) FROM AuditLog a "
             + "GROUP BY a.action ORDER BY COUNT(a) DESC, a.action ASC")

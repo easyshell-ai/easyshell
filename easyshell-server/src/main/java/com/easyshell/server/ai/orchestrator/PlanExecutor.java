@@ -119,7 +119,8 @@ public class PlanExecutor {
             String lastUserMsg = request.getHistory() != null && !request.getHistory().isEmpty()
                     ? request.getHistory().get(request.getHistory().size() - 1).getText()
                     : null;
-            String reviewResult = request.getRun().call(() -> reviewerAgent.review(plan, lastUserMsg, request.getToolContext()));
+            String reviewResult = request.getRun().call(() -> reviewerAgent.review(plan, lastUserMsg,
+                    request.getToolContext(), request.getPlanModelOverride()));
             if (request.getRun().isCancelled()) return;
             sink.next(AgentEvent.reviewComplete(reviewResult != null ? reviewResult : i18n("ai.review.complete")));
         }
@@ -269,8 +270,8 @@ public class PlanExecutor {
 
         Optional<AgentDefinition> agentOpt = Optional.empty();
         if (agentExecutionResolver != null) {
-            agentOpt = Optional.ofNullable(agentExecutionResolver.delegation(
-                    step.getAgent() == null ? "execute" : step.getAgent(), null));
+            agentOpt = Optional.ofNullable(agentExecutionResolver.planAgent(
+                    step.getAgent() == null ? "execute" : step.getAgent(), request.getPlanModelOverride()));
             if (agentOpt.isEmpty() && !agentExecutionResolver.allowsLegacyDefinitions()) {
                 step.setStatus("failed");
                 step.setError("Unsupported agent type; choose expert, operations, security");

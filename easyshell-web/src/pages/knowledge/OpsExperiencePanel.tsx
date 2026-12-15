@@ -25,7 +25,7 @@ export default function OpsExperiencePanel() {
     {error && <Alert type="error" showIcon title={t('aiOps.experienceUnavailable')} />}
     {loading && <Spin />}
     {items?.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('aiOps.noExperience')} />}
-    {items?.map(item => <Card size="small" key={item.id} title={item.title}>
+    {items?.map(item => <Card size="small" key={item.id} title={maskChatSecrets(item.title)}>
       <Space orientation="vertical" size={8}>
         {item.summary && <Typography.Paragraph>{maskChatSecrets(item.summary)}</Typography.Paragraph>}
         {item.cause && <Typography.Text>{t('aiOps.cause')}: {maskChatSecrets(item.cause)}</Typography.Text>}
@@ -35,7 +35,8 @@ export default function OpsExperiencePanel() {
           {item.clusterId != null && <Tag>{t('aiOps.clusterRef', { id: item.clusterId })}</Tag>}
           {item.scriptVersion != null && <OpsScriptVersion version={item.scriptVersion} />}
           {item.scriptId != null && <Link to={`/script/edit/${encodeURIComponent(item.scriptId)}`}>{t('aiOps.libraryScript')}</Link>}
-          {item.incidentId != null && <Link to={opsIncidentPath(item.incidentId)}>{t('aiOps.incidentTitle', { id: item.incidentId })}</Link>}
+          {item.incidentId != null && Number.isSafeInteger(item.incidentId) && item.incidentId > 0 &&
+            <Link to={opsIncidentPath(item.incidentId)}>{t('aiOps.incidentTitle', { id: item.incidentId })}</Link>}
         </Space>
         {!!item.verifiedHostIds?.length && <Space wrap>
           <Typography.Text type="secondary">{t('aiOps.verifiedHosts')}</Typography.Text>

@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.model.entity;
 
+import com.easyshell.server.common.time.ScheduleCalendar.Overlap;
 import com.easyshell.server.model.entity.BaseEntity;
 import jakarta.persistence.*;
 import lombok.Getter;
@@ -37,7 +38,7 @@ public class AiScheduledTask extends BaseEntity {
     @Column(name = "security_policy_json", columnDefinition = "MEDIUMTEXT")
     private String securityPolicyJson;
 
-    /** Frozen into each security occurrence; incremented whenever the plan definition changes. */
+    /** Frozen at admission and advanced by edits and enable/disable transitions. */
     @Column(name = "definition_version", nullable = false)
     private Integer definitionVersion = 1;
 
@@ -59,7 +60,7 @@ public class AiScheduledTask extends BaseEntity {
     /**
      * Comma-separated target IDs
      */
-    @Column(name = "target_ids", nullable = false, length = 1024)
+    @Column(name = "target_ids", nullable = false, length = 4096)
     private String targetIds;
 
     @Lob
@@ -70,6 +71,15 @@ public class AiScheduledTask extends BaseEntity {
     @Column(name = "ai_prompt", columnDefinition = "TEXT")
     private String aiPrompt;
 
+    @Column(name = "ai_provider", length = 128)
+    private String aiProvider;
+
+    @Column(name = "ai_model", length = 256)
+    private String aiModel;
+
+    @Column(name = "reasoning_effort", length = 16)
+    private String reasoningEffort;
+
     @Column(nullable = false)
     private Boolean enabled = true;
 
@@ -79,9 +89,17 @@ public class AiScheduledTask extends BaseEntity {
     @Column(name = "next_run_at")
     private LocalDateTime nextRunAt;
 
+    /** Authoritative script cursor, in UTC epoch seconds, independent of JDBC timestamp handling. */
+    @Column(name = "script_due_epoch")
+    private Long scriptDueEpoch;
+
     /** Explicit IANA zone for cron evaluation and occurrence slots. */
     @Column(name = "time_zone", length = 64)
-    private String timeZone = "Asia/Shanghai";
+    private String timeZone = "UTC";
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "overlap_policy", length = 8, nullable = false)
+    private Overlap overlapPolicy = Overlap.FIRST;
 
     @Column(name = "created_by")
     private Long createdBy;

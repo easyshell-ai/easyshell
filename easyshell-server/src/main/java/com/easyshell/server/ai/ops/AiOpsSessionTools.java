@@ -5,6 +5,7 @@ import com.easyshell.server.ai.tool.scope.OpsSessionToolProvider;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.monitor.service.MonitorCustomReadOnlyScript;
 import com.easyshell.server.monitor.service.MonitorReadOnlyProbeScripts;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import lombok.RequiredArgsConstructor;
 import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tool.ToolCallback;
@@ -35,6 +36,8 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
     private static final Set<String> NATIVE_READ = Set.of("listOpsNetworkMonitors", "inspectOpsNetworkMonitor");
     private static final Set<String> REUSE_READ = Set.of("findReusableOpsNetworkMonitors");
     private static final Set<String> REUSE_WRITE = Set.of("reuseOpsNetworkMonitor");
+    private static final Set<String> SOURCE_READ = Set.of("findOpsMonitorSources");
+    private static final Set<String> SOURCE_WRITE = Set.of("subscribeOpsMonitorSource");
     private static final Set<String> NATIVE_WRITE = Set.of("updateOpsNetworkMonitor", "setOpsNetworkMonitorEnabled",
             "tryOpsNetworkMonitor");
     private static final Set<String> NATIVE_MANAGE = Set.of("createOpsNetworkMonitor", "deleteOpsNetworkMonitor");
@@ -44,6 +47,7 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
     private final AiOpsIncidents incidents;
     private final AiOpsIncidentContext contexts;
     private final AiOpsNativeMonitors nativeMonitors;
+    private final MonitorSourceDecisions sources;
 
     @Override
     public String operationsInstructions(AiToolContext context) {
@@ -51,15 +55,20 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
         return """
                 Configure this operations plan with the user. First use describeOpsPlan to check the selected scope and review existing rules to avoid duplicates.
                 Briefly explain what you are configuring in the user's language. When there is real progress, report which monitors were reused, created, trialed, or are awaiting approval.
-                Use only the hosts and endpoints selected by the user. For network monitoring, first check for suitable rules with findReusableOpsNetworkMonitors.
-                Reuse a suitable rule with reuseOpsNetworkMonitor; otherwise use createOpsNetworkMonitor and copy the endpoint exactly from networkTargets.
+                Use only the hosts, clusters and exact networkTargets selected by the user. Before creating any collector, preview the requested measurement and condition with findOpsMonitorSources. On MONITOR_SOURCE_REUSABLE always return to that preview.
+                For CPU or memory percentages prefer HEARTBEAT on an agent (HOST) or CLUSTER on a selected cluster (ANY for each member crossing a threshold; AVERAGE for the equal-weight mean). Never substitute load average for CPU or change a requested script, timeout or interval.
+                Omit windowSeconds for per-sample rules. Only when explicitly asked for the latest valid scheduled reading per fixed window, set windowSeconds and use intervalSeconds as the maximum acceptable collection interval. Prefer the exact interval, then an existing faster source. Never silently replace a window with a per-sample legacy rule.
+                To accept REUSE or CREATE use subscribeOpsMonitorSource with the same input and a stable requestKey. CREATE is passive only. SUBSCRIBED already exists. Do not override a pause or a lock. A reason can indicate that the subscription is not active.
+                Shell consumption requires prior owner consent. Never request an existing source's script or raw output, grant consent, or run or trial a reused source. If the user supplied a specific script, match it exactly. For SELECT_SOURCE, confirm the intended field and use its exact probeId, probeVersion and agentId in a separate request. A subscription grants only the declared numeric field, never execution or repair.
+                Apply the compatible matches first. Only for TRIAL_REQUIRED items use the legacy creation flow below. For partial coverage pass each unmatched agentId separately to createOpsRule; never cover the whole plan again. If all hosts require trials, a single plan-wide draft may cover them.
+                For an exact existing network condition you can also use findReusableOpsNetworkMonitors then reuseOpsNetworkMonitor with its ID and version. Otherwise use createOpsNetworkMonitor only when a trial is needed and copy the endpoint exactly from networkTargets.
                 Use HTTP or BANDWIDTH for an HTTP URL, TCP for host:port, and PING for a host.
-                Create new rules disabled, then enable them only after a trial produces a valid reading. For network rules, use tryOpsNetworkMonitor, inspectOpsNetworkMonitor, and setOpsNetworkMonitorEnabled.
+                Create new private collectors disabled, then enable them only after a trial produces a valid reading. For network rules, use tryOpsNetworkMonitor, inspectOpsNetworkMonitor, and setOpsNetworkMonitorEnabled.
                 If the built-in host metrics are insufficient, use CUSTOM_SHELL with a read-only script that outputs a single number. The server assesses risk and requests built-in approval when necessary.
                 Wait for the user's decision instead of submitting a separate execution request. COLLECTOR_APPROVED means the server will run a trial and enable the rule only after a valid reading.
                 Use relatedRuleId only when rules clearly observe the same fault. Custom readings can trigger an investigation, but cannot serve as remediation or verification evidence and must not be used to group faults with other rules.
                 If ambiguity affects the configuration, use the existing question tool to ask the user. Do not describe rules awaiting approval, being trialed, or still disabled as active.
-                End this round with a concise overview of what is monitored, metrics and thresholds, sampling frequency, when an investigation starts, and what still needs attention.
+                End this round with a concise overview of what is monitored, metrics and thresholds, sampling frequency, estimated additional tasks per day, when an investigation starts, and what still needs attention.
                 """;
     }
 
@@ -79,7 +88,18 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
         if (scope == null) return Optional.of(new ToolCallback[0]);
         var callbacks = new ArrayList<ToolCallback>();
         if (scope.configuration()) {
+            if (!context.sessionId().startsWith("ops_config_") || scope.plan().actorId() != context.userId()
+                    || store.start(context.sessionId()).filter(row -> row.configurationAllowed(scope.plan())).isEmpty()) {
+                return Optional.of(new ToolCallback[0]);
+            }
             add(callbacks, new ConfigRead(context), CONFIG_READ);
+            if (!scope.hosts().isEmpty() || !scope.networkTargets().isEmpty()) {
+                add(callbacks, new SourceRead(context), SOURCE_READ);
+                if (scope.mayWrite() || scope.mayWriteNetwork()) add(callbacks, new SourceWrite(context), SOURCE_WRITE);
+            }
+        } else if (scope.incident().subscriptionId() != null) {
+            callbacks.addAll(Arrays.stream(ToolCallbacks.from(new IncidentRead(context)))
+                    .filter(callback -> "readOpsIncident".equals(callback.getToolDefinition().name())).toList());
         } else {
             add(callbacks, new IncidentRead(context), INCIDENT_READ);
         }
@@ -112,7 +132,7 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
 
     public record PlanScope(long planId, String objective, Map<String, Long> hosts, List<Long> linkedProbeIds,
                             List<String> networkTargets, Map<String, Map<String, String>> networkMetrics,
-                            List<String> collectors, Map<String, String> collectorUnits) {}
+                            List<String> collectors, Map<String, String> collectorUnits, List<String> clusterIds) {}
     public record IncidentReadout(Incident incident, Evidence latestValid, List<Long> linkedProbeIds) {}
 
     @RequiredArgsConstructor
@@ -128,19 +148,55 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
                     visibleNetworkProbes(scope), scope.networkTargets(), AiOpsNativeMonitors.METRICS,
                     collectors.stream().map(MonitorReadOnlyProbeScripts.Definition::id).toList(),
                     collectors.stream().collect(Collectors.toUnmodifiableMap(
-                            MonitorReadOnlyProbeScripts.Definition::id, MonitorReadOnlyProbeScripts.Definition::unit)));
+                            MonitorReadOnlyProbeScripts.Definition::id, MonitorReadOnlyProbeScripts.Definition::unit)),
+                    !scope.bounded() && "cluster".equals(scope.plan().definition().targetType())
+                            ? scope.plan().definition().targetIds() : List.of());
         }
 
-        @Tool(description = "Read the latest recorded result of a network probe already linked to this plan. This does not send traffic.")
+        @Tool(description = "Read the latest trigger metric of a network probe explicitly linked to this plan. This does not send traffic.")
         public AiOpsRules.Sample readOpsNetworkProbe(@ToolParam(description = "Existing linked probe ID") long probeId) {
             return networkSample(context, probeId);
         }
     }
 
+    private static final String SOURCE_FIELDS = """
+            requestKey (stable per intent), targetType (agent, cluster or network), targetId (one authorized ID,
+            '*' for all plan hosts with targetType agent, or exact networkTargets entry), kind (HEARTBEAT, CLUSTER,
+            SHELL, HTTP, TCP, PING or BANDWIDTH), intervalSeconds (exact, 10–86400 for passive, otherwise 5–86400),
+            name, metric, comparator (GT/GTE/LT/LTE/EQ/NE), threshold, consecutive, recoveryConsecutive, enabled.
+            Passive: cpu_percent or memory_percent, unit %, aggregation HOST for HEARTBEAT or ANY/AVERAGE for CLUSTER.
+            Optional unit, timeoutSeconds, recoveryThreshold. SHELL: supply collector for a known single value
+            ('value'), or a declared field. Only send scriptContent to match a specific requested script.
+            To select one existing source supply both probeId and probeVersion. No plan, consent or execution fields.
+            """;
+
+    @RequiredArgsConstructor
+    public class SourceRead {
+        private final AiToolContext context;
+
+        @Tool(description = "Preview compatible metric sources for this configuration session, per target, with expected additional tasks/day. Does not create, execute or reveal script or sample contents.")
+        public MonitorSourceDecisions.Result findOpsMonitorSources(
+                @ToolParam(description = SOURCE_FIELDS) MonitorSourceDecisions.Input source) {
+            return sources.search(context, source);
+        }
+    }
+
+    @RequiredArgsConstructor
+    public class SourceWrite {
+        private final AiToolContext context;
+
+        @Tool(description = "Apply the preview to this plan only, rechecking all grants. Subscribe only to eligible fields and create missing passive sources. TRIAL_REQUIRED needs a separate private draft only for those targets.")
+        public MonitorSourceDecisions.Result subscribeOpsMonitorSource(
+                @ToolParam(description = SOURCE_FIELDS) MonitorSourceDecisions.Input source) {
+            return sources.subscribe(context, source);
+        }
+    }
+
     private boolean networkVisible(AiOpsSessionAccess.Scope scope, long probeId) {
         var incident = scope.incident();
+        if (incident != null && incident.subscriptionId() != null) return false;
         if (incident != null && incident.agentId() == null) {
-            return !scope.bounded() && incident.probeId() == probeId && contexts.current(scope.plan(), incident, false);
+            return !scope.bounded() && incident.probeId() == probeId && contexts.current(scope.plan(), incident, true);
         }
         if (!scope.plan().definition().probeIds().contains(probeId)) return false;
         return store.network(scope.plan().id(), probeId).filter(AiOpsStore.NetworkRow::linked).filter(link -> {
@@ -157,7 +213,34 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
     private AiOpsRules.Sample networkSample(AiToolContext context, long probeId) {
         var scope = sessions.require(context, false);
         if (!networkVisible(scope, probeId)) throw outside();
-        return rules.sample(probeId);
+        record Reading(long version, String metric, String unit) {}
+        var reading = store.optional("""
+                SELECT version,kind,alert_json,config_json FROM monitor_probe
+                WHERE id=? AND created_by=? AND retired_at IS NULL
+                """, (rs, n) -> {
+            String kind = rs.getString("kind");
+            String config = rs.getString("config_json");
+            var metrics = AiOpsNativeMonitors.METRICS.get(kind);
+            var condition = contexts.triggerCondition(kind, rs.getString("alert_json"),
+                    () -> contexts.expectedHttpStatus(config));
+            if (condition == null || metrics == null || !metrics.containsKey(condition.metric())) throw outside();
+            return new Reading(rs.getLong("version"), condition.metric(), metrics.get(condition.metric()));
+        }, probeId, context.userId()).orElseThrow(AiOpsSessionTools::outside);
+        var sample = rules.sample(probeId);
+        if (sample == null) return null;
+        if (sample.probeVersion() != reading.version()) throw outside();
+        var metrics = JsonNodeFactory.instance.objectNode();
+        if (sample.metrics() != null) {
+            var metric = sample.metrics().path(reading.metric());
+            var value = metric.path("value");
+            if (value.isNumber() && Double.isFinite(value.doubleValue())
+                    && reading.unit().equals(metric.path("unit").textValue())) {
+                metrics.putObject(reading.metric()).put("key", reading.metric())
+                        .put("unit", reading.unit()).put("value", value.doubleValue());
+            }
+        }
+        return new AiOpsRules.Sample(probeId, reading.version(), sample.runId(), sample.status(), sample.trusted(),
+                sample.observedAt(), sample.errorCode(), metrics);
     }
 
     @RequiredArgsConstructor

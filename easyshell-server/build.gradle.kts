@@ -118,6 +118,8 @@ dependencies {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    // Tests bypass the application entry point. Give JDBC and JPA the same storage clock as production.
+    systemProperty("user.timezone", "GMT" + (System.getenv("EASYSHELL_STORAGE_OFFSET") ?: "+00:00"))
     // On shared CPUs, Spring context startup competes with Awaitility polling.
     // Approval cases in WorkflowApiContractTest have timed out in full runs while passing alone.
     // Limit parallelism and retain failure details to make those timeouts easier to diagnose.

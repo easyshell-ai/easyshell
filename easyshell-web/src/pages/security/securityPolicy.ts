@@ -1,3 +1,5 @@
+import type { AiModelSettings } from '../../types';
+
 /**
  * H-3 typed security plan policy, stored verbatim in
  * `ai_scheduled_task.security_policy_json`. H3A only validates the envelope and the
@@ -25,6 +27,7 @@ export type SecurityPolicyEvent = (typeof SECURITY_POLICY_EVENTS)[number];
 export type SecurityChannelsBySeverity = Partial<Record<SecurityPolicySeverity, string[]>>;
 
 export interface SecurityPolicyValues {
+  aiSettings?: AiModelSettings;
   objective?: string;
   scope?: string;
   minimumSeverity?: SecurityPolicySeverity;
@@ -44,11 +47,13 @@ export interface ParsedSecurityPolicy {
 }
 
 export interface SecurityPolicyDraft {
+  aiSettings?: AiModelSettings;
   objective: string;
   scope?: string;
   minimumSeverity?: SecurityPolicySeverity;
   channels?: string[];
-  channelsBySeverity?: SecurityChannelsBySeverity;
+  /** null selects threshold routing; omission preserves a map for older callers. */
+  channelsBySeverity?: SecurityChannelsBySeverity | null;
   events: SecurityPolicyEvent[];
   base?: Record<string, unknown>;
   notifyBase?: Record<string, unknown>;
@@ -60,8 +65,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isSeverity(value: unknown): value is SecurityPolicySeverity {
-  return value === 'HIGH' || value === 'MEDIUM' || value === 'LOW';
+function parseSeverity(value: unknown): SecurityPolicySeverity | undefined {
+  const key = typeof value === 'string' ? value.trim().toUpperCase() : '';
+  return key === 'HIGH' || key === 'MEDIUM' || key === 'LOW' ? key : undefined;
 }
 
 function isEvent(value: unknown): value is SecurityPolicyEvent {
@@ -82,23 +88,15 @@ function cleanChannels(value: unknown): string[] | undefined {
   return result;
 }
 
-function stringList(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return value.filter((item): item is string => typeof item === 'string' && item.trim() !== '');
-}
-
 function parseChannelsBySeverity(value: unknown): SecurityChannelsBySeverity | undefined {
   if (!isRecord(value)) return undefined;
   const result: SecurityChannelsBySeverity = {};
-  let hasAny = false;
-  for (const severity of SECURITY_POLICY_SEVERITIES) {
-    const channels = cleanChannels(value[severity]);
-    if (channels !== undefined) {
-      result[severity] = channels;
-      hasAny = true;
-    }
+  for (const [key, channels] of Object.entries(value)) {
+    const severity = parseSeverity(key);
+    if (severity) result[severity] = cleanChannels(channels) ?? [];
   }
-  return hasAny ? result : undefined;
+  // Even an empty map overrides any fallback channels on the server.
+  return result;
 }
 
 function serializeChannelsBySeverity(
@@ -114,7 +112,7 @@ function serializeChannelsBySeverity(
   return serialized;
 }
 
-function unionChannelsFromSeverityMap(map: Record<string, string[]>): string[] {
+function unionChannelsFromSeverityMap(map: SecurityChannelsBySeverity): string[] {
   const seen = new Set<string>();
   const merged: string[] = [];
   for (const severity of SECURITY_POLICY_SEVERITIES) {
@@ -129,8 +127,36 @@ function unionChannelsFromSeverityMap(map: Record<string, string[]>): string[] {
 }
 
 function eventList(value: unknown): SecurityPolicyEvent[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return value.filter(isEvent);
+  if (value == null) return undefined;
+  if (!Array.isArray(value)) return [];
+  const events = new Set<SecurityPolicyEvent>();
+  for (const item of value) {
+    const event = typeof item === 'string' ? item.trim().toUpperCase() : '';
+    if (event === 'FINDING_REOPENED') events.add('REOPENED');
+    else if (isEvent(event)) events.add(event);
+  }
+  return [...events];
+}
+
+const ROUTING_FIELDS = ['channels', 'channelsBySeverity', 'minimumSeverity', 'minSeverity', 'events'];
+
+function notificationBase(root: Record<string, unknown>): Record<string, unknown> {
+  // Match the resolver's precedence. Only extensions can migrate from inactive aliases.
+  const [active, ...older] = [root.notifyPolicy, root.notifications, root.severityNotifyPolicy]
+    .filter(value => value !== undefined);
+  const extensions = older.filter(isRecord).reverse().flatMap(policy => Object.entries(policy)
+    .filter(([key]) => !ROUTING_FIELDS.includes(key) && !parseSeverity(key)));
+  const notify = { ...Object.fromEntries(extensions), ...(isRecord(active) ? active : {}) };
+
+  if (!ROUTING_FIELDS.some(key => Object.hasOwn(notify, key))) {
+    // Flat legacy keys represent one threshold and a union, not independent routes.
+    const flat = parseChannelsBySeverity(notify) ?? {};
+    for (const severity of SECURITY_POLICY_SEVERITIES) {
+      if (flat[severity]) notify.minimumSeverity = severity;
+    }
+    if (notify.minimumSeverity) notify.channels = unionChannelsFromSeverityMap(flat);
+  }
+  return notify;
 }
 
 /**
@@ -171,20 +197,21 @@ export function parseSecurityPolicy(raw?: string | null): ParsedSecurityPolicy {
     };
   }
 
-  const notifyPolicy = isRecord(parsed.notifyPolicy)
-    ? parsed.notifyPolicy
-    : isRecord(parsed.severityNotifyPolicy)
-      ? parsed.severityNotifyPolicy
-      : {};
-
+  const notifyPolicy = notificationBase(parsed);
   const rawMinSeverity = notifyPolicy.minimumSeverity ?? notifyPolicy.minSeverity;
+  const effort = parsed.reasoningEffort;
 
   return {
     values: {
+      aiSettings: {
+        provider: typeof parsed.provider === 'string' ? parsed.provider : undefined,
+        model: typeof parsed.model === 'string' ? parsed.model : undefined,
+        reasoningEffort: effort === 'low' || effort === 'medium' || effort === 'high' ? effort : undefined,
+      },
       objective: typeof parsed.objective === 'string' ? parsed.objective : undefined,
       scope: typeof parsed.scope === 'string' ? parsed.scope : undefined,
-      minimumSeverity: isSeverity(rawMinSeverity) ? rawMinSeverity : undefined,
-      channels: stringList(notifyPolicy.channels),
+      minimumSeverity: parseSeverity(rawMinSeverity),
+      channels: cleanChannels(notifyPolicy.channels),
       channelsBySeverity: parseChannelsBySeverity(notifyPolicy.channelsBySeverity),
       events: eventList(notifyPolicy.events),
     },
@@ -199,6 +226,13 @@ export function parseSecurityPolicy(raw?: string | null): ParsedSecurityPolicy {
 export function buildSecurityPolicyJson(draft: SecurityPolicyDraft): string {
   const root: Record<string, unknown> = { ...(draft.base ?? {}) };
   root.objective = draft.objective.trim();
+  if (draft.aiSettings) {
+    for (const field of ['provider', 'model', 'reasoningEffort'] as const) {
+      const value = draft.aiSettings[field];
+      if (value) root[field] = value;
+      else delete root[field];
+    }
+  }
 
   const scope = draft.scope?.trim();
   if (scope) root.scope = scope;
@@ -208,16 +242,25 @@ export function buildSecurityPolicyJson(draft: SecurityPolicyDraft): string {
     root.executionMode = 'BUILD';
   }
 
-  const notify: Record<string, unknown> = { ...(draft.notifyBase ?? {}) };
-  if (draft.minimumSeverity) notify.minimumSeverity = draft.minimumSeverity;
+  const notify = { ...(draft.notifyBase ?? notificationBase(root)) };
+  delete root.notifications;
+  delete root.severityNotifyPolicy;
+  for (const key of Object.keys(notify)) {
+    if (parseSeverity(key)) delete notify[key];
+  }
+  const minimumSeverity = draft.minimumSeverity ?? notify.minimumSeverity ?? notify.minSeverity;
+  delete notify.minSeverity;
 
-  if (draft.channelsBySeverity !== undefined) {
+  if (draft.channelsBySeverity != null) {
     const serializedMap = serializeChannelsBySeverity(draft.channelsBySeverity);
+    delete notify.minimumSeverity;
     notify.channelsBySeverity = serializedMap;
     notify.channels = draft.channels
       ? [...draft.channels]
       : unionChannelsFromSeverityMap(serializedMap);
   } else {
+    if (draft.channelsBySeverity === null) delete notify.channelsBySeverity;
+    if (minimumSeverity != null) notify.minimumSeverity = minimumSeverity;
     notify.channels = draft.channels ? [...draft.channels] : [];
   }
 

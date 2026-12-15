@@ -32,6 +32,7 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -133,6 +134,28 @@ class AiOpsNetworkLifecycleIntegrationTest {
     @LocalServerPort int port;
 
     private final HttpClient http = HttpClient.newHttpClient();
+
+    @Test
+    void legacyMonitorAndRuleEndpointsRequireThePlanOwnerEvenForVisibleHosts() throws Exception {
+        var owner = createActorToken();
+        var peer = createActorToken();
+        String host = "ops-private-" + UUID.randomUUID().toString().substring(0, 8);
+        createAgent(host);
+        var plan = request(owner, OPS + "/plans", Map.of("name", "Private", "objective", "Observe",
+                "targetType", "agent", "targetIds", List.of(host), "enabled", true, "autoConfigure", false));
+        String path = OPS + "/plans/" + plan.required("id").asLong();
+        assertThat(request(peer, OPS + "/plans", null)).isEmpty();
+        assertThat(request(owner, OPS + "/plans", null).required(0).required("wakeEnabled").asBoolean()).isTrue();
+        for (var resource : List.of("/rules", "/monitors")) {
+            assertThat(request(owner, path + resource, null)).isEmpty();
+            assertThat(send(peer, path + resource, null).statusCode()).isEqualTo(403);
+            assertThat(send(peer, path + resource + "/1/run", Map.of()).statusCode()).isEqualTo(403);
+        }
+        assertThat(send(peer, path + "/run", Map.of()).statusCode()).isEqualTo(403);
+        var delete = authenticatedRequest(peer, path).DELETE().build();
+        assertThat(http.send(delete, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(403);
+        assertThat(request(owner, path, null).required("id")).isEqualTo(plan.required("id"));
+    }
 
     @Test
     void configurationQuestionKeepsTheSameSessionUntilItsResumedTurnCompletes() throws Exception {
@@ -799,6 +822,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
             String script = "printf '%s' operations-repair-fixture";
             var proposals = new AtomicInteger();
             var model = mock(ChatModel.class);
+            when(model.getDefaultOptions()).thenReturn(OpenAiChatOptions.builder().model("repair").build());
             ChatResponse explanation = new ChatResponse(List.of(new Generation(new AssistantMessage("Review the recorded evidence."))));
             when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
                 Prompt prompt = invocation.getArgument(0);
@@ -830,6 +854,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
 
             JsonNode plan = request(token, OPS + "/plans", Map.of(
                     "name", "Repair test", "objective", "Recover the service if the known cause is present",
+                    "reasoningEffort", "high",
                     "targetType", "agent", "targetIds", List.of(host), "probeIds", List.of(symptom, cause),
                     "networkProbes", List.of(Map.of("probeId", symptom, "agentId", host),
                             Map.of("probeId", cause, "agentId", host)), "enabled", true));
@@ -853,12 +878,16 @@ class AiOpsNetworkLifecycleIntegrationTest {
             assertThat(request(token, inquiries, null)).isEmpty();
             JsonNode inquiry = request(token, inquiries, Map.of("question", "What will run?", "taskId", pending));
             assertThat(inquiry.required("answer").asText()).isEqualTo("Review the recorded evidence.");
+            org.mockito.Mockito.verify(models).getChatModel("test", "repair");
+            org.mockito.Mockito.verify(model).call(argThat((Prompt prompt) ->
+                    prompt.getOptions() instanceof OpenAiChatOptions options
+                            && "high".equals(options.getReasoningEffort()) && options.getToolCallbacks().isEmpty()));
             assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_continuation WHERE wait_ref=?", String.class, pending))
                     .isEqualTo("WAITING");
             assertThat(frames).isEmpty();
 
             assertThat(opsPlans.detail(planId).firingIncidents()).isEqualTo(1);
-            assertThat(opsPlans.list().stream().filter(item -> item.id() == planId).findFirst().orElseThrow()
+            assertThat(opsPlans.list(plan.required("actorId").asLong()).stream().filter(item -> item.id() == planId).findFirst().orElseThrow()
                     .firingIncidents()).isEqualTo(1);
             if (automatic) {
                 long actor = plan.required("actorId").asLong();
@@ -1093,9 +1122,13 @@ class AiOpsNetworkLifecycleIntegrationTest {
                 .build(), HttpResponse.BodyHandlers.ofString());
     }
 
-    private HttpResponse<String> send(String token, String path, Object body) throws Exception {
-        var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+    private HttpRequest.Builder authenticatedRequest(String token, String path) {
+        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                 .header("Authorization", "Bearer " + token).timeout(TIMEOUT);
+    }
+
+    private HttpResponse<String> send(String token, String path, Object body) throws Exception {
+        var builder = authenticatedRequest(token, path);
         if (body != null) {
             builder.header("Content-Type", "application/json")
                     .method(path.endsWith("/auto-approve") ? "PUT" : "POST",

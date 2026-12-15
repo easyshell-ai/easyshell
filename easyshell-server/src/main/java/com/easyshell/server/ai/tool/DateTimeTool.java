@@ -7,8 +7,8 @@ import org.springframework.stereotype.Component;
 
 import java.time.*;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
-import java.time.temporal.ChronoUnit;
+import java.time.temporal.ChronoField;
+import java.time.temporal.Temporal;
 import java.util.List;
 
 @Slf4j
@@ -65,33 +65,23 @@ public class DateTimeTool {
 
             // Try Unix timestamp first
             String trimmed = timeStr.trim();
-            if (trimmed.matches("^\\d{10,13}$")) {
+            if (trimmed.matches("^\\d{10}(?:\\d{3})?$")) {
                 long ts = Long.parseLong(trimmed);
-                if (trimmed.length() == 13) {
-                    ts = ts / 1000; // milliseconds to seconds
-                }
-                LocalDateTime dt = LocalDateTime.ofInstant(Instant.ofEpochSecond(ts), ZoneId.of("UTC"));
+                var dt = (trimmed.length() == 13 ? Instant.ofEpochMilli(ts) : Instant.ofEpochSecond(ts)).atOffset(ZoneOffset.UTC);
                 return String.format("解析结果（UTC）：%s\n原始时间戳：%s", dt.format(outputFormatter), trimmed);
             }
 
             // Try explicit input format
             if (inputFormat != null && !inputFormat.isBlank()) {
                 DateTimeFormatter inFormatter = DateTimeFormatter.ofPattern(inputFormat);
-                LocalDateTime dt = LocalDateTime.parse(trimmed, inFormatter);
-                return "解析结果：" + dt.format(outputFormatter);
+                return formatParsed(trimmed, inFormatter, outputFormatter);
             }
 
             // Auto-detect format
             for (DateTimeFormatter fmt : COMMON_FORMATS) {
                 try {
-                    LocalDateTime dt = LocalDateTime.parse(trimmed, fmt);
-                    return "解析结果：" + dt.format(outputFormatter);
-                } catch (DateTimeParseException ignored) {
-                }
-                try {
-                    LocalDate d = LocalDate.parse(trimmed, fmt);
-                    return "解析结果：" + d.atStartOfDay().format(outputFormatter);
-                } catch (DateTimeParseException ignored) {
+                    return formatParsed(trimmed, fmt, outputFormatter);
+                } catch (DateTimeException ignored) {
                 }
             }
 
@@ -101,17 +91,18 @@ public class DateTimeTool {
         }
     }
 
-    @Tool(description = "计算两个时间点之间的差值。支持 ISO8601 或 'yyyy-MM-dd HH:mm:ss' 格式。")
+    @Tool(description = "计算时间差。带偏移的 ISO8601 或 Unix 时间戳按实际经过时间计算；两个无偏移时间仅比较墙钟差值，不能混用。")
     public String timeDiff(
             @ToolParam(description = "开始时间") String startTime,
             @ToolParam(description = "结束时间") String endTime,
             @ToolParam(description = "返回单位：'seconds'、'minutes'、'hours'、'days'、'human'（人类可读），默认 human") String unit) {
         try {
-            LocalDateTime start = parseDateTime(startTime);
-            LocalDateTime end = parseDateTime(endTime);
+            Temporal start = parseDateTime(startTime);
+            Temporal end = parseDateTime(endTime);
 
             if (start == null) return "无法解析开始时间：" + startTime;
             if (end == null) return "无法解析结束时间：" + endTime;
+            if ((start instanceof Instant) != (end instanceof Instant)) return "请为两个时间都指定 UTC 偏移";
 
             Duration duration = Duration.between(start, end);
             String effectiveUnit = (unit != null && !unit.isBlank()) ? unit.toLowerCase() : "human";
@@ -141,25 +132,34 @@ public class DateTimeTool {
         }
     }
 
-    private LocalDateTime parseDateTime(String str) {
+    private static String formatParsed(String input, DateTimeFormatter format, DateTimeFormatter output) {
+        var parsed = format.parse(input);
+        if (parsed.isSupported(ChronoField.INSTANT_SECONDS)) {
+            return "解析结果（UTC）：" + Instant.from(parsed).atOffset(ZoneOffset.UTC).format(output);
+        }
+        var local = parsed.isSupported(ChronoField.HOUR_OF_DAY)
+                ? LocalDateTime.from(parsed) : LocalDate.from(parsed).atStartOfDay();
+        return "解析结果：" + local.format(output);
+    }
+
+    private Temporal parseDateTime(String str) {
         if (str == null || str.isBlank()) return null;
         String trimmed = str.trim();
 
         // Unix timestamp
-        if (trimmed.matches("^\\d{10,13}$")) {
+        if (trimmed.matches("^\\d{10}(?:\\d{3})?$")) {
             long ts = Long.parseLong(trimmed);
-            if (trimmed.length() == 13) ts = ts / 1000;
-            return LocalDateTime.ofInstant(Instant.ofEpochSecond(ts), ZoneId.of("UTC"));
+            return trimmed.length() == 13 ? Instant.ofEpochMilli(ts) : Instant.ofEpochSecond(ts);
         }
 
         for (DateTimeFormatter fmt : COMMON_FORMATS) {
             try {
-                return LocalDateTime.parse(trimmed, fmt);
-            } catch (DateTimeParseException ignored) {
-            }
-            try {
-                return LocalDate.parse(trimmed, fmt).atStartOfDay();
-            } catch (DateTimeParseException ignored) {
+                var parsed = fmt.parse(trimmed);
+                if (parsed.isSupported(ChronoField.INSTANT_SECONDS)) return Instant.from(parsed);
+                return parsed.isSupported(ChronoField.HOUR_OF_DAY)
+                        ? LocalDateTime.from(parsed) : LocalDate.from(parsed).atStartOfDay();
+            } catch (DateTimeException ignored) {
+                // Try the next supported calendar format.
             }
         }
         return null;
@@ -167,10 +167,6 @@ public class DateTimeTool {
 
     private ZoneId parseZone(String timezone) {
         if (timezone == null || timezone.isBlank()) return ZoneId.of("UTC");
-        try {
-            return ZoneId.of(timezone);
-        } catch (Exception e) {
-            return ZoneId.of("UTC");
-        }
+        return ZoneId.of(timezone.trim());
     }
 }

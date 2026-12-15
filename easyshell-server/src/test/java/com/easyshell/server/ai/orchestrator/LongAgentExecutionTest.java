@@ -3,6 +3,9 @@ package com.easyshell.server.ai.orchestrator;
 import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.agent.AgentDefinitionRepository;
 import com.easyshell.server.ai.config.AgenticConfigService;
+import com.easyshell.server.ai.model.dto.AiModelSelection;
+import com.easyshell.server.ai.service.ChatModelFactory;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -120,7 +123,7 @@ class LongAgentExecutionTest {
         var callback = callback("getTaskStatus");
         var request = new OrchestratorRequest();
         request.setRun(new OrchestrationRun());
-        request.getRun().call(() -> ReflectionTestUtils.invokeMethod(engine, "generatePlan", model,
+        request.getRun().call(() -> ReflectionTestUtils.invokeMethod(engine, "generatePlan", null,
                 new ToolCallback[]{callback}, List.of(new UserMessage("plan")), request,
                 mock(FluxSink.class), new AtomicBoolean()));
         verify(callback, times(35)).call("{}");
@@ -262,7 +265,39 @@ class LongAgentExecutionTest {
         verify(model).stream(any(Prompt.class));
     }
 
-    @Test void finalPlannerWithoutLegacyRowsUsesExpertSlotAndRecordsNativeUsage() throws Exception {        var engine = engine();
+    @Test void investigationPlannerUsesTheSelectedModelAndEffortWithThePlannerPrompt() throws Exception {
+        var engine = engine();
+        var resolver = mock(com.easyshell.server.ai.agent.AgentExecutionResolver.class);
+        var planner = new AgentDefinition();
+        planner.setName("expert");
+        planner.setSystemPrompt("investigation planner");
+        planner.setPermissions("[]");
+        when(resolver.delegation("planner", null)).thenReturn(planner);
+        engine.setAgentExecutionResolver(resolver);
+        var selected = progressingModel(0, "No further steps");
+        when(selected.getDefaultOptions()).thenReturn(org.springframework.ai.openai.OpenAiChatOptions.builder()
+                .model("investigator").build());
+        var request = new OrchestratorRequest();
+        request.setSessionId("scan_1");
+        request.setReasoningEffort("medium");
+        request.setPlanModelOverride(new AiModelSelection("conn_local", "investigator", "medium"));
+        request.setToolContext(new AiToolContext(7L, "ip", "scan_1", new AiToolContext.Global()));
+        request.setRun(new OrchestrationRun());
+        var override = new ChatModelFactory.ResolvedModel(selected, "conn_local", "investigator");
+
+        request.getRun().call(() -> ReflectionTestUtils.invokeMethod(engine, "generatePlan", override,
+                new ToolCallback[0], List.of(new UserMessage("plan")), request, mock(FluxSink.class), new AtomicBoolean()));
+
+        var prompt = org.mockito.ArgumentCaptor.forClass(Prompt.class);
+        verify(selected).stream(prompt.capture());
+        assertThat(prompt.getValue().getInstructions().get(0).getText()).isEqualTo("investigation planner");
+        var options = (org.springframework.ai.openai.OpenAiChatOptions) prompt.getValue().getOptions();
+        assertThat(options.getReasoningEffort()).isEqualTo("medium");
+        assertThat(options.getModel()).isEqualTo("investigator");
+    }
+
+    @Test void finalPlannerWithoutLegacyRowsUsesExpertSlotAndRecordsNativeUsage() throws Exception {
+        var engine = engine();
         var settings = mock(com.easyshell.server.ai.agent.AgentDefinitionSettingsService.class);
         when(settings.resolve("expert")).thenReturn(new com.easyshell.server.ai.agent.AgentDefinitionCatalog.Slot(
                 "expert", "Expert", "configured planner identity", "planner-provider", "planner-model", true, true));
@@ -292,7 +327,8 @@ class LongAgentExecutionTest {
         request.setRun(new OrchestrationRun());
         request.setToolContext(new com.easyshell.server.ai.tool.scope.AiToolContext(7L, "ip", "final-planner",
                 new com.easyshell.server.ai.tool.scope.AiToolContext.Global()));
-        ExecutionPlan plan = request.getRun().call(() -> ReflectionTestUtils.invokeMethod(engine, "generatePlan", mock(ChatModel.class),
+        var override = new ChatModelFactory.ResolvedModel(mock(ChatModel.class), "conn_main", "chat");
+        ExecutionPlan plan = request.getRun().call(() -> ReflectionTestUtils.invokeMethod(engine, "generatePlan", override,
                 new ToolCallback[0], List.of(new UserMessage("plan this task")), request, mock(FluxSink.class), new AtomicBoolean()));
         assertThat(plan).isNotNull();
         assertThat(plan.getSteps()).hasSize(1);

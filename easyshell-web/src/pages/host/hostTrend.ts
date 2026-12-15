@@ -28,7 +28,9 @@ export function buildFleetTrend(metricsByHost: Record<string, MetricSnapshot[]>)
   for (const points of Object.values(metricsByHost)) {
     for (const point of points) {
       if (!point.recordedAt) continue;
-      const time = point.recordedAt.slice(0, 16);
+      const epoch = Date.parse(point.recordedAt);
+      if (!Number.isFinite(epoch)) continue;
+      const time = new Date(Math.floor(epoch / 60000) * 60000).toISOString();
       let bucket = buckets.get(time);
       if (!bucket) {
         bucket = { cpu: [], mem: [], disk: [] };

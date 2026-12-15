@@ -10,16 +10,16 @@ describe('host fleet trend', () => {
   it('aligns host samples by minute and averages each metric', () => {
     const trend = buildFleetTrend({
       a: [
-        snapshot('a', '2026-11-27T10:00:05', 20, 40, 60),
-        snapshot('a', '2026-11-27T10:01:05', 30, 50, 70),
+        snapshot('a', '2026-11-27T10:00:05Z', 20, 40, 60),
+        snapshot('a', '2026-11-27T10:01:05Z', 30, 50, 70),
       ],
       b: [
-        snapshot('b', '2026-11-27T10:00:45', 40, 60, 80),
+        snapshot('b', '2026-11-27T15:45:45+05:45', 40, 60, 80),
       ],
     });
     expect(trend).toEqual([
-      { time: '2026-11-27T10:00', cpuUsage: 30, memUsage: 50, diskUsage: 70 },
-      { time: '2026-11-27T10:01', cpuUsage: 30, memUsage: 50, diskUsage: 70 },
+      { time: '2026-11-27T10:00:00.000Z', cpuUsage: 30, memUsage: 50, diskUsage: 70 },
+      { time: '2026-11-27T10:01:00.000Z', cpuUsage: 30, memUsage: 50, diskUsage: 70 },
     ]);
   });
 

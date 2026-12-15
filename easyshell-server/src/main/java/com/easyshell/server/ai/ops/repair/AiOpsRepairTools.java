@@ -58,7 +58,7 @@ public class AiOpsRepairTools {
         }
 
         @Tool(description = """
-                Propose exactly one repair on the incident host, awaiting personal confirmation.
+                Propose exactly one repair on the incident host, subject to confirmation or plan auto-approval.
                 Before and after predicates must each include the triggering probe ID and metric and use
                 trusted plan monitor data. Additional cause predicates narrow reuse. Every metric is
                 measured by the platform; do not supply observations. Use scriptContent, an existing scriptId,

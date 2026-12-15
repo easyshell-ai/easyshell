@@ -10,6 +10,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -58,14 +59,13 @@ class AiOpsTargets {
 
     /** The send claim already fences the host identity; never acquire a cluster parent lock here. */
     boolean lockSendTarget(PlanInput plan, long actorId, String agentId) {
+        return lockSendTarget(plan, actorId, agentId, LocalDateTime.MAX);
+    }
+
+    boolean lockSendTarget(PlanInput plan, long actorId, String agentId, LocalDateTime boundAt) {
         if (jdbc.queryForList("SELECT id FROM sys_user WHERE id=? AND status=1 FOR UPDATE SKIP LOCKED",
                 Long.class, actorId).isEmpty()) return false;
-        if ("agent".equals(plan.targetType())) return plan.targetIds().contains(agentId);
-        return plan.targetIds().stream().map(Long::valueOf).sorted().anyMatch(cluster ->
-                !jdbc.queryForList("""
-                        SELECT cluster_id FROM cluster_agent
-                        WHERE cluster_id=? AND agent_id=? FOR UPDATE SKIP LOCKED
-                        """, Long.class, cluster, agentId).isEmpty());
+        return new AiOpsMembership(jdbc, plan).lockForSend(agentId, boundAt);
     }
 
     private boolean contains(PlanInput plan, String agentId) {
@@ -75,7 +75,7 @@ class AiOpsTargets {
 
     Set<Long> currentClusters(PlanInput plan, String agentId) {
         if (!"cluster".equals(plan.targetType())) return Set.of();
-        return memberships.findByAgentId(agentId).stream().map(m -> m.getClusterId())
+        return memberships.findByAgentId(agentId).stream().filter(m -> agentId.equals(m.getAgentId())).map(m -> m.getClusterId())
                 .filter(id -> plan.targetIds().contains(String.valueOf(id)))
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
     }

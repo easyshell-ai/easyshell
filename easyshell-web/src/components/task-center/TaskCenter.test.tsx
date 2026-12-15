@@ -49,6 +49,30 @@ afterEach(() => {
 });
 
 describe('task center notification panel', () => {
+  it('routes risk notices to their exact pending tasks or their original chat session', async () => {
+    const notice = {
+      kind: 'APPROVAL_PENDING', state: 'UNREAD', title: 'Risk approval required',
+      createdAt: '2026-12-03T05:10:28Z', requestState: 'pending',
+    } as const;
+    notificationState.items = [
+      { ...notice, id: 'scheduled', requestId: 'confirmation-1', pendingTaskId: 'task_0123456789abcdef' },
+      { ...notice, id: 'another', requestId: 'confirmation-2', pendingTaskId: 'task_0123456789abcdee' },
+      { ...notice, id: 'chat', sessionId: 'session/1', pendingTaskId: 'task_0123456789abcdef' },
+      { ...notice, id: 'missing', requestId: 'task_0123456789abcdef' },
+      { ...notice, id: 'invalid', pendingTaskId: 'task_0123456789abcdef&kind=workflow' },
+    ];
+    render(<MemoryRouter><TaskCenter /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.title' }));
+    const links = await screen.findAllByRole('link', { name: /notifications\.approvalPending\.title/ });
+    expect(links.map(link => link.getAttribute('href'))).toEqual([
+      '/approvals?kind=task&taskId=task_0123456789abcdef',
+      '/approvals?kind=task&taskId=task_0123456789abcdee',
+      '/ai/chat?session=session%2F1',
+      '/approvals?kind=task&taskId=',
+      '/approvals?kind=task&taskId=',
+    ]);
+  });
+
   it('shows a running experience job in the bell and links to Experience', async () => {
     notificationState.items = [{
       id: 'experience-job', kind: 'EXPERIENCE_GENERATION', title: 'RUNNING',

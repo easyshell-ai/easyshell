@@ -147,7 +147,7 @@ public class AiOpsRepairService {
         return new Admission(state, attempt.id(), attempt.pendingTask(), attempt.dispatchedTask());
     }
 
-    /** Invoked only by the personal confirmation path, before the signed intent is consumed. */
+    /** Invoked before the signed intent is consumed. Plan auto-approval only permits ONCE. */
     public void decide(String pendingTaskId, long actor, Decision decision, String initialRisk) {
         var attempt = pending(pendingTaskId, actor);
         if (decision == Decision.ALWAYS) {
@@ -406,7 +406,7 @@ public class AiOpsRepairService {
                     || (proposal.parameters() != null && !proposal.parameters().isEmpty())) {
                 throw unavailable("A repair version reference already contains its exact execution parameters");
             }
-            var snapshot = store.asset(proposal.scriptVersionId())
+            var snapshot = store.experienceAsset(proposal.scriptVersionId())
                     .orElseThrow(() -> unavailable("Verified repair version unavailable"));
             var copied = snapshot.execution();
             return new Execution(copied.script(), copied.type(), copied.parameters(), null, null);

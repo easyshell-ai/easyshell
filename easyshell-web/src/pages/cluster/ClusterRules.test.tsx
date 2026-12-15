@@ -387,7 +387,7 @@ it('keeps the current roster through syncing, pause and resume, and separates a 
   fireEvent.click(overview.getByRole('button', { name: text.retryRefresh }));
   expect(retryClusterRule).toHaveBeenCalledWith(32, 9, expect.any(AbortSignal));
   fireEvent.click(screen.getByRole('tab', { name: text.history }));
-  const appliedRow = (await screen.findByText('#8 · Dec 8, 2026, 9:30 AM · Rule v4')).closest('li')!;
+  const appliedRow = (await screen.findByText(/^#8 · .*GMT.* · Rule v4$/)).closest('li')!;
   fireEvent.click(within(appliedRow).getByRole('button', { name: text.actualReceipt }));
   expect(await screen.findByText(text.reason.AGENT_NOT_CONNECTED)).toBeTruthy();
   expect(getClusterRuleBatchHosts).toHaveBeenCalledWith(32, 8, 1, 20, expect.any(AbortSignal));

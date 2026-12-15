@@ -258,6 +258,19 @@ class ProviderConnectionServiceTest {
     }
 
     @Test
+    void storedSelectionsCannotBypassTheCurrentChatCatalog() {
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
+        for (String id : List.of("disabled", "missing", "text-embedding-3-small")) {
+            var row = new ProviderConnectionRepository.ModelRow(1L, "conn_a", id, id, "PROVIDER",
+                    !id.equals("disabled"), id.equals("missing"), null, null, null, null, Instant.now(), Instant.now());
+            when(repository.findModel("conn_a", id)).thenReturn(Optional.of(row));
+            assertThatThrownBy(() -> service.resolveRuntime("conn_a", id)).isInstanceOf(BusinessException.class);
+        }
+        assertThatThrownBy(() -> service.resolveRuntime("conn_a", "deleted")).isInstanceOf(BusinessException.class);
+        verifyNoInteractions(cryptoUtils);
+    }
+
+    @Test
     void runtimeFallsBackToTheFirstUsableModelWhenNoDefaultIsConfigured() {
         when(systemConfigRepository.findByConfigKey("ai.model-defaults.chat")).thenReturn(Optional.empty());
         when(repository.listConnections(false)).thenReturn(List.of(connection("conn_a", "A", 1, true)));

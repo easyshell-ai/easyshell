@@ -162,10 +162,10 @@ public class AiExecutionService {
                 ? opsRepairs.review(task.getId(), task.getCreatedBy(), task.getRiskLevel()) : null;
         return new com.easyshell.server.ai.model.vo.PendingApprovalVO(
                 task.getId(), task.getName(), task.getRiskLevel(), task.getApprovalStatus(),
-                task.getCreatedAt() == null ? null : task.getCreatedAt().toString(), sessionId,
+                ChatTimestamps.toOffsetIso(task.getCreatedAt()), sessionId,
                 confirmation == null ? null : confirmation.id(),
                 confirmation == null ? task.getApprovalStatus() : confirmation.status(),
-                confirmation == null || confirmation.expiresAt() == null ? null : confirmation.expiresAt().toString(),
+                confirmation == null ? null : ChatTimestamps.toOffsetIso(confirmation.expiresAt()),
                 confirmation != null && confirmation.confirmable(),
                 confirmation == null ? null : confirmation.dispatchedTaskId(),
                 task.getSource(), confirmation != null && confirmation.confirmable() && repair != null && repair.eligible(),

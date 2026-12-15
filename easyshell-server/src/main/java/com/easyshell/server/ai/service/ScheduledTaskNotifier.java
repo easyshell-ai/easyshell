@@ -5,24 +5,20 @@ import com.easyshell.server.ai.channel.PushOutcome;
 import com.easyshell.server.ai.model.entity.AiInspectReport;
 import com.easyshell.server.ai.model.entity.AiScheduledTask;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.ai.chat.model.ChatModel;
-import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CancellationException;
 
 @Slf4j
 @Service
 public class ScheduledTaskNotifier {
     private final ChannelMessageRouter channelMessageRouter;
-    private final ChatModelFactory chatModelFactory;
+    private final ScheduledModelCalls models;
     @org.springframework.beans.factory.annotation.Autowired
     private com.easyshell.server.ai.security.SensitiveDataFilter sensitiveDataFilter;
     @org.springframework.beans.factory.annotation.Autowired
@@ -31,13 +27,12 @@ public class ScheduledTaskNotifier {
     private com.easyshell.server.repository.UserRepository users;
 
     public ScheduledTaskNotifier(@Lazy ChannelMessageRouter channelMessageRouter,
-                                 ChatModelFactory chatModelFactory) {
+                                 ScheduledModelCalls models) {
         this.channelMessageRouter = channelMessageRouter;
-        this.chatModelFactory = chatModelFactory;
+        this.models = models;
     }
 
     private static final int MAX_ANALYSIS_LENGTH = 1500;
-    private static final DateTimeFormatter DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     /**
      * Decide whether to send a push notification under the configured policy.
@@ -64,7 +59,7 @@ public class ScheduledTaskNotifier {
             case "always" -> true;
             case "on_alert" -> isAlertDetected(aiAnalysis);
             case "on_failure" -> "failed".equals(status);
-            case "ai_decide" -> askAiIfShouldNotify(aiAnalysis, task.getNotifyAiPrompt());
+            case "ai_decide" -> askAiIfShouldNotify(task, aiAnalysis);
             default -> false;
         };
 
@@ -144,7 +139,7 @@ public class ScheduledTaskNotifier {
         sb.append(emoji).append(" Scheduled Task / 定时任务通知\n");
         sb.append("━━━━━━━━━━━━━━━━━━\n");
         sb.append("📋 Task / 任务: ").append(task.getName()).append("\n");
-        sb.append("🕐 Time / 时间: ").append(LocalDateTime.now().format(DT_FMT)).append("\n");
+        sb.append("🕐 Time / 时间: ").append(Instant.now()).append("\n");
         sb.append("📊 Status / 状态: ").append(translateStatus(status));
         if (hasAlert) {
             sb.append(" (Alert Detected / 发现告警)");
@@ -153,22 +148,26 @@ public class ScheduledTaskNotifier {
 
         if (report.getAiAnalysis() != null && !report.getAiAnalysis().isBlank()) {
             sb.append("\n📝 AI Analysis / AI 分析摘要:\n");
-            String analysis = report.getAiAnalysis();
-            if (analysis.length() > MAX_ANALYSIS_LENGTH) {
-                analysis = analysis.substring(0, MAX_ANALYSIS_LENGTH) + "\n...(Truncated / 已截断)";
+            appendSummary(sb, report.getAiAnalysis());
+        } else {
+            if (task.getAiPrompt() != null && !task.getAiPrompt().isBlank()) {
+                sb.append("\nAI analysis unavailable / AI 分析不可用\n");
             }
-            sb.append(analysis);
-        } else if (report.getScriptOutput() != null && !report.getScriptOutput().isBlank()) {
-            sb.append("\n📄 Output / 执行输出摘要:\n");
-            String output = report.getScriptOutput();
-            if (output.length() > MAX_ANALYSIS_LENGTH) {
-                output = output.substring(0, MAX_ANALYSIS_LENGTH) + "\n...(Truncated / 已截断)";
+            if (report.getScriptOutput() != null && !report.getScriptOutput().isBlank()) {
+                sb.append("\n📄 Output / 执行输出摘要:\n");
+                appendSummary(sb, report.getScriptOutput());
             }
-            sb.append(output);
         }
 
         sb.append("\n\n💬 Reply to inquire AI about this report / 回复此消息可继续向 AI 询问本次报告详情");
         return sb.toString();
+    }
+
+    private void appendSummary(StringBuilder message, String text) {
+        // Truncating first can split a value that the filter needs to see in full.
+        String masked = sensitiveDataFilter.filter(text);
+        message.append(masked, 0, Math.min(masked.length(), MAX_ANALYSIS_LENGTH));
+        if (masked.length() > MAX_ANALYSIS_LENGTH) message.append("\n...(Truncated / 已截断)");
     }
 
     /**
@@ -183,32 +182,28 @@ public class ScheduledTaskNotifier {
     /**
      * Ask the AI whether the current analysis result warrants a notification.
      */
-    private boolean askAiIfShouldNotify(String aiAnalysis, String userNotifyPrompt) {
+    private boolean askAiIfShouldNotify(AiScheduledTask task, String aiAnalysis) {
         if (aiAnalysis == null || aiAnalysis.isBlank()) return false;
+        String userNotifyPrompt = task.getNotifyAiPrompt();
         try {
-            ChatModel chatModel = chatModelFactory.getChatModel(null);
             StringBuilder sb = new StringBuilder();
             sb.append("You are a server monitoring assistant. Based on the following AI analysis report of a scheduled server inspection, ")
                     .append("decide whether this report contains anything important enough to warrant sending a notification to the operations team. ")
                     .append("Consider: critical errors, security risks, resource exhaustion, service failures, or any anomalies that need human attention. ")
                     .append("Normal healthy status reports do NOT need notification.\n");
             if (userNotifyPrompt != null && !userNotifyPrompt.isBlank()) {
-                sb.append("\nAdditional user-defined notification criteria:\n").append(userNotifyPrompt).append("\n");
+                sb.append("\nAdditional user-defined notification criteria:\n")
+                        .append(sensitiveDataFilter.filter(userNotifyPrompt)).append("\n");
             }
             sb.append("\nReply with ONLY 'YES' or 'NO'.\n\n")
                     .append("Analysis Report:\n").append(sensitiveDataFilter.filter(aiAnalysis.length() > 2000 ? aiAnalysis.substring(0, 2000) : aiAnalysis));
-            String prompt = sb.toString();
-            var future = CompletableFuture.supplyAsync(() -> {
-                var response = chatModel.call(new Prompt(prompt));
-                return response.getResult().getOutput().getText();
-            });
-            String result = future.get(60, TimeUnit.SECONDS);
-            boolean shouldNotify = result != null && result.trim().toUpperCase().startsWith("YES");
-            log.info("AI notification decision: {} (raw response: {})", shouldNotify ? "NOTIFY" : "SKIP",
-                    result != null ? result.trim().substring(0, Math.min(result.trim().length(), 50)) : "null");
-            return shouldNotify;
+            String result = models.call(task, sb.toString(), 60);
+            return result != null && result.trim().regionMatches(true, 0, "YES", 0, 3);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new CancellationException("Notification decision interrupted");
         } catch (Exception e) {
-            log.error("AI notification decision failed, defaulting to notify: {}", e.getMessage());
+            log.warn("AI notification decision failed, defaulting to notify: {}", e.getClass().getSimpleName());
             return true;
         }
     }

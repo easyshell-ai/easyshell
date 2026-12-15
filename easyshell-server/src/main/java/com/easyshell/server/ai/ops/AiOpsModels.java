@@ -65,7 +65,8 @@ public final class AiOpsModels {
                        List<String> networkTargets,
                        boolean deleted, String initializationSessionId, String status, String lastError,
                        Start configuration, LocalDateTime createdAt, LocalDateTime updatedAt, boolean autoConfigure,
-                       List<String> autoApproveLevels, long firingIncidents, String reasoningEffort) {}
+                       List<String> autoApproveLevels, long firingIncidents, String reasoningEffort,
+                       boolean wakeEnabled, long wakeVersion) {}
 
     public record ApprovalSettings(long version, List<String> levels) {}
 
@@ -140,7 +141,25 @@ public final class AiOpsModels {
 
     public record Evidence(long probeId, long probeVersion, long runId, String kind, String target,
                            String observationAgentId, Long observationGeneration, LocalDateTime observedAt,
-                           String metric, double value, String unit, String comparator, double threshold) {}
+                           String metric, double value, String unit, String comparator, double threshold,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) Passive passive) {
+        public Evidence(long probeId, long probeVersion, long runId, String kind, String target,
+                        String observationAgentId, Long observationGeneration, LocalDateTime observedAt,
+                        String metric, double value, String unit, String comparator, double threshold) {
+            this(probeId, probeVersion, runId, kind, target, observationAgentId, observationGeneration,
+                    observedAt, metric, value, unit, comparator, threshold, null);
+        }
+
+        /** Only the subscribed measurement and its provenance, never a heartbeat or an execution binding. */
+        public record Member(String agentId, long generation, String sampleId, LocalDateTime sampledAt,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) LocalDateTime receivedAt, double value) {
+            public Member(String agentId, long generation, String sampleId, LocalDateTime sampledAt, double value) {
+                this(agentId, generation, sampleId, sampledAt, null, value);
+            }
+        }
+        public record Passive(String aggregation, Long clusterId, String scope, int expected, int covered,
+                              List<Member> members) {}
+    }
 
     public record Trend(LocalDateTime from, LocalDateTime to, long samples, double min, double max, double latest,
                         long durationSeconds) {}
@@ -154,5 +173,18 @@ public final class AiOpsModels {
                            Long observationGeneration, String sessionId, String previousSessionId, Start start,
                            Evidence trigger, Evidence latest, Evidence recovery, Trend trend, LocalDateTime startedAt,
                            LocalDateTime updatedAt, LocalDateTime recoveredAt, List<RelatedEvidence> relatedEvidence,
-                           String repairStatus) {}
+                           String repairStatus, Long subscriptionId, Long subscriptionVersion, Long bindingRevision,
+                           Long triggerId, Long triggerVersion, Long triggerEpisode, Long wakeVersion,
+                           List<String> availableSessionIds) {
+        public Incident(long id, long planId, Long ruleId, long probeId, String status, String target,
+                        String hostId, String agentId, Long generation, String observationAgentId,
+                        Long observationGeneration, String sessionId, String previousSessionId, Start start,
+                        Evidence trigger, Evidence latest, Evidence recovery, Trend trend, LocalDateTime startedAt,
+                        LocalDateTime updatedAt, LocalDateTime recoveredAt, List<RelatedEvidence> relatedEvidence,
+                        String repairStatus) {
+            this(id, planId, ruleId, probeId, status, target, hostId, agentId, generation, observationAgentId,
+                    observationGeneration, sessionId, previousSessionId, start, trigger, latest, recovery, trend,
+                    startedAt, updatedAt, recoveredAt, relatedEvidence, repairStatus, null, null, null, null, null, null, null, null);
+        }
+    }
 }

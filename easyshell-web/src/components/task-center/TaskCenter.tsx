@@ -13,7 +13,7 @@ import { Link, useLocation } from 'react-router-dom';
 
 import './TaskCenter.css';
 import { useChatNotifications } from '../../hooks/useChatNotifications';
-import { resolveOpsNotificationPath, resolveSecurityNotificationPath, type ChatNotification } from '../../api/notifications';
+import { resolveApprovalNotificationPath, resolveOpsNotificationPath, resolveSecurityNotificationPath, type ChatNotification } from '../../api/notifications';
 import { isGeneratingExperience } from '../../api/memory';
 import { KNOWLEDGE_EXPERIENCE_PATH } from '../../router/paths';
 import { attemptOperationKey } from '../../pages/host/provisionHistoryPresentation';
@@ -300,7 +300,7 @@ function localizedNotification(item: ChatNotification, t: NotificationTranslate)
 function NotificationRow({ item, onClose, onRead }: { item: ChatNotification; onClose: () => void; onRead: () => void }) {
   const { t } = useTranslation();
   const unread = item.state === 'UNREAD';
-  const relatedHref = resolveOpsNotificationPath(item) ?? resolveSecurityNotificationPath(item);
+  const relatedHref = resolveApprovalNotificationPath(item) ?? resolveOpsNotificationPath(item) ?? resolveSecurityNotificationPath(item);
   const href = item.kind === 'EXPERIENCE_GENERATION' ? KNOWLEDGE_EXPERIENCE_PATH : relatedHref
     ?? (item.sessionId ? `/ai/chat?session=${encodeURIComponent(item.sessionId)}` : '/ai/approval');
   const requestState = requestStateKey(item.requestState);

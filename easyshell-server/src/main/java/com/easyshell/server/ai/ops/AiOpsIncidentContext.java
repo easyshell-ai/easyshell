@@ -9,8 +9,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
-import java.util.Objects;
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -30,16 +31,23 @@ public class AiOpsIncidentContext {
     private final AiOpsTargets targets;
 
     public record Context(long incidentId, long planId, long actorId, String agentId, Long generation,
-                          boolean active, String sessionId, Evidence trigger, Evidence latest) {}
+                          boolean active, String sessionId, Evidence trigger, Evidence latest, Long subscriptionId) {
+        public Context(long incidentId, long planId, long actorId, String agentId, Long generation,
+                       boolean active, String sessionId, Evidence trigger, Evidence latest) {
+            this(incidentId, planId, actorId, agentId, generation, active, sessionId, trigger, latest, null);
+        }
+    }
 
     public Optional<Context> findBySession(String sessionId) {
         if (sessionId == null || !sessionId.startsWith("ops_incident_")) return Optional.empty();
         return store.start(sessionId).filter(s -> s.incidentId() != null).flatMap(start ->
-                store.incident(start.incidentId()).filter(row -> sessionId.equals(row.sessionId())).map(row -> {
+                store.incident(start.incidentId()).filter(row -> sessionId.equals(row.sessionId())
+                        && start.planId() == row.planId() && start.actorId() == row.actorId()).map(row -> {
                     PlanRow plan = store.plan(row.planId(), false);
+                    boolean live = current(plan, row, true);
                     return new Context(row.id(), row.planId(), row.actorId(), row.agentId(), row.generation(),
-                            admitted(start) && current(plan, row, true), sessionId, row.trigger(),
-                            store.latest(row).orElse(row.latest()));
+                            admitted(start) && live, sessionId, row.trigger(),
+                            live ? store.latest(row).orElse(row.latest()) : row.latest(), row.subscriptionId());
                 }));
     }
 
@@ -47,7 +55,8 @@ public class AiOpsIncidentContext {
         if (proofs == null || proofs.size() != 1) return false;
         var proof = proofs.get(0);
         if (proof.resourceType() != ResourceType.HOST || !Objects.equals(proof.userId(), actor)) return false;
-        return findBySession(sessionId).filter(incident -> incident.active() && Objects.equals(actor, incident.actorId())
+        return findBySession(sessionId).filter(incident -> incident.active() && incident.subscriptionId() == null
+                && Objects.equals(actor, incident.actorId())
                 && Objects.equals(incident.agentId(), proof.resourceId())
                 && Objects.equals(incident.generation(), proof.resourceGeneration())).isPresent();
     }
@@ -63,19 +72,20 @@ public class AiOpsIncidentContext {
     private Optional<Scope> resolve(AiOpsRepairScope.Binding binding, boolean requireFiring, boolean sending) {
         if (binding == null || binding.agentId() == null) return Optional.empty();
         var start = store.start(binding.sessionId()).filter(s -> Objects.equals(s.incidentId(), binding.incidentId())
+                && s.planId() == binding.planId()
                 && s.actorId() == binding.actorId() && s.runId() != null && (!requireFiring || admitted(s))).orElse(null);
         if (start == null) return Optional.empty();
         PlanRow plan = sending ? store.lockPlanForSend(binding.planId()).orElse(null) : store.plan(binding.planId(), false);
-        if (plan == null || (sending && (!targets.lockSendTarget(plan.definition(), binding.actorId(), binding.agentId())
-                || store.jdbc.queryForList("""
+        if (plan == null || sending && store.jdbc.queryForList("""
                         SELECT id FROM ai_ops_incident WHERE id=? AND plan_id=? FOR UPDATE SKIP LOCKED
-                        """, Long.class, binding.incidentId(), binding.planId()).isEmpty()))) return Optional.empty();
+                        """, Long.class, binding.incidentId(), binding.planId()).isEmpty()) return Optional.empty();
         IncidentRow row = store.incident(binding.incidentId()).filter(i -> i.planId() == binding.planId()
                 && i.actorId() == binding.actorId() && i.sessionId().equals(binding.sessionId())
                 && binding.agentId().equals(i.agentId()) && Objects.equals(i.generation(), binding.generation()))
                 .orElse(null);
-        if (row == null) return Optional.empty();
-        if (!current(plan, row, requireFiring)) return Optional.empty();
+        // A metric subscription is never an execution grant, even if a legacy link also exists.
+        if (row == null || row.subscriptionId() != null) return Optional.empty();
+        if (!current(plan, row, requireFiring, sending)) return Optional.empty();
         var versions = new TreeMap<Long, Long>();
         store.jdbc.query("""
                 SELECT p.id,p.version,p.kind,p.script_content
@@ -99,12 +109,28 @@ public class AiOpsIncidentContext {
     }
 
     boolean current(PlanRow plan, IncidentRow row, boolean requireFiring) {
-        if (!plan.enabled() || row.actorId() != plan.actorId() || !targets.actorActive(row.actorId())
+        return current(plan, row, requireFiring, false);
+    }
+
+    private boolean current(PlanRow plan, IncidentRow row, boolean requireFiring, boolean sending) {
+        if (!plan.enabled() || plan.id() != row.planId() || row.actorId() != plan.actorId()
                 || !("FIRING".equals(row.status()) || !requireFiring && "RECOVERED".equals(row.status()))) return false;
-        if (row.agentId() != null && !targets.current(plan.definition(), row.actorId(), row.agentId(), row.generation())) {
-            return false;
+        if (row.subscriptionId() != null) {
+            return "FIRING".equals(row.status()) && MonitorDeliveryScope.find(store, row.subscriptionId())
+                    .filter(scope -> scope.current(store, targets, plan, row)).isPresent();
         }
-        if (!probeCurrent(row.probeId(), row.trigger().probeVersion())) return false;
+        if (!targets.actorActive(row.actorId()) || requireFiring && (!plan.wakeEnabled()
+                || plan.wakeVersion() != Objects.requireNonNullElse(row.wakeVersion(), 1L))) return false;
+        var created = probeCreated(row.probeId(), row.trigger().probeVersion());
+        if (created == null) return false;
+        if (row.agentId() != null) {
+            if (!targets.current(plan.definition(), row.actorId(), row.agentId(), row.generation())) return false;
+            // A network source can predate its link. Only a managed host collector carries a probe grant.
+            var since = row.ruleId() != null && created.isBefore(row.startedAt()) ? created : row.startedAt();
+            boolean covered = sending ? targets.lockSendTarget(plan.definition(), row.actorId(), row.agentId(), since)
+                    : new AiOpsMembership(store.jdbc, plan.definition()).covers(row.agentId(), since);
+            if (!covered) return false;
+        }
         if (row.ruleId() == null) {
             if (!store.permitsNetworkReuse(plan, row.probeId(), row.trigger().probeVersion())) return false;
             return store.network(plan.id(), row.probeId()).filter(link -> link.linked()
@@ -119,13 +145,25 @@ public class AiOpsIncidentContext {
                         && Objects.equals(instance.generation(), row.generation())).isPresent();
     }
 
-    boolean probeCurrent(long probeId, long version) {
-        return store.optional("SELECT version FROM monitor_probe WHERE id=? AND enabled=TRUE AND retired_at IS NULL",
-                (rs, n) -> rs.getLong(1), probeId).filter(v -> v == version).isPresent();
+    LocalDateTime probeCreated(long probeId, long version) {
+        return store.optional("""
+                SELECT created_at FROM monitor_probe
+                WHERE id=? AND version=? AND enabled=TRUE AND retired_at IS NULL AND trigger_mode<>'ACTIVE'
+                """, (rs, n) -> AiOpsStore.time(rs, "created_at"), probeId, version).orElse(null);
+    }
+
+    boolean canStart(PlanRow plan, IncidentRow row) {
+        if (!current(plan, row, true)) return false;
+        if (row.subscriptionId() != null) return true;
+        return store.optional("""
+                SELECT after_run_id FROM ai_ops_signal_state
+                WHERE plan_id=? AND plan_version=? AND probe_id=? AND incident_id=? AND binding_version=? AND probe_version=?
+                """, (rs, n) -> row.latest().runId() > rs.getLong(1), plan.id(), plan.version(), row.probeId(),
+                row.id(), row.bindingVersion(), row.trigger().probeVersion()).orElse(false);
     }
 
     boolean eligiblePlan(PlanRow plan) {
-        return plan.enabled() && targets.actorActive(plan.actorId());
+        return plan.enabled() && plan.wakeEnabled() && targets.actorActive(plan.actorId());
     }
 
     boolean currentNetworkLink(PlanRow plan, NetworkRow link) {

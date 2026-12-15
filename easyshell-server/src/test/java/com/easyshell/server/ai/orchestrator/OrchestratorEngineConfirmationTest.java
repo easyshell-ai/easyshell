@@ -6,6 +6,8 @@ import com.easyshell.server.ai.adaptive.TaskType;
 import com.easyshell.server.ai.adaptive.ToolSetSelector;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.learning.SopRetriever;
+import com.easyshell.server.ai.model.dto.AiModelSelection;
+import com.easyshell.server.ai.service.AiChatContinuationService;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -73,6 +75,29 @@ class OrchestratorEngineConfirmationTest {
         request.setEnableTools(false);
         request.setHistory(List.of(new UserMessage("execute")));
         request.setExecutionPlan(plan);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"session", "scan_test"})
+    void planApprovalFreezesTheResolvedModelButOnlyInvestigationsOverrideStepModels(String session) {
+        var continuations = mock(AiChatContinuationService.class);
+        ReflectionTestUtils.setField(engine, "continuations", continuations);
+        when(continuations.activeRunId(session)).thenReturn("waiting-run");
+        request.setSessionId(session);
+        request.setProvider("openai");
+        request.setModel("test-model");
+        request.setReasoningEffort("high");
+        var events = engine.process(request).collectList().block(Duration.ofSeconds(5));
+        assertThat(events).extracting(AgentEvent::getType).contains(AgentEvent.Type.AWAITING_INPUT);
+        var payload = org.mockito.ArgumentCaptor.forClass(ContinuationPayload.class);
+        verify(continuations).createWaitingWithFingerprint(eq(session), eq(1L), any(), eq("PLAN_CONFIRM"),
+                eq("PLAN_CONFIRMATION"), anyString(), eq(""), eq("plan"), payload.capture(), any(), any(), isNull());
+        assertThat(payload.getValue().provider()).isEqualTo("openai");
+        assertThat(payload.getValue().model()).isEqualTo("test-model");
+        assertThat(payload.getValue().loop().reasoningEffort()).isEqualTo("high");
+        assertThat(payload.getValue().loop().planModelOverride()).isEqualTo("scan_test".equals(session)
+                ? new AiModelSelection("openai", "test-model", "high") : null);
+        verifyNoInteractions(executor);
     }
 
     @Test

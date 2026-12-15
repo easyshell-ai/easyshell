@@ -2,6 +2,7 @@ package com.easyshell.server.ai.ops.repair;
 
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
+import com.easyshell.server.ai.ops.AiOpsAutoApproval;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
@@ -10,6 +11,7 @@ import com.easyshell.server.ai.service.ShellInvocationService;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.dto.JobResultRequest;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.Job;
@@ -40,6 +42,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -53,6 +56,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -100,6 +104,7 @@ class AiOpsRepairIntegrationTest {
     @MockitoBean StringRedisTemplate redis;
     @MockitoBean AgentWebSocketHandler agentTransport;
     @MockitoBean AiOpsRepairScope scopeOwner;
+    @MockitoBean AiOpsAutoApproval planApproval;
     @MockitoSpyBean CommandRiskEngine risks;
     @MockitoSpyBean MonitorProbeService monitor;
     @Autowired AiOpsRepairTools tools;
@@ -111,6 +116,7 @@ class AiOpsRepairIntegrationTest {
     @Autowired ShellInvocationService invocations;
     @Autowired JobSendLedger ledger;
     @Autowired JdbcTemplate jdbc;
+    @Autowired TransactionTemplate transactions;
     @Autowired UserRepository users;
     @Autowired AgentRepository agents;
     @Autowired AiChatSessionRepository sessions;
@@ -149,6 +155,85 @@ class AiOpsRepairIntegrationTest {
     }
 
     @Test
+    void repairReadRequiresTheIncidentOwnerEvenBeforeAnAttemptExists() throws Exception {
+        var owner = fixture();
+        var peer = fixture();
+        var incident = incident(owner);
+        long id = incident.binding().incidentId();
+        String path = "/incidents/" + id + "/repair";
+        var empty = get(owner.actor(), path);
+        assertThat(empty.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(empty.body()).required("data").required("authorizations")).isEmpty();
+        assertThat(get(peer.actor(), path).statusCode()).isEqualTo(404);
+        assertThat(get(owner.actor(), "/incidents/999999999/repair").statusCode()).isEqualTo(404);
+
+        sample(owner, 84, true, -8, -6);
+        var proposal = propose(incident);
+        var pending = library.details(owner.actor().getId(), id);
+        assertThat(pending.approvalStatus()).isEqualTo("pending");
+        assertThat(pending.verification().attemptId()).isEqualTo(proposal.admission().attemptId());
+        assertThat(pending.verification().releaseBasis()).isNull();
+        var forbidden = get(peer.actor(), path);
+        assertThat(forbidden.statusCode()).isEqualTo(404);
+        assertThat(forbidden.body()).contains("AI_OPS_INCIDENT_NOT_FOUND").doesNotContain("verification");
+        approvals.reject(proposal.admission().confirmationTaskId(), owner.actor().getId());
+    }
+
+    @Test
+    void unpublishedAssetIsUnavailableForPreviewAndProposal() throws Exception {
+        var viewer = fixture();
+        var incident = incident(viewer);
+        long assetId = IDS.incrementAndGet();
+        var execution = new AiOpsRepairStore.Execution(RENDERED, "shell", Map.of(), null, null);
+        jdbc.update("""
+                INSERT INTO ai_ops_repair_asset(id,digest,execution_digest,execution_json) VALUES (?,?,?,?)
+                """, assetId, UUID.randomUUID().toString(), UUID.randomUUID().toString(), json.writeValueAsString(execution));
+        assertThat(get(viewer.actor(), "/script-versions/" + assetId).statusCode()).isEqualTo(404);
+        var copy = new AiOpsRepairService.Proposal("Copy", "Measured threshold exceeded", null, null,
+                assetId, null, null, List.of(), List.of());
+        assertThatThrownBy(() -> repairs.propose(incident.context(), incident.binding(), UUID.randomUUID().toString(), copy))
+                .hasMessage("Verified repair version unavailable");
+        assertThat(library.details(viewer.actor().getId(), incident.binding().incidentId()).verification()).isNull();
+    }
+
+    @Test
+    void planApprovalUsesTheCommittedDecisionAndRejectsIncompleteOrConflictingAudit() throws Exception {
+        var owner = fixture();
+        var incident = incident(owner);
+        long actor = owner.actor().getId();
+        long id = incident.binding().incidentId();
+        sample(owner, 84, true, -8, -6);
+        String pending = propose(incident).admission().confirmationTaskId();
+        // Only eligibility is stubbed; the real confirmation transaction writes both audit facts.
+        when(planApproval.allows(argThat(c -> pending.equals(c.getPendingTaskId())), any())).thenReturn(true);
+        approvals.confirmForOpsPlan(pending, actor);
+        Job job = sent.poll(WAIT.toSeconds(), TimeUnit.SECONDS);
+        assertThat(job).isNotNull();
+        assertThat(ledger.result(receipt(job, 1), owner.agentId(), 1, CONNECTION)).isTrue();
+        results.reconcile();
+        var detail = library.details(actor, id);
+        assertThat(detail.authorizations()).isEmpty();
+        assertThat(detail.approvalStatus()).isEqualTo("approved");
+        assertThat(detail.verification().releaseBasis()).isEqualTo("PLAN_AUTO_APPROVAL");
+
+        transactions.executeWithoutResult(tx -> {
+            tx.setRollbackOnly();
+            assertThat(jdbc.update("""
+                    UPDATE audit_log SET detail=NULL WHERE resource_id=? AND action='DISPATCH_CONFIRMATION_AUTO_APPROVE'
+                    """, pending)).isOne();
+            assertThat(library.details(actor, id).verification().releaseBasis()).isEqualTo("AMBIGUOUS");
+        });
+        transactions.executeWithoutResult(tx -> {
+            tx.setRollbackOnly();
+            assertThat(jdbc.update("""
+                    DELETE FROM audit_log WHERE resource_id=? AND action='DISPATCH_CONFIRMATION_APPROVE'
+                    """, pending)).isOne();
+            assertThat(library.details(actor, id).verification().releaseBasis()).isEqualTo("UNKNOWN");
+        });
+        assertThat(library.details(actor, id).verification().releaseBasis()).isEqualTo("PLAN_AUTO_APPROVAL");
+    }
+
+    @Test
     void alwaysActivatesOnlyOnExactReceiptAndIndependentAfterSampleAndReusesWithoutHumanAudit() throws Exception {
         var fixture = fixture();
         var incident = incident(fixture);
@@ -166,6 +251,7 @@ class AiOpsRepairIntegrationTest {
         Job first = sent.poll(WAIT.toSeconds(), TimeUnit.SECONDS);
         assertThat(first).isNotNull();
         var pending = library.details(fixture.actor().getId(), incident.binding().incidentId());
+        assertThat(pending.verification().releaseBasis()).isEqualTo("PERSONAL_CONFIRMATION");
         long authorizationId = pending.authorizations().get(0).id();
         assertThat(pending.authorizations().get(0).status()).isEqualTo("PENDING");
         var wrong = receipt(first, 0);
@@ -188,13 +274,28 @@ class AiOpsRepairIntegrationTest {
         assertThat(state(proposal)).isEqualTo("VERIFIED");
         var detail = library.details(fixture.actor().getId(), incident.binding().incidentId());
         assertThat(detail.authorizations().get(0).status()).isEqualTo("ACTIVE");
-        assertThat(detail.verification().atSend().get(0).path("value").asDouble()).isEqualTo(84);
-        assertThat(detail.verification().after().get(0).path("value").asDouble()).isEqualTo(60);
+        var response = get(fixture.actor(), "/incidents/" + incident.binding().incidentId() + "/repair");
+        assertThat(response.statusCode()).isEqualTo(200);
+        var evidence = json.readTree(response.body()).required("data").required("verification");
+        assertThat(evidence.required("atSend").get(0).required("value").asDouble()).isEqualTo(84);
+        assertThat(evidence.required("after").get(0).required("value").asDouble()).isEqualTo(60);
+        var proof = detail.verification();
+        Map.of("before", proof.before(), "atSend", proof.atSend(), "after", proof.after()).forEach((stage, samples) -> {
+            assertThat(samples).isNotEmpty();
+            for (int i = 0; i < samples.size(); i++) {
+                var sample = evidence.required(stage).required(i);
+                assertThat(sample.required("startedAt").asText()).isEqualTo(StorageTime.iso(samples.get(i).startedAt()));
+                assertThat(sample.required("observedAt").asText()).isEqualTo(StorageTime.iso(samples.get(i).observedAt()));
+            }
+        });
         var experience = library.list(fixture.actor().getId()).stream()
-                .filter(row -> row.incidentId() == incident.binding().incidentId()).toList();
+                .filter(row -> Objects.equals(row.incidentId(), incident.binding().incidentId())).toList();
         assertThat(experience).hasSize(1);
         assertThat(jdbc.queryForObject("SELECT content FROM script WHERE id=?", String.class, experience.get(0).scriptId()))
                 .isEqualTo(RENDERED);
+        assertThat(jdbc.queryForObject("SELECT description FROM script WHERE id=?", String.class, experience.get(0).scriptId()))
+                .doesNotContain("incident ");
+        checkUnavailableReferences(incident, experience.get(0));
 
         var recurrence = incident(fixture);
         assertThatThrownBy(() -> reuse(recurrence, authorizationId)).hasMessageContaining("prerequisite");
@@ -218,6 +319,10 @@ class AiOpsRepairIntegrationTest {
         assertThat(sent).isEmpty();
 
         var differentHost = incident(fixture());
+        var other = differentHost.fixture();
+        long peer = other.actor().getId();
+        assertThat(get(other.actor(), "/incidents/" + incident.binding().incidentId() + "/repair").statusCode()).isEqualTo(404);
+        assertThatThrownBy(() -> library.revoke(peer, authorizationId)).hasMessage("Personal authorization required");
         assertThatThrownBy(() -> reuse(differentHost, authorizationId)).hasMessageContaining("does not apply");
         library.revoke(fixture.actor().getId(), authorizationId);
         assertThatThrownBy(() -> reuse(incident(fixture), authorizationId)).hasMessageContaining("inactive");
@@ -230,8 +335,17 @@ class AiOpsRepairIntegrationTest {
         assertThat(references.authorizations()).isEmpty();
         assertThat(references.experiences()).extracting(AiOpsRepairLibrary.Experience::scope)
                 .containsExactly(AiOpsRepairLibrary.ScopeKind.CLUSTER, AiOpsRepairLibrary.ScopeKind.GENERAL);
+        assertThat(references.experiences()).allSatisfy(item -> {
+            assertThat(item.incidentId()).isNull();
+            assertThat(item.scriptVersion()).isEqualTo(detail.scriptVersion());
+        });
+        var shared = library.list(peer).stream().filter(row -> fixture.agentId().equals(row.verifiedHostIds().get(0))).toList();
+        assertThat(shared).hasSize(3).allSatisfy(item -> {
+            assertThat(json.valueToTree(item).has("incidentId")).isFalse();
+            assertThat(item.scriptVersion()).isEqualTo(detail.scriptVersion());
+        });
+        assertThat(library.version(peer, detail.scriptVersion()).scriptPreview()).isEqualTo(RENDERED);
 
-        var other = differentHost.fixture();
         sample(other, 84, true, 0, 0);
         var copy = repairs.propose(differentHost.context(), differentHost.binding(), UUID.randomUUID().toString(),
                 new AiOpsRepairService.Proposal("Copied repair", "Measured threshold exceeded", null, null,
@@ -249,8 +363,32 @@ class AiOpsRepairIntegrationTest {
         results.reconcile();
         var copiedDetail = library.details(other.actor().getId(), differentHost.binding().incidentId());
         assertThat(copiedDetail.verification().status()).isEqualTo("VERIFIED");
+        assertThat(copiedDetail.verification().releaseBasis()).isEqualTo("PERSONAL_CONFIRMATION");
         assertThat(copiedDetail.scriptVersion()).isEqualTo(detail.scriptVersion());
         assertThat(copiedDetail.authorizations()).isEmpty();
+    }
+
+    private void checkUnavailableReferences(Incident incident, AiOpsRepairLibrary.Experience experience) {
+        long actor = incident.binding().actorId();
+        long id = incident.binding().incidentId();
+        transactions.executeWithoutResult(tx -> {
+            tx.setRollbackOnly();
+            jdbc.update("DELETE FROM ai_ops_incident WHERE id=?", id);
+            var item = library.list(actor).stream().filter(row -> row.id() == experience.id()).findFirst().orElseThrow();
+            assertThat(item.incidentId()).isNull();
+            assertThat(library.version(actor, item.scriptVersion()).scriptPreview()).isEqualTo(RENDERED);
+            assertThatThrownBy(() -> library.details(actor, id)).hasMessage("AI_OPS_INCIDENT_NOT_FOUND");
+        });
+        transactions.executeWithoutResult(tx -> {
+            tx.setRollbackOnly();
+            jdbc.update("DELETE FROM ai_ops_repair_asset WHERE id=?", experience.scriptVersion());
+            var item = library.list(actor).stream().filter(row -> row.id() == experience.id()).findFirst().orElseThrow();
+            assertThat(item.scriptVersion()).isNull();
+            assertThat(item.scriptId()).isNull();
+            var detail = library.details(actor, id);
+            assertThat(detail.scriptVersion()).isNull();
+            assertThat(detail.authorizations()).singleElement().satisfies(grant -> assertThat(grant.scriptVersion()).isNull());
+        });
     }
 
     @Test
@@ -387,6 +525,11 @@ class AiOpsRepairIntegrationTest {
         sessions.saveAndFlush(session);
         var binding = new AiOpsRepairScope.Binding(fixture.actor().getId(), session.getId(),
                 fixture.probeId(), id, fixture.agentId(), 1);
+        jdbc.update("""
+                INSERT INTO ai_ops_incident(id,plan_id,probe_id,probe_version,binding_version,actor_id,target,
+                    agent_id,generation,status,session_id,trigger_json,latest_json,trend_json,started_at,updated_at)
+                VALUES (?,?,?,1,1,?,?,?,1,'FIRING',?,'{}','{}','{}',CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
+                """, id, binding.planId(), fixture.probeId(), binding.actorId(), fixture.agentId(), fixture.agentId(), session.getId());
         var qualification = new AiOpsRepairScope.Scope("plan-v1", LocalDateTime.now().minusMinutes(1),
                 fixture.probeId(), METRIC, Map.of(fixture.probeId(), 1L, fixture.diagnosticProbeId(), 1L), Set.of(88L));
         when(scopeOwner.resolve(eq(binding), anyBoolean())).thenReturn(Optional.of(qualification));
@@ -433,6 +576,12 @@ class AiOpsRepairIntegrationTest {
 
     private String state(Proposal proposal) {
         return jdbc.queryForObject("SELECT state FROM ai_ops_repair_attempt WHERE id=?", String.class, proposal.admission().attemptId());
+    }
+
+    private HttpResponse<String> get(User actor, String path) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/ai/ops" + path))
+                .timeout(WAIT).header("Authorization", "Bearer " + jwt.generateAccessToken(actor.getId(), actor.getUsername(), 0L));
+        return http.send(request.GET().build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private int approve(Incident incident, AiOpsRepairService.Admission admission, String body) throws Exception {

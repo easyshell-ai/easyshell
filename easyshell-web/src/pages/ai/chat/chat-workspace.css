@@ -50,6 +50,7 @@
 .workspace-empty h2 { font-size: 1.5rem; font-weight: 600; line-height: 1.35; margin: 0 0 12px; }
 .workspace-empty-description { font-size: 0.95rem; line-height: 1.6; margin: 0 0 24px; max-width: 540px; }
 .workspace-suggestions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.workspace-suggestion-icon { color: var(--es-color-primary-text); margin-block-start: 3px; font-size: 16px; }
 .workspace-suggestion { appearance: none; font: inherit; text-align: left; padding: 12px 14px; display: flex; align-items: flex-start; gap: 12px; line-height: 1.5; cursor: pointer; transition: background 160ms ease; }
 .workspace-suggestion:hover { background: var(--es-color-fill-tertiary) !important; }
 .workspace-suggestion:focus-visible, .workspace-session-select:focus-visible { outline: 2px solid var(--es-color-text-secondary); outline-offset: 3px; }

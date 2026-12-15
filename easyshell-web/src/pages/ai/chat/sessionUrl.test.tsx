@@ -6,7 +6,8 @@ import AiChat from './index';
 import type { TreeNode } from './types';
 import type { ResourceChatSessionDetailVO } from '../../../types/resourceAgent';
 import type { SessionApproval } from '../../../api/ai';
-import { AUTO_APPROVE_STORAGE_KEY } from '../../../hooks/useAutoApprovePolicy';
+import { autoApproveStorageKey } from '../../../hooks/useAutoApprovePolicy';
+import { VerifiedSessionContext } from '../../../contexts/verifiedSession';
 
 vi.mock('../../../components/conversation/ChildSessionsPanel', () => ({ default: () => null, RunningSubagentsStrip: () => null }));
 vi.mock('./components', () => ({ ApprovalCard: () => null }));
@@ -170,7 +171,9 @@ function Navigation() {
   </>;
 }
 function mount(url = '/ai/chat', strict = false) {
-  const content = <MemoryRouter initialEntries={[url]}><AiChat /><Navigation /></MemoryRouter>;
+  const content = <VerifiedSessionContext.Provider value={{ epoch: state.epoch, userId: 1 }}>
+    <MemoryRouter initialEntries={[url]}><AiChat /><Navigation /></MemoryRouter>
+  </VerifiedSessionContext.Provider>;
   return render(strict ? <StrictMode>{content}</StrictMode> : content);
 }
 function changeEpoch() {
@@ -322,7 +325,7 @@ beforeEach(() => {
   state.opsSetup.mockResolvedValue({ code: 404 });
   state.approve.mockResolvedValue({ ok: true });
   state.approvals = [];
-  localStorage.removeItem(AUTO_APPROVE_STORAGE_KEY);
+  localStorage.removeItem(autoApproveStorageKey(1));
   state.reject.mockResolvedValue({ ok: true });
   state.child = false;
   state.epoch = 0;
@@ -543,7 +546,7 @@ describe('resource session admission', () => {
     }, {
       id: 'once-only', sessionId, name: 'Other pending change', riskLevel: 'MEDIUM', canConfirm: true, source: 'ai_ops', eligible: false,
     }];
-    localStorage.setItem(AUTO_APPROVE_STORAGE_KEY, JSON.stringify({ enabled: true, levels: ['MEDIUM'], mode: 'frontend' }));
+    localStorage.setItem(autoApproveStorageKey(1), JSON.stringify({ enabled: true, levels: ['MEDIUM'], mode: 'frontend' }));
     state.restored = sessionId;
     mount(`/ai/chat?session=${sessionId}`);
     await waitFor(() => expect(screen.getByTestId('scope-locked').textContent).toBe('false'));

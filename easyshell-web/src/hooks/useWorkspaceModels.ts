@@ -3,6 +3,7 @@ import { getAvailableProviders } from '../api/agent';
 import { copilotGetStatus, getAiConfig, getProviderCatalog, getProviderModels } from '../api/ai';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 import { AI_READINESS_CHANGED_EVENT } from '../utils/settingsNavigation';
+import { isEmbeddingModel } from '../utils/modelKind';
 
 export interface WorkspaceModelOption {
   provider: string;
@@ -73,7 +74,7 @@ export function useWorkspaceModels(enabled = true) {
           return {
             provider: connection.id,
             label: connection.displayName,
-            models: (entry.models || []).filter(model => model.enabled && !model.missing)
+            models: (entry.models || []).filter(model => model.enabled && !model.missing && !isEmbeddingModel(model.modelId))
               .map(model => ({ provider: connection.id, model: model.modelId,
                 label: model.displayName || model.modelId })),
           };
@@ -131,13 +132,16 @@ export function useWorkspaceModels(enabled = true) {
       }
       const groups = await Promise.all([...configured].map(async ([provider, defaultModel]) => {
         const models = new Map<string, WorkspaceModelOption>();
-        if (defaultModel) models.set(defaultModel, { provider, model: defaultModel, label: defaultModel });
+        if (defaultModel && !isEmbeddingModel(defaultModel)) {
+          models.set(defaultModel, { provider, model: defaultModel, label: defaultModel });
+        }
         try {
           const response = await getProviderModels(provider);
           if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('models unavailable');
           for (const item of response.data) {
             if (typeof item?.id !== 'string' || !item.id.trim()) continue;
             const model = item.id.trim();
+            if (isEmbeddingModel(model)) continue;
             models.set(model, { provider, model, label: typeof item.name === 'string' && item.name.trim() ? item.name : model });
           }
         } catch {

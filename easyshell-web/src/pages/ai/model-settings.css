@@ -1,0 +1,67 @@
+.ai-model-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px 16px;
+  align-items: end;
+  margin-block-end: 14px;
+}
+
+.ai-model-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 24px;
+  margin-block-end: 4px;
+  font-weight: 500;
+  color: var(--es-color-text);
+}
+
+.ai-model-settings .workspace-model-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ai-model-settings .workspace-model {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+}
+
+.ai-model-settings .workspace-model-trigger-name {
+  font: inherit;
+}
+
+.ai-model-label .es-help-tip {
+  margin-block: -2px;
+}
+
+.ai-model-settings .workspace-model-warning {
+  color: var(--es-color-warning);
+}
+
+.ai-model-settings .ant-segmented-item-selected {
+  color: var(--es-color-primary-text);
+  font-weight: 600;
+}
+
+.ai-model-settings .ant-segmented-item {
+  flex: 1 1 auto;
+}
+
+.ai-model-settings .ant-segmented-item-label {
+  padding-inline: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ai-effort-guide {
+  display: grid;
+  gap: 6px;
+  max-inline-size: min(320px, 76vw);
+}
+
+@media (max-width: 600px) {
+  .ai-model-settings { grid-template-columns: minmax(0, 1fr); }
+  .ai-model-settings .ant-segmented-item-label { line-height: 36px; }
+}

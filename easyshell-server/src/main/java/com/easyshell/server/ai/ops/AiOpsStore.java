@@ -27,6 +27,8 @@ import static com.easyshell.server.ai.ops.AiOpsModels.*;
 @Component
 @RequiredArgsConstructor
 class AiOpsStore {
+    private static final String AUTOMATIC_CONFIGURATION = "ops_config_auto_";
+
     boolean validCollectorTrial(long probeId, RuleInput definition) {
         return optional("""
                 SELECT r.status,r.result_json
@@ -42,8 +44,17 @@ class AiOpsStore {
     private final ObjectMapper json;
 
     record PlanRow(long id, long actorId, long version, boolean deleted, String reconciliationError,
-                   PlanInput definition, LocalDateTime createdAt, LocalDateTime updatedAt) {
-        boolean enabled() { return definition.enabled() && !deleted; }
+                   PlanInput definition, LocalDateTime createdAt, LocalDateTime updatedAt,
+                   boolean active, boolean wakeEnabled, long wakeVersion) {
+        PlanRow(long id, long actorId, long version, boolean deleted, String reconciliationError,
+                PlanInput definition, LocalDateTime createdAt, LocalDateTime updatedAt) {
+            this(id, actorId, version, deleted, reconciliationError, definition, createdAt, updatedAt, true, true, 1);
+        }
+        boolean enabled() { return active && Boolean.TRUE.equals(definition.enabled()) && !deleted; }
+        boolean wakeAllowsConfiguration(String sessionId) {
+            return !sessionId.startsWith(AUTOMATIC_CONFIGURATION)
+                    || wakeEnabled && sessionId.startsWith(automaticPrefix(wakeVersion));
+        }
         List<String> networkTargets() { return definition.networkTargets() == null ? List.of() : definition.networkTargets(); }
     }
 
@@ -56,17 +67,35 @@ class AiOpsStore {
     record StartRow(String sessionId, long planId, long planVersion, Long incidentId, long actorId, String runId,
                     String status, String error, String token) {
         Start view() { return new Start(sessionId, runId, status, error); }
+
+        boolean configurationAllowed(PlanRow plan) {
+            return plan.wakeAllowsConfiguration(sessionId);
+        }
     }
 
     record IncidentRow(long id, long planId, Long ruleId, long probeId, long bindingVersion, long actorId,
                        String status, String target, String agentId, Long generation, String observationAgentId,
                        Long observationGeneration, String sessionId, String previousSessionId, Evidence trigger,
                        Evidence latest, Evidence recovery, Trend trend, LocalDateTime startedAt, LocalDateTime updatedAt,
-                       LocalDateTime recoveredAt) {
-         Incident view(Start start, List<RelatedEvidence> relatedEvidence, String repairStatus) {
+                       LocalDateTime recoveredAt, Long subscriptionId, Long subscriptionVersion, Long bindingRevision,
+                       Long triggerId, Long triggerVersion, Long triggerEpisode, Long wakeVersion) {
+        IncidentRow(long id, long planId, Long ruleId, long probeId, long bindingVersion, long actorId,
+                    String status, String target, String agentId, Long generation, String observationAgentId,
+                    Long observationGeneration, String sessionId, String previousSessionId, Evidence trigger,
+                    Evidence latest, Evidence recovery, Trend trend, LocalDateTime startedAt, LocalDateTime updatedAt,
+                    LocalDateTime recoveredAt) {
+            this(id, planId, ruleId, probeId, bindingVersion, actorId, status, target, agentId, generation,
+                    observationAgentId, observationGeneration, sessionId, previousSessionId, trigger, latest, recovery,
+                    trend, startedAt, updatedAt, recoveredAt, null, null, null, null, null, null, null);
+        }
+
+        Incident view(Start start, List<RelatedEvidence> relatedEvidence, String repairStatus,
+                      List<String> availableSessionIds) {
             return new Incident(id, planId, ruleId, probeId, status, target, agentId, agentId, generation,
                     observationAgentId, observationGeneration, sessionId, previousSessionId, start, trigger,
-                     latest, recovery, trend, startedAt, updatedAt, recoveredAt, relatedEvidence, repairStatus);
+                    latest, recovery, trend, startedAt, updatedAt, recoveredAt, relatedEvidence, repairStatus,
+                    subscriptionId, subscriptionVersion, bindingRevision, triggerId, triggerVersion, triggerEpisode, wakeVersion,
+                    availableSessionIds);
         }
     }
 
@@ -83,14 +112,35 @@ class AiOpsStore {
         return optional("SELECT * FROM ai_ops_plan WHERE id=? FOR UPDATE SKIP LOCKED", this::plan, id);
     }
 
-    List<PlanRow> plans() {
-        return jdbc.query("SELECT * FROM ai_ops_plan WHERE deleted=FALSE ORDER BY id DESC", this::plan);
+    record PlanSummary(PlanRow plan, long firing, Start configuration) {}
+
+    List<PlanSummary> plans(long actor) {
+        // The latest configuration may have resumed after an approval. Stay on its original turn.
+        return jdbc.query("""
+                SELECT p.*,s.session_id AS setup_session,s.status AS setup_status,s.error AS setup_error,
+                       COALESCE((SELECT a.run_id FROM ai_chat_run_attempt origin
+                           JOIN ai_chat_run_attempt a ON a.session_id=origin.session_id AND a.turn_id=origin.turn_id
+                           WHERE origin.session_id=s.session_id AND origin.run_id=s.run_id
+                           ORDER BY a.attempt_no DESC LIMIT 1),s.run_id) AS setup_run,
+                       (SELECT COUNT(*) FROM ai_ops_incident i
+                           WHERE i.plan_id=p.id AND i.actor_id=p.actor_id AND i.status='FIRING') AS firing_count
+                FROM ai_ops_plan p LEFT JOIN ai_ops_start s ON s.plan_id=p.id AND s.actor_id=p.actor_id
+                    AND s.start_order=(SELECT MAX(c.start_order) FROM ai_ops_start c
+                                       WHERE c.plan_id=p.id AND c.incident_id IS NULL)
+                WHERE p.actor_id=? AND p.deleted=FALSE ORDER BY p.id DESC
+                """, (rs, n) -> {
+            String session = rs.getString("setup_session");
+            Start setup = session == null ? null : new Start(session, rs.getString("setup_run"),
+                    rs.getString("setup_status"), rs.getString("setup_error"));
+            return new PlanSummary(plan(rs, n), rs.getLong("firing_count"), setup);
+        }, actor);
     }
 
     private PlanRow plan(ResultSet rs, int n) throws SQLException {
         return new PlanRow(rs.getLong("id"), rs.getLong("actor_id"), rs.getLong("version"), rs.getBoolean("deleted"),
                 rs.getString("reconciliation_error"), read(rs.getString("definition_json"), PlanInput.class),
-                time(rs, "created_at"), time(rs, "updated_at"));
+                time(rs, "created_at"), time(rs, "updated_at"), rs.getBoolean("enabled"),
+                rs.getBoolean("wake_enabled"), rs.getLong("wake_version"));
     }
 
     RuleRow rule(long planId, long id) {
@@ -303,6 +353,57 @@ class AiOpsStore {
         return sessionId;
     }
 
+    /** A fresh breach may reuse a cancelled claim, but never a session which reached chat admission. */
+    boolean rearm(IncidentRow incident, PlanRow plan) {
+        return jdbc.update("""
+                UPDATE ai_ops_start SET status='PENDING',plan_version=?,claim_token=NULL,lease_until=NULL,error=NULL
+                WHERE session_id=? AND incident_id=? AND plan_id=? AND actor_id=? AND run_id IS NULL
+                  AND (status='CANCELLED' OR status='PENDING' AND (plan_version<>? OR ?))
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_run_snapshot r WHERE r.session_id=ai_ops_start.session_id)
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_run_attempt a WHERE a.session_id=ai_ops_start.session_id)
+                """, plan.version(), incident.sessionId(), incident.id(), plan.id(), plan.actorId(), plan.version(),
+                !java.util.Objects.equals(incident.wakeVersion(), plan.wakeVersion())) == 1;
+    }
+
+    /** The command holds the source lock. A claimed start must be resolved by its own token holder. */
+    void fenceMonitorStarts(long probeId, Long triggerId, Long subscriptionId, Long planId) {
+        var rows = jdbc.query("""
+                SELECT i.id FROM ai_ops_incident i
+                JOIN ai_ops_start a ON a.incident_id=i.id AND a.session_id=i.session_id
+                WHERE i.probe_id=? AND i.status='FIRING' AND a.status='PENDING' AND a.run_id IS NULL
+                  AND (? IS NULL OR i.trigger_id=?) AND (? IS NULL OR i.subscription_id=?)
+                  AND (? IS NULL OR i.plan_id=?) ORDER BY i.id
+                """, (rs, n) -> rs.getLong(1), probeId, triggerId, triggerId, subscriptionId, subscriptionId, planId, planId);
+        for (long id : rows) {
+            var incident = incident(id, true).orElseThrow();
+            cancelUnadmitted(incident, null);
+        }
+        jdbc.update("""
+                UPDATE monitor_delivery SET status='SKIPPED',error='WAKE_PAUSED'
+                WHERE status='PENDING' AND edge='FIRING' AND EXISTS (
+                    SELECT 1 FROM monitor_subscription s JOIN monitor_trigger t ON t.id=s.trigger_id
+                    WHERE s.id=monitor_delivery.subscription_id AND s.binding_revision=monitor_delivery.binding_revision
+                      AND t.probe_id=? AND (? IS NULL OR t.id=?) AND (? IS NULL OR s.id=?) AND (? IS NULL OR s.plan_id=?))
+                """, probeId, triggerId, triggerId, subscriptionId, subscriptionId, planId, planId);
+    }
+
+    boolean cancelUnadmitted(IncidentRow incident, String token) {
+        int cancelled = jdbc.update("""
+                UPDATE ai_ops_start SET status='CANCELLED',claim_token=NULL,lease_until=NULL,error='AI_OPS_SCOPE_UNAVAILABLE'
+                WHERE session_id=? AND incident_id=? AND run_id IS NULL
+                  AND ((status='PENDING' AND ? IS NULL) OR (status='STARTING' AND claim_token=?))
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_run_snapshot r WHERE r.session_id=ai_ops_start.session_id)
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_run_attempt a WHERE a.session_id=ai_ops_start.session_id)
+                """, incident.sessionId(), incident.id(), token, token);
+        if (cancelled == 1 && incident.subscriptionId() != null && "FIRING".equals(incident.status())) {
+            jdbc.update("""
+                    UPDATE monitor_delivery SET status='SKIPPED',error='AI_OPS_SCOPE_UNAVAILABLE'
+                    WHERE subscription_id=? AND binding_revision=? AND episode=? AND edge='FIRING' AND status='DONE'
+                    """, incident.subscriptionId(), incident.bindingRevision(), incident.triggerEpisode());
+        }
+        return cancelled == 1;
+    }
+
     private StartRow mapStart(ResultSet rs, int n) throws SQLException {
         return new StartRow(rs.getString("session_id"), rs.getLong("plan_id"), rs.getLong("plan_version"),
                 rs.getObject("incident_id", Long.class), rs.getLong("actor_id"), rs.getString("run_id"),
@@ -311,6 +412,15 @@ class AiOpsStore {
 
     static String newSession(boolean incident) {
         return (incident ? "ops_incident_" : "ops_config_") + UUID.randomUUID();
+    }
+
+    // Preserve the ops_config_ namespace and the 64-character session key, including a full UUID.
+    static String newAutomaticConfiguration(long wakeVersion) {
+        return automaticPrefix(wakeVersion) + UUID.randomUUID().toString().replace("-", "");
+    }
+
+    private static String automaticPrefix(long wakeVersion) {
+        return AUTOMATIC_CONFIGURATION + Long.toString(wakeVersion, 36) + "_";
     }
 
     Optional<IncidentRow> incident(long id) {
@@ -329,8 +439,12 @@ class AiOpsStore {
                 )
                 """;
 
-    private static String incidentScope(Long planId, String hostId, String repairStatus, List<Object> args) {
+    private static String incidentScope(Long viewer, Long planId, String hostId, String repairStatus, List<Object> args) {
         StringBuilder sql = new StringBuilder(" WHERE 1=1");
+        if (viewer != null) {
+            sql.append(" AND i.actor_id=?");
+            args.add(viewer);
+        }
         if (planId != null) {
             sql.append(" AND i.plan_id=?");
             args.add(planId);
@@ -346,20 +460,20 @@ class AiOpsStore {
         return sql.toString();
     }
 
-    Map<String, Long> incidentCounts(Long planId, String hostId, String repairStatus) {
+    Map<String, Long> incidentCounts(Long viewer, Long planId, String hostId, String repairStatus) {
         var args = new java.util.ArrayList<>();
         String sql = "SELECT i.status, COUNT(*) FROM ai_ops_incident i "
                 + (repairStatus == null || repairStatus.isBlank() ? "" : LATEST_REPAIR)
-                + incidentScope(planId, hostId, repairStatus, args) + " GROUP BY i.status";
+                + incidentScope(viewer, planId, hostId, repairStatus, args) + " GROUP BY i.status";
         Map<String, Long> result = new java.util.HashMap<>();
         jdbc.query(sql, rs -> { result.put(rs.getString(1), rs.getLong(2)); }, args.toArray());
         return result;
     }
 
-    List<IncidentListRow> incidents(Long planId, String hostId, String repairStatus, String eventStatus, int limit, long offset) {
+    List<IncidentListRow> incidents(Long viewer, Long planId, String hostId, String repairStatus, String eventStatus, int limit, long offset) {
         var args = new java.util.ArrayList<>();
         String sql = "SELECT i.*, a.state AS repair_status FROM ai_ops_incident i " + LATEST_REPAIR
-                + incidentScope(planId, hostId, repairStatus, args);
+                + incidentScope(viewer, planId, hostId, repairStatus, args);
         if (eventStatus != null) {
             sql += " AND i.status=?";
             args.add(eventStatus);
@@ -378,15 +492,58 @@ class AiOpsStore {
                 rs.getString("session_id"), rs.getString("previous_session_id"),
                 read(rs.getString("trigger_json"), Evidence.class), read(rs.getString("latest_json"), Evidence.class),
                 read(rs.getString("recovery_json"), Evidence.class), read(rs.getString("trend_json"), Trend.class),
-                time(rs, "started_at"), time(rs, "updated_at"), time(rs, "recovered_at"));
+                time(rs, "started_at"), time(rs, "updated_at"), time(rs, "recovered_at"),
+                rs.getObject("subscription_id", Long.class), rs.getObject("subscription_version", Long.class),
+                rs.getObject("binding_revision", Long.class), rs.getObject("trigger_id", Long.class),
+                rs.getObject("trigger_version", Long.class), rs.getObject("trigger_episode", Long.class),
+                rs.getObject("wake_version", Long.class));
     }
 
     Optional<Evidence> latest(IncidentRow incident) {
+        if (!"FIRING".equals(incident.status())) return Optional.of(incident.latest());
+        if (incident.subscriptionId() != null) return subscriptionLatest(incident);
         return optional("""
                 SELECT latest_json FROM ai_ops_signal_state
                 WHERE plan_id=? AND probe_id=? AND incident_id=?
                 """, (rs, n) -> read(rs.getString(1), Evidence.class),
                 incident.planId(), incident.probeId(), incident.id());
+    }
+
+    // Only a processed reading inside this still-open episode can supersede its frozen evidence.
+    private Optional<Evidence> subscriptionLatest(IncidentRow incident) {
+        Evidence trigger = incident.trigger();
+        return optional("""
+                SELECT r.id,r.probe_version,r.finished_at,m.value_double,m.metric_key,m.unit,
+                       t.measure_after AS trigger_measure_after,s.measure_after AS subscription_measure_after,
+                       CASE WHEN p.kind IN ('HEARTBEAT','CLUSTER') THEN r.result_json END AS result_json,
+                       t.member_state_json
+                FROM monitor_subscription s JOIN monitor_trigger t ON t.id=s.trigger_id
+                JOIN monitor_probe p ON p.id=t.probe_id AND p.collection_revision=t.collection_revision
+                JOIN ai_ops_plan a ON a.id=s.plan_id AND a.actor_id=p.created_by
+                JOIN monitor_probe_run r ON r.probe_id=p.id AND r.collection_revision=t.collection_revision
+                JOIN monitor_metric_point m ON m.run_id=r.id AND m.probe_id=r.probe_id
+                WHERE s.id=? AND s.incident_id=? AND s.binding_revision=? AND s.plan_id=?
+                  AND t.id=? AND t.episode=? AND t.firing=TRUE AND t.probe_id=? AND t.collection_revision=?
+                  AND t.owner_id=? AND p.created_by=t.owner_id AND s.retired=FALSE AND t.retired=FALSE
+                  AND s.version=? AND a.wake_version=? AND a.wake_enabled=TRUE AND a.enabled=TRUE AND a.deleted=FALSE
+                  AND p.trigger_mode<>'SHADOW' AND (p.kind<>'SHELL' OR p.consume_shell_version=t.collection_revision)
+                  AND s.enabled=TRUE AND t.enabled=TRUE AND p.enabled=TRUE AND p.retired_at IS NULL
+                  AND r.id>? AND r.id<=t.last_run_id AND r.reading_valid=TRUE AND r.evaluation_state='DONE'
+                  AND (t.window_seconds IS NULL OR r.id=t.window_run_id)
+                  AND r.id>GREATEST(s.after_run_id,t.after_run_id,p.trigger_cutover_run_id)
+                  AND (r.status='HEALTHY' OR (r.status='UNHEALTHY' AND p.kind IN ('HTTP','TCP','PING','BANDWIDTH')))
+                  AND r.finished_at IS NOT NULL AND m.metric_key=? AND m.value_double IS NOT NULL
+                  AND s.authorized_metric=m.metric_key AND t.metric=m.metric_key AND COALESCE(m.unit,'')=COALESCE(t.unit,'')
+                ORDER BY r.id DESC LIMIT 1
+                """, (rs, n) -> trigger.passive() != null ? MonitorPassiveWindow.latest(this, incident.latest(), rs)
+                : new Evidence(trigger.probeId(), rs.getLong(2), rs.getLong(1), trigger.kind(),
+                trigger.target(), trigger.observationAgentId(), trigger.observationGeneration(), time(rs, "finished_at"),
+                rs.getString(5), rs.getDouble(4), rs.getString(6), trigger.comparator(), trigger.threshold()),
+                incident.subscriptionId(), incident.id(), incident.bindingRevision(), incident.planId(), incident.triggerId(),
+                incident.triggerEpisode(), incident.probeId(), incident.bindingVersion(), incident.actorId(),
+                incident.subscriptionVersion(), incident.wakeVersion(), incident.latest().runId(), trigger.metric())
+                .filter(value -> trigger.metric().equals(value.metric()) && Double.isFinite(value.value())
+                        && java.util.Objects.toString(trigger.unit(), "").equals(java.util.Objects.toString(value.unit(), "")));
     }
 
     void initializeSignal(long planId, long planVersion, long probeId) {
@@ -399,21 +556,21 @@ class AiOpsStore {
     void retire(long planId, long probeId) {
         jdbc.update("""
                 UPDATE ai_ops_incident SET status='RETIRED',updated_at=CURRENT_TIMESTAMP(6)
-                WHERE plan_id=? AND probe_id=? AND status='FIRING'
+                WHERE plan_id=? AND probe_id=? AND subscription_id IS NULL AND status='FIRING'
                 """, planId, probeId);
     }
 
     void retireHost(long planId, String agentId, long generation) {
         jdbc.update("""
                 UPDATE ai_ops_incident SET status='RETIRED',updated_at=CURRENT_TIMESTAMP(6)
-                WHERE plan_id=? AND agent_id=? AND generation=? AND status='FIRING'
+                WHERE plan_id=? AND agent_id=? AND generation=? AND subscription_id IS NULL AND status='FIRING'
                 """, planId, agentId, generation);
     }
 
     void retireManaged(long planId, long probeId) {
         jdbc.update("""
                 UPDATE ai_ops_incident SET status='RETIRED',updated_at=CURRENT_TIMESTAMP(6)
-                WHERE plan_id=? AND probe_id=? AND status='FIRING'
+                WHERE plan_id=? AND probe_id=? AND subscription_id IS NULL AND status='FIRING'
                     AND NOT EXISTS (SELECT 1 FROM ai_ops_fault_signal s WHERE s.incident_id=ai_ops_incident.id)
                     AND NOT EXISTS (
                         SELECT 1 FROM ai_ops_rule r JOIN ai_ops_rule_instance i ON i.rule_id=r.id

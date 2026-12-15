@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.orchestrator;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.easyshell.server.ai.model.dto.AiModelSelection;
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -81,8 +82,18 @@ public record ContinuationPayload(
 
     public record ToolResponsePayload(String id, String name, String responseData) { }
 
-    public record LoopPayload(int iteration, int consecutiveErrors, int totalToolCalls,
-                              String fullResponseText, @JsonInclude(JsonInclude.Include.NON_NULL) String reasoningEffort) {
+    public record LoopPayload(int iteration, int consecutiveErrors, int totalToolCalls, String fullResponseText,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) String reasoningEffort,
+                              @JsonInclude(JsonInclude.Include.NON_NULL) AiModelSelection planModelOverride) {
+        public static LoopPayload forPlan(OrchestratorRequest request) {
+            return new LoopPayload(0, 0, 0, "", request.getReasoningEffort(), request.getPlanModelOverride());
+        }
+
+        public LoopPayload(int iteration, int consecutiveErrors, int totalToolCalls, String fullResponseText,
+                           String reasoningEffort) {
+            this(iteration, consecutiveErrors, totalToolCalls, fullResponseText, reasoningEffort, null);
+        }
+
         public LoopPayload(int iteration, int consecutiveErrors, int totalToolCalls, String fullResponseText) {
             this(iteration, consecutiveErrors, totalToolCalls, fullResponseText, null);
         }

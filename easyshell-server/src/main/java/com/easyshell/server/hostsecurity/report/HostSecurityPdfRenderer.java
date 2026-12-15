@@ -1,5 +1,6 @@
 package com.easyshell.server.hostsecurity.report;
 
+import com.easyshell.server.common.time.StorageTime;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.fontbox.ttf.CmapLookup;
@@ -19,7 +20,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.GregorianCalendar;
@@ -39,7 +40,7 @@ public class HostSecurityPdfRenderer {
     public static final String VERSION = HostSecurityReportSnapshotBuilder.RENDERER_VERSION;
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final DateTimeFormatter OUTPUT_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final DateTimeFormatter OUTPUT_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss 'UTC'");
     private static final int MAX_PAGES = 250;
     private static final String FONT_DEFAULT =
             "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc";
@@ -277,7 +278,7 @@ public class HostSecurityPdfRenderer {
         LocalDateTime generatedAt = parseTime(report.path("generatedAt").asText(null));
         if (generatedAt != null) {
             GregorianCalendar calendar = GregorianCalendar.from(
-                    generatedAt.atZone(ZoneId.systemDefault()));
+                    generatedAt.atZone(ZoneOffset.UTC));
             info.setCreationDate(calendar);
             info.setModificationDate(calendar);
         }
@@ -494,9 +495,14 @@ public class HostSecurityPdfRenderer {
     private static LocalDateTime parseTime(String iso) {
         if (iso == null || iso.isBlank()) return null;
         try {
-            return LocalDateTime.parse(iso);
+            return LocalDateTime.ofInstant(java.time.OffsetDateTime.parse(iso).toInstant(), ZoneOffset.UTC);
         } catch (RuntimeException invalid) {
-            return null;
+            try {
+                // Existing immutable reports recorded the storage wall time.
+                return LocalDateTime.ofInstant(StorageTime.instant(LocalDateTime.parse(iso)), ZoneOffset.UTC);
+            } catch (java.time.DateTimeException corrupt) {
+                return null;
+            }
         }
     }
 

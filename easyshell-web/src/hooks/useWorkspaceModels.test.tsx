@@ -46,6 +46,9 @@ describe('workspace model configuration', () => {
       models: [
         { id: 1, connectionId: 'conn_a', modelId: 'model-a', displayName: 'Model A', enabled: true, missing: false },
         { id: 2, connectionId: 'conn_a', modelId: 'model-b', displayName: null, enabled: false, missing: false },
+        { id: 3, connectionId: 'conn_a', modelId: 'bge-m3', enabled: true, missing: false },
+        { id: 4, connectionId: 'conn_a', modelId: 'text-embedding-3-small', enabled: true, missing: false },
+        { id: 5, connectionId: 'conn_a', modelId: 'model-c', enabled: true, missing: true },
       ],
     }] });
     const { result } = renderHook(useWorkspaceModels);

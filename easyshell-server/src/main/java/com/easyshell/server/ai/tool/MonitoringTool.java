@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.tool;
 
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.MetricSnapshot;
 import com.easyshell.server.repository.AgentRepository;
@@ -117,7 +118,7 @@ public class MonitoringTool {
         if (!canView(agentId)) return "错误：无权查看该主机。";
         final int h = (hours <= 0) ? 1 : Math.min(hours, 168);
 
-        LocalDateTime end = LocalDateTime.now();
+        LocalDateTime end = StorageTime.now();
         LocalDateTime start = end.minusHours(h);
 
         List<MetricSnapshot> metrics = metricSnapshotRepository
@@ -146,7 +147,7 @@ public class MonitoringTool {
         for (int i = 0; i < metrics.size(); i += step) {
             MetricSnapshot m = metrics.get(i);
             sb.append(String.format("%s | %.1f%% | %.1f%% | %.1f%%\n",
-                    m.getRecordedAt(),
+                    StorageTime.iso(m.getRecordedAt()),
                     m.getCpuUsage() != null ? m.getCpuUsage() : 0,
                     m.getMemUsage() != null ? m.getMemUsage() : 0,
                     m.getDiskUsage() != null ? m.getDiskUsage() : 0));

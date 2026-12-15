@@ -17,6 +17,7 @@ import type {
   AiModelDefaults, AiProviderConnection, AiProviderDraft, AiProviderModel,
 } from '../../api/ai';
 import { notifyAiReadinessChanged } from '../../utils/settingsNavigation';
+import { isEmbeddingModel } from '../../utils/modelKind';
 
 const PROTOCOLS = [
   { value: 'OPENAI_CHAT_COMPATIBLE', labelKey: 'aiConfig.protocol.openaiCompatible', auth: 'API_KEY', base: 'https://api.openai.com/v1' },
@@ -25,8 +26,6 @@ const PROTOCOLS = [
   { value: 'OLLAMA', label: 'Ollama', auth: 'NONE', base: 'http://localhost:11434' },
   { value: 'GITHUB_COPILOT', label: 'GitHub Copilot', auth: 'COPILOT_OAUTH', base: '' },
 ];
-
-const isEmbeddingModel = (modelId: string): boolean => /embed|bge-|e5-/i.test(modelId);
 
 const protocolLabel = (value: string, t: (key: string) => string) => {
   const protocol = PROTOCOLS.find(item => item.value === value);
@@ -47,30 +46,27 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
   const [addForm] = Form.useForm<AiProviderDraft>();
   const [editForm] = Form.useForm();
 
-  const load = useCallback(async () => {
+  const fetchConnections = useCallback(() => Promise.all([
+    getProviderConnections(true), getModelDefaults(),
+  ]).then(async ([connectionResponse, defaultResponse]) => {
+    if (connectionResponse.code !== 200 || !Array.isArray(connectionResponse.data)) throw new Error('connections');
+    setConnections(connectionResponse.data);
+    if (defaultResponse.code === 200 && defaultResponse.data) setDefaults(defaultResponse.data);
+    const loaded: Record<string, AiProviderModel[]> = {};
+    await Promise.all(connectionResponse.data.filter(item => !item.archived).map(async connection => {
+      const response = await getConnectionModels(connection.id, true).catch(() => null);
+      if (response?.code === 200 && Array.isArray(response.data)) loaded[connection.id] = response.data;
+    }));
+    setModels(loaded);
+  }).catch(() => setError(true)).finally(() => setLoading(false)), []);
+
+  useEffect(() => { void fetchConnections(); }, [fetchConnections]);
+
+  const load = () => {
     setLoading(true);
     setError(false);
-    try {
-      const [connectionResponse, defaultResponse] = await Promise.all([
-        getProviderConnections(true), getModelDefaults(),
-      ]);
-      if (connectionResponse.code !== 200 || !Array.isArray(connectionResponse.data)) throw new Error('connections');
-      setConnections(connectionResponse.data || []);
-      if (defaultResponse.code === 200 && defaultResponse.data) setDefaults(defaultResponse.data);
-      const loaded: Record<string, AiProviderModel[]> = {};
-      await Promise.all((connectionResponse.data || []).filter(item => !item.archived).map(async connection => {
-        const response = await getConnectionModels(connection.id, true).catch(() => null);
-        if (response?.code === 200 && Array.isArray(response.data)) loaded[connection.id] = response.data;
-      }));
-      setModels(loaded);
-    } catch {
-      setError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => { void load(); }, [load]);
+    return fetchConnections();
+  };
 
   useEffect(() => {
     if (!highlightKey) return;

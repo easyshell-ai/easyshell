@@ -39,7 +39,7 @@ public class AiOpsInquiries {
     private final SensitiveDataFilter secrets;
     private final ObjectMapper json;
 
-    public record Reply(long id, String question, String answer, LocalDateTime createdAt) {}
+    public record Reply(long id, String question, String answer, java.time.Instant createdAt) {}
 
     public List<Reply> list(String sessionId, Long actor) {
         sessions.requireReadable(sessionId, actor);
@@ -48,7 +48,7 @@ public class AiOpsInquiries {
                 SELECT id,question,answer,created_at FROM ai_ops_inquiry
                 WHERE session_id=? ORDER BY id DESC LIMIT 30
                 """, (rs, row) -> new Reply(rs.getLong("id"), rs.getString("question"), rs.getString("answer"),
-                rs.getTimestamp("created_at").toLocalDateTime()), sessionId);
+                rs.getObject("created_at", LocalDateTime.class).toInstant(ZoneOffset.UTC)), sessionId);
         var ordered = new ArrayList<>(recent);
         Collections.reverse(ordered);
         return ordered;
@@ -70,7 +70,7 @@ public class AiOpsInquiries {
         String prompt = "Recorded conversation (latest messages first):\n" + recentEvidence(sessionId)
                 + "\nPending approval:\n" + proposal.evidence() + "\n\nOperator question:\n" + question;
         var response = model.call(new Prompt(List.of(new SystemMessage(SYSTEM_PROMPT), new UserMessage(prompt)),
-                ChatModelFactory.toolChatOptions(model, List.of())));
+                ChatModelFactory.toolChatOptions(model, List.of(), proposal.reasoningEffort())));
         String rawAnswer = response != null && response.getResult() != null && response.getResult().getOutput() != null
                 ? response.getResult().getOutput().getText() : null;
         if (rawAnswer == null || rawAnswer.isBlank()) {
@@ -91,7 +91,7 @@ public class AiOpsInquiries {
             return statement;
         }, key);
         if (key.getKey() == null) throw new IllegalStateException("No operations inquiry ID was generated");
-        return new Reply(key.getKey().longValue(), question, answer, createdAt);
+        return new Reply(key.getKey().longValue(), question, answer, createdAt.toInstant(ZoneOffset.UTC));
     }
 
     private void requireIncidentSession(String sessionId) {
@@ -122,7 +122,8 @@ public class AiOpsInquiries {
                     + "\nBefore: " + bound(secrets.filter(intent.path("evidence").path("before").toString()), 2000)
                     + "\nRetest: " + bound(secrets.filter(intent.path("evidence").path("after").toString()), 2000)
                     + "\nScript: " + bound(secrets.filter(rs.getString("script_preview")), 4000);
-            return new PendingProposal(term(turn, "provider"), term(turn, "model"), explanation);
+            return new PendingProposal(term(turn, "provider"), term(turn, "model"),
+                    term(turn.path("loop"), "reasoningEffort"), explanation);
         }, sessionId, taskId, taskId);
     }
 
@@ -154,5 +155,5 @@ public class AiOpsInquiries {
         return text.length() > size ? text.substring(0, size) : text;
     }
 
-    private record PendingProposal(String provider, String model, String evidence) {}
+    private record PendingProposal(String provider, String model, String reasoningEffort, String evidence) {}
 }

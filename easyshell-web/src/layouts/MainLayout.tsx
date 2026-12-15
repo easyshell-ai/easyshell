@@ -1,19 +1,25 @@
-import { useState, useEffect, useMemo, useSyncExternalStore, useRef, useLayoutEffect, useCallback } from 'react';
+import { useState, useEffect, useMemo, useSyncExternalStore, useRef } from 'react';
 import { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 import { Outlet, useNavigate, useLocation, Link } from 'react-router-dom';
-import { Layout, Menu, Space, Breadcrumb, theme, Divider, Drawer, Button, Tooltip } from 'antd';
-import { ArrowUpOutlined, RadarChartOutlined, SettingOutlined } from '@ant-design/icons';
-import { DashboardOutlined, DesktopOutlined, CodeOutlined, PlayCircleOutlined, ClusterOutlined, AuditOutlined, MenuFoldOutlined, MenuUnfoldOutlined, TeamOutlined, ToolOutlined, RobotOutlined, SafetyCertificateOutlined, MessageOutlined, ClockCircleOutlined, FileTextOutlined, CheckSquareOutlined, BulbOutlined, FileProtectOutlined, MenuOutlined, ApiOutlined, PartitionOutlined, FieldTimeOutlined, SafetyOutlined, SecurityScanOutlined, FolderOpenOutlined, ShopOutlined, BookOutlined } from '@ant-design/icons';
+import { Layout, Menu, Breadcrumb, Drawer, Button, Tooltip } from 'antd';
+import {
+  ArrowUpOutlined, AuditOutlined, BookOutlined, CheckSquareOutlined, ClockCircleOutlined,
+  ClusterOutlined, CodeOutlined, DashboardOutlined, DesktopOutlined, FileTextOutlined,
+  FolderOpenOutlined, LineChartOutlined, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined,
+  MessageOutlined, PartitionOutlined, PlayCircleOutlined, RadarChartOutlined, SecurityScanOutlined,
+  SettingOutlined,
+} from '@ant-design/icons';
 import type { MenuProps } from 'antd';
 import { useTheme } from '../contexts/themeContext';
+import { VerifiedSessionContext, type VerifiedSession } from '../contexts/verifiedSession';
 import { useTranslation } from 'react-i18next';
 import { getMe } from '../api/auth';
 import { useResponsive } from '../hooks/useResponsive';
 import { useVersion } from '../hooks/useVersion';
 import { useReleaseUpdate } from '../hooks/useReleaseUpdate';
 import { OPS_PLANS_PATH, opsPlansPath, readOpsPlansPage } from '../router/paths';
-import { HEADER_HEIGHT, MOBILE_DRAWER_WIDTH, SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_WIDTH } from './layoutConstants';
-import { navigationSections, primaryNavigationDestinations, resolveNavigation, getNavigationBreadcrumbs } from './navigation';
+import { MOBILE_DRAWER_WIDTH, SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_WIDTH } from './layoutConstants';
+import { navigationSections, primaryNavigationDestinations, resolveNavigation, getNavigationBreadcrumbs, type NavigationDestination } from './navigation';
 import HeaderActions from './HeaderActions';
 import SettingsModal from './SettingsModal';
 import { OPEN_SETTINGS_EVENT } from '../utils/settingsNavigation';
@@ -35,24 +41,12 @@ function upgradeGuideUrl(language: string) {
 }
 
 const icons: Record<string, React.ReactNode> = {
-  '/system/usage': <FileTextOutlined />, '/system/appearance': <BulbOutlined />, '/overview': <DashboardOutlined />, '/host': <DesktopOutlined />, '/cluster': <ClusterOutlined />,
-  '/script': <CodeOutlined />, '/market': <ShopOutlined />, '/task': <PlayCircleOutlined />, '/workflow': <PartitionOutlined />,
-  '/workflow/run': <FieldTimeOutlined />, '/ai/scheduled': <ClockCircleOutlined />, '/ai/inspection': <FileProtectOutlined />,
+  '/overview': <DashboardOutlined />, '/ai/chat': <MessageOutlined />, '/knowledge': <BookOutlined />,
+  '/host': <DesktopOutlined />, '/cluster': <ClusterOutlined />, '/terminal': <CodeOutlined />,
+  '/files': <FolderOpenOutlined />, '/monitor': <LineChartOutlined />, '/security': <SecurityScanOutlined />,
   [OPS_PLANS_PATH]: <RadarChartOutlined />,
-  '/ai/chat': <MessageOutlined />, '/ai/reports': <FileTextOutlined />, '/security': <SecurityScanOutlined />, '/knowledge': <BookOutlined />, '/monitor': <SafetyOutlined />, '/terminal': <CodeOutlined />, '/files': <FolderOpenOutlined />, '/system/agents': <RobotOutlined />,
-  '/system/ai': <RobotOutlined />,
-   '/approvals': <CheckSquareOutlined />, '/ai/approval': <CheckSquareOutlined />, '/workflow/approvals': <SafetyOutlined />, '/audit': <AuditOutlined />,
-  '/system/users': <TeamOutlined />, '/system/config': <ToolOutlined />, '/system/bot': <ApiOutlined />, '/system/risk': <SafetyCertificateOutlined />,
-};
-
-type NavHighlightState = {
-  id: number;
-  top: number;
-  left: number;
-  width: number;
-  height: number;
-  group: string;
-  phase: 'idle' | 'moving' | 'out' | 'in';
+  '/ai/inspection': <ClockCircleOutlined />, '/script': <FileTextOutlined />, '/workflow': <PartitionOutlined />,
+  '/task': <PlayCircleOutlined />, '/approvals': <CheckSquareOutlined />, '/audit': <AuditOutlined />,
 };
 
 const MainLayout: React.FC = () => {
@@ -62,38 +56,32 @@ const MainLayout: React.FC = () => {
     try { return new URLSearchParams(window.location.search).has('settings'); } catch { return false; }
   });
   const sidebarButtonRef = useRef<HTMLButtonElement>(null);
-  const menuSurfaceRef = useRef<HTMLDivElement>(null);
-  const highlightTimerRef = useRef<number | null>(null);
-  const highlightIdRef = useRef(0);
-  const highlightGroupRef = useRef<string | null>(null);
-  const navHighlightRef = useRef<NavHighlightState | null>(null);
-  const [navHighlight, setNavHighlight] = useState<NavHighlightState | null>(null);
-  const [outgoingHighlight, setOutgoingHighlight] = useState<NavHighlightState | null>(null);
-  const [verified, setVerified] = useState<{ epoch: number; username: string } | null>(null);
+  const navigationRef = useRef<HTMLElement>(null);
+  const [verified, setVerified] = useState<VerifiedSession & { username: string } | null>(null);
   const sessionEpoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch, getSessionEpoch);
   const navigate = useNavigate();
   const location = useLocation();
   const isChat = location.pathname === '/ai/chat';
   const { isDark, toggleTheme } = useTheme();
-  const { token } = theme.useToken();
   const { t, i18n } = useTranslation();
   const { isMobile } = useResponsive();
   const installedVersion = useVersion()?.version;
   const newerVersion = useReleaseUpdate(verified?.epoch === sessionEpoch ? installedVersion : undefined, sessionEpoch);
   const updateLabel = newerVersion ? t('header.version_update_link', { version: `v${newerVersion}` }) : undefined;
-  const resolvedPath = resolveNavigation(location.pathname).selected?.path;
-  const selectedPath = resolvedPath === '/ai/approval' || resolvedPath === '/workflow/approvals' ? '/approvals' : resolvedPath === '/workflow/run' ? '/workflow' : resolvedPath;
-  const menuItems: MenuProps['items'] = useMemo(() => [
-    ...primaryNavigationDestinations.map(item => ({ key: item.path, icon: icons[item.path], label: t(item.label) })),
-    ...navigationSections.filter(section => section.key !== 'settings').map(section => ({
-      key: section.key,
-      type: 'group' as const,
-      label: <span>{t(section.label)}</span>,
-      children: section.destinations
-        .filter(item => !item.hidden)
-        .map(item => ({ key: item.path, icon: icons[item.path], label: t(item.label) })),
-    })),
-  ], [t]);
+  const { menuPath: selectedPath, section } = resolveNavigation(location.pathname);
+  const menuItems = useMemo<MenuProps['items']>(() => {
+    const destination = ({ path, label }: NavigationDestination) => ({
+      key: path, icon: icons[path], label: t(label), title: t(label),
+      'aria-label': t(label), 'aria-current': selectedPath === path ? 'page' as const : undefined,
+    });
+    return [
+      ...primaryNavigationDestinations.map(destination),
+      ...navigationSections.filter(group => group.key !== 'settings').map(group => ({
+        key: group.key, type: 'group' as const, label: t(group.label),
+        children: group.destinations.filter(item => !item.hidden).map(destination),
+      })),
+    ];
+  }, [selectedPath, t]);
   const breadcrumbItems = getNavigationBreadcrumbs(location.pathname).map((crumb, index) => {
     const path = crumb.path === OPS_PLANS_PATH
       ? opsPlansPath(readOpsPlansPage(new URLSearchParams(location.search))) : crumb.path;
@@ -103,89 +91,10 @@ const MainLayout: React.FC = () => {
     };
   });
 
-  const updateNavHighlight = useCallback(() => {
-    const surface = menuSurfaceRef.current;
-    if (!surface) return;
-    const selected = surface.querySelector<HTMLElement>('.ant-menu-item-selected');
-    if (!selected) {
-      setNavHighlight(null);
-      highlightGroupRef.current = null;
-      return;
-    }
-    const groupEl = selected.closest<HTMLElement>('.ant-menu-item-group');
-    const group = groupEl?.dataset.navGroup ?? 'primary';
-    const surfaceRect = surface.getBoundingClientRect();
-    const itemRect = selected.getBoundingClientRect();
-    const next = {
-      top: itemRect.top - surfaceRect.top + surface.scrollTop,
-      left: itemRect.left - surfaceRect.left,
-      width: itemRect.width,
-      height: itemRect.height,
-    };
-    highlightIdRef.current += 1;
-    const id = highlightIdRef.current;
-    const current = navHighlightRef.current;
-    if (!highlightGroupRef.current) {
-      const nextState = { ...next, id, group, phase: 'idle' as const };
-      navHighlightRef.current = nextState;
-      setOutgoingHighlight(null);
-      setNavHighlight(nextState);
-    } else if (highlightGroupRef.current === group) {
-      // Preserve the incoming fade until its timer completes; a resize while
-      // the fade is running must not cut the animation short.
-      const phase = current?.phase === 'in' ? 'in' as const : 'moving' as const;
-      const nextState = { ...next, id: current?.id ?? id, group, phase };
-      navHighlightRef.current = nextState;
-      setNavHighlight(nextState);
-    } else {
-      // Never translate a long distance across unrelated groups. Keep the old
-      // highlight in an outgoing layer (fade out) and mount a new incoming
-      // layer at the target position (fade in), with no positional animation.
-      if (current) setOutgoingHighlight({ ...current, phase: 'out' });
-      else setOutgoingHighlight(null);
-      const nextState = { ...next, id, group, phase: 'in' as const };
-      navHighlightRef.current = nextState;
-      setNavHighlight(nextState);
-      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
-      highlightTimerRef.current = window.setTimeout(() => {
-        setOutgoingHighlight(null);
-        if (navHighlightRef.current?.id === id) {
-          const idleState = { ...navHighlightRef.current, phase: 'idle' as const };
-          navHighlightRef.current = idleState;
-          setNavHighlight(idleState);
-        }
-      }, 240);
-    }
-    highlightGroupRef.current = group;
-  }, []);
-
-  useLayoutEffect(() => {
-    const surface = menuSurfaceRef.current;
-    if (!surface) return undefined;
-
-    // Give each menu group its own view-transition name. The primary
-    // Chat/Dashboard rows are direct Menu children, so they get explicit names.
-    const groupKeys = navigationSections.filter(section => section.key !== 'settings').map(section => section.key);
-    surface.querySelectorAll<HTMLElement>('.ant-menu-item-group').forEach((element, index) => {
-      const key = groupKeys[index] ?? `group-${index}`;
-      element.dataset.navGroup = key;
-      element.style.setProperty('view-transition-name', `es-nav-group-${key}`);
-    });
-    surface.querySelectorAll<HTMLElement>('.ant-menu-root > .ant-menu-item').forEach((element, index) => {
-      element.dataset.navGroup = 'primary';
-      element.style.setProperty('view-transition-name', index === 0 ? 'es-nav-primary-chat' : 'es-nav-primary-dashboard');
-    });
-
-    updateNavHighlight();
-    const observer = new ResizeObserver(() => updateNavHighlight());
-    observer.observe(surface);
-    window.addEventListener('resize', updateNavHighlight);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('resize', updateNavHighlight);
-      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
-    };
-  }, [verified, drawerVisible, location.pathname, collapsed, isMobile, updateNavHighlight]);
+  useEffect(() => {
+    if (isMobile && !drawerVisible) return;
+    navigationRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [verified, selectedPath, drawerVisible, isMobile, collapsed, i18n.language]);
 
   useEffect(() => {
     const openSettings = () => setSettingsOpen(true);
@@ -204,7 +113,7 @@ const MainLayout: React.FC = () => {
     let cancelled = false;
     getMe().then((res) => {
       if (!cancelled && epoch === getSessionEpoch() && res.code === 200 && res.data) {
-        setVerified({ epoch, username: res.data.username });
+        setVerified({ epoch, userId: res.data.id, username: res.data.username });
       }
     }).catch(() => {});
     return () => { cancelled = true; };
@@ -218,42 +127,12 @@ const MainLayout: React.FC = () => {
     {!iconRail && <span className="sidebar-brand-name">EasyShell</span>}
   </div>;
   const sidebarContent = <>
-    <nav className="sidebar-menu-wrapper workspace-menu" aria-label={t('header.sidebar_navigation')}>
-      <div className="sidebar-menu-surface" ref={menuSurfaceRef}>
-        {outgoingHighlight && (
-          <span
-            key={`nav-highlight-out-${outgoingHighlight.id}`}
-            className="nav-selection-highlight"
-            data-phase="out"
-            style={{
-              top: outgoingHighlight.top,
-              left: outgoingHighlight.left,
-              width: outgoingHighlight.width,
-              height: outgoingHighlight.height,
-            }}
-            aria-hidden="true"
-          />
-        )}
-        {navHighlight && (
-          <span
-            key={`nav-highlight-${navHighlight.id}`}
-            className="nav-selection-highlight"
-            data-phase={navHighlight.phase}
-            style={{
-              top: navHighlight.top,
-              left: navHighlight.left,
-              width: navHighlight.width,
-              height: navHighlight.height,
-            }}
-            aria-hidden="true"
-          />
-        )}
-        <Menu theme={isDark ? 'dark' : 'light'} mode="inline" inlineCollapsed={iconRail}
-          selectedKeys={selectedPath ? [selectedPath] : []} items={menuItems}
-          onClick={({ key }) => { navigate(key); setDrawerVisible(false); }} style={{ background: 'transparent', border: 'none' }} />
-      </div>
+    <nav className="sidebar-menu-wrapper workspace-menu" ref={navigationRef} aria-label={t('header.sidebar_navigation')}>
+      <Menu theme={isDark ? 'dark' : 'light'} mode="inline" inlineCollapsed={iconRail}
+        selectedKeys={selectedPath ? [selectedPath] : []} items={menuItems}
+        onClick={({ key }) => { navigate(key); setDrawerVisible(false); }} style={{ background: 'transparent', border: 'none' }} />
     </nav>
-    <div className={`sidebar-footer workspace-sidebar-footer${iconRail ? ' is-icon-rail' : ''}`} style={{ color: token.colorTextTertiary }}>
+    <div className={`sidebar-footer workspace-sidebar-footer${iconRail ? ' is-icon-rail' : ''}`}>
       {(!iconRail || newerVersion) && (
         <div className="workspace-version">
           {!iconRail && <span>EasyShell{installedVersion ? ` v${installedVersion.replace(/^v/i, '')}` : ''}</span>}
@@ -275,6 +154,7 @@ const MainLayout: React.FC = () => {
       )}
       <Tooltip placement="right" title={t('settingsDialog.title')}>
         <Button type="text" className="workspace-settings-button" icon={<SettingOutlined />}
+          aria-current={section?.key === 'settings' ? 'page' : undefined}
           aria-label={t('nav.system')} onClick={() => { setSettingsOpen(true); setDrawerVisible(false); }} />
       </Tooltip>
     </div>
@@ -292,20 +172,20 @@ const MainLayout: React.FC = () => {
       title={sidebarBrand} closable={{ placement: 'end' }} className="mobile-nav-drawer">
       {sidebarContent}
     </Drawer>}
-    <Layout style={{ background: token.colorBgLayout }}>
-      <Header style={{ height: HEADER_HEIGHT, padding: isMobile ? '0 12px' : '0 20px', background: token.colorBgLayout, borderBottom: `1px solid ${token.colorSplit}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', position: 'sticky', top: 0, zIndex: 10 }} role="banner" aria-label={t('header.top_navigation')}>
-        <Space size={isMobile ? 8 : 16} align="center">
+    <Layout>
+      <Header className="main-layout-header" role="banner" aria-label={t('header.top_navigation')}>
+        <div className="workspace-location">
           <Button ref={sidebarButtonRef} className={`es-header-control${isMobile && newerVersion ? ' workspace-menu-has-update' : ''}`} type="text"
             icon={isMobile ? <MenuOutlined /> : collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
             aria-label={sidebarLabel} aria-description={isMobile ? updateLabel : undefined} aria-expanded={isMobile ? drawerVisible : !collapsed}
             onClick={() => isMobile ? setDrawerVisible(true) : setCollapsed(value => !value)} />
-          {!isMobile && !isChat && <><Divider type="vertical" style={{ height: 20, margin: 0 }} /><Breadcrumb items={breadcrumbItems} style={{ margin: 0 }} /></>}
-        </Space>
+          {!isMobile && !isChat && <Breadcrumb items={breadcrumbItems} />}
+        </div>
         <HeaderActions username={verified.username} isMobile={isMobile} isDark={isDark} onToggleTheme={toggleTheme}
           onLogout={() => { clearSession(); navigate('/login'); }} onOpenSettings={() => setSettingsOpen(true)} />
       </Header>
       <Content id="main-content" className={`main-layout-content${isChat ? ' workspace-chat-content' : ''}`} role="main" aria-label={t('header.main_content')}>
-        <div className="es-content"><Outlet /></div>
+        <div className="es-content"><VerifiedSessionContext.Provider value={verified}><Outlet /></VerifiedSessionContext.Provider></div>
       </Content>
     </Layout>
     <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />

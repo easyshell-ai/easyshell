@@ -1,5 +1,6 @@
 package com.easyshell.server.service.classification;
 
+import com.easyshell.server.common.time.ScheduleCalendar.Overlap;
 import com.easyshell.server.model.vo.ClassificationPreviewVO.Decision;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
@@ -45,7 +46,12 @@ public final class RuleModels {
     public record TemplateDraft(String name, RuleNode rule) {}
     public record SavedTemplate(String id, String name, RuleNode rule) {}
 
-    public record Schedule(Frequency frequency, String time, Integer dayOfWeek, String zone) {}
+    public record Schedule(Frequency frequency, String time, Integer dayOfWeek, String zone,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) Overlap overlapPolicy) {
+        public Schedule(Frequency frequency, String time, Integer dayOfWeek, String zone) {
+            this(frequency, time, dayOfWeek, zone, null);
+        }
+    }
 
     public record DraftField(String key, Long id, String label, String type, List<String> options,
                              Boolean required, Integer sortOrder) {}

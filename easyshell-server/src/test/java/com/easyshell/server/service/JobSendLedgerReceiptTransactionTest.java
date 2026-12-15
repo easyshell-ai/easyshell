@@ -1,5 +1,8 @@
 package com.easyshell.server.service;
 
+import com.easyshell.server.monitor.service.MonitorDispatchGuard;
+import com.easyshell.server.monitor.service.MonitorProbeEvidenceVerifier;
+import com.easyshell.server.monitor.service.MonitorShellReconciler;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.model.dto.JobResultRequest;
 import com.easyshell.server.model.dto.TaskTargetSnapshot;
@@ -76,6 +79,7 @@ class JobSendLedgerReceiptTransactionTest {
     private AgentConnectionFence fence;
     private JobSendLedger ledger;
     private TaskDispatchQueue dispatchQueue;
+    private MonitorShellReconciler shell;
 
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry registry) {
@@ -90,6 +94,8 @@ class JobSendLedgerReceiptTransactionTest {
         ledger = new JobSendLedger(jdbc, counters, transactions);
         dispatchQueue = mock(TaskDispatchQueue.class);
         ledger.setDispatchQueue(dispatchQueue);
+        shell = mock(MonitorShellReconciler.class);
+        ledger.setShellReconciler(shell);
 
         var jwt = mock(JwtUtils.class);
         var claims = mock(Claims.class);
@@ -109,6 +115,28 @@ class JobSendLedgerReceiptTransactionTest {
     @AfterEach
     void clearCredential() {
         RequestContextHolder.resetRequestAttributes();
+    }
+
+    @Test
+    void missingMonitorBindingIsNotAnOrdinarySendAndExpiryClaimsOnlyAnUnsentJob() {
+        String id = "expired-monitor";
+        prepare(id);
+        jdbc.update("UPDATE task SET source=? WHERE id=?", MonitorDispatchGuard.SOURCE, id);
+        assertThat(ledger.start(id, "host", 3, "original", "LEGACY", false, 30)).isNull();
+        ledger.setMonitorDispatch(new MonitorDispatchGuard(jdbc, mock(MonitorProbeEvidenceVerifier.class)));
+        assertThat(ledger.start(id, "host", 3, "original", "LEGACY", false, 30)).isNull();
+        jdbc.update("""
+                INSERT INTO monitor_probe_dispatch(task_id,evidence_ref,run_id,job_id,agent_id,generation,send_deadline)
+                VALUES(?,'monitor',99,?,'host',3,TIMESTAMPADD(SECOND,30,CURRENT_TIMESTAMP(6)))
+                """, id, id);
+        assertThat(ledger.expireUnsentMonitor(id, 99)).isFalse();
+        jdbc.update("UPDATE monitor_probe_dispatch SET send_deadline=CURRENT_TIMESTAMP(6) WHERE job_id=?", id);
+        assertThat(ledger.expireUnsentMonitor(id, 100)).isFalse();
+        assertThat(ledger.expireUnsentMonitor(id, 99)).isTrue();
+        assertThat(ledger.expireUnsentMonitor(id, 99)).isFalse();
+        assertThat(ledger.hasAttempt(id)).isFalse();
+        assertThat(jdbc.queryForObject("SELECT status FROM job WHERE id=?", Integer.class, id)).isEqualTo(4);
+        assertThat(jdbc.queryForObject("SELECT failed_count FROM task WHERE id=?", Integer.class, id)).isOne();
     }
 
     @Test
@@ -143,7 +171,7 @@ class JobSendLedgerReceiptTransactionTest {
             assertThat(ledger.owns(id, "host", identity.generation(), "original")).isTrue();
             assertThat(ledger.result(result(id), "host", identity.generation(), "replacement")).isFalse();
             assertThat(ledger.result(result(id), "host", identity.generation(), "original")).isTrue();
-            verifyNoInteractions(dispatchQueue);
+            verifyNoInteractions(dispatchQueue, shell);
             return null;
         });
         assertCommittedReceipt(id);
@@ -161,7 +189,7 @@ class JobSendLedgerReceiptTransactionTest {
         assertThat(attemptState(id)).isEqualTo("SEND_STARTED");
         assertThat(jdbc.queryForObject("SELECT status FROM job WHERE id = ?", Integer.class, id)).isEqualTo(1);
         assertThat(successCount(id)).isZero();
-        verifyNoInteractions(dispatchQueue);
+        verifyNoInteractions(dispatchQueue, shell);
         assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isZero();
 
         expectCommittedReceipt(id);
@@ -190,6 +218,12 @@ class JobSendLedgerReceiptTransactionTest {
     }
 
     private void claim(String id) {
+        prepare(id);
+        // Prepare the claim separately: the one-connection pool is a receipt test.
+        assertThat(ledger.start(id, "host", 3, "original", "LEGACY", false, 30)).isNotNull();
+    }
+
+    private void prepare(String id) {
         jdbc.update("INSERT INTO host_identity (agent_id,generation,active) VALUES ('host',3,TRUE) "
                 + "ON DUPLICATE KEY UPDATE agent_id = agent_id");
         jdbc.update("INSERT INTO task (id,name,status,total_count,success_count,failed_count,timeout_seconds) "
@@ -200,8 +234,6 @@ class JobSendLedgerReceiptTransactionTest {
                     id, id, identity.generation());
             return null;
         });
-        // Prepare the claim separately: the one-connection pool is a receipt test.
-        assertThat(ledger.start(id, "host", 3, "original", "LEGACY", false, 30)).isNotNull();
     }
 
     private void expectCommittedReceipt(String id) {
@@ -218,6 +250,7 @@ class JobSendLedgerReceiptTransactionTest {
         assertThat(jdbc.queryForObject("SELECT status FROM task WHERE id = ?", Integer.class, id)).isEqualTo(2);
         assertThat(jobOutput(id)).isEqualTo("token=***");
         verify(dispatchQueue).receiptCommitted(id);
+        verify(shell).receiptCommitted(id);
         verifyNoMoreInteractions(dispatchQueue);
     }
 

@@ -10,7 +10,7 @@
 /* Title and actions */
 .es-page-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: var(--es-padding-md, 16px);
   flex-wrap: wrap;
@@ -25,14 +25,23 @@
 
 .es-page-title-icon {
   display: inline-flex;
+  flex: none;
   align-items: center;
-  font-size: 18px;
-  color: var(--es-color-primary);
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--es-border-radius);
+  font-size: 19px;
+  background: var(--es-color-primary-bg);
+  color: var(--es-color-primary-text);
 }
 
 .es-page-title-text {
   margin: 0;
-  font-size: var(--es-font-size-xl, 20px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: clamp(20px, 1.55vw, 24px);
+  letter-spacing: -0.015em;
   font-weight: 600;
   line-height: var(--es-line-height-lg, 1.5);
   color: var(--es-color-text);
@@ -40,6 +49,8 @@
 
 .es-page-extra {
   display: flex;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   align-items: center;
   gap: var(--es-padding-xs, 8px);
   flex-wrap: wrap;
@@ -61,6 +72,17 @@
 /* Content */
 .es-page-body {
   min-width: 0;
+}
+
+.es-page-extra .ant-btn { min-block-size: 36px; }
+.es-page .ant-table, .es-page time { font-variant-numeric: tabular-nums; }
+.es-page .ant-table-thead > tr > th { color: var(--es-color-text-secondary); }
+
+@media (max-width: 767px) {
+  .es-page { gap: 12px; }
+  .es-page-header { gap: 10px; }
+  .es-page-title { gap: 8px; }
+  .es-page-extra .ant-btn { min-block-size: 40px; }
 }
 
 .es-page-skeleton {

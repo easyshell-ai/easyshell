@@ -1,12 +1,8 @@
 package com.easyshell.server.workflow;
 
-import com.easyshell.server.model.dto.JobResultRequest;
 import com.easyshell.server.model.dto.TaskTargetSnapshot;
-import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.User;
-import com.easyshell.server.repository.AgentRepository;
-import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.repository.UserRepository;
@@ -16,10 +12,6 @@ import com.easyshell.server.repository.WorkflowNodeRunRepository;
 import com.easyshell.server.repository.WorkflowRunProvenanceRepository;
 import com.easyshell.server.repository.WorkflowRunRepository;
 import com.easyshell.server.security.JwtUtils;
-import com.easyshell.server.service.HostAclService;
-import com.easyshell.server.service.HostIdentityService;
-import com.easyshell.server.service.TaskService;
-import com.easyshell.server.websocket.AgentWebSocketHandler;
 import com.easyshell.server.workflow.engine.WorkflowWatchdog;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -28,38 +20,33 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
-import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.reset;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -67,19 +54,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Real engine, task gate, ACL, approval and persistence; Redis and agent transport are mocked.
+ * Real engine, task gate, ACL, approval and persistence; Redis and the remote socket are mocked.
  * Skipped by default without an isolated synthetic EASYSHELL_DISPATCH_HMAC_KEY supplied by the runner.
  * Static HMAC mocks cannot provide evidence on the engine's executor threads.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @EnabledIfEnvironmentVariable(named = "EASYSHELL_DISPATCH_HMAC_KEY", matches = ".+")
 @TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:h2:mem:workflow_exact_dispatch_approval_integration;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;MODE=MySQL",
-        "spring.datasource.driver-class-name=org.h2.Driver",
-        "spring.datasource.username=sa",
-        "spring.datasource.password=",
+        "spring.jpa.hibernate.ddl-auto=none",
         "spring.jpa.show-sql=false",
         "logging.level.org.hibernate.SQL=warn",
         "easyshell.workflow.approval.dispatch-enabled=true",
@@ -88,7 +73,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "easyshell.workflow.engine.poll-interval-ms=50",
         "easyshell.workflow.engine.max-concurrent-runs=2"
 })
-class WorkflowExactDispatchApprovalIntegrationTest {
+class WorkflowExactDispatchApprovalIntegrationTest extends WorkflowAgentTestSupport {
     @org.junit.jupiter.api.BeforeEach
     void completeSetupFixture() {
         jdbc.update("UPDATE lite_setup_state SET initialized = 1 WHERE id = 1");
@@ -98,18 +83,12 @@ class WorkflowExactDispatchApprovalIntegrationTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
     @MockitoBean StringRedisTemplate redis;
-    @MockitoBean AgentWebSocketHandler agentTransport;
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
     @Autowired UserRepository users;
     @Autowired PasswordEncoder passwords;
     @Autowired JwtUtils jwt;
-    @Autowired AgentRepository agents;
-    @Autowired HostIdentityService identities;
-    @Autowired HostAclService acl;
-    @Autowired TaskService taskService;
     @Autowired TaskRepository tasks;
-    @Autowired JobRepository jobs;
     @Autowired WorkflowNodeRunRepository nodeRuns;
     @Autowired WorkflowRunRepository runs;
     @Autowired WorkflowApprovalRepository approvals;
@@ -117,7 +96,6 @@ class WorkflowExactDispatchApprovalIntegrationTest {
     @MockitoSpyBean TaskTargetSnapshotRepository snapshots;
     @Autowired WorkflowRunProvenanceRepository provenance;
     @Autowired PlatformTransactionManager transactions;
-    @Autowired JdbcTemplate jdbc;
     @Autowired WorkflowWatchdog watchdog;
 
     @Test
@@ -149,11 +127,9 @@ class WorkflowExactDispatchApprovalIntegrationTest {
             assertThat(pending.has("detailJson")).isFalse();
 
             decide(fixture, approvalId, "approved");
-            Job dispatched = fixture.dispatched().poll(30, TimeUnit.SECONDS);
-            assertThat(dispatched).as("after-commit dispatch must reach the simulated agent").isNotNull();
+            Job dispatched = fixture.remote().receive(SCRIPT, TIMEOUT);
             String taskId = dispatched.getTaskId();
-            taskService.reportJobResult(new JobResultRequest(dispatched.getId(), fixture.agentId(),
-                    2, 0, "simulated chmod help"), fixture.agentId());
+            fixture.remote().succeed(dispatched, "simulated chmod help");
             await().atMost(TIMEOUT).untilAsserted(() ->
                     assertThat(runs.findById(runId).orElseThrow().getStatus()).isEqualTo("succeeded"));
 
@@ -192,11 +168,10 @@ class WorkflowExactDispatchApprovalIntegrationTest {
                     .andExpect(status().isConflict())
                     .andExpect(jsonPath("$.message").value("APPROVAL_DECIDED"));
             await().during(Duration.ofSeconds(1)).atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
-                assertThat(fixture.dispatched()).isEmpty();
+                fixture.remote().assertDispatchCount(1);
                 assertThat(tasks.count()).isEqualTo(fixture.tasksBefore() + 1);
                 assertThat(jobs.count()).isEqualTo(fixture.jobsBefore() + 1);
                 assertThat(binding(approvalId)).isEqualTo(consumed);
-                verify(agentTransport, times(1)).dispatchJob(eq(fixture.agentId()), any(Job.class), eq(SCRIPT), eq(60));
             });
         } finally {
             cancel(fixture);
@@ -288,7 +263,7 @@ class WorkflowExactDispatchApprovalIntegrationTest {
         AtomicReference<String> attemptedTask = new AtomicReference<>();
         AtomicBoolean snapshotWasWritten = new AtomicBoolean();
         AtomicBoolean bindingWasConsumed = new AtomicBoolean();
-        TaskTargetSnapshotRepository snapshotSpy = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(snapshots);
+        TaskTargetSnapshotRepository snapshotSpy = AopTestUtils.getUltimateTargetObject(snapshots);
         try {
             long approvalId = waitingApproval(fixture);
             var original = binding(approvalId);
@@ -376,12 +351,11 @@ class WorkflowExactDispatchApprovalIntegrationTest {
             assertThat(node.getTaskId()).isNull();
             assertThat(node.getAttempt()).isEqualTo(1);
         });
-        assertThat(fixture.dispatched()).isEmpty();
-        verify(agentTransport, never()).dispatchJob(eq(fixture.agentId()), any(Job.class), anyString(), anyInt());
+        fixture.remote().assertDispatchCount(0);
     }
 
     private record Fixture(long workflowId, String runId, Long ownerId, String token, String agentId,
-                           LinkedBlockingQueue<Job> dispatched, long tasksBefore, long jobsBefore) { }
+                           BoundAgent remote, long tasksBefore, long jobsBefore) { }
 
     private Fixture start(String name) throws Exception {
         return start(name, "shell");
@@ -395,9 +369,9 @@ class WorkflowExactDispatchApprovalIntegrationTest {
             assertThat(pendingApproval(approvalId, fixture.token()).path("detail").path("scriptType").asText())
                     .isEqualTo("bash");
             decide(fixture, approvalId, "approved");
-            Job dispatched = fixture.dispatched().poll(30, TimeUnit.SECONDS);
-            assertThat(dispatched).isNotNull();
+            Job dispatched = fixture.remote().receive(SCRIPT, TIMEOUT);
             assertThat(tasks.findById(dispatched.getTaskId()).orElseThrow().getScriptType()).isEqualTo("bash");
+            fixture.remote().succeed(dispatched, "simulated bash help");
         } finally { cancel(fixture); }
     }
 
@@ -456,9 +430,8 @@ class WorkflowExactDispatchApprovalIntegrationTest {
     void inconsistentPriorTaskEvidenceIsDeniedByDecisionEndpoint(String damage) throws Exception {
         Fixture fixture = start("prior-evidence", "shell", true);
         try {
-            Job low = fixture.dispatched().poll(30, TimeUnit.SECONDS);
-            assertThat(low).isNotNull();
-            taskService.reportJobResult(new JobResultRequest(low.getId(), fixture.agentId(), 2, 0, "ready"), fixture.agentId());
+            Job low = fixture.remote().receive("echo ready", TIMEOUT);
+            fixture.remote().succeed(low, "ready");
             await().atMost(TIMEOUT).untilAsserted(() -> {
                 var current = nodeRuns.findByRunIdAndNodeKeyAndAttempt(fixture.runId(), NODE, 1);
                 assertThat(current).isPresent();
@@ -476,7 +449,14 @@ class WorkflowExactDispatchApprovalIntegrationTest {
                     duplicate.setStatus("succeeded"); duplicate.setTaskId(prior.getTaskId());
                     nodeRuns.saveAndFlush(duplicate);
                 }
-                case "incomplete_snapshot" -> jdbc.update("UPDATE task_target_snapshot SET completed = 0 WHERE task_id = ?", low.getTaskId());
+                case "incomplete_snapshot" -> {
+                    assertThatThrownBy(() -> jdbc.update(
+                            "UPDATE task_target_snapshot SET completed = 0 WHERE task_id = ?", low.getTaskId()))
+                            .isInstanceOf(DataAccessException.class).hasMessageContaining("SEND_IMMUTABLE");
+                    // Model an incomplete historical read without disabling the immutable send guard.
+                    TaskTargetSnapshotRepository snapshotSpy = AopTestUtils.getUltimateTargetObject(snapshots);
+                    doReturn(Optional.empty()).when(snapshotSpy).findComplete(low.getTaskId());
+                }
                 default -> throw new AssertionError(damage);
             }
             long before = tasks.count();
@@ -486,16 +466,15 @@ class WorkflowExactDispatchApprovalIntegrationTest {
                     .andExpect(status().isForbidden());
             assertThat(approvals.findById(id).orElseThrow().getStatus()).isEqualTo("pending");
             assertThat(tasks.count()).isEqualTo(before);
-            assertThat(fixture.dispatched()).isEmpty();
+            fixture.remote().assertDispatchCount(1);
         } finally { cancel(fixture); }
     }
 
     @Test void nonemptyInputAndPriorLowTaskDoNotBlockExactConfirmation() throws Exception {
         Fixture fixture = start("prior-low-input", "shell", true);
         try {
-            Job low = fixture.dispatched().poll(30, TimeUnit.SECONDS);
-            assertThat(low).isNotNull();
-            taskService.reportJobResult(new JobResultRequest(low.getId(), fixture.agentId(), 2, 0, "{\"ok\":true}"), fixture.agentId());
+            Job low = fixture.remote().receive("echo ready", TIMEOUT);
+            fixture.remote().succeed(low, "{\"ok\":true}");
             await().atMost(TIMEOUT).untilAsserted(() -> {
                 assertThat(runs.findById(fixture.runId()).orElseThrow().getStatus()).isEqualTo("waiting");
                 assertThat(nodeRuns.findByRunIdAndNodeKeyAndAttempt(fixture.runId(), NODE, 1).orElseThrow().getApprovalId()).isNotNull();
@@ -505,12 +484,11 @@ class WorkflowExactDispatchApprovalIntegrationTest {
             assertThat(pending.path("canApprove").asBoolean()).isTrue();
             assertThat(pending.path("canReject").asBoolean()).isTrue();
             decide(fixture, id, "approved");
-            Job high = fixture.dispatched().poll(30, TimeUnit.SECONDS);
-            assertThat(high).isNotNull();
-            taskService.reportJobResult(new JobResultRequest(high.getId(), fixture.agentId(), 2, 0, "done"), fixture.agentId());
+            Job high = fixture.remote().receive(SCRIPT, TIMEOUT);
+            fixture.remote().succeed(high, "done");
             await().atMost(TIMEOUT).untilAsserted(() -> assertThat(runs.findById(fixture.runId()).orElseThrow().getStatus()).isEqualTo("succeeded"));
             assertThat(provenance.findComplete(fixture.runId()).orElseThrow().taskIds()).hasSize(2);
-            verify(agentTransport, times(1)).dispatchJob(eq(fixture.agentId()), any(Job.class), eq(SCRIPT), anyInt());
+            fixture.remote().assertDispatchCount(2);
         } finally { cancel(fixture); }
     }
 
@@ -526,17 +504,7 @@ class WorkflowExactDispatchApprovalIntegrationTest {
         jdbc.update("INSERT INTO user_refresh_generation(user_id,generation) VALUES (?,0)", owner.getId());
         String token = "Bearer " + jwt.generateAccessToken(owner.getId(), owner.getUsername(), 0L);
         String agentId = "ag-exact-" + suffix;
-        Agent agent = new Agent();
-        agent.setId(agentId);
-        agent.setHostname("exact-approval-host");
-        agent.setIp("127.0.0.1");
-        agent.setStatus(1);
-        agents.saveAndFlush(agent);
-        identities.initializeExisting(List.of(agentId));
-        assertThat(acl.isActiveGeneration(owner.getId(), agentId, 1L)).isTrue();
-        var dispatched = new LinkedBlockingQueue<Job>();
-        when(agentTransport.dispatchJob(eq(agentId), any(Job.class), eq(SCRIPT), anyInt()))
-                .thenAnswer(call -> { dispatched.add(call.getArgument(1)); return true; });
+        BoundAgent remote = connectAgent(agentId, owner.getId());
         String definition = """
                 {"schemaVersion":1,"defaultOnUpstreamFailure":"skip","onRejection":"abort",
                  "variables":{},"nodes":[{"key":"permissions_help","type":"script-exec",
@@ -545,8 +513,6 @@ class WorkflowExactDispatchApprovalIntegrationTest {
                  "targets":{"mode":"explicit","agentIds":["%s"]}}}],"edges":[]}
                 """.formatted(scriptType, agentId);
         if (priorLowTask) {
-            when(agentTransport.dispatchJob(eq(agentId), any(Job.class), eq("echo ready"), anyInt()))
-                    .thenAnswer(call -> { dispatched.add(call.getArgument(1)); return true; });
             var tree = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(definition);
             tree.putObject("variables").putObject("message").put("type", "string").put("required", true);
             var low = mapper.createObjectNode().put("key", "prior").put("type", "script-exec").put("name", "Prior LOW task");
@@ -581,7 +547,7 @@ class WorkflowExactDispatchApprovalIntegrationTest {
                                 ? "{\"input\":{\"message\":\"valid input\"}}" : "{\"input\":{}}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200))
                 .andReturn().getResponse().getContentAsString()).path("id").asText();
-        return new Fixture(workflowId, runId, owner.getId(), token, agentId, dispatched, tasksBefore, jobsBefore);
+        return new Fixture(workflowId, runId, owner.getId(), token, agentId, remote, tasksBefore, jobsBefore);
     }
 
     private long waitingApproval(Fixture fixture) {
@@ -606,8 +572,7 @@ class WorkflowExactDispatchApprovalIntegrationTest {
     private void assertNoDispatch(Fixture fixture) {
         assertThat(tasks.count()).isEqualTo(fixture.tasksBefore());
         assertThat(jobs.count()).isEqualTo(fixture.jobsBefore());
-        assertThat(fixture.dispatched()).isEmpty();
-        verify(agentTransport, never()).dispatchJob(eq(fixture.agentId()), any(Job.class), anyString(), anyInt());
+        fixture.remote().assertDispatchCount(0);
     }
 
     private JsonNode pendingApproval(long approvalId, String token) throws Exception {

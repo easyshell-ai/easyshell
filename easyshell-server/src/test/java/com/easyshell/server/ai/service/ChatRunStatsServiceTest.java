@@ -35,6 +35,8 @@ class ChatRunStatsServiceTest {
         stats.record("r1", "s1", "COMPLETED", start, end, 250L, 4000L, 2000L, 3);
         var view = stats.latest("s1", 1L);
         assertThat(view).isNotNull();
+        assertThat(java.time.Instant.parse(view.startedAt()).toEpochMilli()).isEqualTo(start);
+        assertThat(java.time.Instant.parse(view.finishedAt()).toEpochMilli()).isEqualTo(end);
         assertThat(view.elapsedMs()).isEqualTo(end - start);
         assertThat(view.inputTokens()).isEqualTo(150L);
         assertThat(view.outputTokens()).isEqualTo(30L);

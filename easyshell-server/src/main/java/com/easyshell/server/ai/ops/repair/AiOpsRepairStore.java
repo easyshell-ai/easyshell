@@ -3,6 +3,7 @@ package com.easyshell.server.ai.ops.repair;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairEvidence.Frozen;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairEvidence.Sample;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairScope.Binding;
+import com.easyshell.server.common.exception.BusinessException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -60,9 +61,17 @@ class AiOpsRepairStore {
         return one("SELECT * FROM ai_ops_repair_attempt WHERE dispatched_task_id=? FOR UPDATE", this::attempt, task);
     }
 
-    List<Attempt> byIncident(long incidentId) {
-        return jdbc.query("SELECT * FROM ai_ops_repair_attempt WHERE incident_id=? ORDER BY id DESC LIMIT 20",
-                this::attempt, incidentId);
+    Optional<Attempt> latestForOwner(long actor, long incidentId) {
+        // An owned incident without a repair has an empty detail. A missing or foreign incident has none.
+        return jdbc.query("""
+                SELECT a.* FROM ai_ops_incident i
+                  LEFT JOIN ai_ops_repair_attempt a ON a.incident_id=i.id AND a.actor_id=i.actor_id
+                    AND a.plan_id=i.plan_id AND a.session_id=i.session_id
+                 WHERE i.id=? AND i.actor_id=? ORDER BY a.id DESC LIMIT 1
+                """, rs -> {
+            if (!rs.next()) throw new BusinessException(404, "AI_OPS_INCIDENT_NOT_FOUND");
+            return rs.getObject("id") == null ? Optional.empty() : Optional.of(attempt(rs, 0));
+        }, incidentId, actor);
     }
 
     long create(Binding binding, String invocation, String revision, Intent intent) {
@@ -99,6 +108,26 @@ class AiOpsRepairStore {
 
     Optional<Asset> asset(long id) {
         return one("SELECT * FROM ai_ops_repair_asset WHERE id=?", this::asset, id);
+    }
+
+    // All three knowledge scopes share verified snapshots. A bare asset ID is not a publication.
+    static final String VERIFIED_EXPERIENCES = """
+              FROM ai_ops_repair_experience e
+              JOIN ai_ops_repair_attempt a ON a.id=e.origin_attempt_id AND a.state='VERIFIED'
+                AND e.scope_kind IN ('HOST','CLUSTER','GENERAL')
+              LEFT JOIN ai_ops_repair_asset v ON v.id=a.asset_id
+              LEFT JOIN script s ON s.id=v.script_id
+            """;
+
+    Long experienceVersion(Long id) {
+        if (id == null) return null;
+        return one("SELECT v.id " + VERIFIED_EXPERIENCES + " WHERE v.id=? LIMIT 1",
+                (rs, n) -> rs.getLong(1), id).orElse(null);
+    }
+
+    Optional<Asset> experienceAsset(long id) {
+        return one("SELECT v.id,s.id AS script_id,v.library_version,v.execution_json " + VERIFIED_EXPERIENCES
+                + " WHERE v.id=? LIMIT 1", this::asset, id);
     }
 
     Optional<Asset> latestAsset(String executionDigest) {

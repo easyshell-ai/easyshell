@@ -1,6 +1,7 @@
 package com.easyshell.server.service.impl;
 
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.dto.HostProvisionRequest;
 import com.easyshell.server.model.entity.HostCredential;
 import com.easyshell.server.model.vo.HostCredentialVO;
@@ -25,7 +26,6 @@ import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
-import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
 
@@ -44,7 +44,6 @@ public class HostProvisionServiceImpl implements HostProvisionService {
     @Autowired private com.easyshell.server.service.AuditLogService audit;
     @Autowired private InventoryAppearanceService inventoryAppearance;
     @Autowired(required = false) private com.easyshell.server.service.AgentRuntimeService runtimeService;
-    private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private void requireUser() {
         users.requireActive(SecurityContextHolder.getContext().getAuthentication());
@@ -228,8 +227,8 @@ public class HostProvisionServiceImpl implements HostProvisionService {
                 .managedInstallAvailable(entity.getId()!=null && attempts.hasInstalledManagedInstall(entity.getId()))
                 .bootstrapSessionId(entity.getBootstrapSessionId())
                 .hostKeySha256(entity.getHostKeySha256())
-                .createdAt(entity.getCreatedAt() == null ? null : entity.getCreatedAt().format(FMT))
-                .updatedAt(entity.getUpdatedAt() == null ? null : entity.getUpdatedAt().format(FMT));
+                .createdAt(StorageTime.iso(entity.getCreatedAt()))
+                .updatedAt(StorageTime.iso(entity.getUpdatedAt()));
         if (linkedAgentId != null) {
             agentRepository.findById(linkedAgentId).ifPresent(agent -> {
                 if (runtimeService != null) runtimeService.enrich(agent);
@@ -239,8 +238,8 @@ public class HostProvisionServiceImpl implements HostProvisionService {
                         .cpuModel(agent.getCpuModel()).cpuCores(agent.getCpuCores()).memTotal(agent.getMemTotal())
                         .agentVersion(agent.getAgentVersion())
                         .cpuUsage(agent.getCpuUsage()).memUsage(agent.getMemUsage()).diskUsage(agent.getDiskUsage())
-                        .lastHeartbeat(agent.getLastHeartbeat() == null ? null : agent.getLastHeartbeat().format(FMT))
-                        .registeredAt(agent.getRegisteredAt() == null ? null : agent.getRegisteredAt().format(FMT))
+                        .lastHeartbeat(StorageTime.iso(agent.getLastHeartbeat()))
+                        .registeredAt(StorageTime.iso(agent.getRegisteredAt()))
                         .authMode(agent.getAuthMode()).generation(agent.getGeneration())
                         .lifecyclePending(agent.getLifecyclePending()).lifecycleState(agent.getLifecycleState())
                         .runtime(agent.getRuntime());

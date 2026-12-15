@@ -7,6 +7,8 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.monitor.service.MonitorObservation;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Map;
@@ -16,6 +18,7 @@ import static com.easyshell.server.ai.ops.AiOpsStore.*;
 
 @Component
 @RequiredArgsConstructor
+@Transactional(isolation = Isolation.READ_COMMITTED)
 class AiOpsSessionAccess {
     private static final Set<String> ADMITTED = Set.of("RUNNING", "WAITING", "COMPLETED");
     private final AiOpsStore store;
@@ -24,7 +27,7 @@ class AiOpsSessionAccess {
 
     record Scope(PlanRow plan, IncidentRow incident, Map<String, Long> hosts, boolean mayWrite, boolean bounded,
                  List<String> networkTargets, boolean mayWriteNetwork, Long draftProbeId) {
-        String pinnedHost() { return incident == null ? null : incident.agentId(); }
+        String pinnedHost() { return incident == null || incident.subscriptionId() != null ? null : incident.agentId(); }
         boolean configuration() { return incident == null; }
     }
 
@@ -32,27 +35,34 @@ class AiOpsSessionAccess {
         StartRow start = store.start(context.sessionId()).orElse(null);
         if (start == null || start.runId() == null || !Long.valueOf(start.actorId()).equals(context.userId()) || !ADMITTED.contains(start.status())
                 || !targets.actorActive(start.actorId())) return null;
-        PlanRow plan = store.plan(start.planId(), lock);
+        // Even a retained read or trial callback must observe the current wake version under the plan lock.
+        PlanRow plan = store.plan(start.planId(), lock || start.incidentId() == null);
         boolean build = context.executionMode() == ChatExecutionMode.BUILD;
         boolean bounded = ResourceScopes.isBound(context.scope());
         if (start.incidentId() != null) {
             IncidentRow incident = store.incident(start.incidentId())
-                    .filter(row -> row.sessionId().equals(context.sessionId()) && row.actorId() == start.actorId())
+                    .filter(row -> row.sessionId().equals(context.sessionId()) && row.actorId() == start.actorId()
+                            && row.planId() == plan.id() && plan.actorId() == row.actorId())
                     .orElse(null);
             if (incident == null) return null;
+            if (incident.subscriptionId() != null) {
+                // These sessions can read their own frozen metric, never a probe's full output or host tools.
+                return new Scope(plan, incident, Map.of(), false, bounded, List.of(), false, null);
+            }
             var hosts = contexts.current(plan, incident, true) && incident.agentId() != null
                     ? Map.of(incident.agentId(), incident.generation()) : Map.<String, Long>of();
             var allowed = restrict(context, hosts);
-            boolean networkIncident = !bounded && plan.enabled() && incident.agentId() == null
+            boolean networkIncident = !bounded && plan.enabled() && plan.wakeEnabled() && incident.agentId() == null
                     && MonitorObservation.NETWORK_KINDS.contains(incident.trigger().kind())
                     && plan.networkTargets().contains(incident.target());
-            boolean currentNetwork = networkIncident && contexts.current(plan, incident, false);
+            boolean currentNetwork = networkIncident && contexts.current(plan, incident, true);
             Long draft = networkIncident ? draftProbe(start, plan, incident) : null;
             return new Scope(plan, incident, allowed, build && !allowed.isEmpty(), bounded,
                     currentNetwork || draft != null ? List.of(incident.target()) : List.of(),
                     build && (draft != null || currentNetwork && "FIRING".equals(incident.status())), draft);
         }
-        if (!plan.enabled() || plan.version() != start.planVersion()
+        if (!plan.enabled() || plan.actorId() != start.actorId() || plan.version() != start.planVersion()
+                || !start.configurationAllowed(plan)
                 || store.latestConfiguration(plan.id()).filter(s -> s.sessionId().equals(context.sessionId())).isEmpty()) {
             return null;
         }

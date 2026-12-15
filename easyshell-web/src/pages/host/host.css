@@ -6,7 +6,7 @@
   display: grid;
   gap: 12px;
   padding: 14px 16px;
-  border-radius: 12px;
+  border-radius: var(--es-border-radius-lg);
   background: var(--es-color-bg-container);
   border: 1px solid var(--es-color-border-secondary);
 }
@@ -62,14 +62,15 @@
 /* Host Cards (20px padding, 4px grid rhythm) */
 .host-card.ant-card {
   height: 100%;
-  border-radius: 12px;
+  border-radius: var(--es-border-radius-lg);
   border-color: var(--es-color-border-secondary);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.host-card.ant-card:hover {
+.host-card.ant-card:hover,
+.host-card.ant-card:focus-within {
   border-color: var(--es-color-primary-border, var(--es-color-border));
-  box-shadow: 0 4px 16px rgba(20, 20, 19, 0.06);
+  box-shadow: 0 2px 8px var(--es-color-primary-bg);
 }
 
 .host-card .ant-card-body {

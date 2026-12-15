@@ -1,22 +1,22 @@
 package com.easyshell.server.ai.service;
 
-import com.easyshell.server.ai.model.entity.AiInspectReport;
 import com.easyshell.server.ai.model.entity.AiScheduledTask;
-import com.easyshell.server.ai.repository.AiInspectReportRepository;
 import com.easyshell.server.ai.repository.AiScheduledTaskRepository;
-import com.easyshell.server.ai.security.SensitiveDataFilter;
-import com.easyshell.server.model.dto.TaskCreateRequest;
-import com.easyshell.server.model.entity.Task;
+import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.time.ScheduleCalendar;
+import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.TaskScheduler;
-import org.springframework.scheduling.support.CronTrigger;
-import org.springframework.scheduling.support.CronExpression;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.Trigger;
+import org.springframework.scheduling.TriggerContext;
 import org.springframework.stereotype.Service;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -26,230 +26,210 @@ import java.util.concurrent.*;
 public class AiSchedulerService {
 
     private final AiScheduledTaskRepository scheduledTaskRepository;
-    private final AiInspectReportRepository reportRepository;
     private final AuditLogService auditLogService;
     private final TaskScheduler taskScheduler;
-    private final SensitiveDataFilter sensitiveDataFilter;
-    private final ScheduledTaskNotifier scheduledTaskNotifier;
     private final InspectExecutionService inspectExecutionService;
-    private final ScheduledTargetResolver targetResolver;
     private final AiSecurityScanScheduleService securitySchedules;
-    @org.springframework.beans.factory.annotation.Autowired
-    private com.easyshell.server.security.LiteUserAccess users;
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private AiScheduleOccurrenceService occurrences;
+    private final LiteUserAccess users;
+    private final AiScheduleOccurrenceService occurrences;
+    private final ScheduledScriptClaims claims;
 
     private final Map<Long, ScheduledFuture<?>> scheduledFutures = new ConcurrentHashMap<>();
+    private final ThreadPoolExecutor workers = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(32), task -> {
+                Thread thread = new Thread(task, "scheduled-script");
+                thread.setDaemon(true);
+                return thread;
+            }, new ThreadPoolExecutor.AbortPolicy());
+    private long seedAfter;
+    private long retrySeedAfter = -1;
 
     public void init() {
-        List<AiScheduledTask> enabledTasks = scheduledTaskRepository.findByEnabledTrueOrderByCreatedAtDesc();
-        for (AiScheduledTask task : enabledTasks) {
-            scheduleTask(task);
-        }
-        log.info("Loaded {} enabled scheduled tasks", enabledTasks.size());
+        scheduledTaskRepository.findByEnabledTrueAndTaskTypeIgnoreCase(AiScheduledTask.SECURITY_SCAN)
+                .forEach(this::scheduleTask);
     }
 
     @PreDestroy
     public void destroy() {
         scheduledFutures.values().forEach(f -> f.cancel(false));
         scheduledFutures.clear();
+        workers.shutdownNow();
     }
 
     public void scheduleTask(AiScheduledTask task) {
-        cancelTask(task.getId());
-        if (task.requiresCreatorReview()) {
-            log.info("Scheduled task {} needs review by its creator before it can run", task.getId());
+        if (!task.isSecurityScan() || !Boolean.TRUE.equals(task.getEnabled()) || task.requiresCreatorReview()) {
+            cancelTask(task.getId());
             return;
         }
+        Integer version = task.getDefinitionVersion();
+        if (version == null) return;
         try {
-            String cronExpr = normalizeCronExpression(task.getCronExpression());
-            java.time.ZoneId zone;
-            try { zone = java.time.ZoneId.of(task.getTimeZone() == null || task.getTimeZone().isBlank()
-                    ? "Asia/Shanghai" : task.getTimeZone()); }
-            catch (RuntimeException invalid) { zone = java.time.ZoneId.of("Asia/Shanghai"); }
-            CronTrigger trigger = new CronTrigger(cronExpr, zone);
-            ScheduledFuture<?> future = taskScheduler.schedule(
-                    () -> executeScheduledTask(task.getId()),
-                    trigger
-            );
-            scheduledFutures.put(task.getId(), future);
-            log.info("Scheduled task [{}] id={} cron={}", task.getName(), task.getId(), task.getCronExpression());
+            var trigger = new SecurityTrigger(ScheduledScriptCron.calendar(task));
+            // Commit order and afterCommit delivery order can differ. Check the durable version
+            // inside the same per-key operation that replaces the timer.
+            scheduledFutures.compute(task.getId(), (id, previous) -> {
+                if (!version.equals(scheduledTaskRepository.activeSecurityVersion(id))) return previous;
+                var next = taskScheduler.schedule(() -> executeSecurity(id, version, null, trigger.planned), trigger);
+                if (next == null) return previous;
+                if (previous != null) previous.cancel(false);
+                return next;
+            });
         } catch (Exception e) {
             log.error("Failed to schedule task [{}]: {}", task.getName(), e.getMessage());
         }
     }
 
-    /** Validates the six-field Spring cron syntax before a schedule is persisted or enabled. */
+    /** Spring reschedules after completion. Carry the actual trigger instant across callback delays. */
+    static final class SecurityTrigger implements Trigger {
+        private final ScheduleCalendar calendar;
+        private volatile Instant planned;
+
+        SecurityTrigger(ScheduleCalendar calendar) { this.calendar = calendar; }
+
+        @Override
+        public Instant nextExecution(TriggerContext context) {
+            Instant after = context.lastCompletion();
+            if (after == null) after = context.getClock().instant();
+            Instant previous = context.lastScheduledExecution();
+            if (previous != null && previous.isAfter(after)) after = previous;
+            planned = calendar.next(after);
+            return planned;
+        }
+    }
+
     public static String normalizeCronExpression(String value) {
-        if (value == null || value.isBlank()) {
-            throw new com.easyshell.server.common.exception.BusinessException(400, "CRON_EXPRESSION_INVALID");
-        }
-        String normalized = value.trim().replace('?', '*');
-        try {
-            CronExpression.parse(normalized);
-            return normalized;
-        } catch (IllegalArgumentException invalid) {
-            throw new com.easyshell.server.common.exception.BusinessException(400, "CRON_EXPRESSION_INVALID");
-        }
+        return ScheduleCalendar.normalize(value);
     }
 
     public void cancelTask(Long taskId) {
-        ScheduledFuture<?> future = scheduledFutures.remove(taskId);
-        if (future != null) {
+        scheduledFutures.computeIfPresent(taskId, (id, future) -> {
+            if (scheduledTaskRepository.activeSecurityVersion(id) != null) return future;
             future.cancel(false);
             log.info("Cancelled scheduled task id={}", taskId);
-        }
+            return null;
+        });
     }
 
     public void executeScheduledTaskAsync(Long scheduledTaskId, Long actorId) {
-        users.requireActive(actorId);
         AiScheduledTask task = scheduledTaskRepository.findById(scheduledTaskId)
-                .orElseThrow(() -> new com.easyshell.server.common.exception.BusinessException(404, "NOT_FOUND"));
+                .orElseThrow(() -> new BusinessException(404, "NOT_FOUND"));
+        executeScheduledTaskAsync(task, actorId, null);
+    }
+
+    public void executeScheduledTaskAsync(AiScheduledTask task, Long actorId, String requestKey) {
+        users.requireActive(actorId);
         requireCreator(task, actorId);
         requireCreatorReviewComplete(task);
-        taskScheduler.schedule(() -> executeScheduledTask(scheduledTaskId, true, actorId),
-                java.time.Instant.now());
+        long id = task.getId();
+        Integer version = task.getDefinitionVersion();
+        if (version == null || version < 1) throw new BusinessException(409, "SCHEDULE_DEFINITION_CHANGED");
+        if (task.isSecurityScan()) {
+            Instant requested = Instant.now().truncatedTo(ChronoUnit.MICROS);
+            var manual = securitySchedules.prepareManual(id, version, actorId, requestKey);
+            taskScheduler.schedule(() -> executeSecurity(id, version, manual, requested), requested);
+        } else {
+            handoff(claims.manual(id, version, actorId, requestKey));
+        }
     }
 
     public static void requireCreator(AiScheduledTask task, Long actorId) {
         if (actorId == null || !actorId.equals(task.getCreatedBy())) {
-            throw new com.easyshell.server.common.exception.BusinessException(403, "SCHEDULE_CREATOR_ONLY");
+            throw new BusinessException(403, "SCHEDULE_CREATOR_ONLY");
         }
     }
 
     public static void requireCreatorReviewComplete(AiScheduledTask task) {
         if (task.requiresCreatorReview()) {
-            throw new com.easyshell.server.common.exception.BusinessException(409, "SCHEDULE_CREATOR_REVIEW_REQUIRED");
+            throw new BusinessException(409, "SCHEDULE_CREATOR_REVIEW_REQUIRED");
         }
     }
 
-    public void executeScheduledTask(Long scheduledTaskId) {
-        executeScheduledTask(scheduledTaskId, false, null);
+    private void executeSecurity(long id, Integer version, AiSecurityScanScheduleService.ManualRun manual, Instant planned) {
+        if (planned == null) return;
+        AiScheduledTask task = scheduledTaskRepository.findById(id).orElse(null);
+        if (task == null || !task.isSecurityScan() || !Objects.equals(version, task.getDefinitionVersion())
+                || task.requiresCreatorReview()) return;
+        if (manual != null ? !manual.actor().equals(task.getCreatedBy()) : !Boolean.TRUE.equals(task.getEnabled())) return;
+        var calendar = ScheduledScriptCron.calendar(task);
+        if (manual == null && !calendar.next(planned.minusSeconds(1)).equals(planned)) return;
+        securitySchedules.execute(task, planned, manual);
     }
 
-    private void executeScheduledTask(Long scheduledTaskId, boolean manualRun, Long triggerActor) {
-        AiScheduledTask scheduledTask = scheduledTaskRepository.findById(scheduledTaskId).orElse(null);
-        if (scheduledTask == null) {
-            log.warn("Scheduled task {} not found, skipping", scheduledTaskId);
-            return;
+    @Scheduled(fixedDelay = 1000)
+    public void scanScripts() {
+        claims.due().forEach(this::claim);
+        if (seedAfter < 0) return;
+        var page = claims.uninitialized(seedAfter);
+        for (var candidate : page) {
+            // Finish the pass before retrying. Keep only the earliest failed boundary, not
+            // a queue of stale definitions. Successful seeds leave the query automatically.
+            if (!claim(candidate) && retrySeedAfter < 0) retrySeedAfter = seedAfter;
+            seedAfter = candidate.id();
         }
-        if (scheduledTask.requiresCreatorReview() || (manualRun && !triggerActor.equals(scheduledTask.getCreatedBy()))) {
-            log.warn("Scheduled task {} failed its creator check, skipping", scheduledTaskId);
-            return;
+        if (page.size() < ScheduledScriptClaims.BATCH) {
+            seedAfter = retrySeedAfter;
+            retrySeedAfter = -1;
         }
-        if (!manualRun && !scheduledTask.getEnabled()) {
-            log.warn("Scheduled task {} disabled, skipping", scheduledTaskId);
-            return;
-        }
-        if (scheduledTask.isSecurityScan()) {
-            securitySchedules.execute(scheduledTask, manualRun, triggerActor);
-            return;
-        }
-        String occurrenceId = null;
-        if (occurrences != null) {
-            occurrenceId = occurrences.claim(scheduledTaskId, scheduledTask.getTimeZone(), manualRun);
-            if (occurrenceId == null) {
-                log.info("Scheduled task {} slot already claimed by another instance", scheduledTaskId);
-                return;
-            }
-        }
-        if (scheduledTask.executionActor() == null || scheduledTask.executionActor() <= 0) {
-            log.warn("Scheduled task {} has no valid owner, skipping", scheduledTaskId);
-            if (occurrenceId != null) occurrences.failed(occurrenceId, "Execution account is not bound");
-            saveReport(scheduledTask,"执行账号未绑定",null,"failed");
-            auditFailure(scheduledTask,triggerActor,manualRun,"Execution account is not bound");
-            return;
-        }
+    }
 
-        log.info("Executing scheduled task [{}] id={}", scheduledTask.getName(), scheduledTask.getId());
-
-        AiInspectReport runningReport = null;
+    private boolean claim(ScheduledScriptClaims.Candidate candidate) {
         try {
-        List<String> agentIds = targetResolver.resolve(scheduledTask);
-        if (agentIds.isEmpty()) {
-            log.warn("No agents resolved for scheduled task [{}]", scheduledTask.getName());
-            if (occurrenceId != null) occurrences.failed(occurrenceId, "No target hosts");
-            saveReport(scheduledTask, "无可用目标主机", null, "failed");
-            auditFailure(scheduledTask,triggerActor,manualRun,"No target hosts");
-            return;
-        }
-
-        String script = resolveScript(scheduledTask);
-        if (script == null || script.isBlank()) {
-            log.warn("No script resolved for scheduled task [{}]", scheduledTask.getName());
-            if (occurrenceId != null) occurrences.failed(occurrenceId, "Empty script");
-            saveReport(scheduledTask, "脚本内容为空", null, "failed");
-            auditFailure(scheduledTask,triggerActor,manualRun,"Empty script");
-            return;
-        }
-
-            users.requireActive(scheduledTask.executionActor());
-            if (manualRun) users.requireActive(triggerActor);
-            TaskCreateRequest request = new TaskCreateRequest();
-            request.setName("[定时] " + scheduledTask.getName());
-            request.setScriptContent(script);
-            request.setAgentIds(agentIds);
-            request.setTimeoutSeconds(120);
-            // The task ID is not yet bound to the final script and targets, so it cannot justify a risk-gate exemption.
-            // Until that exact binding exists, the single dispatch gate rejects scheduled inspections with any risk other than LOW.
-            var execution = inspectExecutionService.create(scheduledTask, request);
-            runningReport = execution.report();
-            Task task = execution.task();
-            if ("pending_confirmation".equals(runningReport.getStatus())) {
-                if (occurrenceId != null) occurrences.sent(occurrenceId, runningReport.getId(), task.getId());
-                Long actor=manualRun ? triggerActor : scheduledTask.executionActor();
-                auditLogService.log(actor,actorName(actor),"SCHEDULED_TASK_CONFIRMATION_REQUIRED","ai_scheduled_task",
-                        String.valueOf(scheduledTaskId),"executionAccount="+scheduledTask.executionActor()+", task="+task.getId()
-                                +", source="+(manualRun ? "manual" : "scheduler"),null,"pending");
-                scheduledTask.setLastRunAt(LocalDateTime.now());scheduledTaskRepository.save(scheduledTask);
-                return;
-            }
-
-            // Both LOW and confirmed runs are observed by the same durable tracker and
-            // postprocessor. Never run a second analysis/notification path here.
-            String status="running";
-            if (occurrenceId != null) occurrences.sent(occurrenceId, runningReport.getId(), task.getId());
-
-            scheduledTask.setLastRunAt(LocalDateTime.now());
-            scheduledTaskRepository.save(scheduledTask);
-
-            Long auditActor = manualRun ? triggerActor : scheduledTask.executionActor();
-            auditLogService.log(auditActor, users.requireActive(auditActor).getUsername(),
-                    "SCHEDULED_TASK_EXECUTE", "ai_scheduled_task",
-                    String.valueOf(scheduledTask.getId()),
-                    "executionAccount=" + scheduledTask.executionActor() + ", source=" + (manualRun ? "manual" : "scheduler") + ", status=" + status,
-                    manualRun ? null : "scheduler", status);
-
-        } catch (Exception e) {
-            Long auditActor = manualRun ? triggerActor : scheduledTask.executionActor();
-            auditLogService.log(auditActor, actorName(auditActor), runningReport==null ? "SCHEDULED_TASK_EXECUTE" : "SCHEDULED_TASK_BOOKKEEPING", "ai_scheduled_task",
-                    String.valueOf(scheduledTaskId), "executionAccount=" + scheduledTask.executionActor()
-                            + ", source=" + (manualRun ? "manual" : "scheduler")
-                            + (runningReport==null ? ", submission failed" : ", bookkeeping failed after submission"),
-                    manualRun ? null : "scheduler", "failure");
-            log.error("Failed to execute scheduled task id={} ({})", scheduledTaskId, e.getClass().getSimpleName());
-            // Update the EXISTING running report instead of creating a duplicate
-            if (runningReport != null) {
-                preserveCommittedExecution(runningReport);
-                reportRepository.save(runningReport);
-                if (occurrenceId != null) occurrences.unknown(occurrenceId, runningReport.getId(),
-                        runningReport.getExecutionTaskId(), "Bookkeeping failed after submission");
-            } else {
-                if (occurrenceId != null) occurrences.failed(occurrenceId, e.getMessage());
-                saveReport(scheduledTask, sensitiveDataFilter.filter("执行异常: " + e.getMessage()), null,
-                        e instanceof com.easyshell.server.common.exception.BusinessException business
-                                && business.getCode()==449 ? "blocked" : "failed");
-            }
-            scheduledTask.setLastRunAt(LocalDateTime.now());
-            scheduledTaskRepository.save(scheduledTask);
+            handoff(claims.claim(candidate));
+            return true;
+        } catch (RuntimeException failure) {
+            log.warn("Script claim failed schedule={} exception={}", candidate.id(), failure.getClass().getSimpleName());
+            return false;
         }
     }
 
-    static void preserveCommittedExecution(AiInspectReport report) {
-        // Submission is already durable; bookkeeping failures cannot describe its outcome.
-        if(report.getExecutionTaskId()!=null) report.setStatus("running");
-        else if(report.getPendingTaskId()!=null) report.setStatus("pending_confirmation");
-        report.setAiAnalysis("Bookkeeping failed after submission; execution status will be reconciled from durable task records.");
+    private void handoff(String id) {
+        if (id == null) return;
+        try {
+            workers.execute(() -> executeClaim(id));
+        } catch (RejectedExecutionException rejected) {
+            var pending = claims.pending(id);
+            if (occurrences.failUnbound(id, "WORKER_QUEUE_FULL") && pending != null) {
+                audit(pending, id, "SCHEDULED_TASK_EXECUTE", "WORKER_QUEUE_FULL", "failure");
+            }
+        }
+    }
+
+    private void executeClaim(String id) {
+        ScheduledScriptClaims.Pending pending = null;
+        InspectExecutionService.Execution execution;
+        try {
+            pending = claims.pending(id);
+            if (pending == null) return;
+            users.requireActive(pending.intent().actor());
+            execution = inspectExecutionService.create(id);
+        } catch (RuntimeException failure) {
+            String reason = submissionFailure(failure);
+            boolean failed = occurrences.failUnbound(id, reason);
+            if (pending != null) {
+                audit(pending, id, failed ? "SCHEDULED_TASK_EXECUTE" : "SCHEDULED_TASK_BOOKKEEPING",
+                        failed ? reason : "check durable binding", "failure");
+            }
+            log.warn("Script submission failed occurrence={} reason={} exception={}",
+                    id, reason, failure.getClass().getSimpleName());
+            return;
+        }
+
+        // A committed task or confirmation is owned by the tracker, even when bookkeeping fails.
+        boolean waiting = "pending_confirmation".equals(execution.report().getStatus());
+        audit(pending, id, waiting ? "SCHEDULED_TASK_CONFIRMATION_REQUIRED" : "SCHEDULED_TASK_EXECUTE",
+                "task=" + execution.task().getId(), waiting ? "pending" : "running");
+    }
+
+    private static String submissionFailure(RuntimeException failure) {
+        if (!(failure instanceof BusinessException business)) return "SUBMISSION_FAILED";
+        // Only public reason codes may reach history. Never copy scripts, provider messages or SQL errors.
+        String code = Objects.toString(business.getErrorCode(), Objects.toString(business.getMessage(), ""));
+        if (code.startsWith("DISPATCH_CONFIRMATION_UNAVAILABLE:")) return "DISPATCH_CONFIRMATION_UNAVAILABLE";
+        return switch (code) {
+            case "SCHEDULE_TARGET_BUSY", "SCHEDULE_CAPACITY_EXHAUSTED", "DISPATCH_CONFIRMATION_UNAVAILABLE" -> code;
+            case "SCHEDULE_TARGETS_CHANGED" -> "TARGET_COVERAGE_INCOMPLETE";
+            default -> "SUBMISSION_FAILED";
+        };
     }
 
     private String actorName(Long actor) {
@@ -257,32 +237,17 @@ public class AiSchedulerService {
         catch (RuntimeException unavailable) { return "account:" + actor; }
     }
 
-    private void auditFailure(AiScheduledTask scheduled,Long triggerActor,boolean manualRun,String reason) {
-        Long actor=manualRun ? triggerActor : scheduled.executionActor();
-        auditLogService.log(actor,actorName(actor),"SCHEDULED_TASK_EXECUTE","ai_scheduled_task",
-                String.valueOf(scheduled.getId()),"executionAccount="+scheduled.executionActor()+", source="
-                        +(manualRun ? "manual" : "scheduler")+", "+reason,manualRun ? null : "scheduler","failure");
-    }
-
-    private String resolveScript(AiScheduledTask task) {
-        if (task.getScriptTemplate() != null && !task.getScriptTemplate().isBlank()) {
-            return task.getScriptTemplate();
+    private void audit(ScheduledScriptClaims.Pending pending, String id, String action, String detail, String status) {
+        long actor = pending.intent().actor();
+        boolean manual = pending.intent().manual();
+        try {
+            auditLogService.log(actor, actorName(actor), action, "ai_scheduled_task",
+                    String.valueOf(pending.scheduleId()), "executionAccount=" + actor + ", source="
+                            + (manual ? "manual" : "scheduler") + ", occurrence=" + id + ", " + detail,
+                    manual ? null : "scheduler", status);
+        } catch (RuntimeException failure) {
+            log.warn("Script audit failed occurrence={} exception={}", id, failure.getClass().getSimpleName());
         }
-
-        return getBuiltInTemplate(task.getTaskType());
-    }
-
-    private AiInspectReport saveReport(AiScheduledTask task, String scriptOutput, String aiAnalysis, String status) {
-        AiInspectReport report = new AiInspectReport();
-        report.setScheduledTaskId(task.getId());
-        report.setTaskType(task.getTaskType());
-        report.setTaskName(task.getName());
-        report.setTargetSummary(task.getTargetType() + ": " + task.getTargetIds());
-        report.setScriptOutput(scriptOutput);
-        report.setAiAnalysis(aiAnalysis);
-        report.setStatus(status);
-        report.setCreatedBy(task.executionActor());
-        return reportRepository.save(report);
     }
 
     public record BuiltInTemplate(String type, String name, String description, String script, String aiPrompt) {}

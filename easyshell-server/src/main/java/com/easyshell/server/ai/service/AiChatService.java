@@ -44,7 +44,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
-import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 @Slf4j
@@ -218,7 +217,6 @@ public class AiChatService {
         });
     }
 
-    private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final com.fasterxml.jackson.databind.ObjectMapper EVENT_JSON =
             new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
 
@@ -664,6 +662,7 @@ public class AiChatService {
             request.setProvider(payload.provider());
             request.setModel(payload.model());
             request.setReasoningEffort(payload.loop().reasoningEffort());
+            request.setPlanModelOverride(payload.loop().planModelOverride());
             request.setEnableTools(payload.enableTools());
             request.setSelectedMcpId(payload.selectedMcpId());
             request.setSelectedKnowledgeBaseId(payload.selectedKnowledgeBaseId());
@@ -1250,12 +1249,12 @@ public class AiChatService {
                 .parentSessionId(session.getParentSessionId())
                 .agentName(session.getAgentName())
                 .resourceAgentId(session.getResourceAgentId())
-                .archivedAt(session.getArchivedAt() != null ? session.getArchivedAt().format(FMT) : null)
+                .archivedAt(ChatTimestamps.toOffsetIso(session.getArchivedAt()))
                 .title(session.getTitle())
                 .provider(session.getProvider())
                 .messageCount(session.getMessageCount())
-                .createdAt(session.getCreatedAt() != null ? session.getCreatedAt().format(FMT) : null)
-                .updatedAt(session.getUpdatedAt() != null ? session.getUpdatedAt().format(FMT) : null)
+                .createdAt(ChatTimestamps.toOffsetIso(session.getCreatedAt()))
+                .updatedAt(ChatTimestamps.toOffsetIso(session.getUpdatedAt()))
                 .build();
     }
 

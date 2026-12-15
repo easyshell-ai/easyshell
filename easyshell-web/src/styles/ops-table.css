@@ -78,11 +78,10 @@
   z-index: 3;
   padding-block: 9px;
   background: var(--es-color-fill-quaternary);
-  color: var(--es-color-text-tertiary);
+  color: var(--es-color-text-secondary);
   border-bottom: 1px solid var(--es-color-border-secondary);
-  font-size: 0.75rem;
-  font-weight: 400;
-  letter-spacing: 0.01em;
+  font-size: var(--es-font-size-sm);
+  font-weight: 500;
   white-space: nowrap;
 }
 

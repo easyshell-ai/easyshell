@@ -173,8 +173,8 @@ public class DagExecutor {
 
         Optional<AgentDefinition> agentOpt = Optional.empty();
         if (agentExecutionResolver != null) {
-            agentOpt = Optional.ofNullable(agentExecutionResolver.delegation(
-                    step.getAgent() == null ? "execute" : step.getAgent(), null));
+            agentOpt = Optional.ofNullable(agentExecutionResolver.planAgent(
+                    step.getAgent() == null ? "execute" : step.getAgent(), request.getPlanModelOverride()));
             if (agentOpt.isEmpty() && !agentExecutionResolver.allowsLegacyDefinitions()) {
                 acceptStatus(request, step, "failed", stepStatusMap, stateMap);
                 sink.next(AgentEvent.error("Plan step uses an unsupported agent type"));

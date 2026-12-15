@@ -4,7 +4,9 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.util.CryptoUtils;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -162,6 +164,7 @@ public class ProviderConnectionService {
         if (defaultRef(DEFAULT_EMBEDDING_KEY) != null && id.equals(defaultRef(DEFAULT_EMBEDDING_KEY).connectionId())) {
             throw new BusinessException(409, "该连接是默认 Embedding，请先切换默认 Embedding");
         }
+        requireNoPlanReference(connection.id(), null);
         if (referencedByAgentConfig(id)) {
             throw new BusinessException(409, "该连接仍被 Agent 配置引用，请先修改对应 Agent 模型覆盖");
         }
@@ -239,6 +242,7 @@ public class ProviderConnectionService {
                 && model.modelId().equals(defaultEmbedding.modelId())) {
             throw new BusinessException(409, "该模型是默认 Embedding，请先切换");
         }
+        requireNoPlanReference(connectionId, model.modelId());
         repository.deleteModel(modelRecordId);
     }
 
@@ -525,12 +529,13 @@ public class ProviderConnectionService {
                     .findFirst().map(ProviderConnectionRepository.ModelRow::modelId).orElse("");
         }
         if (modelId.isBlank()) throw new BusinessException(409, "该连接没有可用模型，请先同步并启用模型");
-        var model = repository.findModel(connectionId, modelId).orElse(null);
-        Map<String, Object> params = model == null ? Map.of() : readParams(model.paramsJson());
+        var model = requireEnabledModel(connectionId, modelId);
+        if (isEmbeddingModel(modelId)) throw new BusinessException(400, "Embedding 模型不能用于对话");
+        Map<String, Object> params = readParams(model.paramsJson());
         return new Runtime(connectionId, connection.displayName(), connection.protocol(), connection.authType(),
                 connection.baseUrl(), decryptOrEmpty(connection.credentialCiphertext()), connection.revision(),
                 modelId, number(params.get("temperature")), number(params.get("topP")),
-                integer(params.get("maxTokens")), model == null ? null : model.contextWindow());
+                integer(params.get("maxTokens")), model.contextWindow());
     }
 
     private Runtime embeddingRuntime(String connectionId, String modelOverride) {
@@ -548,6 +553,28 @@ public class ProviderConnectionService {
         return new Runtime(connectionId, connection.displayName(), connection.protocol(), connection.authType(),
                 connection.baseUrl(), decryptOrEmpty(connection.credentialCiphertext()), connection.revision(),
                 modelId, null, null, null, null);
+    }
+
+    private void requireNoPlanReference(String connectionId, String modelId) {
+        var reader = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+        boolean referenced = repository.hasPlanReference(connectionId, modelId, definition -> {
+            try {
+                JsonNode root = reader.readTree(definition);
+                if (root == null || !root.isObject()) return false;
+                String provider = root.path("provider").textValue();
+                if (provider == null || !connectionId.equals(provider.trim())) return false;
+                if (!root.hasNonNull("model")) return modelId == null;
+                String model = root.get("model").textValue();
+                return model != null && (modelId == null || modelId.equals(model.trim()));
+            } catch (JsonProcessingException malformed) {
+                // A malformed definition must not hide references in later rows.
+                return false;
+            }
+        });
+        if (referenced) {
+            String subject = modelId == null ? "该连接" : "该模型";
+            throw new BusinessException(409, "MODEL_IN_USE_BY_PLAN", subject + "仍被定时任务或运维计划引用，请先修改对应模型配置");
+        }
     }
 
     private boolean referencedByWorkflow(String connectionId) {
@@ -587,10 +614,15 @@ public class ProviderConnectionService {
     private void requireUsableModel(ModelRef ref) {
         var connection = requireConnection(ref.connectionId());
         if (!connection.enabled()) throw new BusinessException(409, "模型连接已禁用");
-        var model = repository.findModel(ref.connectionId(), ref.modelId())
+        requireEnabledModel(ref.connectionId(), ref.modelId());
+    }
+
+    private ProviderConnectionRepository.ModelRow requireEnabledModel(String connectionId, String modelId) {
+        var model = repository.findModel(connectionId, modelId)
                 .orElseThrow(() -> new BusinessException(400, "模型不在该连接的目录中"));
         if (!model.enabled()) throw new BusinessException(409, "模型已停用");
         if (model.missing()) throw new BusinessException(409, "模型已不在供应商目录中");
+        return model;
     }
 
     private ProviderConnectionRepository.ConnectionRow requireConnection(String id) {

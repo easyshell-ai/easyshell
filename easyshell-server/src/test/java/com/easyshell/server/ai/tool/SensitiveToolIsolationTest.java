@@ -27,7 +27,7 @@ class SensitiveToolIsolationTest {
         ScriptRepository scripts = mock(ScriptRepository.class);
         Script secret = new Script(); secret.setId(1L); secret.setName("secret"); secret.setContent("secret-content"); secret.setIsPublic(false); secret.setCreatedBy(2L);
         Script own = new Script(); own.setId(2L); own.setName("own"); own.setIsPublic(false); own.setCreatedBy(1L);
-        when(service.findAllSummaries()).thenReturn(List.of(
+        when(service.findLibrarySummaries()).thenReturn(List.of(
                 new com.easyshell.server.model.vo.ScriptSummaryVO(1L, "secret", null, "shell", false, false, 1, null),
                 new com.easyshell.server.model.vo.ScriptSummaryVO(2L, "own", null, "shell", false, false, 1, null)));
         when(scripts.findById(1L)).thenReturn(Optional.of(secret));
@@ -51,8 +51,11 @@ class SensitiveToolIsolationTest {
         when(tasks.findById(7L)).thenReturn(Optional.of(task));
         ScheduledTaskTool tool = new ScheduledTaskTool(tasks, reports, scheduler, users, mock(InspectReportAccessService.class));
         assertThat(tool.triggerScheduledTask(7L)).contains("拒绝");
-        assertThat(tool.forUser(1L, null).triggerScheduledTask(7L)).contains("已触发");
-        verify(scheduler).executeScheduledTaskAsync(7L,1L);
+        assertThat(tool.forUser(1L, null).triggerScheduledTask(7L)).contains("SCHEDULE_CREATOR_ONLY");
+        verifyNoInteractions(scheduler);
+        task.setCreatedBy(1L);
+        assertThat(tool.forUser(1L, null).triggerScheduledTask(7L)).contains("已提交");
+        verify(scheduler).executeScheduledTaskAsync(task, 1L, null);
     }
 
     @Test void reportsFilterBeforeApplyingLimit() {

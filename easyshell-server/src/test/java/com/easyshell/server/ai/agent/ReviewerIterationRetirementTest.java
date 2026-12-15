@@ -28,7 +28,7 @@ class ReviewerIterationRetirementTest {
                 .thenReturn("PASS");
         var reviewer = new ReviewerAgent(engine, repository, mock(ChatModelFactory.class), config, mock(MessageSource.class));
         var resolver = mock(AgentExecutionResolver.class);
-        when(resolver.delegation("reviewer", null)).thenReturn(definition);
+        when(resolver.planAgent("reviewer", null)).thenReturn(definition);
         reviewer.setAgentExecutionResolver(resolver);
 
         assertEquals("PASS", reviewer.review(new ExecutionPlan(), "检查计划", context));

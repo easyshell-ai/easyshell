@@ -1,6 +1,5 @@
 package com.easyshell.server.ai.question;
 
-import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
@@ -19,17 +18,7 @@ class ChatQuestionMigrationMySqlTest {
         String url = System.getenv("EASYSHELL_QUESTION_PROOF_URL");
         String user = System.getenv("EASYSHELL_QUESTION_PROOF_USER");
         String password = System.getenv("EASYSHELL_QUESTION_PROOF_PASSWORD");
-        assertThat(user).isNotBlank();
-        assertThat(password).isNotNull();
-        var flyway = Flyway.configure().dataSource(url, user, password)
-                .locations("classpath:db/migration")
-                .cleanDisabled(true).validateOnMigrate(true).baselineOnMigrate(false).load();
-        var first = flyway.migrate();
-        assertThat(first.success).isTrue();
-        assertThat(first.migrationsExecuted).isEqualTo(1);
-        var second = flyway.migrate();
-        assertThat(second.success).isTrue();
-        assertThat(second.migrationsExecuted).isZero();
+        ChatMigrationProof.migrate(url, user, password, "1.2.31", "1.2.32", 1);
         try (var connection = DriverManager.getConnection(url, user, password);
              var statement = connection.createStatement()) {
             try (var rows = statement.executeQuery("SELECT COUNT(*) FROM information_schema.tables "

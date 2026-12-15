@@ -1168,24 +1168,61 @@
   gap: 14px;
 }
 
-.security-launch-note {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 9px 11px;
-  border-inline-start: 3px solid var(--es-color-primary);
-  background: var(--es-color-primary-bg);
+.security-launch-modal.ant-modal {
+  top: max(20px, min(8vh, 72px));
+  padding-bottom: 0;
 }
 
-.security-launch-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.security-launch-modal .ant-modal-body {
+  max-block-size: calc(100dvh - 208px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 2px;
 }
 
-.security-launch-field > label {
-  font-size: 0.75rem;
-  font-weight: 500;
+.security-launch-modal .ant-modal-header {
+  margin-block-end: 16px;
+}
+
+.security-launch-modal .ant-modal-footer {
+  margin-block-start: 18px;
+}
+
+.security-launch-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 18px;
+}
+
+.security-launch-help {
+  display: grid;
+  gap: 8px;
+  max-inline-size: min(340px, 76vw);
+}
+
+.security-launch-hosts {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
+  column-gap: 16px;
+}
+
+.security-launch-hosts > :only-child {
+  grid-column: 1 / -1;
+}
+
+.security-launch-ai {
+  border-block-start: 1px solid var(--es-color-border-secondary);
+  padding-block-start: 14px;
+}
+
+@media (max-width: 600px) {
+  .security-launch-modal.ant-modal { top: 12px; }
+  .security-launch-modal .ant-modal-container { padding: 16px; }
+  .security-launch-modal .ant-modal-body { max-block-size: calc(100dvh - 156px); }
+  .security-launch-hosts { grid-template-columns: minmax(0, 1fr); }
+  .security-launch-form .ant-select,
+  .security-launch-form textarea { min-block-size: 40px; font-size: 16px; }
 }
 
 .security-launch-cta {
@@ -1204,9 +1241,8 @@
 
 /* Shared auto-approve policy inside the investigation launch form. */
 .security-auto-approve {
-  padding: 12px;
-  border: 1px solid var(--security-line);
-  border-radius: var(--security-radius);
+  padding: 10px 14px;
+  border-radius: var(--es-border-radius);
   background: var(--es-color-fill-quaternary);
 }
 
@@ -1214,8 +1250,10 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  font-weight: 500;
 }
+
+.security-auto-approve-head .ant-switch { margin-inline-start: auto; }
 
 .security-auto-approve-icon {
   display: inline-flex;
@@ -1223,67 +1261,21 @@
   color: var(--es-color-primary);
 }
 
-.security-auto-approve-summary {
-  flex: 1 1 220px;
-  min-width: 0;
-  font-size: 0.75rem;
-  font-weight: 500;
-  color: var(--es-color-text);
-}
-
-.security-auto-approve-hint,
-.security-auto-approve-warning {
-  display: block;
-  font-size: 0.75rem;
-  line-height: 1.55;
+.security-auto-approve-options {
+  display: grid;
+  gap: 12px;
+  margin-block-start: 10px;
 }
 
 .security-auto-approve-levels {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 8px;
-}
-
-.security-auto-approve-levels.is-disabled {
-  opacity: 0.55;
-}
-
-.security-auto-approve-levels.is-disabled .security-auto-approve-row {
-  cursor: not-allowed;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
 }
 
 .security-auto-approve-row {
   display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  min-width: 0;
-  padding: 8px;
-  border: 1px solid var(--security-line);
-  border-radius: 9px;
-  background: var(--es-color-bg-container);
-  cursor: pointer;
-}
-
-.security-auto-approve-row-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.security-auto-approve-row-head {
-  display: flex;
   align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  font-size: 0.75rem;
-  font-weight: 500;
-}
-
-.security-auto-approve-row-desc {
-  color: var(--security-muted);
-  font-size: 0.75rem;
-  line-height: 1.45;
 }
 
 
@@ -1496,49 +1488,6 @@
   outline-offset: 2px;
 }
 
-/* Compact, clickable console summary; replaces the old metric wall. */
-.security-summary-strip {
-  display: flex;
-  align-items: stretch;
-  flex-wrap: wrap;
-  gap: 1px;
-  padding: 4px;
-  border: 1px solid var(--es-color-border-secondary);
-  border-radius: 12px;
-  background: var(--es-color-border-secondary);
-}
-
-.security-summary-strip > button {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  min-width: 118px;
-  padding: 8px 12px;
-  border: 0;
-  border-radius: 8px;
-  background: var(--es-color-bg-container);
-  color: inherit;
-  text-align: start;
-  cursor: pointer;
-}
-
-.security-summary-strip > button:hover {
-  background: var(--es-color-fill-quaternary);
-}
-
-.security-summary-strip strong {
-  font-size: 24px;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-
-.security-summary-strip [data-tone='error'] strong { color: var(--es-color-error); }
-.security-summary-strip [data-tone='warning'] strong { color: var(--es-color-warning); }
-.security-summary-strip [data-tone='info'] strong { color: var(--es-color-info); }
-.security-summary-strip [data-tone='success'] strong { color: var(--es-color-success); }
-.security-summary-strip span { color: var(--es-color-text-secondary); font-size: 0.75rem; }
-.security-summary-strip .es-help-tip { align-self: center; margin: 0 10px; }
-
 .security-launch-footer {
   display: flex;
   justify-content: flex-end;
@@ -1549,16 +1498,12 @@
   min-width: 148px;
 }
 
-/* ---------------------------------------------------------------------------
-   2026 security surface refresh — warm canvas, calmer type, fewer boxes.
-   Every color still comes from the shared --es-* tokens.
-   --------------------------------------------------------------------------- */
 .security-console {
-  --security-radius-lg: 16px;
-  --security-radius: 12px;
+  --security-radius-lg: var(--es-border-radius-lg);
+  --security-radius: var(--es-border-radius);
   --security-surface-warm: color-mix(in srgb, var(--es-color-primary) 4%, var(--es-color-bg-container));
   --security-surface-warm-strong: color-mix(in srgb, var(--es-color-primary) 8%, var(--es-color-bg-container));
-  gap: 20px;
+  gap: 16px;
 }
 
 .security-console .security-panel {
@@ -1600,71 +1545,52 @@
   padding: 18px 20px 20px;
 }
 
-/* Summary tiles */
 .security-summary-strip {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr)) auto;
-  gap: 10px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid var(--security-line);
+  border-radius: var(--security-radius-lg);
+  background: var(--security-line);
 }
 
 .security-summary-strip > button {
   display: flex;
   min-width: 0;
-  flex-direction: column;
+  flex-direction: column-reverse;
   align-items: flex-start;
-  gap: 4px;
-  padding: 16px 18px;
-  border: 1px solid var(--security-line);
-  border-radius: var(--security-radius);
+  justify-content: space-between;
+  gap: 6px;
+  padding: 14px 16px;
+  border: 0;
   background: var(--security-panel);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--es-color-text) 3%, transparent);
-  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
 }
 
-.security-summary-strip > button:hover {
-  border-color: color-mix(in srgb, var(--es-color-primary) 28%, var(--security-line));
-  background: var(--security-surface-warm);
-  transform: translateY(-1px);
-}
+.security-summary-strip > button:hover { background: var(--es-color-fill-quaternary); }
+.security-summary-strip > button:focus-visible { outline: 2px solid var(--es-color-primary-text); outline-offset: -2px; }
+.security-summary-strip [data-tone='error'] strong { color: var(--es-color-error-text); }
+.security-summary-strip [data-tone='warning'] strong { color: var(--es-color-warning-text); }
+.security-summary-strip [data-tone='info'] strong { color: var(--es-color-info-text); }
+.security-summary-strip [data-tone='success'] strong { color: var(--es-color-success-text); }
 
 .security-summary-strip strong {
   font-size: 24px;
   font-weight: 600;
   letter-spacing: -0.02em;
-  line-height: 1.05;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
-}
-
-.security-summary-strip > button strong .anticon {
-  display: inline-flex;
-  font-size: 20px;
 }
 
 .security-summary-strip span {
   color: var(--es-color-text-secondary);
-  font-size: 0.75rem;
-  line-height: 1.35;
-}
-
-.security-summary-strip .es-help-tip {
-  grid-column: auto;
-  align-self: center;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  margin: 0;
-  border: 1px solid var(--security-line);
-  border-radius: 50%;
-  background: var(--security-panel);
-  color: var(--security-muted);
-  font-size: 0.75rem;
-  cursor: help;
+  font-size: var(--es-font-size-sm);
+  line-height: 1.5;
 }
 
 /* Tabs and command bar */
@@ -2052,9 +1978,8 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .security-summary-strip .es-help-tip {
-    display: none;
-  }
+  .security-summary-strip > button { padding: 10px 14px; }
+  .security-summary-strip > button:last-child { grid-column: 1 / -1; }
 
   .security-scan-metrics {
     grid-template-columns: minmax(0, 1fr);
@@ -2091,23 +2016,35 @@
 
 /* Launch form: one readable rhythm instead of stacked micro fields. */
 .security-launch-form .ant-form-item {
-  margin-bottom: 18px;
+  margin-bottom: 14px;
+  min-width: 0;
 }
 
-.security-launch-form .ant-form-item-label > label {
+.security-launch-form .ant-form-item-label { padding-block-end: 4px; }
+
+.security-launch-form .ant-form-item-label > label,
+.security-launch-form .ops-form-label {
   font-size: 14px;
   font-weight: 500;
+  min-block-size: 24px;
 }
 
-.security-launch-form .ant-form-item-extra {
-  margin-top: 6px;
-  color: var(--security-muted);
-  font-size: 0.75rem;
-  line-height: 1.55;
+.security-launch-form .ops-form-label .es-help-tip { margin-block: -2px; }
+
+.security-launch-form .ops-form-label {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  margin-block-end: 4px;
+}
+
+.security-launch-form .ops-form-label label > span {
+  color: var(--es-color-error-text);
+  margin-inline-end: 4px;
 }
 
 .security-launch-form .ant-alert {
-  border-radius: var(--security-radius);
+  margin-block-end: 12px;
 }
 
 .security-launch-bound-hint {
@@ -2120,8 +2057,10 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  margin-top: -10px;
+  margin-block: -8px 12px;
 }
+
+.security-launch-target-actions:empty { display: none; }
 
 .security-launch-target-actions .ant-btn-link {
   padding-inline: 2px;

@@ -14,6 +14,55 @@ for image in "$server_image" "$web_image" "$sandbox_image"; do
 done
 export EASYSHELL_SERVER_IMAGE="$server_image" EASYSHELL_WEB_IMAGE="$web_image" EASYSHELL_CODE_SANDBOX_IMAGE="$sandbox_image"
 preflight
+# An older installer runs this bundle's updater against the installed Compose files.
+# Forward only missing settings; never replace a site's explicit service overrides.
+clock_settings() {
+  dc config --format json 2>/dev/null | python3 -c '
+import json,re,sys
+env=json.load(sys.stdin)["services"]["easyshell-server"].get("environment", {})
+offset=env.get("EASYSHELL_STORAGE_OFFSET")
+if offset is None:
+    print("unset")
+elif re.fullmatch(r"([+-](0[0-9]|1[0-3]):[0-5][0-9]|\+14:00)", offset) and offset != "-00:00":
+    print(offset)
+else:
+    sys.exit(1)
+print("EASYSHELL_MAINTENANCE_ZONE" in env)
+' 2>/dev/null
+}
+clock_query() {
+  docker exec "$mysql" sh -ec '
+    export MYSQL_PWD="$(cat /secrets/db_password)"
+    exec mysql -uroot --database "$1" -Nse "$2"
+  ' sh "$db" "$1" 2>/dev/null
+}
+verify_clock() {
+  local settings offset persisted exists bound
+  settings=$(clock_settings) || die 'cannot resolve EASYSHELL_STORAGE_OFFSET; use a MySQL offset from -13:59 to +14:00 (+00:00 for UTC)'
+  if [[ ${settings%%$'\n'*} == unset || ${settings##*$'\n'} == False ]]; then
+    clock_override=$'services:\n  easyshell-server:\n    environment:'
+    if [[ ${settings%%$'\n'*} == unset ]]; then
+      clock_override+=$'\n      EASYSHELL_STORAGE_OFFSET:'
+    fi
+    if [[ ${settings##*$'\n'} == False ]]; then
+      clock_override+=$'\n      EASYSHELL_MAINTENANCE_ZONE: ${EASYSHELL_MAINTENANCE_ZONE:-UTC}'
+    fi
+    settings=$(clock_settings) || die 'cannot forward EASYSHELL_STORAGE_OFFSET; use a MySQL offset from -13:59 to +14:00 (+00:00 for UTC)'
+  fi
+  offset=${settings%%$'\n'*}
+  persisted=$(unset EASYSHELL_STORAGE_OFFSET; clock_settings) || die 'cannot verify persistent EASYSHELL_STORAGE_OFFSET'
+  [[ "$offset" == "${persisted%%$'\n'*}" ]] || die 'persist EASYSHELL_STORAGE_OFFSET in the installation .env before upgrading; shell-only overrides cannot survive recreation'
+  exists=$(clock_query "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='storage_clock'") || die 'cannot inspect storage clock'
+  case "$exists" in
+    0) [[ "$offset" != unset ]] || die 'review the historical DATETIME/TIMESTAMP encoding and set EASYSHELL_STORAGE_OFFSET in the installation .env before upgrading (e.g. +08:00 for verified stock 2.0.7)' ;;
+    1)
+      bound=$(clock_query 'SELECT storage_offset FROM storage_clock WHERE id=1') || die 'cannot read storage clock'
+      [[ "$offset" != unset ]] || offset=+00:00
+      [[ "$bound" == "$offset" ]] || die 'EASYSHELL_STORAGE_OFFSET does not match the stored database clock' ;;
+    *) die 'invalid storage clock census' ;;
+  esac
+}
+verify_clock
 # Ensure Compose actually uses the requested image overrides, including the one-shot initializer.
 dc config --format json 2>/dev/null | python3 -c '
 import json,os,sys

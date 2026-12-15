@@ -62,10 +62,3 @@ export const MODEL_OPTIONS: Record<string, { value: string; label: string }[]> =
     { value: 'o1', label: 'o1' },
   ],
 };
-
-export const SUGGESTED_PROMPTS = [
-  { icon: '🖥️', text: 'chat.prompt1' },
-  { icon: '📋', text: 'chat.prompt2' },
-  { icon: '💊', text: 'chat.prompt3' },
-  { icon: '🔒', text: 'chat.prompt4' },
-];

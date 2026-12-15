@@ -54,8 +54,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         curl tzdata util-linux passwd iputils-ping libcap2-bin fonts-noto-cjk fonts-wqy-zenhei && \
     rm -rf /var/lib/apt/lists/* && \
-    ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
-    echo "Asia/Shanghai" > /etc/timezone && \
+    ln -sf /usr/share/zoneinfo/Etc/UTC /etc/localtime && \
+    echo "Etc/UTC" > /etc/timezone && \
     groupadd --gid 10001 easyshell && \
     useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin easyshell
 

@@ -64,7 +64,7 @@ class HostSecurityReportTransactionServiceTest {
         assertThat(report.getSnapshotSha256()).isEqualTo("full-1");
         assertThat(report.getRendererVersion())
                 .isEqualTo(HostSecurityReportSnapshotBuilder.RENDERER_VERSION);
-        verify(scans).updateReportState(42L, "PENDING");
+        verify(scans).updateLatestReportState(42L, 1, "PENDING");
         assertThat(scan.getStatus()).isEqualTo(com.easyshell.server.hostsecurity.model
                 .HostSecurityScanStatus.COMPLETED);
     }
@@ -97,7 +97,7 @@ class HostSecurityReportTransactionServiceTest {
         when(targets.findByScanId(42L)).thenReturn(List.of());
         when(observations.findFindingIdsByScanId(42L)).thenReturn(List.of(100L));
         when(findings.findAllById(List.of(100L))).thenReturn(List.of(new HostSecurityFinding()));
-        when(observations.findByFindingIdOrderByReceivedAtDescIdDesc(100L)).thenReturn(List.of());
+        when(observations.findByScanIdAndFindingIdOrderByReceivedAtDescIdDesc(42L, 100L)).thenReturn(List.of());
         when(stateEvents.findByFindingIdOrderByCreatedAtAscIdAsc(100L)).thenReturn(List.of());
         when(reports.findFirstByScanIdOrderByReportVersionDesc(42L)).thenReturn(Optional.of(ready));
         when(snapshots.sourceSha256(ready.getSnapshotJson())).thenReturn("source-old");
@@ -113,6 +113,8 @@ class HostSecurityReportTransactionServiceTest {
 
         assertThat(result.getReportVersion()).isEqualTo(2);
         assertThat(result.getSnapshotSha256()).isEqualTo("full-2");
+        verify(observations).findByScanIdAndFindingIdOrderByReceivedAtDescIdDesc(42L, 100L);
+        verify(observations, never()).findByFindingIdOrderByReceivedAtDescIdDesc(any());
         ArgumentCaptor<HostSecurityReport> inserted = ArgumentCaptor.forClass(HostSecurityReport.class);
         verify(reports).saveAndFlush(inserted.capture());
         assertThat(inserted.getValue().getSnapshotJson()).contains("\"version\":2");

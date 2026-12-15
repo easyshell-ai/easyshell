@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { viewerZone } from '../utils/timeZone';
 import i18n from 'i18next';
 import { businessErrorCode, visibleError } from '../i18n/visibleError';
 
@@ -97,6 +98,7 @@ const requestEpochs = new WeakMap<object, number>();
 request.interceptors.request.use(
   (config) => {
     requestEpochs.set(config, getSessionEpoch());
+    config.headers['X-Time-Zone'] ??= viewerZone();
     const token = getToken();
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;

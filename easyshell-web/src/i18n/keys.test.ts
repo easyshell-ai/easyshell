@@ -30,6 +30,10 @@ const TRANSLATION_FILES = new Set([
   './inventoryDetailExperience.ts',
   './inventoryListExperience.ts',
   './inventoryTableExperience.ts',
+  './monitorRules.ts',
+  './planRules.ts',
+  './scheduleCalendar.ts',
+  './scheduledRuns.ts',
   './localeResources.ts',
 ]);
 

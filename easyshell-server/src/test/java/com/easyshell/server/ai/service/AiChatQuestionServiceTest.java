@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
@@ -138,7 +139,7 @@ class AiChatQuestionServiceTest {
         org.springframework.test.util.ReflectionTestUtils.setField(service, "runs", runs);
         String continuationId = continuations.createWaiting("chat_1", 1L, "run-ended", "MAIN", "QUESTION",
                 "q1", "call-1", "askUser", payload(), "fingerprint",
-                java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(10));
+                StorageTime.now().plusMinutes(10));
         var resumer = mock(ContinuationResumer.class);
         when(resumer.tryResume(continuationId)).thenReturn("run-2");
         org.springframework.test.util.ReflectionTestUtils.setField(service, "continuationResumer", resumer);
@@ -158,7 +159,7 @@ class AiChatQuestionServiceTest {
         insert("q1", "chat_1", "PENDING", "{\"options\":[],\"multiple\":false,\"allowText\":true,\"allowSkip\":false}");
         continuations.createWaiting("chat_1", 1L, "run-1", "MAIN", "QUESTION", "q1", "call-1",
                 "askUser", payload(), "fingerprint",
-                java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(10));
+                StorageTime.now().plusMinutes(10));
 
         service.cancelOrphanedPending();
 

@@ -3,6 +3,7 @@ package com.easyshell.server.service.impl;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.ScriptRequest;
 import com.easyshell.server.model.entity.Script;
+import com.easyshell.server.model.vo.ScriptSummaryVO;
 import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.service.ScriptService;
 import lombok.RequiredArgsConstructor;
@@ -71,22 +72,7 @@ public class ScriptServiceImpl implements ScriptService {
     }
 
     @Override
-    public List<Script> findAll() {
-        return scriptRepository.findAll();
-    }
-
-    @Override
-    public List<com.easyshell.server.model.vo.ScriptSummaryVO> findAllSummaries() {
-        return scriptRepository.findAllSummaries();
-    }
-
-    @Override
-    public List<Script> findTemplates() {
-        return scriptRepository.findByIsTemplateTrue();
-    }
-
-    @Override
-    public List<Script> findUserScripts() {
-        return scriptRepository.findByIsTemplateFalse();
+    public List<ScriptSummaryVO> findLibrarySummaries() {
+        return scriptRepository.findUserSummaries();
     }
 }

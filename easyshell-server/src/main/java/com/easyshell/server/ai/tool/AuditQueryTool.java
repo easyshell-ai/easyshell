@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.tool;
 
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.entity.AuditLog;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.repository.UserRepository;
@@ -68,7 +69,7 @@ public class AuditQueryTool {
 
         for (AuditLog log : page.getContent()) {
             sb.append(String.format("[%s] %s | 用户: %s | 资源: %s/%s | 结果: %s\n",
-                    log.getCreatedAt(),
+                    StorageTime.iso(log.getCreatedAt()),
                     log.getAction(),
                     log.getUsername() != null ? log.getUsername() : "ID:" + log.getUserId(),
                     log.getResourceType() != null ? log.getResourceType() : "-",

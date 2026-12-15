@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.ai.orchestrator.ContinuationPayload;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.common.exception.BusinessException;
@@ -11,6 +12,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -19,7 +22,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
@@ -291,9 +293,18 @@ public class AiChatContinuationService {
 
     public Row findActiveBySession(String sessionId) {
         List<Row> rows = jdbc.query("SELECT * FROM ai_chat_continuation WHERE session_id=? "
-                + "AND state IN ('WAITING','READY','RESUMING') ORDER BY created_at DESC LIMIT 1",
+                        + "AND state IN ('WAITING','READY','RESUMING') ORDER BY created_at DESC LIMIT 1",
                 (rs, n) -> row(rs), sessionId);
         return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** Include committed handoffs, but never borrow a wait from a later turn in this session. */
+    public Row findScanWait(String sessionId, Long actor, String runId) {
+        return jdbc.query("""
+                SELECT * FROM ai_chat_continuation
+                WHERE session_id=? AND user_id=? AND suspended_run_id=?
+                ORDER BY created_at DESC LIMIT 1
+                """, (rs, n) -> row(rs), sessionId, actor, runId).stream().findFirst().orElse(null);
     }
 
     public String payloadJson(String id) {
@@ -370,8 +381,7 @@ public class AiChatContinuationService {
                         rs.getTimestamp(4).toLocalDateTime()), pendingTaskId);
         if (rows.isEmpty()) return null;
         PendingDispatch row = rows.get(0);
-        // DispatchConfirmationService persists expires_at using JVM LocalDateTime.now().
-        if (row.expiresAt().isBefore(LocalDateTime.now())) return null;
+        if (!row.expiresAt().isAfter(StorageTime.now())) return null;
         Integer owner = jdbc.queryForObject("SELECT submitted_by FROM dispatch_confirmation WHERE pending_task_id=?",
                 Integer.class, pendingTaskId);
         String status = jdbc.queryForObject("SELECT status FROM dispatch_confirmation WHERE pending_task_id=?",
@@ -395,7 +405,7 @@ public class AiChatContinuationService {
             if (!"PLAN_CONFIRM".equals(row.loopKind()) || !"PLAN_CONFIRMATION".equals(row.waitKind())
                     || !WAITING.equals(row.state()) || !Objects.equals(row.sessionId(), sessionId)
                     || !Objects.equals(row.userId(), userId)) return null;
-            if (!row.expiresAt().isAfter(LocalDateTime.now(ZoneOffset.UTC))) {
+            if (!row.expiresAt().isAfter(StorageTime.now())) {
                 jdbc.update("UPDATE ai_chat_continuation SET state='READY',answer_json=?,version=version+1 "
                                 + "WHERE id=? AND state='WAITING'", "{\"status\":\"EXPIRED\"}", row.id());
                 return new Ready(row.id(), row.waitKind());
@@ -499,22 +509,40 @@ public class AiChatContinuationService {
     }
 
     private boolean finish(Row row, String state, String questionState, boolean exactVersion) {
+        boolean changed = Boolean.TRUE.equals(transaction.execute(tx ->
+                finishInTransaction(row, state, questionState, exactVersion)));
+        if (changed) resolveQuestion(row);
+        return changed;
+    }
+
+    /** Join the scan/decision transaction. Expiry must not take an already answered wait. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean finishScanWait(Row row, boolean expired) {
+        if (expired && !WAITING.equals(row.state())) return false;
+        String state = expired ? EXPIRED : CANCELLED;
+        boolean changed = finishInTransaction(row, state, state, expired);
+        if (changed) resolveQuestion(row);
+        return changed;
+    }
+
+    private boolean finishInTransaction(Row row, String state, String questionState, boolean exactVersion) {
         boolean question = "QUESTION".equals(row.waitKind()) || "REPEATED_CALL".equals(row.waitKind());
-        boolean changed = Boolean.TRUE.equals(transaction.execute(tx -> {
-            // Question decisions acquire these locks in the same order.
-            if (question) jdbc.queryForList("SELECT id FROM ai_chat_question WHERE id=? FOR UPDATE", row.waitRef());
-            String update = "UPDATE ai_chat_continuation SET state=?,payload_json=NULL,resolved_at=NOW(6),"
-                    + "version=version+1 WHERE id=? AND successor_run_id IS NULL AND ";
-            int updated = exactVersion
-                    ? jdbc.update(update + "state=? AND version=?", state, row.id(), row.state(), row.version())
-                    : jdbc.update(update + "state IN ('WAITING','READY','RESUMING')", state, row.id());
-            if (updated == 1 && question) {
-                jdbc.update("UPDATE ai_chat_question SET state=?,resolved_at=NOW(6) WHERE id=? AND state='PENDING'",
-                        questionState, row.waitRef());
-            }
-            return updated == 1;
-        }));
-        if (changed && question && notifications != null) {
+        // Question decisions acquire these locks in the same order.
+        if (question) jdbc.queryForList("SELECT id FROM ai_chat_question WHERE id=? FOR UPDATE", row.waitRef());
+        String update = "UPDATE ai_chat_continuation SET state=?,payload_json=NULL,resolved_at=NOW(6),"
+                + "version=version+1 WHERE id=? AND successor_run_id IS NULL AND ";
+        int updated = exactVersion
+                ? jdbc.update(update + "state=? AND version=?", state, row.id(), row.state(), row.version())
+                : jdbc.update(update + "state IN ('WAITING','READY','RESUMING')", state, row.id());
+        if (updated == 1 && question) {
+            jdbc.update("UPDATE ai_chat_question SET state=?,resolved_at=NOW(6) WHERE id=? AND state='PENDING'",
+                    questionState, row.waitRef());
+        }
+        return updated == 1;
+    }
+
+    private void resolveQuestion(Row row) {
+        if (notifications != null && ("QUESTION".equals(row.waitKind()) || "REPEATED_CALL".equals(row.waitKind()))) {
             try {
                 notifications.resolveRequest(row.waitRef());
             } catch (RuntimeException failure) {
@@ -522,7 +550,6 @@ public class AiChatContinuationService {
                         failure.getClass().getSimpleName());
             }
         }
-        return changed;
     }
 
     /**
@@ -563,7 +590,7 @@ public class AiChatContinuationService {
 
     public int expireDue() {
         // Compare in one clock domain: the JVM writes expires_at, the database clock may differ.
-        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        LocalDateTime now = StorageTime.now();
         // dispatch_confirmation owns the risk-confirmation deadline.
         List<Row> waiting = jdbc.query("SELECT * FROM ai_chat_continuation WHERE state='WAITING' "
                 + "AND wait_kind<>'RISK_CONFIRMATION' AND expires_at<=? ORDER BY expires_at LIMIT 200",
@@ -619,7 +646,7 @@ public class AiChatContinuationService {
     public LocalDateTime questionExpiry(String questionId) {
         List<LocalDateTime> rows = jdbc.query("SELECT expires_at FROM ai_chat_question WHERE id=?",
                 (rs, n) -> rs.getTimestamp(1).toLocalDateTime(), questionId);
-        return rows.isEmpty() ? LocalDateTime.now(ZoneOffset.UTC).plus(defaultQuestionTtl()) : rows.get(0);
+        return rows.isEmpty() ? StorageTime.now().plus(defaultQuestionTtl()) : rows.get(0);
     }
 
     public String fingerprint(AiToolContext context, String agentKey, String agentHash,

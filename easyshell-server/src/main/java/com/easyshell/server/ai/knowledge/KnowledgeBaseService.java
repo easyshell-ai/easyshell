@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.knowledge;
 
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.time.StorageTime;
 import lombok.AccessLevel;
 import lombok.Setter;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -13,7 +14,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -589,7 +589,7 @@ public class KnowledgeBaseService {
     private static Instant instant(java.sql.Timestamp value) {
         if (value == null) return null;
         LocalDateTime local = value.toLocalDateTime();
-        return local.toInstant(ZoneOffset.UTC);
+        return StorageTime.instant(local);
     }
 
     private static void requireUser(Long userId) {

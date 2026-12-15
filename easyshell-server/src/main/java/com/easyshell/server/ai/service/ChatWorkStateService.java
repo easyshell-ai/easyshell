@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.common.time.StorageTime;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -9,16 +10,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.*;
 
 /** Per-user work lifecycle and read watermark; never conflates user Done with run terminal state. */
 @Service
 public class ChatWorkStateService {
     static final int MAX_DESCENDANT_SESSIONS = 1000;
-    // App display clock for started/done; unread uses stable message IDs, not timestamps.
-    private static final ZoneId APP_ZONE = ZoneId.of("Asia/Shanghai");
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
 
@@ -41,7 +38,7 @@ public class ChatWorkStateService {
 
     /** A real user submission reopens the work item and marks the submitted user message read. */
     public void touchUserMessage(String sessionId, Long userId) {
-        LocalDateTime now = LocalDateTime.now(APP_ZONE);
+        LocalDateTime now = LocalDateTime.now();
         Long watermark = maxMessageId(sessionId);
         transaction.executeWithoutResult(status -> {
             int updated = jdbc.update("UPDATE ai_chat_work_state SET state='IN_WORK', "
@@ -86,7 +83,7 @@ public class ChatWorkStateService {
     }
 
     public void done(String sessionId, Long userId) {
-        LocalDateTime now = LocalDateTime.now(APP_ZONE);
+        LocalDateTime now = LocalDateTime.now();
         Long watermark = maxMessageId(sessionId);
         transaction.executeWithoutResult(status -> {
             int updated = jdbc.update("UPDATE ai_chat_work_state SET state='DONE', done_at=?, "
@@ -108,7 +105,7 @@ public class ChatWorkStateService {
     }
 
     public void reopen(String sessionId, Long userId) {
-        LocalDateTime now = LocalDateTime.now(APP_ZONE);
+        LocalDateTime now = LocalDateTime.now();
         Long watermark = maxMessageId(sessionId);
         transaction.executeWithoutResult(status -> {
             int updated = jdbc.update("UPDATE ai_chat_work_state SET state='IN_WORK', "
@@ -188,7 +185,7 @@ public class ChatWorkStateService {
 
     private int failed(String sessionId, LocalDateTime viewedAt) {
         if (viewedAt == null) return 0;
-        // Run snapshots use the database (UTC) clock; viewed_at is written by NOW(6).
+        // Both timestamps use the database session clock.
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_run_snapshot WHERE session_id=? "
                         + "AND finished=TRUE AND status IN ('FAILED','INTERRUPTED') AND created_at>?",
                 Integer.class, sessionId, Timestamp.valueOf(viewedAt));
@@ -201,8 +198,8 @@ public class ChatWorkStateService {
     }
 
     private static LocalDateTime local(Timestamp value) { return value == null ? null : value.toLocalDateTime(); }
-    private static String text(LocalDateTime value) { return value == null ? null : value.toString(); }
+    private static String text(LocalDateTime value) { return StorageTime.iso(value); }
     private static Long epoch(LocalDateTime value) {
-        return value == null ? null : value.atZone(APP_ZONE).toInstant().toEpochMilli();
+        return value == null ? null : StorageTime.instant(value).toEpochMilli();
     }
 }

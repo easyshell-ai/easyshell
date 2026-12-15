@@ -33,6 +33,8 @@ class DispatchAuthorityArchTest {
             "HostInventoryService.java",            // BUILTIN_READONLY_SCRIPT for host inventory
             "BuiltinDetectionScriptVerifier.java",  // BUILTIN_READONLY_SCRIPT evidence
             "ScheduledTaskEvidenceVerifier.java",   // Rejects USER_SCHEDULED_TASK until intent binding is supported
+            "ScheduledDispatchWaves.java",          // Carries the original gate decision through transactional staging
+            "ScheduledSendGuard.java",              // Verifies low-risk or signed HUMAN_APPROVED evidence on send
             // A workflow approval ancestor authorizes script-exec dispatch (§6.3.2).
             "ScriptExecNodeExecutor.java",          // HUMAN_APPROVED via a workflow approval ancestor
             "WorkflowApprovalEvidenceVerifier.java", // HUMAN_APPROVED evidence from workflow_approval

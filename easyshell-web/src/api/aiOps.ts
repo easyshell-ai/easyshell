@@ -31,6 +31,8 @@ export interface OpsNetworkBinding {
 export interface OpsPlan extends OpsPlanInput {
   id: number;
   actorId?: number;
+  wakeEnabled: boolean;
+  wakeVersion: number;
   firingIncidents?: number;
   version?: number;
   initializationSessionId?: string | null;
@@ -64,6 +66,15 @@ export function saveOpsApprovals(id: number, settings: OpsApprovalSettings): Pro
   return request.put(`${planPath(id)}/auto-approve`, settings);
 }
 
+export interface OpsPassiveEvidence {
+  aggregation: 'HOST' | 'ANY' | 'AVERAGE';
+  clusterId: number | null;
+  scope: string | null;
+  expected: number;
+  covered: number;
+  members: { agentId: string; generation: number; sampleId: string; sampledAt: string; value: number }[];
+}
+
 export interface OpsEvidence {
   probeId: number;
   probeVersion: number;
@@ -74,16 +85,22 @@ export interface OpsEvidence {
   unit?: string | null;
   comparator: string;
   threshold: number;
+  passive?: OpsPassiveEvidence | null;
 }
 
 export interface OpsIncident {
   id: number;
   planId: number;
+  subscriptionId?: number | null;
   sessionId?: string | null;
   previousSessionId?: string | null;
+  start?: OpsStart | null;
+  availableSessionIds?: string[] | null;
   hostId?: string | null;
+  generation?: number | null;
   target?: string | null;
   observationAgentId?: string | null;
+  observationGeneration?: number | null;
   status: string;
   repairStatus?: string | null;
   startedAt: string;
@@ -127,6 +144,49 @@ export interface OpsPlanMonitor {
 
 export function listOpsPlanMonitors(id: number): Promise<ApiResponse<OpsPlanMonitor[]>> {
   return request.get(`${planPath(id)}/monitors`);
+}
+
+interface NativeTrial {
+  status: string;
+  trusted: boolean;
+  observedAt?: string;
+}
+
+export interface OpsNativeMonitor {
+  monitor: OpsPlanMonitor;
+  probeVersion: number;
+  locked: boolean;
+  retired: boolean;
+  sample?: NativeTrial;
+  trialPassed: boolean;
+  changes: {
+    version: number;
+    action: string;
+    actorId: number;
+    sourceSessionId?: string;
+    reason?: string;
+    changedAt?: string;
+    definition?: { metric: string; comparator: string; threshold: number; intervalSeconds: number };
+    trial?: NativeTrial;
+  }[];
+}
+
+const nativePath = (plan: number, probe: number) => `${planPath(plan)}/monitors/${probe}`;
+
+export function getOpsNativeMonitor(plan: number, probe: number): Promise<ApiResponse<OpsNativeMonitor>> {
+  return request.get(nativePath(plan, probe));
+}
+
+export function setOpsNativeEnabled(plan: number, probe: number, enabled: boolean): Promise<ApiResponse<OpsNativeMonitor>> {
+  return request.put(`${nativePath(plan, probe)}/enabled`, { enabled });
+}
+
+export function setOpsNativeLocked(plan: number, probe: number, locked: boolean): Promise<ApiResponse<OpsNativeMonitor>> {
+  return request.put(`${nativePath(plan, probe)}/lock`, { locked });
+}
+
+export function runOpsNativeMonitor(plan: number, probe: number): Promise<ApiResponse<{ status: string }>> {
+  return request.post(`${nativePath(plan, probe)}/run`);
 }
 
 export function listOpsPlanHosts(id: number): Promise<ApiResponse<string[]>> {
@@ -282,6 +342,10 @@ export function deleteOpsRule(planId: number, ruleId: number): Promise<ApiRespon
 
 export function setOpsRuleLocked(planId: number, ruleId: number, locked: boolean): Promise<ApiResponse<OpsRule>> {
   return request.put(`${rulePath(planId, ruleId)}/lock`, { locked });
+}
+
+export function setOpsRuleEnabled(planId: number, ruleId: number, enabled: boolean): Promise<ApiResponse<OpsRule>> {
+  return request.put(`${rulePath(planId, ruleId)}/enabled`, { enabled });
 }
 
 export function rollbackOpsRule(planId: number, ruleId: number, version: number, reason?: string): Promise<ApiResponse<OpsRule>> {

@@ -23,12 +23,12 @@ function contrast(foreground: string, background: string, surface: string): numb
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
-describe.each([['light', lightTheme], ['dark', darkTheme]] as const)('%s Claude theme', (mode, config) => {
+describe.each([['light', lightTheme], ['dark', darkTheme]] as const)('%s workspace theme', (mode, config) => {
   const token = theme.getDesignToken(config);
   it('retains a single CSS variable namespace and the matching mode', () => {
     expect(config.cssVar).toEqual({ key: 'es', prefix: 'es' });
     expect(themeByMode(mode === 'dark')).toBe(config);
-    expect(token.colorBgLayout).toBe(mode === 'dark' ? '#181715' : '#faf9f5');
+    expect(token.colorBgLayout).toBe(mode === 'dark' ? '#101720' : '#f5f7f9');
   });
   it('removes the old purple palette from component overrides as well as seeds', () => {
     expect(JSON.stringify(config)).not.toMatch(/5e6ad2|828fff|94,106,210|1c1e30|252948/i);
@@ -49,7 +49,7 @@ describe.each([['light', lightTheme], ['dark', darkTheme]] as const)('%s Claude 
     const tooltip = config.components!.Tooltip!;
     expect(contrast(tooltip.colorTextLightSolid!, tooltip.colorBgSpotlight!, token.colorBgContainer)).toBeGreaterThanOrEqual(4.5);
   });
-  it('keeps status/risk labels readable on actual warm surfaces', () => {
+  it('keeps status/risk labels readable on the page and overlay surfaces', () => {
     for (const [key, value] of Object.entries(SEMANTIC)) {
       for (const surface of [token.colorBgContainer, token.colorBgElevated]) {
         expect(contrast(value[mode].text, value[mode].bg, surface), key).toBeGreaterThanOrEqual(4.5);
@@ -73,6 +73,9 @@ describe('custom accents', () => {
       const token = theme.getDesignToken(config);
       expect(contrast('#ffffff', token.colorPrimary, token.colorBgContainer)).toBeGreaterThanOrEqual(4.5);
       expect(contrast(token.colorLink, token.colorBgContainer, token.colorBgContainer)).toBeGreaterThanOrEqual(4.5);
+      for (const surface of [token.colorBgContainer, token.colorBgElevated, token.colorBgLayout]) {
+        expect(contrast(token.colorPrimaryText, token.colorPrimaryBgHover, surface)).toBeGreaterThanOrEqual(4.5);
+      }
       expect(config.components!.Tabs!.inkBarColor).toBe(token.colorPrimaryText);
       expect(config.components!.Menu!.itemSelectedColor).toBe(token.colorPrimaryText);
       expect(token.colorErrorText).toBe(theme.getDesignToken(themeByMode(dark)).colorErrorText);

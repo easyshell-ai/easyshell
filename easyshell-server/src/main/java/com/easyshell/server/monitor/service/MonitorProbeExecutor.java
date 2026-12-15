@@ -17,19 +17,11 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnknownHostException;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
-import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -41,6 +33,7 @@ public class MonitorProbeExecutor {
 
     private final ObjectMapper json;
     private final ManagedNetworkProbe managedNetwork;
+    private final ManualHttpProbe manualHttp = new ManualHttpProbe();
 
     @Autowired
     public MonitorProbeExecutor(ObjectMapper json) {
@@ -59,7 +52,37 @@ public class MonitorProbeExecutor {
 
     record HttpSample(int statusCode, long bytes) { }
 
+    // Keep the single-argument execution boundary for synchronous callers and executor overrides.
+    // Only the worker's exact manual HTTP call may transfer completion to the async transport.
+    private record WorkerCall(MonitorProbe probe, ManualHttpProbe.Completion completion) { }
+    private static final ThreadLocal<WorkerCall> WORKER = new ThreadLocal<>();
+
+    static Outcome executeForWorker(MonitorProbeExecutor executor, MonitorProbe probe,
+                                    Consumer<ManualHttpProbe.Reading> persist, Runnable released) throws Exception {
+        if (probe.isManaged() || !isHttp(probe)) return executor.execute(probe);
+        WorkerCall previous = WORKER.get();
+        try {
+            WORKER.set(new WorkerCall(probe, new ManualHttpProbe.Completion(persist, released)));
+            return executor.execute(probe);
+        } finally {
+            if (previous == null) WORKER.remove();
+            else WORKER.set(previous);
+        }
+    }
+
+    private static boolean isHttp(MonitorProbe probe) {
+        return "HTTP".equals(probe.getKind()) || "BANDWIDTH".equals(probe.getKind());
+    }
+
     public Outcome execute(MonitorProbe probe) throws Exception {
+        if (!probe.isManaged() && isHttp(probe)) {
+            JsonNode config = config(probe.getConfigJson());
+            URI uri = URI.create(config.path("url").asText(probe.getTarget()));
+            if (!validHttpTarget(uri)) throw new IllegalArgumentException("Invalid probe URL");
+            WorkerCall call = WORKER.get();
+            return manualHttp.execute(uri, probe.getTimeoutSeconds(), "BANDWIDTH".equals(probe.getKind()),
+                    config, call != null && call.probe() == probe ? call.completion() : null);
+        }
         if (!probe.isManaged() || !MonitorObservation.NETWORK_KINDS.contains(probe.getKind())) {
             return execute(probe, config(probe.getConfigJson()), null);
         }
@@ -96,8 +119,7 @@ public class MonitorProbeExecutor {
         return switch (probe.getKind()) {
             case "PING" -> ping(probe, config, deadline);
             case "TCP" -> tcp(probe, config, deadline);
-            case "HTTP" -> http(probe, config, deadline);
-            case "BANDWIDTH" -> bandwidth(probe, config, deadline);
+            case "HTTP", "BANDWIDTH" -> managedHttp(probe, config, deadline);
             default -> new Outcome("FAILED", "Unsupported probe kind", "UNSUPPORTED_KIND", Map.of());
         };
     }
@@ -194,10 +216,30 @@ public class MonitorProbeExecutor {
                 success > 0 ? null : "CONNECT_FAILED", metrics);
     }
 
-    private Outcome http(MonitorProbe probe, JsonNode config, ManagedNetworkProbe.Deadline deadline) throws Exception {
+    private Outcome managedHttp(MonitorProbe probe, JsonNode config, ManagedNetworkProbe.Deadline deadline) throws Exception {
         long start = System.nanoTime();
-        HttpSample response = fetch(probe, config, 1024 * 1024, HttpClient.Redirect.NORMAL, deadline);
-        long elapsed = (System.nanoTime() - start) / 1_000_000;
+        URI uri;
+        try {
+            uri = URI.create(probe.getTarget() == null ? "" : probe.getTarget());
+        } catch (IllegalArgumentException invalid) {
+            throw new ManagedNetworkProbe.Failure("FAILED", "INVALID_URL", "Invalid managed probe URL");
+        }
+        if (!validHttpTarget(uri) || uri.getRawUserInfo() != null || uri.getRawFragment() != null
+                || uri.getPort() == 0 || uri.getPort() > 65535 || uri.getRawAuthority().endsWith(":")) {
+            throw new ManagedNetworkProbe.Failure("FAILED", "INVALID_URL", "Invalid managed probe URL");
+        }
+        boolean bandwidth = "BANDWIDTH".equals(probe.getKind());
+        HttpSample response = managedNetwork.fetch(uri, bodyLimit(bandwidth, config), deadline);
+        return measured(response, bandwidth, config, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+    }
+
+    static long bodyLimit(boolean bandwidth, JsonNode config) {
+        return bandwidth ? Math.min(100L * 1024 * 1024, Math.max(64 * 1024, config.path("maxBytes").asLong(10 * 1024 * 1024)))
+                : 1024 * 1024;
+    }
+
+    static Outcome measured(HttpSample response, boolean bandwidth, JsonNode config, long elapsed) {
+        if (bandwidth) return bandwidth(response, Math.max(1, elapsed));
         int expected = config.path("expectedStatus").asInt(0);
         boolean healthy = expected > 0 ? response.statusCode() == expected
                 : response.statusCode() >= 200 && response.statusCode() < 400;
@@ -210,12 +252,8 @@ public class MonitorProbeExecutor {
                 healthy ? null : "HTTP_STATUS", metrics);
     }
 
-    private Outcome bandwidth(MonitorProbe probe, JsonNode config, ManagedNetworkProbe.Deadline deadline) throws Exception {
-        long maxBytes = Math.min(100L * 1024 * 1024, Math.max(64 * 1024, config.path("maxBytes").asLong(10 * 1024 * 1024)));
-        long start = System.nanoTime();
-        HttpSample response = fetch(probe, config, maxBytes, HttpClient.Redirect.NEVER, deadline);
+    private static Outcome bandwidth(HttpSample response, long elapsed) {
         long bytes = response.bytes();
-        long elapsed = Math.max(1, (System.nanoTime() - start) / 1_000_000);
         double mbps = bytes * 8.0 / 1_000_000 / (elapsed / 1000.0);
         boolean healthy = bytes > 0 && response.statusCode() >= 200 && response.statusCode() < 400;
         Map<String, Metric> metrics = new LinkedHashMap<>();
@@ -240,67 +278,10 @@ public class MonitorProbeExecutor {
         };
     }
 
-    private HttpSample fetch(MonitorProbe probe, JsonNode config, long limit,
-                             HttpClient.Redirect redirects, ManagedNetworkProbe.Deadline deadline) throws Exception {
-        if (deadline != null) {
-            URI uri;
-            try {
-                uri = URI.create(probe.getTarget() == null ? "" : probe.getTarget());
-            } catch (IllegalArgumentException invalid) {
-                throw new ManagedNetworkProbe.Failure("FAILED", "INVALID_URL", "Invalid managed probe URL");
-            }
-            if (!validHttpTarget(uri) || uri.getRawUserInfo() != null || uri.getRawFragment() != null
-                    || uri.getPort() == 0 || uri.getPort() > 65535 || uri.getRawAuthority().endsWith(":")) {
-                throw new ManagedNetworkProbe.Failure("FAILED", "INVALID_URL", "Invalid managed probe URL");
-            }
-            return managedNetwork.fetch(uri, limit, deadline);
-        }
-        URI uri = URI.create(config.path("url").asText(probe.getTarget()));
-        if (!validHttpTarget(uri)) throw new IllegalArgumentException("Invalid probe URL");
-        Duration timeout = Duration.ofSeconds(probe.getTimeoutSeconds());
-        HttpClient client = HttpClient.newBuilder().connectTimeout(timeout).followRedirects(redirects).build();
-        var response = client.sendAsync(HttpRequest.newBuilder(uri).timeout(timeout).GET().build(),
-                info -> new CountingBody(limit));
-        try {
-            HttpResponse<Long> sample = response.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
-            return new HttpSample(sample.statusCode(), sample.body());
-        } finally {
-            if (!response.isDone()) response.cancel(true);
-        }
-    }
-
     static boolean validHttpTarget(URI uri) {
         return uri.getHost() != null && uri.toString().length() <= 512
                 && ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
                 && !"169.254.169.254".equals(uri.getHost()) && !"metadata.google.internal".equalsIgnoreCase(uri.getHost());
-    }
-
-    private static final class CountingBody implements HttpResponse.BodySubscriber<Long> {
-        private final long limit;
-        private final CompletableFuture<Long> body = new CompletableFuture<>();
-        private Flow.Subscription subscription;
-        private long bytes;
-
-        private CountingBody(long limit) {
-            this.limit = limit;
-        }
-
-        @Override public CompletionStage<Long> getBody() { return body; }
-        @Override public void onSubscribe(Flow.Subscription subscription) {
-            this.subscription = subscription;
-            subscription.request(1);
-        }
-        @Override public void onNext(List<ByteBuffer> buffers) {
-            for (ByteBuffer buffer : buffers) bytes += buffer.remaining();
-            if (bytes >= limit) {
-                body.complete(limit);
-                subscription.cancel();
-            } else {
-                subscription.request(1);
-            }
-        }
-        @Override public void onError(Throwable error) { body.completeExceptionally(error); }
-        @Override public void onComplete() { body.complete(bytes); }
     }
 
     private JsonNode config(String value) {
@@ -320,6 +301,7 @@ public class MonitorProbeExecutor {
 
     @PreDestroy
     void shutdown() {
+        manualHttp.close();
         managedNetwork.close();
     }
 }

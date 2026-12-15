@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import {
   EVEN_HOUR_INTERVALS,
   buildCronSchedule,
-  computeNextCronRuns,
   parseCronSchedule,
   type EvenHourInterval,
   type ScheduleFrequencyMode,
@@ -12,7 +11,6 @@ import {
 
 export interface FrequencyPickerProps {
   value?: string;
-  timeZone?: string;
   onChange?: (cron: string) => void;
 }
 
@@ -22,7 +20,6 @@ const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7];
 
 export default function FrequencyPicker({
   value,
-  timeZone = 'Asia/Shanghai',
   onChange,
 }: FrequencyPickerProps) {
   const { t } = useTranslation();
@@ -32,10 +29,6 @@ export default function FrequencyPicker({
 
   const effectiveMode: ScheduleFrequencyMode = forceCustom ? 'custom' : parsed.mode;
 
-  const nextRuns = useMemo(
-    () => computeNextCronRuns(value, timeZone, 3),
-    [value, timeZone],
-  );
 
   const handleModeSwitch = (nextMode: ScheduleFrequencyMode) => {
     if (nextMode === 'custom') {
@@ -176,12 +169,6 @@ export default function FrequencyPicker({
         </div>
       )}
 
-      <div data-testid="schedule-frequency-preview" className="ops-record-meta">
-        {nextRuns.length ? <>
-          <span>{t('security.schedUx.freq.nextRunsLabel')}</span>
-          {nextRuns.map((time, index) => <time key={index} dateTime={time.replace(' ', 'T')}>{time}</time>)}
-        </> : t('security.schedUx.freq.previewUnavailable')}
-      </div>
     </div>
   );
 }

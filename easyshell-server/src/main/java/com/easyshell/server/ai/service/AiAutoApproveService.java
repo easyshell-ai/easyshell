@@ -102,7 +102,7 @@ public class AiAutoApproveService {
         var user = users.requireActive(userId);
         audit.logSync(userId, user.getUsername(), "AI_AUTO_APPROVE_POLICY", "user",
                 String.valueOf(userId), "mode=" + mode + ";levels=" + levels, sourceIp, "success");
-        return new Policy(mode, levels, config.getUpdatedAt() == null ? null : config.getUpdatedAt().toString());
+        return new Policy(mode, levels, ChatTimestamps.toOffsetIso(config.getUpdatedAt()));
     }
 
     /** Backend mode only: claim due confirmations and route them through the normal approval path. */
@@ -215,7 +215,7 @@ public class AiAutoApproveService {
                 });
             }
             return new Policy(mode, levels,
-                    config.getUpdatedAt() == null ? null : config.getUpdatedAt().toString());
+                    ChatTimestamps.toOffsetIso(config.getUpdatedAt()));
         } catch (Exception invalid) {
             return defaultPolicy();
         }

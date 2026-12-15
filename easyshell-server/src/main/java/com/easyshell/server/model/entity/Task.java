@@ -66,7 +66,8 @@ public class Task extends BaseEntity {
     @Column(name = "approval_status", length = 16)
     private String approvalStatus;
 
-    @Column(name = "target_agent_ids", length = 2000)
+    @Lob
+    @Column(name = "target_agent_ids", columnDefinition = "TEXT")
     private String targetAgentIds;
 
     @Column(name = "started_at")

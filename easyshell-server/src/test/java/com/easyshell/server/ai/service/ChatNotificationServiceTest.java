@@ -5,8 +5,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import reactor.core.publisher.Flux;
 
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -19,7 +21,9 @@ class ChatNotificationServiceTest {
         jdbc = new JdbcTemplate(source);
         jdbc.execute("CREATE TABLE ai_chat_session(id varchar PRIMARY KEY,user_id bigint,title varchar,parent_session_id varchar)");
         jdbc.execute("CREATE TABLE ai_chat_question(id varchar PRIMARY KEY,state varchar)");
-        jdbc.execute("CREATE TABLE dispatch_confirmation(id varchar PRIMARY KEY,status varchar)");
+        jdbc.execute("CREATE TABLE dispatch_confirmation(id varchar PRIMARY KEY,status varchar,"
+                + "pending_task_id varchar,submitted_by bigint)");
+        jdbc.execute("CREATE TABLE host_security_scan(ai_session_id varchar,ai_run_id varchar,actor_user_id bigint)");
         db.support.ChatNotificationSchema.DDL.forEach(jdbc::execute);
         notifications = new ChatNotificationService(jdbc, new SensitiveDataFilter());
         jdbc.update("INSERT INTO ai_chat_session VALUES('root',1,'Root',NULL),('child',1,'Child','root')");
@@ -43,6 +47,75 @@ class ChatNotificationServiceTest {
         notifications.runFinished("root", "run-1", "COMPLETED");
         notifications.runFinished("root", "run-1", "COMPLETED");
         assertThat(notifications.list(1L, null, 20)).hasSize(1);
+    }
+
+    @Test void approvalDestinationSurvivesReloadAndResolutionStillUsesTheConfirmationId() {
+        String taskId = "task_0123456789abcdef";
+        jdbc.update("INSERT INTO dispatch_confirmation VALUES('confirmation','pending',?,1)", taskId);
+        notifications.approvalPending(1L, null, taskId, "confirmation", "HIGH", 2);
+        notifications.approvalPending(1L, null, taskId, "confirmation", "HIGH", 2);
+
+        var reloaded = new ChatNotificationService(jdbc, new SensitiveDataFilter());
+        assertThat(reloaded.list(1L, null, 20)).singleElement().satisfies(row -> {
+            assertThat(row.requestId()).isEqualTo("confirmation");
+            assertThat(row.pendingTaskId()).isEqualTo(taskId);
+            assertThat(row.requestState()).isEqualTo("pending");
+            assertThat(row.sessionId()).isNull();
+            assertThat(row.runId()).isNull();
+        });
+        jdbc.update("UPDATE dispatch_confirmation SET status='expired' WHERE id='confirmation'");
+        reloaded.resolveRequest("confirmation");
+        assertThat(reloaded.unread(1L, null)).isZero();
+        assertThat(reloaded.list(1L, null, 20)).singleElement().satisfies(row -> {
+            assertThat(row.requestState()).isEqualTo("expired");
+            assertThat(row.pendingTaskId()).isEqualTo(taskId);
+        });
+    }
+
+    @Test void unrelatedOrInvalidConfirmationEvidenceCannotSupplyADestination() {
+        jdbc.update("INSERT INTO dispatch_confirmation VALUES('foreign','pending','task_0123456789abcdef',2),"
+                + "('invalid','pending','task_0123456789abcdef&kind=workflow',1)");
+        for (String id : java.util.List.of("foreign", "invalid", "missing")) {
+            notifications.approvalPending(1L, null, "task_aaaaaaaaaaaaaaaa", id, "MEDIUM", 1);
+        }
+        assertThat(notifications.list(1L, null, 20)).hasSize(3).allSatisfy(row -> {
+            assertThat(row.pendingTaskId()).isNull();
+            if ("foreign".equals(row.requestId())) assertThat(row.requestState()).isNull();
+        });
+    }
+
+    @Test void scanEvidenceOwnsTheOnlyTerminalNoticeEvenWhenChatCompletesFirst() {
+        var runs = new AiChatRuns();
+        runs.setNotifications(notifications);
+        runs.setEventPublisher(event -> {
+            if (event instanceof ChatRunEndedEvent ended) {
+                notifications.securityScanLifecycle(1L, ended.sessionId(), 7L,
+                        "Partial investigation", "Incomplete evidence", "security:scan:7:partial");
+            }
+        });
+        var finalized = new CompletableFuture<Void>();
+        runs.start("root", Flux.empty(), finalized, () -> null,
+                runId -> jdbc.update("INSERT INTO host_security_scan VALUES('root',?,1)", runId));
+        finalized.complete(null);
+
+        assertThat(notifications.list(1L, null, 20)).singleElement().satisfies(row -> {
+            assertThat(row.kind()).isEqualTo("SECURITY_ALERT");
+            assertThat(row.requestId()).isEqualTo("security-scan:7");
+            assertThat(row.title()).isEqualTo("Partial investigation");
+        });
+    }
+
+    @Test void suppressionRequiresTheExactScanRunSessionAndActor() {
+        jdbc.update("INSERT INTO host_security_scan VALUES('root','scan-run',1),('root','foreign-run',2)");
+        notifications.runFinished("root", "scan-run", "FAILED");
+        notifications.runFinished("root", "follow-up", "COMPLETED");
+        notifications.runFinished("child", "scan-run", "FAILED");
+        notifications.runFinished("root", "foreign-run", "FAILED");
+        var rows = notifications.list(1L, null, 20);
+        assertThat(rows).extracting(ChatNotificationService.NotificationView::runId)
+                .containsExactlyInAnyOrder("follow-up", "scan-run", "foreign-run");
+        assertThat(rows).filteredOn(row -> "scan-run".equals(row.runId())).singleElement()
+                .satisfies(row -> assertThat(row.sessionId()).isEqualTo("child"));
     }
 
     @Test void securityEventUsesStableDedupe() {

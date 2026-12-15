@@ -187,10 +187,18 @@ public class HostTagMemberships {
         if (!jdbc.queryForList("SELECT tag_id FROM agent_tag WHERE tag_id=? AND agent_id=? FOR UPDATE",
                 Long.class, tagId, hostId).isEmpty()) return false;
         jdbc.update("INSERT INTO agent_tag(tag_id,agent_id,created_at) VALUES(?,?,CURRENT_TIMESTAMP(6))", tagId, hostId);
+        advanceMembership(tagId);
         return true;
     }
 
     private boolean detach(String hostId, long tagId) {
-        return jdbc.update("DELETE FROM agent_tag WHERE tag_id=? AND agent_id=?", tagId, hostId) == 1;
+        if (jdbc.update("DELETE FROM agent_tag WHERE tag_id=? AND agent_id=?", tagId, hostId) == 0) return false;
+        advanceMembership(tagId);
+        return true;
+    }
+
+    private void advanceMembership(long tagId) {
+        // The tag lock is held by the caller. A no-op must not invalidate a pending confirmation.
+        jdbc.update("UPDATE tag SET membership_revision=membership_revision+1 WHERE id=?", tagId);
     }
 }

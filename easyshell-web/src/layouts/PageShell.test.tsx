@@ -40,7 +40,7 @@ describe('PageShell 页面骨架', () => {
       </PageShell>,
     );
 
-    expect(screen.getByRole('heading', { level: 3, name: '任务列表' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: '任务列表' })).toBeTruthy();
     expect(screen.getByTestId('icon')).toBeTruthy();
     expect(screen.getByText('任务说明')).toBeTruthy();
     expect(screen.getByRole('button', { name: '新建' })).toBeTruthy();
@@ -84,7 +84,7 @@ describe('PageShell 页面骨架', () => {
     expect(screen.queryByText('不该出现')).toBeNull();
     expect(container.querySelector('.es-page-skeleton')).toBeTruthy();
     // Keep the header visible; the skeleton replaces only the content area.
-    expect(screen.getByRole('heading', { level: 3, name: '主机' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: '主机' })).toBeTruthy();
   });
 
   it('title 可以是 ReactNode（不只是字符串）', () => {

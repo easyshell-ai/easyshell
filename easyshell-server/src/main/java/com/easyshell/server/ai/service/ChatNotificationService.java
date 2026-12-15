@@ -9,8 +9,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.*;
+import java.util.regex.Pattern;
 
 /** Durable notification facts for run completion/failure, pending questions and risk approvals. */
 @Service
@@ -19,6 +19,7 @@ public class ChatNotificationService {
     private static final int MAX_LIST = 100;
     private static final int MAX_STORM_WINDOW_SECONDS = 60;
     private static final String EXPERIENCE_GENERATION = "EXPERIENCE_GENERATION";
+    private static final Pattern PENDING_TASK_ID = Pattern.compile("task_[a-f0-9]{16}");
 
     private final JdbcTemplate jdbc;
     private final SensitiveDataFilter filter;
@@ -35,7 +36,7 @@ public class ChatNotificationService {
     public record NotificationView(String id, String sessionId, String groupSessionId, String runId,
                                    String requestId, String kind, String title, String body, String state,
                                    String createdAt, String readAt, String requestState,
-                                   Long createdAtEpochMs) {}
+                                   Long createdAtEpochMs, String pendingTaskId) {}
 
     private record SessionInfo(Long userId, String title, String parentSessionId) {}
 
@@ -46,7 +47,9 @@ public class ChatNotificationService {
         if (managedOperationsSession(sessionId)
                 && (sessionId.startsWith("ops_incident_") || "COMPLETED".equals(status))) return;
         SessionInfo session = session(sessionId);
-        if (session == null) return;
+        // The scan listener validates evidence after the run ends. Other turns in the
+        // same session still own their normal chat notifications.
+        if (session == null || isInvestigationRun(session.userId(), sessionId, runId)) return;
         String kind = "FAILED".equals(status) ? "RUN_FAILED" : "RUN_COMPLETED";
         String label = "FAILED".equals(status) ? "Run failed" : "Run completed";
         String body = "FAILED".equals(status) ? "The AI run did not complete. Open the session to see why." : "The AI run completed.";
@@ -74,6 +77,8 @@ public class ChatNotificationService {
         String title = "Risk approval required";
         String body = "This operation requires approval" + (risk == null || risk.isBlank() ? "" : " (" + excerpt(risk, 24) + ")")
                 + ". Target hosts: " + targetCount + ".";
+        // Keep the confirmation ID for deduplication and resolution. Its immutable
+        // pending_task_id is projected at read time, including for existing notices.
         create(userId, sessionId, rootId(session), null, confirmationId, "APPROVAL_PENDING",
                 title, body, "approval:" + confirmationId);
     }
@@ -180,7 +185,7 @@ public class ChatNotificationService {
             } else {
                 updated = jdbc.update("UPDATE ai_chat_notification SET title=?,body=?,state='UNREAD',read_at=NULL,created_at=? "
                                 + "WHERE user_id=? AND dedupe_key=?", progress.state().name(), totals,
-                        LocalDateTime.now(ZoneOffset.UTC), userId, dedupe);
+                        LocalDateTime.now(), userId, dedupe);
             }
             return updated != 0 || create(userId, null, null, null, progress.id(), EXPERIENCE_GENERATION,
                     progress.state().name(), totals, dedupe);
@@ -203,7 +208,7 @@ public class ChatNotificationService {
     public void interruptExperienceGeneration() {
         try {
             jdbc.update("UPDATE ai_chat_notification SET title='INTERRUPTED',state='UNREAD',read_at=NULL,created_at=? "
-                    + "WHERE kind=? AND title IN ('QUEUED','RUNNING')", LocalDateTime.now(ZoneOffset.UTC), EXPERIENCE_GENERATION);
+                    + "WHERE kind=? AND title IN ('QUEUED','RUNNING')", LocalDateTime.now(), EXPERIENCE_GENERATION);
         } catch (RuntimeException failure) {
             reportFailure("experience-generation-recovery", failure);
         }
@@ -211,18 +216,26 @@ public class ChatNotificationService {
 
     public List<NotificationView> list(Long userId, String excludeSessionId, int limit) {
         int bounded = Math.max(1, Math.min(MAX_LIST, limit));
-        List<NotificationView> rows = jdbc.query("SELECT id,session_id,group_session_id,run_id,request_id,kind,"
-                        + "title,body,state,created_at,read_at FROM ai_chat_notification WHERE user_id=? "
-                        + "AND (? IS NULL OR session_id IS NULL OR session_id<>?) ORDER BY created_at DESC LIMIT ?",
-                (rs, n) -> new NotificationView(rs.getString(1), rs.getString(2), rs.getString(3),
-                        rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8),
-                        rs.getString(9), text(rs.getTimestamp(10)), text(rs.getTimestamp(11)), null,
-                        epoch(rs.getTimestamp(10))),
+        return jdbc.query("""
+                SELECT n.id, n.session_id, n.group_session_id, n.run_id, n.request_id, n.kind,
+                       n.title, n.body, n.state, n.created_at, n.read_at,
+                       COALESCE(q.state, c.status) AS request_state, c.pending_task_id
+                  FROM ai_chat_notification n
+                  LEFT JOIN ai_chat_question q ON n.kind='QUESTION_PENDING' AND q.id=n.request_id
+                  LEFT JOIN dispatch_confirmation c ON n.kind='APPROVAL_PENDING'
+                       AND c.id=n.request_id AND c.submitted_by=n.user_id
+                 WHERE n.user_id=? AND (? IS NULL OR n.session_id IS NULL OR n.session_id<>?)
+                 ORDER BY n.created_at DESC LIMIT ?
+                """, (rs, n) -> {
+                    String taskId = rs.getString("pending_task_id");
+                    var createdAt = rs.getTimestamp("created_at");
+                    return new NotificationView(rs.getString("id"), rs.getString("session_id"),
+                            rs.getString("group_session_id"), rs.getString("run_id"), rs.getString("request_id"),
+                            rs.getString("kind"), rs.getString("title"), rs.getString("body"), rs.getString("state"),
+                            text(createdAt), text(rs.getTimestamp("read_at")), rs.getString("request_state"),
+                            epoch(createdAt), taskId != null && PENDING_TASK_ID.matcher(taskId).matches() ? taskId : null);
+                },
                 userId, blank(excludeSessionId), blank(excludeSessionId), bounded);
-        return rows.stream().map(row -> new NotificationView(row.id(), row.sessionId(), row.groupSessionId(),
-                row.runId(), row.requestId(), row.kind(), row.title(), row.body(), row.state(),
-                row.createdAt(), row.readAt(), EXPERIENCE_GENERATION.equals(row.kind()) ? null : requestState(row.requestId()),
-                row.createdAtEpochMs())).toList();
     }
 
     public int unread(Long userId, String excludeSessionId) {
@@ -270,7 +283,7 @@ public class ChatNotificationService {
                             + "VALUES(?,?,?,?,?,?,?,?,?,'UNREAD',?,?)",
                     UUID.randomUUID().toString(), userId, sessionId, groupId, runId, requestId, kind,
                     excerpt(title, 200), excerpt(body, 500), dedupe,
-                    LocalDateTime.now(ZoneOffset.UTC));
+                    LocalDateTime.now());
             return true;
         } catch (DuplicateKeyException duplicate) {
             // Same event or same storm bucket; the existing unread fact is authoritative.
@@ -307,6 +320,12 @@ public class ChatNotificationService {
         return !jdbc.queryForList("SELECT session_id FROM ai_ops_start WHERE session_id=?", String.class, sessionId).isEmpty();
     }
 
+    private boolean isInvestigationRun(Long userId, String sessionId, String runId) {
+        return !jdbc.queryForList("SELECT 1 FROM host_security_scan WHERE ai_run_id=? "
+                        + "AND ai_session_id=? AND actor_user_id=? LIMIT 1",
+                Integer.class, runId, sessionId, userId).isEmpty();
+    }
+
     private Optional<String> root(SessionInfo session) {
         return root(session.parentSessionId());
     }
@@ -326,24 +345,14 @@ public class ChatNotificationService {
         return Optional.empty();
     }
 
-    private String requestState(String requestId) {
-        if (requestId == null || requestId.isBlank()) return null;
-        String question = jdbc.query("SELECT state FROM ai_chat_question WHERE id=?",
-                rs -> rs.next() ? rs.getString(1) : null, requestId);
-        if (question != null) return question;
-        return jdbc.query("SELECT status FROM dispatch_confirmation WHERE id=?",
-                rs -> rs.next() ? rs.getString(1) : null, requestId);
-    }
-
     private String excerpt(String value, int max) {
         String filtered = filter.filter(value == null ? "" : value).replaceAll("\\s+", " ").trim();
         return filtered.length() <= max ? filtered : filtered.substring(0, Math.max(0, max - 1)) + "…";
     }
 
     private static String blank(String value) { return value == null || value.isBlank() ? null : value; }
-    private static String text(java.sql.Timestamp value) { return value == null ? null : value.toLocalDateTime().toString(); }
-    // created_at is written from the UTC clock above; expose an unambiguous instant to the UI.
+    private static String text(java.sql.Timestamp value) { return value == null ? null : value.toInstant().toString(); }
     private static Long epoch(java.sql.Timestamp value) {
-        return value == null ? null : value.toLocalDateTime().toInstant(ZoneOffset.UTC).toEpochMilli();
+        return value == null ? null : value.toInstant().toEpochMilli();
     }
 }

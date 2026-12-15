@@ -1,6 +1,7 @@
-import { Checkbox, Modal, Segmented, Space, Switch, Tag, Typography } from 'antd';
+import { Alert, Checkbox, Modal, Segmented, Switch } from 'antd';
 import { SafetyCertificateOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
+import HelpTip from '../../components/common/HelpTip';
 import {
   ALL_AUTO_APPROVE_LEVELS,
   type AutoApprovePolicy,
@@ -20,35 +21,7 @@ export default function ScanAutoApproveField({
 }: ScanAutoApproveFieldProps) {
   const { t } = useTranslation();
 
-  const riskLevelItems: Array<{
-    level: AutoApproveRiskLevel;
-    label: string;
-    short: string;
-    desc: string;
-    tagColor: string;
-  }> = [
-    {
-      level: 'LOW',
-      label: t('workspace.autoApprove.risk.low.label'),
-      short: t('workspace.autoApprove.risk.low.short'),
-      desc: t('workspace.autoApprove.risk.low.desc'),
-      tagColor: 'success',
-    },
-    {
-      level: 'MEDIUM',
-      label: t('workspace.autoApprove.risk.medium.label'),
-      short: t('workspace.autoApprove.risk.medium.short'),
-      desc: t('workspace.autoApprove.risk.medium.desc'),
-      tagColor: 'warning',
-    },
-    {
-      level: 'HIGH',
-      label: t('workspace.autoApprove.risk.high.label'),
-      short: t('workspace.autoApprove.risk.high.short'),
-      desc: t('workspace.autoApprove.risk.high.desc'),
-      tagColor: 'error',
-    },
-  ];
+  const title = t('workspace.autoApprove.title');
 
   const toggleRiskLevel = (level: AutoApproveRiskLevel, checked: boolean) => {
     const nextLevels = checked
@@ -73,23 +46,19 @@ export default function ScanAutoApproveField({
     });
   };
 
-  const enabledLevels = policy.levels.filter(level => ALL_AUTO_APPROVE_LEVELS.includes(level));
-  const summary = policy.enabled && enabledLevels.length > 0
-    ? `${t('workspace.autoApprove.summaryAuto')} · ${policy.mode === 'backend'
-      ? t('workspace.autoApprove.modeServerShort')
-      : t('workspace.autoApprove.modePageShort')} · ${riskLevelItems
-        .filter(item => enabledLevels.includes(item.level))
-        .map(item => item.short)
-        .join('/')}`
-    : t('workspace.autoApprove.summaryManual');
-
   return (
     <div className="security-auto-approve" data-enabled={policy.enabled ? 'true' : 'false'}>
       <div className="security-auto-approve-head">
         <span className="security-auto-approve-icon"><SafetyCertificateOutlined /></span>
-        <span className="security-auto-approve-summary">{summary}</span>
+        {title}
+        <HelpTip interactive ariaLabel={t('aiOps.fieldHelp', { field: title })}
+          title={<div className="security-launch-help">
+            <div>{t('security.invest.launch.autoApproveShared')}</div>
+            <div>{t('workspace.autoApprove.hintPage')}</div>
+            <div>{t('workspace.autoApprove.hintServer')}</div>
+            <div>{t('workspace.autoApprove.bannedNote')}</div>
+          </div>} />
         <Switch
-          size="small"
           aria-label={t('workspace.autoApprove.toggle')}
           checked={policy.enabled}
           disabled={disabled}
@@ -97,58 +66,32 @@ export default function ScanAutoApproveField({
         />
       </div>
 
-      <Space orientation="vertical" size={8} style={{ width: '100%', marginTop: 10 }}>
+      {policy.enabled && <div className="security-auto-approve-options">
         <Segmented
           block
-          size="small"
           value={policy.mode}
-          disabled={disabled || !policy.enabled}
+          disabled={disabled}
           onChange={value => requestModeChange(value as 'frontend' | 'backend')}
           options={[
             { value: 'frontend', label: t('workspace.autoApprove.modePage') },
             { value: 'backend', label: t('workspace.autoApprove.modeServer') },
           ]}
         />
-        <Typography.Text type="secondary" className="security-auto-approve-hint">
-          {policy.mode === 'backend'
-            ? t('workspace.autoApprove.hintServer')
-            : t('workspace.autoApprove.hintPage')}
-        </Typography.Text>
-        <div className={`security-auto-approve-levels${policy.enabled ? '' : ' is-disabled'}`}>
-          {riskLevelItems.map(item => (
-            <label key={item.level} className="security-auto-approve-row">
-              <Checkbox
-                checked={policy.levels.includes(item.level)}
-                disabled={disabled || !policy.enabled}
-                onChange={event => toggleRiskLevel(item.level, event.target.checked)}
-              />
-              <span className="security-auto-approve-row-text">
-                <span className="security-auto-approve-row-head">
-                  <span>{item.label}</span>
-                  <Tag
-                    color={item.tagColor}
-                    style={{ margin: 0, fontSize: 12, lineHeight: '16px', paddingInline: 5 }}
-                  >
-                    {item.level}
-                  </Tag>
-                </span>
-                <span className="security-auto-approve-row-desc">{item.desc}</span>
-              </span>
-            </label>
-          ))}
+        <div className="security-auto-approve-levels">
+          {ALL_AUTO_APPROVE_LEVELS.map(level => {
+            const label = t(`workspace.autoApprove.risk.${level.toLowerCase()}.label`);
+            return <div key={level} className="security-auto-approve-row">
+              <Checkbox checked={policy.levels.includes(level)} disabled={disabled}
+                onChange={event => toggleRiskLevel(level, event.target.checked)}>{label}</Checkbox>
+              <HelpTip interactive ariaLabel={t('aiOps.fieldHelp', { field: label })}
+                title={t(`workspace.autoApprove.risk.${level.toLowerCase()}.desc`)} />
+            </div>;
+          })}
         </div>
-        {policy.enabled && policy.mode === 'backend' && policy.levels.includes('HIGH') && (
-          <Typography.Text type="warning" className="security-auto-approve-warning">
-            {t('workspace.autoApprove.risk.high.desc')}
-          </Typography.Text>
+        {policy.levels.includes('HIGH') && (
+          <Alert type="warning" showIcon title={t('workspace.autoApprove.risk.high.desc')} />
         )}
-        <Typography.Text type="secondary" className="security-auto-approve-hint">
-          {t('security.invest.launch.autoApproveShared')}
-        </Typography.Text>
-        <Typography.Text type="secondary" className="security-auto-approve-hint">
-          {t('workspace.autoApprove.bannedNote')}
-        </Typography.Text>
-      </Space>
+      </div>}
     </div>
   );
 }

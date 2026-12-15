@@ -153,6 +153,25 @@ class HostSecurityScanServiceTest {
     }
 
     @Test
+    void modelAndEffortBelongToTheOriginalRequest() {
+        var input = request("host-1");
+        input.setProvider("connection-a");
+        input.setModel("selected");
+        input.setReasoningEffort("medium");
+        var first = service.create(input, KEY, actor, null);
+        assertThat(first.getRequestSnapshotJson()).contains("\"provider\":\"connection-a\"",
+                "\"model\":\"selected\"", "\"reasoningEffort\":\"medium\"");
+        when(scans.findByActorUserIdAndSubmissionKeyDigest(eq(7L), anyString())).thenReturn(Optional.of(first));
+        input.setReasoningEffort("high");
+        assertThatThrownBy(() -> service.create(input, KEY, actor, null))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(409));
+        input.setReasoningEffort("unknown");
+        assertThatThrownBy(() -> service.create(input, KEY, actor, null))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(400));
+        verify(writer, times(1)).admit(any(), anyList(), anyString(), any());
+    }
+
+    @Test
     @DisplayName("same Idempotency-Key with a different request is a 409 conflict")
     void sameKeyDifferentRequestConflicts() {
         HostSecurityScan existing = new HostSecurityScan();
@@ -285,7 +304,6 @@ class HostSecurityScanServiceTest {
     void finishWithoutEvidenceClearsActiveSessionWithoutCompletion() {
         HostSecurityScan scan = scan(42L, HostSecurityScanStatus.PENDING);
         scan.setCoverage("NOT_STARTED");
-        when(scans.findById(42L)).thenReturn(Optional.of(scan));
         when(scans.lockById(42L)).thenReturn(Optional.of(scan));
         HostSecurityScanTarget first = new HostSecurityScanTarget(42L, "host-1", 3L);
         HostSecurityScanTarget second = new HostSecurityScanTarget(42L, "host-2", 3L);
@@ -313,7 +331,6 @@ class HostSecurityScanServiceTest {
     @DisplayName("cancelled finish cancels every target but keeps the active session cleared")
     void finishCancelledTargets() {
         HostSecurityScan scan = scan(42L, HostSecurityScanStatus.PENDING);
-        when(scans.findById(42L)).thenReturn(Optional.of(scan));
         when(scans.lockById(42L)).thenReturn(Optional.of(scan));
         HostSecurityScanTarget target = new HostSecurityScanTarget(42L, "host-1", 3L);
         when(targets.findByScanId(42L)).thenReturn(List.of(target));
@@ -333,7 +350,7 @@ class HostSecurityScanServiceTest {
     @DisplayName("an active investigation must be stopped before its record can be archived")
     void finishRejectsActiveScan() {
         HostSecurityScan scan = scan(42L, HostSecurityScanStatus.RUNNING);
-        when(scans.findById(42L)).thenReturn(Optional.of(scan));
+        when(scans.lockById(42L)).thenReturn(Optional.of(scan));
 
         assertThatThrownBy(() -> service.finish(42L, actor, HostSecurityScanStatus.CANCELLED, null))
                 .isInstanceOf(BusinessException.class)
@@ -360,7 +377,7 @@ class HostSecurityScanServiceTest {
     @DisplayName("finish requires the scan actor, a live scan and an allowed terminal status")
     void finishGuards() {
         HostSecurityScan scan = scan(42L, HostSecurityScanStatus.RUNNING);
-        when(scans.findById(42L)).thenReturn(Optional.of(scan));
+        when(scans.lockById(42L)).thenReturn(Optional.of(scan));
 
         assertThatThrownBy(() -> service.finish(42L, new ActiveUser(8L, "bob"),
                 HostSecurityScanStatus.CANCELLED, null))

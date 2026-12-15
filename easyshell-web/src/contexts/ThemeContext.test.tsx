@@ -77,7 +77,7 @@ describe('theme preference', () => {
   it('falls back from unsafe stored colors and remains usable when storage is unavailable', () => {
     localStorage.setItem('easyshell-accent-color', 'var(--unsafe)');
     const view = mount();
-    expect(screen.getByTestId('accent').textContent).toBe('#a9583e');
+    expect(screen.getByTestId('accent').textContent).toBe('#0f766e');
     view.unmount();
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('disabled'); });
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('disabled'); });

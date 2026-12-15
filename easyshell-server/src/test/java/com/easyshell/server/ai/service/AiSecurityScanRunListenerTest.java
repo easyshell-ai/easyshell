@@ -1,29 +1,41 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
+import com.easyshell.server.hostsecurity.entity.HostSecurityScanTarget;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
 import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
+import com.easyshell.server.hostsecurity.repository.HostSecurityScanTargetRepository;
+import com.easyshell.server.hostsecurity.service.HostSecurityEvidence;
+import com.easyshell.server.hostsecurity.service.HostSecurityScanAdmissionWriter;
 import com.easyshell.server.hostsecurity.service.HostSecurityScanService;
+import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.HostIdentityService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.*;
 
 @DisplayName("H-3 turn lifecycle maps to scan and occurrence states")
 class AiSecurityScanRunListenerTest {
     private final HostSecurityScanRepository scans = mock(HostSecurityScanRepository.class);
-    private final HostSecurityScanService scanService = mock(HostSecurityScanService.class);
+    private final HostSecurityScanTargetRepository targets = mock(HostSecurityScanTargetRepository.class);
+    private final HostSecurityScanService scanService = spy(new HostSecurityScanService(scans, targets,
+            mock(HostIdentityService.class), mock(HostSecurityScanAdmissionWriter.class), new ObjectMapper(),
+            mock(LiteUserAccess.class), mock(AuditLogService.class), mock(AiChatSessionRepository.class)));
     private final AiScheduleOccurrenceService occurrences = mock(AiScheduleOccurrenceService.class);
     private final AiSecurityScanRunListener listener =
-            new AiSecurityScanRunListener(scans, scanService, occurrences);
+            new AiSecurityScanRunListener(scans, scanService);
 
     private HostSecurityScan scan;
 
@@ -37,8 +49,20 @@ class AiSecurityScanRunListenerTest {
         scan.setActiveSessionId("scan_5_7");
         scan.setAiRunId("run-1");
         scan.setOccurrenceId("occ-1");
+        scanService.setOccurrences(occurrences);
+        clearInvocations(scanService);
+        when(scans.lockById(88L)).thenReturn(Optional.of(scan));
         when(scans.findByActiveSessionId("scan_5_7")).thenReturn(Optional.of(scan));
         when(scans.findByAiTurnId("turn-1")).thenReturn(Optional.of(scan));
+    }
+
+    private void coverTarget() {
+        var target = new HostSecurityScanTarget(88L, "host", 1L);
+        when(targets.findByScanId(88L)).thenReturn(List.of(target));
+        var evidence = mock(HostSecurityEvidence.class);
+        when(evidence.evidence(scan, List.of(target))).thenReturn(
+                List.of(new HostSecurityEvidence.Evidence("task", "job", target.getId())));
+        scanService.setScopedEvidence(evidence);
     }
 
     @Test
@@ -52,37 +76,29 @@ class AiSecurityScanRunListenerTest {
 
     @Test
     void completedClosesTheScanAndOccurrence() {
+        coverTarget();
         listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-1", "COMPLETED", false, false));
 
         verify(scanService).closeScan(88L, HostSecurityScanStatus.COMPLETED, "run-1", null,
                 "chat-run:COMPLETED", "chat-event");
-        verify(occurrences).finishScan("occ-1", "COMPLETED", "run-1", "chat-run:COMPLETED");
+        verify(occurrences).finishScan("occ-1", "COMPLETED", "run-1", null);
     }
 
     @Test
     void occurrenceUsesTheScanServiceDowngradedTerminalStatus() {
-        when(scanService.closeScan(88L, HostSecurityScanStatus.COMPLETED, "run-1", null,
-                "chat-run:COMPLETED", "chat-event")).thenAnswer(invocation -> {
-            scan.setStatus(HostSecurityScanStatus.FAILED);
-            return scan;
-        });
-
         listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-1", "COMPLETED", false, false));
 
-        verify(occurrences).finishScan("occ-1", "FAILED", "run-1", "scan:FAILED");
+        verify(occurrences).finishScan("occ-1", "FAILED", "run-1", "completion-without-target-evidence");
     }
 
     @Test
     void partialInvestigationRemainsPartialInScheduleHistory() {
-        when(scanService.closeScan(88L, HostSecurityScanStatus.COMPLETED, "run-1", null,
-                "chat-run:COMPLETED", "chat-event")).thenAnswer(invocation -> {
-            scan.setStatus(HostSecurityScanStatus.PARTIAL);
-            return scan;
-        });
+        coverTarget();
+        scan.setDefinitionSnapshotJson("{\"requiresAiSummary\":true}");
 
         listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-1", "COMPLETED", false, false));
 
-        verify(occurrences).finishScan("occ-1", "PARTIAL", "run-1", "scan:PARTIAL");
+        verify(occurrences).finishScan("occ-1", "PARTIAL", "run-1", "completion-without-ai-summary");
     }
 
     @Test
@@ -93,6 +109,7 @@ class AiSecurityScanRunListenerTest {
         verify(occurrences).finishScan("occ-1", "FAILED", "run-1", "chat-run:FAILED");
 
         reset(scanService, occurrences);
+        scan.setStatus(HostSecurityScanStatus.RUNNING);
         scan.setAiRunId("run-2");
         listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-2", "UNKNOWN", false, false));
         verify(scanService).closeScan(88L, HostSecurityScanStatus.FAILED, "run-2", null,
@@ -114,6 +131,7 @@ class AiSecurityScanRunListenerTest {
         scan.setScanType(HostSecurityScanType.MANUAL);
         scan.setOccurrenceId(null);
         scan.setStatus(HostSecurityScanStatus.PENDING);
+        scan.setAiRunId("run-m1");
 
         listener.onTurnChanged(new ChatTurnChangedEvent("turn-1", "scan_5_7",
                 "WAITING_APPROVAL", "run-m1", "task-1", null, null));
@@ -123,7 +141,7 @@ class AiSecurityScanRunListenerTest {
         reset(scanService);
         listener.onTurnChanged(new ChatTurnChangedEvent("turn-1", "scan_5_7",
                 "COMPLETED", null, null, null, null));
-        verify(scanService).closeScan(88L, HostSecurityScanStatus.COMPLETED, null, "turn-1",
+        verify(scanService).closeScan(88L, HostSecurityScanStatus.COMPLETED, "run-m1", "turn-1",
                 "chat-turn:COMPLETED", "chat-event");
         verifyNoInteractions(occurrences);
     }
@@ -172,8 +190,7 @@ class AiSecurityScanRunListenerTest {
         scan.setScanType(HostSecurityScanType.MANUAL);
         scan.setStatus(HostSecurityScanStatus.FAILED);
         when(scans.findByAiTurnId("turn-new")).thenReturn(Optional.empty());
-        when(scanService.resumeFromSession("scan_5_7", "run-new", "turn-new", "chat-event"))
-                .thenReturn(Optional.of(scan));
+        doReturn(Optional.of(scan)).when(scanService).resumeFromSession("scan_5_7", "run-new", "turn-new", "chat-event");
 
         listener.onTurnChanged(new ChatTurnChangedEvent("turn-new", "scan_5_7",
                 "RUNNING", "run-new", null, null, null));

@@ -1,10 +1,10 @@
 export type ThemeMode = 'light' | 'dark' | 'system';
 
-export const DEFAULT_ACCENT = '#a9583e';
+export const DEFAULT_ACCENT = '#0f766e';
 export const ACCENT_PRESETS = [
-  { name: 'coral', color: DEFAULT_ACCENT },
+  { name: 'teal', color: DEFAULT_ACCENT },
   { name: 'blue', color: '#2563eb' },
-  { name: 'teal', color: '#0f766e' },
+  { name: 'coral', color: '#a9583e' },
   { name: 'violet', color: '#7c3aed' },
   { name: 'rose', color: '#be185d' },
   { name: 'amber', color: '#a16207' },
@@ -28,7 +28,7 @@ function luminance(color: string): number {
 }
 
 /** Derive readable interaction colors while retaining the chosen hue. */
-export function readableAccent(color: string, background: string): string {
+export function readableAccent(color: string, background: string, minContrast = 4.5): string {
   const base = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16));
   const bg = luminance(background);
   const target = bg < 0.2 ? 255 : 0;
@@ -36,7 +36,7 @@ export function readableAccent(color: string, background: string): string {
   for (let step = 0; step <= 100; step++) {
     result = `#${base.map(n => Math.round(n + (target - n) * step / 100).toString(16).padStart(2, '0')).join('')}`;
     const fg = luminance(result);
-    if ((Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05) >= 4.5) break;
+    if ((Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05) >= minContrast) break;
   }
   return result;
 }

@@ -91,21 +91,40 @@ func getLocalIP() string {
 	return "127.0.0.1"
 }
 
-func CollectMetrics() (cpuUsage, memUsage, diskUsage float64) {
-	cpuPercent, _ := cpu.Percent(0, false)
-	if len(cpuPercent) > 0 {
-		cpuUsage = cpuPercent[0]
-	}
+type Percentage struct {
+	Value float64
+	Valid bool
+}
 
-	memStat, err := mem.VirtualMemory()
-	if err == nil {
-		memUsage = memStat.UsedPercent
-	}
+type Metrics struct {
+	CPU, Memory, Disk Percentage
+}
 
-	diskStat, err := disk.Usage("/")
-	if err == nil {
-		diskUsage = diskStat.UsedPercent
-	}
+func CollectMetrics() Metrics {
+	percent, cpuErr := cpu.Percent(0, false)
+	memory, memErr := mem.VirtualMemory()
+	usage, diskErr := disk.Usage("/")
+	return metrics(percent, cpuErr, memory, memErr, usage, diskErr)
+}
 
-	return cpuUsage, memUsage, diskUsage
+func metrics(cpu []float64, cpuErr error, memory *mem.VirtualMemoryStat, memErr error, usage *disk.UsageStat, diskErr error) Metrics {
+	var result Metrics
+	if cpuErr == nil && len(cpu) == 1 {
+		result.CPU = percentage(cpu[0])
+	}
+	if memErr == nil && memory != nil && memory.Total > 0 {
+		result.Memory = percentage(memory.UsedPercent)
+	}
+	if diskErr == nil && usage != nil && usage.Total > 0 {
+		result.Disk = percentage(usage.UsedPercent)
+	}
+	return result
+}
+
+func percentage(value float64) Percentage {
+	// Also excludes NaN and infinities, which would prevent encoding the other metrics.
+	if value >= 0 && value <= 100 {
+		return Percentage{Value: value, Valid: true}
+	}
+	return Percentage{}
 }

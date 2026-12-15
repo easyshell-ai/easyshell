@@ -15,13 +15,7 @@ import java.util.Optional;
 @Repository
 public interface ScriptRepository extends JpaRepository<Script, Long> {
 
-    List<Script> findByIsTemplateTrue();
-
-    List<Script> findByIsTemplateFalse();
-
-    @Query("select new com.easyshell.server.model.vo.ScriptSummaryVO(s.id, s.name, s.description, s.scriptType, "
-            + "s.isPublic, s.isTemplate, s.version, s.updatedAt, s.supportedOS) from Script s order by s.id desc")
-    List<ScriptSummaryVO> findAllSummaries();
+    long countByIsTemplateFalse();
 
     @Query("select new com.easyshell.server.model.vo.ScriptSummaryVO(s.id, s.name, s.description, s.scriptType, "
             + "s.isPublic, s.isTemplate, s.version, s.updatedAt, s.supportedOS) from Script s where s.isTemplate = true order by s.id desc")
@@ -33,9 +27,7 @@ public interface ScriptRepository extends JpaRepository<Script, Long> {
 
     Optional<Script> findByName(String name);
 
-    boolean existsByName(String name);
-
-    @Query("select count(s) from Script s where s.isPublic = true or s.createdBy = :actor or :admin = true")
+    @Query("select count(s) from Script s where s.isTemplate = false and (s.isPublic = true or s.createdBy = :actor or :admin = true)")
     long countReadable(@Param("actor") Long actor, @Param("admin") boolean admin);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

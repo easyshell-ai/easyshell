@@ -6,14 +6,14 @@ import zhCN from '../../../i18n/locales/zh-CN.json';
 import enUS from '../../../i18n/locales/en-US.json';
 import NodeFormPanel from './NodeFormPanel';
 import type { WorkflowNode, WorkflowNodeType } from '../types';
-import { getScriptList, getScriptParameters } from '../../../api/script';
+import { getScript, getScriptList } from '../../../api/script';
 import { getHostList } from '../../../api/host';
 import { getClusterList } from '../../../api/cluster';
 import { getTagList } from '../../../api/tag';
 import { setToken } from '../../../api/request';
 import { Form } from 'antd';
 
-vi.mock('../../../api/script', () => ({ getScriptList: vi.fn(), getScriptParameters: vi.fn() }));
+vi.mock('../../../api/script', () => ({ getScriptList: vi.fn(), getScript: vi.fn() }));
 vi.mock('../../../api/host', () => ({ getHostList: vi.fn() }));
 vi.mock('../../../api/cluster', () => ({ getClusterList: vi.fn() }));
 vi.mock('../../../api/tag', () => ({ getTagList: vi.fn() }));
@@ -561,33 +561,26 @@ describe('NodeFormPanel — 旧草稿字段的兼容读取', () => {
 
 describe('NodeFormPanel — script library snapshots', () => {
   it('locks the entire form and discards old identity selection responses', async () => {
-    let resolveParameters!: (value: never) => void;
-    vi.mocked(getScriptList).mockReset()
-      .mockResolvedValueOnce({ code: 200, data: [{ id: 7, name: 'old private script', version: 1, content: 'old content', scriptType: 'shell' }] } as never);
-    vi.mocked(getScriptParameters).mockImplementationOnce(() => new Promise((resolve) => { resolveParameters = resolve; }));
-    const original = Object.getOwnPropertyDescriptor(crypto, 'subtle');
-    Object.defineProperty(crypto, 'subtle', { configurable: true, value: { digest: vi.fn().mockResolvedValue(new Uint8Array(32).buffer) } });
-    try {
-      act(() => setToken('library-a'));
-      renderPanel(node('script-exec', { script: 'draft content' }));
-      chooseOption('Script source', 'Script library');
-      await waitFor(() => { fireEvent.mouseDown(selectOf('Library script')); expect(screen.getByTitle('old private script')).toBeTruthy(); });
-      fireEvent.click(screen.getByTitle('old private script'));
-      act(() => setToken('library-b'));
-      await act(async () => { resolveParameters({ code: 200, data: [] } as never); });
-      expect(screen.queryByLabelText('Script')).toBeNull();
-      expect(screen.queryByTitle('old private script')).toBeNull();
-    } finally {
-      if (original) Object.defineProperty(crypto, 'subtle', original);
-      else Reflect.deleteProperty(crypto, 'subtle');
-    }
+    let resolveDetail!: (value: never) => void;
+    const summary = { id: 7, name: 'old private script', version: 1, scriptType: 'shell' };
+    vi.mocked(getScriptList).mockReset().mockResolvedValueOnce({ code: 200, data: [summary] } as never);
+    vi.mocked(getScript).mockImplementationOnce(() => new Promise(resolve => { resolveDetail = resolve; }));
+    act(() => setToken('library-a'));
+    renderPanel(node('script-exec', { script: 'draft content' }));
+    chooseOption('Script source', 'Script library');
+    await waitFor(() => { fireEvent.mouseDown(selectOf('Library script')); expect(screen.getByTitle('old private script')).toBeTruthy(); });
+    fireEvent.click(screen.getByTitle('old private script'));
+    act(() => setToken('library-b'));
+    await act(async () => { resolveDetail({ code: 200, data: { ...summary, content: 'old content', contentSha256: 'a'.repeat(64) } } as never); });
+    expect(screen.queryByLabelText('Script')).toBeNull();
+    expect(screen.queryByTitle('old private script')).toBeNull();
   });
   it('selects a read-only snapshot and maps only safe slots without enabling raw', async () => {
     const content = 'echo 你好 {{SAFE}} {{lower}} {{RAW:raw}}';
     vi.mocked(getScriptList).mockResolvedValue({ code: 200, data: [
-      { id: 7, name: 'library test', version: 3, content, scriptType: 'shell' },
+      { id: 7, name: 'library test', version: 2, scriptType: 'shell' },
     ] } as never);
-    vi.mocked(getScriptParameters).mockResolvedValue({ code: 200, data: ['SAFE', 'lower'] } as never);
+    vi.mocked(getScript).mockReset().mockResolvedValue({ code: 200, data: { id: 7, version: 3, content, scriptType: 'shell' } } as never);
     const original = Object.getOwnPropertyDescriptor(crypto, 'subtle');
     Object.defineProperty(crypto, 'subtle', { configurable: true, value: {
       digest: vi.fn().mockResolvedValue(new Uint8Array(32).fill(10).buffer),
@@ -601,8 +594,10 @@ describe('NodeFormPanel — script library snapshots', () => {
         fireEvent.mouseDown(selectOf('Library script'));
         expect(screen.getByTitle('library test')).toBeTruthy();
       });
+      expect(getScript).not.toHaveBeenCalled();
       fireEvent.click(screen.getByTitle('library test'));
       await waitFor(() => expect((byLabel('Script') as HTMLTextAreaElement).value).toBe(content));
+      expect(getScript).toHaveBeenCalledExactlyOnceWith(7);
       expect((byLabel('Script') as HTMLTextAreaElement).readOnly).toBe(true);
       const patch = await submitAndCapture(onSave);
       expect(patch.config.scriptSource).toEqual({ kind: 'library-v1', scriptId: 7, version: 3, sha256: '0a'.repeat(32) });
@@ -613,6 +608,53 @@ describe('NodeFormPanel — script library snapshots', () => {
       if (original) Object.defineProperty(crypto, 'subtle', original);
       else Reflect.deleteProperty(crypto, 'subtle');
     }
+  });
+
+  it('binds an imported Bash script to its detail digest and rejects an unrelated response', async () => {
+    const summary = { id: 8, name: 'Market copy', version: 1, scriptType: 'bash' };
+    const detail = { ...summary, content: 'echo ok', contentSha256: 'b'.repeat(64) };
+    vi.mocked(getScriptList).mockResolvedValue({ code: 200, data: [summary] } as never);
+    vi.mocked(getScript).mockReset()
+      .mockResolvedValueOnce({ code: 200, data: { ...detail, id: 9 } } as never)
+      .mockResolvedValueOnce({ code: 200, data: detail } as never);
+    const { onSave } = renderPanel(node('script-exec', { script: 'manual' }));
+    chooseOption('Script source', 'Script library');
+    await waitFor(() => { fireEvent.mouseDown(selectOf('Library script')); expect(screen.getByTitle('Market copy')).toBeTruthy(); });
+    fireEvent.click(screen.getByTitle('Market copy'));
+    await screen.findByText(enUS.workflow.scriptSource.selectionError);
+    expect(byLabel('Script')).toHaveProperty('value', '');
+    chooseOption('Script source', 'Manual');
+    expect(byLabel('Script')).toHaveProperty('value', 'manual');
+    chooseOption('Script source', 'Script library');
+    await waitFor(() => { fireEvent.mouseDown(selectOf('Library script')); expect(screen.getByTitle('Market copy')).toBeTruthy(); });
+    fireEvent.click(screen.getByTitle('Market copy'));
+    await waitFor(() => expect(byLabel('Script')).toHaveProperty('value', detail.content));
+    const patch = await submitAndCapture(onSave);
+    expect(patch.config.scriptSource).toEqual({ kind: 'library-v1', scriptId: 8, version: 1, sha256: detail.contentSha256 });
+  });
+
+  it('keeps the latest body, slots and version when an older selection finishes last', async () => {
+    const first = { id: 11, name: 'Slow script', version: 1, scriptType: 'shell' };
+    const second = { id: 12, name: 'Fast script', version: 2, scriptType: 'shell' };
+    vi.mocked(getScriptList).mockResolvedValue({ code: 200, data: [first, second] } as never);
+    let finishFirst!: () => void;
+    vi.mocked(getScript).mockReset()
+      .mockImplementationOnce(() => new Promise(resolve => {
+        finishFirst = () => resolve({ code: 200, data: { ...first, content: 'echo {{OLD}}', contentSha256: 'a'.repeat(64) } } as never);
+      }))
+      .mockResolvedValueOnce({ code: 200, data: { ...second, content: 'echo {{NEW}}', contentSha256: 'b'.repeat(64) } } as never);
+    const { onSave } = renderPanel(node('script-exec'));
+    chooseOption('Script source', 'Script library');
+    await waitFor(() => { fireEvent.mouseDown(selectOf('Library script')); expect(screen.getByTitle(first.name)).toBeTruthy(); });
+    fireEvent.click(screen.getByTitle(first.name));
+    fireEvent.mouseDown(selectOf('Library script'));
+    fireEvent.click(await screen.findByTitle(second.name));
+    await waitFor(() => expect(byLabel('Script')).toHaveProperty('value', 'echo {{NEW}}'));
+    await act(async () => finishFirst());
+    const patch = await submitAndCapture(onSave);
+    expect(patch.config.script).toBe('echo {{NEW}}');
+    expect(patch.config.parameters).toEqual({ NEW: '' });
+    expect(patch.config.scriptSource).toEqual({ kind: 'library-v1', scriptId: 12, version: 2, sha256: 'b'.repeat(64) });
   });
 
   it('switching to manual removes the source and legacy scriptId', async () => {

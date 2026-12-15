@@ -45,7 +45,7 @@ public class JobSendLedgerTest {
     void setupDataSource(javax.sql.DataSource dataSource) {
         source = dataSource;
         jdbc = new JdbcTemplate(dataSource);
-        jdbc.execute("CREATE TABLE task (id VARCHAR(64) PRIMARY KEY,status INT)");
+        jdbc.execute("CREATE TABLE task (id VARCHAR(64) PRIMARY KEY,status INT,source VARCHAR(32))");
         jdbc.update("INSERT INTO task (id,status) VALUES ('t',1)");
         jdbc.execute("CREATE TABLE job (id VARCHAR(64) PRIMARY KEY, task_id VARCHAR(64), agent_id VARCHAR(64),status INT,started_at TIMESTAMP,finished_at TIMESTAMP,created_at TIMESTAMP)");
         jdbc.execute("CREATE TABLE task_target_snapshot (task_id VARCHAR(64) PRIMARY KEY,target_count INT,completed TINYINT)");
@@ -83,13 +83,23 @@ public class JobSendLedgerTest {
 
     @Test void monitorRevocationPreventsTheSendClaim() {
         var guard = mock(com.easyshell.server.monitor.service.MonitorDispatchGuard.class);
-        when(guard.allowSend("t", "host", 3)).thenReturn(false);
+        when(guard.allowSend("t", "j", "host", 3, 30)).thenReturn(false);
         ledger.setMonitorDispatch(guard);
 
         assertThat(ledger.start("j", "host", 3, "c1", "LEGACY", false, 30)).isNull();
         assertThat(ledger.hasAttempt("j")).isFalse();
         assertThat(jdbc.queryForObject("SELECT status FROM job WHERE id='j'", Integer.class)).isZero();
-        verify(guard).allowSend("t", "host", 3);
+        verify(guard).allowSend("t", "j", "host", 3, 30);
+    }
+
+    @Test void scheduledJobWithoutWaveServiceFailsClosedAndCannotBecomeAbandonedWork() {
+        jdbc.update("UPDATE task SET source='scheduled' WHERE id='t'");
+        jdbc.update("UPDATE job SET created_at=? WHERE id='j'", LocalDateTime.now().minusMinutes(5));
+        assertThat(ledger.start("j", "host", 3, "c1", "LEGACY", false, 30)).isNull();
+        ledger.recoverUnresolved();
+        assertThat(ledger.hasAttempt("j")).isFalse();
+        assertThat(jdbc.queryForObject("SELECT status FROM job WHERE id='j'", Integer.class)).isZero();
+        verifyNoInteractions(counters);
     }
 
     @Test void frozenGenerationAndResourceBoundRequirementArePersistentlyEnforced() {
@@ -292,6 +302,16 @@ public class JobSendLedgerTest {
         assertThat(ledger.result(result, "host", 3, "c1")).isTrue();
         verify(counters).resolveSentJob("j", "t", 2, null, null, null);
         verifyNoInteractions(audit);
+    }
+
+    @Test void liveDatabaseLeaseSurvivesRecoveryWhenTheApplicationClockIsHoursAhead() {
+        var db = (DriverManagerDataSource) source;
+        db.setUrl(db.getUrl() + ";INIT=SET TIME ZONE '-12:00'");
+        assertThat(ledger.start("j", "host", 3, "c1", "LEGACY", false, 30)).isNotNull();
+        ledger.recoverUnresolved();
+        assertThat(jdbc.queryForObject("SELECT state FROM job_send_attempt WHERE job_id='j'", String.class))
+                .isEqualTo("SEND_STARTED");
+        assertThat(jdbc.queryForObject("SELECT status FROM job WHERE id='j'", Integer.class)).isOne();
     }
 
     @Test void restartRecoveryNeverCreatesAResendClaim() {

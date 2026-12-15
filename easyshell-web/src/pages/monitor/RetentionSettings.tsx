@@ -17,7 +17,9 @@ export function RetentionFields() {
   </>;
 }
 
-export function ProbeRetentionSettings({ probe, close, saved }: { probe: MonitorProbe; close: () => void; saved: () => void }) {
+export function ProbeRetentionSettings({ probe, close, saved }: {
+  probe: Pick<MonitorProbe, 'id' | 'name' | 'retentionEnabled' | 'retentionDays'>; close: () => void; saved: () => void;
+}) {
   const { t } = useTranslation();
   const [form] = Form.useForm<MonitorRetention>();
   const [saving, setSaving] = useState(false);

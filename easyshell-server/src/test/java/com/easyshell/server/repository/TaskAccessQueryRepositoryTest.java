@@ -96,11 +96,11 @@ class TaskAccessQueryRepositoryTest {
         jdbc.update("UPDATE task SET status=4 WHERE id='failed'");
         Field field=TaskAccessQueryRepository.class.getDeclaredField("DASHBOARD_SELECT");field.setAccessible(true);
         String query=(String)field.get(null);
-        var parameters=Map.of("actor",1L,"subject","1","day",5);
+        var parameters=Map.of("actor",1L,"subject","1","day",5,"end",13);
         List<Number> counts=named.queryForObject(query,parameters,(rs,row)->List.of(
                 (Number)rs.getObject(1),(Number)rs.getObject(2),(Number)rs.getObject(3),
                 (Number)rs.getObject(4),(Number)rs.getObject(5)));
-        assertEquals(List.of(5L,4L,3L,1L,4L),counts.stream().map(Number::longValue).toList());
+        assertEquals(List.of(5L,3L,2L,1L,4L),counts.stream().map(Number::longValue).toList());
         jdbc.update("UPDATE host_identity SET generation=3 WHERE agent_id='b'");
         assertEquals(5L,named.<Long>queryForObject(query,parameters,(rs,row)->rs.getLong(1)).longValue());
         jdbc.update("DELETE FROM host_acl_grant WHERE agent_id='a'");

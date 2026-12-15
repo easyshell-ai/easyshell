@@ -46,7 +46,10 @@ import {
   type SessionApproval,
 } from '../../api/ai';
 import { useAutoApprovePolicy } from '../../hooks/useAutoApprovePolicy';
+import { getSessionEpoch } from '../../api/request';
+import { useVerifiedSession, type VerifiedSession } from '../../contexts/verifiedSession';
 import { ApprovalCard } from '../ai/chat/components';
+import { scheduleHistoryPath } from '../../router/paths';
 import type { ApprovalRequest } from '../ai/chat/types';
 import ScanAutoApproveField from './ScanAutoApproveField';
 import FindingDetail from './FindingDetail';
@@ -103,10 +106,11 @@ function toApprovalRequest(approval: SessionApproval): ApprovalRequest {
 
 export default function ScanDetailPage() {
   const { scanId } = useParams<{ scanId: string }>();
-  return <ScanDetail key={scanId} scanId={scanId} />;
+  const session = useVerifiedSession();
+  return <ScanDetail key={`${scanId}:${session?.epoch}`} scanId={scanId} session={session} />;
 }
 
-function ScanDetail({ scanId }: { scanId?: string }) {
+function ScanDetail({ scanId, session }: { scanId?: string; session: VerifiedSession | null }) {
   const parsedId = Number(scanId);
   const validId = Number.isInteger(parsedId) && parsedId > 0 ? parsedId : null;
 
@@ -135,6 +139,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
   const [stopping, setStopping] = useState(false);
   const [stopRequested, setStopRequested] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const [archiveStatus, setArchiveStatus] = useState<SecurityScanFinishStatus | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showAllTargets, setShowAllTargets] = useState(false);
   const [approvals, setApprovals] = useState<SessionApproval[]>([]);
@@ -147,8 +152,12 @@ function ScanDetail({ scanId }: { scanId?: string }) {
   const onAutoApproveSaveError = useCallback(() => {
     message.error(t('workspace.autoApprove.saveFailed'));
   }, [t]);
-  const { policy: autoApprove, setPolicy: setAutoApprove, ready: autoApproveReady } = useAutoApprovePolicy(onAutoApproveSaveError);
-  const scanSessionId = scan?.aiSessionId ?? null;
+  // Shared scan visibility and launch-state flags do not grant control of the actor's session.
+  const isActor = !!session && scan?.id === validId && scan.actorUserId === session.userId;
+  const canAct = useCallback(() => isActor && session.epoch === getSessionEpoch(), [isActor, session]);
+  const canArchive = isActor && !isTerminalScanStatus(scan.status) && !scan.canStop;
+  const { policy: autoApprove, setPolicy: setAutoApprove, ready, saving } = useAutoApprovePolicy(onAutoApproveSaveError, isActor);
+  const scanSessionId = isActor ? scan.aiSessionId : null;
 
   const scanReqRef = useRef(0);
   const findingsReqRef = useRef(0);
@@ -230,7 +239,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
   }, [findingKeywordInput]);
 
   const loadApprovals = useCallback(async () => {
-    if (!scanSessionId) {
+    if (!scanSessionId || !canAct()) {
       setApprovals([]);
       setApprovalError(null);
       return;
@@ -238,7 +247,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
     const req = ++approvalsReqRef.current;
     try {
       const res = await getSessionApprovals(scanSessionId, true);
-      if (req !== approvalsReqRef.current) return;
+      if (req !== approvalsReqRef.current || !canAct()) return;
       if (res.code === 200) {
         const resolved = resolvedApprovalIdsRef.current;
         setApprovals((res.data ?? []).filter(item => !resolved.has(item.id)));
@@ -251,7 +260,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
         setApprovalError(res.message || t('common.error'));
       }
     } catch (error) {
-      if (req !== approvalsReqRef.current) return;
+      if (req !== approvalsReqRef.current || !canAct()) return;
       const status = (error as { response?: { status?: number } })?.response?.status;
       if (status === 403 || status === 404) {
         setApprovals([]);
@@ -260,14 +269,14 @@ function ScanDetail({ scanId }: { scanId?: string }) {
       }
       setApprovalError(t('common.error'));
     }
-  }, [scanSessionId, t]);
+  }, [canAct, scanSessionId, t]);
 
   const decideApproval = useCallback(async (
     taskId: string,
     decision: 'approved' | 'rejected',
     automatic = false,
   ) => {
-    if (decidingApprovalsRef.current.has(taskId)) return;
+    if (!canAct() || !scanSessionId || decidingApprovalsRef.current.has(taskId)) return;
     decidingApprovalsRef.current.add(taskId);
     setDecidingApprovals(new Set(decidingApprovalsRef.current));
     setApprovalError(null);
@@ -275,6 +284,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
       const res = decision === 'approved'
         ? await approveExecution(taskId)
         : await rejectExecution(taskId);
+      if (!canAct()) return;
       if (res.code === 200) {
         resolvedApprovalIdsRef.current.add(taskId);
         setApprovals(previous => previous.filter(item => item.id !== taskId));
@@ -290,13 +300,13 @@ function ScanDetail({ scanId }: { scanId?: string }) {
         setApprovalError(res.message || t('common.error'));
       }
     } catch {
-      setApprovalError(t('common.error'));
+      if (canAct()) setApprovalError(t('common.error'));
     } finally {
       decidingApprovalsRef.current.delete(taskId);
       setDecidingApprovals(new Set(decidingApprovalsRef.current));
-      void loadApprovals();
+      if (canAct()) void loadApprovals();
     }
-  }, [loadApprovals, loadScan, t]);
+  }, [canAct, scanSessionId, loadApprovals, loadScan, t]);
 
   useEffect(() => {
     const reqRef = scanReqRef;
@@ -355,7 +365,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
     // a cancelled/completed run must not dispatch work from a stale pending card.
     // Also wait for the server policy read so a stale localStorage value cannot
     // approve work that the account has already restricted elsewhere.
-    if (!autoApproveReady || !shouldPoll || !autoApprove.enabled || autoApprove.mode !== 'frontend' || approvals.length === 0) return;
+    if (!scanSessionId || !ready || saving || !shouldPoll || !autoApprove.enabled || autoApprove.mode !== 'frontend' || approvals.length === 0) return;
     const allowed = new Set<string>(autoApprove.levels);
     for (const approval of approvals) {
       if ((approval.approvalStatus || '').toLowerCase() !== 'pending' || approval.canConfirm !== true) continue;
@@ -365,7 +375,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
       autoApprovedRef.current.add(approval.id);
       void decideApproval(approval.id, 'approved', true);
     }
-  }, [approvals, autoApprove, autoApproveReady, decideApproval, shouldPoll]);
+  }, [approvals, autoApprove, scanSessionId, ready, saving, decideApproval, shouldPoll]);
 
   const handleCopyLink = async () => {
     try {
@@ -377,7 +387,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
   };
 
   const handleStart = async () => {
-    if (!scan || starting) return;
+    if (!canAct() || !scan?.canStart || starting) return;
     const request = ++scanReqRef.current;
     setStarting(true);
     setActionError(null);
@@ -397,7 +407,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
   };
 
   const handleStop = async () => {
-    if (!scan || stopping) return;
+    if (!canAct() || !scan?.canStop || stopping) return;
     const request = ++scanReqRef.current;
     setStopping(true);
     setActionError(null);
@@ -419,35 +429,25 @@ function ScanDetail({ scanId }: { scanId?: string }) {
     }
   };
 
-  const handleArchiveRecord = (status: SecurityScanFinishStatus) => {
-    if (!scan || archiving) return;
-    Modal.confirm({
-      title:
-        status === 'COMPLETED'
-          ? t('security.invest.detail.archiveCompleted')
-          : t('security.invest.detail.archiveCancelled'),
-      content: t('security.invest.detail.archiveConfirmDesc'),
-      okText: t('common.confirm'),
-      cancelText: t('common.cancel'),
-      onOk: async () => {
-        const request = ++scanReqRef.current;
-        setArchiving(true);
-        setActionError(null);
-        try {
-          const res = await finishSecurityScan(scan.id, status);
-          if (request !== scanReqRef.current) return;
-          if (res.code === 200 && res.data) {
-            setScan(res.data);
-          } else {
-            setActionError(res.message || t('security.invest.detail.archiveFailed'));
-          }
-        } catch (err) {
-          setActionError(securityRequestError(err, t('security.invest.detail.archiveFailed')));
-        } finally {
-          setArchiving(false);
-        }
-      },
-    });
+  const handleArchiveRecord = async () => {
+    if (!canAct() || !canArchive || !archiveStatus || archiving) return;
+    const request = ++scanReqRef.current;
+    setArchiving(true);
+    setActionError(null);
+    try {
+      const res = await finishSecurityScan(scan.id, archiveStatus);
+      if (request !== scanReqRef.current) return;
+      if (res.code === 200 && res.data) {
+        setScan(res.data);
+      } else {
+        setActionError(res.message || t('security.invest.detail.archiveFailed'));
+      }
+    } catch (err) {
+      setActionError(securityRequestError(err, t('security.invest.detail.archiveFailed')));
+    } finally {
+      setArchiving(false);
+      setArchiveStatus(null);
+    }
   };
 
   const targetIdentityMap = useMemo(() => {
@@ -456,6 +456,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
   }, [scan]);
 
   const visibleApprovals = approvals.filter(approval => {
+    if (!scanSessionId) return false;
     if (!scan || !isTerminalScanStatus(scan.status)) return true;
     if (approval.source === 'security_script') return true;
     // Both timestamps come from the server. An undated or pre-finish approval is
@@ -593,7 +594,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
                   <Tag color={scan.scanType === 'SCHEDULED' ? 'purple' : 'blue'}>
                     {t(`security.scanType.${scan.scanType}`)}
                   </Tag>
-                  <Tag
+                  {isActor && ready && <Tag
                     color={!autoApprove.enabled
                       ? 'default'
                       : autoApprove.levels.includes('HIGH') ? 'red' : autoApprove.levels.includes('MEDIUM') ? 'orange' : 'green'}
@@ -617,7 +618,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
                         : t('workspace.autoApprove.modePageShort')} · ${autoApprove.levels
                         .map(level => t(`workspace.autoApprove.risk.${level.toLowerCase()}.short`))
                         .join('/')}`}
-                  </Tag>
+                  </Tag>}
                 </div>
                 <h2 className="security-scan-hero-title">
                   {objective || t('security.invest.detail.noObjective')}
@@ -636,7 +637,10 @@ function ScanDetail({ scanId }: { scanId?: string }) {
               </div>
 
               <div className="security-scan-hero-actions">
-                {scan.canStart && (
+                {scan.scheduledTaskId != null && scan.scheduledTaskId > 0 && (
+                  <Button href={scheduleHistoryPath(scan.scheduledTaskId, { scanId: scan.id })}>{t('scheduled.occurrence.title')}</Button>
+                )}
+                {isActor && scan.canStart && (
                   <Popconfirm
                     title={t('security.invest.detail.startConfirmTitle')}
                     description={t('security.invest.detail.startExplain')}
@@ -650,7 +654,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
                   </Popconfirm>
                 )}
 
-                <Button
+                {isActor && <Button
                   type={scan.status === 'WAITING' ? 'primary' : 'default'}
                   icon={<MessageOutlined />}
                   onClick={() => navigate(securityScanChatPath(scan.aiSessionId))}
@@ -658,9 +662,9 @@ function ScanDetail({ scanId }: { scanId?: string }) {
                   {scan.status === 'WAITING'
                     ? t('security.invest.detail.handleWaitingCta')
                     : t('security.invest.detail.openChat')}
-                </Button>
+                </Button>}
 
-                {scan.canStop && (
+                {isActor && scan.canStop && (
                   <Popconfirm
                     title={t('security.invest.detail.stopConfirmTitle')}
                     description={t('security.invest.detail.stopWarning')}
@@ -683,19 +687,19 @@ function ScanDetail({ scanId }: { scanId?: string }) {
                         label: t('security.invest.copyLink'),
                         onClick: () => void handleCopyLink(),
                       },
-                      ...(!isTerminalScanStatus(scan.status) && !scan.canStop
+                      ...(canArchive
                         ? [
                             { type: 'divider' as const },
                             {
                               key: 'COMPLETED',
                               label: t('security.invest.detail.archiveCompleted'),
-                              onClick: () => handleArchiveRecord('COMPLETED'),
+                              onClick: () => setArchiveStatus('COMPLETED'),
                             },
                             {
                               key: 'CANCELLED',
                               danger: true,
                               label: t('security.invest.detail.archiveCancelled'),
-                              onClick: () => handleArchiveRecord('CANCELLED'),
+                              onClick: () => setArchiveStatus('CANCELLED'),
                             },
                           ]
                         : []),
@@ -717,7 +721,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
               <InvestigationEdits key={scan.id} scanId={scan.id} version={scan.version} />
             </section>
 
-            {scan.status === 'WAITING' && approvals.length === 0 && (
+            {scan.status === 'WAITING' && visibleApprovals.length === 0 && (
               <Alert
                 type="warning"
                 showIcon
@@ -725,7 +729,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
               />
             )}
 
-            {approvalError && (
+            {isActor && approvalError && (
               <Alert type="error" showIcon title={approvalError} />
             )}
 
@@ -753,7 +757,7 @@ function ScanDetail({ scanId }: { scanId?: string }) {
               </section>
             )}
 
-            {scan.status === 'FAILED' && (
+            {isActor && scan.status === 'FAILED' && (
               <Alert
                 type="warning"
                 showIcon
@@ -979,7 +983,21 @@ function ScanDetail({ scanId }: { scanId?: string }) {
       </div>
 
       <Modal
-        open={autoApproveOpen}
+        open={canArchive && archiveStatus !== null}
+        title={archiveStatus === 'COMPLETED'
+          ? t('security.invest.detail.archiveCompleted')
+          : t('security.invest.detail.archiveCancelled')}
+        okText={t('common.confirm')}
+        cancelText={t('common.cancel')}
+        confirmLoading={archiving}
+        onOk={() => void handleArchiveRecord()}
+        onCancel={() => setArchiveStatus(null)}
+      >
+        {t('security.invest.detail.archiveConfirmDesc')}
+      </Modal>
+
+      <Modal
+        open={isActor && ready && autoApproveOpen}
         title={t('workspace.autoApprove.title')}
         footer={null}
         width={560}

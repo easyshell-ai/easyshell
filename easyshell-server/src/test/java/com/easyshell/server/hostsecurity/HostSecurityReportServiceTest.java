@@ -36,6 +36,7 @@ import static org.mockito.Mockito.when;
 @DisplayName("H-4 report service — idempotent reuse, retry, no rescan and audited download")
 class HostSecurityReportServiceTest {
 
+    private static final String ATTEMPT_KEY = "scan-42-v1-" + "a".repeat(32) + ".pdf";
     private final HostSecurityReportTransactionService transactions =
             mock(HostSecurityReportTransactionService.class);
     private final HostSecurityReportRepository reports = mock(HostSecurityReportRepository.class);
@@ -64,17 +65,20 @@ class HostSecurityReportServiceTest {
     void pendingReportIsRendered() throws Exception {
         byte[] pdf = "%PDF-1.7 report".getBytes(StandardCharsets.UTF_8);
         HostSecurityReport pending = report(10L, HostSecurityReportStatus.PENDING);
+        HostSecurityReport claimed = report(10L, HostSecurityReportStatus.RENDERING);
+        claimed.setFileKey(ATTEMPT_KEY);
         HostSecurityReport ready = report(10L, HostSecurityReportStatus.READY);
-        ready.setFileKey("scan-42-v1.pdf");
+        ready.setFileKey(ATTEMPT_KEY);
         ready.setPdfSha256("b".repeat(64));
         ready.setSizeBytes((long) pdf.length);
-        var stored = new HostSecurityReportStorage.Stored("scan-42-v1.pdf", pdf.length, "b".repeat(64));
+        var stored = new HostSecurityReportStorage.Stored(ATTEMPT_KEY, pdf.length, "b".repeat(64));
         when(transactions.prepare(42L, 7L, false)).thenReturn(pending);
-        when(transactions.claimRender(10L)).thenReturn(true);
-        when(reports.findById(10L)).thenReturn(Optional.of(pending), Optional.of(ready));
+        when(transactions.claimRender(10L)).thenReturn(Optional.of(claimed));
+        when(reports.findById(10L)).thenReturn(Optional.of(ready));
         when(renderer.render(pending.getSnapshotJson())).thenReturn(pdf);
-        when(storage.write("scan-42-v1.pdf", pdf)).thenReturn(stored);
-        when(storage.read("scan-42-v1.pdf", stored.sizeBytes(), stored.sha256())).thenReturn(pdf);
+        when(storage.write(ATTEMPT_KEY, pdf)).thenReturn(stored);
+        when(storage.read(ATTEMPT_KEY, stored.sizeBytes(), stored.sha256())).thenReturn(pdf);
+        when(transactions.markReady(eq(10L), eq(stored), any(LocalDateTime.class))).thenReturn(true);
 
         HostSecurityReport result = service.generate(scan(42L), actor, "127.0.0.1");
 
@@ -84,7 +88,30 @@ class HostSecurityReportServiceTest {
         verify(audit).logSync(eq(7L), eq("alice"), eq("SECURITY_REPORT_GENERATED"),
                 eq("host_security_report"), eq("10"), org.mockito.ArgumentMatchers.contains("pdfSha256="),
                 eq("127.0.0.1"), eq("success"));
-        verify(transactions, never()).markFailed(anyLong(), any());
+        verify(transactions, never()).markFailed(anyLong(), any(), any());
+    }
+
+    @Test
+    @DisplayName("a renderer that loses ownership discards only its own file and reports no success")
+    void supersededRendererDoesNotPublish() throws Exception {
+        HostSecurityReport claimed = report(10L, HostSecurityReportStatus.RENDERING);
+        claimed.setFileKey(ATTEMPT_KEY);
+        HostSecurityReport winner = report(10L, HostSecurityReportStatus.READY);
+        winner.setFileKey("scan-42-v1-" + "b".repeat(32) + ".pdf");
+        byte[] stale = new byte[]{1, 2};
+        var stored = new HostSecurityReportStorage.Stored(ATTEMPT_KEY, stale.length, "c".repeat(64));
+        when(transactions.prepare(42L, 7L, false)).thenReturn(report(10L, HostSecurityReportStatus.PENDING));
+        when(transactions.claimRender(10L)).thenReturn(Optional.of(claimed));
+        when(renderer.render(claimed.getSnapshotJson())).thenReturn(stale);
+        when(storage.write(ATTEMPT_KEY, stale)).thenReturn(stored);
+        when(transactions.markReady(eq(10L), eq(stored), any(LocalDateTime.class))).thenReturn(false);
+        when(reports.findById(10L)).thenReturn(Optional.of(winner));
+
+        assertThat(service.generate(scan(42L), actor, "127.0.0.1")).isSameAs(winner);
+        verify(storage).delete(ATTEMPT_KEY);
+        verify(storage, never()).delete(winner.getFileKey());
+        verify(transactions, never()).markFailed(anyLong(), any(), any());
+        verifyNoInteractions(audit);
     }
 
     @Test
@@ -92,10 +119,12 @@ class HostSecurityReportServiceTest {
     void fontFailureMarksFailedAndRetries() throws Exception {
         HostSecurityReport failed = report(10L, HostSecurityReportStatus.FAILED);
         failed.setLastError("FONT_MISSING: cannot read report font");
+        HostSecurityReport claimed = report(10L, HostSecurityReportStatus.RENDERING);
+        claimed.setFileKey(ATTEMPT_KEY);
         when(transactions.prepare(42L, 7L, false)).thenReturn(report(10L, HostSecurityReportStatus.FAILED));
-        when(transactions.claimRender(10L)).thenReturn(true);
-        when(reports.findById(10L)).thenReturn(Optional.of(report(10L, HostSecurityReportStatus.FAILED)),
-                Optional.of(failed));
+        when(transactions.claimRender(10L)).thenReturn(Optional.of(claimed));
+        when(transactions.markFailed(eq(10L), eq(ATTEMPT_KEY), any())).thenReturn(true);
+        when(reports.findById(10L)).thenReturn(Optional.of(failed));
         when(renderer.render(any())).thenThrow(new ReportRenderException(
                 "FONT_MISSING: cannot read report font /missing.ttc"));
 
@@ -103,7 +132,7 @@ class HostSecurityReportServiceTest {
 
         assertThat(result.getStatus()).isEqualTo(HostSecurityReportStatus.FAILED);
         assertThat(result.getLastError()).startsWith("FONT_MISSING");
-        verify(transactions).markFailed(eq(10L),
+        verify(transactions).markFailed(eq(10L), eq(ATTEMPT_KEY),
                 org.mockito.ArgumentMatchers.startsWith("FONT_MISSING"));
         verify(transactions, never()).markReady(anyLong(), any(), any());
         verify(audit).logSync(eq(7L), eq("alice"), eq("SECURITY_REPORT_RENDER_FAILED"),
@@ -116,7 +145,7 @@ class HostSecurityReportServiceTest {
     void claimLostDoesNotRender() throws Exception {
         HostSecurityReport pending = report(10L, HostSecurityReportStatus.PENDING);
         when(transactions.prepare(42L, 7L, false)).thenReturn(pending);
-        when(transactions.claimRender(10L)).thenReturn(false);
+        when(transactions.claimRender(10L)).thenReturn(Optional.empty());
         when(reports.findById(10L)).thenReturn(Optional.of(pending));
 
         HostSecurityReport result = service.generate(scan(42L), actor, "127.0.0.1");
@@ -223,7 +252,7 @@ class HostSecurityReportServiceTest {
                         .sha256(report.getSnapshotJson()));
         report.setRendererVersion("h4-pdfbox-2.0.37-1");
         report.setMime("application/pdf");
-        report.setCreatedAt(LocalDateTime.of(2026, 11, 22, 10, 0));
+        report.setCreatedAt(LocalDateTime.now());
         return report;
     }
 }

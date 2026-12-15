@@ -334,7 +334,7 @@ export default function FindingDetail({
         expectedVersion: detail.version ?? 0,
         acceptedUntil:
           disposeAction === 'ACCEPTED' && acceptedUntil
-            ? acceptedUntil.format('YYYY-MM-DDTHH:mm:ss')
+            ? acceptedUntil.toISOString()
             : undefined,
       });
       if (response.code === 200 && response.data) {

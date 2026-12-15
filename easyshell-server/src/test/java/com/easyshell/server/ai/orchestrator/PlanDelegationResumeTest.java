@@ -32,7 +32,7 @@ class PlanDelegationResumeTest {
         var resolver = mock(AgentExecutionResolver.class);
         var agent = new AgentDefinition();
         agent.setName("operations");
-        when(resolver.delegation(eq("operations"), isNull())).thenReturn(agent);
+        when(resolver.planAgent(eq("operations"), isNull())).thenReturn(agent);
         when(engine.delegateSubAgent(any(), anyString(), anyString(), any(OrchestratorRequest.class), eq(true))).thenReturn("next");
         var executor = new PlanExecutor(engine, mock(ChatModelFactory.class),
                 mock(AgentDefinitionRepository.class), config, mock(MessageSource.class),

@@ -1,8 +1,15 @@
-.dash-overview {
-  flex: 1;
+.office.studio.floor-app[data-view='charts'] {
+  height: auto;
   min-height: 0;
-  padding: 18px 24px 28px;
-  overflow: auto;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+  background: transparent;
+}
+
+.dash-overview {
+  min-height: 0;
+  padding-block: 16px;
 }
 
 /* One compact pulse band instead of five floating KPI cards. */
@@ -12,9 +19,8 @@
   overflow: hidden;
   margin-bottom: 16px;
   border: 1px solid var(--es-color-border-secondary);
-  border-radius: 16px;
+  border-radius: var(--es-border-radius-lg);
   background: var(--es-color-bg-container);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--es-color-text) 3%, transparent);
 }
 
 .dash-pulse-item {
@@ -22,7 +28,8 @@
   min-width: 0;
   flex-direction: column;
   gap: 3px;
-  padding: 16px 18px 15px;
+  padding: 14px 16px;
+  overflow-wrap: anywhere;
   border-inline-start: 1px solid var(--es-color-border-secondary);
 }
 
@@ -48,7 +55,7 @@
 
 .dash-pulse-item strong {
   color: var(--es-color-text);
-  font-size: 26px;
+  font-size: 24px;
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.15;
@@ -85,9 +92,8 @@
   min-width: 0;
   padding: 18px 20px 20px;
   border: 1px solid var(--es-color-border-secondary);
-  border-radius: 16px;
+  border-radius: var(--es-border-radius-lg);
   background: var(--es-color-bg-container);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--es-color-text) 3%, transparent);
 }
 
 .dash-panel-head {
@@ -540,12 +546,13 @@
   }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 980px) {
   .dash-pulse {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .dash-pulse-item {
+    padding: 10px 12px;
     border-inline-start: 1px solid var(--es-color-border-secondary);
     border-top: 1px solid var(--es-color-border-secondary);
   }
@@ -575,10 +582,6 @@
 }
 
 @media (max-width: 640px) {
-  .dash-overview {
-    padding: 14px 12px 22px;
-  }
-
   .dash-side {
     display: flex;
   }
@@ -603,9 +606,7 @@
 /* Clean page header used by the single overview card view. */
 .dash-page-head {
   flex-shrink: 0;
-  padding: 22px 24px 14px;
-  border-bottom: 1px solid var(--es-color-border-secondary);
-  background: color-mix(in srgb, var(--es-color-primary) 2%, var(--es-color-bg-container));
+  padding: 0;
 }
 
 .dash-page-head-top {
@@ -831,20 +832,15 @@
 .dash-panel-head h2 { min-width: 0; overflow-wrap: anywhere; }
 .dash-pulse-label { flex-wrap: wrap; }
 .dash-host-identity strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 1180px) {
-  .dash-pulse { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
-}
-
 /* ─── Typography and compact overview header ─── */
-.dash-page-head.is-compact { padding: 12px 24px 8px; }
+.dash-page-head.is-compact { padding: 0; }
 .dash-page-head.is-compact .dash-page-head-top { align-items: center; gap: 16px; }
 .dash-page-head.is-compact .dash-page-title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.dash-page-head.is-compact .dash-page-title h1 { margin: 0; font-size: 20px; line-height: 1.4; }
+.dash-page-head.is-compact .dash-page-title h1 { margin: 0; font-size: clamp(20px, 1.55vw, 24px); line-height: 1.4; }
 .dash-page-head.is-compact .dash-page-toolbar { margin-top: 10px; }
 .dash-page-head.is-compact .dash-sync { display: inline-flex; align-items: center; gap: 6px; }
 .dash-toolbar-count { color: var(--es-color-text-tertiary); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.dash-pulse-item strong { font-size: 26px; font-weight: 600; line-height: 1.2; }
-.dash-pulse-label { font-size: 12px; }
+.dash-pulse-label { font-size: var(--es-font-size-sm); }
 .dash-panel-head h2 { font-size: 16px; line-height: 1.45; }
 .dash-panel-head h2 .anticon { font-size: 15px; }
 .dash-panel-count {
@@ -855,6 +851,7 @@
 .dash-vital > div, .dash-vital small { font-size: 12px; }
 .dash-vital b { font-size: 14px; }
 @media (max-width: 640px) {
-  .dash-page-head.is-compact { padding: 10px 12px 8px; }
+  .dash-page-head.is-compact .dash-page-head-top { align-items: stretch; gap: 10px; }
+  .dash-pulse-item strong { font-size: 21px; }
   .dash-panel-head h2 { font-size: 15px; }
 }

@@ -1,7 +1,7 @@
 import request from './request';
 import i18n from 'i18next';
 import { visibleError } from '../i18n/visibleError';
-import type { ApiResponse } from '../types';
+import type { AiModelSettings, ApiResponse } from '../types';
 
 /**
  * H-1 host-security API contract. Enum values mirror the server VO/DTO enums; JSON
@@ -345,7 +345,7 @@ export interface SecurityScan {
   inFlightTasks?: number;
 }
 
-export interface SecurityScanCreateRequest {
+export interface SecurityScanCreateRequest extends AiModelSettings {
   aiSessionId: string;
   objective: string;
   scope?: string;
@@ -407,7 +407,7 @@ export interface SecurityDispositionRequest {
   disposition: SecurityDisposition;
   reason: string;
   expectedVersion: number;
-  /** Local date-time (`YYYY-MM-DDTHH:mm:ss`), only valid for ACCEPTED. */
+  /** RFC3339 timestamp with offset, only valid for ACCEPTED. */
   acceptedUntil?: string;
 }
 

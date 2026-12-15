@@ -77,14 +77,14 @@ function requiresApproval(error: unknown): error is EasyShellError {
 export function registerScriptTools(server: McpServer, client: EasyShellClient) {
   server.tool(
     "list_scripts",
-    "List script library summaries, including templates and user-created scripts. Without filters, returns the full library list.",
+    "List saved script library summaries, including user-created scripts and marketplace imports.",
     {
       os: libraryOsLabel.optional().describe("Match an exact supportedOS label, ignoring case"),
       q: z.string().trim().max(100).optional().describe("Case-insensitive substring of the name or description"),
     },
     readOnlyHints,
     ({ os, q }) => {
-      const request = client.get<ScriptSummary[]>("/api/v1/script/list");
+      const request = client.get<ScriptSummary[]>("/api/v1/script/user-scripts");
       if (!os && !q) return toolResult(request);
 
       const label = os?.toLowerCase();

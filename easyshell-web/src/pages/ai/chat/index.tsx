@@ -646,9 +646,11 @@ const AiChat: React.FC = () => {
     }
     const live = current.liveApprovals.find(item => item.taskId === taskId && item.status === 'pending');
     const anchor = live && { name: live.description, sessionId: live.sessionId, runId: live.runId };
+    const epoch = getSessionEpoch();
     const resultPromise = decision === 'rejected' ? current.reject(taskId, anchor)
       : permission ? current.approve(taskId, anchor, permission) : current.approve(taskId, anchor);
     void resultPromise.then(result => {
+      if (epoch !== getSessionEpoch()) return;
       if (result.duplicate) {
         onSettled?.(true);
         return;
@@ -664,6 +666,7 @@ const AiChat: React.FC = () => {
         onSettled?.(false);
       }
     }).catch(() => {
+      if (epoch !== getSessionEpoch()) return;
       message.error(t('common.error'));
       onSettled?.(false);
     });
@@ -738,7 +741,8 @@ const AiChat: React.FC = () => {
   const onAutoApproveSaveError = useCallback(() => {
     message.error(t('workspace.autoApprove.saveFailed'));
   }, [t]);
-  const { policy: autoApprove, setPolicy: setAutoApprove, ready: autoApproveReady } = useAutoApprovePolicy(onAutoApproveSaveError);
+  const { policy: autoApprove, setPolicy: setAutoApprove, ready: autoApproveReady, saving: autoApproveSaving } =
+    useAutoApprovePolicy(onAutoApproveSaveError);
   const autoApprovedTaskIdsRef = useRef<Set<string>>(new Set());
   const [autoApproveInFlightIds, setAutoApproveInFlightIds] = useState<ReadonlySet<string>>(EMPTY_DECIDING_TASKS);
   const [autoApproveFailedIds, setAutoApproveFailedIds] = useState<ReadonlySet<string>>(EMPTY_DECIDING_TASKS);
@@ -748,9 +752,9 @@ const AiChat: React.FC = () => {
     // Backend mode is executed by the server; the page must never duplicate approvals.
     // Wait for the server policy read so a stale localStorage value cannot approve work
     // that the account has already restricted elsewhere.
-    return new Set<string>(!opsSession && autoApproveReady && autoApprove.enabled && autoApprove.mode === 'frontend'
+    return new Set<string>(!opsSession && autoApproveReady && !autoApproveSaving && autoApprove.enabled && autoApprove.mode === 'frontend'
       ? autoApprove.levels : []);
-  }, [autoApprove, autoApproveReady, opsSession]);
+  }, [autoApprove, autoApproveReady, autoApproveSaving, opsSession]);
 
   useEffect(() => {
     if (autoApproveLevels.size === 0) return;
@@ -783,6 +787,11 @@ const AiChat: React.FC = () => {
     }
     if (toStart.length === 0) return;
     queueMicrotask(() => {
+      if (renderEpoch !== getSessionEpoch() || chat.currentSessionId !== visibleSession.current
+        || !approvalActionRef.current?.canUseLegacyActions()) {
+        for (const id of toStart) autoApprovedTaskIdsRef.current.delete(id);
+        return;
+      }
       setAutoApproveInFlightIds(previous => {
         const next = new Set(previous);
         for (const id of toStart) next.add(id);
@@ -790,6 +799,7 @@ const AiChat: React.FC = () => {
       });
       for (const taskId of toStart) {
         handleApproveTask(taskId, ok => {
+          if (renderEpoch !== getSessionEpoch()) return;
           setAutoApproveInFlightIds(previous => {
             if (!previous.has(taskId)) return previous;
             const next = new Set(previous);
@@ -806,7 +816,7 @@ const AiChat: React.FC = () => {
         });
       }
     });
-  }, [autoApproveLevels, mergedApprovals, decidingApprovalTaskIds, chat.currentSessionId, handleApproveTask]);
+  }, [autoApproveLevels, mergedApprovals, decidingApprovalTaskIds, chat.currentSessionId, handleApproveTask, renderEpoch]);
 
   const visibleApprovals = useMemo(() => {
     if (autoApproveLevels.size === 0 || resourceScopeLocked) return mergedApprovals;
@@ -924,6 +934,7 @@ const AiChat: React.FC = () => {
       approve: chatSnapshot.approve,
       reject: chatSnapshot.reject,
     };
+    return () => { approvalActionRef.current = null; };
   });
   const handleTargetChange = (ids: string[]) => {
     if (renderEpoch !== getSessionEpoch() || hasTargetQuery || resourceScopeLocked) return;
@@ -1645,8 +1656,8 @@ const AiChat: React.FC = () => {
           model={chat.model}
           reasoningEffort={chat.reasoningEffort}
           onReasoningEffortChange={chat.setReasoningEffort}
-          autoApprove={opsSession ? undefined : autoApprove}
-          onAutoApproveChange={opsSession ? undefined : setAutoApprove}
+          autoApprove={opsSession || !autoApproveReady ? undefined : autoApprove}
+          onAutoApproveChange={opsSession || !autoApproveReady ? undefined : setAutoApprove}
           enableTools={chat.enableTools}
           inputValue={chat.inputValue}
            loading={setupLocked || (!chat.isStreaming && chat.loading) || chat.loadingMessages || contextBusy || chat.targetPreferencesLoading || targetBlocked || resourceBlocked

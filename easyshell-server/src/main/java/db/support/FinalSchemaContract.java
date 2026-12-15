@@ -27,6 +27,50 @@ public final class FinalSchemaContract {
                     "deleted", "observation_source", "observation_task_id", "evidence_session_id", "evidence_task_id", "updated_at"),
             "host_inventory_entry_audit", Set.of("agent_id", "generation", "entry_id", "revision", "action",
                     "actor_id", "origin", "chat_approved", "changed_at", "before_json", "after_json"));
+    private static final Map<String, Set<String>> MONITOR_TRIGGER_COLUMNS = Map.of(
+            "monitor_trigger", Set.of("id", "probe_id", "probe_version", "collection_revision", "owner_id",
+                    "version", "name", "metric", "unit", "comparator", "threshold", "consecutive",
+                    "recovery_threshold", "recovery_consecutive", "enabled", "retired", "after_run_id",
+                    "last_run_id", "hit_count", "clear_count", "firing", "episode", "last_fired_at",
+                    "last_recovered_at", "created_at", "updated_at", "member_state_json", "measure_after",
+                    "window_seconds", "window_state_json", "window_run_id"),
+            "monitor_subscription", Set.of("id", "trigger_id", "version", "destination", "scope_key",
+                    "authorized_metric", "binding_revision", "plan_id", "agent_id", "generation", "enabled",
+                    "retired", "after_run_id", "measure_after", "last_episode", "incident_id", "created_at", "updated_at"),
+            "monitor_trigger_change", Set.of("id", "trigger_id", "version", "actor_id", "action",
+                    "snapshot_json", "created_at"),
+            "monitor_subscription_change", Set.of("id", "subscription_id", "version", "actor_id", "action",
+                    "snapshot_json", "created_at"),
+            "monitor_trigger_request", Set.of("actor_id", "request_key", "fingerprint", "trigger_id"),
+            "monitor_delivery", Set.of("id", "subscription_id", "subscription_version", "binding_revision",
+                    "trigger_version", "episode", "run_id", "edge", "payload_json", "status", "available_at",
+                    "created_at", "attempts", "error"),
+            "ai_ops_plan", Set.of("id", "actor_id", "version", "name", "definition_json", "enabled", "deleted",
+                    "reconciliation_error", "reconciled_at", "created_at", "updated_at", "wake_enabled", "wake_version"),
+            "ai_ops_signal_state", Set.of("plan_id", "probe_id", "plan_version", "binding_version", "probe_version",
+                    "last_run_id", "last_observed_at", "latest_json", "incident_id", "after_run_id"),
+            "ai_ops_incident", Set.of("id", "plan_id", "rule_id", "probe_id", "probe_version", "binding_version",
+                    "actor_id", "target", "agent_id", "generation", "observation_agent_id", "observation_generation",
+                    "status", "session_id", "previous_session_id", "trigger_json", "latest_json", "recovery_json",
+                    "trend_json", "started_at", "updated_at", "recovered_at", "subscription_id", "subscription_version",
+                    "binding_revision", "trigger_id", "trigger_version", "trigger_episode", "wake_version"));
+    private static final Map<String, Set<String>> SCHEDULED_SCRIPT_COLUMNS = Map.of(
+            "tag", Set.of("id", "name", "color", "created_at", "updated_at", "membership_revision"),
+            "ai_scheduled_task", Set.of("id", "name", "description", "task_type", "cron_expression", "time_zone",
+                    "target_type", "target_ids", "script_template", "ai_prompt", "enabled", "last_run_at",
+                    "next_run_at", "created_by", "execution_user_id", "notify_strategy", "notify_ai_prompt",
+                    "notify_channels", "created_at", "updated_at", "security_policy_json", "definition_version",
+                    "script_due_epoch", "overlap_policy", "ai_provider", "ai_model", "reasoning_effort"),
+            "ai_schedule_occurrence", Set.of("id", "scheduled_task_id", "slot_key", "state", "report_id",
+                    "task_id", "error", "created_at", "updated_at", "scheduled_for", "definition_version",
+                    "definition_snapshot_json", "target_snapshot_json", "scan_id", "run_id", "skip_reason",
+                    "planned_epoch", "active_schedule_id", "next_check_at", "pending_task_id", "current_wave", "halted"),
+            "ai_schedule_reservation", Set.of("resource_key", "occurrence_id"),
+            "ai_schedule_wave", Set.of("job_id", "occurrence_id", "task_id", "wave_no", "released", "deadline"),
+            "task", Set.of("id", "name", "script_id", "script_content", "script_type", "timeout_seconds",
+                    "status", "total_count", "success_count", "failed_count", "created_by", "source",
+                    "provenance_json", "risk_level", "approval_status", "target_agent_ids", "started_at",
+                    "finished_at", "created_at", "updated_at"));
     private static final String CHAT_SHELL_INVOCATION = "ai_chat_shell_invocation";
     private static final String WORKFLOW_RUN_ADMISSION = "workflow_run_admission";
 
@@ -52,12 +96,15 @@ public final class FinalSchemaContract {
         tables.addAll(Set.of("cluster_rule_template", "cluster_rule_shell_run"));
         tables.addAll(HOST_BATCH_COLUMNS.keySet());
         tables.addAll(HOST_INVENTORY_COLUMNS.keySet());
+        tables.addAll(MONITOR_TRIGGER_COLUMNS.keySet());
+        tables.addAll(SCHEDULED_SCRIPT_COLUMNS.keySet());
+        tables.add("storage_clock");
         tables.add(CHAT_SHELL_INVOCATION);
         tables.add(WORKFLOW_RUN_ADMISSION);
         tables.addAll(Set.of("monitor_probe_observation", "monitor_probe_trend", "monitor_retention_settings",
-                "monitor_probe_dispatch",
-                "ai_ops_plan", "ai_ops_network_probe", "ai_ops_rule", "ai_ops_rule_change", "ai_ops_rule_instance",
-                "ai_ops_signal_state", "ai_ops_incident", "ai_ops_start", "ai_ops_repair_attempt",
+                "monitor_probe_dispatch", "monitor_shell_window", "monitor_passive_slot",
+                "ai_ops_network_probe", "ai_ops_rule", "ai_ops_rule_change", "ai_ops_rule_instance",
+                "ai_ops_start", "ai_ops_repair_attempt",
                 "ai_ops_repair_asset", "ai_ops_repair_authorization", "ai_ops_repair_experience",
                  "ai_ops_notice", "ai_ops_inquiry", "ai_ops_fault_group", "ai_ops_fault_signal",
                   "ai_ops_native_monitor", "ai_ops_native_monitor_change", "ai_ops_network_reuse",
@@ -112,7 +159,8 @@ public final class FinalSchemaContract {
                 if (!JdbcSchemaSupport.columnExists(c, table, column)) failures.add("MISSING_COLUMN:" + table + "." + column);
             }
         }
-        for (String column : List.of("appearance_initialized", "runtime_generation")) {
+        for (String column : List.of("appearance_initialized", "runtime_generation", "metric_generation",
+                "metric_sample_id", "metric_sampled_at", "metric_received_at")) {
             if (!JdbcSchemaSupport.columnExists(c, "agent", column)) failures.add("MISSING_COLUMN:agent." + column);
         }
         for (String column : List.of("pinned_at", "origin_session_id")) {
@@ -131,6 +179,48 @@ public final class FinalSchemaContract {
         if (!hasUniqueIndex(c, "cluster_rule_batch", List.of("cluster_id", "scheduled_for"))) {
             failures.add("MISSING_UNIQUE_SLOT:cluster_rule_batch.cluster_id,scheduled_for");
         }
+        failures.addAll(verifyScheduledScripts(c));
+        checkIndex(c, failures, "monitor_probe_run", "idx_monitor_run_probe_id", "probe_id", "id");
+        checkIndex(c, failures, "monitor_probe_run", "idx_monitor_run_evaluation_due",
+                "evaluation_state", "evaluate_after", "id");
+        checkIndex(c, failures, "monitor_probe_run", "idx_monitor_run_evaluation_order",
+                "probe_id", "evaluation_state", "id");
+        checkIndex(c, failures, "monitor_probe_run", "idx_monitor_run_dispatch_due",
+                "dispatch_state", "next_check_at", "id");
+        checkIndex(c, failures, "monitor_probe_run", "idx_monitor_run_dispatch_target",
+                "dispatch_agent_id", "dispatch_state");
+        checkIndex(c, failures, "monitor_probe_run", "idx_monitor_run_dispatch_probe", "probe_id", "dispatch_state");
+        checkIndex(c, failures, "monitor_probe", "idx_monitor_passive_due",
+                "kind", "enabled", "retired_at", "next_run_at", "id");
+        if (!hasUniqueIndex(c, "monitor_passive_slot", List.of("probe_id"))) {
+            failures.add("MISSING_UNIQUE_SLOT:monitor_passive_slot.probe_id");
+        }
+        for (var slot : List.of(List.of("probe_id", "scheduled_for"), List.of("probe_id", "intent_key"),
+                List.of("run_id"), List.of("job_id"))) {
+            String table = slot.size() == 1 ? "monitor_probe_dispatch" : "monitor_probe_run";
+            if (!hasUniqueIndex(c, table, slot)) {
+                failures.add("MISSING_UNIQUE_SLOT:" + table + "." + String.join(",", slot));
+            }
+        }
+        checkIndex(c, failures, "monitor_trigger", "idx_monitor_trigger_probe", "probe_id", "retired", "id");
+        checkIndex(c, failures, "monitor_subscription", "idx_monitor_subscription_plan", "plan_id", "retired", "trigger_id");
+        checkIndex(c, failures, "monitor_trigger_change", "idx_monitor_trigger_change", "trigger_id", "version");
+        checkIndex(c, failures, "monitor_subscription_change", "idx_monitor_subscription_change", "subscription_id", "version");
+        checkIndex(c, failures, "monitor_delivery", "idx_monitor_delivery_due", "status", "available_at", "id");
+        var monitorSlots = Map.of(
+                "monitor_passive_slot", List.of("owner_id", "fingerprint"),
+                "monitor_trigger_request", List.of("actor_id", "request_key"),
+                "monitor_subscription", List.of("trigger_id", "destination", "scope_key"),
+                "monitor_delivery", List.of("subscription_id", "binding_revision", "episode", "edge"),
+                "ai_ops_incident", List.of("subscription_id", "binding_revision", "trigger_episode"),
+                "ai_ops_signal_state", List.of("plan_id", "probe_id"),
+                "ai_ops_rule_instance", List.of("probe_id"),
+                "ai_ops_start", List.of("incident_id"));
+        for (var slot : new TreeMap<>(monitorSlots).entrySet()) {
+            if (!hasUniqueIndex(c, slot.getKey(), slot.getValue())) {
+                failures.add("MISSING_UNIQUE_SLOT:" + slot.getKey() + "." + String.join(",", slot.getValue()));
+            }
+        }
         return List.copyOf(failures);
     }
 
@@ -138,23 +228,78 @@ public final class FinalSchemaContract {
         return verify(c, HOST_FACTS_TABLES);
     }
 
+    static List<String> verifyScheduledScripts(Connection c) throws SQLException {
+        var failures = new ArrayList<String>();
+        checkIndex(c, failures, "dispatch_confirmation", "idx_dispatch_confirmation_expiry", "status", "expires_at");
+        checkIndex(c, failures, "ai_scheduled_task", "idx_schedule_script_due", "script_due_epoch");
+        checkIndex(c, failures, "ai_schedule_occurrence", "idx_schedule_occurrence_due", "next_check_at", "id");
+        checkIndex(c, failures, "ai_schedule_occurrence", "idx_schedule_occurrence_state",
+                "scheduled_task_id", "state", "planned_epoch");
+        checkIndex(c, failures, "ai_schedule_occurrence", "idx_schedule_occurrence_report", "report_id");
+        checkIndex(c, failures, "ai_schedule_occurrence", "idx_schedule_occurrence_task_id", "task_id");
+        checkIndex(c, failures, "ai_inspect_report", "idx_air_status_id", "status", "id");
+        checkIndex(c, failures, "ai_inspect_report", "idx_air_postprocess_state_id", "postprocess_state", "id");
+        checkIndex(c, failures, "ai_schedule_reservation", "idx_schedule_reservation_occurrence", "occurrence_id");
+        checkIndex(c, failures, "ai_schedule_wave", "idx_schedule_wave_occurrence", "occurrence_id", "wave_no");
+        checkIndex(c, failures, "ai_schedule_wave", "idx_schedule_wave_task", "task_id");
+        for (var slot : List.of(List.of("scheduled_task_id", "slot_key"), List.of("active_schedule_id"),
+                List.of("pending_task_id"))) {
+            if (!hasUniqueIndex(c, "ai_schedule_occurrence", slot)) {
+                failures.add("MISSING_UNIQUE_SLOT:ai_schedule_occurrence." + String.join(",", slot));
+            }
+        }
+        if (!hasUniqueIndex(c, "ai_schedule_reservation", List.of("resource_key"))) {
+            failures.add("MISSING_UNIQUE_SLOT:ai_schedule_reservation.resource_key");
+        }
+        if (!hasUniqueIndex(c, "ai_schedule_wave", List.of("job_id"))) {
+            failures.add("MISSING_UNIQUE_SLOT:ai_schedule_wave.job_id");
+        }
+        // TEXT has different metadata names across engines. Check usable capacity and nullability.
+        try (var statement = c.createStatement(); var rows = statement.executeQuery("""
+                SELECT LOWER(table_name), LOWER(column_name) FROM information_schema.columns
+                WHERE table_schema=SCHEMA() AND (
+                    (LOWER(table_name)='ai_scheduled_task' AND LOWER(column_name)='target_ids'
+                        AND (COALESCE(character_maximum_length,0)<>4096 OR is_nullable<>'NO'))
+                    OR (LOWER(table_name)='task' AND LOWER(column_name)='target_agent_ids'
+                        AND (COALESCE(character_maximum_length,0)<5000 OR is_nullable<>'YES')))
+                """)) {
+            while (rows.next()) failures.add("INVALID_COLUMN:" + rows.getString(1) + "." + rows.getString(2));
+        }
+        return List.copyOf(failures);
+    }
+
     private static boolean hasUniqueIndex(Connection c, String tableName, List<String> expectedColumns)
             throws SQLException {
-        var indexes = new HashMap<String, SortedMap<Short, String>>();
+        return hasIndex(c, tableName, null, true, expectedColumns);
+    }
+
+    private static void checkIndex(Connection c, List<String> failures, String tableName, String indexName,
+                                   String... columns) throws SQLException {
+        if (!hasIndex(c, tableName, indexName, false, List.of(columns))) {
+            failures.add("MISSING_INDEX:" + tableName + "." + indexName);
+        }
+    }
+
+    private static boolean hasIndex(Connection c, String tableName, String indexName, boolean uniqueOnly,
+                                    List<String> expectedColumns) throws SQLException {
         var meta = c.getMetaData();
         for (String table : List.of(tableName, tableName.toUpperCase(Locale.ROOT))) {
-            try (var rows = meta.getIndexInfo(c.getCatalog(), c.getSchema(), table, true, false)) {
+            var indexes = new HashMap<String, SortedMap<Short, String>>();
+            try (var rows = meta.getIndexInfo(c.getCatalog(), c.getSchema(), table, uniqueOnly, false)) {
                 while (rows.next()) {
                     String index = rows.getString("INDEX_NAME");
                     String column = rows.getString("COLUMN_NAME");
-                    if (index != null && column != null) {
+                    if (index != null && column != null && (indexName == null || indexName.equalsIgnoreCase(index))) {
                         indexes.computeIfAbsent(index, ignored -> new TreeMap<>())
                                 .put(rows.getShort("ORDINAL_POSITION"), column.toLowerCase(Locale.ROOT));
                     }
                 }
             }
+            if (indexes.values().stream().anyMatch(columns -> List.copyOf(columns.values()).equals(expectedColumns))) {
+                return true;
+            }
         }
-        return indexes.values().stream().anyMatch(columns -> List.copyOf(columns.values()).equals(expectedColumns));
+        return false;
     }
 
     private static List<String> verify(Connection c, Set<String> extraTables)throws SQLException {
@@ -233,10 +378,12 @@ public final class FinalSchemaContract {
           HOST_BATCH_COLUMNS.forEach((table, names) -> {
               if (expected.contains(table)) checkedColumns.put(table, names);
           });
-           HOST_INVENTORY_COLUMNS.forEach((table, names) -> {
-               if (expected.contains(table)) checkedColumns.put(table, names);
-           });
-           if (expected.contains(CHAT_SHELL_INVOCATION)) {
+            HOST_INVENTORY_COLUMNS.forEach((table, names) -> {
+                if (expected.contains(table)) checkedColumns.put(table, names);
+            });
+            if (expected.contains("ai_schedule_wave")) checkedColumns.putAll(SCHEDULED_SCRIPT_COLUMNS);
+            if (expected.contains("storage_clock")) checkedColumns.put("storage_clock", Set.of("id", "storage_offset"));
+            if (expected.contains(CHAT_SHELL_INVOCATION)) {
                checkedColumns.put(CHAT_SHELL_INVOCATION, Set.of("invocation_id", "session_id", "actor_user_id",
                        "origin_run_id", "tool_name", "command_preview", "approval_task_id", "dispatched_task_id",
                        "assistant_message_id", "created_at"));
@@ -245,14 +392,35 @@ public final class FinalSchemaContract {
                continuationColumns.add("parent_link_required");
                checkedColumns.put("ai_chat_continuation", continuationColumns);
            }
-            if (expected.contains("monitor_probe_observation")) {
-                var probeColumns = new HashSet<>(checkedColumns.get("monitor_probe"));
-                probeColumns.addAll(Set.of("managed", "retention_days", "retention_enabled", "retired_at"));
-                checkedColumns.put("monitor_probe", probeColumns);
-                var runColumns = new HashSet<>(checkedColumns.get("monitor_probe_run"));
-                runColumns.addAll(Set.of("lease_until", "probe_version", "trusted"));
-                checkedColumns.put("monitor_probe_run", runColumns);
-            }
+             if (expected.contains("monitor_probe_observation")) {
+                 var probeColumns = new HashSet<>(checkedColumns.get("monitor_probe"));
+                 probeColumns.addAll(Set.of("managed", "retention_days", "retention_enabled", "retired_at"));
+                 var runColumns = new HashSet<>(checkedColumns.get("monitor_probe_run"));
+                 runColumns.addAll(Set.of("lease_until", "probe_version", "trusted"));
+                  if (expected.contains("monitor_trigger")) {
+                     checkedColumns.putAll(MONITOR_TRIGGER_COLUMNS);
+                     probeColumns.addAll(Set.of("trigger_mode", "trigger_cutover_run_id", "consume_shell_version",
+                             "collection_revision"));
+                     runColumns.addAll(Set.of("collection_revision", "evaluation_state", "evaluate_after",
+                             "evaluation_attempts", "reading_valid"));
+                  }
+                   if (expected.contains("monitor_passive_slot")) {
+                       probeColumns.addAll(Set.of("sample_at", "sample_revision", "sample_trusted",
+                               "coverage_revision", "coverage_expected", "coverage_count"));
+                       checkedColumns.put("monitor_passive_slot", Set.of("owner_id", "fingerprint", "probe_id"));
+                   }
+                  if (expected.contains("monitor_shell_window")) {
+                      probeColumns.add("raw_run_count");
+                      checkedColumns.put("monitor_shell_window", Set.of("id"));
+                      checkedColumns.put("monitor_probe_dispatch", Set.of("task_id", "evidence_ref", "run_id",
+                              "job_id", "agent_id", "generation", "send_deadline"));
+                      runColumns.addAll(Set.of("run_intent", "intent_key", "scheduled_for", "dispatch_state",
+                              "next_check_at", "send_deadline", "result_deadline", "dispatch_actor_id",
+                              "dispatch_agent_id", "dispatch_generation", "dispatch_timeout", "bound_task_id"));
+                  }
+                 checkedColumns.put("monitor_probe", probeColumns);
+                 checkedColumns.put("monitor_probe_run", runColumns);
+             }
           checkedColumns.forEach((table,names)->{
               if ((HOST_FACTS_TABLES.contains(table) || RULE_TABLES.contains(table) || TAG_SUGGESTION_TABLES.contains(table))
                       && !expected.contains(table)) return;

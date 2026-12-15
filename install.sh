@@ -7,7 +7,7 @@
 set -Eeuo pipefail
 umask 077
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)" || ROOT="$(pwd)"
 BUNDLED_VERSION=""
 if [[ -r "$ROOT/VERSION" ]]; then
   BUNDLED_VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
@@ -1296,7 +1296,9 @@ backup_112() {
   old_compose="$ROOT/docker-compose.yml"
   [[ -f "$ROOT/docker-compose.pre-upgrade.yml" ]] && old_compose="$ROOT/docker-compose.pre-upgrade.yml"
   cp -a "$old_compose" "$backup_dir/docker-compose.yml"
-  [[ -f "$ROOT/docker-compose.build.yml" ]] && cp -a "$ROOT/docker-compose.build.yml" "$backup_dir/docker-compose.build.yml" || true
+  if [[ -f "$ROOT/docker-compose.build.yml" ]]; then
+    cp -a "$ROOT/docker-compose.build.yml" "$backup_dir/docker-compose.build.yml"
+  fi
   chmod 700 "$backup_dir"; chmod 600 "$backup_dir/dotenv"
   OLD_MYSQL_IMAGE=$(image_of "$mysql")
   OLD_SERVER_IMAGE=$(image_of easyshell-server)
@@ -1319,7 +1321,7 @@ backup_112() {
   [[ -s "$backup_dir/database.sql" ]] || die "数据库导出为空。" "Database dump is empty."
   dump_size=$(stat -c%s "$backup_dir/database.sql")
   free_kb=$(df -Pk "$ROOT" | awk 'NR==2 {print $4}')
-  (( free_kb >= (dump_size / 1024 * 2 + 1024 * 1024) )) \
+  (( free_kb >= ((dump_size * 2 + 1023) / 1024 + 1024 * 1024) )) \
     || die "磁盘不足以完成 2 倍备份和迁移。" "Insufficient space for a 2x backup and migration."
   mysql_checksums "$mysql" "$db" "$backup_dir/checksums-before.txt" \
     || die "迁移前全表 checksum/行数失败。" "Pre-migration full-table checksum/row counts failed."
@@ -1370,7 +1372,9 @@ rollback_112() {
   [[ -z "$OLD_SANDBOX_SECRETS_VOLUME" ]] || restore_volume "$OLD_SANDBOX_SECRETS_VOLUME" "$backup_dir/sandbox-secrets.tar" "$OLD_MYSQL_IMAGE" || true
   cp -a "$backup_dir/dotenv" "$ROOT/.env"
   cp -a "$backup_dir/docker-compose.yml" "$ROOT/docker-compose.yml"
-  [[ -f "$backup_dir/docker-compose.build.yml" ]] && cp -a "$backup_dir/docker-compose.build.yml" "$ROOT/docker-compose.build.yml" || true
+  if [[ -f "$backup_dir/docker-compose.build.yml" ]]; then
+    cp -a "$backup_dir/docker-compose.build.yml" "$ROOT/docker-compose.build.yml" || true
+  fi
   COMPOSE_FILES=(-f "$ROOT/docker-compose.yml")
   say "==> 用备份的旧 compose/.env 重建 1.1.2 栈" "==> recreating the 1.1.2 stack from the backup compose and env"
   compose up -d --no-build --pull never || true
@@ -1384,17 +1388,33 @@ rollback_112() {
   exit 1
 }
 
+check_112_clock() {
+  # Validate the resolved service environment before the legacy engine swap.
+  # The replacement must also start with just the persistent installation files.
+  local offset
+  offset=$(unset EASYSHELL_STORAGE_OFFSET; compose config --format json 2>/dev/null | python3 -c '
+import json, re, sys
+value = json.load(sys.stdin)["services"]["easyshell-server"]["environment"].get("EASYSHELL_STORAGE_OFFSET")
+if not value or value == "-00:00" or not re.fullmatch(r"([+-](0[0-9]|1[0-3]):[0-5][0-9]|\+14:00)", value):
+    sys.exit(1)
+print(value)
+' 2>/dev/null) || return 1
+  [[ "${EASYSHELL_STORAGE_OFFSET-$offset}" == "$offset" ]]
+}
+
 update_112() {
   local old="$1" backup_dir stamp db="$DB_NAME"
   ((MAINTENANCE)) || die "1.1.2 升级需要 --maintenance-confirmed。" "1.1.2 upgrade requires --maintenance-confirmed."
   [[ "$old" == 1.1.2* || "${EASHELL_OLD_VERSION:-}" == 1.1.2* ]] \
     || die "只支持明确的 1.1.2 基线，检测到 $old。" "Only the explicit 1.1.2 baseline is supported; detected $old."
+  COMPOSE_FILES=(-f "$ROOT/docker-compose.yml")
+  check_112_clock || die "请确认历史时间偏移，在安装目录的 .env 设置 EASYSHELL_STORAGE_OFFSET，并确认新 Compose 已传递该值。" \
+    "Verify the historical clock, persist EASYSHELL_STORAGE_OFFSET in the installation .env and ensure the new Compose passes it through."
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   backup_dir="$ROOT/backups/easyshell-$PRODUCT_VERSION-upgrade-$stamp"
   mkdir -p "$backup_dir"
   chmod 700 "$backup_dir"
   BACKUP_DIR="$backup_dir"
-  COMPOSE_FILES=(-f "$ROOT/docker-compose.yml")
   say "==> 拉取 $PRODUCT_VERSION 镜像（维护前；升级使用 1.1.2 baseline + final 迁移链）" "==> pulling $PRODUCT_VERSION images before maintenance (1.1.2 baseline + final migration chain)"
   export EASHELL_VERSION="$PRODUCT_VERSION"
   export EASYSHELL_SERVER_IMAGE="laolupaojiao/easyshell-server:$PRODUCT_VERSION"
@@ -1730,7 +1750,10 @@ remote_bundle() {
     mv -f "$dir/install.sh.tmp.$$" "$dir/install.sh"
     cp -a "$tmp/out/docker-compose.yml" "$dir/docker-compose.yml.tmp.$$"
     mv -f "$dir/docker-compose.yml.tmp.$$" "$dir/docker-compose.yml"
-    [[ -f "$tmp/out/docker-compose.build.yml" ]] && cp -a "$tmp/out/docker-compose.build.yml" "$dir/docker-compose.build.yml.tmp.$$" && mv -f "$dir/docker-compose.build.yml.tmp.$$" "$dir/docker-compose.build.yml" || true
+    if [[ -f "$tmp/out/docker-compose.build.yml" ]]; then
+      cp -a "$tmp/out/docker-compose.build.yml" "$dir/docker-compose.build.yml.tmp.$$"
+      mv -f "$dir/docker-compose.build.yml.tmp.$$" "$dir/docker-compose.build.yml"
+    fi
     mkdir -p "$dir/scripts"
     cp -a "$tmp/out/scripts/." "$dir/scripts/" 2>/dev/null || true
     chmod +x "$dir/install.sh"

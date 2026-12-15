@@ -4,14 +4,12 @@ import { Line } from '@ant-design/charts';
 import dayjs from 'dayjs';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { getHostDetail } from '../../api/host';
 import { getMonitorRuns, getMonitorSeries, type MonitorProbe, type MonitorRun } from '../../api/monitor';
 import { useOpsResource } from '../../hooks/useOpsResource';
-import { operationError } from '../../i18n/visibleError';
-import type { Agent } from '../../types';
+import { monitorError } from './monitorError';
 import { maskChatSecrets } from '../../utils/chatDisplay';
-import { opsComparator } from '../ai/opsPresentation';
-import { opsNetworkMetricLabels, opsProbeWakeup } from '../ai/opsProbeWakeup';
-import { monitorMetrics, monitorStatusColors, readProbeJson } from './probeFields';
+import { isPassive, kindLabel, monitorMetrics, monitorStatusColors, readProbeJson } from './probeFields';
 
 function SavedSettings({ title, value }: { title: string; value: string }) {
   let formatted = value;
@@ -26,20 +24,25 @@ function SavedSettings({ title, value }: { title: string; value: string }) {
   </details>;
 }
 
-export default function MonitorDetails({ probe, host, returnPath, onRetention }: {
-  probe: MonitorProbe; host?: Agent; returnPath?: string; onRetention: () => void;
+export default function MonitorDetails({ probe, returnPath, onRetention, children }: {
+  probe: MonitorProbe; returnPath?: string; onRetention: () => void; children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const metrics = monitorMetrics(probe);
   const [metric, setMetric] = useState(metrics[0].key);
   const currentMetric = metrics.find(item => item.key === metric) ?? metrics[0];
   const probeId = probe.id;
-  const metricKey = currentMetric.key;
+  const metricKey = String(currentMetric.key);
   const loadRuns = useCallback(() => getMonitorRuns(probeId, 30), [probeId]);
   const loadSeries = useCallback(() => getMonitorSeries(probeId, metricKey,
     dayjs().subtract(24, 'hour').toISOString(), dayjs().toISOString()), [probeId, metricKey]);
   const runs = useOpsResource(loadRuns);
   const series = useOpsResource(loadSeries);
+  const agentId = probe.targetAgentId;
+  const loadHost = useCallback(() => getHostDetail(encodeURIComponent(agentId!)), [agentId]);
+  const agent = useOpsResource(loadHost, undefined, !!agentId);
+  const host = agent.data?.id === agentId && (probe.targetGeneration == null || agent.data?.generation === probe.targetGeneration)
+    ? agent.data : undefined;
   const chartData = (series.data ?? []).flatMap(point => {
     if (!point.recordedAt || point.value == null || !Number.isFinite(point.value)) return [];
     const time = new Date(point.recordedAt);
@@ -49,10 +52,6 @@ export default function MonitorDetails({ probe, host, returnPath, onRetention }:
   const localTime = (date?: string | null) => date ? dayjs(date).format('YYYY-MM-DD HH:mm:ss') : '—';
   const safe = (value?: string | null) => value ? maskChatSecrets(value) : '—';
   const config = readProbeJson(probe.configJson);
-  const condition = probe.alertJson && opsProbeWakeup(probe);
-  const conditionLabel = condition && (Object.hasOwn(opsNetworkMetricLabels, condition.metric)
-    ? t(opsNetworkMetricLabels[condition.metric][0]) : condition.metric);
-  const conditionSummary = condition ? `${conditionLabel} ${opsComparator(condition.comparator)} ${condition.threshold}` : undefined;
   const value = (entry: unknown, fallback: string | number = '—') =>
     typeof entry === 'number' && Number.isFinite(entry) ? entry : fallback;
   const settings: [string, ReactNode][] = [
@@ -60,22 +59,29 @@ export default function MonitorDetails({ probe, host, returnPath, onRetention }:
       host ? <Link to={`/host/${encodeURIComponent(host.id)}`}>{safe(host.hostname || host.ip || host.id)}</Link>
         : safe(probe.targetAgentId || probe.target)],
     [t('monitor.interval'), `${probe.intervalSeconds} s`],
-    [t('monitor.timeout'), `${probe.timeoutSeconds} s`],
   ];
+  if (!isPassive(probe.kind)) settings.push([t('monitor.timeout'), `${probe.timeoutSeconds} s`]);
   if (probe.retentionEnabled) settings.push([t('aiOps.retentionDays'), probe.retentionDays ?? '—']);
   else settings.push([t('aiOps.retention'), probe.retentionEnabled === false ? t('aiOps.paused') : '—']);
   if (probe.kind === 'HTTP') {
     const expectedStatus = Number(config.expectedStatus);
     settings.push([t('monitor.expectedStatus'), expectedStatus > 0 ? expectedStatus : '200–399']);
   }
+  if (!probe.managed && (probe.kind === 'HTTP' || probe.kind === 'BANDWIDTH')) {
+    settings.push([t('monitorRules.connection'), t(config.connectionMode === 'REUSE' ? 'monitorRules.reuse' : 'monitorRules.cold')]);
+  }
+  if (probe.kind === 'CLUSTER' && (config.aggregation === 'ANY' || config.aggregation === 'AVERAGE')) {
+    settings.push([t('monitorRules.aggregation'), t(`monitorRules.${config.aggregation}`)]);
+  }
   if (probe.kind === 'TCP') settings.push([t('monitor.port'), value(config.port)], [t('monitor.attempts'), value(config.attempts, 3)]);
   if (probe.kind === 'PING') settings.push([t('monitor.pingCount'), value(config.count, 5)]);
-  if (conditionSummary) settings.push([t('monitor.alertThreshold'), conditionSummary]);
-  const status = (state: string) => <Tag color={monitorStatusColors[state] || 'default'}>{t(`monitor.status.${state}`, { defaultValue: state })}</Tag>;
+  const status = (state: string) => <Tag color={monitorStatusColors[state] || 'default'}>
+    {t(state === 'STALE' ? 'aiOps.status.STALE' : `monitor.status.${state}`, { defaultValue: t('monitor.status.UNKNOWN') })}
+  </Tag>;
   return <>
     <div className="monitor-detail-intro">
       <div className="es-detail-meta">
-        <span>{t(`monitor.kind.${probe.kind}`)}</span>
+        <span>{t(kindLabel(probe.kind))}</span>
         <span>{t('aiOps.version', { version: probe.version })}</span>
         {probe.targetGeneration != null && <span>{t('approval.targetGeneration', { generation: probe.targetGeneration })}</span>}
         <Tag>{t(probe.enabled ? 'monitor.enabled' : 'aiOps.paused')}</Tag>
@@ -83,7 +89,7 @@ export default function MonitorDetails({ probe, host, returnPath, onRetention }:
       </div>
       <div className="es-detail-actions">
         {returnPath && <Link to={returnPath}>{t('aiOps.openPlan')}</Link>}
-        <Button size="small" onClick={onRetention}>{t('aiOps.retention')}</Button>
+        {!probe.managed && <Button size="small" onClick={onRetention}>{t('aiOps.retention')}</Button>}
       </div>
     </div>
     <section className="es-detail-section" aria-label={t('monitor.configuration')}>
@@ -99,6 +105,7 @@ export default function MonitorDetails({ probe, host, returnPath, onRetention }:
       {probe.resultContractJson && <SavedSettings title={t('monitor.contract')} value={probe.resultContractJson} />}
       {probe.alertJson && <SavedSettings title={t('monitor.alert')} value={probe.alertJson} />}
     </section>
+    {children}
     <section className="es-detail-section">
       <div className="es-detail-section-bar">
         <h3 className="es-detail-section-title">{t('monitor.last24h')}</h3>
@@ -119,7 +126,7 @@ export default function MonitorDetails({ probe, host, returnPath, onRetention }:
         expandable={{
           rowExpandable: run => Boolean(run.resultJson || run.errorCode || run.message),
           expandedRowRender: run => <div className="monitor-run-result">
-            {run.errorCode && <p>{operationError(t, run, 'aiOps.feedback.monitorRunDetail')}</p>}
+            {run.errorCode && <p>{monitorError(t, run, 'aiOps.feedback.monitorRunDetail')}</p>}
             {(run.errorCode || run.message) && <details>
               <summary>{t('aiOps.feedback.diagnostic')}</summary>
               {run.errorCode && <code>{safe(run.errorCode)}</code>}

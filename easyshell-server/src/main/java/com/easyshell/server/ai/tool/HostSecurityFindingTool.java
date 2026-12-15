@@ -8,6 +8,7 @@ import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.tool.scope.ScopedToolOutput;
 import com.easyshell.server.ai.tool.scope.ServerToolInvocation;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
 import com.easyshell.server.hostsecurity.entity.HostSecurityObservation;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
@@ -468,10 +469,10 @@ public class HostSecurityFindingTool {
             view.put("hasVerification", hasJson(finding.getVerificationJson()));
             view.put("hasRemediation", hasJson(finding.getRemediationJson()));
             view.put("references", references(finding.getReferencesJson()));
-            view.put("firstSeenAt", finding.getFirstSeenAt());
-            view.put("lastSeenAt", finding.getLastSeenAt());
-            view.put("resolvedAt", finding.getResolvedAt());
-            view.put("acceptedUntil", finding.getAcceptedUntil());
+            view.put("firstSeenAt", StorageTime.iso(finding.getFirstSeenAt()));
+            view.put("lastSeenAt", StorageTime.iso(finding.getLastSeenAt()));
+            view.put("resolvedAt", StorageTime.iso(finding.getResolvedAt()));
+            view.put("acceptedUntil", StorageTime.iso(finding.getAcceptedUntil()));
             view.put("version", finding.getVersion());
             view.put("observations", observationViews(latest));
             view.put("stateEvents", stateEventViews(latestEvents));
@@ -522,8 +523,8 @@ public class HostSecurityFindingTool {
                 view.put("taskId", observation.getTaskId());
                 view.put("jobId", observation.getJobId());
                 view.put("evidenceSummary", bounded(observation.getEvidenceSummary(), MAX_EVIDENCE_SUMMARY));
-                view.put("observedAt", observation.getObservedAt());
-                view.put("receivedAt", observation.getReceivedAt());
+                view.put("observedAt", StorageTime.iso(observation.getObservedAt()));
+                view.put("receivedAt", StorageTime.iso(observation.getReceivedAt()));
                 view.put("late", observation.isLate());
                 view.put("findingRevision", observation.getFindingRevision());
                 view.put("resultCode", observation.getResultCode());
@@ -546,7 +547,7 @@ public class HostSecurityFindingTool {
                 view.put("source", event.getSource());
                 view.put("reason", bounded(event.getReason(), MAX_EVENT_REASON));
                 view.put("expectedVersion", event.getExpectedVersion());
-                view.put("createdAt", event.getCreatedAt());
+                view.put("createdAt", StorageTime.iso(event.getCreatedAt()));
                 result.add(view);
             }
             return result;

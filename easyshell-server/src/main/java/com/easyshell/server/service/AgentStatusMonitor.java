@@ -1,5 +1,6 @@
 package com.easyshell.server.service;
 
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.MetricSnapshotRepository;
@@ -11,9 +12,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.time.LocalDateTime;
 import java.time.Instant;
-import java.time.ZoneId;
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Slf4j
@@ -37,7 +37,7 @@ public class AgentStatusMonitor {
         // deletion, re-registration or a heartbeat may have occurred in the meantime.
         Instant threshold = Instant.now().minusSeconds(UNSTABLE_THRESHOLD_SECONDS);
         List<String> candidates = agentRepository.findStatusCandidates(threshold.toEpochMilli(),
-                LocalDateTime.ofInstant(threshold, ZoneId.systemDefault()));
+                StorageTime.encode(threshold));
         for (String id : candidates) {
             transactionTemplate.executeWithoutResult(status -> updateCurrentStatus(id));
         }
@@ -84,7 +84,7 @@ public class AgentStatusMonitor {
         }
     }
 
-    @Scheduled(cron = "0 0 3 * * ?")
+    @Scheduled(cron = "0 0 3 * * ?", zone = "${EASYSHELL_MAINTENANCE_ZONE:UTC}")
     public void cleanupOldMetrics() {
         LocalDateTime threshold = LocalDateTime.now().minusDays(30);
         int total = 0;

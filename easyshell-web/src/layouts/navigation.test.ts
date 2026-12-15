@@ -12,8 +12,8 @@ describe('authenticated navigation metadata', () => {
     expect(routerSource).not.toContain("path: 'ai/team'");
     expect(lazyPagesSource).not.toContain('pages/ai/team');
   });
-  it('keeps chat and dashboard as independent primary destinations', () => {
-    expect(primaryNavigationDestinations.map(item => item.path)).toEqual(['/ai/chat', '/overview']);
+  it('keeps the overview, chat and knowledge base one step away', () => {
+    expect(primaryNavigationDestinations.map(item => item.path)).toEqual(['/overview', '/ai/chat', '/knowledge']);
     expect(navigationSections.some(section => section.key === 'overview')).toBe(false);
     expect(getNavigationBreadcrumbs('/overview')).toEqual([{ label: 'nav.dashboard', path: undefined }]);
     expect(getNavigationBreadcrumbs('/ai/chat')).toEqual([{ label: 'nav.dashboard', path: '/overview' }, { label: 'nav.ai_chat', path: undefined }]);
@@ -41,9 +41,21 @@ describe('authenticated navigation metadata', () => {
   });
   it('keeps sections grouped but always visible in the sidebar', () => {
     expect(navigationSections.every(section => !('collapsible' in section))).toBe(true);
-    expect(resolveNavigation('/system/agents').section?.key).toBe('intelligence');
+    expect(resolveNavigation('/system/agents').section?.key).toBe('settings');
     expect(resolveNavigation('/system/agents').section?.showGroupCrumb).toBe(true);
     expect(resolveNavigation('/ai/approval').section?.showGroupCrumb).not.toBe(true);
+  });
+  it('highlights a visible destination for every workspace route, including legacy deep links', () => {
+    const visible = new Set([...primaryNavigationDestinations, ...navigationSections
+      .filter(section => section.key !== 'settings').flatMap(section => section.destinations.filter(item => !item.hidden))]
+      .map(item => item.path));
+    for (const [, path] of routerSource.matchAll(/path: '([^'/][^']*)'/g)) {
+      const route = resolveNavigation(`/${path.replace(/:[^/]+/g, '42')}/?from=history`);
+      if (route.section?.key !== 'settings') expect(visible.has(route.menuPath!), path).toBe(true);
+    }
+    expect(resolveNavigation('/ai/reports/?reportId=12').menuPath).toBe('/ai/inspection');
+    expect(resolveNavigation('/workflow/run/12').menuPath).toBe('/workflow');
+    expect(resolveNavigation('/workflow/approvals').menuPath).toBe('/approvals');
   });
   it('uses only real destinations as breadcrumb links and hides resource IDs', () => {
     for (const path of [...navigationDestinations.map(item => item.path), '/workflow/run/secret-id', '/workflow/view/secret-id/versions/secret-id', '/terminal/secret-id', '/files/secret-id', '/script/edit/secret-id']) {
@@ -54,13 +66,13 @@ describe('authenticated navigation metadata', () => {
     }
     expect(getNavigationBreadcrumbs('/workflow/run/123')).toEqual([
       { label: 'nav.dashboard', path: '/overview' },
-      { label: 'nav.group.ai_workspace' },
+      { label: 'nav.group.automation' },
       { label: 'nav.workflow_run', path: '/workflow/run' },
       { label: 'nav.run_detail' },
     ]);
     expect(getNavigationBreadcrumbs('/workflow/view/12/versions/34')).toEqual([
       { label: 'nav.dashboard', path: '/overview' },
-      { label: 'nav.group.ai_workspace' },
+      { label: 'nav.group.automation' },
       { label: 'nav.workflow', path: '/workflow' },
       { label: 'workflowVersionViewer.title' },
     ]);

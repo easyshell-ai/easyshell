@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Dropdown, Modal, Table, Tooltip } from 'antd';
+import { Alert, Button, Card, Dropdown, Table, Tooltip } from 'antd';
 import { DeleteOutlined, EllipsisOutlined, RightOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -10,6 +10,7 @@ import { useOpsResource } from '../../hooks/useOpsResource';
 import { useMediaQuery } from '../../hooks/useResponsive';
 import { opsOpenIncidentsPath, opsPlanPath, opsSetupChatPath, readOpsPlansPage } from '../../router/paths';
 import OpsPlanEditor from './OpsPlanEditor';
+import PlanLifecycleDialog, { PlanWake } from './OpsPlanLifecycle';
 import OpsCompactList, { opsListPageSize } from './OpsCompactList';
 import { activePlanStates, configurationStatus, newConfigurationSession, planOwnerId, useOpsPlanActions } from './opsPlanActions';
 import './ops-plan-detail.css';
@@ -19,7 +20,7 @@ export default function OpsPlans() {
   const navigate = useNavigate();
   const mobile = useMediaQuery('(max-width: 991px)');
   const plans = useOpsResource(listOpsPlans, 5000);
-  const [modal, contextHolder] = Modal.useModal();
+  const [retiring, setRetiring] = useState<OpsPlan>();
   const [editor, setEditor] = useState<{ plan: OpsPlan | null }>();
   const [params, setParams] = useSearchParams();
   const [query, setQuery] = useState('');
@@ -33,8 +34,8 @@ export default function OpsPlans() {
   const empty = t(term || filter ? 'host.noMatchingRecords' : 'aiOps.noPlans');
   const requestedPage = readOpsPlansPage(params);
   const page = plans.data ? Math.min(requestedPage, Math.max(1, Math.ceil(visiblePlans.length / opsListPageSize))) : requestedPage;
-  const { run, remove, runningId, setupAction, permissionIssue, error } = useOpsPlanActions(plans.reload,
-    plans.data?.some(plan => planOwnerId(plan) != null) ?? false, undefined, page);
+  const { run, runningId, setupAction, permissionIssue, error } = useOpsPlanActions(
+    plans.data?.some(plan => planOwnerId(plan) != null) ?? false, page);
   const setPage = useCallback((nextPage: number, replace = false) => {
     setParams(previous => {
       const next = new URLSearchParams(previous);
@@ -84,11 +85,8 @@ export default function OpsPlans() {
         showSetup ? { key: 'rules', label: <Link to={opsPlanPath(plan.id, 'rules', page)}>{t('aiOps.planView.wakeRules')}</Link> }
           : { key: 'setup', label: t(label), title: issue ? t(issue) : undefined, disabled: !!issue || runningId != null, onClick: () => void run(plan) },
         { type: 'divider' },
-        { key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('common.delete'), onClick: () => {
-          modal.confirm({ title: t('aiOps.deletePlan'), content: plan.name, okText: t('common.delete'),
-            cancelText: t('common.cancel'), okButtonProps: { danger: true }, focusable: { autoFocusButton: 'cancel' },
-            onOk: () => remove(plan.id) });
-        } },
+        { key: 'delete', danger: true, icon: <DeleteOutlined />, label: t('common.delete'),
+          disabled: plans.stale || !!permissionIssue(plan), onClick: () => setRetiring(plan) },
       ] }}>
         <Button type="text" size="small" icon={<EllipsisOutlined />} aria-label={`${t('common.actions')} · ${plan.name}`} />
       </Dropdown>
@@ -103,7 +101,7 @@ export default function OpsPlans() {
   ].filter(Boolean).join(' · ') || t('aiOps.networkOnly');
 
   return <div className="ops-stack">
-    {contextHolder}
+    {retiring && <PlanLifecycleDialog retire plan={retiring} close={() => setRetiring(undefined)} saved={plans.reload} />}
     <OpsStats items={[
       { label: t('aiOps.allPlans') },
       { label: t('security.schedules.enabled'), tone: 'active' as const },
@@ -124,6 +122,7 @@ export default function OpsPlans() {
       itemKey={plan => plan.id} renderItem={plan => <article className="ops-record">
         <div className="ops-record-main">{planLink(plan)}{enabledState(plan)}</div>
         <div className="ops-record-meta">
+          <PlanWake plan={plan} disabled={plans.stale || !!permissionIssue(plan)} saved={plans.reload} />
           <span>{scope(plan)}</span>
           <span>{configuration(plan)}</span>
           {faultCount(plan)}
@@ -141,7 +140,9 @@ export default function OpsPlans() {
             {plan.name.trim() === plan.objective.trim() ? '—' : plan.objective}
           </p> },
           { title: t('aiOps.statusLabel'), width: '18%', render: (_, plan) => <div className="ops-cell">
-            {enabledState(plan)}<small>{configuration(plan)}</small>
+            {enabledState(plan)}
+            <PlanWake plan={plan} disabled={plans.stale || !!permissionIssue(plan)} saved={plans.reload} />
+            <small>{configuration(plan)}</small>
           </div> },
           { title: t('common.actions'), align: 'right', width: 232, render: (_, plan) => actions(plan) },
         ]} />

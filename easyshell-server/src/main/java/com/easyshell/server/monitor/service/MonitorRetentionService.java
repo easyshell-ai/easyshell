@@ -19,9 +19,9 @@ public class MonitorRetentionService {
     private static final int BATCH_SIZE = 500;
     private static final String RETENTION_CUTOFF = "TIMESTAMPADD(DAY,-p.retention_days,CAST(? AS DATETIME(6)))";
     private static final String EXPIRED_POINT =
-            "p.retention_enabled=TRUE AND m.recorded_at<" + RETENTION_CUTOFF;
-    private static final String FINISHED_OR_ABANDONED =
-            "(status<>'RUNNING' OR lease_until IS NULL OR lease_until<=?)";
+            "p.retention_enabled=TRUE AND m.recorded_at<" + RETENTION_CUTOFF
+                    + " AND (r.id IS NULL OR (r.status<>'RUNNING' AND " + MonitorProbeHistory.RECLAIMABLE + "))";
+    private static final String FINISHED = "status<>'RUNNING' AND " + MonitorProbeHistory.RECLAIMABLE;
 
     private final JdbcTemplate jdbc;
     private final MonitorProbeHistory history;
@@ -80,7 +80,9 @@ public class MonitorRetentionService {
             for (ExpiredPoint point : points) {
                 int deleted = jdbc.update("DELETE FROM monitor_metric_point WHERE id=? AND EXISTS "
                                 + "(SELECT 1 FROM monitor_probe p WHERE p.id=? AND p.retention_enabled=TRUE "
-                                + "AND ?<" + RETENTION_CUTOFF + ")",
+                                + "AND ?<" + RETENTION_CUTOFF + ") AND NOT EXISTS "
+                                + "(SELECT 1 FROM monitor_probe_run r WHERE r.id=monitor_metric_point.run_id "
+                                + "AND NOT (" + FINISHED + "))",
                         point.id(), point.probeId(), point.observedAt(), now);
                 removed += deleted;
                 // Old points predate continuous rollup; keep their historical trend separate from versioned samples.
@@ -90,17 +92,30 @@ public class MonitorRetentionService {
                 }
             }
 
-            var runs = jdbc.queryForList("SELECT r.id FROM monitor_probe_run r JOIN monitor_probe p ON p.id=r.probe_id "
-                            + "WHERE p.retention_enabled=TRUE AND " + FINISHED_OR_ABANDONED
+            var runs = jdbc.query("SELECT r.id,r.probe_id,r.probe_version FROM monitor_probe_run r JOIN monitor_probe p ON p.id=r.probe_id "
+                            + "WHERE p.retention_enabled=TRUE AND " + FINISHED
                             + " AND COALESCE(r.finished_at,r.started_at)<" + RETENTION_CUTOFF + " "
                             + "AND NOT EXISTS (SELECT 1 FROM monitor_metric_point m WHERE m.run_id=r.id) "
-                            + "ORDER BY r.finished_at,r.id LIMIT ?", Long.class, now, now, BATCH_SIZE);
-            for (long runId : runs) {
-                removed += jdbc.update("DELETE FROM monitor_probe_run WHERE id=? AND " + FINISHED_OR_ABANDONED + " AND EXISTS "
+                            + "ORDER BY r.finished_at,r.id LIMIT ?",
+                    (rs, n) -> new ExpiredRun(rs.getLong(1), rs.getLong(2), rs.getObject(3, Long.class)),
+                    now, BATCH_SIZE);
+            runs.sort(java.util.Comparator.comparingLong(ExpiredRun::probeId));
+            long locked = -1;
+            for (ExpiredRun run : runs) {
+                if (locked != run.probeId()) {
+                    jdbc.queryForList("SELECT id FROM monitor_probe WHERE id=? FOR UPDATE", run.probeId());
+                    locked = run.probeId();
+                }
+                int deleted = jdbc.update("DELETE FROM monitor_probe_run WHERE id=? AND " + FINISHED + " AND EXISTS "
                                 + "(SELECT 1 FROM monitor_probe p WHERE p.id=monitor_probe_run.probe_id AND p.retention_enabled=TRUE "
                                 + "AND COALESCE(monitor_probe_run.finished_at,monitor_probe_run.started_at)<"
-                                + RETENTION_CUTOFF + ")",
-                        runId, now, now);
+                                + RETENTION_CUTOFF + ") AND NOT EXISTS (SELECT 1 FROM monitor_metric_point m "
+                                + "WHERE m.run_id=monitor_probe_run.id)",
+                        run.id(), now);
+                if (deleted > 0 && run.version() != null) {
+                    jdbc.update("UPDATE monitor_probe SET raw_run_count=raw_run_count-1 WHERE id=?", run.probeId());
+                }
+                removed += deleted;
             }
             if (points.size() < BATCH_SIZE && runs.size() < BATCH_SIZE) {
                 jdbc.update("UPDATE monitor_retention_settings SET last_cleaned_on=? WHERE id=1", day);
@@ -116,4 +131,5 @@ public class MonitorRetentionService {
     }
 
     private record ExpiredPoint(long id, long probeId, LocalDateTime observedAt, Metric metric, Long version) { }
+    private record ExpiredRun(long id, long probeId, Long version) { }
 }

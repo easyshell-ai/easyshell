@@ -2,6 +2,7 @@ package com.easyshell.server.hostsecurity.notification;
 
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.service.AiScheduleOccurrenceService;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
@@ -58,7 +59,7 @@ class HostSecurityWaitingExpiryTest {
         source = new DriverManagerDataSource("jdbc:h2:mem:waiting-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
         jdbc = new JdbcTemplate(source);
-        jdbc.execute("CREATE TABLE ai_chat_continuation(id VARCHAR(64) PRIMARY KEY,session_id VARCHAR(64),"
+        jdbc.execute("CREATE TABLE ai_chat_continuation(id VARCHAR(64) PRIMARY KEY,session_id VARCHAR(64),suspended_run_id VARCHAR(64),"
                 + "state VARCHAR(16),wait_kind VARCHAR(24),wait_ref VARCHAR(64),expires_at TIMESTAMP,"
                 + "created_at TIMESTAMP NULL)");
         jdbc.execute("CREATE TABLE ai_chat_question(id VARCHAR(64) PRIMARY KEY,state VARCHAR(16))");
@@ -68,7 +69,8 @@ class HostSecurityWaitingExpiryTest {
                 + "session_id VARCHAR(64),finished BOOLEAN)");
 
         scanService.setEvents(event -> published.add((HostSecurityNotificationEvent) event));
-        service = new HostSecurityWaitingExpiryService(scans, scanService, occurrences, jdbc,
+        scanService.setOccurrences(occurrences);
+        service = new HostSecurityWaitingExpiryService(scans, scanService, jdbc,
                 new DataSourceTransactionManager(source), audit);
 
         scan = new HostSecurityScan();
@@ -95,7 +97,7 @@ class HostSecurityWaitingExpiryTest {
     @Test
     @DisplayName("expired question closes the scan as PARTIAL, records WAITING_EXPIRED and notifies once")
     void expiredQuestionBecomesPartial() {
-        continuation("WAITING", "QUESTION", "q1", LocalDateTime.now().minusMinutes(1));
+        continuation("WAITING", "QUESTION", "q1", StorageTime.now().minusMinutes(1));
         jdbc.update("INSERT INTO ai_chat_question(id,state) VALUES('q1','PENDING')");
 
         assertThat(service.expireIfOverdue(11L)).isTrue();
@@ -210,7 +212,7 @@ class HostSecurityWaitingExpiryTest {
     @Test
     @DisplayName("a question already EXPIRED closes the wait even if the continuation deadline is future")
     void expiredQuestionStateExpires() {
-        continuation("WAITING", "QUESTION", "q1", LocalDateTime.now().plusMinutes(10));
+        continuation("WAITING", "QUESTION", "q1", StorageTime.now().plusMinutes(10));
         jdbc.update("INSERT INTO ai_chat_question(id,state) VALUES('q1','EXPIRED')");
 
         assertThat(service.expireIfOverdue(11L)).isTrue();
@@ -222,7 +224,7 @@ class HostSecurityWaitingExpiryTest {
     @Test
     @DisplayName("a live question with a future deadline stays waiting")
     void activeWaitingQuestionStaysWaiting() {
-        continuation("WAITING", "QUESTION", "q1", LocalDateTime.now().plusMinutes(10));
+        continuation("WAITING", "QUESTION", "q1", StorageTime.now().plusMinutes(10));
         jdbc.update("INSERT INTO ai_chat_question(id,state) VALUES('q1','PENDING')");
 
         assertThat(service.expireIfOverdue(11L)).isFalse();

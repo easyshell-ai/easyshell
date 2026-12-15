@@ -8,6 +8,7 @@ import RuleHostResults, { RuleReason } from './RuleHostResults';
 import { BatchStatusBadge } from './RuleIndicators';
 import { formatRuleTime, ruleErrorText } from './rulePresentation';
 import { useRuleQuery } from './useRuleQuery';
+import { viewerZone } from '../../utils/timeZone';
 
 const pageSize = 20;
 
@@ -31,10 +32,9 @@ export function BatchCounts({ batch }: { batch: RuleBatch }) {
   </ul>;
 }
 
-function BatchReceiptDrawer({ clusterId, batch, zone, onClose }: {
+function BatchReceiptDrawer({ clusterId, batch, onClose }: {
   clusterId: number;
   batch: RuleBatch;
-  zone: string;
   onClose: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -55,7 +55,7 @@ function BatchReceiptDrawer({ clusterId, batch, zone, onClose }: {
         <Tag style={{ marginInlineEnd: 0 }}>{t(`ruleCluster.trigger.${batch.trigger}`)}</Tag>
         <Tag color="blue" style={{ marginInlineEnd: 0 }}>{t('ruleCluster.version', { version: batch.ruleVersion })}</Tag>
         <span className="cluster-workspace-muted">
-          {formatRuleTime(batch.finishedAt ?? batch.queuedAt, i18n.language, zone)}
+          {formatRuleTime(batch.finishedAt ?? batch.queuedAt, i18n.language)} · {viewerZone()}
         </span>
       </Space>
 
@@ -92,10 +92,9 @@ function BatchReceiptDrawer({ clusterId, batch, zone, onClose }: {
 }
 
 export default function RuleRefreshHistory({
-  clusterId, zone, page, batchId, latest, active, successful, canRetry, busy, onOpen, onClose, onPage, onRetry,
+  clusterId, page, batchId, latest, active, successful, canRetry, busy, onOpen, onClose, onPage, onRetry,
 }: {
   clusterId: number;
-  zone: string;
   page: number;
   batchId?: number;
   latest: RuleBatch | null;
@@ -139,7 +138,7 @@ export default function RuleRefreshHistory({
             <div className="cluster-rule-history-main">
               <div className="cluster-rule-history-head">
                 <span className="cluster-rule-history-title">
-                  #{batch.id} · {formatRuleTime(batch.finishedAt ?? batch.queuedAt, i18n.language, zone)} · {t('ruleCluster.version', { version: batch.ruleVersion })}
+                  #{batch.id} · {formatRuleTime(batch.finishedAt ?? batch.queuedAt, i18n.language)} · {viewerZone()} · {t('ruleCluster.version', { version: batch.ruleVersion })}
                 </span>
                 <Tag style={{ marginInlineEnd: 0 }}>{t(`ruleCluster.trigger.${batch.trigger}`)}</Tag>
                 <BatchStatusBadge batch={batch} />
@@ -181,6 +180,6 @@ export default function RuleRefreshHistory({
       )}
     </section>
 
-    {receipt && <BatchReceiptDrawer key={receipt.id} clusterId={clusterId} batch={receipt} zone={zone} onClose={closeReceipt} />}
+    {receipt && <BatchReceiptDrawer key={receipt.id} clusterId={clusterId} batch={receipt} onClose={closeReceipt} />}
   </div>;
 }

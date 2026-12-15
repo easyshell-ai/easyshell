@@ -69,6 +69,7 @@ public class AiDelegatedSessionWriter {
             definition.put("permissions", frozen.getPermissions());
             definition.put("modelProvider", frozen.getModelProvider());
             definition.put("modelName", frozen.getModelName());
+            if (frozen.getReasoningEffort() != null) definition.put("reasoningEffort", frozen.getReasoningEffort());
             definition.put("maxIterations", frozen.getMaxIterations());
             snapshot.setProcessData(json.writeValueAsString(filter.filterJson(json.convertValue(java.util.Map.of(
                     "agentDefinition", definition, "scope", scopeDocument(parent.scope()),

@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.ai.extension.ExtensionService;
 import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
@@ -24,9 +25,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.time.Duration;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.*;
 
 /** Persistent, recoverable structured questions; answers are atomic and only active users can decide. */
@@ -99,7 +98,7 @@ public class AiChatQuestionService {
             throw new BusinessException(409, "QUESTION_RUN_ENDED");
         }
         String id = UUID.randomUUID().toString();
-        LocalDateTime expiresAt = LocalDateTime.now(ZoneOffset.UTC).plus(continuations.defaultQuestionTtl());
+        LocalDateTime expiresAt = StorageTime.now().plus(continuations.defaultQuestionTtl());
         String text = "Approve one public read-only MCP lookup?\nTool: " + lookup.toolName()
                 + "\nEndpoint: " + lookup.endpoint() + "\nRevision: " + lookup.revision()
                 + "\nTool digest: " + lookup.digest() + "\nArguments: none";
@@ -112,7 +111,7 @@ public class AiChatQuestionService {
             if (consent != null) schema.put("mcpAutoConsent", consent);
             jdbc.update("INSERT INTO ai_chat_question(id,session_id,run_id,request_type,question_text,schema_json,"
                             + "state,request_version,created_at,expires_at,requested_by) VALUES(?,?,?,?,?,?,'PENDING',1,?,?,?)",
-                    id, context.sessionId(), runId, MCP_APPROVAL, text, schema.toString(), LocalDateTime.now(),
+                    id, context.sessionId(), runId, MCP_APPROVAL, text, schema.toString(), StorageTime.now(),
                     expiresAt, context.userId());
             audit.logSync(context.userId(), users.requireActive(context.userId()).getUsername(),
                     "AI_CHAT_QUESTION_MCP_APPROVAL", "ai_chat_question", id, "session=" + context.sessionId(),
@@ -154,10 +153,10 @@ public class AiChatQuestionService {
         schema.put("multiple", Boolean.TRUE.equals(multiple));
         schema.put("allowText", allowText == null || allowText);
         schema.put("allowSkip", Boolean.TRUE.equals(allowSkip));
-        LocalDateTime expiresAt = LocalDateTime.now(ZoneOffset.UTC).plusSeconds(timeout);
+        LocalDateTime expiresAt = StorageTime.now().plusSeconds(timeout);
         // created_at is a display/order column and must share the JVM-local convention used by
-        // ai_chat_message. expires_at stays in the existing UTC comparison domain.
-        LocalDateTime createdAt = LocalDateTime.now();
+        // ai_chat_message. Expiry uses the same storage clock.
+        LocalDateTime createdAt = StorageTime.now();
         transaction.executeWithoutResult(status -> {
             jdbc.update("INSERT INTO ai_chat_question(id,session_id,run_id,request_type,question_text,schema_json,"
                             + "state,request_version,created_at,expires_at) VALUES(?,?,?,?,?,?,'PENDING',1,?,?)",
@@ -216,7 +215,7 @@ public class AiChatQuestionService {
                         rs.getObject(4, LocalDateTime.class)), questionId, context.sessionId(), allowMcp, context.userId());
         if (rows.isEmpty()) return null;
         Pending pending = rows.get(0);
-        if (pending.expiresAt().isBefore(LocalDateTime.now(ZoneOffset.UTC))) return null;
+        if (pending.expiresAt().isBefore(StorageTime.now())) return null;
         String active = activeRun(context.sessionId());
         if (pending.runId() != null && active != null && !pending.runId().equals(active)) return null;
         return pending;
@@ -258,7 +257,7 @@ public class AiChatQuestionService {
                 throw new BusinessException(409, "MCP_AUTO_APPROVAL_NOT_ACTIVE");
             }
             if (!"PENDING".equals(row.state())) throw new BusinessException(409, "QUESTION_ALREADY_DECIDED");
-            if (row.expiresAt().isBefore(LocalDateTime.now(ZoneOffset.UTC))) {
+            if (row.expiresAt().isBefore(StorageTime.now())) {
                 throw new BusinessException(409, "QUESTION_EXPIRED");
             }
             if (row.version() != request.expectedVersion()) throw new BusinessException(409, "QUESTION_VERSION_CONFLICT");
@@ -335,7 +334,7 @@ public class AiChatQuestionService {
                     ON p.config_key=CONCAT('ai.external-mcp-consent.user.',q.requested_by)
                 WHERE q.request_type='MCP_APPROVAL' AND q.state='PENDING' AND q.expires_at>?
                     AND LENGTH(p.config_value)=36 AND q.schema_json LIKE CONCAT('%',p.config_value,'%') AND
-                """ + MCP_WAITING + " ORDER BY q.created_at LIMIT 25", (rs, n) -> row(rs), LocalDateTime.now(ZoneOffset.UTC));
+                """ + MCP_WAITING + " ORDER BY q.created_at LIMIT 25", (rs, n) -> row(rs), StorageTime.now());
         for (Row row : eligible) {
             try {
                 answer(row.id(), new AnswerRequest("ANSWER", List.of(APPROVE_LOOKUP), null, row.version()),
@@ -432,7 +431,8 @@ public class AiChatQuestionService {
         return new QuestionView(row.id(), row.sessionId(), row.runId(), row.question(), options,
                 schema.path("multiple").asBoolean(false), schema.path("allowText").asBoolean(true),
                 schema.path("allowSkip").asBoolean(false), row.state(), row.version(),
-                row.createdAt().toString(), row.expiresAt().toString(), answerValues, answerText, row.resolvedBy(),
+                ChatTimestamps.toOffsetIso(row.createdAt()), ChatTimestamps.toOffsetIso(row.expiresAt()),
+                answerValues, answerText, row.resolvedBy(),
                 row.requestType(), automaticallyApproved);
     }
 

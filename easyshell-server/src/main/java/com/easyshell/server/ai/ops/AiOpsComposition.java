@@ -37,7 +37,7 @@ class AiOpsComposition {
     @Bean
     OpsSessionToolProvider aiOpsRepairToolProvider(AiOpsIncidentContext incidents, AiOpsRepairTools repairs) {
         return context -> incidents.findBySession(context.sessionId())
-                .filter(incident -> context.userId().equals(incident.actorId())
+                .filter(incident -> incident.subscriptionId() == null && context.userId().equals(incident.actorId())
                         && incident.agentId() != null && incident.generation() != null)
                 .map(incident -> repairs.callbacks(context, incident.planId(), incident.incidentId(),
                         incident.agentId(), incident.generation()))
@@ -50,7 +50,8 @@ class AiOpsComposition {
                                                       ScopedReadToolFactory readTools) {
         return context -> {
             var incident = incidents.findBySession(context.sessionId())
-                    .filter(value -> value.active() && context.userId().equals(value.actorId()) && value.agentId() != null)
+                    .filter(value -> value.active() && value.subscriptionId() == null
+                            && context.userId().equals(value.actorId()) && value.agentId() != null)
                     .orElse(null);
             if (incident == null) return new ToolCallback[0];
             if (ResourceScopes.isBound(context.scope()) && ResourceScopes.selectedHosts(context.scope()).stream()

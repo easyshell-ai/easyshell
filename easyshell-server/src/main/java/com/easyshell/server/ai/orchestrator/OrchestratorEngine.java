@@ -15,6 +15,7 @@ import com.easyshell.server.ai.extension.ExtensionService;
 import com.easyshell.server.ai.extension.SkillChatTool;
 import com.easyshell.server.ai.learning.SopRetriever;
 import com.easyshell.server.ai.memory.MemoryRetriever;
+import com.easyshell.server.ai.model.dto.AiModelSelection;
 import com.easyshell.server.ai.model.entity.AiIterationMessage;
 import com.easyshell.server.ai.repository.AiIterationMessageRepository;
 import com.easyshell.server.ai.service.ChatSteerService;
@@ -586,10 +587,17 @@ public class OrchestratorEngine {
             boolean build = request.getExecutionMode() == ChatExecutionMode.BUILD && !operations;
             ExecutionPlan plan = build ? request.getExecutionPlan() : null;
 
-            if (build && plan == null && !pinRequested && !request.isSkipPlanning() && shouldGeneratePlan(request, messages)) {
+            boolean generate = build && plan == null && !pinRequested && !request.isSkipPlanning()
+                    && shouldGeneratePlan(request, messages);
+            if ((generate || plan != null) && (explicitRequestModel || request.getReasoningEffort() != null)
+                    && isSecurityScanSession(request.getToolContext())) {
+                request.setPlanModelOverride(new AiModelSelection(explicitRequestModel ? resolved.provider() : null,
+                        explicitRequestModel ? resolved.model() : null, request.getReasoningEffort()));
+            }
+            if (generate) {
                 sink.next(AgentEvent.thinking(i18n("ai.planning.start"), "planner"));
                 try {
-                    plan = generatePlan(chatModel, rawCallbacks, messages, request, sink, cancelled);
+                    plan = generatePlan(resolved, rawCallbacks, messages, request, sink, cancelled);
                     if (plan == null || plan.getSteps() == null || plan.getSteps().isEmpty()) {
                         plan = null;
                     }
@@ -620,14 +628,14 @@ public class OrchestratorEngine {
                                 ContinuationPayload.scope(request.getToolContext().scope()),
                                 ContinuationPayload.messages(messages), List.of(), List.of(), "",
                                 List.of(),
-                                new ContinuationPayload.LoopPayload(0, 0, 0, ""),
+                                ContinuationPayload.LoopPayload.forPlan(request),
                                 new ContinuationPayload.GuardPayload(Map.of(), List.of()), plan, null, -1,
                                 request.getSelectedMcpId(), selection.knowledgeId());
                         continuations.createWaitingWithFingerprint(request.getSessionId(), request.getUserId(),
                                 admittedRunId(request.getRun(), () -> continuations.activeRunId(request.getSessionId())), "PLAN_CONFIRM",
                                 "PLAN_CONFIRMATION", planId, "", "plan", payload,
                                 request.continuationFingerprintParts(),
-                                java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)
+                                java.time.LocalDateTime.now()
                                         .plusSeconds(Math.max(60, timeout)), null);
                         run.markWaitingInput();
                         sink.next(AgentEvent.plan(plan));
@@ -822,6 +830,10 @@ public class OrchestratorEngine {
             sink.next(AgentEvent.plan(resume.plan()));
             sink.next(AgentEvent.planConfirmed(request.getSessionId()));
             planExecutor.executePlan(resume.plan(), request, sink, cancelled);
+            if (request.getDelegationWait() != null) {
+                suspendParentPlan(resume.plan(), messages, request, sink);
+                return;
+            }
             if (request.getRun().isCancelled()) return;
             emitApprovalIfNeeded(request, request.getResponseContent(), sink);
             if (hasPendingSteers(request.getSessionId())) {
@@ -1362,7 +1374,7 @@ public class OrchestratorEngine {
                     ContinuationPayload.scope(request.getToolContext().scope()),
                     ContinuationPayload.messages(messages), List.of(), List.of(),
                     "plan-step-" + wait.stepIndex(), List.of(),
-                    new ContinuationPayload.LoopPayload(0, 0, 0, ""),
+                    ContinuationPayload.LoopPayload.forPlan(request),
                     new ContinuationPayload.GuardPayload(Map.of(), List.of()), plan, null,
                     wait.stepIndex(), request.getSelectedMcpId(), request.getSelectedKnowledgeBaseId());
             continuations.createWaitingWithFingerprint(request.getSessionId(), request.getUserId(),
@@ -1542,7 +1554,7 @@ public class OrchestratorEngine {
                 suspension.pendingCall().id(),
                 suspension.remainingCalls().stream().map(ContinuationPayload::call).toList(),
                 new ContinuationPayload.LoopPayload(iteration, consecutiveErrors, totalToolCalls,
-                        fullResponseText.toString()),
+                        fullResponseText.toString(), agent.getReasoningEffort()),
                 new ContinuationPayload.GuardPayload(guard.counts(), guard.prompted()), null, spec, -1, null, null,
                 suspension.invocationId());
         var fingerprint = continuations.fingerprintParts(context, agent.getName(), spec.hash(),
@@ -1979,7 +1991,8 @@ public class OrchestratorEngine {
 
         int maxErrors = agenticConfigService.getInt("ai.orchestrator.max-consecutive-errors", 3);
 
-        ChatOptions chatOptions = ChatModelFactory.toolChatOptions(chatModel, List.of(filteredCallbacks));
+        ChatOptions chatOptions = ChatModelFactory.toolChatOptions(chatModel, List.of(filteredCallbacks),
+                agent.getReasoningEffort());
 
         StringBuilder result = new StringBuilder();
         int iteration = 0;
@@ -2165,7 +2178,7 @@ public class OrchestratorEngine {
     }
 
     private ExecutionPlan generatePlan(
-            ChatModel chatModel,
+            ChatModelFactory.ResolvedModel mainModel,
             ToolCallback[] allCallbacks,
             List<Message> messages,
             OrchestratorRequest request,
@@ -2177,7 +2190,10 @@ public class OrchestratorEngine {
             throw new IllegalStateException("Workspace expert slot resolver unavailable");
         }
 
-        var resolvedPlanner = chatModelFactory.resolveModel(planner.getModelProvider(), planner.getModelName());
+        // The planner keeps its identity and tool permissions even with a model override.
+        var override = request.getPlanModelOverride();
+        var resolvedPlanner = override != null && override.provider() != null ? mainModel
+                : chatModelFactory.resolveModel(planner.getModelProvider(), planner.getModelName());
         ChatModel plannerModel = resolvedPlanner.chatModel();
         String lastUserMsg = extractLastUserMessage(messages);
         if (lastUserMsg == null) return null;
@@ -2195,7 +2211,8 @@ public class OrchestratorEngine {
 
         int maxErrors = agenticConfigService.getInt("ai.orchestrator.max-consecutive-errors", 3);
 
-        ChatOptions plannerOptions = ChatModelFactory.toolChatOptions(plannerModel, List.of(plannerCallbacks));
+        ChatOptions plannerOptions = ChatModelFactory.toolChatOptions(plannerModel, List.of(plannerCallbacks),
+                override == null ? null : override.reasoningEffort());
 
         StringBuilder plannerResponse = new StringBuilder();
         int iteration = 0;

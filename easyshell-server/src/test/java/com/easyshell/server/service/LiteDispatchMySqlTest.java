@@ -23,7 +23,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.orm.jpa.*;
 import org.springframework.orm.jpa.vendor.HibernateJpaVendorAdapter;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.transaction.support.TransactionTemplate;
 import javax.sql.DataSource;
 import java.util.*;
 import java.util.concurrent.*;
@@ -141,13 +143,16 @@ class LiteDispatchMySqlTest {
             // official fresh-install migrations run, without recreating business tables.
             var flyway = Flyway.configure().dataSource(source).locations("classpath:db/migration")
                     .baselineOnMigrate(true).baselineVersion("0").cleanDisabled(true).load();
-            assertEquals(68, flyway.migrate().migrationsExecuted);
-            assertEquals("1.2.56", flyway.info().current().getVersion().getVersion());
+            assertEquals(111, flyway.migrate().migrationsExecuted);
+            assertEquals("1.2.112", flyway.info().current().getVersion().getVersion());
             assertEquals(0, flyway.migrate().migrationsExecuted);
             flyway.validate();
             var jdbc = new JdbcTemplate(source); fixture(jdbc);
             try (var context = new AnnotationConfigApplicationContext()) {
                 context.getBeanFactory().registerSingleton("dataSource", source); context.register(Config.class); context.refresh();
+                verifySessionAndDispatchLocks(context.getBean(PlatformTransactionManager.class), jdbc);
+                verifyScheduledDecisionLocks(context.getBean(PlatformTransactionManager.class), jdbc,
+                        context.getBean(DispatchConfirmationRepository.class));
                 var tasks = context.getBean(TaskService.class); var sends = context.getBean(AtomicInteger.class);
                 var pending = tasks.submitForConfirmation(request("concurrent"), 101L, "manual", null);
                 assertEquals(403, confirm(tasks, pending.getId(), 102L));
@@ -202,6 +207,71 @@ class LiteDispatchMySqlTest {
         r.setScriptContent("echo {{A}}"); r.setParameters(Map.of("A", "{{B}}", "B", "must-not-render-twice"));
         r.setAgentIds(List.of("mysql-proof-host")); r.setTimeoutSeconds(60); return r;
     }
+    private static void verifySessionAndDispatchLocks(PlatformTransactionManager manager, JdbcTemplate jdbc) {
+        var sessions = new UserRefreshGenerationRepository(jdbc);
+        var independent = new TransactionTemplate(manager);
+        independent.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        independent.executeWithoutResult(tx -> sessions.initialize(101));
+        independent.executeWithoutResult(request -> {
+            assertEquals(0, sessions.read(101));
+            // A replay authenticating the same actor must not look like a revoked account to the send guard.
+            independent.executeWithoutResult(dispatch -> {
+                assertEquals(List.of(101L), jdbc.queryForList(
+                        "SELECT id FROM sys_user WHERE id=101 AND status=1 FOR SHARE SKIP LOCKED", Long.class));
+                assertEquals(List.of(0L), jdbc.queryForList(
+                        "SELECT generation FROM user_refresh_generation WHERE user_id=101 FOR SHARE SKIP LOCKED", Long.class));
+            });
+            // The validation transaction still excludes identity writers until it completes.
+            independent.executeWithoutResult(writer -> {
+                assertTrue(jdbc.queryForList("SELECT id FROM sys_user WHERE id=101 FOR UPDATE SKIP LOCKED").isEmpty());
+                assertTrue(jdbc.queryForList("SELECT generation FROM user_refresh_generation WHERE user_id=101 FOR UPDATE SKIP LOCKED").isEmpty());
+            });
+        });
+        independent.executeWithoutResult(writer -> {
+            assertEquals(1, sessions.increment(101));
+            independent.executeWithoutResult(dispatch -> assertTrue(jdbc.queryForList(
+                    "SELECT id FROM sys_user WHERE id=101 AND status=1 FOR SHARE SKIP LOCKED").isEmpty()));
+        });
+        independent.executeWithoutResult(request -> assertEquals(1, sessions.read(101)));
+    }
+
+    private static void verifyScheduledDecisionLocks(PlatformTransactionManager manager, JdbcTemplate jdbc,
+                                                     DispatchConfirmationRepository confirmations) {
+        jdbc.update("""
+                INSERT INTO dispatch_confirmation(id,pending_task_id,submitted_by,submitted_username,source,script_type,
+                    final_script,targets_json,script_preview,timeout_seconds,intent_hmac,risk_level,status,created_at,expires_at)
+                VALUES('decision-id','pending-id',101,'alice','scheduled','shell','echo','[]','echo',120,
+                    'synthetic','MEDIUM','pending',CURRENT_TIMESTAMP(6),TIMESTAMPADD(MINUTE,15,CURRENT_TIMESTAMP(6)))
+                """);
+        var independent = new TransactionTemplate(manager);
+        independent.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        independent.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        independent.executeWithoutResult(loser -> {
+            var stale = confirmations.findByPendingTaskId("pending-id").orElseThrow();
+            independent.executeWithoutResult(winner -> {
+                assertEquals("decision-id", confirmations.tryLockScheduledDecision(
+                        stale.getId(), stale.getPendingTaskId(), stale.getExpiresAt()).orElseThrow());
+                assertTrue(confirmations.tryLockScheduledDecision(
+                        stale.getId(), stale.getPendingTaskId(), stale.getExpiresAt().plusSeconds(1)).isEmpty());
+                assertEquals(1, jdbc.update("""
+                        UPDATE dispatch_confirmation SET status='approved',dispatched_task_id='execution-id',
+                            decided_by=101,decided_at=CURRENT_TIMESTAMP(6),consumed_at=CURRENT_TIMESTAMP(6)
+                        WHERE id='decision-id'
+                        """));
+            });
+            // A stale snapshot can still say pending. The losing locking read must leave the
+            // committed evidence available to the send guard before the loser rolls back.
+            assertEquals("pending", stale.getStatus());
+            assertTrue(confirmations.tryLockScheduledDecision(
+                    stale.getId(), stale.getPendingTaskId(), stale.getExpiresAt()).isEmpty());
+            independent.executeWithoutResult(send -> assertEquals(List.of("decision-id"), jdbc.queryForList("""
+                    SELECT id FROM dispatch_confirmation WHERE pending_task_id='pending-id'
+                        AND dispatched_task_id='execution-id' AND status='approved' FOR UPDATE SKIP LOCKED
+                    """, String.class)));
+            loser.setRollbackOnly();
+        });
+    }
+
     private static int confirm(TaskService tasks, String id, long actor) {
         try { tasks.confirmExecution(id, actor); return 200; } catch (BusinessException expected) { return expected.getCode(); }
     }

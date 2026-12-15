@@ -20,7 +20,7 @@ class DashboardStatisticsServiceTest {
         var hosts = mock(HostAclService.class);
         when(hosts.activeAgentIds(7L)).thenReturn(Set.of());
         when(agents.dashboardAggregate()).thenReturn(new Object[]{0L, 0L, 0L, null, null, null, 0L, 0L, 0L});
-        when(scripts.count()).thenReturn(2L);
+        when(scripts.countByIsTemplateFalse()).thenReturn(2L);
         when(tasks.dashboard(eq(7L), any()))
                 .thenReturn(new TaskAccessQueryRepository.Dashboard(0, 0, 0, 0, 0, List.of()));
 
@@ -31,7 +31,7 @@ class DashboardStatisticsServiceTest {
         assertEquals(0L, stats.getTotalTasks());
         assertEquals(2L, stats.getTotalScripts());
         assertEquals(List.of(), stats.getRecentTasks());
-        verify(scripts).count();
+        verify(scripts).countByIsTemplateFalse();
         verify(tasks).dashboard(eq(7L), any());
     }
 
@@ -45,7 +45,7 @@ class DashboardStatisticsServiceTest {
         when(agents.dashboardAggregate()).thenReturn(new Object[]{
                 new Object[]{2L, 1L, 1L, 50.0, null, null, 0L, 0L, 0L}
         });
-        when(scripts.count()).thenReturn(0L);
+        when(scripts.countByIsTemplateFalse()).thenReturn(0L);
         when(tasks.dashboard(eq(7L), any()))
                 .thenReturn(new TaskAccessQueryRepository.Dashboard(0, 0, 0, 0, 0, List.of()));
 
@@ -76,7 +76,7 @@ class DashboardStatisticsServiceTest {
         when(agents.findAllById(Set.of("visible"))).thenReturn(List.of(visible, hidden));
         when(agents.dashboardAggregate())
                 .thenReturn(new Object[]{2L, 1L, 0L, 50.0, null, null, 0L, 0L, 0L});
-        when(scripts.count()).thenReturn(0L);
+        when(scripts.countByIsTemplateFalse()).thenReturn(0L);
         when(tasks.dashboard(eq(7L), any()))
                 .thenReturn(new TaskAccessQueryRepository.Dashboard(0, 0, 0, 0, 0, List.of()));
 

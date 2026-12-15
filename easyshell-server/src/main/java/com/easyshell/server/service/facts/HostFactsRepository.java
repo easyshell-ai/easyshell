@@ -1,5 +1,6 @@
 package com.easyshell.server.service.facts;
 
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.service.JobSendLedger;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataAccessException;
@@ -12,7 +13,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -293,8 +293,8 @@ class HostFactsRepository {
         }
 
         HostFactsView.Run view() {
-            return new HostFactsView.Run(id, taskId, status, reason, startedAt.atZone(ZoneId.systemDefault()).toInstant(),
-                    finishedAt == null ? null : finishedAt.atZone(ZoneId.systemDefault()).toInstant());
+            return new HostFactsView.Run(id, taskId, status, reason, StorageTime.instant(startedAt),
+                    StorageTime.instant(finishedAt));
         }
     }
 

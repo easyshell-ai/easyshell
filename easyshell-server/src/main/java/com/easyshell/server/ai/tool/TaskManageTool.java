@@ -2,6 +2,7 @@ package com.easyshell.server.ai.tool;
 
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.dto.TaskTargetSnapshot;
@@ -131,7 +132,7 @@ public class TaskManageTool {
                     t.getId(),
                     t.getName(),
                     formatTaskStatus(t.getStatus()),
-                    t.getCreatedAt()));
+                    StorageTime.iso(t.getCreatedAt())));
         }
         if (tasks.hasNext()) {
             sb.append("...(共 ").append(tasks.getTotalElements()).append(" 条，仅显示最近 ")
@@ -188,7 +189,7 @@ public class TaskManageTool {
             sb.append(String.format("任务: %s\nID: %s\n状态: %s\n创建时间: %s\n\n",
                     task.getName(), task.getId(),
                     formatTaskStatus(task.getStatus()),
-                    task.getCreatedAt()));
+                    StorageTime.iso(task.getCreatedAt())));
 
             List<Job> jobs = detail.getJobs();
             if (jobs != null && !jobs.isEmpty()) {

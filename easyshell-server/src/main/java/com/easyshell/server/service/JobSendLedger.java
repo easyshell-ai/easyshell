@@ -1,8 +1,12 @@
 package com.easyshell.server.service;
 
 import com.easyshell.server.model.dto.JobResultRequest;
+import com.easyshell.server.model.entity.Job;
+import com.easyshell.server.monitor.service.MonitorDispatchGuard;
+import com.easyshell.server.monitor.service.MonitorShellReconciler;
 import com.easyshell.server.service.impl.TaskCounterService;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.service.ScheduledDispatchWaves;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -28,11 +32,21 @@ public class JobSendLedger {
     private AuditLogService audit;
     private TaskDispatchQueue dispatchQueue;
     private com.easyshell.server.ai.ops.repair.AiOpsRepairService opsRepairs;
-    private com.easyshell.server.monitor.service.MonitorDispatchGuard monitorDispatch;
+    private MonitorDispatchGuard monitorDispatch;
+    private MonitorShellReconciler shellReconciler;
+    private ScheduledDispatchWaves scheduledWaves;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
-    void setMonitorDispatch(com.easyshell.server.monitor.service.MonitorDispatchGuard guard) {
+    void setScheduledWaves(ScheduledDispatchWaves waves) { this.scheduledWaves = waves; }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setMonitorDispatch(MonitorDispatchGuard guard) {
         this.monitorDispatch = guard;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setShellReconciler(MonitorShellReconciler reconciler) {
+        this.shellReconciler = reconciler;
     }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -165,14 +179,22 @@ public class JobSendLedger {
             if (!jdbc.queryForList("SELECT job_id FROM job_send_attempt WHERE job_id = ? FOR UPDATE", jobId).isEmpty()) return null;
             if (boundRequired && !"BOUND".equals(authKind)) return null;
             String taskId = candidates.get(0);
-            if (monitorDispatch != null && !monitorDispatch.allowSend(taskId, agentId, generation)) return null;
             if (opsRepairs != null && !opsRepairs.allowTaskSend(taskId, agentId, generation)) return null;
+            if (monitorDispatch == null) {
+                if (!jdbc.queryForList("SELECT id FROM task WHERE id=? AND source=?", taskId,
+                        MonitorDispatchGuard.SOURCE).isEmpty()) return null;
+            } else if (!monitorDispatch.allowSend(taskId, jobId, agentId, generation, timeoutSeconds)) return null;
+            if (scheduledWaves == null) {
+                if (scheduled(taskId)) return null;
+            } else if (!scheduledWaves.allowSend(taskId, jobId, agentId, generation, timeoutSeconds)) return null;
             String attempt = UUID.randomUUID().toString();
-            LocalDateTime now = LocalDateTime.now();
-            jdbc.update("INSERT INTO job_send_attempt (job_id,attempt_id,task_id,agent_id,generation,connection_id,auth_kind,state,started_at,lease_until) VALUES (?,?,?,?,?,?,?,'SEND_STARTED',?,?)",
-                    jobId, attempt, candidates.get(0), agentId, generation, connectionId, authKind, now,
-                    now.plusSeconds(Math.max(1L, timeoutSeconds) + 60L));
-            if (jdbc.update("UPDATE job SET status = 1, started_at = ? WHERE id = ? AND status = 0", now, jobId) != 1) {
+            jdbc.update("""
+                    INSERT INTO job_send_attempt(job_id,attempt_id,task_id,agent_id,generation,connection_id,auth_kind,
+                        state,started_at,lease_until)
+                    VALUES(?,?,?,?,?,?,?,'SEND_STARTED',CURRENT_TIMESTAMP(6),TIMESTAMPADD(SECOND,?,CURRENT_TIMESTAMP(6)))
+                    """, jobId, attempt, taskId, agentId, generation, connectionId, authKind,
+                    Math.max(1L, timeoutSeconds) + 60L);
+            if (jdbc.update("UPDATE job SET status=1,started_at=CURRENT_TIMESTAMP(6) WHERE id=? AND status=0", jobId) != 1) {
                 throw new IllegalStateException("Send claim lost");
             }
             return attempt;
@@ -184,15 +206,45 @@ public class JobSendLedger {
                 "SELECT job_id FROM job_send_attempt WHERE job_id = ?", jobId).isEmpty()));
     }
 
+    private boolean scheduled(String taskId) {
+        return !jdbc.queryForList("SELECT id FROM task WHERE id=? AND source=?", taskId,
+                ScheduledDispatchWaves.SOURCE).isEmpty();
+    }
+
+    /** Compete with start() for the job before touching the parent task. Never acquire the probe here. */
+    public boolean expireUnsentMonitor(String jobId, long runId) {
+        return Boolean.TRUE.equals(independent.execute(tx -> {
+            var pending = jdbc.queryForList("SELECT task_id FROM job WHERE id=? AND status=0 FOR UPDATE",
+                    String.class, jobId);
+            return pending.size() == 1 && expireLockedMonitor(jobId, runId);
+        }));
+    }
+
+    private boolean expireLockedMonitor(String jobId, Long runId) {
+        var expired = jdbc.queryForList("""
+                SELECT task_id FROM monitor_probe_dispatch
+                WHERE job_id=? AND run_id=COALESCE(?,run_id) AND send_deadline<=CURRENT_TIMESTAMP(6)
+                """, String.class, jobId, runId);
+        if (expired.size() != 1) return false;
+        var job = new Job();
+        job.setId(jobId);
+        job.setTaskId(expired.get(0));
+        return counters.failPendingDispatch(job, 4, "Monitor dispatch deadline expired");
+    }
+
     public void unknown(String jobId) {
         independent.executeWithoutResult(tx -> markUnknown(jobId));
     }
 
     private void markUnknown(String jobId) {
-        var states = jdbc.query("SELECT status FROM job WHERE id = ? FOR UPDATE",
-                (rs, n) -> rs.getInt(1), jobId);
+        var states = jdbc.query("SELECT status,task_id,target_generation FROM job WHERE id = ? FOR UPDATE",
+                (rs, n) -> new PendingJob(rs.getInt(1), rs.getString(2), rs.getObject(3, Long.class)), jobId);
         // A scan/disconnect hint may race a final result. Never rewrite terminal evidence.
-        if (states.size() != 1 || !List.of(0, 1, UNKNOWN).contains(states.get(0))) return;
+        if (states.size() != 1 || !List.of(0, 1, UNKNOWN).contains(states.get(0).status())) return;
+        var job = states.get(0);
+        // A held job has no sending identity. Only the wave owner/expiry path may settle it.
+        if (job.status() == 0 && job.generation() != null && scheduled(job.taskId())
+                && jdbc.queryForList("SELECT job_id FROM job_send_attempt WHERE job_id=?", jobId).isEmpty()) return;
         jdbc.update("UPDATE job_send_attempt SET state = 'UNKNOWN' WHERE job_id = ? AND state = 'SEND_STARTED'", jobId);
         // No failed counter or finished_at: remote execution remains unresolved.
         jdbc.update("UPDATE job SET status = 6 WHERE id = ? AND status IN (0,1)", jobId);
@@ -269,17 +321,21 @@ public class JobSendLedger {
                     || !("SEND_STARTED".equals(attempt.state()) || "UNKNOWN".equals(attempt.state()))) return false;
             if (!Objects.equals(job.generation(), generation)
                     || (job.boundRequired() && !"BOUND".equals(attempt.authKind()))) return false;
-            jdbc.update("UPDATE job_send_attempt SET state = 'RESULT', result_status = ?, result_exit_code = ?, result_output = ?, result_payload = ?, finished_at = ? WHERE job_id = ?",
-                    result.status(), result.exitCode(), result.output(), result.payload(), LocalDateTime.now(), result.jobId());
+            jdbc.update("UPDATE job_send_attempt SET state = 'RESULT', result_status = ?, result_exit_code = ?, result_output = ?, result_payload = ?, finished_at = CURRENT_TIMESTAMP(6) WHERE job_id = ?",
+                    result.status(), result.exitCode(), result.output(), result.payload(), result.jobId());
             counters.resolveSentJob(result.jobId(), job.taskId(), result.status(), result.exitCode(),
                     result.output(), result.payload());
             return true;
         }));
-        if (recorded && dispatchQueue != null) {
+        if (recorded && (dispatchQueue != null || shellReconciler != null)) {
+            Runnable hint = () -> {
+                if (dispatchQueue != null) dispatchQueue.receiptCommitted(result.jobId());
+                if (shellReconciler != null) shellReconciler.receiptCommitted(result.jobId());
+            };
             if (transaction == joinedReceipt) {
-                connectionFence.afterCommitAndRelease(() -> dispatchQueue.receiptCommitted(result.jobId()));
+                connectionFence.afterCommitAndRelease(hint);
             } else {
-                dispatchQueue.receiptCommitted(result.jobId());
+                hint.run();
             }
         }
         return recorded;
@@ -291,10 +347,12 @@ public class JobSendLedger {
         LocalDateTime now = LocalDateTime.now();
         List<String> ids = independent.execute(tx -> jdbc.query(
                 "SELECT id FROM job WHERE (status IN (0,1) AND target_generation IS NULL)"
-                        + " OR (status = 0 AND created_at < ?)"
+                        + " OR (status = 0 AND created_at < ? AND NOT EXISTS"
+                        + " (SELECT 1 FROM task t WHERE t.id=job.task_id AND t.source='scheduled'))"
                         + " OR (status = 1 AND (NOT EXISTS (SELECT 1 FROM job_send_attempt a WHERE a.job_id=job.id)"
-                        + " OR EXISTS (SELECT 1 FROM job_send_attempt a WHERE a.job_id=job.id AND a.state='SEND_STARTED' AND a.lease_until < ?))) ORDER BY id",
-                (rs, n) -> rs.getString(1), now.minusMinutes(2), now));
+                        + " OR EXISTS (SELECT 1 FROM job_send_attempt a WHERE a.job_id=job.id AND a.state='SEND_STARTED'"
+                        + " AND a.lease_until < CURRENT_TIMESTAMP(6)))) ORDER BY id",
+                (rs, n) -> rs.getString(1), now.minusMinutes(2)));
         // One job -> its task per transaction. Holding task A then locking another job of A
         // would invert the order against a concurrent result (job -> task).
         if (ids != null) ids.forEach(id -> recoverIfUnresolved(id, now));
@@ -306,26 +364,33 @@ public class JobSendLedger {
             // inserting the attempt AND moving pending -> running in a single transaction.
             // Current locking reads after that lock cannot observe half of a send claim,
             // even if discovery happened during its commit or under a stale RR snapshot.
-            var rows = jdbc.query("SELECT status,target_generation,created_at FROM job WHERE id=? FOR UPDATE",
+            var rows = jdbc.query("SELECT status,target_generation,created_at,task_id FROM job WHERE id=? FOR UPDATE",
                     (rs, n) -> new RecoveryJob(rs.getInt(1), rs.getObject(2, Long.class),
-                            rs.getTimestamp(3) == null ? null : rs.getTimestamp(3).toLocalDateTime()), jobId);
+                            rs.getTimestamp(3) == null ? null : rs.getTimestamp(3).toLocalDateTime(), rs.getString(4)), jobId);
             if (rows.size() != 1) return;
             var job = rows.get(0);
             if (job.status() != 0 && job.status() != 1) return;
-            var attempts = jdbc.query("SELECT state,lease_until FROM job_send_attempt WHERE job_id=? FOR UPDATE",
-                    (rs, n) -> new RecoveryAttempt(rs.getString(1), rs.getTimestamp(2).toLocalDateTime()), jobId);
+            if (job.status() == 0 && job.generation() != null && scheduled(job.taskId())) return;
+            // JPA creates the job on the application clock, but start() leases it on the database clock.
+            var attempts = jdbc.queryForList("""
+                    SELECT state='SEND_STARTED' AND lease_until<CURRENT_TIMESTAMP(6)
+                    FROM job_send_attempt WHERE job_id=? FOR UPDATE
+                    """, Boolean.class, jobId);
             boolean missingIdentity = job.generation() == null || (job.status() == 1 && attempts.isEmpty());
             boolean abandonedPending = job.status() == 0 && job.createdAt() != null
                     && job.createdAt().isBefore(now.minusMinutes(2))
                     && (dispatchQueue == null || !dispatchQueue.ownsPending(jobId));
-            boolean expiredSend = job.status() == 1 && attempts.stream()
-                    .anyMatch(a -> "SEND_STARTED".equals(a.state()) && a.leaseUntil().isBefore(now));
+            boolean expiredSend = job.status() == 1 && attempts.contains(true);
+            // On restart the generic recovery scan can beat the monitor sweep. An expired, never-claimed
+            // monitor job is provably unsent while this row is locked, so it needs no remote receipt.
+            if (monitorDispatch != null && abandonedPending && attempts.isEmpty()
+                    && expireLockedMonitor(jobId, null)) return;
             if (missingIdentity || abandonedPending || expiredSend) markUnknown(jobId);
         });
     }
 
-    private record RecoveryJob(int status, Long generation, LocalDateTime createdAt) {}
-    private record RecoveryAttempt(String state, LocalDateTime leaseUntil) {}
+    private record PendingJob(int status, String taskId, Long generation) {}
+    private record RecoveryJob(int status, Long generation, LocalDateTime createdAt, String taskId) {}
     private record Attempt(String agentId, long generation, String connectionId, String state, String authKind) {}
     private record ResultJob(String taskId, String agentId, Long generation, boolean boundRequired, int status) {}
     private record ResultReceipt(String jobId, int status, Integer exitCode, String output, String payload) {}

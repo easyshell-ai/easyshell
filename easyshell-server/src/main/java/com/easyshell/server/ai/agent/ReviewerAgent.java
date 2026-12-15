@@ -1,9 +1,11 @@
 package com.easyshell.server.ai.agent;
 
 import com.easyshell.server.ai.config.AgenticConfigService;
+import com.easyshell.server.ai.model.dto.AiModelSelection;
 import com.easyshell.server.ai.orchestrator.ExecutionPlan;
 import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
 import com.easyshell.server.ai.service.ChatModelFactory;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.MessageSource;
 import org.springframework.context.annotation.Lazy;
@@ -46,19 +48,21 @@ public class ReviewerAgent {
         throw new IllegalArgumentException("Trusted parent session/scope required for review");
     }
 
-    public String review(ExecutionPlan plan, String userMsg, com.easyshell.server.ai.tool.scope.AiToolContext context) {
+    public String review(ExecutionPlan plan, String userMsg, AiToolContext context) {
+        return review(plan, userMsg, context, null);
+    }
+
+    public String review(ExecutionPlan plan, String userMsg, AiToolContext context, AiModelSelection override) {
         boolean reviewEnabled = agenticConfigService.getBoolean("ai.review.enabled", true);
         if (!reviewEnabled) {
             log.debug("Review is disabled via config");
             return null;
         }
 
-        AgentDefinition reviewer = agentExecutionResolver == null ? null : agentExecutionResolver.delegation("reviewer", null);
+        AgentDefinition reviewer = agentExecutionResolver == null ? null : agentExecutionResolver.planAgent("reviewer", override);
         if (reviewer == null) {
             throw new IllegalStateException("Workspace security slot resolver unavailable");
         }
-
-
         String reviewPrompt = buildReviewPrompt(plan, userMsg);
 
         try {

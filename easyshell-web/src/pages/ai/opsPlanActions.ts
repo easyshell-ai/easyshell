@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { deleteOpsPlan, getOpsConfigurationSession, getOpsPlan, runOpsPlan, type OpsPlan } from '../../api/aiOps';
+import { getOpsConfigurationSession, getOpsPlan, runOpsPlan, type OpsPlan } from '../../api/aiOps';
 import { getMe } from '../../api/auth';
 import { getSessionEpoch } from '../../api/request';
 import { opsSetupChatPath } from '../../router/paths';
@@ -24,6 +24,7 @@ export function configurationStatus(plan: OpsPlan): string | undefined {
 }
 
 export function newConfigurationSession(previous: OpsPlan | null, plan: OpsPlan): string | undefined {
+  if (configurationStatus(plan) === 'CANCELLED') return;
   const id = configurationSessionId(plan);
   return previous && id === configurationSessionId(previous) ? undefined : id;
 }
@@ -41,7 +42,7 @@ export function setupErrorKey(code?: string | null): string {
   }
 }
 
-export function useOpsPlanActions(reload: () => void, hasPlanOwners: boolean, onDeleted = reload, page = 1, section?: string) {
+export function useOpsPlanActions(hasPlanOwners: boolean, page = 1, section?: string) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { readiness } = useAiReadiness();
@@ -63,19 +64,20 @@ export function useOpsPlanActions(reload: () => void, hasPlanOwners: boolean, on
     if (account.data.id !== owner) return 'errors.ACCESS_DENIED';
   };
 
+  const startIssue = (plan: OpsPlan) => {
+    if (!plan.enabled) return 'aiOps.planView.pausedTriggers';
+    if (readiness && !readiness.aiEnabled) return 'workspace.aiDisabledTitle';
+    if (readiness && !plan.provider && !plan.model && !readiness.chatReady) return 'workspace.aiNotConfiguredTitle';
+  };
+
   const setupAction = (plan: OpsPlan) => {
-    const active = activePlanStates.has(configurationStatus(plan) ?? '');
+    const active = plan.enabled && activePlanStates.has(configurationStatus(plan) ?? '');
     const id = configurationSessionId(plan);
     const label = active ? 'aiOps.continueSetup' : id && plan.autoConfigure !== false ? 'aiOps.retrySetup' : 'aiOps.aiSetup';
     const permission = permissionIssue(plan);
     if (permission) return { label, blocked: permission };
     if (active) return { label, sessionId: id, blocked: id ? undefined : 'aiOps.referenceUnavailable' };
-    if (!plan.enabled) return { label, blocked: 'aiOps.planView.pausedTriggers' };
-    if (readiness && !readiness.aiEnabled) return { label, blocked: 'workspace.aiDisabledTitle' };
-    if (readiness && !plan.provider && !plan.model && !readiness.chatReady) {
-      return { label, blocked: 'workspace.aiNotConfiguredTitle' };
-    }
-    return { label };
+    return { label, blocked: startIssue(plan) };
   };
 
   const performSetupAction = async (plan: OpsPlan, action: (current: () => boolean) => Promise<void>) => {
@@ -92,27 +94,44 @@ export function useOpsPlanActions(reload: () => void, hasPlanOwners: boolean, on
     }
   };
 
-  const openSetupSession = (plan: OpsPlan, id = configurationSessionId(plan)) => performSetupAction(plan, async current => {
-    if (!id || permissionIssue(plan)) return;
+  const readSetupSession = async (plan: OpsPlan, id: string, current: () => boolean) => {
     try {
       const response = await getOpsConfigurationSession(id);
       if (!current()) return;
       if (response.code === 200 && response.data?.planId === plan.id && !response.data.planDeleted
         && response.data.configuration?.sessionId === id) {
-        navigate(opsSetupChatPath(id, plan.id, page, section));
-        return;
+        return response.data;
       }
       setError(operationError(t, response, 'aiOps.referenceUnavailable'));
     } catch {
       if (current()) setError(t('common.requestFailed'));
     }
+  };
+
+  const openSetupSession = (plan: OpsPlan, id = configurationSessionId(plan)) => performSetupAction(plan, async current => {
+    if (!id || permissionIssue(plan)) return;
+    const session = await readSetupSession(plan, id, current);
+    if (session && current()) navigate(opsSetupChatPath(id, plan.id, page, section));
   });
 
   const run = async (plan: OpsPlan) => {
     const { blocked, sessionId } = setupAction(plan);
     if (blocked) return;
-    if (sessionId) return openSetupSession(plan, sessionId);
     return performSetupAction(plan, async current => {
+      if (sessionId) {
+        const session = await readSetupSession(plan, sessionId, current);
+        if (!session || !current()) return;
+        // Older servers leave invalidated starts WAITING but omit approval settings for out-of-scope sessions.
+        const status = session.configuration.status.toUpperCase();
+        const invalidated = !session.approvals && (status === 'CANCELLED'
+          || (plan.version != null && activePlanStates.has(status)));
+        if (!invalidated) {
+          navigate(opsSetupChatPath(sessionId, plan.id, page, section));
+          return;
+        }
+        const issue = startIssue(plan);
+        if (issue) return setError(t(issue));
+      }
       const rejected = (code: number | undefined) => code != null && code >= 400 && code < 500 && code !== 408;
       try {
         const response = await runOpsPlan(plan.id);
@@ -151,19 +170,5 @@ export function useOpsPlanActions(reload: () => void, hasPlanOwners: boolean, on
     });
   };
 
-  const remove = async (id: number) => {
-    setError('');
-    try {
-      const response = await deleteOpsPlan(id);
-      if (response.code !== 200) {
-        setError(operationError(t, response, 'common.deleteFailed'));
-        return;
-      }
-      onDeleted();
-    } catch {
-      setError(t('common.deleteFailed'));
-    }
-  };
-
-  return { run, remove, setupAction, openSetupSession, permissionIssue, runningId, error };
+  return { run, setupAction, openSetupSession, permissionIssue, runningId, error };
 }

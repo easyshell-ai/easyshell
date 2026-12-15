@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.orchestrator.AgentEvent;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.ai.orchestrator.ContinuationPayload;
 import com.easyshell.server.ai.service.stream.ChatRunRecord;
 import com.easyshell.server.ai.service.stream.ChatRunRepository;
@@ -20,7 +21,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import reactor.core.publisher.Flux;
 
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -291,7 +291,7 @@ class ContinuationAdmissionTest {
     }
 
     private static LocalDateTime expiresAt() {
-        return LocalDateTime.now(ZoneOffset.UTC).plusMinutes(5);
+        return StorageTime.now().plusMinutes(5);
     }
 
     private static ContinuationPayload payload() {

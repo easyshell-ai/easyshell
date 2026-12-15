@@ -2,6 +2,7 @@ package com.easyshell.server.ai.orchestrator;
 
 import com.easyshell.server.ai.adaptive.TaskType;
 import com.easyshell.server.ai.context.ChatExecutionMode;
+import com.easyshell.server.ai.model.dto.AiModelSelection;
 import com.easyshell.server.ai.service.AiChatContinuationService;
 import com.easyshell.server.ai.service.AiChatQuestionService;
 import com.easyshell.server.ai.service.ShellInvocationService;
@@ -237,6 +238,7 @@ class ContinuationEngineTest {
                         LocalDateTime.now().plusMinutes(10)));
         var agent = new com.easyshell.server.ai.agent.AgentDefinition();
         agent.setName("operations"); agent.setSystemPrompt("system");
+        agent.setReasoningEffort("low");
         agent.setPermissions("[{\"tool\":\"*\",\"action\":\"allow\"}]");
         var suspension = new ToolDispatchLoop.Suspension("QUESTION", "q1",
                 new AssistantMessage.ToolCall("call-1", "function", "askUser", "{}"), List.of());
@@ -253,15 +255,25 @@ class ContinuationEngineTest {
 
         assertThat(events).extracting(AgentEvent::getType)
                 .contains(AgentEvent.Type.AWAITING_INPUT);
+        var payload = org.mockito.ArgumentCaptor.forClass(ContinuationPayload.class);
         verify(continuations).createWaitingWithFingerprint(eq("child"), eq(1L), eq("run-child"), eq("SUBAGENT"),
-                eq("QUESTION"), eq("q1"), eq("call-1"), eq("askUser"), any(), any(), any(),
+                eq("QUESTION"), eq("q1"), eq("call-1"), eq("askUser"), payload.capture(), any(), any(),
                 eq("parent-1"));
+        assertThat(payload.getValue().loop().reasoningEffort()).isEqualTo("low");
     }
 
-    @Test void synchronousPlanSuspendsTheParentOnTheChildWaitRecord() throws Exception {
+    @Test void approvedPlanSuspendsTheParentWithItsModelOverrideWhenTheChildWaits() throws Exception {
         var engine = engine();
         var request = request();
-        request.setDelegationWait(new OrchestratorRequest.DelegationWait(2, "child", "run-child", "child-c1"));
+        request.setEnableTools(false);
+        request.setReasoningEffort("high");
+        request.setPlanModelOverride(new AiModelSelection("provider", "model", "high"));
+        var executor = mock(PlanExecutor.class);
+        ReflectionTestUtils.setField(engine, "planExecutor", executor);
+        doAnswer(call -> {
+            request.setDelegationWait(new OrchestratorRequest.DelegationWait(2, "child", "run-child", "child-c1"));
+            return null;
+        }).when(executor).executePlan(any(), same(request), any(), any());
         when(continuations.find("child-c1")).thenReturn(new AiChatContinuationService.Row(
                 "child-c1", "child", 1L, "run-child", "SUBAGENT", "QUESTION", "q1", "call-1",
                 "askUser", "WAITING", 1L, 1, "{}", "fp", null, null,
@@ -270,18 +282,23 @@ class ContinuationEngineTest {
                 any(), any(), any(), any())).thenReturn("parent-c1");
         var plan = ExecutionPlan.builder().summary("plan").steps(List.of(
                 ExecutionPlan.PlanStep.builder().index(2).description("step").agent("operations").build())).build();
+        request.setResume(planResume("{\"status\":\"CONFIRMED\"}", plan));
         var events = new ArrayList<AgentEvent>();
 
-        Flux.<AgentEvent>create(sink -> engine.suspendParentPlan(plan,
-                new ArrayList<>(List.of(new UserMessage("go"))), request, sink))
+        Flux.<AgentEvent>create(sink -> engine.executeResumed(mock(org.springframework.ai.chat.model.ChatModel.class),
+                request, null, sink, new java.util.concurrent.atomic.AtomicBoolean(false)))
                 .doOnNext(events::add).blockLast();
 
         assertThat(events).extracting(AgentEvent::getType)
-                .containsExactly(AgentEvent.Type.AWAITING_INPUT, AgentEvent.Type.DONE);
+                .containsExactly(AgentEvent.Type.PLAN, AgentEvent.Type.PLAN_CONFIRMED,
+                        AgentEvent.Type.AWAITING_INPUT, AgentEvent.Type.DONE);
         assertThat(request.getRun().isWaitingInput()).isTrue();
+        var payload = org.mockito.ArgumentCaptor.forClass(ContinuationPayload.class);
         verify(continuations).createWaitingWithFingerprint(eq("chat_1"), eq(1L), any(), eq("MAIN"), eq("QUESTION"),
-                eq("child:child-c1"), eq("plan-step-2"), eq("delegateTask"), any(), any(AiChatContinuationService.Fingerprint.class),
-                any(), isNull());
+                eq("child:child-c1"), eq("plan-step-2"), eq("delegateTask"), payload.capture(),
+                any(AiChatContinuationService.Fingerprint.class), any(), isNull());
+        assertThat(payload.getValue().loop().planModelOverride()).isEqualTo(request.getPlanModelOverride());
+        assertThat(payload.getValue().loop().reasoningEffort()).isEqualTo("high");
     }
 
     @Test void riskConfirmationSuspensionUsesTheDispatchTaskAsTheWaitRef() throws Exception {

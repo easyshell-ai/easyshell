@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.orchestrator;
 
+import com.easyshell.server.ai.model.dto.AiModelSelection;
 import lombok.Data;
 import org.springframework.ai.chat.messages.Message;
 
@@ -31,6 +32,9 @@ public class OrchestratorRequest {
     private String model;
     /** Optional reasoning/thinking effort override: low, medium, high (null/blank = provider default). */
     private String reasoningEffort;
+    /** Only explicit investigation settings may override a plan agent's own defaults. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private AiModelSelection planModelOverride;
     private boolean enableTools = true;
     @com.fasterxml.jackson.annotation.JsonIgnore
     private boolean interactiveChat;

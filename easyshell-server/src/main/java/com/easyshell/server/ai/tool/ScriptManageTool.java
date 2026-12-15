@@ -5,6 +5,7 @@ import com.easyshell.server.model.entity.Script;
 import com.easyshell.server.service.ScriptService;
 import com.easyshell.server.security.ScriptAccess;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.PlatformOperationGate;
 import org.springframework.ai.tool.annotation.Tool;
@@ -49,7 +50,7 @@ public class ScriptManageTool {
         } catch (BusinessException e) {
             return "错误：无法确定当前用户身份，已拒绝查询。";
         }
-        List<com.easyshell.server.model.vo.ScriptSummaryVO> scripts = scriptService.findAllSummaries();
+        var scripts = scriptService.findLibrarySummaries();
         if (scripts.isEmpty()) {
             return "脚本库中暂无脚本";
         }
@@ -74,7 +75,7 @@ public class ScriptManageTool {
                         s.getName(), s.getId(), s.getScriptType(),
                         s.getDescription() != null ? s.getDescription() : "无",
                         s.getIsPublic() != null && s.getIsPublic() ? "是" : "否",
-                        s.getCreatedAt(),
+                        StorageTime.iso(s.getCreatedAt()),
                         s.getContent());
         } catch (BusinessException e) {
             return "未找到 ID 为 " + id + " 的脚本";

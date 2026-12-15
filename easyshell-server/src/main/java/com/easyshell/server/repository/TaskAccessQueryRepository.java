@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.time.LocalDateTime;
+import com.easyshell.server.common.time.StorageTime.Day;
 
 /** Read-side authorization: unknown task identities are never treated as visible. */
 @Repository
@@ -46,17 +47,17 @@ public class TaskAccessQueryRepository {
                             double successRate, List<Task> recent) { }
 
     private static final String DASHBOARD_SELECT = "SELECT COUNT(*), "
-            + "COALESCE(SUM(CASE WHEN t.created_at >= :day THEN 1 ELSE 0 END),0), "
-            + "COALESCE(SUM(CASE WHEN t.created_at >= :day AND t.status = 2 THEN 1 ELSE 0 END),0), "
-            + "COALESCE(SUM(CASE WHEN t.created_at >= :day AND t.status = 4 THEN 1 ELSE 0 END),0), "
+            + "COALESCE(SUM(CASE WHEN t.created_at >= :day AND t.created_at < :end THEN 1 ELSE 0 END),0), "
+            + "COALESCE(SUM(CASE WHEN t.created_at >= :day AND t.created_at < :end AND t.status = 2 THEN 1 ELSE 0 END),0), "
+            + "COALESCE(SUM(CASE WHEN t.created_at >= :day AND t.created_at < :end AND t.status = 4 THEN 1 ELSE 0 END),0), "
             + "COALESCE(SUM(CASE WHEN t.status = 2 THEN 1 ELSE 0 END),0)" + VISIBLE;
 
     /** Exactly the task-list visibility policy, with database-side bounded aggregation. */
     @SuppressWarnings("unchecked")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public Dashboard dashboard(long actor, LocalDateTime dayStart) {
+    public Dashboard dashboard(long actor, Day day) {
         Object[] row = (Object[]) bind(em.createNativeQuery(DASHBOARD_SELECT), actor)
-                .setParameter("day", dayStart).getSingleResult();
+                .setParameter("day", day.start()).setParameter("end", day.end()).getSingleResult();
         long total = ((Number) row[0]).longValue();
         List<Task> tasks = bind(em.createNativeQuery("SELECT t.*" + VISIBLE
                 + "ORDER BY t.created_at DESC, t.id DESC", Task.class), actor).setMaxResults(10).getResultList();
@@ -81,7 +82,7 @@ public class TaskAccessQueryRepository {
     /** Same visibility boundary as the task list, aggregated in the database. */
     @SuppressWarnings("unchecked")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public TaskStats stats(long actor, LocalDateTime dayStart) {
+    public TaskStats stats(long actor, Day day) {
         Object[] row = (Object[]) bind(em.createNativeQuery(
                 "SELECT COUNT(*), "
                 + "COALESCE(SUM(CASE WHEN t.status = 0 THEN 1 ELSE 0 END),0), "
@@ -92,8 +93,8 @@ public class TaskAccessQueryRepository {
                 + "COALESCE(SUM(CASE WHEN t.status = 5 THEN 1 ELSE 0 END),0), "
                 + "COALESCE(SUM(CASE WHEN t.status = 6 THEN 1 ELSE 0 END),0), "
                 + "COALESCE(SUM(CASE WHEN t.status = 7 THEN 1 ELSE 0 END),0), "
-                + "COALESCE(SUM(CASE WHEN t.created_at >= :day THEN 1 ELSE 0 END),0)"
-                + VISIBLE), actor).setParameter("day", dayStart).getSingleResult();
+                + "COALESCE(SUM(CASE WHEN t.created_at >= :day AND t.created_at < :end THEN 1 ELSE 0 END),0)"
+                + VISIBLE), actor).setParameter("day", day.start()).setParameter("end", day.end()).getSingleResult();
         long total = ((Number) row[0]).longValue();
         long success = ((Number) row[3]).longValue();
         long failed = ((Number) row[5]).longValue();
