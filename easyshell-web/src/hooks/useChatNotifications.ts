@@ -9,26 +9,33 @@ import {
 } from '../api/notifications';
 import { isGeneratingExperience } from '../api/memory';
 
+type Page = 'first' | 'more';
+
 interface Feed {
   session: string | null;
-  view: NotificationView;
-  items: ChatNotification[];
+  view: NotificationView | null;
+  items: ChatNotification[] | null;
   nextCursor: string | null;
   extended: boolean;
+  pending: Page | null;
+  loadError: Page | null;
+}
+
+function emptyFeed(session: string | null, view: NotificationView | null): Feed {
+  return { session, view, items: null, nextCursor: null, extended: false, pending: null, loadError: null };
 }
 
 // MainLayout mounts the bell only inside a verified account. Never mix pages
 // across the excluded chat session, a filter change, or a read mutation.
 export function useChatNotifications(session: string | null, view: NotificationView | null) {
-  const [feed, setFeed] = useState<Feed | null>(null);
+  const [feed, setFeed] = useState(() => emptyFeed(session, view));
   const [unread, setUnread] = useState(0);
-  const [pending, setPending] = useState<'first' | 'more' | null>(null);
   const [saving, setSaving] = useState(false);
-  const [loadError, setLoadError] = useState<'first' | 'more' | null>(null);
   const [readError, setReadError] = useState(false);
   const request = useRef<AbortController | null>(null);
-  const current = feed?.session === session && feed.view === view ? feed : null;
-  const items = current?.items ?? [];
+  if (feed.session !== session || feed.view !== view) setFeed(emptyFeed(session, view));
+  const { pending, loadError, nextCursor } = feed;
+  const items = feed.items ?? [];
   const generating = items.some(item => item.kind === 'EXPERIENCE_GENERATION' && isGeneratingExperience(item.title));
 
   const load = useCallback(async (cursor: string | null = null, summaryOnly = false) => {
@@ -43,36 +50,40 @@ export function useChatNotifications(session: string | null, view: NotificationV
       const data = response.data;
       if (response.code !== 200 || typeof data?.unread !== 'number') throw new Error('Notification request failed');
       setUnread(data.unread);
-      if (!view) setFeed(null);
       if (!target) return;
-      setLoadError(null);
       const rows = target === 'unread' ? data.items.filter(item => item.state === 'UNREAD') : data.items;
       setFeed(previous => {
-        const earlier = cursor && previous?.session === session && previous.view === target ? previous.items : [];
+        if (previous.session !== session || previous.view !== target) return previous;
+        const earlier = cursor && previous.items ? previous.items : [];
         const merged = new Map([...earlier, ...rows].map(item => [item.id, item]));
-        return { session, view: target, items: [...merged.values()], nextCursor: data.nextCursor ?? null, extended: !!cursor };
+        return {
+          ...previous, items: [...merged.values()], nextCursor: data.nextCursor ?? null,
+          extended: !!cursor, pending: null, loadError: null,
+        };
       });
     } catch {
-      if (!controller.signal.aborted && target) setLoadError(cursor ? 'more' : 'first');
-    } finally {
-      if (request.current === controller) {
-        request.current = null;
-        setPending(null);
+      if (!controller.signal.aborted && target) {
+        setFeed(previous => ({ ...previous, pending: null, loadError: cursor ? 'more' : 'first' }));
       }
+    } finally {
+      if (request.current === controller) request.current = null;
     }
   }, [session, view, saving]);
 
+  // A write may finish after switching views. Fetch a new view, but never
+  // replace pages already on screen when the write succeeds or fails.
+  const needsFirstPage = feed.items === null;
   useEffect(() => {
-    void load();
+    if (needsFirstPage) void load();
     return () => {
       request.current?.abort();
       request.current = null;
     };
-  }, [load]);
+  }, [load, needsFirstPage]);
 
   // Poll the count while browsing older pages so a refresh cannot reset the
   // scroll position or discard the cursor the user is about to follow.
-  const summaryOnly = current?.extended || loadError === 'more';
+  const summaryOnly = feed.extended || loadError === 'more';
   useEffect(() => {
     const refresh = () => {
       if (!request.current) void load(null, summaryOnly);
@@ -90,6 +101,7 @@ export function useChatNotifications(session: string | null, view: NotificationV
   const markRead = async (id?: string) => {
     if (saving) return;
     request.current?.abort();
+    if (pending) setFeed(previous => ({ ...previous, pending: null }));
     setSaving(true);
     setReadError(false);
     try {
@@ -97,12 +109,13 @@ export function useChatNotifications(session: string | null, view: NotificationV
       if (response.code !== 200 || !response.data) throw new Error('Mark read failed');
       setUnread(response.data.unread);
       setFeed(previous => {
-        if (!previous || previous.session !== session) return previous;
+        if (!previous.items || previous.session !== session) return previous;
+        if (!id && previous.view === 'unread') return { ...emptyFeed(session, previous.view), items: [] };
         const matches = (item: ChatNotification) => !id || item.id === id;
         const rows = previous.view === 'unread'
           ? previous.items.filter(item => !matches(item))
           : previous.items.map(item => matches(item) ? { ...item, state: 'READ' as const } : item);
-        return { ...previous, items: rows, nextCursor: !id && previous.view === 'unread' ? null : previous.nextCursor };
+        return { ...previous, items: rows };
       });
     } catch {
       setReadError(true);
@@ -112,18 +125,18 @@ export function useChatNotifications(session: string | null, view: NotificationV
   };
 
   return {
-    items, unread, loading: !!pending || (!current && !loadError), appending: pending === 'more',
-    saving, loaded: !!current, loadError, readError,
-    hasMore: !!current?.nextCursor,
+    items, unread, loading: !!pending || (needsFirstPage && !loadError), appending: pending === 'more',
+    saving, loaded: !needsFirstPage, loadError, readError,
+    hasMore: !!nextCursor,
     refresh: () => {
-      setPending('first');
+      setFeed(previous => ({ ...previous, pending: 'first' }));
       setReadError(false);
       return load();
     },
     loadMore: () => {
-      if (!current?.nextCursor) return;
-      setPending('more');
-      return load(current.nextCursor);
+      if (!nextCursor) return;
+      setFeed(previous => ({ ...previous, pending: 'more' }));
+      return load(nextCursor);
     },
     markRead: (id: string) => markRead(id),
     markAllRead: () => markRead(),

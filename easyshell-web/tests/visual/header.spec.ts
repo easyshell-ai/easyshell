@@ -64,6 +64,7 @@ test('bell: unread first, append older pages, keep read history and reopen on un
   if (mobile) await page.setViewportSize({ width: 320, height: 640 });
   await bootstrap(page, mobile ? 'light' : 'dark');
   let readAll = false;
+  let failRead = true;
   let failOnce = true;
   const queries: URLSearchParams[] = [];
   const rows = Array.from({ length: 13 }, (_, i) => ({
@@ -73,6 +74,10 @@ test('bell: unread first, append older pages, keep read history and reopen on un
   await page.route('**/ai/chat/notifications**', async route => {
     const url = new URL(route.request().url());
     if (url.pathname.endsWith('/read-all')) {
+      if (failRead) {
+        failRead = false;
+        return route.fulfill({ status: 503, json: { code: 503 } });
+      }
       readAll = true;
       return route.fulfill({ json: { code: 200, data: { unread: 0, changed: 12 } } });
     }
@@ -110,8 +115,18 @@ test('bell: unread first, append older pages, keep read history and reopen on un
   await expect(panel.getByRole('link', { name: '任务中心' })).toBeInViewport();
   expect(await panel.locator('.task-center-items').evaluate(el => el.scrollHeight > el.clientHeight && el.scrollWidth <= el.clientWidth)).toBe(true);
   await panel.getByRole('button', { name: '全部已读' }).click();
-  await expect(panel.getByText('暂无未读通知')).toBeVisible();
+  await expect(panel.getByText('标记已读失败，请重试')).toBeVisible();
+  await expect(entries.last()).toContainText('Incident 12');
+  await panel.getByText('全部', { exact: true }).click();
+  await expect(entries.first()).toContainText('Incident 0');
+  await panel.getByRole('button', { name: '加载更多' }).click();
+  await expect(entries).toHaveCount(13);
+  await panel.getByRole('button', { name: '全部已读' }).click();
   await expect(bell).toHaveAccessibleDescription('0 条未读通知');
+  await expect(panel.locator('.is-unread')).toHaveCount(0);
+  await expect(entries).toHaveCount(13);
+  await panel.getByText('未读', { exact: true }).click();
+  await expect(panel.getByText('暂无未读通知')).toBeVisible();
   await panel.getByRole('button', { name: '查看全部' }).click();
   await expect(entries.first()).toContainText('Incident 0');
   await expect(panel.locator('.is-unread')).toHaveCount(0);

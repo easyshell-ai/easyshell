@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import TaskCenter from './TaskCenter';
 import { getTaskPage } from '../../api/task';
 import { getPendingWorkflowApprovals, getWorkflowRuns } from '../../pages/workflow/api';
-import { getChatNotifications, markAllChatNotificationsRead, type ChatNotification } from '../../api/notifications';
+import { getChatNotifications, markAllChatNotificationsRead, markChatNotificationsRead, type ChatNotification } from '../../api/notifications';
 import { localizeMonitorNotice, localizeOperationsNotice } from './operationsNotifications';
 import { translateForTest } from '../../i18n/testTranslate';
 import { operationError } from '../../i18n/visibleError';
@@ -77,6 +77,32 @@ describe('task center notification panel', () => {
     expect(screen.getByText('Unread notification')).toBeTruthy();
     fireEvent.click(screen.getByText('nav.taskCenter.all'));
     expect(await screen.findByText('Older notification')).toBeTruthy();
+  });
+
+  it('marks only the unread link and waits for its receipt before reopening the feed', async () => {
+    const item = { kind: 'AI_OPS', createdAt: '2026-12-13T06:00:00Z', requestId: 'ai-ops:1' } as const;
+    notificationState.items = [
+      { ...item, id: '1', state: 'READ', title: 'Previous incident' },
+      { ...item, id: '2', state: 'UNREAD', title: 'Current incident' },
+    ];
+    let acknowledge!: () => void;
+    vi.mocked(markChatNotificationsRead).mockImplementation(() => new Promise(resolve => {
+      acknowledge = () => resolve({ code: 200, message: 'ok', data: { changed: 1, unread: 0 } });
+    }));
+    render(<MemoryRouter><TaskCenter /></MemoryRouter>);
+    const bell = screen.getByRole('button', { name: 'nav.taskCenter.notifications' });
+    fireEvent.click(bell);
+    fireEvent.click(await screen.findByText('Current incident'));
+    expect(markChatNotificationsRead).toHaveBeenCalledWith(['2'], null);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(bell);
+    expect(screen.queryByText('Current incident')).toBeNull();
+    notificationState.items[1].state = 'READ';
+    acknowledge();
+    fireEvent.click(await screen.findByText('nav.taskCenter.viewAll'));
+    fireEvent.click(await screen.findByText('Previous incident'));
+    expect(markChatNotificationsRead).toHaveBeenCalledTimes(1);
+    expect(markAllChatNotificationsRead).not.toHaveBeenCalled();
   });
 
   it('routes risk notices to their exact pending tasks or their original chat session', async () => {

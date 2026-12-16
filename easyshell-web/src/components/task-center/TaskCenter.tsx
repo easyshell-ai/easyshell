@@ -175,8 +175,8 @@ export default function TaskCenter() {
           aria-label={t('common.refresh')} disabled={notes.saving} onClick={refresh} />
       </Tooltip>
     </div>
+    {notes.readError && <Alert type="error" showIcon title={t('nav.taskCenter.readFailed')} />}
     <div className="task-center-items" ref={listRef} key={filter} aria-busy={notes.loading}>
-      {notes.readError && <Alert type="error" showIcon title={t('nav.taskCenter.readFailed')} />}
       {notes.loadError === 'first' && <Alert type="error" showIcon title={t('nav.taskCenter.notificationsFailed')}
         action={<Button size="small" onClick={refresh}>{t('common.retry')}</Button>} />}
       {!notes.loaded && !notes.loadError && <div className="task-center-placeholder"><Spin /></div>}
