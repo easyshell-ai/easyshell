@@ -37,6 +37,7 @@ export interface ChatNotification {
 export interface ChatNotificationList {
   items: ChatNotification[];
   unread: number;
+  nextCursor?: string | null;
 }
 
 export function resolveApprovalNotificationPath(item: Pick<ChatNotification, 'kind' | 'pendingTaskId' | 'sessionId'>): string | null {
@@ -90,18 +91,24 @@ export function resolveSecurityNotificationPath(
   return null;
 }
 
-export function getChatNotifications(excludeSessionId?: string | null): Promise<ApiResponse<ChatNotificationList>> {
+export type NotificationView = 'unread' | 'all';
+
+export function getChatNotifications(excludeSessionId: string | null, view: NotificationView | null,
+  cursor: string | null, signal: AbortSignal): Promise<ApiResponse<ChatNotificationList>> {
   return request.get('/v1/ai/chat/notifications', {
-    params: { limit: 50, ...(excludeSessionId ? { excludeSessionId } : {}) },
+    params: view
+      ? { excludeSessionId, limit: 10, unreadOnly: view === 'unread', cursor }
+      : { excludeSessionId, summaryOnly: true },
+    signal,
   });
 }
 
-export function markChatNotificationsRead(ids: string[]): Promise<ApiResponse<{ changed: number; unread: number }>> {
-  return request.post('/v1/ai/chat/notifications/read', { ids });
+export function markChatNotificationsRead(ids: string[], excludeSessionId?: string | null): Promise<ApiResponse<{ changed: number; unread: number }>> {
+  return request.post('/v1/ai/chat/notifications/read', { ids }, { params: { excludeSessionId } });
 }
 
-export function markAllChatNotificationsRead(): Promise<ApiResponse<{ changed: number; unread: number }>> {
-  return request.post('/v1/ai/chat/notifications/read-all', {});
+export function markAllChatNotificationsRead(excludeSessionId?: string | null): Promise<ApiResponse<{ changed: number; unread: number }>> {
+  return request.post('/v1/ai/chat/notifications/read-all', {}, { params: { excludeSessionId } });
 }
 
 export function markSessionNotificationsRead(sessionId: string): Promise<ApiResponse<{ changed: number; unread: number }>> {

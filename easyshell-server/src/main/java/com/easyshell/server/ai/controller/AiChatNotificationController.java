@@ -22,32 +22,41 @@ public class AiChatNotificationController {
     }
 
     public record ReadRequest(List<String> ids) { }
+    public record NotificationList(List<ChatNotificationService.NotificationView> items, int unread, String nextCursor) { }
 
     @GetMapping
     @PreAuthorize("hasRole('USER')")
-    public R<Map<String, Object>> list(@RequestParam(value = "limit", defaultValue = "50") int limit,
+    public R<NotificationList> list(@RequestParam(value = "limit", defaultValue = "50") int limit,
             @RequestParam(value = "excludeSessionId", required = false) String excludeSessionId,
+            @RequestParam(value = "summaryOnly", defaultValue = "false") boolean summaryOnly,
+            @RequestParam(value = "unreadOnly", defaultValue = "false") boolean unreadOnly,
+            @RequestParam(value = "cursor", required = false) String cursor,
             Authentication authentication) {
         Long userId = users.requireActive(authentication).getId();
-        return R.ok(Map.of(
-                "items", notifications.list(userId, excludeSessionId, limit),
-                "unread", notifications.unread(userId, excludeSessionId)));
+        int unread = notifications.unread(userId, excludeSessionId);
+        if (summaryOnly) return R.ok(new NotificationList(List.of(), unread, null));
+        var page = notifications.page(userId, excludeSessionId, limit, unreadOnly, cursor);
+        return R.ok(new NotificationList(page.items(), unread, page.nextCursor()));
     }
 
     @PostMapping("/read")
     @PreAuthorize("hasRole('USER')")
     public R<Map<String, Integer>> read(@RequestBody(required = false) ReadRequest body,
+            @RequestParam(value = "excludeSessionId", required = false) String excludeSessionId,
             Authentication authentication) {
         Long userId = users.requireActive(authentication).getId();
         int changed = body == null ? 0 : notifications.markRead(userId, body.ids());
-        return R.ok(Map.of("changed", changed, "unread", notifications.unread(userId, null)));
+        return R.ok(Map.of("changed", changed, "unread", notifications.unread(userId, excludeSessionId)));
     }
 
     @PostMapping("/read-all")
     @PreAuthorize("hasRole('USER')")
-    public R<Map<String, Integer>> readAll(Authentication authentication) {
+    public R<Map<String, Integer>> readAll(
+            @RequestParam(value = "excludeSessionId", required = false) String excludeSessionId,
+            Authentication authentication) {
         Long userId = users.requireActive(authentication).getId();
-        return R.ok(Map.of("changed", notifications.markAllRead(userId), "unread", 0));
+        int changed = notifications.markAllRead(userId, excludeSessionId);
+        return R.ok(Map.of("changed", changed, "unread", notifications.unread(userId, excludeSessionId)));
     }
 
     @PostMapping("/read-session/{sessionId}")

@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.common.exception.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -11,6 +12,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ChatNotificationServiceTest {
     private JdbcTemplate jdbc;
@@ -47,6 +49,43 @@ class ChatNotificationServiceTest {
         notifications.runFinished("root", "run-1", "COMPLETED");
         notifications.runFinished("root", "run-1", "COMPLETED");
         assertThat(notifications.list(1L, null, 20)).hasSize(1);
+    }
+
+    @Test void unreadPagesFindOlderNoticesEvenWhenTheLatestFiftyAreRead() {
+        for (int i = 0; i < 62; i++) {
+            jdbc.update("INSERT INTO ai_chat_notification(id,user_id,kind,title,state,dedupe_key,created_at) "
+                            + "VALUES(?,1,'AI_OPS','Notice',?,?,?)", "item-%02d".formatted(i),
+                    i < 12 ? "UNREAD" : "READ", "event-" + i, "2001-10-12 12:00:00.123456");
+        }
+        assertThat(notifications.list(1L, null, 50)).hasSize(50).allMatch(row -> row.state().equals("READ"));
+        var first = notifications.page(1L, null, 10, true, null);
+        assertThat(first.items()).hasSize(10);
+        assertThat(first.nextCursor()).isNotNull();
+        notifications.markRead(1L, java.util.List.of("item-02", "item-07"));
+        notifications.runFinished("root", "newer", "COMPLETED");
+        var second = notifications.page(1L, null, 10, true, first.nextCursor());
+        assertThat(second.items()).extracting(ChatNotificationService.NotificationView::id)
+                .containsExactly("item-01", "item-00");
+        assertThat(second.nextCursor()).isNull();
+        assertThat(notifications.page(2L, null, 10, false, first.nextCursor()).items()).isEmpty();
+        assertThatThrownBy(() -> notifications.page(1L, null, 10, true, "bad|cursor"))
+                .isInstanceOf(BusinessException.class).hasMessage("INVALID_NOTIFICATION_CURSOR");
+    }
+
+    @Test void readingTheInboxKeepsExcludedNoticesAndPendingApprovalsIntact() {
+        notifications.runFinished("root", "run-1", "COMPLETED");
+        jdbc.update("INSERT INTO dispatch_confirmation VALUES('approval','pending','task_0123456789abcdef',1)");
+        notifications.approvalPending(1L, null, "task_0123456789abcdef", "approval", "HIGH", 2);
+        notifications.approvalPending(2L, null, "task_aaaaaaaaaaaaaaaa", "other", "HIGH", 2);
+        assertThat(notifications.page(1L, "root", 10, true, null).items()).hasSize(1);
+        assertThat(notifications.markAllRead(1L, "root")).isOne();
+        assertThat(notifications.unread(1L, "root")).isZero();
+        assertThat(notifications.unread(1L, null)).isOne();
+        assertThat(notifications.unread(2L, null)).isOne();
+        assertThat(notifications.page(1L, "root", 10, false, null).items()).singleElement().satisfies(row -> {
+            assertThat(row.state()).isEqualTo("READ");
+            assertThat(row.requestState()).isEqualTo("pending");
+        });
     }
 
     @Test void approvalDestinationSurvivesReloadAndResolutionStillUsesTheConfirmationId() {

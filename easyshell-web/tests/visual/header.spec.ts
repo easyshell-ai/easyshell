@@ -58,6 +58,69 @@ test('navigation: cancelling a route change restores the selected item and the u
   await expect(name).toHaveValue('Unsaved draft');
 });
 
+test('bell: unread first, append older pages, keep read history and reopen on unread', async ({ page }, info) => {
+  test.skip(info.project.name === 'dark-1920', 'One desktop and one narrow touch layout');
+  const mobile = info.project.name === 'light-1440';
+  if (mobile) await page.setViewportSize({ width: 320, height: 640 });
+  await bootstrap(page, mobile ? 'light' : 'dark');
+  let readAll = false;
+  let failOnce = true;
+  const queries: URLSearchParams[] = [];
+  const rows = Array.from({ length: 13 }, (_, i) => ({
+    id: `item-${i}`, kind: 'AI_OPS', title: `Incident ${i}`, body: 'host'.repeat(50),
+    createdAt: '2026-12-12T00:00:00Z', state: i === 0 ? 'READ' : 'UNREAD',
+  }));
+  await page.route('**/ai/chat/notifications**', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/read-all')) {
+      readAll = true;
+      return route.fulfill({ json: { code: 200, data: { unread: 0, changed: 12 } } });
+    }
+    const query = url.searchParams;
+    queries.push(query);
+    const summary = query.get('summaryOnly') === 'true';
+    const older = query.get('cursor') === 'older|10';
+    if (older && failOnce) {
+      failOnce = false;
+      return route.fulfill({ status: 503, json: { code: 503 } });
+    }
+    const list = readAll ? rows.map(item => ({ ...item, state: 'READ' })) : rows;
+    const filtered = query.get('unreadOnly') === 'true' ? list.filter(item => item.state === 'UNREAD') : list;
+    const items = summary ? [] : older ? filtered.slice(10) : filtered.slice(0, 10);
+    const nextCursor = !summary && !older && filtered.length > 10 ? 'older|10' : null;
+    return route.fulfill({ json: { code: 200, data: { unread: readAll ? 0 : 12, items, nextCursor } } });
+  });
+  await page.goto('/host');
+  const bell = page.getByRole('banner').getByRole('button', { name: '通知', exact: true });
+  await expect(bell).toHaveAccessibleDescription('12 条未读通知');
+  expect(queries.every(query => query.get('summaryOnly') === 'true')).toBe(true);
+  await bell.press('Enter');
+  const panel = page.getByRole('dialog', { name: '通知' });
+  const entries = panel.locator('.task-center-notification');
+  await expect(entries).toHaveCount(10);
+  expect(queries.at(-1)?.get('limit')).toBe('10');
+  await expect(entries.first()).toContainText('Incident 1');
+  await expect(panel.getByText('Incident 0', { exact: true })).toHaveCount(0);
+  await panel.getByRole('button', { name: '加载更多' }).click();
+  await expect(entries).toHaveCount(10);
+  await panel.getByRole('button', { name: /重\s*试/ }).click();
+  await expect(entries).toHaveCount(12);
+  await expect(entries.last()).toContainText('Incident 12');
+  await expect(panel.getByRole('button', { name: '加载更多' })).toHaveCount(0);
+  await expect(panel.getByRole('link', { name: '任务中心' })).toBeInViewport();
+  expect(await panel.locator('.task-center-items').evaluate(el => el.scrollHeight > el.clientHeight && el.scrollWidth <= el.clientWidth)).toBe(true);
+  await panel.getByRole('button', { name: '全部已读' }).click();
+  await expect(panel.getByText('暂无未读通知')).toBeVisible();
+  await expect(bell).toHaveAccessibleDescription('0 条未读通知');
+  await panel.getByRole('button', { name: '查看全部' }).click();
+  await expect(entries.first()).toContainText('Incident 0');
+  await expect(panel.locator('.is-unread')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(bell).toBeFocused();
+  await bell.click();
+  await expect(panel.getByText('暂无未读通知')).toBeVisible();
+});
+
 async function contrast(tooltip: Locator) {
   return tooltip.evaluate(element => {
     const style = getComputedStyle(element);

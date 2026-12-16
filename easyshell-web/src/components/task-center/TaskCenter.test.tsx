@@ -1,10 +1,10 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import TaskCenter from './TaskCenter';
 import { getTaskPage } from '../../api/task';
 import { getPendingWorkflowApprovals, getWorkflowRuns } from '../../pages/workflow/api';
-import type { ChatNotification } from '../../api/notifications';
+import { getChatNotifications, markAllChatNotificationsRead, type ChatNotification } from '../../api/notifications';
 import { localizeMonitorNotice, localizeOperationsNotice } from './operationsNotifications';
 import { translateForTest } from '../../i18n/testTranslate';
 import { operationError } from '../../i18n/visibleError';
@@ -16,14 +16,11 @@ vi.mock('../../pages/workflow/api', () => ({
   getPendingWorkflowApprovals: vi.fn(),
   getWorkflowRuns: vi.fn(),
 }));
-vi.mock('../../hooks/useChatNotifications', () => ({
-  useChatNotifications: () => ({
-    items: notificationState.items,
-    unread: notificationState.items.length,
-    refresh: vi.fn(),
-    markAllRead: vi.fn(),
-    markRead: vi.fn(),
-  }),
+vi.mock('../../api/notifications', async importOriginal => ({
+  ...await importOriginal<typeof import('../../api/notifications')>(),
+  getChatNotifications: vi.fn(),
+  markAllChatNotificationsRead: vi.fn(),
+  markChatNotificationsRead: vi.fn(),
 }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -42,6 +39,15 @@ beforeAll(() => {
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 });
 
+beforeEach(() => {
+  vi.mocked(getChatNotifications).mockImplementation(async (_, view) => ({
+    code: 200, message: 'ok', data: {
+      items: view ? notificationState.items : [],
+      unread: notificationState.items.filter(item => item.state === 'UNREAD').length,
+    },
+  }));
+});
+
 afterEach(() => {
   cleanup();
   notificationState.items = [];
@@ -49,6 +55,30 @@ afterEach(() => {
 });
 
 describe('task center notification panel', () => {
+  it('only polls the badge when closed and keeps unread notices if marking all read fails', async () => {
+    const notice = { kind: 'AI_OPS', createdAt: '2026-12-13T06:00:00Z' } as const;
+    notificationState.items = [
+      { ...notice, id: '1', state: 'READ', title: 'Older notification' },
+      { ...notice, id: '2', state: 'UNREAD', title: 'Unread notification' },
+    ];
+    vi.mocked(markAllChatNotificationsRead).mockResolvedValue({ code: 503, message: 'failed', data: { changed: 0, unread: 0 } });
+    render(<MemoryRouter initialEntries={['/ai/chat?session=open']}><TaskCenter /></MemoryRouter>);
+    const bell = screen.getByRole('button', { name: 'nav.taskCenter.notifications' });
+    expect(getChatNotifications).toHaveBeenCalledWith('open', null, null, expect.any(AbortSignal));
+    fireEvent.click(bell);
+    expect(await screen.findByText('Unread notification')).toBeTruthy();
+    expect(screen.queryByText('Older notification')).toBeNull();
+    expect(getTaskPage).not.toHaveBeenCalled();
+    expect(getWorkflowRuns).not.toHaveBeenCalled();
+    expect(getPendingWorkflowApprovals).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.readAll' }));
+    expect(await screen.findByText('nav.taskCenter.readFailed')).toBeTruthy();
+    expect(markAllChatNotificationsRead).toHaveBeenCalledWith('open');
+    expect(screen.getByText('Unread notification')).toBeTruthy();
+    fireEvent.click(screen.getByText('nav.taskCenter.all'));
+    expect(await screen.findByText('Older notification')).toBeTruthy();
+  });
+
   it('routes risk notices to their exact pending tasks or their original chat session', async () => {
     const notice = {
       kind: 'APPROVAL_PENDING', state: 'UNREAD', title: 'Risk approval required',
@@ -62,7 +92,7 @@ describe('task center notification panel', () => {
       { ...notice, id: 'invalid', pendingTaskId: 'task_0123456789abcdef&kind=workflow' },
     ];
     render(<MemoryRouter><TaskCenter /></MemoryRouter>);
-    fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.notifications' }));
     const links = await screen.findAllByRole('link', { name: /notifications\.approvalPending\.title/ });
     expect(links.map(link => link.getAttribute('href'))).toEqual([
       '/approvals?kind=task&taskId=task_0123456789abcdef',
@@ -79,7 +109,7 @@ describe('task center notification panel', () => {
       body: '3,1,0,0', state: 'UNREAD', createdAt: '2026-12-03T05:10:28Z',
     }];
     render(<MemoryRouter><TaskCenter /></MemoryRouter>);
-    fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.notifications' }));
     const link = await screen.findByRole('link', { name: /knowledge\.generation\.RUNNING.*knowledge\.generation\.counts/ });
     expect(link.getAttribute('href')).toBe('/knowledge?section=experience');
   });
@@ -91,7 +121,7 @@ describe('task center notification panel', () => {
       createdAt: '2026-12-03T05:10:28Z', requestId: 'hp:46:uninstall-1',
     }];
     render(<MemoryRouter><TaskCenter /></MemoryRouter>);
-    fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.notifications' }));
     const link = await screen.findByRole('link', { name: /host\.history\.uninstall.*Test host.*host\.history\.finalized/ });
     expect(link.getAttribute('href')).toBe('/host?credentialId=46&attemptId=uninstall-1');
   });
@@ -103,7 +133,7 @@ describe('task center notification panel', () => {
       { ...notice, id: 'no-session', title: 'Session unavailable', requestId: 'ai-ops-wait:92' },
     ];
     render(<MemoryRouter><TaskCenter /></MemoryRouter>);
-    fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.notifications' }));
     expect((await screen.findByRole('link', { name: /notifications\.operations\.approval/ })).getAttribute('href')).toBe('/ai/chat?session=ops%2Fid');
     expect(screen.getByRole('link', { name: /notifications\.operations\.repairVerified/ }).getAttribute('href')).toBe('/ai/ops?tab=operations&incident=91');
     expect(screen.getByRole('link', { name: /Session unavailable/ }).getAttribute('href')).toBe('/ai/ops?tab=operations&incident=92');
@@ -143,8 +173,10 @@ describe('task center notification panel', () => {
     vi.mocked(getPendingWorkflowApprovals).mockResolvedValue({ code: 200, data: [] } as never);
     render(<MemoryRouter><TaskCenter /></MemoryRouter>);
 
-    fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.title' }));
-    expect(await screen.findByRole('dialog', { name: 'nav.taskCenter.title' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.notifications' }));
+    expect(await screen.findByRole('dialog', { name: 'nav.taskCenter.notifications' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'taskCenter.tasks' }));
+    expect(await screen.findByText('nav.taskCenter.empty')).toBeTruthy();
     const taskCenterLink = screen.getByRole('link', { name: 'nav.taskCenter.title' });
     expect(taskCenterLink.getAttribute('href')).toBe('/task');
     expect(screen.queryByRole('link', { name: 'nav.taskCenter.viewAll' })).toBeNull();

@@ -2,12 +2,16 @@ package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.memory.ExperienceGeneration;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.common.exception.BusinessException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
+import java.sql.Timestamp;
+import java.time.DateTimeException;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.regex.Pattern;
@@ -20,6 +24,7 @@ public class ChatNotificationService {
     private static final int MAX_STORM_WINDOW_SECONDS = 60;
     private static final String EXPERIENCE_GENERATION = "EXPERIENCE_GENERATION";
     private static final Pattern PENDING_TASK_ID = Pattern.compile("task_[a-f0-9]{16}");
+    private static final Pattern PAGE_CURSOR = Pattern.compile("([^|]{1,32})\\|([^|]{1,64})");
 
     private final JdbcTemplate jdbc;
     private final SensitiveDataFilter filter;
@@ -34,9 +39,11 @@ public class ChatNotificationService {
     void setMetrics(io.micrometer.core.instrument.MeterRegistry metrics) { this.metrics = metrics; }
 
     public record NotificationView(String id, String sessionId, String groupSessionId, String runId,
-                                   String requestId, String kind, String title, String body, String state,
-                                   String createdAt, String readAt, String requestState,
-                                   Long createdAtEpochMs, String pendingTaskId) {}
+                                    String requestId, String kind, String title, String body, String state,
+                                    String createdAt, String readAt, String requestState,
+                                    Long createdAtEpochMs, String pendingTaskId) {}
+
+    public record NotificationPage(List<NotificationView> items, String nextCursor) {}
 
     private record SessionInfo(Long userId, String title, String parentSessionId) {}
 
@@ -215,8 +222,14 @@ public class ChatNotificationService {
     }
 
     public List<NotificationView> list(Long userId, String excludeSessionId, int limit) {
+        return page(userId, excludeSessionId, limit, false, null).items();
+    }
+
+    public NotificationPage page(Long userId, String excludeSessionId, int limit, boolean unreadOnly, String cursor) {
         int bounded = Math.max(1, Math.min(MAX_LIST, limit));
-        return jdbc.query("""
+        List<Object> args = new ArrayList<>();
+        args.add(userId);
+        String sql = """
                 SELECT n.id, n.session_id, n.group_session_id, n.run_id, n.request_id, n.kind,
                        n.title, n.body, n.state, n.created_at, n.read_at,
                        COALESCE(q.state, c.status) AS request_state, c.pending_task_id
@@ -224,9 +237,29 @@ public class ChatNotificationService {
                   LEFT JOIN ai_chat_question q ON n.kind='QUESTION_PENDING' AND q.id=n.request_id
                   LEFT JOIN dispatch_confirmation c ON n.kind='APPROVAL_PENDING'
                        AND c.id=n.request_id AND c.submitted_by=n.user_id
-                 WHERE n.user_id=? AND (? IS NULL OR n.session_id IS NULL OR n.session_id<>?)
-                 ORDER BY n.created_at DESC LIMIT ?
-                """, (rs, n) -> {
+                 WHERE n.user_id=?
+                """;
+        if (unreadOnly) sql += " AND n.state='UNREAD'";
+        if (blank(excludeSessionId) != null) {
+            sql += " AND (n.session_id IS NULL OR n.session_id<>?)";
+            args.add(excludeSessionId);
+        }
+        // Preserve database precision and break ties by ID. An earlier page may have
+        // been marked read or received new entries before the next page is requested.
+        if (cursor != null) {
+            var parts = PAGE_CURSOR.matcher(cursor);
+            if (!parts.matches()) throw new BusinessException(400, "INVALID_NOTIFICATION_CURSOR");
+            Timestamp at;
+            try {
+                at = Timestamp.from(Instant.parse(parts.group(1)));
+            } catch (DateTimeException | IllegalArgumentException invalid) {
+                throw new BusinessException(400, "INVALID_NOTIFICATION_CURSOR");
+            }
+            sql += " AND (n.created_at<? OR (n.created_at=? AND n.id<?))";
+            Collections.addAll(args, at, at, parts.group(2));
+        }
+        args.add(bounded + 1);
+        var rows = jdbc.query(sql + " ORDER BY n.created_at DESC, n.id DESC LIMIT ?", (rs, n) -> {
                     String taskId = rs.getString("pending_task_id");
                     var createdAt = rs.getTimestamp("created_at");
                     return new NotificationView(rs.getString("id"), rs.getString("session_id"),
@@ -234,8 +267,10 @@ public class ChatNotificationService {
                             rs.getString("kind"), rs.getString("title"), rs.getString("body"), rs.getString("state"),
                             text(createdAt), text(rs.getTimestamp("read_at")), rs.getString("request_state"),
                             epoch(createdAt), taskId != null && PENDING_TASK_ID.matcher(taskId).matches() ? taskId : null);
-                },
-                userId, blank(excludeSessionId), blank(excludeSessionId), bounded);
+                }, args.toArray());
+        if (rows.size() <= bounded) return new NotificationPage(rows, null);
+        var last = rows.get(bounded - 1);
+        return new NotificationPage(rows.subList(0, bounded), last.createdAt() + "|" + last.id());
     }
 
     public int unread(Long userId, String excludeSessionId) {
@@ -258,8 +293,13 @@ public class ChatNotificationService {
     }
 
     public int markAllRead(Long userId) {
+        return markAllRead(userId, null);
+    }
+
+    public int markAllRead(Long userId, String excludeSessionId) {
         return jdbc.update("UPDATE ai_chat_notification SET state='READ', read_at=NOW(6) "
-                + "WHERE user_id=? AND state='UNREAD'", userId);
+                + "WHERE user_id=? AND state='UNREAD' AND (? IS NULL OR session_id IS NULL OR session_id<>?)",
+                userId, blank(excludeSessionId), blank(excludeSessionId));
     }
 
     public int markSessionRead(Long userId, String sessionId) {
