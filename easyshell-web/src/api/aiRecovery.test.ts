@@ -24,6 +24,25 @@ beforeEach(() => { vi.useFakeTimers(); sessionStorage.clear(); state.epoch = 0; 
 afterEach(() => { state.epoch++; for (const listener of [...state.listeners]) listener(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('process-local chat recovery', () => {
+  it.each(['ops_incident_original', 'ordinary'])('allows reassignment only from an Ops investigation (%s)', async requested => {
+    const run = snapshot({ sessionId: 'chat_1234567890abcdef', status: 'COMPLETED' });
+    const receipt = { code: 200, data: { status: 'ASSOCIATED', sessionId: run.sessionId, runId: run.runId, run } };
+    state.get.mockImplementation(async (url: string) => url === '/v1/auth/me' ? { code: 200, data: { id: 1 } } : receipt);
+    state.post.mockResolvedValueOnce(receipt);
+    const done = vi.fn(), error = vi.fn(), event = vi.fn();
+    sendChatRunStream({ sessionId: requested, message: 'Status?' }, event, error, done);
+    await flush();
+    expect(state.post).toHaveBeenCalledOnce();
+    if (requested === 'ordinary') {
+      expect(error).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'unresolved' }));
+      expect(event).not.toHaveBeenCalled();
+    } else {
+      expect(done).toHaveBeenCalledOnce();
+      expect(error).not.toHaveBeenCalled();
+      expect(event).toHaveBeenCalledWith({ type: 'SESSION', sessionId: run.sessionId });
+    }
+  });
+
   it('rebuilds an evicted snapshot, handles reset without an id and resumes only GET at its waterline', async () => {
     const initial = { ...snapshot(), oldestSequence: 90, latestSequence: 601, content: 'AB',
       presentationEvents: [{ type: 'PLAN_CONFIRMED' }], finalized: false } as ChatRunSnapshot;

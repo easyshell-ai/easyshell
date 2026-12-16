@@ -109,4 +109,22 @@ public class KnowledgeBaseController {
             Authentication auth) {
         return R.ok(knowledge.previewImport(users.requireActive(auth).getId(), baseId, request));
     }
+
+    @GetMapping("/bases/{baseId}/documents/{entryId}")
+    public R<KnowledgeBaseService.DocumentView> document(@PathVariable String baseId, @PathVariable String entryId,
+                                                         Authentication auth) {
+        return R.ok(knowledge.readDocument(users.requireActive(auth).getId(), baseId, entryId));
+    }
+
+    @PostMapping("/bases/{baseId}/documents/preview")
+    public R<KnowledgeBaseService.DocumentPreview> previewDocument(
+            @PathVariable String baseId, @RequestBody KnowledgeBaseService.DocumentRequest request, Authentication auth) {
+        return R.ok(knowledge.previewDocument(users.requireActive(auth).getId(), baseId, request));
+    }
+
+    @PostMapping("/bases/{baseId}/documents")
+    public R<KnowledgeBaseService.EntryView> saveDocument(
+            @PathVariable String baseId, @RequestBody KnowledgeBaseService.DocumentRequest request, Authentication auth) {
+        return R.ok(knowledge.saveDocument(users.requireActive(auth).getId(), baseId, request));
+    }
 }

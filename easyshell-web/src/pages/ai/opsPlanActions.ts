@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { getOpsConfigurationSession, getOpsPlan, runOpsPlan, type OpsPlan } from '../../api/aiOps';
+import { getOpsConfigurationSession, runOpsPlan, type OpsPlan } from '../../api/aiOps';
 import { getMe } from '../../api/auth';
 import { getSessionEpoch } from '../../api/request';
 import { opsSetupChatPath } from '../../router/paths';
@@ -134,7 +134,7 @@ export function useOpsPlanActions(hasPlanOwners: boolean, page = 1, section?: st
       }
       const rejected = (code: number | undefined) => code != null && code >= 400 && code < 500 && code !== 408;
       try {
-        const response = await runOpsPlan(plan.id);
+        const response = await runOpsPlan(plan.id, plan.version);
         if (!current()) return;
         if (response.code === 200 && response.data?.sessionId) {
           navigate(opsSetupChatPath(response.data.sessionId, plan.id, page, section));
@@ -153,19 +153,7 @@ export function useOpsPlanActions(hasPlanOwners: boolean, page = 1, section?: st
         }
       }
 
-      // A lost receipt can follow a committed write. Only read the plan to confirm it.
-      try {
-        const response = await getOpsPlan(plan.id);
-        if (!current()) return;
-        const confirmed = response.code === 200 && response.data?.id === plan.id
-          ? newConfigurationSession(plan, response.data) : undefined;
-        if (confirmed) {
-          navigate(opsSetupChatPath(confirmed, plan.id, page, section));
-          return;
-        }
-      } catch {
-        // A failed confirmation leaves the outcome unknown.
-      }
+      // The latest configuration might belong to a different tab, even at the same plan version.
       if (current()) setError(t('aiOps.setupRequestUnknown'));
     });
   };

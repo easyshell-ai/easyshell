@@ -1,0 +1,122 @@
+{
+  "en-US": {
+    "approval": "Auto-approve for this investigation only",
+    "handoff": "The investigation runs in a separate session. You can follow its progress here.",
+    "pageHint": "Page mode works only while you have this investigation open.",
+    "levels": "Select a risk level or turn off auto-approval.",
+    "targets": "The target hosts changed. Select them again before starting.",
+    "selection": "This selection is unavailable. Choose an available option or use the default.",
+    "draft": "Couldn’t verify the latest draft. Check your changes before starting.",
+    "unknown": "We couldn’t confirm whether the investigation was registered.",
+    "check": "Check the status of this submission. It won’t be sent again.",
+    "registered": "Open the investigation to check its status and available actions."
+  },
+  "zh-CN": {
+    "approval": "自动审批 · 仅本次调查",
+    "handoff": "调查将在独立会话中进行。你可以在这里查看进度。",
+    "pageHint": "页面模式仅在打开本次调查时自动审批。",
+    "levels": "请选择风险等级或关闭自动审批。",
+    "targets": "目标主机已变化，请重新选择后再发起调查。",
+    "selection": "当前选项不可用，请重新选择或使用默认设置。",
+    "draft": "无法核实最新草稿，请检查修改后再发起调查。",
+    "unknown": "尚未确认本次调查是否已受理。",
+    "check": "请核对此次提交的状态。系统不会重复提交。",
+    "registered": "打开调查详情，查看当前状态和可用操作。"
+  },
+  "zh-TW": {
+    "approval": "自動審批 · 僅限本次調查",
+    "handoff": "調查會在獨立工作階段中進行。你可以在這裡查看進度。",
+    "pageHint": "頁面模式僅在開啟本次調查時自動審批。",
+    "levels": "請選擇風險等級或關閉自動審批。",
+    "targets": "目標主機已變更，請重新選擇後再發起調查。",
+    "selection": "目前的選項無法使用，請重新選擇或使用預設設定。",
+    "draft": "無法確認最新草稿，請檢查變更後再發起調查。",
+    "unknown": "尚未確認本次調查是否已受理。",
+    "check": "請核對此次提交的狀態。系統不會重複提交。",
+    "registered": "開啟調查詳細資料，查看目前狀態和可用操作。"
+  },
+  "ja-JP": {
+    "approval": "今回の調査のみ自動承認",
+    "handoff": "調査は専用セッションで行います。進捗はここで確認できます。",
+    "pageHint": "ページモードでは、この調査を開いている間だけ自動承認します。",
+    "levels": "リスクレベルを選択するか、自動承認をオフにしてください。",
+    "targets": "対象ホストが変更されました。開始前に選択し直してください。",
+    "selection": "この選択肢は利用できません。別の項目を選ぶか、既定の設定を使用してください。",
+    "draft": "最新の下書きを確認できませんでした。変更内容を確認してから開始してください。",
+    "unknown": "調査が受け付けられたかどうか確認できませんでした。",
+    "check": "この送信の状況を確認してください。再送信は行いません。",
+    "registered": "調査の詳細を開き、現在の状態と可能な操作を確認してください。"
+  },
+  "ko-KR": {
+    "approval": "이번 조사에만 자동 승인",
+    "handoff": "조사는 별도 세션에서 진행됩니다. 여기에서 진행 상황을 확인할 수 있습니다.",
+    "pageHint": "페이지 모드에서는 이번 조사를 열어 둔 동안에만 자동으로 승인합니다.",
+    "levels": "위험 수준을 선택하거나 자동 승인을 끄세요.",
+    "targets": "대상 호스트가 변경되었습니다. 시작하기 전에 다시 선택하세요.",
+    "selection": "이 옵션은 사용할 수 없습니다. 다른 옵션을 선택하거나 기본값을 사용하세요.",
+    "draft": "최신 초안을 확인할 수 없습니다. 변경 사항을 확인한 후 시작하세요.",
+    "unknown": "조사가 접수되었는지 확인할 수 없습니다.",
+    "check": "이번 요청의 상태를 확인하세요. 요청을 다시 보내지 않습니다.",
+    "registered": "조사 세부 정보를 열어 현재 상태와 가능한 작업을 확인하세요."
+  },
+  "de-DE": {
+    "approval": "Automatische Freigabe nur für diese Untersuchung",
+    "handoff": "Die Untersuchung läuft in einer eigenen Sitzung. Den Fortschritt sehen Sie hier.",
+    "pageHint": "Im Seitenmodus erfolgen automatische Freigaben nur, solange diese Untersuchung geöffnet ist.",
+    "levels": "Risikostufe wählen oder die automatische Freigabe ausschalten.",
+    "targets": "Die Zielhosts haben sich geändert. Wählen Sie sie vor dem Start erneut aus.",
+    "selection": "Diese Auswahl ist nicht verfügbar. Wählen Sie eine andere Option oder die Standardeinstellung.",
+    "draft": "Der aktuelle Entwurf konnte nicht überprüft werden. Prüfen Sie Ihre Änderungen vor dem Start.",
+    "unknown": "Es ist unklar, ob die Untersuchung registriert wurde.",
+    "check": "Prüfen Sie den Status dieser Anfrage. Sie wird nicht erneut gesendet.",
+    "registered": "Öffnen Sie die Untersuchung, um den Status und die verfügbaren Aktionen zu sehen."
+  },
+  "fr-FR": {
+    "approval": "Approbation automatique pour cette investigation uniquement",
+    "handoff": "L’investigation se déroule dans une session dédiée. Suivez sa progression ici.",
+    "pageHint": "En mode page, les approbations automatiques ne fonctionnent que lorsque cette investigation est ouverte.",
+    "levels": "Sélectionnez un niveau de risque ou désactivez l’approbation automatique.",
+    "targets": "Les hôtes cibles ont changé. Sélectionnez-les à nouveau avant de démarrer.",
+    "selection": "Cette option n’est pas disponible. Choisissez une autre option ou la valeur par défaut.",
+    "draft": "Impossible de vérifier le dernier brouillon. Vérifiez vos modifications avant de démarrer.",
+    "unknown": "Impossible de confirmer l’enregistrement de l’investigation.",
+    "check": "Vérifiez l’état de cette demande. Elle ne sera pas renvoyée.",
+    "registered": "Ouvrez l’investigation pour voir son état et les actions disponibles."
+  },
+  "es-ES": {
+    "approval": "Aprobación automática solo para esta investigación",
+    "handoff": "La investigación se realiza en otra sesión. Puedes seguir el progreso aquí.",
+    "pageHint": "En modo página, las aprobaciones automáticas solo funcionan mientras esta investigación esté abierta.",
+    "levels": "Selecciona un nivel de riesgo o desactiva la aprobación automática.",
+    "targets": "Los hosts de destino han cambiado. Vuelve a seleccionarlos antes de iniciar la investigación.",
+    "selection": "Esta opción no está disponible. Selecciona otra o usa la predeterminada.",
+    "draft": "No se pudo verificar el último borrador. Revisa los cambios antes de iniciar la investigación.",
+    "unknown": "No se pudo confirmar si la investigación quedó registrada.",
+    "check": "Comprueba el estado de esta solicitud. No se volverá a enviar.",
+    "registered": "Abre la investigación para consultar su estado y las acciones disponibles."
+  },
+  "pt-BR": {
+    "approval": "Aprovação automática apenas nesta investigação",
+    "handoff": "A investigação ocorre em uma sessão separada. Acompanhe o progresso aqui.",
+    "pageHint": "No modo de página, a aprovação automática só funciona enquanto esta investigação estiver aberta.",
+    "levels": "Selecione um nível de risco ou desative a aprovação automática.",
+    "targets": "Os hosts de destino mudaram. Selecione-os novamente antes de iniciar.",
+    "selection": "Esta opção não está disponível. Escolha outra ou use a opção padrão.",
+    "draft": "Não foi possível verificar o rascunho mais recente. Confira suas alterações antes de iniciar.",
+    "unknown": "Não foi possível confirmar se a investigação foi registrada.",
+    "check": "Verifique o status desta solicitação. Ela não será reenviada.",
+    "registered": "Abra a investigação para ver o status e as ações disponíveis."
+  },
+  "ru-RU": {
+    "approval": "Автоодобрение только для этого расследования",
+    "handoff": "Расследование пройдёт в отдельной сессии. Следить за ходом можно здесь.",
+    "pageHint": "В режиме страницы автоодобрение работает, только пока открыто это расследование.",
+    "levels": "Выберите уровень риска или отключите автоодобрение.",
+    "targets": "Целевые хосты изменились. Выберите их заново перед запуском.",
+    "selection": "Этот вариант недоступен. Выберите другой или используйте настройку по умолчанию.",
+    "draft": "Не удалось проверить последнюю версию черновика. Проверьте изменения перед запуском.",
+    "unknown": "Не удалось подтвердить регистрацию расследования.",
+    "check": "Проверьте статус этой заявки. Повторной отправки не будет.",
+    "registered": "Откройте расследование, чтобы проверить его статус и доступные действия."
+  }
+}

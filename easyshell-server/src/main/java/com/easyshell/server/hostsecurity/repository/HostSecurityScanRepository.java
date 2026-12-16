@@ -2,7 +2,6 @@ package com.easyshell.server.hostsecurity.repository;
 
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
-import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import jakarta.persistence.LockModeType;
@@ -46,9 +45,57 @@ public interface HostSecurityScanRepository extends JpaRepository<HostSecuritySc
 
     Optional<HostSecurityScan> findByAiTurnId(String aiTurnId);
 
-    /** Latest investigation admitted for a chat session; used when a failed manual scan resumes. */
-    Optional<HostSecurityScan> findFirstByAiSessionIdAndScanTypeOrderByIdDesc(
-            String aiSessionId, HostSecurityScanType scanType);
+    List<HostSecurityScan> findAllByAiRunId(String aiRunId);
+
+    /** A settled scan or a legacy action reservation still owns its private transcript. */
+    @Query(value = """
+            SELECT CASE WHEN EXISTS (SELECT 1 FROM host_security_scan
+                                     WHERE ai_session_id=:session OR active_session_id=:session)
+                          OR EXISTS (SELECT 1 FROM ai_chat_scan_action WHERE investigation_session_id=:session)
+                        THEN 1 ELSE 0 END
+            """, nativeQuery = true)
+    int investigationSession(@Param("session") String session);
+
+    /** Serialize with queue and transcript writers before inspecting any of their committed work. */
+    @Query(value = "SELECT id FROM ai_chat_session WHERE id=:session AND user_id=:actor FOR UPDATE", nativeQuery = true)
+    Optional<String> lockOwnedSession(@Param("session") String session, @Param("actor") Long actor);
+
+    /** The identity ledger is locked first. Exclude a pending deletion or a collating ID alias. */
+    @Query(value = """
+            SELECT a.id FROM agent a JOIN host_identity i ON i.agent_id=a.id
+            WHERE a.id IN (:ids) AND (a.lifecycle_state IS NULL OR a.lifecycle_state<>'DELETING')
+              AND CAST(a.id AS BINARY(256))=CAST(i.agent_id AS BINARY(256))
+            ORDER BY a.id FOR UPDATE
+            """, nativeQuery = true)
+    List<String> lockLiveTargets(@Param("ids") Collection<String> ids);
+
+    /** The message counter can lag a user write, and a branch can have history without local messages. */
+    @Query(value = """
+            SELECT COUNT(*) FROM ai_chat_session s
+            WHERE s.id=:session AND s.message_count=0 AND s.archived_at IS NULL AND s.parent_session_id IS NULL
+              AND s.resource_agent_id IS NULL AND s.workspace_cluster_id IS NULL AND s.review_incident_ref IS NULL
+              AND NOT EXISTS (SELECT 1 FROM ai_chat_session WHERE parent_session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_chat_message WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_chat_context_state WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_chat_context_revision WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_chat_submission WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_chat_run_snapshot WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_chat_run_attempt WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_chat_actual_usage WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_chat_turn WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_chat_continuation WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_chat_question WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_chat_queued_message WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_chat_attachment WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_chat_source_context WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_session_knowledge_pin WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_session_goal WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_chat_session_todo WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_chat_scan_action WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_ops_start WHERE session_id=s.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_ops_incident WHERE session_id=s.id)
+            """, nativeQuery = true)
+    int emptyManualTranscript(@Param("session") String session);
 
     boolean existsByScheduledTaskIdAndStatusIn(Long scheduledTaskId,
                                                Collection<HostSecurityScanStatus> statuses);

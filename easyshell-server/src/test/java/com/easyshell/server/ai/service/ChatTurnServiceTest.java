@@ -36,6 +36,25 @@ class ChatTurnServiceTest {
     }
 
     @Test
+    void lateContinuationCannotBeSupersededByAReview() {
+        service.onRunStarted("chat", 9L, "main", "auth", "runtime", true);
+        var original = service.current("chat");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.startFollowUp("chat", 9L, "review"))
+                .isInstanceOf(com.easyshell.server.common.exception.BusinessException.class);
+        assertThat(service.current("chat")).isEqualTo(original);
+        service.onRunEnded(new ChatRunEndedEvent("chat", "main", "COMPLETED", false, false));
+        continuation("chat", "main", "RISK_CONFIRMATION", "pending", "READY");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.startFollowUp("chat", 9L, "review"))
+                .isInstanceOf(com.easyshell.server.common.exception.BusinessException.class);
+        assertThat(service.current("chat").id()).isEqualTo(original.id());
+        assertThat(service.attempts(original.id())).hasSize(1);
+        assertThat(continuations.findActiveBySession("chat").state()).isEqualTo("READY");
+        service.startFollowUp("separate", 10L, "isolated");
+        assertThat(service.current("separate").activeRunId()).isEqualTo("isolated");
+        assertThat(service.current("chat").id()).isEqualTo(original.id());
+    }
+
+    @Test
     void newUserTurnCreatesRunningTurnAndAttempt() {
         service.onRunStarted("chat", 9L, "run-1", "auth", "runtime", true);
 

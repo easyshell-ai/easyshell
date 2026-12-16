@@ -22,6 +22,7 @@ public record HostSecurityScanVO(
         HostSecurityLaunchState launchState,
         boolean canStart,
         boolean canStop,
+        boolean canResume,
         String coverage,
         String objective,
         String scope,

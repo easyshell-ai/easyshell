@@ -180,6 +180,7 @@ public class AiLegacySessionWriter {
         AiChatSession session = locked(sessionId, true);
         requireInactive.run();
         if (contexts != null) contexts.deleteContextLocked(sessionId);
+        if (attachments != null) attachments.releaseSessionLocked(sessionId);
         messages.deleteBySessionId(sessionId);
         sessions.delete(session);
         if (contexts != null) sessions.flush();

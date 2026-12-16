@@ -12,6 +12,7 @@ import com.easyshell.server.ai.service.AiChatService;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.UserRepository;
+import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -23,7 +24,11 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -36,9 +41,16 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /** End-to-end checkpoint persistence and reconstruction against the real chat repositories. */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "spring.jpa.hibernate.ddl-auto=none")
 @ActiveProfiles("test")
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class ChatCompactionIntegrationTest {
+
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) {
+        String url = TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE");
+        registry.add("spring.datasource.url", () -> url);
+    }
 
     private static final String SUMMARY = """
             ## Objective
@@ -80,6 +92,8 @@ class ChatCompactionIntegrationTest {
     @Autowired private AiChatMessageRepository messages;
     @Autowired private AiChatCompactionRepository compactions;
     @Autowired private UserRepository users;
+    @Autowired private AiMessageContextService contexts;
+    @Autowired private JdbcTemplate jdbc;
 
     private User user;
     private AiChatSession session;
@@ -153,11 +167,83 @@ class ChatCompactionIntegrationTest {
         assertThat(chatService.getSessionMessages(session.getId(), user.getId())).hasSize(3);
     }
 
-    private void save(String role, String content) {
+    @Test
+    void materialAndSplitAnswersStayVisibleButCannotEnterEitherModelHistoryEvenAfterFork() {
+        when(chatModelFactory.getContextWindowSize("p")).thenReturn(100_000);
+        String sid = session.getId();
+        var first = save("user", "search the runbook");
+        var automatic = save("assistant", "WITHDRAWN_EXTERNAL");
+        // No connector, cached excerpt or parseable card is required for a durable exclusion.
+        evidence(automatic, "lookup", "KNOWLEDGE");
+        save("user", "clarification");
+        evidence(save("assistant", "WITHDRAWN_STEER"), "lookup", "TRACE");
+        save("user", "more detail");
+        var resumed = save("assistant", "WITHDRAWN_RESUME");
+        jdbc.update("""
+                INSERT INTO ai_chat_run_attempt(session_id,run_id,turn_id,attempt_no,status,assistant_message_id)
+                VALUES (?,'lookup','material-turn',1,'SUSPENDED',?),(?,'successor','material-turn',2,'COMPLETED',?)
+                """, sid, automatic.getId(), sid, resumed.getId());
+        save("user", "local question");
+        evidence(save("assistant", "WITHDRAWN_LOCAL"), "local", "BLOCK");
+        save("user", "site question");
+        evidence(save("assistant", "WITHDRAWN_SITE"), "site", "SITE");
+        save("user", "open a record");
+        evidence(save("assistant", "WITHDRAWN_DETAIL"), "record", "DETAIL");
+        save("user", "last steer without a trace or attempt binding");
+        var orphan = save("assistant", "WITHDRAWN_UNBOUND");
+        orphan.setProcessData("{\"serverDisplayOnly\":true}");
+        messages.save(orphan);
+        save("user", "@block:local:kb_manual:12:" + "a".repeat(64) + ":1 legacy block");
+        save("assistant", "WITHDRAWN_LEGACY");
+        save("user", "legacy tool lookup");
+        var lookup = save("tool", "WITHDRAWN_BODY");
+        lookup.setToolName("searchKnowledge");
+        messages.save(lookup);
+        save("assistant", "WITHDRAWN_AFTER_TOOL");
+        var ordinary = save("user", "ordinary question");
+        var answer = save("assistant", "ordinary answer");
+        evidence(answer, "ordinary", "TRACE");
+        var latest = save("user", "current question");
+        jdbc.update("""
+                INSERT INTO ai_chat_compaction(session_id,status,reason,summary,covered_from_message_id,
+                    covered_to_message_id,keep_from_message_id)
+                VALUES (?,'COMPLETED','AUTO','WITHDRAWN_SUMMARY',?,?,?)
+                """, sid, first.getId(), answer.getId(), latest.getId());
+        var fork = contexts.fork(sid, new AiMessageContextRequests.ForkRequest(
+                answer.getId(), AiMessageContextRequests.Boundary.THROUGH, 0),
+                UUID.randomUUID().toString(), user.getId(), "127.0.0.1");
+        for (String target : List.of(sid, fork.sessionId())) {
+            var active = contexts.activeMessages(target, user.getId());
+            assertThat(chatService.getSessionMessages(target, user.getId())).extracting(view -> view.getContent())
+                    .contains("WITHDRAWN_EXTERNAL", "WITHDRAWN_LOCAL", "WITHDRAWN_SITE", "WITHDRAWN_DETAIL",
+                            "WITHDRAWN_STEER", "WITHDRAWN_RESUME", "WITHDRAWN_UNBOUND", "WITHDRAWN_LEGACY",
+                            "WITHDRAWN_AFTER_TOOL", "ordinary answer");
+            assertThat(compaction.checkpointContext(target, active, user.getId())).isNull();
+            List<Message> global = ReflectionTestUtils.invokeMethod(chatService, "buildMessages",
+                    active, "p", user.getId(), target);
+            List<Message> bound = ReflectionTestUtils.invokeMethod(chatService, "buildBoundMessages",
+                    active, user.getId(), target);
+            for (var model : List.of(global, bound)) {
+                assertThat(model).extracting(Message::getText).contains("search the runbook", "clarification",
+                        "legacy block", ordinary.getContent(), "ordinary answer")
+                        .noneMatch(text -> text.contains("WITHDRAWN"));
+                if (target.equals(sid)) assertThat(model.get(model.size() - 1).getText()).isEqualTo("current question");
+            }
+        }
+    }
+
+    private void evidence(AiChatMessage message, String run, String kind) {
+        jdbc.update("""
+                INSERT INTO ai_chat_evidence_ref(session_id,run_id,user_id,message_id,kind,card_json,answer_final)
+                VALUES (?,?,?,?,?,'unavailable',FALSE)
+                """, message.getSessionId(), run, user.getId(), message.getId(), kind);
+    }
+
+    private AiChatMessage save(String role, String content) {
         AiChatMessage message = new AiChatMessage();
         message.setSessionId(session.getId());
         message.setRole(role);
         message.setContent(content);
-        messages.save(message);
+        return messages.save(message);
     }
 }

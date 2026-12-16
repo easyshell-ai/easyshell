@@ -2,6 +2,7 @@ import request from './request';
 import { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from './request';
 import i18n from '../i18n';
 import { newIdempotencyKey } from '../utils/idempotencyKey';
+import { isIncidentReviewFork } from './chatEvidence';
 import type {
   AiChatCompaction,
   AiChatMessagePage,
@@ -335,7 +336,7 @@ export interface ChatDecisionResult {
 
 export function approveExecution(taskId: string, decision?: 'ALWAYS'): Promise<ApiResponse<ChatDecisionResult>> {
   const path = `/v1/ai/chat/approve/${encodeURIComponent(taskId)}`;
-  return decision ? request.post(path, { decision }) : request.post(path);
+  return request.post(path, { decision: decision === 'ALWAYS' ? 'ALWAYS' : 'ONCE' });
 }
 
 export function rejectExecution(taskId: string): Promise<ApiResponse<ChatDecisionResult>> {
@@ -506,7 +507,8 @@ function isCurrentSubmission(pending: PendingSubmission): boolean {
 
 function matchesAssociation(pending: PendingSubmission, result: ChatSubmissionResult | null): result is ChatSubmissionResult & { runId: string; sessionId: string } {
   return result?.status === 'ASSOCIATED' && !!result.runId && !!result.sessionId
-    && (!pending.requestedSessionId || pending.requestedSessionId === result.sessionId)
+    && (!pending.requestedSessionId || pending.requestedSessionId === result.sessionId
+      || isIncidentReviewFork(pending.requestedSessionId, result.sessionId))
     && (!pending.sessionId || pending.sessionId === result.sessionId)
     && (!pending.runId || pending.runId === result.runId) && isCurrentSubmission(pending);
 }

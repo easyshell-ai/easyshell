@@ -79,7 +79,29 @@ class AiChatSubmissionServiceTest {
         verify(chat, times(1)).startRun(any(), eq(1L), anyString(), any());
         assertThat(jdbc.queryForObject("SELECT key_digest FROM ai_chat_submission", String.class))
                 .hasSize(64).doesNotContain(KEY);
-        assertThat(jdbc.queryForObject("SELECT request_digest FROM ai_chat_submission", String.class)).hasSize(64);
+        // Frozen digest of this request before the optional autoApprove field was introduced.
+        assertThat(jdbc.queryForObject("SELECT request_digest FROM ai_chat_submission", String.class))
+                .isEqualTo("7a28bcec64ac38db87e13e2e3548b9602b7b71beaf7cdc80b7d75f8d54702c36");
+        var altered = request();
+        altered.setAutoApprove(new AiAutoApproveService.PolicyRequest("BACKEND", List.of("MEDIUM"), null));
+        assertThatThrownBy(() -> service.submit(altered, 1L, KEY, "ip"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
+    }
+
+    @Test void failedPolicyInitializationRollsBackAssociationAndNeverRunsOrRetries() {
+        var submitted = request();
+        submitted.setInteractiveChat(true);
+        submitted.setAutoApprove(new AiAutoApproveService.PolicyRequest("FRONTEND", List.of("MEDIUM"), null));
+        doAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
+            assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_submission", String.class)).isEqualTo("ASSOCIATED");
+            throw new IllegalStateException("Cannot persist opt-in");
+        }).when(chat).initializeApproval(1L, run.sessionId(), submitted.getAutoApprove());
+        assertThat(service.submit(submitted, 1L, KEY, "ip").status()).isEqualTo("UNKNOWN");
+        assertThat(jdbc.queryForObject("SELECT state FROM ai_chat_submission", String.class)).isEqualTo("UNKNOWN");
+        assertThat(recreate().submit(submitted, 1L, KEY, "ip").status()).isEqualTo("UNKNOWN");
+        verify(chat, times(1)).initializeApproval(1L, run.sessionId(), submitted.getAutoApprove());
+        assertThat(executed).hasValue(0);
     }
 
     @Test void changedIntentIsRejectedWithoutLeakingKeyOrStartingAgain() {

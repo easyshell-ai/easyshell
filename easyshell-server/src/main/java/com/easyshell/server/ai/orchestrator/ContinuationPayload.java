@@ -1,6 +1,8 @@
 package com.easyshell.server.ai.orchestrator;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.easyshell.server.ai.capability.TurnToolContext;
+import com.easyshell.server.ai.extension.SkillReferences;
 import com.easyshell.server.ai.model.dto.AiModelSelection;
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
@@ -43,7 +45,7 @@ public record ContinuationPayload(
         String selectedKnowledgeBaseId,
         @JsonInclude(JsonInclude.Include.NON_NULL) String pendingInvocationId) {
 
-    public static final int CURRENT_VERSION = 1;
+    public static final int CURRENT_VERSION = 2;
 
     public ContinuationPayload(int payloadVersion, String sourceIp, String executionMode, String agentKey,
                                String provider, String model, boolean enableTools, String taskType, ScopePayload scope,
@@ -99,7 +101,53 @@ public record ContinuationPayload(
         }
     }
 
-    public record GuardPayload(Map<String, Integer> counts, List<String> prompted) { }
+    /** This envelope follows the guard through every hand-off, including a second suspension. */
+    public record GuardPayload(Map<String, Integer> counts, List<String> prompted,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) TurnState turnState) {
+        public GuardPayload(Map<String, Integer> counts, List<String> prompted) {
+            this(counts, prompted, null);
+        }
+    }
+
+    public record TurnState(boolean siteInteractive, String incidentRef, String viewerZone, boolean reviewOnly,
+                            String connectorId, boolean interactiveChat, boolean interactiveHostInventory,
+                            TurnToolContext.State tools,
+                            @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean retrievalOnly,
+                            @JsonInclude(JsonInclude.Include.NON_NULL) SkillReferences.Selection selectedSkill) {
+        public TurnState(boolean siteInteractive, String incidentRef, String viewerZone, boolean reviewOnly,
+                         String connectorId, boolean interactiveChat, boolean interactiveHostInventory,
+                         TurnToolContext.State tools) {
+            this(siteInteractive, incidentRef, viewerZone, reviewOnly, connectorId, interactiveChat,
+                    interactiveHostInventory, tools, false, null);
+        }
+
+        static TurnState capture(OrchestratorRequest request, TurnToolContext.State tools) {
+            return new TurnState(request.isSiteInteractive(), request.getIncidentRef(), request.getViewerZone(),
+                    request.isReviewOnly(), request.getConnectorId(), request.isInteractiveChat(),
+                    request.isInteractiveHostInventory(), tools, request.isRetrievalOnly(), request.getSelectedSkill());
+        }
+
+        static TurnState child(TurnToolContext.State tools) {
+            return new TurnState(false, null, null, false, null, false, false, tools);
+        }
+
+        void restore(OrchestratorRequest request) {
+            request.setSiteInteractive(siteInteractive);
+            request.setIncidentRef(incidentRef);
+            request.setViewerZone(viewerZone);
+            request.setReviewOnly(request.isReviewOnly() || reviewOnly || incidentRef != null);
+            request.setRetrievalOnly(request.isRetrievalOnly() || retrievalOnly || connectorId != null || selectedSkill != null);
+            request.setSelectedSkill(selectedSkill);
+            if (connectorId != null) request.setConnectorId(connectorId);
+            request.setInteractiveChat(interactiveChat);
+            request.setInteractiveHostInventory(interactiveHostInventory && request.isInteractiveHostInventory());
+            request.setTurnState(this);
+        }
+    }
+
+    public TurnState turnState() {
+        return payloadVersion == CURRENT_VERSION && repeatedGuard != null ? repeatedGuard.turnState() : null;
+    }
 
     /** Frozen child definition; never re-resolved from current settings on resume. */
     public record SubAgentSpec(String name, String systemPrompt, String permissions,
@@ -150,6 +198,30 @@ public record ContinuationPayload(
         List<MessagePayload> result = new ArrayList<>();
         for (Message message : messages) result.add(message(message));
         return List.copyOf(result);
+    }
+
+    public static final String REFERENCE = "easyshellReference";
+    static final String MATERIAL_UNAVAILABLE = "{\"status\":\"MATERIAL_UNAVAILABLE\","
+            + "\"message\":\"The call already finished. Its material cannot be verified now. Do not repeat actions.\"}";
+
+    /** Rebuild policy on resume. Never persist a prefetch, skill, summary or old source body for reinjection. */
+    static List<MessagePayload> forSuspension(List<Message> messages) {
+        var result = new ArrayList<MessagePayload>();
+        for (var message : messages) {
+            if (message instanceof SystemMessage || message.getMetadata().containsKey(REFERENCE)) continue;
+            if (message instanceof ToolResponseMessage response) {
+                result.add(new MessagePayload("tool", null, List.of(),
+                        response.getResponses().stream().map(ContinuationPayload::safeResponse).toList(), null));
+            } else {
+                result.add(message(message));
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    static ToolResponsePayload safeResponse(ToolResponseMessage.ToolResponse response) {
+        if ("findCapabilities".equals(response.name())) return response(response);
+        return new ToolResponsePayload(response.id(), response.name(), MATERIAL_UNAVAILABLE);
     }
 
     public static MessagePayload message(Message message) {

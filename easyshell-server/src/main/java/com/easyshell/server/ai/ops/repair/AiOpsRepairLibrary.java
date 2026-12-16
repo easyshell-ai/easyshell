@@ -44,7 +44,17 @@ public class AiOpsRepairLibrary {
     public record Detail(List<Authorization> authorizations, String approvalStatus, Long scriptVersion,
                          Verification verification) {}
 
-    public record References(List<Experience> experiences, List<Authorization> authorizations) {}
+    // Tool responses enter shared chat. Only the owner API may add grants and the release basis.
+    public record References(List<Experience> experiences) {}
+    public record ToolStatus(Long scriptVersion, ToolVerification verification) {}
+    public record ToolVerification(long attemptId, String status, String taskId, String jobId, String cause,
+                                   List<Predicate> prerequisites, List<Predicate> postconditions, List<Sample> before,
+                                   List<Sample> atSend, LocalDateTime receiptAt, List<Sample> after) {
+        Verification forOwner(String releaseBasis) {
+            return new Verification(attemptId, status, taskId, jobId, cause, prerequisites, postconditions,
+                    before, atSend, receiptAt, after, releaseBasis);
+        }
+    }
 
     private final AiOpsRepairStore store;
     private final AiOpsRepairService repairs;
@@ -89,14 +99,16 @@ public class AiOpsRepairLibrary {
                     + placeholders + ") ORDER BY e.id DESC LIMIT 20", mapper, ids.toArray()));
         }
         matches.addAll(store.jdbc.query(EXPERIENCES + " WHERE e.scope_kind='GENERAL' ORDER BY e.id DESC LIMIT 20", mapper));
-        var authorizations = store.jdbc.query("""
-                SELECT id FROM ai_ops_repair_authorization
-                WHERE actor_id=? AND agent_id=? AND generation=? AND state='ACTIVE'
-                ORDER BY id DESC LIMIT 20
-                """, (rs, n) -> rs.getLong("id"), binding.actorId(), binding.agentId(), binding.generation());
-        var active = authorizations.stream().map(id -> store.authorization(id, false).map(this::authorization).orElse(null))
-                .filter(Objects::nonNull).filter(grant -> "ACTIVE".equals(grant.status())).toList();
-        return new References(List.copyOf(matches), active);
+        return new References(List.copyOf(matches));
+    }
+
+    @Transactional(readOnly = true)
+    public ToolStatus toolStatus(Binding binding) {
+        repairs.requireScope(binding, false);
+        users.requireActive(binding.actorId());
+        return store.latestForOwner(binding.actorId(), binding.incidentId())
+                .map(attempt -> new ToolStatus(store.experienceVersion(attempt.assetId()), verification(attempt)))
+                .orElseGet(() -> new ToolStatus(null, null));
     }
 
     @Transactional
@@ -128,17 +140,22 @@ public class AiOpsRepairLibrary {
                         .filter(g -> g.actorId() == actor && g.agentId().equals(current.binding().agentId())
                                 && g.generation() == current.binding().generation()).orElse(null);
         var approval = AiOpsRepairApproval.read(store, current, grant);
-        var verification = store.one("""
-                SELECT before_json,send_before_json,after_json FROM ai_ops_repair_attempt WHERE id=? AND actor_id=?
-                """, (rs, n) -> new Verification(current.id(), current.state(), current.dispatchedTask(), current.jobId(),
-                filter.filter(current.intent().cause()),
-                current.intent().evidence().before(), current.intent().evidence().after(),
-                samples(rs.getString(1)), samples(rs.getString(2)), current.receiptAt(), samples(rs.getString(3)),
-                approval.releaseBasis()), current.id(), actor).orElse(null);
+        var verification = verification(current);
         var authorization = grant == null ? null : authorization(grant);
         Long version = grant != null && Objects.equals(grant.assetId(), current.assetId())
                 ? authorization.scriptVersion() : store.experienceVersion(current.assetId());
-        return new Detail(authorization == null ? List.of() : List.of(authorization), approval.status(), version, verification);
+        return new Detail(authorization == null ? List.of() : List.of(authorization), approval.status(), version,
+                verification == null ? null : verification.forOwner(approval.releaseBasis()));
+    }
+
+    private ToolVerification verification(AiOpsRepairStore.Attempt current) {
+        return store.one("""
+                SELECT before_json,send_before_json,after_json FROM ai_ops_repair_attempt WHERE id=? AND actor_id=?
+                """, (rs, n) -> new ToolVerification(current.id(), current.state(), current.dispatchedTask(), current.jobId(),
+                filter.filter(current.intent().cause()),
+                current.intent().evidence().before(), current.intent().evidence().after(),
+                samples(rs.getString(1)), samples(rs.getString(2)), current.receiptAt(), samples(rs.getString(3))),
+                current.id(), current.binding().actorId()).orElse(null);
     }
 
     // Decode storage-local timestamps so the HTTP time codec can project every sample like receiptAt.
@@ -177,6 +194,7 @@ public class AiOpsRepairLibrary {
 
     private Authorization authorization(AiOpsRepairStore.Authorization grant) {
         String status = grant.state();
+        if (!grant.currentConsent() && ("ACTIVE".equals(status) || "PENDING".equals(status))) status = "INACTIVE";
         if ("ACTIVE".equals(status) && (!hosts.isActiveGeneration(grant.actorId(), grant.agentId(), grant.generation())
                 || grant.assetId() == null || store.asset(grant.assetId())
                 .filter(asset -> repairs.assetCurrent(grant.actorId(), asset)).isEmpty())) status = "STALE";

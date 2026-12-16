@@ -2,27 +2,41 @@ package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.attachment.AttachmentService;
 import com.easyshell.server.ai.config.AgenticConfigService;
+import com.easyshell.server.ai.context.AiMessageContextService;
 import com.easyshell.server.ai.context.ChatContextCompactionService;
+import com.easyshell.server.ai.context.ModelHistory;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
+import com.easyshell.server.ai.orchestrator.ContinuationPayload;
+import com.easyshell.server.ai.orchestrator.OrchestratorRequest;
 import com.easyshell.server.ai.orchestrator.TokenEstimator;
+import com.easyshell.server.ai.security.AiLegacySessionWriter;
 import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.test.util.ReflectionTestUtils;
+import reactor.core.publisher.Flux;
 
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** Model-context reconstruction: checkpoint first, then only the raw tail. */
@@ -87,6 +101,76 @@ class AiChatServiceCompactionContextTest {
         List<Message> built = ReflectionTestUtils.invokeMethod(service, "buildMessages", all, "p", 1L, "s");
 
         assertThat(built).extracting(Message::getText).containsExactly("one", "two", "three");
+    }
+
+    @Test void hardTrimBudgetsOnlyTheSafeFallbackAndKeepsTheCurrentQuestion() {
+        var all = List.of(message(1, "user", "old"), message(2, "assistant", "ordinary"),
+                message(3, "user", "lookup"), message(4, "assistant", "WITHDRAWN"),
+                message(5, "user", "current"));
+        when(depend(ModelHistory.class).excluded(all)).thenReturn(Set.of(4L));
+        when(depend(ChatModelFactory.class).getContextWindowSize("p")).thenReturn(6);
+        when(depend(TokenEstimator.class).estimateMessage(any(Message.class))).thenReturn(1);
+
+        List<Message> built = ReflectionTestUtils.invokeMethod(service, "buildMessages", all, "p", 1L, "s");
+
+        assertThat(built).extracting(Message::getText).containsExactly("ordinary", "lookup", "current");
+        assertThat(all.get(3).getContent()).isEqualTo("WITHDRAWN");
+    }
+
+    @Test void finalTextOnlySegmentPersistsItsRestrictionWithoutAConnectorOrANewToolEvent() {
+        var request = new OrchestratorRequest();
+        request.setSessionId("s");
+        request.setUserId(1L);
+        request.setSiteInteractive(true);
+        Supplier<Flux<String>> work = () -> {
+            request.setRetrievalOnly(true);
+            request.getRun().recordToolCall("first", "searchKnowledge", "{}");
+            request.getRun().resetSegmentAfterSeal(24L);
+            request.getRun().append("answer for display");
+            return Flux.empty();
+        };
+        Flux<?> source = ReflectionTestUtils.invokeMethod(service, "withSessionActor", "s", request, "actor", work);
+        source.blockLast();
+
+        var data = ArgumentCaptor.forClass(String.class);
+        verify(depend(AiLegacySessionWriter.class)).saveRunMessageWithTrustedResults(eq("s"), eq("assistant"),
+                eq("answer for display"), isNull(), isNull(), any(), data.capture());
+        assertThat(ChatMessageServerSegments.displayOnly(data.getValue())).isTrue();
+        assertThat(data.getValue()).doesNotContain("answer for display");
+    }
+
+    @Test void currentContinuationReplaysOnlyActiveUserTextAndEmptyCallEnvelopes() {
+        var active = List.of(message(1, "user", "question"), message(2, "assistant", "WITHDRAWN"));
+        when(depend(AiMessageContextService.class).activeMessages("s", 1L)).thenReturn(active);
+        var row = mock(AiChatContinuationService.Row.class);
+        when(row.sessionId()).thenReturn("s");
+        when(row.userId()).thenReturn(1L);
+        var payload = mock(ContinuationPayload.class);
+        when(payload.turnState()).thenReturn(new ContinuationPayload.TurnState(
+                true, null, null, false, null, true, false, null));
+        var call = new ContinuationPayload.ToolCallPayload("c1", "function", "readSiteRecord", "WITHDRAWN_ARGS");
+        var result = new ContinuationPayload.ToolResponsePayload("c1", "readSiteRecord", "WITHDRAWN_DATA");
+        when(payload.messages()).thenReturn(List.of(
+                new ContinuationPayload.MessagePayload("user", "<conversation-checkpoint>WITHDRAWN", List.of(), List.of(), null),
+                new ContinuationPayload.MessagePayload("user", "question", List.of(), List.of(), null),
+                new ContinuationPayload.MessagePayload("assistant", "WITHDRAWN", List.of(), List.of(), null),
+                new ContinuationPayload.MessagePayload("assistant", "WITHDRAWN", List.of(call), List.of(), null, "WITHDRAWN"),
+                new ContinuationPayload.MessagePayload("tool", null, List.of(), List.of(result), null)));
+
+        List<Message> replay = ReflectionTestUtils.invokeMethod(service, "resumeMessages", payload, row);
+
+        assertThat(replay).hasSize(3);
+        assertThat(replay.get(0).getText()).isEqualTo("question");
+        var envelope = (AssistantMessage) replay.get(1);
+        assertThat(envelope.getText()).isNullOrEmpty();
+        assertThat(envelope.getReasoning()).isEmpty();
+        assertThat(envelope.getToolCalls()).singleElement().satisfies(tool -> {
+            assertThat(tool.id()).isEqualTo("c1");
+            assertThat(tool.arguments()).isEqualTo("{}");
+        });
+        var receipt = ((ToolResponseMessage) replay.get(2)).getResponses().get(0);
+        assertThat(receipt.id()).isEqualTo("c1");
+        assertThat(receipt.responseData()).contains("MATERIAL_UNAVAILABLE").doesNotContain("WITHDRAWN");
     }
 
     private static AiChatMessage message(long id, String role, String content) {

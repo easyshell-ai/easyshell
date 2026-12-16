@@ -28,12 +28,16 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
-import java.util.Optional;
 import java.util.stream.IntStream;
 
 import static com.easyshell.server.ai.model.entity.AiChatCompaction.REASON_AUTO;
@@ -145,6 +149,7 @@ public class ChatContextCompactionService {
     private final AiChatSessionRepository sessions;
     private final AiChatCompactionRepository compactions;
     private final AiMessageContextService contextMessages;
+    private final ModelHistory modelHistory;
     private final ChatModelFactory chatModels;
     private final TokenEstimator tokenEstimator;
     private final AgenticConfigService config;
@@ -163,10 +168,11 @@ public class ChatContextCompactionService {
             ChatModelFactory chatModels, TokenEstimator tokenEstimator, AgenticConfigService config,
             SensitiveDataFilter sensitiveDataFilter, AuditLogService audit,
             AiSessionAccess sessionAccess, LiteUserAccess users,
-            PlatformTransactionManager transactionManager) {
+            PlatformTransactionManager transactionManager, ModelHistory modelHistory) {
         this.sessions = sessions;
         this.compactions = compactions;
         this.contextMessages = contextMessages;
+        this.modelHistory = modelHistory;
         this.chatModels = chatModels;
         this.tokenEstimator = tokenEstimator;
         this.config = config;
@@ -217,22 +223,30 @@ public class ChatContextCompactionService {
     public CheckpointContext checkpointContext(String sessionId, List<AiChatMessage> activeMessages,
                                                Long userId) {
         if (sessionId == null || activeMessages == null || activeMessages.isEmpty()) return null;
-        Optional<AiChatCompaction> latest = compactions
-                .findFirstBySessionIdAndStatusOrderByIdDesc(sessionId, STATUS_COMPLETED);
-        if (latest.isEmpty()) return null;
-        AiChatCompaction checkpoint = latest.get();
+        var checkpoint = completed(sessionId);
+        if (checkpoint == null) return null;
+        return validated(checkpoint, ModelHistory.select(modelHistory, activeMessages));
+    }
+
+    private AiChatCompaction completed(String sessionId) {
+        return compactions.findFirstBySessionIdAndStatusOrderByIdDesc(sessionId, STATUS_COMPLETED).orElse(null);
+    }
+
+    private CheckpointContext validated(AiChatCompaction checkpoint, ModelHistory.Projection history) {
+        if (checkpoint == null) return null;
+        String sessionId = checkpoint.getSessionId();
         if (checkpoint.getSummary() == null || checkpoint.getSummary().isBlank()
                 || checkpoint.getKeepFromMessageId() == null) {
             return null;
         }
-        List<AiChatMessage> sorted = sorted(activeMessages);
+        List<AiChatMessage> sorted = sorted(history.messages());
         int keepIndex = indexOf(sorted, checkpoint.getKeepFromMessageId());
         int coveredFrom = checkpoint.getCoveredFromMessageId() == null ? -1
                 : indexOf(sorted, checkpoint.getCoveredFromMessageId());
         int coveredTo = checkpoint.getCoveredToMessageId() == null ? -1
                 : indexOf(sorted, checkpoint.getCoveredToMessageId());
         // A revert/fork, missing source message, or uncovered gap makes the stored IDs stale;
-        // ignore the checkpoint and use the full active transcript. Requiring the covered range
+        // ignore the checkpoint and use the filtered active transcript. Requiring the covered range
         // to start at the oldest row and end immediately before keepFrom guarantees no active
         // message is silently dropped between the summary and the replayed tail.
         if (keepIndex <= 0 || coveredFrom != 0 || coveredTo != keepIndex - 1) {
@@ -240,8 +254,42 @@ public class ChatContextCompactionService {
                     checkpoint.getId());
             return null;
         }
+        // Matching endpoints alone cannot detect a revoked answer in the middle of a range.
+        if (checkpoint.getNativePayload() == null) {
+            if (history.restricted() || modelHistory.changedBranch(sessionId)
+                    || sorted.stream().anyMatch(message -> !sessionId.equals(message.getSessionId()))) return null;
+        } else if (!checkpoint.getNativePayload().equals(provenance(sessionId, sorted.subList(0, keepIndex),
+                checkpoint.getKeepFromMessageId(), checkpoint.getSummary()))) {
+            return null;
+        }
         List<AiChatMessage> tail = List.copyOf(sorted.subList(keepIndex, sorted.size()));
         return new CheckpointContext(checkpointText(checkpoint.getSummary()), tail);
+    }
+
+    /** Server-only checkpoint metadata. Bind the exact ordered, filtered prefix without copying prose. */
+    private static String provenance(String sessionId, List<AiChatMessage> prefix, long keepFrom, String summary) {
+        try {
+            var digest = MessageDigest.getInstance("SHA-256");
+            update(digest, sessionId);
+            update(digest, Long.toString(keepFrom));
+            update(digest, summary);
+            for (var message : prefix) {
+                update(digest, message.getSessionId());
+                update(digest, String.valueOf(message.getId()));
+                update(digest, message.getRole());
+                update(digest, message.getToolName());
+                update(digest, message.getContent());
+            }
+            return "model-history:v1:" + HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException(unavailable);
+        }
+    }
+
+    private static void update(MessageDigest digest, String field) {
+        byte[] bytes = field == null ? null : field.getBytes(StandardCharsets.UTF_8);
+        digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(bytes == null ? -1 : bytes.length).array());
+        if (bytes != null) digest.update(bytes);
     }
 
     // ---------------------------------------------------------------------
@@ -269,13 +317,14 @@ public class ChatContextCompactionService {
             int ceiling = ceiling(provider);
             if (ceiling <= 0) return null; // unknown or too-small window: use hard trim only
 
-            List<AiChatMessage> messages = contextMessages.activeMessages(sessionId, userId);
+            var history = ModelHistory.select(modelHistory, contextMessages.activeMessages(sessionId, userId));
+            List<AiChatMessage> messages = history.messages();
             Selection selection = selectRange(messages, keepTokens());
             if (selection == null) return null; // nothing older than the current exchange
             // If the retained exchange alone already exceeds the ceiling, even a perfect
             // summary cannot make the next request fit; skip pointless repeated model calls.
             if (estimate(selection.kept()) >= ceiling) return null;
-            CheckpointContext checkpoint = checkpointContext(sessionId, messages, userId);
+            CheckpointContext checkpoint = validated(completed(sessionId), history);
             if (estimateEffective(checkpoint, messages) < ceiling) return null;
 
             AiChatCompaction row;
@@ -305,15 +354,16 @@ public class ChatContextCompactionService {
         try {
             AiChatSession session = sessions.findById(sessionId)
                     .orElseThrow(() -> new CompactionFailure("Session not found"));
-            List<AiChatMessage> messages = contextMessages.activeMessages(sessionId, session.getUserId());
+            var history = ModelHistory.select(modelHistory, contextMessages.activeMessages(sessionId, session.getUserId()));
+            List<AiChatMessage> messages = history.messages();
             Selection selection = selectRange(messages, keepTokens());
             if (selection == null) throw new CompactionFailure("No compactable history");
 
-            String previousSummary = checkpointContext(sessionId, messages, null) == null ? null
-                    : compactions.findFirstBySessionIdAndStatusOrderByIdDesc(sessionId, STATUS_COMPLETED)
-                            .map(AiChatCompaction::getSummary)
-                            .filter(summary -> summary != null && !summary.isBlank())
-                            .orElse(null);
+            // Never re-fetch an unchecked row, or carry facts from outside the new covered prefix.
+            var previous = completed(sessionId);
+            var checked = validated(previous, history);
+            String previousSummary = checked != null && checked.tail().size() >= selection.kept().size()
+                    ? previous.getSummary() : null;
             String summary = sensitiveDataFilter.filter(
                     summarize(selection.summarized(), previousSummary, provider, model));
             if (summary == null || summary.isBlank()) {
@@ -469,6 +519,8 @@ public class ChatContextCompactionService {
                         row.setKeepFromMessageId(selection.keepFromMessageId());
                         row.setCoveredFromMessageId(selection.coveredFromMessageId());
                         row.setCoveredToMessageId(selection.coveredToMessageId());
+                        row.setNativePayload(provenance(row.getSessionId(), selection.summarized(),
+                                selection.keepFromMessageId(), summary));
                     }
                 } else {
                     row.setSummary(null);

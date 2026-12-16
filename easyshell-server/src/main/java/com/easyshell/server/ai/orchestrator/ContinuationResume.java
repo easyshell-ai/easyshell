@@ -26,6 +26,10 @@ public record ContinuationResume(
         ContinuationPayload.SubAgentSpec subAgent,
         int delegationStep,
         String pendingInvocationId) {
+    public ContinuationPayload.TurnState turnState() {
+        return repeatedGuard == null ? null : repeatedGuard.turnState();
+    }
+
     public ContinuationResume(String continuationId, String waitKind, String pendingToolCallId,
                               String pendingToolName, String pendingAnswer, int iteration, int consecutiveErrors,
                               int totalToolCalls, String fullResponseText,

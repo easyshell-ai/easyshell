@@ -144,6 +144,7 @@ export class EasyShellClient {
     const headers = new Headers();
     headers.set("Authorization", `Bearer ${this.token}`);
     headers.set("Accept", "application/json");
+    if (method === "POST" && path === CHAT_RUNS) headers.set("X-EasyShell-Relay", "mcp");
     if (options.idempotencyKey) headers.set("Idempotency-Key", options.idempotencyKey);
     if (body !== undefined) {
       headers.set("Content-Type", "application/json");

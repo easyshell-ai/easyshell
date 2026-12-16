@@ -1,0 +1,52 @@
+{
+  "en-US": {
+    "readOnly": "Read-only evidence",
+    "openControls": "Open investigation controls",
+    "policyHint": "Opening the controls may automatically approve pending commands based on your settings."
+  },
+  "zh-CN": {
+    "readOnly": "只读证据",
+    "openControls": "打开调查操作面板",
+    "policyHint": "打开面板后，系统可能会根据你的设置自动批准待审批的命令。"
+  },
+  "zh-TW": {
+    "readOnly": "唯讀證據",
+    "openControls": "開啟調查操作面板",
+    "policyHint": "開啟面板後，系統可能會根據你的設定自動核准待審的命令。"
+  },
+  "ja-JP": {
+    "readOnly": "証拠（読み取り専用）",
+    "openControls": "調査の操作パネルを開く",
+    "policyHint": "パネルを開くと、設定に応じて承認待ちのコマンドが自動的に承認される場合があります。"
+  },
+  "ko-KR": {
+    "readOnly": "읽기 전용 증거",
+    "openControls": "조사 제어판 열기",
+    "policyHint": "제어판을 열면 설정에 따라 대기 중인 명령이 자동으로 승인될 수 있습니다."
+  },
+  "de-DE": {
+    "readOnly": "Nachweise (schreibgeschützt)",
+    "openControls": "Untersuchungssteuerung öffnen",
+    "policyHint": "Beim Öffnen können ausstehende Befehle je nach Ihren Einstellungen automatisch genehmigt werden."
+  },
+  "fr-FR": {
+    "readOnly": "Éléments de preuve en lecture seule",
+    "openControls": "Ouvrir le panneau de contrôle de l’enquête",
+    "policyHint": "Selon vos paramètres, l’ouverture du panneau peut approuver automatiquement les commandes en attente."
+  },
+  "es-ES": {
+    "readOnly": "Evidencia de solo lectura",
+    "openControls": "Abrir los controles de la investigación",
+    "policyHint": "Al abrir los controles, los comandos pendientes podrían aprobarse automáticamente según tu configuración."
+  },
+  "pt-BR": {
+    "readOnly": "Evidências somente para leitura",
+    "openControls": "Abrir os controles da investigação",
+    "policyHint": "Ao abrir os controles, os comandos pendentes podem ser aprovados automaticamente conforme suas configurações."
+  },
+  "ru-RU": {
+    "readOnly": "Данные расследования (только чтение)",
+    "openControls": "Открыть панель управления расследованием",
+    "policyHint": "При открытии панели ожидающие команды могут быть одобрены автоматически в соответствии с вашими настройками."
+  }
+}

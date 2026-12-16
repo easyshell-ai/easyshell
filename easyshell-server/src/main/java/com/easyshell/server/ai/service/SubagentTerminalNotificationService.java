@@ -300,7 +300,11 @@ public class SubagentTerminalNotificationService {
         request.setSessionId(parent.getId());
         request.setMessage(renderSyntheticMessage(row));
         request.setSkipPlanning(true);
-        AiChatRuns.DeliverySettings settings = runs == null ? null : runs.deliverySettings(parent.getId());
+        var source = runs == null ? null : runs.deliverySource(parent.getId());
+        var settings = source != null && queue.wasRunActor(parent.getId(), source.runId(), row.userId())
+                ? source.settings() : null;
+        // A queued completion is reference material, not a new request to act.
+        request.setEnableTools(false);
         if (settings != null) {
             if (settings.provider() != null && !settings.provider().isBlank()) request.setProvider(settings.provider());
             if (settings.model() != null && !settings.model().isBlank()) request.setModel(settings.model());
@@ -313,8 +317,8 @@ public class SubagentTerminalNotificationService {
                 }
             }
             if (settings.agentKey() != null && !settings.agentKey().isBlank()) request.setAgentKey(settings.agentKey());
-            if (settings.enableTools() != null) request.setEnableTools(settings.enableTools());
-        } else if (parent.getProvider() != null && !parent.getProvider().isBlank()) {
+        } else if (Long.valueOf(row.userId()).equals(parent.getUserId())
+                && parent.getProvider() != null && !parent.getProvider().isBlank()) {
             request.setProvider(parent.getProvider());
         }
         return request;

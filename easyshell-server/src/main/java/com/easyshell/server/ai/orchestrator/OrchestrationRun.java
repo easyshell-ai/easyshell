@@ -1,6 +1,8 @@
 package com.easyshell.server.ai.orchestrator;
 
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.assistant.MaterialAnswer;
+import com.easyshell.server.ai.assistant.ReviewFacts;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
 
@@ -19,6 +21,8 @@ public final class OrchestrationRun {
     private final CompletableFuture<Void> quiescence = new CompletableFuture<>();
     private final Set<Ticket> tickets = new HashSet<>();
     private final Set<Runnable> cancellationHooks = new HashSet<>();
+    private final ReviewFacts reviewFacts = new ReviewFacts();
+    private final MaterialAnswer materialAnswer = new MaterialAnswer();
     private boolean cancelled;
     private boolean sealed;
     private boolean failed;
@@ -49,6 +53,8 @@ public final class OrchestrationRun {
     }
 
     public String runId() { return runId; }
+    public ReviewFacts reviewFacts() { return reviewFacts; }
+    public MaterialAnswer materialAnswer() { return materialAnswer; }
     public boolean requiresParentLink() { return parentLinkRequired; }
 
     /** The delegated run's registry assigns its ID before the source is subscribed. */

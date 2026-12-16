@@ -1,5 +1,5 @@
 import { darkTheme, lightTheme, themeByMode } from './themeConfig';
-import { DEFAULT_ACCENT } from './appearance';
+import type { ThemePreset } from './appearance';
 
 /** Keep the same semantic meanings while reusing shared site tokens for brand and neutral colors. */
 export type SemanticKey =
@@ -51,13 +51,15 @@ export function semanticVar(key: SemanticKey, part: keyof SemanticColors = 'text
   return `var(--${SEMANTIC_CSS_PREFIX}-${kebab(key)}-${part})`;
 }
 /** Inject application semantic variables here. Ant Design supplies base colors through cssVar. */
-export function applySemanticColors(mode: SemanticMode, accentColor = DEFAULT_ACCENT): void {
+export function applySemanticColors(mode: SemanticMode, accentColor?: string, preset?: ThemePreset): void {
   if (typeof document === 'undefined') return;
-  const token = themeByMode(mode === 'dark', accentColor).token!;
+  const token = themeByMode(mode === 'dark', accentColor, preset).token!;
   for (const [key, modes] of Object.entries(SEMANTIC)) {
     const colors = key === 'waiting' || key === 'approvalWaiting'
       ? { text: token.colorPrimaryText!, bg: token.colorPrimaryBg!, border: token.colorPrimaryBorder! }
-      : modes[mode];
+      : modes === inactive
+        ? { text: token.colorTextSecondary!, bg: token.colorFillSecondary!, border: token.colorBorder! }
+        : modes[mode];
     for (const [part, color] of Object.entries(colors)) {
       document.documentElement.style.setProperty(`--${SEMANTIC_CSS_PREFIX}-${kebab(key)}-${part}`, color);
     }

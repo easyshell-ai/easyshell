@@ -1,0 +1,159 @@
+import request from './request';
+import { businessErrorCode } from '../i18n/visibleError';
+import type { AiModelSettings, ApiResponse } from '../types';
+
+export interface DraftFields extends AiModelSettings {
+  name?: string;
+  objective?: string;
+  scope?: string;
+  agentKey?: string;
+  targetType?: 'agent' | 'cluster' | null;
+  targetIds?: string[];
+  expectedGenerations?: Record<string, number>;
+  enabled?: boolean;
+  notifyCompleted?: boolean;
+  notifyChannels?: string[];
+  networkTargets?: string[];
+  probeIds?: number[];
+}
+
+export interface BusinessDraft {
+  id: string;
+  version: number;
+  type: 'OPS_PLAN' | 'SECURITY_SCAN' | 'MANUAL_PLAN';
+  fields: DraftFields;
+  staleTargets?: boolean;
+  businessId?: number | null;
+}
+
+export interface BusinessFormProps {
+  draft: BusinessDraft;
+  onEdit: (fields: DraftFields) => void;
+  beforeSubmit: () => Promise<Pick<BusinessDraft, 'id' | 'version'>>;
+  onConflict?: () => void;
+  onAccepted: (businessId: number) => void;
+  onCancel: () => void;
+}
+
+export class DraftConflict extends Error {}
+export class DraftSelectionError extends Error {
+  readonly reason: 'targetLimit' | 'targetsChanged';
+
+  constructor(reason: DraftSelectionError['reason']) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+/** Preserve the installation seen at selection time until that host is explicitly removed. */
+export function observeHosts(ids: string[], catalog: { id: string; generation?: number | null }[],
+  previous?: Record<string, number>) {
+  if (!ids.length) return undefined;
+  const hosts = new Map(catalog.map(host => [host.id, host.generation]));
+  return Object.fromEntries(ids.map(id => [
+    id, previous && Object.hasOwn(previous, id) ? previous[id] : hosts.get(id) ?? 0,
+  ]));
+}
+
+function validId(id: string) {
+  return typeof id === 'string' && /^[\w-]{1,128}$/.test(id);
+}
+
+function positive(id: number) {
+  return Number.isSafeInteger(id) && id > 0;
+}
+
+/** Project both directions: neither a stored suggestion nor a form snapshot carries approval settings. */
+export function draftFields(fields: DraftFields): DraftFields {
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) throw new Error('Invalid draft fields');
+  const result: DraftFields = {};
+  for (const key of ['name', 'objective', 'scope', 'model', 'provider', 'agentKey'] as const) {
+    const value = fields[key];
+    if (value == null) continue;
+    if (typeof value !== 'string') throw new Error('Invalid draft text');
+    result[key] = value;
+  }
+  const { reasoningEffort, targetType, probeIds } = fields;
+  if (reasoningEffort != null) {
+    if (!['', 'low', 'medium', 'high'].includes(reasoningEffort)) throw new Error('Invalid reasoning effort');
+    result.reasoningEffort = reasoningEffort;
+  }
+  if (targetType !== undefined) {
+    if (targetType !== null && targetType !== 'agent' && targetType !== 'cluster') throw new Error('Invalid target type');
+    result.targetType = targetType;
+  }
+  for (const key of ['targetIds', 'networkTargets', 'notifyChannels'] as const) {
+    const values = fields[key];
+    if (values == null) continue;
+    if (!Array.isArray(values) || !values.every(value => typeof value === 'string')) throw new Error('Invalid selection');
+    result[key] = [...values];
+  }
+  if (probeIds != null) {
+    if (!Array.isArray(probeIds) || !probeIds.every(positive)) throw new Error('Invalid probe identifiers');
+    result.probeIds = [...probeIds];
+  }
+  for (const key of ['enabled', 'notifyCompleted'] as const) {
+    const value = fields[key];
+    if (value == null) continue;
+    if (typeof value !== 'boolean') throw new Error('Invalid draft option');
+    result[key] = value;
+  }
+  return result;
+}
+
+export function readBusinessDraft(value: BusinessDraft): BusinessDraft | null {
+  if (!value || !validId(value.id) || !positive(value.version)
+    || !['OPS_PLAN', 'SECURITY_SCAN', 'MANUAL_PLAN'].includes(value.type)
+    || (value.staleTargets != null && typeof value.staleTargets !== 'boolean')
+    || (value.businessId != null && (!positive(value.businessId) || value.type === 'MANUAL_PLAN'))) return null;
+  const { id, type, version, staleTargets, businessId } = value;
+  try {
+    const fields = draftFields(value.fields);
+    // The server omits null properties. Only the network editor writes a network selection without a host type.
+    if (type === 'OPS_PLAN' && fields.targetType === undefined && fields.networkTargets && !fields.targetIds?.length) {
+      fields.targetType = null;
+    }
+    return { id, type, version, fields, staleTargets, businessId };
+  } catch {
+    return null;
+  }
+}
+
+function path(id: string) {
+  if (!validId(id)) throw new Error('Invalid draft identifier');
+  return `/v1/ai/chat/drafts/${encodeURIComponent(id)}`;
+}
+
+function checked(result: ApiResponse<BusinessDraft>, expected: BusinessDraft, saved: boolean) {
+  if (result.code === 409 || result.code === 412) throw new DraftConflict();
+  const current = result.code === 200 && readBusinessDraft(result.data);
+  if (!current || current.id !== expected.id || current.type !== expected.type) throw new Error('Draft unavailable');
+  if (current.version < expected.version || (saved && current.version === expected.version && current.businessId == null)
+    || (expected.businessId != null && current.businessId !== expected.businessId)) throw new DraftConflict();
+  return current;
+}
+
+export async function getBusinessDraft(expected: BusinessDraft, signal: AbortSignal) {
+  const result = await request.get<never, ApiResponse<BusinessDraft>>(path(expected.id), { signal });
+  return checked(result, expected, false);
+}
+
+export async function saveBusinessDraft(expected: BusinessDraft, fields: DraftFields, signal: AbortSignal) {
+  if (expected.type === 'MANUAL_PLAN' || expected.businessId != null) throw new DraftConflict();
+  const { expectedGenerations } = fields;
+  if (expectedGenerations && !Object.values(expectedGenerations).every(positive)) {
+    throw new DraftSelectionError('targetsChanged');
+  }
+  const body = { version: expected.version, fields: draftFields(fields), ...(expectedGenerations && { expectedGenerations }) };
+  // A normal navigation can outlive the document. Keep small edits eligible for fetch's unload budget.
+  const keepalive = new Blob([JSON.stringify(body)]).size < 64 * 1024;
+  const result = await request.put<never, ApiResponse<BusinessDraft>>(path(expected.id), body, {
+    signal, adapter: ['fetch', 'xhr'], fetchOptions: { keepalive },
+  });
+  if (result.code === 400) {
+    const code = businessErrorCode(result);
+    if (code === 'CHAT_DRAFT_TARGET_LIMIT') throw new DraftSelectionError('targetLimit');
+    if (code === 'CHAT_DRAFT_TARGETS_CHANGED') throw new DraftSelectionError('targetsChanged');
+  }
+  return checked(result, expected, true);
+}

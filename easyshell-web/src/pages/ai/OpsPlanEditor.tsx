@@ -1,25 +1,32 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Alert, Button, Form, Input, Modal, Pagination, Radio, Select, Switch } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import { getAiConfig } from '../../api/ai';
-import { getOpsPlan, listOpsPlans, saveOpsPlan, type OpsNetworkBinding, type OpsPlan, type OpsPlanInput } from '../../api/aiOps';
+import { getOpsPlan, getOpsPlanSubmission, saveOpsPlan, type OpsNetworkBinding, type OpsPlan, type OpsPlanInput } from '../../api/aiOps';
+import { observeHosts, type BusinessDraft, type BusinessFormProps, type DraftFields } from '../../api/businessDrafts';
 import { getClusterDetail, getClusterList } from '../../api/cluster';
 import { getHostList } from '../../api/host';
 import { getMonitorPage, type MonitorProbe, type ProbeSummary } from '../../api/monitor';
+import { getSessionEpoch } from '../../api/request';
 import HelpTip from '../../components/common/HelpTip';
+import { useVerifiedSession } from '../../contexts/verifiedSession';
 import { useAiReadiness } from '../../hooks/useAiReadiness';
 import { useOpsResource } from '../../hooks/useOpsResource';
+import { useWorkspaceModels } from '../../hooks/useWorkspaceModels';
 import type { AiModelSettings } from '../../types';
 import { businessErrorCode, operationError } from '../../i18n/visibleError';
 import { opsPlanPath, readOpsPlansPage } from '../../router/paths';
+import { maskChatSecrets } from '../../utils/chatDisplay';
+import { useSubmissionKey } from '../../hooks/useSubmissionKey';
 import { requestSettings } from '../../utils/settingsNavigation';
 import MonitorProbeEditor from '../monitor/MonitorProbeEditor';
 import OpsFormField from './OpsFormField';
-import ModelSettingsField from './ModelSettingsField';
+import { ModelSettingsControls } from './ModelSettingsField';
 import { OpsApprovalField } from './OpsAutoApproval';
 import { activePlanStates, configurationStatus } from './opsPlanActions';
 import { matchesPlanSave, sameBindings, sameSelection } from './opsPlanSave';
+import { planModel, useSimilarPlans } from './opsPlanSuggestions';
 
 const defaults: OpsPlanInput = {
   name: '',
@@ -61,6 +68,35 @@ function addresses(targets?: string[]): string[] {
   return [...new Set(targets?.map(value => value.trim()).filter(Boolean))];
 }
 
+function initialFields(plan: OpsPlan | null, manual: boolean, draft?: BusinessDraft): PlanFields {
+  if (!draft) {
+    const targetType = plan ? plan.targetType ?? 'network' : 'agent';
+    return { ...defaults, ...plan, ...draftForScope(plan, targetType), targetType,
+      autoConfigure: !manual && plan?.autoConfigure !== false };
+  }
+  const fields = draft.fields;
+  const targetType = fields.targetType ?? (fields.networkTargets != null ? 'network' : 'agent');
+  return {
+    ...defaults, bindings: {}, targetType,
+    name: fields.name ?? '', objective: fields.objective ?? '',
+    targetIds: draft.staleTargets || targetType === 'network' ? [] : fields.targetIds ?? [],
+    networkTargets: draft.staleTargets || targetType !== 'network' ? [] : fields.networkTargets ?? [],
+    enabled: fields.enabled ?? defaults.enabled, notifyCompleted: fields.notifyCompleted ?? defaults.notifyCompleted,
+    notifyChannels: fields.notifyChannels ?? defaults.notifyChannels,
+  };
+}
+
+function editableFields(values: PlanFields, model: AiModelSettings): DraftFields {
+  const network = values.targetType === 'network';
+  return {
+    name: values.name, objective: values.objective, enabled: values.enabled,
+    targetType: values.targetType === 'network' ? null : values.targetType,
+    targetIds: network ? [] : values.targetIds ?? [], networkTargets: network ? addresses(values.networkTargets) : [],
+    notifyChannels: values.notifyChannels ?? [], notifyCompleted: values.notifyCompleted,
+    provider: model.provider, model: model.model, reasoningEffort: model.reasoningEffort,
+  };
+}
+
 function CatalogHint({ reload }: { reload: () => void }) {
   const { t } = useTranslation();
   return <div className="ops-catalog-hint">
@@ -69,25 +105,61 @@ function CatalogHint({ reload }: { reload: () => void }) {
   </div>;
 }
 
-export default function OpsPlanEditor({ plan, startManual = false, approvalDisabled, close, saved }: {
+type EditorProps = {
   plan: OpsPlan | null; startManual?: boolean; approvalDisabled?: boolean; close: () => void; saved: (result: OpsPlan) => void;
+};
+
+export default function OpsPlanEditor(props: EditorProps) {
+  const session = useVerifiedSession();
+  return <PlanForm key={`${session?.epoch}:${session?.userId}`} {...props} owner={session?.userId} />;
+}
+
+export function OpsPlanCardForm(card: BusinessFormProps) {
+  const session = useVerifiedSession();
+  if (!session || card.draft.type !== 'OPS_PLAN' || card.draft.businessId != null) return null;
+  return <PlanForm key={`${session.epoch}:${card.draft.id}`} plan={null} card={card} owner={session.userId}
+    close={card.onCancel} saved={plan => card.onAccepted(plan.id)} />;
+}
+
+function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, card, owner }: EditorProps & {
+  card?: BusinessFormProps; owner?: number;
 }) {
   const { t } = useTranslation();
   const [form] = Form.useForm<PlanFields>();
+  const uid = useId();
+  const formName = card ? `opsPlan_${uid}` : undefined;
+  const fieldId = (name: string) => formName ? `${formName}_${name}` : name;
   const [params] = useSearchParams();
   const plansPage = readOpsPlansPage(params);
-  const initialScope = plan ? plan.targetType ?? 'network' : 'agent';
+  const [initial] = useState(() => initialFields(plan, startManual, card?.draft));
+  const submission = useSubmissionKey('plan', plan ? undefined : owner, card?.draft.id);
+  const submissionKey = submission.key;
+  const observed = useRef<DraftFields['expectedGenerations']>(undefined);
+  const [epoch] = useState(getSessionEpoch);
+  const mounted = useRef(false);
+  const current = () => mounted.current && epoch === getSessionEpoch();
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const initialScope = initial.targetType;
   const type = Form.useWatch('targetType', form) ?? initialScope;
-  const enabled = Form.useWatch('enabled', form) ?? plan?.enabled ?? defaults.enabled;
-  const autoConfigure = (Form.useWatch('autoConfigure', form) ?? (!startManual && plan?.autoConfigure !== false)) !== false;
-  const selectedTargetIds = Form.useWatch('targetIds', form) ?? plan?.targetIds ?? [];
-  const selectedProbeIds = Form.useWatch('probeIds', form) ?? plan?.probeIds ?? [];
-  const selectedObjective = Form.useWatch('objective', form) ?? plan?.objective ?? '';
+  const enabled = Form.useWatch('enabled', form) ?? initial.enabled;
+  const autoConfigure = (Form.useWatch('autoConfigure', form) ?? initial.autoConfigure) !== false;
+  const selectedTargetIds = Form.useWatch('targetIds', form) ?? initial.targetIds;
+  const selectedProbeIds = Form.useWatch('probeIds', form) ?? initial.probeIds;
+  const selectedObjective = Form.useWatch('objective', form) ?? initial.objective;
+  const selectedChannels = Form.useWatch('notifyChannels', form) ?? initial.notifyChannels;
   const initialProvider = plan?.provider === 'default' ? '' : plan?.provider ?? '';
   const initialModel = plan?.model ?? '';
-  const [modelSelection, selectModel] = useState<AiModelSettings>({
-    provider: initialProvider, model: initialModel, reasoningEffort: plan?.reasoningEffort,
-  });
+  const catalog = useWorkspaceModels();
+  const [selection, selectModel] = useState<AiModelSettings>(() => ({
+    provider: card?.draft.fields.provider || initialProvider, model: card?.draft.fields.model || initialModel,
+    reasoningEffort: card?.draft.fields.reasoningEffort ?? plan?.reasoningEffort,
+  }));
+  const resolvedModel = planModel(selection, catalog.groups);
+  const modelSelection = card ? resolvedModel.value : selection;
+  const checkSelection = !!card && resolvedModel.unavailable;
   const reasoningEffort = modelSelection.reasoningEffort ?? '';
   const modelChanged = modelSelection.provider !== initialProvider || modelSelection.model !== initialModel;
   const selectedAddresses = Form.useWatch('networkTargets', form);
@@ -98,9 +170,15 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
   const [advanced, setAdvanced] = useState(false);
   const [saving, setSaving] = useState(false);
   const saveInFlight = useRef(false);
-  const [error, setError] = useState('');
-  const [unconfirmed, setUnconfirmed] = useState<OpsPlanInput>();
-  const [checkedPlans, setCheckedPlans] = useState<OpsPlan[]>();
+  type FieldName = Parameters<typeof form.scrollToField>[0];
+  const [error, setError] = useState<{ message: string; fields?: FieldName[] }>();
+  const summary = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error) summary.current?.focus();
+  }, [error]);
+  const [uncertainSave, setUnconfirmed] = useState<OpsPlanInput | 'create'>();
+  const unconfirmed = uncertainSave ?? (submission.pending ? 'create' : undefined);
+  const [checkedPlan, setCheckedPlan] = useState<OpsPlan | null>();
   const [checkingSave, setCheckingSave] = useState(false);
   const [checkError, setCheckError] = useState(false);
   const [creatingMonitor, setCreatingMonitor] = useState(false);
@@ -121,12 +199,13 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
   const clusters = useOpsResource(getClusterList, undefined, type === 'cluster');
   const loadProbes = useCallback(() => getMonitorPage({ page: probePage, size: 100 }), [probePage]);
   const probes = useOpsResource(loadProbes, undefined, showMonitors);
-  const config = useOpsResource(getAiConfig, undefined, advanced);
+  const externalChannels = selectedChannels.some(channel => channel !== 'inapp');
+  const config = useOpsResource(getAiConfig, undefined, advanced || !!card && externalChannels);
   const { readiness, loading: checkingModel } = useAiReadiness();
   const previousAddresses = plan?.networkTargets ?? [];
   const latestStatus = plan && configurationStatus(plan);
   const latestError = plan?.configuration ? plan.configuration.error : plan?.lastError;
-  const currentAddresses = showAddresses ? addresses(selectedAddresses ?? draftForScope(plan, type).networkTargets) : [];
+  const currentAddresses = showAddresses ? addresses(selectedAddresses ?? initial.networkTargets) : [];
   const usesDefaultProvider = !modelSelection.provider || modelSelection.provider === readiness?.chatProvider;
   const usesDefaultModel = !modelSelection.model || modelSelection.model === readiness?.chatModel;
   const modelBlocked = readiness && (!readiness.aiEnabled || (usesDefaultProvider && usesDefaultModel && !readiness.chatReady));
@@ -139,7 +218,7 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
   const clusterHosts = useOpsResource(loadClusterHosts);
   const targetOptions = type === 'cluster' ? (clusters.data ?? []).map(cluster => ({
     value: String(cluster.id), label: cluster.ruleSummary ? t('aiOps.ruleCluster', { name: cluster.name }) : cluster.name,
-  })) : (hosts.data ?? []).map(host => ({
+  })) : (hosts.data ?? []).filter(host => host.lifecycleState !== 'DELETING').map(host => ({
     value: host.id, label: `${host.hostname || host.id}${host.ip ? ` · ${host.ip}` : ''}`,
   }));
   const pageMonitors = (probes.data?.items ?? []).map(row => row.probe)
@@ -161,6 +240,33 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
         value: key, label: t(`scheduled.channel.${key === 'wechat-work' ? 'wechatWork' : key}`, { defaultValue: key }),
       })),
   ];
+  const invalidChannels = !!card && externalChannels && (config.stale || selectedChannels.some(value =>
+    !channelOptions.some(option => option.value === value)));
+  const targets = type === 'network' ? currentAddresses : selectedTargetIds;
+  const invalidTargets = type !== 'network' && (targetCatalog.stale || unavailableTargets.length > 0);
+  const exceedsLimit = targets.length > 50 || type === 'cluster' && !!clusters.data?.some(cluster =>
+    selectedTargetIds.includes(String(cluster.id)) && cluster.agentCount > 50);
+  const missingTargets = !targets.length || exceedsLimit;
+  const similar = useSimilarPlans(!!card && !invalidTargets && !missingTargets && !unconfirmed,
+    type === 'network' ? null : type, targets, selectedObjective);
+  const approvalBlocked = !!approvalDisabled || !!plan && (!Number.isSafeInteger(plan.approvalRevision) || plan.approvalRevision < 0);
+  const staleVersion = card?.draft.staleTargets ? card.draft.version : undefined;
+  useLayoutEffect(() => {
+    if (staleVersion == null) return;
+    observed.current = undefined;
+    drafts.current = {};
+    form.setFieldsValue({ targetIds: [], networkTargets: [] });
+  }, [form, staleVersion]);
+
+  const editCard = (model: AiModelSettings, selectionChanged = false) => {
+    if (!card) return;
+    const fields = editableFields(form.getFieldsValue(true), model);
+    if (fields.targetType === 'agent') {
+      if (selectionChanged) observed.current = observeHosts(fields.targetIds ?? [], hosts.data ?? [], observed.current);
+      if (observed.current) fields.expectedGenerations = observed.current;
+    }
+    card.onEdit(fields);
+  };
 
   const switchScope = (next: Scope) => {
     if (next === type) return;
@@ -192,10 +298,18 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
       networkBindings(type, selectedProbeIds, bindings ?? draftForScope(plan, type).bindings)),
     reasoningEffort !== (plan?.reasoningEffort ?? ''));
   const setupBlocked = startsAi && modelBlocked;
+  const saveBlocked = !plan && !owner || !!unconfirmed || !!checkedPlan || Boolean(setupBlocked) || startsAi && checkingModel || checkSelection
+    || !!card && (missingTargets || invalidTargets || invalidChannels || !selectedObjective.trim() || similar.loading);
+  const disabled = saving || !!unconfirmed || !!checkedPlan;
 
-  type FieldName = Parameters<typeof form.scrollToField>[0];
+  const fieldLabels: Record<string, string> = {
+    name: t('aiOps.name'), objective: t('aiOps.objective'), targetIds: t(type === 'cluster' ? 'aiOps.clusters' : 'aiOps.hosts'),
+    networkTargets: t('aiOps.planView.networkTargets'), probeIds: t('aiOps.planView.networkChecks'),
+    bindings: t('aiOps.probeBindings'), notifyChannels: t('monitor.notifyChannels'),
+  };
   const focusField = (name: FieldName) => {
     const field = Array.isArray(name) ? name[0] : name;
+    if (field === 'notifyChannels' && advancedSection.current) advancedSection.current.open = true;
     if ((field === 'bindings' || field === 'networkTargets' && !primaryAddress || field === 'probeIds' && !primaryMonitor)
       && legacySection.current) {
       if (advancedSection.current) advancedSection.current.open = true;
@@ -205,7 +319,7 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
   };
   const showFieldError = (name: FieldName, errorMessage: string) => {
     form.setFields([{ name, errors: [errorMessage] }]);
-    focusField(name);
+    setError({ message: t('opsPlanForm.invalid'), fields: [name] });
   };
   const closeMonitorEditor = () => {
     setCreatingMonitor(false);
@@ -219,9 +333,40 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
     focusField('probeIds');
   };
 
+  const validReceipt = (result: OpsPlan | undefined) => !!result && Number.isSafeInteger(result.id) && result.id > 0
+    && (!plan || result.id === plan.id) && (owner == null || result.actorId === owner);
+
+  const checkSave = async (pending = unconfirmed) => {
+    if (!pending || checkingSave || !current() || checkedPlan) return;
+    setCheckingSave(true);
+    setCheckError(false);
+    setCheckedPlan(undefined);
+    try {
+      const response = plan ? await getOpsPlan(plan.id) : await getOpsPlanSubmission(submissionKey);
+      if (!current()) return;
+      if (!plan && response.code === 404) {
+        setCheckedPlan(null);
+        return;
+      }
+      if (response.code !== 200 || !validReceipt(response.data)) throw new Error();
+      if (plan && (pending === 'create' || !matchesPlanSave(response.data, pending, plan))) {
+        setCheckedPlan(null);
+        return;
+      }
+      if (!plan) submission.clear();
+      setUnconfirmed(pending);
+      setCheckedPlan(response.data);
+      if (card) saved(response.data);
+    } catch {
+      if (current()) setCheckError(true);
+    } finally {
+      if (current()) setCheckingSave(false);
+    }
+  };
+
   const submit = async (values: PlanFields) => {
-    if (saveInFlight.current || unconfirmed) return;
-    const useAi = (values.autoConfigure ?? plan?.autoConfigure) !== false;
+    if (saveInFlight.current || saveBlocked || !current()) return;
+    const useAi = !!card || (values.autoConfigure ?? plan?.autoConfigure) !== false;
     const targetType = values.targetType === 'network' ? null : values.targetType;
     const targetIds = targetType ? values.targetIds ?? [] : [];
     const probeIds = showMonitors ? values.probeIds ?? [] : [];
@@ -240,7 +385,7 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
       // Omission retains persisted endpoints; send [] when they are no longer in scope.
       ...(networkTargets.length || previousAddresses.length ? { networkTargets } : {}),
       enabled: values.enabled, notifyCompleted: values.notifyCompleted, notifyChannels: values.notifyChannels ?? [],
-      ...(useAi !== (plan?.autoConfigure !== false) ? { autoConfigure: useAi } : {}),
+      ...(!plan || useAi !== (plan.autoConfigure !== false) ? { autoConfigure: useAi } : {}),
       ...(!sameSelection(values.autoApproveLevels ?? [], plan?.autoApproveLevels ?? [])
         ? { autoApproveLevels: values.autoApproveLevels ?? [] } : {}),
       // Omit unchanged mappings so routine edits do not rebind an existing host generation.
@@ -251,65 +396,82 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
       }),
       ...(effortChanged ? { reasoningEffort: effort } : {}),
     };
+    if (input.autoApproveLevels && approvalBlocked) {
+      setError({ message: t('opsPlanForm.approvalChanged') });
+      return;
+    }
     saveInFlight.current = true;
     setSaving(true);
-    setError('');
-    setCheckedPlans(undefined);
+    setError(undefined);
+    setCheckedPlan(undefined);
     setCheckError(false);
     try {
-      const response = await saveOpsPlan(input, plan?.id);
-      if (!response || response.code === 200 && !response.data || response.code === 408
-        || response.code >= 500 || !Number.isFinite(response.code)) {
-        setUnconfirmed(input);
+      const draft = await card?.beforeSubmit().catch(() => null);
+      if (!current()) return;
+      if (card && (!draft || draft.id !== submissionKey || !Number.isSafeInteger(draft.version)
+        || draft.version < 1 || draft.version < card.draft.version)) {
+        setError({ message: t('opsPlanForm.draftChanged') });
         return;
       }
-      if (response.code !== 200) {
+      if (!plan && !submission.reserve()) {
+        setError({ message: submission.copy.storage });
+        return;
+      }
+      if (plan && (!plan.version || plan.version < 1 || !Number.isSafeInteger(plan.version))) {
+        setError({ message: t('aiOps.referenceUnavailable') });
+        return;
+      }
+      const response = await (plan && plan.version
+        ? saveOpsPlan(input, plan.id, { version: plan.version, ...(input.autoApproveLevels && { approvalRevision: plan.approvalRevision }) })
+        : saveOpsPlan(input, undefined, { key: submissionKey, draftVersion: draft?.version })).catch(() => null);
+      const rejected = response && response.code >= 400 && response.code < 500 && response.code !== 408
+        && businessErrorCode(response) !== 'AI_OPS_IDEMPOTENCY_CONFLICT';
+      if (rejected && !plan) submission.clear();
+      if (!current()) return;
+      if (rejected) {
         const code = businessErrorCode(response);
+        if (code === 'CHAT_DRAFT_CHANGED') card?.onConflict?.();
         const message = operationError(t, response, 'aiOps.saveFailed');
         if (code === 'AI_OPS_NAME_INVALID') showFieldError('name', message);
+        else if (code === 'AI_OPS_OBJECTIVE_INVALID') showFieldError('objective', message);
+        else if (code === 'AI_OPS_PLAN_CHANGED' && input.autoApproveLevels) setError({ message: t('opsPlanForm.approvalChanged') });
+        else if (code === 'AI_OPS_NOTIFY_CHANNELS_INVALID') showFieldError('notifyChannels', message);
         else if (code === 'AI_OPS_NETWORK_TARGET_INVALID' || code === 'AI_OPS_NETWORK_TARGETS_INVALID') showFieldError('networkTargets', message);
         else if (code === 'AI_OPS_NETWORK_PROBE_NOT_FOUND') showFieldError('probeIds', message);
-        else if (code === 'AI_OPS_HOST_UNAVAILABLE' || code === 'AI_OPS_CLUSTER_NOT_FOUND') showFieldError('targetIds', message);
-        else if (networkProbes.length && (code === 'AI_OPS_NETWORK_BINDING_INVALID' || code === 'AI_OPS_NETWORK_HOST_UNAVAILABLE')) {
+        else if (code === 'AI_OPS_TARGET_LIMIT') showFieldError('targetIds', t('opsPlanForm.limit'));
+        else if (code === 'AI_OPS_HOST_UNAVAILABLE' || code === 'AI_OPS_CLUSTER_NOT_FOUND') {
+          targetCatalog.reload();
+          showFieldError('targetIds', message);
+        } else if (networkProbes.length && (code === 'AI_OPS_NETWORK_BINDING_INVALID' || code === 'AI_OPS_NETWORK_HOST_UNAVAILABLE')) {
           showFieldError(['bindings', String(networkProbes[0].probeId)], t('aiOps.bindingUnavailable'));
-        } else setError(message);
+        } else if (card && (response.code === 409 || response.code === 412)) setError({ message: t('opsPlanForm.draftChanged') });
+        else setError({ message });
         return;
       }
+      if (response?.code !== 200 || !validReceipt(response.data)) {
+        setUnconfirmed(plan ? input : 'create');
+        if (!plan) await checkSave('create');
+        return;
+      }
+      if (!plan) submission.clear();
+      setCheckedPlan(response.data);
       saved(response.data);
-    } catch {
-      setUnconfirmed(input);
     } finally {
       saveInFlight.current = false;
-      setSaving(false);
+      if (current()) setSaving(false);
     }
   };
 
-  const checkSave = async () => {
-    if (!unconfirmed || checkingSave) return;
-    setCheckingSave(true);
-    setCheckError(false);
-    setCheckedPlans(undefined);
-    try {
-      const response = plan ? await getOpsPlan(plan.id) : await listOpsPlans();
-      if (response.code !== 200 || !response.data) throw new Error();
-      const plans = Array.isArray(response.data) ? response.data : [response.data];
-      setCheckedPlans(plans.filter(candidate => matchesPlanSave(candidate, unconfirmed, plan)));
-    } catch {
-      setCheckError(true);
-    } finally {
-      setCheckingSave(false);
-    }
-  };
-
-  const saveLabel = !autoConfigure && (!plan || plan.autoConfigure !== false) ? 'aiOps.saveAndOpenRules'
+  const saveLabel = card && similar.matches.length ? 'opsPlanForm.createAnyway' : card && enabled ? 'opsPlanForm.create'
+    : !autoConfigure && (!plan || plan.autoConfigure !== false) ? 'aiOps.saveAndOpenRules'
     : !enabled ? 'aiOps.savePaused' : startsAi ? 'aiOps.saveAndInitialize' : 'common.save';
-  const networkAddress = <OpsFormField name="networkTargets" label={t('aiOps.planView.networkTargets')}
+  const networkAddress = <OpsFormField name="networkTargets" fieldId={fieldId('networkTargets')} label={t('aiOps.planView.networkTargets')}
     hint={t('aiOps.planView.networkTargetsHint')} required={addressRequired}
     dependencies={['probeIds']} rules={[{ validator: (_, targets?: string[]) => (
       !primaryAddress || (legacyMonitors && form.getFieldValue('probeIds')?.length) || addresses(targets).length
         ? Promise.resolve() : Promise.reject(new Error(t('aiOps.networkAddressesRequired')))
-    ) }]}>
-    <Select aria-label={t('aiOps.planView.networkTargets')} mode="tags" placeholder="https://example.com/health" />
+    ) }, { type: 'array', max: 50, message: t('opsPlanForm.limit') }]}>
+    <Select aria-label={t('aiOps.planView.networkTargets')} mode="tags" maxCount={50} placeholder="https://example.com/health" />
   </OpsFormField>;
   const networkChecks = <>
     <OpsFormField name="probeIds" label={t('aiOps.planView.networkChecks')} hint={t('aiOps.probeHint')} required={monitorRequired}
@@ -367,71 +529,106 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
       })}
     </div>}
   </>;
-  return <><Modal open className="ops-editor" title={t(plan ? 'aiOps.editPlan' : 'aiOps.newPlan')} onCancel={close} onOk={() => form.submit()}
-    okText={t(saveLabel)} cancelText={t('common.cancel')} confirmLoading={saving} closable={!saving} cancelButtonProps={{ disabled: saving }}
-     okButtonProps={{ disabled: !!unconfirmed || Boolean(setupBlocked) || startsAi && checkingModel }}
-     footer={buttons => <>
-       {unconfirmed && <Alert className="ops-form-error" type="warning" showIcon title={t('aiOps.saveOutcomeUnknown')}
-         action={<Button size="small" loading={checkingSave} onClick={() => void checkSave()}>{t('aiOps.checkSave')}</Button>}
-         description={checkError ? t('aiOps.plansUnavailable') : checkedPlans && (checkedPlans.length
-           ? <ul>{checkedPlans.map(candidate => <li key={candidate.id}>
-             <Link to={opsPlanPath(candidate.id, candidate.autoConfigure === false ? 'rules' : undefined, plansPage)}
-               onClick={close}>{candidate.name}</Link>
-           </li>)}</ul> : <>{t('aiOps.saveNotFound')}{' '}
-             <Button type="link" onClick={() => setUnconfirmed(undefined)}>{t('common.edit')}</Button>
-           </>)} />}
-      {error && <Alert className="ops-form-error" type="error" showIcon title={error} />}{buttons}
+  const recovery = unconfirmed && <Alert className="ops-form-error ops-plan-recovery" type={checkedPlan ? 'success' : 'warning'} showIcon
+    title={checkedPlan ? <Link to={opsPlanPath(checkedPlan.id, checkedPlan.autoConfigure === false ? 'rules' : undefined, plansPage)}
+      onClick={close}>{maskChatSecrets(checkedPlan.name)}</Link> : t('aiOps.saveOutcomeUnknown')}
+    action={!checkedPlan && <>
+      <Button size="small" aria-label={t('aiOps.checkSave')} loading={checkingSave}
+        onClick={() => void checkSave()}>{t('aiOps.checkSave')}</Button>
+      {!card && !plan && <Button size="small" type="link" disabled={checkingSave || saving} onClick={() => {
+        submission.startNew();
+        form.setFieldValue('autoApproveLevels', []);
+        setUnconfirmed(undefined);
+        setCheckedPlan(undefined);
+        setCheckError(false);
+      }}>{submission.copy.newRequest}</Button>}
     </>}
-     mask={{ closable: !saving && !creatingMonitor }} keyboard={!saving && !creatingMonitor} width="min(640px, calc(100vw - 24px))">
-    <Form form={form} layout="vertical" className="ops-form" disabled={saving}
-       initialValues={{ ...defaults, ...plan, ...draftForScope(plan, initialScope), targetType: initialScope,
-          autoConfigure: !startManual && plan?.autoConfigure !== false }} onFinish={submit}
-      onFinishFailed={({ errorFields }) => { if (errorFields[0]) focusField(errorFields[0].name); }}
-      onValuesChange={() => { if (error) setError(''); }}>
+    description={checkError ? t('aiOps.plansUnavailable') : checkedPlan === null && <>{t('aiOps.saveNotFound')}{' '}
+      {plan && <Button type="link" onClick={() => setUnconfirmed(undefined)}>{t('common.edit')}</Button>}
+    </>} />;
+  const fields = <Form form={form} name={formName} layout="vertical" className="ops-form" disabled={disabled}
+      initialValues={initial} onFinish={submit}
+      onFinishFailed={({ errorFields, outOfDate }) => {
+        if (!outOfDate) setError({ message: t('opsPlanForm.invalid'), fields: errorFields.map(field => field.name) });
+      }}
+      onValuesChange={(changed: Partial<PlanFields>) => {
+        if (changed.targetType) switchScope(changed.targetType);
+        if (error) setError(undefined);
+        if (!('autoApproveLevels' in changed)) editCard(modelSelection, 'targetIds' in changed || 'targetType' in changed);
+      }}>
+      {error && <div ref={summary} tabIndex={-1} className="ops-form-error ops-plan-summary">
+        <Alert showIcon type="error" title={error.message} description={error.fields && <ul>{error.fields.map(name => {
+          const path = Array.isArray(name) ? name : [name];
+          return <li key={path.join('.')}><a href={`#${fieldId(path.join('_'))}`} onClick={event => {
+            event.preventDefault();
+            focusField(name);
+          }}>{fieldLabels[path[0]]}</a></li>;
+        })}</ul>} />
+      </div>}
       {((type === 'agent' && hosts.error) || (type === 'cluster' && clusters.error)
-        || showMonitors && probes.error || advanced && config.error) && <Alert showIcon type="warning" title={t('aiOps.optionsUnavailable')}
-        action={<Button size="small" onClick={() => { hosts.reload(); clusters.reload(); probes.reload(); config.reload(); }}>{t('common.retry')}</Button>} />}
-      <Form.Item name="name" label={t('aiOps.name')} rules={plan ? [{ required: true, whitespace: true, max: 128 }] : []}>
+         || showMonitors && probes.error || (advanced || externalChannels) && config.error) && <Alert showIcon type="warning" title={t('aiOps.optionsUnavailable')}
+         action={<Button size="small" onClick={() => { hosts.reload(); clusters.reload(); probes.reload(); config.reload(); }}>{t('common.retry')}</Button>} />}
+      <Form.Item name="name" label={t('aiOps.name')} rules={[{ required: !!plan, whitespace: !!plan, max: 128 }]}>
         <Input maxLength={128} placeholder={plan ? undefined : t('aiOps.planView.nameHint')} />
       </Form.Item>
-      <OpsFormField name="autoConfigure" label={t('aiOps.setupMethod')} hint={t('aiOps.manualSetupHint')}>
+      {card ? <div className="ops-card-setup">{t('aiOps.setupMethod')} · {t('aiOps.aiSetup')}</div>
+        : <OpsFormField name="autoConfigure" label={t('aiOps.setupMethod')} hint={t('aiOps.manualSetupHint')}>
         <Radio.Group aria-label={t('aiOps.setupMethod')} options={[
           { value: true, label: t('aiOps.aiSetup') },
           { value: false, label: t('aiOps.manualSetup') },
         ]} />
-       </OpsFormField>
-       <ModelSettingsField value={modelSelection} onChange={selectModel} disabled={saving} />
-       {setupBlocked && <Alert showIcon type="warning" className="ops-setup-blocked"
+      </OpsFormField>}
+      <ModelSettingsControls catalog={catalog} value={modelSelection} disabled={disabled} onChange={next => {
+        selectModel(next);
+        if (error) setError(undefined);
+        editCard(next);
+      }} />
+      {checkSelection && catalog.status !== 'loading' && <Alert showIcon type="warning" className="ops-setup-blocked"
+        title={t('opsPlanForm.modelUnavailable')} />}
+      {setupBlocked && <Alert showIcon type="warning" className="ops-setup-blocked"
         title={t(readiness?.aiEnabled ? 'workspace.aiNotConfiguredTitle' : 'workspace.aiDisabledTitle')}
         action={<Button size="small" onClick={() => requestSettings('ai')}>{t('workspace.aiOpenSettings')}</Button>} />}
+      {staleVersion != null && !targets.length && <Alert showIcon type="warning" className="ops-setup-blocked"
+        title={t('opsPlanForm.staleTargets')} />}
+      {card && exceedsLimit && <Alert showIcon type="warning" className="ops-setup-blocked" title={t('opsPlanForm.limit')} />}
       <div className="ops-target-fields">
         <Form.Item name="targetType" label={t('aiOps.targetType')}>
-          <Select onChange={switchScope} options={[
+          <Select options={[
             { value: 'agent', label: t('aiOps.hosts') },
             { value: 'cluster', label: t('aiOps.clusters') },
             { value: 'network', label: t('aiOps.networkOnly') },
           ]} />
         </Form.Item>
         {type !== 'network' && <Form.Item key={type} name="targetIds" label={t(type === 'cluster' ? 'aiOps.clusters' : 'aiOps.hosts')}
-          rules={[{ required: true, message: t(type === 'cluster' ? 'task.pleaseSelectCluster' : 'task.pleaseSelectHost') }]}
-          extra={!targetOptions.length && targetCatalog.data && !targetCatalog.error
+          rules={[{ required: true, type: 'array', min: 1, message: t(type === 'cluster' ? 'task.pleaseSelectCluster' : 'task.pleaseSelectHost') },
+            { type: 'array', max: 50, message: t('opsPlanForm.limit') },
+            { validator: (_, ids?: string[]) => {
+              if (!ids?.length || plan?.targetType === type && sameSelection(ids, plan.targetIds)) return Promise.resolve();
+              return targetCatalog.stale || ids.some(id => !targetOptions.some(option => option.value === id))
+                ? Promise.reject(new Error(t('aiOps.feedback.targetUnavailable'))) : Promise.resolve();
+            } }]}
+          extra={unavailableTargets.length && !targetCatalog.loading && !targetCatalog.error
+            ? <div className="ops-catalog-hint">{t('aiOps.feedback.targetUnavailable')}
+              <Button type="link" size="small" onClick={targetCatalog.reload}>{t('common.refresh')}</Button>
+            </div> : !targetOptions.length && targetCatalog.data && !targetCatalog.error
              ? <CatalogHint reload={targetCatalog.reload} /> : undefined}>
-          <Select mode="multiple" showSearch={{ optionFilterProp: 'label' }} loading={targetCatalog.loading}
+          <Select mode="multiple" maxCount={50} showSearch={{ optionFilterProp: 'label' }} loading={targetCatalog.loading}
+            onOpenChange={open => { if (open && card && type === 'agent') hosts.reload(); }}
             placeholder={t(type === 'cluster' ? 'task.pleaseSelectCluster' : 'task.pleaseSelectHost')}
-            options={[...targetOptions, ...unavailableTargets.map(value => ({
-              value, label: `${value}${targetCatalog.data && !targetCatalog.error ? ` · ${t('aiOps.referenceUnavailable')}` : ''}`,
-            }))]} />
+            options={targetOptions} />
         </Form.Item>}
       </div>
       {primaryAddress && networkAddress}
       {primaryMonitor && networkChecks}
-      <OpsFormField name="objective" label={t('aiOps.objective')} rules={[{ required: true, whitespace: true }]}>
+      <OpsFormField name="objective" fieldId={fieldId('objective')} label={t('aiOps.objective')} rules={[{ required: true, whitespace: true, max: 4000 }]}>
         <Input.TextArea aria-label={t('aiOps.objective')} placeholder={type === 'network' ? undefined : t('aiOps.objectiveExample')} rows={3} maxLength={4000} />
       </OpsFormField>
       <Form.Item className="ops-switch-field" name="enabled" label={t('monitor.enabled')} valuePropName="checked"><Switch /></Form.Item>
       <Form.Item name="autoApproveLevels">
-        <OpsApprovalField disabled={saving || approvalDisabled} />
+        <OpsApprovalField disabled={disabled || approvalBlocked} />
       </Form.Item>
+      {invalidChannels && !config.loading && !config.error && <Alert showIcon type="warning" title={t('opsPlanForm.channelsUnavailable')}
+        action={<Button size="small" onClick={() => focusField('notifyChannels')}>{t('common.edit')}</Button>} />}
       <details ref={advancedSection} className="ops-raw ops-advanced" onToggle={event => setAdvanced(event.currentTarget.open)}>
         <summary>{t('settingsDialog.advanced')}</summary>
         {legacyMonitors && !primaryMonitor && <details ref={legacySection}
@@ -439,16 +636,39 @@ export default function OpsPlanEditor({ plan, startManual = false, approvalDisab
           <summary>{t('aiOps.linkNetworkMonitors')}</summary>
           {networkChecks}
         </details>}
-        <OpsFormField name="notifyChannels" label={t('monitor.notifyChannels')}
+        <OpsFormField name="notifyChannels" fieldId={fieldId('notifyChannels')} label={t('monitor.notifyChannels')}
           hint={config.data && !config.error && channelOptions.length === 1 ? t('aiOps.noExternalChannels') : undefined}>
           <Select aria-label={t('monitor.notifyChannels')} mode="multiple" loading={config.loading} options={channelOptions}
             onOpenChange={open => { if (open) config.reload(); }} />
         </OpsFormField>
         <Button type="link" size="small" onClick={() => requestSettings('channels')}>{t('aiOps.manageChannels')}</Button>
-        <OpsFormField name="notifyCompleted" label={t('aiOps.notifyCompleted')} valuePropName="checked"
+        <OpsFormField name="notifyCompleted" fieldId={fieldId('notifyCompleted')} label={t('aiOps.notifyCompleted')} valuePropName="checked"
           hint={t('aiOps.notifyHint')}><Switch aria-label={t('aiOps.notifyCompleted')} /></OpsFormField>
       </details>
-    </Form>
+    </Form>;
+  if (card) return <div className="ops-editor ops-plan-card">
+    {fields}
+    {similar.loading && <div className="ops-plan-hint" role="status">{t('opsPlanForm.checking')}</div>}
+    {similar.error && <Alert type="warning" showIcon title={t('aiOps.plansUnavailable')}
+      action={<Button size="small" onClick={similar.reload}>{t('common.retry')}</Button>} />}
+    {!!similar.matches.length && <div className="ops-plan-hint" role="status">
+      <strong>{t('opsPlanForm.similar')}</strong>
+      <ul>{similar.matches.map(candidate => <li key={candidate.id}>
+        <Link to={opsPlanPath(candidate.id)}>{t('opsPlanForm.view')} · {maskChatSecrets(candidate.name)}</Link>
+        <span>{t(candidate.enabled ? 'security.schedules.enabled' : 'aiOps.paused')}</span>
+      </li>)}</ul>
+    </div>}
+    {recovery}
+    <div className="ops-plan-card-actions">
+      <Button disabled={saving || checkingSave} onClick={close}>{t('common.cancel')}</Button>
+      <Button type="primary" loading={saving} disabled={saveBlocked} onClick={() => form.submit()}>{t(saveLabel)}</Button>
+    </div>
+  </div>;
+  return <><Modal open className="ops-editor ops-plan-modal" title={t(plan ? 'aiOps.editPlan' : 'aiOps.newPlan')} onCancel={close} onOk={() => form.submit()}
+    okText={t(saveLabel)} cancelText={t('common.cancel')} confirmLoading={saving} closable={!saving} cancelButtonProps={{ disabled: saving }}
+    okButtonProps={{ disabled: saveBlocked }} footer={buttons => <>{recovery}{buttons}</>}
+    mask={{ closable: !saving && !creatingMonitor }} keyboard={!saving && !creatingMonitor} width="min(640px, calc(100vw - 24px))">
+    {fields}
   </Modal>
     {creatingMonitor && <MonitorProbeEditor networkOnly probes={networkMonitors} onClose={closeMonitorEditor} onSaved={selectCreatedMonitor} />}
   </>;

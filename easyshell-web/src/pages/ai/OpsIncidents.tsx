@@ -18,6 +18,7 @@ import HelpTip from '../../components/common/HelpTip';
 import OpsScriptVersion from './OpsScriptVersion';
 import OpsCompactList, { opsListPageSize } from './OpsCompactList';
 import OpsStats from './OpsStats';
+import EvidenceLayer, { ReviewButton, SharedIncident } from './chat/EvidenceLayer';
 import { opsComparator } from './opsPresentation';
 import { opsNetworkMetricLabels } from './opsProbeWakeup';
 import './ops-plan-detail.css';
@@ -228,6 +229,7 @@ function IncidentDetail({ id, planLink, hostLabel, targetLabel }: {
     }
   };
 
+  if (!incident && resource.error) return <SharedIncident source={{ incidentRef: `ops:${id}` }} review={{}} />;
   return <>
     {resource.error && <Alert type="error" showIcon title={t('aiOps.incidentUnavailable')}
       action={<Button size="small" onClick={resource.reload}>{t('common.retry')}</Button>} />}
@@ -257,6 +259,12 @@ function IncidentDetail({ id, planLink, hostLabel, targetLabel }: {
         {investigation?.error && <Alert type="warning" showIcon
           title={operationError(t, { message: investigation.error }, 'aiOps.referenceUnavailable')} />}
         <div className="es-detail-actions ops-incident-actions">
+          <EvidenceLayer review={{
+            sessionId: canOpenSession ? currentSession : undefined,
+            busy: investigation != null && investigation.status !== 'COMPLETED',
+          }}>
+            <ReviewButton source={{ incidentRef: `ops:${id}` }} />
+          </EvidenceLayer>
           {unknown && executionLink}
           {originalPlanPath && <DetailActionLink icon={<AimOutlined />} to={originalPlanPath}>{t('aiOps.openPlan')}</DetailActionLink>}
           {triggerProbe && <DetailActionLink icon={<LineChartOutlined />} to={monitorProbePath(triggerProbe.id)}>

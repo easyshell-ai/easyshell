@@ -244,7 +244,7 @@ class HostSecurityScanLifecycleTest {
         resumer.retryReady();
         assertThat(decisions.summary(task).confirmable()).isFalse();
         assertThat(tasks.findById(task).orElseThrow().getApprovalStatus()).isEqualTo("rejected");
-        assertThatThrownBy(() -> decisions.confirmAutomatically(task, ACTOR.id())).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> decisions.confirmAutomatically(task, ACTOR.id(), session, 1)).isInstanceOf(BusinessException.class);
         assertThat(waits.findByWaitRef(task).state()).isEqualTo("CANCELLED");
         assertThat(waits.findByWaitRef(task).successorRunId()).isNull();
         assertThat(turns.current(session).status()).isEqualTo("CANCELLED");

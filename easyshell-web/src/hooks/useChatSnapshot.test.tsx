@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   approvalHistory: vi.fn(),
   shellInvocations: vi.fn(),
   approve: vi.fn(),
+  automatic: vi.fn(),
   reject: vi.fn(),
   decide: vi.fn(),
   work: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock('../api/request', () => ({
   },
 }));
 vi.mock('../api/ai', () => ({ approveExecution: mocks.approve, rejectExecution: mocks.reject }));
+vi.mock('../api/autoApprove', () => ({ confirmAutoApproval: mocks.automatic }));
 vi.mock('../api/chatSnapshot', () => ({ getChatSnapshot: mocks.snapshot }));
 vi.mock('../api/sessionApprovals', () => ({ getSessionApprovalHistory: mocks.approvalHistory }));
 vi.mock('../api/shellInvocations', () => ({ getShellInvocations: mocks.shellInvocations }));
@@ -219,6 +221,32 @@ describe('useChatSnapshot question decisions', () => {
 });
 
 describe('useChatSnapshot stability, generation guard, and shell approval decisions', () => {
+  it('rejects optimistic, child and stale automatic requests and never falls back to a manual decision on conflict', async () => {
+    const pending = { sessionId: 'chat', name: 'Inspect', canConfirm: true, approvalStatus: 'pending', riskLevel: 'LOW' };
+    const approvals = [{ ...pending, id: 'waiting' }, { ...pending, id: 'child-task', sessionId: 'child' }];
+    mocks.snapshot.mockResolvedValue({ code: 200, data: { approvals, securityInvestigation: false } });
+    mocks.automatic.mockResolvedValue({ code: 409 });
+    const hook = renderHook((id: string) => useChatSnapshot(id, false), { initialProps: 'chat' });
+    await act(async () => {});
+    const original = hook.result.current.autoApprove;
+    await act(async () => {
+      await original('waiting', 0);
+      await original('child-task', 1);
+      await original('optimistic', 1, { name: 'Preview', sessionId: 'chat' });
+    });
+    expect(mocks.automatic).not.toHaveBeenCalled();
+    hook.rerender('other');
+    hook.rerender('chat');
+    await act(async () => { await original('waiting', 1); });
+    expect(mocks.automatic).not.toHaveBeenCalled();
+    await act(async () => { expect((await hook.result.current.autoApprove('waiting', 7)).ok).toBe(false); });
+    expect(mocks.automatic).toHaveBeenCalledExactlyOnceWith('chat', 'waiting', 7);
+    expect(mocks.approve).not.toHaveBeenCalled();
+    expect(hook.result.current.approvals).toEqual(approvals);
+    await act(async () => { await hook.result.current.approve('waiting'); });
+    expect(mocks.approve).toHaveBeenCalledExactlyOnceWith('waiting');
+  });
+
   it('preserves state references when consecutive polls return identical data', async () => {
     const hook = renderHook(() => useChatSnapshot('chat', true));
     await act(async () => {});

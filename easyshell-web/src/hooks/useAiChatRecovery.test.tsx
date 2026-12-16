@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { useAiChat } from './useAiChat';
 import { getMe } from '../api/auth';
-import { saveProcessData } from '../api/ai';
+import { getChatSessions, saveProcessData } from '../api/ai';
 import { ChatSubmissionError, type RecoverableChatRun } from '../api/ai';
-import { uploadChatAttachment } from '../api/chatAttachments';
+import { getChatAttachment, uploadChatAttachment } from '../api/chatAttachments';
 import { CHAT_QUEUE_REFRESH_EVENT } from '../pages/ai/chat/queueSendNow';
-import type { AgentEvent } from '../types';
+import { viewerZone } from '../utils/timeZone';
+import type { AgentEvent, AiChatAttachment } from '../types';
 vi.mock('../api/auth', () => ({ getMe: vi.fn().mockResolvedValue({ code: 200, data: { id: 1 } }) }));
 
 const mocks = vi.hoisted(() => ({
@@ -29,7 +30,7 @@ vi.mock('../api/ai', async importOriginal => ({
   approveCheckpoint: mocks.approveCheckpoint, rejectCheckpoint: vi.fn(), decidePlatformOperation: mocks.decideOperation,
 }));
 vi.mock('../api/chatAttachments', async importOriginal => ({
-  ...await importOriginal<typeof import('../api/chatAttachments')>(), uploadChatAttachment: vi.fn(),
+  ...await importOriginal<typeof import('../api/chatAttachments')>(), getChatAttachment: vi.fn(), uploadChatAttachment: vi.fn(),
 }));
 vi.mock('../api/cluster', () => ({ getClusterList: vi.fn().mockResolvedValue({ code: 200, data: [] }), getClusterDetail: vi.fn() }));
 vi.mock('../api/host', () => ({ getHostList: vi.fn().mockResolvedValue({ code: 200, data: [] }) }));
@@ -53,6 +54,7 @@ beforeEach(() => {
   mocks.recovery.mockReset().mockResolvedValue({ code: 200, data: { sessionId: 'session', messages: [], run } });
   mocks.send.mockReset().mockReturnValue(new AbortController());
   mocks.resolveSubmission.mockReset();
+  vi.mocked(getChatAttachment).mockReset();
   vi.mocked(uploadChatAttachment).mockReset();
   mocks.stop.mockReset().mockResolvedValue({ code: 200 });
   mocks.error.mockReset();
@@ -64,6 +66,158 @@ beforeEach(() => {
 afterEach(() => { cleanup(); act(() => { mocks.epoch++; mocks.listeners.forEach(listener => listener()); }); });
 
 describe('chat run hook recovery', () => {
+  it.each([
+    [{ reviewOnly: true }, false],
+    [{ securityInvestigation: true }, false],
+    [{ parentSessionId: 'parent' }, false],
+    [{ reviewOnly: false }, true],
+  ] as const)('restores source availability from the session catalog: %o', async (flags, allowed) => {
+    const sessionId = 'chat_1234567890abcdef';
+    vi.mocked(getChatSessions).mockResolvedValueOnce({ code: 200, message: '', data: [{
+      id: sessionId, title: 'Chat', provider: '', createdAt: '', updatedAt: '', messageCount: 0, ...flags,
+    }] });
+    mocks.recovery.mockResolvedValue({ code: 200, data: { sessionId, messages: [], run: null } });
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession(sessionId));
+    expect(hook.result.current.connectorAllowed).toBe(allowed);
+    const selection = `${'a'.repeat(32)}:1`;
+    act(() => hook.result.current.setConnectorId(selection));
+    expect(hook.result.current.connectorId).toBe(allowed ? selection : undefined);
+  });
+
+  it('adopts a verified Ops fork without copying investigation history or execution targets', async () => {
+    const sessionId = 'ops_incident_original';
+    const alternate = 'chat_1234567890abcdef';
+    mocks.recovery.mockResolvedValue({ code: 200, data: { sessionId, run: null, messages: [
+      { id: 7, sessionId, role: 'assistant', content: 'Original investigation', createdAt: '' },
+    ] } });
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession(sessionId));
+    expect(hook.result.current.connectorAllowed).toBe(false);
+    act(() => {
+      hook.result.current.setSelectedTargetIds(['host-a']);
+      hook.result.current.setInputValue('What happened?');
+    });
+    act(() => hook.result.current.handleSend());
+    const [, event, , , , admit] = mocks.send.mock.calls[0];
+    act(() => event({ type: 'SESSION', sessionId: alternate }));
+    expect(hook.result.current.currentSessionId).toBe(sessionId);
+    await act(async () => admit({ ...run, sessionId: alternate }));
+    expect(hook.result.current.currentSessionId).toBe(alternate);
+    expect(hook.result.current.connectorAllowed).toBe(false);
+    expect(hook.result.current.messages.map(row => row.content)).toEqual(['What happened?']);
+    expect(hook.result.current.messages[0].sessionId).toBe(alternate);
+    expect(hook.result.current.selectedTargetIds).toEqual([]);
+    expect(mocks.stop).not.toHaveBeenCalled();
+  });
+
+  it('transports an explicitly selected connector and the viewer zone for one admitted composer turn', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    act(() => {
+      hook.result.current.setConnectorId('manual:9007199254740993');
+      hook.result.current.setInputValue('Search the manual');
+    });
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ connectorId: 'manual:9007199254740993', viewerZone: viewerZone() });
+    act(() => {
+      mocks.send.mock.calls[0][1]({ type: 'SESSION', sessionId: run.sessionId });
+      mocks.send.mock.calls[0][5](run);
+    });
+    expect(hook.result.current.connectorId).toBeUndefined();
+    await act(async () => mocks.send.mock.calls[0][3]());
+    act(() => hook.result.current.setInputValue('Another question'));
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send.mock.calls[1][0]).not.toHaveProperty('connectorId');
+  });
+
+  it('keeps a rejected source with its own draft, never a newer draft or a stale send', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    act(() => {
+      hook.result.current.setInputValue('Look up the manual');
+      hook.result.current.setConnectorId('manual:1');
+    });
+    const sendOld = hook.result.current.handleSend;
+    act(() => hook.result.current.setConnectorId('manual:2'));
+    act(() => sendOld());
+    expect(mocks.send).not.toHaveBeenCalled();
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ connectorId: 'manual:2' });
+    act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('rejected')));
+    expect(hook.result.current.inputValue).toBe('Look up the manual');
+    expect(hook.result.current.connectorId).toBe('manual:2');
+    act(() => hook.result.current.handleSend());
+    act(() => hook.result.current.setInputValue('new draft'));
+    act(() => mocks.send.mock.calls[1][2](new ChatSubmissionError('rejected')));
+    expect(hook.result.current.inputValue).toBe('new draft');
+    expect(hook.result.current.connectorId).toBeUndefined();
+  });
+
+  it('does not infer source consent from a matching suggestion or an explicit resource marker', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    act(() => {
+      hook.result.current.setConnectorId('manual:2');
+      hook.result.current.setInputValue('@knowledge:kb_team Search');
+    });
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send).not.toHaveBeenCalled();
+    act(() => hook.result.current.setInputValue('Search'));
+    act(() => hook.result.current.handleSuggestedPrompt('Search'));
+    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('connectorId');
+    expect(hook.result.current.inputValue).toBe('Search');
+    expect(hook.result.current.connectorId).toBe('manual:2');
+  });
+
+  it('does not carry a connector across chats or send it with tools off', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    act(() => hook.result.current.setConnectorId('manual'));
+    act(() => hook.result.current.handleNewChat());
+    expect(hook.result.current.connectorId).toBeUndefined();
+    act(() => {
+      hook.result.current.setConnectorId('manual');
+      hook.result.current.setEnableTools(false);
+      hook.result.current.setInputValue('Hello');
+    });
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('connectorId');
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ enableTools: false, viewerZone: viewerZone() });
+  });
+
+  it('sends a reference as text with the selected PLAN host, never with other resources or disabled tools', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    const text = '@record:ops_plan:9007199254740993 review';
+    act(() => {
+      hook.result.current.setSelectedTargetIds(['host-a']);
+      hook.result.current.setInputValue(text);
+      hook.result.current.setConnectorId('manual:4');
+    });
+    act(() => hook.result.current.handleSend());
+    act(() => {
+      hook.result.current.setConnectorId(undefined);
+      hook.result.current.setInputValue(`@knowledge:kb_team ${text}`);
+    });
+    act(() => hook.result.current.handleSend());
+    act(() => {
+      hook.result.current.setInputValue(text);
+      hook.result.current.setEnableTools(false);
+    });
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send).not.toHaveBeenCalled();
+    act(() => hook.result.current.setExecutionMode('PLAN'));
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({
+      message: text, executionMode: 'PLAN', enableTools: true, targetAgentIds: ['host-a'],
+    });
+    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('connectorId');
+    act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('rejected')));
+    expect(hook.result.current.inputValue).toBe(text);
+  });
+
   it('recovers provider reasoning as progress and clears it before the next answer', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));
@@ -536,6 +690,7 @@ describe('chat run hook recovery', () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => {});
     act(() => hook.result.current.setInputValue('  preserved draft  '));
+    act(() => hook.result.current.setConnectorId('manual:3'));
     act(() => hook.result.current.handleSend());
     act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('unresolved', undefined, true)));
     expect(hook.result.current.submissionCanRetire).toBe(true);
@@ -549,8 +704,69 @@ describe('chat run hook recovery', () => {
     await act(async () => hook.result.current.handleResolveSubmission('retire'));
     expect(mocks.resolveSubmission).toHaveBeenCalledWith(expect.any(AbortSignal), expect.any(Function), true);
     expect(hook.result.current.inputValue).toBe('  preserved draft  ');
+    expect(hook.result.current.connectorId).toBe('manual:3');
     expect(hook.result.current.submissionPending).toBe(false);
     expect(mocks.send).toHaveBeenCalledOnce();
+  });
+
+  it('restores a rejected reuse after reload by original ID and keeps the marker on explicit resend', async () => {
+    const file = { id: '6f166082-8833-41b0-bc92-1ac310dab328', name: 'notes.txt', inUse: true,
+      mediaType: 'text/plain', sizeBytes: 123, createdAt: '2026-12-01T10:00:00Z' };
+    const original: AiChatAttachment = { ...file, sessionId: 'original-chat', messageId: 42, parseStatus: 'TEXT_EXTRACTED' };
+    const first = renderHook(() => useAiChat());
+    await act(async () => {});
+    act(() => {
+      first.result.current.handleReuseAttachments([file]);
+      first.result.current.setInputValue('Review these notes');
+    });
+    act(() => first.result.current.handleSend());
+    const { attachmentIds } = mocks.send.mock.calls[0][0];
+    expect(attachmentIds).toEqual([`reuse:${file.id}`]);
+    act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('unresolved')));
+    expect(first.result.current.submissionPending).toBe(true);
+    first.unmount();
+
+    mocks.resolveSubmission.mockImplementationOnce(async (_signal, restore) => {
+      restore({ attachmentIds, retired: false });
+      return null;
+    });
+    vi.mocked(getChatAttachment).mockResolvedValueOnce({ code: 200, message: '', data: original });
+    const refreshed = renderHook(() => useAiChat());
+    await act(async () => refreshed.result.current.handleResolveSubmission());
+    expect(getChatAttachment).toHaveBeenCalledExactlyOnceWith(file.id, expect.any(AbortSignal));
+    expect(refreshed.result.current.attachments).toMatchObject([{ status: 'ready', reused: true, attachment: original }]);
+    expect(refreshed.result.current.inputValue).toBe('Review these notes');
+    expect(refreshed.result.current.submissionPending).toBe(false);
+    expect(mocks.send).toHaveBeenCalledOnce();
+    act(() => refreshed.result.current.handleSend());
+    expect(mocks.send.mock.calls[1][0]).toMatchObject({ message: 'Review these notes', attachmentIds: [`reuse:${file.id}`] });
+    expect(uploadChatAttachment).not.toHaveBeenCalled();
+  });
+
+  it('restores plain pending uploads only when unbound and available to the current draft', async () => {
+    const draft = { sessionId: 'session', messageId: null, mediaType: 'text/plain', sizeBytes: 123,
+      parseStatus: 'TEXT_EXTRACTED', createdAt: '2026-12-01T10:00:00Z' };
+    const files: AiChatAttachment[] = [
+      { ...draft, id: 'bound', name: 'bound.txt', messageId: 42 },
+      { ...draft, id: 'other', name: 'other.txt', sessionId: 'other-chat' },
+      { ...draft, id: 'current', name: 'current.txt' },
+      { ...draft, id: 'free', name: 'free.txt', sessionId: null },
+    ];
+    mocks.recovery.mockResolvedValueOnce({ code: 200, data: { sessionId: 'session', run: null, messages: [] } });
+    mocks.resolveSubmission.mockImplementationOnce(async (_signal, restore) => {
+      restore({ sessionId: 'session', attachmentIds: files.map(file => file.id), retired: false });
+      return null;
+    });
+    vi.mocked(getChatAttachment).mockImplementation(async id => ({
+      code: 200, message: '', data: files.find(file => file.id === id)!,
+    }));
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('session'));
+    await act(async () => hook.result.current.handleResolveSubmission());
+    expect(hook.result.current.attachments.map(item => item.attachment?.id)).toEqual(['current', 'free']);
+    expect(mocks.send).not.toHaveBeenCalled();
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ sessionId: 'session', attachmentIds: ['current', 'free'] });
   });
 
   it('clears the composer immediately, restores rejected text, and preserves a newer draft', async () => {

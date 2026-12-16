@@ -11,6 +11,7 @@ import org.springframework.ai.chat.messages.*;
 import org.springframework.ai.chat.model.*;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Flux;
 
@@ -104,9 +105,14 @@ class ResourcePrimaryExecutionTest {
                 .containsExactly("delegateTask");
         var operations = mock(ScopedOperationCallbacks.class);
         var operation = mock(ToolCallback.class);
+        when(operation.getToolDefinition()).thenReturn(ToolDefinition.builder().name("getTaskStatus")
+                .description("Read the status of a task in the bound resource").inputSchema("{\"type\":\"object\"}").build());
         when(operations.callbacks(context)).thenReturn(new ToolCallback[]{operation});
         engine.setWorkspaceOperations(operations);
-        assertThat(engine.executionCallbacks(context, true)).contains(operation);
+        var withOperations = engine.executionCallbacks(context, true);
+        assertThat(withOperations).extracting(c -> c.getToolDefinition().name())
+                .containsExactly("delegateTask", "getTaskStatus");
+        assertThat(withOperations).contains(operation);
         verify(operations).callbacks(same(context));
         doThrow(new IllegalStateException("scope changed")).when(access).requireBoundReadable(context);
         assertThatThrownBy(() -> engine.executionCallbacks(context, true)).hasMessage("scope changed");

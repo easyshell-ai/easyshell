@@ -49,6 +49,7 @@ class AiOpsSessionWorker {
             }
         }
         projectTurns(null);
+        recoverOrphans(store, null);
     }
 
     private void launch(String sessionId) {
@@ -192,6 +193,45 @@ class AiOpsSessionWorker {
         }
     }
 
+    private static final String UNREGISTERED = """
+            AND NOT EXISTS (SELECT 1 FROM ai_chat_run_attempt a WHERE a.run_id=s.run_id)
+            AND NOT EXISTS (SELECT 1 FROM ai_chat_turn t WHERE t.active_run_id=s.run_id)
+            AND NOT EXISTS (SELECT 1 FROM ai_chat_continuation c
+                            WHERE c.session_id=s.session_id AND c.suspended_run_id=s.run_id
+                              AND c.state IN ('WAITING','READY','RESUMING','RESUMED'))
+            """;
+
+    // Binding commits before turn registration. Only a finished snapshot of that exact run
+    // can close this gap. WAITING_INPUT may resume; a registered turn owns all its attempts.
+    static boolean recoverOrphans(AiOpsStore store, String sessionId) {
+        record Orphan(String session, String run, String status) {}
+        var rows = store.jdbc.query("""
+                SELECT s.session_id,s.run_id,r.status FROM ai_ops_start s
+                JOIN ai_chat_run_snapshot r ON r.run_id=s.run_id AND r.session_id=s.session_id
+                WHERE s.status='RUNNING' AND s.run_id<>'' AND (? IS NULL OR s.session_id=?)
+                  AND r.finished=TRUE AND r.status IN ('INTERRUPTED','FAILED','CANCELLED','COMPLETED')
+                """ + UNREGISTERED + " ORDER BY s.start_order LIMIT 64",
+                (rs, n) -> new Orphan(rs.getString(1), rs.getString(2), rs.getString(3)), sessionId, sessionId);
+        int recovered = 0;
+        for (var row : rows) {
+            recovered += store.jdbc.update("""
+                    UPDATE ai_ops_start s SET status=?,error=?
+                    WHERE s.session_id=? AND s.run_id=? AND s.status='RUNNING'
+                      AND EXISTS (SELECT 1 FROM ai_chat_run_snapshot r
+                                  WHERE r.session_id=s.session_id AND r.run_id=s.run_id AND r.finished=TRUE AND r.status=?)
+                    """ + UNREGISTERED, row.status(), runError(row.status()), row.session(), row.run(), row.status());
+        }
+        return recovered > 0;
+    }
+
+    private static String runError(String status) {
+        return switch (status) {
+            case "FAILED" -> "AI_OPS_CHAT_RUN_FAILED";
+            case "INTERRUPTED" -> "AI_OPS_CHAT_RUN_INTERRUPTED";
+            default -> null;
+        };
+    }
+
     private void projectTurns(String sessionId) {
         // The initial run identifies the owning turn. Resumed attempts stay in that turn;
         // later unrelated user messages in the same session must not change the startup record.
@@ -212,16 +252,12 @@ class AiOpsSessionWorker {
                 """, (rs, n) -> new TurnProjection(rs.getString("session_id"), rs.getString("run_id"),
                 rs.getString("turn_id"), rs.getLong("version"), rs.getString("next_status")), sessionId, sessionId);
         for (var change : changes) {
-            String error = switch (change.status()) {
-                case "FAILED" -> "AI_OPS_CHAT_RUN_FAILED";
-                case "INTERRUPTED" -> "AI_OPS_CHAT_RUN_INTERRUPTED";
-                default -> null;
-            };
             store.jdbc.update("""
                     UPDATE ai_ops_start SET status=?,error=?
                     WHERE session_id=? AND run_id=? AND status IN ('RUNNING','WAITING')
                         AND EXISTS (SELECT 1 FROM ai_chat_turn WHERE id=? AND version=?)
-                    """, change.status(), error, change.sessionId(), change.initialRunId(), change.turnId(), change.version());
+                    """, change.status(), runError(change.status()), change.sessionId(), change.initialRunId(),
+                    change.turnId(), change.version());
         }
     }
 

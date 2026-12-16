@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Empty, Form, Input, Modal, Popconfirm, Progress, Segmented, Select, Space, Tag, Tooltip, Typography, message } from 'antd';
+import { Alert, Button, DatePicker, Empty, Modal, Popconfirm, Progress, Segmented, Space, Tag, Tooltip, Typography, message } from 'antd';
+import dayjs, { type Dayjs } from 'dayjs';
 import { DeleteOutlined, EditOutlined, EyeOutlined, PushpinFilled, PushpinOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { createKnowledgeEntry, type KnowledgeBase } from '../../api/customKnowledge';
+import type { KnowledgeBase } from '../../api/customKnowledge';
 import { prepareSkillDraft, type SkillInput } from '../../api/extensions';
 import { deleteMemory, getExperienceGeneration, getMemoryList, isGeneratingExperience, rebuildMemoryIndex,
   setExperiencePinned, startExperienceGeneration, type ExperienceGeneration } from '../../api/memory';
@@ -14,6 +15,12 @@ import type { AiSessionSummary, AiSopTemplate } from '../../types';
 import { checked, failureMessage } from './remote';
 import { useExperiencePages } from './experiencePages';
 import OpsExperiencePanel from './OpsExperiencePanel';
+import ExperienceDetails from './ExperienceDetails';
+import DocumentEditor from './DocumentEditor';
+import { useDocumentLabels } from './documentTools';
+import { maskChatSecrets } from '../../utils/chatDisplay';
+import { Link } from 'react-router-dom';
+import { chatSessionPath } from '../../router/paths';
 
 interface Props {
   bases: KnowledgeBase[];
@@ -28,14 +35,6 @@ interface Props {
 type ExperienceRecord =
   | { kind: 'summary'; item: AiSessionSummary }
   | { kind: 'procedure'; item: AiSopTemplate };
-
-interface LibraryFormValues {
-  baseId: string;
-  title: string;
-  content: string;
-  whenToUse?: string;
-  confirmShared?: boolean;
-}
 
 function legacySteps(stepsJson: string, t: TFunction): string {
   if (!stepsJson) return '';
@@ -77,6 +76,7 @@ function procedureMarkdown(procedure: AiSopTemplate, t: TFunction): string {
 export default function ExperiencePanel(props: Props) {
   const { t } = useTranslation();
   const [source, setSource] = useState<'chat' | 'ops'>('chat');
+  const [date, setDate] = useState<Dayjs | null>(null);
   return <>
     <div className="knowledge-experience-source">
       <Segmented aria-label={t('knowledge.sectionExperience')} value={source} onChange={setSource}
@@ -84,6 +84,7 @@ export default function ExperiencePanel(props: Props) {
           { value: 'chat', label: t('knowledge.chatExperience') },
           { value: 'ops', label: t('knowledge.repairExperience') },
         ]} />
+      <DatePicker value={date} onChange={value => setDate(value)} aria-label={t('common.createdAt')} placeholder={t('common.createdAt')} />
       <Typography.Text type="secondary">
         {t(source === 'chat' ? 'knowledge.chatSource' : 'knowledge.repairSource')}
         {source === 'chat' && <HelpTip popoverTitle={t('knowledge.experienceGuide')} title={
@@ -95,30 +96,30 @@ export default function ExperiencePanel(props: Props) {
         } />}
       </Typography.Text>
     </div>
-    {source === 'chat' ? <ChatExperiencePanel {...props} /> :
-      <section className="knowledge-section"><OpsExperiencePanel /></section>}
+    {source === 'chat' ? <ChatExperiencePanel {...props} date={date} /> :
+      <section className="knowledge-section"><OpsExperiencePanel date={date} /></section>}
   </>;
 }
 
-function ChatExperiencePanel({ bases, basesLoading, basesError, onDraft, onReloadBases, onSavedEntry, onOpenLibrary }: Props) {
+function ChatExperiencePanel({ bases, basesLoading, basesError, onDraft, onReloadBases, onSavedEntry, onOpenLibrary, date }:
+  Props & { date: Dayjs | null }) {
   const { t } = useTranslation();
+  const labels = useDocumentLabels();
   const loadMemories = useCallback(async (page: number, size: number) =>
     checked(await getMemoryList(page, size), t('knowledge.experienceLoadFailed')), [t]);
   const loadProcedures = useCallback(async (page: number, size: number) =>
     checked(await getSopList(page, size, undefined, 'recent'), t('knowledge.proceduresLoadFailed')), [t]);
   const memories = useExperiencePages(loadMemories, t('knowledge.experienceLoadFailed'));
   const procedures = useExperiencePages(loadProcedures, t('knowledge.proceduresLoadFailed'));
-  const [libraryReviewKind, setLibraryReviewKind] = useState<ExperienceRecord['kind'] | null>(null);
+  const [editor, setEditor] = useState<React.ComponentProps<typeof DocumentEditor>['target']>();
+  const [summary, setSummary] = useState<AiSessionSummary>();
+  const [reviewOnly, setReviewOnly] = useState(false);
   const [reviewProcedure, setReviewProcedure] = useState<AiSopTemplate | null>(null);
   const [busy, setBusy] = useState('');
   const [generation, setGeneration] = useState<ExperienceGeneration | null>(null);
   const [progressUnavailable, setProgressUnavailable] = useState(false);
   const generationVersion = useRef(0);
   const [error, setError] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState('');
-  const [form] = Form.useForm<LibraryFormValues>();
-  const writableBases = bases.filter(base => !base.readonly);
   const loading = memories.loading || procedures.loading;
   const hasMore = memories.hasMore || procedures.hasMore;
   const entries = [
@@ -128,7 +129,8 @@ function ChatExperiencePanel({ bases, basesLoading, basesError, onDraft, onReloa
   // Only show a complete prefix of the timeline while a healthy source still has older pages.
   const cutoff = Math.max(...[memories, procedures].map(source => source.hasMore && !source.error
     ? (Date.parse(source.data.at(-1)?.createdAt ?? '') || 0) : -Infinity));
-  const visibleEntries = entries.filter(entry => (entry.time || 0) >= cutoff);
+  const visibleEntries = entries.filter(entry => (entry.time || 0) >= cutoff && (!date || dayjs(entry.time).isSame(date, 'day')) && (!reviewOnly
+    || (entry.kind === 'summary' && ['FAILED', 'PARTIAL'].includes(entry.item.outcome))));
   const generating = isGeneratingExperience(generation?.state);
   const affectedRows = generation ? generation.saved + generation.skipped + generation.failed : 0;
   const refreshMemories = memories.reload;
@@ -243,38 +245,11 @@ function ChatExperiencePanel({ bases, basesLoading, basesError, onDraft, onReloa
   }
 
   function openLibraryReview({ kind, item }: ExperienceRecord) {
-    setSaveError('');
     const values = kind === 'summary'
       ? { title: item.originSessionId ? `${t('knowledge.sectionExperience')} · ${item.id}`
         : `${t('knowledge.sessionSummary')} · ${item.sessionId.slice(0, 8)}`, whenToUse: item.tags || '', content: item.summary || '' }
       : { title: item.title, whenToUse: item.triggerPattern || '', content: procedureMarkdown(item, t) };
-    form.setFieldsValue({ baseId: undefined, confirmShared: false, ...values });
-    setLibraryReviewKind(kind);
-  }
-
-  async function saveToLibrary(values: LibraryFormValues) {
-    const target = writableBases.find(base => base.id === values.baseId);
-    if (!target) {
-      setSaveError(t('knowledge.selectLibraryTarget'));
-      return;
-    }
-    if (target.scope === 'SHARED' && !values.confirmShared) {
-      setSaveError(t('knowledge.confirmSharedExperience'));
-      return;
-    }
-    setSaving(true);
-    setSaveError('');
-    try {
-      checked(await createKnowledgeEntry(values.baseId, { title: values.title.trim(), content: values.content,
-        whenToUse: values.whenToUse?.trim() || null, enabled: true, sortOrder: 0 }), t('knowledge.entrySaveFailed'));
-      setLibraryReviewKind(null);
-      message.success(t('knowledge.savedToLibrary'));
-      await onSavedEntry(values.baseId);
-    } catch (failure) {
-      setSaveError(failureMessage(failure, t('knowledge.entrySaveFailed')));
-    } finally {
-      setSaving(false);
-    }
+    setEditor({ kind: 'experience', procedure: kind === 'procedure', ...values });
   }
 
   function openProcedureDraft(procedure: AiSopTemplate) {
@@ -293,6 +268,8 @@ function ChatExperiencePanel({ bases, basesLoading, basesError, onDraft, onReloa
     <section className="knowledge-section">
       <div className="knowledge-section-header">
         <Space wrap size={6}>
+          <Button size="small" aria-pressed={reviewOnly} type={reviewOnly ? 'primary' : 'default'}
+            onClick={() => setReviewOnly(!reviewOnly)}>{labels.review}</Button>
           <Button size="small" disabled={!!busy || generating} loading={busy === 'summarize' || generating}
             aria-label={generating ? t(`knowledge.generation.${generation?.state}`) : t('knowledge.generateSummaries')}
             onClick={() => void generateSummaries()}>
@@ -337,6 +314,7 @@ function ChatExperiencePanel({ bases, basesLoading, basesError, onDraft, onReloa
               {description && <Typography.Paragraph ellipsis={{ rows: 2 }}>{description}</Typography.Paragraph>}
             </div>
             <Space wrap size={6}>
+              {isSummary && <Button size="small" icon={<EyeOutlined aria-hidden />} onClick={() => setSummary(item)}>{t('common.detail')}</Button>}
               {isSummary && <Tooltip title={t(item.pinnedAt ? 'knowledge.unpinExperience' : 'knowledge.pinExperience')}>
                 <Button size="small" type="text" icon={item.pinnedAt ? <PushpinFilled aria-hidden /> : <PushpinOutlined aria-hidden />}
                   aria-label={t(item.pinnedAt ? 'knowledge.unpinExperience' : 'knowledge.pinExperience')}
@@ -358,40 +336,20 @@ function ChatExperiencePanel({ bases, basesLoading, basesError, onDraft, onReloa
       </div>}
       {hasMore && <Button size="small" loading={loading} disabled={!!busy}
         onClick={() => void Promise.all([memories.loadMore(), procedures.loadMore()])}>{t('knowledge.loadOlderExperience')}</Button>}
-      {!loading && !memories.error && !procedures.error && !entries.length &&
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('knowledge.noExperience')} />}
+      {!loading && !memories.error && !procedures.error && !visibleEntries.length &&
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={reviewOnly || date ? labels.filtered : t('knowledge.noExperience')} />}
     </section>
-    <Modal open={libraryReviewKind !== null}
-      title={t(libraryReviewKind === 'procedure' ? 'knowledge.reviewProcedure' : 'knowledge.reviewSummary')}
-      onCancel={() => !saving && setLibraryReviewKind(null)}
-      onOk={() => form.submit()} confirmLoading={saving} okText={t('knowledge.saveToLibrary')}
-      okButtonProps={{ disabled: basesLoading || !!basesError || !writableBases.length }} destroyOnHidden>
-      {libraryReviewKind === 'procedure' && <Alert showIcon type="info" title={t('knowledge.legacyProcedureHint')} />}
-      {basesError && <Alert showIcon type="error" title={basesError}
-        action={<Button size="small" onClick={onReloadBases}>{t('common.retry')}</Button>} />}
-      {!basesLoading && !basesError && !writableBases.length && <Alert showIcon type="info" title={t('knowledge.createBaseFirst')}
-        action={<Button size="small" onClick={onOpenLibrary}>{t('knowledge.sectionLibrary')}</Button>} />}
-      {saveError && <Alert showIcon type="error" title={saveError} />}
-      <Form form={form} layout="vertical" disabled={saving} onFinish={values => void saveToLibrary(values)}>
-        <Form.Item name="baseId" label={t('knowledge.libraryTarget')} rules={[{ required: true, message: t('knowledge.selectLibraryTarget') }]}>
-          <Select loading={basesLoading} disabled={basesLoading || !!basesError} placeholder={t('knowledge.selectLibraryTarget')}
-            onChange={() => form.setFieldValue('confirmShared', false)}
-            options={writableBases.map(base => ({ value: base.id, label: base.name }))} />
-        </Form.Item>
-        <Form.Item noStyle shouldUpdate>
-          {({ getFieldValue }) => writableBases.some(base => base.id === getFieldValue('baseId') && base.scope === 'SHARED') && <>
-            <Alert showIcon type="warning" title={t('knowledge.sharedBaseHint')} description={t('knowledge.sharedExperienceHint')} />
-            <Form.Item name="confirmShared" valuePropName="checked" preserve={false} rules={[{
-              validator: (_, checked) => checked ? Promise.resolve() : Promise.reject(new Error(t('knowledge.confirmSharedExperience'))),
-            }]}>
-              <Checkbox>{t('knowledge.confirmSharedExperience')}</Checkbox>
-            </Form.Item>
-          </>}
-        </Form.Item>
-        <Form.Item name="title" label={t('knowledge.entryTitle')} rules={[{ required: true, whitespace: true, max: 255 }]}><Input /></Form.Item>
-        <Form.Item name="whenToUse" label={t('knowledge.whenToUse')} rules={[{ max: 1000 }]}><Input /></Form.Item>
-        <Form.Item name="content" label={t('knowledge.markdown')} rules={[{ required: true, whitespace: true }]}><Input.TextArea rows={8} /></Form.Item>
-      </Form>
+    <DocumentEditor target={editor} bases={bases} basesLoading={basesLoading} basesError={basesError}
+      onReloadBases={onReloadBases} onOpenLibrary={onOpenLibrary} onClose={() => setEditor(undefined)} onSaved={onSavedEntry} />
+    <Modal open={!!summary} title={t('knowledge.sessionSummary')} onCancel={() => setSummary(undefined)}
+      className="knowledge-document-modal" footer={null} destroyOnHidden>
+      {summary && <>
+        <ExperienceDetails facts={{ experienceKind: 'chat', hostId: summary.hostsInvolved, createdAt: summary.createdAt }} />
+        {summary.outcome && <Tag>{t(`memory.outcome.${summary.outcome}`, summary.outcome)}</Tag>}
+        <pre className="knowledge-review-body" tabIndex={0}>{maskChatSecrets(summary.summary)}</pre>
+        {summary.keyOperations && <pre className="knowledge-review-body" tabIndex={0}>{maskChatSecrets(summary.keyOperations)}</pre>}
+        {!summary.originSessionId && summary.sessionId && <Link to={chatSessionPath(summary.sessionId)}>{t('aiOps.sourceSession')}</Link>}
+      </>}
     </Modal>
     <Modal open={!!reviewProcedure} title={reviewProcedure?.title} onCancel={() => setReviewProcedure(null)} destroyOnHidden
       footer={<Space wrap>

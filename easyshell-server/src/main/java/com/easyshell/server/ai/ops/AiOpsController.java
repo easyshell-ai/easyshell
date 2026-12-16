@@ -56,13 +56,23 @@ public class AiOpsController {
     }
 
     @PostMapping("/plans")
-    public R<Plan> create(@RequestBody PlanInput input, @CurrentUser ActiveUser actor) {
-        return R.ok(plans.create(actor.id(), input));
+    public R<Plan> create(@RequestBody PlanInput input, @CurrentUser ActiveUser actor,
+                          @RequestHeader(value = "Idempotency-Key", required = false) String key,
+                          @RequestHeader(value = "X-Chat-Draft", required = false) String draftId,
+                          @RequestHeader(value = "X-Chat-Draft-Version", required = false) Long draftVersion) {
+        return R.ok(plans.create(actor.id(), input, key, draftId, draftVersion));
+    }
+
+    @GetMapping("/plans/submission/{key}")
+    public R<Plan> submitted(@PathVariable String key, @CurrentUser ActiveUser actor) {
+        return R.ok(plans.submitted(actor.id(), key));
     }
 
     @PutMapping("/plans/{planId}")
-    public R<Plan> update(@PathVariable long planId, @RequestBody PlanInput input, @CurrentUser ActiveUser actor) {
-        return R.ok(plans.update(actor.id(), planId, input));
+    public R<Plan> update(@PathVariable long planId, @RequestBody PlanInput input, @CurrentUser ActiveUser actor,
+                          @RequestHeader(value = "X-Plan-Version", required = false) Long planVersion,
+                          @RequestHeader(value = "X-Approval-Revision", required = false) Long approvalRevision) {
+        return R.ok(plans.update(actor.id(), planId, input, planVersion, approvalRevision));
     }
 
     @DeleteMapping("/plans/{planId}")
@@ -78,8 +88,9 @@ public class AiOpsController {
     }
 
     @PostMapping("/plans/{planId}/run")
-    public R<Start> run(@PathVariable long planId, @CurrentUser ActiveUser actor) {
-        return R.ok(plans.run(planId));
+    public R<Start> run(@PathVariable long planId, @CurrentUser ActiveUser actor,
+                        @RequestHeader(value = "X-Plan-Version", required = false) Long planVersion) {
+        return R.ok(plans.run(planId, planVersion));
     }
 
     @PlanOwner

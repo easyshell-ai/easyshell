@@ -24,4 +24,6 @@ public class AiChatSessionVO {
     private String updatedAt;
     /** True when this transcript belongs to a host-security investigation. */
     private Boolean securityInvestigation;
+    /** A separate incident review stays read-only when reopened from the catalog. */
+    private boolean reviewOnly;
 }

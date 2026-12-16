@@ -62,6 +62,7 @@ public class AiChatSubmissionService {
             canonical = json.writeValueAsBytes(json.convertValue(request, new TypeReference<TreeMap<String, Object>>() {}));
             frozen = json.readValue(canonical, AiChatRequest.class);
             frozen.setInteractiveChat(request.isInteractiveChat());
+            frozen.setQueuedChat(request.isQueuedChat());
         } catch (IOException | IllegalArgumentException invalid) {
             throw new BusinessException(400, "Invalid chat request");
         }
@@ -80,7 +81,12 @@ public class AiChatSubmissionService {
         try {
             var run = chat.startRun(frozen, userId, sourceIp,
                     (runId, sessionId) -> {
-                        submissions.associate(userId, keyDigest, requestDigest, runId, sessionId);
+                        if (frozen.getAutoApprove() == null) {
+                            submissions.associate(userId, keyDigest, requestDigest, runId, sessionId);
+                        } else {
+                            submissions.associate(userId, keyDigest, requestDigest, runId, sessionId,
+                                    () -> chat.initializeApproval(userId, sessionId, frozen.getAutoApprove()));
+                        }
                         bindBeforeExecution.accept(runId, sessionId);
                     });
             return new Result("ASSOCIATED", false, run.runId(), run.sessionId(), run);

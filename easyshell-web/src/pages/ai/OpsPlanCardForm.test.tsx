@@ -1,0 +1,331 @@
+import { act, cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import type { BusinessFormProps, DraftFields } from '../../api/businessDrafts';
+import type { OpsPlan } from '../../api/aiOps';
+import { VerifiedSessionContext } from '../../contexts/verifiedSession';
+import OpsPlanEditor, { OpsPlanCardForm } from './OpsPlanEditor';
+
+const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn(), epoch: 1 }));
+vi.mock('../../api/request', () => ({ default: http, getSessionEpoch: () => http.epoch, subscribeSessionEpoch: () => () => {} }));
+vi.mock('react-i18next', async original => ({
+  ...await original<typeof import('react-i18next')>(),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+vi.mock('../../hooks/useAiReadiness', () => ({ useAiReadiness: () => ({
+  readiness: { aiEnabled: true, chatReady: true }, loading: false,
+}) }));
+vi.mock('../../hooks/useWorkspaceModels', () => ({ useWorkspaceModels: () => ({
+  status: 'ready', groups: [
+    { provider: 'primary', models: [{ provider: 'primary', model: 'watch-v1', label: 'Monitor model' }] },
+    { provider: 'other', models: [{ provider: 'other', model: 'watch-v2', label: 'Alternate model' }] },
+  ],
+}) }));
+vi.mock('../../api/host', () => ({ getHostList: async () => ({
+  code: 200, data: [{ id: 'h1', hostname: 'Alpha', generation: 7 }, { id: 'h2', hostname: 'Beta', generation: 8 }],
+}) }));
+vi.mock('../../api/cluster', () => ({
+  getClusterList: async () => ({ code: 200, data: [{ id: 7, name: 'Production' }] }),
+  getClusterDetail: vi.fn(),
+}));
+vi.mock('../../api/ai', () => ({ getAiConfig: async () => ({
+  code: 200, data: { channels: { slack: { enabled: true } } },
+}) }));
+vi.mock('../monitor/MonitorProbeEditor', () => ({ default: () => null }));
+
+const key = 'ops-plan-evidence-step';
+const path = '/v1/ai/ops/plans';
+const plan: OpsPlan = {
+  id: 18, actorId: 12, version: 8, approvalRevision: 3, name: 'CPU alarms', objective: 'Monitor CPU usage',
+  targetType: 'agent', targetIds: ['h1'], enabled: false, probeIds: [], wakeEnabled: true, wakeVersion: 1,
+  notifyCompleted: false, notifyChannels: ['inapp'],
+};
+const ok = (data: unknown) => ({ code: 200, message: '', data });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function props(fields: DraftFields = {}) {
+  return {
+    draft: { id: key, type: 'OPS_PLAN', version: 1, fields: {
+      objective: 'Watch CPU', targetType: 'agent', targetIds: ['h1'], ...fields,
+    } },
+    onEdit: vi.fn(), onCancel: vi.fn(), onAccepted: vi.fn(), beforeSubmit: vi.fn(async () => ({ id: key, version: 4 })),
+  } satisfies BusinessFormProps;
+}
+
+function mount(card: BusinessFormProps) {
+  return render(<MemoryRouter><VerifiedSessionContext.Provider value={{ userId: 12, epoch: http.epoch }}>
+    <OpsPlanCardForm {...card} />
+  </VerifiedSessionContext.Provider></MemoryRouter>);
+}
+
+async function choose(label: string, option: string) {
+  fireEvent.mouseDown(await screen.findByRole('combobox', { name: label }));
+  fireEvent.click(await screen.findByText(option, { selector: '.ant-select-item-option-content' }));
+}
+
+const submitButton = () => screen.getByRole<HTMLButtonElement>('button', { name: /opsPlanForm.create|aiOps.savePaused/ });
+async function ready() {
+  await waitFor(() => expect(submitButton().disabled).toBe(false));
+}
+
+beforeAll(() => {
+  configure({ asyncUtilTimeout: 4000 });
+  Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({
+    matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {},
+  }) });
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+});
+beforeEach(() => {
+  http.get.mockResolvedValue(ok([]));
+  http.post.mockResolvedValue(ok({ ...plan, id: 31 }));
+});
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+  vi.resetAllMocks();
+});
+
+it('offers a same-target plan without claiming it, then flushes edits and submits one new AI setup', async () => {
+  http.get.mockResolvedValue(ok([plan, { ...plan, id: 23, targetIds: ['h2'] },
+    { ...plan, id: 27, name: 'Disk', objective: 'Monitor disk' }]));
+  const card = props({ model: 'watch-v1', reasoningEffort: 'high' });
+  const flush = deferred<{ id: string; version: number }>();
+  card.beforeSubmit.mockReturnValueOnce(flush.promise);
+  mount(card);
+  const link = await screen.findByRole('link', { name: /CPU alarms/ });
+  expect(link.getAttribute('href')).toBe('/ai/ops/plans/18');
+  expect(screen.getAllByRole('link')).toHaveLength(1);
+  expect(screen.getByText('aiOps.paused')).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByText('aiOps.manualSetup')).toBeNull();
+  expect(screen.getByText('Monitor model')).toBeTruthy();
+  expect(screen.getByText(/opsPlanForm.thisPlan/)).toBeTruthy();
+  expect(card.onEdit).not.toHaveBeenCalled();
+  const approve = screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' });
+  expect(approve.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(approve);
+  expect(card.onEdit).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('aiOps.name'), { target: { value: 'Another watch' } });
+  expect(card.onEdit.mock.lastCall?.[0]).not.toHaveProperty('autoApproveLevels');
+  expect(card.onEdit.mock.lastCall?.[0]).toMatchObject({ name: 'Another watch', model: 'watch-v1', provider: 'primary' });
+  const button = screen.getByRole('button', { name: 'opsPlanForm.createAnyway' });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  await waitFor(() => expect(card.beforeSubmit).toHaveBeenCalledTimes(1));
+  expect(http.post).not.toHaveBeenCalled();
+  await act(async () => flush.resolve({ id: key, version: 5 }));
+  expect(http.post).toHaveBeenCalledExactlyOnceWith(path, {
+    name: 'Another watch', objective: 'Watch CPU', targetType: 'agent', targetIds: ['h1'], probeIds: [],
+    provider: 'primary', model: 'watch-v1', reasoningEffort: 'high', autoConfigure: true,
+    enabled: true, notifyCompleted: false, notifyChannels: ['inapp'], autoApproveLevels: ['LOW', 'MEDIUM'],
+  }, { headers: { 'Idempotency-Key': key, 'X-Chat-Draft': key, 'X-Chat-Draft-Version': '5' } });
+  expect(card.onAccepted).toHaveBeenCalledExactlyOnceWith(31);
+  expect(http.put).not.toHaveBeenCalled();
+});
+
+it('requires stale targets and an unavailable model to be reselected and keeps a paused plan paused', async () => {
+  const card = props({ enabled: false, model: 'missing', provider: 'primary' });
+  mount({ ...card, draft: { ...card.draft, staleTargets: true } });
+  expect(screen.getByText('opsPlanForm.staleTargets')).toBeTruthy();
+  expect(screen.getByText('opsPlanForm.modelUnavailable')).toBeTruthy();
+  expect(submitButton().disabled).toBe(true);
+  await choose('aiOps.hosts', 'Beta');
+  expect(submitButton().disabled).toBe(true);
+  await choose('workspaceModels.formLabel', 'Alternate model');
+  fireEvent.click(screen.getByText('workspace.reasoningEffort.low'));
+  await ready();
+  fireEvent.click(submitButton());
+  await waitFor(() => expect(card.onAccepted).toHaveBeenCalledWith(31));
+  expect(http.post.mock.calls[0][1]).toMatchObject({
+    enabled: false, autoConfigure: true, targetIds: ['h2'], provider: 'other', model: 'watch-v2', reasoningEffort: 'low',
+  });
+  expect(http.post.mock.calls[0][1]).not.toHaveProperty('autoApproveLevels');
+});
+
+it('keeps the plan defaults, notification edits and network-only scope without saving approval data to drafts', async () => {
+  const address = 'https://example.test/status';
+  const card = props({ targetType: undefined, targetIds: [], networkTargets: [address] });
+  mount(card);
+  expect(screen.queryByRole('combobox', { name: 'aiOps.hosts' })).toBeNull();
+  expect(screen.getByText('workspaceModels.formInherit')).toBeTruthy();
+  fireEvent.click(screen.getByText('settingsDialog.advanced'));
+  await choose('monitor.notifyChannels', 'scheduled.channel.slack');
+  fireEvent.click(screen.getByRole('switch', { name: 'aiOps.notifyCompleted' }));
+  expect(card.onEdit.mock.lastCall?.[0]).toMatchObject({
+    targetType: null, targetIds: [], networkTargets: [address], notifyCompleted: true, notifyChannels: ['inapp', 'slack'],
+  });
+  await ready();
+  fireEvent.click(submitButton());
+  await waitFor(() => expect(card.onAccepted).toHaveBeenCalledWith(31));
+  expect(http.post.mock.calls[0][1]).toEqual({
+    name: 'Watch CPU', objective: 'Watch CPU', targetType: null, targetIds: [], networkTargets: [address], probeIds: [],
+    enabled: true, autoConfigure: true, notifyChannels: ['inapp', 'slack'], notifyCompleted: true,
+  });
+});
+
+it('refreshes similar plans on a scope change and ignores an obsolete response', async () => {
+  const first = deferred<unknown>();
+  http.get.mockReturnValueOnce(first.promise).mockResolvedValueOnce(ok([{ ...plan, id: 46, name: 'Cluster CPU',
+    targetType: 'cluster', targetIds: ['7'], enabled: true }]));
+  const card = props();
+  mount(card);
+  await waitFor(() => expect(http.get).toHaveBeenCalledWith(path));
+  await choose('aiOps.targetType', 'aiOps.clusters');
+  expect(card.onEdit.mock.lastCall?.[0]).toMatchObject({ targetType: 'cluster', targetIds: [] });
+  expect(submitButton().disabled).toBe(true);
+  await choose('aiOps.clusters', 'Production');
+  const link = await screen.findByRole('link', { name: /Cluster CPU/ });
+  await act(async () => first.resolve(ok([plan])));
+  expect(screen.queryByText(/CPU alarms/)).toBeNull();
+  expect(link.getAttribute('href')).toBe('/ai/ops/plans/46');
+  expect(card.onEdit.mock.lastCall?.[0]).toMatchObject({ targetType: 'cluster', targetIds: ['7'] });
+  expect(http.post).not.toHaveBeenCalled();
+});
+
+it('keeps a lost response check-only even after a 404 and accepts only its own key', async () => {
+  const card = props();
+  http.post.mockRejectedValueOnce(new Error('lost'));
+  const editor = mount(card);
+  await ready();
+  http.get.mockResolvedValueOnce({ code: 404 }).mockResolvedValueOnce(ok({ ...plan, id: 99, objective: 'Renamed after acceptance' }));
+  fireEvent.click(submitButton());
+  await screen.findByText('aiOps.saveOutcomeUnknown');
+  await screen.findByText('aiOps.saveNotFound');
+  expect(submitButton().disabled).toBe(true);
+  expect(screen.queryByText('common.edit')).toBeNull();
+  expect(card.onAccepted).not.toHaveBeenCalled();
+  editor.unmount();
+  mount(card);
+  expect(submitButton().disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'aiOps.checkSave' }));
+  await waitFor(() => expect(card.onAccepted).toHaveBeenCalledExactlyOnceWith(99));
+  expect(http.get.mock.calls.slice(-2)).toEqual([[`${path}/submission/${key}`], [`${path}/submission/${key}`]]);
+  expect(http.post).toHaveBeenCalledTimes(1);
+});
+
+it('clears approval for a separate plan request in the same open editor', async () => {
+  http.post.mockRejectedValueOnce(new Error('Response lost'));
+  http.get.mockRejectedValueOnce(new Error('Offline'));
+  const saved = vi.fn();
+  render(<MemoryRouter><VerifiedSessionContext.Provider value={{ userId: 12, epoch: http.epoch }}>
+    <OpsPlanEditor plan={null} close={vi.fn()} saved={saved} />
+  </VerifiedSessionContext.Provider></MemoryRouter>);
+  await choose('aiOps.hosts', 'Alpha');
+  fireEvent.change(screen.getByLabelText('aiOps.objective'), { target: { value: 'Watch CPU' } });
+  fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
+  const submit = () => screen.getByRole('button', { name: 'aiOps.saveAndInitialize' });
+  fireEvent.click(submit());
+  await screen.findByText('aiOps.plansUnavailable');
+  const [, first, config] = http.post.mock.calls[0];
+  const firstKey = config.headers['Idempotency-Key'];
+  expect(firstKey).toMatch(/^[\w.:-]{16,128}$/);
+  expect(first.autoApproveLevels).toEqual(['LOW', 'MEDIUM']);
+  expect(http.get).toHaveBeenCalledExactlyOnceWith(`${path}/submission/${firstKey}`);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Start a separate request' }));
+  expect(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }).getAttribute('aria-checked')).toBe('false');
+  expect(http.post).toHaveBeenCalledOnce();
+  fireEvent.click(submit());
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(http.post).toHaveBeenCalledTimes(2);
+  const [, second, nextConfig] = http.post.mock.calls[1];
+  expect(nextConfig.headers['Idempotency-Key']).toMatch(/^[\w.:-]{16,128}$/);
+  expect(nextConfig.headers['Idempotency-Key']).not.toBe(firstKey);
+  expect(second).toMatchObject({ objective: 'Watch CPU', targetIds: ['h1'] });
+  expect(second).not.toHaveProperty('autoApproveLevels');
+});
+
+it('reports a plan draft conflict after a rejected creation without locking the reopened card', async () => {
+  http.post.mockResolvedValueOnce({ code: 409, errorCode: 'CHAT_DRAFT_CHANGED' });
+  const card = { ...props(), onConflict: vi.fn() };
+  const editor = mount(card);
+  await ready();
+  fireEvent.click(submitButton());
+  await screen.findByText('opsPlanForm.draftChanged');
+  expect(card.onConflict).toHaveBeenCalledOnce();
+  expect(card.onAccepted).not.toHaveBeenCalled();
+  editor.unmount();
+  mount(card);
+  await ready();
+  expect(screen.queryByText('aiOps.saveOutcomeUnknown')).toBeNull();
+  expect(http.get).not.toHaveBeenCalledWith(`${path}/submission/${key}`);
+  expect(http.post).toHaveBeenCalledOnce();
+});
+
+it('releases a reopened plan card when the detached editor receives a rollback', async () => {
+  const reply = deferred<{ code: number; errorCode: string }>();
+  http.post.mockReturnValueOnce(reply.promise);
+  const card = { ...props(), onConflict: vi.fn() };
+  const editor = mount(card);
+  await ready();
+  fireEvent.click(submitButton());
+  await waitFor(() => expect(http.post).toHaveBeenCalledOnce());
+  editor.unmount();
+  mount({ ...card, draft: { ...card.draft, version: 5 } });
+  expect(submitButton().disabled).toBe(true);
+  await act(async () => reply.resolve({ code: 409, errorCode: 'CHAT_DRAFT_CHANGED' }));
+  await ready();
+  expect(screen.queryByText('aiOps.saveOutcomeUnknown')).toBeNull();
+  expect(card.onConflict).not.toHaveBeenCalled();
+  expect(card.onAccepted).not.toHaveBeenCalled();
+  expect(http.post).toHaveBeenCalledOnce();
+});
+
+it('retains local input and focuses the summary only after an unsuccessful draft check', async () => {
+  const card = props({ targetIds: ['gone'] });
+  card.beforeSubmit.mockRejectedValueOnce(new Error('conflict'));
+  mount(card);
+  await screen.findByText('aiOps.feedback.targetUnavailable');
+  expect(submitButton().disabled).toBe(true);
+  fireEvent.click(screen.getByTitle('gone').querySelector('.ant-select-selection-item-remove')!);
+  await choose('aiOps.hosts', 'Alpha');
+  const name = screen.getByLabelText<HTMLInputElement>('aiOps.name');
+  fireEvent.change(name, { target: { value: 'Still my edits' } });
+  expect(card.onEdit.mock.lastCall?.[0]).toMatchObject({ targetIds: ['h1'], expectedGenerations: { h1: 7 } });
+  await ready();
+  expect(screen.queryByText('opsPlanForm.draftChanged')).toBeNull();
+  fireEvent.click(submitButton());
+  const error = await screen.findByText('opsPlanForm.draftChanged');
+  expect(document.activeElement).toBe(error.closest('[tabindex="-1"]'));
+  expect(name.value).toBe('Still my edits');
+  expect(http.post).not.toHaveBeenCalled();
+});
+
+it('does not submit a delayed draft verification after the session changes', async () => {
+  const card = props();
+  const pending = deferred<{ id: string; version: number }>();
+  card.beforeSubmit.mockReturnValue(pending.promise);
+  mount(card);
+  await ready();
+  fireEvent.click(submitButton());
+  await waitFor(() => expect(card.beforeSubmit).toHaveBeenCalledTimes(1));
+  http.epoch++;
+  await act(async () => pending.resolve({ id: key, version: 1 }));
+  expect(http.post).not.toHaveBeenCalled();
+  expect(card.onAccepted).not.toHaveBeenCalled();
+});
+
+it('sends approval revision only for an explicit level change and preserves edits after a conflict', async () => {
+  const saved = vi.fn();
+  http.put.mockResolvedValueOnce({ code: 409, errorCode: 'AI_OPS_PLAN_CHANGED' }).mockResolvedValueOnce(ok(plan));
+  render(<MemoryRouter><OpsPlanEditor plan={{ ...plan, autoApproveLevels: ['LOW', 'MEDIUM'] }} close={vi.fn()} saved={saved} /></MemoryRouter>);
+  fireEvent.change(screen.getByLabelText('aiOps.name'), { target: { value: 'Name edit' } });
+  fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
+  fireEvent.click(submitButton());
+  await screen.findByText('opsPlanForm.approvalChanged');
+  expect(http.put).toHaveBeenCalledExactlyOnceWith(`${path}/18`, expect.objectContaining({
+    name: 'Name edit', autoApproveLevels: [],
+  }), { headers: { 'X-Plan-Version': '8', 'X-Approval-Revision': '3' } });
+  expect(saved).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }));
+  fireEvent.click(submitButton());
+  await waitFor(() => expect(saved).toHaveBeenCalledWith(plan));
+  expect(http.put.mock.calls[1][2]).toEqual({ headers: { 'X-Plan-Version': '8' } });
+  expect(http.put.mock.calls[1][1]).not.toHaveProperty('autoApproveLevels');
+  expect(http.put.mock.calls[1][1].name).toBe('Name edit');
+});

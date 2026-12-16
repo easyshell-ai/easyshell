@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import { DEFAULT_ACCENT, type ThemeMode } from '../theme/appearance';
+import { DEFAULT_ACCENT, DEFAULT_PRESET, type ThemeMode, type ThemePreset } from '../theme/appearance';
 
 export interface ThemeContextType {
   isDark: boolean;
@@ -7,16 +7,20 @@ export interface ThemeContextType {
   resetTheme: () => void;
   themeMode: ThemeMode;
   setThemeMode: (mode: ThemeMode) => void;
+  themePreset: ThemePreset;
+  setThemePreset: (preset: ThemePreset) => void;
   accentColor: string;
   setAccentColor: (color: string) => void;
 }
 
 const ThemeContext = createContext<ThemeContextType>({
-  isDark: true,
+  isDark: false,
   toggleTheme: () => {},
   resetTheme: () => {},
   themeMode: 'light',
   setThemeMode: () => {},
+  themePreset: DEFAULT_PRESET,
+  setThemePreset: () => {},
   accentColor: DEFAULT_ACCENT,
   setAccentColor: () => {},
 });

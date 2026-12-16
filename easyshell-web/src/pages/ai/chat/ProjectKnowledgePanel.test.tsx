@@ -59,6 +59,16 @@ describe('project knowledge panel', () => {
     expect(getSessionProjectKnowledge).not.toHaveBeenCalled();
   });
 
+  it('keeps notebook links readable without fetching inline images', async () => {
+    vi.mocked(getSessionProjectKnowledge).mockResolvedValue(response([
+      { ...item, body: '[Guide](/knowledge) ![preview](https://images.example.test/preview.png)' },
+    ]));
+    const view = render(<ProjectKnowledgePanel active sessionId="s1" clusterId={null} />);
+    fireEvent.click(await screen.findByText(item.title));
+    expect(screen.getByRole('link', { name: 'Guide' }).getAttribute('href')).toBe('/knowledge');
+    expect(view.container.querySelector('.knowledge-markdown img')).toBeNull();
+  });
+
   it('immediately hides the previous session and ignores its late refresh', async () => {
     let finishPrevious!: (value: ReturnType<typeof response>) => void;
     vi.mocked(getSessionProjectKnowledge)

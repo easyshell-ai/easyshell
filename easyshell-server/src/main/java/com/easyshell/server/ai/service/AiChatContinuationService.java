@@ -2,6 +2,7 @@ package com.easyshell.server.ai.service;
 
 import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.ai.orchestrator.ContinuationPayload;
+import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.common.exception.BusinessException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -44,6 +45,7 @@ public class AiChatContinuationService {
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
+    private final AiSessionAccess sessionAccess;
     private final TransactionTemplate transaction;
     private final Object[] claimLocks = IntStream.range(0, 64).mapToObj(ignored -> new Object()).toArray();
 
@@ -61,8 +63,15 @@ public class AiChatContinuationService {
 
     public AiChatContinuationService(JdbcTemplate jdbc, ObjectMapper json,
                                      PlatformTransactionManager transactions) {
+        this(jdbc, json, transactions, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AiChatContinuationService(JdbcTemplate jdbc, ObjectMapper json,
+                                     PlatformTransactionManager transactions, AiSessionAccess sessionAccess) {
         this.jdbc = jdbc;
         this.json = json;
+        this.sessionAccess = sessionAccess;
         this.transaction = new TransactionTemplate(transactions);
         this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
@@ -156,7 +165,7 @@ public class AiChatContinuationService {
                             + "VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,NOW(6),?)",
                     created, sessionId, userId, suspendedRunId == null ? "" : suspendedRunId, loopKind,
                     waitKind, waitRef, pendingToolCallId, pendingToolName, initialAnswer == null ? WAITING : READY,
-                    ContinuationPayload.CURRENT_VERSION,
+                    payload.payloadVersion(),
                     write(payload), stable.combined(), stable.authorizationDigest(), stable.runtimeDigest(),
                     parentContinuationId, parentLinkRequired, initialAnswer, expiresAt);
             if ("QUESTION".equals(waitKind) && waitRef != null && waitRef.startsWith("child:")) {
@@ -314,14 +323,24 @@ public class AiChatContinuationService {
 
     public ContinuationPayload payload(Row row) {
         if (row.payloadJson() == null) throw new IllegalStateException("Continuation payload missing");
-        if (row.payloadVersion() != ContinuationPayload.CURRENT_VERSION) {
+        if (!supportedVersion(row.payloadVersion())) {
             throw new IllegalStateException("Unknown continuation payload version " + row.payloadVersion());
         }
         try {
-            return json.readValue(row.payloadJson(), ContinuationPayload.class);
+            var payload = json.readValue(row.payloadJson(), ContinuationPayload.class);
+            if (payload.payloadVersion() != row.payloadVersion()
+                    || row.payloadVersion() == 1 && payload.repeatedGuard() != null
+                    && payload.repeatedGuard().turnState() != null) {
+                throw new IllegalStateException("Invalid continuation version envelope");
+            }
+            return payload;
         } catch (Exception failure) {
             throw new IllegalStateException("Cannot decode continuation payload", failure);
         }
+    }
+
+    private static boolean supportedVersion(int version) {
+        return version == 1 || version == ContinuationPayload.CURRENT_VERSION;
     }
 
     public String activeRunId(String sessionId) {
@@ -395,9 +414,71 @@ public class AiChatContinuationService {
         return markReady(pendingTaskId, "RISK_CONFIRMATION", answerJson);
     }
 
+    /** Before locking the approval card, take the same scan lock as stop/expiry. The
+     * signed source and the concrete wait must agree even if one points outside the scan. */
+    public String lockTurnForWait(String sessionId, String ref, Long actor) {
+        if (sessionAccess == null) return null;
+        Row wait = findByWaitRef(ref);
+        if (wait == null) return sessionAccess.lockDecisionTurn(sessionId, null, actor);
+        if (sessionId != null && !sessionId.equals(wait.sessionId())) {
+            throw new BusinessException(409, "SCAN_CONTINUATION_CONFLICT");
+        }
+        if (!actor.equals(wait.userId())) throw new BusinessException(403, "CONTINUATION_ACTOR_MISMATCH");
+        return sessionAccess.lockDecisionTurn(wait.sessionId(), wait.suspendedRunId(), actor);
+    }
+
+    public void requireRiskDecision(String turnId, String sessionId, String taskId, Long actor) {
+        if (turnId == null) return;
+        Row wait = lockedByWaitRef(taskId);
+        if (wait == null || !"RISK_CONFIRMATION".equals(wait.waitKind()) || !taskId.equals(wait.waitRef())
+                || sessionId != null && !sessionId.equals(wait.sessionId())) {
+            throw new BusinessException(409, "SCAN_CONTINUATION_CONFLICT");
+        }
+        requireDecisionAttempt(turnId, wait, actor);
+    }
+
+    /** The scan and the unique wait are locked. A fast decision can arrive while its
+     * origin is still draining, before the WAITING_INPUT event projects the wait onto the turn. */
+    void requireDecisionAttempt(String turnId, Row wait, Long actor) {
+        if (turnId == null) return;
+        if (!WAITING.equals(wait.state()) || wait.successorRunId() != null || !actor.equals(wait.userId())
+                || wait.suspendedRunId().isBlank() || wait.answerJson() != null) {
+            throw new BusinessException(409, "SCAN_CONTINUATION_CONFLICT");
+        }
+        boolean approval = "RISK_CONFIRMATION".equals(wait.waitKind());
+        var matched = jdbc.queryForList("""
+                SELECT t.id FROM ai_chat_turn t
+                JOIN host_security_scan s ON s.ai_turn_id=t.id AND s.ai_run_id=t.active_run_id
+                    AND s.ai_session_id=t.session_id AND s.active_session_id=t.session_id AND s.actor_user_id=t.user_id
+                JOIN ai_chat_run_attempt a ON a.turn_id=t.id AND a.session_id=t.session_id AND a.run_id=t.active_run_id
+                JOIN ai_chat_run_snapshot r ON r.run_id=a.run_id AND r.session_id=a.session_id
+                WHERE t.id=? AND t.session_id=? AND t.user_id=? AND t.active_run_id=?
+                  AND s.status IN ('WAITING','RUNNING') AND s.finished_at IS NULL
+                  AND t.finished_at IS NULL AND a.finished_at IS NULL
+                  AND ((s.status='RUNNING' AND t.status='RUNNING' AND a.status='RUNNING'
+                        AND t.approval_task_id IS NULL AND t.question_id IS NULL
+                        AND ((r.status='RUNNING' AND r.finished=FALSE) OR (r.status='WAITING_INPUT' AND r.finished=TRUE)))
+                    OR (a.status='SUSPENDED' AND r.status='WAITING_INPUT' AND r.finished=TRUE
+                        AND ((t.status='WAITING_APPROVAL' AND t.approval_task_id=? AND t.question_id IS NULL)
+                          OR (t.status='WAITING_QUESTION' AND t.question_id=? AND t.approval_task_id IS NULL))))
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_run_attempt b WHERE b.turn_id=t.id AND b.attempt_no>a.attempt_no)
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_turn u WHERE u.session_id=t.session_id AND u.id<>t.id
+                                  AND (u.finished_at IS NULL OR u.created_at>t.created_at
+                                       OR (u.created_at=t.created_at AND u.id>t.id)))
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_continuation c WHERE c.session_id=t.session_id
+                                  AND c.id<>? AND c.state IN ('WAITING','READY','RESUMING'))
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_run_snapshot x WHERE x.session_id=t.session_id
+                                  AND x.run_id<>r.run_id AND (x.run_order>r.run_order OR x.finished=FALSE))
+                FOR UPDATE
+                """, String.class, turnId, wait.sessionId(), actor, wait.suspendedRunId(),
+                approval ? wait.waitRef() : null, approval ? null : wait.waitRef(), wait.id());
+        if (!matched.equals(List.of(turnId))) throw new BusinessException(409, "SCAN_CONTINUATION_CONFLICT");
+    }
+
     /** Plan decision endpoint: validates actor/session/plan and moves WAITING to READY. */
     public Ready decidePlan(String sessionId, String planId, Long userId, boolean accepted) {
         return transaction.execute(status -> {
+            String scanTurn = lockTurnForWait(sessionId, planId, userId);
             List<Row> rows = jdbc.query("SELECT * FROM ai_chat_continuation WHERE wait_ref=? FOR UPDATE",
                     (rs, n) -> row(rs), planId);
             if (rows.isEmpty()) return null;
@@ -405,6 +486,7 @@ public class AiChatContinuationService {
             if (!"PLAN_CONFIRM".equals(row.loopKind()) || !"PLAN_CONFIRMATION".equals(row.waitKind())
                     || !WAITING.equals(row.state()) || !Objects.equals(row.sessionId(), sessionId)
                     || !Objects.equals(row.userId(), userId)) return null;
+            requireDecisionAttempt(scanTurn, row, userId);
             if (!row.expiresAt().isAfter(StorageTime.now())) {
                 jdbc.update("UPDATE ai_chat_continuation SET state='READY',answer_json=?,version=version+1 "
                                 + "WHERE id=? AND state='WAITING'", "{\"status\":\"EXPIRED\"}", row.id());
@@ -458,7 +540,7 @@ public class AiChatContinuationService {
             try {
                 return transaction.execute(tx -> {
                     Row ready = find(id);
-                    if (ready == null || !READY.equals(ready.state())) return null;
+                    if (ready == null || !READY.equals(ready.state()) || !supportedVersion(ready.payloadVersion())) return null;
                     int updated = jdbc.update("""
                             UPDATE ai_chat_continuation SET state='RESUMING',version=version+1
                             WHERE id=? AND state='READY' AND version=? AND successor_run_id IS NULL
@@ -574,10 +656,10 @@ public class AiChatContinuationService {
     /** Older RESUMING rows and children whose parent never attached cannot be safely replayed. */
     public int interruptResuming() {
         var claimed = jdbc.query("""
-                SELECT * FROM ai_chat_continuation WHERE successor_run_id IS NULL
+                SELECT * FROM ai_chat_continuation WHERE successor_run_id IS NULL AND payload_version IN (1,?)
                 AND (state='RESUMING' OR (state IN ('WAITING','READY')
                     AND parent_link_required=TRUE AND parent_continuation_id IS NULL))
-                """, (rs, n) -> row(rs));
+                """, (rs, n) -> row(rs), ContinuationPayload.CURRENT_VERSION);
         int updated = 0;
         for (Row row : claimed) {
             if (finish(row, INTERRUPTED, CANCELLED, true)) {
@@ -592,9 +674,9 @@ public class AiChatContinuationService {
         // Compare in one clock domain: the JVM writes expires_at, the database clock may differ.
         LocalDateTime now = StorageTime.now();
         // dispatch_confirmation owns the risk-confirmation deadline.
-        List<Row> waiting = jdbc.query("SELECT * FROM ai_chat_continuation WHERE state='WAITING' "
+        List<Row> waiting = jdbc.query("SELECT * FROM ai_chat_continuation WHERE state='WAITING' AND payload_version IN (1,?) "
                 + "AND wait_kind<>'RISK_CONFIRMATION' AND expires_at<=? ORDER BY expires_at LIMIT 200",
-                (rs, n) -> row(rs), now);
+                (rs, n) -> row(rs), ContinuationPayload.CURRENT_VERSION, now);
         int expired = 0;
         for (Row row : waiting) {
             if ("PLAN_CONFIRMATION".equals(row.waitKind())) {
@@ -612,8 +694,10 @@ public class AiChatContinuationService {
 
     public List<String> readyIds(int limit) {
         return jdbc.query("SELECT id FROM ai_chat_continuation WHERE state='READY' AND successor_run_id IS NULL "
+                        + "AND payload_version IN (1,?) "
                         + "AND (parent_link_required=FALSE OR parent_continuation_id IS NOT NULL) "
-                        + "ORDER BY created_at ASC LIMIT ?", (rs, n) -> rs.getString(1), Math.max(1, limit));
+                        + "ORDER BY created_at ASC LIMIT ?", (rs, n) -> rs.getString(1),
+                ContinuationPayload.CURRENT_VERSION, Math.max(1, limit));
     }
 
     /**

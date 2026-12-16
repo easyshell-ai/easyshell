@@ -77,12 +77,26 @@ describe('theme preference', () => {
   it('falls back from unsafe stored colors and remains usable when storage is unavailable', () => {
     localStorage.setItem('easyshell-accent-color', 'var(--unsafe)');
     const view = mount();
-    expect(screen.getByTestId('accent').textContent).toBe('#0f766e');
+    expect(screen.getByTestId('accent').textContent).toBe('#a9583e');
     view.unmount();
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('disabled'); });
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('disabled'); });
     mount();
     fireEvent.click(screen.getByText('toggle'));
     expect(screen.getByTestId('mode').textContent).toBe('dark');
+  });
+  it.each([['#0f766e', '#a9583e'], ['#2563eb', '#2563eb'], ['#abc', '#aabbcc']])(
+    'migrates the previous automatic accent and preserves custom colors: %s', (oldColor, expected) => {
+      localStorage.setItem('easyshell-accent-color', oldColor);
+      localStorage.setItem('easyshell-theme-mode', 'system');
+      mount();
+      expect(screen.getByTestId('accent').textContent).toBe(expected);
+      expect(screen.getByTestId('preference').textContent).toBe('system');
+      expect(localStorage.getItem('easyshell-theme-preset')).toBe('opencode');
+    });
+  it('rejects unknown preset identifiers', () => {
+    localStorage.setItem('easyshell-theme-preset', '__proto__');
+    mount();
+    expect(localStorage.getItem('easyshell-theme-preset')).toBe('opencode');
   });
 });

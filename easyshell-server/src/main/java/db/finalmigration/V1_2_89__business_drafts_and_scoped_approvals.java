@@ -1,0 +1,5 @@
+package db.finalmigration;
+
+import db.support.BusinessDraftsAndScopedApprovalsMigration;
+
+public class V1_2_89__business_drafts_and_scoped_approvals extends BusinessDraftsAndScopedApprovalsMigration {}

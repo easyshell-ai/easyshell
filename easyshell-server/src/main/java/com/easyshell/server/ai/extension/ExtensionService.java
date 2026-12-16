@@ -3,7 +3,9 @@ package com.easyshell.server.ai.extension;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.service.AiChatQuestionService;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -391,11 +393,8 @@ public class ExtensionService {
 
     private boolean chatMcpSession(AiToolContext context) {
         return context != null && context.executionMode() == ChatExecutionMode.BUILD
-                && context.scope() instanceof AiToolContext.Global && !context.sessionId().startsWith("scan_")
-                && Boolean.TRUE.equals(jdbc.queryForObject("""
-                        SELECT EXISTS (SELECT 1 FROM ai_chat_session WHERE id=? AND archived_at IS NULL
-                            AND parent_session_id IS NULL AND resource_agent_id IS NULL AND workspace_cluster_id IS NULL)
-                        """, Boolean.class, context.sessionId()));
+                && context.scope() instanceof AiToolContext.Global && mcpAutoApproval != null
+                && mcpAutoApproval.ordinarySession(context.userId(), context.sessionId(), false);
     }
 
     private static final String CHAT_LOOKUPS = """
@@ -507,11 +506,11 @@ public class ExtensionService {
                 closePendingChatLookup(intent.id(), "GRANT_CHANGED");
                 return new Decision("GRANT_CHANGED", null);
             }
-            if (!currentChatConsent(context.userId(), intent)) {
+            if (!currentChatConsent(context, continuationId, intent)) {
                 closePendingChatLookup(intent.id(), "NOT_EXECUTED");
                 return new Decision("NOT_EXECUTED", null);
             }
-            LocalDateTime now = LocalDateTime.now();
+            LocalDateTime now = StorageTime.now();
             if (cancelled.getAsBoolean()) return new Decision("NOT_EXECUTED", null);
             if (!intent.expiresAt().isAfter(now)) {
                 closePendingChatLookup(intent.id(), "EXPIRED");
@@ -530,12 +529,12 @@ public class ExtensionService {
         ChatInvocation intent = decision.invocation();
         String outcome = "NOT_EXECUTED";
         String summary = null;
-        if (!cancelled.getAsBoolean() && intent.expiresAt().isAfter(LocalDateTime.now())) {
+        if (!cancelled.getAsBoolean() && intent.expiresAt().isAfter(StorageTime.now())) {
             try {
                 summary = sanitizeMcpResult(remote.callFixedLookup(callback.endpoint(), callback.toolName(), callback.digest(),
-                                () -> !cancelled.getAsBoolean() && intent.expiresAt().isAfter(LocalDateTime.now())
+                                () -> !cancelled.getAsBoolean() && intent.expiresAt().isAfter(StorageTime.now())
                                         && Boolean.TRUE.equals(dispatchTx.execute(status -> currentChatLookup(context, callback)
-                                                && currentChatConsent(context.userId(), intent)))),
+                                                && currentChatConsent(context, continuationId, intent)))),
                         sensitiveData);
                 outcome = "SUCCEEDED";
             } catch (RuntimeException failure) {
@@ -553,11 +552,28 @@ public class ExtensionService {
         return chatResult(outcome, summary);
     }
 
-    private boolean currentChatConsent(Long actor, ChatInvocation intent) {
-        if (intent.answerJson() == null) return false;
+    private boolean currentChatConsent(AiToolContext context, String continuationId, ChatInvocation intent) {
+        if (intent.answerJson() == null || mcpAutoApproval == null) return false;
         JsonNode answer = read(intent.answerJson());
-        if (!answer.has("mcpAutoConsent")) return true; // Manual decision, including previously stored approvals.
-        return mcpAutoApproval != null && mcpAutoApproval.matches(actor, answer.path("mcpAutoConsent").textValue(), true);
+        if (!AiChatQuestionService.approvedLookupAnswer(answer)) return false;
+        if (!answer.has("mcpAutoConsent")) return mcpAutoApproval.ordinarySession(context.userId(), context.sessionId(), true);
+        if (!mcpAutoApproval.matches(context.userId(), context.sessionId(), answer.path("mcpAutoConsent").textValue())) {
+            return false;
+        }
+        // Only the admitted successor of this exact wait may spend an automatic decision.
+        return jdbc.queryForList("""
+                SELECT c.id FROM ai_chat_continuation c
+                JOIN ai_chat_run_attempt p ON p.run_id=c.suspended_run_id AND p.session_id=c.session_id
+                JOIN ai_chat_run_attempt a ON a.run_id=c.successor_run_id AND a.session_id=c.session_id
+                    AND a.turn_id=p.turn_id AND a.attempt_no=p.attempt_no+1
+                JOIN ai_chat_turn t ON t.id=a.turn_id AND t.session_id=c.session_id AND t.user_id=c.user_id
+                    AND t.active_run_id=a.run_id
+                JOIN ai_chat_run_snapshot r ON r.run_id=a.run_id AND r.session_id=a.session_id
+                WHERE c.id=? AND c.wait_ref=? AND c.user_id=? AND c.session_id=? AND c.state='RESUMED'
+                  AND p.status='SUSPENDED' AND a.status='RUNNING' AND a.finished_at IS NULL
+                  AND t.status='RUNNING' AND t.finished_at IS NULL AND r.status='RUNNING' AND r.finished=FALSE
+                FOR UPDATE
+                """, String.class, continuationId, intent.id(), context.userId(), context.sessionId()).size() == 1;
     }
 
     private void closePendingChatLookup(String id, String state) {

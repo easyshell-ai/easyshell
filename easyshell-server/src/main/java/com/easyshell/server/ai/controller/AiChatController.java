@@ -100,7 +100,7 @@ public class AiChatController {
                     .body(R.of(409,"USE_RUN_SUBMISSION",null));
         }
         Long userId = (Long) auth.getPrincipal();
-        request.setInteractiveChat(true);
+        request.setInteractiveChat(httpRequest.getHeader("X-EasyShell-Relay") == null);
         Flux<ServerSentEvent<AgentEvent>> flux = withHeartbeats(
                 aiChatService.chatStream(request, userId, httpRequest.getRemoteAddr()), HEARTBEAT_INTERVAL);
         return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM)
@@ -124,7 +124,8 @@ public class AiChatController {
             @RequestBody AiChatRequest request,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             Authentication auth, HttpServletRequest httpRequest) {
-        request.setInteractiveChat(true);
+        // A relay can opt out of personal interactions, never grant permissions by identifying itself.
+        request.setInteractiveChat(httpRequest.getHeader("X-EasyShell-Relay") == null);
         return R.ok(aiChatSubmissionService.submit(request, (Long) auth.getPrincipal(), idempotencyKey,
                 httpRequest.getRemoteAddr()));
     }
@@ -312,8 +313,9 @@ public class AiChatController {
                                      @RequestBody(required = false) ApprovalDecisionRequest body,
                                      Authentication auth) {
         Long userId = (Long) auth.getPrincipal();
-        if (body == null || body.decision() == null) aiExecutionService.approveExecution(taskId, userId);
-        else aiExecutionService.approveExecution(taskId, userId, body.decision());
+        // Older pages also posted the empty manual request from their account-wide automatic timer.
+        if (body == null || body.decision() == null) throw new BusinessException(409, "EXPLICIT_APPROVAL_REQUIRED");
+        aiExecutionService.approveExecution(taskId, userId, body.decision());
         return R.ok(riskDecision(taskId));
     }
 

@@ -140,7 +140,7 @@ function SessionNotebook({ sessionId, clusterId }: { sessionId: string | null; c
   const todosFor = (planId: string) => todos.filter(todo => todo.planId === planId);
 
   const markdown = (value?: string | null) => value
-    ? <div className="knowledge-markdown"><MarkdownContent content={maskChatSecrets(value)} /></div>
+    ? <div className="knowledge-markdown"><MarkdownContent content={maskChatSecrets(value)} hideImages /></div>
     : null;
 
   const noteItems = notes.map(item => ({

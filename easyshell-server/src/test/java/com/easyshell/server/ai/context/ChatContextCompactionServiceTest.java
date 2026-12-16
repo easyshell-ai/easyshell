@@ -33,6 +33,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -87,6 +88,7 @@ class ChatContextCompactionServiceTest {
     private final AiChatSessionRepository sessions = mock(AiChatSessionRepository.class);
     private final AiChatCompactionRepository compactions = mock(AiChatCompactionRepository.class);
     private final AiMessageContextService contextMessages = mock(AiMessageContextService.class);
+    private final ModelHistory modelHistory = mock(ModelHistory.class);
     private final ChatModelFactory chatModels = mock(ChatModelFactory.class);
     private final AgenticConfigService config = mock(AgenticConfigService.class);
     private final AuditLogService audit = mock(AuditLogService.class);
@@ -107,7 +109,7 @@ class ChatContextCompactionServiceTest {
     void setUp() {
         tokenEstimator = new TokenEstimator(config);
         service = new ChatContextCompactionService(sessions, compactions, contextMessages, chatModels,
-                tokenEstimator, config, filter, audit, sessionAccess, users, transactions);
+                tokenEstimator, config, filter, audit, sessionAccess, users, transactions, modelHistory);
 
         session = new AiChatSession();
         session.setId("s");
@@ -272,6 +274,64 @@ class ChatContextCompactionServiceTest {
     void staleCheckpointWithMissingKeepMessageIsIgnored() {
         rows.put(10L, completed(10, "s", 99L, 1L, 2L, "Old objective"));
 
+        assertThat(service.checkpointContext("s", messages, 1L)).isNull();
+    }
+
+    @Test
+    void legacyCheckpointCannotHideAnOmittedInteriorAnswerOrSurviveABranchChange() {
+        rows.put(10L, completed(10, "s", 5L, 1L, 4L, "WITHDRAWN"));
+        when(modelHistory.excluded(messages)).thenReturn(Set.of(2L));
+        assertThat(service.checkpointContext("s", messages, 1L)).isNull();
+        when(modelHistory.excluded(messages)).thenReturn(Set.of());
+        when(modelHistory.changedBranch("s")).thenReturn(true);
+        assertThat(service.checkpointContext("s", messages, 1L)).isNull();
+    }
+
+    @Test
+    void omittedAnswerDoesNotCountTowardAutomaticCompaction() {
+        when(chatModels.getContextWindowSize("p")).thenReturn(20_000);
+        messages = List.of(message(1, "user", "small request"),
+                message(2, "assistant", "source".repeat(5_000)),
+                message(3, "user", "current question"));
+        when(contextMessages.activeMessages("s", 1L)).thenReturn(messages);
+        when(modelHistory.excluded(messages)).thenReturn(Set.of(2L));
+
+        assertThat(service.maybeCompactAutomatically("s", 1L, "p", null, "ip")).isNull();
+        assertThat(rows).isEmpty();
+        verify(chatModel, never()).call(any(Prompt.class));
+    }
+
+    @Test
+    void cleanCompactionOmitsRevocableTextFromBothSummaryInputsAndReplayTail() {
+        when(chatModels.getContextWindowSize("p")).thenReturn(20_000);
+        when(config.getInt(eq("ai.compaction.keep-tokens"), anyInt())).thenReturn(1000);
+        messages = List.of(message(1, "user", "ordinary request"),
+                message(2, "assistant", "REVOKED_PREFIX"),
+                message(3, "user", "earlier question"),
+                message(4, "assistant", "normal reply " + "x".repeat(20_000)),
+                message(5, "user", "kept question"),
+                message(6, "assistant", "REVOKED_TAIL"),
+                message(7, "user", "current question"));
+        when(contextMessages.activeMessages("s", 1L)).thenReturn(messages);
+        when(modelHistory.excluded(messages)).thenReturn(Set.of(2L, 6L));
+        rows.put(9L, completed(9, "s", 5L, 1L, 4L, "REVOKED_CHECKPOINT"));
+        ids.set(9);
+        var result = service.maybeCompactAutomatically("s", 1L, "p", null, "ip");
+        assertThat(result.getStatus()).isEqualTo("COMPLETED");
+        var prompt = ArgumentCaptor.forClass(Prompt.class);
+        verify(chatModel).call(prompt.capture());
+        assertThat(promptText(prompt.getValue())).contains("normal reply", "ordinary request")
+                .doesNotContain("REVOKED", "<previous-checkpoint>", "current question");
+        assertThat(rows.get(result.getId()).getNativePayload()).doesNotContain("normal reply", "REVOKED");
+        var checkpoint = service.checkpointContext("s", messages, 1L);
+        assertThat(checkpoint.tail()).extracting(AiChatMessage::getContent)
+                .containsExactly("kept question", "current question");
+        assertThat(checkpoint.checkpointText()).contains("Deploy nginx");
+        // A different covered prefix can have exactly the same endpoints and keep boundary.
+        when(modelHistory.excluded(messages)).thenReturn(Set.of(6L));
+        assertThat(service.checkpointContext("s", messages, 1L)).isNull();
+        when(modelHistory.excluded(messages)).thenReturn(Set.of(2L, 6L));
+        rows.get(result.getId()).setSummary("UNVERIFIED_REPLACEMENT");
         assertThat(service.checkpointContext("s", messages, 1L)).isNull();
     }
 

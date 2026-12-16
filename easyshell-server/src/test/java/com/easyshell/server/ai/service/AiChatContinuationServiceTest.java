@@ -57,6 +57,26 @@ class AiChatContinuationServiceTest {
                 "askUser", payload(), "fingerprint", StorageTime.now().plusMinutes(10));
     }
 
+    @Test void recoveryReadsLegacyPayloadsButLeavesFutureVersionsUnclaimedAndIntact() {
+        var legacy = create("old", "q-old");
+        var current = create("current", "q-current");
+        var future = create("future", "q-future");
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        com.fasterxml.jackson.databind.node.ObjectNode envelope = json.valueToTree(payload());
+        jdbc.update("UPDATE ai_chat_continuation SET payload_version=?,payload_json=? WHERE id=?",
+                1, envelope.put("payloadVersion", 1).toString(), legacy);
+        String futureBody = envelope.put("payloadVersion", 99).put("newField", "unknown").toString();
+        jdbc.update("UPDATE ai_chat_continuation SET payload_version=?,payload_json=? WHERE id=?",
+                99, futureBody, future);
+        for (var ref : List.of("q-old", "q-current", "q-future")) service.markReady(ref, "{}");
+        assertThat(service.readyIds(10)).containsExactlyInAnyOrder(legacy, current);
+        assertThat(service.payload(service.claimReady(legacy)).turnState()).isNull();
+        assertThat(service.payload(service.claimReady(current))).isEqualTo(payload());
+        assertThat(service.claimReady(future)).isNull();
+        assertThatThrownBy(() -> service.payload(service.find(future))).isInstanceOf(IllegalStateException.class);
+        assertThat(service.find(future).payloadJson()).isEqualTo(futureBody);
+    }
+
     @Test void riskSuspensionRequiresTheOwnerAndAPendingUnexpiredConfirmation() {
         jdbc.update("INSERT INTO dispatch_confirmation(pending_task_id,submitted_by,status,expires_at) "
                 + "VALUES('task_1',1,'pending',DATEADD('MINUTE',10,CURRENT_TIMESTAMP))");

@@ -50,7 +50,7 @@ class MonitorTriggerCommandsTest {
         store = new AiOpsStore(jdbc, mapper);
         when(targets.actorActive(OWNER)).thenReturn(true);
         when(targets.actorActive(42)).thenReturn(true);
-        plans = new AiOpsPlans(store, targets, null, null, mock(AiOpsRuleReconciler.class), mock(AiOpsChatSessions.class));
+        plans = new AiOpsPlans(store, targets, null, null, mock(AiOpsRuleReconciler.class), mock(AiOpsChatSessions.class), null);
         commands = new MonitorTriggerCommands(store, targets);
         access = new MonitorProbeAccess(new MonitorProjectionQueries(store), store, targets);
         api = new MonitorTriggerController(commands, access);

@@ -66,9 +66,9 @@ public final class AiOpsModels {
                        boolean deleted, String initializationSessionId, String status, String lastError,
                        Start configuration, LocalDateTime createdAt, LocalDateTime updatedAt, boolean autoConfigure,
                        List<String> autoApproveLevels, long firingIncidents, String reasoningEffort,
-                       boolean wakeEnabled, long wakeVersion) {}
+                       boolean wakeEnabled, long wakeVersion, long approvalRevision) {}
 
-    public record ApprovalSettings(long version, List<String> levels) {}
+    public record ApprovalSettings(long version, List<String> levels, Long approvalRevision) {}
 
     public record PlanMonitor(long probeId, String name, String kind, String target, boolean enabled, boolean owned,
                               int intervalSeconds, String alertJson, String configJson,

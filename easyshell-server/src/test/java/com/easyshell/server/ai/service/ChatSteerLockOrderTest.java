@@ -9,6 +9,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import db.support.ChatContinuationSchema;
 import db.support.ChatQueueDeliverySchema;
 import db.support.ChatQueueSchema;
+import db.support.ChatTurnSchema;
+import db.support.SubagentNotificationSchema;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -56,6 +58,8 @@ class ChatSteerLockOrderTest {
             ChatQueueSchema.install(connection);
             ChatQueueDeliverySchema.install(connection);
             ChatContinuationSchema.install(connection);
+            ChatTurnSchema.install(connection);
+            SubagentNotificationSchema.install(connection);
             try (var statement = connection.createStatement()) {
                 statement.execute("CREATE TABLE ai_chat_run_snapshot (run_id VARCHAR(64) NOT NULL, "
                         + "session_id VARCHAR(64) NOT NULL, status VARCHAR(32) NOT NULL, "
@@ -82,6 +86,7 @@ class ChatSteerLockOrderTest {
         });
         AiChatRuns runs = mock(AiChatRuns.class);
         when(runs.acceptsSteer(anyString())).thenReturn(true);
+        when(runs.activeRunId(anyString())).thenAnswer(call -> "run-" + call.getArgument(0));
         service = new ChatSteerService(queue, sessions, mock(AiLegacySessionWriter.class),
                 new SessionDeliveryGate(runs, queue, sessions), runs, mock(LiteUserAccess.class), json);
     }
@@ -94,6 +99,7 @@ class ChatSteerLockOrderTest {
             for (int i = 0; i < ROUNDS; i++) {
                 String sessionId = "round_" + i;
                 jdbc.update("INSERT INTO ai_chat_session(id,user_id) VALUES(?,9)", sessionId);
+                SteerRunFixture.start(jdbc, sessionId, "run-" + sessionId, 9L);
                 CountDownLatch ready = new CountDownLatch(2);
                 CountDownLatch go = new CountDownLatch(1);
                 Future<?> offer = pool.submit(() -> {
@@ -137,6 +143,7 @@ class ChatSteerLockOrderTest {
             for (int i = 0; i < ROUNDS; i++) {
                 String sessionId = "sendnow_" + i;
                 jdbc.update("INSERT INTO ai_chat_session(id,user_id) VALUES(?,9)", sessionId);
+                SteerRunFixture.start(jdbc, sessionId, "run-" + sessionId, 9L);
                 long id = queue.insert(sessionId, 9L, "127.0.0.1", requestJson("send once"),
                         Instant.now().minusSeconds(5), AiChatQueueRepository.DELIVERY_QUEUE);
                 CountDownLatch ready = new CountDownLatch(2);

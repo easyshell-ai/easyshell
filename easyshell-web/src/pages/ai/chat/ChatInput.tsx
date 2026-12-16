@@ -1,12 +1,19 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Alert, Input, Select, TreeSelect, Button, Tooltip, Dropdown, Segmented, Switch, Checkbox, Tag, Modal, theme, Space, Typography, Spin } from 'antd';
-import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, RobotOutlined, DownOutlined, SafetyCertificateOutlined, SettingOutlined, PlusOutlined, ApiOutlined, BookOutlined, SearchOutlined } from '@ant-design/icons';
+import type { RefSelectProps } from 'antd';
+import { ArrowUpOutlined, StopOutlined, ApartmentOutlined, PaperClipOutlined, CloseOutlined, LoadingOutlined, RobotOutlined, DownOutlined, SafetyCertificateOutlined, SettingOutlined, PlusOutlined, ApiOutlined, BookOutlined, SearchOutlined, GlobalOutlined, FileSearchOutlined } from '@ant-design/icons';
 import type { ReasoningEffort } from '../../../hooks/useAiChat';
-import { CHAT_ATTACHMENT_ACCEPT } from '../../../api/chatAttachments';
-import type { PendingChatAttachment } from '../../../api/chatAttachments';
+import { FolderOpenOutlined } from '@ant-design/icons';
+import { CHAT_ATTACHMENT_ACCEPT, MAX_CHAT_ATTACHMENTS, type LibraryUpload, type PendingChatAttachment } from '../../../api/chatAttachments';
+import libraryLabels from '../../../i18n/attachmentLibrary.json';
+import approvalLabels from '../../../i18n/approvalScope.json';
+import { normalizeLanguage } from '../../../i18n/localeResources';
+import AttachmentLibrary from '../../../components/conversation/AttachmentLibrary';
 import type { AiChatAttachment } from '../../../types';
 import { getChatMcpConnections, getExtensions } from '../../../api/extensions';
 import { getKnowledgeBases } from '../../../api/customKnowledge';
+import { getAvailableConnectors } from '../../../api/availableConnectors';
+import { chatConnectorLabels } from '../../../i18n/chatConnectors';
 import AttachmentPreview from '../../../components/conversation/AttachmentPreview';
 import { useTranslation } from 'react-i18next';
 import { useWorkspaceModels } from '../../../hooks/useWorkspaceModels';
@@ -14,10 +21,14 @@ import { useMediaQuery, useResponsive } from '../../../hooks/useResponsive';
 import WorkspaceModelSelect from './WorkspaceModelSelect';
 import McpAutoApprovalSwitch from './McpAutoApprovalSwitch';
 import { ComposerPopup, ComposerSheet, ComposerSheetOption } from './ComposerSheet';
+import ReferencePicker, { referencePickerLabels } from './ReferencePicker';
 import MobileTargetChooser from './MobileTargetChooser';
 import type { TreeNode } from './types';
 import { requestSettings } from '../../../utils/settingsNavigation';
-import { composeResourceDraft, splitDraftResources, type ComposerResource } from '../../../utils/chatResources';
+import {
+  composeResourceDraft, hasResourceDirective, isReferenceValue, splitDraftResources, type ComposerResource, type ReferenceKind,
+} from '../../../utils/chatResources';
+import { maskChatSecrets } from '../../../utils/chatDisplay';
 import {
   ALL_AUTO_APPROVE_LEVELS,
   type AutoApprovePolicy,
@@ -27,12 +38,17 @@ import './chat-workspace.css';
 
 const { TextArea } = Input;
 
+type ResourceKind = Exclude<ComposerResource, ReferenceKind> | 'connector' | 'reference' | 'library';
+type ResourceOption = { value: string; label: string; selection?: string };
+type SourceLabel = { view: number; id: string; name: string };
+
 export type { AutoApprovePolicy, AutoApproveRiskLevel } from '../../../hooks/useAutoApprovePolicy';
 
 interface ChatInputProps {
   attachments?: PendingChatAttachment[];
   attachmentsUploading?: boolean;
   onAddAttachments?: (files: File[]) => void;
+  onReuseAttachments?: (files: LibraryUpload[]) => void;
   onRemoveAttachment?: (key: string) => void;
   agentKey?: string;
   agentOptions?: { value: string; label: string }[];
@@ -42,12 +58,19 @@ interface ChatInputProps {
   resourceScopeLocked?: boolean;
   resourceScopeLoading?: boolean;
   extensionsAllowed?: boolean;
+  chatView?: number;
+  connectorDisabled?: boolean;
+  connectorId?: string;
+  onConnectorChange?: (id?: string) => void;
   provider: string;
   model: string;
   reasoningEffort?: ReasoningEffort;
   onReasoningEffortChange?: (val: ReasoningEffort) => void;
   autoApprove?: AutoApprovePolicy;
   onAutoApproveChange?: (next: AutoApprovePolicy) => void;
+  autoApproveSaving?: boolean;
+  retryApprovalLoad?: () => void;
+  approvalSessionId?: string | null;
   enableTools: boolean;
   inputValue: string;
   loading: boolean;
@@ -77,12 +100,13 @@ interface ChatInputProps {
 }
 
 const ChatInput: React.FC<ChatInputProps> = ({
-  attachments = [], attachmentsUploading = false, onAddAttachments, onRemoveAttachment,
+  attachments = [], attachmentsUploading = false, onAddAttachments, onReuseAttachments, onRemoveAttachment,
   agentKey, agentOptions, onAgentChange,
   executionMode = 'BUILD', onExecutionModeChange,
   resourceScopeLocked = false, resourceScopeLoading = false, extensionsAllowed = true,
+  chatView = 0, connectorDisabled = false, connectorId, onConnectorChange,
   provider, model, reasoningEffort = '', onReasoningEffortChange,
-  autoApprove, onAutoApproveChange,
+  autoApprove, onAutoApproveChange, autoApproveSaving, retryApprovalLoad, approvalSessionId,
   inputValue, enableTools, loading, readOnly = false, isStreaming, submitting = false, blocked = false, blockedHint,
   targetTreeData, selectedTargetIds, loadingTargets, inputRef,
   targetSelectionMode = selectedTargetIds.length ? 'selected' : 'default', defaultTargetScope = 'global',
@@ -92,17 +116,37 @@ const ChatInput: React.FC<ChatInputProps> = ({
   followUpMode = 'queue', onFollowUpModeChange,
 }) => {
   const { token } = theme.useToken();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const language = i18n?.resolvedLanguage || i18n?.language || 'en-US';
+  const sourceLabels = chatConnectorLabels(language);
+  const referenceLabels = referencePickerLabels(language);
+  const libraryTitle = libraryLabels[normalizeLanguage(language)].title;
+  const approvalCopy = approvalLabels[normalizeLanguage(language)];
+  const sourceHintId = useId();
   const { isMobile: narrowScreen } = useResponsive();
   const shortTouchScreen = useMediaQuery('(pointer: coarse) and (max-height: 500px)');
   const isMobile = narrowScreen || shortTouchScreen;
   const [targetsOpen, setTargetsOpen] = useState(false);
-  const [autoApproveOpen, setAutoApproveOpen] = useState(false);
+  const [approvalPopup, setApprovalPopup] = useState<string | null>(null);
+  const approvalKey = `${chatView}:${approvalSessionId ?? ''}`;
+  const autoApproveOpen = approvalPopup === approvalKey;
+  const setAutoApproveOpen = (open: boolean) => setApprovalPopup(open ? approvalKey : null);
   const [agentPickerOpen, setAgentPickerOpen] = useState(false);
   const [resourceMenuOpen, setResourceMenuOpen] = useState(false);
-  const [resourcePicker, setResourcePicker] = useState<ComposerResource | null>(null);
-  const [resourceOptions, setResourceOptions] = useState<{ value: string; label: string }[]>([]);
+  const [picker, setPicker] = useState<{ kind: ResourceKind; view: number } | null>(null);
+  const [resourceOptions, setResourceOptions] = useState<ResourceOption[]>([]);
   const [resourceLabels, setResourceLabels] = useState<Record<string, string>>({});
+  const [referenceLabel, setReferenceLabel] = useState<SourceLabel>();
+  const [sourceLabel, setSourceLabel] = useState<SourceLabel>();
+  const [undoSource, setUndoSource] = useState<SourceLabel>();
+  const addContextRef = useRef<React.ComponentRef<typeof Button>>(null);
+  const resourceSelectRef = useRef<RefSelectProps>(null);
+  const resourceHintRef = useRef<HTMLElement | null>(null);
+  const focusResourceHint = useCallback((note: HTMLElement | null) => {
+    resourceHintRef.current = note;
+    note?.focus({ preventScroll: true });
+  }, []);
+  const returnFocus = useRef<{ view: number; reference: boolean; confirmed: boolean } | null>(null);
   const [resourcesLoading, setResourcesLoading] = useState(false);
   const [resourcesError, setResourcesError] = useState(false);
   const [selectedResourceId, setSelectedResourceId] = useState<string>();
@@ -115,18 +159,54 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const canSelectExtensions = extensionsAllowed && !resourceScopeLocked && executionMode === 'BUILD';
   const canSelectKnowledge = !resourceScopeLocked && targetSelectionMode !== 'explicit-empty'
     && (enableTools || executionMode === 'PLAN');
-  const unavailableSelection = [...draft.selected.keys()].some(kind => kind === 'knowledge'
-    ? !canSelectKnowledge : !canSelectExtensions || (kind === 'mcp' && !enableTools));
+  const canUseReference = !resourceScopeLoading && (enableTools || executionMode === 'PLAN');
+  const sourceConflict = hasResourceDirective(inputValue);
+  const canAttach = !blocked && !loading && !readOnly && !submitting && !isStreaming && !resourceScopeLoading
+    && !connectorId && !draft.hasReference && !draft.referenceConflict && attachments.length < MAX_CHAT_ATTACHMENTS;
+  const canSelectResource = (kind: ResourceKind) => {
+    if (blocked || loading || readOnly || submitting) return false;
+    if (kind === 'library') return !!onReuseAttachments && canAttach;
+    if (kind === 'reference') return canUseReference && !connectorId && !sourceConflict && !attachments.length;
+    if (isStreaming || draft.hasReference || draft.referenceConflict) return false;
+    if (kind === 'connector') return !!onConnectorChange && !connectorDisabled && !resourceScopeLoading
+      && enableTools && executionMode === 'BUILD' && !sourceConflict && !attachments.length;
+    return !connectorId && (kind === 'knowledge' ? canSelectKnowledge : canSelectExtensions && (kind === 'skill' || enableTools));
+  };
+  const menuDisabled = loading || (isStreaming && !canSelectResource('reference'));
+  const activePicker = picker?.view === chatView && canSelectResource(picker.kind) ? picker.kind : null;
+  const referenceOpen = activePicker === 'reference';
+  const libraryOpen = activePicker === 'library';
+  const resourcePicker = activePicker === 'reference' || activePicker === 'library' ? null : activePicker;
+  if (picker && !activePicker) setPicker(null);
+  if (undoSource && (undoSource.view !== chatView || !canSelectResource('connector'))) setUndoSource(undefined);
+  const selectedSource = sourceLabel?.view === chatView && sourceLabel.id === connectorId ? sourceLabel : undefined;
+  const sourceName = selectedSource?.name || sourceLabels.useSource;
+  const unavailableSource = !!connectorId && (!selectedSource || !canSelectResource('connector'));
+  const unavailableSelection = draft.referenceConflict || [...draft.selected.keys()].some(kind => {
+    if (kind === 'record' || kind === 'block') return !canUseReference || !!attachments.length;
+    if (kind === 'knowledge') return !canSelectKnowledge;
+    return !canSelectExtensions || (kind === 'mcp' && !enableTools);
+  });
   const sendDisabled = blocked || readOnly || (!inputValue.trim() && !hasReadyAttachment)
-    || (draft.selected.size > 0 && !draft.body.trim())
+    || ((draft.selected.size > 0 || !!connectorId) && !draft.body.trim())
+    || unavailableSource || submitting || !!activePicker
     || unavailableSelection || loading || attachmentsUploading || attachments.some(item => item.status !== 'ready');
   const hasImageAttachment = attachments.some(item => item.attachment?.mediaType?.startsWith('image/'));
   const workspaceModels = useWorkspaceModels();
 
   useEffect(() => {
     if (!resourcePicker) return;
-    let active = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     const load = async () => {
+      if (resourcePicker === 'connector') {
+        const response = await getAvailableConnectors(signal);
+        if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('Sources unavailable');
+        // Keep opaque selections out of the select's DOM and accessibility tree.
+        return response.data.flatMap((item, index) => typeof item?.selection === 'string' && item.selection.trim()
+          && typeof item.name === 'string' && item.name.trim()
+          ? [{ value: String(index), label: maskChatSecrets(item.name.trim()), selection: item.selection }] : []);
+      }
       const response = resourcePicker === 'knowledge' ? await getKnowledgeBases()
         : resourcePicker === 'mcp' ? await getChatMcpConnections() : await getExtensions();
       if (response.code !== 200 || !response.data) throw new Error('Resources unavailable');
@@ -134,25 +214,50 @@ const ChatInput: React.FC<ChatInputProps> = ({
         && (!('kind' in item) || item.kind === 'SKILL'))
         .map(item => ({ value: item.id, label: item.name }));
     };
-    void load().then(options => { if (active) setResourceOptions(options); })
-      .catch(() => { if (active) setResourcesError(true); })
-      .finally(() => { if (active) setResourcesLoading(false); });
-    return () => { active = false; };
+    void load().then(options => { if (!signal.aborted) setResourceOptions(options); })
+      .catch(() => { if (!signal.aborted) setResourcesError(true); })
+      .finally(() => { if (!signal.aborted) setResourcesLoading(false); });
+    return () => controller.abort();
   }, [resourcePicker]);
 
   const closeResourcePicker = () => {
-    setResourcePicker(null);
+    setPicker(null);
     setSelectedResourceId(undefined);
   };
 
-  const canSelectResource = (kind: ComposerResource) => !blocked && !loading && !isStreaming
-    && (kind === 'knowledge' ? canSelectKnowledge : canSelectExtensions && (kind === 'skill' || enableTools));
+  const afterPickerClose = useCallback((reference = false) => {
+    const target = returnFocus.current;
+    // The mobile menu closes as the separate picker sheet opens.
+    if (!target || target.reference !== reference) return;
+    returnFocus.current = null;
+    if (target.view !== chatView) return;
+    if (target.confirmed) inputRef.current?.focus({ preventScroll: true });
+    else addContextRef.current?.focus({ preventScroll: true });
+  }, [chatView, inputRef]);
 
-  const openResourcePicker = (kind: ComposerResource) => {
+  const focusDesktopResource = useCallback(() => {
+    const hint = resourceHintRef.current;
+    const dialog = hint?.closest('[role="dialog"]');
+    const focused = document.activeElement;
+    if (!hint || !dialog || (dialog.contains(focused) && focused !== hint && focused !== dialog)) return;
+    if (!resourcesLoading && resourceSelectRef.current) resourceSelectRef.current.focus({ preventScroll: true });
+    else hint.focus({ preventScroll: true });
+  }, [resourcesLoading]);
+
+  useEffect(() => {
+    if (isMobile) return;
+    if (!resourcePicker && !resourceHintRef.current) afterPickerClose();
+    // Loading can finish after the modal opens. Don't move focus if the user tabbed away.
+    if (resourcePicker && document.activeElement === resourceHintRef.current) focusDesktopResource();
+  }, [isMobile, resourcePicker, focusDesktopResource, afterPickerClose]);
+
+  const openResourcePicker = (kind: ResourceKind) => {
     if (!canSelectResource(kind)) return;
+    const separate = kind === 'reference' || kind === 'library';
+    returnFocus.current = { view: chatView, reference: separate, confirmed: false };
     setResourceMenuOpen(false);
-    setResourcePicker(kind);
-    setResourcesLoading(true);
+    setPicker({ kind, view: chatView });
+    setResourcesLoading(!separate);
     setResourcesError(false);
     setResourceOptions([]);
     setSelectedResourceId(undefined);
@@ -161,12 +266,28 @@ const ChatInput: React.FC<ChatInputProps> = ({
 
   const useSelectedResource = () => {
     if (!selectedResourceId || !resourcePicker || !canSelectResource(resourcePicker)) return;
-    const selected = new Map(draft.selected);
-    selected.set(resourcePicker, selectedResourceId);
     const option = resourceOptions.find(item => item.value === selectedResourceId);
     if (!option) return;
-    setResourceLabels(current => ({ ...current, [selectedResourceId]: option.label }));
-    onInputChange(composeResourceDraft(selected, draft.body));
+    if (resourcePicker === 'connector') {
+      if (!option.selection) return;
+      setUndoSource(selectedSource?.id !== option.selection ? selectedSource : undefined);
+      setSourceLabel({ view: chatView, id: option.selection, name: option.label });
+      onConnectorChange?.(option.selection);
+    } else {
+      const selected = new Map(draft.selected);
+      selected.set(resourcePicker, selectedResourceId);
+      setResourceLabels(current => ({ ...current, [selectedResourceId]: option.label }));
+      onInputChange(composeResourceDraft(selected, draft.body));
+    }
+    returnFocus.current = { view: chatView, reference: false, confirmed: true };
+    closeResourcePicker();
+  };
+
+  const selectReference = ({ kind, value, label }: { kind: ReferenceKind; value: string; label: string }) => {
+    if (!referenceOpen || !isReferenceValue(kind, value)) return;
+    setReferenceLabel({ view: chatView, id: value, name: maskChatSecrets(label.trim()) });
+    onInputChange(composeResourceDraft(new Map([[kind, value]]), draft.body));
+    returnFocus.current = { view: chatView, reference: true, confirmed: true };
     closeResourcePicker();
   };
 
@@ -174,30 +295,56 @@ const ChatInput: React.FC<ChatInputProps> = ({
     const selected = new Map(draft.selected);
     selected.delete(kind);
     onInputChange(composeResourceDraft(selected, draft.body));
+    inputRef.current?.focus({ preventScroll: true });
   };
 
   const selectedResourceTags = (['mcp', 'skill', 'knowledge'] as const)
     .filter(kind => draft.selected.has(kind))
     .map(kind => ({ kind, label: resourceLabels[draft.selected.get(kind)!] || t(`workspace.composer.use${kind === 'mcp' ? 'Mcp' : kind === 'skill' ? 'Skill' : 'Knowledge'}`) }));
+  const referenceTags = (['record', 'block'] as const).filter(kind => draft.selected.has(kind)).map(kind => ({
+    kind,
+    label: (referenceLabel?.view === chatView && referenceLabel.id === draft.selected.get(kind) && referenceLabel.name)
+      || referenceLabels[kind],
+  }));
 
-  const resourceTitle = resourcePicker === 'mcp' ? t('workspace.composer.useMcp')
+  const resourceTitle = resourcePicker === 'connector' ? sourceLabels.useSource
+    : resourcePicker === 'mcp' ? t('workspace.composer.useMcp')
     : resourcePicker === 'skill' ? t('workspace.composer.useSkill') : t('workspace.composer.useKnowledge');
   const attachmentItem = { key: 'attachment', icon: <PaperClipOutlined aria-hidden />,
-    label: t('workspace.composer.upload'), disabled: attachments.length >= 6 };
-  const resourceMenu: { key: ComposerResource; icon: React.ReactNode; label: string; disabled: boolean }[] = [
+    label: t('workspace.composer.upload'), disabled: !canAttach };
+  const resourceMenu: { key: ResourceKind; icon: React.ReactNode; label: string; disabled: boolean }[] = [
     { key: 'mcp', icon: <ApiOutlined aria-hidden />, label: t('workspace.composer.useMcp'), disabled: !canSelectResource('mcp') },
     { key: 'skill', icon: <RobotOutlined aria-hidden />, label: t('workspace.composer.useSkill'), disabled: !canSelectResource('skill') },
     { key: 'knowledge', icon: <BookOutlined aria-hidden />, label: t('workspace.composer.useKnowledge'), disabled: !canSelectResource('knowledge') },
+    { key: 'reference', icon: <FileSearchOutlined aria-hidden />, label: referenceLabels.add, disabled: !canSelectResource('reference') },
   ];
+  if (onReuseAttachments) resourceMenu.unshift({
+    key: 'library', icon: <FolderOpenOutlined aria-hidden />, label: libraryTitle, disabled: !canSelectResource('library'),
+  });
+  const library = libraryOpen && <AttachmentLibrary key={chatView} picker={{
+    remaining: MAX_CHAT_ATTACHMENTS - attachments.length,
+    attached: attachments.flatMap(item => item.attachment ? [item.attachment.id] : []),
+    onAdd: files => {
+      if (!canSelectResource('library')) return;
+      onReuseAttachments?.(files);
+      returnFocus.current = { view: chatView, reference: true, confirmed: true };
+      closeResourcePicker();
+    },
+  }} />;
+  if (onConnectorChange) resourceMenu.push({
+    key: 'connector', icon: <GlobalOutlined aria-hidden />, label: sourceLabels.useSource, disabled: !canSelectResource('connector'),
+  });
   const chooseAttachment = () => {
     setResourceMenuOpen(false);
     fileInputRef.current?.click();
   };
-  const resourceHint = resourcePicker === 'mcp' ? t('workspace.composer.mcpApprovalHint')
+  const resourceHint = resourcePicker === 'connector' ? sourceLabels.sharing
+    : resourcePicker === 'mcp' ? t('workspace.composer.mcpApprovalHint')
     : resourcePicker === 'skill' ? t('workspace.composer.skillHint') : t('workspace.composer.knowledgeHint');
   const cannotConfirmResource = resourcesLoading || resourcesError || !selectedResourceId
     || !resourcePicker || !canSelectResource(resourcePicker);
   const filteredResources = resourceOptions.filter(option => option.label.toLowerCase().includes(resourceSearch.trim().toLowerCase()));
+  const noSources = resourcePicker === 'connector' && !resourcesLoading && !resourceOptions.length;
   const targetSummary = (
     <p className="workspace-targets-popover-note">
       {t(`workspace.targetScope.${targetSelectionMode === 'default' ? defaultTargetScope : targetSelectionMode}`, { count: selectedTargetIds.length })}
@@ -245,7 +392,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     const nextLevels = checked
       ? ALL_AUTO_APPROVE_LEVELS.filter(item => item === level || autoApprove.levels.includes(item))
       : autoApprove.levels.filter(item => item !== level);
-    onAutoApproveChange({ ...autoApprove, levels: nextLevels });
+    onAutoApproveChange({ ...autoApprove, levels: nextLevels, enabled: nextLevels.length > 0 });
   };
 
   const requestModeChange = (mode: 'frontend' | 'backend') => {
@@ -256,7 +403,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     }
     Modal.confirm({
       title: t('workspace.autoApprove.serverConfirmTitle'),
-      content: t('workspace.autoApprove.serverConfirmContent'),
+      content: <>{approvalSessionId ? approvalCopy.chat : approvalCopy.draft}<p>{t('workspace.autoApprove.serverConfirmContent')}</p></>,
       centered: isMobile,
       okText: t('workspace.autoApprove.serverConfirmOk'),
       cancelText: t('common.cancel'),
@@ -272,18 +419,18 @@ const ChatInput: React.FC<ChatInputProps> = ({
         onDrop={event => {
           if (!onAddAttachments || !event.dataTransfer.types.includes('Files')) return;
           event.preventDefault();
-          if (!loading && !isStreaming) onAddAttachments(Array.from(event.dataTransfer.files));
+          if (canAttach) onAddAttachments(Array.from(event.dataTransfer.files));
         }}>
         {onAddAttachments && <input ref={fileInputRef} type="file" multiple accept={CHAT_ATTACHMENT_ACCEPT} hidden
           aria-label={t('chat.attachments.add')} onChange={event => {
-            onAddAttachments(Array.from(event.target.files || []));
+            if (canAttach) onAddAttachments(Array.from(event.target.files || []));
             event.target.value = '';
           }} />}
         {attachments.length > 0 && <div aria-live="polite" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, padding: 8 }}>
           {attachments.map(item => <div key={item.key} style={{ border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadius, padding: 4, maxWidth: '100%' }}>
-            <Button type="text" size="small" disabled={item.status !== 'ready'}
+            <Button type="text" size="small" disabled={item.status !== 'ready'} style={{ maxWidth: '100%' }}
               icon={item.status === 'uploading' ? <LoadingOutlined /> : <PaperClipOutlined />}
-              onClick={() => setPreview(item.attachment || null)}>{item.name}</Button>
+              onClick={() => setPreview(item.attachment || null)}><span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.name}</span></Button>
             <span style={{ color: item.status === 'failed' ? token.colorError : token.colorTextSecondary }}>
               {t(`chat.attachments.${item.error || item.status}`)}
             </span>
@@ -299,14 +446,48 @@ const ChatInput: React.FC<ChatInputProps> = ({
           {selectedResourceTags.map(resource => <Tag key={resource.kind} closable={{ 'aria-label': t('common.remove') + ': ' + resource.label }}
             onClose={() => removeSelectedResource(resource.kind)}>{resource.label}</Tag>)}
         </div>}
-        {unavailableSelection && <div className="workspace-attachment-hint">{t('workspace.composer.unavailableSelection')}</div>}
+        {draft.hasReference && <div className="workspace-composer-resource-tags workspace-composer-sources" aria-live="polite">
+          {referenceTags.map(({ kind, label }) => <button key={kind} className="workspace-composer-source" type="button"
+            aria-label={`${t('common.remove')}: ${label}`} title={label} disabled={readOnly}
+            onClick={() => removeSelectedResource(kind)}>
+            <FileSearchOutlined aria-hidden /><bdi>{label}</bdi><CloseOutlined aria-hidden />
+          </button>)}
+          <span id={connectorId ? undefined : sourceHintId}>{referenceLabels.readOnly}</span>
+        </div>}
+        {(connectorId || undoSource) && <div className="workspace-composer-resource-tags workspace-composer-sources" aria-live="polite">
+          {connectorId && <button className="workspace-composer-source" type="button"
+            aria-label={`${t('common.remove')}: ${sourceName}`} title={sourceName}
+            onClick={() => {
+              setUndoSource(selectedSource);
+              onConnectorChange?.(undefined);
+              inputRef.current?.focus({ preventScroll: true });
+            }}>
+            <GlobalOutlined aria-hidden /><bdi>{sourceName}</bdi><CloseOutlined aria-hidden />
+          </button>}
+          {undoSource && <Button type="link" size="small" aria-label={`${sourceLabels.undo}: ${undoSource.name}`}
+            onClick={() => {
+              setSourceLabel(undoSource);
+              onConnectorChange?.(undoSource.id);
+              setUndoSource(undefined);
+              inputRef.current?.focus({ preventScroll: true });
+            }}>{sourceLabels.undo}</Button>}
+          {connectorId && <span id={sourceHintId}>{sourceConflict ? sourceLabels.conflict
+            : unavailableSource ? t('workspace.composer.unavailableSelection') : sourceLabels.sharing}</span>}
+        </div>}
+        {unavailableSelection && !connectorId && <div className="workspace-attachment-hint">{t('workspace.composer.unavailableSelection')}</div>}
         <TextArea
           ref={inputRef}
           value={draft.body}
           readOnly={readOnly}
-          onChange={(e) => onInputChange(composeResourceDraft(draft.selected, e.target.value))}
+          aria-describedby={connectorId || draft.hasReference ? sourceHintId : undefined}
+          onChange={e => {
+            setUndoSource(undefined);
+            onInputChange(composeResourceDraft(draft.selected, e.target.value));
+          }}
           onKeyDown={event => {
-            if (event.key === 'Enter' && !event.shiftKey && sendDisabled) { event.preventDefault(); return; }
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === 'Enter' && (!event.shiftKey || event.ctrlKey || event.metaKey)
+              && (sendDisabled || event.repeat)) { event.preventDefault(); return; }
             onKeyDown(event);
           }}
           placeholder={blocked ? t('workspace.aiBlockedPlaceholder') : t('workspace.inputPlaceholder')}
@@ -351,20 +532,26 @@ const ChatInput: React.FC<ChatInputProps> = ({
           </div>
           <div className="workspace-composer-options">
             {isMobile ? (
-              <Button type="text" size="small" icon={<PlusOutlined aria-hidden />} aria-label={t('workspace.composer.addContext')}
-                aria-expanded={resourceMenuOpen || !!resourcePicker} aria-haspopup="dialog" disabled={loading || isStreaming}
-                onClick={() => setResourceMenuOpen(true)} />
+              <Button ref={addContextRef} type="text" size="small" icon={<PlusOutlined aria-hidden />} aria-label={t('workspace.composer.addContext')}
+                aria-expanded={resourceMenuOpen || !!activePicker} aria-haspopup="dialog" disabled={menuDisabled}
+                onClick={() => {
+                  returnFocus.current = { view: chatView, reference: false, confirmed: false };
+                  setResourceMenuOpen(true);
+                }} />
             ) : (
-              <Dropdown trigger={['click']} placement="topLeft" open={resourceMenuOpen && !loading && !isStreaming}
+              <Dropdown trigger={['click']} autoFocus placement="topLeft" open={resourceMenuOpen && !menuDisabled}
                 onOpenChange={setResourceMenuOpen} menu={{
                   items: onAddAttachments ? [attachmentItem, ...resourceMenu] : resourceMenu,
-                  onClick: ({ key }) => {
-                    if (key === 'attachment') chooseAttachment();
-                    else if (key === 'mcp' || key === 'skill' || key === 'knowledge') openResourcePicker(key);
+                  onClick: ({ key, domEvent }) => {
+                    if (key === 'attachment') return chooseAttachment();
+                    // Enter on a menu item must not also activate the newly focused modal control.
+                    if (domEvent.type === 'keydown') domEvent.preventDefault();
+                    const item = resourceMenu.find(option => option.key === key);
+                    if (item) openResourcePicker(item.key);
                   },
                 }}>
-                <Button type="text" size="small" icon={<PlusOutlined aria-hidden />} aria-label={t('workspace.composer.addContext')}
-                  aria-expanded={resourceMenuOpen && !loading && !isStreaming} aria-haspopup="menu" disabled={loading || isStreaming} />
+                <Button ref={addContextRef} type="text" size="small" icon={<PlusOutlined aria-hidden />} aria-label={t('workspace.composer.addContext')}
+                  aria-expanded={resourceMenuOpen && !menuDisabled} aria-haspopup="menu" disabled={menuDisabled} />
               </Dropdown>
             )}
             {!!agentOptions?.length && onAgentChange && (isMobile
@@ -452,6 +639,10 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 onModelChange(nextModel);
               }}
             />
+            {retryApprovalLoad && <Tooltip title={approvalCopy.failed}>
+              <Button type="text" size="small" onClick={retryApprovalLoad} icon={<SafetyCertificateOutlined />}
+                aria-label={`${t('workspace.autoApprove.title')} · ${t('common.retry')}`}>{t('common.retry')}</Button>
+            </Tooltip>}
             {autoApprove && onAutoApproveChange && (
               <ComposerPopup
                 mobile={isMobile}
@@ -463,16 +654,20 @@ const ChatInput: React.FC<ChatInputProps> = ({
                     <div className="workspace-auto-approve-header">
                       <span className="workspace-auto-approve-title">
                          {!isMobile && <SafetyCertificateOutlined />}
-                         <span>{t(isMobile ? 'workspace.autoApprove.toggle' : 'workspace.autoApprove.title')}</span>
+                         <span>{t(isMobile ? 'workspace.autoApprove.toggle' : 'workspace.autoApprove.title')} · {approvalCopy.chat}</span>
                       </span>
                       <Switch
                         size="small"
                         aria-label={t('workspace.autoApprove.toggle')}
+                        aria-description={approvalCopy.chat}
                         checked={autoApprove.enabled}
+                        disabled={autoApproveSaving}
+                        loading={autoApproveSaving}
                         onChange={enabled => onAutoApproveChange({ ...autoApprove, enabled })}
                       />
                     </div>
                     <p className="workspace-auto-approve-hint">
+                      {!approvalSessionId && <>{approvalCopy.draft}{' '}</>}
                       {autoApprove.mode === 'backend'
                         ? t('workspace.autoApprove.hintServer')
                         : t('workspace.autoApprove.hintPage')}
@@ -482,6 +677,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                       size="small"
                       className="workspace-auto-approve-mode"
                       value={autoApprove.mode}
+                      disabled={autoApproveSaving}
                       onChange={value => requestModeChange(value as 'frontend' | 'backend')}
                       options={[
                         { value: 'frontend', label: t('workspace.autoApprove.modePage') },
@@ -493,7 +689,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                         <label key={item.level} className="workspace-auto-approve-row">
                           <Checkbox
                             checked={autoApprove.levels.includes(item.level)}
-                            disabled={!autoApprove.enabled}
+                            disabled={!autoApprove.enabled || autoApproveSaving}
                             onChange={e => toggleRiskLevel(item.level, e.target.checked)}
                           />
                           <span className="workspace-auto-approve-row-text">
@@ -508,7 +704,8 @@ const ChatInput: React.FC<ChatInputProps> = ({
                         </label>
                       ))}
                     </div>
-                    {autoApproveOpen && !resourceScopeLocked && executionMode === 'BUILD' && <McpAutoApprovalSwitch />}
+                    {autoApproveOpen && approvalSessionId && extensionsAllowed && !resourceScopeLocked && executionMode === 'BUILD'
+                      && <McpAutoApprovalSwitch sessionId={approvalSessionId} />}
                     <div className="workspace-auto-approve-footer">
                       <span className="workspace-auto-approve-banned-note">
                         {t('workspace.autoApprove.bannedNote')}
@@ -530,7 +727,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
                   type="button"
                   className="workspace-codex-trigger workspace-auto-approve-trigger"
                   aria-label={t('workspace.autoApprove.title')}
-                  aria-description={autoApproveSummary}
+                  aria-description={`${approvalCopy.chat} · ${autoApproveSummary}`}
                   aria-expanded={autoApproveOpen}
                   data-tone={autoApproveTone}
                 >
@@ -582,18 +779,23 @@ const ChatInput: React.FC<ChatInputProps> = ({
       </div>
       {isMobile ? (
         <ComposerSheet title={resourcePicker ? resourceTitle : t('workspace.composer.addContext')}
-          open={!!resourcePicker || (resourceMenuOpen && !loading && !isStreaming)}
+          open={!!resourcePicker || (resourceMenuOpen && !menuDisabled)}
+          afterClose={afterPickerClose}
           onClose={() => { setResourceMenuOpen(false); closeResourcePicker(); }}
           footer={resourcePicker && <Button type="primary" block disabled={cannotConfirmResource} onClick={useSelectedResource}>
             {t('common.confirm')}
           </Button>}
         >
           {resourcePicker ? <>
-            <p className="workspace-composer-sheet-note">{resourceHint}</p>
-            {resourcesError ? <Alert type="error" title={t('workspace.composer.loadFailed')} /> : <>
+            <p className="workspace-composer-sheet-note" tabIndex={-1} ref={focusResourceHint}>{resourceHint}</p>
+            {resourcesError ? <Alert type="error" title={t('workspace.composer.loadFailed')} />
+              : noSources ? <p role="status" className="workspace-composer-sheet-note">{sourceLabels.empty}</p> : <>
               <Input className="workspace-composer-sheet-search" aria-label={t('workspace.composer.selectResource')}
                 prefix={<SearchOutlined aria-hidden />} placeholder={t('workspace.composer.selectResource')}
-                value={resourceSearch} onChange={event => setResourceSearch(event.target.value)} allowClear />
+                value={resourceSearch} onChange={event => {
+                  setResourceSearch(event.target.value);
+                  setSelectedResourceId(undefined);
+                }} allowClear />
               {resourcesLoading ? <Spin /> : filteredResources.map(option => (
                 <ComposerSheetOption key={option.value} selected={option.value === selectedResourceId}
                   onClick={() => setSelectedResourceId(option.value)}>
@@ -617,19 +819,30 @@ const ChatInput: React.FC<ChatInputProps> = ({
             ))}
           </>}
         </ComposerSheet>
-      ) : <Modal open={!!resourcePicker} title={resourceTitle} onCancel={closeResourcePicker}
+      ) : <Modal open={!!resourcePicker} title={resourceTitle} onCancel={closeResourcePicker} afterClose={afterPickerClose}
+        focusable={{ focusTriggerAfterClose: false, trap: true }}
+        afterOpenChange={visible => { if (visible) focusDesktopResource(); }}
         onOk={useSelectedResource} okText={t('common.confirm')} cancelText={t('common.cancel')}
         okButtonProps={{ disabled: cannotConfirmResource }} destroyOnHidden>
         <Space orientation="vertical" size={8} style={{ width: '100%' }}>
-          <Typography.Text type="secondary">{resourceHint}</Typography.Text>
+          <Typography.Text type="secondary"><span tabIndex={-1} ref={focusResourceHint}>{resourceHint}</span></Typography.Text>
           {resourcesError
-            ? <Typography.Text type="danger">{t('workspace.composer.loadFailed')}</Typography.Text>
-            : <Select aria-label={t('workspace.composer.selectResource')} showSearch optionFilterProp="label"
+            ? <Typography.Text role="alert" type="danger">{t('workspace.composer.loadFailed')}</Typography.Text>
+            : noSources ? <Typography.Text role="status">{sourceLabels.empty}</Typography.Text>
+            : <Select ref={resourceSelectRef} aria-label={t('workspace.composer.selectResource')} showSearch optionFilterProp="label"
                 style={{ width: '100%' }} loading={resourcesLoading} disabled={resourcesLoading}
-                value={selectedResourceId} options={resourceOptions} onChange={setSelectedResourceId}
+                value={selectedResourceId} options={resourceOptions.map(({ value, label }) => ({ value, label }))} onChange={setSelectedResourceId}
                 placeholder={t('workspace.composer.selectResource')} notFoundContent={t('workspace.composer.noResources')} />}
         </Space>
       </Modal>}
+      <ReferencePicker key={chatView} open={referenceOpen} mobile={isMobile} onSelect={selectReference}
+        onClose={closeResourcePicker} afterClose={() => afterPickerClose(true)} />
+      {onReuseAttachments && (isMobile
+        ? <ComposerSheet title={libraryTitle} open={libraryOpen} onClose={closeResourcePicker}
+            afterClose={() => afterPickerClose(true)}>{library}</ComposerSheet>
+        : <Modal title={libraryTitle} open={libraryOpen} footer={null} destroyOnHidden
+            focusable={{ focusTriggerAfterClose: false, trap: true }} onCancel={closeResourcePicker}
+            afterClose={() => afterPickerClose(true)}>{library}</Modal>)}
       <AttachmentPreview attachment={previewAttachment} onClose={() => setPreview(null)} />
     </div>
   );

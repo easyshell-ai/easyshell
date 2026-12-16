@@ -1,5 +1,6 @@
 import request from './request';
 import type { ApiResponse } from '../types';
+import type { KnowledgeEntry, KnowledgeEntryInput } from './customKnowledge';
 
 export type KnowledgeKind = 'NOTE' | 'PLAN' | 'TODO';
 
@@ -62,4 +63,127 @@ export function pinSessionKnowledge(sessionId: string, knowledgeId: string): Pro
 
 export function unpinSessionKnowledge(sessionId: string, knowledgeId: string): Promise<ApiResponse<null>> {
   return request.delete(`/v1/ai/knowledge/session/${encodeURIComponent(sessionId)}/pins/${encodeURIComponent(knowledgeId)}`);
+}
+
+export interface SplitRule {
+  mode: 'MARKDOWN' | 'LINE' | 'LITERAL' | 'NONE';
+  headingLevel: number;
+  delimiter: string | null;
+}
+
+export interface KnowledgeDocument extends SplitRule {
+  entry: KnowledgeEntry;
+  operatedBy?: number | null;
+}
+
+export type DocumentInput = KnowledgeEntryInput & SplitRule & (
+  | { entryId: string; expectedVersion: number }
+  | { entryId?: never; expectedVersion?: never }
+);
+
+export interface PreviewBlock {
+  ordinal: number;
+  title: string;
+  headingPath: string[];
+  lines: number[];
+  content: string;
+  complete: boolean;
+}
+
+export interface DocumentPreview {
+  previewDigest: string;
+  blockCount: number;
+  blocks: PreviewBlock[];
+  changes: Record<'added' | 'updated' | 'removed' | 'unchanged', number>;
+}
+
+const documents = (baseId: string) => `/v1/knowledge/bases/${encodeURIComponent(baseId)}/documents`;
+
+export function getKnowledgeDocument(baseId: string, entryId: string, signal: AbortSignal): Promise<ApiResponse<KnowledgeDocument>> {
+  return request.get(`${documents(baseId)}/${encodeURIComponent(entryId)}`, { signal });
+}
+
+export function previewKnowledgeDocument(baseId: string, draft: DocumentInput, signal: AbortSignal): Promise<ApiResponse<DocumentPreview>> {
+  return request.post(`${documents(baseId)}/preview`, draft, { signal });
+}
+
+export function saveKnowledgeDocument(baseId: string, reviewed: DocumentInput & { previewDigest: string }): Promise<ApiResponse<KnowledgeEntry>> {
+  return request.post(documents(baseId), reviewed);
+}
+
+export interface ExperienceFacts {
+  experienceKind?: string;
+  status?: string;
+  verification?: string;
+  hostId?: string;
+  startedAt?: string;
+  recoveredAt?: string;
+  repairStatus?: string;
+  investigationStatus?: string;
+  incidentStatus?: string;
+  verifiedHostIds?: string[];
+  generation?: number;
+  recommendationScopes?: string[];
+  clusterIds?: number[];
+  eventRef?: string;
+  operatedBy?: number;
+  receiptAt?: string;
+  occurredAt?: string;
+  createdAt?: string;
+  verifiedAt?: string;
+  invalidationReason?: string;
+  sampleRunIds?: number[];
+  scriptVersion?: number | string;
+}
+
+export interface KnowledgeHit extends ExperienceFacts {
+  blockRef: string;
+  source: string;
+  revision: string | number;
+  title: string;
+  baseId?: string;
+  baseName?: string;
+  documentId?: string;
+  ordinal?: number;
+  offset?: number;
+  fragment?: boolean;
+  readable?: boolean;
+  headingPath?: string[];
+  lines?: number[];
+  matched?: string[];
+  snippet?: string;
+  content?: string;
+  complete?: boolean;
+  hasPrevious?: boolean;
+  hasNext?: boolean;
+  nextCursor?: string | null;
+}
+
+export interface RetrievalResult {
+  items: KnowledgeHit[];
+  status: 'HIT' | 'NO_MATCH' | 'UNAVAILABLE';
+  coverage: 'COMPLETE' | 'PARTIAL' | 'UNAVAILABLE';
+  sources?: { source: string; status: string; coverage: string; reason?: string; elapsedMs?: number }[];
+  elapsedMs?: number;
+}
+
+export type BlockDirection = 'CURRENT' | 'PREVIOUS' | 'NEXT';
+export type BlockResult = KnowledgeHit | {
+  status: 'UNAVAILABLE';
+  reason?: string;
+  baseId?: string;
+  documentId?: string;
+  latestRevision?: string;
+};
+
+export function retrieveKnowledge(query: string, baseId: string | undefined, signal: AbortSignal): Promise<ApiResponse<RetrievalResult>> {
+  return request.post('/v1/knowledge/retrieve', { query, baseId, limit: 10 }, { signal });
+}
+
+export function readKnowledgeBlock(
+  ref: string,
+  params: { direction: BlockDirection; cursor?: string; baseId?: string },
+  signal: AbortSignal,
+): Promise<ApiResponse<BlockResult>> {
+  return request.get(`/v1/knowledge/blocks/${encodeURIComponent(ref)}`, { params, signal });
 }

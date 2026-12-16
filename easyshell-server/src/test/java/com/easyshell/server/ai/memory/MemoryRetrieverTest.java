@@ -35,12 +35,14 @@ class MemoryRetrieverTest {
     private AiSessionSummaryRepository summaryRepository;
     @Mock
     private AgenticConfigService configService;
+    @Mock
+    private SessionLessonStore lessons;
 
     private MemoryRetriever retriever;
 
     @BeforeEach
     void setUp() {
-        retriever = new MemoryRetriever(summaryRepository, configService);
+        retriever = new MemoryRetriever(summaryRepository, configService, lessons);
         ReflectionTestUtils.setField(retriever, "vectorStore", vectorStore);
     }
 
@@ -95,6 +97,7 @@ class MemoryRetrieverTest {
         Document ownDoc = new Document("emb-1", "own session about nginx", Map.of("userId", "1"));
         Document otherDoc = new Document("emb-2", "other account secret about mysql", Map.of("userId", "2"));
         AiSessionSummary own = summary("emb-1", "own-session", "restarted nginx on host-a");
+        when(lessons.ownerBlocks(own)).thenReturn(List.of(own.getSummary()));
 
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(ownDoc, otherDoc));
         when(summaryRepository.findByUserIdAndEmbeddingIdIn(eq(1L), anyCollection()))
@@ -138,6 +141,7 @@ class MemoryRetrieverTest {
                 new Document("emb-4", "four", Map.of()),
                 new Document("emb-5", "five", Map.of()));
         AiSessionSummary summary = summary("emb-3", "session-3", "restarted nginx on host-a");
+        when(lessons.ownerBlocks(summary)).thenReturn(List.of(summary.getSummary()));
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(docs);
         when(summaryRepository.findByUserIdAndEmbeddingIdIn(anyLong(), anyCollection()))
                 .thenReturn(List.of(summary));

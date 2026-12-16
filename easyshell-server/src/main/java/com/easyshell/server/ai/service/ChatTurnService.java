@@ -56,6 +56,26 @@ public class ChatTurnService {
         public boolean finished() { return finishedAt != null; }
     }
 
+    /** A review must never supersede an existing attempt, even if a wait was published late. */
+    void startFollowUp(String sessionId, Long actor, String runId) {
+        Turn started = transaction.execute(status -> {
+            Turn current = latestForUpdate(sessionId);
+            if (current != null && !current.terminal() || !jdbc.queryForList("""
+                    SELECT id FROM ai_chat_continuation
+                    WHERE session_id=? AND state IN ('WAITING','READY','RESUMING') LIMIT 1
+                    """, String.class, sessionId).isEmpty()) {
+                throw new com.easyshell.server.common.exception.BusinessException(409, "Session is no longer idle");
+            }
+            var turn = insertRunningTurn(sessionId, actor, runId, null, null);
+            jdbc.update("""
+                    INSERT INTO ai_chat_run_attempt(run_id,turn_id,session_id,attempt_no,status,started_at)
+                    VALUES(?,?,?,1,'RUNNING',NOW(6))
+                    """, runId, turn.id(), sessionId);
+            return turn;
+        });
+        publish(started);
+    }
+
     /**
      * Called from the run admission callback, before the source is subscribed.
      *

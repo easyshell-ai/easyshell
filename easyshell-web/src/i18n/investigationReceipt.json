@@ -1,0 +1,202 @@
+{
+  "en-US": {
+    "title": "Security investigation",
+    "states": {
+      "UNKNOWN": "Request unconfirmed", "PENDING": "Recorded · Start unconfirmed", "RUNNING": "Running",
+      "WAITING": "Waiting for input", "COMPLETED": "Completed", "PARTIAL": "Partially completed",
+      "FAILED": "Failed", "CANCELLED": "Cancelled"
+    },
+    "verify": "Check the investigation history before submitting another request.",
+    "independent": "Stopping this reply does not stop the investigation.",
+    "view": "View investigation (read-only)",
+    "stop": "Stop investigation",
+    "confirm": "Stop investigation #{id}?",
+    "impact": "Tasks already sent to hosts may continue. Their changes won’t be undone.",
+    "confirmStop": "Confirm stop",
+    "sending": "Sending stop request…",
+    "requested": "Stop requested. Waiting for the investigation to end.",
+    "uncertain": "Stop request unconfirmed. Refresh to check the investigation.",
+    "denied": "You don’t have permission to stop this investigation.",
+    "stale": "Refresh failed. Showing the last known status."
+  },
+  "zh-CN": {
+    "title": "安全调查",
+    "states": {
+      "UNKNOWN": "请求结果尚未确认", "PENDING": "已受理 · 尚未确认是否启动", "RUNNING": "调查中",
+      "WAITING": "等待确认或答复", "COMPLETED": "已完成", "PARTIAL": "部分完成",
+      "FAILED": "失败", "CANCELLED": "已取消"
+    },
+    "verify": "请先查看调查历史，核实后再提交新请求。",
+    "independent": "停止本次回答不会停止调查。",
+    "view": "查看调查（只读）",
+    "stop": "停止调查",
+    "confirm": "确认停止调查 #{id}？",
+    "impact": "已派发到主机的任务可能仍会执行，已产生的更改不会回滚。",
+    "confirmStop": "确认停止",
+    "sending": "正在发送停止请求…",
+    "requested": "已请求停止，正在等待调查结束。",
+    "uncertain": "停止请求尚未确认，请刷新查看调查状态。",
+    "denied": "你无权停止此调查。",
+    "stale": "刷新失败，当前显示上次确认的状态。"
+  },
+  "zh-TW": {
+    "title": "安全調查",
+    "states": {
+      "UNKNOWN": "請求結果尚未確認", "PENDING": "已受理 · 尚未確認是否啟動", "RUNNING": "調查中",
+      "WAITING": "等待確認或答覆", "COMPLETED": "已完成", "PARTIAL": "部分完成",
+      "FAILED": "失敗", "CANCELLED": "已取消"
+    },
+    "verify": "請先查看調查歷程，確認後再提交新請求。",
+    "independent": "停止本次回答不會停止調查。",
+    "view": "檢視調查（唯讀）",
+    "stop": "停止調查",
+    "confirm": "確定要停止調查 #{id} 嗎？",
+    "impact": "已傳送至主機的工作可能仍會執行，已產生的變更不會還原。",
+    "confirmStop": "確認停止",
+    "sending": "正在傳送停止請求…",
+    "requested": "已請求停止，正在等待調查結束。",
+    "uncertain": "停止請求尚未確認，請重新整理以查看調查狀態。",
+    "denied": "你沒有停止此調查的權限。",
+    "stale": "重新整理失敗，目前顯示上次確認的狀態。"
+  },
+  "ja-JP": {
+    "title": "セキュリティ調査",
+    "states": {
+      "UNKNOWN": "受付を確認できません", "PENDING": "受付済み · 開始未確認", "RUNNING": "調査中",
+      "WAITING": "確認または回答待ち", "COMPLETED": "完了", "PARTIAL": "一部完了",
+      "FAILED": "失敗", "CANCELLED": "キャンセル済み"
+    },
+    "verify": "再度リクエストを送信する前に、調査履歴を確認してください。",
+    "independent": "この回答を停止しても調査は停止しません。",
+    "view": "調査を表示（読み取り専用）",
+    "stop": "調査を停止",
+    "confirm": "調査 #{id} を停止しますか？",
+    "impact": "ホストに送信済みのタスクは続行される場合があります。適用済みの変更は元に戻りません。",
+    "confirmStop": "停止を確定",
+    "sending": "停止リクエストを送信中…",
+    "requested": "停止をリクエストしました。調査の終了を待っています。",
+    "uncertain": "停止リクエストを確認できません。更新して調査の状態を確認してください。",
+    "denied": "この調査を停止する権限がありません。",
+    "stale": "更新できませんでした。前回確認した状態を表示しています。"
+  },
+  "ko-KR": {
+    "title": "보안 조사",
+    "states": {
+      "UNKNOWN": "접수 여부 미확인", "PENDING": "접수됨 · 시작 여부 미확인", "RUNNING": "조사 중",
+      "WAITING": "확인 또는 답변 대기 중", "COMPLETED": "완료", "PARTIAL": "일부 완료",
+      "FAILED": "실패", "CANCELLED": "취소됨"
+    },
+    "verify": "새 요청을 보내기 전에 조사 기록을 확인하세요.",
+    "independent": "이 답변을 중지해도 조사는 중지되지 않습니다.",
+    "view": "조사 보기(읽기 전용)",
+    "stop": "조사 중지",
+    "confirm": "#{id} 조사를 중지하시겠습니까?",
+    "impact": "호스트에 이미 전송한 작업은 계속 실행될 수 있습니다. 적용된 변경 사항은 취소되지 않습니다.",
+    "confirmStop": "중지 확인",
+    "sending": "중지 요청 전송 중…",
+    "requested": "중지를 요청했습니다. 조사가 끝날 때까지 기다리는 중입니다.",
+    "uncertain": "중지 요청을 확인할 수 없습니다. 새로 고침하여 조사 상태를 확인하세요.",
+    "denied": "이 조사를 중지할 권한이 없습니다.",
+    "stale": "새로 고침하지 못했습니다. 마지막으로 확인한 상태를 표시합니다."
+  },
+  "de-DE": {
+    "title": "Sicherheitsuntersuchung",
+    "states": {
+      "UNKNOWN": "Anfrage unbestätigt", "PENDING": "Erfasst · Start unbestätigt", "RUNNING": "Läuft",
+      "WAITING": "Wartet auf Eingabe", "COMPLETED": "Abgeschlossen", "PARTIAL": "Teilweise abgeschlossen",
+      "FAILED": "Fehlgeschlagen", "CANCELLED": "Abgebrochen"
+    },
+    "verify": "Prüfen Sie den Untersuchungsverlauf, bevor Sie eine weitere Anfrage senden.",
+    "independent": "Das Stoppen dieser Antwort beendet die Untersuchung nicht.",
+    "view": "Untersuchung ansehen (schreibgeschützt)",
+    "stop": "Untersuchung stoppen",
+    "confirm": "Untersuchung Nr. {id} stoppen?",
+    "impact": "Bereits an Hosts gesendete Aufgaben können weiterlaufen. Änderungen werden nicht rückgängig gemacht.",
+    "confirmStop": "Stopp bestätigen",
+    "sending": "Stopp wird angefordert…",
+    "requested": "Stopp angefordert. Die Untersuchung ist noch nicht beendet.",
+    "uncertain": "Stopp nicht bestätigt. Aktualisieren Sie den Status der Untersuchung.",
+    "denied": "Sie dürfen diese Untersuchung nicht stoppen.",
+    "stale": "Aktualisierung fehlgeschlagen. Der letzte bekannte Status wird angezeigt."
+  },
+  "fr-FR": {
+    "title": "Analyse de sécurité",
+    "states": {
+      "UNKNOWN": "Demande non confirmée", "PENDING": "Enregistrée · Démarrage non confirmé", "RUNNING": "En cours",
+      "WAITING": "En attente d’une réponse", "COMPLETED": "Terminée", "PARTIAL": "Partiellement terminée",
+      "FAILED": "Échec", "CANCELLED": "Annulée"
+    },
+    "verify": "Vérifiez l’historique des analyses avant d’envoyer une autre demande.",
+    "independent": "Arrêter cette réponse n’arrête pas l’analyse.",
+    "view": "Voir l’analyse (lecture seule)",
+    "stop": "Arrêter l’analyse",
+    "confirm": "Arrêter l’analyse nº {id} ?",
+    "impact": "Les tâches déjà envoyées aux hôtes peuvent continuer. Leurs modifications ne seront pas annulées.",
+    "confirmStop": "Confirmer l’arrêt",
+    "sending": "Envoi de la demande d’arrêt…",
+    "requested": "Arrêt demandé. En attente de la fin de l’analyse.",
+    "uncertain": "Demande d’arrêt non confirmée. Actualisez pour vérifier l’état de l’analyse.",
+    "denied": "Vous n’avez pas l’autorisation d’arrêter cette analyse.",
+    "stale": "Échec de l’actualisation. Le dernier état connu est affiché."
+  },
+  "es-ES": {
+    "title": "Investigación de seguridad",
+    "states": {
+      "UNKNOWN": "Solicitud sin confirmar", "PENDING": "Registrada · Inicio sin confirmar", "RUNNING": "En curso",
+      "WAITING": "Esperando una respuesta", "COMPLETED": "Finalizada", "PARTIAL": "Finalizada parcialmente",
+      "FAILED": "Fallida", "CANCELLED": "Cancelada"
+    },
+    "verify": "Consulta el historial de investigaciones antes de enviar otra solicitud.",
+    "independent": "Detener esta respuesta no detiene la investigación.",
+    "view": "Ver investigación (solo lectura)",
+    "stop": "Detener investigación",
+    "confirm": "¿Detener la investigación n.º {id}?",
+    "impact": "Las tareas ya enviadas a los hosts pueden continuar. Sus cambios no se desharán.",
+    "confirmStop": "Confirmar detención",
+    "sending": "Enviando solicitud de detención…",
+    "requested": "Detención solicitada. A la espera de que finalice la investigación.",
+    "uncertain": "No se ha confirmado la solicitud de detención. Actualiza el estado de la investigación.",
+    "denied": "No tienes permiso para detener esta investigación.",
+    "stale": "No se pudo actualizar. Se muestra el último estado conocido."
+  },
+  "pt-BR": {
+    "title": "Investigação de segurança",
+    "states": {
+      "UNKNOWN": "Solicitação não confirmada", "PENDING": "Registrada · Início não confirmado", "RUNNING": "Em andamento",
+      "WAITING": "Aguardando resposta", "COMPLETED": "Concluída", "PARTIAL": "Parcialmente concluída",
+      "FAILED": "Falhou", "CANCELLED": "Cancelada"
+    },
+    "verify": "Verifique o histórico de investigações antes de enviar outra solicitação.",
+    "independent": "Interromper esta resposta não interrompe a investigação.",
+    "view": "Ver investigação (somente leitura)",
+    "stop": "Interromper investigação",
+    "confirm": "Interromper a investigação nº {id}?",
+    "impact": "As tarefas já enviadas aos hosts podem continuar. As alterações não serão desfeitas.",
+    "confirmStop": "Confirmar interrupção",
+    "sending": "Enviando solicitação de interrupção…",
+    "requested": "Interrupção solicitada. Aguardando o fim da investigação.",
+    "uncertain": "Solicitação de interrupção não confirmada. Atualize para verificar o estado da investigação.",
+    "denied": "Você não tem permissão para interromper esta investigação.",
+    "stale": "Falha ao atualizar. Exibindo o último estado conhecido."
+  },
+  "ru-RU": {
+    "title": "Проверка безопасности",
+    "states": {
+      "UNKNOWN": "Запрос не подтверждён", "PENDING": "Зарегистрирована · Запуск не подтверждён", "RUNNING": "Выполняется",
+      "WAITING": "Ожидает ответа", "COMPLETED": "Завершена", "PARTIAL": "Частично завершена",
+      "FAILED": "Ошибка", "CANCELLED": "Отменена"
+    },
+    "verify": "Проверьте историю проверок, прежде чем отправлять новый запрос.",
+    "independent": "Остановка этого ответа не останавливает проверку.",
+    "view": "Открыть проверку (только чтение)",
+    "stop": "Остановить проверку",
+    "confirm": "Остановить проверку № {id}?",
+    "impact": "Уже отправленные на хосты задачи могут продолжить работу. Их изменения не будут отменены.",
+    "confirmStop": "Подтвердить остановку",
+    "sending": "Отправка запроса на остановку…",
+    "requested": "Запрос на остановку отправлен. Ожидается завершение проверки.",
+    "uncertain": "Запрос на остановку не подтверждён. Обновите статус проверки.",
+    "denied": "У вас нет прав на остановку этой проверки.",
+    "stale": "Не удалось обновить данные. Показан последний известный статус."
+  }
+}

@@ -15,6 +15,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -44,10 +45,12 @@ public class KnowledgeBaseService {
 
     private final JdbcTemplate jdbc;
     private final NamedParameterJdbcTemplate namedJdbc;
+    private final KnowledgeIndex index;
 
     public KnowledgeBaseService(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
         this.namedJdbc = new NamedParameterJdbcTemplate(jdbc);
+        this.index = new KnowledgeIndex(jdbc);
     }
 
     public record BaseView(String id, String scope, Long ownerUserId, String name, String description,
@@ -103,6 +106,22 @@ public class KnowledgeBaseService {
     public record ImportRequest(String content, String delimiter, String whenToUse) { }
 
     public record ImportBlock(String title, String whenToUse, String content) { }
+
+    public record DocumentRequest(String entryId, Long expectedVersion, String title, String whenToUse,
+                                  String content, Boolean enabled, Integer sortOrder, String mode,
+                                  Integer headingLevel, String delimiter, String previewDigest) { }
+
+    public record DocumentView(EntryView entry, String mode, int headingLevel, String delimiter, Long operatedBy) { }
+
+    public record PreviewBlock(int ordinal, String title, List<String> headingPath, List<Integer> lines,
+                               String content, boolean complete) { }
+
+    public record Changes(int added, int updated, int removed, int unchanged) { }
+
+    public record DocumentPreview(String previewDigest, int blockCount, List<PreviewBlock> blocks, Changes changes) { }
+
+    private record Draft(String title, String when, KnowledgeChunker.Rule rule, List<KnowledgeChunker.Block> blocks,
+                         String digest) { }
 
     public record SearchHit(String knowledgeBaseId, String knowledgeBaseName, String entryId,
                             String title, String whenToUse, String snippet, int score) { }
@@ -217,15 +236,20 @@ public class KnowledgeBaseService {
         String content = requiredContent(request == null ? null : request.content());
         int sortOrder = request != null && request.sortOrder() != null
                 ? Math.max(0, request.sortOrder()) : nextSortOrder(baseId, 1);
+        EntryView entry = insertEntry(baseId, title, when, content, !Boolean.FALSE.equals(request.enabled()), sortOrder);
+        index.index(entry, userId, KnowledgeChunker.DEFAULT);
+        touchBase(baseId);
+        return entry;
+    }
+
+    private EntryView insertEntry(String baseId, String title, String when, String content, boolean enabled, int sortOrder) {
         String id = "kbe_" + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
         jdbc.update("""
                         INSERT INTO ai_knowledge_entry(id,knowledge_base_id,title,when_to_use,content,
                                                        enabled,sort_order,version,created_at,updated_at)
                         VALUES(?,?,?,?,?,?,?,0,CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
                         """,
-                id, baseId, title, when, content,
-                request == null || !Boolean.FALSE.equals(request.enabled()), sortOrder);
-        touchBase(baseId);
+                id, baseId, title, when, content, enabled, sortOrder);
         return entry(baseId, id);
     }
 
@@ -244,16 +268,23 @@ public class KnowledgeBaseService {
         String content = patch.content == null ? current.content() : requiredContent(patch.content);
         boolean enabled = patch.enabled == null ? current.enabled() : patch.enabled;
         int sortOrder = patch.sortOrder == null ? current.sortOrder() : Math.max(0, patch.sortOrder);
+        var updated = replaceEntry(current, title, when, content, enabled, sortOrder);
+        index.index(updated, userId, index.settings(entryId).rule());
+        touchBase(baseId);
+        return updated;
+    }
+
+    private EntryView replaceEntry(EntryView current, String title, String when, String content, boolean enabled,
+                                   int sortOrder) {
         int updated = jdbc.update("""
                         UPDATE ai_knowledge_entry
                         SET title=?,when_to_use=?,content=?,enabled=?,sort_order=?,version=version+1,
                             updated_at=CURRENT_TIMESTAMP(6)
-                        WHERE id=? AND knowledge_base_id=?
+                        WHERE id=? AND knowledge_base_id=? AND version=?
                         """,
-                title, when, content, enabled, sortOrder, entryId, baseId);
-        if (updated != 1) throw new BusinessException(404, "KNOWLEDGE_ENTRY_NOT_FOUND");
-        touchBase(baseId);
-        return entry(baseId, entryId);
+                title, when, content, enabled, sortOrder, current.id(), current.knowledgeBaseId(), current.version());
+        if (updated != 1) throw new BusinessException(409, "KNOWLEDGE_ENTRY_VERSION_CONFLICT");
+        return entry(current.knowledgeBaseId(), current.id());
     }
 
     @Transactional
@@ -272,14 +303,9 @@ public class KnowledgeBaseService {
         int sortOrder = nextSortOrder(baseId, blocks.size());
         List<EntryView> created = new ArrayList<>();
         for (ImportBlock block : blocks) {
-            String id = "kbe_" + UUID.randomUUID().toString().replace("-", "").substring(0, 20);
-            jdbc.update("""
-                            INSERT INTO ai_knowledge_entry(id,knowledge_base_id,title,when_to_use,content,
-                                                           enabled,sort_order,version,created_at,updated_at)
-                            VALUES(?,?,?,?,?,1,?,0,CURRENT_TIMESTAMP(6),CURRENT_TIMESTAMP(6))
-                            """,
-                    id, baseId, block.title(), block.whenToUse(), block.content(), sortOrder++);
-            created.add(entry(baseId, id));
+            var entry = insertEntry(baseId, block.title(), block.whenToUse(), block.content(), true, sortOrder++);
+            index.index(entry, userId, KnowledgeChunker.DEFAULT);
+            created.add(entry);
         }
         touchBase(baseId);
         return created;
@@ -289,6 +315,88 @@ public class KnowledgeBaseService {
         requireUser(userId);
         requireBase(userId, baseId, true, false);
         return parseImport(request);
+    }
+
+    @Transactional(readOnly = true)
+    public DocumentView readDocument(Long actor, String baseId, String entryId) {
+        var entry = readEntry(actor, baseId, entryId);
+        var settings = index.settings(entryId);
+        var rule = settings.rule();
+        return new DocumentView(entry, rule.mode(), rule.headingLevel(), rule.delimiter(), settings.operatedBy());
+    }
+
+    @Transactional(readOnly = true)
+    public DocumentPreview previewDocument(Long actor, String baseId, DocumentRequest request) {
+        requireUser(actor);
+        requireBase(actor, baseId, true, false);
+        EntryView current = currentDocument(baseId, request, false);
+        var draft = draft(baseId, request);
+        var blocks = draft.blocks().stream().map(block -> {
+            int end = KnowledgeChunker.windowEnd(block.content(), 0);
+            return new PreviewBlock(block.ordinal(), block.title(), block.headingPath(),
+                    List.of(block.firstLine(), block.lastLine()), block.content().substring(0, end),
+                    end == block.content().length());
+        }).toList();
+        return new DocumentPreview(draft.digest(), blocks.size(), blocks, changes(current, draft.blocks()));
+    }
+
+    @Transactional
+    public EntryView saveDocument(Long actor, String baseId, DocumentRequest request) {
+        requireUser(actor);
+        var draft = draft(baseId, request);
+        if (!draft.digest().equals(request.previewDigest())) {
+            throw new BusinessException(409, "KNOWLEDGE_PREVIEW_CHANGED");
+        }
+        requireBase(actor, baseId, true);
+        EntryView current = currentDocument(baseId, request, true);
+        boolean enabled = request.enabled() == null ? current == null || current.enabled() : request.enabled();
+        int sort = request.sortOrder() == null ? (current == null ? nextSortOrder(baseId, 1) : current.sortOrder())
+                : Math.max(request.sortOrder(), 0);
+        EntryView saved = current == null
+                ? insertEntry(baseId, draft.title(), draft.when(), request.content(), enabled, sort)
+                : replaceEntry(current, draft.title(), draft.when(), request.content(), enabled, sort);
+        index.replace(saved.id(), saved.version(), actor, draft.rule(), draft.blocks(), null);
+        touchBase(baseId);
+        return saved;
+    }
+
+    private EntryView currentDocument(String baseId, DocumentRequest request, boolean lock) {
+        if (request.entryId() == null && request.expectedVersion() == null) return null;
+        if (request.entryId() == null || request.expectedVersion() == null) {
+            throw new BusinessException(400, "KNOWLEDGE_INVALID_VERSION");
+        }
+        var current = entry(baseId, request.entryId(), lock);
+        checkVersion(request.expectedVersion(), current.version(), "KNOWLEDGE_ENTRY_VERSION_CONFLICT");
+        return current;
+    }
+
+    private static Draft draft(String baseId, DocumentRequest request) {
+        String title = requiredTitle(request.title());
+        String when = bounded(request.whenToUse(), MAX_WHEN);
+        var rule = new KnowledgeChunker.Rule(request.mode(), request.headingLevel() == null ? 2 : request.headingLevel(),
+                request.delimiter());
+        var blocks = KnowledgeChunker.split(title, request.content(), rule);
+        String digest = KnowledgeChunker.digest(baseId, request.entryId(), request.expectedVersion(), title, when,
+                request.content(), request.enabled(), request.sortOrder(), rule.hash());
+        return new Draft(title, when, rule, blocks, digest);
+    }
+
+    private Changes changes(EntryView current, List<KnowledgeChunker.Block> next) {
+        if (current == null) return new Changes(next.size(), 0, 0, 0);
+        var old = KnowledgeChunker.compatible(current.title(), current.content(), index.settings(current.id()).rule());
+        var counts = new HashMap<String, Integer>();
+        var headings = new HashMap<List<String>, Integer>();
+        for (var block : old) {
+            counts.merge(block.hash(), 1, Integer::sum);
+            headings.merge(block.headingPath(), 1, Integer::sum);
+        }
+        int unchanged = 0;
+        int retained = 0;
+        for (var block : next) {
+            if (counts.merge(block.hash(), -1, Integer::sum) >= 0) unchanged++;
+            if (headings.merge(block.headingPath(), -1, Integer::sum) >= 0) retained++;
+        }
+        return new Changes(next.size() - retained, retained - unchanged, old.size() - retained, unchanged);
     }
 
     private static List<ImportBlock> parseImport(ImportRequest request) {
@@ -349,7 +457,7 @@ public class KnowledgeBaseService {
         addImportBlock(blocks, heading, body.toString(), when, false);
     }
 
-    private static String headingTitle(String text) {
+    static String headingTitle(String text) {
         String heading = text.strip();
         int end = heading.length();
         while (end > 0 && heading.charAt(end - 1) == '#') end--;
@@ -611,7 +719,7 @@ public class KnowledgeBaseService {
     }
 
     private static String requiredContent(String value) {
-        String text = value == null ? "" : value.strip();
+        String text = value == null ? "" : value;
         if (text.isBlank()) throw new BusinessException(400, "KNOWLEDGE_ENTRY_CONTENT_REQUIRED");
         if (text.length() > MAX_CONTENT) throw new BusinessException(400, "KNOWLEDGE_ENTRY_CONTENT_TOO_LONG");
         return text;

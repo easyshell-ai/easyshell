@@ -7,7 +7,6 @@ vi.mock('react-i18next', async () => {
   return { useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => translateForTest('en-US', key, options), i18n: { language: 'en-US', resolvedLanguage: 'en-US' } }) };
 });
 vi.mock('../../api/ai', () => ({ getInspectReports: vi.fn(), getInspectReport: vi.fn() }));
-vi.mock('../../components/MarkdownContent', () => ({ default: () => null }));
 import AiReports from './reports';
 import { getInspectReport, getInspectReports } from '../../api/ai';
 
@@ -47,11 +46,13 @@ describe('report detail failures', () => {
 
   it('shows an analysis section when the execution has AI results', async () => {
     vi.mocked(getInspectReport).mockResolvedValueOnce({ code: 200, data: {
-      ...report(1, 'first'), status: 'success', aiAnalysis: 'Stored analysis',
+      ...report(1, 'first'), status: 'success', aiAnalysis: '[Stored analysis](/ai/chat) ![probe](https://images.example.test/report.png)',
     } } as never);
     render(<AiReports />);
     fireEvent.click(await screen.findByRole('button', { name: 'first' }));
     expect(await screen.findByRole('heading', { name: /AI Analysis/i })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Stored analysis' }).getAttribute('href')).toBe('/ai/chat');
+    expect(document.querySelector('.markdown-container img')).toBeNull();
     expect(screen.getByText('secret 1')).toBeTruthy();
   });
 

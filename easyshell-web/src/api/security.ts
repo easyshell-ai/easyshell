@@ -2,6 +2,7 @@ import request from './request';
 import i18n from 'i18next';
 import { visibleError } from '../i18n/visibleError';
 import type { AiModelSettings, ApiResponse } from '../types';
+import type { AutoApproveRequest } from './autoApprove';
 
 /**
  * H-1 host-security API contract. Enum values mirror the server VO/DTO enums; JSON
@@ -331,6 +332,8 @@ export interface SecurityScan {
   canStart?: boolean;
   /** True while the AI run may still be executing (RUNNING/WAITING manual or scheduled scan). */
   canStop?: boolean;
+  /** Only the owner of a confirmed failed manual attempt can explicitly resume it. */
+  canResume?: boolean;
   aiRunId?: string | null;
   /** Authoritative user-visible turn; aiRunId is one attempt inside it. */
   aiTurnId?: string | null;
@@ -345,13 +348,18 @@ export interface SecurityScan {
   inFlightTasks?: number;
 }
 
-export interface SecurityScanCreateRequest extends AiModelSettings {
-  aiSessionId: string;
+export interface SecurityScanFields extends AiModelSettings {
   objective: string;
   scope?: string;
   agentKey?: string;
   targetAgentIds: string[];
+  autoApprove?: AutoApproveRequest;
 }
+
+export type SecurityScanCreateRequest = SecurityScanFields & (
+  | { createSession: true; sessionTitle?: string; aiSessionId?: never }
+  | { aiSessionId: string; createSession?: never; sessionTitle?: never }
+);
 
 /** Bounded scan-list projection; request/definition snapshots stay detail-only. */
 export interface SecurityScanSummary {
@@ -444,17 +452,25 @@ export function disposeSecurityFinding(
   return request.post(`/v1/security/findings/${id}/disposition`, data);
 }
 
-/**
- * The Idempotency-Key is supplied by the caller and reused for retries of the same
- * intent. Tokens never travel in the URL.
- */
+/** A card's draft id is also its submission key. Page launches have no draft headers. */
 export function createSecurityScan(
   data: SecurityScanCreateRequest,
   idempotencyKey: string,
+  draftVersion?: number,
 ): Promise<ApiResponse<SecurityScan>> {
   return request.post('/v1/security/scans', data, {
-    headers: { 'Idempotency-Key': idempotencyKey },
+    headers: {
+      'Idempotency-Key': idempotencyKey,
+      ...(draftVersion != null && {
+        'X-Chat-Draft': idempotencyKey,
+        'X-Chat-Draft-Version': String(draftVersion),
+      }),
+    },
   });
+}
+
+export function getSecurityScanBySubmission(key: string): Promise<ApiResponse<SecurityScan>> {
+  return request.get(`/v1/security/scans/submission/${encodeURIComponent(key)}`);
 }
 
 export function getSecurityScan(id: number): Promise<ApiResponse<SecurityScan>> {
@@ -502,6 +518,10 @@ export function finishSecurityScan(
  */
 export function startSecurityScan(id: number): Promise<ApiResponse<SecurityScan>> {
   return request.post(`/v1/security/scans/${id}/start`);
+}
+
+export function resumeSecurityScan(id: number, expectedRunId: string): Promise<ApiResponse<SecurityScan>> {
+  return request.post(`/v1/security/scans/${id}/resume`, { expectedRunId });
 }
 
 /**

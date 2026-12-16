@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  AppstoreOutlined, ArrowLeftOutlined, ArrowUpOutlined, AuditOutlined, BookOutlined, CloseOutlined,
+  AppstoreOutlined, ArrowLeftOutlined, AuditOutlined, BookOutlined, CloseOutlined,
   CheckSquareOutlined, ClockCircleOutlined, ClusterOutlined, CodeOutlined, DashboardOutlined,
   DesktopOutlined, FileTextOutlined, FolderOpenOutlined, HistoryOutlined, LineChartOutlined,
   MessageOutlined, PartitionOutlined, PlayCircleOutlined, PlusOutlined, RadarChartOutlined,
-  SearchOutlined, SecurityScanOutlined, SettingOutlined, ToolOutlined, ApiOutlined,
+  SecurityScanOutlined, SettingOutlined, ToolOutlined, ApiOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { preloadPage } from '../router/lazyPages';
 import { KNOWLEDGE_EXPERIENCE_PATH, OPS_INCIDENTS_PATH, OPS_PLANS_PATH } from '../router/paths';
 import PaneDivider from './PaneDivider';
+import WorkspaceIcon from './WorkspaceIcon';
 import { workspaces, type Workspace } from './navigation';
 import type { usePaneWidth } from './usePaneWidth';
 import type { ChatResume } from './workspaceSlots';
@@ -24,11 +25,6 @@ const icons: Record<string, React.ReactNode> = {
   '/task': <PlayCircleOutlined />, '/approvals': <CheckSquareOutlined />, '/audit': <AuditOutlined />,
   [KNOWLEDGE_EXPERIENCE_PATH]: <HistoryOutlined />, '/knowledge?section=skills': <ToolOutlined />,
   '/knowledge?section=mcp': <ApiOutlined />,
-};
-
-const modeIcons: Record<Workspace['key'], React.ReactNode> = {
-  chat: icons['/ai/chat'], ops: icons[OPS_PLANS_PATH], resources: icons['/host'],
-  automation: icons['/workflow'], knowledge: icons['/knowledge'], review: icons['/approvals'], settings: <SettingOutlined />,
 };
 
 interface Props {
@@ -75,17 +71,17 @@ export default function WorkspaceNavigation({
     return <button key={item.key} type="button" className={`es-mode es-mode-${item.key}`} aria-label={label}
       title={label} aria-pressed={item === mode} onClick={() => activate(item)}
       onMouseEnter={() => preloadPage(item.items[0].path)}>
-      {modeIcons[item.key]}
+      <WorkspaceIcon name={item.key} />
       <span aria-hidden="true" className="es-mode-label">{t(`nav.rail.compact.${item.key}`)}</span>
     </button>;
   };
   const upgradeLink = update && <a className="workspace-version-update" href={update.url} target="_blank"
     rel="noopener noreferrer" title={update.label} aria-label={update.label}>
-    <ArrowUpOutlined aria-hidden />
+    <WorkspaceIcon name="update" />
     {!collapsed && <span>{t('header.version_update', { version: `v${update.version}` })}</span>}
   </a>;
   const searchButton = <button type="button" className={collapsed ? 'es-mode' : undefined}
-    title={t('nav.rail.search')} aria-label={t('nav.rail.search')} onClick={onSearch}><SearchOutlined /></button>;
+    title={t('nav.rail.search')} aria-label={t('nav.rail.search')} onClick={onSearch}><WorkspaceIcon name="search" /></button>;
   return <nav ref={nav} className="workspace-menu" aria-label={t('header.sidebar_navigation')}>
     <div className="es-mode-rail">
       <div className="es-rail-logo"><img src="/logo.png" alt="EasyShell" width={28} height={28} /></div>

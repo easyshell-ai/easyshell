@@ -1,6 +1,9 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.dto.AiChatRequest;
+import com.easyshell.server.ai.evidence.IncidentReviews;
+import com.easyshell.server.ai.orchestrator.ContinuationPayload;
+import com.easyshell.server.ai.orchestrator.OrchestratorRequest;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
 import com.easyshell.server.ai.orchestrator.AgentEvent;
@@ -13,13 +16,19 @@ import reactor.core.publisher.Flux;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.security.AiSessionAccess;
+import com.easyshell.server.ai.security.ChatAdmissionRejection;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
+import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
+import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
+import com.easyshell.server.hostsecurity.repository.HostSecurityScanRepository;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.security.LiteUserAccess;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -34,6 +43,8 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class AiChatServiceResourceBindingTest {
+    private static final String CONNECTOR_ID = "0123456789abcdef0123456789abcdef";
+    private static final String CONNECTOR = CONNECTOR_ID + ":" + Long.MAX_VALUE;
     private final Map<Class<?>, Object> dependencies = new HashMap<>();
     private final LiteUserAccess users = mock(LiteUserAccess.class);
     private AiChatService service;
@@ -103,6 +114,325 @@ class AiChatServiceResourceBindingTest {
     }
 
     private <T> T dependency(Class<T> type) { return type.cast(dependencies.get(type)); }
+
+    @ParameterizedTest
+    @CsvSource({"invalid,400", "duplicate,400", "knowledge,400", "skill,400", "mcp,400", "blank,400",
+            "incident,400", "connector,400", "attachment,400", "confirmed,400", "redacted,400",
+            "disabled,403", "relay,403", "startup,403"})
+    void rejectsDraftReferencesBeforeAnyReservationOrDispatch(String reason, int code) {
+        var input = request(null);
+        input.setInteractiveChat(true);
+        input.setEnableTools(null);
+        input.setMessage("@record:ops:1 Explain");
+        when(dependency(SensitiveDataFilter.class).filter(anyString())).thenAnswer(call -> call.getArgument(0));
+        switch (reason) {
+            case "invalid" -> input.setMessage("@block:external:fake Explain");
+            case "duplicate" -> input.setMessage("@record:ops:1 @record:ops:2 Compare");
+            case "knowledge" -> input.setMessage("@knowledge:kb_test @record:ops:1 Explain");
+            case "skill" -> input.setMessage("@record:ops:1 @skill:ext_" + "a".repeat(40) + " Explain");
+            case "mcp" -> input.setMessage("@mcp:ext_" + "a".repeat(40) + " @record:ops:1 Explain");
+            case "blank" -> input.setMessage("@record:security_scan:1 \n ");
+            case "incident" -> input.setIncidentRef("ops:1");
+            case "connector" -> input.setConnectorId(CONNECTOR);
+            case "attachment" -> input.setAttachmentIds(List.of("attachment"));
+            case "confirmed" -> input.setPlanConfirmed(true);
+            case "redacted" -> when(dependency(SensitiveDataFilter.class).filter(input.getMessage())).thenReturn("***");
+            case "disabled" -> input.setEnableTools(false);
+            case "relay" -> input.setInteractiveChat(false);
+            case "startup" -> { }
+            default -> throw new AssertionError(reason);
+        }
+        assertRejectedBeforeReservation(input, code, "startup".equals(reason));
+    }
+
+    private AiChatRequest connectorRequest() {
+        var input = request(null);
+        input.setInteractiveChat(true);
+        input.setEnableTools(null);
+        input.setConnectorId(CONNECTOR);
+        return input;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "manuals:3", CONNECTOR_ID, CONNECTOR_ID + ":", CONNECTOR_ID + ":0",
+            CONNECTOR_ID + ":03", CONNECTOR_ID + ":-1", CONNECTOR_ID + ":+1", CONNECTOR_ID + ":3:4",
+            CONNECTOR_ID + ":9223372036854775808", "0123456789ABCDEF0123456789ABCDEF:3",
+            " " + CONNECTOR, CONNECTOR + " "})
+    void rejectsMalformedConnectorBeforeAnyReservationOrDispatch(String selection) {
+        var input = connectorRequest();
+        input.setConnectorId(selection);
+        assertRejectedBeforeReservation(input, 400, false);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"knowledge,400", "mcp,400", "skill,400", "record,400", "block,400", "blank,400",
+            "bad-knowledge,400", "bad-mcp,400", "bad-skill,400", "bad-block,400", "bad-record,400",
+            "attachment,400", "confirmed,400", "incident,400", "plan,400", "disabled,400",
+            "queued-mix,400", "relay,403", "startup,403"})
+    void rejectsIncompatibleConnectorBeforeAnyReservationOrDispatch(String reason, int code) {
+        var input = connectorRequest();
+        switch (reason) {
+            case "knowledge" -> input.setMessage("@knowledge:kb_team Explain");
+            case "mcp" -> input.setMessage("@mcp:ext_" + "a".repeat(40) + " Explain");
+            case "skill" -> input.setMessage("@skill:ext_" + "b".repeat(40) + "#references/guide.md Explain");
+            case "record" -> input.setMessage("@record:ops_plan:1 Explain");
+            case "block" -> input.setMessage("@block:local:kbe_guide:2:" + "a".repeat(64) + ":1 Explain");
+            case "blank" -> input.setMessage(" \t\n");
+            case "bad-knowledge" -> input.setMessage("\t@knowledge:not_a_base Explain");
+            case "bad-mcp" -> input.setMessage(" \n@mcp: Explain");
+            case "bad-skill" -> input.setMessage("\u2003@skill:ext_short Explain");
+            case "bad-block" -> input.setMessage("@block:external:fake Explain");
+            case "bad-record" -> input.setMessage("@record:ops:01 Explain");
+            case "attachment" -> input.setAttachmentIds(List.of("attachment"));
+            case "confirmed" -> input.setPlanConfirmed(true);
+            case "incident" -> input.setIncidentRef("ops:1");
+            case "plan" -> input.setExecutionMode(com.easyshell.server.ai.context.ChatExecutionMode.PLAN);
+            case "disabled" -> input.setEnableTools(false);
+            case "queued-mix" -> {
+                input.setInteractiveChat(false);
+                input.setQueuedChat(true);
+                input.setAttachmentIds(List.of("attachment"));
+            }
+            case "relay" -> input.setInteractiveChat(false);
+            case "startup" -> { }
+            default -> throw new AssertionError(reason);
+        }
+        assertRejectedBeforeReservation(input, code, "startup".equals(reason));
+    }
+
+    private void assertRejectedBeforeReservation(AiChatRequest input, int code, boolean startup) {
+        var reviews = mock(IncidentReviews.class);
+        var continuations = mock(AiChatContinuationService.class);
+        ReflectionTestUtils.setField(service, "incidentReviews", reviews);
+        ReflectionTestUtils.setField(service, "continuations", continuations);
+        if (startup) {
+            assertThatThrownBy(() -> service.startOperationsRun(input, 2L, "ai-ops", (run, sid) -> fail("registered")))
+                    .isInstanceOfSatisfying(ChatAdmissionRejection.class, error -> assertThat(error.getCode()).isEqualTo(code));
+        } else {
+            assertThatThrownBy(() -> service.startRun(input, 2L, "ip"))
+                    .isInstanceOfSatisfying(ChatAdmissionRejection.class, error -> assertThat(error.getCode()).isEqualTo(code));
+            assertThatThrownBy(() -> service.chatStream(input, 2L, "ip"))
+                    .isInstanceOfSatisfying(ChatAdmissionRejection.class, error -> assertThat(error.getCode()).isEqualTo(code));
+        }
+        verifyNoInteractions(reviews, continuations, sessions, resources, dependency(WorkspaceTargetResolver.class),
+                dependency(com.easyshell.server.ai.context.SessionMutationLease.class),
+                dependency(com.easyshell.server.ai.attachment.AttachmentService.class),
+                dependency(AiChatMessageRepository.class), dependency(HumanTurnProof.class), dependency(OrchestratorEngine.class));
+    }
+
+    @Test
+    void connectorCannotReserveAnImplicitIncidentOrCancelItsWait() {
+        var reviews = mock(IncidentReviews.class);
+        var continuations = mock(AiChatContinuationService.class);
+        ReflectionTestUtils.setField(service, "incidentReviews", reviews);
+        ReflectionTestUtils.setField(service, "continuations", continuations);
+        var input = connectorRequest();
+        when(reviews.reference(input)).thenReturn("ops:42");
+        assertThatThrownBy(() -> service.startRun(input, 2L, "ip"))
+                .isInstanceOfSatisfying(ChatAdmissionRejection.class, error -> assertThat(error.getCode()).isEqualTo(400));
+        verify(reviews).reference(input);
+        verifyNoMoreInteractions(reviews);
+        verifyNoInteractions(continuations, sessions, dependency(com.easyshell.server.ai.context.SessionMutationLease.class),
+                dependency(AiChatMessageRepository.class), dependency(OrchestratorEngine.class));
+    }
+
+    @Test
+    void absentConnectorPreservesLegacyPlainTextAndAttachmentAdmission() {
+        readyBound();
+        ReflectionTestUtils.setField(service, "legacyWriter", stubWriter());
+        when(dependency(OrchestratorEngine.class).process(any(), any())).thenReturn(Flux.empty());
+        var input = request(null);
+        input.setMessage("@skill:invalid Explain");
+        input.setAttachmentIds(List.of("attachment"));
+        input.setPlanConfirmed(true);
+        service.chatStream(input, 2L, "ip").blockLast();
+        verify(dependency(com.easyshell.server.ai.attachment.AttachmentService.class), times(2))
+                .resolveForChat(List.of("attachment"), "s", 2L);
+        var captured = org.mockito.ArgumentCaptor.forClass(OrchestratorRequest.class);
+        verify(dependency(OrchestratorEngine.class)).process(captured.capture(), any());
+        assertThat(captured.getValue().getConnectorId()).isNull();
+        assertThat(captured.getValue().getUserMessage()).isEqualTo(input.getMessage());
+        assertThat(captured.getValue().isPlanConfirmed()).isTrue();
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void authenticatedSiteSelectionsReachGlobalAndResourceRunsWithoutReplacingTheBinding(boolean bound) {
+        readyBound();
+        if (!bound) stored(null);
+        ReflectionTestUtils.setField(service, "incidentReviews", mock(IncidentReviews.class));
+        var input = connectorRequest();
+        input.setEnableTools(true);
+        input.setViewerZone("Asia/Shanghai");
+        input.setMessage("Explain the inline @knowledge:kb_team mention");
+        input.setAttachmentIds(List.of());
+        input.setPlanConfirmed(false);
+        when(dependency(OrchestratorEngine.class).process(any(), any())).thenReturn(Flux.empty());
+        service.chatStream(input, 2L, "ip").blockLast();
+        var captured = org.mockito.ArgumentCaptor.forClass(OrchestratorRequest.class);
+        verify(dependency(OrchestratorEngine.class)).process(captured.capture(), any());
+        var turn = captured.getValue();
+        assertThat(turn.isSiteInteractive()).isTrue();
+        assertThat(turn.isInteractiveChat()).isEqualTo(!bound);
+        assertThat(turn.getViewerZone()).isEqualTo("Asia/Shanghai");
+        assertThat(turn.getConnectorId()).isEqualTo(CONNECTOR);
+        assertThat(turn.getUserMessage()).isEqualTo(input.getMessage());
+        assertThat(turn.getUserId()).isEqualTo(2L);
+        if (bound) assertThat(turn.getToolContext().scope())
+                .isEqualTo(new com.easyshell.server.ai.tool.scope.AiToolContext.Resource(frozen()));
+        else assertThat(turn.getToolContext()).isNull();
+    }
+
+    @Test
+    void isolatedReviewRegistersOnlyTheActualRootAndNeverCancelsTheOriginalWait() {
+        readyBound();
+        var reviews = mock(IncidentReviews.class);
+        var turns = mock(ChatTurnService.class);
+        var continuations = mock(AiChatContinuationService.class);
+        ReflectionTestUtils.setField(service, "incidentReviews", reviews);
+        ReflectionTestUtils.setField(service, "chatTurns", turns);
+        ReflectionTestUtils.setField(service, "continuations", continuations);
+        when(reviews.reserve(any(), eq(2L), any())).thenReturn(new IncidentReviews.Admission(null, "ops:42", true));
+        when(sessions.save(any())).thenAnswer(call -> {
+            var root = call.getArgument(0, AiChatSession.class);
+            when(sessions.findById(root.getId())).thenReturn(Optional.of(root));
+            return root;
+        });
+        when(dependency(OrchestratorEngine.class).process(any(), any())).thenReturn(Flux.empty());
+        var input = request("resource-1");
+        input.setInteractiveChat(true);
+        input.setIncidentRef("ops:42");
+        input.setViewerZone("Asia/Shanghai");
+        input.setEnableTools(true);
+        input.setPlanConfirmed(true);
+        input.setTargetAgentIds(List.of("untrusted-host"));
+        input.setWorkspaceClusterId(42L);
+        var started = service.startRun(input, 2L, "ip");
+        service.runEvents(started.runId(), 2L, 0).blockLast();
+        assertThat(started.sessionId()).startsWith("chat_").isNotEqualTo("s");
+        var created = org.mockito.ArgumentCaptor.forClass(AiChatSession.class);
+        verify(sessions, atLeastOnce()).save(created.capture());
+        var root = created.getValue();
+        assertThat(root.getId()).isEqualTo(started.sessionId());
+        assertThat(root.getUserId()).isEqualTo(2L);
+        assertThat(root.getReviewIncidentRef()).isEqualTo("ops:42");
+        assertThat(root.getResourceAgentId()).isNull();
+        assertThat(root.getWorkspaceClusterId()).isNull();
+        verify(turns).startFollowUp(started.sessionId(), 2L, started.runId());
+        verifyNoInteractions(continuations);
+        var captured = org.mockito.ArgumentCaptor.forClass(OrchestratorRequest.class);
+        verify(dependency(OrchestratorEngine.class)).process(captured.capture(), any());
+        var turn = captured.getValue();
+        assertThat(turn.getHistory()).extracting(org.springframework.ai.chat.messages.Message::getText)
+                .containsExactly("hello");
+        assertThat(turn.getIncidentRef()).isEqualTo("ops:42");
+        assertThat(turn.getViewerZone()).isEqualTo("Asia/Shanghai");
+        assertThat(turn.isReviewOnly()).isTrue();
+        assertThat(turn.isSiteInteractive()).isTrue();
+        assertThat(turn.isPlanConfirmed()).isFalse();
+        assertThat(turn.getTargetAgentIds()).isNull();
+        verifyNoInteractions(dependency(WorkspaceTargetResolver.class), resources);
+    }
+
+    @Test
+    void queuedDraftUsesTheWaitingInvestigationHandoffWithoutAddingAnImplicitSecondSource() {
+        readyBound();
+        var reviews = mock(IncidentReviews.class);
+        var turns = mock(ChatTurnService.class);
+        var continuations = mock(AiChatContinuationService.class);
+        ReflectionTestUtils.setField(service, "incidentReviews", reviews);
+        ReflectionTestUtils.setField(service, "chatTurns", turns);
+        ReflectionTestUtils.setField(service, "continuations", continuations);
+        var input = request(null);
+        input.setSessionId("ops_incident_waiting");
+        input.setMessage("@record:security_scan:9 Explain the finding");
+        input.setQueuedChat(true);
+        input.setEnableTools(true);
+        when(reviews.reserve(eq(input), eq(2L), any())).thenReturn(new IncidentReviews.Admission(null, "ops:42", true));
+        when(sessions.save(any())).thenAnswer(call -> {
+            var root = call.getArgument(0, AiChatSession.class);
+            when(sessions.findById(root.getId())).thenReturn(Optional.of(root));
+            return root;
+        });
+        when(dependency(OrchestratorEngine.class).process(any(), any())).thenReturn(Flux.empty());
+        var started = service.startRun(input, 2L, "ip");
+        service.runEvents(started.runId(), 2L, 0).blockLast(java.time.Duration.ofSeconds(5));
+        assertThat(started.sessionId()).startsWith("chat_").isNotEqualTo(input.getSessionId());
+        var root = sessions.findById(started.sessionId()).orElseThrow();
+        assertThat(root.getReviewIncidentRef()).isEqualTo("ops:42");
+        verify(reviews).revalidate(root, 2L, "ops:42", true);
+        verify(turns).startFollowUp(started.sessionId(), 2L, started.runId());
+        verifyNoInteractions(continuations, dependency(WorkspaceTargetResolver.class), resources, dependency(HumanTurnProof.class));
+        var captured = org.mockito.ArgumentCaptor.forClass(OrchestratorRequest.class);
+        verify(dependency(OrchestratorEngine.class)).process(captured.capture(), any());
+        var turn = captured.getValue();
+        assertThat(turn.isReviewOnly()).isTrue();
+        assertThat(turn.isSiteInteractive()).isTrue();
+        assertThat(turn.getIncidentRef()).isNull();
+        assertThat(turn.getUserMessage()).isEqualTo(input.getMessage());
+        assertThat(turn.getHistory()).extracting(org.springframework.ai.chat.messages.Message::getText)
+                .containsExactly("Explain the finding");
+    }
+
+    @Test
+    void evidenceResultsDoNotLeakToRunReplayOrPersistedSegments() {
+        readyBound();
+        ReflectionTestUtils.setField(service, "incidentReviews", mock(IncidentReviews.class));
+        var input = request(null);
+        input.setEnableTools(true);
+        input.setInteractiveChat(true);
+        when(dependency(OrchestratorEngine.class).process(any(), any())).thenAnswer(call -> {
+            var run = call.getArgument(1, OrchestrationRun.class);
+            run.recordToolCall("call", "readKnowledgeBlock", "PRIVATE_ARGS");
+            run.recordToolResult("call", "readKnowledgeBlock", "PRIVATE_BODY");
+            run.append("answer");
+            return Flux.just(AgentEvent.toolCall("readKnowledgeBlock", "PRIVATE_ARGS", "assistant", "call"),
+                    AgentEvent.toolResult("readKnowledgeBlock", "PRIVATE_BODY", "assistant"), AgentEvent.done("s"));
+        });
+        var replay = service.chatStream(input, 2L, "ip").collectList().block();
+        assertThat(replay).hasSize(3);
+        assertThat(replay.get(0).getToolArgs()).isEqualTo("{}");
+        assertThat(replay.get(1).getToolResult()).contains("EVIDENCE").doesNotContain("PRIVATE");
+        var saved = org.mockito.ArgumentCaptor.forClass(AiChatMessage.class);
+        verify(dependency(AiChatMessageRepository.class)).save(saved.capture());
+        assertThat(saved.getValue().getProcessData()).contains("readKnowledgeBlock", "EVIDENCE").doesNotContain("PRIVATE");
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void legacyContinuationDropsUnverifiableMaterialAndRetainsCompletedCallIds(boolean reasoningReplay) {
+        readyBound();
+        var user = new AiChatMessage();
+        user.setSessionId("s");
+        user.setRole("user");
+        user.setContent("question");
+        when(dependency(AiChatMessageRepository.class).findBySessionIdOrderByCreatedAtAsc("s")).thenReturn(List.of(user));
+        var row = mock(AiChatContinuationService.Row.class);
+        when(row.sessionId()).thenReturn("s");
+        when(row.userId()).thenReturn(2L);
+        var old = mock(ContinuationPayload.class);
+        var tool = new ContinuationPayload.ToolCallPayload("call", "function", "readKnowledgeBlock", "PRIVATE");
+        var result = new ContinuationPayload.ToolResponsePayload("call", "readKnowledgeBlock", "PRIVATE");
+        when(old.messages()).thenReturn(List.of(
+                new ContinuationPayload.MessagePayload("system", "PRIVATE", List.of(), List.of(), null),
+                new ContinuationPayload.MessagePayload("user", "PRIVATE", List.of(), List.of(), null),
+                new ContinuationPayload.MessagePayload("user", "question", List.of(), List.of(), null),
+                new ContinuationPayload.MessagePayload("assistant", "PRIVATE", List.of(tool), List.of(), null,
+                        reasoningReplay ? "PRIVATE" : null),
+                new ContinuationPayload.MessagePayload("tool", null, List.of(), List.of(result), null)));
+        List<org.springframework.ai.chat.messages.Message> messages =
+                ReflectionTestUtils.invokeMethod(service, "resumeMessages", old, row);
+        assertThat(messages).hasSize(3);
+        assertThat(messages.get(0).getText()).isEqualTo("question");
+        var envelope = (org.springframework.ai.chat.messages.AssistantMessage) messages.get(1);
+        // Scrubbed envelopes are internal bookkeeping, never a synthesized thinking transcript.
+        assertThat(envelope.getReasoning()).isEmpty();
+        var call = envelope.getToolCalls().get(0);
+        assertThat(call.id()).isEqualTo("call");
+        assertThat(call.arguments()).isEqualTo("{}");
+        var response = ((org.springframework.ai.chat.messages.ToolResponseMessage) messages.get(2)).getResponses().get(0);
+        assertThat(response.id()).isEqualTo("call");
+        assertThat(response.responseData()).contains("MATERIAL_UNAVAILABLE").doesNotContain("PRIVATE");
+        assertThat(messages.toString()).doesNotContain("PRIVATE");
+    }
 
     private com.easyshell.server.ai.security.AiLegacySessionWriter stubWriter() {
         var writer = mock(com.easyshell.server.ai.security.AiLegacySessionWriter.class);
@@ -405,6 +735,146 @@ class AiChatServiceResourceBindingTest {
         assertThatThrownBy(() -> service.deleteSession("s", 2L)).isInstanceOf(BusinessException.class);
         verify(dependency(AiChatMessageRepository.class), never()).save(any());
         verify(sessions, never()).delete(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void investigationStopRequiresTheScanActorForBothRoutes(boolean bySession) {
+        stored(null).setUserId(2L); // Even the transcript owner is not the scan actor.
+        var scans = mock(HostSecurityScanRepository.class);
+        ReflectionTestUtils.setField(service, "sessionAccess", new AiSessionAccess(sessions, users, resources, scans));
+        var runs = new AiChatRuns();
+        ReflectionTestUtils.setField(service, "chatRuns", runs);
+        var execution = new OrchestrationRun();
+        var finalized = new java.util.concurrent.CompletableFuture<Void>();
+        var run = runs.start("s", Flux.never(), finalized, () -> execution);
+        var scan = new HostSecurityScan();
+        scan.setId(11L);
+        scan.setActorUserId(1L);
+        scan.setAiSessionId("s");
+        scan.setActiveSessionId("s");
+        scan.setAiRunId(run.runId());
+        scan.setStatus(HostSecurityScanStatus.RUNNING);
+        when(scans.findByActiveSessionId("s")).thenReturn(Optional.of(scan));
+        when(scans.findAllByAiRunId(run.runId())).thenReturn(List.of(scan));
+        java.util.function.Consumer<Long> stop = actor -> {
+            if (bySession) service.stopSessionRun("s", actor);
+            else service.stopRun(run.runId(), actor);
+        };
+        try {
+            for (var type : HostSecurityScanType.values()) {
+                scan.setScanType(type);
+                assertThatThrownBy(() -> stop.accept(2L)).isInstanceOfSatisfying(BusinessException.class,
+                        failure -> assertThat(failure.getCode()).isEqualTo(403));
+            }
+            assertThat(execution.isCancelled()).isFalse();
+            assertThat(runs.activeRunId("s")).isEqualTo(run.runId());
+            assertThat(service.runSnapshot(run.runId(), 2L).status()).isEqualTo("RUNNING");
+            stop.accept(1L);
+            assertThat(execution.isCancelled()).isTrue();
+        } finally {
+            runs.stop(run.runId());
+            finalized.complete(null);
+        }
+    }
+
+    @Test
+    void stopRefusesCrossSessionPointersAndReverseOnlyInvestigationBindings() {
+        stored(null);
+        var scans = mock(HostSecurityScanRepository.class);
+        ReflectionTestUtils.setField(service, "sessionAccess", new AiSessionAccess(sessions, users, resources, scans));
+        var runs = mock(AiChatRuns.class);
+        ReflectionTestUtils.setField(service, "chatRuns", runs);
+        when(runs.activeRunId("s")).thenReturn("mixup");
+        when(runs.sessionId("mixup")).thenReturn("other");
+        assertThatThrownBy(() -> service.stopSessionRun("s", 1L)).isInstanceOf(BusinessException.class)
+                .hasMessage("SESSION_BINDING_CONFLICT");
+        var other = new HostSecurityScan();
+        other.setId(8L);
+        other.setActorUserId(2L);
+        other.setAiSessionId("other");
+        other.setActiveSessionId("other");
+        other.setAiRunId("mixup");
+        when(scans.findAllByAiRunId("mixup")).thenReturn(List.of(other));
+        when(runs.sessionId("mixup")).thenReturn("s");
+        assertThatThrownBy(() -> service.stopRun("mixup", 1L)).isInstanceOf(BusinessException.class)
+                .hasMessage("SCAN_ACTOR_MISMATCH");
+        assertThatThrownBy(() -> service.stopSessionRun("s", 2L)).isInstanceOf(BusinessException.class)
+                .hasMessage("SCAN_RUN_BINDING_CONFLICT");
+        verify(runs, never()).stop(anyString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ordinary", "history", "reference", "plan", "queue", "relay", "resume text"})
+    void investigationQuestionsAreRejectedBeforeLeaseRunTurnOrWaitMutation(String kind) {
+        stored(null);
+        var scans = mock(HostSecurityScanRepository.class);
+        when(scans.investigationSession("s")).thenReturn(1);
+        ReflectionTestUtils.setField(service, "sessionAccess", new AiSessionAccess(sessions, users, resources, scans));
+        var continuations = mock(AiChatContinuationService.class);
+        var turns = mock(ChatTurnService.class);
+        ReflectionTestUtils.setField(service, "continuations", continuations);
+        ReflectionTestUtils.setField(service, "chatTurns", turns);
+        var input = request(null);
+        input.setInteractiveChat(!"relay".equals(kind) && !"queue".equals(kind));
+        input.setQueuedChat("queue".equals(kind));
+        input.setEnableTools(true);
+        switch (kind) {
+            case "reference" -> input.setMessage("@record:security_scan:1 Explain the result");
+            case "history" -> input.setMessage("What happened during my last investigation?");
+            case "plan" -> input.setExecutionMode(com.easyshell.server.ai.context.ChatExecutionMode.PLAN);
+            case "resume text" -> input.setMessage("Resume this investigation");
+        }
+        for (long actor : List.of(1L, 2L)) {
+            assertThatThrownBy(() -> service.startRun(input, actor, "ip", (run, sid) -> fail("registered")))
+                    .isInstanceOfSatisfying(ChatAdmissionRejection.class, error -> assertThat(error.getCode()).isEqualTo(409));
+            assertThatThrownBy(() -> service.chatStream(input, actor, "ip"))
+                    .isInstanceOf(ChatAdmissionRejection.class).hasMessage("INVESTIGATION_SESSION_PROTECTED");
+            assertThatThrownBy(() -> service.chat(input, actor, "ip"))
+                    .isInstanceOf(ChatAdmissionRejection.class).hasMessage("INVESTIGATION_SESSION_PROTECTED");
+        }
+        var runs = (AiChatRuns) ReflectionTestUtils.getField(service, "chatRuns");
+        assertThat(runs.latest("s")).isNull();
+        verifyNoInteractions(continuations, turns, dependency(com.easyshell.server.ai.context.SessionMutationLease.class),
+                dependency(AiChatMessageRepository.class), dependency(OrchestratorEngine.class));
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void scheduledAdmissionMustBindTheExactRunAndNeverCancelsAnExistingWait(boolean bind) {
+        stored(null);
+        var user = new User();
+        user.setUsername("scheduler-owner");
+        when(users.requireActive(1L)).thenReturn(user);
+        when(dependency(SensitiveDataFilter.class).filter("hello")).thenReturn("hello");
+        var scheduled = new HostSecurityScan();
+        scheduled.setId(3L);
+        scheduled.setScanType(HostSecurityScanType.SCHEDULED);
+        scheduled.setAiSessionId("s");
+        scheduled.setActiveSessionId("s");
+        scheduled.setActorUserId(1L);
+        var scans = mock(HostSecurityScanRepository.class);
+        when(scans.findByActiveSessionId("s")).thenReturn(Optional.of(scheduled));
+        when(scans.investigationSession("s")).thenReturn(1);
+        ReflectionTestUtils.setField(service, "sessionAccess", new AiSessionAccess(sessions, users, resources, scans));
+        var continuations = mock(AiChatContinuationService.class);
+        var turns = mock(ChatTurnService.class);
+        ReflectionTestUtils.setField(service, "continuations", continuations);
+        ReflectionTestUtils.setField(service, "chatTurns", turns);
+        when(dependency(OrchestratorEngine.class).process(any(), any())).thenReturn(Flux.empty());
+        if (bind) {
+            var run = service.startRun(request(null), 1L, "scheduler", (id, sid) -> {
+                scheduled.setStatus(HostSecurityScanStatus.RUNNING);
+                scheduled.setAiRunId(id);
+            });
+            service.runEvents(run.runId(), 1L, 0).blockLast(java.time.Duration.ofSeconds(5));
+            verify(turns).startFollowUp("s", 1L, run.runId());
+            verify(dependency(OrchestratorEngine.class)).process(any(), any());
+        } else {
+            assertThatThrownBy(() -> service.startRun(request(null), 1L, "scheduler", (id, sid) -> {}))
+                    .isInstanceOf(BusinessException.class).hasMessage("SCAN_RUN_BINDING_CONFLICT");
+            verifyNoInteractions(turns, dependency(OrchestratorEngine.class));
+        }
+        verify(continuations, never()).cancelActiveBySession(anyString());
     }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})

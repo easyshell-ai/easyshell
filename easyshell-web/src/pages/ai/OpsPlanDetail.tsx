@@ -185,7 +185,7 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
         {objective && name !== objective && <Typography.Paragraph className="ops-plan-objective"
           ellipsis={active === 'goal' ? false : { rows: 3, expandable: 'collapsible' }}>{objective}</Typography.Paragraph>}
         {plan.version != null && <OpsAutoApproval planId={plan.id} disabled={!!sessionBlocked || stale} reload={reload}
-          settings={{ version: plan.version, levels: plan.autoApproveLevels ?? [] }} />}
+          settings={{ version: plan.version, approvalRevision: plan.approvalRevision, levels: plan.autoApproveLevels ?? [] }} />}
       </div>
       <OpsStats items={[
         ...(hasTargets ? [
@@ -253,7 +253,7 @@ function PlanWorkspace({ plan, reload, stale, loadError }: { plan: OpsPlan; relo
           </div>}
       </section>
     </PageShell>
-    {editingPlan && <OpsPlanEditor plan={editingPlan} startManual={startManual} approvalDisabled={!!sessionBlocked}
+    {editingPlan && <OpsPlanEditor plan={editingPlan} startManual={startManual} approvalDisabled={!!sessionBlocked || stale}
       close={() => setEditingPlan(undefined)} saved={updated => {
       setEditingPlan(undefined);
       const setupSession = newConfigurationSession(editingPlan, updated);

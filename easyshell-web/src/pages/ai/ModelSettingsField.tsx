@@ -15,9 +15,15 @@ interface Props {
 
 const efforts = ['', 'low', 'medium', 'high'] as const;
 
-export default function ModelSettingsField({ value = {}, onChange, disabled }: Props) {
-  const { t } = useTranslation();
+export default function ModelSettingsField(props: Props) {
   const catalog = useWorkspaceModels();
+  return <ModelSettingsControls {...props} catalog={catalog} />;
+}
+
+export function ModelSettingsControls({ value = {}, onChange, disabled, catalog }: Props & {
+  catalog: ReturnType<typeof useWorkspaceModels>;
+}) {
+  const { t } = useTranslation();
   const id = useId();
   const options = efforts.map(level => ({
     value: level,

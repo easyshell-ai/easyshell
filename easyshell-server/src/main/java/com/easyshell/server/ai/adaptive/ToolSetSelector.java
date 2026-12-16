@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.adaptive;
 
+import com.easyshell.server.ai.action.BusinessFormTools;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -98,7 +99,7 @@ public class ToolSetSelector {
     /**
      * Select tools appropriate for the given task type.
      * Returns filtered array for QUERY/MONITOR/GENERAL, full array for EXECUTE/TROUBLESHOOT/DEPLOY.
-     * Safety: if filtering produces 0 tools, falls back to all tools to prevent LLM from having no capabilities.
+     * These are recommendations, never an eligibility decision. No match means no recommendation.
      */
     public ToolCallback[] selectTools(TaskType taskType, ToolCallback[] allTools) {
         if (!configService.getBoolean("ai.adaptive.enabled", true)) {
@@ -118,16 +119,9 @@ public class ToolSetSelector {
                             || PROJECT_KNOWLEDGE_TOOLS.contains(name) || SESSION_TODO_TOOLS.contains(name)
                             || INVESTIGATION_TOOLS.contains(name) || RULE_CLUSTER_TOOLS.contains(name)
                             || INVENTORY_TOOLS.contains(name) || HOST_PROVISION_READ_TOOLS.contains(name)
-                            || name.equals("pinExperience");
+                            || t instanceof BusinessFormTools.Preparation || name.equals("pinExperience");
                 })
                 .toArray(ToolCallback[]::new);
-
-        // Safety fallback: if filtering removes ALL tools, return full set instead of empty
-        if (filtered.length == 0 && allTools.length > 0) {
-            log.warn("Task type {}: whitelist filtered ALL {} tools to 0 — falling back to full tool set. " +
-                    "Check TOOL_WHITELIST names match actual @Tool method names.", taskType, allTools.length);
-            return allTools;
-        }
 
         log.debug("Task type {}: filtered {} -> {} tools", taskType, allTools.length, filtered.length);
         return filtered;

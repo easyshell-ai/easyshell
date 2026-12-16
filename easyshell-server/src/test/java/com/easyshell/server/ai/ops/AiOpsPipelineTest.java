@@ -1,5 +1,7 @@
 package com.easyshell.server.ai.ops;
 
+import com.easyshell.server.ai.action.BusinessDraft;
+import com.easyshell.server.ai.action.BusinessDrafts;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.model.entity.AiChatSession;
@@ -9,12 +11,12 @@ import com.easyshell.server.ai.service.AiChatService;
 import com.easyshell.server.ai.service.AiSessionWorkspaceService;
 import com.easyshell.server.ai.service.ChatContinuationWaitingEvent;
 import com.easyshell.server.ai.service.ChatModelFactory;
+import com.easyshell.server.ai.service.ProviderConnectionRepository;
 import com.easyshell.server.ai.service.stream.ChatRunRepository;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.model.entity.ClusterAgent;
-import com.easyshell.server.model.entity.DispatchConfirmation;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.monitor.model.MonitorProbe;
 import com.easyshell.server.monitor.service.MonitorObservation;
@@ -38,6 +40,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
@@ -48,7 +51,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
@@ -79,6 +84,7 @@ class AiOpsPipelineTest {
     private ClusterAgentRepository members;
     private HostIdentityService identities;
     private HostAclService acl;
+    private BusinessDrafts drafts;
 
     @BeforeEach
     void setup() {
@@ -119,7 +125,8 @@ class AiOpsPipelineTest {
             return row;
         });
         var chatSessions = new AiOpsChatSessions(sessions, mock(AiSessionWorkspaceService.class));
-        var plans = new AiOpsPlans(store, targets, clusters, acl, reconciler, chatSessions);
+        drafts = mock(BusinessDrafts.class);
+        var plans = new AiOpsPlans(store, targets, clusters, acl, reconciler, chatSessions, drafts);
         var rules = new AiOpsRules(store, plans, targets, reconciler, access, monitorProvider,
                 mock(AiOpsCollectorApprovals.class), decisions);
         api = new AiOpsController(plans, incidents, rules, nativeMonitors);
@@ -129,9 +136,300 @@ class AiOpsPipelineTest {
     }
 
     @Test
+    void concurrentPlanDraftSubmissionsShareOneReceiptAndOneConfiguration() throws Exception {
+        host("a", 3);
+        host("b", 7);
+        when(acl.requireActiveAgentIds(ACTOR)).thenReturn(Set.of("a", "b"));
+        String key = "plan-card-1234567890";
+        var input = new PlanInput(" Watch ", "Watch uptime", "agent", List.of("b", "a"), List.of(), true,
+                false, List.of(), null, null, null, null, true, List.of("LOW"));
+        when(drafts.get(ACTOR, key)).thenReturn(planDraft(key, 3, input));
+        Callable<Plan> submit = () -> tx.execute(s -> api.create(input, USER, key, key, 3L).getData());
+        var results = race(submit, submit);
+        var accepted = results.get(0);
+        assertThat(accepted.initializationSessionId()).isNotBlank();
+        assertThat(results.get(1)).isEqualTo(accepted);
+        assertThat(api.submitted(key, USER).getData()).isEqualTo(accepted);
+        assertThat(api.plans(USER).getData()).containsExactly(accepted);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_start", Integer.class)).isOne();
+        String digest = jdbc.queryForObject("SELECT request_digest FROM ai_ops_plan_submission WHERE plan_id=?",
+                String.class, accepted.id());
+        assertThat(digest).matches("[a-f0-9]{64}");
+        verify(drafts).get(ACTOR, key);
+        verify(drafts).accept(ACTOR, "OPS_PLAN", key, 3L, key, digest, accepted.id(), Map.of("a", 3L, "b", 7L));
+
+        // A missing response can be reconciled after the plan changes, without applying the old grant again.
+        var disabled = tx.execute(s -> api.approvals(accepted.id(), new ApprovalSettings(accepted.version(),
+                List.of(), accepted.approvalRevision()), USER).getData());
+        when(acl.requireActiveAgentIds(ACTOR)).thenReturn(Set.of());
+        var replay = submit.call();
+        assertThat(replay.id()).isEqualTo(accepted.id());
+        assertThat(replay.autoApproveLevels()).isEmpty();
+        assertThat(replay.approvalRevision()).isEqualTo(disabled.approvalRevision());
+        assertThat(replay.configuration()).isEqualTo(accepted.configuration());
+        assertThatThrownBy(() -> tx.execute(s -> api.create(input, USER, key, key, 4L)))
+                .hasMessage("AI_OPS_IDEMPOTENCY_CONFLICT");
+        assertThatThrownBy(() -> tx.execute(s -> api.create(input, USER, key, null, null)))
+                .hasMessage("AI_OPS_IDEMPOTENCY_CONFLICT");
+        assertThatThrownBy(() -> tx.execute(s -> api.create(input.withApprovals(List.of("HIGH")), USER, key, key, 3L)))
+                .hasMessage("AI_OPS_IDEMPOTENCY_CONFLICT");
+        verifyNoMoreInteractions(drafts);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_start", Integer.class)).isOne();
+    }
+
+    @Test
+    void planDraftRejectsManualSetupPartialHeadersAndReplacedHostsWithoutLeavingAClaim() {
+        String key = "draft-plan-0123456789";
+        var manual = new PlanInput("Manual", "Watch uptime", "agent", List.of("a"), List.of(),
+                true, false, List.of(), null, null, null, null, false);
+        var ai = new PlanInput("AI", manual.objective(), manual.targetType(), manual.targetIds(), List.of(),
+                true, false, List.of(), null, null, null, null, true);
+        assertThatThrownBy(() -> tx.execute(s -> api.create(manual, USER, key, key, 1L)))
+                .hasMessage("AI_OPS_CHAT_AI_SETUP_REQUIRED");
+        assertThatThrownBy(() -> tx.execute(s -> api.create(ai, USER, null, key, 1L))).hasMessage("AI_OPS_CHAT_DRAFT_INVALID");
+        assertThatThrownBy(() -> tx.execute(s -> api.create(ai, USER, key, key, null))).hasMessage("AI_OPS_CHAT_DRAFT_INVALID");
+        assertThatThrownBy(() -> tx.execute(s -> api.create(ai, USER, key, null, 1L))).hasMessage("AI_OPS_CHAT_DRAFT_INVALID");
+        assertThatThrownBy(() -> tx.execute(s -> api.create(ai, USER, key, key + "x", 1L))).hasMessage("AI_OPS_CHAT_DRAFT_INVALID");
+        assertThatThrownBy(() -> tx.execute(s -> api.create(ai, USER, " ", null, null))).hasMessage("AI_OPS_IDEMPOTENCY_KEY_INVALID");
+        verifyNoInteractions(drafts);
+        when(drafts.get(ACTOR, key)).thenReturn(planDraft(key, 1, ai));
+        when(acl.requireActiveAgentIds(ACTOR)).thenReturn(Set.of("a"));
+        assertThatThrownBy(() -> tx.execute(s -> api.create(ai, USER, key, key, 1L))).hasMessage("AI_OPS_HOST_UNAVAILABLE");
+        host("a", 9);
+        doAnswer(call -> {
+            long id = call.getArgument(6);
+            assertThat(store.plan(id, false).actorId()).isEqualTo(ACTOR);
+            throw new BusinessException(409, "STALE_DRAFT");
+        }).when(drafts).accept(eq(ACTOR), eq("OPS_PLAN"), eq(key), eq(1L), eq(key), anyString(), anyLong(), eq(Map.of("a", 9L)));
+        assertThatThrownBy(() -> tx.execute(s -> api.create(ai, USER, key, key, 1L))).hasMessage("STALE_DRAFT");
+        assertThatThrownBy(() -> api.submitted(key, USER)).hasMessage("AI_OPS_PLAN_NOT_FOUND");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_plan_submission", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_plan", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_start", Integer.class)).isZero();
+    }
+
+    @Test
+    void draftCannotSubstituteADynamicClusterWithTheSameHostOrChangeNetworkTargets() {
+        host("a", 7);
+        jdbc.update("INSERT INTO cluster_agent(cluster_id,agent_id) VALUES(9,'a')");
+        String key = "plan-scope-1234567890";
+        var host = plan("agent", List.of("a"), List.of());
+        var cluster = new PlanInput("Watch", host.objective(), "cluster", List.of("9"), List.of(),
+                false, false, List.of(), null, null, null, null, true);
+        assertThat(targets.generations(cluster, ACTOR)).isEqualTo(targets.generations(host, ACTOR));
+        when(drafts.get(ACTOR, key)).thenReturn(planDraft(key, 1, host));
+        assertThatThrownBy(() -> tx.execute(s -> api.create(cluster, USER, key, key, 1L))).hasMessage("CHAT_DRAFT_CHANGED");
+
+        var network = new PlanInput("Watch", host.objective(), null, List.of(), List.of(),
+                false, false, List.of(), null, null, null, List.of("https://example.test"), true);
+        var changed = new PlanInput("Watch", host.objective(), null, List.of(), List.of(),
+                false, false, List.of(), null, null, null, List.of("https://different.test"), true);
+        when(drafts.get(ACTOR, key)).thenReturn(planDraft(key, 2, network));
+        assertThatThrownBy(() -> tx.execute(s -> api.create(changed, USER, key, key, 2L))).hasMessage("CHAT_DRAFT_CHANGED");
+        var accepted = tx.execute(s -> api.create(network, USER, key, key, 2L).getData());
+        assertThat(accepted.configuration()).isNull();
+        assertThat(api.plans(USER).getData()).containsExactly(accepted);
+        verify(drafts).accept(eq(ACTOR), eq("OPS_PLAN"), eq(key), eq(2L), eq(key), anyString(), eq(accepted.id()), eq(Map.of()));
+    }
+
+    private static BusinessDraft planDraft(String id, long version, PlanInput input) {
+        return new BusinessDraft(id, version, "OPS_PLAN", new BusinessDraft.DraftFields(input.name(),
+                input.objective(), null, input.model(), input.provider(), input.reasoningEffort(), null,
+                input.targetType(), input.targetIds(), input.enabled(), input.notifyCompleted(), input.notifyChannels(),
+                input.networkTargets(), input.probeIds()), false, null);
+    }
+
+    @Test
+    void vanishedModelRejectsPageCardAndEditButNotAnAcceptedReceipt() {
+        var catalog = new ProviderConnectionRepository(jdbc);
+        catalog.insertConnection("conn_ops", "Ops", null, "OLLAMA", "NONE", "http://localhost:11434", null, ACTOR);
+        long model = catalog.addModel("conn_ops", "chat-v2", "Chat", "PROVIDER", true, null, null, null, null);
+        var input = modelPlan("conn_ops", "chat-v2");
+        String key = "model-page-12345678";
+        String card = "model-card-12345678";
+        var accepted = tx.execute(s -> api.create(input, USER, key, null, null).getData());
+        assertThat(accepted.model()).isEqualTo(input.model());
+        assertThat(accepted.provider()).isEqualTo(input.provider());
+        assertThat(accepted.reasoningEffort()).isEqualTo("high");
+        assertThat(jdbc.update("UPDATE ai_provider_model SET missing=TRUE WHERE id=?", model)).isOne();
+        var replay = tx.execute(s -> api.create(input, USER, key, null, null).getData());
+        assertThat(replay).isEqualTo(accepted);
+        assertModelUnavailable(() -> api.create(input, USER, null, null, null));
+        assertModelUnavailable(() -> api.create(input, USER, card, card, 1L));
+        assertModelUnavailable(() -> api.update(accepted.id(), input.withApprovals(List.of("HIGH")), USER,
+                accepted.version(), accepted.approvalRevision()));
+        assertThat(api.plan(accepted.id(), USER).getData()).isEqualTo(accepted);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_plan_submission", Integer.class)).isOne();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_start", Integer.class)).isOne();
+        verifyNoInteractions(drafts);
+
+        jdbc.update("UPDATE ai_provider_model SET missing=FALSE WHERE id=?", model);
+        when(drafts.get(ACTOR, card)).thenReturn(planDraft(card, 1, input));
+        var confirmed = tx.execute(s -> api.create(input, USER, card, card, 1L).getData());
+        verify(drafts).accept(eq(ACTOR), eq("OPS_PLAN"), eq(card), eq(1L), eq(card), anyString(),
+                eq(confirmed.id()), eq(Map.of()));
+        assertThat(confirmed.model()).isEqualTo("chat-v2");
+        jdbc.update("DELETE FROM ai_provider_model WHERE id=?", model);
+        assertModelUnavailable(() -> api.update(confirmed.id(), input, USER, confirmed.version(), null));
+        var cleared = tx.execute(s -> api.update(confirmed.id(), modelPlan(null, null), USER, confirmed.version(), null).getData());
+        assertThat(cleared.model()).isNull();
+        assertThat(cleared.provider()).isNull();
+        verifyNoInteractions(models, chat);
+    }
+
+    @Test
+    void explicitPlanSelectionMustBeAnAvailableChatPairWithoutGuessingDefaults() {
+        var catalog = new ProviderConnectionRepository(jdbc);
+        catalog.insertConnection("conn_ops", "Ops", null, "OLLAMA", "NONE", "http://localhost:11434", null, ACTOR);
+        catalog.addModel("conn_ops", "chat", "Chat", "MANUAL", true, null, null, null, null);
+        catalog.addModel("conn_ops", "bge-small", null, "MANUAL", true, null, null, null, null);
+        catalog.addModel("conn_ops", "off", null, "MANUAL", false, null, null, null, null);
+        for (var input : List.of(modelPlan("conn_ops", null), modelPlan(null, "chat"), modelPlan("default", "chat"),
+                modelPlan("bad", "chat"), modelPlan("conn_ops", "Chat"), modelPlan("conn_ops", "bge-small"),
+                modelPlan("conn_ops", "off"), modelPlan("conn_gone", "chat"))) {
+            assertModelUnavailable(() -> api.create(input, USER, null, null, null));
+        }
+        var selection = modelPlan("conn_ops", "chat");
+        jdbc.update("INSERT INTO system_config(config_key,config_value,config_group) VALUES ('ai.enabled','false','ai')");
+        assertModelUnavailable(() -> api.create(selection, USER, null, null, null));
+        jdbc.update("UPDATE system_config SET config_value='true' WHERE config_key='ai.enabled'");
+        jdbc.update("UPDATE ai_provider_connection SET auth_type='API_KEY' WHERE id='conn_ops'");
+        assertModelUnavailable(() -> api.create(selection, USER, null, null, null));
+        jdbc.update("UPDATE ai_provider_connection SET auth_type='NONE' WHERE id='conn_ops'");
+        jdbc.update("UPDATE ai_provider_connection SET enabled=FALSE WHERE id='conn_ops'");
+        assertModelUnavailable(() -> api.create(selection, USER, null, null, null));
+        jdbc.update("UPDATE ai_provider_connection SET enabled=TRUE,archived_at=CURRENT_TIMESTAMP WHERE id='conn_ops'");
+        assertModelUnavailable(() -> api.create(selection, USER, null, null, null));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_plan", Integer.class)).isZero();
+
+        jdbc.update("""
+                INSERT INTO system_config(config_key,config_value,config_group)
+                VALUES ('ai.ollama.base-url','http://localhost:11434','ai'),('ai.ollama.model','local-chat','ai')
+                """);
+        assertModelUnavailable(() -> api.create(modelPlan("ollama", "unknown"), USER, null, null, null));
+        assertThat(create(modelPlan("ollama", "local-chat")).model()).isEqualTo("local-chat");
+        assertThat(create(modelPlan("default", null)).configuration().status()).isEqualTo("PENDING");
+        verifyNoInteractions(models, chat);
+    }
+
+    private static PlanInput modelPlan(String provider, String model) {
+        return new PlanInput("Monitor", "Check uptime", null, List.of(), List.of(), true,
+                false, List.of(), provider, model, null, List.of("https://example.test"), true, null, "high");
+    }
+
+    private void assertModelUnavailable(Runnable command) {
+        assertThatThrownBy(() -> tx.executeWithoutResult(s -> command.run()))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(400))
+                .hasMessage("AI_OPS_MODEL_UNAVAILABLE");
+    }
+
+    @Test
+    void planEditorAndApprovalPanelShareOneRevisionWithoutReconfiguringThePlan() throws Exception {
+        var input = new PlanInput("Monitor", "Watch uptime", null, List.of(), List.of(), true,
+                false, List.of(), null, null, null, List.of("https://example.test"), true, List.of("LOW"));
+        var plan = create(input);
+        long id = plan.id();
+        var disable = new ApprovalSettings(plan.version(), List.of(), plan.approvalRevision());
+        var edit = input.withApprovals(List.of("MEDIUM"));
+        var results = race(
+                () -> catchThrowable(() -> tx.execute(s -> api.approvals(id, disable, USER))),
+                () -> catchThrowable(() -> tx.execute(s -> api.update(id, edit, USER, plan.version(), plan.approvalRevision()))));
+        assertThat(results).filteredOn(java.util.Objects::nonNull).singleElement().satisfies(error ->
+                assertThat(error).isInstanceOf(BusinessException.class).hasMessage("AI_OPS_PLAN_CHANGED"));
+        var current = api.plan(id, USER).getData();
+        assertThat(current.autoApproveLevels()).isEqualTo(results.get(0) == null ? disable.levels() : edit.autoApproveLevels());
+        assertThat(current.approvalRevision()).isEqualTo(plan.approvalRevision() + 1);
+        assertThat(current.version()).isEqualTo(plan.version());
+        assertThat(current.initializationSessionId()).isEqualTo(plan.initializationSessionId());
+        assertThat(api.configuration(plan.initializationSessionId(), USER).getData().approvals())
+                .isEqualTo(new ApprovalSettings(plan.version(), current.autoApproveLevels(), current.approvalRevision()));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_start", Integer.class)).isOne();
+        assertThat(jdbc.queryForObject("SELECT definition_json FROM ai_ops_plan WHERE id=?", String.class, id))
+                .doesNotContain("approvalRevision");
+    }
+
+    @Test
+    void fullEditsAndManualRunCheckBusinessVersionSeparatelyFromApprovalsAndWake() {
+        var plan = managedPlan();
+        long id = plan.id();
+        var old = plan("agent", plan.targetIds(), List.of());
+        var pause = new PlanInput(plan.name(), plan.objective(), "agent", List.of("b"), List.of(),
+                false, false, List.of(), null, null, null);
+        assertPlanChanged(() -> api.update(id, pause, USER, null, null));
+        assertPlanChanged(() -> api.update(id, old.withApprovals(List.of("HIGH")), USER, null, plan.approvalRevision()));
+        assertPlanChanged(() -> api.update(id, old.withApprovals(List.of("HIGH")), USER, plan.version(), null));
+        var paused = tx.execute(s -> api.update(id, pause, USER, plan.version(), null).getData());
+        assertThat(paused.version()).isEqualTo(plan.version() + 1);
+        assertThat(paused.approvalRevision()).isEqualTo(plan.approvalRevision());
+        assertPlanChanged(() -> api.update(id, old, USER, plan.version(), null));
+        assertPlanChanged(() -> api.update(id, old.withApprovals(List.of("HIGH")), USER, plan.version(), paused.approvalRevision()));
+        assertPlanChanged(() -> api.run(id, USER, plan.version()));
+        assertThat(api.plan(id, USER).getData()).isEqualTo(paused);
+        assertThat(paused.enabled()).isFalse();
+        assertThat(paused.targetIds()).containsExactly("b");
+        assertThat(paused.configuration().status()).isEqualTo("CANCELLED");
+        assertThatThrownBy(() -> tx.execute(s -> api.run(id, USER, paused.version()))).hasMessage("AI_OPS_PLAN_DISABLED");
+
+        var commands = new MonitorTriggerCommands(store, targets);
+        tx.executeWithoutResult(s -> commands.wake(ACTOR, id, paused.wakeVersion(), false));
+        var resumed = tx.execute(s -> api.update(id, plan("agent", List.of("b"), List.of()), USER,
+                paused.version(), null).getData());
+        assertThat(resumed.wakeEnabled()).isFalse();
+        assertThat(resumed.wakeVersion()).isEqualTo(paused.wakeVersion() + 1);
+        assertPlanChanged(() -> api.run(id, USER, paused.version()));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_start", Integer.class)).isOne();
+        var explicit = tx.execute(s -> api.run(id, USER, resumed.version()).getData());
+        assertThat(explicit.sessionId()).isNotEqualTo(plan.initializationSessionId());
+        assertPlanChanged(() -> api.run(id, USER, plan.version()));
+        assertThat(tx.execute(s -> api.run(id, USER, null).getData()).sessionId()).isEqualTo(explicit.sessionId());
+    }
+
+    private void assertPlanChanged(Runnable command) {
+        assertThatThrownBy(() -> tx.executeWithoutResult(s -> command.run()))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409))
+                .hasMessage("AI_OPS_PLAN_CHANGED");
+    }
+
+    @Test
+    void racingFullEditsOnlyApplyTheWinnerEvenWhenBothOmitApprovalLevels() throws Exception {
+        var plan = managedPlan();
+        long id = plan.id();
+        var pause = new PlanInput(plan.name(), plan.objective(), "agent", List.of("a"), List.of(),
+                false, false, List.of(), null, null, null);
+        var changeTarget = plan("agent", List.of("b"), List.of());
+        var results = race(
+                () -> catchThrowable(() -> tx.execute(s -> api.update(id, pause, USER, plan.version(), null))),
+                () -> catchThrowable(() -> tx.execute(s -> api.update(id, changeTarget, USER, plan.version(), null))));
+        assertThat(results).filteredOn(java.util.Objects::nonNull).singleElement().satisfies(error ->
+                assertThat(error).isInstanceOf(BusinessException.class).hasMessage("AI_OPS_PLAN_CHANGED"));
+        var winner = results.get(0) == null ? pause : changeTarget;
+        var current = api.plan(id, USER).getData();
+        assertThat(current.version()).isEqualTo(plan.version() + 1);
+        assertThat(current.approvalRevision()).isEqualTo(plan.approvalRevision());
+        assertThat(current.enabled()).isEqualTo(winner.enabled());
+        assertThat(current.targetIds()).isEqualTo(winner.targetIds());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_start WHERE status='PENDING'", Integer.class))
+                .isEqualTo(winner.enabled() ? 1 : 0);
+    }
+
+    private static <T> List<T> race(Callable<T> first, Callable<T> second) throws Exception {
+        var start = new CyclicBarrier(2);
+        var workers = Executors.newFixedThreadPool(2);
+        try {
+            var futures = List.of(first, second).stream().map(task -> workers.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                return task.call();
+            })).toList();
+            return Arrays.asList(futures.get(0).get(10, TimeUnit.SECONDS), futures.get(1).get(10, TimeUnit.SECONDS));
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    @Test
     void atomicNetworkEdgeTracksTrendAndRecoveryWithoutInferringAnExecutionTarget() {
         long probe = networkProbe("HTTP", "https://external.example/health");
-        Plan plan = tx.execute(status -> api.create(plan(null, List.of(), List.of(probe)), USER).getData());
+        Plan plan = create(plan(null, List.of(), List.of(probe)));
         sample(probe, 0, 200, BASE.minusMinutes(17));
         sample(probe, 0, 200, BASE.minusMinutes(3));
         var rollbackMark = new IllegalStateException("test rollback");
@@ -197,16 +495,16 @@ class AiOpsPipelineTest {
         long probe = networkProbe("HTTP", "https://external.example/health");
         var input = new PlanInput("Manual plan", "Investigate 5xx", null, List.of(), List.of(probe),
                 true, false, List.of(), null, null, null, null, false);
-        Plan plan = tx.execute(status -> api.create(input, USER).getData());
+        Plan plan = create(input);
         assertThat(plan.autoConfigure()).isFalse();
         assertThat(plan.configuration()).isNull();
 
         var paused = new PlanInput(plan.name(), plan.objective(), null, List.of(), List.of(probe),
                 false, false, List.of(), null, null, null);
-        tx.execute(status -> api.update(plan.id(), paused, USER).getData());
+        var disabled = tx.execute(status -> api.update(plan.id(), paused, USER, plan.version(), null).getData());
         var resumed = new PlanInput(plan.name(), plan.objective(), null, List.of(), List.of(probe),
                 true, false, List.of(), null, null, null, List.of("https://external.example/health"));
-        Plan updated = tx.execute(status -> api.update(plan.id(), resumed, USER).getData());
+        Plan updated = tx.execute(status -> api.update(plan.id(), resumed, USER, disabled.version(), null).getData());
         assertThat(updated.autoConfigure()).isFalse();
         assertThat(updated.configuration()).isNull();
         assertThat(store.latestConfiguration(plan.id())).isEmpty();
@@ -215,7 +513,7 @@ class AiOpsPipelineTest {
         assertThat(incidents.list(plan.id(), null, 10)).singleElement()
                 .satisfies(incident -> assertThat(incident.sessionId()).startsWith("ops_incident_"));
 
-        Start requested = tx.execute(status -> api.run(plan.id(), USER).getData());
+        Start requested = tx.execute(status -> api.run(plan.id(), USER, updated.version()).getData());
         assertThat(requested.sessionId()).startsWith("ops_config_");
         assertThat(api.plan(plan.id(), USER).getData().autoConfigure()).isFalse();
     }
@@ -225,16 +523,16 @@ class AiOpsPipelineTest {
         host("a", 1);
         when(acl.requireActiveAgentIds(ACTOR)).thenReturn(Set.of("a"));
         when(acl.isActiveGeneration(ACTOR, "a", 1)).thenReturn(true);
-        var plan = tx.execute(s -> api.create(new PlanInput("Automatic", "Watch disk and latency", "agent",
+        var plan = create(new PlanInput("Automatic", "Watch disk and latency", "agent",
                 List.of("a"), List.of(), true, false, List.of(), null, null, null,
-                List.of("https://external.example/health")), USER).getData());
+                List.of("https://external.example/health")));
         String session = plan.initializationSessionId();
         jdbc.update("UPDATE ai_ops_start SET status='RUNNING',run_id='setup' WHERE session_id=?", session);
         var actor = new AiToolContext(ACTOR, null, session, new AiToolContext.Global());
         var retained = Arrays.stream(tools.operationsCallbacks(actor))
                 .collect(Collectors.toMap(c -> c.getToolDefinition().name(), c -> c));
         assertThat(retained.get("describeOpsPlan").call("{}")).contains("Watch disk and latency");
-        assertThat(tx.execute(s -> api.run(plan.id(), USER).getData()).sessionId()).isEqualTo(session);
+        assertThat(tx.execute(s -> api.run(plan.id(), USER, null).getData()).sessionId()).isEqualTo(session);
         var draft = new RuleInput("root", "DISK_ROOT_PERCENT", "GT", 80., 60, 10, false, "Watch usage", "a");
         var calls = Map.of("describeOpsPlan", "{}", "listOpsNetworkMonitors", "{}",
                 "createOpsRule", store.json(Map.of("rule", draft)), "tryOpsRule", "{\"ruleId\":1,\"agentId\":\"a\"}");
@@ -248,11 +546,11 @@ class AiOpsPipelineTest {
             assertThat(api.configuration(session, USER).getData().approvals()).isNull();
         }
         verifyNoInteractions(monitor);
-        var manual = tx.execute(s -> api.run(plan.id(), USER).getData());
+        var manual = tx.execute(s -> api.run(plan.id(), USER, null).getData());
         assertThat(manual.sessionId()).isNotEqualTo(session);
         jdbc.update("UPDATE ai_ops_start SET status='RUNNING',run_id='explicit' WHERE session_id=?", manual.sessionId());
         tx.executeWithoutResult(s -> commands.wake(ACTOR, plan.id(), 3, false));
-        assertThat(tx.execute(s -> api.run(plan.id(), USER).getData()).sessionId()).isEqualTo(manual.sessionId());
+        assertThat(tx.execute(s -> api.run(plan.id(), USER, null).getData()).sessionId()).isEqualTo(manual.sessionId());
         var explicit = new AiToolContext(ACTOR, null, manual.sessionId(), new AiToolContext.Global());
         assertThat(tools.new ConfigRead(explicit).describeOpsPlan().hosts()).containsEntry("a", 1L);
         when(monitor.createManaged(eq(ACTOR), any())).thenAnswer(call -> managedProbe(call.getArgument(1), 1));
@@ -280,26 +578,27 @@ class AiOpsPipelineTest {
         }
         assertThat(store.start(session).orElseThrow().status()).isEqualTo("WAITING");
 
-        var explicit = tx.execute(s -> api.run(plan.id(), USER).getData());
+        var explicit = tx.execute(s -> api.run(plan.id(), USER, plan.version()).getData());
         assertThat(explicit.sessionId()).isNotEqualTo(session);
         jdbc.update("UPDATE ai_ops_start SET status='WAITING',run_id='explicit' WHERE session_id=?", explicit.sessionId());
         tx.executeWithoutResult(s -> commands.wake(ACTOR, plan.id(), 3, false));
         var waiting = new Start(explicit.sessionId(), "explicit", "WAITING", null);
         assertThat(api.plans(USER).getData()).extracting(Plan::configuration).containsExactly(waiting);
         assertThat(api.plan(plan.id(), USER).getData().configuration()).isEqualTo(waiting);
-        assertThat(tx.execute(s -> api.run(plan.id(), USER).getData()).sessionId()).isEqualTo(explicit.sessionId());
+        assertThat(tx.execute(s -> api.run(plan.id(), USER, null).getData()).sessionId()).isEqualTo(explicit.sessionId());
         assertThat(api.configuration(session, USER).getData().configuration()).isEqualTo(historical);
     }
 
     @Test
     void aWaitingCollectorCannotRegainAutomaticApprovalAfterResumeButAnExplicitSessionCanStillApprove() {
         var plan = managedPlan();
-        tx.executeWithoutResult(s -> api.approvals(plan.id(), new ApprovalSettings(plan.version(), List.of("LOW")), USER));
+        tx.executeWithoutResult(s -> api.approvals(plan.id(),
+                new ApprovalSettings(plan.version(), List.of("LOW"), plan.approvalRevision()), USER));
         var commands = new MonitorTriggerCommands(store, targets);
         var confirmations = mock(DispatchConfirmationService.class);
         var approvals = new AiOpsAutoApproval(store, provider(DispatchConfirmationService.class, confirmations));
         String session = plan.initializationSessionId();
-        var request = pendingCollector(plan, session, "automatic", 1);
+        var request = new OpsApprovalWait(store, session).collector("automatic", 1);
         var source = DispatchSource.chatSession(session, null);
         boolean initial = tx.execute(s -> approvals.allows(request, source));
         assertThat(initial).isTrue();
@@ -313,9 +612,9 @@ class AiOpsPipelineTest {
         verifyNoInteractions(confirmations);
         assertThat(store.start(session).orElseThrow().status()).isEqualTo("WAITING");
         tx.executeWithoutResult(s -> commands.wake(ACTOR, plan.id(), 3, false));
-        var manual = tx.execute(s -> api.run(plan.id(), USER).getData());
+        var manual = tx.execute(s -> api.run(plan.id(), USER, null).getData());
         assertThat(manual.sessionId()).isNotEqualTo(session);
-        var personal = pendingCollector(plan, manual.sessionId(), "explicit", 2);
+        var personal = new OpsApprovalWait(store, manual.sessionId()).collector("explicit", 2);
         var explicit = DispatchSource.chatSession(manual.sessionId(), null);
         boolean allowed = tx.execute(s -> approvals.allows(personal, explicit));
         assertThat(allowed).isTrue();
@@ -328,37 +627,251 @@ class AiOpsPipelineTest {
         verifyNoMoreInteractions(confirmations);
     }
 
-    private DispatchConfirmation pendingCollector(Plan plan, String session, String task, long ruleId) {
-        jdbc.update("UPDATE ai_ops_start SET status='WAITING',run_id=? WHERE session_id=?", "run-" + task, session);
-        jdbc.update("INSERT INTO task(id,name,status,timeout_seconds,created_by) VALUES(?,'test',0,60,?)", task, ACTOR);
+    @Test
+    void configurationApprovalFollowsTheLatestAttemptOfTheOriginalTurnOnly() {
+        var plan = managedPlan();
+        tx.executeWithoutResult(s -> api.approvals(plan.id(),
+                new ApprovalSettings(plan.version(), List.of("LOW"), plan.approvalRevision()), USER));
+        var confirmations = mock(DispatchConfirmationService.class);
+        var approvals = new AiOpsAutoApproval(store, provider(DispatchConfirmationService.class, confirmations));
+        String session = plan.initializationSessionId();
+        var source = DispatchSource.chatSession(session, null);
+        var waits = new OpsApprovalWait(store, session);
+        var first = waits.collector("first", 1);
+        var second = waits.collector("second", 2);
+        assertThat(store.start(session).orElseThrow().runId()).isEqualTo("run-first");
+        assertThat(api.configuration(session, USER).getData().configuration().runId()).isEqualTo("run-second");
+        assertThat(api.plans(USER).getData().get(0).configuration().runId()).isEqualTo("run-second");
+        tx.executeWithoutResult(s -> {
+            assertThat(approvals.allows(first, source)).isFalse();
+            assertThat(approvals.allows(second, source)).isTrue();
+        });
+
+        // The synchronous waiting event precedes the stream finalizer and the turn projection.
+        tx.executeWithoutResult(s -> {
+            s.setRollbackOnly();
+            jdbc.update("UPDATE ai_ops_start SET status='RUNNING'");
+            jdbc.update("UPDATE ai_chat_turn SET status='RUNNING',approval_task_id=NULL");
+            jdbc.update("UPDATE ai_chat_run_attempt SET status='RUNNING' WHERE run_id='run-second'");
+            jdbc.update("UPDATE ai_chat_run_snapshot SET status='RUNNING',finished=FALSE WHERE run_id='run-second'");
+            assertThat(approvals.allows(second, source)).isTrue();
+            jdbc.update("UPDATE ai_chat_run_snapshot SET status='WAITING_INPUT',finished=TRUE WHERE run_id='run-second'");
+            assertThat(approvals.allows(second, source)).isTrue();
+        });
+        for (String change : List.of(
+                "UPDATE ai_ops_start SET run_id='run-second'",
+                "UPDATE ai_chat_run_attempt SET turn_id='another-turn' WHERE run_id='run-first'",
+                "UPDATE ai_chat_run_attempt SET status='FAILED' WHERE run_id='run-first'",
+                "UPDATE ai_chat_turn SET active_run_id='run-first'",
+                "UPDATE ai_chat_turn SET approval_task_id='first'",
+                "UPDATE ai_chat_turn SET status='CANCELLED',finished_at=CURRENT_TIMESTAMP(6)",
+                "UPDATE ai_chat_run_attempt SET session_id='foreign' WHERE run_id='run-second'",
+                "UPDATE ai_chat_run_snapshot SET status='INTERRUPTED' WHERE run_id='run-second'",
+                "UPDATE ai_chat_session SET user_id=99",
+                "UPDATE ai_chat_shell_invocation SET origin_run_id='run-first' WHERE approval_task_id='second'",
+                "UPDATE ai_chat_continuation SET suspended_run_id='run-first' WHERE wait_ref='second'",
+                "UPDATE ai_chat_continuation SET answer_json='{}' WHERE wait_ref='second'",
+                "UPDATE ai_chat_continuation SET successor_run_id='next' WHERE wait_ref='second'",
+                "UPDATE ai_chat_continuation SET state='READY' WHERE wait_ref='first'",
+                "INSERT INTO ai_chat_turn(id,session_id,user_id,status) SELECT 'other',session_id,user_id,'RUNNING' FROM ai_chat_turn")) {
+            tx.executeWithoutResult(s -> {
+                s.setRollbackOnly();
+                assertThat(jdbc.update(change)).as(change).isOne();
+                assertThat(approvals.allows(second, source)).as(change).isFalse();
+            });
+        }
+        tx.executeWithoutResult(s -> {
+            s.setRollbackOnly();
+            persistRun(session, "newer", "COMPLETED", true);
+            assertThat(approvals.allows(second, source)).isFalse();
+        });
         jdbc.update("""
-                INSERT INTO dispatch_confirmation(id,pending_task_id,submitted_by,submitted_username,source,script_type,
-                    final_script,targets_json,script_preview,timeout_seconds,intent_hmac,risk_level,status,created_at,expires_at)
-                VALUES(?,?,?,'operator','ai_ops_collector','shell','echo test','[]','echo test',
-                    60,'test','LOW','pending',CURRENT_TIMESTAMP(6),TIMESTAMPADD(MINUTE,10,CURRENT_TIMESTAMP(6)))
-                """, "confirm-" + task, task, ACTOR);
-        jdbc.update("""
-                INSERT INTO ai_ops_collector_consent(rule_id,plan_id,plan_version,pending_task_id,rule_fingerprint,probes_json)
-                VALUES(?,?,?,?,'test','[]')
-                """, ruleId, plan.id(), plan.version(), task);
-        jdbc.update("""
-                INSERT INTO ai_chat_continuation(id,session_id,user_id,suspended_run_id,loop_kind,wait_kind,wait_ref,
-                    pending_tool_call_id,pending_tool_name,state,context_fingerprint,expires_at)
-                VALUES(?,?,?,?,'MAIN','RISK_CONFIRMATION',?,'call','createOpsRule','WAITING','test',
-                    TIMESTAMPADD(MINUTE,10,CURRENT_TIMESTAMP(6)))
-                """, "wait-" + task, session, ACTOR, "run-" + task, task);
-        var request = new DispatchConfirmation();
-        request.setPendingTaskId(task);
-        request.setSubmittedBy(ACTOR);
-        request.setRiskLevel("LOW");
-        return request;
+                INSERT INTO ai_chat_run_attempt(run_id,turn_id,session_id,attempt_no,status)
+                VALUES('newer',?,?,3,'RUNNING')
+                """, session, session);
+        tx.executeWithoutResult(s -> assertThat(approvals.allows(second, source)).isFalse());
+        approvals.waiting(new ChatContinuationWaitingEvent(session, ACTOR, "RISK_CONFIRMATION", "second"));
+        approvals.reconcile();
+        verifyNoInteractions(confirmations);
+    }
+
+    @Test
+    void resumedIncidentRepairRequiresTheFiringStartCurrentWakeAndExactInvocation() {
+        var plan = managedPlan();
+        tx.executeWithoutResult(s -> api.approvals(plan.id(),
+                new ApprovalSettings(plan.version(), List.of("LOW"), plan.approvalRevision()), USER));
+        var rule = tx.execute(s -> api.createRule(plan.id(), rule(70), USER).getData());
+        shellSample(rule, "a", 0, 80., BASE);
+        var incident = incidents.list(plan.id(), "a", 10).get(0);
+        var source = DispatchSource.chatSession(incident.sessionId(), null);
+        var waits = new OpsApprovalWait(store, incident.sessionId());
+        waits.collector("collect", 2);
+        var repair = waits.repair("repair");
+        var confirmations = mock(DispatchConfirmationService.class);
+        var approvals = new AiOpsAutoApproval(store, provider(DispatchConfirmationService.class, confirmations));
+        assertThat(store.start(incident.sessionId()).orElseThrow().runId()).isEqualTo("run-collect");
+        assertThat(incidents.detail(incident.id()).start().runId()).isEqualTo("run-repair");
+        var competing = new TransactionTemplate(tx.getTransactionManager());
+        competing.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        tx.executeWithoutResult(s -> {
+            assertThat(approvals.allows(repair, source)).isTrue();
+            // Until the decision commits, a competing writer cannot revoke or replace any of these facts.
+            competing.executeWithoutResult(other -> {
+                for (String rows : List.of("ai_ops_plan", "ai_ops_start WHERE incident_id IS NOT NULL",
+                        "ai_ops_incident", "ai_ops_repair_attempt", "ai_chat_continuation WHERE wait_ref='repair'",
+                        "ai_chat_turn WHERE approval_task_id='repair'", "ai_chat_run_attempt WHERE run_id='run-repair'",
+                        "ai_chat_run_snapshot WHERE run_id='run-repair'", "ai_chat_shell_invocation WHERE approval_task_id='repair'")) {
+                    assertThat(jdbc.queryForList("SELECT 1 FROM " + rows + " FOR UPDATE SKIP LOCKED", Integer.class))
+                            .as(rows).isEmpty();
+                }
+            });
+        });
+        approvals.reconcile();
+        verify(confirmations).confirmForOpsPlan("repair", ACTOR);
+        for (String change : List.of(
+                "UPDATE ai_ops_start SET run_id='foreign' WHERE incident_id IS NOT NULL",
+                "UPDATE ai_ops_plan SET version=version+1",
+                "UPDATE ai_ops_plan SET wake_version=wake_version+1",
+                "UPDATE ai_ops_plan SET wake_enabled=FALSE",
+                "UPDATE ai_ops_incident SET status='RECOVERED'",
+                "UPDATE ai_ops_repair_attempt SET invocation_id='inv-collect'")) {
+            tx.executeWithoutResult(s -> {
+                s.setRollbackOnly();
+                assertThat(jdbc.update(change)).as(change).isOne();
+                assertThat(approvals.allows(repair, source)).as(change).isFalse();
+            });
+        }
+    }
+
+    @Test
+    void sweepClosesBoundConfigurationAndIncidentOnlyAfterTheirExactRunsFinishWithoutTurns() {
+        long probe = networkProbe("HTTP", "https://external.example/health");
+        var plan = create(plan(null, List.of(), List.of(probe)));
+        sample(probe, 0, 503, BASE);
+        var incident = incidents.list(plan.id(), null, 10).get(0);
+        doAnswer(call -> {
+            AiChatRequest request = call.getArgument(0);
+            String session = request.getSessionId();
+            String run = session.equals(incident.sessionId()) ? "incident" : "config";
+            persistRun(session, run, "RUNNING", false);
+            BiConsumer<String, String> bind = call.getArgument(3);
+            bind.accept(run, session);
+            throw new IllegalStateException("Registration failed after binding");
+        }).when(chat).startOperationsRun(any(), eq(ACTOR), eq("ai-ops"), any());
+        worker.sweep();
+        persistRun(plan.initializationSessionId(), "unrelated", "FAILED", true);
+        worker.sweep();
+        assertThat(api.plan(plan.id(), USER).getData().configuration().status()).isEqualTo("RUNNING");
+        assertThat(incidents.detail(incident.id()).start().status()).isEqualTo("RUNNING");
+
+        jdbc.update("UPDATE ai_chat_run_snapshot SET status='INTERRUPTED',finished=TRUE WHERE run_id='config'");
+        jdbc.update("UPDATE ai_chat_run_snapshot SET status='FAILED',finished=TRUE WHERE run_id='incident'");
+        var ended = new HashMap<String, Start>();
+        for (String status : List.of("COMPLETED", "CANCELLED")) {
+            var session = create(modelPlan(null, null)).initializationSessionId();
+            String run = "bound-" + status;
+            jdbc.update("UPDATE ai_ops_start SET status='RUNNING',run_id=? WHERE session_id=?", run, session);
+            persistRun(session, run, status, true);
+            ended.put(session, new Start(session, run, status, null));
+        }
+        worker.sweep();
+        worker.sweep();
+        assertThat(api.plan(plan.id(), USER).getData().configuration())
+                .isEqualTo(new Start(plan.initializationSessionId(), "config", "INTERRUPTED", "AI_OPS_CHAT_RUN_INTERRUPTED"));
+        assertThat(incidents.detail(incident.id()).start())
+                .isEqualTo(new Start(incident.sessionId(), "incident", "FAILED", "AI_OPS_CHAT_RUN_FAILED"));
+        ended.forEach((session, start) -> assertThat(store.start(session).orElseThrow().view()).isEqualTo(start));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_start", Integer.class)).isEqualTo(4);
+        verify(chat, times(2)).startOperationsRun(any(), eq(ACTOR), eq("ai-ops"), any());
+    }
+
+    @Test
+    void manualRunBeforeSweepReplacesATerminalOrphanOnlyOnce() throws Exception {
+        var plan = managedPlan();
+        String session = plan.initializationSessionId();
+        jdbc.update("UPDATE ai_ops_start SET status='RUNNING',run_id='bound' WHERE session_id=?", session);
+        persistRun(session, "bound", "INTERRUPTED", true);
+        assertPlanChanged(() -> api.run(plan.id(), USER, plan.version() + 1));
+        assertThat(store.start(session).orElseThrow().status()).isEqualTo("RUNNING");
+        Callable<Start> run = () -> tx.execute(s -> api.run(plan.id(), USER, plan.version()).getData());
+        var results = race(run, run);
+        assertThat(results.get(0)).isEqualTo(results.get(1));
+        assertThat(results.get(0).sessionId()).isNotEqualTo(session);
+        assertThat(results.get(0).status()).isEqualTo("PENDING");
+        assertThat(store.start(session).orElseThrow().view())
+                .isEqualTo(new Start(session, "bound", "INTERRUPTED", "AI_OPS_CHAT_RUN_INTERRUPTED"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_start", Integer.class)).isEqualTo(2);
+        verifyNoInteractions(models, chat);
+    }
+
+    @Test
+    void orphanRecoveryIgnoresUnknownMismatchedUnfinishedAndRegisteredRuns() {
+        var plan = managedPlan();
+        String session = plan.initializationSessionId();
+        jdbc.update("UPDATE ai_ops_start SET status='RUNNING',run_id='bound' WHERE session_id=?", session);
+        var original = new Start(session, "bound", "RUNNING", null);
+        persistRun(session, "other", "INTERRUPTED", true);
+        for (String state : List.of("absent", "foreign", "unfinished", "UNKNOWN", "RUNNING", "STOPPING",
+                "WAITING_INPUT", "turn", "attempt")) {
+            tx.executeWithoutResult(s -> {
+                s.setRollbackOnly();
+                switch (state) {
+                    case "absent" -> { }
+                    case "foreign" -> persistRun("foreign", "bound", "FAILED", true);
+                    case "unfinished" -> persistRun(session, "bound", "FAILED", false);
+                    case "turn" -> {
+                        persistRun(session, "bound", "INTERRUPTED", true);
+                        jdbc.update("""
+                                INSERT INTO ai_chat_turn(id,session_id,user_id,status,active_run_id)
+                                VALUES('turn',?,?,'RUNNING','bound')
+                                """, session, ACTOR);
+                    }
+                    case "attempt" -> {
+                        persistRun(session, "bound", "INTERRUPTED", true);
+                        jdbc.update("""
+                                INSERT INTO ai_chat_run_attempt(run_id,turn_id,session_id,attempt_no,status)
+                                VALUES('bound','turn',?,1,'SUSPENDED')
+                                """, session);
+                    }
+                    default -> persistRun(session, "bound", state, true);
+                }
+                worker.sweep();
+                assertThat(store.start(session).orElseThrow().view()).as(state).isEqualTo(original);
+                assertThat(api.run(plan.id(), USER, null).getData()).as(state).isEqualTo(original);
+            });
+        }
+        verifyNoInteractions(models, chat);
+    }
+
+    @Test
+    void recoveredFirstSnapshotCannotCloseAResumedTurnEvenWithoutItsOriginalAttempt() {
+        var plan = managedPlan();
+        String session = plan.initializationSessionId();
+        var waits = new OpsApprovalWait(store, session);
+        waits.collector("first", 1);
+        waits.collector("second", 2);
+        jdbc.update("UPDATE ai_ops_start SET status='RUNNING'");
+        jdbc.update("UPDATE ai_chat_run_snapshot SET status='INTERRUPTED' WHERE run_id='run-first'");
+        jdbc.update("UPDATE ai_chat_turn SET status='RUNNING',approval_task_id=NULL");
+        jdbc.update("UPDATE ai_chat_run_attempt SET status='RUNNING' WHERE run_id='run-second'");
+        jdbc.update("UPDATE ai_chat_run_snapshot SET status='RUNNING',finished=FALSE WHERE run_id='run-second'");
+        worker.sweep();
+        var current = tx.execute(s -> api.run(plan.id(), USER, plan.version()).getData());
+        assertThat(current).isEqualTo(new Start(session, "run-second", "RUNNING", null));
+
+        // A pre-turn-tracking handoff can have only the continuation linking it to the first run.
+        jdbc.update("DELETE FROM ai_chat_run_attempt WHERE run_id='run-first'");
+        worker.sweep();
+        assertThat(store.start(session).orElseThrow().status()).isEqualTo("RUNNING");
+        assertThat(tx.execute(s -> api.run(plan.id(), USER, null).getData()).sessionId()).isEqualTo(session);
+        verifyNoInteractions(models, chat);
     }
 
     @Test
     void workerBindsBeforeModelToolsAndReconcilesCrashWindows() {
         long probe = networkProbe("HTTP", "https://external.example/health");
         long another = networkProbe("HTTP", "https://external.example/another");
-        Plan plan = tx.execute(status -> api.create(plan(null, List.of(), List.of(probe, another)), USER).getData());
+        Plan plan = create(plan(null, List.of(), List.of(probe, another)));
         var trigger = sample(probe, 0, 503, BASE);
         String investigation = incidents.list(plan.id(), null, 10).get(0).sessionId();
         doAnswer(call -> {
@@ -402,7 +915,7 @@ class AiOpsPipelineTest {
                 """, plan.initializationSessionId());
         worker.sweep();
         assertThat(store.start(plan.initializationSessionId()).orElseThrow().status()).isEqualTo("INTERRUPTED");
-        Start interrupted = tx.execute(status -> api.run(plan.id(), USER).getData());
+        Start interrupted = tx.execute(status -> api.run(plan.id(), USER, null).getData());
         jdbc.update("""
                 UPDATE ai_ops_start SET status='STARTING', lease_until=?,claim_token='abandoned'
                 WHERE session_id=?
@@ -413,7 +926,7 @@ class AiOpsPipelineTest {
         assertThat(store.start(interrupted.sessionId()).orElseThrow().runId()).isNull();
         verify(chat, times(2)).startOperationsRun(any(), eq(ACTOR), eq("ai-ops"), any());
 
-        Start noModel = tx.execute(status -> api.run(plan.id(), USER).getData());
+        Start noModel = tx.execute(status -> api.run(plan.id(), USER, null).getData());
         when(models.resolveModel(null, null)).thenThrow(new BusinessException(400, "No model"));
         worker.sweep();
         assertThat(store.start(noModel.sessionId()).orElseThrow().error()).isEqualTo("AI_OPS_MODEL_UNAVAILABLE");
@@ -432,7 +945,7 @@ class AiOpsPipelineTest {
         host("a", 7);
         var input = new PlanInput("Watch", "Investigate unavailability", "agent", List.of("a"), List.of(probe, auxiliary, unbound),
                 true, false, List.of(), null, null, List.of(new NetworkBinding(probe, "a"), new NetworkBinding(auxiliary, "a")));
-        long plan = tx.execute(status -> api.create(input, USER).getData().id());
+        long plan = create(input).id();
         var cause = sample(auxiliary, 0, 200, BASE.minusMinutes(1));
         sample(probe, 0, 503, BASE);
         Incident row = incidents.list(plan, "a", 10).get(0);
@@ -475,7 +988,7 @@ class AiOpsPipelineTest {
         host("a", 7);
         var input = new PlanInput("Watch", "Investigate unavailability", "cluster", List.of("9"), List.of(bound, website),
                 true, false, List.of(), null, null, List.of(new NetworkBinding(bound, "a")));
-        long plan = tx.execute(status -> api.create(input, USER).getData().id());
+        long plan = create(input).id();
         assertThat(api.monitors(plan).getData()).extracting(PlanMonitor::triggerEligible).containsExactly(true, true);
 
         when(members.findByAgentId("a")).thenReturn(List.of());
@@ -501,8 +1014,8 @@ class AiOpsPipelineTest {
         jdbc.update("UPDATE monitor_probe SET config_json=? WHERE id=?",
                 "{\"url\":\"https://different.example/health\"}", overridden);
         networkProbe("HTTP", "https://external.example/private");
-        Plan plan = tx.execute(status -> api.create(new PlanInput("Availability", "Investigate HTTP errors", null,
-                List.of(), List.of(), true, false, List.of(), null, null, null, List.of(target)), USER).getData());
+        Plan plan = create(new PlanInput("Availability", "Investigate HTTP errors", null,
+                List.of(), List.of(), true, false, List.of(), null, null, null, List.of(target)));
         jdbc.update("UPDATE ai_ops_start SET status='COMPLETED',run_id='reuse-config' WHERE session_id=?",
                 plan.initializationSessionId());
         var scope = new AiToolContext(ACTOR, "ai-ops", plan.initializationSessionId(), new AiToolContext.Global());
@@ -540,8 +1053,8 @@ class AiOpsPipelineTest {
     void legacyNetworkCreationRedirectsToMetricSubscriptionAndCannotAlsoAttachTheDefaultCondition() {
         String target = "https://external.example/health";
         long probe = networkProbe("HTTP", target);
-        var plan = tx.execute(status -> api.create(new PlanInput("Availability", "Observe latency", null,
-                List.of(), List.of(), true, false, List.of(), null, null, null, List.of(target)), USER).getData());
+        var plan = create(new PlanInput("Availability", "Observe latency", null,
+                List.of(), List.of(), true, false, List.of(), null, null, null, List.of(target)));
         jdbc.update("UPDATE ai_ops_start SET status='COMPLETED',run_id='source-config' WHERE session_id=?",
                 plan.initializationSessionId());
         var actor = new AiToolContext(ACTOR, null, plan.initializationSessionId(), new AiToolContext.Global());
@@ -568,7 +1081,7 @@ class AiOpsPipelineTest {
         when(acl.requireActiveAgentIds(ACTOR)).thenReturn(Set.of("a", "b"));
         when(acl.isActiveGeneration(ACTOR, "a", 1)).thenReturn(true);
         when(acl.isActiveGeneration(ACTOR, "b", 2)).thenReturn(true);
-        var plan = tx.execute(s -> api.create(plan("agent", List.of("a", "b"), List.of()), USER).getData());
+        var plan = create(plan("agent", List.of("a", "b"), List.of()));
         jdbc.update("UPDATE ai_ops_start SET status='COMPLETED',run_id='partial' WHERE session_id=?",
                 plan.initializationSessionId());
         var actor = new AiToolContext(ACTOR, null, plan.initializationSessionId(), new AiToolContext.Global());
@@ -620,7 +1133,7 @@ class AiOpsPipelineTest {
             probe.setTargetGeneration(1L);
             return probe;
         });
-        Plan plan = tx.execute(status -> api.create(plan("agent", List.of("a"), List.of()), USER).getData());
+        Plan plan = create(plan("agent", List.of("a"), List.of()));
         jdbc.update("UPDATE ai_ops_start SET status='COMPLETED',run_id='trial-config' WHERE session_id=?",
                 plan.initializationSessionId());
         var scope = new AiToolContext(ACTOR, null, plan.initializationSessionId(), new AiToolContext.Global());
@@ -680,7 +1193,7 @@ class AiOpsPipelineTest {
             return null;
         }).when(monitor).retireManaged(anyLong());
 
-        Plan plan = tx.execute(status -> api.create(plan("cluster", List.of("9"), List.of()), USER).getData());
+        Plan plan = create(plan("cluster", List.of("9"), List.of()));
         long id = plan.id();
         Rule rule = tx.execute(status -> api.createRule(id, rule(70), USER).getData());
         assertThat(rule.instances()).extracting(Instance::agentId).containsExactly("a");
@@ -814,7 +1327,7 @@ class AiOpsPipelineTest {
         Rule sibling = tx.execute(s -> api.createRule(plan.id(), new RuleInput("sibling", "DISK_ROOT_PERCENT", "GT",
                 70.0, 60, 10, true, "Same fault", null, anchor.id()), USER).getData());
         Rule unrelated = tx.execute(s -> api.createRule(plan.id(), rule(70), USER).getData());
-        Plan separate = tx.execute(s -> api.create(plan("agent", List.of("a"), List.of()), USER).getData());
+        Plan separate = create(plan("agent", List.of("a"), List.of()));
         assertThatThrownBy(() -> tx.execute(s -> api.createRule(separate.id(), new RuleInput("invalid", "DISK_ROOT_PERCENT",
                 "GT", 70.0, 60, 10, true, "Cross-plan link", null, anchor.id()), USER)))
                 .hasMessage("AI_OPS_RULE_NOT_FOUND");
@@ -863,6 +1376,10 @@ class AiOpsPipelineTest {
         assertThat(newGeneration.previousSessionId()).isNull();
     }
 
+    private Plan create(PlanInput input) {
+        return tx.execute(s -> api.create(input, USER, null, null, null).getData());
+    }
+
     private void host(String id, long generation) {
         jdbc.update("INSERT INTO agent(id,hostname,ip,status) VALUES(?,?,'192.0.2.1',1)", id, id);
         jdbc.update("INSERT INTO host_identity(agent_id,generation,active) VALUES(?,?,1)", id, generation);
@@ -886,7 +1403,7 @@ class AiOpsPipelineTest {
             probe.setTargetGeneration(1L);
             return probe;
         });
-        return tx.execute(s -> api.create(plan("agent", List.of("a", "b"), List.of()), USER).getData());
+        return create(plan("agent", List.of("a", "b"), List.of()));
     }
 
     private void shellSample(Rule rule, String host, long version, Double value, LocalDateTime at) {

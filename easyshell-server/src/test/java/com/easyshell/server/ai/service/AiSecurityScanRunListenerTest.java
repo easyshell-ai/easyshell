@@ -108,13 +108,17 @@ class AiSecurityScanRunListenerTest {
                 "chat-run:FAILED", "chat-event");
         verify(occurrences).finishScan("occ-1", "FAILED", "run-1", "chat-run:FAILED");
 
-        reset(scanService, occurrences);
-        scan.setStatus(HostSecurityScanStatus.RUNNING);
-        scan.setAiRunId("run-2");
+        verify(scans, never()).findByAiTurnId(anyString());
+    }
+
+    @Test
+    void unknownClosesOnlyTheStillBoundAttempt() {
         listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-2", "UNKNOWN", false, false));
-        verify(scanService).closeScan(88L, HostSecurityScanStatus.FAILED, "run-2", null,
+        verifyNoInteractions(scanService, occurrences);
+        listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-1", "UNKNOWN", false, false));
+        verify(scanService).closeScan(88L, HostSecurityScanStatus.FAILED, "run-1", null,
                 "chat-run:UNKNOWN", "chat-event");
-        verify(occurrences).finishScan("occ-1", "FAILED", "run-2", "chat-run:UNKNOWN");
+        verify(occurrences).finishScan("occ-1", "FAILED", "run-1", "chat-run:UNKNOWN");
     }
 
     @Test
@@ -186,17 +190,39 @@ class AiSecurityScanRunListenerTest {
 
 
     @Test
-    void runningTurnResumesTheMostRecentFailedManualScan() {
+    void unrelatedRunningTurnCannotReviveAFailedManualScan() {
         scan.setScanType(HostSecurityScanType.MANUAL);
         scan.setStatus(HostSecurityScanStatus.FAILED);
+        scan.setActiveSessionId(null);
+        scan.setAiTurnId("turn-1");
         when(scans.findByAiTurnId("turn-new")).thenReturn(Optional.empty());
-        doReturn(Optional.of(scan)).when(scanService).resumeFromSession("scan_5_7", "run-new", "turn-new", "chat-event");
+        when(scans.findByActiveSessionId("scan_5_7")).thenReturn(Optional.empty());
 
         listener.onTurnChanged(new ChatTurnChangedEvent("turn-new", "scan_5_7",
                 "RUNNING", "run-new", null, null, null));
+        listener.onTurnChanged(new ChatTurnChangedEvent("turn-1", "scan_5_7",
+                "RESUMING", "run-1", null, null, null));
 
-        verify(scanService).resumeFromSession("scan_5_7", "run-new", "turn-new", "chat-event");
-        verify(scanService, never()).markTurnRunning(anyLong(), any(), any(), anyString());
+        verifyNoInteractions(scanService, occurrences, targets);
+    }
+
+    @Test
+    void aRunOrTurnCannotBorrowAnotherSessionsBinding() {
+        scan.setAiTurnId("turn-1");
+        scan.setActorUserId(7L);
+        var turns = mock(ChatTurnService.class);
+        listener.setChatTurns(turns);
+        when(turns.findByRun("run-1")).thenReturn(new ChatTurnService.Turn("turn-1", "other", 7L,
+                "FAILED", null, null, null, null, null, null, null));
+        listener.onRunEnded(new ChatRunEndedEvent("other", "run-1", "FAILED", false, false));
+        listener.onRunEnded(new ChatRunEndedEvent("scan_5_7", "run-1", "FAILED", false, false));
+        listener.onTurnChanged(new ChatTurnChangedEvent("turn-1", "other",
+                "COMPLETED", null, null, null, null));
+        when(turns.findByRun("run-new")).thenReturn(new ChatTurnService.Turn("turn-1", "scan_5_7", 8L,
+                "RUNNING", "run-new", null, null, null, null, null, null));
+        listener.onTurnChanged(new ChatTurnChangedEvent("turn-1", "scan_5_7",
+                "RUNNING", "run-new", null, null, null));
+        verifyNoInteractions(scanService, occurrences, targets);
     }
 
     @Test
@@ -205,7 +231,6 @@ class AiSecurityScanRunListenerTest {
                 "RUNNING", "run-1", null, null, null));
 
         verify(scanService).markTurnRunning(88L, "run-1", "turn-1", "chat-event");
-        verify(scanService, never()).resumeFromSession(any(), any(), any(), any());
     }
 
     @Test
@@ -214,7 +239,6 @@ class AiSecurityScanRunListenerTest {
         listener.onTurnChanged(new ChatTurnChangedEvent("turn-initial", "scan_5_7",
                 "RUNNING", "run-1", null, null, null));
         verify(scanService).markTurnRunning(88L, "run-1", "turn-initial", "chat-event");
-        verify(scanService, never()).resumeFromSession(any(), any(), any(), any());
     }
 
     @Test

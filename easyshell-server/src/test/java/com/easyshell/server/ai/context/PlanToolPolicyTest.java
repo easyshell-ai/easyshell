@@ -42,6 +42,19 @@ class PlanToolPolicyTest {
                 callbacks)).isSameAs(callbacks);
     }
 
+    @Test void neitherALegacyWriteNorAFormNamesakeCanEnterTheRegistryEvenWithTheCorrectOrigin() {
+        var callbacks = new ToolCallback[]{callback("startSecurityInvestigation"), callback("createOpsPlan"),
+                callback("prepareOpsPlan"), callback("openManualOpsPlan"), callback("prepareSecurityInvestigation")};
+        for (var origin : PlanToolPolicy.Origin.values()) {
+            assertThat(PlanToolPolicy.register(ChatExecutionMode.PLAN, origin, callbacks)).isEmpty();
+            assertThat(PlanToolPolicy.register(ChatExecutionMode.BUILD, origin, callbacks)).isEmpty();
+            for (var callback : callbacks) {
+                assertThat(PlanToolPolicy.planning(origin, callback.getToolDefinition().name())).isFalse();
+            }
+        }
+        assertThat(PlanToolPolicy.planning(callbacks)).isEmpty();
+    }
+
     @Test void clusterMutationsStayOutOfPlanAndReadOrigin() {
         var add = callback("requestAddClusterMembers");
         var remove = callback("requestRemoveClusterMember");

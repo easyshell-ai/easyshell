@@ -40,7 +40,7 @@ class MonitorPlanLifecycleTest {
         when(targets.actorActive(11)).thenReturn(true);
         when(targets.actorActive(22)).thenReturn(true);
         var access = new MonitorProbeAccess(new MonitorProjectionQueries(store), store, targets);
-        plans = new AiOpsPlans(store, targets, null, null, mock(AiOpsRuleReconciler.class), null);
+        plans = new AiOpsPlans(store, targets, null, null, mock(AiOpsRuleReconciler.class), null, null);
         lifecycle = new MonitorPlanController(new MonitorPlanLifecycle(store, targets, plans, access));
         api = new MonitorTriggerController(new MonitorTriggerCommands(store, targets), access);
         jdbc.update("""

@@ -34,6 +34,8 @@ public class AiChatQuestionService {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AiChatQuestionService.class);
     public static final String MCP_APPROVAL = "MCP_APPROVAL";
     private static final String APPROVE_LOOKUP = "Approve this one lookup";
+    private static final int MCP_BATCH = 25;
+    private String mcpCursor = "";
     /** A safety valve for a blocked tool thread, not a UX deadline. */
     static final int DEFAULT_TIMEOUT_SECONDS = 1800;
     static final int MAX_SCOPE_SESSIONS = 1000;
@@ -89,6 +91,13 @@ public class AiChatQuestionService {
                        String state, long version, LocalDateTime createdAt, LocalDateTime expiresAt,
                        String answerJson, Long resolvedBy, String requestType, Long requestedBy) {}
 
+    /** An absent or malformed answer must not be mistaken for a manual decision. */
+    public static boolean approvedLookupAnswer(JsonNode answer) {
+        return answer != null && answer.path("values").isArray() && answer.path("values").size() == 1
+                && APPROVE_LOOKUP.equals(answer.path("values").path(0).textValue())
+                && "".equals(answer.path("text").textValue());
+    }
+
     /** A local intent only. The question and frozen invocation commit together before either is visible. */
     public String requestMcpApproval(AiToolContext context, String runId, String callId, ExtensionService.ChatLookup lookup,
                                      ExtensionService extensions) {
@@ -107,7 +116,7 @@ public class AiChatQuestionService {
         schema.put("allowText", false);
         transaction.executeWithoutResult(status -> {
             extensions.stageChatLookup(context, lookup, id, runId, callId, expiresAt);
-            String consent = mcpAutoApproval == null ? null : mcpAutoApproval.consent(context.userId(), false);
+            String consent = mcpAutoApproval == null ? null : mcpAutoApproval.consent(context.userId(), context.sessionId());
             if (consent != null) schema.put("mcpAutoConsent", consent);
             jdbc.update("INSERT INTO ai_chat_question(id,session_id,run_id,request_type,question_text,schema_json,"
                             + "state,request_version,created_at,expires_at,requested_by) VALUES(?,?,?,?,?,?,'PENDING',1,?,?,?)",
@@ -159,8 +168,8 @@ public class AiChatQuestionService {
         LocalDateTime createdAt = StorageTime.now();
         transaction.executeWithoutResult(status -> {
             jdbc.update("INSERT INTO ai_chat_question(id,session_id,run_id,request_type,question_text,schema_json,"
-                            + "state,request_version,created_at,expires_at) VALUES(?,?,?,?,?,?,'PENDING',1,?,?)",
-                    id, context.sessionId(), runId, "ASK", text, schema.toString(), createdAt, expiresAt);
+                            + "state,request_version,created_at,expires_at,requested_by) VALUES(?,?,?,?,?,?,'PENDING',1,?,?,?)",
+                    id, context.sessionId(), runId, "ASK", text, schema.toString(), createdAt, expiresAt, context.userId());
             audit.logSync(context.userId(), users.requireActive(context.userId()).getUsername(),
                     "AI_CHAT_QUESTION_ASK", "ai_chat_question", id, "session=" + context.sessionId(),
                     context.sourceIp(), "success");
@@ -248,14 +257,20 @@ public class AiChatQuestionService {
         if (request == null || request.expectedVersion() < 1) throw new BusinessException(400, "QUESTION_VERSION_REQUIRED");
         record Decided(QuestionView view, String continuationId) { }
         Decided decided = transaction.execute(status -> {
+            Pending pending = pendingRow(questionId);
+            if (pending == null) throw new BusinessException(404, "QUESTION_NOT_FOUND");
+            String scanTurn = access.lockDecisionTurn(pending.sessionId(), pending.runId(), userId);
             Row row = locked(questionId);
+            if (!pending.sessionId().equals(row.sessionId()) || !Objects.equals(pending.runId(), row.runId())) {
+                throw new BusinessException(409, "QUESTION_RUN_ENDED");
+            }
             access.requireReadable(row.sessionId(), userId);
             boolean mcp = MCP_APPROVAL.equals(row.requestType());
             if (mcp && !Objects.equals(row.requestedBy(), userId)) throw new BusinessException(404, "QUESTION_NOT_FOUND");
-            String consent = automatic ? schema(row).path("mcpAutoConsent").textValue() : null;
-            if (automatic && (!mcp || mcpAutoApproval == null || !mcpAutoApproval.matches(userId, consent, true))) {
-                throw new BusinessException(409, "MCP_AUTO_APPROVAL_NOT_ACTIVE");
+            if (row.requestedBy() != null && !row.requestedBy().equals(userId)) {
+                throw new BusinessException(403, "QUESTION_ACTOR_MISMATCH");
             }
+            String consent = automatic ? schema(row).path("mcpAutoConsent").textValue() : null;
             if (!"PENDING".equals(row.state())) throw new BusinessException(409, "QUESTION_ALREADY_DECIDED");
             if (row.expiresAt().isBefore(StorageTime.now())) {
                 throw new BusinessException(409, "QUESTION_EXPIRED");
@@ -263,17 +278,25 @@ public class AiChatQuestionService {
             if (row.version() != request.expectedVersion()) throw new BusinessException(409, "QUESTION_VERSION_CONFLICT");
             AiChatContinuationService.Row continuation = continuations == null ? null
                     : continuations.lockedByWaitRef(questionId);
-            if (mcp && (continuation == null || !"QUESTION".equals(continuation.waitKind())
-                    || !"MAIN".equals(continuation.loopKind()) || !Objects.equals(continuation.userId(), userId)
-                    || !Objects.equals(continuation.sessionId(), row.sessionId())
-                    || !Objects.equals(continuation.suspendedRunId(), row.runId()))) {
+            if (continuation != null) {
+                if (!Objects.equals(continuation.userId(), userId)) {
+                    throw new BusinessException(403, "QUESTION_ACTOR_MISMATCH");
+                }
+                if (!"WAITING".equals(continuation.state()) || continuation.successorRunId() != null
+                        || !continuation.expiresAt().isAfter(StorageTime.now())
+                        || !row.id().equals(continuation.waitRef()) || !row.sessionId().equals(continuation.sessionId())
+                        || !Objects.equals(row.runId() == null ? "" : row.runId(), continuation.suspendedRunId())
+                        || !("QUESTION".equals(continuation.waitKind()) || "REPEATED_CALL".equals(continuation.waitKind()))
+                        || mcp && (!"QUESTION".equals(continuation.waitKind()) || !"MAIN".equals(continuation.loopKind()))) {
+                    throw new BusinessException(409, "QUESTION_RUN_ENDED");
+                }
+                continuations.requireDecisionAttempt(scanTurn, continuation, userId);
+            } else if (scanTurn != null || mcp || runs != null && row.runId() != null && !runs.isActive(row.runId())) {
                 throw new BusinessException(409, "QUESTION_RUN_ENDED");
             }
-            if (continuation != null) {
-                if (!"WAITING".equals(continuation.state()))
-                    throw new BusinessException(409, "QUESTION_RUN_ENDED");
-            } else if (runs != null && row.runId() != null && !runs.isActive(row.runId())) {
-                throw new BusinessException(409, "QUESTION_RUN_ENDED");
+            if (automatic && (!mcp || mcpAutoApproval == null || !currentMcpWait(row, continuation)
+                    || !mcpAutoApproval.matches(userId, row.sessionId(), consent))) {
+                throw new BusinessException(409, "MCP_AUTO_APPROVAL_NOT_ACTIVE");
             }
             String action = request.action() == null || request.action().isBlank()
                     ? (request.values() == null && (request.text() == null || request.text().isBlank()) ? "REJECT" : "ANSWER")
@@ -287,6 +310,10 @@ public class AiChatQuestionService {
                 throw new BusinessException(400, "MCP_APPROVAL_DECISION_INVALID");
             }
             if ("ANSWER".equals(action)) {
+                if (mcp && !automatic && (mcpAutoApproval == null
+                        || !mcpAutoApproval.ordinarySession(userId, row.sessionId(), true))) {
+                    throw new BusinessException(409, "MCP_ORDINARY_SESSION_REQUIRED");
+                }
                 validateAnswer(row, request.values(), request.text());
                 state = "ANSWERED";
                 ArrayNode values = answer.putArray("values");
@@ -308,7 +335,7 @@ public class AiChatQuestionService {
             if (updated != 1) throw new BusinessException(409, "QUESTION_ALREADY_DECIDED");
             if (continuation != null) {
                 String forModel = "REPEATED_CALL".equals(continuation.waitKind())
-                        ? (answerJson == null ? "{}" : answerJson) : result(state, questionId, answerJson);
+                        ? (answerJson == null ? "{}" : answerJson) : result(state, questionId, mcp ? null : answerJson);
                 if (continuations.markReady(questionId, forModel) == null)
                     throw new BusinessException(409, "QUESTION_ALREADY_DECIDED");
             }
@@ -324,17 +351,50 @@ public class AiChatQuestionService {
         return new AnswerResult(decided.view(), resumedRunId, decided.continuationId() != null);
     }
 
+    /** Automatic decisions can wait for the suspended attempt to be durably projected onto the turn. */
+    private boolean currentMcpWait(Row row, AiChatContinuationService.Row wait) {
+        if (wait == null || wait.answerJson() != null || wait.parentContinuationId() != null
+                || !row.expiresAt().equals(wait.expiresAt()) || !row.expiresAt().isAfter(StorageTime.now())) return false;
+        var callbacks = jdbc.query("""
+                SELECT i.extension_id,i.tool_name,i.endpoint,i.revision,i.tool_digest FROM ai_mcp_invocation i
+                JOIN ai_chat_turn t ON t.session_id=i.session_id AND t.active_run_id=i.run_id AND t.user_id=i.user_id
+                JOIN ai_chat_run_attempt a ON a.turn_id=t.id AND a.run_id=i.run_id AND a.session_id=i.session_id
+                JOIN ai_chat_run_snapshot r ON r.run_id=i.run_id AND r.session_id=i.session_id
+                WHERE i.id=? AND i.session_id=? AND i.run_id=? AND i.user_id=? AND i.tool_call_id=?
+                  AND i.state='PENDING' AND i.approval_mode='EACH_CALL' AND i.expires_at=?
+                  AND t.status='WAITING_QUESTION' AND t.question_id=i.id AND t.approval_task_id IS NULL
+                  AND t.finished_at IS NULL AND a.status='SUSPENDED' AND a.finished_at IS NULL
+                  AND r.status='WAITING_INPUT' AND r.finished=TRUE
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_run_attempt n WHERE n.turn_id=t.id AND n.attempt_no>a.attempt_no)
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_turn n WHERE n.session_id=t.session_id AND n.id<>t.id
+                                  AND (n.finished_at IS NULL OR n.created_at>t.created_at
+                                      OR (n.created_at=t.created_at AND n.id>t.id)))
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_continuation n WHERE n.session_id=t.session_id
+                                  AND n.id<>? AND n.state IN ('WAITING','READY','RESUMING'))
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_run_snapshot n WHERE n.session_id=r.session_id
+                                  AND (n.run_order>r.run_order OR n.finished=FALSE))
+                FOR UPDATE
+                """, (rs, n) -> new ExtensionService.ChatLookup(rs.getString(1), rs.getString(2), rs.getString(3),
+                        rs.getLong(4), rs.getString(5)).callbackName(), row.id(), row.sessionId(), row.runId(),
+                row.requestedBy(), wait.pendingToolCallId(), row.expiresAt(), wait.id());
+        return callbacks.size() == 1 && callbacks.get(0).equals(wait.pendingToolName());
+    }
+
     /** Reconcile only requests created under the current consent, including after a restart. */
     @Scheduled(fixedDelayString = "${ai.chat.mcp-auto-approval-interval-ms:2000}")
     public void approvePendingMcpLookups() {
         if (mcpAutoApproval == null || continuations == null) return;
         // LIKE is only a bounded prefilter. The locked decision checks the exact stored consent.
         List<Row> eligible = jdbc.query("""
-                SELECT q.* FROM ai_chat_question q JOIN system_config p
-                    ON p.config_key=CONCAT('ai.external-mcp-consent.user.',q.requested_by)
-                WHERE q.request_type='MCP_APPROVAL' AND q.state='PENDING' AND q.expires_at>?
-                    AND LENGTH(p.config_value)=36 AND q.schema_json LIKE CONCAT('%',p.config_value,'%') AND
-                """ + MCP_WAITING + " ORDER BY q.created_at LIMIT 25", (rs, n) -> row(rs), StorageTime.now());
+                SELECT q.* FROM ai_chat_question q JOIN ai_mcp_session_consent p
+                    ON p.actor_id=q.requested_by AND p.session_id=q.session_id
+                JOIN ai_chat_turn t ON t.active_run_id=q.run_id AND t.session_id=q.session_id
+                    AND t.user_id=q.requested_by AND t.status='WAITING_QUESTION' AND t.question_id=q.id
+                WHERE q.request_type='MCP_APPROVAL' AND q.state='PENDING' AND q.expires_at>? AND q.id>?
+                    AND p.consent_id IS NOT NULL AND q.schema_json LIKE CONCAT('%',p.version,':',p.consent_id,'%') AND
+                """ + MCP_WAITING + " ORDER BY q.id LIMIT " + MCP_BATCH, (rs, n) -> row(rs), StorageTime.now(), mcpCursor);
+        // A superseded or newly ineligible wait must not starve newer decisions.
+        mcpCursor = eligible.size() < MCP_BATCH ? "" : eligible.get(eligible.size() - 1).id();
         for (Row row : eligible) {
             try {
                 answer(row.id(), new AnswerRequest("ANSWER", List.of(APPROVE_LOOKUP), null, row.version()),

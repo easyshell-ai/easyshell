@@ -13,7 +13,8 @@ import type { AiToolCall, ExecutionPlan } from '../../../types';
 import MessageRow from './MessageRow';
 import { uniqueWorkflowDraftResults } from './workflowToolResult';
 import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
-import type { AiChatCompaction, ApprovalRequest, PendingChatMessage, PlatformOperationRequest, ProcessData, StreamSegment } from './types';
+import type { AiChatCompaction, ApprovalRequest, PendingChatMessage, PlatformOperationRequest, ProcessData, StreamSegment, TerminalChatReply } from './types';
+import EvidenceCards from './EvidenceCards';
 import ContextCompactionNotice from './ContextCompactionNotice';
 import type { ChatContextMessage } from '../../../api/chatContext';
 import type { ChatQuestion, ChatQuestionDecision } from '../../../api/questions';
@@ -69,6 +70,7 @@ function useLatestRef<T>(value: T) {
 
 interface ChatMessagesProps {
   contextActionsDisabled?: boolean;
+  /** Active context in server order, including messages outside the rendered page. */
   trustedContextMessages?: ReadonlySet<ChatContextMessage>;
   onRevertMessage?: (messageId: number) => void;
   onBranchMessage?: (messageId: number, boundary: 'BEFORE' | 'THROUGH') => void;
@@ -93,6 +95,7 @@ interface ChatMessagesProps {
   streamingPlan: ExecutionPlan | null;
   streamingStepIndex: number;
   streamingRunId?: string;
+  terminalReply?: TerminalChatReply;
   streamingAgent: string;
   streamingStepDescription: string;
   streamingToolCalls: AiToolCall[];
@@ -176,7 +179,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   messages, showSuggestions = true, setupDetails, childSessions, childAnchorAt, loading, loadingMessages = false, liveReplySelected = true, liveReply, streamingPlan, streamingStepIndex,
   hasOlderMessages = false, loadingOlderMessages = false, onLoadOlderMessages,
   compaction,
-  streamingRunId, streamingAgent, streamingStepDescription, streamingToolCalls, streamingHasDelegate,
+  streamingRunId, terminalReply, streamingAgent, streamingStepDescription, streamingToolCalls, streamingHasDelegate,
   planConfirmationStatus, reviewResult, parallelProgress, pendingPlatformOperations = [], onPlatformOperation, approvalLoading,
   decidingApprovalTaskIds, pendingApprovals, liveApprovals, approvalHistory = EMPTY_APPROVAL_HISTORY,
   shellInvocations = EMPTY_SHELL_INVOCATIONS, planConfirmLoading, currentSessionId,
@@ -192,6 +195,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
   const liveActive = loading && liveReplySelected;
   const orderedMessages = useMemo(() => sortChatMessages(messages), [messages]);
+  const terminal = terminalReply?.sessionId === currentSessionId ? terminalReply : undefined;
   const shellInvocationsById = useMemo(
     () => new Map(shellInvocations.map(item => [item.invocationId, item])),
     [shellInvocations],
@@ -253,6 +257,24 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   }), [orderedMessages, beforeLivePending, pendingQuestions, questionHistory, pendingApprovals, approvalHistory]);
   const messageIndexById = useMemo(() => new Map(orderedMessages.map((message, index) => [message.id, index])), [orderedMessages]);
   const pendingMessageIds = useMemo(() => new Set(pendingMessages.map(message => message.id)), [pendingMessages]);
+  const tailCovered = loading || isStreaming || !!terminal?.runId || terminal?.assistantMessageId != null;
+  const unansweredTurns = useMemo(() => {
+    const unanswered = new Set<ChatContextMessage>();
+    if (!currentSessionId || !trustedContextMessages || loadingMessages || !liveReplySelected) return unanswered;
+    // Only a new submission or a settled tail can close an unanswered turn.
+    // A page boundary, tool row or interleaved timeline card cannot.
+    let question: ChatContextMessage | undefined;
+    for (const message of trustedContextMessages) {
+      if (message.role === 'assistant') question = undefined;
+      if (message.role !== 'user' || !isOwnChatMessage(message, currentSessionId) || message.toolName != null
+        || !Number.isSafeInteger(message.id) || message.id <= 0
+        || 'pendingState' in message || pendingMessageIds.has(message.id)) continue;
+      if (question) unanswered.add(question);
+      question = message;
+    }
+    if (question && !tailCovered) unanswered.add(question);
+    return unanswered;
+  }, [currentSessionId, trustedContextMessages, loadingMessages, liveReplySelected, pendingMessageIds, tailCovered]);
   const {
     resultsByMessage, storedSegmentsByMessage, shownCallIds, lastSegmentedDelegateId,
     storedToolCallIdsByMessage, storedAnchorByApprovalTaskId, storedQuestionOwner,
@@ -605,12 +627,13 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
               const isUser = msg.role === 'user';
               const messageIndex = messageIndexById.get(msg.id);
               const nextMessage = messageIndex != null ? orderedMessages[messageIndex + 1] : undefined;
-               const trusted = !isPending && (!trustedContextMessages || trustedContextMessages.has(msg));
-               // A display-only assistant row doesn't make the last persisted
-               // assistant ineligible as a branch boundary.
-               const nextIsTrusted = nextMessage && (!trustedContextMessages || trustedContextMessages.has(nextMessage));
-               const canBranch = trusted && !!onBranchMessage && (isUser
-                 || (msg.role === 'assistant' && (!nextIsTrusted || nextMessage.role === 'user')));
+              const trusted = !isPending && (!trustedContextMessages || trustedContextMessages.has(msg));
+              // A display-only assistant row doesn't make the last persisted
+              // assistant ineligible as a branch boundary.
+              const nextIsTrusted = nextMessage && (!trustedContextMessages || trustedContextMessages.has(nextMessage));
+              const canBranch = trusted && !!onBranchMessage && (isUser
+                || (msg.role === 'assistant' && (!nextIsTrusted || nextMessage.role === 'user')));
+              const provisional = terminal?.message?.id === msg.id && msg.sessionId === currentSessionId;
               const storedSegments = isPending ? undefined : storedSegmentsByMessage.get(msg.id);
               const showHistoricalChildren = !isPending && !storedSegments && !lastSegmentedDelegateId
                  && !liveOwnsChildren && msg.id === fallbackChildMessageId;
@@ -639,7 +662,16 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
                   onCopy={handleCopy}
                    onBranch={trusted && onBranchMessage ? handleBranchMessage : undefined}
                    onRevert={trusted && onRevertMessage ? handleRevertMessage : undefined}
+                  evidenceRunId={provisional ? terminal?.runId : undefined}
+                  evidenceMessageId={provisional ? terminal?.assistantMessageId ?? undefined
+                    : trustedContextMessages?.has(msg) && !isPending ? msg.id : undefined}
+                  evidenceView={chatView}
+                  readOnlyEvidence={!liveReplySelected}
+                  latestEvidence={!liveActive && !loadingMessages && !nextMessage && !(provisional && terminal?.assistantMessageId)}
+                  onExpandEvidence={suspendFollow}
                 />
+                {unansweredTurns.has(msg) && <EvidenceCards key={`${currentSessionId}:${msg.id}`}
+                  sessionId={currentSessionId} messageId={msg.id} actionsOnly onExpand={suspendFollow} />}
                 {showHistoricalChildren && childSessions}
               </React.Fragment>;
             })}
@@ -659,6 +691,10 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
             onConfirmPlan={onConfirmPlan} onRejectPlan={onRejectPlan} checkpointSteps={checkpointSteps}
             onApproveCheckpoint={onApproveCheckpoint} onRejectCheckpoint={onRejectCheckpoint}
             checkpointLoading={checkpointLoading} />
+          {currentSessionId && liveActive && streamingRunId &&
+            <EvidenceCards key={streamingRunId} sessionId={currentSessionId} runId={streamingRunId} readOnly onExpand={suspendFollow} />}
+          {!liveActive && terminal?.runId && !terminal.message && !terminal.assistantMessageId &&
+            <EvidenceCards key={terminal.runId} sessionId={currentSessionId} runId={terminal.runId} readOnly latest onExpand={suspendFollow} />}
           {liveEndQuestions.map(question => renderQuestion(question.id))}
           {!liveActive && pendingPlatformOperations.map(operation => renderPlatformOperation(operation.operationId))}
           {afterLivePending.map(pendingMsg => (

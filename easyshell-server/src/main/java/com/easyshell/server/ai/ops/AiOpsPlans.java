@@ -1,5 +1,7 @@
 package com.easyshell.server.ai.ops;
 
+import com.easyshell.server.ai.action.BusinessDrafts;
+import com.easyshell.server.ai.service.ChatModelAvailability;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.repository.ClusterRepository;
 import com.easyshell.server.service.HostAclService;
@@ -19,6 +21,7 @@ import java.util.stream.Collectors;
 
 import static com.easyshell.server.ai.ops.AiOpsModels.*;
 import static com.easyshell.server.ai.ops.AiOpsStore.*;
+import static com.easyshell.server.ai.ops.MonitorTriggerPolicy.digest;
 
 @Service
 @RequiredArgsConstructor
@@ -30,6 +33,7 @@ class AiOpsPlans {
     private final HostAclService acl;
     private final AiOpsRuleReconciler reconciler;
     private final AiOpsChatSessions chatSessions;
+    private final BusinessDrafts drafts;
 
     List<Plan> list(long actor) {
         return store.plans(actor).stream().map(row -> view(row.plan(), row.firing(), row.configuration())).toList();
@@ -57,18 +61,47 @@ class AiOpsPlans {
                 && store.latestConfiguration(plan.id()).filter(row -> row.sessionId().equals(sessionId)).isPresent();
         return new ConfigurationSession(plan.id(), plan.definition().name(), plan.deleted(), objective,
                 configurationState(configurationView(start), current),
-                current ? new ApprovalSettings(plan.version(), plan.definition().approvalLevels()) : null);
+                current ? new ApprovalSettings(plan.version(), plan.definition().approvalLevels(), plan.approvalRevision()) : null);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Plan create(long actor, PlanInput input) {
+        return create(actor, input, null, null, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Plan create(long actor, PlanInput input, String key, String draftId, Long draftVersion) {
         requireActive(actor);
-        PlanInput definition = normalize(input, actor, actor, List.of(), List.of(), true, null)
+        if (draftId != null || draftVersion != null) {
+            if (draftId == null || !draftId.equals(key) || draftVersion == null || draftVersion < 1) {
+                throw invalid("CHAT_DRAFT_INVALID");
+            }
+            if (input == null || !Boolean.TRUE.equals(input.autoConfigure())) throw invalid("CHAT_AI_SETUP_REQUIRED");
+        }
+        PlanInput definition = normalize(input, List.of(), List.of(), true, null)
                 .withApprovals(levels(input.autoApproveLevels()));
+        String keyDigest = key == null ? null : keyDigest(key);
+        String requestDigest = null;
+        if (keyDigest != null) {
+            requestDigest = digest(store.json(List.of("OPS_PLAN", draftVersion == null ? "PAGE" : draftVersion, definition)));
+            Long previous = store.claimPlanSubmission(actor, keyDigest, requestDigest);
+            if (previous != null) return receipt(actor, previous);
+        }
+        // A replay reads the existing business result even if its targets or model have since changed.
+        validateModel(definition);
+        validateTargets(definition, actor, input.networkProbes() != null);
+        if (draftId != null) verifyDraftTargets(actor, draftId, draftVersion, definition);
         long id = store.insert("""
                 INSERT INTO ai_ops_plan(actor_id,version,name,definition_json,enabled)
                 VALUES(?,1,?,?,?)
                 """, actor, definition.name(), store.json(definition), definition.enabled());
+        if (draftId != null) {
+            var generations = targets.generations(definition, actor);
+            if ("agent".equals(definition.targetType()) && !generations.keySet().equals(Set.copyOf(definition.targetIds()))) {
+                throw invalid("HOST_UNAVAILABLE");
+            }
+            drafts.accept(actor, "OPS_PLAN", draftId, draftVersion, key, requestDigest, id, generations);
+        }
         PlanRow plan = store.plan(id, true);
         var bindings = new MonitorPlanBindings(store, targets);
         bindings.lockSources(id, definition.probeIds());
@@ -76,31 +109,94 @@ class AiOpsPlans {
         syncNetwork(plan, input.networkProbes() != null);
         bindings.fenceLegacy(id);
         if (automaticSetupAllowed(plan)) queueConfiguration(plan, newAutomaticConfiguration(plan.wakeVersion()));
+        if (keyDigest != null) store.completePlanSubmission(actor, keyDigest, id);
         return view(plan);
     }
 
+    private void verifyDraftTargets(long actor, String draftId, long version, PlanInput definition) {
+        // Different clusters may have identical members today. Bind the selection as well as the
+        // generations; accept locks and rechecks this exact draft version before the transaction commits.
+        var draft = drafts.get(actor, draftId);
+        var fields = draft.fields();
+        if (!"OPS_PLAN".equals(draft.type()) || draft.version() != version || draft.staleTargets()
+                || draft.businessId() != null || !Objects.equals(fields.targetType(), definition.targetType())
+                || !sameSelection(fields.targetIds(), definition.targetIds())
+                || !sameSelection(fields.probeIds(), definition.probeIds())
+                || !sameSelection(endpoints(fields.networkTargets()), definition.networkTargets())
+                || !definition.networkProbes().isEmpty()) {
+            throw new BusinessException(409, "CHAT_DRAFT_CHANGED");
+        }
+    }
+
+    private static boolean sameSelection(List<?> reviewed, List<?> submitted) {
+        return reviewed == null ? submitted.isEmpty() : Set.copyOf(reviewed).equals(Set.copyOf(submitted));
+    }
+
+    @Transactional(readOnly = true)
+    public Plan submitted(long actor, String key) {
+        requireActive(actor);
+        return receipt(actor, store.submittedPlanId(actor, keyDigest(key))
+                .orElseThrow(() -> new BusinessException(404, "AI_OPS_PLAN_NOT_FOUND")));
+    }
+
+    private static String keyDigest(String key) {
+        if (key == null || !key.matches("[A-Za-z0-9._:-]{16,128}")) throw invalid("IDEMPOTENCY_KEY_INVALID");
+        return digest(key);
+    }
+
+    private Plan receipt(long actor, long id) {
+        PlanRow plan = requirePlan(id, false);
+        if (plan.actorId() != actor) throw new BusinessException(404, "AI_OPS_PLAN_NOT_FOUND");
+        return view(plan);
+    }
+
+    /** Internal lifecycle commands operate on the locked plan, without a client form. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Plan update(long actor, long id, PlanInput input) {
+        return updateLocked(lockOwnedPlan(actor, id), input, null);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Plan update(long actor, long id, PlanInput input, Long planVersion, Long approvalRevision) {
+        PlanRow current = lockOwnedPlan(actor, id);
+        requireVersion(current, planVersion);
+        return updateLocked(current, input, approvalRevision);
+    }
+
+    private PlanRow lockOwnedPlan(long actor, long id) {
         requireActive(actor);
         PlanRow current = requirePlan(id, true);
         if (actor != current.actorId()) throw new BusinessException(403, "ACCESS_DENIED");
-        PlanInput definition = normalize(input, actor, current.actorId(), current.definition().networkProbes(),
+        return current;
+    }
+
+    private static void requireVersion(PlanRow current, Long expected) {
+        if (expected == null || current.version() != expected) throw new BusinessException(409, "AI_OPS_PLAN_CHANGED");
+    }
+
+    private Plan updateLocked(PlanRow current, PlanInput input, Long approvalRevision) {
+        long id = current.id();
+        PlanInput definition = normalize(input, current.definition().networkProbes(),
                 current.networkTargets(), current.definition().usesAutomaticSetup(), current.definition().reasoningEffort())
                 .withApprovals(input.autoApproveLevels() == null ? current.definition().approvalLevels()
                         : levels(input.autoApproveLevels()));
+        long revision = input.autoApproveLevels() == null ? current.approvalRevision()
+                : nextApprovalRevision(current, approvalRevision);
+        validateModel(definition);
+        validateTargets(definition, current.actorId(), input.networkProbes() != null);
         if (input.networkProbes() == null && sameMonitoringScope(current, definition)) {
             // A title or notification edit does not supersede the open configuration or its approvals.
             store.jdbc.update("""
-                    UPDATE ai_ops_plan SET name=?,definition_json=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?
-                    """, definition.name(), store.json(definition), id);
+                    UPDATE ai_ops_plan SET name=?,definition_json=?,approval_revision=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?
+                    """, definition.name(), store.json(definition), revision, id);
             return view(store.plan(id, false));
         }
         var bindings = new MonitorPlanBindings(store, targets);
         var sources = bindings.lockSources(id, definition.probeIds());
         store.jdbc.update("""
-                UPDATE ai_ops_plan SET version=version+1,name=?,definition_json=?,enabled=?,
+                UPDATE ai_ops_plan SET version=version+1,name=?,definition_json=?,enabled=?,approval_revision=?,
                     updated_at=CURRENT_TIMESTAMP(6),reconciled_at=NULL,reconciliation_error=NULL WHERE id=?
-                """, definition.name(), store.json(definition), definition.enabled(), id);
+                """, definition.name(), store.json(definition), definition.enabled(), revision, id);
         invalidateConfigurations(id);
         PlanRow plan = store.plan(id, true);
         bindings.checkLegacySelection(plan);
@@ -130,17 +226,22 @@ class AiOpsPlans {
         return result;
     }
 
+    // Both writers hold the same plan row lock. Missing revisions (including pre-upgrade forms) never grant access.
+    private static long nextApprovalRevision(PlanRow current, Long expected) {
+        if (expected == null || current.approvalRevision() != expected) throw new BusinessException(409, "AI_OPS_PLAN_CHANGED");
+        return Math.incrementExact(current.approvalRevision());
+    }
+
     @Transactional
     public ApprovalSettings setApprovals(long actor, long id, ApprovalSettings input) {
-        requireActive(actor);
-        PlanRow current = requirePlan(id, true);
-        if (current.actorId() != actor) throw new BusinessException(403, "ACCESS_DENIED");
+        PlanRow current = lockOwnedPlan(actor, id);
         if (input == null || input.levels() == null) throw invalid("APPROVAL_LEVELS_INVALID");
-        if (current.version() != input.version()) throw new BusinessException(409, "AI_OPS_PLAN_CHANGED");
+        requireVersion(current, input.version());
+        long revision = nextApprovalRevision(current, input.approvalRevision());
         var definition = current.definition().withApprovals(levels(input.levels()));
-        store.jdbc.update("UPDATE ai_ops_plan SET definition_json=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",
-                store.json(definition), id);
-        return new ApprovalSettings(current.version(), definition.approvalLevels());
+        store.jdbc.update("UPDATE ai_ops_plan SET definition_json=?,approval_revision=?,updated_at=CURRENT_TIMESTAMP(6) WHERE id=?",
+                store.json(definition), revision, id);
+        return new ApprovalSettings(current.version(), definition.approvalLevels(), revision);
     }
 
     private static boolean sameMonitoringScope(PlanRow current, PlanInput next) {
@@ -209,14 +310,29 @@ class AiOpsPlans {
     }
 
     @PreAuthorize("@monitorProbeAccess.ownsPlan(authentication.principal, #p0)")
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Start run(long id) {
+        return run(id, null);
+    }
+
+    @PreAuthorize("@monitorProbeAccess.ownsPlan(authentication.principal, #p0)")
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Start run(long id, Long planVersion) {
         PlanRow plan = requirePlan(id, true);
         requireActive(plan.actorId());
+        if (planVersion != null) requireVersion(plan, planVersion);
         if (!plan.enabled()) throw new BusinessException(409, "AI_OPS_PLAN_DISABLED");
-        var active = store.latestConfiguration(id).filter(s -> CONFIG_IN_PROGRESS.contains(s.status()))
-                .filter(s -> s.actorId() == plan.actorId() && s.planVersion() == plan.version() && s.configurationAllowed(plan));
-        return active.map(this::configurationView).orElseGet(() -> queueConfiguration(plan, newSession(false)));
+        var active = store.latestConfiguration(id)
+                .filter(s -> s.actorId() == plan.actorId() && s.planVersion() == plan.version() && s.configurationAllowed(plan))
+                .flatMap(s -> store.start(s.sessionId(), true))
+                .filter(s -> CONFIG_IN_PROGRESS.contains(s.status()));
+        if (active.isPresent()) {
+            var start = active.get();
+            if (!"RUNNING".equals(start.status()) || !AiOpsSessionWorker.recoverOrphans(store, start.sessionId())) {
+                return configurationView(start);
+            }
+        }
+        return queueConfiguration(plan, newSession(false));
     }
 
     PlanRow requirePlan(long id, boolean lock) {
@@ -303,8 +419,8 @@ class AiOpsPlans {
         store.retire(old.planId(), old.probeId());
     }
 
-    private PlanInput normalize(PlanInput input, long editingActor, long owner, List<NetworkBinding> previousBindings,
-                                List<String> previousEndpoints, boolean previousAutoConfigure, String previousReasoningEffort) {
+    private static PlanInput normalize(PlanInput input, List<NetworkBinding> previousBindings,
+                                       List<String> previousEndpoints, boolean previousAutoConfigure, String previousReasoningEffort) {
         if (input == null) throw invalid("PLAN_REQUIRED");
         String name = required(input.name(), 128, "NAME_INVALID");
         String objective = required(input.objective(), 4000, "OBJECTIVE_INVALID");
@@ -312,9 +428,7 @@ class AiOpsPlans {
         List<String> targetIds = distinct(input.targetIds(), AiOpsTargets.MAX_HOSTS, "TARGETS_INVALID").stream()
                 .map(id -> required(id, 64, "TARGET_ID_INVALID")).distinct().toList();
         List<Long> probeIds = distinct(input.probeIds(), 50, "PROBES_INVALID");
-        List<String> endpoints = input.networkTargets() == null ? previousEndpoints
-                : distinct(input.networkTargets(), 50, "NETWORK_TARGETS_INVALID").stream()
-                        .map(target -> AiOpsNetworkEndpoint.parse(target).value()).distinct().toList();
+        List<String> endpoints = input.networkTargets() == null ? previousEndpoints : endpoints(input.networkTargets());
         if (targetType == null && !targetIds.isEmpty()
                 || targetType != null && (!Set.of("agent", "cluster").contains(targetType) || targetIds.isEmpty())) {
             throw invalid("TARGETS_INVALID");
@@ -324,15 +438,12 @@ class AiOpsPlans {
             targetIds = targetIds.stream().map(id -> {
                 try {
                     long cluster = Long.parseLong(id);
-                    if (cluster <= 0 || !clusters.existsById(cluster)) throw invalid("CLUSTER_NOT_FOUND");
+                    if (cluster <= 0) throw invalid("CLUSTER_NOT_FOUND");
                     return Long.toString(cluster);
                 } catch (NumberFormatException error) {
                     throw invalid("CLUSTER_NOT_FOUND");
                 }
             }).distinct().toList();
-        }
-        if ("agent".equals(targetType) && !acl.requireActiveAgentIds(editingActor).containsAll(targetIds)) {
-            throw invalid("HOST_UNAVAILABLE");
         }
         List<String> channels = distinct(input.notifyChannels(), 20, "NOTIFY_CHANNELS_INVALID").stream()
                 .map(channel -> required(channel, 128, "NOTIFY_CHANNELS_INVALID")).distinct().toList();
@@ -342,25 +453,46 @@ class AiOpsPlans {
         if (effort != null && !Set.of("low", "medium", "high").contains(effort)) {
             throw invalid("REASONING_EFFORT_INVALID");
         }
-        var definition = new PlanInput(name, objective, targetType, targetIds, probeIds, !Boolean.FALSE.equals(input.enabled()),
-                Boolean.TRUE.equals(input.notifyCompleted()), channels, optional(input.provider(), 128, "PROVIDER_INVALID"),
-                optional(input.model(), 256, "MODEL_INVALID"), List.of(), endpoints, autoConfigure, null, effort);
         var explicit = input.networkProbes() == null
                 ? previousBindings.stream().filter(binding -> probeIds.contains(binding.probeId())).toList()
                 : distinct(input.networkProbes(), 50, "NETWORK_BINDING_INVALID");
         if (explicit.stream().map(NetworkBinding::probeId).distinct().count() != explicit.size()) {
             throw invalid("NETWORK_BINDING_INVALID");
         }
-        if (input.networkProbes() != null && !explicit.isEmpty()) {
-            var available = targets.generations(definition, owner);
-            if (explicit.stream().anyMatch(binding -> !probeIds.contains(binding.probeId())
+        return new PlanInput(name, objective, targetType, targetIds, probeIds, !Boolean.FALSE.equals(input.enabled()),
+                Boolean.TRUE.equals(input.notifyCompleted()), channels, optional(input.provider(), 128, "PROVIDER_INVALID"),
+                optional(input.model(), 256, "MODEL_INVALID"), explicit, endpoints, autoConfigure, null, effort);
+    }
+
+    private static List<String> endpoints(List<String> values) {
+        return distinct(values, 50, "NETWORK_TARGETS_INVALID").stream()
+                .map(target -> AiOpsNetworkEndpoint.parse(target).value()).distinct().toList();
+    }
+
+    private void validateModel(PlanInput definition) {
+        String provider = definition.provider();
+        String model = definition.model();
+        // Inherited defaults are resolved by the worker, never pinned at form submission.
+        if (model == null && (provider == null || "default".equals(provider))) return;
+        if (!ChatModelAvailability.available(store.jdbc, provider, model, true)) {
+            throw invalid("MODEL_UNAVAILABLE");
+        }
+    }
+
+    private void validateTargets(PlanInput definition, long actor, boolean explicitBindings) {
+        if ("cluster".equals(definition.targetType()) && definition.targetIds().stream()
+                .anyMatch(id -> !clusters.existsById(Long.valueOf(id)))) throw invalid("CLUSTER_NOT_FOUND");
+        if ("agent".equals(definition.targetType()) && !acl.requireActiveAgentIds(actor).containsAll(definition.targetIds())) {
+            throw invalid("HOST_UNAVAILABLE");
+        }
+        if (explicitBindings && !definition.networkProbes().isEmpty()) {
+            var available = targets.generations(definition, actor);
+            if (definition.networkProbes().stream().anyMatch(binding -> binding.probeId() == null
+                    || !definition.probeIds().contains(binding.probeId())
                     || binding.agentId() == null || !available.containsKey(binding.agentId()))) {
                 throw invalid("NETWORK_BINDING_INVALID");
             }
         }
-        return new PlanInput(name, objective, targetType, targetIds, probeIds, definition.enabled(),
-                definition.notifyCompleted(), channels, definition.provider(), definition.model(), explicit, endpoints,
-                autoConfigure, null, effort);
     }
 
     private Plan view(PlanRow row) {
@@ -380,7 +512,7 @@ class AiOpsPlans {
                 d.probeIds(), row.enabled(), d.notifyCompleted(), d.notifyChannels(), d.provider(), d.model(),
                 d.networkProbes(), row.networkTargets(), row.deleted(), start == null ? null : start.sessionId(), status, error, start,
                 row.createdAt(), row.updatedAt(), d.usesAutomaticSetup(), d.approvalLevels(), firing, d.reasoningEffort(),
-                row.wakeEnabled(), row.wakeVersion());
+                row.wakeEnabled(), row.wakeVersion(), row.approvalRevision());
     }
 
     private static Start configurationState(Start start, boolean current) {
@@ -393,13 +525,7 @@ class AiOpsPlans {
 
     private Start configurationView(StartRow start) {
         if (start.runId() == null) return start.view();
-        // An approval or answer continues the original turn in a new run. Do not use an unrelated follow-up.
-        String run = store.optional("""
-                SELECT attempt.run_id FROM ai_chat_run_attempt origin
-                JOIN ai_chat_run_attempt attempt ON attempt.turn_id=origin.turn_id AND attempt.session_id=origin.session_id
-                WHERE origin.session_id=? AND origin.run_id=? ORDER BY attempt.attempt_no DESC LIMIT 1
-                """, (rs, n) -> rs.getString(1), start.sessionId(), start.runId()).orElse(start.runId());
-        return new Start(start.sessionId(), run, start.status(), start.error());
+        return store.startView(start.sessionId()).orElseGet(start::view);
     }
 
     static <T> List<T> distinct(List<T> values, int max, String error) {

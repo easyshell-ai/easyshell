@@ -1,5 +1,10 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.security.AiSessionAccess;
+import com.easyshell.server.common.exception.BusinessException;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
@@ -17,14 +22,42 @@ import java.util.Optional;
 public class AiChatQueueRepository {
     public static final String DELIVERY_QUEUE = "queue";
     public static final String DELIVERY_STEER = "steer";
+    private static final String STEER_RUN_ID = "_steerRunId";
+    private static final String REPORT_RUN_ID = "_reportRunId";
+    static final String INVESTIGATION_PROTECTED = "INVESTIGATION_SESSION_PROTECTED";
+    private static final String USER_ITEM = " AND NOT EXISTS (SELECT 1 FROM ai_chat_subagent_notification n "
+            + "WHERE n.queue_item_id=ai_chat_queued_message.id)";
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private final JdbcTemplate jdbc;
+    private final AiSessionAccess access;
 
-    public AiChatQueueRepository(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+    public AiChatQueueRepository(JdbcTemplate jdbc) { this(jdbc, null); }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AiChatQueueRepository(JdbcTemplate jdbc, AiSessionAccess access) {
+        this.jdbc = jdbc;
+        this.access = access;
+    }
+
+    boolean investigation(String sessionId) {
+        return access != null && access.isInvestigation(sessionId);
+    }
+
+    void requireUserDelivery(String sessionId) {
+        if (investigation(sessionId)) throw new BusinessException(409, INVESTIGATION_PROTECTED);
+    }
 
     public record Row(long id, String sessionId, long userId, String sourceIp, String requestJson,
                       String state, int attempts, Instant nextAttemptAt, String lastError,
-                      Instant createdAt, Instant updatedAt, String delivery) {
+                      Instant createdAt, Instant updatedAt, String delivery, String steerRunId, boolean reportSteer) {
+        public Row(long id, String sessionId, long userId, String sourceIp, String requestJson,
+                   String state, int attempts, Instant nextAttemptAt, String lastError,
+                   Instant createdAt, Instant updatedAt, String delivery) {
+            this(id, sessionId, userId, sourceIp, requestJson, state, attempts, nextAttemptAt,
+                    lastError, createdAt, updatedAt, delivery, null, false);
+        }
+
         /** Legacy test/constructor shape: every row written before MD-3 was a queue row. */
         public Row(long id, String sessionId, long userId, String sourceIp, String requestJson,
                    String state, int attempts, Instant nextAttemptAt, String lastError,
@@ -40,6 +73,26 @@ public class AiChatQueueRepository {
 
     public long insert(String sessionId, long userId, String sourceIp, String requestJson,
                        Instant nextAttemptAt, String delivery) {
+        // Background reports also use this entry point. They may only join their own actor's run.
+        if (DELIVERY_STEER.equals(delivery)) {
+            var target = activeSteerTarget(sessionId).filter(run -> run.userId() == userId);
+            if (target.isPresent()) {
+                return insertRow(sessionId, userId, sourceIp, bindSteer(requestJson, REPORT_RUN_ID, target.get().runId()),
+                        nextAttemptAt, DELIVERY_STEER);
+            }
+            delivery = DELIVERY_QUEUE;
+        }
+        return insertRow(sessionId, userId, sourceIp, requestJson, nextAttemptAt, delivery);
+    }
+
+    long insertSteer(SteerTarget target, String sourceIp, String requestJson, Instant nextAttemptAt) {
+        requireUserDelivery(target.sessionId());
+        return insertRow(target.sessionId(), target.userId(), sourceIp, bindSteer(requestJson, STEER_RUN_ID, target.runId()),
+                nextAttemptAt, DELIVERY_STEER);
+    }
+
+    private long insertRow(String sessionId, long userId, String sourceIp, String requestJson,
+                           Instant nextAttemptAt, String delivery) {
         KeyHolder key = new GeneratedKeyHolder();
         jdbc.update((org.springframework.jdbc.core.PreparedStatementCreator) connection -> {
             PreparedStatement ps = connection.prepareStatement(
@@ -70,12 +123,37 @@ public class AiChatQueueRepository {
     }
 
     public List<Row> list(long userId, String sessionId) {
+        return list(userId, sessionId, false);
+    }
+
+    List<Row> list(long userId, String sessionId, boolean userItemsOnly) {
+        String query = "SELECT * FROM ai_chat_queued_message WHERE user_id=?" + (userItemsOnly ? USER_ITEM : "");
         if (sessionId == null || sessionId.isBlank()) {
-            return jdbc.query("SELECT * FROM ai_chat_queued_message WHERE user_id=? ORDER BY session_id,id",
-                    this::map, userId);
+            return jdbc.query(query + " ORDER BY session_id,id", this::map, userId);
         }
-        return jdbc.query("SELECT * FROM ai_chat_queued_message WHERE user_id=? AND session_id=? ORDER BY id",
-                this::map, userId, sessionId);
+        return jdbc.query(query + " AND session_id=? ORDER BY id", this::map, userId, sessionId);
+    }
+
+    boolean isSubagentReport(long id) {
+        return !jdbc.queryForList("SELECT 1 FROM ai_chat_subagent_notification WHERE queue_item_id=? LIMIT 1",
+                Integer.class, id).isEmpty();
+    }
+
+    /** Resolve by queue id alone first: a corrupt association must never fall through as human input. */
+    Optional<String> reportContext(Row row) {
+        var reports = jdbc.query("SELECT * FROM ai_chat_subagent_notification WHERE queue_item_id=? LIMIT 2",
+                (rs, n) -> new SubagentTerminalNotificationService.Notification(
+                        rs.getString("notification_id"), rs.getString("parent_session_id"),
+                        rs.getString("child_session_id"), rs.getString("child_run_id"), rs.getLong("user_id"),
+                        rs.getString("source_ip"), rs.getString("agent_name"), rs.getString("description"),
+                        rs.getString("terminal_status"), rs.getString("result_body"), rs.getString("state"), row.id()),
+                row.id());
+        if (reports.isEmpty() && !row.reportSteer()) return Optional.empty();
+        if (reports.size() != 1 || !row.sessionId().equals(reports.get(0).parentSessionId())
+                || row.userId() != reports.get(0).userId() || !"DELIVERED".equals(reports.get(0).state())) {
+            throw new BusinessException(400, "Invalid background report association");
+        }
+        return Optional.of(SubagentTerminalNotificationService.renderSyntheticMessage(reports.get(0)));
     }
 
     public Optional<Row> find(long id, long userId) {
@@ -118,6 +196,36 @@ public class AiChatQueueRepository {
         return count != null && count > 0;
     }
 
+    record SteerTarget(String sessionId, String runId, long userId) { }
+
+    /**
+     * A shared session's owner is not necessarily the actor of its running turn. Keep unmatched
+     * snapshots and turns in the result so a second candidate cannot be hidden by an inner join.
+     */
+    Optional<SteerTarget> activeSteerTarget(String sessionId) {
+        var rows = jdbc.query("""
+                SELECT a.run_id, t.user_id
+                FROM ai_chat_run_snapshot r
+                LEFT JOIN ai_chat_turn t ON t.session_id=r.session_id AND t.status='RUNNING'
+                LEFT JOIN ai_chat_run_attempt a ON a.session_id=r.session_id AND a.turn_id=t.id
+                    AND a.run_id=r.run_id AND a.run_id=t.active_run_id
+                    AND a.status='RUNNING' AND a.finished_at IS NULL
+                    AND t.finished_at IS NULL AND r.status='RUNNING'
+                WHERE r.session_id=? AND r.finished=FALSE LIMIT 2
+                """, (rs, n) -> new SteerTarget(sessionId, rs.getString(1), rs.getLong(2)), sessionId);
+        if (rows.size() != 1) return Optional.empty();
+        var target = rows.get(0);
+        return target.runId() == null || target.runId().isBlank() || target.userId() <= 0
+                ? Optional.empty() : Optional.of(target);
+    }
+
+    boolean wasRunActor(String sessionId, String runId, long userId) {
+        return !jdbc.queryForList("""
+                SELECT 1 FROM ai_chat_run_attempt a JOIN ai_chat_turn t ON t.id=a.turn_id AND t.session_id=a.session_id
+                WHERE a.session_id=? AND a.run_id=? AND t.user_id=?
+                """, Integer.class, sessionId, runId, userId).isEmpty();
+    }
+
     /** WAITING/READY/RESUMING match AiChatContinuationService.findActiveBySession. */
     public boolean hasActiveContinuation(String sessionId) {
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_continuation "
@@ -142,9 +250,25 @@ public class AiChatQueueRepository {
                 + "WHERE id=? AND delivery='steer' AND state='PENDING'", id) == 1;
     }
 
-    public List<Row> steerPendingForUpdate(String sessionId) {
-        return jdbc.query("SELECT * FROM ai_chat_queued_message WHERE session_id=? AND delivery='steer' "
-                + "AND state='PENDING' ORDER BY id FOR UPDATE", this::map, sessionId);
+    List<Row> pendingSteers(SteerTarget target, boolean forUpdate) {
+        boolean reportsOnly = forUpdate ? restrictSteersLocked(target.sessionId()) : investigation(target.sessionId());
+        return jdbc.query("""
+                SELECT q.*, EXISTS(SELECT 1 FROM ai_chat_subagent_notification n
+                    WHERE n.queue_item_id=q.id) AS linked_report
+                FROM ai_chat_queued_message q WHERE q.session_id=? AND q.user_id=?
+                    AND q.delivery='steer' AND q.state='PENDING' ORDER BY q.id
+                """ + (forUpdate ? " FOR UPDATE" : ""), rs -> {
+            var rows = new java.util.ArrayList<Row>();
+            while (rs.next()) {
+                var row = map(rs, rows.size());
+                // Legacy promotions without a trusted outbox binding must wait for independent dispatch.
+                if ((!reportsOnly || row.reportSteer()) && target.runId().equals(row.steerRunId())
+                        && row.reportSteer() == rs.getBoolean("linked_report")) {
+                    rows.add(row);
+                }
+            }
+            return rows;
+        }, target.sessionId(), target.userId());
     }
 
     public int markSteerSending(long id) {
@@ -162,10 +286,24 @@ public class AiChatQueueRepository {
                 trim(error), sessionId);
     }
 
+    /** Returns true for a protected transcript. Only outbox-linked items may remain pending. */
+    boolean restrictSteersLocked(String sessionId) {
+        if (!investigation(sessionId)) return false;
+        jdbc.update("UPDATE ai_chat_queued_message SET state='FAILED', last_error=?, updated_at=CURRENT_TIMESTAMP(6) "
+                        + "WHERE session_id=? AND delivery='steer' AND state='PENDING'" + USER_ITEM,
+                INVESTIGATION_PROTECTED, sessionId);
+        return true;
+    }
+
     public int steerPendingToQueuePending(String sessionId) {
         return jdbc.update("UPDATE ai_chat_queued_message SET delivery='queue', state='PENDING', "
                         + "next_attempt_at=CURRENT_TIMESTAMP(6), last_error=NULL, updated_at=CURRENT_TIMESTAMP(6) "
                         + "WHERE session_id=? AND delivery='steer' AND state='PENDING'", sessionId);
+    }
+
+    public void deferSteer(long id) {
+        jdbc.update("UPDATE ai_chat_queued_message SET delivery='queue', next_attempt_at=CURRENT_TIMESTAMP(6), "
+                + "updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND delivery='steer' AND state='PENDING'", id);
     }
 
     public int steerPendingToQueueFailed(String sessionId, String error) {
@@ -191,28 +329,30 @@ public class AiChatQueueRepository {
                 + "WHERE delivery='steer' AND state IN ('PENDING','SENDING')", String.class);
     }
 
-    public boolean hasSteerPending(String sessionId) {
-        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_queued_message "
-                + "WHERE session_id=? AND delivery='steer' AND state='PENDING'", Integer.class, sessionId);
-        return count != null && count > 0;
-    }
-
     /** Conditional queue→steer transition; zero rows means another actor changed the row. */
     public int promoteToSteer(long id, long userId) {
-        return jdbc.update("UPDATE ai_chat_queued_message SET delivery='steer', updated_at=CURRENT_TIMESTAMP(6) "
-                + "WHERE id=? AND user_id=? AND delivery='queue' AND state='PENDING'", id, userId);
+        var rows = jdbc.query("SELECT * FROM ai_chat_queued_message WHERE id=? AND user_id=? "
+                + "AND delivery='queue' AND state='PENDING'" + USER_ITEM + " FOR UPDATE", this::map, id, userId);
+        if (rows.isEmpty()) return 0;
+        var row = rows.get(0);
+        if (investigation(row.sessionId())) return 0;
+        var target = activeSteerTarget(row.sessionId()).orElse(null);
+        if (target == null || target.userId() != userId) return 0;
+        return jdbc.update("UPDATE ai_chat_queued_message SET delivery='steer', request_json=?, updated_at=CURRENT_TIMESTAMP(6) "
+                        + "WHERE id=? AND user_id=? AND delivery='queue' AND state='PENDING'",
+                bindSteer(row.requestJson(), STEER_RUN_ID, target.runId()), id, userId);
     }
 
     public boolean take(long id, long userId) {
         return jdbc.update("UPDATE ai_chat_queued_message SET state='SENDING', updated_at=CURRENT_TIMESTAMP(6) "
-                + "WHERE id=? AND user_id=? AND delivery='queue' AND state='PENDING'", id, userId) == 1;
+                + "WHERE id=? AND user_id=? AND delivery='queue' AND state='PENDING'" + USER_ITEM, id, userId) == 1;
     }
 
     /** Make a pending queue row due now; the single server dispatcher still owns the send. */
     public int dispatchNow(long id, long userId) {
         return jdbc.update("UPDATE ai_chat_queued_message SET next_attempt_at=CURRENT_TIMESTAMP(6), "
                 + "last_error=NULL, updated_at=CURRENT_TIMESTAMP(6) "
-                + "WHERE id=? AND user_id=? AND delivery='queue' AND state='PENDING'", id, userId);
+                + "WHERE id=? AND user_id=? AND delivery='queue' AND state='PENDING'" + USER_ITEM, id, userId);
     }
 
     /**
@@ -249,12 +389,12 @@ public class AiChatQueueRepository {
     public int retry(long id, long userId) {
         return jdbc.update("UPDATE ai_chat_queued_message SET delivery='queue', state='PENDING', "
                 + "next_attempt_at=CURRENT_TIMESTAMP(6), last_error=NULL, updated_at=CURRENT_TIMESTAMP(6) "
-                + "WHERE id=? AND user_id=? AND state='FAILED'", id, userId);
+                + "WHERE id=? AND user_id=? AND state='FAILED'" + USER_ITEM, id, userId);
     }
 
     public int edit(long id, long userId, String requestJson) {
         return jdbc.update("UPDATE ai_chat_queued_message SET request_json=?, updated_at=CURRENT_TIMESTAMP(6) "
-                + "WHERE id=? AND user_id=? AND delivery='queue' AND state='PENDING'", requestJson, id, userId);
+                + "WHERE id=? AND user_id=? AND delivery='queue' AND state='PENDING'" + USER_ITEM, requestJson, id, userId);
     }
 
     /** Only queue SENDING may be recovered. Steer SENDING means history was already written. */
@@ -264,12 +404,39 @@ public class AiChatQueueRepository {
                 + "WHERE delivery='queue' AND state='SENDING' AND updated_at<?", Timestamp.from(before));
     }
 
+    // The run binding is server-only queue metadata. Strip it before any queue fallback is
+    // deserialized as an AiChatRequest, including after restart, retries and explicit edits.
+    private static String bindSteer(String requestJson, String binding, String runId) {
+        try {
+            return JSON.readValue(requestJson, ObjectNode.class).put(binding, runId).toString();
+        } catch (JsonProcessingException invalid) {
+            throw new IllegalArgumentException("Invalid steer request", invalid);
+        }
+    }
+
     private Row map(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
+        String requestJson = rs.getString("request_json");
+        String runId = null;
+        boolean reportSteer = false;
+        if (requestJson.contains(STEER_RUN_ID) || requestJson.contains(REPORT_RUN_ID)) {
+            try {
+                if (JSON.readTree(requestJson) instanceof ObjectNode request) {
+                    var human = request.remove(STEER_RUN_ID);
+                    var report = request.remove(REPORT_RUN_ID);
+                    reportSteer = report != null;
+                    if (human == null && report != null) runId = report.textValue();
+                    if (report == null && human != null) runId = human.textValue();
+                    requestJson = request.toString();
+                }
+            } catch (JsonProcessingException invalid) {
+                // Malformed rows remain visible for removal but have no steer binding.
+            }
+        }
         return new Row(rs.getLong("id"), rs.getString("session_id"), rs.getLong("user_id"),
-                rs.getString("source_ip"), rs.getString("request_json"), rs.getString("state"),
+                rs.getString("source_ip"), requestJson, rs.getString("state"),
                 rs.getInt("attempts"), toInstant(rs.getTimestamp("next_attempt_at")),
                 rs.getString("last_error"), toInstant(rs.getTimestamp("created_at")),
-                toInstant(rs.getTimestamp("updated_at")), rs.getString("delivery"));
+                toInstant(rs.getTimestamp("updated_at")), rs.getString("delivery"), runId, reportSteer);
     }
 
     private Instant toInstant(Timestamp value) { return value == null ? Instant.EPOCH : value.toInstant(); }

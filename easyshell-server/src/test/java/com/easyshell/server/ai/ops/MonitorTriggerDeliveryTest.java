@@ -11,7 +11,6 @@ import com.easyshell.server.ai.service.stream.ChatRunRepository;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.DispatchSource;
-import com.easyshell.server.model.entity.DispatchConfirmation;
 import com.easyshell.server.monitor.service.MonitorObservation;
 import com.easyshell.server.monitor.service.MonitorProbeExecutor.Metric;
 import com.easyshell.server.monitor.service.MonitorRunCompleted;
@@ -571,32 +570,14 @@ class MonitorTriggerDeliveryTest {
         evaluate(503);
         String incident = latest(trigger).sessionId();
         String manual = store.queue(plan, 1, 1, null, AiOpsStore.newSession(false));
-        jdbc.update("UPDATE ai_ops_start SET status='WAITING',run_id=session_id WHERE plan_id=?", plan);
-        jdbc.update("INSERT INTO task(id,name,status,timeout_seconds,created_by) VALUES('pending','test',0,60,1)");
-        jdbc.update("""
-                INSERT INTO dispatch_confirmation(id,pending_task_id,submitted_by,submitted_username,source,script_type,
-                    final_script,targets_json,script_preview,timeout_seconds,intent_hmac,risk_level,status,created_at,expires_at)
-                VALUES('approval','pending',1,'actor','ai_ops_collector','shell','echo test','[]','echo test',
-                    60,'test','LOW','pending',CURRENT_TIMESTAMP(6),TIMESTAMPADD(MINUTE,10,CURRENT_TIMESTAMP(6)))
-                """);
-        jdbc.update("""
-                INSERT INTO ai_ops_collector_consent(rule_id,plan_id,plan_version,pending_task_id,rule_fingerprint,probes_json)
-                VALUES(1,?,1,'pending','test','[]')
-                """, plan);
-        jdbc.update("""
-                INSERT INTO ai_chat_continuation(id,session_id,user_id,suspended_run_id,loop_kind,wait_kind,wait_ref,
-                    pending_tool_call_id,pending_tool_name,state,context_fingerprint,expires_at)
-                VALUES('wait',?,1,'run','MAIN','RISK_CONFIRMATION','pending','call','tool','WAITING','test',
-                    TIMESTAMPADD(MINUTE,10,CURRENT_TIMESTAMP(6)))
-                """, incident);
         var approval = new AiOpsAutoApproval(store, mock(ObjectProvider.class));
-        var request = new DispatchConfirmation();
-        request.setPendingTaskId("pending");
-        request.setSubmittedBy(1L);
-        request.setRiskLevel("LOW");
-        assertThat(approval.allows(request, DispatchSource.chatSession(incident, null))).isFalse();
-        jdbc.update("UPDATE ai_chat_continuation SET session_id=? WHERE id='wait'", manual);
-        assertThat(approval.allows(request, DispatchSource.chatSession(manual, null))).isTrue();
+        var metric = new OpsApprovalWait(store, incident).collector("metric", 1);
+        var configuration = new OpsApprovalWait(store, manual).collector("manual", 2);
+        tx.executeWithoutResult(s -> {
+            assertThat(approval.allows(metric, DispatchSource.chatSession(incident, null))).isFalse();
+            assertThat(approval.allows(metric, DispatchSource.chatSession(manual, null))).isFalse();
+            assertThat(approval.allows(configuration, DispatchSource.chatSession(manual, null))).isTrue();
+        });
     }
 
     @Test

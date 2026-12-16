@@ -86,7 +86,7 @@ function InspectionLog({ id, fromHistory }: { id: number; fromHistory: boolean }
     </section>
     {analysis && <section className="es-detail-section">
       <h4 className="es-detail-section-title">{t('reports.detail.aiAnalysis')}</h4>
-      <MarkdownContent content={analysis} />
+      <MarkdownContent content={analysis} hideImages />
     </section>}
     {(detail.scriptOutput || !diagnostic && status !== 'pending_confirmation') && <section className="es-detail-section">
       <h4 className="es-detail-section-title">{t('reports.detail.scriptOutput')}</h4>

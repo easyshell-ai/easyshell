@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -24,8 +25,9 @@ public class AiOpsInquiryController {
     public record Question(String question, String taskId) {}
 
     @GetMapping
-    public R<List<AiOpsInquiries.Reply>> list(@PathVariable String sessionId, @CurrentUser ActiveUser actor) {
-        return R.ok(inquiries.list(sessionId, actor.id()));
+    public R<List<AiOpsInquiries.Reply>> list(@PathVariable String sessionId, @CurrentUser ActiveUser actor,
+                                             @RequestParam(required = false) String taskId) {
+        return R.ok(inquiries.list(sessionId, actor.id(), taskId));
     }
 
     @PostMapping

@@ -157,6 +157,27 @@ describe('chat attachments', () => {
   });
   const attachment = { id: 'opaque-id', name: 'server.log', mediaType: 'text/plain', sizeBytes: 3,
     sessionId: null, messageId: null, parseStatus: 'TEXT_EXTRACTED', text: 'log', truncated: false, createdAt: '' };
+  it('marks reused originals only on the wire and rejects stale or duplicate selections', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    const select = hook.result.current.handleReuseAttachments;
+    const original = { ...attachment, inUse: true };
+    act(() => select([original]));
+    act(() => select([original]));
+    expect(hook.result.current.attachments).toHaveLength(1);
+    expect(hook.result.current.attachments[0].attachment?.id).toBe(original.id);
+    act(() => hook.result.current.handleNewChat());
+    act(() => select([original]));
+    expect(hook.result.current.attachments).toEqual([]);
+    act(() => hook.result.current.handleReuseAttachments([original]));
+    act(() => hook.result.current.setInputValue('Review the log'));
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send.mock.calls[0][0].attachmentIds).toEqual(['reuse:opaque-id']);
+    expect(hook.result.current.messages[0].attachments?.[0].id).toBe('opaque-id');
+    expect(uploadChatAttachment).not.toHaveBeenCalled();
+  });
+
   it('blocks sends while uploading, then sends only opaque ids and clears the draft', async () => {
     let resolve!: (value: unknown) => void;
     vi.mocked(uploadChatAttachment).mockReturnValue(new Promise(done => { resolve = done; }) as never);

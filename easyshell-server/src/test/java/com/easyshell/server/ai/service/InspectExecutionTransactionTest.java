@@ -258,7 +258,7 @@ class InspectExecutionTransactionTest {
         assertThat(summary.targets()).containsExactly(new Target(host, 7));
         long other = user();
         assertThatThrownBy(() -> decisions.confirm(pending, other)).isInstanceOf(BusinessException.class);
-        assertThatThrownBy(() -> decisions.confirmAutomatically(pending, actor)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> decisions.confirmAutomatically(pending, actor, "chat", 1)).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> decisions.confirmForOpsPlan(pending, actor)).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> decisions.confirm(pending, actor, Decision.ALWAYS)).isInstanceOf(BusinessException.class);
         assertWaiting(result);

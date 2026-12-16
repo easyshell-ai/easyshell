@@ -1,5 +1,5 @@
 /** Opens the in-app settings dialog without leaving the current workspace. */
-export type SettingsCategory = 'general' | 'ai' | 'agents' | 'security' | 'channels' | 'system' | 'advanced' | 'memory' | 'usage';
+export type SettingsCategory = 'general' | 'ai' | 'agents' | 'security' | 'channels' | 'system' | 'advanced' | 'memory' | 'usage' | 'storage';
 
 export const OPEN_SETTINGS_EVENT = 'easyshell:open-settings';
 

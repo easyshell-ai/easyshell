@@ -47,6 +47,9 @@ public class AuditQueryTool {
         }
         if (limit <= 0) limit = 20;
         if (limit > 100) limit = 100;
+        if (action != null && !action.isBlank() && !action.strip().matches("[A-Za-z0-9_.:-]{1,64}")) {
+            return "INVALID_AUDIT_ACTION";
+        }
 
         PageRequest pageable = PageRequest.of(0, limit, Sort.by(Sort.Direction.DESC, "createdAt"));
 
@@ -64,24 +67,18 @@ public class AuditQueryTool {
         }
 
         StringBuilder sb = new StringBuilder();
-        sb.append(String.format("审计日志 (共 %d 条，显示 %d 条):\n\n",
-                page.getTotalElements(), page.getContent().size()));
-
         for (AuditLog log : page.getContent()) {
-            sb.append(String.format("[%s] %s | 用户: %s | 资源: %s/%s | 结果: %s\n",
-                    StorageTime.iso(log.getCreatedAt()),
-                    log.getAction(),
-                    log.getUsername() != null ? log.getUsername() : "ID:" + log.getUserId(),
-                    log.getResourceType() != null ? log.getResourceType() : "-",
-                    log.getResourceId() != null ? log.getResourceId() : "-",
-                    log.getResult()));
-            if (log.getDetail() != null && !log.getDetail().isBlank()) {
-                String detail = log.getDetail().length() > 100
-                        ? log.getDetail().substring(0, 100) + "..."
-                        : log.getDetail();
-                sb.append("  详情: ").append(detail).append("\n");
-            }
+            // Resource IDs and free-form details can contain personal grants, arguments and raw output.
+            if ("ai_ops_authorization".equalsIgnoreCase(log.getResourceType())
+                    || "AI_OPS_REPAIR_REVOKE".equalsIgnoreCase(log.getAction())) continue;
+            sb.append(String.format("[%s] %s | 用户 ID: %s | 资源类型: %s | 结果: %s\n",
+                    StorageTime.iso(log.getCreatedAt()), code(log.getAction()), log.getUserId(),
+                    code(log.getResourceType()), code(log.getResult())));
         }
-        return sb.toString();
+        return sb.isEmpty() ? "本页无可共享的审计记录" : "本页可共享的审计记录：\n" + sb;
+    }
+
+    private static String code(String value) {
+        return value != null && value.matches("[A-Za-z0-9_.:-]{1,64}") ? value : "-";
     }
 }

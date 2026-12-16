@@ -31,10 +31,13 @@ class ChannelMessageRouterTest {
         when(configs.findByConfigKey("ai.channel.telegram.allowed-chat-ids")).thenReturn(Optional.of(targets));
         var router=new ChannelMessageRouter(List.of(channel),configs,mock(CryptoUtils.class));router.init();
         Logger logger = (Logger) LoggerFactory.getLogger(ChannelMessageRouter.class);
+        Level previousLevel = logger.getLevel();
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         logger.addAppender(appender);
         try {
+            // A preceding Spring context may have set the inherited threshold to WARN.
+            logger.setLevel(Level.INFO);
             var receipt = router.pushMessageDetailed("telegram", "notification");
             assertEquals(PushOutcome.DELIVERED, receipt.outcome()); // legacy aggregate retained
             assertTrue(receipt.partial());
@@ -42,6 +45,8 @@ class ChannelMessageRouterTest {
                     "target-3", PushOutcome.PUSH_FAILED), receipt.targets());
             assertFalse(receipt.toString().contains("secret"));
             assertEquals(3, appender.list.size());
+            assertEquals(List.of(Level.INFO, Level.WARN, Level.WARN),
+                    appender.list.stream().map(ILoggingEvent::getLevel).toList());
             for (ILoggingEvent event : appender.list) {
                 assertFalse(event.getFormattedMessage().contains("secret"));
                 assertNull(event.getThrowableProxy());
@@ -49,6 +54,7 @@ class ChannelMessageRouterTest {
             verify(channel).pushMessageWithOutcome("accepted-secret", "notification");
             verify(channel).pushMessageWithOutcome("timeout-secret", "notification");
         } finally {
+            logger.setLevel(previousLevel);
             logger.detachAppender(appender);
             appender.stop();
         }

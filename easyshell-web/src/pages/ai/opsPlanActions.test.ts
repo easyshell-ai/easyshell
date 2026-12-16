@@ -12,7 +12,7 @@ const ok = <T>(data: T) => ({ code: 200, message: '', data });
 const waiting = { sessionId: 'ops_config_auto_1_original', status: 'WAITING', runId: 'original' };
 const cancelled = { ...waiting, status: 'CANCELLED', error: 'AI_OPS_PLAN_CHANGED' };
 const plan: OpsPlan = {
-  id: 4, version: 1, name: 'Disk usage', objective: 'Watch disk', targetType: 'agent', targetIds: ['a'],
+  id: 4, version: 1, approvalRevision: 0, name: 'Disk usage', objective: 'Watch disk', targetType: 'agent', targetIds: ['a'],
   probeIds: [], enabled: true, autoConfigure: true, wakeEnabled: true, wakeVersion: 1,
   notifyCompleted: false, notifyChannels: [], configuration: waiting,
 };
@@ -41,7 +41,7 @@ it('offers a restart after wake resumes but still opens the previous setup from 
   expect(result.current.session).toBe(waiting.sessionId);
   expect(runOpsPlan).not.toHaveBeenCalled();
   await act(() => result.current.run(resumed));
-  expect(runOpsPlan).toHaveBeenCalledExactlyOnceWith(plan.id);
+  expect(runOpsPlan).toHaveBeenCalledExactlyOnceWith(plan.id, plan.version);
   expect(result.current.session).toBe('ops_config_fresh');
 });
 
@@ -51,14 +51,14 @@ it.each([cancelled, waiting])('rechecks stale Continue against a $status session
   const { result } = mount();
   await act(() => result.current.run(plan));
   expect(getOpsConfigurationSession).toHaveBeenCalledExactlyOnceWith(waiting.sessionId);
-  expect(runOpsPlan).toHaveBeenCalledExactlyOnceWith(plan.id);
+  expect(runOpsPlan).toHaveBeenCalledExactlyOnceWith(plan.id, plan.version);
   expect(result.current.session).toBe('ops_config_fresh');
 });
 
 it('continues an eligible explicit setup while wake is paused without starting another run', async () => {
   const configuration = { ...waiting, sessionId: 'ops_config_explicit' };
   const paused = { ...plan, wakeEnabled: false, wakeVersion: 2, configuration };
-  vi.mocked(getOpsConfigurationSession).mockResolvedValue(ok({ ...context, configuration, approvals: { version: 1, levels: [] } }));
+  vi.mocked(getOpsConfigurationSession).mockResolvedValue(ok({ ...context, configuration, approvals: { version: 1, approvalRevision: 0, levels: [] } }));
   const { result } = mount();
   expect(result.current.setupAction(paused).label).toBe('aiOps.continueSetup');
   await act(() => result.current.run(paused));

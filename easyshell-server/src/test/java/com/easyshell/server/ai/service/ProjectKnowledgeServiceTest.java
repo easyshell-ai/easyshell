@@ -80,7 +80,6 @@ class ProjectKnowledgeServiceTest {
         assertThat(updated.version()).isEqualTo(first.version() + 1);
         assertThat(knowledge.listForSession("s1", 1L)).filteredOn(item -> item.id().equals(second.id()))
                 .extracting(ProjectKnowledgeService.KnowledgeView::ready).containsExactly(true);
-        assertThat(knowledge.contextForSession("s1")).contains("Project knowledge", "Second");
     }
 
     @Test void corruptedDependencyDataFailsWith500AndNoWrite() {
@@ -114,9 +113,6 @@ class ProjectKnowledgeServiceTest {
         assertThat(knowledge.listForSession("s2", 2L)).containsExactly(sessionNote);
         assertThat(knowledge.listForSession("s3", 2L)).isEmpty();
         assertThat(knowledge.listForSession("s5", 1L)).isEmpty();
-        assertThat(knowledge.contextForSession("s4")).contains("Cluster note").doesNotContain("Session note");
-        assertThat(knowledge.contextForSession("s2")).contains("Session note").doesNotContain("Cluster note");
-        assertThat(knowledge.contextForSession("s3")).isNull();
         assertThatThrownBy(() -> knowledge.listForSession("s2", 3L))
                 .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(403));
         assertThatThrownBy(() -> knowledge.listForSession("absent", 1L))
@@ -156,7 +152,8 @@ class ProjectKnowledgeServiceTest {
         assertThat(knowledge.sources("s1", 2L)).containsExactly(source);
         assertThat(knowledge.sources("s4", 2L)).isEmpty();
         assertThat(knowledge.listForSession("s1", 1L)).isEmpty();
-        assertThat(knowledge.contextForSession("s1")).contains("External source context", "Disk full", "host A /var is 98%");
+        assertThatThrownBy(() -> knowledge.sources("s1", 3L))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(403));
         knowledge.deleteSource("s1", source.id(), 1L);
         assertThat(knowledge.sources("s1", 1L)).isEmpty();
     }

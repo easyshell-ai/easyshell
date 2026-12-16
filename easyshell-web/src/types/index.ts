@@ -674,6 +674,7 @@ export interface AiChatSession {
   archivedAt?: string | null;
   /** Host-security transcripts are reachable from the security pages, not the chat sidebar. */
   securityInvestigation?: boolean;
+  reviewOnly?: boolean;
 }
 
 export interface ChatTraceEntry {
@@ -758,6 +759,10 @@ export interface AiChatMessage {
 }
 
 export interface AiChatRequest {
+  autoApprove?: import('../api/autoApprove').AutoApproveRequest;
+  incidentRef?: string;
+  viewerZone?: string;
+  connectorId?: string;
   executionMode?: 'PLAN' | 'BUILD';
   workspaceClusterId?: number | null;
   attachmentIds?: string[];

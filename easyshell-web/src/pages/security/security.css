@@ -1216,6 +1216,28 @@
   padding-block-start: 14px;
 }
 
+@media (max-width: 767px), (pointer: coarse) {
+  .security-launch-heading {
+    padding-inline-end: 44px;
+    overflow-wrap: anywhere;
+    hyphens: auto;
+  }
+
+  .security-launch-modal .ant-modal-close {
+    inset-block-start: 8px;
+    inset-inline-end: 8px;
+    inline-size: 44px;
+    block-size: 44px;
+  }
+
+  .security-launch-heading .es-help-tip {
+    flex: none;
+    min-inline-size: 44px;
+    min-block-size: 44px;
+    margin-block: -8px;
+  }
+}
+
 @media (max-width: 600px) {
   .security-launch-modal.ant-modal { top: 12px; }
   .security-launch-modal .ant-modal-container { padding: 16px; }
@@ -1895,6 +1917,20 @@
   white-space: pre-wrap;
 }
 
+.security-scan-target-panel {
+  overflow-wrap: anywhere;
+}
+
+.security-scan-target-panel :is(.security-host-identity, .security-host-primary) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.security-scan-target-panel .ant-tag {
+  max-width: 100%;
+  white-space: normal;
+}
+
 .security-scan-targets {
   display: flex;
   flex-direction: column;
@@ -2002,6 +2038,25 @@
 
   .security-scan-hero-meta > span + span::before {
     display: none;
+  }
+
+  .security-scan-retry.ant-alert {
+    flex-wrap: wrap;
+    row-gap: 12px;
+    overflow-wrap: anywhere;
+  }
+
+  .security-scan-retry.ant-alert .ant-alert-actions {
+    flex-basis: 100%;
+    min-width: 0;
+    margin-inline-start: 0;
+  }
+
+  .security-scan-retry .ant-btn {
+    width: 100%;
+    min-height: 44px;
+    height: auto;
+    white-space: normal;
   }
 
   .security-console .security-panel-head,

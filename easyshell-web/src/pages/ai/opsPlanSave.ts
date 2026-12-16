@@ -14,7 +14,7 @@ function options(values?: string[]) {
 }
 
 // Match AiOpsNetworkEndpoint without rewriting raw paths, queries, or explicit default ports like URL does.
-function canonicalAddress(value: string): string {
+export function canonicalAddress(value: string): string {
   const address = value.trim();
   const parts = /^(https?:\/\/)?(\[[^\]]+\]|[^:/?]+)(?::(\d+))?([/?].*)?$/i.exec(address);
   if (!parts) return address.toLowerCase(); // Unbracketed IPv6 host.
@@ -24,13 +24,14 @@ function canonicalAddress(value: string): string {
   return `${scheme.toLowerCase()}${host.toLowerCase()}${port ? `:${Number(port)}` : ''}${suffix}`;
 }
 
-export function matchesPlanSave(saved: OpsPlan, input: OpsPlanInput, previous: OpsPlan | null): boolean {
-  if (previous && saved.id !== previous.id) return false;
+// Only an edit has a known plan ID. A creation is recovered exclusively by submission key.
+export function matchesPlanSave(saved: OpsPlan, input: OpsPlanInput, previous: OpsPlan): boolean {
+  if (saved.id !== previous.id) return false;
   if (saved.name !== input.name.trim() || saved.objective !== input.objective.trim()) return false;
 
   // Omitted settings retain their previous values; explicit empty selections clear them.
-  const bindings = input.networkProbes ?? previous?.networkProbes?.filter(item => input.probeIds.includes(item.probeId)) ?? [];
-  const addresses = input.networkTargets ?? previous?.networkTargets ?? [];
+  const bindings = input.networkProbes ?? previous.networkProbes?.filter(item => input.probeIds.includes(item.probeId)) ?? [];
+  const addresses = input.networkTargets ?? previous.networkTargets ?? [];
   const targetIds = input.targetIds.map(id => input.targetType === 'cluster'
     ? id.trim().replace(/^\+?0*(?=\d)/, '') : id.trim());
   return (saved.targetType ?? null) === input.targetType && sameSelection(saved.targetIds, [...new Set(targetIds)])
@@ -38,11 +39,11 @@ export function matchesPlanSave(saved: OpsPlan, input: OpsPlanInput, previous: O
     && sameSelection(saved.networkTargets ?? [], [...new Set(addresses.map(canonicalAddress))])
     && sameBindings(saved.networkProbes ?? [], bindings)
     && saved.enabled === input.enabled
-    && (saved.autoConfigure ?? true) === (input.autoConfigure ?? previous?.autoConfigure ?? true)
-    && sameSelection(options(saved.autoApproveLevels), options(input.autoApproveLevels ?? previous?.autoApproveLevels))
+    && (saved.autoConfigure ?? true) === (input.autoConfigure ?? previous.autoConfigure ?? true)
+    && sameSelection(options(saved.autoApproveLevels), options(input.autoApproveLevels ?? previous.autoApproveLevels))
     && saved.notifyCompleted === input.notifyCompleted
     && sameSelection(options(saved.notifyChannels), options(input.notifyChannels))
     && (saved.provider ?? '') === (input.provider?.trim() ?? '')
     && (saved.model ?? '') === (input.model?.trim() ?? '')
-    && (saved.reasoningEffort ?? '') === (input.reasoningEffort ?? previous?.reasoningEffort ?? '');
+    && (saved.reasoningEffort ?? '') === (input.reasoningEffort ?? previous.reasoningEffort ?? '');
 }

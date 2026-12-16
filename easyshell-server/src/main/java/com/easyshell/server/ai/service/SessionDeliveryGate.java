@@ -2,6 +2,8 @@ package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.security.AiLegacySessionWriter;
+import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.common.exception.BusinessException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.EventListener;
@@ -28,6 +30,8 @@ public class SessionDeliveryGate {
     private final AiChatRuns runs;
     private final AiChatQueueRepository queue;
     private final AiChatSessionRepository sessions;
+    private final AiLegacySessionWriter writer;
+    private final AiSessionAccess access;
     private final Map<String, Long> stoppedAt = new ConcurrentHashMap<>();
 
     @Value("${easyshell.chat.stop-wait-ms:2000}")
@@ -35,9 +39,17 @@ public class SessionDeliveryGate {
 
     public SessionDeliveryGate(AiChatRuns runs, AiChatQueueRepository queue,
                                AiChatSessionRepository sessions) {
+        this(runs, queue, sessions, null, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public SessionDeliveryGate(AiChatRuns runs, AiChatQueueRepository queue, AiChatSessionRepository sessions,
+                               AiLegacySessionWriter writer, AiSessionAccess access) {
         this.runs = runs;
         this.queue = queue;
         this.sessions = sessions;
+        this.writer = writer;
+        this.access = access;
     }
 
     public record Decision(AiChatSession session, boolean canSteer, boolean canDispatch,
@@ -68,7 +80,28 @@ public class SessionDeliveryGate {
         var candidates = queue.firstQueueForSessionForUpdate(sessionId, now, 1);
         if (candidates.isEmpty()) return null;
         AiChatQueueRepository.Row row = candidates.get(0);
+        if (queue.investigation(sessionId)) {
+            deliverInvestigationReport(row);
+            return null;
+        }
         return queue.claimQueue(row.id()) ? row : null;
+    }
+
+    /** A late report is history, not a new user turn. Append and acknowledge together;
+     * even a tool-free follow-up run would supersede the failed attempt's retry evidence. */
+    private void deliverInvestigationReport(AiChatQueueRepository.Row row) {
+        String text;
+        try {
+            text = queue.reportContext(row).orElseThrow(() ->
+                    new BusinessException(409, AiChatQueueRepository.INVESTIGATION_PROTECTED));
+            if (!access.investigationFinished(row.sessionId(), row.userId())) return;
+        } catch (BusinessException rejected) {
+            queue.fail(row.id(), rejected.getMessage());
+            return;
+        }
+        if (!queue.claimQueue(row.id())) return;
+        writer.saveMessage(row.sessionId(), "user", text, null, null);
+        if (queue.complete(row.id()) != 1) throw new IllegalStateException("Report claim lost");
     }
 
     @EventListener

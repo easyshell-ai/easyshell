@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.model.entity;
 
+import com.easyshell.server.ai.service.ChatMessageServerSegments;
 import com.easyshell.server.model.entity.BaseEntity;
 import jakarta.persistence.*;
 import lombok.Getter;
@@ -52,4 +53,25 @@ public class AiIterationMessage extends BaseEntity {
 
     @Column(name = "duration_ms")
     private Long durationMs;
+
+    @PrePersist
+    @PreUpdate
+    @PostLoad
+    private void protectTrace() {
+        toolArgs = getToolArgs();
+        toolResult = getToolResult();
+        content = getContent();
+    }
+
+    public String getToolArgs() {
+        return ChatMessageServerSegments.privatePayload(toolName, toolArgs) ? null : toolArgs;
+    }
+
+    public String getToolResult() {
+        return ChatMessageServerSegments.privatePayload(toolName, toolResult) ? null : toolResult;
+    }
+
+    public String getContent() {
+        return ChatMessageServerSegments.privatePayload(toolName, content) ? null : content;
+    }
 }

@@ -11,7 +11,6 @@ import com.easyshell.server.hostsecurity.entity.HostSecurityScanTarget;
 import com.easyshell.server.hostsecurity.model.HostSecurityDisposition;
 import com.easyshell.server.hostsecurity.model.HostSecurityLaunchState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
-import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
 import com.easyshell.server.hostsecurity.model.HostSecuritySeverity;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingDetailVO;
 import com.easyshell.server.hostsecurity.model.vo.HostSecurityFindingPageVO;
@@ -43,15 +42,11 @@ import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -218,7 +213,7 @@ public class HostSecurityQueryService {
         }
     }
 
-    public HostSecurityScanVO scanDetail(HostSecurityScan scan) {
+    public HostSecurityScanVO scanDetail(HostSecurityScan scan, Long viewerId) {
         List<HostSecurityScanTarget> rawTargets = targets.findByScanId(scan.getId());
         if (rawTargets == null) rawTargets = List.of();
         JsonNode reqNode = HostSecurityJson.readTree(json, scan.getRequestSnapshotJson());
@@ -243,7 +238,14 @@ public class HostSecurityQueryService {
         }).toList();
 
         long observationCount = observations.countByScanId(scan.getId());
-        LaunchFacts launch = resolveLaunchFacts(scan, observationCount);
+        var launch = ScanLaunchFacts.resolve(scan, observationCount, submissions, chatRuns, jdbc);
+        boolean unknown = launch.state() == HostSecurityLaunchState.UNKNOWN;
+        boolean owner = viewerId != null && viewerId.equals(scan.getActorUserId());
+        boolean canResume = !unknown && owner && submissions != null
+                && HostSecurityScanService.retryableAttempt(jdbc, scan, scan.getAiRunId(), null)
+                && (chatRuns == null || chatRuns.activeRunId(scan.getAiSessionId()) == null)
+                && submissions.find(viewerId, HostSecurityJson.sha256(HostSecurityScanService.retryKey(scan.getId(), scan.getAiRunId())))
+                        .isEmpty();
 
         return HostSecurityScanVO.builder()
                 .id(scan.getId())
@@ -251,11 +253,12 @@ public class HostSecurityQueryService {
                 .actorUserId(scan.getActorUserId())
                 .aiSessionId(scan.getAiSessionId())
                 .aiRunId(launch.runId())
-                .aiTurnId(scan.getAiTurnId())
+                .aiTurnId(unknown ? null : scan.getAiTurnId())
                 .status(scan.getStatus())
                 .launchState(launch.state())
-                .canStart(launch.canStart())
-                .canStop(launch.canStop())
+                .canStart(owner && launch.canStart())
+                .canStop(owner && launch.canStop())
+                .canResume(canResume)
                 .coverage(scan.getCoverage())
                 .objective(textField(reqNode, "objective"))
                 .scope(textField(reqNode, "scope"))
@@ -269,9 +272,9 @@ public class HostSecurityQueryService {
                 .occurrenceId(scan.getOccurrenceId())
                 .reportState(scan.getReportState())
                 .notificationState(scan.getNotificationState())
-                .latestStep(resolveLatestStep(scan))
-                .waitingSummary(resolveWaitingSummary(scan))
-                .inFlightTasks(countInFlightJobs(scan))
+                .latestStep(unknown ? null : resolveLatestStep(scan))
+                .waitingSummary(unknown ? null : resolveWaitingSummary(scan))
+                .inFlightTasks(unknown ? 0 : countInFlightJobs(scan))
                 .createdAt(scan.getCreatedAt())
                 .startedAt(scan.getStartedAt())
                 .finishedAt(scan.getFinishedAt())
@@ -280,11 +283,7 @@ public class HostSecurityQueryService {
                 .build();
     }
 
-    public HostSecurityScanPageVO scans(String status, int page, int size) {
-        return scans(status, null, page, size);
-    }
-
-    public HostSecurityScanPageVO scans(String status, Boolean active, int page, int size) {
+    public HostSecurityScanPageVO scans(String status, Boolean active, int page, int size, Long viewerId) {
         int safePage = Math.max(page, 0);
         int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
         HostSecurityScanStatus statusFilter = parseScanStatus(status);
@@ -321,7 +320,8 @@ public class HostSecurityQueryService {
             JsonNode defNode = HostSecurityJson.readTree(json, scan.getDefinitionSnapshotJson());
             Map<String, SnapshotHost> snapshotHosts = parseSnapshotHosts(defNode);
             long fCount = findingCounts.getOrDefault(scan.getId(), 0L);
-            LaunchFacts launch = resolveLaunchFacts(scan, fCount);
+            var launch = ScanLaunchFacts.resolve(scan, fCount, submissions, chatRuns, jdbc);
+            boolean owner = viewerId != null && viewerId.equals(scan.getActorUserId());
             List<HostSecurityScanTarget> sTargets = targetsByScan.getOrDefault(scan.getId(), List.of());
             List<HostSecurityScanTargetBriefVO> briefs = sTargets.stream()
                     .limit(MAX_BRIEF_TARGETS)
@@ -339,7 +339,8 @@ public class HostSecurityQueryService {
                         return new HostSecurityScanTargetBriefVO(aid, hostname, ip, online);
                     })
                     .toList();
-            boolean isActive = scan.getStatus() != null && !scan.getStatus().terminal();
+            boolean isActive = launch.state() != HostSecurityLaunchState.UNKNOWN
+                    && scan.getStatus() != null && !scan.getStatus().terminal();
             return new HostSecurityScanSummaryVO(
                     scan.getId(),
                     scan.getScanType(),
@@ -355,13 +356,13 @@ public class HostSecurityQueryService {
                     launch.runId(),
                     textField(reqNode, "objective"),
                     launch.state(),
-                    launch.canStart(),
-                    launch.canStop(),
+                    owner && launch.canStart(),
+                    owner && launch.canStop(),
                     scan.getScheduledTaskId(),
                     scan.getReportState(),
                     scan.getUpdatedAt(),
                     isActive ? resolveLatestStep(scan) : null,
-                    scan.getStatus() == HostSecurityScanStatus.WAITING ? resolveWaitingSummary(scan) : null,
+                    isActive && scan.getStatus() == HostSecurityScanStatus.WAITING ? resolveWaitingSummary(scan) : null,
                     briefs);
         }).toList();
         return new HostSecurityScanPageVO(items, result.getNumber(), result.getSize(),
@@ -469,51 +470,6 @@ public class HostSecurityQueryService {
         }
         long activeScans = scans.countByStatusIn(ACTIVE_STATUSES);
         return new HostSecurityOverviewVO(findings.count(), unresolved, activeScans, bySeverity, byDisposition);
-    }
-
-    private record LaunchFacts(HostSecurityLaunchState state, boolean canStart, boolean canStop, String runId) {
-    }
-
-    private LaunchFacts resolveLaunchFacts(HostSecurityScan scan, long evidenceCount) {
-        String runId = blankToNull(scan.getAiRunId());
-        if (runId == null && chatRuns != null && scan.getAiSessionId() != null) {
-            runId = blankToNull(chatRuns.activeRunId(scan.getAiSessionId()));
-        }
-        HostSecurityScanStatus status = scan.getStatus();
-        if (status != HostSecurityScanStatus.PENDING) {
-            boolean stoppable = status == HostSecurityScanStatus.RUNNING
-                    || status == HostSecurityScanStatus.WAITING;
-            return new LaunchFacts(HostSecurityLaunchState.STARTED, false, stoppable, runId);
-        }
-        if (runId != null || scan.getStartedAt() != null || evidenceCount > 0) {
-            return new LaunchFacts(HostSecurityLaunchState.SUBMITTED, false, true, runId);
-        }
-        if (scan.getScanType() == HostSecurityScanType.SCHEDULED) {
-            return new LaunchFacts(HostSecurityLaunchState.SUBMITTED, false, false, null);
-        }
-        if (submissions != null && scan.getActorUserId() != null && scan.getId() != null) {
-            String keyDigest = sha256Hex(HostSecurityScanService.manualStartKey(scan.getId()));
-            var entry = submissions.find(scan.getActorUserId(), keyDigest);
-            if (entry.isPresent()) {
-                if ("ASSOCIATED".equals(entry.get().state())) {
-                    return new LaunchFacts(HostSecurityLaunchState.SUBMITTED, false, true, entry.get().runId());
-                }
-                return new LaunchFacts(HostSecurityLaunchState.UNKNOWN, false, false, null);
-            }
-        }
-        if (jdbc != null && scan.getAiSessionId() != null) {
-            try {
-                Boolean hasSessionWork = jdbc.query(
-                        "SELECT 1 FROM ai_chat_run_snapshot WHERE session_id=? LIMIT 1",
-                        (java.sql.ResultSet rs) -> Boolean.valueOf(rs.next()), scan.getAiSessionId());
-                if (Boolean.TRUE.equals(hasSessionWork)) {
-                    return new LaunchFacts(HostSecurityLaunchState.SUBMITTED, false, true, null);
-                }
-            } catch (RuntimeException ignored) {
-                // Unit/H2 fixture without chat tables falls back to NOT_STARTED.
-            }
-        }
-        return new LaunchFacts(HostSecurityLaunchState.NOT_STARTED, true, false, null);
     }
 
     private String resolveLatestStep(HostSecurityScan scan) {
@@ -636,15 +592,6 @@ public class HostSecurityQueryService {
             }
         }
         return map;
-    }
-
-    private static String sha256Hex(String value) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException("SHA-256 unavailable", impossible);
-        }
     }
 
     private static HostSecurityScanStatus parseScanStatus(String value) {

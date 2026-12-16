@@ -1,23 +1,18 @@
 import type { ThemeConfig } from 'antd';
 import { theme } from 'antd';
-import { accentAlpha, DEFAULT_ACCENT, normalizeAccent, readableAccent } from './appearance';
+import { accentAlpha, DEFAULT_ACCENT, DEFAULT_PRESET, normalizeAccent, readableAccent, THEME_PRESETS, type ThemePreset } from './appearance';
 
 /** Single source for the site's Ant Design and --es-* tokens. */
 const FONT_SANS = "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', 'Noto Sans CJK SC', 'Noto Sans CJK TC', 'Noto Sans CJK JP', 'Noto Sans CJK KR', 'PingFang SC', 'PingFang TC', 'Hiragino Sans', 'Yu Gothic UI', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Microsoft YaHei', 'Microsoft JhengHei', sans-serif";
 const FONT_MONO = "'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, Consolas, 'Noto Sans Mono CJK SC', monospace";
 
-const palette = {
-  canvas: '#f5f7f9', soft: '#eff3f6', fillStrong: '#e3eaf0', white: '#ffffff',
-  ink: '#172435', body: '#3f5064', muted: '#5c6b7d',
-  hairline: '#cdd6df', hairlineSoft: '#dfe6ec',
-  dark: '#101720', darkSoft: '#17212d', darkElevated: '#1e2b39', darkFill: '#253344',
-  darkBorder: '#405064', darkSplit: '#2e3c4d', darkText: '#ebf1f7', darkBody: '#cbd6e2', darkMuted: '#a3b3c6',
-  teal: '#00645e', mint: '#60d6c2', amber: '#ffc477', green: '#64d49b', red: '#ff9292', blue: '#86bfff',
+const shared = {
+  white: '#ffffff', amber: '#ffc477', green: '#64d49b', red: '#ff9292', blue: '#86bfff',
   successText: '#137345', warningText: '#914b0a', errorText: '#b52232', infoText: '#155bb6',
 } as const;
 
-function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig {
-  const p = palette;
+function createTheme(isDark: boolean, accentColor: string = DEFAULT_ACCENT, preset: ThemePreset = DEFAULT_PRESET): ThemeConfig {
+  const p = { ...shared, ...THEME_PRESETS[preset] };
   const surface = isDark ? p.darkSoft : p.white;
   const elevated = isDark ? p.darkElevated : p.white;
   const canvas = isDark ? p.dark : p.canvas;
@@ -28,11 +23,9 @@ function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig
   const muted = isDark ? p.darkMuted : p.muted;
   const border = isDark ? p.darkBorder : p.hairline;
   const split = isDark ? p.darkSplit : p.hairlineSoft;
-  const custom = accentColor !== DEFAULT_ACCENT;
   const primary = readableAccent(accentColor, p.white);
   // Leave contrast headroom for the same link on tinted rows, tabs and selected menu items.
-  const accent = custom ? readableAccent(accentColor, isDark ? elevated : canvas, isDark ? 6.9 : 5.8)
-    : isDark ? p.mint : p.teal;
+  const accent = readableAccent(accentColor, isDark ? elevated : canvas, isDark ? 6.9 : 5.8);
   const selected = accentAlpha(accent, isDark ? 0.10 : 0.08);
   const selectedHover = accentAlpha(accent, isDark ? 0.14 : 0.12);
   const success = isDark ? p.green : p.successText;
@@ -203,7 +196,8 @@ function createTheme(isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig
 
 export const darkTheme = createTheme(true);
 export const lightTheme = createTheme(false);
-export const themeByMode = (isDark: boolean, accentColor = DEFAULT_ACCENT): ThemeConfig => {
-  const accent = normalizeAccent(accentColor) ?? DEFAULT_ACCENT;
-  return accent === DEFAULT_ACCENT ? (isDark ? darkTheme : lightTheme) : createTheme(isDark, accent);
+export const themeByMode = (isDark: boolean, accentColor?: string, preset: ThemePreset = DEFAULT_PRESET): ThemeConfig => {
+  const accent = normalizeAccent(accentColor) ?? THEME_PRESETS[preset].accent;
+  return preset === DEFAULT_PRESET && accent === DEFAULT_ACCENT
+    ? (isDark ? darkTheme : lightTheme) : createTheme(isDark, accent, preset);
 };

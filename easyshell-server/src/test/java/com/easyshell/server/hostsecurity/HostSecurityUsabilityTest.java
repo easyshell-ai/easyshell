@@ -125,6 +125,7 @@ class HostSecurityUsabilityTest {
         scanService = new HostSecurityScanService(scans, targets, identities, writer, json, users, audit, sessions);
         scanService.setAgents(agents);
         scanService.setObservations(observations);
+        scanService.setSubmissionLedger(submissionRepo);
         scanService.setChatSubmissions(chatSubmissions);
         scanService.setChatService(chatService);
         scanService.setChatRuns(chatRuns);
@@ -177,7 +178,7 @@ class HostSecurityUsabilityTest {
                 });
 
         // Before start: query service reports NOT_STARTED and canStart=true
-        HostSecurityScanVO beforeStart = queryService.scanDetail(scan);
+        HostSecurityScanVO beforeStart = queryService.scanDetail(scan, scan.getActorUserId());
         assertThat(beforeStart.launchState()).isEqualTo(HostSecurityLaunchState.NOT_STARTED);
         assertThat(beforeStart.canStart()).isTrue();
         assertThat(beforeStart.canStop()).isFalse();
@@ -246,7 +247,7 @@ class HostSecurityUsabilityTest {
 
         when(submissionRepo.find(eq(7L), anyString()))
                 .thenReturn(Optional.of(new AiChatSubmissionRepository.Entry("req", "UNKNOWN", null, null)));
-        HostSecurityScanVO vo = queryService.scanDetail(scan);
+        HostSecurityScanVO vo = queryService.scanDetail(scan, scan.getActorUserId());
         assertThat(vo.launchState()).isEqualTo(HostSecurityLaunchState.UNKNOWN);
         assertThat(vo.canStart()).isFalse();
     }
@@ -255,10 +256,10 @@ class HostSecurityUsabilityTest {
     @DisplayName("starting a historical scan rejects retired or generation-changed targets fail-closed")
     void startRejectsGenerationChangedTarget() {
         HostSecurityScan scan = manualScan(11L, "chat_empty");
-        HostSecurityScanTarget target = scanTarget(11L, "host-1", 2L);
+        HostSecurityScanTarget target = scanTarget(11L, "host-1", 3L);
         when(scans.findById(11L)).thenReturn(Optional.of(scan));
         when(targets.findByScanId(11L)).thenReturn(List.of(target));
-        when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.of(3L));
+        when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.of(4L));
         AiChatSession session = new AiChatSession();
         session.setId("chat_empty");
         session.setUserId(7L);
@@ -411,6 +412,46 @@ class HostSecurityUsabilityTest {
     }
 
     @Test
+    void stopRefusesUnboundActivityAndMismatchedRunsBeforeSignallingChat() {
+        var scan = manualScan(20L, "session-20");
+        when(scans.findById(20L)).thenReturn(Optional.of(scan));
+        when(chatRuns.activeRunId("session-20")).thenReturn("unrelated");
+        assertStopRefused();
+        when(chatRuns.activeRunId("session-20")).thenReturn(null);
+        when(observations.countByScanId(20L)).thenReturn(1L);
+        assertStopRefused();
+        scan.setAiRunId("registered");
+        when(submissionRepo.find(eq(7L), anyString())).thenReturn(Optional.of(
+                new AiChatSubmissionRepository.Entry("digest", "ASSOCIATED", "registered", "other-session")));
+        assertStopRefused();
+        scan.setStatus(HostSecurityScanStatus.RUNNING);
+        scan.setActiveSessionId(null);
+        assertStopRefused();
+        verifyNoInteractions(chatService, targets, audit);
+    }
+
+    private void assertStopRefused() {
+        assertThatThrownBy(() -> scanService.stop(20L, alice, null))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409))
+                .hasMessage("SCAN_SUBMISSION_NOT_BOUND");
+    }
+
+    @Test
+    void stopRechecksALateClaimUnderTheScanLock() {
+        var scan = manualScan(20L, "session-20");
+        when(scans.findById(20L)).thenReturn(Optional.of(scan));
+        when(scans.lockById(20L)).thenAnswer(call -> {
+            when(submissionRepo.find(eq(7L), anyString())).thenReturn(Optional.of(
+                    new AiChatSubmissionRepository.Entry("digest", "UNKNOWN", null, null)));
+            return Optional.of(scan);
+        });
+        assertStopRefused();
+        verify(scans).lockById(20L);
+        verifyNoInteractions(chatService, targets, audit);
+        assertThat(scan.getStatus()).isEqualTo(HostSecurityScanStatus.PENDING);
+    }
+
+    @Test
     @DisplayName("stop signals chat cancellation and leaves scan RUNNING if run has not yet reached quiescence")
     void stopDistinguishesStillRunningQuiescenceFromClosedScan() {
         HostSecurityScan scan = manualScan(20L, "session-20");
@@ -451,7 +492,7 @@ class HostSecurityUsabilityTest {
         legacyScan.setDefinitionSnapshotJson("{\"schemaVersion\":1,\"targets\":[{\"agentId\":\"agent-aaa111\",\"generation\":3}]}");
         when(targets.findByScanId(30L)).thenReturn(List.of(scanTarget(30L, "agent-aaa111", 3L)));
 
-        HostSecurityScanVO scanVo = queryService.scanDetail(legacyScan);
+        HostSecurityScanVO scanVo = queryService.scanDetail(legacyScan, legacyScan.getActorUserId());
         assertThat(scanVo.targets()).hasSize(1);
         assertThat(scanVo.targets().get(0).hostname()).isEqualTo("prod-web-01");
         assertThat(scanVo.targets().get(0).ip()).isEqualTo("10.0.1.15");

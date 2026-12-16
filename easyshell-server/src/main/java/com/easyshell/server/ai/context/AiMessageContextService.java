@@ -221,6 +221,7 @@ public class AiMessageContextService {
                 child.setProvider(source.getProvider());
                 child.setWorkspaceClusterId(source.getWorkspaceClusterId());
                 child.setResourceAgentId(source.getResourceAgentId());
+                child.setReviewIncidentRef(source.getReviewIncidentRef());
                 child.setMessageCount(index);
                 // parentSessionId and agentName intentionally remain null: this is a user root.
                 sessions.saveAndFlush(child);

@@ -92,7 +92,12 @@ public class AiChatRuns {
         }
     }
 
-    public record Event(long sequence, JsonNode event) {}
+    public record Event(long sequence, JsonNode event) {
+        public Event {
+            // Also runs when Jackson restores sequence zero and the replay ring from pre-upgrade rows.
+            ChatMessageServerSegments.protectTrace(event);
+        }
+    }
 
     /** In-process steer admission state for one top-level run. */
     public enum DeliveryState { OPEN, CLOSING, CLOSED }
@@ -105,7 +110,8 @@ public class AiChatRuns {
         }
     }
 
-    private record RecentDeliverySettings(DeliverySettings settings, long recordedAtNanos) { }
+    record DeliverySource(String runId, DeliverySettings settings) { }
+    private record RecentDeliverySettings(DeliverySource source, long recordedAtNanos) { }
 
     public record Snapshot(String runId, String sessionId, String status, long oldestSequence,
                            long latestSequence, String content, boolean contentTruncated,
@@ -201,7 +207,9 @@ public class AiChatRuns {
             runs.put(run.id, run);
             if (deliverySettings != null) {
                 recentDeliverySettings.put(sessionId,
-                        new RecentDeliverySettings(deliverySettings, System.nanoTime()));
+                        new RecentDeliverySettings(new DeliverySource(run.id, deliverySettings), System.nanoTime()));
+            } else {
+                recentDeliverySettings.remove(sessionId);
             }
         }
         try { registered.accept(run.id); }
@@ -284,11 +292,23 @@ public class AiChatRuns {
     }
 
     public DeliverySettings deliverySettings(String sessionId) {
+        var source = deliverySource(sessionId);
+        return source == null ? null : source.settings();
+    }
+
+    public DeliverySettings deliverySettings(String sessionId, String expectedRunId) {
+        if (sessionId == null || sessionId.isBlank() || expectedRunId == null || expectedRunId.isBlank()) return null;
+        var source = deliverySource(sessionId);
+        return source != null && expectedRunId.equals(source.runId()) ? source.settings() : null;
+    }
+
+    /** Retain the actual source run so a later owner check cannot bless another actor's preferences. */
+    DeliverySource deliverySource(String sessionId) {
         Run run = activeRun(sessionId);
         if (run != null) {
             synchronized (run) {
                 // The live top-level run is authoritative while it can still accept steers.
-                if (!run.finished) return run.deliverySettings;
+                if (!run.finished) return new DeliverySource(run.id, run.deliverySettings);
             }
         }
         synchronized (this) {
@@ -299,7 +319,7 @@ public class AiChatRuns {
                 recentDeliverySettings.remove(sessionId);
                 return null;
             }
-            return recent.settings();
+            return recent.source();
         }
     }
 

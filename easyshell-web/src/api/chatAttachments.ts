@@ -10,7 +10,36 @@ export interface PendingChatAttachment {
   name: string;
   status: 'uploading' | 'ready' | 'failed';
   attachment?: AiChatAttachment;
+  reused?: boolean;
   error?: ChatAttachmentError;
+}
+
+export type LibraryUpload = Pick<AiChatAttachment, 'id' | 'name' | 'mediaType' | 'sizeBytes' | 'createdAt'> & {
+  inUse: boolean;
+};
+
+export interface UploadPage {
+  items: LibraryUpload[];
+  total: number;
+  totalBytes: number;
+  matches: number;
+}
+
+export function listMyUploads(query: string, page: number, limit: number, signal: AbortSignal): Promise<ApiResponse<UploadPage>> {
+  return request.get('/v1/ai/chat/attachments/mine', { params: { query, page, limit }, signal });
+}
+
+export function deleteUnusedUpload(id: string): Promise<ApiResponse<void>> {
+  return request.delete(`/v1/ai/chat/attachments/mine/${encodeURIComponent(id)}`);
+}
+
+export function uploadPreview(file: LibraryUpload): AiChatAttachment {
+  return { ...file, sessionId: null, messageId: null,
+    parseStatus: file.mediaType.startsWith('image/') ? 'IMAGE_READY' : 'TEXT_EXTRACTED' };
+}
+
+export function submissionAttachmentIds(files: PendingChatAttachment[]) {
+  return files.flatMap(({ attachment, reused }) => attachment ? [reused ? `reuse:${attachment.id}` : attachment.id] : []);
 }
 
 const TEXT_TYPES = ['text/plain', 'text/markdown', 'application/json', 'text/json',

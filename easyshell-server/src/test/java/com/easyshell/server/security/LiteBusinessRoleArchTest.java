@@ -71,13 +71,13 @@ class LiteBusinessRoleArchTest {
             }
         }
         assertThat(scanned).as("the @PreAuthorize scan must not silently match nothing").isPositive();
-        // Pin both service guards and the controller's composed annotation, including their multiplicity.
+        // Pin delete, both run overloads, and the controller's composed annotation.
         Path ops = Path.of("com/easyshell/server/ai/ops");
         var planOwner = new Gate(ops.resolve("AiOpsPlans.java"),
                 "@monitorProbeAccess.ownsPlan(authentication.principal, #p0)");
         var endpointOwner = new Gate(ops.resolve("AiOpsController.java"),
                 "hasRole('USER') and @monitorProbeAccess.ownsPlan(authentication.principal, #planId)");
-        assertThat(resourceGates).containsExactlyInAnyOrder(planOwner, planOwner, endpointOwner);
+        assertThat(resourceGates).containsExactlyInAnyOrder(planOwner, planOwner, planOwner, endpointOwner);
     }
 
     private static List<Path> productionSources() throws IOException {

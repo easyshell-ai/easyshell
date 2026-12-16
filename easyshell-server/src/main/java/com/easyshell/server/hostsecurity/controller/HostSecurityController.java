@@ -85,11 +85,28 @@ public class HostSecurityController {
     @PostMapping("/scans")
     public R<HostSecurityScanVO> createScan(@Valid @RequestBody HostSecurityScanCreateRequest request,
                                             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+                                            @RequestHeader(value = "X-Chat-Draft", required = false) String draftId,
+                                            @RequestHeader(value = "X-Chat-Draft-Version", required = false) String draftVersion,
                                             @CurrentUser ActiveUser actor,
                                             HttpServletRequest httpRequest) {
         HostSecurityScan scan = scanService.create(request, idempotencyKey, actor,
-                httpRequest == null ? null : httpRequest.getRemoteAddr());
-        return R.ok(queryService.scanDetail(scan));
+                httpRequest.getRemoteAddr(), draftId, version(draftVersion));
+        return R.ok(queryService.scanDetail(scan, actor.id()));
+    }
+
+    private static Long version(String value) {
+        if (value == null) return null;
+        try {
+            if (value.matches("[0-9]{1,19}")) return Long.parseLong(value);
+        } catch (NumberFormatException overflow) {
+            // An invalid version must not become a page submission.
+        }
+        throw new BusinessException(400, "INVALID_DRAFT_VERSION");
+    }
+
+    @GetMapping("/scans/submission/{key}")
+    public R<HostSecurityScanVO> submitted(@PathVariable String key, @CurrentUser ActiveUser actor) {
+        return R.ok(queryService.scanDetail(scanService.submitted(key, actor), actor.id()));
     }
 
     @GetMapping("/scans")
@@ -99,16 +116,13 @@ public class HostSecurityController {
                                            @RequestParam(defaultValue = "20") int size,
                                            @CurrentUser ActiveUser actor) {
         access.requireUser(actor);
-        if (active == null) {
-            return R.ok(queryService.scans(status, page, size));
-        }
-        return R.ok(queryService.scans(status, active, page, size));
+        return R.ok(queryService.scans(status, active, page, size, actor.id()));
     }
 
     @GetMapping("/scans/{id}")
     public R<HostSecurityScanVO> scan(@PathVariable Long id, @CurrentUser ActiveUser actor) {
         HostSecurityScan scan = access.requireScan(id, actor);
-        return R.ok(queryService.scanDetail(scan));
+        return R.ok(queryService.scanDetail(scan, actor.id()));
     }
 
     @GetMapping("/scans/{id}/edits")
@@ -125,7 +139,7 @@ public class HostSecurityController {
         access.requireScan(id, actor);
         HostSecurityScan scan = scanService.start(id, actor,
                 httpRequest == null ? null : httpRequest.getRemoteAddr());
-        return R.ok(queryService.scanDetail(scan));
+        return R.ok(queryService.scanDetail(scan, actor.id()));
     }
 
     @PostMapping("/scans/{id}/stop")
@@ -135,7 +149,18 @@ public class HostSecurityController {
         access.requireScan(id, actor);
         HostSecurityScan scan = scanService.stop(id, actor,
                 httpRequest == null ? null : httpRequest.getRemoteAddr());
-        return R.ok(queryService.scanDetail(scan));
+        return R.ok(queryService.scanDetail(scan, actor.id()));
+    }
+
+    public record ResumeScan(@jakarta.validation.constraints.NotBlank
+                             @jakarta.validation.constraints.Size(max = 64) String expectedRunId) {}
+
+    @PostMapping("/scans/{id}/resume")
+    public R<HostSecurityScanVO> resumeScan(@PathVariable Long id, @Valid @RequestBody ResumeScan request,
+                                            @CurrentUser ActiveUser actor, HttpServletRequest httpRequest) {
+        access.requireScan(id, actor);
+        return R.ok(queryService.scanDetail(scanService.resume(id, request.expectedRunId(), actor,
+                httpRequest == null ? null : httpRequest.getRemoteAddr()), actor.id()));
     }
 
     @PostMapping("/scans/{id}/finish")
@@ -152,7 +177,7 @@ public class HostSecurityController {
         }
         HostSecurityScan scan = scanService.finish(id, actor, status,
                 httpRequest == null ? null : httpRequest.getRemoteAddr());
-        return R.ok(queryService.scanDetail(scan));
+        return R.ok(queryService.scanDetail(scan, actor.id()));
     }
 
     @GetMapping("/vulnerabilities")

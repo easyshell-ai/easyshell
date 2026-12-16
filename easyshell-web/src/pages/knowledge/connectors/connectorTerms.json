@@ -1,0 +1,14 @@
+[
+  "gateway", "upstream", "timeout", "dns", "tls", "http", "nginx", "mysql", "redis", "docker", "kubernetes",
+  "502", "503", "504", "downstream", "bad", "health", "checks", "latency", "unavailable", "overload", "connection",
+  "refused", "reset", "network", "routing", "route", "redirect", "proxy", "ingress", "load", "balancing", "cache",
+  "tcp", "https", "ssl", "certificate", "handshake", "expiry", "apache", "postgres", "postgresql", "k8s", "linux",
+  "cpu", "memory", "disk", "space", "storage", "database", "replication", "backup", "restore", "deployment", "rollback",
+  "网关", "網關", "上游", "下游", "健康检查", "健康檢查", "超时", "逾時", "超時", "延迟", "延遲", "不可用", "过载", "過載",
+  "连接", "連接", "連線", "拒绝", "拒絕", "重置", "网络", "網路", "路由", "重定向", "代理", "负载均衡", "負載均衡",
+  "缓存", "快取", "证书", "證書", "握手", "过期", "過期", "内存", "記憶體", "磁盘", "磁碟", "空间", "空間", "存储",
+  "儲存", "数据库", "資料庫", "复制", "複製", "备份", "備份", "恢复", "還原", "部署", "发布", "發布", "回滚", "回滾",
+  "400", "401", "403", "404", "405", "408", "409", "410", "413", "414", "415", "422", "429", "431", "499",
+  "500", "501", "505", "507", "econnrefused", "econnreset", "etimedout", "enospc", "enomem", "eacces", "emfile",
+  "epipe", "nxdomain", "oom", "oomkilled", "crashloopbackoff", "imagepullbackoff"
+]

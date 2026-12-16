@@ -36,7 +36,8 @@ class AiOpsRepairStore {
     record Attempt(long id, Binding binding, String invocation, String revision, String state, Intent intent,
                    String pendingTask, String dispatchedTask, Long authorizationId, Long assetId,
                    String jobId, LocalDateTime receiptAt, LocalDateTime createdAt, boolean reuseEligibleAtSend) {}
-    record Authorization(long id, long originId, long actorId, String agentId, long generation, String state, Long assetId) {}
+    record Authorization(long id, long originId, long actorId, String agentId, long generation, String state,
+                         Long assetId, boolean currentConsent) {}
     record Asset(long id, Long scriptId, Integer libraryVersion, Execution execution) {}
     record Receipt(String jobId, int jobStatus, String sendState, Integer resultStatus, Integer exitCode, LocalDateTime finishedAt) {
         boolean success() {
@@ -96,14 +97,35 @@ class AiOpsRepairStore {
                 rs.getBoolean("reuse_eligible_at_send"));
     }
 
+    // A missing cutover must never make pre-upgrade authorizations eligible.
+    private static final String CURRENT_CONSENT =
+            "g.id > (SELECT last_legacy_id FROM ai_ops_repair_consent_cutover WHERE id=1)";
+
     Optional<Authorization> authorization(long id, boolean lock) {
-        return one("SELECT * FROM ai_ops_repair_authorization WHERE id=?" + (lock ? " FOR UPDATE" : ""),
-                this::authorization, id);
+        return one("SELECT g.*, " + CURRENT_CONSENT + " AS current_consent FROM ai_ops_repair_authorization g "
+                + "WHERE g.id=?" + (lock ? " FOR UPDATE" : ""), this::authorization, id);
+    }
+
+    /** A shared script version can have many independent approvals. Only follow the exact original host proof. */
+    Optional<Long> grantForExperience(Binding binding, long experienceId) {
+        var ids = jdbc.queryForList("""
+                SELECT g.id FROM ai_ops_repair_experience e
+                  JOIN ai_ops_repair_attempt a ON a.id=e.origin_attempt_id AND a.id=e.verified_attempt_id
+                  JOIN ai_ops_repair_authorization g ON g.originating_attempt_id=a.id AND g.id=a.authorization_id
+                    AND g.actor_id=a.actor_id AND g.agent_id=a.agent_id AND g.generation=a.generation
+                    AND g.asset_id=a.asset_id
+                 WHERE e.id=? AND e.scope_kind='HOST' AND a.state='VERIFIED' AND g.state='ACTIVE'
+                   AND a.actor_id=? AND a.agent_id=? AND a.generation=? AND a.incident_id<>?
+                   AND a.pending_task_id IS NOT NULL AND a.reuse_eligible_at_send=TRUE
+                """ + " AND " + CURRENT_CONSENT + " FOR UPDATE", Long.class, experienceId, binding.actorId(),
+                binding.agentId(), binding.generation(), binding.incidentId());
+        return ids.size() == 1 ? Optional.of(ids.get(0)) : Optional.empty();
     }
 
     private Authorization authorization(ResultSet rs, int row) throws SQLException {
         return new Authorization(rs.getLong("id"), rs.getLong("originating_attempt_id"), rs.getLong("actor_id"),
-                rs.getString("agent_id"), rs.getLong("generation"), rs.getString("state"), rs.getObject("asset_id", Long.class));
+                rs.getString("agent_id"), rs.getLong("generation"), rs.getString("state"),
+                rs.getObject("asset_id", Long.class), rs.getBoolean("current_consent"));
     }
 
     Optional<Asset> asset(long id) {

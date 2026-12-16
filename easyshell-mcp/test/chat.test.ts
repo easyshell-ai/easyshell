@@ -4,12 +4,39 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { expect, it, vi } from "vitest";
 import { EasyShellClient } from "../src/client.js";
 import { registerAiChatTools } from "../src/tools/ai-chat.js";
+import { registerAuditTools } from "../src/tools/audit.js";
 import { registerNotificationTools } from "../src/tools/notification.js";
 
 const config = { url: "http://localhost:18080", username: "test-user", password: "test-password" };
 const chatRuns = "/api/v1/ai/chat/runs";
 const login = { accessToken: "token", refreshToken: "refresh" };
 const envelope = (data: unknown) => Response.json({ code: 200, message: "", data });
+
+it("limits approve_task to a single decision even if a caller supplies a reusable grant", async () => {
+  const decisions: unknown[] = [];
+  vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+    if (url.pathname === "/api/v1/auth/login") return envelope(login);
+    decisions.push({ method: init.method, path: url.pathname, body: JSON.parse(String(init.body)) });
+    return envelope({ taskId: "task_1" });
+  });
+  const server = new McpServer({ name: "test-approval", version: "1.0.0" });
+  const client = new Client({ name: "test", version: "1.0.0" });
+  registerAuditTools(server, new EasyShellClient(config));
+  const [peer, transport] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(transport);
+    await client.connect(peer);
+    const result = await client.callTool({
+      name: "approve_task", arguments: { taskId: "task_1", decision: "ALWAYS" },
+    });
+    expect(result.isError).not.toBe(true);
+    expect(decisions).toEqual([{ method: "POST", path: "/api/v1/ai/chat/approve/task_1", body: { decision: "ONCE" } }]);
+  } finally {
+    await client.close();
+    await server.close();
+    vi.unstubAllGlobals();
+  }
+});
 
 it("routes both MCP tools through durable chat and returns a pending run with its original key", async () => {
   const submissions: { key: string | null; body: unknown }[] = [];
@@ -19,6 +46,7 @@ it("routes both MCP tools through durable chat and returns a pending run with it
     if (url.pathname === `${chatRuns}/run_1`) return envelope(result);
     expect(url.pathname).toBe(chatRuns);
     expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get("X-EasyShell-Relay")).toBe("mcp");
     submissions.push({
       key: new Headers(init.headers).get("Idempotency-Key"),
       body: JSON.parse(String(init.body)),

@@ -6,6 +6,7 @@ import com.easyshell.server.ai.service.AiChatContinuationService;
 import com.easyshell.server.ai.service.AiChatQuestionService;
 import com.easyshell.server.ai.service.McpAutoApprovalPreference;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
@@ -17,6 +18,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -26,6 +28,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -47,6 +50,7 @@ class McpChatApprovalTest {
     private AiChatQuestionService questions;
     private AiChatContinuationService continuations;
     private McpAutoApprovalPreference preference;
+    private TransactionTemplate transaction;
     private McpChatTools.Lookup callback;
     private ExtensionService.ChatLookup lookup;
     private String extensionId;
@@ -56,6 +60,7 @@ class McpChatApprovalTest {
                 TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
         jdbc = new JdbcTemplate(source);
         var tx = new DataSourceTransactionManager(source);
+        transaction = new TransactionTemplate(tx);
         var json = new ObjectMapper();
         var users = mock(LiteUserAccess.class);
         when(users.requireActive(anyLong())).thenAnswer(invocation -> {
@@ -80,12 +85,20 @@ class McpChatApprovalTest {
         extensions.discoverTools(1L, extensionId);
         extensions.grantTool(1L, extensionId, TOOL, DIGEST, true);
         extensions.setEnabled(1L, extensionId, true);
+        jdbc.update("""
+                INSERT INTO sys_user(id,username,password,role,status) VALUES
+                    (1,'operator','unused','USER',1),(2,'owner','unused','USER',1)
+                """);
         // Lite may run chat as an account different from the session's historical owner.
         jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES(?,2,'Public status',0)", SESSION);
         jdbc.update("""
                 INSERT INTO ai_chat_run_snapshot(run_id,session_id,status,oldest_sequence,latest_sequence,content,
                     content_truncated,events_json,finished) VALUES(?,?,'RUNNING',1,0,'',FALSE,'[]',FALSE)
                 """, RUN, SESSION);
+        jdbc.update("INSERT INTO ai_chat_turn(id,session_id,user_id,status,active_run_id) VALUES('turn',?,1,'RUNNING',?)",
+                SESSION, RUN);
+        jdbc.update("INSERT INTO ai_chat_run_attempt(run_id,turn_id,session_id,attempt_no,status) VALUES(?,'turn',?,1,'RUNNING')",
+                RUN, SESSION);
         callback = (McpChatTools.Lookup) new McpChatTools(extensions, questions, filter).callbacks(ACTOR)[0];
         lookup = extensions.chatLookups(ACTOR).get(0);
         clearInvocations(remote);
@@ -135,10 +148,10 @@ class McpChatApprovalTest {
     }
 
     @Test void enablingDoesNotApprovePreviouslyStagedRequests() {
-        assertThat(preference.enabled(1L)).isFalse();
+        assertThat(preference.get(1L, SESSION)).isEqualTo(new McpAutoApprovalPreference.Policy(false, 0));
         String questionId = callback.requestApproval("{}", RUN, CALL);
         String continuationId = createContinuation(questionId);
-        preference.save(1L, true, "ip");
+        save(true, 0);
         questions.approvePendingMcpLookups();
         assertThat(questions.list(SESSION, 1L, false)).extracting(AiChatQuestionService.QuestionView::id)
                 .containsExactly(questionId);
@@ -147,12 +160,15 @@ class McpChatApprovalTest {
     }
 
     @Test void automaticDecisionUsesTheSameDurableSingleSend() {
-        preference.save(1L, true, "ip");
+        save(true, 0);
         String questionId = callback.requestApproval("{}", RUN, CALL);
         String continuationId = createContinuation(questionId);
         questions.approvePendingMcpLookups();
         questions.approvePendingMcpLookups();
-        assertThat(continuations.claimReady(continuationId)).isNotNull();
+        admitSuccessor(continuationId);
+        assertThat(questions.history(SESSION, 1L, false).get(0).automaticallyApproved()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT answer_json FROM ai_chat_continuation WHERE id=?", String.class, continuationId))
+                .doesNotContain("mcpAutoConsent");
         when(remote.callFixedLookup(eq(ENDPOINT), eq(TOOL), eq(DIGEST), any())).thenReturn("Public inventory: 42");
         assertThat(callback.resume(continuationId, CALL, () -> false)).contains("SUCCEEDED", "Public inventory: 42");
         assertThat(callback.resume(continuationId, CALL, () -> false)).contains("SUCCEEDED");
@@ -160,14 +176,170 @@ class McpChatApprovalTest {
     }
 
     @Test void disablingAndReenablingInvalidatesAnApprovedButUnsentLookup() {
-        preference.save(1L, true, "ip");
+        save(true, 0);
         String questionId = callback.requestApproval("{}", RUN, CALL);
         String continuationId = createContinuation(questionId);
         questions.approvePendingMcpLookups();
-        assertThat(continuations.claimReady(continuationId)).isNotNull();
-        preference.save(1L, false, "ip");
-        preference.save(1L, true, "ip");
+        admitSuccessor(continuationId);
+        save(false, 1);
+        save(true, 2);
         assertThat(callback.resume(continuationId, CALL, () -> false)).contains("NOT_EXECUTED");
+        verify(remote, never()).callFixedLookup(anyString(), anyString(), anyString(), any());
+    }
+
+    @Test void onlyTheActualOperatorAndSessionCanSupplyConsent() {
+        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES('other',1,'Other',0)");
+        jdbc.update("""
+                INSERT INTO system_config(config_key,config_value,config_group)
+                VALUES('ai.external-mcp-consent.user.1',?,'ai-mcp-consent')
+                """, UUID.randomUUID().toString());
+        preference.save(2L, SESSION, true, 0L, "ip");
+        preference.save(1L, "other", true, 0L, "ip");
+        assertThat(preference.get(1L, SESSION)).isEqualTo(new McpAutoApprovalPreference.Policy(false, 0));
+        String question = callback.requestApproval("{}", RUN, CALL);
+        String wait = createContinuation(question);
+        assertThat(jdbc.queryForObject("SELECT schema_json FROM ai_chat_question WHERE id=?", String.class, question))
+                .doesNotContain("mcpAutoConsent");
+        questions.approvePendingMcpLookups();
+        assertThat(continuations.claimReady(wait)).isNull();
+        assertThat(preference.get(1L, "other").enabled()).isTrue();
+        assertThat(preference.get(2L, SESSION).enabled()).isTrue();
+    }
+
+    @Test void aLegacyDecisionRemainsHistoricalEvenAfterNewOptIn() {
+        String legacy = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO system_config(config_key,config_value,config_group)
+                VALUES('ai.external-mcp-consent.user.1',?,'ai-mcp-consent')
+                """, legacy);
+        String question = callback.requestApproval("{}", RUN, CALL);
+        String wait = createContinuation(question);
+        jdbc.update("""
+                UPDATE ai_chat_question SET state='ANSWERED',resolved_by=1,answer_json=? WHERE id=?
+                """, "{\"values\":[\"Approve this one lookup\"],\"text\":\"\",\"mcpAutoConsent\":\"" + legacy + "\"}", question);
+        jdbc.update("UPDATE ai_chat_continuation SET state='READY' WHERE id=?", wait);
+        admitSuccessor(wait);
+        save(true, 0);
+        assertThat(questions.history(SESSION, 1L, false).get(0).automaticallyApproved()).isTrue();
+        assertThat(callback.resume(wait, CALL, () -> false)).contains("NOT_EXECUTED");
+        verify(remote, never()).callFixedLookup(anyString(), anyString(), anyString(), any());
+    }
+
+    @Test void oldTabsAndConcurrentFirstWritersCannotRestoreConsent() throws Exception {
+        assertThatThrownBy(() -> preference.save(1L, SESSION, true, null, "ip"))
+                .hasMessage("MCP_AUTO_APPROVAL_VERSION_REQUIRED");
+        var start = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var edits = List.of(true, false).stream().map(value -> executor.submit(() -> {
+                start.await();
+                try {
+                    return save(value, 0).version();
+                } catch (BusinessException conflict) {
+                    assertThat(conflict.getCode()).isEqualTo(409);
+                    return -1L;
+                }
+            })).toList();
+            start.countDown();
+            assertThat(List.of(edits.get(0).get(10, TimeUnit.SECONDS), edits.get(1).get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(1L, -1L);
+        } finally {
+            executor.shutdownNow();
+        }
+        save(false, 1);
+        assertThatThrownBy(() -> save(true, 1)).hasMessage("MCP_AUTO_APPROVAL_VERSION_CONFLICT");
+        assertThat(preference.get(1L, SESSION)).isEqualTo(new McpAutoApprovalPreference.Policy(false, 2));
+    }
+
+    @Test void automaticDecisionRequiresTheLiveTurnAndTheSameConsentRevision() {
+        save(true, 0);
+        String question = callback.requestApproval("{}", RUN, CALL);
+        String wait = createContinuation(question);
+        jdbc.update("UPDATE ai_chat_run_attempt SET status='CANCELLED' WHERE run_id=?", RUN);
+        questions.approvePendingMcpLookups();
+        assertThat(continuations.claimReady(wait)).isNull();
+        jdbc.update("UPDATE ai_chat_run_attempt SET status='SUSPENDED' WHERE run_id=?", RUN);
+        save(false, 1);
+        save(true, 2);
+        questions.approvePendingMcpLookups();
+        assertThat(continuations.claimReady(wait)).isNull();
+        assertThat(questions.list(SESSION, 1L, false)).extracting(AiChatQuestionService.QuestionView::id)
+                .containsExactly(question);
+    }
+
+    @Test void scansReservationsOpsChildrenReviewsAndArchivedSessionsCannotOptInOrRegisterCallbacks() {
+        for (var id : List.of("scan_1", "ops_config_1", "ops_incident_1", "ordinaryName", "reserved", "boundOps",
+                "child", "review", "archived")) {
+            jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES(?,1,'Other',0)", id);
+        }
+        jdbc.update("""
+                INSERT INTO host_security_scan(scan_type,actor_user_id,ai_session_id,submission_key_digest,
+                    request_digest,status,request_snapshot_json)
+                VALUES('MANUAL',1,'ordinaryName',?,?,'COMPLETED','{}')
+                """, DIGEST, DIGEST);
+        jdbc.update("""
+                INSERT INTO ai_chat_scan_action(action_id,actor_id,submission_digest,step_key,session_id,turn_id,
+                    message_id,input_digest,targets_json,investigation_session_id)
+                VALUES('action',1,?,'scan',?,'turn',1,?,'[]','reserved')
+                """, DIGEST, SESSION, DIGEST);
+        jdbc.update("""
+                INSERT INTO ai_ops_start(session_id,plan_id,plan_version,actor_id,status)
+                VALUES('boundOps',1,1,1,'COMPLETED')
+                """);
+        jdbc.update("UPDATE ai_chat_session SET parent_session_id=? WHERE id='child'", SESSION);
+        jdbc.update("UPDATE ai_chat_session SET review_incident_ref='ops:1' WHERE id='review'");
+        jdbc.update("UPDATE ai_chat_session SET archived_at=CURRENT_TIMESTAMP WHERE id='archived'");
+        for (var id : List.of("", "missing", "scan_1", "ops_config_1", "ops_incident_1", "ordinaryName", "reserved",
+                "boundOps", "child", "review", "archived")) {
+            assertThatThrownBy(() -> preference.get(1L, id)).hasMessage("MCP_ORDINARY_SESSION_REQUIRED");
+            assertThatThrownBy(() -> preference.save(1L, id, true, 0L, "ip")).hasMessage("MCP_ORDINARY_SESSION_REQUIRED");
+            if (!id.isBlank()) {
+                assertThat(extensions.chatLookups(new AiToolContext(1L, "ip", id, new AiToolContext.Global()))).isEmpty();
+            }
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_mcp_session_consent", Integer.class)).isZero();
+    }
+
+    @Test void changingScopeWhileWaitingBlocksRecoveryAndDispatch() {
+        save(true, 0);
+        String question = callback.requestApproval("{}", RUN, CALL);
+        String wait = createContinuation(question);
+        jdbc.update("INSERT INTO ai_ops_start(session_id,plan_id,plan_version,actor_id,status) VALUES(?,1,1,1,'RUNNING')", SESSION);
+        questions.approvePendingMcpLookups();
+        assertThat(continuations.claimReady(wait)).isNull();
+        assertThatThrownBy(() -> answer(question, 1L, "ANSWER", List.of("Approve this one lookup")))
+                .hasMessage("MCP_ORDINARY_SESSION_REQUIRED");
+        assertThat(extensions.chatLookups(ACTOR)).isEmpty();
+        verify(remote, never()).callFixedLookup(anyString(), anyString(), anyString(), any());
+    }
+
+    @Test void revokeDuringTransportPreventsTheNextOutboundRequest() {
+        save(true, 0);
+        String question = callback.requestApproval("{}", RUN, CALL);
+        String wait = createContinuation(question);
+        questions.approvePendingMcpLookups();
+        admitSuccessor(wait);
+        when(remote.callFixedLookup(eq(ENDPOINT), eq(TOOL), eq(DIGEST), any())).thenAnswer(invocation -> {
+            BooleanSupplier gate = invocation.getArgument(3);
+            assertThat(gate.getAsBoolean()).isTrue();
+            save(false, 1);
+            save(true, 2);
+            assertThat(gate.getAsBoolean()).isFalse();
+            throw new BusinessException(409, "MCP_APPROVAL_NO_LONGER_ACTIVE");
+        });
+        assertThat(callback.resume(wait, CALL, () -> false)).contains("OUTCOME_UNKNOWN");
+        assertThat(callback.resume(wait, CALL, () -> false)).contains("OUTCOME_UNKNOWN");
+        verify(remote, times(1)).callFixedLookup(eq(ENDPOINT), eq(TOOL), eq(DIGEST), any());
+    }
+
+    @Test void disablingAnOperatorBetweenDecisionAndResumeBlocksTheLookup() {
+        save(true, 0);
+        String question = callback.requestApproval("{}", RUN, CALL);
+        String wait = createContinuation(question);
+        questions.approvePendingMcpLookups();
+        admitSuccessor(wait);
+        jdbc.update("UPDATE sys_user SET status=0 WHERE id=1");
+        assertThat(callback.resume(wait, CALL, () -> false)).contains("GRANT_CHANGED");
         verify(remote, never()).callFixedLookup(anyString(), anyString(), anyString(), any());
     }
 
@@ -255,7 +427,28 @@ class McpChatApprovalTest {
                 SELECT ?,session_id,requested_by,run_id,'MAIN','QUESTION',id,?,?,'WAITING','fingerprint',expires_at
                 FROM ai_chat_question WHERE id=?
                 """, id, CALL, lookup.callbackName(), questionId);
+        jdbc.update("UPDATE ai_chat_turn SET status='WAITING_QUESTION',question_id=? WHERE id='turn'", questionId);
+        jdbc.update("UPDATE ai_chat_run_attempt SET status='SUSPENDED' WHERE run_id=?", RUN);
+        jdbc.update("UPDATE ai_chat_run_snapshot SET status='WAITING_INPUT',finished=TRUE WHERE run_id=?", RUN);
         return id;
+    }
+
+    private McpAutoApprovalPreference.Policy save(boolean enabled, long version) {
+        return transaction.execute(status -> preference.save(1L, SESSION, enabled, version, "ip"));
+    }
+
+    private void admitSuccessor(String id) {
+        assertThat(continuations.claimReady(id)).isNotNull();
+        jdbc.update("UPDATE ai_chat_continuation SET state='RESUMED',successor_run_id='next' WHERE id=?", id);
+        jdbc.update("UPDATE ai_chat_turn SET status='RUNNING',question_id=NULL,active_run_id='next' WHERE id='turn'");
+        jdbc.update("""
+                INSERT INTO ai_chat_run_attempt(run_id,turn_id,session_id,attempt_no,status)
+                VALUES('next','turn',?,2,'RUNNING')
+                """, SESSION);
+        jdbc.update("""
+                INSERT INTO ai_chat_run_snapshot(run_id,session_id,status,oldest_sequence,latest_sequence,content,
+                    content_truncated,events_json,finished) VALUES('next',?,'RUNNING',1,0,'',FALSE,'[]',FALSE)
+                """, SESSION);
     }
 
     private void approve(String questionId, String continuationId) {

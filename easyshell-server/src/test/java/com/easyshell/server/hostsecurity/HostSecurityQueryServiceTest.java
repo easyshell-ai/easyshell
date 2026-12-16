@@ -1,5 +1,7 @@
 package com.easyshell.server.hostsecurity;
 
+import com.easyshell.server.ai.repository.AiChatSubmissionRepository;
+import com.easyshell.server.ai.service.AiChatRuns;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityFinding;
 import com.easyshell.server.hostsecurity.entity.HostSecurityObservation;
@@ -7,6 +9,7 @@ import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.model.HostSecurityConfidence;
 import com.easyshell.server.hostsecurity.model.HostSecurityDisposition;
 import com.easyshell.server.hostsecurity.model.HostSecurityFindingType;
+import com.easyshell.server.hostsecurity.model.HostSecurityLaunchState;
 import com.easyshell.server.hostsecurity.model.HostSecurityObservationSource;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
@@ -28,6 +31,7 @@ import org.springframework.data.domain.Sort;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -50,6 +54,72 @@ class HostSecurityQueryServiceTest {
     private final HostSecurityStateEventRepository stateEvents = mock(HostSecurityStateEventRepository.class);
     private final HostSecurityQueryService service = new HostSecurityQueryService(
             scans, targets, findings, observations, stateEvents, new ObjectMapper());
+
+    @Test
+    void aSessionRunAloneNeverSuppliesTheInvestigationRunOrItsControls() {
+        var scan = pending();
+        var runs = mock(AiChatRuns.class);
+        service.setChatRuns(runs);
+        when(runs.activeRunId("session-1")).thenReturn("still-registering");
+        assertUnknown(scan);
+        scan.setStatus(HostSecurityScanStatus.RUNNING);
+        assertUnknown(scan);
+        scan.setStatus(HostSecurityScanStatus.CANCELLED);
+        scan.setActiveSessionId(null);
+        var closed = service.scanDetail(scan, 7L);
+        assertThat(closed.aiRunId()).isNull();
+        assertThat(closed.canStop()).isFalse();
+    }
+
+    @Test
+    void pendingSubmissionRequiresTheSamePersistedRunAndSessionAndOnlyTheOwnerCanStopIt() {
+        var scan = pending();
+        var ledger = mock(AiChatSubmissionRepository.class);
+        service.setSubmissions(ledger);
+        when(ledger.find(eq(7L), any())).thenReturn(Optional.of(
+                new AiChatSubmissionRepository.Entry("request", "ASSOCIATED", "run", "session-1")));
+        assertUnknown(scan);
+        scan.setAiRunId("other");
+        assertUnknown(scan);
+        scan.setAiRunId("run");
+        scan.setActiveSessionId("another");
+        assertUnknown(scan);
+        scan.setAiSessionId("another");
+        assertUnknown(scan);
+        scan.setAiSessionId("session-1");
+        scan.setActiveSessionId("session-1");
+        var owner = service.scanDetail(scan, 7L);
+        assertThat(owner.launchState()).isEqualTo(HostSecurityLaunchState.SUBMITTED);
+        assertThat(owner.aiRunId()).isEqualTo("run");
+        assertThat(owner.canStart()).isFalse();
+        assertThat(owner.canStop()).isTrue();
+        assertThat(service.scanDetail(scan, 8L).canStop()).isFalse();
+
+        scan.setStatus(HostSecurityScanStatus.WAITING);
+        scan.setAiRunId("successor");
+        var resumed = service.scanDetail(scan, 7L);
+        assertThat(resumed.launchState()).isEqualTo(HostSecurityLaunchState.STARTED);
+        assertThat(resumed.aiRunId()).isEqualTo("successor");
+        assertThat(resumed.canStop()).isTrue();
+    }
+
+    private static HostSecurityScan pending() {
+        var scan = scan();
+        scan.setActiveSessionId(scan.getAiSessionId());
+        scan.setStatus(HostSecurityScanStatus.PENDING);
+        scan.setStartedAt(null);
+        scan.setFinishedAt(null);
+        return scan;
+    }
+
+    private void assertUnknown(HostSecurityScan scan) {
+        var detail = service.scanDetail(scan, 7L);
+        assertThat(detail.launchState()).isEqualTo(HostSecurityLaunchState.UNKNOWN);
+        assertThat(detail.aiRunId()).isNull();
+        assertThat(detail.canStart()).isFalse();
+        assertThat(detail.canStop()).isFalse();
+        assertThat(detail.canResume()).isFalse();
+    }
 
     @Test
     @DisplayName("CVE references aggregate into the vulnerability library without inventing matches")
@@ -136,7 +206,7 @@ class HostSecurityQueryServiceTest {
         when(observations.countDistinctFindingIdsByScanIds(List.of(11L)))
                 .thenReturn(List.<Object[]>of(new Object[]{11L, 3L}));
 
-        var page = service.scans(null, 0, 500);
+        var page = service.scans(null, null, 0, 500, 7L);
 
         assertThat(page.items()).hasSize(1);
         assertThat(page.page()).isZero();
@@ -163,7 +233,7 @@ class HostSecurityQueryServiceTest {
         when(scans.search(eq(HostSecurityScanStatus.CANCELLED), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 20), 0));
 
-        var page = service.scans("cancelled", 0, 20);
+        var page = service.scans("cancelled", null, 0, 20, 7L);
 
         assertThat(page.items()).isEmpty();
         assertThat(page.total()).isZero();
@@ -175,7 +245,7 @@ class HostSecurityQueryServiceTest {
     @Test
     @DisplayName("unknown scan status is a 400 before any repository query")
     void scanListRejectsUnknownStatus() {
-        assertThatThrownBy(() -> service.scans("not-a-status", 0, 20))
+        assertThatThrownBy(() -> service.scans("not-a-status", null, 0, 20, 7L))
                 .isInstanceOf(BusinessException.class)
                 .extracting(failure -> ((BusinessException) failure).getCode())
                 .isEqualTo(400);

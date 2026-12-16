@@ -8,6 +8,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import db.support.ChatContinuationSchema;
 import db.support.ChatQueueDeliverySchema;
 import db.support.ChatQueueSchema;
+import db.support.ChatTurnSchema;
+import db.support.SubagentNotificationSchema;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
@@ -54,6 +56,8 @@ class AiChatQueueDeliveryMd0Test {
             ChatQueueSchema.install(connection);
             ChatQueueDeliverySchema.install(connection);
             ChatContinuationSchema.install(connection);
+            ChatTurnSchema.install(connection);
+            SubagentNotificationSchema.install(connection);
             try (var statement = connection.createStatement()) {
                 statement.execute("CREATE TABLE ai_chat_run_snapshot (run_id VARCHAR(64) NOT NULL, session_id VARCHAR(64) NOT NULL, "
                         + "status VARCHAR(32) NOT NULL, oldest_sequence BIGINT NOT NULL, latest_sequence BIGINT NOT NULL, "
@@ -167,6 +171,7 @@ class AiChatQueueDeliveryMd0Test {
      */
     @Test
     void pendingCountCountsQueueAndSteerRowsWithoutDroppingEither() {
+        SteerRunFixture.start(jdbc, "chat_1", "run-1", 9L);
         for (int i = 1; i <= 10; i++) {
             repository.insert("chat_1", 9L, "127.0.0.1", requestJson("queue-" + i),
                     Instant.now(), AiChatQueueRepository.DELIVERY_QUEUE);

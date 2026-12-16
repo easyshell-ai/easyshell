@@ -100,9 +100,21 @@ public class AiOpsRepairService {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Admission reuse(AiToolContext context, Binding binding, String invocation, long authorizationId) {
+    public Admission reuseExperience(AiToolContext context, Binding binding, String invocation, long experienceId) {
         requireBinding(context, binding);
         var scope = requireScope(binding, true);
+        long grant = store.grantForExperience(binding, experienceId)
+                .orElseThrow(() -> unavailable("Host experience is not eligible for reuse"));
+        return reuse(context, binding, invocation, grant, scope);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Admission reuse(AiToolContext context, Binding binding, String invocation, long authorizationId) {
+        requireBinding(context, binding);
+        return reuse(context, binding, invocation, authorizationId, requireScope(binding, true));
+    }
+
+    private Admission reuse(AiToolContext context, Binding binding, String invocation, long authorizationId, Scope scope) {
         var old = store.byInvocation(invocation).orElse(null);
         if (old != null) return replay(old, binding);
         var grant = requireActiveGrant(binding, authorizationId, false);
@@ -225,7 +237,8 @@ public class AiOpsRepairService {
     }
 
     boolean canActivate(Attempt attempt, Asset asset) {
-        return attempt.reuseEligibleAtSend() && attempt.intent().evidence().hasIndependentCause()
+        return store.authorization(attempt.authorizationId(), true).filter(Authorization::currentConsent).isPresent()
+                && attempt.reuseEligibleAtSend() && attempt.intent().evidence().hasIndependentCause()
                 && reusableRisk(risks.assessScript(asset.execution().script()).getOverallRisk())
                 && assetCurrent(attempt.binding().actorId(), asset);
     }
@@ -373,7 +386,7 @@ public class AiOpsRepairService {
     private Authorization requireActiveGrant(Binding binding, Long id, boolean lock) {
         if (id == null) throw unavailable("Repair authorization required");
         var grant = store.authorization(id, lock).orElseThrow(() -> unavailable("Repair authorization unavailable"));
-        if (!"ACTIVE".equals(grant.state()) || grant.assetId() == null || grant.actorId() != binding.actorId()
+        if (!grant.currentConsent() || !"ACTIVE".equals(grant.state()) || grant.assetId() == null || grant.actorId() != binding.actorId()
                 || !binding.agentId().equals(grant.agentId()) || binding.generation() != grant.generation()) {
             throw unavailable("Repair authorization is inactive or does not apply to this host");
         }

@@ -5,17 +5,22 @@ import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.model.dto.AiModelSelection;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
+import com.easyshell.server.ai.repository.AiChatSubmissionRepository;
 import com.easyshell.server.ai.service.AiChatContinuationService;
 import com.easyshell.server.ai.service.AiChatRuns;
 import com.easyshell.server.ai.service.AiChatService;
 import com.easyshell.server.ai.service.AiChatSubmissionService;
 import com.easyshell.server.ai.service.AiScheduleOccurrenceService;
+import com.easyshell.server.ai.service.ChatModelAvailability;
 import com.easyshell.server.ai.service.ChatNotificationService;
 import com.easyshell.server.ai.service.ChatTurnService;
+import com.easyshell.server.ai.service.ProviderConnectionService;
+import com.easyshell.server.ai.service.SessionTitleService;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScanTarget;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScanTargetId;
+import com.easyshell.server.hostsecurity.model.HostSecurityLaunchState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanTargetState;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
@@ -48,13 +53,9 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -104,6 +105,7 @@ public class HostSecurityScanService {
     private ApplicationEventPublisher events;
     private AgentRepository agents;
     private HostSecurityObservationRepository observations;
+    private AiChatSubmissionRepository submissionLedger;
     private AiChatSubmissionService chatSubmissions;
     private AiChatService chatService;
     private AiChatRuns chatRuns;
@@ -113,6 +115,7 @@ public class HostSecurityScanService {
     private AiScheduleOccurrenceService occurrences;
     private com.easyshell.server.service.DispatchConfirmationService confirmations;
     private AgentExecutionResolver agentResolver;
+    private ProviderConnectionService providers;
     private AgentConnectionProbe agentConnections;
     private JdbcTemplate jdbc;
     private HostSecurityEvidence scopedEvidence;
@@ -155,6 +158,11 @@ public class HostSecurityScanService {
     @Autowired(required = false)
     public void setObservations(HostSecurityObservationRepository observations) {
         this.observations = observations;
+    }
+
+    @Autowired
+    public void setSubmissionLedger(@Lazy AiChatSubmissionRepository submissionLedger) {
+        this.submissionLedger = submissionLedger;
     }
 
     @Autowired(required = false)
@@ -203,6 +211,11 @@ public class HostSecurityScanService {
         this.agentResolver = agentResolver;
     }
 
+    @Autowired
+    public void setProviders(@Lazy ProviderConnectionService providers) {
+        this.providers = providers;
+    }
+
     /** Live socket preflight; dispatch still revalidates the credential and identity. */
     @Autowired(required = false)
     public void setAgentConnections(AgentConnectionProbe agentConnections) {
@@ -221,19 +234,90 @@ public class HostSecurityScanService {
         }
     }
 
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public HostSecurityScan create(HostSecurityScanCreateRequest request, String idempotencyKey,
                                    ActiveUser actor, String clientIp) {
+        return create(request, idempotencyKey, actor, clientIp, null, null);
+    }
+
+    /** Read the actor's manual receipt only. Never infer one from a similar session or retry its start. */
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
+    public HostSecurityScan submitted(String idempotencyKey, ActiveUser actor) {
+        requireActor(actor);
+        users.requireActive(actor.id());
+        return admission(actor.id(), submissionDigest(idempotencyKey), null)
+                .orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
+    }
+
+    private static void requireActor(ActiveUser actor) {
         if (actor == null || actor.id() == null || actor.id() <= 0) {
             throw new BusinessException(401, "User authentication required");
         }
+    }
+
+    /** Only an explicit-session request supplies an ID. Both POST modes require an exact digest. */
+    private record ManualRequest(String sessionId, String digest) {}
+
+    private Optional<HostSecurityScan> admission(Long actorId, String digest, ManualRequest request) {
+        var found = scans.findByActorUserIdAndSubmissionKeyDigest(actorId, digest);
+        if (found.isEmpty()) return found;
+        var scan = found.get();
+        if (scan.getId() == null || scan.getScanType() != HostSecurityScanType.MANUAL || scan.getScheduledTaskId() != null
+                || scan.getOccurrenceId() != null || scan.getActiveScheduleKey() != null
+                || !actorId.equals(scan.getActorUserId()) || blankToNull(scan.getAiSessionId()) == null
+                || (scan.getActiveSessionId() != null && !scan.getAiSessionId().equals(scan.getActiveSessionId()))
+                || !digest.equals(scan.getSubmissionKeyDigest())) {
+            if (request == null) return Optional.empty();
+            throw new BusinessException(409, "IDEMPOTENCY_CONFLICT");
+        }
+        if (request != null && (!request.digest().equals(scan.getRequestDigest())
+                || request.sessionId() != null && !request.sessionId().equals(scan.getAiSessionId()))) {
+            throw new BusinessException(409, "IDEMPOTENCY_CONFLICT");
+        }
+        var definition = HostSecurityJson.readTree(json, scan.getDefinitionSnapshotJson());
+        if (definition != null && definition.has("targets")) {
+            requireAdmittedTargets(definition, frozenGenerations(scan.getId(), targets.findByScanId(scan.getId())));
+        }
+        return found;
+    }
+
+    private static Map<String, Long> frozenGenerations(Long scanId, List<HostSecurityScanTarget> rows) {
+        if (rows == null || rows.isEmpty() || rows.size() > MAX_TARGETS) {
+            throw new BusinessException(409, "SCAN_TARGET_MISMATCH");
+        }
+        var frozen = new LinkedHashMap<String, Long>();
+        for (var row : rows) {
+            var id = row.getId();
+            if (id == null || !scanId.equals(id.getScanId()) || id.getAgentId() == null || id.getAgentId().isBlank()
+                    || id.getGeneration() == null || id.getGeneration() <= 0
+                    || frozen.put(id.getAgentId(), id.getGeneration()) != null) {
+                throw new BusinessException(409, "SCAN_TARGET_MISMATCH");
+            }
+        }
+        return frozen;
+    }
+
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public HostSecurityScan create(HostSecurityScanCreateRequest request, String idempotencyKey,
+                                   ActiveUser actor, String clientIp, String draftId, Long draftVersion) {
+        requireActor(actor);
+        users.requireActive(actor.id());
         if (request == null) throw new BusinessException(400, "Scan request is required");
-        String sessionId = required(request.getAiSessionId(), "aiSessionId", 64);
-        requireOwnedSession(sessionId, actor.id());
+        if (!request.isSessionSelectionValid()) throw new BusinessException(400, "INVALID_SCAN_SESSION");
+        boolean createSession = Boolean.TRUE.equals(request.getCreateSession());
+        String sessionId = createSession ? null : required(request.getAiSessionId(), "aiSessionId", 64);
+        if (sessionId != null) requireOwnedSession(sessionId, actor.id());
+        String sessionTitle = blankToNull(request.getSessionTitle());
         String objective = required(request.getObjective(), "objective", MAX_OBJECTIVE);
         String scope = optional(request.getScope(), "scope", MAX_SCOPE);
         List<String> agentIds = normalizeTargets(request.getTargetAgentIds());
 
         String keyDigest = submissionDigest(idempotencyKey);
+        var selection = new AiModelSelection(request.getProvider(), request.getModel(), request.getReasoningEffort());
+        var confirmation = new HostSecurityScanAdmissionWriter.Confirmation(
+                idempotencyKey, draftId, draftVersion, request.getAutoApprove(),
+                createSession ? Objects.requireNonNullElse(sessionTitle, SessionTitleService.DEFAULT_TITLE) : null,
+                selection.provider() == null ? null : selection);
         Map<String, Object> requestSnapshot = new LinkedHashMap<>();
         requestSnapshot.put("schemaVersion", 1);
         requestSnapshot.put("objective", objective);
@@ -241,31 +325,59 @@ public class HostSecurityScanService {
         requestSnapshot.put("targetAgentIds", agentIds);
         String requestedAgentKey = blankToNull(request.getAgentKey());
         if (requestedAgentKey != null) requestSnapshot.put("agentKey", requestedAgentKey);
-        var selection = new AiModelSelection(request.getProvider(), request.getModel(), request.getReasoningEffort());
         // Omit inherited settings so a retry of a pre-upgrade request retains its digest.
         selection.addOverridesTo(requestSnapshot);
         String requestJson = HostSecurityJson.toJson(json, requestSnapshot);
-        String requestDigest = HostSecurityJson.sha256(requestJson);
-
-        var idempotent = scans.findByActorUserIdAndSubmissionKeyDigest(actor.id(), keyDigest);
-        if (idempotent.isPresent()) {
-            return replay(idempotent.get(), requestDigest);
+        // The original request snapshot is shared in scan details. Bind private choices to the
+        // receipt only; an ordinary pre-upgrade request retains its exact original digest.
+        String requestDigest;
+        if (!createSession && draftId == null && confirmation.autoApprove() == null) {
+            requestDigest = HostSecurityJson.sha256(requestJson);
+        } else {
+            var confirmed = new LinkedHashMap<>(requestSnapshot);
+            if (createSession) {
+                confirmed.put("createSession", true);
+                if (sessionTitle != null) confirmed.put("sessionTitle", sessionTitle);
+            } else {
+                confirmed.put("aiSessionId", sessionId);
+            }
+            if (draftId != null) {
+                confirmed.put("draftId", draftId);
+                confirmed.put("draftVersion", draftVersion);
+            }
+            if (confirmation.autoApprove() != null) confirmed.put("autoApprove", confirmation.autoApprove());
+            requestDigest = HostSecurityJson.sha256(HostSecurityJson.toJson(json, confirmed));
         }
-        var sessionConflict = scans.findByActiveSessionId(sessionId);
-        if (sessionConflict.isPresent()) {
-            throw new BusinessException(409, "SESSION_ALREADY_SCANNING");
+
+        var submitted = new ManualRequest(sessionId, requestDigest);
+        var idempotent = admission(actor.id(), keyDigest, submitted);
+        if (idempotent.isPresent()) return idempotent.get();
+        if (sessionId != null) {
+            boolean reserved = scans.findByActiveSessionId(sessionId).isPresent();
+            if (reserved || chatRuns != null && chatRuns.activeRunId(sessionId) != null) {
+                // A concurrent admission can commit between the original key and session reads.
+                var winner = admission(actor.id(), keyDigest, submitted);
+                if (winner.isPresent()) return winner.get();
+                throw new BusinessException(409, reserved ? "SESSION_ALREADY_SCANNING" : "SCAN_SESSION_ALREADY_HAS_ACTIVITY");
+            }
         }
 
+        if (selection.provider() != null) {
+            if (!ChatModelAvailability.available(jdbc, selection.provider(), selection.model(), false)) {
+                throw new BusinessException(400, "SCAN_MODEL_UNAVAILABLE");
+            }
+            providers.resolveRuntime(selection.provider(), selection.model());
+        }
         requireConnectedTargets(agentIds);
         Map<String, Agent> agentMap = loadAgents(agentIds);
-        List<HostSecurityScanAdmissionWriter.TargetGeneration> frozen = new ArrayList<>();
+        Map<String, Long> generations = new LinkedHashMap<>();
         List<Map<String, Object>> targetSnapshots = new ArrayList<>();
         for (String agentId : agentIds) {
             OptionalLong generation = identities.activeGeneration(agentId);
             if (generation.isEmpty()) {
                 throw new BusinessException(400, "TARGET_NOT_ACTIVE: " + agentId);
             }
-            frozen.add(new HostSecurityScanAdmissionWriter.TargetGeneration(agentId, generation.getAsLong()));
+            generations.put(agentId, generation.getAsLong());
             Map<String, Object> target = new LinkedHashMap<>();
             target.put("agentId", agentId);
             target.put("generation", generation.getAsLong());
@@ -307,11 +419,12 @@ public class HostSecurityScanService {
         scan.setDefinitionSnapshotJson(definitionJson);
 
         try {
-            return writer.admit(scan, frozen, actor.username(), clientIp);
-        } catch (DataIntegrityViolationException race) {
-            var existing = scans.findByActorUserIdAndSubmissionKeyDigest(actor.id(), keyDigest);
-            if (existing.isPresent()) return replay(existing.get(), requestDigest);
-            if (scans.findByActiveSessionId(sessionId).isPresent()) {
+            return writer.admit(scan, Map.copyOf(generations), confirmation, actor.username(), clientIp);
+        } catch (DataIntegrityViolationException | HostSecurityScanAdmissionWriter.SessionReserved race) {
+            var existing = admission(actor.id(), keyDigest, submitted);
+            if (existing.isPresent()) return existing.get();
+            if (race instanceof HostSecurityScanAdmissionWriter.SessionReserved reservedSession) throw reservedSession;
+            if (sessionId != null && scans.findByActiveSessionId(sessionId).isPresent()) {
                 throw new BusinessException(409, "SESSION_ALREADY_SCANNING");
             }
             throw new BusinessException(409, "SCAN_ADMISSION_CONFLICT");
@@ -326,9 +439,7 @@ public class HostSecurityScanService {
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public HostSecurityScan start(Long scanId, ActiveUser actor, String clientIp) {
-        if (actor == null || actor.id() == null || actor.id() <= 0) {
-            throw new BusinessException(401, "User authentication required");
-        }
+        requireActor(actor);
         users.requireActive(actor.id());
         if (scanId == null || scanId <= 0) throw new BusinessException(404, "SCAN_NOT_FOUND");
         HostSecurityScan scan = scans.findById(scanId)
@@ -347,6 +458,7 @@ public class HostSecurityScanService {
             return scan;
         }
         if (scan.getAiRunId() != null && !scan.getAiRunId().isBlank()) {
+            requireKnownLaunch(scan);
             return reconcileStartedManual(scan.getId(), actor.id(), scan.getAiRunId(), clientIp);
         }
 
@@ -376,22 +488,49 @@ public class HostSecurityScanService {
             throw new BusinessException(409,
                     "SCAN_SESSION_ALREADY_HAS_ACTIVITY: 该调查会话已有历史记录，请打开详情或对话核对，不自动重复启动");
         }
+        // A partial legacy binding can survive even after its chat evidence has been pruned.
+        requireKnownLaunch(scan);
+        return submitManual(scan, actor, clientIp, startKey, null);
+    }
 
+    /** A retry is a separate actor command, fenced by the exact failed attempt it replaces. */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public HostSecurityScan resume(Long scanId, String expectedRunId, ActiveUser actor, String clientIp) {
+        requireActor(actor);
+        users.requireActive(actor.id());
+        if (scanId == null || scanId <= 0) throw new BusinessException(404, "SCAN_NOT_FOUND");
+        var scan = scans.findById(scanId).orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
+        if (!actor.id().equals(scan.getActorUserId())) throw new BusinessException(403, "SCAN_ACTOR_MISMATCH");
+        requireFailedAttempt(scan, expectedRunId, null);
+        if (chatRuns != null && chatRuns.activeRunId(scan.getAiSessionId()) != null) {
+            throw new BusinessException(409, "SCAN_SESSION_ALREADY_HAS_ACTIVITY");
+        }
+        return submitManual(scan, actor, clientIp, retryKey(scanId, expectedRunId), expectedRunId);
+    }
+
+    static String retryKey(Long scanId, String failedRunId) {
+        return "security-scan-resume:" + scanId + ":" + HostSecurityJson.sha256(failedRunId);
+    }
+
+    private HostSecurityScan submitManual(HostSecurityScan scan, ActiveUser actor, String clientIp, String startKey,
+                                          String failedRunId) {
+        Long scanId = scan.getId();
         List<HostSecurityScanTarget> frozenTargets = targets.findByScanId(scan.getId());
         if (frozenTargets == null || frozenTargets.isEmpty()) {
             throw new BusinessException(400, "SCAN_HAS_NO_TARGETS");
         }
-        List<String> targetAgentIds = new ArrayList<>();
-        for (HostSecurityScanTarget target : frozenTargets) {
-            String agentId = target.getId().getAgentId();
+        var frozen = frozenGenerations(scanId, frozenTargets);
+        JsonNode definition = HostSecurityJson.readTree(json, scan.getDefinitionSnapshotJson());
+        requireAdmittedTargets(definition, frozen);
+        List<String> targetAgentIds = List.copyOf(frozen.keySet());
+        for (String agentId : targetAgentIds) {
             OptionalLong currentGen = identities.activeGeneration(agentId);
             if (currentGen.isEmpty()) {
                 throw new BusinessException(409, "TARGET_NOT_ACTIVE: " + agentId);
             }
-            if (currentGen.getAsLong() != target.getId().getGeneration()) {
+            if (currentGen.getAsLong() != frozen.get(agentId)) {
                 throw new BusinessException(409, "TARGET_GENERATION_CHANGED: " + agentId);
             }
-            targetAgentIds.add(agentId);
         }
         requireConnectedTargets(targetAgentIds);
 
@@ -399,16 +538,21 @@ public class HostSecurityScanService {
             throw new BusinessException(503, "AI_SUBMISSION_UNAVAILABLE");
         }
 
-        AiChatRequest chatReq = buildManualChatRequest(scan, targetAgentIds);
-        AiChatSubmissionService.Result submitted = chatSubmissions.submit(
-                chatReq, actor.id(), startKey, clientIp,
-                (runId, sessionId) -> inTx(() -> bindInitialRun(scanId, actor.id(), sessionId, runId, clientIp)));
+        AiChatRequest chatReq = buildManualChatRequest(scan, targetAgentIds, definition);
+        if (failedRunId != null) {
+            chatReq.setMessage("继续上次失败的调查。先核对已有证据，不重复执行已完成或结果未知的任务。\n" + chatReq.getMessage());
+        }
+        var submitted = ManualScanSubmission.submit(scan, chatReq, () -> chatSubmissions.submit(
+                chatReq, actor.id(), startKey, clientIp, (runId, sessionId) -> inTx(() -> failedRunId == null
+                        ? bindInitialRun(scanId, actor.id(), sessionId, runId, clientIp, frozen)
+                        : bindRetry(scan, actor, failedRunId, sessionId, runId, frozen, clientIp))));
         if ("ASSOCIATED".equals(submitted.status()) && submitted.runId() != null) {
             return requireBoundSubmission(scan, submitted);
         }
         audit.log(actor.id(), actor.username(), "SECURITY_SCAN_START_UNKNOWN",
                 "host_security_scan", String.valueOf(scan.getId()),
                 "reason=submission_unknown", clientIp, "unknown");
+        if (failedRunId != null) throw new BusinessException(409, "SCAN_RESUME_OUTCOME_UNKNOWN");
         return scans.findById(scan.getId()).orElse(scan);
     }
 
@@ -424,11 +568,24 @@ public class HostSecurityScanService {
 
     @Transactional
     public HostSecurityScan bindInitialRun(Long scanId, Long actorId, String sessionId, String runId, String clientIp) {
+        return bindInitialRun(scanId, actorId, sessionId, runId, clientIp, null);
+    }
+
+    private HostSecurityScan bindInitialRun(Long scanId, Long actorId, String sessionId, String runId, String clientIp,
+                                             Map<String, Long> expected) {
         var scan = scans.lockById(scanId).orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
         if (scan.getStatus() != HostSecurityScanStatus.PENDING || scan.getAiRunId() != null
                 || !Objects.equals(scan.getActorUserId(), actorId) || !Objects.equals(scan.getAiSessionId(), sessionId)
                 || !Objects.equals(scan.getActiveSessionId(), sessionId) || runId == null || runId.isBlank()) {
             throw new BusinessException(409, "SCAN_RUN_BINDING_CONFLICT");
+        }
+        // Chat captures its scope after preflight. Refuse a replacement before the source can subscribe.
+        if (expected != null) {
+            if (scan.getScanType() != HostSecurityScanType.MANUAL
+                    || !expected.equals(frozenGenerations(scanId, targets.findByScanId(scanId)))) {
+                throw new BusinessException(409, "SCAN_TARGET_MISMATCH");
+            }
+            writer.lockGenerations(expected);
         }
         scan.setAiRunId(runId);
         scan.setAiTurnId(turnIdForRun(runId));
@@ -451,15 +608,16 @@ public class HostSecurityScanService {
         if (scanId == null || scanId <= 0) throw new BusinessException(404, "SCAN_NOT_FOUND");
         HostSecurityScan scan = scans.findById(scanId)
                 .orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
-        if (scan.getStatus() != null && scan.getStatus().terminal()) {
-            return scan;
-        }
-
         if (!Objects.equals(scan.getActorUserId(), actor.id())) {
             throw new BusinessException(403, "SCAN_ACTOR_MISMATCH");
         }
+        if (scan.getStatus() != null && scan.getStatus().terminal()) {
+            return scan;
+        }
         String scanTurnId = scan.getAiTurnId();
         while (true) {
+            // Check every attempt, including a successor that won a continuation race.
+            requireKnownLaunch(scan);
             String runId = blankToNull(scan.getAiRunId());
             // WAITING is published after quiescence. Its continuation, not the finished run,
             // owns the next action and must be retired in the scan close transaction.
@@ -480,6 +638,7 @@ public class HostSecurityScanService {
                 if (stillActive) {
                     var locked = scans.lockById(scanId)
                             .orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
+                    requireKnownLaunch(locked);
                     // A card may already exist while the run is draining, before WAITING_INPUT.
                     if (locked.getStatus() == HostSecurityScanStatus.RUNNING && runId.equals(locked.getAiRunId())) {
                         retireWait(locked, false);
@@ -501,23 +660,15 @@ public class HostSecurityScanService {
         }
     }
 
-    private String runStatus(String runId, String sessionId) {
-        if (jdbc == null || runId == null || runId.isBlank()) return null;
-        try {
-            return jdbc.query("SELECT status FROM ai_chat_run_snapshot WHERE run_id=? AND session_id=?",
-                    (rs, n) -> rs.getString(1), runId, sessionId).stream().findFirst().orElse(null);
-        } catch (RuntimeException unavailable) {
-            return null;
-        }
+    private ScanLaunchFacts launchFacts(HostSecurityScan scan) {
+        long evidence = scan.getStatus() == HostSecurityScanStatus.PENDING && scan.getAiRunId() == null
+                && observations != null ? observations.countByScanId(scan.getId()) : 0;
+        return ScanLaunchFacts.resolve(scan, evidence, submissionLedger, chatRuns, jdbc);
     }
 
-    private Long turnUserId(String turnId) {
-        if (jdbc == null || turnId == null || turnId.isBlank()) return null;
-        try {
-            return jdbc.query("SELECT user_id FROM ai_chat_turn WHERE id=?",
-                    (rs, n) -> rs.getLong(1), turnId).stream().findFirst().orElse(null);
-        } catch (RuntimeException unavailable) {
-            return null;
+    private void requireKnownLaunch(HostSecurityScan scan) {
+        if (launchFacts(scan).state() == HostSecurityLaunchState.UNKNOWN) {
+            throw new BusinessException(409, "SCAN_SUBMISSION_NOT_BOUND");
         }
     }
 
@@ -637,58 +788,85 @@ public class HostSecurityScanService {
         }
     }
 
-    /**
-     * A user message in the investigation conversation restarts its most recent failed manual
-     * scan. This is only a rebinding: no new scan, prompt, or dispatch is created here, and the
-     * ordinary turn projection closes the scan again when the new turn reaches a terminal state.
-     */
-    @Transactional
-    public Optional<HostSecurityScan> resumeFromSession(String sessionId, String runId,
-                                                        String turnId, String clientIp) {
-        if (sessionId == null || sessionId.isBlank()) return Optional.empty();
-        if (runId == null || runId.isBlank()) return Optional.empty();
-        Optional<HostSecurityScan> latest = scans
-                .findFirstByAiSessionIdAndScanTypeOrderByIdDesc(sessionId, HostSecurityScanType.MANUAL);
-        if (latest.isEmpty()) return Optional.empty();
-        HostSecurityScan scan = latest.get();
-        if (scan.getStatus() != HostSecurityScanStatus.FAILED) return Optional.empty();
-        if (scan.getOccurrenceId() != null || scan.getActiveScheduleKey() != null) return Optional.empty();
-        // A failure before any run was admitted is an UNKNOWN legacy row and must never retry.
-        if (scan.getAiRunId() == null || scan.getAiRunId().isBlank()) return Optional.empty();
-        if (scans.findByActiveSessionId(sessionId).isPresent()) return Optional.empty();
-        if (turnId != null && !turnId.isBlank() && turnId.equals(scan.getAiTurnId())) return Optional.empty();
-        // UNKNOWN/INTERRUPTED failures may already have executed host work; they are never retried.
-        String failedRunStatus = runStatus(scan.getAiRunId(), sessionId);
-        if (failedRunStatus != null && !"FAILED".equals(failedRunStatus)) return Optional.empty();
-        Long turnUserId = turnUserId(turnId);
-        if (turnUserId != null && !turnUserId.equals(scan.getActorUserId())) return Optional.empty();
-        for (HostSecurityScanTarget target : targets.findByScanId(scan.getId())) {
-            OptionalLong current = identities.activeGeneration(target.getId().getAgentId());
-            if (current.isEmpty() || current.getAsLong() != target.getId().getGeneration()) {
-                return Optional.empty();
-            }
+    private void requireFailedAttempt(HostSecurityScan scan, String expectedRun, String registeringRun) {
+        if (!retryableAttempt(jdbc, scan, expectedRun, registeringRun)) {
+            throw new BusinessException(409, "SCAN_NOT_RESUMABLE");
         }
+    }
 
-        HostSecurityScanStatus before = scan.getStatus();
+    static boolean retryableAttempt(JdbcTemplate jdbc, HostSecurityScan scan, String expectedRun, String registeringRun) {
+        if (scan.getScanType() != HostSecurityScanType.MANUAL || scan.getScheduledTaskId() != null
+                || scan.getOccurrenceId() != null || scan.getActiveScheduleKey() != null
+                || scan.getStatus() != HostSecurityScanStatus.FAILED || scan.getFinishedAt() == null
+                || scan.getActiveSessionId() != null || expectedRun == null || expectedRun.isBlank()
+                || !expectedRun.equals(scan.getAiRunId()) || scan.getAiTurnId() == null || jdbc == null) {
+            return false;
+        }
+        // FAILED at the scan level can also mean interrupted, unknown, or completed without
+        // evidence. Only a confirmed failure of the latest owned turn and attempt is retryable.
+        var failed = jdbc.queryForList("""
+                SELECT r.run_id FROM ai_chat_run_snapshot r
+                JOIN ai_chat_run_attempt a ON a.run_id=r.run_id AND a.session_id=r.session_id
+                JOIN ai_chat_turn t ON t.id=a.turn_id AND t.session_id=a.session_id
+                JOIN ai_chat_session s ON s.id=t.session_id AND s.user_id=t.user_id
+                WHERE r.run_id=? AND r.session_id=? AND r.status='FAILED' AND r.finished=TRUE
+                  AND a.status='FAILED' AND a.finished_at IS NOT NULL
+                  AND (a.last_error IS NULL OR a.last_error='FAILED')
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_run_attempt b
+                                  WHERE b.turn_id=a.turn_id AND b.attempt_no>a.attempt_no)
+                  AND t.id=? AND t.user_id=? AND t.status='FAILED' AND t.active_run_id IS NULL
+                  AND t.finished_at IS NOT NULL AND (t.last_error IS NULL OR t.last_error='FAILED')
+                  AND s.archived_at IS NULL AND s.parent_session_id IS NULL AND s.resource_agent_id IS NULL
+                  AND s.review_incident_ref IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM host_security_scan h
+                                  WHERE h.active_session_id=s.id OR (h.ai_session_id=s.id AND h.id>?))
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_continuation c WHERE c.session_id=s.id
+                                  AND c.state IN ('WAITING','READY','RESUMING'))
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_turn u WHERE u.session_id=s.id AND u.id<>t.id
+                                  AND (u.finished_at IS NULL OR u.created_at>t.created_at
+                                       OR (u.created_at=t.created_at AND u.id>t.id)))
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_run_snapshot x WHERE x.session_id=s.id
+                                  AND x.run_id<>? AND (x.run_order>r.run_order OR x.finished=FALSE))
+                """, String.class, expectedRun, scan.getAiSessionId(), scan.getAiTurnId(), scan.getActorUserId(),
+                scan.getId(), registeringRun == null ? "" : registeringRun);
+        return failed.equals(List.of(expectedRun));
+    }
+
+    private HostSecurityScan bindRetry(HostSecurityScan previous, ActiveUser actor, String failedRun, String sessionId,
+                                       String runId, Map<String, Long> frozen, String clientIp) {
+        var scan = scans.lockById(previous.getId()).orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
+        if (!actor.id().equals(scan.getActorUserId()) || !scan.getAiSessionId().equals(sessionId)
+                || !Objects.equals(previous.getAiTurnId(), scan.getAiTurnId())
+                || runId == null || runId.isBlank() || runId.equals(failedRun)) {
+            throw new BusinessException(409, "SCAN_RUN_BINDING_CONFLICT");
+        }
+        users.requireActive(actor.id());
+        requireFailedAttempt(scan, failedRun, runId);
+        if (jdbc.queryForList("""
+                SELECT r.run_id FROM ai_chat_run_snapshot r
+                JOIN ai_chat_submission k ON k.run_id=r.run_id AND k.session_id=r.session_id
+                WHERE r.run_id=? AND r.session_id=? AND r.status='RUNNING' AND r.finished=FALSE
+                  AND k.user_id=? AND k.state='ASSOCIATED' AND k.key_digest=?
+                """, String.class, runId, sessionId, actor.id(), submissionDigest(retryKey(scan.getId(), failedRun)))
+                .size() != 1) {
+            throw new BusinessException(409, "SCAN_RUN_BINDING_CONFLICT");
+        }
+        if (!frozen.equals(frozenGenerations(scan.getId(), targets.findByScanId(scan.getId())))) {
+            throw new BusinessException(409, "SCAN_TARGET_MISMATCH");
+        }
+        writer.lockGenerations(frozen);
         scan.setStatus(HostSecurityScanStatus.RUNNING);
         scan.setActiveSessionId(sessionId);
-        scan.setAiRunId(runId.trim());
-        if (turnId != null && !turnId.isBlank()) scan.setAiTurnId(turnId.trim());
+        scan.setAiRunId(runId);
+        scan.setAiTurnId(null); // Only the exact newly registered run can attach its turn.
         scan.setFinishedAt(null);
         if (scan.getStartedAt() == null) scan.setStartedAt(LocalDateTime.now());
         scans.saveAndFlush(scan);
-
-        List<HostSecurityScanTarget> scanTargets = targets.findByScanId(scan.getId());
-        for (HostSecurityScanTarget target : scanTargets == null ? List.<HostSecurityScanTarget>of() : scanTargets) {
-            if (target.getState() != HostSecurityScanTargetState.COMPLETED) {
-                target.setState(HostSecurityScanTargetState.RUNNING);
-            }
-        }
-        if (scanTargets != null && !scanTargets.isEmpty()) targets.saveAll(scanTargets);
-        audit.log(scan.getActorUserId(), actorName(scan.getActorUserId()),
+        setTargetState(scan.getId(), HostSecurityScanTargetState.RUNNING);
+        audit.logSync(actor.id(), actor.username(),
                 "SECURITY_SCAN_RESUME", "host_security_scan", String.valueOf(scan.getId()),
-                "from=" + before + ";run=" + runId.trim(), clientIp, "success");
-        return Optional.of(scan);
+                "from=FAILED;previous=" + failedRun + ";run=" + runId, clientIp, "success");
+        return scan;
     }
 
     /** A resumed turn is executing again; only a scan already bound to this turn may move. */
@@ -697,11 +875,22 @@ public class HostSecurityScanService {
         if (scanId == null || scanId <= 0) throw new BusinessException(404, "SCAN_NOT_FOUND");
         HostSecurityScan scan = scans.lockById(scanId)
                 .orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
-        if (scan.getStatus() != null && scan.getStatus().terminal()) return scan;
+        if (scan.getStatus() != HostSecurityScanStatus.RUNNING && scan.getStatus() != HostSecurityScanStatus.WAITING) {
+            return scan;
+        }
         if (turnId == null || runId == null || (scan.getAiTurnId() == null
                 ? !runId.equals(scan.getAiRunId()) : !turnId.equals(scan.getAiTurnId()))) return scan;
         boolean successor = !runId.equals(scan.getAiRunId());
         if (!successor && scan.getStatus() == HostSecurityScanStatus.WAITING) return scan;
+        if (successor) {
+            var handoff = continuations == null ? null
+                    : continuations.findScanWait(scan.getAiSessionId(), scan.getActorUserId(), scan.getAiRunId());
+            if (handoff != null && handoff.successorRunId() == null) {
+                // A stop may have lost the handoff race after its repeatable-read snapshot.
+                handoff = continuations.lockedByWaitRef(handoff.waitRef());
+            }
+            if (handoff == null || !runId.equals(handoff.successorRunId())) return scan;
+        }
         if (successor && scan.getOccurrenceId() != null && occurrences != null) {
             occurrences.resumedScan(scan.getOccurrenceId(), runId);
         }
@@ -795,6 +984,8 @@ public class HostSecurityScanService {
                 .orElseThrow(() -> new BusinessException(404, "SCAN_NOT_FOUND"));
         if (scan.getStatus() != null && scan.getStatus().terminal()) return scan;
         boolean userStop = "user-stop".equals(reason);
+        // A claim can commit between the initial read and acquisition of the scan lock.
+        if (userStop) requireKnownLaunch(scan);
         if (((runId != null || userStop) && !Objects.equals(runId, scan.getAiRunId()))
                 || (scan.getAiTurnId() != null && turnId != null && !scan.getAiTurnId().equals(turnId))) return scan;
 
@@ -1071,7 +1262,24 @@ public class HostSecurityScanService {
         return new SessionEvidence(waitingCont, hasRun, msgCount == null ? 0 : msgCount, obsCount);
     }
 
-    private AiChatRequest buildManualChatRequest(HostSecurityScan scan, List<String> targetAgentIds) {
+    private static void requireAdmittedTargets(JsonNode definition, Map<String, Long> frozen) {
+        // Legacy admissions can lack a target snapshot. A recorded one must agree with every persisted pair.
+        if (definition == null || !definition.has("targets")) return;
+        JsonNode admitted = definition.path("targets");
+        if (!admitted.isArray() || admitted.size() != frozen.size()) {
+            throw new BusinessException(409, "SCAN_TARGET_MISMATCH");
+        }
+        var remaining = new HashMap<>(frozen);
+        for (var target : admitted) {
+            var generation = target.path("generation");
+            if (!generation.isIntegralNumber() || !generation.canConvertToLong()
+                    || !remaining.remove(target.path("agentId").textValue(), generation.longValue())) {
+                throw new BusinessException(409, "SCAN_TARGET_MISMATCH");
+            }
+        }
+    }
+
+    private AiChatRequest buildManualChatRequest(HostSecurityScan scan, List<String> targetAgentIds, JsonNode definition) {
         JsonNode reqNode = HostSecurityJson.readTree(json, scan.getRequestSnapshotJson());
         String objective = reqNode != null && reqNode.hasNonNull("objective")
                 ? reqNode.get("objective").asText() : "对目标主机进行安全风险排查";
@@ -1111,7 +1319,6 @@ public class HostSecurityScanService {
         chat.setTargetAgentIds(targetAgentIds);
         chat.setExecutionMode(ChatExecutionMode.BUILD);
         chat.setEnableTools(true);
-        JsonNode definition = HostSecurityJson.readTree(json, scan.getDefinitionSnapshotJson());
         String agentKey = definition == null ? null : blankToNull(definition.path("agentKey").asText(null));
         if (agentKey != null && agentResolver != null && !agentResolver.primary(agentKey).canBePrimary()) {
             throw new BusinessException(409, "INVESTIGATION_AGENT_UNAVAILABLE");
@@ -1260,9 +1467,10 @@ public class HostSecurityScanService {
         if (scan.getStatus() != null && scan.getStatus().terminal()) {
             throw new BusinessException(409, "SCAN_ALREADY_FINISHED");
         }
-        if (scan.getStatus() == HostSecurityScanStatus.RUNNING
-                || scan.getStatus() == HostSecurityScanStatus.WAITING) {
-            throw new BusinessException(409, "SCAN_ACTIVE_STOP_FIRST");
+        var launch = launchFacts(scan);
+        if (!launch.canArchive()) {
+            throw new BusinessException(409, launch.state() == HostSecurityLaunchState.UNKNOWN
+                    ? "SCAN_SUBMISSION_NOT_BOUND" : "SCAN_ACTIVE_STOP_FIRST");
         }
         // Manual finish and automatic chat projection share one terminal path: summary and
         // per-target evidence validation live in closeScan, not in a second writer.
@@ -1313,11 +1521,6 @@ public class HostSecurityScanService {
             throw new BusinessException(400,
                     "A valid Idempotency-Key header is required (16-128 ASCII token characters)");
         }
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(key.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException("SHA-256 unavailable", impossible);
-        }
+        return HostSecurityJson.sha256(key);
     }
 }

@@ -35,7 +35,7 @@ public final class PinExperienceTool {
             Pin reusable knowledge privately for the current user, only when this turn's user explicitly asks to pin or
             remember it. Save the user's requested facts or a concise lesson from this conversation. If the reference is
             unclear, ask what to pin. Exclude secrets, credentials, raw output and unrelated details. Use the user's language.
-            A successful result means the item appears at Knowledge > Experience and can be recalled without embeddings.
+            A successful result means the item appears privately at Knowledge > Experience.
             """)
     public String pinExperience(@ToolParam(description = "Standalone private lesson or fact to remember, at most 1600 characters")
                                 String content) {

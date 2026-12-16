@@ -8,6 +8,7 @@ import { inventoryListExperienceFor } from './inventoryListExperience';
 import { inventoryTableExperienceFor } from './inventoryTableExperience';
 import { monitorRules } from './monitorRules';
 import { planRules } from './planRules';
+import opsPlanForm from './opsPlanForm.json';
 import { scheduledRuns } from './scheduledRuns';
 import { calendarLabels } from './scheduleCalendar';
 
@@ -74,6 +75,7 @@ export async function loadLocale(language: SupportedLanguage): Promise<Record<st
     inventoryTableExperience: inventoryTableExperienceFor(language),
     monitorRules: monitorRules[language],
     planRules: planRules[language],
+    opsPlanForm: opsPlanForm[language],
     scheduledRuns: scheduledRuns[language],
     calendar: calendarLabels(language),
   };

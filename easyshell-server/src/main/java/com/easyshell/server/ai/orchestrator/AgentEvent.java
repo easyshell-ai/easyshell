@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.orchestrator;
 
+import com.easyshell.server.ai.service.ChatMessageServerSegments;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -166,6 +167,18 @@ public class AgentEvent {
     private Integer completedTasks;
 
     private Map<String, String> metadata;
+
+    public String getToolArgs() {
+        return ChatMessageServerSegments.displayArgs(toolName, toolArgs);
+    }
+
+    public String getToolResult() {
+        return ChatMessageServerSegments.displayResult(toolName, toolResult);
+    }
+
+    public String getContent() {
+        return ChatMessageServerSegments.privatePayload(toolName, content) ? null : content;
+    }
 
     // -- Factory methods --
 

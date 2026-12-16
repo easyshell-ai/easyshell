@@ -2,15 +2,19 @@ package com.easyshell.server.ai.attachment;
 
 import com.easyshell.server.ai.attachment.entity.AiChatAttachment;
 import com.easyshell.server.ai.attachment.repository.AiChatAttachmentRepository;
+import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
 import jakarta.annotation.PreDestroy;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
@@ -31,6 +35,7 @@ public class AttachmentService {
     /** Default transport ceiling when no deployment override exists. */
     public static final long MAX_BYTES = 20L * 1024 * 1024;
     public static final int MAX_ATTACHMENTS = 6;
+    private static final String REUSE = "reuse:";
     private static final int CONTEXT_CHARS = 64_000;
     private static final Set<String> TEXT_EXTENSIONS = Set.of("txt", "log", "json", "yaml", "yml", "md", "markdown",
             "pem", "key");
@@ -57,6 +62,7 @@ public class AttachmentService {
     private final AttachmentStorage storage;
     private final AttachmentParseProcess parseProcess;
     private final TransactionTemplate transactions;
+    private final EntityManager entityManager;
 
     @Value("${easyshell.ai.attachments.max-bytes:20971520}")
     private long maxAttachmentBytes = MAX_BYTES;
@@ -84,11 +90,12 @@ public class AttachmentService {
 
     public AttachmentService(AiChatAttachmentRepository attachments, AiChatMessageRepository messages,
             LiteUserAccess users, AiSessionAccess sessions, SensitiveDataFilter filter, AttachmentStorage storage,
-            AttachmentParseProcess parseProcess, TransactionTemplate transactions) {
+            AttachmentParseProcess parseProcess, TransactionTemplate transactions, EntityManager entityManager) {
         this.attachments = attachments; this.messages = messages; this.users = users;
         this.sessions = sessions; this.filter = filter; this.storage = storage;
         this.parseProcess = parseProcess;
         this.transactions = transactions;
+        this.entityManager = entityManager;
     }
 
     public record View(String id, String name, String mediaType, long sizeBytes, String sessionId,
@@ -142,7 +149,7 @@ public class AttachmentService {
             if (attachment.getSizeBytes() <= 0 || attachment.getSizeBytes() > Math.max(1, mediaMaxBytes)) continue;
             try {
                 if (image) {
-                    byte[] bytes = storage.read(attachment.getId(), attachment.getSizeBytes());
+                    byte[] bytes = storage.read(attachment.storageId(), attachment.getSizeBytes());
                     media.add(org.springframework.ai.content.Media.builder()
                             .mimeType(MimeTypeUtils.parseMimeType(attachment.getMediaType()))
                             .data(new ByteArrayResource(bytes))
@@ -194,7 +201,7 @@ public class AttachmentService {
 
     private List<org.springframework.ai.content.Media> renderPdfPages(AiChatAttachment attachment) {
         List<AttachmentParseProcess.Page> pages;
-        try (InputStream input = storage.open(attachment.getId(), attachment.getSizeBytes())) {
+        try (InputStream input = storage.open(attachment.storageId(), attachment.getSizeBytes())) {
             AttachmentParseProcess.Render rendered = parseProcess.render(input, Math.max(1, mediaMaxBytes),
                     Math.max(0, pdfRenderMaxPages), Math.max(1, pdfRenderMaxPagePixels),
                     Math.max(1, pdfRenderMaxTotalPixels), PDF_RENDER_MAX_DPI, PDF_RENDER_MIN_DPI,
@@ -309,7 +316,10 @@ public class AttachmentService {
             attachment.setSessionId(sessionId); attachment.setExtractedText(filter.filter(text));
             attachment.setCreatedAt(LocalDateTime.now());
             // File IO and text extraction happen before this short persistence transaction.
-            transactions.executeWithoutResult(status -> attachments.saveAndFlush(attachment));
+            transactions.executeWithoutResult(status -> {
+                if (sessionId != null) lockSession(sessionId);
+                attachments.saveAndFlush(attachment);
+            });
         } catch (BusinessException failure) {
             cleanup(id);
             throw failure;
@@ -341,7 +351,7 @@ public class AttachmentService {
         AttachmentStorage.requireId(id);
         var attachment = attachments.findById(id)
                 .orElseThrow(() -> new BusinessException(404, "Attachment not found"));
-        if (!Objects.equals(attachment.getUploaderUserId(), userId))
+        if (attachment.getSourceId() != null || !Objects.equals(attachment.getUploaderUserId(), userId))
             throw new BusinessException(404, "Attachment not found");
         if (sessionId == null || !Objects.equals(sessionId, attachment.getSessionId())
                 || attachment.getMessageId() == null)
@@ -384,10 +394,24 @@ public class AttachmentService {
         requireKeyOwner(attachment, userId);
         try {
             return new Download(attachment.getOriginalName(), attachment.getSizeBytes(),
-                    storage.open(id, attachment.getSizeBytes()));
+                    storage.open(attachment.storageId(), attachment.getSizeBytes()));
         } catch (IOException failure) {
             throw new BusinessException(404, "Attachment file is unavailable");
         }
+    }
+
+    private void lockSession(String sessionId) {
+        if (entityManager.find(AiChatSession.class, sessionId, LockModeType.PESSIMISTIC_WRITE) == null) {
+            throw new BusinessException(404, "Session not found");
+        }
+    }
+
+    /** The writer holds the session lock. Lock originals in binding order before changing any aliases. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void releaseSessionLocked(String sessionId) {
+        attachments.originalIdsForSession(sessionId).stream().sorted().forEach(attachments::lockId);
+        attachments.detachOriginals(sessionId);
+        attachments.deleteAliases(sessionId);
     }
 
     /** Call after persisting the user message, in the same transaction. Returns filtered model context.
@@ -397,28 +421,38 @@ public class AttachmentService {
         users.requireActive(userId);
         List<String> checked = checkedIds(ids);
         if (checked.isEmpty()) return List.of();
+        lockSession(sessionId);
         sessions.requireReadable(sessionId, userId);
         var message = messages.findById(messageId)
                 .orElseThrow(() -> new BusinessException(404, "Message not found"));
         if (!Objects.equals(sessionId, message.getSessionId()) || !"user".equals(message.getRole())) {
             throw new BusinessException(409, "Attachment requires a user message in the target session");
         }
-        Map<String, AiChatAttachment> locked = new HashMap<>();
+        Map<String, AiChatAttachment> locked = new LinkedHashMap<>();
         // Deterministic locking order avoids deadlocks for overlapping attachment batches.
-        for (String id : checked.stream().sorted().toList()) {
-            var attachment = attachments.findForUpdate(id)
+        for (String id : checked.stream().sorted(Comparator.comparing(AttachmentService::originalId)).toList()) {
+            var attachment = attachments.findForUpdate(originalId(id))
                     .orElseThrow(() -> new BusinessException(404, "Attachment not found"));
-            checkSession(attachment, userId);
-            if ((attachment.getSessionId() != null && !sessionId.equals(attachment.getSessionId()))
-                    || (attachment.getMessageId() != null && !messageId.equals(attachment.getMessageId()))) {
-                throw new BusinessException(409, "Attachment is already associated with another message or session");
-            }
-            requireKeyOwner(attachment, userId);
+            // Preflight may have loaded this entity before a competing binding acquired the row lock.
+            entityManager.refresh(attachment, LockModeType.PESSIMISTIC_WRITE);
+            requireBindable(attachment, id, sessionId, messageId, userId);
             locked.put(id, attachment);
         }
-        for (var attachment : locked.values()) {
-            attachment.setSessionId(sessionId); attachment.setMessageId(messageId);
-            attachments.save(attachment);
+        for (var entry : locked.entrySet()) {
+            String id = entry.getKey();
+            var attachment = entry.getValue();
+            if (id.startsWith(REUSE)) {
+                var binding = attachments.findBySourceIdAndMessageId(attachment.getId(), messageId)
+                        .orElseGet(() -> reuse(attachment, sessionId, messageId));
+                if (!sessionId.equals(binding.getSessionId()) || !userId.equals(binding.getUploaderUserId())) {
+                    throw new BusinessException(409, "Inconsistent attachment binding");
+                }
+                entry.setValue(binding);
+            } else {
+                attachment.setSessionId(sessionId);
+                attachment.setMessageId(messageId);
+            }
+            attachments.save(entry.getValue());
         }
         return contexts(checked.stream().map(locked::get).toList(), userId);
     }
@@ -430,12 +464,9 @@ public class AttachmentService {
         if (sessionId != null) sessions.requireReadable(sessionId, userId);
         List<AiChatAttachment> result = new ArrayList<>();
         for (String id : checkedIds(ids)) {
-            var attachment = requireReadable(id, userId);
-            if ((attachment.getSessionId() != null && !attachment.getSessionId().equals(sessionId))
-                    || attachment.getMessageId() != null) {
-                throw new BusinessException(409, "Attachment cannot be associated with this message");
-            }
-            requireKeyOwner(attachment, userId);
+            var attachment = attachments.findById(originalId(id))
+                    .orElseThrow(() -> new BusinessException(404, "Attachment not found"));
+            requireBindable(attachment, id, sessionId, null, userId);
             result.add(attachment);
         }
         return contexts(result, userId);
@@ -443,11 +474,57 @@ public class AttachmentService {
 
     private List<String> checkedIds(List<String> ids) {
         if (ids == null || ids.isEmpty()) return List.of();
-        if (ids.size() > MAX_ATTACHMENTS || new HashSet<>(ids).size() != ids.size()) {
+        if (ids.size() > MAX_ATTACHMENTS || ids.stream().map(AttachmentService::originalId).distinct().count() != ids.size()) {
             throw new BusinessException(400, "Use at most six distinct attachments");
         }
-        ids.forEach(AttachmentStorage::requireId);
         return List.copyOf(ids);
+    }
+
+    private static String originalId(String id) {
+        String original = id != null && id.startsWith(REUSE) ? id.substring(REUSE.length()) : id;
+        AttachmentStorage.requireId(original);
+        return original;
+    }
+
+    private void requireBindable(AiChatAttachment source, String id, String sessionId, Long messageId, Long userId) {
+        // Shared history grants read access, not permission to submit another user's upload.
+        if (source.getSourceId() != null || !userId.equals(source.getUploaderUserId())) {
+            throw new BusinessException(404, "Attachment not found");
+        }
+        checkSession(source, userId);
+        if (!id.startsWith(REUSE)) {
+            if ((source.getSessionId() != null && !source.getSessionId().equals(sessionId))
+                    || (source.getMessageId() != null && !source.getMessageId().equals(messageId))) {
+                throw new BusinessException(409, "Attachment cannot be associated with this message");
+            }
+            return;
+        }
+        if (!isLibraryOriginal(source, userId)) throw new BusinessException(404, "Attachment not found");
+        try (var ignored = storage.open(source.getId(), source.getSizeBytes())) {
+            // Revalidate the immutable blob before accepting a new reference to it.
+        } catch (IOException missing) {
+            throw new BusinessException(404, "Attachment file is unavailable");
+        }
+    }
+
+    static boolean isLibraryOriginal(AiChatAttachment source, Long userId) {
+        return source.getSourceId() == null && userId.equals(source.getUploaderUserId())
+                && source.getSizeBytes() > 0 && !isSshKeyAttachment(source);
+    }
+
+    private static AiChatAttachment reuse(AiChatAttachment source, String sessionId, Long messageId) {
+        var copy = new AiChatAttachment();
+        copy.setId(UUID.randomUUID().toString());
+        copy.setSourceId(source.getId());
+        copy.setSessionId(sessionId);
+        copy.setMessageId(messageId);
+        copy.setUploaderUserId(source.getUploaderUserId());
+        copy.setOriginalName(source.getOriginalName());
+        copy.setMediaType(source.getMediaType());
+        copy.setSizeBytes(source.getSizeBytes());
+        copy.setExtractedText(source.getExtractedText());
+        copy.setCreatedAt(LocalDateTime.now());
+        return copy;
     }
 
     private AiChatAttachment requireReadable(String id, Long userId) {

@@ -17,13 +17,14 @@ import com.easyshell.server.security.JwtUtils;
 import com.easyshell.server.service.DispatchConfirmationHmac;
 import com.easyshell.server.service.ClusterMembershipService;
 import com.easyshell.server.service.HostIdentityService;
-import com.easyshell.server.support.TemplateH2Database;
+import com.easyshell.server.support.AiLifecycleDatabase;
 import com.easyshell.server.websocket.AgentWebSocketHandler;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
@@ -87,22 +88,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
 
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry registry) {
-        String mysql = System.getenv("EASYSHELL_OPS_PROOF_MYSQL_URL");
-        if (mysql != null) {
-            if (!mysql.matches("jdbc:mysql://127\\.0\\.0\\.1:[0-9]{2,5}/easyshell_ops_test(?:_[a-z0-9]+)?"
-                    + "\\?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC")) {
-                throw new IllegalArgumentException("An isolated loopback database is required for the ops proof");
-            }
-            registry.add("spring.datasource.url", () -> mysql);
-            registry.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
-            registry.add("spring.datasource.username", () -> "root");
-            registry.add("spring.datasource.password", () -> System.getenv("EASYSHELL_OPS_PROOF_MYSQL_PASSWORD"));
-            registry.add("spring.flyway.locations", () -> "classpath:db/finalmigration");
-            registry.add("spring.jpa.mapping-resources", () -> "db/final-schema/chat-orm.xml");
-            return;
-        }
-        String url = TemplateH2Database.newUrl();
-        registry.add("spring.datasource.url", () -> url);
+        AiLifecycleDatabase.OPS.configure(registry);
     }
 
     @TestBean DispatchConfirmationHmac dispatchConfirmationHmac;
@@ -134,6 +120,75 @@ class AiOpsNetworkLifecycleIntegrationTest {
     @LocalServerPort int port;
 
     private final HttpClient http = HttpClient.newHttpClient();
+
+    @Test
+    void planReceiptIsActorScopedAndStaleFormsCannotRestoreApprovals() throws Exception {
+        String owner = createActorToken();
+        String peer = createActorToken();
+        String key = UUID.randomUUID().toString();
+        String create = OPS + "/plans";
+        String receipt = create + "/submission/" + key;
+        var body = new java.util.HashMap<String, Object>(Map.of("name", "Watch", "objective", "Observe uptime",
+                "networkTargets", List.of("https://example.test"), "autoConfigure", false, "enabled", false));
+        var submission = Map.of("Idempotency-Key", key);
+        var accepted = submitPlan(owner, create, body, submission, 200);
+        long id = accepted.required("id").asLong();
+        String path = create + "/" + id;
+        long version = accepted.required("version").asLong();
+        assertThat(accepted.required("approvalRevision").asLong()).isZero();
+        assertThat(accepted.required("autoApproveLevels")).isEmpty();
+        assertThat(request(owner, receipt, null)).isEqualTo(accepted);
+        assertThat(send(peer, receipt, null).statusCode()).isEqualTo(404);
+        body.put("name", " Watch ");
+        assertThat(submitPlan(owner, create, body, submission, 200)).isEqualTo(accepted);
+        assertThat(submitPlan(peer, create, body, submission, 200).required("id").asLong()).isNotEqualTo(id);
+        assertThat(submitPlan(owner, create, body, Map.of("Idempotency-Key", UUID.randomUUID().toString()), 200)
+                .required("id").asLong()).isNotEqualTo(id);
+        body.put("name", "Rename from a stale tab");
+        body.put("autoApproveLevels", List.of("HIGH"));
+        submitPlan(owner, create, body, submission, 409);
+
+        // Neither the plan version nor the approval revision can stand in for the other.
+        String current = Long.toString(version);
+        submitPlan(owner, path, body, Map.of("X-Approval-Revision", "0"), 409);
+        submitPlan(owner, path, body, Map.of("X-Plan-Version", Long.toString(version + 1), "X-Approval-Revision", "0"), 409);
+        submitPlan(owner, path, body, Map.of("X-Plan-Version", current), 409);
+        assertThat(send(owner, path + "/auto-approve", Map.of("version", version, "levels", List.of("HIGH")))
+                .statusCode()).isEqualTo(409);
+        var enabled = submitPlan(owner, path, body, Map.of("X-Plan-Version", current, "X-Approval-Revision", "0"), 200);
+        assertThat(enabled.required("approvalRevision").asLong()).isOne();
+        assertThat(enabled.required("version").asLong()).isEqualTo(version);
+        assertThat(enabled.required("autoApproveLevels").required(0).asText()).isEqualTo("HIGH");
+        var off = request(owner, path + "/auto-approve",
+                Map.of("version", version, "levels", List.of(), "approvalRevision", 1));
+        assertThat(off.required("approvalRevision").asLong()).isEqualTo(2);
+        body.put("name", "Late rename");
+        var stale = Map.of("X-Plan-Version", current, "X-Approval-Revision", "1");
+        submitPlan(owner, path, body, stale, 409);
+        body.put("enabled", true);
+        submitPlan(owner, path, body, stale, 409);
+        assertThat(send(owner, path + "/auto-approve", Map.of("version", version, "levels", List.of("LOW"),
+                "approvalRevision", 1)).statusCode()).isEqualTo(409);
+        body.put("enabled", false);
+        body.remove("autoApproveLevels");
+        submitPlan(owner, path, body, Map.of(), 409);
+        var renamed = submitPlan(owner, path, body, Map.of("X-Plan-Version", current), 200);
+        assertThat(renamed.required("approvalRevision").asLong()).isEqualTo(2);
+        assertThat(renamed.required("version").asLong()).isEqualTo(version);
+        assertThat(renamed.required("autoApproveLevels")).isEmpty();
+        assertThat(request(owner, receipt, null)).isEqualTo(renamed);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_start WHERE plan_id=?", Integer.class, id)).isZero();
+    }
+
+    private JsonNode submitPlan(String token, String path, Object body, Map<String, String> headers, int status) throws Exception {
+        var request = authenticatedRequest(token, path).header("Content-Type", "application/json")
+                .method(path.endsWith("/plans") ? "POST" : "PUT",
+                        HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+        headers.forEach(request::header);
+        var response = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as("%s: %s", path, response.body()).isEqualTo(status);
+        return json.readTree(response.body()).path("data");
+    }
 
     @Test
     void legacyMonitorAndRuleEndpointsRequireThePlanOwnerEvenForVisibleHosts() throws Exception {
@@ -380,8 +435,8 @@ class AiOpsNetworkLifecycleIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void authoredShellTrialsOnlyAfterOwnerOrPlanApproval(boolean automatic) throws Exception {
+    @CsvSource({"false, false", "true, false", "true, true"})
+    void authoredShellTrialsOnlyAfterOwnerOrPlanApproval(boolean automatic, boolean followUp) throws Exception {
         String token = createActorToken();
         String host = "ops-approved-collector-" + UUID.randomUUID().toString().substring(0, 8);
         createAgent(host);
@@ -392,11 +447,11 @@ class AiOpsNetworkLifecycleIntegrationTest {
             String script = "awk 'NR == 1 { printf \"%.2f\\n\", $2 }' /proc/uptime";
             assertThat(MonitorCustomReadOnlyScript.accepts(script)).isFalse();
             var model = mock(ChatModel.class);
-            var proposed = new java.util.concurrent.atomic.AtomicBoolean();
+            var proposeNext = new java.util.concurrent.atomic.AtomicBoolean(!followUp);
             var resumed = new CompletableFuture<Boolean>();
             var done = new ChatResponse(List.of(new Generation(new AssistantMessage("Monitoring is configured."))));
             when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
-                if (proposed.compareAndSet(false, true)) {
+                if (proposeNext.getAndSet(false)) {
                     return Flux.just(toolCall("create-custom", "createOpsRule", Map.of("rule", Map.of(
                             "name", "Idle time", "collector", "CUSTOM_SHELL", "scriptContent", script, "metricUnit", "s",
                             "comparator", "GT", "threshold", 1, "intervalSeconds", 86400,
@@ -416,6 +471,18 @@ class AiOpsNetworkLifecycleIntegrationTest {
                     "autoApproveLevels", automatic ? List.of("LOW", "MEDIUM", "HIGH") : List.of()));
             long id = plan.required("id").asLong();
             String path = OPS + "/plans/" + id;
+            String session = plan.required("initializationSessionId").asText();
+            String followUpRun = null;
+            if (followUp) {
+                await().atMost(TIMEOUT).until(() -> "COMPLETED".equals(opsPlans.detail(id).configuration().status())
+                        && !sessionMutationLease.isHeld(session));
+                proposeNext.set(true);
+                var response = sendChatRun(token, session, "Add a daily idle time collector")
+                        .get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                var submitted = json.readTree(response.body()).required("data");
+                assertThat(submitted.required("sessionId").asText()).isEqualTo(session);
+                followUpRun = submitted.required("runId").asText();
+            }
             await().atMost(TIMEOUT).untilAsserted(() -> {
                 if (!automatic) assertThat(request(token, path, null).path("configuration").path("status").asText()).isEqualTo("WAITING");
                 assertThat(jdbc.queryForList("SELECT pending_task_id FROM ai_ops_collector_consent WHERE plan_id=?",
@@ -436,14 +503,24 @@ class AiOpsNetworkLifecycleIntegrationTest {
                 assertThat(pendingRule.path("approvalStatus").asText()).isEqualTo("pending");
                 assertThat(pendingRule.required("activeInstanceCount").asInt()).isZero();
                 assertThat(pendingRule.path("collectorTrial").isNull()).isTrue();
-                assertThatThrownBy(() -> confirmations.confirmAutomatically(approval, actor))
+                assertThatThrownBy(() -> confirmations.confirmAutomatically(approval, actor,
+                        plan.required("initializationSessionId").asText(), 1))
                         .hasMessage("Confirmation requires a personal decision");
                 assertThatThrownBy(() -> confirmations.confirmForOpsPlan(approval, actor))
                         .hasMessage("Confirmation requires a personal decision");
                 assertThat(frames.poll(300, TimeUnit.MILLISECONDS)).isNull();
-                request(token, "/api/v1/ai/chat/approve/" + approval, Map.of());
+                request(token, "/api/v1/ai/chat/approve/" + approval, Map.of("decision", "ONCE"));
             }
             assertThat(resumed.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isTrue();
+            if (followUp) {
+                assertThat(jdbc.queryForObject("""
+                        SELECT v.origin_run_id FROM ai_chat_shell_invocation v
+                        JOIN ai_ops_start s ON s.session_id=v.session_id AND s.status='COMPLETED'
+                        JOIN ai_chat_run_attempt origin ON origin.run_id=s.run_id
+                        JOIN ai_chat_run_attempt later ON later.run_id=v.origin_run_id AND later.turn_id<>origin.turn_id
+                        WHERE v.session_id=? AND v.approval_task_id=?
+                        """, String.class, session, approval)).isEqualTo(followUpRun);
+            }
             JsonNode draftRun = frames.poll(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
             assertThat(draftRun).isNotNull();
             assertThat(draftRun.path("script").asText()).isEqualTo(script);
@@ -474,14 +551,17 @@ class AiOpsNetworkLifecycleIntegrationTest {
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM job WHERE task_id=?", Integer.class, approval)).isZero();
             if (automatic) {
                 long version = plan.required("version").asLong();
-                assertThatThrownBy(() -> opsPlans.setApprovals(actor + 1, id, new AiOpsModels.ApprovalSettings(version, List.of())))
+                long revision = plan.required("approvalRevision").asLong();
+                assertThatThrownBy(() -> opsPlans.setApprovals(actor + 1, id, new AiOpsModels.ApprovalSettings(version, List.of(), revision)))
                         .hasMessage("ACCESS_DENIED");
-                assertThatThrownBy(() -> opsPlans.setApprovals(actor, id, new AiOpsModels.ApprovalSettings(version, List.of("BANNED"))))
+                assertThatThrownBy(() -> opsPlans.setApprovals(actor, id, new AiOpsModels.ApprovalSettings(version, List.of("BANNED"), revision)))
                         .hasMessage("AI_OPS_APPROVAL_LEVELS_INVALID");
-                assertThatThrownBy(() -> opsPlans.setApprovals(actor, id, new AiOpsModels.ApprovalSettings(version + 1, List.of())))
+                assertThatThrownBy(() -> opsPlans.setApprovals(actor, id, new AiOpsModels.ApprovalSettings(version + 1, List.of(), revision)))
                         .hasMessage("AI_OPS_PLAN_CHANGED");
-                var disabled = request(token, path + "/auto-approve", Map.of("version", version, "levels", List.of()));
+                var disabled = request(token, path + "/auto-approve",
+                        Map.of("version", version, "levels", List.of(), "approvalRevision", revision));
                 assertThat(disabled.required("levels")).isEmpty();
+                assertThat(disabled.required("approvalRevision").asLong()).isEqualTo(revision + 1);
                 assertThat(opsPlans.detail(id).autoApproveLevels()).isEmpty();
                 return;
             }
@@ -818,7 +898,8 @@ class AiOpsNetworkLifecycleIntegrationTest {
             long symptom = probe(token, base + "/symptom", 500);
             long cause = probe(token, base + "/cause", 600);
             var firstCause = new CompletableFuture<Void>();
-            var nextAuthorization = new LinkedBlockingQueue<Long>();
+            var samplesReady = new LinkedBlockingQueue<Boolean>();
+            var originalExperience = new java.util.concurrent.atomic.AtomicLong();
             String script = "printf '%s' operations-repair-fixture";
             var proposals = new AtomicInteger();
             var model = mock(ChatModel.class);
@@ -826,8 +907,19 @@ class AiOpsNetworkLifecycleIntegrationTest {
             ChatResponse explanation = new ChatResponse(List.of(new Generation(new AssistantMessage("Review the recorded evidence."))));
             when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
                 Prompt prompt = invocation.getArgument(0);
-                if (prompt.getInstructions().stream().anyMatch(ToolResponseMessage.class::isInstance)
-                        || !(prompt.getOptions() instanceof ToolCallingChatOptions options)
+                var last = prompt.getInstructions().stream().filter(ToolResponseMessage.class::isInstance)
+                        .map(ToolResponseMessage.class::cast).reduce((previous, latest) -> latest);
+                if (last.isPresent()) {
+                    var result = last.get().getResponses().get(0);
+                    if (!"listOpsRepairExperience".equals(result.name())) return Flux.just(explanation);
+                    assertThat(result.responseData()).doesNotContain("authorization", "releaseBasis");
+                    var local = json.readTree(result.responseData()).required("experiences").required(0);
+                    assertThat(local.required("hostId").asText()).isEqualTo(host);
+                    // Keep testing the original approval after a successful reuse publishes another experience.
+                    originalExperience.compareAndSet(0, local.required("id").asLong());
+                    return Flux.just(toolCall("reuse-test", "reuseOpsRepair", Map.of("experienceId", originalExperience.get())));
+                }
+                if (!(prompt.getOptions() instanceof ToolCallingChatOptions options)
                         || options.getToolCallbacks().stream()
                         .noneMatch(tool -> "proposeOpsRepair".equals(tool.getToolDefinition().name()))) {
                     return Flux.just(explanation);
@@ -842,9 +934,8 @@ class AiOpsNetworkLifecycleIntegrationTest {
                             "before", List.of(condition(symptom, "GTE", 500), condition(cause, "EQ", 503)),
                             "after", List.of(condition(symptom, "LT", 400), condition(cause, "LT", 400)))));
                 }
-                Long authorization = nextAuthorization.poll(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
-                if (authorization == null) throw new IllegalStateException("Test did not supply an authorization");
-                return Flux.just(toolCall("reuse-test", "reuseOpsRepair", Map.of("authorizationId", authorization)));
+                assertThat(samplesReady.poll(TIMEOUT.toSeconds(), TimeUnit.SECONDS)).isTrue();
+                return Flux.just(toolCall("experience-test", "listOpsRepairExperience", Map.of()));
             });
             when(model.call(any(Prompt.class))).thenReturn(explanation);
             when(models.getChatModel(any())).thenReturn(model);
@@ -895,10 +986,12 @@ class AiOpsNetworkLifecycleIntegrationTest {
                 String risk = jdbc.queryForObject("SELECT risk_level FROM dispatch_confirmation WHERE pending_task_id=?",
                         String.class, pending);
                 String otherRisk = "HIGH".equals(risk) ? "LOW" : "HIGH";
-                opsPlans.setApprovals(actor, planId, new AiOpsModels.ApprovalSettings(version, List.of(otherRisk)));
+                var changed = opsPlans.setApprovals(actor, planId, new AiOpsModels.ApprovalSettings(version,
+                        List.of(otherRisk), plan.required("approvalRevision").asLong()));
                 assertThatThrownBy(() -> confirmations.confirmForOpsPlan(pending, actor))
                         .hasMessage("Confirmation requires a personal decision");
-                request(token, OPS + "/plans/" + planId + "/auto-approve", Map.of("version", version, "levels", List.of(risk)));
+                request(token, OPS + "/plans/" + planId + "/auto-approve",
+                        Map.of("version", version, "levels", List.of(risk), "approvalRevision", changed.approvalRevision()));
                 opsAutoApproval.reconcile();
             } else {
                 request(token, "/api/v1/ai/chat/approve/" + pending, Map.of("decision", "ALWAYS"));
@@ -935,7 +1028,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
 
             sample(token, symptom, mainStatus, 503);
             sample(token, cause, causeStatus, 503);
-            nextAuthorization.add(grant);
+            samplesReady.add(true);
             JsonNode reusedJob = frames.poll(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
             assertThat(reusedJob).isNotNull();
             assertThat(reusedJob.path("script").asText()).isEqualTo(script);
@@ -953,7 +1046,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
 
             sample(token, symptom, mainStatus, 503);
             sample(token, cause, causeStatus, 200);
-            nextAuthorization.add(grant);
+            samplesReady.add(true);
             awaitCompleted(incidents(token, planId).required(0).required("sessionId").asText());
             sample(token, symptom, mainStatus, 200);
 
@@ -964,7 +1057,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
                     """, grant)).isEqualTo(1);
             sample(token, symptom, mainStatus, 503);
             sample(token, cause, causeStatus, 503);
-            nextAuthorization.add(grant);
+            samplesReady.add(true);
             awaitCompleted(incidents(token, planId).required(0).required("sessionId").asText());
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_repair_attempt WHERE plan_id=?", Integer.class, planId))
                     .isEqualTo(2);

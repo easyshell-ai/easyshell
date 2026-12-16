@@ -1,9 +1,11 @@
 package com.easyshell.server.ai.orchestrator;
 
+import com.easyshell.server.ai.extension.SkillReferences;
 import com.easyshell.server.ai.model.dto.AiModelSelection;
 import lombok.Data;
 import org.springframework.ai.chat.messages.Message;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -12,7 +14,8 @@ public class OrchestratorRequest {
     private com.easyshell.server.ai.context.ChatExecutionMode executionMode = com.easyshell.server.ai.context.ChatExecutionMode.BUILD;
     public OrchestratorRequest subscriptionCopy() {
         OrchestratorRequest copy = new OrchestratorRequest();
-        org.springframework.beans.BeanUtils.copyProperties(this, copy, "run", "responseContent", "executionPlan", "targetAgentIds", "history", "resume");
+        org.springframework.beans.BeanUtils.copyProperties(this, copy, "run", "responseContent", "executionPlan",
+                "targetAgentIds", "history", "resume");
         copy.history = history == null ? null : new ArrayList<>(history);
         copy.targetAgentIds = targetAgentIds == null ? null : new ArrayList<>(targetAgentIds);
         copy.executionPlan = executionPlan == null ? null : executionPlan.copy();
@@ -38,6 +41,37 @@ public class OrchestratorRequest {
     private boolean enableTools = true;
     @com.fasterxml.jackson.annotation.JsonIgnore
     private boolean interactiveChat;
+    /** Admission establishes the source independently of the legacy chat UI flag. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private boolean siteInteractive;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String incidentRef;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String viewerZone;
+    /** A direct submission and its later tool preparation share the same calendar day. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private Clock admissionCalendar;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private boolean reviewOnly;
+    /** A retrieval turn may explain a source in model text but may not take actions. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private boolean retrievalOnly;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private SkillReferences.Selection selectedSkill;
+    /** One subscription only. Never copy or serialize the transient material bindings. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.EqualsAndHashCode.Exclude
+    @lombok.ToString.Exclude
+    private final SkillReferences skillReferences = new SkillReferences();
+
+    public boolean readOnlyTurn() {
+        return reviewOnly || retrievalOnly || connectorId != null || selectedKnowledgeBaseId != null || selectedSkill != null;
+    }
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String connectorId;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private ContinuationPayload.TurnState turnState;
     /** Interactive top-level Chat with one trusted selected host, not a delegated or scheduled run. */
     @com.fasterxml.jackson.annotation.JsonIgnore
     private boolean interactiveHostInventory;

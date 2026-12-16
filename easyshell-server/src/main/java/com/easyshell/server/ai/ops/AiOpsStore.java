@@ -45,10 +45,10 @@ class AiOpsStore {
 
     record PlanRow(long id, long actorId, long version, boolean deleted, String reconciliationError,
                    PlanInput definition, LocalDateTime createdAt, LocalDateTime updatedAt,
-                   boolean active, boolean wakeEnabled, long wakeVersion) {
+                   boolean active, boolean wakeEnabled, long wakeVersion, long approvalRevision) {
         PlanRow(long id, long actorId, long version, boolean deleted, String reconciliationError,
                 PlanInput definition, LocalDateTime createdAt, LocalDateTime updatedAt) {
-            this(id, actorId, version, deleted, reconciliationError, definition, createdAt, updatedAt, true, true, 1);
+            this(id, actorId, version, deleted, reconciliationError, definition, createdAt, updatedAt, true, true, 1, 0);
         }
         boolean enabled() { return active && Boolean.TRUE.equals(definition.enabled()) && !deleted; }
         boolean wakeAllowsConfiguration(String sessionId) {
@@ -108,27 +108,58 @@ class AiOpsStore {
         return optional("SELECT * FROM ai_ops_plan WHERE id=?" + (lock ? " FOR UPDATE" : ""), this::plan, id);
     }
 
+    /** Reserve before inserting a plan. Concurrent requests wait for the winning transaction's receipt. */
+    Long claimPlanSubmission(long actor, String keyDigest, String requestDigest) {
+        jdbc.update("""
+                INSERT INTO ai_ops_plan_submission(actor_id,key_digest,request_digest) VALUES(?,?,?)
+                ON DUPLICATE KEY UPDATE key_digest=key_digest
+                """, actor, keyDigest, requestDigest);
+        return jdbc.queryForObject("""
+                SELECT request_digest,plan_id FROM ai_ops_plan_submission
+                WHERE actor_id=? AND key_digest=? FOR UPDATE
+                """, (rs, n) -> {
+            if (!requestDigest.equals(rs.getString(1))) throw new BusinessException(409, "AI_OPS_IDEMPOTENCY_CONFLICT");
+            return rs.getObject(2, Long.class);
+        }, actor, keyDigest);
+    }
+
+    void completePlanSubmission(long actor, String keyDigest, long planId) {
+        if (jdbc.update("""
+                UPDATE ai_ops_plan_submission SET plan_id=? WHERE actor_id=? AND key_digest=? AND plan_id IS NULL
+                """, planId, actor, keyDigest) != 1) throw new BusinessException(409, "AI_OPS_IDEMPOTENCY_CONFLICT");
+    }
+
+    Optional<Long> submittedPlanId(long actor, String keyDigest) {
+        return optional("""
+                SELECT plan_id FROM ai_ops_plan_submission WHERE actor_id=? AND key_digest=? AND plan_id IS NOT NULL
+                """, (rs, n) -> rs.getLong(1), actor, keyDigest);
+    }
+
     Optional<PlanRow> lockPlanForSend(long id) {
         return optional("SELECT * FROM ai_ops_plan WHERE id=? FOR UPDATE SKIP LOCKED", this::plan, id);
     }
 
     record PlanSummary(PlanRow plan, long firing, Start configuration) {}
 
+    // Resumes keep the original turn. Never follow a later user message in the same session.
+    private static final String START_RUN = """
+            COALESCE((SELECT a.run_id FROM ai_chat_run_attempt origin
+                JOIN ai_chat_run_attempt a ON a.session_id=origin.session_id AND a.turn_id=origin.turn_id
+                WHERE origin.session_id=s.session_id AND origin.run_id=s.run_id AND origin.attempt_no=1
+                ORDER BY a.attempt_no DESC LIMIT 1),s.run_id)
+            """;
+
     List<PlanSummary> plans(long actor) {
-        // The latest configuration may have resumed after an approval. Stay on its original turn.
         return jdbc.query("""
                 SELECT p.*,s.session_id AS setup_session,s.status AS setup_status,s.error AS setup_error,
-                       COALESCE((SELECT a.run_id FROM ai_chat_run_attempt origin
-                           JOIN ai_chat_run_attempt a ON a.session_id=origin.session_id AND a.turn_id=origin.turn_id
-                           WHERE origin.session_id=s.session_id AND origin.run_id=s.run_id
-                           ORDER BY a.attempt_no DESC LIMIT 1),s.run_id) AS setup_run,
+                       %s AS setup_run,
                        (SELECT COUNT(*) FROM ai_ops_incident i
                            WHERE i.plan_id=p.id AND i.actor_id=p.actor_id AND i.status='FIRING') AS firing_count
                 FROM ai_ops_plan p LEFT JOIN ai_ops_start s ON s.plan_id=p.id AND s.actor_id=p.actor_id
                     AND s.start_order=(SELECT MAX(c.start_order) FROM ai_ops_start c
                                        WHERE c.plan_id=p.id AND c.incident_id IS NULL)
                 WHERE p.actor_id=? AND p.deleted=FALSE ORDER BY p.id DESC
-                """, (rs, n) -> {
+                """.formatted(START_RUN), (rs, n) -> {
             String session = rs.getString("setup_session");
             Start setup = session == null ? null : new Start(session, rs.getString("setup_run"),
                     rs.getString("setup_status"), rs.getString("setup_error"));
@@ -140,7 +171,7 @@ class AiOpsStore {
         return new PlanRow(rs.getLong("id"), rs.getLong("actor_id"), rs.getLong("version"), rs.getBoolean("deleted"),
                 rs.getString("reconciliation_error"), read(rs.getString("definition_json"), PlanInput.class),
                 time(rs, "created_at"), time(rs, "updated_at"), rs.getBoolean("enabled"),
-                rs.getBoolean("wake_enabled"), rs.getLong("wake_version"));
+                rs.getBoolean("wake_enabled"), rs.getLong("wake_version"), rs.getLong("approval_revision"));
     }
 
     RuleRow rule(long planId, long id) {
@@ -336,6 +367,13 @@ class AiOpsStore {
 
     Optional<StartRow> start(String session, boolean lock) {
         return optional("SELECT * FROM ai_ops_start WHERE session_id=?" + (lock ? " FOR UPDATE" : ""), this::mapStart, session);
+    }
+
+    Optional<Start> startView(String session) {
+        return optional("""
+                SELECT s.session_id,%s AS current_run,s.status,s.error FROM ai_ops_start s WHERE s.session_id=?
+                """.formatted(START_RUN), (rs, n) -> new Start(rs.getString("session_id"), rs.getString("current_run"),
+                rs.getString("status"), rs.getString("error")), session);
     }
 
     Optional<StartRow> latestConfiguration(long planId) {

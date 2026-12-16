@@ -257,7 +257,7 @@ export default function SecurityScanHistory({
                             : t('security.console.findingsCount', { count: scan.findingCount })}
                         </Typography.Text>
                       )}
-                      {session && session.userId === scan.actorUserId && scan.aiSessionId && (
+                      {session && session.userId === scan.actorUserId && scan.aiSessionId && scan.launchState !== 'UNKNOWN' && (
                         <Button
                           size="small"
                           icon={<MessageOutlined />}

@@ -4,18 +4,21 @@ import { useTranslation } from 'react-i18next';
 import { visibleError } from '../i18n/visibleError';
 import { getChatSessions, getChatMessages, deleteChatSession, updateChatSession, sendChatStream, steerChat, approveExecution, rejectExecution, saveProcessData, confirmPlan, rejectPlan, approveCheckpoint, rejectCheckpoint, decidePlatformOperation } from '../api/ai';
 import * as aiApi from '../api/ai';
-import { isOpsIncidentSession } from '../api/aiOps';
+import { isOpsIncidentSession, isOpsSession } from '../api/aiOps';
 import * as agentApi from '../api/agent';
 import { getMe } from '../api/auth';
 import { newIdempotencyKey } from '../utils/idempotencyKey';
 import { markRecentSession } from '../utils/recentSessions';
 import { clearChatDrafts, hasChatDraftRevision, readChatDraft, writeChatDraft } from '../utils/chatDraft';
-import { getChatAttachment, MAX_CHAT_ATTACHMENTS, uploadChatAttachment, validateChatAttachment } from '../api/chatAttachments';
-import type { PendingChatAttachment } from '../api/chatAttachments';
+import { hasResourceDirective, splitDraftResources } from '../utils/chatResources';
+import { getChatAttachment, MAX_CHAT_ATTACHMENTS, submissionAttachmentIds, uploadChatAttachment, uploadPreview,
+  validateChatAttachment, type LibraryUpload, type PendingChatAttachment } from '../api/chatAttachments';
 import type { WorkspaceAgentKey } from '../api/agent';
 import { getClusterList, getClusterDetail } from '../api/cluster';
 import { getHostList } from '../api/host';
 import { getSessionEpoch, subscribeSessionEpoch } from '../api/request';
+import { viewerZone } from '../utils/timeZone';
+import { isIncidentReviewFork } from '../api/chatEvidence';
 import type { AiChatSession, AiChatMessage, AiChatRequest, AiToolCall, ClusterDetailVO, Agent, AgentEvent, ExecutionPlan } from '../types';
 import type { AiChatCompaction, ApprovalRequest, PendingChatMessage, PlatformOperationRequest, ProcessData, ActiveStreamState, CompletedStreamResult, TreeNode, ChatRunSnapshot, TerminalChatReply } from '../pages/ai/chat/types';
 import type { AiChatQueueItem } from '../api/ai';
@@ -403,6 +406,10 @@ function loadTargetPreferences() {
 let pendingTargetSubmission: { sessionId: string | null; selection: TargetSelection } | null = null;
 function acceptTargetSubmission(sessionId: string) {
   const pending = pendingTargetSubmission;
+  if (isIncidentReviewFork(pending?.sessionId, sessionId)) {
+    pendingTargetSubmission = null;
+    return;
+  }
   if (!pending || (pending.sessionId && pending.sessionId !== sessionId)) return;
   pendingTargetSubmission = null;
   const current = targetSelections.get(pending.sessionId);
@@ -563,6 +570,7 @@ export function useAiChat(options?: {
   const submissionCheck = useRef<AbortController | null>(null);
   const submissionDraft = useRef<{
     inputVersion: number | null;
+    connector?: { view: number; id: string };
     attachmentKeys: ReadonlySet<string>;
     hiddenText?: string;
     transient?: boolean;
@@ -618,6 +626,8 @@ export function useAiChat(options?: {
     writeSavedModelSelection(provider, model, reasoningEffort);
   }, [provider, model, reasoningEffort]);
   const [enableTools, setEnableTools] = useState(true);
+  const [connector, setConnector] = useState<{ view: number; id: string }>();
+  const [reviewSessions, setReviewSessions] = useState<ReadonlySet<string>>(() => new Set());
   const [executionMode, setExecutionMode] = useState<'PLAN' | 'BUILD'>('BUILD');
   const contextRefreshBlocked = useRef(new Set<string>());
   const [loadingSessions, setLoadingSessions] = useState(false);
@@ -739,12 +749,28 @@ export function useAiChat(options?: {
     const draft = submissionDraft.current;
     submissionDraft.current = null;
     if (!draft) return;
+    if (draft.connector) setConnector(current => current === draft.connector ? undefined : current);
     if (draft.inputVersion === inputVersionRef.current) {
       setInputValue('');
       writeChatDraft('');
     }
     if (draft.attachmentKeys.size) updateAttachments(attachmentsRef.current.filter(item => !draft.attachmentKeys.has(item.key)));
   }, [setInputValue, updateAttachments]);
+  const releaseSubmissionDraft = useCallback(() => {
+    const draft = submissionDraft.current;
+    submissionDraft.current = null;
+    pendingTargetSubmission = null;
+    if (draft?.hiddenText && draft.inputVersion === inputVersionRef.current) {
+      if (draft.transient) setTransientInputValue(draft.hiddenText);
+      else {
+        setInputValue(draft.hiddenText);
+        writeChatDraft(draft.hiddenText);
+      }
+    } else if (draft?.connector) {
+      // A replacement draft must not inherit consent from a rejected submission.
+      setConnector(current => current === draft.connector ? undefined : current);
+    }
+  }, [setInputValue, setTransientInputValue]);
   const consumeRestoredSubmissionDraft = useCallback((revision?: string) => {
     if (revision && inputVersionRef.current === 0 && hasChatDraftRevision(revision) && readChatDraft() === inputValueRef.current) {
       setInputValue('');
@@ -757,13 +783,27 @@ export function useAiChat(options?: {
     updateAttachments(attachmentsRef.current.filter(item => item.key !== key));
   }, [updateAttachments]);
   const attachmentViewVersion = viewVersionRef.current;
-  const handleAddAttachments = useCallback((files: File[]) => {
+  const canAttach = useCallback(() => {
     if (!mountedRef.current || sessionEpoch !== getSessionEpoch() || loading
       || attachmentViewVersion !== viewVersionRef.current || activeStream
-      || currentSessionIdRef.current !== currentSessionId) return;
+      || currentSessionIdRef.current !== currentSessionId || submitting || submissionPending || submissionChecking
+      || splitDraftResources(inputValueRef.current).hasReference) return false;
     const resource = resourceSessionRef.current;
-    if (resource && (resource.sessionId !== currentSessionIdRef.current || resource.status === 'loading'
-      || resource.status === 'blocked' || (resource.status === 'bound' && !resource.conversationAvailable))) return;
+    return !resource || (resource.sessionId === currentSessionIdRef.current && resource.status !== 'loading'
+      && resource.status !== 'blocked' && (resource.status !== 'bound' || resource.conversationAvailable));
+  }, [sessionEpoch, loading, currentSessionId, attachmentViewVersion, submitting, submissionPending, submissionChecking]);
+  const handleReuseAttachments = useCallback((files: LibraryUpload[]) => {
+    if (!canAttach() || !files.length) return;
+    const pending = attachmentsRef.current;
+    const used = new Set(pending.map(item => item.attachment?.id));
+    if (pending.length + files.length > MAX_CHAT_ATTACHMENTS || files.some(file => used.has(file.id))
+      || new Set(files.map(file => file.id)).size !== files.length) return;
+    updateAttachments([...pending, ...files.map(file => ({
+      key: newIdempotencyKey(), name: file.name, status: 'ready' as const, attachment: uploadPreview(file), reused: true,
+    }))]);
+  }, [canAttach, updateAttachments]);
+  const handleAddAttachments = useCallback((files: File[]) => {
+    if (!canAttach()) return;
     const generation = attachmentGenerationRef.current;
     const epoch = getSessionEpoch();
     for (const file of files) {
@@ -791,7 +831,7 @@ export function useAiChat(options?: {
           ? { ...entry, status: 'failed', error: 'uploadFailed' } : entry));
       }).finally(() => { attachmentControllersRef.current.delete(key); });
     }
-  }, [sessionEpoch, loading, currentSessionId, attachmentViewVersion, t, updateAttachments]);
+  }, [canAttach, currentSessionId, t, updateAttachments]);
   useEffect(() => {
     const controllers = attachmentControllersRef.current;
     return () => {
@@ -823,6 +863,30 @@ export function useAiChat(options?: {
   const inputRef = useRef<React.ComponentRef<typeof Input.TextArea>>(null);
   // Only intentional view changes reset scrolling, not send/stop or draft association.
   const [chatView, setChatView] = useState(0);
+  // A verified handoff can precede the catalog refresh for a new review.
+  const rememberReviewSession = useCallback((id: string) => {
+    if (sessionEpoch !== getSessionEpoch()) return;
+    setReviewSessions(previous => previous.has(id) ? previous : new Set(previous).add(id));
+  }, [sessionEpoch]);
+  const session = sessions.find(item => item.id === currentSessionId);
+  const connectorAllowed = enableTools && executionMode === 'BUILD' && !isOpsSession(currentSessionId)
+    && (!currentSessionId || (!!session && !session.reviewOnly && !session.securityInvestigation
+      && !session.parentSessionId && !reviewSessions.has(currentSessionId)));
+  const activeConnector = connector?.view === chatView && connectorAllowed ? connector : undefined;
+  const connectorRef = useRef({ chatView, activeConnector });
+  useLayoutEffect(() => { connectorRef.current = { chatView, activeConnector }; });
+  if (connector && !activeConnector) setConnector(undefined);
+  const setConnectorId = useCallback((id?: string) => {
+    if (sessionEpoch !== getSessionEpoch() || connectorRef.current.chatView !== chatView) return;
+    if (id && (!connectorAllowed || submitting || submissionPending || submissionChecking || isStreaming
+      || attachmentsRef.current.length)) return;
+    const next = id ? { view: chatView, id } : undefined;
+    connectorRef.current = { chatView, activeConnector: next };
+    setConnector(next);
+  }, [chatView, connectorAllowed, sessionEpoch, submitting, submissionPending, submissionChecking, isStreaming]);
+  const consumeConnector = useCallback(() => {
+    setConnector(current => current === connector ? undefined : current);
+  }, [connector]);
 
   useEffect(() => { streamingPlanRef.current = streamingPlan; }, [streamingPlan]);
   useEffect(() => { streamingThinkingLogRef.current = streamingThinkingLog; }, [streamingThinkingLog]);
@@ -918,6 +982,7 @@ export function useAiChat(options?: {
       clearAttachments();
       viewVersionRef.current++;
       setChatView(view => view + 1);
+      setReviewSessions(new Set());
       detachStream();
       sessionsRequestRef.current++;
       setLoadingSessions(false);
@@ -1748,7 +1813,12 @@ export function useAiChat(options?: {
   const handleReject = useCallback((taskId: string) => decideLiveApproval(taskId, 'rejected'), [decideLiveApproval]);
 
   const viewVersion = viewVersionRef.current;
-  const doSend = useCallback(async (text: string, retryMessages?: AiChatMessage[], recovered?: ChatRunSnapshot) => {
+  const doSend = useCallback(async (text: string, { composer, retryMessages, recovered, initialApproval }: {
+    composer?: boolean;
+    retryMessages?: AiChatMessage[];
+    recovered?: ChatRunSnapshot;
+    initialApproval?: AiChatRequest['autoApprove'];
+  } = {}) => {
     if (!mountedRef.current || sessionEpoch !== getSessionEpoch()) return;
     if (recovered && latestStream?.runId === recovered.runId && stoppingStreams.has(latestStream)) return;
     if (!recovered && currentSessionIdRef.current && contextRefreshBlocked.current.has(currentSessionIdRef.current)) {
@@ -1768,6 +1838,16 @@ export function useAiChat(options?: {
       || (resourceSession.status === 'bound' && !resourceSession.conversationAvailable)
     )) return;
     if (!recovered && (!text || loading)) return;
+    // A suggestion or retry may have identical text. Only the current composer can share terms.
+    if (composer && activeConnector !== connectorRef.current.activeConnector) return;
+    const submittedConnector = composer ? activeConnector : undefined;
+    if (submittedConnector && (inputValueRef.current.trim() !== text || hasResourceDirective(text)
+      || attachmentsRef.current.length)) return;
+    if (composer && hasResourceDirective(text)) {
+      const draft = splitDraftResources(text);
+      if (draft.referenceConflict || (draft.hasReference && (attachmentsRef.current.length
+        || !draft.body.trim() || (!enableTools && executionMode !== 'PLAN')))) return;
+    }
     if (!recovered && (submissionPending || submissionCheck.current)) return;
     if (!recovered && attachmentsRef.current.some(item => item.status !== 'ready')) return;
     const activeSessionId = activeStream?.sessionId || '';
@@ -1817,10 +1897,11 @@ export function useAiChat(options?: {
     setTerminalReply();
     if (!recovered) setInvestigationFailure(undefined);
     if (!recovered) {
-      const fromComposer = !retryMessages && (inputValueRef.current.trim() === text
+      const fromComposer = composer && (inputValueRef.current.trim() === text
         || (!inputValueRef.current.trim() && sentAttachments.length > 0));
       submissionDraft.current = {
         inputVersion: fromComposer ? inputVersionRef.current : null,
+        connector: submittedConnector,
         attachmentKeys: new Set(outgoingAttachments.map(item => item.key)),
       };
       // Flush the existing composer draft before a refresh can detach the reader.
@@ -1861,13 +1942,17 @@ export function useAiChat(options?: {
       pendingTargetSubmission = { sessionId: currentSessionId, selection: submittedSelection };
     }
 
-    const requestData = {
+    const requestData: AiChatRequest = {
+      ...(!currentSessionId && !recovered && !retryMessages && resourceSession?.status !== 'bound' && initialApproval
+        ? { autoApprove: initialApproval } : {}),
       executionMode,
+      viewerZone: viewerZone(),
+      ...(submittedConnector ? { connectorId: submittedConnector.id } : {}),
       ...(!currentSessionId ? { workspaceClusterId: activeWorkspaceClusterId } : {}),
       ...(selectedAgentKey ? { agentKey: selectedAgentKey } : {}),
       sessionId: currentSessionId || undefined,
       message: text,
-      ...(sentAttachments.length ? { attachmentIds: sentAttachments.map(item => item.id) } : {}),
+      ...(sentAttachments.length ? { attachmentIds: submissionAttachmentIds(outgoingAttachments) } : {}),
       provider: provider === 'default' ? undefined : provider,
       model: model || undefined,
       ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -2353,16 +2438,7 @@ export function useAiChat(options?: {
             pendingTargetSubmission = null;
             consumeSubmissionDraft();
           } else if (!unresolved) {
-            const draft = submissionDraft.current;
-            submissionDraft.current = null;
-            pendingTargetSubmission = null;
-            if (draft?.hiddenText && draft.inputVersion === inputVersionRef.current) {
-              if (draft.transient) setTransientInputValue(draft.hiddenText);
-              else {
-                setInputValue(draft.hiddenText);
-                writeChatDraft(draft.hiddenText);
-              }
-            }
+            releaseSubmissionDraft();
           }
           if (isViewingRun()) {
             setMessages(messages);
@@ -2590,6 +2666,24 @@ export function useAiChat(options?: {
           pendingRunStops.delete(singletonState);
           return;
         }
+        // Only the verified submission receipt can assign a review to another session.
+        // Keep the original transcript and execution targets out of the new chat.
+        if (!recovered && !singletonState.runId && isIncidentReviewFork(streamSessionId, run.sessionId)) {
+          rememberReviewSession(run.sessionId);
+          const viewingOriginal = isViewingRun();
+          streamSessionId = run.sessionId;
+          singletonState.sessionId = run.sessionId;
+          singletonState.messages = [{ ...userMsg, sessionId: run.sessionId }];
+          if (viewingOriginal) {
+            currentSessionIdRef.current = run.sessionId;
+            setCurrentSessionId(run.sessionId);
+            setChatView(view => view + 1);
+            setMessages(singletonState.messages);
+            setMessagePagination(run.sessionId, false, null, []);
+            setProcessDataMap({});
+          }
+          handleEvent({ type: 'SESSION', sessionId: run.sessionId });
+        }
         if (!recovered || pendingTargetSubmission?.sessionId === run.sessionId) acceptTargetSubmission(run.sessionId);
         if (!recovered && singletonState.runId !== run.runId) {
           unsubmittedHistories.delete(singletonState);
@@ -2670,13 +2764,13 @@ export function useAiChat(options?: {
     singletonState.controller = controller;
     abortRef.current = controller;
   }, [sessionEpoch, viewVersion, loading, loadingMessages, currentSessionId, activeWorkspaceClusterId, provider, model,
-    reasoningEffort, enableTools, executionMode, selectedAgentKey, loadSessions, resetStreamingUI, attachToActiveStream,
+    reasoningEffort, enableTools, executionMode, activeConnector, selectedAgentKey, loadSessions, resetStreamingUI, attachToActiveStream,
     messages, removePendingOutgoing, setMessages, setMessagePagination, setTerminalReply, targetPreferencesLoaded,
-    submissionPending, consumeSubmissionDraft, detachStream, setInputValue, setTransientInputValue, t]);
+    submissionPending, consumeSubmissionDraft, releaseSubmissionDraft, rememberReviewSession, detachStream, setInputValue, t]);
 
   useLayoutEffect(() => {
     recoverRunRef.current = (run, history) => {
-      if (run.sessionId === currentSessionIdRef.current) void doSend('', history, run);
+      if (run.sessionId === currentSessionIdRef.current) void doSend('', { retryMessages: history, recovered: run });
     };
   }, [doSend]);
 
@@ -2756,33 +2850,26 @@ export function useAiChat(options?: {
           const draftSession = currentSessionIdRef.current;
           const generation = attachmentGenerationRef.current;
           const ids = [...new Set(releasedDraft.attachmentIds)].slice(0, MAX_CHAT_ATTACHMENTS);
-          const uploads = await Promise.allSettled(ids.map(id => getChatAttachment(id, controller.signal)));
+          const originalIds = ids.map(id => id.replace(/^reuse:/, ''));
+          const uploads = await Promise.allSettled(originalIds.map(id => getChatAttachment(id, controller.signal)));
           if (!valid()) return;
           if (currentSessionIdRef.current === draftSession && generation === attachmentGenerationRef.current
             && !attachmentsRef.current.length) {
             const restored = uploads.flatMap((upload, index): PendingChatAttachment[] => {
               if (upload.status !== 'fulfilled' || upload.value.code !== 200) return [];
               const attachment = upload.value.data;
-              return attachment?.id === ids[index] && !attachment.messageId
-                && (!attachment.sessionId || attachment.sessionId === draftSession)
+              const reused = originalIds[index] !== ids[index];
+              return attachment?.id === originalIds[index] && (reused || (!attachment.messageId
+                && (!attachment.sessionId || attachment.sessionId === draftSession)))
                 && ['TEXT_EXTRACTED', 'IMAGE_READY'].includes(attachment.parseStatus)
-                ? [{ key: attachment.id, name: attachment.name, status: 'ready', attachment }] : [];
+                ? [{ key: attachment.id, name: attachment.name, status: 'ready', attachment, ...(reused ? { reused } : {}) }] : [];
             });
             updateAttachments(restored);
             if (restored.length !== ids.length) message.warning(t('chat.attachments.uploadFailed'));
           }
         }
         if (resolve || releasedDraft) {
-          const draft = submissionDraft.current;
-          submissionDraft.current = null;
-          pendingTargetSubmission = null;
-          if (draft?.hiddenText && draft.inputVersion === inputVersionRef.current) {
-            if (draft.transient) setTransientInputValue(draft.hiddenText);
-            else {
-              setInputValue(draft.hiddenText);
-              writeChatDraft(draft.hiddenText);
-            }
-          }
+          releaseSubmissionDraft();
           message.info(t(releasedDraft?.retired ? 'workspace.submission.retired' : 'workspace.submission.released'));
         }
         setSubmissionPending(false);
@@ -2819,7 +2906,7 @@ export function useAiChat(options?: {
         if (valid()) setSubmissionChecking(false);
       }
     }
-    }, [consumeRestoredSubmissionDraft, consumeSubmissionDraft, handleSelectSession, loadMessages, loadingMessages, setInputValue, setTransientInputValue, t, updateAttachments]);
+    }, [consumeRestoredSubmissionDraft, consumeSubmissionDraft, handleSelectSession, loadMessages, loadingMessages, releaseSubmissionDraft, t, updateAttachments]);
   const loadSubmissionRef = useRef(loadSubmission);
   useLayoutEffect(() => { loadSubmissionRef.current = loadSubmission; }, [loadSubmission]);
 
@@ -2843,17 +2930,17 @@ export function useAiChat(options?: {
     void loadSubmissionRef.current(controller, action);
   }, [sessionEpoch, submissionCanRetire]);
 
-  const handleSend = useCallback(() => {
+  const handleSend = useCallback((initialApproval?: AiChatRequest['autoApprove']) => {
     const text = inputValue.trim();
     const hasReadyAttachment = attachmentsRef.current.some(item => item.status === 'ready');
     if (!text && !hasReadyAttachment) return;
-    doSend(text || t('chat.attachments.defaultPrompt'));
+    doSend(text || t('chat.attachments.defaultPrompt'), { composer: true, initialApproval });
   }, [inputValue, doSend, t]);
 
   /** Send a captured composer text without waiting for the controlled input to re-render. */
   const handleSendText = useCallback((text: string) => {
     const value = text.trim();
-    if (value) doSend(value);
+    if (value) doSend(value, { composer: true });
   }, [doSend]);
 
   /**
@@ -2864,7 +2951,7 @@ export function useAiChat(options?: {
   const handleSteer = useCallback(async (request: AiChatRequest): Promise<AiChatQueueItem | null> => {
     const value = request.message?.trim();
     const sessionId = currentSessionIdRef.current;
-    if (!value || !sessionId || (request.sessionId && request.sessionId !== sessionId)) return null;
+    if (request.connectorId || !value || !sessionId || (request.sessionId && request.sessionId !== sessionId)) return null;
     const epoch = getSessionEpoch();
     try {
       const response = await steerChat(sessionId, { ...request, sessionId, message: value });
@@ -2882,7 +2969,7 @@ export function useAiChat(options?: {
       }
       return null;
     }
-  }, [t]);
+  }, [setInputValue, t]);
 
   /** Explicit one-click continuation after a human approves a blocked shell action. */
   const handleContinueAfterApproval = useCallback(() => {
@@ -2894,7 +2981,7 @@ export function useAiChat(options?: {
     if (messages !== messagesRef.current) return;
     const lastUserIndex = messages.length - 1 - [...messages].reverse().findIndex(m => m.role === 'user');
     if (lastUserIndex < messages.length) {
-      doSend(messages[lastUserIndex].content, messages.slice(0, lastUserIndex + 1));
+      doSend(messages[lastUserIndex].content, { retryMessages: messages.slice(0, lastUserIndex + 1) });
     }
   }, [messages, doSend]);
 
@@ -2981,14 +3068,14 @@ export function useAiChat(options?: {
     finishStop();
   }, [currentSessionId, detachStream, resetStreamingUI, setMessages, t]);
 
-  const handleSuggestedPrompt = useCallback((text: string) => {
-    doSend(text);
+  const handleSuggestedPrompt = useCallback((text: string, initialApproval?: AiChatRequest['autoApprove']) => {
+    doSend(text, { initialApproval });
   }, [doSend]);
 
-  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+  const handleKeyDown = useCallback((e: React.KeyboardEvent, initialApproval?: AiChatRequest['autoApprove']) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      handleSend();
+      handleSend(initialApproval);
     }
   }, [handleSend]);
 
@@ -3146,8 +3233,10 @@ export function useAiChat(options?: {
     inputValue, setInputValue, setTransientInputValue,
     submitting, submissionPending, submissionCanRetire, submissionChecking, handleResolveSubmission,
     attachments, attachmentsUploading: attachments.some(item => item.status === 'uploading'),
-    handleAddAttachments, handleRemoveAttachment,
+    handleAddAttachments, handleReuseAttachments, handleRemoveAttachment,
     provider, model, setModel, reasoningEffort, setReasoningEffort, enableTools, setEnableTools,
+    connectorId: activeConnector?.id, connectorAllowed, setConnectorId, consumeConnector, rememberReviewSession,
+    reviewOnly: !!currentSessionId && (!!session?.reviewOnly || reviewSessions.has(currentSessionId)),
     executionMode, setExecutionMode,
     agentKey, setAgentKey, agentOptions, defaultAgentKey, agentSettingsStatus,
     selectedTargetIds, setSelectedTargetIds, targetTreeData, loadingTargets, hosts, targetsStatus,

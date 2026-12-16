@@ -88,7 +88,7 @@ class AiOpsIncidents {
     }
 
     private Incident view(IncidentRow row, String repairStatus, List<String> availableSessionIds) {
-        return row.view(store.start(row.sessionId()).map(StartRow::view).orElse(null), groups.evidence(row),
+        return row.view(store.startView(row.sessionId()).orElse(null), groups.evidence(row),
                 repairStatus, availableSessionIds);
     }
 

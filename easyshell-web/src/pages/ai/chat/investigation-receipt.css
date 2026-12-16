@@ -1,0 +1,62 @@
+.investigation-receipt {
+  color: var(--es-color-text);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.investigation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.investigation-actions :is(a, button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-inline-size: 100%;
+  min-block-size: 36px;
+  padding: 6px 10px;
+  font: inherit;
+  line-height: 1.4;
+  white-space: normal;
+  color: var(--es-color-text);
+  background: transparent;
+  border: 1px solid var(--es-color-border);
+  border-radius: var(--es-border-radius);
+  cursor: pointer;
+}
+
+.investigation-actions a {
+  color: var(--es-color-primary-text);
+  padding-inline: 0;
+  border: none;
+  text-align: start;
+  margin-inline-end: auto;
+}
+
+.investigation-actions .anticon { flex: none; }
+.investigation-actions a .anticon { font-size: 0.7rem; }
+.investigation-actions a:hover { text-decoration: underline; }
+.investigation-actions button:hover { background: var(--es-color-fill-tertiary); }
+.investigation-actions button[aria-disabled="true"] { color: var(--es-color-text-secondary); cursor: wait; }
+.investigation-actions .investigation-stop { color: var(--es-color-error-text); border-color: var(--es-color-error-border); }
+.investigation-actions .investigation-stop:hover { background: var(--es-color-error-bg); }
+.investigation-actions :is(button, a):focus-visible {
+  outline: 2px solid var(--es-color-primary-text);
+  outline-offset: 2px;
+}
+
+.investigation-confirm {
+  flex-basis: 100%;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--es-color-border-secondary);
+}
+
+.investigation-confirm .investigation-actions { margin-block-start: 8px; justify-content: flex-end; }
+
+@media (max-width: 767px), (pointer: coarse) {
+  .investigation-actions :is(button, a) { min-block-size: 44px; }
+}

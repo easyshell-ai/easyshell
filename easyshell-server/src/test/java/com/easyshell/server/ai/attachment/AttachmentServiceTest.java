@@ -10,6 +10,8 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.security.LiteUserAccess;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.mock.web.MockMultipartFile;
@@ -25,6 +27,7 @@ class AttachmentServiceTest {
     private final AiChatMessageRepository messages = mock(AiChatMessageRepository.class);
     private final UserRepository accounts = mock(UserRepository.class);
     private final AiChatSessionRepository sessions = mock(AiChatSessionRepository.class);
+    private final EntityManager entityManager = mock(EntityManager.class);
     private final org.springframework.transaction.PlatformTransactionManager transactionManager =
             mock(org.springframework.transaction.PlatformTransactionManager.class);
     private final org.springframework.transaction.support.TransactionTemplate transactions =
@@ -40,6 +43,8 @@ class AttachmentServiceTest {
             when(accounts.findById(id)).thenReturn(Optional.of(user));
         }
         users = new LiteUserAccess(accounts);
+        when(entityManager.find(eq(AiChatSession.class), anyString(), eq(LockModeType.PESSIMISTIC_WRITE)))
+                .thenAnswer(call -> sessions.findById(call.getArgument(1, String.class)).orElse(null));
         parser = parser(AttachmentParseWorker.class.getName(), directory.resolve("parse-jobs"),
                 2L * 1024 * 1024, 64L * 1024 * 1024, 16L * 1024 * 1024);
         service = serviceWith(parser);
@@ -54,7 +59,7 @@ class AttachmentServiceTest {
 
     private AttachmentService serviceWith(AttachmentParseProcess process) {
         return new AttachmentService(attachments, messages, users, new AiSessionAccess(sessions, users),
-                new SensitiveDataFilter(), new AttachmentStorage(directory.toString()), process, transactions);
+                new SensitiveDataFilter(), new AttachmentStorage(directory.toString()), process, transactions, entityManager);
     }
 
     private static AttachmentParseProcess parser(String main, Path jobRoot, long maxTextOutputBytes,
@@ -79,9 +84,13 @@ class AttachmentServiceTest {
         assertThat(view.text()).contains("中文日志", "***").doesNotContain("do-not-share", "\uFEFF");
         assertThat(view.parseStatus()).isEqualTo("TEXT_EXTRACTED");
         assertThat(service.read(view.id(), 2L).id()).isEqualTo(view.id());
-        assertThat(service.download(view.id(), 2L).stream().readAllBytes()).isEqualTo(raw);
+        try (var stream = service.download(view.id(), 2L).stream()) {
+            assertThat(stream.readAllBytes()).isEqualTo(raw);
+        }
         assertThat(directory.resolve(view.id() + ".blob")).exists();
-        assertThat(service.resolveForChat(List.of(view.id()), null, 2L).get(0).text()).doesNotContain("do-not-share");
+        assertThat(service.resolveForChat(List.of(view.id()), null, 1L).get(0).text()).doesNotContain("do-not-share");
+        assertThatThrownBy(() -> service.resolveForChat(List.of(view.id()), null, 2L))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(404));
     }
 
     @Test void supportsJsonYamlMarkdownAndNeverClaimsImagePdfOrInvalidUtf8WasRead() {
@@ -173,13 +182,17 @@ class AttachmentServiceTest {
         when(sessions.findById("s")).thenReturn(Optional.of(session));
         var message = new AiChatMessage(); message.setId(10L); message.setSessionId("s"); message.setRole("user");
         when(messages.findById(10L)).thenReturn(Optional.of(message));
-        assertThat(service.bindToMessage(List.of(view.id()), "s", 10L, 2L)).hasSize(1);
-        assertThat(service.bindToMessage(List.of(view.id()), "s", 10L, 2L)).hasSize(1);
+        assertThatThrownBy(() -> service.bindToMessage(List.of(view.id()), "s", 10L, 2L))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(404));
+        assertThat(service.bindToMessage(List.of(view.id()), "s", 10L, 1L)).hasSize(1);
+        assertThat(service.bindToMessage(List.of(view.id()), "s", 10L, 1L)).hasSize(1);
         assertThat(service.read(view.id(), 2L).messageId()).isEqualTo(10L);
-        assertThatThrownBy(() -> service.resolveForChat(List.of(view.id()), "s", 2L)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.resolveForChat(List.of(view.id()), "s", 1L))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
         var other = new AiChatMessage(); other.setId(11L); other.setSessionId("s"); other.setRole("user");
         when(messages.findById(11L)).thenReturn(Optional.of(other));
-        assertThatThrownBy(() -> service.bindToMessage(List.of(view.id()), "s", 11L, 2L)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.bindToMessage(List.of(view.id()), "s", 11L, 1L))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
         when(sessions.findById("s")).thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.read(view.id(), 2L)).isInstanceOf(BusinessException.class);
     }
@@ -191,14 +204,14 @@ class AttachmentServiceTest {
         when(messages.findById(10L)).thenReturn(Optional.of(message));
         var view = upload("notes.txt", "text/plain", "a".repeat(80_000).getBytes());
         assertThat(view.truncated()).isTrue();
-        assertThatThrownBy(() -> service.bindToMessage(List.of(view.id()), "s", 10L, 2L)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.bindToMessage(List.of(view.id()), "s", 10L, 1L)).isInstanceOf(BusinessException.class);
         message.setRole("user"); message.setSessionId("wrong");
-        assertThatThrownBy(() -> service.bindToMessage(List.of(view.id()), "s", 10L, 2L)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> service.bindToMessage(List.of(view.id()), "s", 10L, 1L)).isInstanceOf(BusinessException.class);
         var second = upload("second.txt", "text/plain", "hello".getBytes());
-        var context = service.resolveForChat(List.of(view.id(), second.id()), null, 2L);
+        var context = service.resolveForChat(List.of(view.id(), second.id()), null, 1L);
         assertThat(context.stream().mapToInt(c -> c.text().length()).sum()).isEqualTo(64_000);
         assertThat(context).allMatch(AttachmentService.Context::truncated);
-        assertThatThrownBy(() -> service.resolveForChat(List.of(view.id(), view.id()), null, 2L))
+        assertThatThrownBy(() -> service.resolveForChat(List.of(view.id(), view.id()), null, 1L))
                 .isInstanceOf(BusinessException.class);
     }
 
@@ -212,8 +225,10 @@ class AttachmentServiceTest {
         var session = new AiChatSession(); session.setId("s"); session.setUserId(1L);
         when(sessions.findById("s")).thenReturn(Optional.of(session));
         var view = service.upload(new MockMultipartFile("file", "notes.txt", "text/plain", "hello".getBytes()), "s", 1L);
-        assertThat(service.resolveForChat(List.of(view.id()), "s", 2L)).hasSize(1);
-        assertThatThrownBy(() -> service.resolveForChat(List.of(view.id()), null, 2L))
+        assertThatThrownBy(() -> service.resolveForChat(List.of(view.id()), "s", 2L))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(404));
+        assertThat(service.resolveForChat(List.of(view.id()), "s", 1L)).hasSize(1);
+        assertThatThrownBy(() -> service.resolveForChat(List.of(view.id()), null, 1L))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
     }
 

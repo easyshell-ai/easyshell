@@ -31,6 +31,7 @@ export interface OpsNetworkBinding {
 export interface OpsPlan extends OpsPlanInput {
   id: number;
   actorId?: number;
+  approvalRevision: number;
   wakeEnabled: boolean;
   wakeVersion: number;
   firingIncidents?: number;
@@ -59,6 +60,7 @@ export interface OpsConfigurationSession {
 
 export interface OpsApprovalSettings {
   version: number;
+  approvalRevision: number;
   levels: AutoApproveLevel[];
 }
 
@@ -123,6 +125,10 @@ export function listOpsPlans(): Promise<ApiResponse<OpsPlan[]>> {
 
 export function getOpsPlan(id: number): Promise<ApiResponse<OpsPlan>> {
   return request.get(planPath(id));
+}
+
+export function getOpsPlanSubmission(key: string): Promise<ApiResponse<OpsPlan>> {
+  return request.get(`${root}/plans/submission/${encodeURIComponent(key)}`);
 }
 
 export function getOpsConfigurationSession(sessionId: string): Promise<ApiResponse<OpsConfigurationSession>> {
@@ -193,16 +199,34 @@ export function listOpsPlanHosts(id: number): Promise<ApiResponse<string[]>> {
   return request.get(`${planPath(id)}/hosts`);
 }
 
-export function saveOpsPlan(input: OpsPlanInput, id?: number): Promise<ApiResponse<OpsPlan>> {
-  return id == null ? request.post(`${root}/plans`, input) : request.put(planPath(id), input);
+export function saveOpsPlan(input: OpsPlanInput, ...[id, options]:
+  [id: undefined, submission: { key: string; draftVersion?: number }] |
+  [id: number, revisions: { version: number; approvalRevision?: number }]): Promise<ApiResponse<OpsPlan>> {
+  if (id == null) {
+    const { key, draftVersion } = options;
+    return request.post(`${root}/plans`, input, { headers: {
+      'Idempotency-Key': key,
+      ...(draftVersion == null ? {} : { 'X-Chat-Draft': key, 'X-Chat-Draft-Version': String(draftVersion) }),
+    } });
+  }
+  if (!Number.isSafeInteger(options.version) || options.version < 1) throw new Error('Missing plan version');
+  const headers: Record<string, string> = { 'X-Plan-Version': String(options.version) };
+  if (input.autoApproveLevels != null) {
+    const revision = options.approvalRevision;
+    if (revision == null || !Number.isSafeInteger(revision) || revision < 0) throw new Error('Missing plan approval revision');
+    headers['X-Approval-Revision'] = String(revision);
+  }
+  return request.put(planPath(id), input, { headers });
 }
 
 export function deleteOpsPlan(id: number): Promise<ApiResponse<void>> {
   return request.delete(planPath(id));
 }
 
-export function runOpsPlan(id: number): Promise<ApiResponse<OpsStart>> {
-  return request.post(`${planPath(id)}/run`);
+export function runOpsPlan(id: number, version?: number): Promise<ApiResponse<OpsStart>> {
+  const path = `${planPath(id)}/run`;
+  return version == null ? request.post(path)
+    : request.post(path, undefined, { headers: { 'X-Plan-Version': String(version) } });
 }
 
 export function listOpsIncidents(params: OpsIncidentFilters): Promise<ApiResponse<OpsIncidentPage>> {

@@ -31,7 +31,8 @@ class AttachmentServiceSshKeyTest {
             new org.springframework.transaction.support.TransactionTemplate(
                     mock(org.springframework.transaction.PlatformTransactionManager.class));
     private final AttachmentService service = new AttachmentService(repository, messages, users, sessions,
-            new SensitiveDataFilter(), storage, mock(AttachmentParseProcess.class), transactions);
+            new SensitiveDataFilter(), storage, mock(AttachmentParseProcess.class), transactions,
+            mock(jakarta.persistence.EntityManager.class));
 
     private AiChatAttachment attachment() {
         AiChatAttachment attachment = new AiChatAttachment();

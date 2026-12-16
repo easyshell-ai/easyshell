@@ -22,8 +22,18 @@ export default function OpsPlans() {
   const mobile = useMediaQuery('(max-width: 991px)');
   const plans = useOpsResource(listOpsPlans, 5000);
   const [retiring, setRetiring] = useState<OpsPlan>();
-  const [editor, setEditor] = useState<{ plan: OpsPlan | null }>();
+  const [pageEditor, setEditor] = useState<{ plan: OpsPlan | null }>();
   const [params, setParams] = useSearchParams();
+  const startManual = params.get('create') === 'manual' && params.get('tab') !== 'operations';
+  const editor = startManual ? { plan: null } : pageEditor;
+  const closeEditor = () => {
+    setEditor(undefined);
+    if (startManual) {
+      const next = new URLSearchParams(params);
+      next.delete('create');
+      setParams(next, { replace: true });
+    }
+  };
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState(0);
   const term = query.trim().toLowerCase();
@@ -148,14 +158,15 @@ export default function OpsPlans() {
           { title: t('common.actions'), align: 'right', width: 232, render: (_, plan) => actions(plan) },
         ]} />
     </Card>}
-    {editor && <Suspense fallback={<Modal open loading title={t('common.loading')} footer={null} onCancel={() => setEditor(undefined)} />}>
-      <OpsPlanEditor plan={editor.plan} approvalDisabled={!!editor.plan && !!permissionIssue(editor.plan)}
-        close={() => setEditor(undefined)} saved={plan => {
+    {editor && <Suspense fallback={<Modal open loading title={t('common.loading')} footer={null} onCancel={closeEditor} />}>
+      <OpsPlanEditor key={startManual ? 'manual' : editor.plan?.id ?? 'new'} plan={editor.plan} startManual={startManual}
+        approvalDisabled={!!editor.plan && (!!permissionIssue(editor.plan) || plans.stale)}
+        close={closeEditor} saved={plan => {
           const setupSession = newConfigurationSession(editor.plan, plan);
           setEditor(undefined);
-          if (setupSession) navigate(opsSetupChatPath(setupSession, plan.id, page));
+          if (setupSession) navigate(opsSetupChatPath(setupSession, plan.id, page), { replace: startManual });
           else if (!editor.plan || (editor.plan.autoConfigure !== false && plan.autoConfigure === false)) {
-            navigate(opsPlanPath(plan.id, plan.autoConfigure === false ? 'rules' : undefined, page));
+            navigate(opsPlanPath(plan.id, plan.autoConfigure === false ? 'rules' : undefined, page), { replace: startManual });
           } else plans.reload();
         }} />
     </Suspense>}

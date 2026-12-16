@@ -49,6 +49,12 @@ public class AiChatSubmissionRepository {
     }
 
     public void associate(Long userId, String keyDigest, String requestDigest, String runId, String sessionId) {
+        associate(userId, keyDigest, requestDigest, runId, sessionId, () -> {});
+    }
+
+    /** Only local admission writes belong here. The caller starts execution after this transaction commits. */
+    public void associate(Long userId, String keyDigest, String requestDigest, String runId, String sessionId,
+                          Runnable onAccepted) {
         transaction.executeWithoutResult(status -> {
             // A blocked writer must check the time after it acquires the row lock.
             lockClaim(userId, keyDigest);
@@ -57,6 +63,7 @@ public class AiChatSubmissionRepository {
                     runId, sessionId, userId, keyDigest, requestDigest) != 1) {
                 throw new IllegalStateException("Chat submission association failed");
             }
+            onAccepted.run();
         });
     }
 

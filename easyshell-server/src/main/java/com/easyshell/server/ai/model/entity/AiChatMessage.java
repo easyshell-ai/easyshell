@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.model.entity;
 
+import com.easyshell.server.ai.service.ChatMessageServerSegments;
 import com.easyshell.server.model.entity.BaseEntity;
 import jakarta.persistence.*;
 import lombok.Getter;
@@ -46,6 +47,16 @@ public class AiChatMessage extends BaseEntity {
     @Lob
     @Column(name = "process_data", columnDefinition = "MEDIUMTEXT")
     private String processData;
+
+    /** Legacy tool rows can store the result in content rather than a separate segment. */
+    public String getContent() {
+        return ChatMessageServerSegments.displayResult(toolName, content);
+    }
+
+    public String getProcessData() {
+        // System rows carry trusted delegation snapshots, not display traces.
+        return "system".equals(role) ? processData : ChatMessageServerSegments.displayProcessData(toolName, processData);
+    }
 
     /**
      * Trusted tool-result projections collected by server execution for this message.

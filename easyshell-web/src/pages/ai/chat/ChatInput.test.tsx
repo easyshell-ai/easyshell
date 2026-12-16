@@ -1,11 +1,16 @@
 import { createRef, useState } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentRef } from 'react';
-import { Input } from 'antd';
+import { ConfigProvider, Input } from 'antd';
 import ChatInput from './ChatInput';
+import { referencePickerLabels } from './ReferencePicker';
 import { getChatMcpConnections, getExtensions } from '../../../api/extensions';
 import { getKnowledgeBases } from '../../../api/customKnowledge';
+import request, { getSessionEpoch } from '../../../api/request';
+import { VerifiedSessionContext } from '../../../contexts/verifiedSession';
+import { chatConnectorLabels } from '../../../i18n/chatConnectors';
+import { SUPPORTED_LANGUAGES } from '../../../i18n/localeResources';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../../hooks/useWorkspaceModels', () => ({ useWorkspaceModels: () => ({
@@ -19,7 +24,7 @@ vi.mock('../../../components/conversation/AttachmentPreview', () => ({ default: 
 vi.mock('../../../api/extensions', () => ({ getExtensions: vi.fn(), getChatMcpConnections: vi.fn() }));
 vi.mock('../../../api/customKnowledge', () => ({ getKnowledgeBases: vi.fn() }));
 beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 const props = () => ({ provider: 'default', model: '', enableTools: true, inputValue: 'review', loading: false,
   isStreaming: false, targetTreeData: [], selectedTargetIds: [], loadingTargets: false,
   inputRef: createRef<ComponentRef<typeof Input.TextArea>>(), onProviderChange: vi.fn(), onModelChange: vi.fn(),
@@ -42,6 +47,292 @@ function renderDraft(callbacks: ReturnType<typeof props>) {
   }
   return render(<Composer />);
 }
+
+describe('one-question external source', () => {
+  const labels = chatConnectorLabels('en-US');
+  const source = { selection: 'docs_1:9007199254740993', name: 'Team docs', description: 'token=private-description' };
+  const second = { selection: 'other:7', name: 'On call' };
+  const add = () => fireEvent.click(screen.getByRole('button', { name: 'workspace.composer.addContext' }));
+  const confirm = () => screen.getByRole<HTMLButtonElement>('button', { name: 'common.confirm' });
+
+  function controlledSource() {
+    const callbacks = { ...props(), onConnectorChange: vi.fn() };
+    function Composer({ chatView = 1, locked = false }) {
+      const [connectorId, setId] = useState<string>();
+      const [value, setValue] = useState('Where is password=private-question?');
+      return <ChatInput {...callbacks} inputValue={value} onInputChange={next => {
+        callbacks.onInputChange(next);
+        setValue(next);
+      }} chatView={chatView} resourceScopeLocked={locked} connectorId={connectorId} onConnectorChange={id => {
+        callbacks.onConnectorChange(id);
+        setId(id);
+      }} />;
+    }
+    return { callbacks, Composer };
+  }
+
+  it('uses the authenticated picker only on demand, confirms an opaque selection and never changes or submits the draft', async () => {
+    const get = vi.spyOn(request, 'get').mockResolvedValue({ code: 200, data: [source, { ...second, name: 'On call token=private-name' }] });
+    const { callbacks, Composer } = controlledSource();
+    const view = render(<ConfigProvider theme={{ token: { motion: false } }}><Composer /></ConfigProvider>);
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'workspace.messageInput' });
+    add();
+    const choice = await screen.findByRole('menuitem', { name: labels.useSource });
+    expect(get).not.toHaveBeenCalled();
+    choice.focus();
+    // Consuming the opening Enter prevents native activation of the modal's Close button.
+    expect(fireEvent.keyDown(choice, { key: 'Enter', keyCode: 13, which: 13 })).toBe(false);
+    const select = await screen.findByRole('combobox', { name: 'workspace.composer.selectResource' });
+    await waitFor(() => expect(document.activeElement).toBe(select));
+    await openResourceSelect();
+    expect(get).toHaveBeenCalledExactlyOnceWith('/v1/knowledge/connectors/available', { signal: expect.any(AbortSignal) });
+    expect(screen.getByText(labels.sharing)).toBeTruthy();
+    expect(screen.getByRole('dialog').innerHTML).not.toContain('private-question');
+    expect(document.body.innerHTML).not.toMatch(/private-description|private-name|docs_1:9007199254740993/);
+    expect(confirm().disabled).toBe(true);
+    fireEvent.click(await screen.findByText(source.name));
+    expect(callbacks.onConnectorChange).not.toHaveBeenCalled();
+    fireEvent.click(confirm());
+    expect(callbacks.onConnectorChange).toHaveBeenCalledExactlyOnceWith(source.selection);
+    expect(callbacks.onInputChange).not.toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    const remove = within(view.container).getByRole('button', { name: `common.remove: ${source.name}` });
+    expect(remove.textContent).toBe(source.name);
+    expect(input.value).toBe('Where is password=private-question?');
+    expect(within(view.container).getByText(labels.sharing)).toBeTruthy();
+    add();
+    for (const name of ['useSkill', 'useMcp', 'useKnowledge']) {
+      expect((await screen.findByRole('menuitem', { name: `workspace.composer.${name}` })).getAttribute('aria-disabled')).toBe('true');
+    }
+    expect(screen.getByRole('menuitem', { name: referencePickerLabels('en-US').add }).getAttribute('aria-disabled')).toBe('true');
+    fireEvent.keyDown(window, { key: 'Escape', keyCode: 27 });
+    fireEvent.change(input, { target: { value: '@knowledge:kb_team question' } });
+    expect(within(view.container).getByText(labels.conflict)).toBeTruthy();
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.sendMessage' }).disabled).toBe(true);
+    fireEvent.click(remove);
+    expect(callbacks.onConnectorChange).toHaveBeenLastCalledWith(undefined);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe('question');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.sendMessage' }).disabled).toBe(false);
+    expect(callbacks.onSend).not.toHaveBeenCalled();
+    expect(callbacks.onKeyDown).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('returns focus to Add on Escape during a pending source request (mobile: %s)', async mobile => {
+    // rc-portal keys Escape by ID. Its test mode gives the menu and modal the same ID.
+    vi.stubEnv('NODE_ENV', 'development');
+    if (mobile) vi.stubGlobal('innerWidth', 320);
+    const get = vi.spyOn(request, 'get').mockImplementationOnce(() => new Promise(() => {}));
+    const { callbacks, Composer } = controlledSource();
+    render(<ConfigProvider theme={{ token: { motion: false } }}><Composer /></ConfigProvider>);
+    const trigger = screen.getByRole('button', { name: 'workspace.composer.addContext' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole(mobile ? 'button' : 'menuitem', { name: labels.useSource }));
+    const hint = await screen.findByText(labels.sharing);
+    await waitFor(() => expect(document.activeElement).toBe(hint));
+    fireEvent.keyDown(hint, { key: 'Escape', keyCode: 27, which: 27 });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+    expect(get.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(callbacks.onConnectorChange).not.toHaveBeenCalled();
+    expect(callbacks.onInputChange).not.toHaveBeenCalled();
+    expect(callbacks.onSend).not.toHaveBeenCalled();
+  });
+
+  it('keeps a mobile resource-bound draft intact through switching, removal and undo', async () => {
+    vi.stubGlobal('innerWidth', 375);
+    vi.spyOn(request, 'get').mockResolvedValue({ code: 200, data: [source, second] });
+    const { callbacks, Composer } = controlledSource();
+    const view = render(<Composer locked />);
+    async function choose(name: string) {
+      screen.getByRole('button', { name: 'workspace.composer.addContext' }).focus();
+      add();
+      fireEvent.click(await screen.findByRole('button', { name: labels.useSource }));
+      expect(document.activeElement).toBe(screen.getByText(labels.sharing, { selector: 'p' }));
+      fireEvent.click(await screen.findByRole('button', { name }));
+      fireEvent.click(confirm());
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'workspace.messageInput' }));
+    }
+    await choose(source.name);
+    await choose(second.name);
+    expect(callbacks.onConnectorChange).toHaveBeenLastCalledWith(second.selection);
+    expect(screen.getByRole('button', { name: 'common.remove: On call' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo: Team docs' }));
+    expect(callbacks.onConnectorChange).toHaveBeenLastCalledWith(source.selection);
+    fireEvent.click(screen.getByRole('button', { name: 'common.remove: Team docs' }));
+    expect(callbacks.onConnectorChange).toHaveBeenLastCalledWith(undefined);
+    view.rerender(<Composer locked chatView={2} />);
+    expect(screen.queryByRole('button', { name: /Undo/ })).toBeNull();
+    expect(callbacks.onInputChange).not.toHaveBeenCalled();
+    expect(callbacks.onSend).not.toHaveBeenCalled();
+    expect(callbacks.onSelectedTargetIdsChange).not.toHaveBeenCalled();
+  });
+
+  it('discards late lists on a chat switch and never renders an API error or auto-selects a source', async () => {
+    vi.stubGlobal('innerWidth', 375);
+    let resolve!: (result: unknown) => void;
+    const get = vi.spyOn(request, 'get').mockImplementationOnce(() => new Promise(done => { resolve = done; }))
+      .mockResolvedValueOnce({ code: 403, message: 'token=private-error', data: [source] })
+      .mockResolvedValueOnce({ code: 200, data: [] });
+    const { callbacks, Composer } = controlledSource();
+    const view = render(<Composer />);
+    const open = async () => {
+      add();
+      fireEvent.click(await screen.findByRole('button', { name: labels.useSource }));
+    };
+    await open();
+    const signal = get.mock.calls[0][1]?.signal;
+    view.rerender(<Composer chatView={2} />);
+    expect(signal?.aborted).toBe(true);
+    await open();
+    expect(await screen.findByText('workspace.composer.loadFailed')).toBeTruthy();
+    await act(async () => resolve({ code: 200, data: [source] }));
+    expect(document.body.innerHTML).not.toMatch(/private-error|Team docs/);
+    expect(confirm().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'common.close' }));
+    await open();
+    expect(await screen.findByText(labels.empty)).toBeTruthy();
+    expect(confirm().disabled).toBe(true);
+    expect(callbacks.onConnectorChange).not.toHaveBeenCalled();
+    expect(callbacks.onSend).not.toHaveBeenCalled();
+  });
+
+  it('rejects incompatible modes, pending states and explicit directives in either order', async () => {
+    vi.stubGlobal('innerWidth', 375);
+    const get = vi.spyOn(request, 'get');
+    const callbacks = { ...props(), onConnectorChange: vi.fn() };
+    const view = render(<ChatInput {...callbacks} />);
+    add();
+    for (const blocked of [
+      { executionMode: 'PLAN' as const }, { enableTools: false }, { connectorDisabled: true },
+      { readOnly: true }, { submitting: true }, { resourceScopeLoading: true },
+      { inputValue: `@skill:ext_${'a'.repeat(40)} question` },
+      { inputValue: `@mcp:ext_${'a'.repeat(40)} question` },
+      { inputValue: '@knowledge:kb_team question' },
+      { inputValue: '@record:ops:1 question' },
+      { inputValue: `@block:local:Guide:12:${'a'.repeat(64)}:3 question` },
+    ]) {
+      view.rerender(<ChatInput {...callbacks} {...blocked} />);
+      expect((await screen.findByRole<HTMLButtonElement>('button', { name: labels.useSource })).disabled).toBe(true);
+    }
+    expect(get).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'common.close' }));
+    for (const blocked of [
+      { inputValue: '@knowledge:kb_team question' }, { isStreaming: true }, { connectorDisabled: true },
+      { inputValue: '', attachments: [{ key: 'pdf', name: 'report.pdf', status: 'ready' as const }] },
+    ]) {
+      view.rerender(<ChatInput {...callbacks} connectorId={source.selection} {...blocked} />);
+      const input = screen.getByRole('textbox', { name: 'workspace.messageInput' });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true, shiftKey: true });
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: /workspace\.(send|queue)Message/ }).disabled).toBe(true);
+    }
+    expect(callbacks.onKeyDown).not.toHaveBeenCalled();
+    expect(callbacks.onSend).not.toHaveBeenCalled();
+  });
+
+  it('provides distinct sharing disclosures for all supported languages', () => {
+    const hints = SUPPORTED_LANGUAGES.map(({ code }) => chatConnectorLabels(code).sharing);
+    expect(new Set(hints).size).toBe(10);
+    expect(hints.every(hint => hint.trim())).toBe(true);
+  });
+});
+
+describe('read-only references', () => {
+  const labels = referencePickerLabels('en-US');
+  const add = () => fireEvent.click(screen.getByRole('button', { name: 'workspace.composer.addContext' }));
+
+  it.each([false, true])('keeps the exact reference through question edits without changing host or tool scope (mobile: %s)', async mobile => {
+    if (mobile) vi.stubGlobal('innerWidth', 375);
+    const callbacks = { ...props(), selectedTargetIds: ['host-a'], onConnectorChange: vi.fn() };
+    const value = mobile ? `local:Guide_a-1:00045:${'ab'.repeat(32)}:31` : 'ops_plan:9007199254740993';
+    const marker = mobile ? `@block:${value}` : `@record:${value}`;
+    const label = mobile ? 'Guide, section 31' : 'Nightly checks';
+    const post = vi.spyOn(request, 'post').mockImplementation(async path => ({ code: 200, data: { items: [
+      path === '/v1/knowledge/retrieve' ? { blockRef: value, source: 'LOCAL', title: label } : { ref: value, title: label },
+    ] } }));
+    function Composer() {
+      const [value, setValue] = useState('review');
+      return <ChatInput {...callbacks} inputValue={value} extensionsAllowed={false}
+        resourceScopeLocked={mobile} executionMode={mobile ? 'PLAN' : 'BUILD'} enableTools={!mobile}
+        onInputChange={next => { callbacks.onInputChange(next); setValue(next); }} />;
+    }
+    const view = render(<ConfigProvider theme={{ token: { motion: false } }}><Composer /></ConfigProvider>);
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'workspace.messageInput' });
+    add();
+    const role = mobile ? 'button' : 'menuitem';
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole(role, { name: labels.add }));
+    const picker = within(await screen.findByRole('dialog'));
+    expect(picker.getByText(labels.add)).toBeTruthy();
+    fireEvent.change(picker.getByRole('combobox', { name: 'Reference type' }), { target: { value: mobile ? 'local' : 'OPS_PLAN' } });
+    if (mobile) {
+      const search = picker.getByRole('textbox', { name: 'Search local knowledge' });
+      fireEvent.change(search, { target: { value: 'guide' } });
+      fireEvent.keyDown(search, { key: 'Enter' });
+    }
+    fireEvent.click(await picker.findByRole('radio', { name: new RegExp(label) }));
+    expect(callbacks.onInputChange).not.toHaveBeenCalled();
+    fireEvent.click(picker.getByRole('button', { name: 'common.confirm' }));
+    expect(callbacks.onInputChange).toHaveBeenCalledExactlyOnceWith(`${marker} review`);
+    expect(input.value).toBe('review');
+    expect(view.container.innerHTML).not.toContain(marker);
+    expect(within(view.container).getByText(labels.readOnly)).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    fireEvent.change(input, { target: { value: 'review tomorrow' } });
+    expect(callbacks.onInputChange).toHaveBeenLastCalledWith(`${marker} review tomorrow`);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.sendMessage' }).disabled).toBe(false);
+    add();
+    for (const name of [chatConnectorLabels('en-US').useSource, 'workspace.composer.useSkill', 'workspace.composer.useMcp', 'workspace.composer.useKnowledge']) {
+      const choice = await screen.findByRole(role, { name });
+      expect(mobile ? (choice as HTMLButtonElement).disabled : choice.getAttribute('aria-disabled') === 'true').toBe(true);
+    }
+    if (mobile) fireEvent.click(screen.getByRole('button', { name: 'common.close' }));
+    else fireEvent.keyDown(window, { key: 'Escape', keyCode: 27 });
+    fireEvent.click(screen.getByRole('button', { name: `common.remove: ${label}` }));
+    expect(callbacks.onInputChange).toHaveBeenLastCalledWith('review tomorrow');
+    expect(callbacks.onSelectedTargetIdsChange).not.toHaveBeenCalled();
+    expect(callbacks.onEnableToolsChange).not.toHaveBeenCalled();
+    expect(callbacks.onConnectorChange).not.toHaveBeenCalled();
+    expect(callbacks.onSend).not.toHaveBeenCalled();
+  });
+
+  it('allows investigation and queue drafts, restores a localized tag and blocks empty, unavailable or mixed references', async () => {
+    vi.stubGlobal('innerWidth', 375);
+    vi.spyOn(request, 'post').mockResolvedValue({ code: 200, data: { items: [] } });
+    const callbacks = { ...props(), connectorDisabled: true, extensionsAllowed: false, onConnectorChange: vi.fn() };
+    const view = render(<ChatInput {...callbacks} isStreaming />);
+    add();
+    const reference = await screen.findByRole<HTMLButtonElement>('button', { name: labels.add });
+    expect(reference.disabled).toBe(false);
+    fireEvent.click(reference);
+    const picker = within(await screen.findByRole('dialog', { name: labels.add }));
+    fireEvent.click(picker.getByRole('button', { name: 'common.close' }));
+    expect(callbacks.onInputChange).not.toHaveBeenCalled();
+    view.rerender(<ChatInput {...callbacks} isStreaming inputValue="@record:security_scan:42 review" />);
+    expect(screen.getByRole('button', { name: `common.remove: ${labels.record}` })).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.queueMessage' }).disabled).toBe(false);
+    const block = `@block:local:Guide:12:${'a'.repeat(64)}:3`;
+    for (const invalid of [
+      { inputValue: '@record:ops:1 ' },
+      { inputValue: '@record:ops:1 review', enableTools: false },
+      { inputValue: '@record:ops:1 @knowledge:kb_team review' },
+      { inputValue: `@mcp:ext_${'a'.repeat(40)} ${block} review` },
+      { inputValue: `${block} @record:ops:1 review` },
+      { inputValue: `${block} review`, connectorId: 'external' },
+    ]) {
+      view.rerender(<ChatInput {...callbacks} {...invalid} />);
+      fireEvent.keyDown(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { key: 'Enter', metaKey: true });
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.sendMessage' }).disabled).toBe(true);
+    }
+    expect(screen.getByRole('button', { name: `common.remove: ${labels.block}` })).toBeTruthy();
+    expect(callbacks.onKeyDown).not.toHaveBeenCalled();
+    expect(callbacks.onSend).not.toHaveBeenCalled();
+  });
+});
 
 describe('attachment composer', () => {
   it('groups attachment upload and MCP, Skill, and knowledge choices in the plus menu', async () => {
@@ -215,6 +506,35 @@ describe('configured model composer', () => {
     expect(screen.getByTestId('model-pair').textContent).toBe('["default",""]');
     expect(callbacks.onProviderChange).toHaveBeenLastCalledWith('default');
     expect(callbacks.onModelChange).toHaveBeenLastCalledWith('');
+  });
+
+  it('only edits external MCP consent in the selected existing chat, independent of command approval', async () => {
+    const onChange = vi.fn();
+    const path = '/v1/ai/auto-approve/external-mcp';
+    const get = vi.spyOn(request, 'get').mockResolvedValue({ code: 200, data: { enabled: false, version: 2 } });
+    const put = vi.spyOn(request, 'put').mockResolvedValue({ code: 200, data: { enabled: true, version: 3 } });
+    const owner = { epoch: getSessionEpoch(), userId: 1 };
+    const composer = (id: string | null) => (
+      <VerifiedSessionContext.Provider value={owner}>
+        <ChatInput {...props()} approvalSessionId={id} onAutoApproveChange={onChange}
+          autoApprove={{ enabled: false, levels: ['LOW'], mode: 'frontend' }} />
+      </VerifiedSessionContext.Provider>
+    );
+    const { rerender } = render(composer(null));
+    const open = () => fireEvent.click(screen.getByRole('button', { name: 'workspace.autoApprove.title' }));
+    open();
+    expect(await screen.findByText(/Applies to this chat when you send the first message/)).toBeTruthy();
+    expect(screen.queryByRole('switch', { name: /MCP/ })).toBeNull();
+    expect(get).not.toHaveBeenCalled();
+    rerender(composer('chat'));
+    open();
+    const mcp = await screen.findByRole<HTMLButtonElement>('switch', { name: /MCP/ });
+    await waitFor(() => expect(mcp.disabled).toBe(false));
+    expect(get).toHaveBeenCalledExactlyOnceWith(path, { params: { sessionId: 'chat' } });
+    await act(async () => { fireEvent.click(mcp); });
+    expect(put).toHaveBeenCalledExactlyOnceWith(path, { enabled: true, version: 2 }, { params: { sessionId: 'chat' } });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole('switch', { name: 'workspace.autoApprove.toggle' }).getAttribute('aria-checked')).toBe('false');
   });
 
   it('omits the unused display mask hint button and exposes unified Model+Effort and Auto-Approve popovers', async () => {

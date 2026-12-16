@@ -68,7 +68,7 @@
 .knowledge-base-item {
   display: flex;
   align-items: center;
-  height: 96px;
+  min-height: 96px;
   margin-bottom: 8px;
   padding: 12px 14px;
   cursor: pointer;
@@ -101,6 +101,64 @@
   width: 100%;
   min-width: 0;
   overflow: hidden;
+}
+
+.knowledge-base-item-main,
+.knowledge-entry-main {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.knowledge-layout button:focus-visible,
+.knowledge-document-modal :is(pre, button, [tabindex]):focus-visible,
+.knowledge-repairs summary:focus-visible {
+  outline: 2px solid var(--es-color-primary);
+  outline-offset: 2px;
+}
+
+.knowledge-entry-card .ant-card-head-wrapper {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.knowledge-entry-card .ant-card-head-title {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.knowledge-entry-card .ant-card-extra {
+  max-width: 100%;
+  padding-block: 8px;
+}
+
+.knowledge-entry-card :is(.ant-space, .ant-space-item),
+.knowledge-experience-source ~ .knowledge-section :is(.ant-space, .ant-space-item),
+.knowledge-document-modal :is(.ant-segmented, .ant-segmented-item, .ant-tag),
+.knowledge-layout :is(.ant-tag, .ant-card-extra, .ant-list-item-action) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.knowledge-layout :is(.ant-btn, .ant-tag),
+.knowledge-experience-source ~ .knowledge-section :is(.ant-btn, .ant-tag),
+.knowledge-document-modal :is(.ant-btn, .ant-tag, .ant-segmented-item-label),
+.knowledge-page-modal .ant-modal-title {
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.knowledge-layout .ant-btn,
+.knowledge-document-modal .ant-btn,
+.knowledge-document-modal .ant-segmented-item-label {
+  min-height: 32px;
+  line-height: 1.4;
+  padding-block: 5px;
 }
 
 .knowledge-base-item-main .ant-typography {
@@ -136,7 +194,7 @@
 .knowledge-entry-item.ant-list-item {
   display: flex;
   align-items: flex-start;
-  height: 112px;
+  min-height: 112px;
   margin-bottom: 10px;
   padding: 14px 16px;
   cursor: pointer;
@@ -174,6 +232,11 @@
 }
 
 .knowledge-excerpt {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
   margin-bottom: 0 !important;
   font-size: 12px;
   line-height: 18px;
@@ -186,21 +249,16 @@
   justify-content: center;
 }
 
-.knowledge-md-input textarea {
-  min-height: 396px;
+textarea.knowledge-md-input {
+  min-height: 220px;
   font-family: var(--es-font-family-code, monospace);
   font-size: 13px;
   line-height: 1.65;
   border-radius: 10px;
 }
 
-.knowledge-preview-label {
-  margin-bottom: 6px;
-  font-weight: 500;
-}
-
 .knowledge-md-preview {
-  height: 396px;
+  height: min(55dvh, 396px);
   overflow: auto;
   padding: 14px 16px;
   border: 1px solid var(--es-color-border);
@@ -224,18 +282,6 @@
 .knowledge-md-preview td {
   padding: 5px 9px;
   border: 1px solid var(--es-color-border);
-}
-
-.knowledge-import-preview {
-  padding: 12px 14px;
-  border: 1px dashed var(--es-color-border);
-  border-radius: 12px;
-  background: var(--es-color-fill-alter);
-}
-
-.knowledge-import-preview ol {
-  margin: 8px 0 0;
-  padding-left: 20px;
 }
 
 .knowledge-page-modal .ant-modal-content {
@@ -373,4 +419,164 @@
   font-family: var(--es-font-family-code, monospace);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.knowledge-document-modal .ant-modal-body {
+  max-height: 78dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  overflow-wrap: anywhere;
+  scrollbar-gutter: stable;
+}
+
+.knowledge-document-modal .ant-alert,
+.knowledge-document-modal .ant-form-item,
+.knowledge-document-modal .knowledge-document-context {
+  margin-block-end: 12px;
+}
+
+.knowledge-document-modal .ant-alert {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.knowledge-document-context,
+.knowledge-block-heading,
+.knowledge-editor-bar,
+.knowledge-preview-stats,
+.knowledge-fields,
+.knowledge-document-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.knowledge-document-context,
+.knowledge-preview-stats,
+.knowledge-block-heading,
+.knowledge-facts dt {
+  color: var(--es-color-text-secondary);
+  font-size: var(--es-font-size-sm, 13px);
+  font-variant-numeric: tabular-nums;
+}
+
+.knowledge-document-context strong,
+.knowledge-block-heading strong,
+.knowledge-preview-stats strong {
+  color: var(--es-color-text);
+  font-size: var(--es-font-size, 14px);
+}
+
+.knowledge-fields > * {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.knowledge-fields .knowledge-switch { flex: 0 1 auto; }
+.knowledge-fields .knowledge-rule-hint { flex-basis: 260px; }
+.knowledge-search .knowledge-fields { margin-bottom: 16px; }
+.knowledge-search .ant-input-affix-wrapper { flex-grow: 2; }
+
+.knowledge-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-block: 12px;
+}
+
+.knowledge-editor-bar {
+  justify-content: space-between;
+  margin-block-end: 8px;
+}
+
+.knowledge-preview-stats { margin-block-end: 8px; }
+.knowledge-blocks,
+.knowledge-empty-preview {
+  background: var(--es-color-fill-alter);
+  border: 1px solid var(--es-color-border);
+  border-radius: var(--es-border-radius-lg, 8px);
+  max-height: min(52dvh, 370px);
+  overflow-y: auto;
+  padding: 12px;
+  margin-bottom: 8px;
+}
+
+.knowledge-empty-preview {
+  min-height: 120px;
+  display: grid;
+  place-items: center;
+  color: var(--es-color-text-secondary);
+}
+
+.knowledge-search-group,
+.knowledge-block + .knowledge-block {
+  border-block-start: 1px solid var(--es-color-border);
+  margin-block-start: 12px;
+  padding-block-start: 12px;
+}
+
+.knowledge-block-heading { margin-bottom: 8px; }
+.knowledge-block-heading strong { flex: 1 1 150px; }
+.knowledge-block pre,
+.knowledge-md-preview pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 8px 0;
+  font-family: var(--es-font-family-code, monospace);
+  line-height: 1.6;
+}
+
+.knowledge-document-actions { justify-content: flex-end; }
+.knowledge-document-actions .ant-btn { max-width: 100%; }
+.knowledge-reader .ant-modal-body > .ant-typography { display: block; margin-bottom: 8px; }
+.knowledge-reader .knowledge-review-body { margin-block-start: 12px; }
+.knowledge-facts { margin-block: 12px; }
+.knowledge-facts dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 4px 12px;
+  margin-block: 8px;
+  overflow-wrap: anywhere;
+}
+.knowledge-facts dd { margin: 0; }
+.knowledge-repairs summary { cursor: pointer; }
+.knowledge-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 767px) {
+  .knowledge-editor-grid { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .knowledge-entry-item.ant-list-item { flex-wrap: wrap; }
+  .knowledge-entry-item .ant-list-item-action { margin-inline: 0; }
+  .knowledge-entry-card .ant-card-extra { margin-inline: 0; }
+  .knowledge-document-modal .ant-modal-container { padding: 16px 12px; }
+  .knowledge-document-modal .ant-modal-header { padding-inline-end: 28px; }
+  .knowledge-document-modal .ant-modal-body { scrollbar-gutter: auto; }
+  .knowledge-document-modal .ant-modal-close,
+  .knowledge-layout .ant-btn,
+  .knowledge-experience-source ~ .knowledge-section .ant-btn,
+  .knowledge-document-modal .ant-btn,
+  .knowledge-document-modal .ant-segmented-item-label { min-height: 44px; }
+  .knowledge-document-modal .ant-segmented-item-label { display: grid; place-items: center; }
+  .knowledge-document-modal .ant-select,
+  .knowledge-document-modal input.ant-input { min-height: 40px; }
+  textarea.knowledge-md-input { max-height: 38dvh; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .knowledge-layout .knowledge-base-item,
+  .knowledge-layout .knowledge-entry-item.ant-list-item,
+  .knowledge-document-modal .ant-segmented-thumb {
+    transition: none;
+    transform: none;
+  }
 }

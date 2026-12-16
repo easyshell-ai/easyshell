@@ -13,10 +13,12 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 import static com.easyshell.server.ai.memory.ExperienceGeneration.State.*;
 
@@ -45,7 +47,8 @@ public class ExperienceGenerationService {
             throw new BusinessException(409, "MEMORY_DISABLED", "MEMORY_DISABLED");
         }
         int minimum = Math.max(1, config.getInt("ai.memory.min-messages-for-summary", 3));
-        boolean hasCandidate = !sessions.findExperienceCandidatesAfter(userId, minimum, "", PageRequest.of(0, 1)).isEmpty();
+        boolean hasCandidate = !sessions.findExperienceCandidatesAfter(userId, minimum, "", PageRequest.of(0, 1)).isEmpty()
+                || !summaries.changedAfter(userId, "", 1).isEmpty();
         return admit(userId, minimum, hasCandidate);
     }
 
@@ -80,11 +83,17 @@ public class ExperienceGenerationService {
     }
 
     private List<String> idleCandidates(Long userId, int minimum) {
-        var candidates = new ArrayList<String>();
+        var candidates = new LinkedHashSet<String>();
         var limit = PageRequest.of(0, CANDIDATE_PAGE_SIZE);
+        collect(candidates, after -> sessions.findExperienceCandidatesAfter(userId, minimum, after, limit));
+        collect(candidates, after -> summaries.changedAfter(userId, after, CANDIDATE_PAGE_SIZE));
+        return List.copyOf(candidates);
+    }
+
+    private void collect(Set<String> candidates, Function<String, List<String>> pageAfter) {
         String after = "";
         while (!Thread.currentThread().isInterrupted()) {
-            var page = sessions.findExperienceCandidatesAfter(userId, minimum, after, limit);
+            var page = pageAfter.apply(after);
             for (String sessionId : page) {
                 if (Thread.currentThread().isInterrupted()) break;
                 if (idleConversation(sessionId)) candidates.add(sessionId);
@@ -92,7 +101,6 @@ public class ExperienceGenerationService {
             if (page.size() < CANDIDATE_PAGE_SIZE) break;
             after = page.get(page.size() - 1);
         }
-        return candidates;
     }
 
     private void run(Long userId, String id, int minimum) {

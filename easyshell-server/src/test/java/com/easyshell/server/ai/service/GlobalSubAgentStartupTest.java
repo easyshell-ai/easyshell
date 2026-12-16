@@ -3,6 +3,7 @@ package com.easyshell.server.ai.service;
 import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.model.entity.AiChatSession;
+import com.easyshell.server.ai.orchestrator.ContinuationPayload;
 import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
@@ -15,19 +16,29 @@ import com.easyshell.server.ai.tool.WorkflowDraftTool;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.UserRepository;
+import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.messages.part.ReasoningPart;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import reactor.core.publisher.Flux;
 
@@ -36,6 +47,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -49,9 +61,16 @@ import static org.mockito.Mockito.when;
  * AiDelegatedSessionWriter, AiDelegatedSessionService, OrchestratorEngine, AiChatContinuationService,
  * AiChatQuestionService, and AiChatService.resumeChatRun on H2/Flyway with a simulated ChatModel.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "spring.jpa.hibernate.ddl-auto=none")
 @ActiveProfiles("test")
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class GlobalSubAgentStartupTest {
+    @DynamicPropertySource
+    static void database(DynamicPropertyRegistry registry) {
+        String url = TemplateH2Database.newUrl();
+        registry.add("spring.datasource.url", () -> url);
+    }
+
     private static final Set<String> WORKFLOW_DRAFT_TOOLS = Set.of(
             "createWorkflowDraft", "readWorkflow", "validateWorkflowDefinition", "saveWorkflowDraft");
 
@@ -167,22 +186,28 @@ class GlobalSubAgentStartupTest {
         assertThat(subAgentTools).contains("calculate").doesNotContainAnyElementsOf(WORKFLOW_DRAFT_TOOLS);
     }
 
-    @Test
-    void globalBuildSubAgentSuspendsForQuestionAndResumesWithConsistentToolSet() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void globalBuildSubAgentSuspendsForQuestionAndResumesWithConsistentToolSet(boolean thinking) throws Exception {
         AiChatSession parent = createGlobalParentSession();
         AiToolContext parentContext = new AiToolContext(
                 activeUser.getId(), "127.0.0.1", parent.getId(), new AiToolContext.Global(), ChatExecutionMode.BUILD);
 
         ChatModel model = mock(ChatModel.class);
+        if (thinking) when(model.getDefaultOptions()).thenReturn(OpenAiChatOptions.builder()
+                .baseUrl("https://api.deepseek.com/v1").model("deepseek-v4-pro").build());
         AtomicInteger calls = new AtomicInteger();
+        var resumed = new AtomicReference<Prompt>();
         when(model.stream(any(Prompt.class))).thenAnswer(inv -> {
             int step = calls.incrementAndGet();
             if (step == 1) {
-                return Flux.just(toolCallResponse("call-ask-1", "askUser",
-                        "{\"question\":\"Proceed with check?\",\"options\":[\"yes\",\"no\"]}"));
+                var ask = toolCallResponse("call-ask-1", "askUser",
+                        "{\"question\":\"Proceed with check?\",\"options\":[\"yes\",\"no\"]}");
+                if (!thinking) return Flux.just(ask);
+                var reasoning = AssistantMessage.builder().reasoning(ReasoningPart.of("private pre-pause reasoning")).build();
+                return Flux.just(new ChatResponse(List.of(new Generation(reasoning))), ask);
             }
-            Prompt prompt = inv.getArgument(0);
-            assertThat(prompt.getInstructions().toString()).contains("yes");
+            resumed.set(inv.getArgument(0));
             return Flux.just(textResponse("Sub-agent resumed and finished after confirmation."));
         });
         when(chatModelFactory.resolveModel(any(), any()))
@@ -224,6 +249,22 @@ class GlobalSubAgentStartupTest {
         assertThat(finalSnapshot).isNotNull();
         assertThat(finalSnapshot.status()).isEqualTo("COMPLETED");
         assertThat(finalSnapshot.content()).contains("Sub-agent resumed and finished after confirmation.");
+        assertThat(ChatModelFactory.replaysOpenAiToolReasoning(resumed.get().getOptions())).isEqualTo(thinking);
+        var history = resumed.get().getInstructions();
+        if (thinking) {
+            assertThat(history).noneMatch(m -> m instanceof AssistantMessage || m instanceof ToolResponseMessage);
+            assertThat(history.toString()).doesNotContain("Proceed with check?", "private pre-pause reasoning");
+            assertThat(history.stream().filter(m -> "pending askUser answer".equals(
+                    m.getMetadata().get(ContinuationPayload.REFERENCE))).map(Message::getText).toList())
+                    .singleElement().asString().contains("call-ask-1", "\"values\":[\"yes\"]");
+            assertThat(history.stream().filter(m -> "prior tool outcomes".equals(
+                    m.getMetadata().get(ContinuationPayload.REFERENCE))).map(Message::getText).toList())
+                    .singleElement().asString().contains("call-ask-1", "askUser", "ANSWERED").doesNotContain("yes");
+        } else {
+            assertThat(history.stream().filter(ToolResponseMessage.class::isInstance).map(ToolResponseMessage.class::cast)
+                    .flatMap(m -> m.getResponses().stream()).map(ToolResponseMessage.ToolResponse::responseData).toList())
+                    .singleElement().asString().contains("\"yes\"");
+        }
 
         var updatedContinuation = continuations.find(continuation.id());
         assertThat(updatedContinuation.state()).isEqualTo(AiChatContinuationService.RESUMED);

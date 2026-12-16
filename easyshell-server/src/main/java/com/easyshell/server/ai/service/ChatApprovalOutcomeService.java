@@ -55,6 +55,7 @@ public class ChatApprovalOutcomeService {
                     && "COMPLETED".equals(segment.path("partStatus").asText()))) return;
             segment.put("toolResult", answerJson);
             segment.put("partStatus", "COMPLETED");
+            ChatMessageServerSegments.protectTrace(object);
             jdbc.update("UPDATE ai_chat_message SET process_data=? WHERE id=? AND process_data=?",
                     json.writeValueAsString(object), anchor.messageId(), processData);
         } catch (RuntimeException | java.io.IOException failure) {

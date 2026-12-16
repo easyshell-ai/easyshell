@@ -6,10 +6,11 @@ import { useTranslation } from 'react-i18next';
 import MarkdownContent from '../../../components/MarkdownContent';
 import MessageAttachments from '../../../components/conversation/MessageAttachments';
 import MessageTargetRefs from '../../../components/conversation/MessageTargetRefs';
-import { maskChatSecrets } from '../../../utils/chatDisplay';
+import { isOwnChatMessage, maskChatSecrets } from '../../../utils/chatDisplay';
 import { splitDraftResources } from '../../../utils/chatResources';
 import { ToolCallView } from './components';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
+import EvidenceCards from './EvidenceCards';
 import type { AiToolCall } from '../../../types';
 import type { ShellInvocation } from '../../../api/shellInvocations';
 import type { ChatContextMessage } from '../../../api/chatContext';
@@ -135,7 +136,7 @@ export const StreamingSegments: React.FC<{
     approval={call.toolCallId ? approvalsByCallId?.get(call.toolCallId) : undefined} />;
   return <>
     {groups.map((group, index) => <React.Fragment key={`${group.kind}-${index}`}>
-      {group.kind === 'text' ? <MarkdownContent content={maskChatSecrets(group.text)} deferHighlight={live && index === groups.length - 1} />
+      {group.kind === 'text' ? <MarkdownContent content={maskChatSecrets(group.text)} hideImages deferHighlight={live && index === groups.length - 1} />
         : group.kind === 'questionTool' ? <>
             {group.call.toolName !== 'askUser' && tool(group.call)}
             {group.question}
@@ -152,6 +153,12 @@ export const StreamingSegments: React.FC<{
 
 export interface MessageRowProps {
   message: ChatContextMessage;
+  evidenceRunId?: string;
+  evidenceMessageId?: number;
+  evidenceView?: number;
+  readOnlyEvidence?: boolean;
+  latestEvidence?: boolean;
+  onExpandEvidence?: () => void;
   currentSessionId: string;
   canBranch: boolean;
   actionsDisabled: boolean;
@@ -175,7 +182,7 @@ export interface MessageRowProps {
 const MessageRow: React.FC<MessageRowProps> = ({
   message, currentSessionId, canBranch, actionsDisabled, copied, storedSegments, approvalsByCallId, shellInvocationsById, draftResults,
   userBubbleBackground, labelColor, childSessions, onViewProcess, onCopy, onBranch, onRevert,
-  pendingLabel, renderQuestion,
+  pendingLabel, renderQuestion, evidenceRunId, evidenceMessageId, evidenceView, readOnlyEvidence, latestEvidence, onExpandEvidence,
 }) => {
   const { t } = useTranslation();
   const isUser = message.role === 'user';
@@ -237,9 +244,14 @@ const MessageRow: React.FC<MessageRowProps> = ({
           {storedSegments
             ? <StreamingSegments segments={storedSegments} results={storedResults} childSessions={childSessions}
                 approvalsByCallId={approvalsByCallId} shellInvocationsById={shellInvocationsById} renderQuestion={renderQuestion} />
-            : <MarkdownContent content={maskChatSecrets(message.content)} />}
+            : <MarkdownContent content={maskChatSecrets(message.content)} hideImages />}
         </div>
         {!storedSegments && draftResults.map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
+        {message.role === 'assistant' && currentSessionId && (evidenceRunId || (evidenceMessageId && evidenceMessageId > 0))
+          ? <EvidenceCards key={`${evidenceView}:${currentSessionId}:${evidenceRunId || evidenceMessageId}`} sessionId={currentSessionId}
+            {...(evidenceRunId ? { runId: evidenceRunId } : { messageId: evidenceMessageId! })}
+            readOnly={readOnlyEvidence || !isOwnChatMessage(message, currentSessionId)}
+            latest={latestEvidence} onExpand={onExpandEvidence} /> : null}
         {actions}
       </article>;
   return <Dropdown menu={menu} trigger={['contextMenu']} placement="bottomLeft">{article}</Dropdown>;

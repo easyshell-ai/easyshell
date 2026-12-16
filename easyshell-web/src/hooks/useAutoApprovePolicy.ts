@@ -1,151 +1,158 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getAutoApprovePolicy, saveAutoApprovePolicy } from '../api/autoApprove';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  getAutoApprovePolicy, saveAutoApprovePolicy, getMcpAutoApproval, saveMcpAutoApproval,
+  type AutoApproveLevel, type AutoApprovePolicyVO, type AutoApproveRequest, type McpAutoApproval,
+} from '../api/autoApprove';
 import { getSessionEpoch } from '../api/request';
-import { useVerifiedSession, type VerifiedSession } from '../contexts/verifiedSession';
+import { useVerifiedSession } from '../contexts/verifiedSession';
+import type { SessionApproval } from '../api/ai';
+import type { ApiResponse } from '../types';
 
-export type AutoApproveRiskLevel = 'LOW' | 'MEDIUM' | 'HIGH';
-
+export type AutoApproveRiskLevel = AutoApproveLevel;
 export interface AutoApprovePolicy {
   enabled: boolean;
-  levels: AutoApproveRiskLevel[];
-  /** FRONTEND runs only while the owning page is open; BACKEND is persisted and executed by the server. */
+  levels: AutoApproveLevel[];
   mode: 'frontend' | 'backend';
 }
 
-export const AUTO_APPROVE_STORAGE_KEY = 'easyshell-chat-auto-approve';
-// The unscoped legacy key has no verifiable owner. Never read or migrate it.
-export const autoApproveStorageKey = (userId: number) => `${AUTO_APPROVE_STORAGE_KEY}:user:${userId}`;
-export const ALL_AUTO_APPROVE_LEVELS: AutoApproveRiskLevel[] = ['LOW', 'MEDIUM', 'HIGH'];
-export const VALID_AUTO_APPROVE_LEVELS = new Set<AutoApproveRiskLevel>(ALL_AUTO_APPROVE_LEVELS);
+export const ALL_AUTO_APPROVE_LEVELS: AutoApproveLevel[] = ['LOW', 'MEDIUM', 'HIGH'];
 const manualPolicy: AutoApprovePolicy = { enabled: false, levels: ['LOW', 'MEDIUM'], mode: 'frontend' };
+const off: AutoApproveRequest = { mode: 'OFF', levels: [] };
 
-export function sanitizeAutoApprovePolicy(policy: AutoApprovePolicy): AutoApprovePolicy {
-  return {
-    enabled: policy.enabled === true,
-    levels: [...new Set(policy.levels.filter(level => VALID_AUTO_APPROVE_LEVELS.has(level)))],
-    mode: policy.enabled === true && policy.mode === 'backend' ? 'backend' : 'frontend',
-  };
+/** Initial consent is part of creation, never a separate write or an inherited version. */
+export function approvalRequest(policy: AutoApprovePolicy): AutoApproveRequest | undefined {
+  if (!policy.enabled || !policy.levels.length) return undefined;
+  return { mode: policy.mode === 'backend' ? 'BACKEND' : 'FRONTEND', levels: [...policy.levels] };
 }
 
-function readStoredAutoApprovePolicy(userId: number): AutoApprovePolicy {
-  try {
-    const raw = window.localStorage.getItem(autoApproveStorageKey(userId));
-    if (!raw) return manualPolicy;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed?.levels) || (parsed.mode !== 'frontend' && parsed.mode !== 'backend')) return manualPolicy;
-    return sanitizeAutoApprovePolicy(parsed);
-  } catch {
-    return manualPolicy;
-  }
+/** Child tasks and dedicated business confirmations are manual even when shown alongside the chat. */
+export function pageApprovalCandidate(item: SessionApproval, sessionId: string | null, levels: ReadonlySet<string>) {
+  return !!sessionId && item.sessionId === sessionId && !!item.id && item.canConfirm === true
+    && item.approvalStatus?.toLowerCase() === 'pending' && !item.dispatchedTaskId && !item.eligible
+    && (!item.source || item.source === 'ai_auto')
+    && (!item.confirmationStatus || item.confirmationStatus.toLowerCase() === 'pending')
+    && (!item.expiresAt || Date.parse(item.expiresAt) > Date.now())
+    && levels.has(item.riskLevel?.toUpperCase() ?? '');
 }
 
-function writeStoredAutoApprovePolicy(userId: number, policy: AutoApprovePolicy): void {
-  try {
-    window.localStorage.setItem(autoApproveStorageKey(userId), JSON.stringify(policy));
-  } catch {
-    // Ignore storage unavailability.
-  }
+type Scope = { userId: number; epoch: number; sessionId?: string | null; view?: number | string };
+type Setting<T> = { scope: Scope; data?: T; saving?: boolean; failed?: boolean };
+interface ApprovalApi<T extends { version: number }> {
+  read: (id: string) => Promise<ApiResponse<T>>;
+  write: (id: string, value: T) => Promise<ApiResponse<T>>;
+  valid: (value: T, writing?: boolean) => boolean;
+  draft?: T;
 }
 
-interface PolicyQueue {
-  session: VerifiedSession;
-  saved: AutoApprovePolicy;
-  pending: Promise<boolean> | null;
-}
+const riskApi: ApprovalApi<AutoApprovePolicyVO> = {
+  read: getAutoApprovePolicy,
+  write: saveAutoApprovePolicy,
+  draft: { ...off, version: 0 },
+  valid: (value, writing) => {
+    if (!Array.isArray(value.levels) || !value.levels.every(level => ALL_AUTO_APPROVE_LEVELS.includes(level))) return false;
+    if (value.mode === 'OFF') return true;
+    return (value.mode === 'FRONTEND' || value.mode === 'BACKEND') && (!!writing || value.version > 0)
+      && value.levels.length > 0;
+  },
+};
 
-/**
- * Shared chat/investigation auto-approve policy. The page policy lives in localStorage;
- * BACKEND mode is also persisted per user on the server so it survives page close.
- */
-export function useAutoApprovePolicy(onSaveError?: () => void, enabled = true) {
+const mcpApi: ApprovalApi<McpAutoApproval> = {
+  read: id => getMcpAutoApproval(id),
+  write: (id, value) => saveMcpAutoApproval(id, value),
+  valid: (value, writing) => typeof value.enabled === 'boolean' && (!value.enabled || !!writing || value.version > 0),
+};
+
+/** A callback can act only on the exact read it was rendered with, including after A → B → A. */
+function useScopedSetting<T extends { version: number }>(
+  api: ApprovalApi<T>, enabled: boolean, sessionId?: string | null, view?: Scope['view'], onError?: () => void,
+) {
   const { userId, epoch } = useVerifiedSession() ?? {};
-  // Re-enabling a consumer must reconcile again, even in the same login.
-  const session = useMemo(() => enabled && userId != null && epoch != null ? { userId, epoch } : null,
-    [enabled, userId, epoch]);
-  const [snapshot, setSnapshot] = useState<{
-    session: VerifiedSession; policy: AutoApprovePolicy; saving: boolean;
-  } | null>(null);
-  const queueRef = useRef<PolicyQueue | null>(null);
-  const onSaveErrorRef = useRef(onSaveError);
-
-  useEffect(() => {
-    onSaveErrorRef.current = onSaveError;
-  }, [onSaveError]);
-
-  useEffect(() => {
-    if (!session || session.epoch !== getSessionEpoch()) return;
-    let cancelled = false;
-    const load = async () => {
-      const response = await getAutoApprovePolicy().catch(() => null);
-      if (cancelled || session.epoch !== getSessionEpoch()) return;
-      // A failed read can only fall back to this verified user's browser policy.
-      let policy = readStoredAutoApprovePolicy(session.userId);
-      if (response?.code === 200 && response.data?.mode === 'BACKEND') {
-        const levels = Array.isArray(response.data.levels) ? response.data.levels : [];
-        policy = sanitizeAutoApprovePolicy({ enabled: true, levels, mode: 'backend' });
-        if (!policy.levels.length) policy = manualPolicy;
-        writeStoredAutoApprovePolicy(session.userId, policy);
-      } else if (response?.code === 200 && policy.mode === 'backend') {
-        policy = { ...policy, enabled: false, mode: 'frontend' };
-        writeStoredAutoApprovePolicy(session.userId, policy);
-      }
-      queueRef.current = { session, saved: policy, pending: null };
-      setSnapshot({ session, policy, saving: false });
-    };
-    void load();
-    return () => {
-      cancelled = true;
-      queueRef.current = null;
-    };
-  }, [session]);
-
-  const setPolicy = useCallback((next: AutoApprovePolicy) => {
-    const queue = queueRef.current;
-    if (!session || !queue || queue.session !== session || session.epoch !== getSessionEpoch()) return Promise.resolve(false);
-    const current = () => queueRef.current === queue && session.epoch === getSessionEpoch();
-    const policy = sanitizeAutoApprovePolicy(next);
-    // Navigating away during a revocation must not restore the previous page permissions.
-    if (queue.saved.enabled && queue.saved.mode === 'frontend') {
-      writeStoredAutoApprovePolicy(session.userId, { ...queue.saved, enabled: false });
+  const scope = useMemo(() => enabled && userId != null && epoch != null && (sessionId || api.draft)
+    ? { userId, epoch, sessionId, view } : null, [api, enabled, userId, epoch, sessionId, view]);
+  const draft = useMemo(() => scope && !scope.sessionId ? { scope, data: api.draft } : undefined, [api, scope]);
+  const [snapshot, setSnapshot] = useState<Setting<T>>();
+  const active = useRef<Setting<T> | undefined>(undefined);
+  const publish = useCallback((next: Setting<T>) => {
+    active.current = next;
+    setSnapshot(next);
+  }, []);
+  const read = useCallback(async (reading: Setting<T>) => {
+    const { scope } = reading;
+    if (!scope.sessionId || scope.epoch !== getSessionEpoch()) return;
+    const result = await api.read(scope.sessionId).catch(() => null);
+    if (active.current !== reading || scope.epoch !== getSessionEpoch()) return;
+    const value = result?.data;
+    if (result?.code === 200 && value && Number.isSafeInteger(value.version) && value.version >= 0 && api.valid(value)) {
+      publish({ scope, data: value });
+    } else {
+      publish({ scope, failed: true });
     }
-    setSnapshot({ session, policy, saving: true });
+  }, [api, publish]);
 
-    // Check again at dispatch: a queued write must never use the next login's session.
-    const request: Promise<boolean> = (queue.pending ?? Promise.resolve(true)).then(async () => {
-      if (!current()) return false;
-      try {
-        const response = policy.mode === 'backend'
-          ? await saveAutoApprovePolicy('BACKEND', policy.levels)
-          : await saveAutoApprovePolicy('OFF', []);
-        if (!current()) return false;
-        if (response.code !== 200) throw new Error('AUTO_APPROVE_SAVE_FAILED');
-        queue.saved = policy;
-        return true;
-      } catch {
-        if (current() && queue.pending === request) onSaveErrorRef.current?.();
-        return false;
-      } finally {
-        if (current() && queue.pending === request) {
-          queue.pending = null;
-          writeStoredAutoApprovePolicy(session.userId, queue.saved);
-          setSnapshot({ session, policy: queue.saved, saving: false });
-        }
-      }
-    });
-    queue.pending = request;
-    return request;
-  }, [session]);
+  const refresh = useCallback(() => {
+    if (!scope?.sessionId || scope.epoch !== getSessionEpoch() || active.current?.saving) return;
+    const reading = { scope };
+    publish(reading);
+    void read(reading);
+  }, [scope, publish, read]);
 
-  /** Wait for the latest policy save before starting work that depends on it. */
-  const flush = useCallback(async (): Promise<boolean> => {
-    const queue = queueRef.current;
-    if (!session || !queue || queue.session !== session || session.epoch !== getSessionEpoch()) return false;
-    let saved = true;
-    while (queue.pending && queueRef.current === queue && session.epoch === getSessionEpoch()) saved = await queue.pending;
-    return saved && queueRef.current === queue && session.epoch === getSessionEpoch();
-  }, [session]);
+  useLayoutEffect(() => {
+    if (!scope) return;
+    active.current = draft ?? { scope };
+    const resume = () => { if (!document.hidden) refresh(); };
+    if (scope.sessionId) {
+      void read(active.current);
+      document.addEventListener('visibilitychange', resume);
+    }
+    return () => {
+      document.removeEventListener('visibilitychange', resume);
+      active.current = undefined;
+    };
+  }, [scope, draft, read, refresh]);
 
-  // Mask the previous snapshot during the render that changes sessions, before cleanup runs.
-  const current = snapshot?.session === session ? snapshot : null;
-  return { policy: current?.policy ?? manualPolicy, setPolicy, saving: current?.saving ?? false, flush, ready: !!current };
+  const current: Setting<T> | undefined = snapshot?.scope === scope ? snapshot : draft;
+  const isCurrent = useCallback(() => !!current && current === active.current && !current.saving
+    && current.scope.epoch === getSessionEpoch(), [current]);
+  const reload = useCallback(() => { if (isCurrent()) refresh(); }, [isCurrent, refresh]);
+  const save = useCallback(async (value: T) => {
+    if (!current?.data || !isCurrent()) return false;
+    const { scope, data } = current;
+    if (!scope.sessionId) {
+      publish({ scope, data: value });
+      return true;
+    }
+    if (value.version !== data.version || !api.valid(value, true)) return false;
+    const saving = { scope, data, saving: true };
+    publish(saving);
+    const result = await api.write(scope.sessionId, value).catch(() => null);
+    if (active.current !== saving || scope.epoch !== getSessionEpoch()) return false;
+    const saved = result?.data;
+    if (result?.code !== 200 || !saved || !Number.isSafeInteger(saved.version)
+      || saved.version <= data.version || !api.valid(saved)) {
+      // The write may have committed, or another tab revoked consent. Require a fresh read.
+      publish({ scope, failed: true });
+      onError?.();
+      return false;
+    }
+    publish({ scope, data: saved });
+    return true;
+  }, [api, current, isCurrent, onError, publish]);
+  return { data: current?.data, saving: !!current?.saving, failed: !!current?.failed, reload, save, isCurrent };
+}
+
+export function useMcpApproval(sessionId: string) {
+  return useScopedSetting(mcpApi, !!sessionId, sessionId);
+}
+
+export function useAutoApprovePolicy(onError?: () => void, enabled = true, sessionId?: string | null, view?: Scope['view']) {
+  const { data, save, ...state } = useScopedSetting(riskApi, enabled, sessionId, view, onError);
+  const policy = useMemo<AutoApprovePolicy>(() => !data || data.mode === 'OFF' ? manualPolicy : {
+    enabled: true, levels: data.levels, mode: data.mode === 'BACKEND' ? 'backend' : 'frontend',
+  }, [data]);
+  const setPolicy = useCallback((next: AutoApprovePolicy) => save({
+    ...(!sessionId && next.enabled ? { mode: next.mode === 'backend' ? 'BACKEND' : 'FRONTEND', levels: next.levels }
+      : approvalRequest(next) ?? off),
+    version: data?.version ?? 0,
+  }), [data, save, sessionId]);
+  return { ...state, policy, setPolicy, ready: !!data, version: sessionId ? data?.version : undefined };
 }

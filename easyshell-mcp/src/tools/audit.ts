@@ -68,7 +68,7 @@ export function registerAuditTools(server: McpServer, client: EasyShellClient) {
     },
     async ({ taskId }: { taskId: string }) => {
       try {
-        const result = await client.post(`/api/v1/ai/chat/approve/${taskId}`);
+        const result = await client.post(`/api/v1/ai/chat/approve/${taskId}`, { decision: "ONCE" });
         return {
           content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
         };

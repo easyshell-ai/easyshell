@@ -9,12 +9,13 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Per-user frontend/backend auto-approval policy. */
+/** Personal policy for the specified conversation or investigation. */
 @RestController
 @RequestMapping("/api/v1/ai/auto-approve")
 public class AiAutoApproveController {
@@ -30,30 +31,45 @@ public class AiAutoApproveController {
 
     @GetMapping
     @PreAuthorize("hasRole('USER')")
-    public R<AiAutoApproveService.Policy> get(Authentication authentication) {
-        return R.ok(service.get(users.requireActive(authentication).getId()));
+    public R<AiAutoApproveService.Policy> get(@org.springframework.web.bind.annotation.RequestParam String sessionId,
+                                              Authentication authentication) {
+        return R.ok(service.get(users.requireActive(authentication).getId(), sessionId));
     }
 
     @PutMapping
     @PreAuthorize("hasRole('USER')")
-    public R<AiAutoApproveService.Policy> save(@RequestBody AiAutoApproveService.PolicyRequest request,
+    public R<AiAutoApproveService.Policy> save(@org.springframework.web.bind.annotation.RequestParam String sessionId,
+                                               @RequestBody AiAutoApproveService.PolicyRequest request,
                                                Authentication authentication, HttpServletRequest http) {
-        return R.ok(service.save(users.requireActive(authentication).getId(), request,
+        return R.ok(service.save(users.requireActive(authentication).getId(), sessionId, request,
                 http.getRemoteAddr()));
     }
 
-    public record McpPolicy(Boolean enabled) { }
+    public record Confirmation(String sessionId, String taskId, Long version) {}
+
+    @PostMapping("/confirm")
+    @PreAuthorize("hasRole('USER')")
+    public R<Void> confirm(@RequestBody Confirmation request, Authentication authentication) {
+        service.confirm(users.requireActive(authentication).getId(), request.sessionId(), request.taskId(), request.version());
+        return R.ok();
+    }
+
+    public record McpPolicy(Boolean enabled, Long version) { }
 
     @GetMapping("/external-mcp")
     @PreAuthorize("hasRole('USER')")
-    public R<McpPolicy> getMcp(Authentication authentication) {
-        return R.ok(new McpPolicy(mcp.enabled(users.requireActive(authentication).getId())));
+    public R<McpAutoApprovalPreference.Policy> getMcp(@org.springframework.web.bind.annotation.RequestParam String sessionId,
+                                                       Authentication authentication) {
+        return R.ok(mcp.get(users.requireActive(authentication).getId(), sessionId));
     }
 
     @PutMapping("/external-mcp")
     @PreAuthorize("hasRole('USER')")
-    public R<McpPolicy> saveMcp(@RequestBody McpPolicy request, Authentication authentication, HttpServletRequest http) {
+    public R<McpAutoApprovalPreference.Policy> saveMcp(@org.springframework.web.bind.annotation.RequestParam String sessionId,
+                                                        @RequestBody McpPolicy request, Authentication authentication,
+                                                        HttpServletRequest http) {
         if (request.enabled() == null) throw new BusinessException(400, "MCP_AUTO_APPROVAL_SETTING_REQUIRED");
-        return R.ok(new McpPolicy(mcp.save(users.requireActive(authentication).getId(), request.enabled(), http.getRemoteAddr())));
+        return R.ok(mcp.save(users.requireActive(authentication).getId(), sessionId,
+                request.enabled(), request.version(), http.getRemoteAddr()));
     }
 }

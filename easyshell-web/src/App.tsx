@@ -57,11 +57,11 @@ const dayjsLocales: Record<SupportedLanguage, string> = {
 };
 
 const ThemedApp: React.FC = () => {
-  const { isDark, accentColor } = useTheme();
+  const { isDark, accentColor, themePreset } = useTheme();
   const { i18n } = useTranslation();
   const language = normalizeLanguage(i18n.language);
   const antdLocale = antdLocales[language];
-  const themeConfig = useMemo(() => themeByMode(isDark, accentColor), [isDark, accentColor]);
+  const themeConfig = useMemo(() => themeByMode(isDark, accentColor, themePreset), [isDark, accentColor, themePreset]);
 
   useEffect(() => {
     dayjs.locale(dayjsLocales[language]);

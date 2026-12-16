@@ -1,5 +1,12 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { mockWorkspaceRuntime } from './workspace-runtime.fixtures';
+
+async function openAttachmentPicker(page: Page) {
+  await page.getByRole('button', { name: '添加到消息' }).click();
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('menuitem', { name: '上传附件' }).click();
+  return chooser;
+}
 
 // These mocked browser contracts do not prove real provider execution or host operations.
 test.describe('workspace runtime browser contracts (mock provider)', () => {
@@ -197,8 +204,10 @@ test.describe('workspace runtime browser contracts (mock provider)', () => {
   test('uploads an attachment once and sends only its metadata ID reference', async ({ page }) => {
     const mock = await mockWorkspaceRuntime(page);
     await page.goto('/ai/chat?workspace=71');
+    await expect(page.locator('.workspace-cluster-summary')).toContainText('mock-only-host');
     await page.getByRole('textbox', { name: '消息输入' }).fill('summarize attached mock log');
-    await page.locator('input[type=file]').setInputFiles({ name: 'contract.log', mimeType: 'text/plain', buffer: Buffer.from('mock attachment evidence') });
+    const picker = await openAttachmentPicker(page);
+    await picker.setFiles({ name: 'contract.log', mimeType: 'text/plain', buffer: Buffer.from('mock attachment evidence') });
     await expect(page.getByRole('button', { name: /contract\.log/ }).first()).toBeEnabled();
     await page.getByRole('button', { name: '发送消息' }).click();
     await expect.poll(() => mock.state.dispatches).toBe(1);
@@ -216,7 +225,8 @@ test.describe('workspace runtime browser contracts (mock provider)', () => {
     const mock = await mockWorkspaceRuntime(page);
     await page.goto('/ai/chat');
     await page.getByRole('textbox', { name: '消息输入' }).fill('mock unsupported files');
-    await page.locator('input[type=file]').setInputFiles([
+    const picker = await openAttachmentPicker(page);
+    await picker.setFiles([
       { name: 'unsupported.exe', mimeType: 'application/x-msdownload', buffer: Buffer.from('MZ mock') },
       { name: 'unsupported.bin', mimeType: 'application/octet-stream', buffer: Buffer.from('mock binary') },
     ]);

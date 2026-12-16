@@ -92,7 +92,7 @@ export default function LiveReply({
               shellInvocationsById={shellInvocationsById} renderQuestion={renderQuestion} />
               : <StreamingToolGroup calls={streamingToolCalls} results={streamingResults} approvalsByCallId={approvalsByCallId}
                 shellInvocationsById={shellInvocationsById} live />}
-            {fallbackContent && <MarkdownContent content={maskChatSecrets(fallbackContent)} deferHighlight />}
+            {fallbackContent && <MarkdownContent content={maskChatSecrets(fallbackContent)} deferHighlight hideImages />}
           </>}
         {platformOperationIds?.filter(id => !segments.some(segment => segment.kind === 'platformOperation'
           && segment.operationId === id)).map(id => renderPlatformOperation?.(id))}

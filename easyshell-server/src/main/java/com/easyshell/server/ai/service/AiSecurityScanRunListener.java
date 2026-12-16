@@ -47,24 +47,18 @@ public class AiSecurityScanRunListener {
         try {
             if (target == HostSecurityScanStatus.RUNNING) {
                 if (event.turnId() == null || event.turnId().isBlank()) return;
-                Optional<HostSecurityScan> bound = scanFor(event.turnId(), event.sessionId(), event.activeRunId());
-                if (bound.isPresent()) {
-                    HostSecurityScan scan = bound.get();
-                    if (chatTurns != null && event.activeRunId() != null
-                            && !event.activeRunId().equals(scan.getAiRunId())) {
-                        // A replayed RUNNING event must not rewind a later attempt of this turn.
-                        var active = chatTurns.findByRun(event.activeRunId());
-                        if (active == null || !event.turnId().equals(active.id()) || active.waiting()) return;
-                    }
-                    scanService.markTurnRunning(scan.getId(), event.activeRunId(),
-                            event.turnId(), "chat-event");
-                    return;
+                // A new conversation turn is never authority to reopen a terminal investigation.
+                var scan = scanFor(event.turnId(), event.sessionId(), event.activeRunId()).orElse(null);
+                if (scan == null || event.activeRunId() == null) return;
+                if (!event.activeRunId().equals(scan.getAiRunId())) {
+                    // Only the current successor of this very same actor's turn may advance a wait.
+                    var active = chatTurns == null ? null : chatTurns.findByRun(event.activeRunId());
+                    if (active == null || !event.turnId().equals(active.id()) || active.waiting() || active.terminal()
+                            || !event.activeRunId().equals(active.activeRunId())
+                            || !event.sessionId().equals(active.sessionId())
+                            || !scan.getActorUserId().equals(active.userId())) return;
                 }
-                // Continuing the conversation after a failed investigation resumes its most
-                // recent failed manual scan. Pending/unstarted or scheduled scans never take
-                // this path.
-                scanService.resumeFromSession(event.sessionId(), event.activeRunId(),
-                        event.turnId(), "chat-event");
+                scanService.markTurnRunning(scan.getId(), event.activeRunId(), event.turnId(), "chat-event");
                 return;
             }
             scanFor(event.turnId(), event.sessionId(), event.activeRunId())
@@ -89,6 +83,7 @@ public class AiSecurityScanRunListener {
                 turn = null;
             }
         }
+        if (turn != null && !event.sessionId().equals(turn.sessionId())) return;
         String status = turn == null ? event.status() : turn.status();
         HostSecurityScanStatus target = map(status);
         if (target == null) return;
@@ -96,10 +91,8 @@ public class AiSecurityScanRunListener {
         String reason = turn == null ? "chat-run:" + event.status()
                 : reason(turn.status(), turn.lastError());
         try {
-            Optional<HostSecurityScan> bound = turnId == null ? Optional.empty() : scans.findByAiTurnId(turnId);
-            Optional<HostSecurityScan> scan = bound.isPresent() ? bound
-                    : scans.findByActiveSessionId(event.sessionId()).filter(found -> projectableFallback(found, event.runId()));
-            scan.ifPresent(found -> project(found, target, event.runId(), turnId, reason));
+            scanFor(turnId, event.sessionId(), event.runId())
+                    .ifPresent(found -> project(found, target, event.runId(), turnId, reason));
         } catch (RuntimeException failure) {
             log.warn("Security scan end projection failed session={} run={} class={}",
                     event.sessionId(), event.runId(), failure.getClass().getSimpleName());
@@ -107,16 +100,14 @@ public class AiSecurityScanRunListener {
     }
 
     private Optional<HostSecurityScan> scanFor(String turnId, String sessionId, String runId) {
-        if (turnId != null && !turnId.isBlank()) {
-            Optional<HostSecurityScan> bound = scans.findByAiTurnId(turnId);
-            if (bound.isPresent()) return bound.filter(scan -> sessionId.equals(scan.getAiSessionId()));
-        }
-        return scans.findByActiveSessionId(sessionId).filter(scan -> projectableFallback(scan, runId));
-    }
-
-    /** Initial admission binds the exact run before chat registers its turn. */
-    private static boolean projectableFallback(HostSecurityScan scan, String runId) {
-        return runId != null && runId.equals(scan.getAiRunId());
+        var bound = turnId == null || turnId.isBlank() ? Optional.<HostSecurityScan>empty()
+                : scans.findByAiTurnId(turnId);
+        // Initial admission binds the exact run before chat registers its turn.
+        return bound.or(() -> scans.findByActiveSessionId(sessionId)
+                        .filter(scan -> runId != null && runId.equals(scan.getAiRunId())
+                                && (turnId == null || scan.getAiTurnId() == null || turnId.equals(scan.getAiTurnId()))))
+                .filter(scan -> sessionId.equals(scan.getAiSessionId()) && sessionId.equals(scan.getActiveSessionId())
+                        && !scan.getStatus().terminal());
     }
 
     private static HostSecurityScanStatus map(String status) {

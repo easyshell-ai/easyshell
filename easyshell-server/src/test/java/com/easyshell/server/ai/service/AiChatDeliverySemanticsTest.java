@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import db.support.ChatContinuationSchema;
 import db.support.ChatQueueDeliverySchema;
 import db.support.ChatQueueSchema;
+import db.support.ChatTurnSchema;
+import db.support.SubagentNotificationSchema;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -32,6 +34,8 @@ class AiChatDeliverySemanticsTest {
             ChatQueueSchema.install(connection);
             ChatQueueDeliverySchema.install(connection);
             ChatContinuationSchema.install(connection);
+            ChatTurnSchema.install(connection);
+            SubagentNotificationSchema.install(connection);
             try (var statement = connection.createStatement()) {
                 statement.execute("CREATE TABLE ai_chat_run_snapshot (run_id VARCHAR(64) NOT NULL, "
                         + "session_id VARCHAR(64) NOT NULL, status VARCHAR(32) NOT NULL, "
@@ -42,6 +46,7 @@ class AiChatDeliverySemanticsTest {
             }
         }
         jdbc = new JdbcTemplate(dataSource);
+        SteerRunFixture.start(jdbc, "chat", "run-1", 9L);
         queue = new AiChatQueueRepository(jdbc);
     }
 

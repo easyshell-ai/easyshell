@@ -30,6 +30,11 @@ class MonitorProbeHistory {
             AND (dispatch_state IS NULL OR dispatch_state='SETTLED')
             AND (run_intent IS NULL OR run_intent<>'TRIAL')
             """;
+    private static final int TRIM_BATCH = 100;
+    private static final String OLDEST = """
+             FROM monitor_probe_run /*! FORCE INDEX (idx_monitor_run_probe_id) */
+             WHERE probe_id=? AND probe_version IS NOT NULL AND status<>'RUNNING' AND
+            """ + RECLAIMABLE + " ORDER BY probe_id,id LIMIT ?";
 
     private final JdbcTemplate jdbc;
 
@@ -145,16 +150,9 @@ class MonitorProbeHistory {
                     """, Long.class, probeId);
         }
         long excess = count + slots - MAX_RAW_RUNS;
-        if (excess > 0 && oldest(probeId, excess).size() < excess) return null;
+        if (excess > TRIM_BATCH || excess > 0
+                && jdbc.queryForList("SELECT id" + OLDEST, Long.class, probeId, excess).size() < excess) return null;
         return count + slots;
-    }
-
-    private List<Long> oldest(long probeId, long limit) {
-        return jdbc.queryForList("""
-                SELECT id FROM monitor_probe_run /*! FORCE INDEX (idx_monitor_run_probe_id) */
-                WHERE probe_id=? AND probe_version IS NOT NULL
-                  AND status<>'RUNNING' AND
-                """ + RECLAIMABLE + " ORDER BY probe_id,id LIMIT ?", Long.class, probeId, Math.min(limit, 100));
     }
 
     void trimRaw(long probeId) {
@@ -162,14 +160,66 @@ class MonitorProbeHistory {
         if (count != null) trimRaw(probeId, count);
     }
 
+    private record Victim(long id, LocalDateTime startedAt, LocalDateTime firstPoint, LocalDateTime lastPoint) {}
+
     void trimRaw(long probeId, long count) {
         if (count <= MAX_RAW_RUNS) return;
-        int removed = 0;
-        for (long id : oldest(probeId, count - MAX_RAW_RUNS)) {
-            jdbc.update("DELETE FROM monitor_metric_point WHERE probe_id=? AND run_id=?", probeId, id);
-            removed += jdbc.update("DELETE FROM monitor_probe_run WHERE id=? AND " + RECLAIMABLE, id);
+        // Limit by run ID before joining points. Neither ID order nor finish time bounds the event times.
+        var victims = jdbc.query("""
+                SELECT r.id,r.started_at,MIN(m.recorded_at),MAX(m.recorded_at)
+                FROM (SELECT id,probe_id,started_at
+                """ + OLDEST + """
+                ) r LEFT JOIN monitor_metric_point m ON m.run_id=r.id AND m.probe_id=r.probe_id
+                GROUP BY r.id,r.started_at ORDER BY r.id
+                """, (rs, n) -> new Victim(rs.getLong(1), rs.getObject(2, LocalDateTime.class),
+                rs.getObject(3, LocalDateTime.class), rs.getObject(4, LocalDateTime.class)),
+                probeId, Math.min(count - MAX_RAW_RUNS, TRIM_BATCH));
+        var pruned = new Pruned();
+        for (var run : victims) {
+            if (jdbc.update("DELETE FROM monitor_metric_point WHERE probe_id=? AND run_id=?", probeId, run.id()) > 0) {
+                pruned.points(run.firstPoint(), run.lastPoint());
+            }
+            if (jdbc.update("DELETE FROM monitor_probe_run WHERE id=? AND " + RECLAIMABLE, run.id()) > 0) {
+                pruned.run(run.startedAt(), true);
+            }
         }
-        if (removed > 0) jdbc.update("UPDATE monitor_probe SET raw_run_count=raw_run_count-? WHERE id=?", removed, probeId);
+        recordPruned(probeId, pruned);
+    }
+
+    /** One batch under the source mutex. Legacy runs contribute gaps but were never counted. */
+    static final class Pruned {
+        private LocalDateTime firstRun, lastRun, firstPoint, lastPoint;
+        private int countedRuns;
+
+        void run(LocalDateTime startedAt, boolean counted) {
+            if (firstRun == null || startedAt.isBefore(firstRun)) firstRun = startedAt;
+            if (lastRun == null || startedAt.isAfter(lastRun)) lastRun = startedAt;
+            if (counted) countedRuns++;
+        }
+
+        void points(LocalDateTime from, LocalDateTime through) {
+            if (from == null || through == null) throw new IllegalStateException("Missing pruned metric timestamps");
+            if (firstPoint == null || from.isBefore(firstPoint)) firstPoint = from;
+            if (lastPoint == null || through.isAfter(lastPoint)) lastPoint = through;
+        }
+    }
+
+    /** Both pruning paths call this in the deletion transaction, before releasing the probe lock. */
+    void recordPruned(long probeId, Pruned batch) {
+        if (batch.firstRun == null && batch.firstPoint == null) return;
+        jdbc.update("""
+                UPDATE monitor_probe SET raw_run_count=raw_run_count-?,
+                    raw_run_pruned_from=CASE WHEN raw_run_pruned_from IS NULL OR raw_run_pruned_from>?
+                        THEN ? ELSE raw_run_pruned_from END,
+                    raw_run_pruned_through=CASE WHEN raw_run_pruned_through IS NULL OR raw_run_pruned_through<?
+                        THEN ? ELSE raw_run_pruned_through END,
+                    raw_metric_pruned_from=CASE WHEN raw_metric_pruned_from IS NULL OR raw_metric_pruned_from>?
+                        THEN ? ELSE raw_metric_pruned_from END,
+                    raw_metric_pruned_through=CASE WHEN raw_metric_pruned_through IS NULL OR raw_metric_pruned_through<?
+                        THEN ? ELSE raw_metric_pruned_through END
+                WHERE id=?
+                """, batch.countedRuns, batch.firstRun, batch.firstRun, batch.lastRun, batch.lastRun,
+                batch.firstPoint, batch.firstPoint, batch.lastPoint, batch.lastPoint, probeId);
     }
 
     private void trimTrends(long probeId) {

@@ -4,27 +4,42 @@ import type { ApiResponse } from '../types';
 export type AutoApproveMode = 'FRONTEND' | 'BACKEND' | 'OFF';
 export type AutoApproveLevel = 'LOW' | 'MEDIUM' | 'HIGH';
 
-export interface AutoApprovePolicyVO {
+export interface AutoApproveRequest {
   mode: AutoApproveMode;
   levels: AutoApproveLevel[];
+}
+
+export interface AutoApprovePolicyVO extends AutoApproveRequest {
+  version: number;
   updatedAt?: string | null;
 }
 
-export function getAutoApprovePolicy(): Promise<ApiResponse<AutoApprovePolicyVO>> {
-  return request.get('/v1/ai/auto-approve');
+export interface McpAutoApproval {
+  enabled: boolean;
+  version: number;
 }
 
-export function getMcpAutoApproval(): Promise<ApiResponse<{ enabled: boolean }>> {
-  return request.get('/v1/ai/auto-approve/external-mcp');
+const path = '/v1/ai/auto-approve';
+
+export function getAutoApprovePolicy(sessionId: string): Promise<ApiResponse<AutoApprovePolicyVO>> {
+  return request.get(path, { params: { sessionId } });
 }
 
-export function saveMcpAutoApproval(enabled: boolean): Promise<ApiResponse<{ enabled: boolean }>> {
-  return request.put('/v1/ai/auto-approve/external-mcp', { enabled });
+export function getMcpAutoApproval(sessionId: string): Promise<ApiResponse<McpAutoApproval>> {
+  return request.get(`${path}/external-mcp`, { params: { sessionId } });
+}
+
+export function saveMcpAutoApproval(sessionId: string, policy: McpAutoApproval): Promise<ApiResponse<McpAutoApproval>> {
+  return request.put(`${path}/external-mcp`, policy, { params: { sessionId } });
 }
 
 export function saveAutoApprovePolicy(
-  mode: AutoApproveMode,
-  levels: AutoApproveLevel[],
+  sessionId: string,
+  policy: AutoApproveRequest & { version: number },
 ): Promise<ApiResponse<AutoApprovePolicyVO>> {
-  return request.put('/v1/ai/auto-approve', { mode, levels });
+  return request.put(path, policy, { params: { sessionId } });
+}
+
+export function confirmAutoApproval(sessionId: string, taskId: string, version: number): Promise<ApiResponse<void>> {
+  return request.post(`${path}/confirm`, { sessionId, taskId, version });
 }
