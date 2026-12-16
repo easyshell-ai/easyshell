@@ -40,9 +40,13 @@ test('keeps a long model name and the reasoning controls inside a 320px viewport
     await expect(page.getByRole('button', { name: 'Agent', exact: true })).toBeVisible();
     const trigger = page.getByRole('button', { name: '模型', exact: true });
     await expectInViewport(page.locator('.workspace-composer-toolbar'));
+    const bounds = (await trigger.boundingBox())!;
+    expect(bounds.height).toBeGreaterThanOrEqual(44);
+    expect(bounds.width).toBeLessThan(128);
     await trigger.tap();
     const sheet = page.getByRole('dialog', { name: '模型' });
     await expectInViewport(sheet);
+    expect((await sheet.boundingBox())!.height).toBeLessThanOrEqual(448);
     await sheet.getByRole('textbox', { name: '模型' }).fill('atlas-long');
     await expect(sheet.getByRole('button', { name: 'Atlas Fast' })).toHaveCount(0);
     const effort = sheet.getByRole('radiogroup').getByRole('radio').last();

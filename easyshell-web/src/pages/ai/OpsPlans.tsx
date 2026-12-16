@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Dropdown, Table, Tooltip } from 'antd';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { Alert, Button, Card, Dropdown, Modal, Table, Tooltip } from 'antd';
 import { DeleteOutlined, EllipsisOutlined, RightOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -9,11 +9,12 @@ import OpsStats from './OpsStats';
 import { useOpsResource } from '../../hooks/useOpsResource';
 import { useMediaQuery } from '../../hooks/useResponsive';
 import { opsOpenIncidentsPath, opsPlanPath, opsSetupChatPath, readOpsPlansPage } from '../../router/paths';
-import OpsPlanEditor from './OpsPlanEditor';
 import PlanLifecycleDialog, { PlanWake } from './OpsPlanLifecycle';
 import OpsCompactList, { opsListPageSize } from './OpsCompactList';
 import { activePlanStates, configurationStatus, newConfigurationSession, planOwnerId, useOpsPlanActions } from './opsPlanActions';
 import './ops-plan-detail.css';
+
+const OpsPlanEditor = lazy(() => import('./OpsPlanEditor'));
 
 export default function OpsPlans() {
   const { t } = useTranslation();
@@ -147,15 +148,16 @@ export default function OpsPlans() {
           { title: t('common.actions'), align: 'right', width: 232, render: (_, plan) => actions(plan) },
         ]} />
     </Card>}
-    {editor && <OpsPlanEditor plan={editor.plan} approvalDisabled={!!editor.plan && !!permissionIssue(editor.plan)}
-      close={() => setEditor(undefined)} saved={plan => {
-      const setupSession = newConfigurationSession(editor.plan, plan);
-      setEditor(undefined);
-      if (setupSession) navigate(opsSetupChatPath(setupSession, plan.id, page));
-      else if (!editor.plan || (editor.plan.autoConfigure !== false && plan.autoConfigure === false)) {
-        navigate(opsPlanPath(plan.id, plan.autoConfigure === false ? 'rules' : undefined, page));
-      }
-      else plans.reload();
-    }} />}
+    {editor && <Suspense fallback={<Modal open loading title={t('common.loading')} footer={null} onCancel={() => setEditor(undefined)} />}>
+      <OpsPlanEditor plan={editor.plan} approvalDisabled={!!editor.plan && !!permissionIssue(editor.plan)}
+        close={() => setEditor(undefined)} saved={plan => {
+          const setupSession = newConfigurationSession(editor.plan, plan);
+          setEditor(undefined);
+          if (setupSession) navigate(opsSetupChatPath(setupSession, plan.id, page));
+          else if (!editor.plan || (editor.plan.autoConfigure !== false && plan.autoConfigure === false)) {
+            navigate(opsPlanPath(plan.id, plan.autoConfigure === false ? 'rules' : undefined, page));
+          } else plans.reload();
+        }} />
+    </Suspense>}
   </div>;
 }

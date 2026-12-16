@@ -273,11 +273,38 @@
 
 .knowledge-workspace {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
 
 .knowledge-workspace > .ant-spin {
   justify-self: start;
+}
+
+.knowledge-experience-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.knowledge-experience-source .ant-segmented,
+.knowledge-experience-source .ant-segmented-item,
+.knowledge-repairs :is(.ant-space, .ant-space-item, .ant-segmented, .ant-segmented-item) {
+  min-width: 0;
+  max-width: 100%;
+}
+.knowledge-experience-source .ant-segmented-item-label,
+.knowledge-repairs .ant-segmented-item-label {
+  padding-block: 6px;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.knowledge-experience-source .ant-typography { flex: 1 1 280px; }
+.knowledge-repairs :is(.ant-tag, .ant-card-head-title) {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .knowledge-section {

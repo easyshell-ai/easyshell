@@ -3,12 +3,13 @@ import { CheckOutlined } from '@ant-design/icons';
 import { Drawer, Popover } from 'antd';
 import { useTranslation } from 'react-i18next';
 
-export function ComposerSheet({ title, open, onClose, children, footer }: {
+export function ComposerSheet({ title, open, onClose, children, footer, compact = false }: {
   title: string;
   open: boolean;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
+  compact?: boolean;
 }) {
   const { t } = useTranslation();
   return (
@@ -23,7 +24,7 @@ export function ComposerSheet({ title, open, onClose, children, footer }: {
       destroyOnHidden
       footer={footer}
       classNames={{
-        wrapper: 'workspace-composer-sheet-wrap',
+        wrapper: `workspace-composer-sheet-wrap${compact ? ' is-compact' : ''}`,
         section: 'workspace-composer-sheet',
         header: 'workspace-composer-sheet-header',
         body: 'workspace-composer-sheet-body',

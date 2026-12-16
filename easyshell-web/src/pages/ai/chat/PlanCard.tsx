@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { lazy, Suspense, useMemo } from 'react';
 import { Button, Tag, Tooltip, theme } from 'antd';
 import {
   CheckCircleOutlined,
@@ -8,8 +8,9 @@ import {
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { StepStatusIcon } from './components';
-import DagPlanView from './DagPlanView';
 import type { ExecutionPlan } from '../../../types';
+
+const DagPlanView = lazy(() => import('./DagPlanView'));
 
 interface PlanCardProps {
   plan: ExecutionPlan;
@@ -99,15 +100,17 @@ const PlanCard: React.FC<PlanCardProps> = ({
             </Tag>
           )}
         </div>
-        <DagPlanView
-          plan={plan}
-          currentStepIndex={currentStepIndex}
-          checkpointSteps={checkpointSteps || new Set()}
-          onApproveCheckpoint={onApproveCheckpoint || (() => {})}
-          onRejectCheckpoint={onRejectCheckpoint || (() => {})}
-          checkpointLoading={checkpointLoading}
-        />
-        {renderConfirmation()}
+        <Suspense fallback={<div role="status">{t('common.loading')}</div>}>
+          <DagPlanView
+            plan={plan}
+            currentStepIndex={currentStepIndex}
+            checkpointSteps={checkpointSteps || new Set()}
+            onApproveCheckpoint={onApproveCheckpoint || (() => {})}
+            onRejectCheckpoint={onRejectCheckpoint || (() => {})}
+            checkpointLoading={checkpointLoading}
+          />
+          {renderConfirmation()}
+        </Suspense>
       </div>
     );
   }

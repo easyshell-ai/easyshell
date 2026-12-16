@@ -587,15 +587,18 @@
   .workspace-auto-approve-trigger > span:not(.anticon) { display: none; }
   .workspace-info-button { display: none !important; }
   .workspace-codex-trigger.workspace-mobile-model {
-    flex: 1;
+    flex: 0 1 auto;
     height: 44px;
     min-width: 0;
-    max-width: none;
+    max-width: min(38vw, 150px);
     gap: 4px;
-    padding-inline: 8px;
-    justify-content: space-between;
-    background: var(--es-color-fill-tertiary);
+    padding-inline: 9px;
+    border-block: 7px solid transparent;
+    border-radius: 16px;
+    background-color: var(--es-color-fill-tertiary);
+    background-clip: padding-box;
   }
+  .workspace-composer-options > .workspace-auto-approve-trigger { margin-inline-start: auto; }
   .workspace-mobile-model > svg, .workspace-mobile-model > .anticon { flex: none; }
   .workspace-composer-toolbar .workspace-mode-switch-wrap { grid-area: 2 / 1; }
   .workspace-mode-switch .ant-segmented-item-label { min-height: 40px; line-height: 40px; }
@@ -626,6 +629,21 @@
   --composer-sheet-max-height: min(88dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 8px));
   max-height: var(--composer-sheet-max-height);
 }
+.workspace-composer-sheet-wrap.is-compact {
+  --composer-sheet-max-height: min(68dvh, 520px);
+}
+@media (max-height: 500px) {
+  .workspace-composer-sheet-wrap.is-compact { --composer-sheet-max-height: 86dvh; }
+}
+.is-compact .workspace-composer-sheet .workspace-composer-sheet-header {
+  min-height: 48px;
+  padding-block: 4px;
+}
+.is-compact .workspace-composer-sheet .workspace-composer-sheet-body {
+  gap: 4px;
+  padding-top: 8px;
+}
+.is-compact .workspace-composer-sheet-group > h3 { padding-block: 4px 0; font-size: 0.8125rem; }
 .workspace-composer-sheet.ant-drawer-section {
   max-height: var(--composer-sheet-max-height);
   border-radius: 16px 16px 0 0;
@@ -722,9 +740,9 @@
   border-bottom: 1px solid var(--es-color-border-secondary);
   gap: 8px;
 }
-.workspace-composer-sheet .workspace-model-effort-head { flex-direction: column; gap: 4px; }
+.workspace-composer-sheet .workspace-model-effort-head { flex-wrap: wrap; gap: 2px 8px; }
 .workspace-composer-sheet .workspace-model-effort-title,
-.workspace-composer-sheet .workspace-model-effort-desc { font-size: 0.875rem; }
+.workspace-composer-sheet .workspace-model-effort-desc { font-size: 0.8125rem; }
 .workspace-composer-sheet .workspace-model-effort-pills { grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 4px; }
 .workspace-composer-sheet .workspace-model-effort-pill {
   height: auto;

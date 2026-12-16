@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useSyncExternalStore, useRef } from 'react';
+import { startTransition, useOptimistic, useState, useEffect, useMemo, useSyncExternalStore, useRef } from 'react';
 import { getToken, clearSession, getSessionEpoch, subscribeSessionEpoch } from '../api/request';
 import { Outlet, useNavigate, useLocation, Link } from 'react-router-dom';
 import { Layout, Menu, Breadcrumb, Drawer, Button, Tooltip } from 'antd';
@@ -18,6 +18,8 @@ import { useResponsive } from '../hooks/useResponsive';
 import { useVersion } from '../hooks/useVersion';
 import { useReleaseUpdate } from '../hooks/useReleaseUpdate';
 import { OPS_PLANS_PATH, opsPlansPath, readOpsPlansPage } from '../router/paths';
+import { RouteLoading } from '../router/LazyLoad';
+import { preloadPage } from '../router/lazyPages';
 import { MOBILE_DRAWER_WIDTH, SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_WIDTH } from './layoutConstants';
 import { navigationSections, primaryNavigationDestinations, resolveNavigation, getNavigationBreadcrumbs, type NavigationDestination } from './navigation';
 import HeaderActions from './HeaderActions';
@@ -58,6 +60,8 @@ const MainLayout: React.FC = () => {
   const sidebarButtonRef = useRef<HTMLButtonElement>(null);
   const navigationRef = useRef<HTMLElement>(null);
   const [verified, setVerified] = useState<VerifiedSession & { username: string } | null>(null);
+  const [failedEpoch, setFailedEpoch] = useState<number | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const sessionEpoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch, getSessionEpoch);
   const navigate = useNavigate();
   const location = useLocation();
@@ -68,10 +72,23 @@ const MainLayout: React.FC = () => {
   const installedVersion = useVersion()?.version;
   const newerVersion = useReleaseUpdate(verified?.epoch === sessionEpoch ? installedVersion : undefined, sessionEpoch);
   const updateLabel = newerVersion ? t('header.version_update_link', { version: `v${newerVersion}` }) : undefined;
-  const { menuPath: selectedPath, section } = resolveNavigation(location.pathname);
+  const { menuPath, section } = resolveNavigation(location.pathname);
+  const [selectedPath, selectDestination] = useOptimistic(menuPath);
+  const switchingPage = selectedPath !== menuPath;
+  const openDestination = (path: string) => {
+    setDrawerVisible(false);
+    preloadPage(path);
+    // A cancelled draft-navigation guard must restore the actual route selection.
+    startTransition(() => {
+      selectDestination(path);
+      return navigate(path);
+    });
+  };
   const menuItems = useMemo<MenuProps['items']>(() => {
     const destination = ({ path, label }: NavigationDestination) => ({
       key: path, icon: icons[path], label: t(label), title: t(label),
+      className: path === OPS_PLANS_PATH ? 'workspace-ops-entry' : undefined,
+      onMouseEnter: path === OPS_PLANS_PATH ? () => preloadPage(path) : undefined,
       'aria-label': t(label), 'aria-current': selectedPath === path ? 'page' as const : undefined,
     });
     return [
@@ -111,13 +128,17 @@ const MainLayout: React.FC = () => {
     }
     const epoch = sessionEpoch;
     let cancelled = false;
+    const failed = () => {
+      if (!cancelled && epoch === getSessionEpoch()) setFailedEpoch(epoch);
+    };
     getMe().then((res) => {
-      if (!cancelled && epoch === getSessionEpoch() && res.code === 200 && res.data) {
+      if (cancelled || epoch !== getSessionEpoch()) return;
+      if (res.code === 200 && res.data) {
         setVerified({ epoch, userId: res.data.id, username: res.data.username });
-      }
-    }).catch(() => {});
+      } else failed();
+    }).catch(failed);
     return () => { cancelled = true; };
-  }, [navigate, sessionEpoch]);
+  }, [navigate, sessionEpoch, attempt]);
 
   const iconRail = collapsed && !isMobile;
   const sidebarBrand = <div className={`sidebar-brand${iconRail ? ' is-icon-rail' : ''}`}>
@@ -130,7 +151,7 @@ const MainLayout: React.FC = () => {
     <nav className="sidebar-menu-wrapper workspace-menu" ref={navigationRef} aria-label={t('header.sidebar_navigation')}>
       <Menu theme={isDark ? 'dark' : 'light'} mode="inline" inlineCollapsed={iconRail}
         selectedKeys={selectedPath ? [selectedPath] : []} items={menuItems}
-        onClick={({ key }) => { navigate(key); setDrawerVisible(false); }} style={{ background: 'transparent', border: 'none' }} />
+        onClick={({ key }) => openDestination(key)} style={{ background: 'transparent', border: 'none' }} />
     </nav>
     <div className={`sidebar-footer workspace-sidebar-footer${iconRail ? ' is-icon-rail' : ''}`}>
       {(!iconRail || newerVersion) && (
@@ -159,7 +180,13 @@ const MainLayout: React.FC = () => {
       </Tooltip>
     </div>
   </>;
-  if (!verified || verified.epoch !== sessionEpoch || !getToken()) return null;
+  if (!getToken()) return null;
+  if (failedEpoch === sessionEpoch) return <main className="es-route-loading">
+    <span role="alert">{t('common.requestFailed')}</span>
+    <Button onClick={() => { setFailedEpoch(null); setAttempt(value => value + 1); }}>{t('common.retry')}</Button>
+    <Button onClick={() => { clearSession(); navigate('/login'); }}>{t('header.logout')}</Button>
+  </main>;
+  if (!verified || verified.epoch !== sessionEpoch) return <RouteLoading />;
   const sidebarLabel = t(isMobile ? 'header.open_menu' : collapsed ? 'header.expand_sidebar' : 'header.collapse_sidebar');
   return <Layout className="workspace-layout" style={{ minHeight: '100vh' }} data-testid="main-layout">
     <a href="#main-content" className="es-skip-link">{t('header.skip_to_content')}</a>
@@ -185,7 +212,10 @@ const MainLayout: React.FC = () => {
           onLogout={() => { clearSession(); navigate('/login'); }} onOpenSettings={() => setSettingsOpen(true)} />
       </Header>
       <Content id="main-content" className={`main-layout-content${isChat ? ' workspace-chat-content' : ''}`} role="main" aria-label={t('header.main_content')}>
-        <div className="es-content"><VerifiedSessionContext.Provider value={verified}><Outlet /></VerifiedSessionContext.Provider></div>
+        {switchingPage && <RouteLoading />}
+        <div className="es-content" hidden={switchingPage} inert={switchingPage}>
+          <VerifiedSessionContext.Provider value={verified}><Outlet /></VerifiedSessionContext.Provider>
+        </div>
       </Content>
     </Layout>
     <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />

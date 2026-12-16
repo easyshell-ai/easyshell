@@ -15,9 +15,9 @@ export default function OpsExperiencePanel() {
   const { data, loading, error, reload } = useOpsResource(listOpsExperiences);
   const [scope, setScope] = useState<OpsExperienceScope>('HOST');
   const items = data?.filter(item => item.scope === scope);
-  return <Space orientation="vertical" size={12} style={{ width: '100%' }}>
+  return <Space className="knowledge-repairs" orientation="vertical" size={12} style={{ width: '100%' }}>
     <Space wrap>
-      <Segmented value={scope} onChange={setScope}
+      <Segmented aria-label={t('aiOps.experience')} value={scope} onChange={setScope}
         options={scopes.map(value => ({ value, label: t(`aiOps.scope.${value}`) }))} />
       <Button size="small" onClick={reload}>{t('common.refresh')}</Button>
     </Space>
@@ -29,7 +29,10 @@ export default function OpsExperiencePanel() {
       <Space orientation="vertical" size={8}>
         {item.summary && <Typography.Paragraph>{maskChatSecrets(item.summary)}</Typography.Paragraph>}
         {item.cause && <Typography.Text>{t('aiOps.cause')}: {maskChatSecrets(item.cause)}</Typography.Text>}
-        {item.conditions && <Typography.Text>{t('aiOps.conditions')}: {maskChatSecrets(item.conditions)}</Typography.Text>}
+        {item.conditions && <details className="ops-raw">
+          <summary>{t('aiOps.conditions')}</summary>
+          <pre>{maskChatSecrets(item.conditions)}</pre>
+        </details>}
         <Space wrap>
           {item.hostId && <Tag>{item.hostId}</Tag>}
           {item.clusterId != null && <Tag>{t('aiOps.clusterRef', { id: item.clusterId })}</Tag>}

@@ -1,6 +1,63 @@
 import { expect, test, type Locator } from '@playwright/test';
 import { bootstrap, waitStable } from './helpers';
 
+test('navigation: a slow page selects immediately and cannot replace the next destination', async ({ page }, info) => {
+  test.skip(info.project.name !== 'dark-1440', 'One desktop navigation scenario');
+  await bootstrap(page, 'dark');
+  await page.goto('/host');
+  const host = page.getByRole('link', { name: 'prod-web-01', exact: true });
+  await expect(host).toBeVisible();
+  const nav = page.locator('.workspace-menu');
+  const ops = nav.getByRole('menuitem', { name: 'AI 运维', exact: true });
+  const hosts = nav.getByRole('menuitem', { name: '主机管理', exact: true });
+  await expect(hosts).toHaveAttribute('aria-current', 'page');
+  const pending = page.locator('#main-content [role="status"][aria-busy="true"]');
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const loaded = page.waitForEvent('requestfinished', request => request.resourceType() === 'script' && request.url().includes('/assets/'));
+  await page.route('**/assets/*.js', async route => {
+    await blocked;
+    await route.continue();
+  });
+  try {
+    await ops.press('Enter');
+    await expect(ops).toHaveAttribute('aria-current', 'page');
+    await expect(pending).toBeVisible();
+    await expect(host).not.toBeVisible();
+    await hosts.click();
+    await expect(host).toBeVisible();
+    await expect(pending).not.toBeVisible();
+  } finally {
+    release();
+  }
+  await loaded;
+  await expect(hosts).toHaveAttribute('aria-current', 'page');
+  await page.goBack();
+  await expect(ops).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('.ops-workspace')).toBeVisible();
+  await page.goForward();
+  await expect(host).toBeVisible();
+  await expect(hosts).toHaveAttribute('aria-current', 'page');
+});
+
+test('navigation: cancelling a route change restores the selected item and the unsaved draft', async ({ page }, info) => {
+  test.skip(info.project.name !== 'dark-1440', 'One desktop draft guard scenario');
+  await bootstrap(page, 'dark');
+  await page.goto('/script/new');
+  const name = page.getByPlaceholder('脚本名称', { exact: true });
+  await name.fill('Unsaved draft');
+  const nav = page.locator('.workspace-menu');
+  await nav.getByRole('menuitem', { name: 'AI 运维', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('放弃未保存的修改');
+  await dialog.getByRole('button', { name: /取\s*消/ }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(nav.getByRole('menuitem', { name: '脚本库', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(page).toHaveURL(/\/script\/new$/);
+  await expect(name).toBeVisible();
+  await expect(name).toHaveValue('Unsaved draft');
+});
+
 async function contrast(tooltip: Locator) {
   return tooltip.evaluate(element => {
     const style = getComputedStyle(element);

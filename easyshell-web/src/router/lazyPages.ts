@@ -1,6 +1,10 @@
 import { lazy } from 'react';
+import { OPS_PLANS_PATH } from './paths';
 
-const Login = lazy(() => import('../pages/login'));
+const loadLogin = () => import('../pages/login');
+const loadChat = () => import('../pages/ai/chat');
+const loadOps = () => import('../pages/ai/OpsWorkspace');
+const Login = lazy(loadLogin);
 const Dashboard = lazy(() => import('../pages/dashboard'));
 const Host = lazy(() => import('../pages/host'));
 const HostDetail = lazy(() => import('../pages/host/detail'));
@@ -23,11 +27,11 @@ const AiConfig = lazy(() => import('../pages/system/ai'));
 const BotConfig = lazy(() => import('../pages/system/bot'));
 const RiskConfig = lazy(() => import('../pages/system/risk'));
 const AgentConfig = lazy(() => import('../pages/system/agents'));
-const AiChat = lazy(() => import('../pages/ai/chat'));
+const AiChat = lazy(loadChat);
 const AiScheduled = lazy(() => import('../pages/ai/scheduled'));
 const AiReports = lazy(() => import('../pages/ai/reports'));
 const AiInspection = lazy(() => import('../pages/ai/inspection'));
-const OpsWorkspace = lazy(() => import('../pages/ai/OpsWorkspace'));
+const OpsWorkspace = lazy(loadOps);
 const OpsPlanDetail = lazy(() => import('../pages/ai/OpsPlanDetail'));
 const Security = lazy(() => import('../pages/security/SecurityRoute'));
 const KnowledgePage = lazy(() => import('../pages/knowledge'));
@@ -42,6 +46,17 @@ const WorkflowRunList = lazy(() => import('../pages/workflow/run'));
 const WorkflowRunMonitor = lazy(() => import('../pages/workflow/run/monitor'));
 const WorkflowApprovals = lazy(() => import('../pages/workflow/approvals'));
 const ApprovalCenter = lazy(() => import('../pages/approval'));
+
+// Overlap static downloads with startup checks. Only the router mounts a page or
+// requests private data, and a failed import is handled by the route boundary.
+export function preloadPage(path: string) {
+  switch (path) {
+    case '/login': void loadLogin().catch(() => {}); break;
+    case '/':
+    case '/ai/chat': void loadChat().catch(() => {}); break;
+    case OPS_PLANS_PATH: void loadOps().catch(() => {}); break;
+  }
+}
 
 export {
   Login,

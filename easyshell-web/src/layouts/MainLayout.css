@@ -102,11 +102,33 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.workspace-menu .ant-menu .workspace-ops-entry {
+  font-weight: 600;
+}
+.workspace-menu .workspace-ops-entry .ant-menu-item-icon {
+  color: var(--es-color-primary-text);
+  background-color: var(--es-color-primary-bg);
+  box-shadow: 0 0 0 4px var(--es-color-primary-bg);
+  border-radius: 4px;
+}
 .workspace-menu .ant-menu .ant-menu-item-selected {
   font-weight: 600;
   background-color: var(--es-color-primary-bg);
   box-shadow: inset 3px 0 var(--es-color-primary-text);
+  transition: none;
 }
+.es-route-loading {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: min(40dvh, 320px);
+  color: var(--es-color-text-secondary);
+  font-size: 14px;
+}
+.main-layout-content .es-content[hidden] { display: none; }
 .workspace-menu .ant-menu-item-selected::after { display: none; }
 .workspace-menu .ant-menu .ant-menu-item:focus-visible {
   outline: 2px solid var(--es-color-primary-text);

@@ -766,7 +766,7 @@
     "formInherit": "Utiliser le modèle par défaut",
     "label": "Modèle",
     "inheritance": "Par défaut",
-    "inherit": "Agent héréditaire / système par défaut",
+    "inherit": "Utiliser le modèle par défaut de l’agent ou du système",
     "unavailable": "Sélection précédente",
     "previousSelection": "{{provider}} / {{model}} (pas dans les modèles disponibles)",
     "error": "La configuration du modèle n'a pas pu être chargée. L'héritage par défaut est disponible.",
@@ -2583,7 +2583,7 @@
     }
   },
   "knowledge": {
-    "title": "Knowledge bases",
+    "title": "Base de connaissances",
     "newBase": "New knowledge base",
     "bases": "Knowledge bases",
     "baseSearch": "Search knowledge bases",
@@ -2625,6 +2625,10 @@
     "saveFailed": "Could not save the knowledge base",
     "sectionLibrary": "Bibliothèque",
     "sectionExperience": "Expérience",
+    "chatExperience": "Conversations",
+    "repairExperience": "Correctifs vérifiés",
+    "chatSource": "Vérifiez les résumés de conversations et les procédures passées avant de les enregistrer dans la base de connaissances.",
+    "repairSource": "Ces correctifs ont été vérifiés par l’IA après intervention. Leur consultation ne vaut pas autorisation d’exécution.",
     "sectionSkills": "Skills",
     "newSkill": "Nouveau Skill",
     "experienceHelp": "Lorsque la mémoire est activée, le modèle de conversation produit des résumés sans modèle d’embedding. Enregistrez des résumés ou des procédures antérieures dans la base de connaissances pour les rechercher par mots-clés. Les embeddings servent uniquement à indexer les résumés et à retrouver automatiquement les plus pertinents dans de nouvelles conversations.",

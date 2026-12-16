@@ -766,7 +766,7 @@
     "formInherit": "デフォルトのモデルを使用",
     "label": "モデル:",
     "inheritance": "デフォルト",
-    "inherit": "Inherit エージェント/システムデフォルト",
+    "inherit": "エージェントまたはシステムの既定モデルを使用",
     "unavailable": "過去の選考",
     "previousSelection": "{{provider}}/{{model}} (利用できるモデルでであって下さい)",
     "error": "モデル構成は読み込められません。 デフォルト継承が可能です。",
@@ -2583,7 +2583,7 @@
     }
   },
   "knowledge": {
-    "title": "Knowledge bases",
+    "title": "ナレッジベース",
     "newBase": "New knowledge base",
     "bases": "Knowledge bases",
     "baseSearch": "Search knowledge bases",
@@ -2625,6 +2625,10 @@
     "saveFailed": "Could not save the knowledge base",
     "sectionLibrary": "ライブラリ",
     "sectionExperience": "経験",
+    "chatExperience": "チャット履歴",
+    "repairExperience": "検証済みの修復",
+    "chatSource": "会話の要約と過去の操作手順を確認し、ナレッジベースに保存できます。",
+    "repairSource": "AI 運用で修復後の検証に合格した記録です。参照しても実行権限は付与されません。",
     "sectionSkills": "Skills",
     "newSkill": "新しい Skill",
     "experienceHelp": "メモリを有効にすると、チャットモデルが埋め込みモデルなしで要約を生成します。要約や過去の手順はナレッジベースに保存し、キーワードで検索できます。埋め込みモデルが必要なのは、要約にインデックスを作成し、新しいチャットで関連する要約を自動で呼び出す場合だけです。",

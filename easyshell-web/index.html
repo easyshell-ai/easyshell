@@ -7,9 +7,18 @@
     <link rel="apple-touch-icon" href="/apple-icon.png" sizes="180x180" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>EasyShell</title>
+    <style>
+      .es-boot { display: grid; place-content: center; justify-items: center; gap: 12px; min-height: 100dvh; font: 600 16px system-ui, sans-serif; color: #334155; }
+      .es-boot::after { content: ''; width: 96px; height: 3px; border-radius: 3px; background: linear-gradient(90deg, #0d9488 50%, #94a3b833 50%) 0 0 / 200% 100%; }
+      @media (prefers-color-scheme: dark) { .es-boot { color: #e2e8f0; background: #111820; } }
+      @media (prefers-reduced-motion: no-preference) {
+        .es-boot::after { animation: es-boot 1s ease-in-out infinite alternate; }
+        @keyframes es-boot { to { background-position: 100% 0; } }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div class="es-boot" role="status">EasyShell</div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

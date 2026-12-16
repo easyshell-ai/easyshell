@@ -14,6 +14,7 @@ import {
   type KnowledgeEntry,
 } from '../../api/customKnowledge';
 import { getAgentDefaults } from '../../api/agent';
+import { listOpsExperiences } from '../../api/aiOps';
 import * as extensions from '../../api/extensions';
 import { setSkillPublication, updateSkill } from '../../api/skillLifecycle';
 import { getExperienceGeneration, getMemoryList, rebuildMemoryIndex, setExperiencePinned, startExperienceGeneration } from '../../api/memory';
@@ -38,6 +39,7 @@ vi.mock('../../api/customKnowledge', () => ({
   previewKnowledgeImport: vi.fn(),
 }));
 vi.mock('../../api/agent', () => ({ getAgentDefaults: vi.fn() }));
+vi.mock('../../api/aiOps', () => ({ listOpsExperiences: vi.fn() }));
 vi.mock('../../api/extensions', () => ({
   getExtensions: vi.fn(), installSkill: vi.fn(),
   prepareSkillDraft: vi.fn(), previewSkillImport: vi.fn(), importSkill: vi.fn(), publishSkill: vi.fn(),
@@ -300,10 +302,24 @@ describe('knowledge workspace', () => {
     expect(extensions.publishSkill).not.toHaveBeenCalled();
   });
 
-  it('lists both experience sources together and lets users review an existing procedure as a Skill draft', async () => {
+  it('loads repairs on demand without exposing chat actions on a verified repair', async () => {
+    vi.mocked(listOpsExperiences).mockResolvedValue(response([{ id: 42, scope: 'HOST', title: 'Verified repair' }]));
+    visit('experience');
+    await screen.findByText('Original summary');
+    expect(listOpsExperiences).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('radio', { name: 'knowledge.repairExperience' }));
+    await screen.findByText('Verified repair');
+    expect(screen.queryByText('Original summary')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'knowledge.generateSummaries' })).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: 'knowledge.chatExperience' }));
+    await screen.findByText('Original summary');
+    expect(screen.queryByText('Verified repair')).toBeNull();
+  });
+
+  it('lists summaries and past procedures together and lets users review an existing procedure as a Skill draft', async () => {
     visit('experience', [procedure]);
 
-    const list = within(await screen.findByRole('list', { name: 'knowledge.sectionExperience' }));
+    const list = within(await screen.findByRole('list', { name: 'knowledge.chatExperience' }));
     await list.findByText('Original summary');
     await list.findByText(procedure.title);
     const [procedureRow, summaryRow] = list.getAllByRole('listitem');
@@ -337,7 +353,7 @@ describe('knowledge workspace', () => {
     vi.mocked(createKnowledgeEntry).mockResolvedValue(response(systemEntry));
     visit('experience', [procedure]);
 
-    const list = within(await screen.findByRole('list', { name: 'knowledge.sectionExperience' }));
+    const list = within(await screen.findByRole('list', { name: 'knowledge.chatExperience' }));
     await list.findByText(procedure.title);
     const procedureRow = within(list.getAllByRole('listitem')[0]);
     fireEvent.click(procedureRow.getByRole('button', { name: 'knowledge.saveToLibrary' }));
@@ -378,7 +394,7 @@ describe('knowledge workspace', () => {
     vi.mocked(getMemoryList).mockResolvedValueOnce(response({ content: [memory, early], totalPages: 1, totalElements: 2, size: 30, number: 0 }));
     visit('experience', firstProcedures);
 
-    const list = within(await screen.findByRole('list', { name: 'knowledge.sectionExperience' }));
+    const list = within(await screen.findByRole('list', { name: 'knowledge.chatExperience' }));
     expect(list.queryByText('Earlier summary')).toBeNull();
     fireEvent.click(await screen.findByRole('button', { name: 'knowledge.loadOlderExperience' }));
     expect(await list.findByText(older.title)).toBeTruthy();

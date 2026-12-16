@@ -223,11 +223,14 @@ describe('MainLayout session epoch', () => {
     expect(screen.queryByText('private outlet')).toBeNull();
   });
 
-  it('stays isolated when the current verification rejects', async () => {
-    vi.mocked(getMe).mockRejectedValue(new Error('network error'));
+  it('stays isolated on verification failure and allows a verified retry', async () => {
+    vi.mocked(getMe).mockRejectedValueOnce(new Error('network error'))
+      .mockResolvedValueOnce({ code: 200, data: { id: 3, username: 'retry-user' } } as never);
     await act(async () => { render(<MainLayout />); });
     expect(screen.queryByText('private outlet')).toBeNull();
     expect(session.navigate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'common.retry' }));
+    expect((await screen.findByText('private outlet')).dataset.user).toBe('3');
   });
 
   it('redirects immediately when initially missing a token', () => {

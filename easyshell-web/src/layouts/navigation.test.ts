@@ -12,8 +12,9 @@ describe('authenticated navigation metadata', () => {
     expect(routerSource).not.toContain("path: 'ai/team'");
     expect(lazyPagesSource).not.toContain('pages/ai/team');
   });
-  it('keeps the overview, chat and knowledge base one step away', () => {
-    expect(primaryNavigationDestinations.map(item => item.path)).toEqual(['/overview', '/ai/chat', '/knowledge']);
+  it('keeps AI operations next to chat and selects it for plan details', () => {
+    expect(primaryNavigationDestinations.map(item => item.path)).toEqual(['/overview', '/ai/chat', '/ai/ops', '/knowledge']);
+    expect(resolveNavigation('/ai/ops/plans/24').menuPath).toBe('/ai/ops');
     expect(navigationSections.some(section => section.key === 'overview')).toBe(false);
     expect(getNavigationBreadcrumbs('/overview')).toEqual([{ label: 'nav.dashboard', path: undefined }]);
     expect(getNavigationBreadcrumbs('/ai/chat')).toEqual([{ label: 'nav.dashboard', path: '/overview' }, { label: 'nav.ai_chat', path: undefined }]);

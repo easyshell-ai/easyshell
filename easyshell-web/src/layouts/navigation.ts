@@ -18,6 +18,7 @@ const destination = (path: string, label: string): NavigationDestination => ({ p
 export const primaryNavigationDestinations: NavigationDestination[] = [
   destination('/overview', 'nav.dashboard'),
   destination('/ai/chat', 'nav.ai_chat'),
+  destination(OPS_PLANS_PATH, 'nav.ai_ops'),
   destination('/knowledge', 'nav.knowledge'),
 ];
 export const navigationSections: NavigationSection[] = [
@@ -29,7 +30,6 @@ export const navigationSections: NavigationSection[] = [
   ] },
   { key: 'operations', label: 'nav.group.response', showGroupCrumb: true, destinations: [
     destination('/monitor', 'nav.monitor'),
-    destination(OPS_PLANS_PATH, 'nav.ai_ops'),
     destination('/security', 'nav.security'),
   ] },
   { key: 'automation', label: 'nav.group.automation', showGroupCrumb: true, destinations: [

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Collapse, Empty, Form, Input, Modal, Popconfirm, Progress, Select, Space, Tag, Tooltip, Typography, message } from 'antd';
+import { Alert, Button, Checkbox, Empty, Form, Input, Modal, Popconfirm, Progress, Segmented, Select, Space, Tag, Tooltip, Typography, message } from 'antd';
 import { DeleteOutlined, EditOutlined, EyeOutlined, PushpinFilled, PushpinOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -74,7 +74,33 @@ function procedureMarkdown(procedure: AiSopTemplate, t: TFunction): string {
     .filter(Boolean).join('\n\n');
 }
 
-export default function ExperiencePanel({ bases, basesLoading, basesError, onDraft, onReloadBases, onSavedEntry, onOpenLibrary }: Props) {
+export default function ExperiencePanel(props: Props) {
+  const { t } = useTranslation();
+  const [source, setSource] = useState<'chat' | 'ops'>('chat');
+  return <>
+    <div className="knowledge-experience-source">
+      <Segmented aria-label={t('knowledge.sectionExperience')} value={source} onChange={setSource}
+        options={[
+          { value: 'chat', label: t('knowledge.chatExperience') },
+          { value: 'ops', label: t('knowledge.repairExperience') },
+        ]} />
+      <Typography.Text type="secondary">
+        {t(source === 'chat' ? 'knowledge.chatSource' : 'knowledge.repairSource')}
+        {source === 'chat' && <HelpTip popoverTitle={t('knowledge.experienceGuide')} title={
+          <Space orientation="vertical" size={8} style={{ maxWidth: 300 }}>
+            <Typography.Text>{t('knowledge.experienceHelp')}</Typography.Text>
+            <Typography.Text>{t('knowledge.summaryTiming')}</Typography.Text>
+            <Typography.Text>{t('knowledge.pinInChatGuide')}</Typography.Text>
+          </Space>
+        } />}
+      </Typography.Text>
+    </div>
+    {source === 'chat' ? <ChatExperiencePanel {...props} /> :
+      <section className="knowledge-section"><OpsExperiencePanel /></section>}
+  </>;
+}
+
+function ChatExperiencePanel({ bases, basesLoading, basesError, onDraft, onReloadBases, onSavedEntry, onOpenLibrary }: Props) {
   const { t } = useTranslation();
   const loadMemories = useCallback(async (page: number, size: number) =>
     checked(await getMemoryList(page, size), t('knowledge.experienceLoadFailed')), [t]);
@@ -264,19 +290,8 @@ export default function ExperiencePanel({ bases, basesLoading, basesError, onDra
 
   return <>
     {error && <Alert showIcon type="error" title={error} closable onClose={() => setError('')} />}
-    <Collapse items={[{ key: 'ops', label: t('aiOps.experience'), children: <OpsExperiencePanel /> }]} />
     <section className="knowledge-section">
       <div className="knowledge-section-header">
-        <Space size={4}>
-          <Typography.Title level={5}>{t('knowledge.sectionExperience')}</Typography.Title>
-          <HelpTip popoverTitle={t('knowledge.experienceGuide')} title={
-            <Space orientation="vertical" size={8} style={{ maxWidth: 300 }}>
-              <Typography.Text>{t('knowledge.experienceHelp')}</Typography.Text>
-              <Typography.Text>{t('knowledge.summaryTiming')}</Typography.Text>
-              <Typography.Text>{t('knowledge.pinInChatGuide')}</Typography.Text>
-            </Space>
-          } />
-        </Space>
         <Space wrap size={6}>
           <Button size="small" disabled={!!busy || generating} loading={busy === 'summarize' || generating}
             aria-label={generating ? t(`knowledge.generation.${generation?.state}`) : t('knowledge.generateSummaries')}
@@ -303,7 +318,7 @@ export default function ExperiencePanel({ bases, basesLoading, basesError, onDra
           </Space>} />}
       {memories.error && <Alert showIcon type="error" title={memories.error} />}
       {procedures.error && <Alert showIcon type="error" title={procedures.error} />}
-      {visibleEntries.length > 0 && <div role="list" aria-label={t('knowledge.sectionExperience')}>
+      {visibleEntries.length > 0 && <div role="list" aria-label={t('knowledge.chatExperience')}>
         {visibleEntries.map(entry => {
           const { kind, item, time } = entry;
           const isSummary = kind === 'summary';
