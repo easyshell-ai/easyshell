@@ -6,6 +6,7 @@ import { getMe } from '../api/auth';
 import { getLatestSystemVersion } from '../api/system';
 import { useVersion } from '../hooks/useVersion';
 import { useVerifiedSession } from '../contexts/verifiedSession';
+import { preloadPage } from '../router/lazyPages';
 
 const session = vi.hoisted(() => ({ epoch: 0, token: 'present' as string | null, navigate: vi.fn(), listeners: new Set<() => void>(), unmount: vi.fn() }));
 const appearance = vi.hoisted(() => ({ dark: false, language: 'en-US' }));
@@ -17,6 +18,7 @@ vi.mock('../api/request', () => ({
   subscribeSessionEpoch: (listener: () => void) => { session.listeners.add(listener); return () => { session.listeners.delete(listener); }; },
 }));
 vi.mock('../api/auth', () => ({ getMe: vi.fn() }));
+vi.mock('../router/lazyPages', () => ({ preloadPage: vi.fn() }));
 vi.mock('react-router-dom', () => ({
   useNavigate: () => session.navigate,
   useLocation: () => ({ pathname: responsive.pathname, search: responsive.search }),
@@ -73,6 +75,7 @@ describe('MainLayout session epoch', () => {
     expect(dashboard.classList.contains('ant-menu-item-selected')).toBe(true);
     expect(screen.queryByText('nav.group.overview')).toBeNull();
     fireEvent.click(chat);
+    expect(preloadPage).toHaveBeenCalledWith('/ai/chat');
     expect(session.navigate).toHaveBeenCalledWith('/ai/chat');
   });
   it('shows all grouped destinations without collapsible categories', async () => {
