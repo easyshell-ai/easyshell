@@ -30,7 +30,7 @@ import {
   SearchOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { useLocation } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import PageShell from '../../layouts/PageShell';
 import {
@@ -54,11 +54,6 @@ import './knowledge.css';
 import KnowledgeWorkspace from './KnowledgeWorkspace';
 
 const sections = ['library', 'experience', 'skills', 'mcp'] as const;
-type Section = typeof sections[number];
-
-function initialSection(): Section {
-  return sections.find(section => section === new URLSearchParams(window.location.search).get('section')) ?? 'library';
-}
 
 const { TextArea } = Input;
 
@@ -85,8 +80,7 @@ function excerpt(content: string): string {
 
 export default function KnowledgePage() {
   const { t } = useTranslation();
-  const { search } = useLocation();
-  const link = new URLSearchParams(search);
+  const [link, setLink] = useSearchParams();
   const linkedBase = link.get('base');
   const linkedEntry = link.get('entry');
   const [bases, setBases] = useState<KnowledgeBase[]>([]);
@@ -111,7 +105,14 @@ export default function KnowledgePage() {
   });
   const [importOpen, setImportOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [section, setSection] = useState(initialSection);
+  const section = linkedBase && linkedEntry ? 'library' : sections.find(key => key === link.get('section')) ?? 'library';
+  const setSection = (key: string) => {
+    const next = new URLSearchParams(link);
+    next.delete('entry');
+    if (key === 'library') next.delete('section');
+    else next.set('section', key);
+    setLink(next, { replace: true });
+  };
   const [baseForm] = Form.useForm<BaseFormValues>();
   const [entryForm] = Form.useForm<EntryFormValues>();
   const [importForm] = Form.useForm<{ content: string; delimiter: string; whenToUse?: string }>();
@@ -189,7 +190,6 @@ export default function KnowledgePage() {
     setLinkedEntryError(false);
     setEntryModal(current => current.readonly ? { open: false, entry: null, readonly: false } : current);
     if (!linkedEntry || !linkedBase) return;
-    setSection('library');
     const controller = new AbortController();
     void getKnowledgeEntry(linkedBase, linkedEntry, controller.signal).then(response => {
       if (controller.signal.aborted) return;
@@ -201,13 +201,6 @@ export default function KnowledgePage() {
     }).catch(() => { if (!controller.signal.aborted) setLinkedEntryError(true); });
     return () => controller.abort();
   }, [linkedBase, linkedEntry]);
-
-  useEffect(() => {
-    const url = new URL(window.location.href);
-    if (section === 'library') url.searchParams.delete('section');
-    else url.searchParams.set('section', section);
-    window.history.replaceState(window.history.state, '', url.toString());
-  }, [section]);
 
   const filteredBases = useMemo(() => {
     const query = baseSearch.trim().toLowerCase();
@@ -392,7 +385,7 @@ export default function KnowledgePage() {
     >
       <Tabs
         activeKey={section}
-        onChange={key => setSection(key as Section)}
+        onChange={setSection}
         items={[
           { key: 'library', label: t('knowledge.sectionLibrary') },
           { key: 'experience', label: t('knowledge.sectionExperience') },

@@ -15,8 +15,8 @@ import type { ThemeConfig } from 'antd';
 
 /* Application frame dimensions (§4.10.4) */
 
-/** Expanded sidebar: 216 px instead of 240 px, leaving more room for tables. */
-export const SIDEBAR_WIDTH = 216;
+/** The resizable context pane is separate from the fixed mode rail. */
+export const SIDEBAR_WIDTH = 248;
 /** Collapsed sidebar: 56 px instead of 80 px. Match Menu.collapsedWidth and override the Sider default explicitly. */
 export const SIDEBAR_COLLAPSED_WIDTH = 56;
 /** Header: 52 px instead of 64 px, matching Layout.headerHeight. */
@@ -25,8 +25,8 @@ export const HEADER_HEIGHT = 52;
 export const CONTENT_PADDING = 20;
 /** Limit the content to 1600 px and center it, leaving the canvas visible on wider viewports. */
 export const CONTENT_MAX_WIDTH = 1600;
-/** Mobile navigation drawer: 240 px instead of 280 px. */
-export const MOBILE_DRAWER_WIDTH = 240;
+/** The shared drawer contains both the mode rail and the context pane. */
+export const MOBILE_DRAWER_WIDTH = 360;
 /** Header icon buttons: 28×28 px instead of 34×34 px, using controlHeightSM (§4.10.2). */
 export const ICON_BUTTON_SIZE = 28;
 

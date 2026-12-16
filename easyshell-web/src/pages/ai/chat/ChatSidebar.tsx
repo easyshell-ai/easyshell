@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, Button, Input, Spin, Empty, Tooltip, Dropdown, Modal, Tag, message, theme } from 'antd';
-import { PlusOutlined, SearchOutlined, FolderOutlined, MoreOutlined, CaretRightOutlined, ClockCircleOutlined } from '@ant-design/icons';
+import { CheckOutlined, ExclamationCircleOutlined, PlusOutlined, SearchOutlined, FolderOutlined, MoreOutlined, CaretRightOutlined, ClockCircleOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { AiChatSession } from '../../../types';
 import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
@@ -50,6 +50,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchFailed, setSearchFailed] = useState(false);
   const [expandedChildren, setExpandedChildren] = useState<Set<string>>(() => new Set());
+  const [foldedProjects, setFoldedProjects] = useState<Set<string>>(() => new Set());
   const [renameTarget, setRenameTarget] = useState<AiChatSession | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [limits, setLimits] = useState<Record<string, number>>({});
@@ -165,7 +166,8 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     const status = statuses.get(session.id);
     const work = workStates?.[session.id];
     const running = isRunning(session);
-    const waiting = !running && status?.runStatus === 'WAITING_INPUT';
+    const state = workspaceStatusState === 'error' ? undefined : status?.runStatus;
+    const waiting = state === 'WAITING_INPUT';
     const started = work?.startedAtEpochMs ?? (work?.startedAt ? Date.parse(work.startedAt) : undefined);
     const elapsed = running ? formatElapsed(status?.startedAtEpochMs ?? started ?? recentStartedAt.get(session.id)) : '';
     const unread = session.id === currentSessionId ? 0 : (work?.aggregateUnreadCount ?? 0);
@@ -173,6 +175,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     const hasUpdate = unread > 0 || failed > 0;
     const childSessions = childrenByParent.get(session.id) || [];
     const expanded = expandedChildren.has(session.id);
+    const title = maskChatSecrets(displayTitle(session.title));
     return <React.Fragment key={session.id}>
     <div className={`workspace-session${depth > 0 ? ' is-child' : ''}${currentSessionId === session.id ? ' is-active' : ''}`}
       style={{ marginLeft: depth > 0 ? 12 : undefined }}>
@@ -184,14 +187,19 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
           </button>
         : <span className="workspace-child-toggle-spacer" aria-hidden="true" />}
       <button type="button" className="workspace-session-select" aria-current={currentSessionId === session.id ? 'page' : undefined} onClick={() => onSelectSession(session.id)} style={{ color: token.colorText }}>
-        <span className="workspace-session-title">{maskChatSecrets(displayTitle(session.title))}</span>{' '}
-        {running && <span className="workspace-session-running" title={t('workspace.runStatus.RUNNING')}>
+        <span className="workspace-session-title" title={title}>{title}</span>{' '}
+        {running && !waiting && <span className="workspace-session-running" title={t('workspace.runStatus.RUNNING')} aria-label={t('workspace.runStatus.RUNNING')}>
           <span className="workspace-running-dot" aria-hidden="true" />
           {elapsed}
         </span>}
         {waiting && <span className="workspace-session-waiting" title={t('workspace.runStatus.WAITING_INPUT')}>
-          <ClockCircleOutlined /> {t('workspace.waitingForYou')}
+          <ClockCircleOutlined /><span>{t('workspace.waitingForYou')}</span>
         </span>}
+        {!running && (state === 'COMPLETED' || state === 'FAILED') &&
+          <span className="workspace-session-outcome" data-status={state} role="img"
+            aria-label={t(`workspace.runStatus.${state}`)} title={t(`workspace.runStatus.${state}`)}>
+            {state === 'COMPLETED' ? <CheckOutlined /> : <ExclamationCircleOutlined />}
+          </span>}
         {hasUpdate && <span className="workspace-update-dot" role="img"
           aria-label={t('workspace.recentUpdate')} />}
         {depth > 0 && session.agentName && <span className="workspace-session-child-agent">{maskChatSecrets(session.agentName)}</span>}
@@ -231,8 +239,17 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   const renderGroup = (group: typeof allProjects[number] & { filtered?: typeof roots }) => {
     const filtered = group.filtered ?? group.sessions;
     const page = limited(group.key, filtered);
+    const folded = foldedProjects.has(group.key);
     return <section key={group.key} className="workspace-project" aria-label={group.title}>
       {group.onSelect && <div className="workspace-project-heading">
+        {filtered.length > 0 && <button type="button" className="workspace-child-toggle" aria-label={`${t('workspace.projects')}: ${group.title}`}
+          aria-expanded={!folded} onClick={() => setFoldedProjects(previous => {
+            const next = new Set(previous);
+            if (next.has(group.key)) next.delete(group.key); else next.add(group.key);
+            return next;
+          })}>
+          <CaretRightOutlined rotate={folded ? 0 : 90} />
+        </button>}
         <button type="button" className="workspace-cluster-select" aria-pressed={group.active} disabled={group.disabled} onClick={group.onSelect}
           style={{ color: token.colorText, background: group.active ? token.colorFillQuaternary : undefined }}>
           <FolderOutlined aria-hidden="true" /><span>{group.title}</span>
@@ -243,7 +260,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
         </Tooltip>}
       </div>}
       {!group.onSelect && <div className="workspace-sidebar-label" style={{ color: token.colorTextTertiary }}>{group.title}</div>}
-      <div className="workspace-project-sessions">
+      <div className="workspace-project-sessions" hidden={folded}>
         {page.visible.map(session => renderSession(session))}
         {page.hasMore && <Button type="link" size="small" onClick={() => setLimits(prev => ({ ...prev, [group.key]: (prev[group.key] ?? DEFAULT_SESSION_LIMIT) + 5 }))}>
           {t('workspace.loadMore')}
@@ -256,7 +273,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
   };
   const globalPage = limited('global', globalFiltered);
   return (
-    <div className="ai-chat-sidebar workspace-sidebar" style={{ background: token.colorBgLayout, borderRight: `1px solid ${token.colorBorderSecondary}` }}>
+    <div className="ai-chat-sidebar workspace-sidebar">
       <div className="workspace-sidebar-header">
         <Button className="workspace-new-chat" icon={<PlusOutlined />} block onClick={onNewChat}>{t('ai.chat.new_chat')}</Button>
         <button type="button" className="workspace-sidebar-search" aria-label={t('workspace.searchTitle')}

@@ -2930,6 +2930,24 @@
     "requestFailed": "请求未能完成，请重试或联系管理员。"
   },
   "nav": {
+    "rail": {
+      "resources": "资源",
+      "review": "审核",
+      "resume": "返回会话",
+      "all": "全部功能",
+      "search": "搜索功能、主机或会话",
+      "empty": "未找到匹配项",
+      "mcp": "MCP",
+      "compact": {
+        "chat": "对话",
+        "ops": "AI 运维",
+        "resources": "资源",
+        "automation": "自动化",
+        "knowledge": "知识库",
+        "review": "审核",
+        "settings": "设置"
+      }
+    },
     "knowledge": "知识库",
     "monitor": "监控",
     "taskCenter": {

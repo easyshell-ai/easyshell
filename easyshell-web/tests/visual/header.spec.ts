@@ -8,8 +8,8 @@ test('navigation: a slow page selects immediately and cannot replace the next de
   const host = page.getByRole('link', { name: 'prod-web-01', exact: true });
   await expect(host).toBeVisible();
   const nav = page.locator('.workspace-menu');
-  const ops = nav.getByRole('menuitem', { name: 'AI 运维', exact: true });
-  const hosts = nav.getByRole('menuitem', { name: '主机管理', exact: true });
+  const ops = nav.getByRole('button', { name: 'AI 运维', exact: true });
+  const hosts = nav.getByRole('button', { name: '主机管理', exact: true });
   await expect(hosts).toHaveAttribute('aria-current', 'page');
   const pending = page.locator('#main-content [role="status"][aria-busy="true"]');
   let release!: () => void;
@@ -21,10 +21,10 @@ test('navigation: a slow page selects immediately and cannot replace the next de
   });
   try {
     await ops.press('Enter');
-    await expect(ops).toHaveAttribute('aria-current', 'page');
+    await expect(ops).toHaveAttribute('aria-pressed', 'true');
     await expect(pending).toBeVisible();
     await expect(host).not.toBeVisible();
-    await hosts.click();
+    await nav.getByRole('button', { name: '资源', exact: true }).click();
     await expect(host).toBeVisible();
     await expect(pending).not.toBeVisible();
   } finally {
@@ -33,7 +33,7 @@ test('navigation: a slow page selects immediately and cannot replace the next de
   await loaded;
   await expect(hosts).toHaveAttribute('aria-current', 'page');
   await page.goBack();
-  await expect(ops).toHaveAttribute('aria-current', 'page');
+  await expect(ops).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.ops-workspace')).toBeVisible();
   await page.goForward();
   await expect(host).toBeVisible();
@@ -47,12 +47,12 @@ test('navigation: cancelling a route change restores the selected item and the u
   const name = page.getByPlaceholder('脚本名称', { exact: true });
   await name.fill('Unsaved draft');
   const nav = page.locator('.workspace-menu');
-  await nav.getByRole('menuitem', { name: 'AI 运维', exact: true }).click();
+  await nav.getByRole('button', { name: 'AI 运维', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('放弃未保存的修改');
   await dialog.getByRole('button', { name: /取\s*消/ }).click();
   await expect(dialog).not.toBeVisible();
-  await expect(nav.getByRole('menuitem', { name: '脚本库', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(nav.getByRole('button', { name: '脚本库', exact: true })).toHaveAttribute('aria-current', 'page');
   await expect(page).toHaveURL(/\/script\/new$/);
   await expect(name).toBeVisible();
   await expect(name).toHaveValue('Unsaved draft');
@@ -208,8 +208,8 @@ test('header: 360px menu, account language and native controls', async ({ page }
   await expect(menu).toBeFocused();
   await menu.press('Enter');
   await expect(drawer).toBeVisible();
-  await expect(drawer.getByText('基础设施', { exact: true })).toBeVisible();
-  await drawer.getByRole('menuitem', { name: /集群管理/ }).click();
+  await expect(drawer.getByRole('button', { name: '资源' })).toHaveAttribute('aria-pressed', 'true');
+  await drawer.getByRole('button', { name: /集群管理/ }).click();
   await expect(page).toHaveURL(/\/cluster$/);
   await expect(drawer).not.toBeVisible();
   const account = page.getByTestId('user-menu');

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter, useLocation } from 'react-router-dom';
+import { WorkspaceSlots } from '../../../layouts/workspaceSlots';
 import AiChat from './index';
 
 vi.mock('../../../components/conversation/ChildSessionsPanel', () => ({ default: () => null, RunningSubagentsStrip: () => null }));
@@ -172,11 +173,21 @@ it.each([true, false])('renders verified resource and session titles with a clea
 
 it('offers the same cluster shortcut in the mobile drawer and closes it after selection', async () => {
   state.mobile = true;
-  mount();
-  fireEvent.click(screen.getByRole('button', { name: 'workspace.openSessions' }));
-  await screen.findByRole('button', { name: 'Production (1)' });
+  function MobileFrame() {
+    const [open, setOpen] = useState(true);
+    const [sidebar, setSidebar] = useState<HTMLDivElement | null>(null);
+    return <WorkspaceSlots.Provider value={{ sidebar, header: null, contentWidth: 360, remember: vi.fn(), closeDrawer: () => setOpen(false) }}>
+      {open && <div role="dialog" ref={setSidebar} />}
+      <AiChat />
+      <Locator />
+    </WorkspaceSlots.Provider>;
+  }
+  render(<MemoryRouter initialEntries={['/ai/chat']}><MobileFrame /></MemoryRouter>);
+  expect(screen.getByRole('dialog').contains(screen.getByRole('button', { name: 'Production (1)' }))).toBe(true);
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Production (1)' })); });
   expect(state.selectTargets).toHaveBeenLastCalledWith(['h1']);
   expect(state.send).not.toHaveBeenCalled();
+  expect(screen.getByTestId('url').textContent).toBe('/ai/chat?workspace=42');
+  expect(screen.queryByRole('dialog')).toBeNull();
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Production (1)' })).toBeNull());
 });

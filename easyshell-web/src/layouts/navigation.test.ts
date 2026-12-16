@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getNavigationBreadcrumbs, navigationDestinations, navigationSections, primaryNavigationDestinations, resolveNavigation } from './navigation';
+import { getNavigationBreadcrumbs, navigationDestinations, navigationSections, primaryNavigationDestinations, resolveNavigation, workspaces, workspaceLocation } from './navigation';
 import en from '../i18n/locales/en-US.json';
 import zh from '../i18n/locales/zh-CN.json';
 import routerSource from '../router/index.tsx?raw';
@@ -40,8 +40,14 @@ describe('authenticated navigation metadata', () => {
   it.each(['/hostile', '/host/a/extra', '/workflow/running', '/workflow/editor', '/workflow/run/r/extra', '/workflow/view/12/versions', '/workflow/view/12/versions/34/extra', '/ai', '/system'])('does not prefix-match %s', path => {
     expect(resolveNavigation(path).selected).toBeUndefined();
   });
-  it('keeps sections grouped but always visible in the sidebar', () => {
-    expect(navigationSections.every(section => !('collapsible' in section))).toBe(true);
+  it('assigns each visible destination to one workspace, including query-driven panes', () => {
+    const paths = workspaces.flatMap(mode => mode.items.map(item => item.path));
+    expect(new Set(paths).size).toBe(paths.length);
+    for (const { path } of navigationDestinations.filter(item => !item.hidden)) expect(paths).toContain(path);
+    for (const path of paths) expect(workspaceLocation(path).selected).toBe(path);
+    expect(workspaceLocation('/ai/inspection/plans/42').workspace.key).toBe('ops');
+    expect(workspaceLocation('/workflow/approvals').workspace.key).toBe('review');
+    expect(workspaceLocation('/workflow/run/42').workspace.key).toBe('automation');
     expect(resolveNavigation('/system/agents').section?.key).toBe('settings');
     expect(resolveNavigation('/system/agents').section?.showGroupCrumb).toBe(true);
     expect(resolveNavigation('/ai/approval').section?.showGroupCrumb).not.toBe(true);

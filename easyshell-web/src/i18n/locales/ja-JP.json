@@ -2847,6 +2847,24 @@
     "requestFailed": "リクエストを完了できませんでした。もう一度試すか、管理者に連絡してください。"
   },
   "nav": {
+    "rail": {
+      "resources": "リソース",
+      "review": "レビュー",
+      "resume": "会話に戻る",
+      "all": "すべての機能",
+      "search": "機能、ホスト、会話を検索",
+      "empty": "一致する項目がありません",
+      "mcp": "MCP",
+      "compact": {
+        "chat": "会話",
+        "ops": "AI 運用",
+        "resources": "ホスト",
+        "automation": "自動化",
+        "knowledge": "知識",
+        "review": "審査",
+        "settings": "設定"
+      }
+    },
     "knowledge": "ナレッジベース",
     "monitor": "モニタリング",
     "taskCenter": {

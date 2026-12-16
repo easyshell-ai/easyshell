@@ -2847,6 +2847,24 @@
     "requestFailed": "La demande n'a pas pu aboutir. Réessayez ou contactez un administrateur."
   },
   "nav": {
+    "rail": {
+      "resources": "Ressources",
+      "review": "Validation",
+      "resume": "Reprendre la discussion",
+      "all": "Toutes les fonctions",
+      "search": "Rechercher une fonction, un hôte ou une discussion",
+      "empty": "Aucun résultat",
+      "mcp": "MCP",
+      "compact": {
+        "chat": "Chat",
+        "ops": "Ops IA",
+        "resources": "Hôtes",
+        "automation": "Flux",
+        "knowledge": "Savoir",
+        "review": "Revue",
+        "settings": "Config."
+      }
+    },
     "knowledge": "Base de connaissances",
     "monitor": "Surveillance",
     "taskCenter": {

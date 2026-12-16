@@ -2930,6 +2930,24 @@
     "requestFailed": "The request could not be completed. Try again or contact an administrator."
   },
   "nav": {
+    "rail": {
+      "resources": "Resources",
+      "review": "Review",
+      "resume": "Resume chat",
+      "all": "All features",
+      "search": "Search features, hosts or chats",
+      "empty": "No matches",
+      "mcp": "MCP",
+      "compact": {
+        "chat": "Chat",
+        "ops": "AI Ops",
+        "resources": "Hosts",
+        "automation": "Flows",
+        "knowledge": "Library",
+        "review": "Review",
+        "settings": "Settings"
+      }
+    },
     "knowledge": "Knowledge base",
     "monitor": "Monitoring",
     "taskCenter": {

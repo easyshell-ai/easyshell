@@ -8,6 +8,7 @@ import type { ResourceChatSessionDetailVO } from '../../../types/resourceAgent';
 import type { SessionApproval } from '../../../api/ai';
 import { autoApproveStorageKey } from '../../../hooks/useAutoApprovePolicy';
 import { VerifiedSessionContext } from '../../../contexts/verifiedSession';
+import { WorkspaceSlots } from '../../../layouts/workspaceSlots';
 
 vi.mock('../../../components/conversation/ChildSessionsPanel', () => ({ default: () => null, RunningSubagentsStrip: () => null }));
 vi.mock('./components', () => ({ ApprovalCard: () => null }));
@@ -792,10 +793,14 @@ describe('chat session URL navigation', () => {
     expect(screen.getByTestId('session').textContent).toBe('beta');
   });
 
-  it('labels the mobile session drawer button and localizes the empty title', () => {
+  it('keeps the localized title without a second session picker when the shared mobile drawer is closed', () => {
     state.mobile = true;
-    mount();
-    expect(screen.getByRole('button', { name: 'workspace.openSessions' })).toBeTruthy();
+    render(<WorkspaceSlots.Provider value={{ sidebar: null, header: null, contentWidth: 360, remember: vi.fn(), closeDrawer: vi.fn() }}>
+      <MemoryRouter initialEntries={['/ai/chat']}><AiChat /></MemoryRouter>
+    </WorkspaceSlots.Provider>);
+    expect(screen.queryByRole('button', { name: 'workspace.openSessions' })).toBeNull();
+    expect(screen.queryByText('Beta')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'ai.chat.new_chat' })).toBeTruthy();
     expect(screen.getByText('workspace.title')).toBeTruthy();
   });
 });

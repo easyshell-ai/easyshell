@@ -2847,6 +2847,24 @@
     "requestFailed": "요청을 완료하지 못했습니다. 다시 시도하거나 관리자에게 문의하세요."
   },
   "nav": {
+    "rail": {
+      "resources": "리소스",
+      "review": "검토",
+      "resume": "대화로 돌아가기",
+      "all": "모든 기능",
+      "search": "기능, 호스트 또는 대화 검색",
+      "empty": "일치하는 결과 없음",
+      "mcp": "MCP",
+      "compact": {
+        "chat": "대화",
+        "ops": "AI 운영",
+        "resources": "리소스",
+        "automation": "자동화",
+        "knowledge": "지식",
+        "review": "검토",
+        "settings": "설정"
+      }
+    },
     "knowledge": "지식 베이스",
     "monitor": "모니터링",
     "taskCenter": {

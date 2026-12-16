@@ -5,7 +5,6 @@ import {
   installWebSocketProbe,
   readTerminalText,
   readWsProbe,
-  waitStable,
 } from './helpers';
 
 // Regression for the two interception approaches (design §6.4):
@@ -32,7 +31,8 @@ test('routeWebSocket 能接管 /ws/** 并确定性地关闭连接', async ({ pag
   });
 
   await page.goto('/terminal/demo-agent-001');
-  await waitStable(page);
+  // HTTP idle can precede the lazy terminal mount, ticket request and socket close.
+  await expect(page.locator('.xterm-rows')).toContainText('连接已断开');
 
   // 1. routeWebSocket intercepts one connection to /ws/terminal/.
   expect(wsHandlerHits).toHaveLength(1);
@@ -57,7 +57,7 @@ test('page.route 拦不住 WebSocket：连接直穿到服务器（对照组）',
   await bootstrapApiOnly(page); // Leave routeWebSocket unregistered so the browser opens a real connection.
 
   await page.goto('/terminal/demo-agent-001');
-  await waitStable(page);
+  await expect(page.locator('.xterm-rows')).toContainText('连接已断开');
 
   // 1. The page requests /ws/terminal/, never opens the connection, and closes with code 1006.
   //    The request reached the preview server, which has no /ws endpoint. page.route did not intercept it.

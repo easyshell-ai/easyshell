@@ -2,11 +2,14 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { visibleError } from '../../../i18n/visibleError';
-import { Alert, Drawer, Button, Input, Modal, Tag, Tooltip, message } from 'antd';
-import { ArrowLeftOutlined, BookOutlined, CloseOutlined, CodeOutlined, DesktopOutlined, FileTextOutlined, HistoryOutlined, InfoCircleOutlined } from '@ant-design/icons';
+import { Alert, Button, Input, Modal, Tag, Tooltip, message } from 'antd';
+import { ArrowLeftOutlined, BookOutlined, CloseOutlined, CodeOutlined, DesktopOutlined, FileTextOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { useAiChat } from '../../../hooks/useAiChat';
 import { useAiReadiness } from '../../../hooks/useAiReadiness';
-import { useResponsive } from '../../../hooks/useResponsive';
+import { createPortal } from 'react-dom';
+import { WorkspaceSlots } from '../../../layouts/workspaceSlots';
+import PaneDivider from '../../../layouts/PaneDivider';
+import { usePaneWidth } from '../../../layouts/usePaneWidth';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
 import WorkspaceSidebar from './WorkspaceSidebar';
 import ChatMessages from './ChatMessages';
@@ -54,7 +57,6 @@ import { composeResourceDraft, splitDraftResources } from '../../../utils/chatRe
 
 type ContextAction = { sessionId: string; epoch: number; chatView: number; revision: number; kind: 'revert' | 'restore' | 'commit' | 'fork'; messageId?: number; boundary?: ChatBranchBoundary; key?: string };
 
-const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const EMPTY_APPROVALS: ApprovalRequest[] = [];
 const EMPTY_DECIDING_TASKS: ReadonlySet<string> = new Set();
 const TERMINAL_READ_DELAYS = [250, 750, 1_500, 2_500];
@@ -137,33 +139,9 @@ const AiChat: React.FC = () => {
   const [traceProcess, setTraceProcess] = useState<ProcessData | null>(null);
   useEffect(() => { setTraceProcess(null); }, [chat.currentSessionId]);
   const [traceLoading, setTraceLoading] = useState(false);
-  const [leftWidth, setLeftWidth] = useState(() => clamp(Number(localStorage.getItem('easyshell-left-width')) || 280, 220, 420));
-  const [rightWidth, setRightWidth] = useState(() => clamp(Number(localStorage.getItem('easyshell-right-width')) || 300, 280, 560));
-  useEffect(() => {
-    localStorage.setItem('easyshell-left-width', String(leftWidth));
-  }, [leftWidth]);
-  useEffect(() => {
-    localStorage.setItem('easyshell-right-width', String(rightWidth));
-  }, [rightWidth]);
-  const startResize = (side: 'left' | 'right', startWidth: number) => (event: React.PointerEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    const startX = event.clientX;
-    const move = (moveEvent: PointerEvent) => {
-      const delta = side === 'left' ? moveEvent.clientX - startX : startX - moveEvent.clientX;
-      if (side === 'left') setLeftWidth(clamp(startWidth + delta, 220, 420));
-      else setRightWidth(clamp(startWidth + delta, 280, 560));
-    };
-    const stop = () => {
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', stop);
-    };
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', stop, { once: true });
-  };
+  const slots = React.useContext(WorkspaceSlots);
+  const details = usePaneWidth('right', slots?.contentWidth ?? window.innerWidth);
+  const overlayPanel = !details.canDock;
   const currentWorkspaceStatus = workspaceStatus.epoch === renderEpoch ? workspaceStatus : undefined;
   const sessionExecutionActive = currentWorkspaceStatus?.snapshot?.sessions.some(status => status.sessionId === chat.currentSessionId && status.active) === true;
   useEffect(() => {
@@ -330,8 +308,6 @@ const AiChat: React.FC = () => {
   const resourceScopeLocked = admission.status !== 'legacy';
   const resourceBlocked = !admission.conversationAvailable;
   const resource = admission.detail?.resourceAgent;
-  const { isMobile } = useResponsive();
-  const [sidebarVisible, setSidebarVisible] = useState(false);
   const [followUpMode, setFollowUpMode] = useState<'queue' | 'steer'>(() => {
     try { return localStorage.getItem('easyshell-followup-mode') === 'steer' ? 'steer' : 'queue'; } catch { return 'queue'; }
   });
@@ -359,8 +335,14 @@ const AiChat: React.FC = () => {
   useEffect(() => {
     if (!chat.currentSessionId) setRightCollapsed(true);
   }, [chat.currentSessionId]);
+  const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  const panelVisible = overlayPanel ? mobilePanelOpen : !rightCollapsed;
+  const closeRightPanel = () => {
+    setMobilePanelOpen(false);
+    setRightCollapsed(true);
+  };
   const toggleRightPanel = (mode: 'info' | 'shell' | 'knowledge') => {
-    if (rightMode === mode && !rightCollapsed) { setRightCollapsed(true); return; }
+    if (rightMode === mode && panelVisible) return closeRightPanel();
     setRightMode(mode);
     setRightCollapsed(false);
     setMobilePanelOpen(true);
@@ -380,7 +362,6 @@ const AiChat: React.FC = () => {
     } catch { /* keep host-tree fallback when cluster client is unavailable in isolated tests */ }
     return () => { disposed = true; };
   }, [chat.activeWorkspaceClusterId]);
-  const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const [targetContext, setTargetContext] = useState<{
     epoch: number; status: 'loading' | 'ready' | 'invalid' | 'error'; label: string;
   } | null>(null);
@@ -587,9 +568,7 @@ const AiChat: React.FC = () => {
     if (renderEpoch !== getSessionEpoch() || synced.current.resetting) return;
     setTargetContext(null);
     if (new URLSearchParams(location.search).get('session') !== id) navigateToSession(id);
-    if (isMobile) {
-      setSidebarVisible(false);
-    }
+    slots?.closeDrawer();
   };
 
   const selectSessionFromUi = (sessionId: string) => {
@@ -616,7 +595,7 @@ const AiChat: React.FC = () => {
     const search = new URLSearchParams(location.search);
     ['session', 'workspace', 'targetHost', 'targetCluster', 'ruleCluster'].forEach(key => search.delete(key));
     navigate({ pathname: location.pathname, search: search.toString() ? `?${search}` : '', hash: location.hash });
-    setSidebarVisible(false);
+    slots?.closeDrawer();
   };
 
   const handleNewChat = () => {
@@ -846,7 +825,7 @@ const AiChat: React.FC = () => {
     navigate({ pathname: location.pathname, search: `?${search}`, hash: location.hash });
     setRightMode('knowledge');
     setMobilePanelOpen(true);
-    setSidebarVisible(false);
+    slots?.closeDrawer();
   };
 
   const handleNewChatInProject = (id: string) => {
@@ -864,7 +843,7 @@ const AiChat: React.FC = () => {
     navigate({ pathname: location.pathname, search: `?${search}`, hash: location.hash });
     setRightMode('knowledge');
     setMobilePanelOpen(true);
-    setSidebarVisible(false);
+    slots?.closeDrawer();
   };
 
   const handleSelectGlobal = () => {
@@ -1284,117 +1263,89 @@ const AiChat: React.FC = () => {
     if (activeContextAction) void runContextAction(activeContextAction);
   };
 
+  const remember = slots?.remember;
+  useEffect(() => {
+    if (!remember || renderEpoch !== getSessionEpoch()) return;
+    // Resume only a resolved conversation. Never replay one-shot target or setup actions.
+    if (!routeSessionId || routeSessionId !== chat.currentSessionId || !rawSessionTitle) {
+      remember(null);
+      return;
+    }
+    const params = new URLSearchParams({ session: routeSessionId });
+    if (currentSession?.workspaceClusterId != null) params.set('workspace', String(currentSession.workspaceClusterId));
+    remember({ path: `/ai/chat?${params}`, title: sessionTitle });
+  }, [remember, renderEpoch, routeSessionId, chat.currentSessionId, currentSession?.workspaceClusterId, rawSessionTitle, sessionTitle]);
+
+  const sidebar = (
+    <WorkspaceSidebar
+      workspaceStatus={currentWorkspaceStatus?.snapshot}
+      workspaceStatusState={currentWorkspaceStatus?.state || 'loading'}
+      activeWorkspaceClusterId={chat.activeWorkspaceClusterId}
+      onSelectGlobal={handleSelectGlobal}
+      targetTreeData={chat.targetTreeData}
+      hosts={chat.hosts}
+      targetsStatus={chat.targetsStatus}
+      onSelectCluster={handleSelectCluster}
+      onNewChatInProject={handleNewChatInProject}
+      sessions={chat.sessions}
+      runningSessionIds={chat.isStreaming && chat.currentSessionId ? [chat.currentSessionId] : []}
+      currentSessionId={chat.currentSessionId}
+      loadingSessions={chat.loadingSessions}
+      onSelectSession={selectSessionFromUi}
+      onNewChat={handleNewChat}
+      onDeleteSession={chat.handleDeleteSession}
+      onUpdateSession={chat.handleUpdateSession}
+      workStates={chatSnapshot.workStates}
+      onWorkAction={(id, action) => { void chatSnapshot.act(id, action); }}
+    />
+  );
+  const conversationHeader = (
+    <header className="workspace-conversation-header" style={slots?.header ? undefined : {
+      borderBottom: `1px solid ${chat.token.colorBorderSecondary}`,
+      background: chat.token.colorBgContainer,
+    }}>
+      {currentSession?.parentSessionId && (
+        <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => handleSelectSession(currentSession.parentSessionId!)}
+          aria-label={t('workspace.returnToParent')}>
+          {t('workspace.returnToParent')}
+        </Button>
+      )}
+      <div className="workspace-conversation-titles">
+        <span className="workspace-context-title" style={{ color: chat.token.colorTextSecondary }}>{workspaceTitle}</span>
+        <span className="workspace-conversation-separator" aria-hidden="true">/</span>
+        <h1 className="workspace-conversation-title">{sessionTitle}</h1>
+      </div>
+      {setupPlan && !setupPlan.planDeleted &&
+        <Link className="workspace-ops-plan-link" to={opsPlanPath(setupPlan.planId, setupReturn?.section, setupReturn?.page)}>
+          <FileTextOutlined aria-hidden />{t('aiOps.planView.title')}
+        </Link>}
+
+      <div className="workspace-header-panel-tools" role="group" aria-label={t('workspace.panelTools')}>
+        <Tooltip title={t('workspace.sessionInfo')}>
+          <Button type="text" icon={<InfoCircleOutlined />} aria-pressed={rightMode === 'info' && panelVisible}
+            aria-label={t('workspace.sessionInfo')}
+            onClick={() => toggleRightPanel('info')} />
+        </Tooltip>
+        <Tooltip title={t('workspace.shellExecution')}>
+          <Button type="text" icon={<CodeOutlined />} aria-pressed={rightMode === 'shell' && panelVisible}
+            aria-label={t('workspace.shellExecution')}
+            disabled={!chat.currentSessionId} onClick={() => toggleRightPanel('shell')} />
+        </Tooltip>
+        <Tooltip title={t('workspace.knowledge.title')}>
+          <Button type="text" icon={<BookOutlined />} aria-pressed={rightMode === 'knowledge' && panelVisible}
+            aria-label={t('workspace.knowledge.title')}
+            disabled={!chat.currentSessionId} onClick={() => toggleRightPanel('knowledge')} />
+        </Tooltip>
+      </div>
+    </header>
+  );
   return (
     <div className="ai-chat-container" style={{
-      '--workspace-sidebar-width': `${leftWidth}px`,
-      '--workspace-info-width': `${rightWidth}px`,
+      '--workspace-info-width': `${details.width}px`,
     } as React.CSSProperties}>
-      {isMobile ? (
-        <Drawer
-          placement="left"
-          open={sidebarVisible}
-          onClose={() => setSidebarVisible(false)}
-          width={280}
-          styles={{ body: { padding: 0 } }}
-        >
-          <WorkspaceSidebar
-            workspaceStatus={currentWorkspaceStatus?.snapshot}
-            workspaceStatusState={currentWorkspaceStatus?.state || 'loading'}
-            activeWorkspaceClusterId={chat.activeWorkspaceClusterId}
-            onSelectGlobal={handleSelectGlobal}
-            targetTreeData={chat.targetTreeData}
-            hosts={chat.hosts}
-            targetsStatus={chat.targetsStatus}
-            onSelectCluster={handleSelectCluster}
-            onNewChatInProject={handleNewChatInProject}
-            sessions={chat.sessions}
-            runningSessionIds={chat.isStreaming && chat.currentSessionId ? [chat.currentSessionId] : []}
-            currentSessionId={chat.currentSessionId}
-            loadingSessions={chat.loadingSessions}
-            onSelectSession={selectSessionFromUi}
-            onNewChat={handleNewChat}
-            onDeleteSession={chat.handleDeleteSession}
-            onUpdateSession={chat.handleUpdateSession}
-            workStates={chatSnapshot.workStates}
-            onWorkAction={(id, action) => { void chatSnapshot.act(id, action); }}
-          />
-        </Drawer>
-      ) : (
-        <>
-        <WorkspaceSidebar
-          workspaceStatus={currentWorkspaceStatus?.snapshot}
-          workspaceStatusState={currentWorkspaceStatus?.state || 'loading'}
-          activeWorkspaceClusterId={chat.activeWorkspaceClusterId}
-          onSelectGlobal={handleSelectGlobal}
-          targetTreeData={chat.targetTreeData}
-          hosts={chat.hosts}
-          targetsStatus={chat.targetsStatus}
-          onSelectCluster={handleSelectCluster}
-          onNewChatInProject={handleNewChatInProject}
-          sessions={chat.sessions}
-          runningSessionIds={chat.isStreaming && chat.currentSessionId ? [chat.currentSessionId] : []}
-          currentSessionId={chat.currentSessionId}
-          loadingSessions={chat.loadingSessions}
-          onSelectSession={selectSessionFromUi}
-          onNewChat={handleNewChat}
-          onDeleteSession={chat.handleDeleteSession}
-          onUpdateSession={chat.handleUpdateSession}
-          workStates={chatSnapshot.workStates}
-          onWorkAction={(id, action) => { void chatSnapshot.act(id, action); }}
-        />
-        <div className="workspace-resize-handle is-left" role="separator" aria-orientation="vertical"
-          aria-label={t('workspace.resizeSidebar')}
-          onPointerDown={startResize('left', leftWidth)} />
-        </>
-      )}
-
+      {slots?.sidebar ? createPortal(sidebar, slots.sidebar) : !slots && sidebar}
       <div className="ai-chat-main" style={{ background: chat.token.colorBgLayout }}>
-          <header className="workspace-conversation-header" style={{
-            borderBottom: `1px solid ${chat.token.colorBorderSecondary}`,
-            background: chat.token.colorBgContainer,
-          }}>
-            {isMobile && (
-            <Button
-              type="text"
-              icon={<HistoryOutlined />}
-              aria-label={t('workspace.openSessions')}
-              onClick={() => setSidebarVisible(true)}
-            />
-            )}
-            {currentSession?.parentSessionId && (
-              <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => handleSelectSession(currentSession.parentSessionId!)}
-                aria-label={t('workspace.returnToParent')}>
-                {t('workspace.returnToParent')}
-              </Button>
-            )}
-            <div className="workspace-conversation-titles">
-              <span className="workspace-context-title" style={{ color: chat.token.colorTextSecondary }}>{workspaceTitle}</span>
-              <span className="workspace-conversation-separator" aria-hidden="true">/</span>
-              <h1 className="workspace-conversation-title">{sessionTitle}</h1>
-            </div>
-            {setupPlan && !setupPlan.planDeleted &&
-              <Link className="workspace-ops-plan-link" to={opsPlanPath(setupPlan.planId, setupReturn?.section, setupReturn?.page)}>
-                <FileTextOutlined aria-hidden />{t('aiOps.planView.title')}
-              </Link>}
-
-            <div className="workspace-header-panel-tools" role="group" aria-label={t('workspace.panelTools')}>
-              <Tooltip title={t('workspace.sessionInfo')}>
-                <Button type="text" icon={<InfoCircleOutlined />} aria-pressed={rightMode === 'info' && !rightCollapsed}
-                  aria-label={t('workspace.sessionInfo')}
-                  onClick={() => toggleRightPanel('info')} />
-              </Tooltip>
-              <Tooltip title={t('workspace.shellExecution')}>
-                <Button type="text" icon={<CodeOutlined />} aria-pressed={rightMode === 'shell' && !rightCollapsed}
-                  aria-label={t('workspace.shellExecution')}
-                  disabled={!chat.currentSessionId} onClick={() => toggleRightPanel('shell')} />
-              </Tooltip>
-              <Tooltip title={t('workspace.knowledge.title')}>
-                <Button type="text" icon={<BookOutlined />} aria-pressed={rightMode === 'knowledge' && !rightCollapsed}
-                  aria-label={t('workspace.knowledge.title')}
-                  disabled={!chat.currentSessionId} onClick={() => toggleRightPanel('knowledge')} />
-              </Tooltip>
-            </div>
-          </header>
+        {slots?.header ? createPortal(conversationHeader, slots.header) : conversationHeader}
         {(setupWaiting || setupStarting) && <Alert showIcon type="info" className="workspace-ops-setup-notice"
           title={<div className="workspace-ops-setup-line">
             <span>{t(setupWaiting ? 'aiOps.setupWaitingForDecision' : `aiOps.status.${opsSetup.status ?? 'STARTING'}`)}</span>
@@ -1712,10 +1663,8 @@ const AiChat: React.FC = () => {
         />
         </>}
       </div>
-      <div className={`workspace-resize-handle is-right${rightCollapsed ? ' is-hidden' : ''}`} role="separator" aria-orientation="vertical"
-        aria-label={t('workspace.resizeInfo')}
-        onPointerDown={startResize('right', rightWidth)} />
-      <div className={`workspace-right-dock${mobilePanelOpen ? ' is-mobile-open' : ''}${rightCollapsed ? ' is-collapsed' : ''}`}>
+      {panelVisible && !overlayPanel && <PaneDivider {...details} />}
+      <div className={`workspace-right-dock${overlayPanel ? ' is-overlay' : ''}${panelVisible ? '' : ' is-collapsed'}`}>
         <div className="workspace-right-content">
           {rightMode === 'info' && <SessionInfoPanel
             session={currentSession}
@@ -1746,7 +1695,7 @@ const AiChat: React.FC = () => {
           aria-label={t('workspace.panelTools')}>
           <Button className="workspace-rail-close" type="text" icon={<CloseOutlined />}
             aria-label={t('common.close')}
-            onClick={() => { setMobilePanelOpen(false); setRightCollapsed(true); }} />
+            onClick={closeRightPanel} />
           <Tooltip title={t('workspace.sessionInfo')} placement="left">
             <Button type="text" icon={<InfoCircleOutlined />} aria-pressed={rightMode === 'info'}
               aria-label={t('workspace.sessionInfo')}

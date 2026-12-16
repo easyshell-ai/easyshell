@@ -2847,6 +2847,24 @@
     "requestFailed": "請求未能完成。請重試或聯絡管理員。"
   },
   "nav": {
+    "rail": {
+      "resources": "資源",
+      "review": "審核",
+      "resume": "返回對話",
+      "all": "全部功能",
+      "search": "搜尋功能、主機或對話",
+      "empty": "找不到相符項目",
+      "mcp": "MCP",
+      "compact": {
+        "chat": "對話",
+        "ops": "AI 維運",
+        "resources": "資源",
+        "automation": "自動化",
+        "knowledge": "知識庫",
+        "review": "審核",
+        "settings": "設定"
+      }
+    },
     "knowledge": "知識庫",
     "monitor": "監測",
     "taskCenter": {

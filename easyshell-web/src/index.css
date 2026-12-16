@@ -7,7 +7,6 @@
   /* Sidebar widths are 216 px expanded and 56 px collapsed (§4.10.4), down from 240 and 80.
      The collapsed value comes from Menu.collapsedWidth. Keep the expanded JSX constant
      and CSS variable in sync because Sider's width prop does not read CSS variables. */
-  --es-sidebar-width: 216px;
   --es-sidebar-collapsed-width: var(--es-menu-collapsed-width, 56px);
 
   /* The 52 px header and 20 px content padding come from Layout.headerHeight and
@@ -121,7 +120,8 @@ body {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* Even a sub-frame transition interpolates popup offsets during synchronous measurement. */
+    transition-duration: 0s !important;
     scroll-behavior: auto !important;
   }
 }

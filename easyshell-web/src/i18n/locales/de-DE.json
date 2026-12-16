@@ -2847,6 +2847,24 @@
     "requestFailed": "Die Anfrage konnte nicht abgeschlossen werden. Versuchen Sie es erneut oder wenden Sie sich an einen Administrator."
   },
   "nav": {
+    "rail": {
+      "resources": "Ressourcen",
+      "review": "Prüfung",
+      "resume": "Chat fortsetzen",
+      "all": "Alle Funktionen",
+      "search": "Funktionen, Hosts oder Chats suchen",
+      "empty": "Keine Treffer",
+      "mcp": "MCP",
+      "compact": {
+        "chat": "Chat",
+        "ops": "KI-Ops",
+        "resources": "Hosts",
+        "automation": "Abläufe",
+        "knowledge": "Wissen",
+        "review": "Prüfen",
+        "settings": "Setup"
+      }
+    },
     "knowledge": "Wissensbasis",
     "monitor": "Überwachung",
     "taskCenter": {

@@ -1,4 +1,4 @@
-import { OPS_PLANS_PATH } from '../router/paths';
+import { KNOWLEDGE_EXPERIENCE_PATH, OPS_INCIDENTS_PATH, OPS_PLANS_PATH } from '../router/paths';
 
 /** Presentation metadata only: URLs and page ownership remain in the router. */
 export interface NavigationDestination {
@@ -56,6 +56,44 @@ export const navigationSections: NavigationSection[] = [
   ] },
 ];
 export const navigationDestinations = [...primaryNavigationDestinations, ...navigationSections.flatMap(section => section.destinations)];
+
+const visibleIn = (group: string) => navigationSections.find(section => section.key === group)!
+  .destinations.filter(item => !item.hidden);
+
+export const workspaces = [
+  { key: 'chat', label: 'nav.ai_chat', items: [destination('/ai/chat', 'nav.ai_chat')] },
+  { key: 'ops', label: 'nav.ai_ops', items: [
+    destination(OPS_PLANS_PATH, 'aiOps.plans'),
+    destination(OPS_INCIDENTS_PATH, 'aiOps.incidents'),
+    ...visibleIn('operations'),
+    destination('/overview', 'nav.dashboard'),
+  ] },
+  { key: 'resources', label: 'nav.rail.resources', items: visibleIn('infrastructure') },
+  { key: 'automation', label: 'nav.group.automation', items: visibleIn('automation') },
+  { key: 'knowledge', label: 'nav.knowledge', items: [
+    destination('/knowledge', 'knowledge.sectionLibrary'),
+    destination(KNOWLEDGE_EXPERIENCE_PATH, 'knowledge.sectionExperience'),
+    destination('/knowledge?section=skills', 'knowledge.sectionSkills'),
+    destination('/knowledge?section=mcp', 'nav.rail.mcp'),
+  ] },
+  { key: 'review', label: 'nav.rail.review', items: visibleIn('review') },
+  { key: 'settings', label: 'nav.system', items: visibleIn('settings') },
+] as const;
+
+export type Workspace = typeof workspaces[number];
+
+export function workspaceLocation(url: string) {
+  const { menuPath } = resolveNavigation(url);
+  const workspace = workspaces.find(mode => mode.items.some(item => item.path === menuPath)) ?? workspaces[0];
+  const query = new URLSearchParams(url.split('?')[1]);
+  let selected = menuPath;
+  if (menuPath === OPS_PLANS_PATH && query.get('tab') === 'operations') selected = OPS_INCIDENTS_PATH;
+  if (menuPath === '/knowledge' && !query.has('entry')) {
+    const section = query.get('section');
+    selected = workspace.items.find(item => item.path === `/knowledge?section=${section}`)?.path ?? menuPath;
+  }
+  return { workspace, selected };
+}
 interface DetailRoute { pattern: string; destination: string; label: string }
 const detailRoutes: DetailRoute[] = [
   { pattern: '/host/:agentId', destination: '/host', label: 'nav.host_detail' },

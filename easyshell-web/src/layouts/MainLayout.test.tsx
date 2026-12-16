@@ -62,32 +62,36 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('MainLayout session epoch', () => {
-  it.each([false, true])('shows primary entries at the same menu level (mobile: %s)', async mobile => {
+  it.each([false, true])('resolves the dashboard to the operations pane and can open chat (mobile: %s)', async mobile => {
     responsive.mobile = mobile;
     responsive.pathname = '/overview';
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
     render(<MainLayout />);
     await screen.findByTestId('main-layout');
     if (mobile) fireEvent.click(screen.getByRole('button', { name: 'header.open_menu' }));
-    const chat = await screen.findByRole('menuitem', { name: /nav.ai_chat/ });
-    const dashboard = screen.getByRole('menuitem', { name: /nav.dashboard/ });
-    expect(chat.parentElement).toBe(dashboard.parentElement);
-    expect(dashboard.classList.contains('ant-menu-item-selected')).toBe(true);
-    expect(screen.queryByText('nav.group.overview')).toBeNull();
+    const chat = await screen.findByRole('button', { name: 'nav.ai_chat' });
+    expect(screen.getByRole('button', { name: 'nav.ai_ops' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: /nav.dashboard/ }).getAttribute('aria-current')).toBe('page');
+    expect(screen.queryByRole('button', { name: /nav.host/ })).toBeNull();
     fireEvent.click(chat);
     expect(preloadPage).toHaveBeenCalledWith('/ai/chat');
     expect(session.navigate).toHaveBeenCalledWith('/ai/chat');
   });
-  it('shows all grouped destinations without collapsible categories', async () => {
+  it('shows only related destinations and previews other modes in the mobile drawer without navigating', async () => {
+    responsive.pathname = '/host';
+    responsive.mobile = true;
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
     render(<MainLayout />);
-    await screen.findByText('same-user');
-    expect(screen.getByText('nav.group.infrastructure')).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /nav.host/ })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /nav.cluster/ })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /nav\.ai_ops/ })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /nav\.ai_scheduled/ })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: /nav.approval_center/ })).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'header.open_menu' }));
+    expect(await screen.findByRole('button', { name: /nav.host/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /nav.cluster/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'nav.group.automation' }));
+    expect(screen.getByRole('button', { name: /nav\.ai_scheduled/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /nav.host/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'nav.rail.review' }));
+    expect(session.navigate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /nav.approval_center/ }));
+    expect(session.navigate).toHaveBeenCalledWith('/approvals');
     expect(screen.queryByText('nav.system_ai')).toBeNull();
   });
   it.each([
@@ -101,14 +105,14 @@ describe('MainLayout session epoch', () => {
     render(<MainLayout />);
     expect((await screen.findByRole('link', { name: label })).getAttribute('href')).toBe(href);
   });
-  it.each([false, true])('opens the settings dialog beside the version in the sidebar footer (mobile: %s)', async mobile => {
+  it.each([false, true])('opens settings from the pinned rail (mobile: %s)', async mobile => {
     responsive.mobile = mobile;
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
     render(<MainLayout />);
     await screen.findByTestId('main-layout');
     if (mobile) fireEvent.click(screen.getByRole('button', { name: 'header.open_menu' }));
     const settings = await screen.findByRole('button', { name: 'nav.system' });
-    expect(settings.closest('.workspace-sidebar-footer')?.textContent).toContain('EasyShell');
+    expect(settings.closest('.es-rail-bottom')).toBeTruthy();
     fireEvent.click(settings);
     expect(await screen.findByRole('dialog', { name: 'settings dialog' })).toBeTruthy();
   });

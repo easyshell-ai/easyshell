@@ -2847,6 +2847,24 @@
     "requestFailed": "Não foi possível concluir a solicitação. Tente novamente ou entre em contato com um administrador."
   },
   "nav": {
+    "rail": {
+      "resources": "Recursos",
+      "review": "Revisão",
+      "resume": "Retomar conversa",
+      "all": "Todas as funções",
+      "search": "Pesquisar funções, hosts ou conversas",
+      "empty": "Nenhum resultado",
+      "mcp": "MCP",
+      "compact": {
+        "chat": "Chat",
+        "ops": "Ops IA",
+        "resources": "Hosts",
+        "automation": "Fluxos",
+        "knowledge": "Base",
+        "review": "Revisar",
+        "settings": "Config."
+      }
+    },
     "knowledge": "Base de conhecimento",
     "monitor": "Monitorização",
     "taskCenter": {

@@ -2847,6 +2847,24 @@
     "requestFailed": "No se pudo completar la solicitud. Inténtelo de nuevo o contacte con un administrador."
   },
   "nav": {
+    "rail": {
+      "resources": "Recursos",
+      "review": "Revisión",
+      "resume": "Continuar el chat",
+      "all": "Todas las funciones",
+      "search": "Buscar funciones, hosts o chats",
+      "empty": "Sin resultados",
+      "mcp": "MCP",
+      "compact": {
+        "chat": "Chat",
+        "ops": "Ops IA",
+        "resources": "Hosts",
+        "automation": "Flujos",
+        "knowledge": "Base",
+        "review": "Revisar",
+        "settings": "Ajustes"
+      }
+    },
     "knowledge": "Base de conocimiento",
     "monitor": "Supervisión",
     "taskCenter": {
