@@ -2858,11 +2858,16 @@
       "search": "搜尋功能、主機或對話",
       "empty": "找不到相符項目",
       "mcp": "MCP",
+      "ops": {
+        "plans": "計畫",
+        "logs": "日誌",
+        "security": "安全",
+        "schedules": "排程"
+      },
       "compact": {
         "chat": "對話",
         "ops": "AI 維運",
         "resources": "資源",
-        "automation": "自動化",
         "knowledge": "知識庫",
         "review": "審核",
         "settings": "設定"
@@ -2905,7 +2910,6 @@
     "workflow_confirmations": "工作流程確認",
     "run_detail": "執行細節",
     "group": {
-      "automation": "自動化",
       "response": "監控與應變",
       "ai_workspace": "AI 工作空間",
       "operations": "審查與稽核",

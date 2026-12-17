@@ -62,7 +62,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('MainLayout session epoch', () => {
-  it.each([false, true])('resolves the dashboard to the operations pane and can open chat (mobile: %s)', async mobile => {
+  it.each([false, true])('opens the dashboard in resources and can switch to chat (mobile: %s)', async mobile => {
     responsive.mobile = mobile;
     responsive.pathname = '/overview';
     vi.mocked(getMe).mockResolvedValue({ code: 200, data: { username: 'same-user' } } as never);
@@ -70,9 +70,11 @@ describe('MainLayout session epoch', () => {
     await screen.findByTestId('main-layout');
     if (mobile) fireEvent.click(screen.getByRole('button', { name: 'header.open_menu' }));
     const chat = await screen.findByRole('button', { name: 'nav.ai_chat' });
-    expect(screen.getByRole('button', { name: 'nav.ai_ops' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'nav.rail.resources' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('button', { name: /nav.dashboard/ }).getAttribute('aria-current')).toBe('page');
-    expect(screen.queryByRole('button', { name: /nav.host/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'nav.script_library' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'nav.workflow' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'nav.group.automation' })).toBeNull();
     fireEvent.click(chat);
     expect(preloadPage).toHaveBeenCalledWith('/ai/chat');
     expect(session.navigate).toHaveBeenCalledWith('/ai/chat');
@@ -85,10 +87,11 @@ describe('MainLayout session epoch', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'header.open_menu' }));
     expect(await screen.findByRole('button', { name: /nav.host/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /nav.cluster/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'nav.group.automation' }));
-    expect(screen.getByRole('button', { name: /nav\.ai_scheduled/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'nav.ai_ops' }));
+    expect(screen.getByRole('button', { name: 'nav.rail.ops.schedules' }).title).toBe('nav.ai_scheduled');
     expect(screen.queryByRole('button', { name: /nav.host/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'nav.rail.review' }));
+    expect(screen.getByRole('button', { name: 'nav.task_center' })).toBeTruthy();
     expect(session.navigate).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: /nav.approval_center/ }));
     expect(session.navigate).toHaveBeenCalledWith('/approvals');

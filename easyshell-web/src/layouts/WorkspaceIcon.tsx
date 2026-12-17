@@ -9,15 +9,15 @@ const glyphs: Record<IconName, ReactNode> = {
     <path d="M8.25 10h7.5M8.25 13.5h4.5" />
   </>,
   ops: <>
-    <path d="M3.4 8.6a9.25 9.25 0 0 1 17.2 0m0 6.8a9.25 9.25 0 0 1-17.2 0" />
-    <path d="M2 12.5h5.3L10 7l3.65 10 2.7-5.5H22" />
+    <path className="es-icon-surface" d="M11.5 6.25H9a6 6 0 0 0-6 6v2.5a6 6 0 0 0 6 6h6a6 6 0 0 0 6-6v-2.5" />
+    <path d="M8.5 12.5v2.25m7-2.25v2.25" strokeWidth="2.25" />
+    <path className="es-icon-surface" d="M18 2c.53 2.87 1.38 3.72 4.25 4.25C19.38 6.78 18.53 7.63 18 10.5c-.53-2.87-1.38-3.72-4.25-4.25C16.62 5.72 17.47 4.87 18 2Z" />
   </>,
   resources: <>
     <rect className="es-icon-surface" x="3" y="3.5" width="18" height="7" rx="2.5" />
     <rect className="es-icon-surface" x="3" y="13.5" width="18" height="7" rx="2.5" />
     <path d="M7 7h.5M7 17h.5" strokeWidth="2.2" />
   </>,
-  automation: <path className="es-icon-surface" d="m13.6 2.65-9.1 10A.85.85 0 0 0 5.14 14h5.53l-1.1 6.58a.72.72 0 0 0 1.25.61l8.73-10A.82.82 0 0 0 18.93 9.8h-5.49l1.38-6.53a.71.71 0 0 0-1.22-.62Z" />,
   knowledge: <>
     <path className="es-icon-surface" d="M12 6.15c-2.23-1.7-5.16-2.34-8.34-1.8a1.37 1.37 0 0 0-1.16 1.38v11.59c0 .78.68 1.39 1.46 1.27 3.13-.5 5.98.08 8.04 1.61 2.06-1.53 4.91-2.11 8.04-1.61.78.12 1.46-.49 1.46-1.27V5.73c0-.69-.5-1.27-1.16-1.38-3.18-.54-6.11.1-8.34 1.8Z" />
     <path d="M12 6.15V20" />

@@ -75,7 +75,15 @@ test('workspace: active operations and knowledge sections follow deep links and 
   await bootstrap(page, 'light');
   await page.goto('/ai/ops?tab=operations');
   const nav = page.locator('.workspace-menu');
-  await expect(nav.getByRole('button', { name: '运维记录' })).toHaveAttribute('aria-current', 'page');
+  await expect(nav.locator('.es-destinations > .es-destination')).toHaveText(['计划', '日志', '监控', '安全', '定时']);
+  await expect(nav.getByRole('button', { name: '日志' })).toHaveAttribute('aria-current', 'page');
+  await nav.locator('.es-open-switcher').click();
+  const search = page.getByRole('combobox', { name: '搜索功能、主机或会话' });
+  for (const query of ['日志', '运维记录']) {
+    await search.fill(query);
+    await expect(page.getByRole('option', { name: /运维记录.*AI 运维/ })).toBeVisible();
+  }
+  await search.press('Escape');
   await nav.locator('.es-mode-knowledge').click();
   await nav.getByRole('button', { name: '经验', exact: true }).click();
   await expect(page.getByRole('tab', { name: '经验', exact: true })).toHaveAttribute('aria-selected', 'true');
@@ -98,6 +106,9 @@ test('AI workspace is the default entry and keeps manual resources accessible', 
   }
   await expect(page.locator('.workspace-menu .workspace-sidebar')).toBeVisible();
   await page.getByRole('button', { name: '资源', exact: true }).click();
+  await expect(page).toHaveURL(/\/overview$/);
+  await expect(page.getByRole('button', { name: '仪表盘', exact: true })).toHaveAttribute('aria-current', 'page');
+  await page.getByRole('button', { name: '主机管理', exact: true }).click();
   await expect(page).toHaveURL(/\/host$/);
   await expect(page.getByRole('button', { name: '主机管理', exact: true })).toHaveAttribute('aria-current', 'page');
   await expect(page.getByRole('link', { name: 'prod-web-01', exact: true })).toHaveAttribute('href', '/host/demo-agent-001');
@@ -129,6 +140,7 @@ test('mobile navigation, conversations and a reduced viewport remain usable', as
   await page.getByRole('button', { name: '资源', exact: true }).click();
   await expect(page.getByRole('button', { name: '主机管理' })).toBeVisible();
   await page.getByRole('button', { name: '审核', exact: true }).click();
+  await expect(page.getByRole('button', { name: '任务中心', exact: true })).toBeVisible();
   const audits = page.getByRole('button', { name: '审计日志' });
   await expect(page).toHaveURL(/\/ai\/chat$/);
   await audits.scrollIntoViewIfNeeded();

@@ -2858,11 +2858,16 @@
       "search": "機能、ホスト、会話を検索",
       "empty": "一致する項目がありません",
       "mcp": "MCP",
+      "ops": {
+        "plans": "プラン",
+        "logs": "ログ",
+        "security": "セキュリティ",
+        "schedules": "スケジュール"
+      },
       "compact": {
         "chat": "会話",
         "ops": "AI 運用",
-        "resources": "ホスト",
-        "automation": "自動化",
+        "resources": "リソース",
         "knowledge": "知識",
         "review": "審査",
         "settings": "設定"
@@ -2905,7 +2910,6 @@
     "workflow_confirmations": "ワークフロー確認",
     "run_detail": "実行詳細",
     "group": {
-      "automation": "自動化",
       "response": "監視と対応",
       "ai_workspace": "AIワークスペース",
       "operations": "レビューと監査",

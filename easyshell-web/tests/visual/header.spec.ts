@@ -4,13 +4,13 @@ import { bootstrap, waitStable } from './helpers';
 test('navigation: a slow page selects immediately and cannot replace the next destination', async ({ page }, info) => {
   test.skip(info.project.name !== 'dark-1440', 'One desktop navigation scenario');
   await bootstrap(page, 'dark');
-  await page.goto('/host');
-  const host = page.getByRole('link', { name: 'prod-web-01', exact: true });
-  await expect(host).toBeVisible();
+  await page.goto('/overview');
+  const overview = page.locator('.office.studio');
+  await expect(overview).toBeVisible();
   const nav = page.locator('.workspace-menu');
   const ops = nav.getByRole('button', { name: 'AI 运维', exact: true });
-  const hosts = nav.getByRole('button', { name: '主机管理', exact: true });
-  await expect(hosts).toHaveAttribute('aria-current', 'page');
+  const dashboard = nav.getByRole('button', { name: '仪表盘', exact: true });
+  await expect(dashboard).toHaveAttribute('aria-current', 'page');
   const pending = page.locator('#main-content [role="status"][aria-busy="true"]');
   let release!: () => void;
   const blocked = new Promise<void>(resolve => { release = resolve; });
@@ -23,21 +23,21 @@ test('navigation: a slow page selects immediately and cannot replace the next de
     await ops.press('Enter');
     await expect(ops).toHaveAttribute('aria-pressed', 'true');
     await expect(pending).toBeVisible();
-    await expect(host).not.toBeVisible();
+    await expect(overview).not.toBeVisible();
     await nav.getByRole('button', { name: '资源', exact: true }).click();
-    await expect(host).toBeVisible();
+    await expect(overview).toBeVisible();
     await expect(pending).not.toBeVisible();
   } finally {
     release();
   }
   await loaded;
-  await expect(hosts).toHaveAttribute('aria-current', 'page');
+  await expect(dashboard).toHaveAttribute('aria-current', 'page');
   await page.goBack();
   await expect(ops).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.ops-workspace')).toBeVisible();
   await page.goForward();
-  await expect(host).toBeVisible();
-  await expect(hosts).toHaveAttribute('aria-current', 'page');
+  await expect(overview).toBeVisible();
+  await expect(dashboard).toHaveAttribute('aria-current', 'page');
 });
 
 test('navigation: cancelling a route change restores the selected item and the unsaved draft', async ({ page }, info) => {

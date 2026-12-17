@@ -13,7 +13,7 @@ describe('authenticated navigation metadata', () => {
     expect(lazyPagesSource).not.toContain('pages/ai/team');
   });
   it('keeps AI operations next to chat and selects it for plan details', () => {
-    expect(primaryNavigationDestinations.map(item => item.path)).toEqual(['/overview', '/ai/chat', '/ai/ops', '/knowledge']);
+    expect(primaryNavigationDestinations.map(item => item.path)).toEqual(['/ai/chat', '/ai/ops', '/knowledge']);
     expect(resolveNavigation('/ai/ops/plans/24').menuPath).toBe('/ai/ops');
     expect(navigationSections.some(section => section.key === 'overview')).toBe(false);
     expect(getNavigationBreadcrumbs('/overview')).toEqual([{ label: 'nav.dashboard', path: undefined }]);
@@ -47,7 +47,13 @@ describe('authenticated navigation metadata', () => {
     for (const path of paths) expect(workspaceLocation(path).selected).toBe(path);
     expect(workspaceLocation('/ai/inspection/plans/42').workspace.key).toBe('ops');
     expect(workspaceLocation('/workflow/approvals').workspace.key).toBe('review');
-    expect(workspaceLocation('/workflow/run/42').workspace.key).toBe('automation');
+    for (const path of ['/overview', '/market', '/script/edit/12', '/workflow/run/42', '/workflow/editor/12']) {
+      expect(workspaceLocation(path).workspace.key, path).toBe('resources');
+    }
+    for (const path of ['/ai/inspection', '/ai/scheduled', '/ai/reports', '/security/scans/12']) {
+      expect(workspaceLocation(path).workspace.key, path).toBe('ops');
+    }
+    expect(workspaceLocation('/task?taskId=t1').workspace.key).toBe('review');
     expect(resolveNavigation('/system/agents').section?.key).toBe('settings');
     expect(resolveNavigation('/system/agents').section?.showGroupCrumb).toBe(true);
     expect(resolveNavigation('/ai/approval').section?.showGroupCrumb).not.toBe(true);
@@ -73,13 +79,13 @@ describe('authenticated navigation metadata', () => {
     }
     expect(getNavigationBreadcrumbs('/workflow/run/123')).toEqual([
       { label: 'nav.dashboard', path: '/overview' },
-      { label: 'nav.group.automation' },
+      { label: 'nav.rail.resources' },
       { label: 'nav.workflow_run', path: '/workflow/run' },
       { label: 'nav.run_detail' },
     ]);
     expect(getNavigationBreadcrumbs('/workflow/view/12/versions/34')).toEqual([
       { label: 'nav.dashboard', path: '/overview' },
-      { label: 'nav.group.automation' },
+      { label: 'nav.rail.resources' },
       { label: 'nav.workflow', path: '/workflow' },
       { label: 'workflowVersionViewer.title' },
     ]);

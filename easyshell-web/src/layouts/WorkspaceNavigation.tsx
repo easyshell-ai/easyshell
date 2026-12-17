@@ -108,9 +108,10 @@ export default function WorkspaceNavigation({
         <button type="button" className="es-create-chat" onClick={() => onNavigate('/ai/chat')}>
           <PlusOutlined />{t('ai.chat.new_chat')}
         </button>
-        {mode.items.map(({ path, label }) => <button type="button" key={path} className="es-destination" aria-label={t(label)}
+        {mode.items.map(({ path, label, menuLabel }) => <button type="button" key={path} className="es-destination"
+          aria-label={t(menuLabel ?? label)} title={menuLabel ? t(label) : undefined}
           aria-current={selected === path ? 'page' : undefined} onClick={() => onNavigate(path)}>
-          {icons[path] ?? <SettingOutlined />}<span>{t(label)}</span>
+          {icons[path] ?? <SettingOutlined />}<span>{t(menuLabel ?? label)}</span>
         </button>)}
         {resume && <div className="es-resume">
           <div>{t('nav.rail.resume')}</div>

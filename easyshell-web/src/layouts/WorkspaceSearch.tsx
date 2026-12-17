@@ -63,9 +63,9 @@ export default function WorkspaceSearch({ onNavigate, onClose, resume }: Props) 
   if (!searching && resume) matches.push({ ...resume, label: resume.title, detail: t('nav.rail.resume'), type: 'chat' });
   for (const mode of workspaces) {
     const group = t(mode.label);
-    for (const { path, label } of mode.items) {
+    for (const { path, label, menuLabel } of mode.items) {
       const name = t(label);
-      if (contains(`${name} ${group} ${path}`)) {
+      if (contains(`${name} ${group} ${path}`) || (menuLabel && contains(t(menuLabel)))) {
         matches.push({ path, label: name, detail: name === group ? '' : group, type: 'page' });
       }
     }

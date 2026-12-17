@@ -2858,11 +2858,16 @@
       "search": "Rechercher une fonction, un hôte ou une discussion",
       "empty": "Aucun résultat",
       "mcp": "MCP",
+      "ops": {
+        "plans": "Plans",
+        "logs": "Journaux",
+        "security": "Sécurité",
+        "schedules": "Planification"
+      },
       "compact": {
         "chat": "Chat",
         "ops": "Ops IA",
-        "resources": "Hôtes",
-        "automation": "Flux",
+        "resources": "Actifs",
         "knowledge": "Savoir",
         "review": "Revue",
         "settings": "Config."
@@ -2905,7 +2910,6 @@
     "workflow_confirmations": "Confirmations de flux de travail",
     "run_detail": "Exécuter les détails",
     "group": {
-      "automation": "Automatisation",
       "response": "Suivi et intervention",
       "ai_workspace": "Espace de travail IA",
       "operations": "Revue et audit",

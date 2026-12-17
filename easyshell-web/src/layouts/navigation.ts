@@ -4,6 +4,7 @@ import { KNOWLEDGE_EXPERIENCE_PATH, OPS_INCIDENTS_PATH, OPS_PLANS_PATH } from '.
 export interface NavigationDestination {
   path: string;
   label: string;
+  menuLabel?: string;
   hidden?: boolean;
   menuParent?: string;
 }
@@ -14,36 +15,34 @@ export interface NavigationSection {
   showGroupCrumb?: boolean;
   destinations: NavigationDestination[];
 }
-const destination = (path: string, label: string): NavigationDestination => ({ path, label });
+const destination = (path: string, label: string, menuLabel?: string): NavigationDestination => ({ path, label, menuLabel });
 export const primaryNavigationDestinations: NavigationDestination[] = [
-  destination('/overview', 'nav.dashboard'),
   destination('/ai/chat', 'nav.ai_chat'),
   destination(OPS_PLANS_PATH, 'nav.ai_ops'),
   destination('/knowledge', 'nav.knowledge'),
 ];
 export const navigationSections: NavigationSection[] = [
-  { key: 'infrastructure', label: 'nav.group.infrastructure', showGroupCrumb: true, destinations: [
+  { key: 'resources', label: 'nav.rail.resources', showGroupCrumb: true, destinations: [
+    destination('/overview', 'nav.dashboard'),
     destination('/host', 'nav.host'),
     destination('/cluster', 'nav.cluster'),
     destination('/terminal', 'nav.terminal'),
     destination('/files', 'nav.files'),
-  ] },
-  { key: 'operations', label: 'nav.group.response', showGroupCrumb: true, destinations: [
-    destination('/monitor', 'nav.monitor'),
-    destination('/security', 'nav.security'),
-  ] },
-  { key: 'automation', label: 'nav.group.automation', showGroupCrumb: true, destinations: [
-    destination('/ai/inspection', 'nav.ai_scheduled'),
     destination('/script', 'nav.script_library'),
     { ...destination('/market', 'nav.script_market'), hidden: true, menuParent: '/script' },
     destination('/workflow', 'nav.workflow'),
     { ...destination('/workflow/run', 'nav.workflow_run'), hidden: true, menuParent: '/workflow' },
-    destination('/task', 'nav.task_center'),
   ] },
-  { key: 'review', label: 'nav.group.operations', destinations: [
+  { key: 'ops', label: 'nav.ai_ops', showGroupCrumb: true, destinations: [
+    destination('/monitor', 'nav.monitor'),
+    destination('/security', 'nav.security', 'nav.rail.ops.security'),
+    destination('/ai/inspection', 'nav.ai_scheduled', 'nav.rail.ops.schedules'),
+  ] },
+  { key: 'review', label: 'nav.rail.review', destinations: [
     destination('/approvals', 'nav.approval_center'),
     { ...destination('/ai/approval', 'nav.task_confirmations'), hidden: true, menuParent: '/approvals' },
     { ...destination('/workflow/approvals', 'nav.workflow_confirmations'), hidden: true, menuParent: '/approvals' },
+    destination('/task', 'nav.task_center'),
     destination('/audit', 'nav.audit'),
   ] },
   { key: 'settings', label: 'nav.system', showGroupCrumb: true, destinations: [
@@ -63,13 +62,11 @@ const visibleIn = (group: string) => navigationSections.find(section => section.
 export const workspaces = [
   { key: 'chat', label: 'nav.ai_chat', items: [destination('/ai/chat', 'nav.ai_chat')] },
   { key: 'ops', label: 'nav.ai_ops', items: [
-    destination(OPS_PLANS_PATH, 'aiOps.plans'),
-    destination(OPS_INCIDENTS_PATH, 'aiOps.incidents'),
-    ...visibleIn('operations'),
-    destination('/overview', 'nav.dashboard'),
+    destination(OPS_PLANS_PATH, 'aiOps.plans', 'nav.rail.ops.plans'),
+    destination(OPS_INCIDENTS_PATH, 'aiOps.incidents', 'nav.rail.ops.logs'),
+    ...visibleIn('ops'),
   ] },
-  { key: 'resources', label: 'nav.rail.resources', items: visibleIn('infrastructure') },
-  { key: 'automation', label: 'nav.group.automation', items: visibleIn('automation') },
+  { key: 'resources', label: 'nav.rail.resources', items: visibleIn('resources') },
   { key: 'knowledge', label: 'nav.knowledge', items: [
     destination('/knowledge', 'knowledge.sectionLibrary'),
     destination(KNOWLEDGE_EXPERIENCE_PATH, 'knowledge.sectionExperience'),

@@ -2858,11 +2858,16 @@
       "search": "Funktionen, Hosts oder Chats suchen",
       "empty": "Keine Treffer",
       "mcp": "MCP",
+      "ops": {
+        "plans": "Pläne",
+        "logs": "Protokolle",
+        "security": "Sicherheit",
+        "schedules": "Zeitpläne"
+      },
       "compact": {
         "chat": "Chat",
         "ops": "KI-Ops",
-        "resources": "Hosts",
-        "automation": "Abläufe",
+        "resources": "Assets",
         "knowledge": "Wissen",
         "review": "Prüfen",
         "settings": "Setup"
@@ -2905,7 +2910,6 @@
     "workflow_confirmations": "Workflow Bestätigungen",
     "run_detail": "Angaben zum Lauflauf",
     "group": {
-      "automation": "Automatisierung",
       "response": "Monitoring & Reaktion",
       "ai_workspace": "KI-Arbeitsbereich",
       "operations": "Prüfung & Audit",

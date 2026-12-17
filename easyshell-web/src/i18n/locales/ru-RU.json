@@ -2858,11 +2858,16 @@
       "search": "Поиск функций, хостов и чатов",
       "empty": "Нет совпадений",
       "mcp": "MCP",
+      "ops": {
+        "plans": "Планы",
+        "logs": "Журналы",
+        "security": "Безопасность",
+        "schedules": "Расписание"
+      },
       "compact": {
         "chat": "Чат",
         "ops": "ИИ-опс",
-        "resources": "Хосты",
-        "automation": "Задачи",
+        "resources": "Ресурсы",
         "knowledge": "База",
         "review": "Аудит",
         "settings": "Опции"
@@ -2905,7 +2910,6 @@
     "workflow_confirmations": "Подтверждения рабочего процесса",
     "run_detail": "Запускайте детали",
     "group": {
-      "automation": "Автоматизация",
       "response": "Мониторинг и реакция",
       "ai_workspace": "Рабочее пространство AI",
       "operations": "Обзор и аудит",

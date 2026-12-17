@@ -2941,11 +2941,16 @@
       "search": "Search features, hosts or chats",
       "empty": "No matches",
       "mcp": "MCP",
+      "ops": {
+        "plans": "Plans",
+        "logs": "Logs",
+        "security": "Security",
+        "schedules": "Schedules"
+      },
       "compact": {
         "chat": "Chat",
         "ops": "AI Ops",
-        "resources": "Hosts",
-        "automation": "Flows",
+        "resources": "Assets",
         "knowledge": "Library",
         "review": "Review",
         "settings": "Settings"
@@ -2988,7 +2993,6 @@
     "workflow_confirmations": "Workflow confirmations",
     "run_detail": "Run details",
     "group": {
-      "automation": "Automation",
       "response": "Monitoring & response",
       "ai_workspace": "AI workspace",
       "operations": "Review & audit",

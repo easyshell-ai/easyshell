@@ -2858,11 +2858,16 @@
       "search": "기능, 호스트 또는 대화 검색",
       "empty": "일치하는 결과 없음",
       "mcp": "MCP",
+      "ops": {
+        "plans": "계획",
+        "logs": "로그",
+        "security": "보안",
+        "schedules": "예약"
+      },
       "compact": {
         "chat": "대화",
         "ops": "AI 운영",
         "resources": "리소스",
-        "automation": "자동화",
         "knowledge": "지식",
         "review": "검토",
         "settings": "설정"
@@ -2905,7 +2910,6 @@
     "workflow_confirmations": "Workflow 확인",
     "run_detail": "실행 상세",
     "group": {
-      "automation": "자동화",
       "response": "모니터링 및 대응",
       "ai_workspace": "AI 작업 공간",
       "operations": "검토 및 감사",

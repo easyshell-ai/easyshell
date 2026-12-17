@@ -2941,11 +2941,16 @@
       "search": "搜索功能、主机或会话",
       "empty": "未找到匹配项",
       "mcp": "MCP",
+      "ops": {
+        "plans": "计划",
+        "logs": "日志",
+        "security": "安全",
+        "schedules": "定时"
+      },
       "compact": {
         "chat": "对话",
         "ops": "AI 运维",
         "resources": "资源",
-        "automation": "自动化",
         "knowledge": "知识库",
         "review": "审核",
         "settings": "设置"
@@ -2988,7 +2993,6 @@
     "workflow_confirmations": "工作流确认",
     "run_detail": "运行详情",
     "group": {
-      "automation": "自动化",
       "response": "监控与响应",
       "ai_workspace": "AI 工作空间",
       "operations": "审核与审计",
