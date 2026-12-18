@@ -828,6 +828,16 @@ class ProgressivePrimaryLoopTest {
         assertThat(snapshot.path("tools")).extracting(tool -> tool.at("/identity/capabilityKey").asText())
                 .containsExactlyElementsOf(provided(0));
         assertThat(capture.getValue().snapshotJson()).doesNotContain("old reply", "saved checkpoint", "private.txt");
+        var raw = capture.getValue().snapshotJson();
+        var verified = RequestEvidence.verified(raw, RequestEvidence.digest(raw), 0);
+        assertThat(verified.tools()).isNotEmpty();
+        var included = snapshot.required("tools").valueStream()
+                .filter(t -> "INCLUDED".equals(t.path("visibility").asText())).findFirst().orElseThrow();
+        var edited = (com.fasterxml.jackson.databind.node.ObjectNode) included;
+        edited.put("description", "different definition");
+        String changed = snapshot.toString();
+        assertThatThrownBy(() -> RequestEvidence.verified(changed, RequestEvidence.digest(changed), 0))
+                .isInstanceOf(BusinessException.class);
     }
 
     @Test void forkedHistoryPreservesReportSourceAndWithholdsOnlyTheSensitiveInstructionSegment() throws Exception {

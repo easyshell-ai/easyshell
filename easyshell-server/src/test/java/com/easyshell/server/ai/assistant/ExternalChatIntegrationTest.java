@@ -246,6 +246,19 @@ class ExternalChatIntegrationTest {
                 WHERE h.session_id=? AND h.actor_id=? AND h.run_id=? AND m.content=?
                 """, Integer.class, session, viewer.id(), run, QUESTION)).isOne();
         long messageId = snapshot.required("assistantMessageId").asLong();
+        String details = CHAT + "/sessions/" + session + "/messages/" + messageId + "/requests";
+        var invocation = api(viewer, details + "?step=4", null);
+        assertThat(invocation.required("runId").asText()).isEqualTo(run);
+        assertThat(invocation.required("messageId").asLong()).isEqualTo(messageId);
+        assertThat(invocation.required("total").asInt()).isEqualTo(prompts.size());
+        assertThat(invocation.required("delivery").asText()).isEqualTo("SENT");
+        assertThat(invocation.at("/instructions/0/content").asText()).isEqualTo(conversation.required(0).required("content").asText());
+        assertThat(invocation.required("tools")).extracting(tool -> tool.required("name").asText())
+                .containsExactlyElementsOf(prompts.get(4).required("tools").valueStream()
+                        .map(tool -> tool.at("/function/name").asText()).toList());
+        assertThat(invocation.toString()).doesNotContain(MARKER, TAIL, INJECTION, MODEL_QUERY, ENDPOINT, ref);
+        exchange(owner, details, null, null, false, 404);
+        exchange(viewer, details + "?step=5", null, null, false, 404);
         var cards = evidence("runId=" + run);
         assertThat(evidence("messageId=" + messageId)).isEqualTo(cards);
         assertThat(jdbc.queryForObject("""
@@ -270,6 +283,7 @@ class ExternalChatIntegrationTest {
         assertThat(api(viewer, CHAT + "/sessions/" + session + "/messages", null).toString())
                 .contains(QUESTION, ANSWER).doesNotContain(MARKER, TAIL, INJECTION, MODEL_QUERY);
         disable();
+        exchange(viewer, details, null, null, false, 403);
         assertThat(evidence("runId=" + run).toString()).contains("UNAVAILABLE").doesNotContain(ref, "Runbooks");
         assertThat(api(viewer, path, null).required("status").asText()).isEqualTo("UNAVAILABLE");
         assertThat(prompts).hasSize(5);

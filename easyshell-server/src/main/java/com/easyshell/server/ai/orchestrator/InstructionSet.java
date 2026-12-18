@@ -15,7 +15,7 @@ final class InstructionSet {
 
     enum Visibility { INCLUDED, WITHHELD }
     record Source(String module, String id, Integer version, String sha256, Visibility visibility) {}
-    record Snapshot(List<Source> sources, String sha256, String content) {}
+    record Snapshot(List<Source> sources, String sha256, String content, String redactedSha256) {}
 
     void add(BuiltinPrompt prompt) {
         add(prompt, prompt.content());
@@ -61,7 +61,9 @@ final class InstructionSet {
     SystemMessage assemble(OrchestratorRequest request) {
         String actual = text.toString();
         var message = new SystemMessage(actual);
-        request.getInstructions().put(message, new Snapshot(List.copyOf(sources), RequestEvidence.digest(actual), safe.toString()));
+        String visible = safe.toString();
+        request.getInstructions().put(message, new Snapshot(List.copyOf(sources), RequestEvidence.digest(actual), visible,
+                sources.stream().anyMatch(s -> s.visibility() == Visibility.WITHHELD) ? RequestEvidence.digest(visible) : null));
         return message;
     }
 }

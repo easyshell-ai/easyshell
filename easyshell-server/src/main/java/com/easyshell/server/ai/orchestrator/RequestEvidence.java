@@ -11,8 +11,13 @@ import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.service.ChatSessionLinks;
 import com.easyshell.server.ai.tool.scope.ResourceScopes;
 import com.easyshell.server.ai.usage.ActualUsageRecorder;
+import com.easyshell.server.common.exception.BusinessException;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -28,6 +33,11 @@ import java.util.List;
 /** An allowlisted projection of a single final prompt. Never serialize the SDK request or callbacks. */
 final class RequestEvidence {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectReader READER = JSON.readerFor(Snapshot.class)
+            .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .withFeatures(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES,
+                    DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
+            .without(DeserializationFeature.ACCEPT_FLOAT_AS_INT);
     private RequestEvidence() {}
 
     record Definition(CapabilityRegistry.Identity identity, String connectionId, String description, String inputSchema,
@@ -36,7 +46,7 @@ final class RequestEvidence {
     enum Kind { MESSAGE, DELEGATION, ATTACHMENT, REPORT, SKILL, CHECKPOINT, WITHHELD, UNAVAILABLE }
     record Reference(Kind kind, String sessionId, Long messageId, String textDigest, Long checkpointId,
                      Long keepFrom, List<AttachmentInputs.Part> attachments) {}
-    record Audience(boolean delegated, ChatSessionLinks links, List<Resource> resources,
+    record Audience(@JsonProperty(required = true) boolean delegated, ChatSessionLinks links, List<Resource> resources,
                     List<ResourceScope.HostTarget> hosts, String connector, String knowledge, String mcp,
                     String skill, String skillPath, Long skillRevision) {}
     record Snapshot(int version, ChatExecutionMode mode, Audience audience, List<InstructionSet.Snapshot> instructions,
@@ -118,16 +128,84 @@ final class RequestEvidence {
             var tool = offered.get(i).getToolDefinition();
             if (!id.capabilityKey().equals(tool.name()) || !id.definitionDigest().equals(
                     digest(tool.name() + '\0' + tool.description() + '\0' + tool.inputSchema()))) throw changed();
-            String description = PromptSettings.safeText(tool.description());
-            String schema = PromptSettings.safeText(tool.inputSchema());
-            boolean withheld = "***".equals(description) || "***".equals(schema);
-            result.add(new Definition(id, snapshot.connectionId(tool.name()), withheld ? null : description,
-                    withheld ? null : schema, withheld ? InstructionSet.Visibility.WITHHELD : InstructionSet.Visibility.INCLUDED));
+            // Safe JSON may be reformatted by the filter. Keep the reviewed wire definition byte-exact.
+            boolean withheld = !safeDefinition(tool.description(), tool.inputSchema());
+            result.add(new Definition(id, snapshot.connectionId(tool.name()), withheld ? null : tool.description(),
+                    withheld ? null : tool.inputSchema(), withheld ? InstructionSet.Visibility.WITHHELD : InstructionSet.Visibility.INCLUDED));
         }
         return result;
     }
 
     private static IllegalStateException changed() { return new IllegalStateException("TOOL_OFFER_CHANGED"); }
+
+    static boolean safeDefinition(String description, String schema) {
+        return unchanged(description) && unchanged(schema);
+    }
+
+    private static boolean unchanged(String original) {
+        String filtered = PromptSettings.safeText(original);
+        if (filtered == null || "***".equals(filtered)) return false;
+        if (filtered.equals(original)) return true;
+        try {
+            return JSON.readTree(original).equals(JSON.readTree(filtered));
+        } catch (JsonProcessingException malformed) {
+            return false;
+        }
+    }
+
+    static Snapshot verified(String body, String sha256, int retry) {
+        if (body == null || !digest(body).equals(sha256)) throw invalid();
+        try {
+            Snapshot snapshot = READER.readValue(body);
+            if (snapshot == null || snapshot.version() != 1 || snapshot.mode() == null || snapshot.audience() == null
+                    || snapshot.audience().delegated() || snapshot.audience().links() == null
+                    || snapshot.audience().resources() == null || snapshot.audience().hosts() == null
+                    || snapshot.instructions() == null || snapshot.instructions().isEmpty() || snapshot.inputs() == null
+                    || snapshot.tools() == null || snapshot.schemaBytes() < 0
+                    || snapshot.bindingRevision() != null && snapshot.bindingRevision() <= 0
+                    || retry < 0 || retry > 1 || (retry == 1) != (snapshot.retryInstruction() != null)) throw invalid();
+            var instruction = snapshot.retryInstruction();
+            if (instruction != null && (!"core".equals(instruction.module()) || !"empty-retry".equals(instruction.id())
+                    || instruction.version() <= 0 || !digest(instruction.content()).equals(instruction.sha256()))) throw invalid();
+            snapshot.instructions().forEach(RequestEvidence::verifyInstruction);
+            var identities = snapshot.tools().stream().map(Definition::identity).toList();
+            if (!digest(encode(identities)).equals(snapshot.offerDigest())) throw invalid();
+            snapshot.tools().forEach(RequestEvidence::verifyDefinition);
+            return snapshot;
+        } catch (JsonProcessingException | IllegalArgumentException | NullPointerException malformed) {
+            throw invalid();
+        }
+    }
+
+    private static void verifyInstruction(InstructionSet.Snapshot instruction) {
+        if (instruction.content() == null || instruction.sources().isEmpty() || !isDigest(instruction.sha256())) throw invalid();
+        boolean redacted = false;
+        for (var source : instruction.sources()) {
+            if (source.module().isBlank() || source.id().isBlank() || !isDigest(source.sha256())
+                    || source.visibility() == null || source.version() != null && source.version() <= 0) throw invalid();
+            redacted |= source.visibility() == InstructionSet.Visibility.WITHHELD;
+        }
+        if (redacted != (instruction.redactedSha256() != null) || !digest(instruction.content()).equals(
+                redacted ? instruction.redactedSha256() : instruction.sha256())) throw invalid();
+    }
+
+    private static void verifyDefinition(Definition tool) {
+        var id = tool.identity();
+        if (tool.visibility() == null || id.contractVersion() <= 0 || id.capabilityKey().isBlank()
+                || !isDigest(id.definitionDigest())) throw invalid();
+        boolean included = tool.visibility() == InstructionSet.Visibility.INCLUDED;
+        if (included != (tool.description() != null) || included != (tool.inputSchema() != null)) throw invalid();
+        if (included && !id.definitionDigest().equals(digest(id.capabilityKey() + '\0' + tool.description()
+                + '\0' + tool.inputSchema()))) throw invalid();
+    }
+
+    private static boolean isDigest(String value) {
+        return value.length() == 64 && value.chars().allMatch(HexFormat::isHexDigit);
+    }
+
+    static BusinessException invalid() {
+        return BusinessException.coded(404, "CHAT_REQUEST_UNAVAILABLE");
+    }
 
     private static String encode(Object value) {
         try { return JSON.writeValueAsString(value); }
