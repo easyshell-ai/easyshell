@@ -170,10 +170,10 @@ public class ScheduledDispatchWaves {
                 keys.add(slot);
                 return Set.copyOf(keys);
             } catch (DuplicateKeyException occupied) {
-                throw new BusinessException(409, "SCHEDULE_TARGET_BUSY");
+                throw BusinessException.coded(409, "SCHEDULE_TARGET_BUSY");
             }
         }
-        throw new BusinessException(409, "SCHEDULE_CAPACITY_EXHAUSTED");
+        throw BusinessException.coded(409, "SCHEDULE_CAPACITY_EXHAUSTED");
     }
 
     private record Plan(Binding binding, Set<String> resources, List<Dispatch> jobs,

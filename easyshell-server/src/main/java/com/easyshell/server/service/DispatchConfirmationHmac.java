@@ -50,7 +50,7 @@ public final class DispatchConfirmationHmac {
             return signerFactory.get();
         } catch (IllegalArgumentException invalidConfiguration) {
             // Never include environment values or parser exceptions in API/log output.
-            throw new BusinessException(503, "DISPATCH_CONFIRMATION_UNAVAILABLE: deployment signing key is missing or invalid");
+            throw BusinessException.coded(503, "DISPATCH_CONFIRMATION_UNAVAILABLE");
         }
     }
 

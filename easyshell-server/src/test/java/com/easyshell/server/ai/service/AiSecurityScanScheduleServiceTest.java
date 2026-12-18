@@ -6,6 +6,7 @@ import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.model.entity.AiScheduledTask;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.repository.AiScheduledTaskRepository;
+import com.easyshell.server.ai.service.AiScheduleOccurrenceService.ScanSkip;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
@@ -61,8 +62,7 @@ class AiSecurityScanScheduleServiceTest {
 
     private AiSecurityScanScheduleService serviceWith(AiScheduleOccurrenceService journal, HostIdentityService ledger) {
         return new AiSecurityScanScheduleService(scheduledTasks, journal, targetResolver, ledger, scans,
-                recovery, scanRepository, sessions, workspaces, chatService, users, audit,
-                new com.easyshell.server.ai.security.SensitiveDataFilter(), new ObjectMapper());
+                recovery, scanRepository, sessions, workspaces, chatService, users, audit, new ObjectMapper());
     }
 
     @BeforeEach
@@ -257,7 +257,18 @@ class AiSecurityScanScheduleServiceTest {
                 anyString(), anyString(), anyList(), anyString()))
                 .thenThrow(new BusinessException(409, "SCHEDULE_DEFINITION_CHANGED", "SCHEDULE_DEFINITION_CHANGED"));
         service.execute(task(), PLANNED, null);
-        verify(occurrences).skipped("occ-1", "SCHEDULE_DEFINITION_CHANGED");
+        verify(occurrences).skipped("occ-1", ScanSkip.SCHEDULE_DEFINITION_CHANGED);
+        verifyNoInteractions(chatService);
+    }
+
+    @Test
+    void admissionConflictWithoutAnActiveScanCannotInventAnOverlap() {
+        when(scans.admitScheduled(anyLong(), anyString(), anyString(), any(), anyString(), anyString(),
+                anyString(), anyString(), anyList(), anyString()))
+                .thenThrow(new BusinessException(409, "SCAN_OVERLAP (scan 41)"));
+        service.execute(task(), PLANNED, null);
+        verify(occurrences).failScanClaim("occ-1", "SCAN_ADMISSION_FAILED");
+        verify(occurrences, never()).skippedOverlap(any(), any());
         verifyNoInteractions(chatService);
     }
 
@@ -284,7 +295,7 @@ class AiSecurityScanScheduleServiceTest {
 
         service.execute(task(), PLANNED, null);
 
-        verify(occurrences).skippedOverlap(eq("occ-1"), contains("PENDING/RUNNING/WAITING"), eq(99L));
+        verify(occurrences).skippedOverlap("occ-1", 99L);
         verify(audit).log(eq(7L), eq("alice"), eq("SECURITY_SCAN_SCHEDULE_SKIPPED"),
                 eq("ai_scheduled_task"), eq("5"), contains("SKIPPED_OVERLAP"), eq("scheduler"), eq("failure"));
         verifyNoInteractions(scans, chatService);
@@ -301,7 +312,7 @@ class AiSecurityScanScheduleServiceTest {
 
         service.execute(task(), PLANNED, null);
 
-        verify(occurrences).skippedOverlap(eq("occ-1"), contains("PENDING/RUNNING/WAITING"), eq(100L));
+        verify(occurrences).skippedOverlap("occ-1", 100L);
         verifyNoInteractions(scans, chatService);
     }
 
@@ -331,7 +342,8 @@ class AiSecurityScanScheduleServiceTest {
             assertThat(resolved.path("requestedAgentIds").size()).isEqualTo(50);
             assertThat(resolved.path("targets").size()).isEqualTo(48);
             assertThat(resolved.path("targets").get(0).path("generation").asLong()).isEqualTo(300L);
-            verify(occurrences).skipped("occ-1", "TARGET_NOT_ACTIVE: a-missing,z-missing");
+            assertThat(resolved.path("inactiveAgentIds").toString()).isEqualTo("[\"a-missing\",\"z-missing\"]");
+            verify(occurrences).skipped("occ-1", ScanSkip.TARGET_NOT_ACTIVE);
             verifyNoInteractions(scans, chatService);
         } finally {
             db.execute("SHUTDOWN");
@@ -345,7 +357,7 @@ class AiSecurityScanScheduleServiceTest {
 
         service.execute(task(), PLANNED, null);
 
-        verify(occurrences).skipped(eq("occ-1"), contains("TARGET_NOT_ACTIVE: host-1"));
+        verify(occurrences).skipped("occ-1", ScanSkip.TARGET_NOT_ACTIVE);
         verifyNoInteractions(scans, chatService);
     }
 
@@ -356,7 +368,7 @@ class AiSecurityScanScheduleServiceTest {
 
         service.execute(task(), PLANNED, null);
 
-        verify(occurrences).skipped("occ-1", "EXECUTION_ACCOUNT_DISABLED");
+        verify(occurrences).skipped("occ-1", ScanSkip.EXECUTION_ACCOUNT_DISABLED);
         verifyNoInteractions(scans, chatService);
     }
 
@@ -368,7 +380,7 @@ class AiSecurityScanScheduleServiceTest {
 
         service.execute(task, PLANNED, null);
 
-        verify(occurrences).skipped("occ-1", "INVALID_SECURITY_POLICY");
+        verify(occurrences).skipped("occ-1", ScanSkip.INVALID_SECURITY_POLICY);
         verifyNoInteractions(scans, chatService);
     }
 

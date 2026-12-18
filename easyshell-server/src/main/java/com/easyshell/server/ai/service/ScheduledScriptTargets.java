@@ -83,7 +83,7 @@ public class ScheduledScriptTargets {
     public void requireCurrent(Snapshot snapshot) {
         if (!valid(snapshot) || !snapshot.equals(resolve(snapshot.type(), snapshot.selectors(),
                 new TreeSet<>(), snapshot.agents(), true, LOCK))) {
-            throw new BusinessException(409, "SCHEDULE_TARGETS_CHANGED");
+            throw BusinessException.coded(409, "SCHEDULE_TARGETS_CHANGED");
         }
     }
 

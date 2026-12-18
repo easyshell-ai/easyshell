@@ -6,7 +6,7 @@ import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.model.entity.AiScheduledTask;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.repository.AiScheduledTaskRepository;
-import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.service.AiScheduleOccurrenceService.ScanSkip;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
@@ -59,7 +59,6 @@ public class AiSecurityScanScheduleService {
     private final AiChatService chatService;
     private final LiteUserAccess users;
     private final AuditLogService audit;
-    private final SensitiveDataFilter sensitiveDataFilter;
     private final ObjectMapper json;
     private AgentRepository agents;
 
@@ -80,7 +79,6 @@ public class AiSecurityScanScheduleService {
                                          @Lazy AiChatService chatService,
                                          LiteUserAccess users,
                                          AuditLogService audit,
-                                         SensitiveDataFilter sensitiveDataFilter,
                                          ObjectMapper json) {
         this.scheduledTasks = scheduledTasks;
         this.occurrences = occurrences;
@@ -94,7 +92,6 @@ public class AiSecurityScanScheduleService {
         this.chatService = chatService;
         this.users = users;
         this.audit = audit;
-        this.sensitiveDataFilter = sensitiveDataFilter;
         this.json = json;
     }
 
@@ -137,18 +134,18 @@ public class AiSecurityScanScheduleService {
 
         Long actorId = task.executionActor();
         if (actorId == null || actorId <= 0) {
-            skip(task, occurrenceId, "EXECUTION_ACCOUNT_NOT_BOUND", manualRun, triggerActor);
+            skip(task, occurrenceId, ScanSkip.EXECUTION_ACCOUNT_NOT_BOUND, manualRun, triggerActor);
             return;
         }
         String actorName;
         try {
             actorName = users.requireActive(actorId).getUsername();
         } catch (RuntimeException disabled) {
-            skip(task, occurrenceId, "EXECUTION_ACCOUNT_DISABLED", manualRun, triggerActor);
+            skip(task, occurrenceId, ScanSkip.EXECUTION_ACCOUNT_DISABLED, manualRun, triggerActor);
             return;
         }
         if (policy == null) {
-            skip(task, occurrenceId, "INVALID_SECURITY_POLICY", manualRun, triggerActor);
+            skip(task, occurrenceId, ScanSkip.INVALID_SECURITY_POLICY, manualRun, triggerActor);
             return;
         }
         if (!resolution.complete()) {
@@ -184,15 +181,15 @@ public class AiSecurityScanScheduleService {
                     occurrenceId, occurrenceKey, json(requestSnapshot), definitionJson,
                     resolution.targetGenerations(), "scheduler");
         } catch (BusinessException conflict) {
-            if ("SCHEDULE_DEFINITION_CHANGED".equals(conflict.getErrorCode())) {
-                skip(task, occurrenceId, conflict.getErrorCode(), manualRun, triggerActor);
+            if (ScanSkip.SCHEDULE_DEFINITION_CHANGED.name().equals(conflict.getErrorCode())) {
+                skip(task, occurrenceId, ScanSkip.SCHEDULE_DEFINITION_CHANGED, manualRun, triggerActor);
             } else if (conflict.getCode() == 409) {
                 Long original = scanRepository.findFirstByScheduledTaskIdAndStatusInOrderByIdDesc(
                         task.getId(), ACTIVE_SCAN_STATUSES).map(HostSecurityScan::getId).orElse(null);
-                overlap(task, occurrenceId, original, manualRun, triggerActor);
+                if (original != null) overlap(task, occurrenceId, original, manualRun, triggerActor);
+                else fail(task, occurrenceId, "SCAN_ADMISSION_FAILED", manualRun, triggerActor);
             } else {
-                fail(task, occurrenceId, "SCAN_ADMISSION_FAILED: " + conflict.getMessage(),
-                        manualRun, triggerActor);
+                fail(task, occurrenceId, "SCAN_ADMISSION_FAILED", manualRun, triggerActor);
             }
             return;
         }
@@ -262,13 +259,13 @@ public class AiSecurityScanScheduleService {
         try {
             resolved = targetResolver.resolve(task);
         } catch (RuntimeException invalid) {
-            return new TargetResolution(List.of(), List.of(), List.of(), List.of(), "TARGET_RESOLUTION_FAILED");
+            return new TargetResolution(List.of(), List.of(), List.of(), List.of(), ScanSkip.TARGET_RESOLUTION_FAILED);
         }
         TreeSet<String> unique = new TreeSet<>();
         for (String agentId : resolved) if (agentId != null && !agentId.isBlank()) unique.add(agentId.trim());
         if (unique.size() > 50) {
             return new TargetResolution(List.copyOf(unique), List.of(), List.of(), List.of(),
-                    "TARGET_LIMIT_EXCEEDED");
+                    ScanSkip.TARGET_LIMIT_EXCEEDED);
         }
         List<String> agentIds = List.copyOf(unique);
         Map<String, Long> generations = agentIds.isEmpty() ? Map.of() : identities.activeGenerations(agentIds);
@@ -284,8 +281,8 @@ public class AiSecurityScanScheduleService {
                 frozen.add(new HostSecurityScanAdmissionWriter.TargetGeneration(agentId, generation));
             }
         }
-        String reason = unique.isEmpty() ? "NO_TARGET_HOSTS"
-                : inactive.isEmpty() ? null : "TARGET_NOT_ACTIVE: " + String.join(",", inactive);
+        ScanSkip reason = unique.isEmpty() ? ScanSkip.NO_TARGET_HOSTS
+                : inactive.isEmpty() ? null : ScanSkip.TARGET_NOT_ACTIVE;
         return new TargetResolution(agentIds, List.copyOf(active), List.copyOf(frozen),
                 inactive, reason);
     }
@@ -389,24 +386,20 @@ public class AiSecurityScanScheduleService {
 
     private void overlap(AiScheduledTask task, String occurrenceId, Long originalScanId,
                          boolean manualRun, Long triggerActor) {
-        String reason = originalScanId == null
-                ? "Another scan of this plan is PENDING/RUNNING/WAITING"
-                : "Another scan of this plan is PENDING/RUNNING/WAITING (scan " + originalScanId + ")";
-        occurrences.skippedOverlap(occurrenceId, reason, originalScanId);
-        auditSkip(task, occurrenceId, "SKIPPED_OVERLAP", reason, manualRun, triggerActor);
+        occurrences.skippedOverlap(occurrenceId, originalScanId);
+        auditSkip(task, occurrenceId, "SKIPPED_OVERLAP", "SCAN_OVERLAP, scan=" + originalScanId, manualRun, triggerActor);
     }
 
-    private void skip(AiScheduledTask task, String occurrenceId, String reason,
+    private void skip(AiScheduledTask task, String occurrenceId, ScanSkip reason,
                       boolean manualRun, Long triggerActor) {
         occurrences.skipped(occurrenceId, reason);
-        auditSkip(task, occurrenceId, "SKIPPED", reason, manualRun, triggerActor);
+        auditSkip(task, occurrenceId, "SKIPPED", reason.name(), manualRun, triggerActor);
     }
 
     private void fail(AiScheduledTask task, String occurrenceId, String reason,
                       boolean manualRun, Long triggerActor) {
-        String safeReason = sensitiveDataFilter.filter(reason);
-        occurrences.failScanClaim(occurrenceId, safeReason);
-        auditSkip(task, occurrenceId, "FAILED", safeReason, manualRun, triggerActor);
+        occurrences.failScanClaim(occurrenceId, reason);
+        auditSkip(task, occurrenceId, "FAILED", reason, manualRun, triggerActor);
     }
 
     private void auditSkip(AiScheduledTask task, String occurrenceId, String result, String reason,
@@ -441,7 +434,7 @@ public class AiSecurityScanScheduleService {
 
     private record TargetResolution(List<String> requestedAgentIds, List<String> activeAgentIds,
                                     List<HostSecurityScanAdmissionWriter.TargetGeneration> targetGenerations,
-                                    List<String> inactiveAgentIds, String reason) {
+                                    List<String> inactiveAgentIds, ScanSkip reason) {
         boolean complete() {
             return reason == null && !targetGenerations.isEmpty();
         }

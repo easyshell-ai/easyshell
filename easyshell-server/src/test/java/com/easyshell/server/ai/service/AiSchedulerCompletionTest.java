@@ -64,9 +64,17 @@ class AiSchedulerCompletionTest {
     }
 
     @Test void failedSigningSurfacesTheSafeReasonWithoutTheDiagnostic() {
-        when(inspect.create("occ")).thenThrow(new BusinessException(503, "DISPATCH_CONFIRMATION_UNAVAILABLE: private detail"));
+        when(inspect.create("occ")).thenThrow(new BusinessException(503, "DISPATCH_CONFIRMATION_UNAVAILABLE", "SCHEDULE_TARGET_BUSY"));
         scheduler.executeScheduledTaskAsync(task, 12L, "one");
         verify(occurrences, timeout(5000)).failUnbound("occ", "DISPATCH_CONFIRMATION_UNAVAILABLE");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SCHEDULE_TARGET_BUSY", "DISPATCH_CONFIRMATION_UNAVAILABLE: private detail"})
+    void diagnosticTextCannotSelectAnOccurrenceReason(String diagnostic) {
+        when(inspect.create("occ")).thenThrow(new BusinessException(503, diagnostic));
+        scheduler.executeScheduledTaskAsync(task, 12L, "one");
+        verify(occurrences, timeout(5000)).failUnbound("occ", "SUBMISSION_FAILED");
     }
 
     @Test void exceptionAfterBindingCanOnlyAttemptAnUnboundCompareAndSet() {

@@ -13,7 +13,8 @@ class DispatchConfirmationHmacConfigurationTest {
         assertThatThrownBy(() -> signatures.sign(new DispatchConfirmation()))
                 .isInstanceOf(BusinessException.class)
                 .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(503))
-                .hasMessage("DISPATCH_CONFIRMATION_UNAVAILABLE: deployment signing key is missing or invalid");
+                .hasMessage("DISPATCH_CONFIRMATION_UNAVAILABLE")
+                .satisfies(e -> assertThat(((BusinessException) e).getErrorCode()).isEqualTo("DISPATCH_CONFIRMATION_UNAVAILABLE"));
         var c = new DispatchConfirmation(); c.setIntentHmac("a".repeat(64));
         assertThatThrownBy(() -> signatures.valid(c)).isInstanceOf(BusinessException.class);
     }
@@ -23,7 +24,8 @@ class DispatchConfirmationHmacConfigurationTest {
             assertThatThrownBy(() -> new DispatchConfirmationHmac(invalid).sign(new DispatchConfirmation()))
                     .isInstanceOf(BusinessException.class)
                     .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(503))
-                    .hasMessage("DISPATCH_CONFIRMATION_UNAVAILABLE: deployment signing key is missing or invalid");
+                    .hasMessage("DISPATCH_CONFIRMATION_UNAVAILABLE")
+                    .satisfies(e -> assertThat(((BusinessException) e).getErrorCode()).isEqualTo("DISPATCH_CONFIRMATION_UNAVAILABLE"));
         }
     }
 }

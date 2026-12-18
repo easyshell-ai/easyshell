@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.service.AiScheduleOccurrenceService.ScanSkip;
 import com.easyshell.server.ai.service.AiScheduleOccurrenceService.ScriptSlot;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanStatus;
@@ -156,12 +157,57 @@ class AiScheduleOccurrenceServiceTest {
         jdbc.update("UPDATE ai_schedule_occurrence SET state='SENT',scan_id=99,run_id='run-original' WHERE id=?", original);
         String id = occurrences.claimSecurity(13L, "security:13:1795316700:v1", plan.plusSeconds(300), 1,
                 "{}", "{}", ScheduleTrigger.TIMER);
-        occurrences.skippedOverlap(id, "Another scan of this plan is RUNNING", 99L);
+        occurrences.skippedOverlap(id, 99L);
+        jdbc.update("UPDATE ai_schedule_occurrence SET skip_reason='(scan 41)' WHERE id=?", id);
         var row = occurrences.list(13L, 20).stream().filter(item -> item.id().equals(id)).findFirst().orElseThrow();
         assertThat(row.state()).isEqualTo("SKIPPED_OVERLAP");
         assertThat(row.scanId()).isEqualTo(99L);
         assertThat(row.runId()).isEqualTo("run-original");
-        assertThat(row.skipReason()).contains("RUNNING");
+        assertThat(row.reasonCode()).isNull();
+        assertThat(occurrences.list(13L, 1, 99L, null)).singleElement()
+                .extracting(AiScheduleOccurrenceService.Occurrence::id).isEqualTo(original);
+    }
+
+    @Test void onlyExactSkipCodesAndFrozenInactiveIdsSupplyReasonFacts() {
+        var plan = Instant.parse("2026-11-22T03:00:00Z");
+        String targets = """
+                {"schemaVersion":1,"inactiveAgentIds":["node,one","node (scan 41)"]}
+                """;
+        String id = occurrences.claimSecurity(15, "security:15:1795316400:v1", plan, 1,
+                "{}", targets, ScheduleTrigger.TIMER);
+        occurrences.skipped(id, ScanSkip.TARGET_NOT_ACTIVE);
+        var row = occurrences.list(15, 1).get(0);
+        assertThat(row.reasonCode()).isEqualTo("TARGET_NOT_ACTIVE");
+        assertThat(row.inactiveTargetCount()).isEqualTo(2);
+        assertThat(row.scanId()).isNull();
+
+        jdbc.update("UPDATE ai_schedule_occurrence SET skip_reason='EXECUTION_ACCOUNT_DISABLED' WHERE id=?", id);
+        row = occurrences.list(15, 1).get(0);
+        assertThat(row.reasonCode()).isEqualTo("EXECUTION_ACCOUNT_DISABLED");
+        assertThat(row.inactiveTargetCount()).isNull();
+
+        jdbc.update("UPDATE ai_schedule_occurrence SET skip_reason='TARGET_NOT_ACTIVE: a,b (scan 41)' WHERE id=?", id);
+        row = occurrences.list(15, 1).get(0);
+        assertThat(row.reasonCode()).isNull();
+        assertThat(row.inactiveTargetCount()).isNull();
+        assertThat(row.scanId()).isNull();
+
+        jdbc.update("UPDATE ai_schedule_occurrence SET skip_reason='TARGET_NOT_ACTIVE',target_snapshot_json=? WHERE id=?",
+                "{\"schemaVersion\":1,\"inactiveAgentIds\":[\"host\",null]}", id);
+        assertThat(occurrences.list(15, 1).get(0).inactiveTargetCount()).isNull();
+    }
+
+    @Test void scriptCodesAreBoundToJournalStateAndNeverExtractedFromDiagnostics() {
+        var now = Instant.parse("2026-11-22T03:00:00Z");
+        var slot = new ScriptSlot(16, "cron:1795316400", now.getEpochSecond(), 1, ScheduleTrigger.TIMER);
+        String id = occurrences.recordScript(slot, "SKIPPED", "MISSED_SLOT", "{}", null, now);
+        assertThat(occurrences.list(16, 1).get(0).reasonCode()).isEqualTo("MISSED_SLOT");
+        jdbc.update("UPDATE ai_schedule_occurrence SET skip_reason='MISSED_SLOT: private' WHERE id=?", id);
+        assertThat(occurrences.list(16, 1).get(0).reasonCode()).isNull();
+        jdbc.update("UPDATE ai_schedule_occurrence SET state='FAILED',error='TARGET_COVERAGE_INCOMPLETE' WHERE id=?", id);
+        assertThat(occurrences.list(16, 1).get(0).reasonCode()).isEqualTo("TARGET_COVERAGE_INCOMPLETE");
+        jdbc.update("UPDATE ai_schedule_occurrence SET state='CANCELLED' WHERE id=?", id);
+        assertThat(occurrences.list(16, 1).get(0).reasonCode()).isNull();
     }
 
     @Test void anOldClaimCanOnlyBeReconciledAndCannotAuthorizeANewTimer() {

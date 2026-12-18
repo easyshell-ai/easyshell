@@ -40,7 +40,55 @@ public class AiScheduleOccurrenceService {
                              Long createdAtEpochMs, String scheduledFor, Integer definitionVersion,
                              String definitionSnapshotJson, String targetSnapshotJson,
                              Long scanId, String runId, String skipReason, ScheduledScriptCron.Snapshot calendar,
-                             String triggerKind, Long requestedBy) {}
+                             String triggerKind, Long requestedBy, String reasonCode, Integer inactiveTargetCount) {}
+
+    enum ScanSkip {
+        EXECUTION_ACCOUNT_NOT_BOUND, EXECUTION_ACCOUNT_DISABLED, INVALID_SECURITY_POLICY,
+        TARGET_RESOLUTION_FAILED, TARGET_LIMIT_EXCEEDED, NO_TARGET_HOSTS, TARGET_NOT_ACTIVE,
+        SCHEDULE_DEFINITION_CHANGED
+    }
+
+    // Only the script journal with a planned epoch writes fixed failure codes. Scan errors are diagnostics.
+    private static String reasonCode(boolean script, String state, String skip, String error) {
+        if ("SKIPPED".equals(state) && skip != null) {
+            if (script) return "MISSED_SLOT".equals(skip) || "INVALID_SLOT".equals(skip) ? skip : null;
+            for (ScanSkip code : ScanSkip.values()) if (code.name().equals(skip)) return skip;
+        }
+        if (!script || error == null) return null;
+        return switch (state) {
+            case "FAILED" -> switch (error) {
+                case "EXECUTION_ACCOUNT_UNAVAILABLE", "EMPTY_SCRIPT", "SCHEDULE_PARAMETERS_REQUIRED",
+                     "TARGET_COVERAGE_INCOMPLETE", "WORKER_QUEUE_FULL", "SCHEDULE_TARGET_BUSY",
+                     "SCHEDULE_CAPACITY_EXHAUSTED", "DISPATCH_CONFIRMATION_UNAVAILABLE", "SUBMISSION_FAILED",
+                     "CLAIM_EXPIRED", "JOBS_FAILED", "CONFIRMATION_INVALID" -> error;
+                default -> null;
+            };
+            case "CANCELLED" -> switch (error) {
+                case "CONFIRMATION_REJECTED", "CONFIRMATION_EXPIRED", "CONFIRMATION_INVALID",
+                     "EXECUTION_ACCOUNT_UNAVAILABLE" -> error;
+                default -> null;
+            };
+            case "UNKNOWN" -> "EXECUTION_EVIDENCE_INCOMPLETE".equals(error) ? error : null;
+            default -> null;
+        };
+    }
+
+    private static Integer inactiveTargetCount(String code, String snapshot) {
+        if (!ScanSkip.TARGET_NOT_ACTIVE.name().equals(code) || snapshot == null) return null;
+        try {
+            var data = SNAPSHOTS.readTree(snapshot);
+            if (positiveId(data.path("schemaVersion")) != 1) return null;
+            var inactive = data.path("inactiveAgentIds");
+            if (!inactive.isArray() || inactive.isEmpty() || inactive.size() > 50) return null;
+            var unique = new java.util.HashSet<String>();
+            for (var id : inactive) {
+                if (!id.isTextual() || id.textValue().isBlank() || !unique.add(id.textValue())) return null;
+            }
+            return unique.size();
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+            return null;
+        }
+    }
 
     private static ScheduledScriptCron.Snapshot calendar(String snapshot) {
         if (snapshot == null || snapshot.isBlank()) return null;
@@ -307,14 +355,14 @@ public class AiScheduleOccurrenceService {
     }
 
     /** Target/actor/policy precondition was not met. No AI run starts and no retry is scheduled. */
-    public void skipped(String id, String reason) {
-        updateSecurity(id, "SKIPPED", null, null, reason, reason);
+    void skipped(String id, ScanSkip reason) {
+        updateSecurity(id, "SKIPPED", null, null, reason.name(), reason.name());
     }
 
     /** Another occurrence of the same plan is PENDING/RUNNING/WAITING; link it when known. */
-    public void skippedOverlap(String id, String reason, Long originalScanId) {
+    void skippedOverlap(String id, Long originalScanId) {
         String originalRunId = originalScanId == null ? null : runIdForScan(originalScanId);
-        updateSecurity(id, "SKIPPED_OVERLAP", originalScanId, originalRunId, reason, reason);
+        updateSecurity(id, "SKIPPED_OVERLAP", originalScanId, originalRunId, "SCAN_OVERLAP", "SCAN_OVERLAP");
     }
 
     private String runIdForScan(Long scanId) {
@@ -355,15 +403,21 @@ public class AiScheduleOccurrenceService {
                     var created = rs.getObject(8, LocalDateTime.class);
                     var scheduled = rs.getObject(9, LocalDateTime.class);
                     Long epoch = (Long) rs.getObject(16);
+                    String state = rs.getString("state");
+                    String error = rs.getString("error");
+                    String skip = rs.getString("skip_reason");
+                    String targets = rs.getString("target_snapshot_json");
+                    String code = reasonCode(epoch != null, state, skip, error);
                     return new Occurrence(rs.getString(1), rs.getLong(2), rs.getString(3),
-                            rs.getString(4), (Long) rs.getObject(5), rs.getString(6), rs.getString(7),
+                            state, (Long) rs.getObject(5), rs.getString(6), error,
                             StorageTime.iso(created),
                             created == null ? null : StorageTime.instant(created).toEpochMilli(),
                             epoch != null ? Instant.ofEpochSecond(epoch).toString()
                                     : StorageTime.iso(scheduled),
-                            (Integer) rs.getObject(10), rs.getString(11), rs.getString(12),
-                            (Long) rs.getObject(13), rs.getString(14), rs.getString(15), calendar(rs.getString(11)),
-                            rs.getString("trigger_kind"), rs.getObject("requested_by", Long.class));
+                            (Integer) rs.getObject(10), rs.getString(11), targets,
+                            (Long) rs.getObject(13), rs.getString(14), skip, calendar(rs.getString(11)),
+                            rs.getString("trigger_kind"), rs.getObject("requested_by", Long.class),
+                            code, inactiveTargetCount(code, targets));
                 },
                 args.toArray());
     }

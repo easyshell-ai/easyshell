@@ -223,8 +223,7 @@ public class AiSchedulerService {
     private static String submissionFailure(RuntimeException failure) {
         if (!(failure instanceof BusinessException business)) return "SUBMISSION_FAILED";
         // Only public reason codes may reach history. Never copy scripts, provider messages or SQL errors.
-        String code = Objects.toString(business.getErrorCode(), Objects.toString(business.getMessage(), ""));
-        if (code.startsWith("DISPATCH_CONFIRMATION_UNAVAILABLE:")) return "DISPATCH_CONFIRMATION_UNAVAILABLE";
+        String code = Objects.toString(business.getErrorCode(), "");
         return switch (code) {
             case "SCHEDULE_TARGET_BUSY", "SCHEDULE_CAPACITY_EXHAUSTED", "DISPATCH_CONFIRMATION_UNAVAILABLE" -> code;
             case "SCHEDULE_TARGETS_CHANGED" -> "TARGET_COVERAGE_INCOMPLETE";
