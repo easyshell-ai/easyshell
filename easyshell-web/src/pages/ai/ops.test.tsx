@@ -576,7 +576,7 @@ it('restores the original scope and binding without reverting the edited name', 
   expect(vi.mocked(saveOpsPlan).mock.calls[0][0].networkProbes).toBeUndefined();
 });
 
-it('opens a pending configuration with no new run request and reads back uncertain explicit starts', async () => {
+it('opens a pending configuration with no new run request and leaves lost run receipts unresolved', async () => {
   const original = { ...initialPlan, status: 'WAITING',
     configuration: { sessionId: 'ops_config_original', status: 'WAITING' } };
   vi.mocked(listOpsPlans).mockResolvedValue(ok([original]));
@@ -597,9 +597,9 @@ it('opens a pending configuration with no new run request and reads back uncerta
     configuration: { sessionId: 'ops_config_accepted', status: 'RUNNING' } }));
   render(<MemoryRouter><PlanRoutes /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: /aiOps\.aiSetup/ }));
-  expect(await screen.findByRole('heading', { name: 'ops_config_accepted' })).toBeTruthy();
-  expect(getOpsPlan).toHaveBeenCalledWith(4);
-  expect(runOpsPlan).toHaveBeenCalledExactlyOnceWith(4);
+  expect(await screen.findByText('aiOps.setupRequestUnknown')).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: 'ops_config_accepted' })).toBeNull();
+  expect(runOpsPlan).toHaveBeenCalledExactlyOnceWith(4, initialPlan.version);
 });
 
 it('returns from a plan to the same page of the list', async () => {

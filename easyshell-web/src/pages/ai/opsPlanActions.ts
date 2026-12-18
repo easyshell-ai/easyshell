@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { deleteOpsPlan, getOpsConfigurationSession, getOpsPlan, runOpsPlan, type OpsPlan } from '../../api/aiOps';
+import { deleteOpsPlan, getOpsConfigurationSession, runOpsPlan, type OpsPlan } from '../../api/aiOps';
 import { getMe } from '../../api/auth';
 import { getSessionEpoch } from '../../api/request';
 import { opsSetupChatPath } from '../../router/paths';
@@ -20,10 +20,11 @@ export function configurationStatus(plan: OpsPlan): string | undefined {
   const status = plan.status?.toUpperCase();
   return plan.configuration?.status?.toUpperCase()
     || (status && status !== 'READY' && status !== 'DISABLED'
-      && (configurationSessionId(plan) || activePlanStates.has(status)) ? status : undefined);
+      && (configurationSessionId(plan) || activePlanStates.has(status) || status === 'UNKNOWN') ? status : undefined);
 }
 
 export function newConfigurationSession(previous: OpsPlan | null, plan: OpsPlan): string | undefined {
+  if (configurationStatus(plan) === 'CANCELLED') return;
   const id = configurationSessionId(plan);
   return previous && id === configurationSessionId(previous) ? undefined : id;
 }
@@ -63,19 +64,23 @@ export function useOpsPlanActions(reload: () => void, hasPlanOwners: boolean, on
     if (account.data.id !== owner) return 'errors.ACCESS_DENIED';
   };
 
+  const startIssue = (plan: OpsPlan) => {
+    if (!plan.enabled) return 'aiOps.planView.pausedTriggers';
+    if (readiness && !readiness.aiEnabled) return 'workspace.aiDisabledTitle';
+    if (readiness && !plan.provider && !plan.model && !readiness.chatReady) return 'workspace.aiNotConfiguredTitle';
+  };
+
   const setupAction = (plan: OpsPlan) => {
-    const active = activePlanStates.has(configurationStatus(plan) ?? '');
+    const status = configurationStatus(plan);
+    const active = plan.enabled && activePlanStates.has(status ?? '');
     const id = configurationSessionId(plan);
-    const label = active ? 'aiOps.continueSetup' : id && plan.autoConfigure !== false ? 'aiOps.retrySetup' : 'aiOps.aiSetup';
     const permission = permissionIssue(plan);
-    if (permission) return { label, blocked: permission };
-    if (active) return { label, sessionId: id, blocked: id ? undefined : 'aiOps.referenceUnavailable' };
-    if (!plan.enabled) return { label, blocked: 'aiOps.planView.pausedTriggers' };
-    if (readiness && !readiness.aiEnabled) return { label, blocked: 'workspace.aiDisabledTitle' };
-    if (readiness && !plan.provider && !plan.model && !readiness.chatReady) {
-      return { label, blocked: 'workspace.aiNotConfiguredTitle' };
+    if (active || status === 'UNKNOWN') {
+      const label = active ? 'aiOps.continueSetup' : 'aiOps.initializationSession';
+      return { label, sessionId: id, blocked: permission ?? (id ? undefined : 'aiOps.referenceUnavailable') };
     }
-    return { label };
+    const label = id && plan.autoConfigure !== false ? 'aiOps.retrySetup' : 'aiOps.aiSetup';
+    return { label, blocked: permission ?? startIssue(plan) };
   };
 
   const performSetupAction = async (plan: OpsPlan, action: (current: () => boolean) => Promise<void>) => {
@@ -97,7 +102,7 @@ export function useOpsPlanActions(reload: () => void, hasPlanOwners: boolean, on
     try {
       const response = await getOpsConfigurationSession(id);
       if (!current()) return;
-      if (response.code === 200 && response.data?.planId === plan.id && !response.data.planDeleted
+      if (response.code === 200 && response.data?.planId === plan.id && response.data.planDeleted === false
         && response.data.configuration?.sessionId === id) {
         navigate(opsSetupChatPath(id, plan.id, page, section));
         return;
@@ -112,10 +117,11 @@ export function useOpsPlanActions(reload: () => void, hasPlanOwners: boolean, on
     const { blocked, sessionId } = setupAction(plan);
     if (blocked) return;
     if (sessionId) return openSetupSession(plan, sessionId);
+
     return performSetupAction(plan, async current => {
       const rejected = (code: number | undefined) => code != null && code >= 400 && code < 500 && code !== 408;
       try {
-        const response = await runOpsPlan(plan.id);
+        const response = await runOpsPlan(plan.id, plan.version);
         if (!current()) return;
         if (response.code === 200 && response.data?.sessionId) {
           navigate(opsSetupChatPath(response.data.sessionId, plan.id, page, section));
@@ -134,19 +140,7 @@ export function useOpsPlanActions(reload: () => void, hasPlanOwners: boolean, on
         }
       }
 
-      // A lost receipt can follow a committed write. Only read the plan to confirm it.
-      try {
-        const response = await getOpsPlan(plan.id);
-        if (!current()) return;
-        const confirmed = response.code === 200 && response.data?.id === plan.id
-          ? newConfigurationSession(plan, response.data) : undefined;
-        if (confirmed) {
-          navigate(opsSetupChatPath(confirmed, plan.id, page, section));
-          return;
-        }
-      } catch {
-        // A failed confirmation leaves the outcome unknown.
-      }
+      // The latest configuration might belong to a different tab, even at the same plan version.
       if (current()) setError(t('aiOps.setupRequestUnknown'));
     });
   };

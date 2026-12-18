@@ -141,8 +141,10 @@ export function deleteOpsPlan(id: number): Promise<ApiResponse<void>> {
   return request.delete(planPath(id));
 }
 
-export function runOpsPlan(id: number): Promise<ApiResponse<OpsStart>> {
-  return request.post(`${planPath(id)}/run`);
+export function runOpsPlan(id: number, version?: number): Promise<ApiResponse<OpsStart>> {
+  const path = `${planPath(id)}/run`;
+  return version == null ? request.post(path)
+    : request.post(path, undefined, { headers: { 'X-Plan-Version': String(version) } });
 }
 
 export function listOpsIncidents(params: OpsIncidentFilters): Promise<ApiResponse<OpsIncidentPage>> {
