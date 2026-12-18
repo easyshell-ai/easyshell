@@ -93,16 +93,4 @@ final class ExternalQuery {
         }
         return OMIT.contains(word);
     }
-
-    static String matchingQuery(List<String> terms, List<String> allowed) {
-        if (allowed == null || allowed.isEmpty() || allowed.size() > 64) return null;
-        var matches = new LinkedHashSet<String>();
-        for (String input : allowed) {
-            if (input == null || input.length() > 32) continue;
-            String word = input.strip().toLowerCase(Locale.ROOT);
-            if (terms.contains(word)) matches.add(word);
-        }
-        if (matches.isEmpty()) return null;
-        return String.join(" ", terms.stream().filter(t -> matches.contains(t) || CODES.contains(t)).toList());
-    }
 }
