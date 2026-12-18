@@ -29,6 +29,7 @@ interface RequestOptions {
 
 const CHAT_RUNS = "/api/v1/ai/chat/runs";
 const CHAT_WAIT_MS = 20_000;
+export const SCHEDULED_TASKS = "/api/v1/ai/scheduled-tasks";
 
 export class EasyShellClient {
   private readonly config: EasyShellConfig;
@@ -50,6 +51,15 @@ export class EasyShellClient {
   public async notification(requestId: string, body?: { message: string; channels: string[] }) {
     return this.request(body ? "POST" : "GET", "/api/v1/ai/notifications/deliveries", body, undefined,
       { idempotencyKey: requestId, signal: AbortSignal.timeout(20_000) });
+  }
+
+  public async inspection(request: { action: "run" | "lookup"; taskId: number; definitionVersion: number; requestId: string }) {
+    const { action, taskId, definitionVersion, requestId } = request;
+    const path = `${SCHEDULED_TASKS}/${taskId}/run`;
+    const options = { idempotencyKey: requestId, signal: AbortSignal.timeout(20_000) };
+    return action === "run"
+      ? this.request("POST", path, { definitionVersion }, undefined, options)
+      : this.request("GET", path, undefined, { definitionVersion: String(definitionVersion) }, options);
   }
 
   public async put<T>(path: string, body?: unknown): Promise<T> {

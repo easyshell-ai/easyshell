@@ -1,11 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { idNumberParam, longIdParam, sizeParam } from "./params.js";
-import type { EasyShellClient } from "../client.js";
-import { toMcpError } from "../errors.js";
+import { chatRequestId, idNumberParam, longIdParam, sizeParam } from "./params.js";
+import { type EasyShellClient, SCHEDULED_TASKS } from "../client.js";
+import { EasyShellError } from "../errors.js";
 import { apiQuery, pickFields, readOnlyHints, toolResult } from "./result.js";
 
-const SCHEDULED_TASKS = "/api/v1/ai/scheduled-tasks";
 const INSPECTION_REPORTS = "/api/v1/ai/inspect/reports";
 const SCHEDULE_FIELDS = [
   "id", "name", "description", "taskType", "enabled", "cronExpression", "timeZone", "targetType",
@@ -21,28 +20,32 @@ const REPORT_FIELDS = [
 ];
 const ANALYSIS_LIMIT = 4_000;
 
+const nonBlank = z.string().refine(value => value.trim().length > 0);
+const recorded = z.object({
+  scheduledTaskId: z.number(),
+  definitionVersion: z.number(),
+  status: z.literal("RECORDED"),
+  occurrenceId: nonBlank,
+  state: nonBlank,
+});
+
 export function registerInspectionTools(server: McpServer, client: EasyShellClient) {
   server.tool(
     "list_scheduled_tasks",
     "List all scheduled inspection tasks with their cron expressions, status, and last run time.",
     {},
-    async () => {
-      try {
-        const result = await client.get("/api/v1/ai/scheduled-tasks");
-        return {
-          content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
-        };
-      } catch (error) {
-        return toMcpError(error);
-      }
-    }
+    readOnlyHints,
+    () => toolResult(client.get(SCHEDULED_TASKS)),
   );
 
   server.tool(
     "trigger_inspection",
-    "Manually trigger a scheduled inspection task to run immediately.",
+    "Run a saved script or security scan at the specified definition version. RECORDED confirms an occurrence, not completion. For UNKNOWN or a lost reply, use lookup with the original taskId, definitionVersion and requestId. Never run again for recovery.",
     {
-      taskId: idNumberParam("Scheduled task ID"),
+      action: z.enum(["run", "lookup"]),
+      taskId: longIdParam("Scheduled task ID"),
+      definitionVersion: idNumberParam("Definition version from get_scheduled_task"),
+      requestId: chatRequestId.unwrap().describe("Choose and retain a unique ID before running"),
     },
     {
       title: "Trigger inspection",
@@ -51,16 +54,20 @@ export function registerInspectionTools(server: McpServer, client: EasyShellClie
       idempotentHint: false,
       openWorldHint: true,
     },
-    async ({ taskId }: { taskId: number }) => {
-      try {
-        const result = await client.post(`/api/v1/ai/scheduled-tasks/${taskId}/run`);
-        return {
-          content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
-        };
-      } catch (error) {
-        return toMcpError(error);
+    request => toolResult(client.inspection(request).catch(error => {
+      if (error instanceof EasyShellError && error.statusCode >= 400 && error.statusCode < 500
+        && ![401, 408].includes(error.statusCode)) {
+        throw new EasyShellError("Inspection request rejected.", error.statusCode, error.code);
       }
-    }
+      return undefined;
+    }).then(value => {
+      const { taskId, definitionVersion, requestId } = request;
+      const receipt = recorded.safeParse(value);
+      if (receipt.success && receipt.data.scheduledTaskId === taskId && receipt.data.definitionVersion === definitionVersion) {
+        return { requestId, ...receipt.data };
+      }
+      return { requestId, scheduledTaskId: taskId, definitionVersion, status: "UNKNOWN" };
+    })),
   );
 
   server.tool(
@@ -70,6 +77,7 @@ export function registerInspectionTools(server: McpServer, client: EasyShellClie
       page: z.number().int().min(0).max(2_147_483_647).default(0).optional(),
       size: sizeParam(20, 100),
     },
+    readOnlyHints,
     (params) => toolResult(client.get(INSPECTION_REPORTS, apiQuery(params))),
   );
 
