@@ -6938,6 +6938,7 @@
     "CHAT_MODEL_UNAVAILABLE": "沒有可用的對話模型，請檢查模型設定。",
     "MODEL_CONNECTION_CHANGED": "同步期間連線已變更，請重新整理模型清單。",
     "MODEL_MEDIA_UNSUPPORTED": "請選擇支援目前附件的模型。",
+    "ATTACHMENT_MATERIAL_UNAVAILABLE": "附件已無法使用，請檢查存取權限或重新上傳檔案。",
     "MODEL_CONTEXT_WINDOW_EXCEEDED": "請求超出模型的上下文視窗，請壓縮對話或切換至上下文視窗更大的模型。",
     "MODEL_TOOL_LIMIT_EXCEEDED": "此對話的工具數量超過模型上限，請移除部分工具或切換模型。",
     "MODEL_OUTPUT_LIMIT_EXCEEDED": "設定的輸出長度超過模型上限。",

@@ -6938,6 +6938,7 @@
     "CHAT_MODEL_UNAVAILABLE": "Aucun modèle de discussion compatible. Vérifiez les paramètres.",
     "MODEL_CONNECTION_CHANGED": "La connexion a changé pendant la synchronisation. Actualisez la liste des modèles.",
     "MODEL_MEDIA_UNSUPPORTED": "Choisissez un modèle compatible avec les pièces jointes.",
+    "ATTACHMENT_MATERIAL_UNAVAILABLE": "Une pièce jointe n’est plus disponible. Vérifiez vos droits d’accès ou téléversez à nouveau le fichier.",
     "MODEL_CONTEXT_WINDOW_EXCEEDED": "La requête dépasse la fenêtre de contexte. Compressez la conversation ou choisissez un modèle avec une fenêtre plus grande.",
     "MODEL_TOOL_LIMIT_EXCEEDED": "Trop d’outils pour ce modèle. Retirez des outils ou changez de modèle.",
     "MODEL_OUTPUT_LIMIT_EXCEEDED": "La longueur de sortie configurée dépasse la limite du modèle.",

@@ -6938,6 +6938,7 @@
     "CHAT_MODEL_UNAVAILABLE": "Kein passendes Chatmodell verfügbar. Prüfen Sie die Einstellungen.",
     "MODEL_CONNECTION_CHANGED": "Die Verbindung hat sich während der Synchronisierung geändert. Aktualisieren Sie die Modellliste.",
     "MODEL_MEDIA_UNSUPPORTED": "Wählen Sie ein Modell, das die Anhänge unterstützt.",
+    "ATTACHMENT_MATERIAL_UNAVAILABLE": "Ein Anhang ist nicht mehr verfügbar. Prüfen Sie Ihre Zugriffsrechte oder laden Sie die Datei erneut hoch.",
     "MODEL_CONTEXT_WINDOW_EXCEEDED": "Die Anfrage überschreitet das Kontextfenster. Komprimieren Sie den Chat oder wählen Sie ein Modell mit größerem Kontextfenster.",
     "MODEL_TOOL_LIMIT_EXCEEDED": "Zu viele Werkzeuge für dieses Modell. Entfernen Sie Werkzeuge oder wechseln Sie das Modell.",
     "MODEL_OUTPUT_LIMIT_EXCEEDED": "Die konfigurierte Ausgabelänge überschreitet das Modelllimit.",

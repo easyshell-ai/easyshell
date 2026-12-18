@@ -6938,6 +6938,7 @@
     "CHAT_MODEL_UNAVAILABLE": "사용 가능한 채팅 모델이 없습니다. 설정을 확인하세요.",
     "MODEL_CONNECTION_CHANGED": "동기화 중 연결이 변경되었습니다. 모델 목록을 새로 고치세요.",
     "MODEL_MEDIA_UNSUPPORTED": "첨부 파일을 지원하는 모델을 선택하세요.",
+    "ATTACHMENT_MATERIAL_UNAVAILABLE": "첨부 파일을 더 이상 사용할 수 없습니다. 접근 권한을 확인하거나 파일을 다시 업로드하세요.",
     "MODEL_CONTEXT_WINDOW_EXCEEDED": "요청이 모델의 컨텍스트 한도를 초과합니다. 대화를 압축하거나 한도가 더 큰 모델을 선택하세요.",
     "MODEL_TOOL_LIMIT_EXCEEDED": "도구 수가 모델 한도를 초과합니다. 도구를 줄이거나 모델을 변경하세요.",
     "MODEL_OUTPUT_LIMIT_EXCEEDED": "설정한 출력 길이가 모델 한도를 초과합니다.",

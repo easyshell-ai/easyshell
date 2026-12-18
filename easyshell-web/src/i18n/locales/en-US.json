@@ -7021,6 +7021,7 @@
     "CHAT_MODEL_UNAVAILABLE": "No compatible chat model is available. Check the model settings.",
     "MODEL_CONNECTION_CHANGED": "The connection changed during discovery. Refresh the model list.",
     "MODEL_MEDIA_UNSUPPORTED": "Choose a model that supports the attached files.",
+    "ATTACHMENT_MATERIAL_UNAVAILABLE": "An attachment is no longer available. Check your access or upload the file again.",
     "MODEL_CONTEXT_WINDOW_EXCEEDED": "The request exceeds the model’s context window. Compact the conversation or choose a model with a larger window.",
     "MODEL_TOOL_LIMIT_EXCEEDED": "The selected model accepts fewer tools than this session offers. Remove tools or switch models.",
     "MODEL_OUTPUT_LIMIT_EXCEEDED": "The configured output exceeds the model limit.",
