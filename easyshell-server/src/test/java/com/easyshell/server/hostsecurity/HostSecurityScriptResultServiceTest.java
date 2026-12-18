@@ -19,15 +19,18 @@ import com.easyshell.server.hostsecurity.repository.HostSecurityScriptAttemptRep
 import com.easyshell.server.hostsecurity.repository.HostSecurityScriptVersionRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityStateEventRepository;
 import com.easyshell.server.hostsecurity.service.HostSecurityScriptResultService;
+import com.easyshell.server.model.dto.TaskTargetSnapshot;
 import com.easyshell.server.model.entity.DispatchConfirmation;
-import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.repository.DispatchConfirmationRepository;
-import com.easyshell.server.repository.JobRepository;
+import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -50,12 +53,14 @@ class HostSecurityScriptResultServiceTest {
     private final HostSecurityScriptAttemptRepository attempts = mock(HostSecurityScriptAttemptRepository.class);
     private final HostSecurityObservationRepository observations = mock(HostSecurityObservationRepository.class);
     private final HostSecurityStateEventRepository stateEvents = mock(HostSecurityStateEventRepository.class);
-    private final JobRepository jobs = mock(JobRepository.class);
+    private final JdbcTemplate jdbc = spy(new JdbcTemplate(new DriverManagerDataSource(
+            TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "")));
+    private int sequence;
     private final DispatchConfirmationRepository confirmations = mock(DispatchConfirmationRepository.class);
     private final SensitiveDataFilter sensitive = mock(SensitiveDataFilter.class);
     private final AuditLogService audit = mock(AuditLogService.class);
     private final HostSecurityScriptResultService service = new HostSecurityScriptResultService(findings, versions,
-            attempts, observations, stateEvents, jobs, confirmations, sensitive, audit,
+            attempts, observations, stateEvents, jdbc, confirmations, sensitive, audit,
             mock(org.springframework.transaction.PlatformTransactionManager.class));
 
     private final AtomicLong observationIds = new AtomicLong(1000);
@@ -253,18 +258,72 @@ class HostSecurityScriptResultServiceTest {
         assertThat(attempt.getResultSummary()).contains("INCONCLUSIVE");
 
         resetProcessForOpen();
-        job(2, 0, "[AGENT] Output exceeded limit; see streamed log", payload(1));
+        job(2, 0, "ordinary", payload(1), "TRUNCATED");
         service.process(44L);
         assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.OPEN);
         assertThat(attempt.getResultSummary()).contains("INCONCLUSIVE");
         verify(stateEvents, never()).save(any());
 
         resetProcessForOpen();
-        job(2, 0, "***\n***", payload(1));
+        job(2, 0, "***\n***", payload(1), "MISSING");
         service.process(44L);
         assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.OPEN);
         assertThat(attempt.getResultSummary()).contains("INCONCLUSIVE");
         verify(stateEvents, never()).save(any());
+    }
+
+    @Test
+    void onlyCompleteCoverageCanReopenButIndependentPayloadIsAlwaysRecorded() {
+        for (String output : List.of("ordinary", "***", "value *** [AGENT] Output exceeded limit",
+                "[AGENT] Line truncated", "[SYSTEM] Output exceeded limit")) {
+            for (String coverage : new String[]{"COMPLETE", "TRUNCATED", "MISSING", null}) {
+                resetProcessForOpen();
+                finding.setDisposition(HostSecurityDisposition.RESOLVED);
+                job(2, 0, output, payload(0), coverage);
+                service.process(44L);
+
+                assertThat(attempt.getResultCode()).isZero();
+                assertThat(attempt.getApplyState()).isEqualTo(HostSecurityScriptApplyState.APPLIED);
+                verify(observations).save(argThat(o -> o.getResultCode() == 0 && o.getEvidenceSummary().contains("verified")));
+                if ("COMPLETE".equals(coverage)) {
+                    assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.REOPENED);
+                    verify(stateEvents).save(any());
+                } else {
+                    assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.RESOLVED);
+                    assertThat(attempt.getResultSummary()).startsWith("INCONCLUSIVE");
+                    verifyNoInteractions(stateEvents);
+                }
+            }
+        }
+    }
+
+    @Test
+    void onlyPayloadRetainedDoesNotEstablishCompleteOutput() {
+        job(2, 0, null, payload(1), "MISSING");
+        service.process(44L);
+        assertThat(attempt.getResultCode()).isEqualTo(1);
+        assertThat(attempt.getResultSummary()).startsWith("INCONCLUSIVE").contains("verified");
+        verify(observations).save(argThat(o -> o.getResultCode() == 1));
+        verifyNoInteractions(stateEvents);
+    }
+
+    @Test
+    void successfulJobCannotBorrowAnUnfinishedOrDifferentReceipt() {
+        record Receipt(int status, int exit, String payload) {}
+        for (var receipt : new Receipt[]{null, new Receipt(3, 0, payload(0)),
+                new Receipt(2, 1, payload(0)), new Receipt(2, 0, payload(1))}) {
+            resetProcessForOpen();
+            finding.setDisposition(HostSecurityDisposition.RESOLVED);
+            String id = claimedJob();
+            if (receipt != null) {
+                result(id, receipt.status(), receipt.exit(), "ordinary", receipt.payload(), "COMPLETE");
+            }
+            finishJob(id, 2, 0, "ordinary", payload(0));
+            service.process(44L);
+            assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.RESOLVED);
+            assertThat(attempt.getResultSummary()).startsWith("INCONCLUSIVE");
+            verifyNoInteractions(stateEvents);
+        }
     }
 
     @Test
@@ -327,8 +386,8 @@ class HostSecurityScriptResultServiceTest {
     @DisplayName("a script hash or generation mismatch is CONFLICT and applies nothing")
     void conflictAppliesNothing() {
         job(2, 0, "not found", payload(1));
-        Job mismatched = jobs.findById("job-1").orElseThrow();
-        mismatched.setTargetGeneration(4L);
+        finding.setGeneration(4L);
+        attempt.setGeneration(4L);
 
         service.process(44L);
 
@@ -340,9 +399,8 @@ class HostSecurityScriptResultServiceTest {
 
     @Test
     void jobWithSameGenerationButDifferentTaskIsNotRecorded() {
-        Job unrelated = newJob(2, 0, "not found", payload(1));
-        unrelated.setTaskId("unrelated-task");
-        when(jobs.findById("job-1")).thenReturn(Optional.of(unrelated));
+        job(2, 0, "not found", payload(1));
+        attempt.setTaskId("unrelated-task");
 
         service.process(44L);
 
@@ -369,9 +427,9 @@ class HostSecurityScriptResultServiceTest {
     @Test
     @DisplayName("an UNKNOWN job is never retried; only an H-2A late-reconciled result may apply")
     void unknownJobIsNotRetriedButLateResultCanApply() {
-        Job job = newJob(6, null, "partial", payload(1));
-        when(jobs.findById("job-1")).thenReturn(Optional.of(job));
-        when(jobs.findByTaskId("task-1")).thenReturn(List.of(job));
+        String id = claimedJob();
+        jdbc.update("UPDATE job_send_attempt SET state='UNKNOWN' WHERE job_id=?", id);
+        jdbc.update("UPDATE job SET status=6 WHERE id=?", id);
 
         service.process(44L);
 
@@ -384,13 +442,13 @@ class HostSecurityScriptResultServiceTest {
 
         // H-2A has already authenticated and reconciled the late terminal result; H-2B may
         // consume that payload, but never dispatch or retry the script.
-        job.setStatus(2);
-        job.setExitCode(0);
-        job.setOutput("not found");
+        result(id, 2, 0, "not found", payload(1), "COMPLETE");
+        finishJob(id, 2, 0, "not found", payload(1));
         service.process(44L);
 
         assertThat(attempt.getExecutionState()).isEqualTo(HostSecurityScriptExecutionState.COMPLETED);
         assertThat(attempt.getApplyState()).isEqualTo(HostSecurityScriptApplyState.APPLIED);
+        assertThat(attempt.getResultSummary()).contains("manually");
         assertThat(finding.getDisposition()).isEqualTo(HostSecurityDisposition.OPEN);
     }
 
@@ -411,7 +469,7 @@ class HostSecurityScriptResultServiceTest {
         assertThat(attempt.getExecutionState()).isEqualTo(HostSecurityScriptExecutionState.FAILED);
         assertThat(attempt.getApplyState()).isEqualTo(HostSecurityScriptApplyState.REJECTED);
         verifyNoInteractions(observations);
-        verifyNoInteractions(jobs);
+        verifyNoInteractions(jdbc);
         verify(stateEvents, never()).save(any());
     }
 
@@ -433,12 +491,12 @@ class HostSecurityScriptResultServiceTest {
 
         assertThat(attempt.getExecutionState()).isEqualTo(HostSecurityScriptExecutionState.PREPARED);
         verifyNoInteractions(observations);
-        verifyNoInteractions(jobs);
+        verifyNoInteractions(jdbc);
 
         pending.setStatus("approved");
         pending.setDispatchedTaskId("task-1");
         pending.setConsumedAt(LocalDateTime.now());
-        when(jobs.findByTaskId("task-1")).thenReturn(List.of(newJob(2, 0, "not found", payload(1))));
+        job(2, 0, "not found", payload(1));
         service.process(44L);
 
         assertThat(attempt.getTaskId()).isEqualTo("task-1");
@@ -493,22 +551,46 @@ class HostSecurityScriptResultServiceTest {
     }
 
     private void job(int status, Integer exitCode, String output, String payload) {
-        Job job = newJob(status, exitCode, output, payload);
-        when(jobs.findById("job-1")).thenReturn(Optional.of(job));
-        when(jobs.findByTaskId("task-1")).thenReturn(List.of(job));
+        job(status, exitCode, output, payload, "COMPLETE");
     }
 
-    private Job newJob(int status, Integer exitCode, String output, String payload) {
-        Job job = new Job();
-        job.setId("job-1");
-        job.setTaskId("task-1");
-        job.setAgentId("host-1");
-        job.setTargetGeneration(3L);
-        job.setStatus(status);
-        job.setExitCode(exitCode);
-        job.setOutput(output);
-        job.setResultPayload(payload);
-        return job;
+    private void job(int status, Integer exitCode, String output, String payload, String coverage) {
+        String id = claimedJob();
+        if (status != 5) result(id, status, exitCode, output, payload, coverage);
+        finishJob(id, status, exitCode, output, payload);
+    }
+
+    private String claimedJob() {
+        String task = "task-" + ++sequence;
+        String id = "job-" + sequence;
+        if (attempt.getExecutionState() == HostSecurityScriptExecutionState.DISPATCHED) {
+            attempt.setTaskId(task);
+            attempt.setJobId(id);
+        }
+        jdbc.update("INSERT INTO task(id,name,status,timeout_seconds) VALUES(?,'fixture',0,30)", task);
+        new TaskTargetSnapshotRepository(jdbc).create(new TaskTargetSnapshot(task,
+                List.of(new TaskTargetSnapshot.Target("host-1", 3))));
+        jdbc.update("INSERT INTO job(id,task_id,agent_id,target_generation,status) VALUES(?,?,'host-1',3,0)", id, task);
+        jdbc.update("""
+                INSERT INTO job_send_attempt(job_id,attempt_id,task_id,agent_id,generation,connection_id,auth_kind,
+                    state,started_at,lease_until)
+                VALUES(?,?,?,'host-1',3,'connection','BOUND','SEND_STARTED','2026-01-01 00:00:00','2026-01-01 00:00:30')
+                """, id, "attempt-" + sequence, task);
+        return id;
+    }
+
+    private void result(String id, int status, Integer exitCode, String output, String payload, String coverage) {
+        jdbc.update("""
+                UPDATE job_send_attempt SET state='RESULT',finished_at='2026-01-01 00:00:10',result_status=?,
+                    result_exit_code=?,result_output=?,result_payload=?,result_coverage=? WHERE job_id=?
+                """, status, exitCode, output, payload, coverage, id);
+    }
+
+    private void finishJob(String id, int status, Integer exitCode, String output, String payload) {
+        jdbc.update("""
+                UPDATE job SET status=?,exit_code=?,output=?,result_payload=?,finished_at='2026-01-01 00:00:10'
+                WHERE id=?
+                """, status, exitCode, output, payload, id);
     }
 
     private HostSecurityFinding finding(HostSecurityDisposition disposition, long revision) {

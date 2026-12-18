@@ -18,9 +18,7 @@ import com.easyshell.server.hostsecurity.repository.HostSecurityScriptAttemptRep
 import com.easyshell.server.hostsecurity.repository.HostSecurityScriptVersionRepository;
 import com.easyshell.server.hostsecurity.repository.HostSecurityStateEventRepository;
 import com.easyshell.server.model.entity.DispatchConfirmation;
-import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.repository.DispatchConfirmationRepository;
-import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.service.AuditLogService;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -28,6 +26,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -61,7 +60,7 @@ public class HostSecurityScriptResultService {
     private final HostSecurityScriptAttemptRepository attempts;
     private final HostSecurityObservationRepository observations;
     private final HostSecurityStateEventRepository stateEvents;
-    private final JobRepository jobs;
+    private final JdbcTemplate jdbc;
     private final DispatchConfirmationRepository confirmations;
     private final SensitiveDataFilter sensitive;
     private final AuditLogService audit;
@@ -73,7 +72,7 @@ public class HostSecurityScriptResultService {
                                            HostSecurityScriptAttemptRepository attempts,
                                            HostSecurityObservationRepository observations,
                                            HostSecurityStateEventRepository stateEvents,
-                                           JobRepository jobs,
+                                           JdbcTemplate jdbc,
                                            DispatchConfirmationRepository confirmations,
                                            SensitiveDataFilter sensitive,
                                            AuditLogService audit,
@@ -83,7 +82,7 @@ public class HostSecurityScriptResultService {
         this.attempts = attempts;
         this.observations = observations;
         this.stateEvents = stateEvents;
-        this.jobs = jobs;
+        this.jdbc = jdbc;
         this.confirmations = confirmations;
         this.sensitive = sensitive;
         this.audit = audit;
@@ -139,17 +138,16 @@ public class HostSecurityScriptResultService {
         }
         if (attempt.getExecutionState() == HostSecurityScriptExecutionState.UNKNOWN) {
             if (attempt.getApplyState() != HostSecurityScriptApplyState.PENDING) return;
-            Job job = job(attempt);
-            if (job == null || job.getStatus() == null || job.getStatus() != 2
-                    || job.getResultPayload() == null || job.getResultPayload().isBlank()) return;
-            processDispatched(attempt, finding);
+            ScriptJob job = job(attempt);
+            if (job == null || job.status() != 2 || job.payload() == null || job.payload().isBlank()) return;
+            processDispatched(attempt, finding, job);
             return;
         }
         if (terminal(attempt.getExecutionState())) return;
         if (attempt.getExecutionState() == HostSecurityScriptExecutionState.PREPARED
                 && !resolvePrepared(attempt)) return;
         if (attempt.getExecutionState() != HostSecurityScriptExecutionState.DISPATCHED) return;
-        processDispatched(attempt, finding);
+        processDispatched(attempt, finding, job(attempt));
     }
 
     /**
@@ -191,8 +189,7 @@ public class HostSecurityScriptResultService {
         return attempt.getExecutionState() == HostSecurityScriptExecutionState.DISPATCHED;
     }
 
-    private void processDispatched(HostSecurityScriptAttempt attempt, HostSecurityFinding finding) {
-        Job job = job(attempt);
+    private void processDispatched(HostSecurityScriptAttempt attempt, HostSecurityFinding finding, ScriptJob job) {
         if (job == null) return;
         HostSecurityScriptVersion version = versions.findById(attempt.getScriptVersionId()).orElse(null);
         String conflict = conflict(attempt, finding, version, job);
@@ -207,8 +204,8 @@ public class HostSecurityScriptResultService {
             attempts.save(attempt);
             return;
         }
-        attempt.setJobId(job.getId());
-        int status = job.getStatus() == null ? 0 : job.getStatus();
+        attempt.setJobId(job.id());
+        int status = job.status();
         if (status == 0 || status == 1) return;
         if (status == 6) {
             // UNKNOWN means the remote side may have executed. It is terminal, never retried
@@ -224,7 +221,7 @@ public class HostSecurityScriptResultService {
             fail(attempt, "execution cancelled");
             return;
         }
-        ParsedResult parsed = parse(job.getResultPayload());
+        ParsedResult parsed = parse(job.payload());
         if (status == 3 || status == 4) {
             attempt.setExecutionState(HostSecurityScriptExecutionState.FAILED);
             if (parsed != null) {
@@ -255,7 +252,7 @@ public class HostSecurityScriptResultService {
     }
 
     private void applyParsed(HostSecurityScriptAttempt attempt, HostSecurityFinding finding,
-                             HostSecurityScriptVersion version, Job job, ParsedResult parsed) {
+                             HostSecurityScriptVersion version, ScriptJob job, ParsedResult parsed) {
         attempt.setResultCode(parsed.code);
         long revision = finding.getVersion() == null ? 0L : finding.getVersion();
         if (revision != attempt.getFindingRevision()) {
@@ -265,14 +262,13 @@ public class HostSecurityScriptResultService {
             return;
         }
 
-        boolean trusted = exitedCleanly(job);
+        // A valid payload is still evidence even when the output receipt cannot support a decision.
+        if (parsed.code != 2 && !job.complete()) {
+            appendInconclusive(attempt, finding, parsed, "successful complete execution not established");
+            return;
+        }
         if (parsed.code == 0) {
             appendObservation(attempt, finding, 0, parsed.summary, false);
-            if (!trusted) {
-                finish(attempt, parsed, HostSecurityScriptApplyState.APPLIED,
-                        inconclusive(parsed.summary, "execution did not complete cleanly"));
-                return;
-            }
             HostSecurityDisposition before = finding.getDisposition();
             String reason = switch (before) {
                 case ACCEPTED -> {
@@ -293,12 +289,6 @@ public class HostSecurityScriptResultService {
             return;
         }
         if (parsed.code == 1) {
-            if (!trusted) {
-                String summary = inconclusive(parsed.summary, "non-zero exit, timeout or truncated output");
-                appendObservation(attempt, finding, 1, summary, false);
-                finish(attempt, parsed, HostSecurityScriptApplyState.APPLIED, summary);
-                return;
-            }
             appendObservation(attempt, finding, 1, parsed.summary, false);
             if (version.getKind() != HostSecurityScriptKind.VERIFY) {
                 // Remediation success only means the operation completed; it does not prove
@@ -416,17 +406,39 @@ public class HostSecurityScriptResultService {
         observations.save(observation);
     }
 
-    private Job job(HostSecurityScriptAttempt attempt) {
-        if (attempt.getJobId() != null) {
-            return jobs.findById(attempt.getJobId()).orElse(null);
-        }
-        if (attempt.getTaskId() == null) return null;
-        List<Job> taskJobs = jobs.findByTaskId(attempt.getTaskId());
-        return taskJobs.size() == 1 ? taskJobs.get(0) : null;
+    private record ScriptJob(String id, String taskId, String agentId, Long generation, int status,
+                             String payload, boolean complete) {}
+
+    private ScriptJob job(HostSecurityScriptAttempt attempt) {
+        String jobId = attempt.getJobId();
+        if (jobId == null && attempt.getTaskId() == null) return null;
+        // Read both projections together. Never read output text or derive the payload from it.
+        var matches = jdbc.query("""
+                SELECT j.id,j.task_id,j.agent_id,j.target_generation,j.status,j.result_payload,
+                       a.job_id,a.task_id AS receipt_task,a.agent_id AS receipt_agent,
+                       a.result_coverage,a.result_payload AS receipt_payload
+                  FROM job j LEFT JOIN job_send_attempt a ON a.job_id=j.id AND a.task_id=j.task_id
+                       AND a.agent_id=j.agent_id AND a.generation=j.target_generation
+                       AND (a.auth_kind='BOUND' OR (a.auth_kind='LEGACY' AND j.bound_required=0))
+                       AND a.state='RESULT' AND a.finished_at IS NOT NULL AND a.result_status=2 AND a.result_exit_code=0
+                       AND j.status=2 AND j.exit_code=0 AND j.finished_at IS NOT NULL AND a.result_output IS NOT NULL
+                """ + (jobId == null ? " WHERE j.task_id=? LIMIT 2" : " WHERE j.id=?"), (rs, row) -> {
+            String id = rs.getString("id");
+            String task = rs.getString("task_id");
+            String agent = rs.getString("agent_id");
+            String payload = rs.getString("result_payload");
+            boolean complete = "COMPLETE".equals(rs.getString("result_coverage"))
+                    && id.equals(rs.getString("job_id")) && task.equals(rs.getString("receipt_task"))
+                    && agent.equals(rs.getString("receipt_agent"))
+                    && payload != null && payload.equals(rs.getString("receipt_payload"));
+            return new ScriptJob(id, task, agent, rs.getObject("target_generation", Long.class),
+                    rs.getInt("status"), payload, complete);
+        }, jobId == null ? attempt.getTaskId() : jobId);
+        return matches.size() == 1 ? matches.get(0) : null;
     }
 
     private void captureJob(HostSecurityScriptAttempt attempt) {
-        Job job = job(attempt);
+        ScriptJob job = job(attempt);
         if (job == null) return;
         // Terminal job status is interpreted by processDispatched, which can see the payload,
         // exit code and truncation evidence. Keeping DISPATCHED lets 3/4/5/6 reach it.
@@ -435,7 +447,7 @@ public class HostSecurityScriptResultService {
     }
 
     private String conflict(HostSecurityScriptAttempt attempt, HostSecurityFinding finding,
-                            HostSecurityScriptVersion version, Job job) {
+                            HostSecurityScriptVersion version, ScriptJob job) {
         if (version == null || !Objects.equals(version.getFindingId(), finding.getId())) {
             return "script version missing";
         }
@@ -447,31 +459,13 @@ public class HostSecurityScriptResultService {
                 || !Objects.equals(finding.getGeneration(), attempt.getGeneration())) {
             return "finding target changed";
         }
-        if (attempt.getTaskId() == null || !Objects.equals(job.getTaskId(), attempt.getTaskId())
-                || job.getId() == null || (attempt.getJobId() != null && !attempt.getJobId().equals(job.getId()))
-                || !Objects.equals(job.getAgentId(), attempt.getAgentId())
-                || !Objects.equals(job.getTargetGeneration(), attempt.getGeneration())) {
+        if (attempt.getTaskId() == null || !Objects.equals(job.taskId(), attempt.getTaskId())
+                || job.id() == null || (attempt.getJobId() != null && !attempt.getJobId().equals(job.id()))
+                || !Objects.equals(job.agentId(), attempt.getAgentId())
+                || !Objects.equals(job.generation(), attempt.getGeneration())) {
             return "job task or target generation mismatch";
         }
         return null;
-    }
-
-    private static boolean exitedCleanly(Job job) {
-        return job.getStatus() != null && job.getStatus() == 2
-                && job.getExitCode() != null && job.getExitCode() == 0
-                && !truncated(job.getOutput());
-    }
-
-    /** The payload is canonical, but output truncation still disqualifies "not found". */
-    private static boolean truncated(String output) {
-        if (output == null) return false;
-        String normalized = output.replace("\r", "").replace("\n", "").trim();
-        return output.contains("[AGENT] Output exceeded limit")
-                || output.contains("[SYSTEM] Output exceeded limit")
-                || output.contains("[AGENT] Line truncated")
-                // JobSendLedger.safeOutput converts the truncation marker itself to ***; a
-                // body made only of mask characters is treated as untrusted for resolution.
-                || normalized.matches("\\*+");
     }
 
     private static ParsedResult parse(String payload) {

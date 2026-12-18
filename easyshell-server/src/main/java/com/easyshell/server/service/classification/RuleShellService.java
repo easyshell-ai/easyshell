@@ -36,8 +36,11 @@ public class RuleShellService {
     private static final int MAX_OUTPUT_CHARS = 8192;
     private static final String SELECT_RUN = """
             SELECT r.id,r.agent_id AS host_agent,r.generation,r.script_hash,r.test_json,r.deadline_at,r.started_at,
-                   a.finished_at,a.result_status,a.result_exit_code,
-                   CASE WHEN CHAR_LENGTH(a.result_output)<=8192 THEN a.result_output END AS result_output,
+                   r.task_id,a.task_id AS receipt_task,a.agent_id AS receipt_agent,
+                   a.finished_at,a.result_status,a.result_exit_code,a.result_coverage,
+                   CASE WHEN j.status=2 AND j.exit_code=0 AND j.finished_at IS NOT NULL
+                             AND a.result_coverage='COMPLETE' AND CHAR_LENGTH(a.result_output)<=8192
+                        THEN a.result_output END AS result_output,
                    t.script_content
             FROM cluster_rule_shell_run r
             LEFT JOIN task t ON t.id=r.task_id AND t.created_by=r.actor_id AND t.total_count=1
@@ -45,6 +48,7 @@ public class RuleShellService {
             LEFT JOIN task_target_snapshot s ON s.task_id=t.id AND s.completed=1 AND s.target_count=1
             LEFT JOIN task_target_snapshot_item i ON i.task_id=s.task_id AND i.agent_id=r.agent_id AND i.generation=r.generation
             LEFT JOIN job j ON j.task_id=i.task_id AND j.agent_id=i.agent_id AND j.target_generation=i.generation
+                AND NOT EXISTS (SELECT 1 FROM job other WHERE other.task_id=j.task_id AND other.id<>j.id)
             LEFT JOIN job_send_attempt a ON a.job_id=j.id AND a.agent_id=r.agent_id AND a.task_id=t.id
                 AND a.generation=r.generation AND a.state='RESULT'
                 AND (a.auth_kind='BOUND' OR (a.auth_kind='LEGACY' AND j.bound_required=0))
@@ -168,7 +172,7 @@ public class RuleShellService {
                     (id,batch_id,actor_id,agent_id,generation,script_hash,task_id,test_json,started_at,deadline_at)
                 VALUES(?,?,?,?,?,?,?,?,?,?)
                 """, id, batchId, actor, agentId, generation, hash, task.getId(), test, timestamp(now), timestamp(deadline));
-        return new Run(id, generation, hash, test, deadline, now, null, null, null, null, check.script());
+        return new Run(id, generation, hash, test, deadline, now, null, null, null, null, null, check.script());
     }
 
     void validateScripts(Set<ShellCondition> checks, long actor) {
@@ -207,9 +211,7 @@ public class RuleShellService {
                 || !Integer.valueOf(2).equals(run.status()) || !Integer.valueOf(0).equals(run.exit())) {
             return new ShellTestResult(run.id(), false, null, new Evidence(Decision.UNKNOWN, "SHELL_FAILED", "SHELL", null));
         }
-        if (output == null || output.length() > MAX_OUTPUT_CHARS || output.contains("***")
-                || output.contains("[AGENT] Output exceeded limit") || output.contains("[AGENT] output line exceeded")
-                || output.contains("[SYSTEM] Output exceeded limit")) {
+        if (!"COMPLETE".equals(run.coverage()) || output == null || output.length() > MAX_OUTPUT_CHARS) {
             return new ShellTestResult(run.id(), false, null,
                     new Evidence(Decision.UNKNOWN, "SHELL_OUTPUT_UNAVAILABLE", "SHELL", run.received()));
         }
@@ -234,11 +236,15 @@ public class RuleShellService {
 
     private static Run mapRun(java.sql.ResultSet rs, int row) throws java.sql.SQLException {
         var received = rs.getTimestamp("finished_at");
+        // The database collation may consider distinct identity strings equal.
+        boolean sameTarget = rs.getString("task_id").equals(rs.getString("receipt_task"))
+                && rs.getString("host_agent").equals(rs.getString("receipt_agent"));
         return new Run(rs.getString("id"), rs.getLong("generation"), rs.getString("script_hash"),
                 rs.getString("test_json"), rs.getTimestamp("deadline_at").toInstant(),
                 rs.getTimestamp("started_at").toInstant(), received == null ? null : received.toInstant(),
                 rs.getObject("result_status", Integer.class), rs.getObject("result_exit_code", Integer.class),
-                rs.getString("result_output"), rs.getString("script_content"));
+                rs.getString("result_coverage"), sameTarget ? rs.getString("result_output") : null,
+                rs.getString("script_content"));
     }
 
     static boolean validId(String id) {
@@ -262,5 +268,5 @@ public class RuleShellService {
     }
 
     record Run(String id, long generation, String hash, String testJson, Instant deadline, Instant started,
-               Instant received, Integer status, Integer exit, String output, String script) {}
+               Instant received, Integer status, Integer exit, String coverage, String output, String script) {}
 }

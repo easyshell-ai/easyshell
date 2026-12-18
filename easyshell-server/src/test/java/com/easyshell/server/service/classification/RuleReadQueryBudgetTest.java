@@ -150,7 +150,7 @@ class RuleReadQueryBudgetTest {
         run("boundary", "api", 2, 1, other, 900, null);
         run("expired", "api", 2, 1, stale, 901, null);
         run("receipt", "db", 1, 1, READY, 5, null);
-        successfulReceipt();
+        receipt("receipt", "db", "ready", "COMPLETE", 2, 0);
 
         assertThat(withSelects(0, () -> shell.previewRuns(1, Set.of(), NOW))).isEmpty();
         var single = withSelects(1, () -> shell.previewRuns(1, Set.of(READY, negative), NOW));
@@ -163,6 +163,40 @@ class RuleReadQueryBudgetTest {
         assertThat(four.get("api").get(digest(other)).id()).isEqualTo("boundary");
         assertThat(RuleShellService.evidence(READY, single.get("db"), NOW).decision()).isEqualTo(Decision.MATCH);
         assertThat(RuleShellService.evidence(negative, single.get("db"), NOW).decision()).isEqualTo(Decision.MISS);
+        verifyNoInteractions(tasks);
+    }
+
+    @Test
+    void persistedCoverageAndTerminalJobGateTheSameNegativeComparison() throws Exception {
+        var negative = new ShellCondition(READY.script(), null, ShellComparison.NOT_CONTAINS, "absent");
+        record Example(String output, String coverage, int status, int exit, Decision expected) {}
+        var examples = List.of(
+                new Example("ready", "COMPLETE", 2, 0, Decision.MATCH),
+                new Example("ready", "TRUNCATED", 2, 0, Decision.UNKNOWN),
+                new Example("ready", "MISSING", 2, 0, Decision.UNKNOWN),
+                new Example("ready", null, 2, 0, Decision.UNKNOWN),
+                new Example("ready", "COMPLETE", 5, 0, Decision.UNKNOWN),
+                new Example("ready", "COMPLETE", 2, 1, Decision.UNKNOWN),
+                new Example("***", "MISSING", 2, 0, Decision.UNKNOWN),
+                new Example("***", "COMPLETE", 2, 0, Decision.MATCH),
+                new Example("[AGENT] Output exceeded limit", "COMPLETE", 2, 0, Decision.MATCH),
+                new Example("x".repeat(8193), "COMPLETE", 2, 0, Decision.UNKNOWN));
+        for (int i = 0; i < examples.size(); i++) {
+            var sample = examples.get(i);
+            String host = "host-" + i;
+            jdbc.update("INSERT INTO host_identity(agent_id,generation,active) VALUES(?,1,1)", host);
+            run("test-" + i, host, 1, 1, READY, 5, null);
+            receipt("test-" + i, host, sample.output(), sample.coverage(), sample.status(), sample.exit());
+        }
+        var runs = withSelects(1, () -> shell.previewRuns(1, Set.of(negative), NOW));
+        for (int i = 0; i < examples.size(); i++) {
+            var sample = examples.get(i);
+            var run = runs.get("host-" + i).get(digest(negative));
+            var result = RuleShellService.result(run, negative, NOW);
+            assertThat(result.pending()).isFalse();
+            assertThat(result.evidence().decision()).as("sample %s", i).isEqualTo(sample.expected());
+            assertThat(result.output()).isEqualTo(sample.expected() == Decision.UNKNOWN ? null : sample.output());
+        }
         verifyNoInteractions(tasks);
     }
 
@@ -193,26 +227,29 @@ class RuleReadQueryBudgetTest {
                 """, id, batch, actor, host, generation, digest(check), id, timestamp(started), timestamp(started.plusSeconds(35)));
     }
 
-    private void successfulReceipt() {
+    private void receipt(String task, String host, String output, String coverage, int status, int exit) {
+        String job = "job-" + task;
         jdbc.update("""
                 INSERT INTO task(id,name,status,timeout_seconds,created_by,total_count,script_type,script_content)
-                VALUES('receipt','test',0,12,1,1,'shell',?)
-                """, READY.script());
-        new TaskTargetSnapshotRepository(jdbc).create(new TaskTargetSnapshot("receipt",
-                List.of(new TaskTargetSnapshot.Target("db", 1))));
+                VALUES(?,'test',0,12,1,1,'shell',?)
+                """, task, READY.script());
+        new TaskTargetSnapshotRepository(jdbc).create(new TaskTargetSnapshot(task,
+                List.of(new TaskTargetSnapshot.Target(host, 1))));
         jdbc.update("""
                 INSERT INTO job(id,agent_id,target_generation,bound_required,task_id,status)
-                VALUES('job','db',1,FALSE,'receipt',0)
-                """);
+                VALUES(?,?,1,FALSE,?,0)
+                """, job, host, task);
         jdbc.update("""
                 INSERT INTO job_send_attempt(job_id,attempt_id,task_id,agent_id,generation,connection_id,auth_kind,
                     state,started_at,lease_until)
-                VALUES('job','attempt','receipt','db',1,'connection','LEGACY','SEND_STARTED',?,?)
-                """, timestamp(NOW.minusSeconds(4)), timestamp(NOW.plusSeconds(20)));
+                VALUES(?,?,?,?,1,'connection','LEGACY','SEND_STARTED',?,?)
+                """, job, "attempt-" + task, task, host, timestamp(NOW.minusSeconds(4)), timestamp(NOW.plusSeconds(20)));
         jdbc.update("""
                 UPDATE job_send_attempt SET state='RESULT',finished_at=?,result_status=2,result_exit_code=0,
-                    result_output='ready' WHERE job_id='job'
-                """, timestamp(NOW.minusSeconds(2)));
+                    result_output=?,result_coverage=? WHERE job_id=?
+                """, timestamp(NOW.minusSeconds(2)), output, coverage, job);
+        jdbc.update("UPDATE job SET status=?,exit_code=?,finished_at=? WHERE id=?",
+                status, exit, timestamp(NOW.minusSeconds(2)), job);
     }
 
     private <T> T withSelects(int expected, Supplier<T> read) {
