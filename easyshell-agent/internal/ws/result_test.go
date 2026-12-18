@@ -53,7 +53,7 @@ func TestResultAlwaysUsesHTTPAfterSuccessfulWriteToReplacementConnection(t *test
 	httpClient := client.NewHTTPClient(server.URL, "")
 	httpClient.SetAgentToken("installation-token")
 	c := &Client{AgentID: "original-host", httpClient: httpClient, conn: conn}
-	result := ResultMessage{Type: "result", JobID: "original-job", Status: 2, ExitCode: 0, Output: "original evidence"}
+	result := ResultMessage{Type: "result", JobID: "original-job", Status: 2, ExitCode: 0, Output: "original evidence", OutputCoverage: client.OutputComplete}
 	c.reportResult(context.Background(), result)
 	select {
 	case got := <-wsResults:
@@ -65,7 +65,7 @@ func TestResultAlwaysUsesHTTPAfterSuccessfulWriteToReplacementConnection(t *test
 	}
 	select {
 	case got := <-httpResults:
-		if got.JobID != result.JobID || got.AgentID != c.AgentID || got.Status != result.Status || got.Output != result.Output {
+		if got.JobID != result.JobID || got.AgentID != c.AgentID || got.Status != result.Status || got.Output != result.Output || got.OutputCoverage != result.OutputCoverage {
 			t.Fatalf("HTTP evidence changed: %+v", got)
 		}
 	case <-time.After(time.Second):
@@ -73,15 +73,41 @@ func TestResultAlwaysUsesHTTPAfterSuccessfulWriteToReplacementConnection(t *test
 	}
 }
 
+func TestResultCoverageOnBothWireFormats(t *testing.T) {
+	for _, coverage := range []client.OutputCoverage{client.OutputComplete, client.OutputTruncated, client.OutputMissing} {
+		check := func(frame any) {
+			t.Helper()
+			data, err := json.Marshal(frame)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(data, &fields); err != nil || fields["outputCoverage"] != string(coverage) {
+				t.Fatalf("coverage=%s frame=%s err=%v", coverage, data, err)
+			}
+		}
+		result := ResultMessage{Type: "result", JobID: "job", OutputCoverage: coverage}
+		check(result)
+		err := reportResultHTTP(context.Background(), result, "host", func(_ context.Context, request *client.JobResultRequest) error {
+			check(request)
+			return nil
+		}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestResultRetryIsBoundedAndNeverChangesOriginalEvidence(t *testing.T) {
-	result := ResultMessage{JobID: "existing-job", Status: 3, ExitCode: 7, Output: "evidence"}
+	result := ResultMessage{JobID: "existing-job", Status: 3, ExitCode: 7, Output: "evidence", OutputCoverage: client.OutputTruncated}
 	calls := 0
 	err := reportResultHTTP(context.Background(), result, "host", func(_ context.Context, request *client.JobResultRequest) error {
 		calls++
-		if request.JobID != result.JobID || request.Output != result.Output || request.ExitCode != 7 {
+		if request.JobID != result.JobID || request.Output != result.Output || request.ExitCode != 7 || request.OutputCoverage != client.OutputTruncated {
 			t.Fatalf("result changed on attempt %d: %+v", calls, request)
 		}
 		request.JobID = "mutated-by-test" // next retry must still use the original ID
+		request.OutputCoverage = client.OutputComplete
 		return errors.New("lost response")
 	}, 0)
 	if err == nil || calls != 3 {

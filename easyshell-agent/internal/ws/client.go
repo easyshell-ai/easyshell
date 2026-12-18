@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 
@@ -77,12 +78,13 @@ type LogMessage struct {
 }
 
 type ResultMessage struct {
-	Type          string `json:"type"`
-	JobID         string `json:"jobId"`
-	Status        int    `json:"status"`
-	ExitCode      int    `json:"exitCode"`
-	Output        string `json:"output"`
-	ResultPayload string `json:"resultPayload,omitempty"`
+	Type           string                `json:"type"`
+	JobID          string                `json:"jobId"`
+	Status         int                   `json:"status"`
+	ExitCode       int                   `json:"exitCode"`
+	Output         string                `json:"output"`
+	OutputCoverage client.OutputCoverage `json:"outputCoverage"`
+	ResultPayload  string                `json:"resultPayload,omitempty"`
 }
 
 // HostActionMessage is the server -> agent lifecycle action frame.
@@ -342,13 +344,7 @@ func (c *Client) handleMessage(ctx context.Context, data []byte) {
 			if !c.beginJob() {
 				<-c.jobs
 				slog.Warn("agent is shutting down, rejecting job", "job_id", execMsg.JobID)
-				c.reportResult(ctx, ResultMessage{
-					Type:     "result",
-					JobID:    execMsg.JobID,
-					Status:   3,
-					ExitCode: -1,
-					Output:   "agent is shutting down",
-				})
+				c.reportResult(ctx, localFailure(execMsg.JobID, "agent is shutting down"))
 				return
 			}
 			go func() {
@@ -361,16 +357,9 @@ func (c *Client) handleMessage(ctx context.Context, data []byte) {
 		default:
 			// Never let the server exhaust the agent with concurrent jobs.
 			slog.Warn("too many concurrent jobs, rejecting", "job_id", execMsg.JobID)
-			result := ResultMessage{
-				Type:     "result",
-				JobID:    execMsg.JobID,
-				Status:   3,
-				ExitCode: -1,
-				Output:   "agent is busy: too many concurrent jobs",
-			}
 			// Report synchronously with a fixed deadline rather than spawning an
 			// unbounded goroutine for every rejected execute frame.
-			c.reportResult(ctx, result)
+			c.reportResult(ctx, localFailure(execMsg.JobID, "agent is busy: too many concurrent jobs"))
 		}
 	case "terminal_open", "terminal_input", "terminal_resize", "terminal_close":
 		c.handleTerminalMessage(data, msg)
@@ -408,19 +397,16 @@ func (c *Client) handleHostAction(ctx context.Context, data []byte) {
 	})
 }
 
+func localFailure(jobID, detail string) ResultMessage {
+	return ResultMessage{Type: "result", JobID: jobID, Status: 3, ExitCode: -1,
+		Output: detail, OutputCoverage: client.OutputMissing}
+}
+
 func (c *Client) executeJob(ctx context.Context, msg ExecuteMessage) {
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("PANIC in executeJob - recovered", "job_id", msg.JobID, "panic", r)
-			// Try to report the failure back
-			result := ResultMessage{
-				Type:     "result",
-				JobID:    msg.JobID,
-				Status:   3, // failed
-				ExitCode: -1,
-				Output:   fmt.Sprintf("agent panic: %v", r),
-			}
-			c.reportResult(ctx, result)
+			c.reportResult(ctx, localFailure(msg.JobID, fmt.Sprintf("agent panic: %v", r)))
 		}
 	}()
 
@@ -463,58 +449,61 @@ func (c *Client) executeJob(ctx context.Context, msg ExecuteMessage) {
 	}
 
 	slog.Info("starting script execution", "job_id", msg.JobID)
-	exitCode, err := c.executor.ExecuteWithCallback(execCtx, msg.Script, onLog)
+	exitCode, capture, err := c.executor.ExecuteWithCallback(execCtx, msg.Script, onLog)
 	batcher.close()
 	slog.Info("script execution completed", "job_id", msg.JobID, "exit_code", exitCode, "error", err)
 
+	result := output.terminalResult(msg.JobID, exitCode, capture, err, execCtx.Err())
+	slog.Info("sending job result", "job_id", msg.JobID, "status", result.Status, "output_length", len(result.Output), "output_coverage", result.OutputCoverage, "result_payload_present", result.ResultPayload != "")
+	c.reportResult(ctx, result)
+}
+
+func (o *jobOutput) terminalResult(jobID string, exitCode int, capture executor.Capture, err, ctxErr error) ResultMessage {
 	const statusSuccess = 2
 	const statusFailed = 3
 	const statusTimeout = 4
 
-	fullOutput, truncated := output.result()
+	fullOutput, truncated := o.result()
 
 	status := statusSuccess
-	cancelled := execCtx.Err() == context.Canceled || jobCtx.Err() == context.Canceled
-	if execCtx.Err() == context.DeadlineExceeded {
+	cancelled := ctxErr == context.Canceled
+	if ctxErr == context.DeadlineExceeded {
 		status = statusTimeout
 	} else if cancelled || err != nil || exitCode != 0 {
 		status = statusFailed
 	}
-	outputText := fullOutput
-	if truncated {
-		outputText = resultOutputTruncated
-	} else if cancelled {
-		if fullOutput != "" {
-			outputText = fullOutput + "\n[AGENT] execution cancelled by server"
-		} else {
-			outputText = "[AGENT] execution cancelled by server"
-		}
-	} else if err != nil {
-		if fullOutput != "" {
-			outputText = fullOutput + "\n" + err.Error()
-		} else {
-			outputText = err.Error()
-		}
-		slog.Error("job execution error", "job_id", msg.JobID, "error", err)
-	} else if exitCode != 0 {
-		if fullOutput != "" {
-			outputText = fullOutput + "\nexit code: " + fmt.Sprintf("%d", exitCode)
-		} else {
-			outputText = fmt.Sprintf("exit code: %d", exitCode)
-		}
+	result := ResultMessage{Type: "result", JobID: jobID, Status: status, ExitCode: exitCode,
+		Output: fullOutput, ResultPayload: o.resultPayload()}
+	// Decide coverage before adding diagnostics. A normal nonzero exit can
+	// still have fully captured output; an exit code alone is not output.
+	switch {
+	case truncated || capture.Truncated:
+		result.OutputCoverage = client.OutputTruncated
+		result.Output = resultOutputTruncated
+		return result
+	case capture.Failed || err != nil || strings.TrimSpace(fullOutput) == "":
+		result.OutputCoverage = client.OutputMissing
+	case ctxErr != nil || exitCode < 0 || !utf8.ValidString(fullOutput):
+		result.OutputCoverage = client.OutputTruncated
+	default:
+		result.OutputCoverage = client.OutputComplete
 	}
-
-	result := ResultMessage{
-		Type:          "result",
-		JobID:         msg.JobID,
-		Status:        status,
-		ExitCode:      exitCode,
-		Output:        outputText,
-		ResultPayload: output.resultPayload(),
+	var detail string
+	switch {
+	case cancelled:
+		detail = "[AGENT] execution cancelled by server"
+	case err != nil:
+		detail = err.Error()
+	case exitCode != 0:
+		detail = fmt.Sprintf("exit code: %d", exitCode)
 	}
-
-	slog.Info("sending job result", "job_id", msg.JobID, "status", status, "output_length", len(outputText), "truncated", truncated, "result_payload_present", result.ResultPayload != "")
-	c.reportResult(ctx, result)
+	if detail != "" {
+		if result.Output != "" {
+			result.Output += "\n"
+		}
+		result.Output += detail
+	}
+	return result
 }
 
 // maxResultBytes stays below the server's 1,000,000-character safeOutput limit so JSON
@@ -540,15 +529,6 @@ func (o *jobOutput) appendLine(line string) {
 	// line into the bounded tail before the truncation check below.
 	o.appendTailLocked(line)
 	if o.truncated {
-		return
-	}
-	if strings.HasPrefix(line, executor.LineTruncatedMarker) {
-		// The executor dropped an overlong line as a whole rather than
-		// truncating it. Reject the whole terminal result, like the server's
-		// JobSendLedger.safeOutput, so no partial line is ever persisted.
-		o.truncated = true
-		o.lines = nil
-		o.size = 0
 		return
 	}
 	added := len(line)
@@ -628,7 +608,7 @@ func reportResultHTTP(ctx context.Context, result ResultMessage, agentID string,
 	submit func(context.Context, *client.JobResultRequest) error, retryDelay time.Duration) error {
 	request := client.JobResultRequest{JobID: result.JobID, AgentID: agentID,
 		Status: result.Status, ExitCode: result.ExitCode, Output: result.Output,
-		ResultPayload: result.ResultPayload}
+		OutputCoverage: result.OutputCoverage, ResultPayload: result.ResultPayload}
 	var err error
 	for attempt := 0; attempt < resultReportAttempts; attempt++ {
 		if ctx.Err() != nil {

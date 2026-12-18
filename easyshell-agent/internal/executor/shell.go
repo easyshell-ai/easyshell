@@ -22,14 +22,16 @@ const maxLineBytes = 1024 * 1024
 // an output pipe after the script itself exited.
 const pipeDrainGrace = 5 * time.Second
 
-// LineTruncatedMarker starts the fixed line emitted instead of an overlong
-// line. The line content is never partially forwarded: cutting a PEM private
-// key block would leave key material that the secret filter cannot recognize.
-// The websocket client rejects the whole terminal result when it sees this
-// marker, matching the server's JobSendLedger.safeOutput policy.
+// LineTruncatedMarker is for display only. Capture state travels separately.
 const LineTruncatedMarker = "[AGENT] output line exceeded 1 MiB; line discarded"
 
 type LogCallback func(line string)
+
+// Capture describes the output pipes independently of the process exit code.
+type Capture struct {
+	Truncated bool
+	Failed    bool
+}
 
 type Executor struct {
 	mu      sync.Mutex
@@ -74,13 +76,15 @@ func (e *Executor) KillAll() int {
 // streamLines forwards newline-delimited output without Scanner's 1 MiB token
 // limit. A line longer than maxLineBytes becomes one stable marker line; the
 // remainder of that line is read and dropped so the writer never blocks.
-func streamLines(r io.Reader, onLog LogCallback) {
+func streamLines(r io.Reader, onLog LogCallback) Capture {
+	var capture Capture
 	reader := bufio.NewReaderSize(r, 64*1024)
 	line := make([]byte, 0, 4096)
 	overflow := false
 	lineBytes := 0
 	emit := func() {
 		if overflow {
+			capture.Truncated = true
 			if onLog != nil {
 				onLog(fmt.Sprintf("%s (%d bytes)", LineTruncatedMarker, lineBytes))
 			}
@@ -119,19 +123,23 @@ func streamLines(r io.Reader, onLog LogCallback) {
 		if errors.Is(err, bufio.ErrBufferFull) {
 			continue
 		}
-		// EOF (possibly with a final unterminated line) or a read error:
-		// forward what was read and stop.
+		// Only EOF proves an unterminated line is complete. A forced close
+		// during pipe drain must not expose a fragment as a complete line.
+		if !errors.Is(err, io.EOF) {
+			capture.Failed = true
+			return capture
+		}
 		if len(line) > 0 || overflow {
 			if len(line) > 0 && line[len(line)-1] == '\r' {
 				line = line[:len(line)-1]
 			}
 			emit()
 		}
-		return
+		return capture
 	}
 }
 
-func (e *Executor) ExecuteWithCallback(ctx context.Context, script string, onLog LogCallback) (exitCode int, err error) {
+func (e *Executor) ExecuteWithCallback(ctx context.Context, script string, onLog LogCallback) (int, Capture, error) {
 	slog.Info("executing script with callback", "length", len(script))
 
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", script)
@@ -142,13 +150,13 @@ func (e *Executor) ExecuteWithCallback(ctx context.Context, script string, onLog
 	// files Wait only reaps the process, so readers always drain to EOF.
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
-		return -1, err
+		return -1, Capture{Failed: true}, err
 	}
 	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
 		_ = stdoutR.Close()
 		_ = stdoutW.Close()
-		return -1, err
+		return -1, Capture{Failed: true}, err
 	}
 	cmd.Stdout = stdoutW
 	cmd.Stderr = stderrW
@@ -157,7 +165,7 @@ func (e *Executor) ExecuteWithCallback(ctx context.Context, script string, onLog
 		_ = stdoutW.Close()
 		_ = stderrR.Close()
 		_ = stderrW.Close()
-		return -1, err
+		return -1, Capture{Failed: true}, err
 	}
 	e.track(cmd)
 	defer e.untrack(cmd)
@@ -169,41 +177,35 @@ func (e *Executor) ExecuteWithCallback(ctx context.Context, script string, onLog
 		_ = stderrR.Close()
 	}()
 
-	var wg sync.WaitGroup
-	wg.Add(2)
-
-	stream := func(r io.Reader) {
-		defer wg.Done()
-		streamLines(r, onLog)
-	}
-
-	go stream(stdoutR)
-	go stream(stderrR)
+	streams := make(chan Capture, 2)
+	go func() { streams <- streamLines(stdoutR, onLog) }()
+	go func() { streams <- streamLines(stderrR, onLog) }()
 
 	// Wait only reaps the script. Readers finish when every write end closes;
 	// a grandchild that inherited one is bounded by pipeDrainGrace, matching
 	// the AGT-01 cleanup bound instead of hanging the agent forever.
 	err = cmd.Wait()
-	readersDone := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(readersDone)
-	}()
-	select {
-	case <-readersDone:
-	case <-time.After(pipeDrainGrace):
-		// Closing the read ends unblocks readers still held by an inherited
-		// pipe. Output already delivered is kept; nothing more can arrive.
-		_ = stdoutR.Close()
-		_ = stderrR.Close()
-		<-readersDone
+	capture := Capture{Failed: onLog == nil}
+	deadline := time.After(pipeDrainGrace)
+	for range 2 {
+		var stream Capture
+		select {
+		case stream = <-streams:
+		case <-deadline:
+			capture.Failed = true
+			_ = stdoutR.Close()
+			_ = stderrR.Close()
+			stream = <-streams
+		}
+		capture.Failed = capture.Failed || stream.Failed
+		capture.Truncated = capture.Truncated || stream.Truncated
 	}
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
-			return exitErr.ExitCode(), nil
+			return exitErr.ExitCode(), capture, nil
 		}
-		return -1, err
+		return -1, capture, err
 	}
 
-	return 0, nil
+	return 0, capture, nil
 }

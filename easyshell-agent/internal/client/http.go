@@ -159,14 +159,23 @@ type RuntimeInfo struct {
 	Capabilities       []string `json:"capabilities,omitempty"`
 }
 
+type OutputCoverage string
+
+const (
+	OutputComplete  OutputCoverage = "COMPLETE"
+	OutputTruncated OutputCoverage = "TRUNCATED"
+	OutputMissing   OutputCoverage = "MISSING"
+)
+
 // JobResultRequest matches JobResultRequest on server
 type JobResultRequest struct {
-	JobID         string `json:"jobId"`
-	AgentID       string `json:"agentId"`
-	Status        int    `json:"status"`
-	ExitCode      int    `json:"exitCode"`
-	Output        string `json:"output"`
-	ResultPayload string `json:"resultPayload,omitempty"`
+	JobID          string         `json:"jobId"`
+	AgentID        string         `json:"agentId"`
+	Status         int            `json:"status"`
+	ExitCode       int            `json:"exitCode"`
+	Output         string         `json:"output"`
+	OutputCoverage OutputCoverage `json:"outputCoverage"`
+	ResultPayload  string         `json:"resultPayload,omitempty"`
 }
 
 // PendingJob represents a job from GET /api/v1/agent/jobs/pending/{agentId}

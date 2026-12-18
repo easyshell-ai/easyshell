@@ -2,17 +2,22 @@ package executor
 
 import (
 	"context"
+	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
 func TestStreamLinesRejectsOverlongLineAndKeepsReading(t *testing.T) {
 	input := "first\r\n" + strings.Repeat("x", maxLineBytes+10) + "\n" + "\nlast"
 	var lines []string
-	streamLines(strings.NewReader(input), func(line string) {
+	capture := streamLines(strings.NewReader(input), func(line string) {
 		lines = append(lines, line)
 	})
+	if !capture.Truncated || capture.Failed {
+		t.Fatalf("capture = %+v", capture)
+	}
 	if len(lines) != 4 {
 		t.Fatalf("lines = %d, first = %q", len(lines), firstLine(lines))
 	}
@@ -30,6 +35,20 @@ func TestStreamLinesRejectsOverlongLineAndKeepsReading(t *testing.T) {
 	}
 }
 
+func TestStreamLinesDistinguishesReadFailureFromEOF(t *testing.T) {
+	for _, end := range []error{io.EOF, io.ErrClosedPipe} {
+		var lines []string
+		input := io.MultiReader(strings.NewReader(LineTruncatedMarker+"\npartial"), iotest.ErrReader(end))
+		capture := streamLines(input, func(line string) { lines = append(lines, line) })
+		if capture.Truncated || capture.Failed != (end != io.EOF) {
+			t.Fatalf("end=%v capture=%+v", end, capture)
+		}
+		if end == io.EOF && (len(lines) != 2 || lines[1] != "partial") || end != io.EOF && len(lines) != 1 {
+			t.Fatalf("end=%v lines=%q", end, lines)
+		}
+	}
+}
+
 func firstLine(lines []string) string {
 	if len(lines) == 0 {
 		return ""
@@ -42,11 +61,11 @@ func TestExecuteWithCallbackHandlesOverlongLine(t *testing.T) {
 	defer cancel()
 	start := time.Now()
 	var lines []string
-	exitCode, err := New().ExecuteWithCallback(ctx,
+	exitCode, capture, err := New().ExecuteWithCallback(ctx,
 		"head -c 3000000 /dev/zero | tr '\\0' 'a'; echo; echo done",
 		func(line string) { lines = append(lines, line) })
-	if err != nil || exitCode != 0 {
-		t.Fatalf("exit=%d err=%v", exitCode, err)
+	if err != nil || exitCode != 0 || !capture.Truncated {
+		t.Fatalf("exit=%d capture=%+v err=%v", exitCode, capture, err)
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("overlong line stalled the reader for %s", elapsed)
@@ -58,7 +77,7 @@ func TestExecuteWithCallbackHandlesOverlongLine(t *testing.T) {
 
 func TestExecuteWithCallbackNeverTruncatesInsidePrivateKeyBlock(t *testing.T) {
 	var lines []string
-	exitCode, err := New().ExecuteWithCallback(context.Background(),
+	exitCode, _, err := New().ExecuteWithCallback(context.Background(),
 		"echo '-----BEGIN PRIVATE KEY-----'; head -c 2000000 /dev/zero | tr '\\0' 'A'; echo; echo '-----END PRIVATE KEY-----'; echo done",
 		func(line string) { lines = append(lines, line) })
 	if err != nil || exitCode != 0 {
@@ -85,7 +104,7 @@ func TestExecuteWithCallbackReturnsAfterTimeoutKillsProcessGroup(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, err := New().ExecuteWithCallback(ctx, "sleep 30 & wait", func(string) {})
+	_, _, err := New().ExecuteWithCallback(ctx, "sleep 30 & wait", func(string) {})
 	if err != nil {
 		t.Fatalf("ExecuteWithCallback() error = %v", err)
 	}
@@ -96,11 +115,11 @@ func TestExecuteWithCallbackReturnsAfterTimeoutKillsProcessGroup(t *testing.T) {
 
 func TestExecuteWithCallbackStreamsOutput(t *testing.T) {
 	var lines []string
-	exitCode, err := New().ExecuteWithCallback(context.Background(), "printf 'one\\ntwo\\n'", func(line string) {
+	exitCode, capture, err := New().ExecuteWithCallback(context.Background(), "printf 'one\\ntwo\\n'", func(line string) {
 		lines = append(lines, line)
 	})
-	if err != nil || exitCode != 0 {
-		t.Fatalf("exit=%d err=%v", exitCode, err)
+	if err != nil || exitCode != 0 || capture.Failed || capture.Truncated {
+		t.Fatalf("exit=%d capture=%+v err=%v", exitCode, capture, err)
 	}
 	if len(lines) != 2 || lines[0] != "one" || lines[1] != "two" {
 		t.Fatalf("lines = %#v", lines)
