@@ -2,6 +2,7 @@ package heartbeat
 
 import (
 	"context"
+	"crypto/rand"
 	"log/slog"
 	"sync"
 	"time"
@@ -70,20 +71,30 @@ func (s *Service) Start(ctx context.Context) {
 	}
 }
 
+func heartbeatRequest(agentID string, sample collector.Metrics) *client.HeartbeatRequest {
+	return &client.HeartbeatRequest{
+		SampleQuality: &client.SampleQuality{
+			SampleID:  rand.Text(),
+			SampledAt: time.Now().UTC().Format(time.RFC3339Nano),
+			CPUValid:  sample.CPU.Valid,
+			MemValid:  sample.Memory.Valid,
+			DiskValid: sample.Disk.Valid,
+		},
+		AgentID:   agentID,
+		CPUUsage:  sample.CPU.Value,
+		MemUsage:  sample.Memory.Value,
+		DiskUsage: sample.Disk.Value,
+	}
+}
+
 func (s *Service) sendHeartbeat() {
-	cpuUsage, memUsage, diskUsage := collector.CollectMetrics()
+	req := heartbeatRequest(s.agentID, collector.CollectMetrics())
 
 	s.mu.RLock()
 	provider := s.runtimeProvider
 	interval := s.interval
 	s.mu.RUnlock()
 
-	req := &client.HeartbeatRequest{
-		AgentID:   s.agentID,
-		CPUUsage:  cpuUsage,
-		MemUsage:  memUsage,
-		DiskUsage: diskUsage,
-	}
 	if provider != nil {
 		req.Runtime = provider(interval)
 	}

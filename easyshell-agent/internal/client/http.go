@@ -126,11 +126,21 @@ type RegisterRequest struct {
 
 // HeartbeatRequest matches AgentHeartbeatRequest on server
 type HeartbeatRequest struct {
+	*SampleQuality
 	AgentID   string       `json:"agentId"`
 	CPUUsage  float64      `json:"cpuUsage"`
 	MemUsage  float64      `json:"memUsage"`
 	DiskUsage float64      `json:"diskUsage"`
 	Runtime   *RuntimeInfo `json:"runtime,omitempty"`
+}
+
+// Omit the whole group for old callers, but never omit an explicit false validity flag.
+type SampleQuality struct {
+	SampleID  string `json:"sampleId"`
+	SampledAt string `json:"sampledAt"`
+	CPUValid  bool   `json:"cpuValid"`
+	MemValid  bool   `json:"memValid"`
+	DiskValid bool   `json:"diskValid"`
 }
 
 // RuntimeInfo is bounded diagnostic metadata shown in the console. It must never
