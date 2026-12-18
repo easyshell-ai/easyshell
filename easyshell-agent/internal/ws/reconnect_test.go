@@ -24,7 +24,7 @@ func TestReconnectWaitBoundsRecoveryAndRetainsLongOutageBackoff(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		for _, delay := range []time.Duration{minReconnectDelay, 16 * time.Second, maxReconnectDelay} {
 			got := reconnectWait(delay, 2*time.Minute)
-			if cap := min(delay, pingInterval); got < cap/2 || got > cap {
+			if got < min(delay, pingInterval)/2 || got > min(max(delay, 6*time.Second), pingInterval) {
 				t.Fatalf("short outage retry %s outside bounds for %s", got, delay)
 			}
 		}

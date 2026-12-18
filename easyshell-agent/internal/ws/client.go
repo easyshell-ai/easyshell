@@ -198,8 +198,10 @@ func nextReconnectDelay(current, connectedFor time.Duration) time.Duration {
 // outages retain the original one-minute average to bound server load.
 func reconnectWait(delay, outage time.Duration) time.Duration {
 	if outage < 3*time.Minute {
-		upper := min(delay, pingInterval)
-		lower := upper / 2
+		// Spread the first fleet-wide reconnect over several seconds. Keep
+		// the minimum pause and the upper bound for sustained short outages.
+		lower := min(delay, pingInterval) / 2
+		upper := min(max(delay, 6*time.Second), pingInterval)
 		return lower + time.Duration(rand.Int64N(int64(upper-lower)+1))
 	}
 	spread := int64(delay) / 5
