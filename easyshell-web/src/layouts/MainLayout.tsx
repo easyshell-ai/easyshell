@@ -7,6 +7,7 @@ import { DashboardOutlined, DesktopOutlined, CodeOutlined, PlayCircleOutlined, C
 import type { MenuProps } from 'antd';
 import { useTheme } from '../contexts/themeContext';
 import { useTranslation } from 'react-i18next';
+import { VerifiedSessionContext, type VerifiedSession } from '../contexts/verifiedSession';
 import { getMe } from '../api/auth';
 import { useResponsive } from '../hooks/useResponsive';
 import { useVersion } from '../hooks/useVersion';
@@ -69,7 +70,7 @@ const MainLayout: React.FC = () => {
   const navHighlightRef = useRef<NavHighlightState | null>(null);
   const [navHighlight, setNavHighlight] = useState<NavHighlightState | null>(null);
   const [outgoingHighlight, setOutgoingHighlight] = useState<NavHighlightState | null>(null);
-  const [verified, setVerified] = useState<{ epoch: number; username: string } | null>(null);
+  const [verified, setVerified] = useState<VerifiedSession & { username: string } | null>(null);
   const sessionEpoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch, getSessionEpoch);
   const navigate = useNavigate();
   const location = useLocation();
@@ -204,7 +205,7 @@ const MainLayout: React.FC = () => {
     let cancelled = false;
     getMe().then((res) => {
       if (!cancelled && epoch === getSessionEpoch() && res.code === 200 && res.data) {
-        setVerified({ epoch, username: res.data.username });
+        setVerified({ epoch, userId: res.data.id, username: res.data.username });
       }
     }).catch(() => {});
     return () => { cancelled = true; };
@@ -305,7 +306,7 @@ const MainLayout: React.FC = () => {
           onLogout={() => { clearSession(); navigate('/login'); }} onOpenSettings={() => setSettingsOpen(true)} />
       </Header>
       <Content id="main-content" className={`main-layout-content${isChat ? ' workspace-chat-content' : ''}`} role="main" aria-label={t('header.main_content')}>
-        <div className="es-content"><Outlet /></div>
+        <div className="es-content"><VerifiedSessionContext.Provider value={verified}><Outlet /></VerifiedSessionContext.Provider></div>
       </Content>
     </Layout>
     <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   getSecurityScriptGeneration, startSecurityScriptGeneration,
   type SecurityScriptGeneration, type SecurityScriptKind, type SecurityScriptReceipt,
 } from '../../api/security';
+import { useVerifiedSession } from '../../contexts/verifiedSession';
 import { newIdempotencyKey } from '../../utils/idempotencyKey';
 
 export interface Generation {
@@ -82,33 +83,77 @@ export function generationFailure(current: Generation, error: unknown): Generati
   return { ...current, phase: rejected ? 'FAILED' : 'UNKNOWN' };
 }
 
-/** Each mounted finding has independent, single-flight requests for its two kinds. */
+// Only the key and first attempt identity survive navigation. Always recheck the outcome on the server.
+function readPending(scope: string): Generation | null {
+  const raw = sessionStorage.getItem(scope);
+  if (raw === null) return null;
+  const { idempotencyKey, sessionId, runId } = JSON.parse(raw);
+  if (typeof idempotencyKey !== 'string' || !/^[a-f0-9-]{36}$/i.test(idempotencyKey)
+    || (sessionId !== null && !validId(sessionId)) || (runId !== null && !validId(runId))) {
+    throw new Error('Invalid generation reference');
+  }
+  return { phase: 'UNKNOWN', idempotencyKey, sessionId, runId };
+}
+
+function writePending(scope: string, { idempotencyKey, sessionId, runId }: Generation) {
+  sessionStorage.setItem(scope, JSON.stringify({ idempotencyKey, sessionId, runId }));
+}
+
+/** Each verified account has one pending generation per finding and kind in this tab. */
 export function useFindingGeneration(findingId: number, kind: SecurityScriptKind) {
-  const [generation, setGeneration] = useState(idle);
+  const session = useVerifiedSession();
+  const scope = session ? `easyshell:finding-generation:${session.userId}:${findingId}:${kind}` : null;
+  const [state, setState] = useState<{ scope: string | null; generation: Generation }>({ scope: null, generation: idle });
+  const generation = state.scope === scope ? state.generation : idle;
   const request = useRef<AbortController | null>(null);
-  useEffect(() => () => request.current?.abort(), []);
 
   const load = useCallback(async (current: Generation) => {
-    if (!current.idempotencyKey || request.current) return;
+    if (!scope || !current.idempotencyKey || request.current) return;
     const controller = new AbortController();
     request.current = controller;
     const send = current.phase === 'SUBMITTING' ? startSecurityScriptGeneration : getSecurityScriptGeneration;
+    let next: Generation;
     try {
       const response = await send(findingId, kind, current.idempotencyKey, controller.signal);
-      if (controller.signal.aborted) return;
-      setGeneration(previous => {
-        if (previous !== current) return previous;
-        if (response?.code !== 200 || response.errorCode || !response.data) return generationFailure(previous, response);
-        return applyGeneration(previous, response.data, findingId, kind);
-      });
+      next = response?.code === 200 && !response.errorCode && response.data
+        ? applyGeneration(current, response.data, findingId, kind) : generationFailure(current, response);
     } catch (error) {
-      if (!controller.signal.aborted) {
-        setGeneration(previous => previous === current ? generationFailure(previous, error) : previous);
-      }
-    } finally {
-      request.current = null;
+      next = generationFailure(current, error);
     }
-  }, [findingId, kind]);
+    if (controller.signal.aborted) return;
+    request.current = null;
+    if (next === current) return;
+    try {
+      const stored = readPending(scope);
+      if (stored?.idempotencyKey !== current.idempotencyKey) return;
+      if (pending(next)) {
+        if (stored.sessionId !== next.sessionId || stored.runId !== next.runId) writePending(scope, next);
+      } else if (next.phase !== 'DENIED' || current.phase === 'SUBMITTING') {
+        sessionStorage.removeItem(scope);
+      }
+    } catch {
+      // The original key remains recoverable if updating its identity fails.
+    }
+    setState(previous => previous.generation === current ? { scope, generation: next } : previous);
+  }, [findingId, kind, scope]);
+
+  useLayoutEffect(() => {
+    if (!scope) {
+      setState({ scope, generation: idle });
+      return;
+    }
+    try {
+      const restored = readPending(scope);
+      setState({ scope, generation: restored ?? idle });
+      if (restored) void load(restored);
+    } catch {
+      setState({ scope, generation: { ...idle, phase: 'FAILED' } });
+    }
+    return () => {
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [scope, load]);
 
   useEffect(() => {
     if (generation.phase !== 'RUNNING' && generation.phase !== 'WAITING_INPUT') return;
@@ -118,12 +163,19 @@ export function useFindingGeneration(findingId: number, kind: SecurityScriptKind
     return () => window.clearInterval(timer);
   }, [generation, load]);
 
-  const busy = pending(generation) || generation.phase === 'DENIED';
+  const busy = !scope || state.scope !== scope || pending(generation) || generation.phase === 'DENIED';
   function start() {
-    if (busy || request.current) return;
-    const current: Generation = { ...idle, phase: 'SUBMITTING', idempotencyKey: newIdempotencyKey() };
-    setGeneration(current);
-    void load(current);
+    if (!scope || busy || request.current) return;
+    try {
+      const restored = readPending(scope);
+      const current: Generation = restored ?? { ...idle, phase: 'SUBMITTING', idempotencyKey: newIdempotencyKey() };
+      if (!restored) writePending(scope, current);
+      setState({ scope, generation: current });
+      void load(current);
+    } catch {
+      // Do not start work that cannot be recovered after leaving the finding.
+      setState({ scope, generation: { ...idle, phase: 'FAILED' } });
+    }
   }
   function check() {
     if (generation.phase === 'UNKNOWN') void load(generation);
