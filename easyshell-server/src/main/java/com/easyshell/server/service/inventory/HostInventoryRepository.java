@@ -23,7 +23,7 @@ import static com.easyshell.server.service.inventory.HostInventoryService.Snapsh
 class HostInventoryRepository {
     private static final TypeReference<List<HostInventoryProbe.Section>> SECTIONS = new TypeReference<>() {};
     private static final String RUN = """
-            SELECT r.id,r.agent_id,r.generation,r.task_id,r.status,r.started_at,r.deadline_at
+            SELECT r.id,r.agent_id,r.generation,r.actor_id,r.task_id,r.job_id,r.status,r.started_at,r.deadline_at
             FROM host_inventory_run r
             """;
     private final JdbcTemplate jdbc;
@@ -103,41 +103,52 @@ class HostInventoryRepository {
                 """, HostInventoryRepository::mapRun, now);
     }
 
+    // Load the bounded body for preparation, then lock and recheck the binding and terminal
+    // metadata in the publishing transaction. A RESULT attempt's body is immutable.
     Receipt receipt(RunRecord run, boolean includeOutput) {
         return jdbc.query("""
                 SELECT r.evidence_ref,t.source,t.script_content,t.script_type,t.timeout_seconds,
                     j.status AS job_status,j.finished_at AS job_finished_at,
                     a.attempt_id,a.state AS send_state,a.started_at AS sent_at,a.finished_at AS received_at,
-                    a.result_status,a.result_exit_code,
+                    a.result_status,a.result_exit_code,a.result_coverage,
                     CASE WHEN ? AND a.state='RESULT' AND a.result_status=2 AND a.result_exit_code=0
-                      AND a.finished_at<=r.deadline_at AND OCTET_LENGTH(a.result_output)<=?
+                      AND a.result_coverage='COMPLETE' AND a.finished_at<=r.deadline_at AND OCTET_LENGTH(a.result_output)<=?
                       THEN a.result_output END AS verified_output
                 FROM host_inventory_run r
+                JOIN sys_user u ON u.id=r.actor_id AND u.status=1
                 JOIN task t ON t.id=r.task_id AND t.created_by=r.actor_id AND t.total_count=1 AND t.script_id IS NULL
                 JOIN task_target_snapshot s ON s.task_id=t.id AND s.completed=1 AND s.target_count=1
                 JOIN task_target_snapshot_item i ON i.task_id=s.task_id AND i.agent_id=r.agent_id AND i.generation=r.generation
                 JOIN job j ON j.id=r.job_id AND j.task_id=r.task_id AND j.agent_id=r.agent_id AND j.target_generation=r.generation
                 LEFT JOIN job_send_attempt a ON a.job_id=j.id
-                WHERE r.id=?
+                WHERE r.id=? AND r.agent_id=? AND r.generation=? AND r.actor_id=? AND r.task_id=? AND r.job_id=?
+                  AND r.started_at=? AND r.deadline_at=? AND r.status IN ('PENDING','UNKNOWN')
+                  AND (a.state IS NULL OR a.state<>'RESULT' OR
+                       (t.status=2 AND t.finished_at IS NOT NULL AND j.status=2 AND j.exit_code=0 AND j.finished_at IS NOT NULL))
                   AND NOT EXISTS (SELECT 1 FROM task_target_snapshot_item other
                       WHERE other.task_id=s.task_id AND other.agent_id<>i.agent_id)
                   AND NOT EXISTS (SELECT 1 FROM job other WHERE other.task_id=t.id AND other.id<>j.id)
                   AND (a.job_id IS NULL OR (a.task_id=r.task_id AND a.agent_id=r.agent_id AND a.generation=r.generation
                       AND (a.auth_kind='BOUND' OR (a.auth_kind='LEGACY' AND j.bound_required=0))))
-                """, (rs, row) -> new Receipt(rs.getString("evidence_ref"), rs.getString("source"),
+                """ + (includeOutput ? "" : " FOR UPDATE"), (rs, row) -> new Receipt(
+                rs.getString("evidence_ref"), rs.getString("source"),
                 rs.getString("script_content"), rs.getString("script_type"), rs.getInt("timeout_seconds"),
                 rs.getInt("job_status"), time(rs, "job_finished_at"), rs.getString("attempt_id"),
                 rs.getString("send_state"), time(rs, "sent_at"), time(rs, "received_at"),
                 rs.getObject("result_status", Integer.class), rs.getObject("result_exit_code", Integer.class),
-                rs.getString("verified_output")), includeOutput, HostInventoryProbe.MAX_OUTPUT_BYTES, run.id())
+                rs.getString("result_coverage"), rs.getString("verified_output")), includeOutput,
+                HostInventoryProbe.MAX_OUTPUT_BYTES, run.id(), run.agentId(), run.generation(), run.actor(),
+                run.taskId(), run.jobId(), run.started(), run.deadline())
                 .stream().findFirst().orElse(null);
     }
 
     void finish(RunRecord run, RunStatus status, LocalDateTime finished, String receiptId, String sections) {
         jdbc.update("""
                 UPDATE host_inventory_run SET status=?,finished_at=?,receipt_id=?,sections_json=?
-                WHERE id=? AND status IN ('PENDING','UNKNOWN')
-                """, status.name(), finished, receiptId, sections, run.id());
+                WHERE id=? AND agent_id=? AND generation=? AND actor_id=? AND task_id=? AND job_id=?
+                  AND started_at=? AND deadline_at=? AND status IN ('PENDING','UNKNOWN')
+                """, status.name(), finished, receiptId, sections, run.id(), run.agentId(), run.generation(),
+                run.actor(), run.taskId(), run.jobId(), run.started(), run.deadline());
     }
 
     String encode(Object value) {
@@ -168,7 +179,7 @@ class HostInventoryRepository {
 
     private static RunRecord mapRun(ResultSet rs, int row) throws SQLException {
         return new RunRecord(rs.getLong("id"), rs.getString("agent_id"), rs.getLong("generation"),
-                rs.getString("task_id"), RunStatus.valueOf(rs.getString("status")),
+                rs.getLong("actor_id"), rs.getString("task_id"), rs.getString("job_id"), RunStatus.valueOf(rs.getString("status")),
                 time(rs, "started_at"), time(rs, "deadline_at"));
     }
 
@@ -176,12 +187,12 @@ class HostInventoryRepository {
 
     record Observation(long revision, Snapshot snapshot) {}
 
-    record RunRecord(long id, String agentId, long generation, String taskId, RunStatus status,
+    record RunRecord(long id, String agentId, long generation, long actor, String taskId, String jobId, RunStatus status,
                      LocalDateTime started, LocalDateTime deadline) {}
 
     record Receipt(String evidenceRef, String source, String script, String interpreter, int timeoutSeconds,
                    int jobStatus, LocalDateTime jobFinished, String attemptId, String sendState, LocalDateTime sent,
-                   LocalDateTime received, Integer resultStatus, Integer exitCode, String output) {
+                   LocalDateTime received, Integer resultStatus, Integer exitCode, String coverage, String output) {
         boolean exactProbe() {
             return HostInventoryProbe.EVIDENCE_REF.equals(evidenceRef) && "host_inventory".equals(source)
                     && HostInventoryProbe.SCRIPT.equals(script) && "shell".equals(interpreter)
@@ -189,12 +200,13 @@ class HostInventoryRepository {
         }
 
         boolean timely(RunRecord run, LocalDateTime now) {
-            return attemptId != null && sent != null && received != null && !sent.isBefore(run.started())
+            return attemptId != null && !attemptId.isBlank() && sent != null && received != null && !sent.isBefore(run.started())
                     && !received.isBefore(sent) && !received.isAfter(run.deadline()) && !received.isAfter(now);
         }
 
         boolean successful() {
-            return Integer.valueOf(2).equals(resultStatus) && Integer.valueOf(0).equals(exitCode);
+            return Integer.valueOf(2).equals(resultStatus) && Integer.valueOf(0).equals(exitCode)
+                    && "COMPLETE".equals(coverage);
         }
     }
 }

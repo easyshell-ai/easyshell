@@ -92,9 +92,9 @@ public class RegistrationDetectionService {
                 + "GROUP BY d.install_id,d.agent_id,d.actor_id,d.task_id,j.status,r.status HAVING COUNT(*)=1")) {
             String task = row.get("task_id").toString();
             try {
-                // Generic runs store their own receipts. Only pre-upgrade jobs use the legacy parser.
+                // For pre-upgrade jobs parsed_at only acknowledges the check, never an inventory import.
                 if (row.get("inventory_status") == null && ((Number) row.get("status")).intValue() == 2)
-                    intelligence.parseAndStoreAuthorized(task, row.get("agent_id").toString(), ((Number) row.get("actor_id")).longValue());
+                    intelligence.validateLegacyTask(task, row.get("agent_id").toString(), ((Number) row.get("actor_id")).longValue());
                 jdbc.update("UPDATE host_registration_detection SET parsed_at=CURRENT_TIMESTAMP(6) WHERE install_id=? AND parsed_at IS NULL", row.get("install_id"));
             } catch (RuntimeException rejected) {
                 // Never redispatch an uncertain/failed task; retain it for manual inspection.

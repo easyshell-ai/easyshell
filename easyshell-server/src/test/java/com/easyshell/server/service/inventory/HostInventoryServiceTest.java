@@ -130,6 +130,89 @@ class HostInventoryServiceTest {
     }
 
     @Test
+    void onlyCompleteCoverageCanReplaceTrustedDataIncludingWithExplicitEmpty() {
+        String empty = HostInventoryProbeTest.frame("rolling")
+                .replace("ITEM|rolling|12|\nEND|OS|COMPLETE|1", "END|OS|UNSUPPORTED|0")
+                .replace("END|PROCESS|UNSUPPORTED|0", "END|PROCESS|COMPLETE|0");
+        String full = empty.replace("END|PROCESS|COMPLETE|0", "ITEM|not-redis-server||17\nEND|PROCESS|COMPLETE|1");
+        jdbc.update("INSERT INTO tag(name,color) VALUES(?, '#123456')", host);
+        jdbc.update("INSERT INTO agent_tag(agent_id,tag_id,created_at) SELECT ?,id,CURRENT_TIMESTAMP FROM tag WHERE name=?", host, host);
+        var historical = new HostSoftwareInventory();
+        historical.setAgentId(host);
+        historical.setSoftwareName("historical");
+        historical.setSoftwareType("runtime");
+        historical.setDetectedAt(LocalDateTime.now());
+        previousInventory.save(historical);
+
+        String initial = inventory.collect(host, ACTOR);
+        report(initial, full);
+        var trusted = inventory.read(host, ACTOR, initial);
+        assertThat(trusted.run().status()).isEqualTo(COMPLETED);
+        assertThat(trusted.entries()).extracting(Entry::name).containsExactly("not-redis-server");
+        assertThat(trusted.previousEntries()).extracting(PreviousEntry::name).containsExactly("historical");
+        for (String invalid : List.of(
+                full.replace("EASYSHELL_HOST_INVENTORY_END|1\n", ""),
+                full.replace("||17", "||invalid"),
+                full.replace("SECTION|PROCESS", "SECTION|PROCESS\nSECTION|PROCESS"),
+                full.replace("PROCESS|COMPLETE|1", "PROCESS|LIMITED|1"),
+                full.replace("PROCESS|COMPLETE|1", "PROCESS|COMPLETE|0"),
+                full.replace("DOCKER|UNSUPPORTED|0", "DOCKER|FAILED|0"),
+                empty.replace("PROCESS|COMPLETE|0", "PROCESS|UNSUPPORTED|0"),
+                HostInventoryProbeTest.frame("unobserved-processes"))) {
+            String task = inventory.collect(host, ACTOR);
+            report(task, invalid);
+            var rejected = inventory.read(host, ACTOR, task);
+            assertThat(rejected.run().status()).isEqualTo(FAILED);
+            assertThat(rejected.snapshot()).isEqualTo(trusted.snapshot());
+            assertThat(rejected.entries()).isEqualTo(trusted.entries());
+        }
+        for (String coverage : new String[]{null, "MISSING", "TRUNCATED"}) {
+            String task = inventory.collect(host, ACTOR);
+            var result = result(openReceipt(task), empty);
+            result.setOutputCoverage(coverage);
+            assertThat(ledger.result(result, host, 1L, CONNECTION)).isTrue();
+            inventory.collectReady();
+            var rejected = inventory.read(host, ACTOR, task);
+            assertThat(rejected.run().status()).isEqualTo(FAILED);
+            assertThat(rejected.snapshot()).isEqualTo(trusted.snapshot());
+        }
+
+        String task = inventory.collect(host, ACTOR);
+        report(task, empty);
+        var cleared = inventory.read(host, ACTOR, task);
+        assertThat(cleared.run().status()).isEqualTo(COMPLETED);
+        assertThat(cleared.snapshot().taskId()).isEqualTo(task);
+        assertThat(cleared.entries()).isEmpty();
+        assertThat(cleared.previousEntries()).isEqualTo(trusted.previousEntries());
+        assertThat(jdbc.queryForList("SELECT t.name FROM tag t JOIN agent_tag a ON a.tag_id=t.id WHERE a.agent_id=?",
+                String.class, host)).containsExactly(host);
+    }
+
+    @Test
+    void rejectsWrongOwnerTimeoutAndLateSuccessAfterLocalFailure() {
+        jdbc.update("INSERT INTO sys_user (id,username,password,role,status) VALUES (?,'inventory-other','hash','USER',1)",
+                ACTOR + 1);
+        String initial = inventory.collect(host, ACTOR);
+        report(initial, HostInventoryProbeTest.frame("trusted"));
+        for (String failure : List.of("owner", "timeout", "localTimeout", "exit")) {
+            String task = inventory.collect(host, ACTOR);
+            String job = openReceipt(task);
+            var result = result(job, HostInventoryProbeTest.frame("rejected"));
+            switch (failure) {
+                case "owner" -> jdbc.update("UPDATE host_inventory_run SET actor_id=? WHERE task_id=?", ACTOR + 1, task);
+                case "timeout" -> result.setStatus(4);
+                case "localTimeout" -> jdbc.update("UPDATE job SET status=4,finished_at=CURRENT_TIMESTAMP WHERE id=?", job);
+                case "exit" -> result.setExitCode(1);
+            }
+            assertThat(ledger.result(result, host, 1L, CONNECTION)).isTrue();
+            inventory.collectReady();
+            var view = inventory.read(host, ACTOR, task);
+            assertThat(view.run().status()).as(failure).isEqualTo(FAILED);
+            assertThat(view.snapshot().taskId()).isEqualTo(initial);
+        }
+    }
+
+    @Test
     void overlaysAreVersionedAndAuditedAndDoNotReviveOnRediscovery() {
         report(inventory.collect(host, ACTOR), HostInventoryProbeTest.frame("rolling"));
         var automatic = assets.page(host, 1, ACTOR, null, 10).entries().get(0);
@@ -260,5 +343,7 @@ class HostInventoryServiceTest {
         return jdbc.queryForObject("SELECT job_id FROM host_inventory_run WHERE task_id=?", String.class, task);
     }
 
-    private JobResultRequest result(String job, String output) { return new JobResultRequest(job, host, 2, 0, output); }
+    private JobResultRequest result(String job, String output) {
+        return new JobResultRequest(job, host, 2, 0, output, null, "COMPLETE");
+    }
 }

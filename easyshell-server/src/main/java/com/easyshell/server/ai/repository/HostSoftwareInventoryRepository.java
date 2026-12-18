@@ -17,6 +17,4 @@ public interface HostSoftwareInventoryRepository extends JpaRepository<HostSoftw
     List<HostSoftwareInventory> findByAgentIdAndIsDockerContainerFalseOrderByDetectedAtDesc(String agentId);
 
     List<HostSoftwareInventory> findByAgentIdAndIsDockerContainerTrueOrderByDetectedAtDesc(String agentId);
-
-    void deleteByAgentId(String agentId);
 }

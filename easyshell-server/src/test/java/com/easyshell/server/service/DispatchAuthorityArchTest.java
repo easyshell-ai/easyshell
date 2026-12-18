@@ -28,7 +28,6 @@ class DispatchAuthorityArchTest {
             "DispatchConfirmationService.java",     // Persists the user's final confirmation
             "TaskService.java",                     // Dispatch overloads
             "TaskServiceImpl.java",                 // Enforces BANNED and checks HUMAN_APPROVED evidence
-            "HostIntelligenceService.java",         // BUILTIN_READONLY_SCRIPT for detection
             "HostFactsService.java",                // BUILTIN_READONLY_SCRIPT for classification facts
             "HostInventoryService.java",            // BUILTIN_READONLY_SCRIPT for host inventory
             "BuiltinDetectionScriptVerifier.java",  // BUILTIN_READONLY_SCRIPT evidence

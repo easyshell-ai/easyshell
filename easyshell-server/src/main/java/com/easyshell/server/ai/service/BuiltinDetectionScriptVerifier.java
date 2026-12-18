@@ -67,6 +67,6 @@ public class BuiltinDetectionScriptVerifier implements DispatchEvidenceVerifier 
         if (HostInventoryProbe.EVIDENCE_REF.equals(evidenceRef)) {
             return HostInventoryProbe.SCRIPT.equals(scriptContent) ? HostInventoryProbe.EVIDENCE_REF : null;
         }
-        return HostIntelligenceService.isBuiltinDetectionScript(scriptContent) ? "builtin:detection" : null;
+        return null;
     }
 }

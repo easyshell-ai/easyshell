@@ -3,6 +3,7 @@ package com.easyshell.server.ai.controller;
 import com.easyshell.server.ai.model.entity.HostSoftwareInventory;
 import com.easyshell.server.ai.service.HostIntelligenceService;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.exception.GlobalExceptionHandler;
 import com.easyshell.server.service.HostAclService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -58,23 +59,27 @@ class HostIntelligenceControllerTest {
     }
 
     @Test
-    void detectRequiresExecuteAndPassesAuthenticatedUser() {
+    void retiredDetectionChecksAccessBeforeReturningGoneWithoutSubmitting() {
         assertEquals(403, assertThrows(BusinessException.class,
                 () -> controller.triggerDetection("host", auth)).getCode());
         verifyNoInteractions(service);
         when(acl.canAccess(7L, "host")).thenReturn(true);
-        when(service.triggerDetection("host", 7L)).thenReturn("task");
-        assertEquals("task", controller.triggerDetection("host", auth).getData());
-        verify(service).triggerDetection("host", 7L);
+        var retired = assertThrows(BusinessException.class, () -> controller.triggerDetection("host", auth));
+        var response = new GlobalExceptionHandler().handleBusinessException(retired);
+        assertEquals(410, response.getStatusCode().value());
+        assertEquals("LEGACY_HOST_DETECTION_RETIRED", response.getBody().getErrorCode());
+        assertNull(response.getBody().getData());
+        verify(acl, times(2)).canAccess(7L, "host");
+        verifyNoInteractions(service);
     }
 
     @Test
     void parsingRequiresServiceToVerifyExactTaskProvenance() {
         when(acl.canAccess(7L, "host")).thenReturn(true);
-        when(service.parseAndStoreAuthorized("forged-task","host",7L)).thenThrow(new BusinessException(403,"provenance"));
+        doThrow(new BusinessException(403, "provenance")).when(service).validateLegacyTask("forged-task", "host", 7L);
         assertEquals(403,assertThrows(BusinessException.class,
                 ()->controller.parseDetection("host","forged-task",auth)).getCode());
-        verify(service).parseAndStoreAuthorized("forged-task","host",7L);
+        verify(service).validateLegacyTask("forged-task", "host", 7L);
     }
 
     @Test
@@ -100,6 +105,7 @@ class HostIntelligenceControllerTest {
         when(acl.canAccess(7L, "host"))
                 .thenThrow(new DataAccessResourceFailureException("database unavailable"));
         assertThrows(DataAccessResourceFailureException.class, () -> controller.getInventory("host", auth));
+        assertThrows(DataAccessResourceFailureException.class, () -> controller.triggerDetection("host", auth));
         verifyNoInteractions(service);
     }
 }

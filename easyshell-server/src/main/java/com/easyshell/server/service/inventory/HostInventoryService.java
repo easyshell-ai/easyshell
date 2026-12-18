@@ -118,8 +118,11 @@ public class HostInventoryService {
                 || !receipt.timely(run, now()) || !receipt.successful()) return List.of();
         try {
             var parsed = HostInventoryProbe.parse(receipt.output());
-            return parsed.stream().anyMatch(section -> section.state() == HostInventoryProbe.State.COMPLETE
-                    || section.state() == HostInventoryProbe.State.LIMITED) ? parsed : List.of();
+            // A complete, zero-count source is an observation. Missing or partial data is not.
+            if (parsed.stream().anyMatch(section -> section.state() == HostInventoryProbe.State.FAILED
+                    || section.state() == HostInventoryProbe.State.LIMITED)) return List.of();
+            return parsed.stream().anyMatch(section -> section.state() == HostInventoryProbe.State.COMPLETE)
+                    ? parsed : List.of();
         } catch (IllegalArgumentException invalid) {
             return List.of();
         }
@@ -137,7 +140,7 @@ public class HostInventoryService {
         } else if ("RESULT".equals(receipt.sendState()) && receipt.timely(run, now())) {
             if (prepared == null || !"RESULT".equals(prepared.sendState())
                     || !receipt.attemptId().equals(prepared.attemptId())) return;
-            if (sections.isEmpty()) {
+            if (!receipt.successful() || sections.isEmpty() || losesCoverage(run, sections)) {
                 inventory.finish(run, RunStatus.FAILED, receipt.received(), null, null);
             } else {
                 // Latest snapshot reads order by dispatch sequence, regardless of receipt arrival order.
@@ -152,6 +155,18 @@ public class HostInventoryService {
         } else if (receipt.jobStatus() == JobSendLedger.UNKNOWN || !now().isBefore(run.deadline())) {
             inventory.finish(run, RunStatus.UNKNOWN, null, null, null);
         }
+    }
+
+    private boolean losesCoverage(HostInventoryRepository.RunRecord run, List<HostInventoryProbe.Section> sections) {
+        // The identity lock serializes publishers. A newly unsupported source cannot clear
+        // previous observations. Older completions are history only, never replacements.
+        var current = inventory.latest(run.agentId(), run.generation());
+        if (current == null || current.revision() >= run.id()) return false;
+        for (var previous : current.snapshot().sections()) {
+            if ((previous.state() == HostInventoryProbe.State.COMPLETE || !previous.items().isEmpty())
+                    && sections.get(previous.source().ordinal()).state() != HostInventoryProbe.State.COMPLETE) return true;
+        }
+        return false;
     }
 
     private static IllegalStateException invalidBinding() {

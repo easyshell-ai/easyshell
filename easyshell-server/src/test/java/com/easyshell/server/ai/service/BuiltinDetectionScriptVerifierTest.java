@@ -23,12 +23,9 @@ class BuiltinDetectionScriptVerifierTest {
     }
 
     @Test
-    @DisplayName("与内置探测脚本逐字节一致 → 证据成立")
-    void builtinScript_verifies() {
-        assertThat(verifier.verify("builtin:detection", HostIntelligenceService.DETECTION_SCRIPT, 42L))
-                .isEqualTo("builtin:detection");
-        assertThat(verifier.verify(null, HostIntelligenceService.DETECTION_SCRIPT, 42L))
-                .isEqualTo("builtin:detection");
+    void retiredDetectionCannotAuthorizeNewDispatchEvenWithExactBody() {
+        assertThat(verifier.verify("builtin:detection", LegacyDetectionFixture.DETECTION_SCRIPT, 42L)).isNull();
+        assertThat(verifier.verify(null, LegacyDetectionFixture.DETECTION_SCRIPT, 42L)).isNull();
     }
 
     @Test
@@ -37,7 +34,7 @@ class BuiltinDetectionScriptVerifierTest {
                 .isEqualTo(HostFactsProbe.EVIDENCE_REF);
         assertThat(verifier.verify("builtin:detection", HostFactsProbe.SCRIPT, 42L)).isNull();
         assertThat(verifier.verify(null, HostFactsProbe.SCRIPT, 42L)).isNull();
-        assertThat(verifier.verify(HostFactsProbe.EVIDENCE_REF, HostIntelligenceService.DETECTION_SCRIPT, 42L)).isNull();
+        assertThat(verifier.verify(HostFactsProbe.EVIDENCE_REF, LegacyDetectionFixture.DETECTION_SCRIPT, 42L)).isNull();
         assertThat(verifier.verify(HostFactsProbe.EVIDENCE_REF, HostFactsProbe.SCRIPT + "\n", 42L)).isNull();
         assertThat(verifier.verify(HostFactsProbe.EVIDENCE_REF, null, 42L)).isNull();
     }
@@ -66,7 +63,7 @@ class BuiltinDetectionScriptVerifierTest {
     @Test
     @DisplayName("换一段脚本蹭授权 → 证据不成立（null → 门禁 449）")
     void swappedScript_failsVerification() {
-        String tampered = HostIntelligenceService.DETECTION_SCRIPT + "\nrm -rf /tmp/x";
+        String tampered = LegacyDetectionFixture.DETECTION_SCRIPT + "\nrm -rf /tmp/x";
         assertThat(verifier.verify("builtin:detection", tampered, 42L)).isNull();
         assertThat(verifier.verify("builtin:detection", "echo hi", 42L)).isNull();
         assertThat(verifier.verify("builtin:detection", null, 42L)).isNull();

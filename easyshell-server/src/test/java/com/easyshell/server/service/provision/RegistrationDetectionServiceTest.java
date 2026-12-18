@@ -11,7 +11,6 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class RegistrationDetectionServiceTest {
@@ -38,11 +37,11 @@ class RegistrationDetectionServiceTest {
         assertThat(parsed("install")).isNull();
     }
 
-    @Test void parsesOneSuccessfulJobAndMarksItParsed() {
+    @Test void acknowledgesOneSuccessfulLegacyJobAfterValidation() {
         insert("install", "task", null);
         jdbc.update("INSERT INTO job VALUES ('job','task',2)");
         service.collectCompleted();
-        verify(intelligence).parseAndStoreAuthorized(eq("task"), eq("host"), eq(7L));
+        verify(intelligence).validateLegacyTask("task", "host", 7L);
         assertThat(parsed("install")).isNotNull();
     }
 

@@ -20,20 +20,20 @@ public class HostIntelligenceController {
     private final HostAclService hostAclService;
 
     @PostMapping("/detect")
-    public R<String> triggerDetection(@PathVariable String agentId, Authentication auth) {
-        Long userId = principal(auth);
-        requireAccess(userId, agentId);
-        String taskId = hostIntelligenceService.triggerDetection(agentId, userId);
-        return R.ok(taskId);
+    public R<Void> triggerDetection(@PathVariable String agentId, Authentication auth) {
+        requireAccess(principal(auth), agentId);
+        throw BusinessException.coded(410, "LEGACY_HOST_DETECTION_RETIRED");
     }
 
     @PostMapping("/detect/{taskId}/parse")
-    public R<List<HostSoftwareInventory>> parseDetection(
+    public R<Void> parseDetection(
             @PathVariable String agentId,
             @PathVariable String taskId, Authentication auth) {
-        Long actor=principal(auth);
+        Long actor = principal(auth);
         requireAccess(actor, agentId);
-        return R.ok(hostIntelligenceService.parseAndStoreAuthorized(taskId,agentId,actor));
+        hostIntelligenceService.validateLegacyTask(taskId, agentId, actor);
+        // Even a successful legacy job lacks source coverage and an inventory run sequence.
+        throw BusinessException.coded(409, "INVENTORY_SNAPSHOT_UNVERIFIED");
     }
 
     @GetMapping("/software")
