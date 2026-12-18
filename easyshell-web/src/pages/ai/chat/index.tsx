@@ -29,10 +29,10 @@ import ProjectKnowledgePanel from './ProjectKnowledgePanel';
 import SessionShellInline from './SessionShellInline';
 import SessionTodoStrip from './SessionTodoStrip';
 import ChildSessionsPanel, { RunningSubagentsStrip } from '../../../components/conversation/ChildSessionsPanel';
-import type { AiChatRequest } from '../../../types';
+import type { AiChatMessage, AiChatRequest } from '../../../types';
 import type { FollowUpDelivery, FollowUpMode } from '../../../hooks/chatDelivery';
 import { getChatContext, revertChatContext, restoreChatContext, commitChatContext, forkChatContext } from '../../../api/chatContext';
-import { getChatRun, getChatTrace } from '../../../api/ai';
+import { getChatRun } from '../../../api/ai';
 import { isCollectorApproval, isOpsApproval } from '../../../api/aiOps';
 import EvidenceLayer, { ReviewButton } from './EvidenceLayer';
 import { contextContainsTerminalAssistant, exactRunAssistantId } from './terminalReply';
@@ -58,7 +58,7 @@ import { confirmCancelWaitingQuestion, questionForNewTurn } from './waitingQuest
 import { denied, readStatus, selectChatLifecycle } from './chatLifecycle';
 import type { ChatContextView, ChatBranchBoundary } from '../../../api/chatContext';
 import { newIdempotencyKey } from '../../../utils/idempotencyKey';
-import type { ApprovalRequest, ProcessData } from './types';
+import type { ApprovalRequest } from './types';
 import { getWorkspaceStatus } from '../../../api/workspaceStatus';
 import type { WorkspaceStatusSnapshot } from '../../../api/workspaceStatus';
 import { approvalRequest, pageApprovalCandidate, useAutoApprovePolicy } from '../../../hooks/useAutoApprovePolicy';
@@ -149,37 +149,8 @@ const AiChat: React.FC = () => {
       && !session.archivedAt && session.createdAt)
       .map(session => session.createdAt).sort()[0] ?? null;
   }, [chat.currentSessionId, chat.sessions]);
-  const traceScope = JSON.stringify([readableSessionId, renderEpoch, chat.chatView, location.key]);
-  const [trace, setTrace] = useState<{ scope: string } & ({ data: ProcessData } | { messageId: number }) | null>(null);
-  if (trace && trace.scope !== traceScope) setTrace(null);
-  const traceRequest = useRef<symbol | null>(null);
-  useLayoutEffect(() => () => { traceRequest.current = null; }, [traceScope]);
-  const openSessionTrace = async () => {
-    const sessionId = readableSessionId;
-    if (!sessionId || traceRequest.current || !deliveryCurrent() || admission.status === 'blocked') return;
-    const request = Symbol();
-    traceRequest.current = request;
-    const current = () => traceRequest.current === request && deliveryCurrent();
-    try {
-      const response = await getChatTrace(sessionId);
-      if (!current()) return;
-      if (response.code !== 200) throw new Error('Trace unavailable');
-      const entries = response.data || [];
-      setTrace({ scope: traceScope, data: {
-        plan: null,
-        thinkingLog: entries.filter(entry => !entry.toolName && entry.content)
-          .map(entry => `[${entry.agentName || entry.role || 'agent'} #${entry.iteration ?? '?'}] ${entry.content}`),
-        toolCalls: entries.filter(entry => entry.toolName).map(entry => ({
-          toolCallId: `trace-${entry.id}`, toolName: entry.toolName!, toolArgs: entry.toolArgs || '',
-          toolResult: entry.toolResult,
-        })),
-      } });
-    } catch {
-      if (current()) message.error(t('common.error'));
-    } finally {
-      if (traceRequest.current === request) traceRequest.current = null;
-    }
-  };
+  const traceScope = JSON.stringify([readableSessionId, renderEpoch, chat.chatView, location.key, chat.historyVersion, chat.history?.revision]);
+  const [trace, setTrace] = useState<{ scope: string; message: AiChatMessage } | null>(null);
   const [workspaceStatus, setWorkspaceStatus] = useState<{
     epoch: number; state: 'loading' | 'ready' | 'error'; snapshot?: WorkspaceStatusSnapshot;
   }>(() => ({ epoch: renderEpoch, state: 'loading' }));
@@ -275,6 +246,14 @@ const AiChat: React.FC = () => {
     ? setupPlan.objective : undefined;
   const activeContextError = contextError?.epoch === renderEpoch && contextError.sessionId === readableSessionId && contextError.chatView === chat.chatView
     ? contextError.code : null;
+  const traceMessage = trace?.scope === traceScope && readableSessionId && !activeContextError && admission.conversationAvailable
+    && admission.status !== 'blocked' && transcriptMessages.includes(trace.message) ? trace.message : null;
+  if (trace && !traceMessage) setTrace(null);
+  // History contains persisted rows, including older pages. The transcript also has local replies with positive IDs.
+  const requestTarget = traceMessage && readableSessionId && Number.isSafeInteger(traceMessage.id) && traceMessage.id > 0
+    && traceMessage.sessionId === readableSessionId && (traceMessage.sourceSessionId == null || traceMessage.sourceSessionId === readableSessionId)
+    && traceMessage.toolName == null && chat.history?.messages.includes(traceMessage)
+    ? { sessionId: readableSessionId, messageId: traceMessage.id } : undefined;
   const activeContextAction = contextAction?.epoch === renderEpoch && contextAction.sessionId === chat.currentSessionId
     && contextAction.chatView === chat.chatView ? contextAction : null;
   const { terminalReply, acceptContext, withdrawTranscript, historyVersion } = chat;
@@ -1669,12 +1648,8 @@ const AiChat: React.FC = () => {
           }}
           onViewProcess={(msgId) => {
             if (!deliveryCurrent() || chat.runUnavailable || admission.status === 'blocked') return;
-            if (chat.processDataMap[msgId]) {
-              traceRequest.current = null;
-              setTrace({ scope: traceScope, messageId: msgId });
-            } else {
-              void openSessionTrace();
-            }
+            const matches = transcriptMessages.filter(row => row.id === msgId);
+            if (matches.length === 1 && matches[0].role === 'assistant') setTrace({ scope: traceScope, message: matches[0] });
           }}
           onApprove={(...args) => handleApproveTask(args[0])}
           onAlwaysApprove={handleAlwaysApproveTask}
@@ -1874,11 +1849,13 @@ const AiChat: React.FC = () => {
       </div>
 
       {modalContext}
-      <ProcessModal
-        visible={!chat.runUnavailable && !routeMismatch && trace?.scope === traceScope}
+      {traceMessage && readableSessionId && <ProcessModal
+        key={`${traceScope}:${traceMessage.id}`}
+        visible
         onClose={() => setTrace(null)}
-        processData={trace?.scope !== traceScope ? null : 'data' in trace ? trace.data : chat.processDataMap[trace.messageId] ?? null}
-      />
+        processData={chat.processDataMap[traceMessage.id] ?? null}
+        requestTarget={requestTarget}
+      />}
        <Modal open={retireSubmissionEpoch === renderEpoch && chat.submissionPending && chat.submissionCanRetire}
          title={t('workspace.submission.retire')} okText={t('workspace.submission.retire')}
          onCancel={() => setRetireSubmissionEpoch(null)} onOk={() => {

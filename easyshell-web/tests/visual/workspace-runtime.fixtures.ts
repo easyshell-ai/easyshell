@@ -6,8 +6,8 @@ import { bootstrap } from './helpers';
 import { fallbackFor } from './fixtures';
 
 /** Browser contract only: no provider, host, dispatch service or operational side effects. */
-export async function mockWorkspaceRuntime(page: Page) {
-  await bootstrap(page, 'dark');
+export async function mockWorkspaceRuntime(page: Page, theme: 'dark' | 'light' = 'dark') {
+  await bootstrap(page, theme);
   // Vite serves source modules under /src/api/: only intercept actual API paths.
   await page.unroute('**/api/**');
   const requests: Array<{ method: string; path: string; body: unknown; key?: string }> = [];

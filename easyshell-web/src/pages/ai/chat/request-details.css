@@ -1,0 +1,59 @@
+.request-details {
+  grid-template-columns: minmax(0, 1fr);
+  color: var(--es-color-text);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.55;
+}
+
+.request-details * { min-inline-size: 0; overflow-wrap: anywhere; }
+.request-details h4 { margin: 0; font-size: inherit; font-weight: 600; }
+.request-details :is(code, .request-muted, dt, .es-detail-meta) {
+  font-size: 0.8125rem;
+  color: var(--es-color-text-secondary);
+}
+.request-details code { display: block; font-family: var(--es-font-family-code); white-space: pre-wrap; }
+.request-details ol { margin: 0; padding-inline-start: 24px; }
+.request-details li + li, .request-details .es-detail-code, .request-details pre + h4 { margin-block-start: 8px; }
+.request-details .es-detail-code { background: var(--es-color-fill-quaternary); }
+.request-details summary, .request-details button {
+  cursor: pointer;
+  min-block-size: 36px;
+  padding: 6px;
+  border-radius: var(--es-border-radius);
+  color: var(--es-color-primary-text);
+  font: inherit;
+}
+.request-details button {
+  border: 1px solid var(--es-color-border);
+  background: var(--es-color-bg-container);
+  min-inline-size: 36px;
+}
+.request-details button:disabled { cursor: default; color: var(--es-color-text-disabled); }
+.request-details :is(button:enabled, summary):hover { background: var(--es-color-fill-tertiary); }
+.request-details :is(button, summary, pre):focus-visible {
+  outline: 2px solid var(--es-color-primary-text);
+  outline-offset: 2px;
+}
+.request-steps { display: flex; align-items: center; gap: 12px; }
+.request-delivery {
+  padding: 2px 8px;
+  border-radius: var(--es-border-radius);
+  background: var(--es-color-fill-tertiary);
+  font-weight: 500;
+}
+.request-delivery[data-delivery='SENT'] { background: var(--es-color-success-bg); color: var(--es-color-success-text); }
+.request-delivery[data-delivery='UNKNOWN'] { background: var(--es-color-warning-bg); color: var(--es-color-warning-text); }
+.request-usage {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 12px 24px;
+  padding-block: 12px;
+  border-block: 1px solid var(--es-color-border);
+}
+.request-usage dl { margin: 4px 0 0; }
+.request-usage dl > div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.request-usage dd { margin: 0; text-align: end; }
+@media (pointer: coarse) {
+  .request-details :is(button, summary) { min-block-size: 44px; padding: 10px; }
+  .request-details button { min-inline-size: 44px; }
+}

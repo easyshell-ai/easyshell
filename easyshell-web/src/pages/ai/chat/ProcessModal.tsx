@@ -13,14 +13,16 @@ import type { ProcessData } from './types';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import { uniqueWorkflowDraftResults } from './workflowToolResult';
+import RequestDetails from './RequestDetails';
 
 interface ProcessModalProps {
   visible: boolean;
   onClose: () => void;
   processData: ProcessData | null;
+  requestTarget?: { sessionId: string; messageId: number };
 }
 
-const ProcessModal: React.FC<ProcessModalProps> = ({ visible, onClose, processData }) => {
+const ProcessModal: React.FC<ProcessModalProps> = ({ visible, onClose, processData, requestTarget }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   
@@ -38,6 +40,8 @@ const ProcessModal: React.FC<ProcessModalProps> = ({ visible, onClose, processDa
     width={720}
     styles={{ body: { maxHeight: '70vh', overflowY: 'auto' } }}
   >
+    {visible && requestTarget && <RequestDetails {...requestTarget} />}
+    {!requestTarget && !processData && <Empty description={t('process.noData')} image={Empty.PRESENTED_IMAGE_SIMPLE} />}
     {processData && (() => {
       const data = processData;
       return (
@@ -86,7 +90,7 @@ const ProcessModal: React.FC<ProcessModalProps> = ({ visible, onClose, processDa
               ))}
             </div>
           )}
-          {!data.plan && data.thinkingLog.length === 0 && data.toolCalls.length === 0 && !uniqueWorkflowDraftResults(data.toolResults).length && (
+          {!requestTarget && !data.plan && data.thinkingLog.length === 0 && data.toolCalls.length === 0 && !uniqueWorkflowDraftResults(data.toolResults).length && (
             <Empty description={t('process.noData')} image={Empty.PRESENTED_IMAGE_SIMPLE} />
           )}
         </div>

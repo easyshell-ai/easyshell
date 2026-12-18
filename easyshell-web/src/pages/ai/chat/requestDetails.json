@@ -1,0 +1,112 @@
+{
+  "en-US": {
+    "title": "Model request", "unavailable": "Request details are unavailable.", "previous": "Previous step", "next": "Next step",
+    "step": "Step", "total": "Total steps", "attempt": "Attempt", "iteration": "Iteration", "retry": "Retry", "mode": "Mode",
+    "SENT": "Sent", "NOT_SENT": "Not sent", "UNKNOWN": "Delivery unknown", "compacted": "Compacted context",
+    "reported": "Provider usage (tokens)", "estimate": "Local estimate (tokens)", "missing": "Not available",
+    "input": "Input", "output": "Output", "reserve": "Output reserve", "window": "Context window", "messages": "Messages", "media": "Media",
+    "instructions": "System instructions", "sources": "Sources", "retryInstruction": "Retry instruction", "inputs": "Request inputs",
+    "tools": "Tool definitions", "revision": "Binding revision", "schema": "Input schema", "bytes": "Schema bytes", "trace": "Request IDs",
+    "MESSAGE": "User message", "DELEGATION": "Delegation", "ATTACHMENT": "Attachment", "REPORT": "Report", "SKILL": "Skill", "CHECKPOINT": "Context summary",
+    "CONFIGURATION_OBJECTIVE": "Configuration objective", "WITHHELD": "Redacted", "UNAVAILABLE": "Source unavailable"
+  },
+  "zh-CN": {
+    "title": "模型请求", "unavailable": "暂无可查看的请求详情。", "previous": "上一步", "next": "下一步",
+    "step": "步骤", "total": "总步数", "attempt": "运行尝试", "iteration": "迭代", "retry": "重试次数", "mode": "模式",
+    "SENT": "已发送", "NOT_SENT": "未发送", "UNKNOWN": "发送状态未知", "compacted": "上下文已压缩",
+    "reported": "供应商用量（Token）", "estimate": "本地估算（Token）", "missing": "暂无数据",
+    "input": "输入", "output": "输出", "reserve": "预留输出", "window": "上下文窗口", "messages": "消息", "media": "媒体",
+    "instructions": "系统指令", "sources": "来源", "retryInstruction": "重试指令", "inputs": "请求输入",
+    "tools": "工具定义", "revision": "绑定修订号", "schema": "输入结构", "bytes": "结构字节数", "trace": "请求标识",
+    "MESSAGE": "用户消息", "DELEGATION": "委派", "ATTACHMENT": "附件", "REPORT": "报告", "SKILL": "技能", "CHECKPOINT": "上下文摘要",
+    "CONFIGURATION_OBJECTIVE": "配置目标", "WITHHELD": "已隐藏", "UNAVAILABLE": "来源不可用"
+  },
+  "zh-TW": {
+    "title": "模型請求", "unavailable": "目前無法查看請求詳情。", "previous": "上一步", "next": "下一步",
+    "step": "步驟", "total": "總步數", "attempt": "執行嘗試", "iteration": "迭代", "retry": "重試次數", "mode": "模式",
+    "SENT": "已傳送", "NOT_SENT": "未傳送", "UNKNOWN": "傳送狀態未知", "compacted": "上下文已壓縮",
+    "reported": "供應商用量（Token）", "estimate": "本機估算（Token）", "missing": "暫無資料",
+    "input": "輸入", "output": "輸出", "reserve": "預留輸出", "window": "上下文視窗", "messages": "訊息", "media": "媒體",
+    "instructions": "系統指令", "sources": "來源", "retryInstruction": "重試指令", "inputs": "請求輸入",
+    "tools": "工具定義", "revision": "綁定修訂號", "schema": "輸入結構", "bytes": "結構位元組數", "trace": "請求識別碼",
+    "MESSAGE": "使用者訊息", "DELEGATION": "委派", "ATTACHMENT": "附件", "REPORT": "報告", "SKILL": "技能", "CHECKPOINT": "上下文摘要",
+    "CONFIGURATION_OBJECTIVE": "設定目標", "WITHHELD": "已隱藏", "UNAVAILABLE": "來源無法使用"
+  },
+  "ja-JP": {
+    "title": "モデルへのリクエスト", "unavailable": "リクエストの詳細を表示できません。", "previous": "前のステップ", "next": "次のステップ",
+    "step": "ステップ", "total": "総ステップ数", "attempt": "試行", "iteration": "反復", "retry": "再試行回数", "mode": "モード",
+    "SENT": "送信済み", "NOT_SENT": "未送信", "UNKNOWN": "送信状況不明", "compacted": "コンテキスト圧縮済み",
+    "reported": "プロバイダーの使用量（トークン）", "estimate": "ローカル推定値（トークン）", "missing": "データなし",
+    "input": "入力", "output": "出力", "reserve": "出力予約枠", "window": "コンテキストウィンドウ", "messages": "メッセージ", "media": "メディア",
+    "instructions": "システム指示", "sources": "出典", "retryInstruction": "再試行時の指示", "inputs": "リクエストの入力",
+    "tools": "ツール定義", "revision": "バインドのリビジョン", "schema": "入力スキーマ", "bytes": "スキーマのバイト数", "trace": "リクエスト識別子",
+    "MESSAGE": "ユーザーメッセージ", "DELEGATION": "委任", "ATTACHMENT": "添付ファイル", "REPORT": "レポート", "SKILL": "スキル", "CHECKPOINT": "コンテキストの要約",
+    "CONFIGURATION_OBJECTIVE": "設定の目的", "WITHHELD": "非表示", "UNAVAILABLE": "参照元を利用できません"
+  },
+  "ko-KR": {
+    "title": "모델 요청", "unavailable": "요청 세부 정보를 볼 수 없습니다.", "previous": "이전 단계", "next": "다음 단계",
+    "step": "단계", "total": "전체 단계 수", "attempt": "시도", "iteration": "반복", "retry": "재시도 횟수", "mode": "모드",
+    "SENT": "전송됨", "NOT_SENT": "전송되지 않음", "UNKNOWN": "전송 여부 알 수 없음", "compacted": "컨텍스트 압축됨",
+    "reported": "공급자 사용량(토큰)", "estimate": "로컬 추정치(토큰)", "missing": "데이터 없음",
+    "input": "입력", "output": "출력", "reserve": "출력 예약량", "window": "컨텍스트 창", "messages": "메시지", "media": "미디어",
+    "instructions": "시스템 지침", "sources": "출처", "retryInstruction": "재시도 지침", "inputs": "요청 입력",
+    "tools": "도구 정의", "revision": "바인딩 버전", "schema": "입력 스키마", "bytes": "스키마 바이트 수", "trace": "요청 식별자",
+    "MESSAGE": "사용자 메시지", "DELEGATION": "위임", "ATTACHMENT": "첨부 파일", "REPORT": "보고서", "SKILL": "스킬", "CHECKPOINT": "컨텍스트 요약",
+    "CONFIGURATION_OBJECTIVE": "구성 목표", "WITHHELD": "숨김 처리됨", "UNAVAILABLE": "출처를 사용할 수 없음"
+  },
+  "de-DE": {
+    "title": "Modellanfrage", "unavailable": "Details zur Anfrage sind nicht verfügbar.", "previous": "Vorheriger Schritt", "next": "Nächster Schritt",
+    "step": "Schritt", "total": "Schritte insgesamt", "attempt": "Versuch", "iteration": "Iteration", "retry": "Wiederholungen", "mode": "Modus",
+    "SENT": "Gesendet", "NOT_SENT": "Nicht gesendet", "UNKNOWN": "Versandstatus unbekannt", "compacted": "Kontext komprimiert",
+    "reported": "Verbrauch laut Anbieter (Token)", "estimate": "Lokale Schätzung (Token)", "missing": "Nicht verfügbar",
+    "input": "Eingabe", "output": "Ausgabe", "reserve": "Ausgabereserve", "window": "Kontextfenster", "messages": "Nachrichten", "media": "Medien",
+    "instructions": "Systemanweisungen", "sources": "Quellen", "retryInstruction": "Anweisung für die Wiederholung", "inputs": "Anfrageeingaben",
+    "tools": "Werkzeugdefinitionen", "revision": "Bindungsrevision", "schema": "Eingabeschema", "bytes": "Schemagröße in Byte", "trace": "Anfrage-IDs",
+    "MESSAGE": "Benutzernachricht", "DELEGATION": "Delegierung", "ATTACHMENT": "Anhang", "REPORT": "Bericht", "SKILL": "Skill", "CHECKPOINT": "Kontextzusammenfassung",
+    "CONFIGURATION_OBJECTIVE": "Konfigurationsziel", "WITHHELD": "Ausgeblendet", "UNAVAILABLE": "Quelle nicht verfügbar"
+  },
+  "fr-FR": {
+    "title": "Requête au modèle", "unavailable": "Les détails de la requête sont indisponibles.", "previous": "Étape précédente", "next": "Étape suivante",
+    "step": "Étape", "total": "Nombre d’étapes", "attempt": "Tentative", "iteration": "Itération", "retry": "Nouvelles tentatives", "mode": "Mode",
+    "SENT": "Envoyée", "NOT_SENT": "Non envoyée", "UNKNOWN": "Envoi non confirmé", "compacted": "Contexte compressé",
+    "reported": "Consommation selon le fournisseur (jetons)", "estimate": "Estimation locale (jetons)", "missing": "Indisponible",
+    "input": "Entrée", "output": "Sortie", "reserve": "Réserve de sortie", "window": "Fenêtre de contexte", "messages": "Messages", "media": "Médias",
+    "instructions": "Instructions système", "sources": "Sources", "retryInstruction": "Instruction de nouvelle tentative", "inputs": "Entrées de la requête",
+    "tools": "Définitions des outils", "revision": "Révision de la liaison", "schema": "Schéma d’entrée", "bytes": "Taille du schéma en octets", "trace": "Identifiants de la requête",
+    "MESSAGE": "Message utilisateur", "DELEGATION": "Délégation", "ATTACHMENT": "Pièce jointe", "REPORT": "Rapport", "SKILL": "Compétence", "CHECKPOINT": "Résumé du contexte",
+    "CONFIGURATION_OBJECTIVE": "Objectif de configuration", "WITHHELD": "Masqué", "UNAVAILABLE": "Source indisponible"
+  },
+  "es-ES": {
+    "title": "Solicitud al modelo", "unavailable": "Los detalles de la solicitud no están disponibles.", "previous": "Paso anterior", "next": "Paso siguiente",
+    "step": "Paso", "total": "Total de pasos", "attempt": "Intento", "iteration": "Iteración", "retry": "Reintentos", "mode": "Modo",
+    "SENT": "Enviada", "NOT_SENT": "No enviada", "UNKNOWN": "Envío sin confirmar", "compacted": "Contexto compactado",
+    "reported": "Uso según el proveedor (tokens)", "estimate": "Estimación local (tokens)", "missing": "No disponible",
+    "input": "Entrada", "output": "Salida", "reserve": "Reserva de salida", "window": "Ventana de contexto", "messages": "Mensajes", "media": "Multimedia",
+    "instructions": "Instrucciones del sistema", "sources": "Fuentes", "retryInstruction": "Instrucción de reintento", "inputs": "Entradas de la solicitud",
+    "tools": "Definiciones de herramientas", "revision": "Revisión del vínculo", "schema": "Esquema de entrada", "bytes": "Tamaño del esquema en bytes", "trace": "Identificadores de la solicitud",
+    "MESSAGE": "Mensaje del usuario", "DELEGATION": "Delegación", "ATTACHMENT": "Archivo adjunto", "REPORT": "Informe", "SKILL": "Habilidad", "CHECKPOINT": "Resumen del contexto",
+    "CONFIGURATION_OBJECTIVE": "Objetivo de configuración", "WITHHELD": "Oculto", "UNAVAILABLE": "Fuente no disponible"
+  },
+  "pt-BR": {
+    "title": "Solicitação ao modelo", "unavailable": "Os detalhes da solicitação estão indisponíveis.", "previous": "Etapa anterior", "next": "Próxima etapa",
+    "step": "Etapa", "total": "Total de etapas", "attempt": "Tentativa", "iteration": "Iteração", "retry": "Novas tentativas", "mode": "Modo",
+    "SENT": "Enviada", "NOT_SENT": "Não enviada", "UNKNOWN": "Envio não confirmado", "compacted": "Contexto compactado",
+    "reported": "Uso informado pelo provedor (tokens)", "estimate": "Estimativa local (tokens)", "missing": "Indisponível",
+    "input": "Entrada", "output": "Saída", "reserve": "Reserva de saída", "window": "Janela de contexto", "messages": "Mensagens", "media": "Mídia",
+    "instructions": "Instruções do sistema", "sources": "Fontes", "retryInstruction": "Instrução de nova tentativa", "inputs": "Entradas da solicitação",
+    "tools": "Definições de ferramentas", "revision": "Revisão do vínculo", "schema": "Esquema de entrada", "bytes": "Tamanho do esquema em bytes", "trace": "Identificadores da solicitação",
+    "MESSAGE": "Mensagem do usuário", "DELEGATION": "Delegação", "ATTACHMENT": "Anexo", "REPORT": "Relatório", "SKILL": "Habilidade", "CHECKPOINT": "Resumo do contexto",
+    "CONFIGURATION_OBJECTIVE": "Objetivo de configuração", "WITHHELD": "Oculto", "UNAVAILABLE": "Fonte indisponível"
+  },
+  "ru-RU": {
+    "title": "Запрос к модели", "unavailable": "Подробности запроса недоступны.", "previous": "Предыдущий шаг", "next": "Следующий шаг",
+    "step": "Шаг", "total": "Всего шагов", "attempt": "Попытка", "iteration": "Итерация", "retry": "Повторы", "mode": "Режим",
+    "SENT": "Отправлен", "NOT_SENT": "Не отправлен", "UNKNOWN": "Статус отправки неизвестен", "compacted": "Контекст сжат",
+    "reported": "Расход по данным провайдера (токены)", "estimate": "Локальная оценка (токены)", "missing": "Нет данных",
+    "input": "Ввод", "output": "Вывод", "reserve": "Резерв на вывод", "window": "Окно контекста", "messages": "Сообщения", "media": "Медиа",
+    "instructions": "Системные инструкции", "sources": "Источники", "retryInstruction": "Инструкция для повтора", "inputs": "Входные данные запроса",
+    "tools": "Определения инструментов", "revision": "Версия привязки", "schema": "Схема ввода", "bytes": "Размер схемы в байтах", "trace": "Идентификаторы запроса",
+    "MESSAGE": "Сообщение пользователя", "DELEGATION": "Делегирование", "ATTACHMENT": "Вложение", "REPORT": "Отчёт", "SKILL": "Навык", "CHECKPOINT": "Сводка контекста",
+    "CONFIGURATION_OBJECTIVE": "Цель настройки", "WITHHELD": "Скрыто", "UNAVAILABLE": "Источник недоступен"
+  }
+}

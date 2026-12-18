@@ -33,7 +33,7 @@ vi.mock('react-i18next', async () => {
   const { classificationGuideFor } = await import('../../../i18n/classificationGuide');
   const t = (key: string, options?: { defaultValue?: string }) => key === 'classificationGuide.chatStarter'
     ? classificationGuideFor('zh-CN').chatStarter : options?.defaultValue || key;
-  return { useTranslation: () => ({ t }), initReactI18next: { type: '3rdParty', init: () => {} } };
+  return { useTranslation: () => ({ t, i18n: { language: 'en-US' } }), initReactI18next: { type: '3rdParty', init: () => {} } };
 });
 
 afterEach(async () => {
@@ -249,7 +249,7 @@ it('rechecks a temporarily unreadable run in place and withdraws its transcript 
   expect(post).not.toHaveBeenCalled();
 });
 
-it.each([true, false])('drops stale trace results, errors and prompt callbacks on A → B → A (success: %s)', async ok => {
+it.each([true, false])('drops stale request detail results, errors and prompt callbacks on A → B → A (success: %s)', async ok => {
   const { reads, sessionId, sessionPath, sessionsPath } = setupTimeline();
   const other = `${sessionsPath}/other`;
   reads[other] = { session: { id: 'other' } };
@@ -259,10 +259,10 @@ it.each([true, false])('drops stale trace results, errors and prompt callbacks o
   let release!: () => void;
   const wait = new Promise<void>(resolve => { release = resolve; });
   const get = vi.spyOn(request, 'get').mockImplementation(async path => {
-    if (path === `${sessionPath}/trace`) {
+    if (path === `${sessionPath}/messages/2/requests`) {
       await wait;
       if (!ok) throw new Error('late error');
-      return { code: 200, data: [{ id: 9, content: 'late trace' }] };
+      return { code: 404, errorCode: 'CHAT_REQUEST_UNAVAILABLE' };
     }
     return { code: 200, data: reads[path] };
   });
@@ -274,7 +274,8 @@ it.each([true, false])('drops stale trace results, errors and prompt callbacks o
   await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /><Switch /></MemoryRouter>); });
   const previous = vi.mocked(ChatMessages).mock.calls.at(-1)![0];
   act(() => previous.onViewProcess(2));
-  expect(get.mock.calls.filter(([path]) => path === `${sessionPath}/trace`)).toHaveLength(1);
+  expect(get.mock.calls.filter(([path]) => path === `${sessionPath}/messages/2/requests`)).toHaveLength(1);
+  expect(get.mock.calls.filter(([path]) => path === `${sessionPath}/trace`)).toHaveLength(0);
   await act(async () => { fireEvent.click(screen.getByText('Other')); });
   await act(async () => { fireEvent.click(screen.getByText('Back to chat')); });
   await act(async () => { release(); previous.onSuggestedPrompt('stale prompt'); });
@@ -282,6 +283,114 @@ it.each([true, false])('drops stale trace results, errors and prompt callbacks o
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(failure).not.toHaveBeenCalled();
   expect(sendChatRunStream).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('closes the request reader when the same answer survives a history revision (pending: %s)', async pending => {
+  const { reads, messages, sessionId, sessionPath } = setupTimeline();
+  const path = `${sessionPath}/messages/2/requests`;
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const get = vi.spyOn(request, 'get').mockImplementation(async url => {
+    if (url !== path) return { code: 200, data: reads[url] };
+    if (pending) await wait;
+    return { code: 200, data: {
+      sessionId, messageId: 2, runId: 'run', turnId: 'turn', attemptNo: 1, step: 0, total: 1, iteration: 1, retry: 0,
+      delivery: 'SENT', outcome: 'UNKNOWN', mode: 'PLAN', compacted: false, inputs: [], tools: [], schemaBytes: 0,
+      offerDigest: 'a'.repeat(64), instructions: [{ content: 'Old request content', sources: [
+        { module: 'base', id: 'role', version: 1, sha256: 'b'.repeat(64), visibility: 'INCLUDED' },
+      ] }],
+    } };
+  });
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
+  const before = vi.mocked(ChatMessages).mock.calls.at(-1)![0];
+  await act(async () => { before.onViewProcess(2); });
+  const signal = get.mock.calls.find(([url]) => url === path)?.[1]?.signal;
+  expect(signal?.aborted).toBe(false);
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  if (!pending) expect(screen.getByText('Old request content')).toBeTruthy();
+
+  // Publish through the real hook, retaining the exact row objects, session and chat view.
+  const chat = vi.mocked(useAiChat).mock.results.at(-1)!.value as ReturnType<typeof useAiChat>;
+  expect(chat.history?.revision).toBe(7);
+  act(() => {
+    expect(chat.acceptContext({ sessionId, revision: 8, activeMessages: messages, revertedMessages: [], hasMore: false,
+      branchSourceSessionId: null, branchFromMessageId: null, branchBoundary: null, canRestore: false,
+      externalOperationsReverted: false })).toBe(true);
+  });
+  expect(screen.getByText('Earlier answer')).toBeTruthy();
+  expect(signal?.aborted).toBe(true);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await act(async () => { release(); before.onViewProcess(2); });
+  expect(screen.queryByText('Old request content')).toBeNull();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(get.mock.calls.filter(([url]) => url === path)).toHaveLength(1);
+});
+
+it('keeps a positive provisional assistant ID local until the actual answer is persisted', async () => {
+  const { reads, sessionId, sessionPath } = setupTimeline();
+  const get = vi.spyOn(request, 'get').mockImplementation(async path => ({ code: 200, data: reads[path] }));
+  const send = vi.mocked(sendChatRunStream).mockReturnValue(new AbortController());
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
+  fireEvent.change(screen.getByRole('textbox', { name: 'workspace.messageInput' }), { target: { value: 'New prompt' } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'workspace.sendMessage' })); });
+  const [, event, , complete, , bind] = send.mock.calls[0];
+  await act(async () => {
+    event({ type: 'SESSION', sessionId });
+    bind?.({ sessionId, runId: 'provisional-run', status: 'RUNNING', content: '', contentTruncated: false,
+      oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [], presentationEvents: [] });
+    event({ type: 'CONTENT', sessionId, content: 'Pending persistence' });
+    complete();
+  });
+  const transcript = vi.mocked(ChatMessages).mock.calls.at(-1)![0];
+  const provisional = transcript.messages.at(-1)!;
+  expect(provisional).toMatchObject({ sessionId, role: 'assistant', content: 'Pending persistence' });
+  expect(provisional.id).toBeGreaterThan(0);
+  await act(async () => { transcript.onViewProcess(provisional.id); });
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  expect(screen.queryByText('Model request')).toBeNull();
+  expect(get.mock.calls.filter(([url]) => url.endsWith('/requests') || url === `${sessionPath}/trace`)).toHaveLength(0);
+});
+
+it('accepts a persisted older answer, but not inherited or synthetic rows on the same page', async () => {
+  const { reads, sessionId, sessionPath, messages } = setupTimeline();
+  const latest = messages.map(row => ({ ...row, id: row.id + 10 }));
+  reads[`${sessionPath}/recovery`] = { sessionId, run: null, messages: latest, revision: 7, hasMoreMessages: true, nextBeforeId: 11 };
+  reads[`/v1/ai/chat/context/${sessionId}`] = { sessionId, activeMessages: latest, revision: 7, hasMore: true, nextBeforeId: 11 };
+  reads[`${sessionPath}/messages/page`] = { revision: 7, hasMore: false, items: [...messages,
+    { ...messages[1], id: 3, sourceSessionId: 'parent' }, { ...messages[1], id: 4, toolName: 'lookup' },
+    { ...messages[1], id: -1 }] };
+  const get = vi.spyOn(request, 'get').mockImplementation(async path => ({ code: 200, data: reads[path] }));
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
+  await act(async () => { vi.mocked(ChatMessages).mock.calls.at(-1)![0].onLoadOlderMessages?.(); });
+  const transcript = vi.mocked(ChatMessages).mock.calls.at(-1)![0];
+  expect(transcript.messages.map(row => row.id)).toEqual([1, 2, 3, 4, -1, 11, 12]);
+  for (const id of [3, 4, -1]) {
+    await act(async () => { transcript.onViewProcess(id); });
+    expect(screen.queryByText('Model request')).toBeNull();
+  }
+  await act(async () => { transcript.onViewProcess(2); });
+  expect(get.mock.calls.filter(([url]) => url.endsWith('/requests')).map(([url]) => url))
+    .toEqual([`${sessionPath}/messages/2/requests`]);
+});
+
+it('can read an original answer from legacy recovery while the active context is still loading', async () => {
+  const { reads, sessionId, sessionPath } = setupTimeline();
+  const contextPath = `/v1/ai/chat/context/${sessionId}`;
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const get = vi.spyOn(request, 'get').mockImplementation(async path => {
+    if (path === contextPath) await wait;
+    return { code: 200, data: reads[path] };
+  });
+  await act(async () => { render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>); });
+  const transcript = vi.mocked(ChatMessages).mock.calls.at(-1)![0];
+  expect(transcript.trustedContextMessages?.size).toBe(0);
+  await act(async () => { transcript.onViewProcess(2); });
+  const signal = get.mock.calls.find(([url]) => url === `${sessionPath}/messages/2/requests`)?.[1]?.signal;
+  expect(signal?.aborted).toBe(false);
+  await act(async () => { release(); });
+  expect(signal?.aborted).toBe(true);
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('serializes keyboard and button follow-ups, including while the reader reconnects', async () => {
