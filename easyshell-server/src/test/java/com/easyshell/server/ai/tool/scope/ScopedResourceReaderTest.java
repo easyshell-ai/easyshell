@@ -3,6 +3,7 @@ package com.easyshell.server.ai.tool.scope;
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.resource.ResourceType;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.Cluster;
 import com.easyshell.server.repository.AgentRepository;
@@ -43,7 +44,7 @@ class ScopedResourceReaderTest {
     void typedInventoryAndStatisticsUseOnlyBoundHostsAndGenerations() {
         var scope = scope(List.of(new ResourceScope.HostTarget("h1", 3), new ResourceScope.HostTarget("h2", 5)));
         var ids = List.of("h1", "h2");
-        when(hosts.findAllById(ids)).thenReturn(List.of(host("h2", 0, Double.NaN), host("h1", 1, 20.0)));
+        when(hosts.findAllById(ids)).thenReturn(List.of(sample("h2", 0, Double.NaN, 5), sample("h1", 1, 20.0, 3)));
         when(fields.forAgents(ids)).thenReturn(Map.of("h2", List.of(
                 new ClusterCustomFieldService.HostCustomFieldValue(12L, "bound", 10L, "Environment", "text", "dev"))));
 
@@ -68,6 +69,33 @@ class ScopedResourceReaderTest {
         verify(revalidator, times(8)).revalidateReadScopes(List.of(scope));
     }
 
+    @Test void staleAndWrongGenerationMetricsStayUnknownInFilteredViewsAndAverages() {
+        var context = context(scope(List.of(new ResourceScope.HostTarget("h1", 3),
+                new ResourceScope.HostTarget("h2", 5), new ResourceScope.HostTarget("h3", 8))));
+        var stale = sample("h1", 1, 95, 3);
+        stale.setMetricSampledAt(StorageTime.now().minusSeconds(90));
+        var previous = sample("h2", 1, 92, 4);
+        previous.setGeneration(4L);
+        previous.setMemUsage(70.0);
+        var current = sample("h3", 1, 0, 8);
+        current.setMemUsage(101.0);
+        current.setDiskUsage(100.0);
+        when(hosts.findAllById(List.of("h1", "h2", "h3"))).thenReturn(List.of(current, previous, stale));
+
+        var filtered = reader.listHostsByStatus(context, 1);
+        assertNull(filtered.get(0).cpuUsage());
+        assertNull(filtered.get(1).memUsage());
+        assertNull(filtered.get(2).memUsage());
+        var stats = reader.getDashboardStats(context);
+        assertEquals(3, stats.online());
+        assertEquals(0.0, stats.averageCpu());
+        assertNull(stats.averageMemory());
+        assertEquals(100.0, stats.averageDisk());
+        assertEquals(4L, previous.getGeneration());
+        assertNull(current.getGeneration());
+        assertEquals(101.0, current.getMemUsage());
+    }
+
     @Test void selectionFiltersInventoryAggregatesTagsAndClusterMembersButRevalidatesFullProof() {
         var proof = scope(List.of(new ResourceScope.HostTarget("h1", 3),
                 new ResourceScope.HostTarget("h2", 5), new ResourceScope.HostTarget("outside", 8)));
@@ -75,7 +103,7 @@ class ScopedResourceReaderTest {
         var selected = new AiToolContext(base.userId(), base.sourceIp(), base.sessionId(),
                 new AiToolContext.Selected(ResourceSelection.select(proof, List.of("h1", "h2"))));
         var ids = List.of("h1", "h2");
-        when(hosts.findAllById(ids)).thenReturn(List.of(host("h1", 1, 20.0), host("h2", 0, 40.0)));
+        when(hosts.findAllById(ids)).thenReturn(List.of(sample("h1", 1, 20.0, 3), sample("h2", 0, 40.0, 5)));
         var cluster = new Cluster(); cluster.setId(12L); cluster.setName("cluster");
         when(clusters.findById(12L)).thenReturn(Optional.of(cluster));
         assertEquals(List.of("h1", "h2"), reader.listHosts(selected).stream().map(ScopedResourceReader.HostView::id).toList());
@@ -266,6 +294,15 @@ class ScopedResourceReaderTest {
         assertThrows(BusinessException.class, () -> reader.listHosts(new AiToolContext(7L, "test", "session",
                 new AiToolContext.Global())));
         verifyNoInteractions(hosts, hostTags, clusters);
+    }
+
+    private Agent sample(String id, int status, double cpu, long generation) {
+        var host = host(id, status, cpu);
+        host.setMetricGeneration(generation);
+        host.setMetricSampleId("sample-" + id);
+        host.setMetricSampledAt(StorageTime.now());
+        host.setMetricReceivedAt(host.getMetricSampledAt());
+        return host;
     }
 
     private Agent host(String id, int status, double cpu) {

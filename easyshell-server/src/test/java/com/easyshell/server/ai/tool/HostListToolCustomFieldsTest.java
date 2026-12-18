@@ -36,11 +36,14 @@ class HostListToolCustomFieldsTest {
                 new ClusterCustomFieldService.HostCustomFieldValue(7L, "prod", 10L, "Environment",
                         "text", "production"),
                 new ClusterCustomFieldService.HostCustomFieldValue(7L, "prod", 11L, "Tags",
-                        "multi_select", List.of("web", "db")))));
+                        "multi_select", List.of("web", "db")),
+                new ClusterCustomFieldService.HostCustomFieldValue(8L, "prod", 12L, "Environment",
+                        "text", "test"))));
 
         var tool = new HostListTool(agents, hostTags, acl, fields);
         String result = tool.forUser(1L, "").listHosts();
 
-        assertThat(result).contains("集群自定义字段", "[prod]", "Environment: production", "Tags: web, db");
+        assertThat(result).contains("集群自定义字段", "[prod] clusterId: 7", "fieldId: 10 Environment: production",
+                "Tags: web, db", "[prod] clusterId: 8", "fieldId: 12 Environment: test");
     }
 }

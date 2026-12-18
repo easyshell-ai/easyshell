@@ -5,6 +5,7 @@ import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.resource.ResourceType;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.entity.Cluster;
 import com.easyshell.server.repository.AgentRepository;
@@ -46,6 +47,10 @@ class ScopedReadToolFactoryTest {
         host.setIp("192.0.2.1");
         host.setStatus(1);
         host.setCpuUsage(25.0);
+        host.setMetricGeneration(3L);
+        host.setMetricSampleId("sample");
+        host.setMetricSampledAt(StorageTime.now());
+        host.setMetricReceivedAt(host.getMetricSampledAt());
         when(hosts.findById("h1")).thenReturn(Optional.of(host));
         when(hosts.findAllById(List.of("h1"))).thenReturn(List.of(host));
     }

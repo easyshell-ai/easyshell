@@ -3,12 +3,14 @@ package com.easyshell.server.ai.tool.scope;
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.ai.tool.HostInventory;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.ClusterRepository;
 import com.easyshell.server.service.ClusterCustomFieldService;
 import com.easyshell.server.service.ClusterCustomFieldService.HostCustomFieldValue;
+import com.easyshell.server.service.CurrentHostMetrics;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -82,6 +84,7 @@ public final class ScopedResourceReader {
     private List<HostView> loadHosts(AiToolContext context, Integer status, boolean includeFields) {
         var selected = ResourceScopes.selectedHosts(context.scope());
         var result = new ArrayList<HostView>(selected.size());
+        var now = StorageTime.now();
         for (int start = 0; start < selected.size(); start += HostInventory.BATCH_SIZE) {
             var batch = selected.subList(start, Math.min(start + HostInventory.BATCH_SIZE, selected.size()));
             var ids = batch.stream().map(ResourceScope.HostTarget::hostId).toList();
@@ -95,9 +98,9 @@ public final class ScopedResourceReader {
                     ? customFields.forAgents(ids) : Map.of();
             for (var target : batch) {
                 Agent host = byId.get(target.hostId());
+                var usage = CurrentHostMetrics.current(host, target.generation(), now);
                 result.add(new HostView(target.hostId(), target.generation(), host.getHostname(), host.getIp(),
-                        host.getOs(), host.getArch(), host.getStatus(), finite(host.getCpuUsage()),
-                        finite(host.getMemUsage()), finite(host.getDiskUsage()),
+                        host.getOs(), host.getArch(), host.getStatus(), usage.cpu(), usage.memory(), usage.disk(),
                         customFieldViews(fields.getOrDefault(target.hostId(), List.of()))));
             }
         }
@@ -126,10 +129,6 @@ public final class ScopedResourceReader {
 
     private long count(List<HostView> inventory, int status) {
         return inventory.stream().filter(host -> Integer.valueOf(status).equals(host.status())).count();
-    }
-
-    private Double finite(Double value) {
-        return value != null && Double.isFinite(value) ? value : null;
     }
 
     private Double average(List<Double> values) {

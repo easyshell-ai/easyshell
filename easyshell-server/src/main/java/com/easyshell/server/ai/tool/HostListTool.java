@@ -1,16 +1,19 @@
 package com.easyshell.server.ai.tool;
 
+import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.AgentTagRepository;
-import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.ClusterCustomFieldService;
+import com.easyshell.server.service.CurrentHostMetrics;
+import com.easyshell.server.service.HostAclService;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -68,6 +71,7 @@ public class HostListTool {
 
         var labels = HostInventory.labels(agentTagRepository, ids, false);
         var fields = customFields.forAgents(ids);
+        var now = StorageTime.now();
         StringBuilder sb = new StringBuilder();
         sb.append("共 ").append(agents.size()).append(" 台主机:\n\n");
 
@@ -76,15 +80,10 @@ public class HostListTool {
             sb.append("  ID: ").append(agent.getId()).append("\n");
             sb.append("  系统: ").append(agent.getOs()).append(" ").append(agent.getArch()).append("\n");
             sb.append("  状态: ").append(statusText(agent.getStatus())).append("\n");
-            if (agent.getCpuUsage() != null) {
-                sb.append("  CPU: ").append(String.format("%.1f%%", agent.getCpuUsage())).append("\n");
-            }
-            if (agent.getMemUsage() != null) {
-                sb.append("  内存: ").append(String.format("%.1f%%", agent.getMemUsage())).append("\n");
-            }
-            if (agent.getDiskUsage() != null) {
-                sb.append("  磁盘: ").append(String.format("%.1f%%", agent.getDiskUsage())).append("\n");
-            }
+            var usage = CurrentHostMetrics.current(agent, inventory.get(agent.getId()), now);
+            sb.append("  CPU: ").append(formatPercent(usage.cpu())).append("\n");
+            sb.append("  内存: ").append(formatPercent(usage.memory())).append("\n");
+            sb.append("  磁盘: ").append(formatPercent(usage.disk())).append("\n");
 
             var agentTags = labels.getOrDefault(agent.getId(), List.of());
             if (!agentTags.isEmpty()) {
@@ -96,16 +95,20 @@ public class HostListTool {
         return checked(sb, inventory);
     }
 
+    static String formatPercent(Double value) {
+        return value == null ? "N/A" : String.format(Locale.ROOT, "%.1f%%", value);
+    }
+
     private void appendClusterFields(StringBuilder sb, List<ClusterCustomFieldService.HostCustomFieldValue> values) {
         if (values.isEmpty()) return;
         sb.append("  集群自定义字段:\n");
-        String cluster = null;
+        Long clusterId = null;
         for (var value : values) {
-            if (!value.clusterName().equals(cluster)) {
-                cluster = value.clusterName();
-                sb.append("    [").append(cluster).append("]\n");
+            if (clusterId == null || clusterId != value.clusterId()) {
+                clusterId = value.clusterId();
+                sb.append("    [").append(value.clusterName()).append("] clusterId: ").append(clusterId).append("\n");
             }
-            sb.append("      ").append(value.label()).append(": ")
+            sb.append("      fieldId: ").append(value.fieldId()).append(" ").append(value.label()).append(": ")
                     .append(fieldValue(value.value())).append("\n");
         }
     }
@@ -135,7 +138,7 @@ public class HostListTool {
         return checked(sb, inventory);
     }
 
-    private String statusText(int status) {
+    static String statusText(int status) {
         return switch (status) {
             case 0 -> "离线";
             case 1 -> "在线";

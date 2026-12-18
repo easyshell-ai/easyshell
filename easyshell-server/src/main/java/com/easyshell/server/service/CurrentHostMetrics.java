@@ -17,8 +17,23 @@ public final class CurrentHostMetrics {
     }
 
     public static boolean fresh(Agent agent, LocalDateTime now) {
-        return agent.getGeneration() != null && agent.getGeneration().equals(agent.getMetricGeneration())
+        return agent.getGeneration() != null && fresh(agent, agent.getGeneration(), now);
+    }
+
+    /** JPA loads do not populate the transient generation. Use the caller's exact identity proof. */
+    public static boolean fresh(Agent agent, long expectedGeneration, LocalDateTime now) {
+        return expectedGeneration > 0 && agent.getMetricGeneration() != null
+                && agent.getMetricGeneration() == expectedGeneration
                 && fresh(agent.getMetricSampleId(), agent.getMetricSampledAt(), agent.getMetricReceivedAt(), now);
+    }
+
+    public record Usage(Double cpu, Double memory, Double disk) {
+        private static final Usage UNKNOWN = new Usage(null, null, null);
+    }
+
+    public static Usage current(Agent agent, long expectedGeneration, LocalDateTime now) {
+        if (!fresh(agent, expectedGeneration, now)) return Usage.UNKNOWN;
+        return new Usage(percent(agent.getCpuUsage()), percent(agent.getMemUsage()), percent(agent.getDiskUsage()));
     }
 
     private static boolean fresh(String id, LocalDateTime sampled, LocalDateTime received, LocalDateTime now) {
