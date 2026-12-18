@@ -1,6 +1,5 @@
 package com.easyshell.server.ai.controller;
 
-import com.easyshell.server.ai.learning.SopExtractor;
 import com.easyshell.server.ai.model.entity.AiSopTemplate;
 import com.easyshell.server.ai.repository.AiSopTemplateRepository;
 import com.easyshell.server.common.result.R;
@@ -26,7 +25,6 @@ import java.util.List;
 public class SopController {
 
     private final AiSopTemplateRepository sopTemplateRepository;
-    private final SopExtractor sopExtractor;
     private final UserRepository userRepository;
 
     @GetMapping
@@ -86,7 +84,7 @@ public class SopController {
     @PostMapping("/extract")
     public R<String> triggerExtraction(Authentication auth) {
         currentUser(auth);
-        throw new BusinessException(410, "SOP_EXTRACTION_RETIRED");
+        throw BusinessException.coded(410, "SOP_EXTRACTION_RETIRED");
     }
 
     private User currentUser(Authentication auth) {

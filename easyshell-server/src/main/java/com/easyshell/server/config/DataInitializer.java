@@ -193,7 +193,6 @@ public class DataInitializer {
 
         // SOP
         createConfigIfAbsent("ai.sop.enabled", "true", "config.desc.ai_sop_enabled", "sop");
-        createConfigIfAbsent("ai.sop.extraction-cron", "0 0 3 * * ?", "config.desc.ai_sop_extraction_cron", "sop");
         createConfigIfAbsent("ai.sop.confidence-threshold", "0.7", "config.desc.ai_sop_confidence_threshold", "sop");
         createConfigIfAbsent("ai.sop.min-success-count", "3", "config.desc.ai_sop_min_success_count", "sop");
 

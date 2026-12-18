@@ -95,6 +95,29 @@ class SettingsPolicyTest {
         verifyNoInteractions(refresh);
     }
 
+    @Test void legacySopScheduleRemainsReadableButCannotBeApplied() {
+        String key = "ai.sop.extraction-cron";
+        String value = "0 15 4 * * ?";
+        var definition = SettingCatalog.definition(key);
+        assertEquals("UNSUPPORTED", definition.supportStatus());
+        assertEquals("NOT_APPLIED", definition.applicationTiming());
+        assertEquals("diagnostic", definition.visibility());
+        assertNull(definition.defaultValue());
+        assertTrue(definition.writeSurfaces().isEmpty());
+
+        var repository = mock(SystemConfigRepository.class);
+        var refresh = mock(AiConfigRefreshService.class);
+        var service = new SystemConfigServiceImpl(repository, refresh);
+        when(repository.findByConfigKey(key)).thenReturn(Optional.of(row(key, value)));
+        assertEquals(value, service.findByKey(key).getConfigValue());
+        SettingCatalog.validateDedicated(key, value, value);
+        SettingCatalog.validateDedicated(key, "0 0 3 * * ?", null);
+        assertThrows(BusinessException.class, () -> SettingCatalog.validateDedicated(key, "0 0 3 * * ?", value));
+        assertThrows(BusinessException.class, () -> service.save(request(key, value)));
+        verify(repository, never()).save(any());
+        verifyNoInteractions(refresh);
+    }
+
     @Test void fullFormReadOnlyEchoIsAcceptedButAttemptedChangeRejectsWholeForm() throws Exception {
         var repository = mock(SystemConfigRepository.class);
         var request = new ObjectMapper().readValue("""

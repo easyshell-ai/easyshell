@@ -113,6 +113,7 @@ class DataInitializerTest {
         assertFalse(configRecords.containsKey("ai.channel.telegram.model"));
         assertEquals("true", configRecords.get("ai.iteration.persistence.enabled").getConfigValue());
         assertEquals("true", configRecords.get("ai.sop.enabled").getConfigValue());
+        assertFalse(configRecords.containsKey("ai.sop.extraction-cron"));
         var resourceTemplates = List.of(
                 agentRecords.get(ResourceAgentService.HOST_TEMPLATE_KEY),
                 agentRecords.get(ResourceAgentService.CLUSTER_TEMPLATE_KEY));

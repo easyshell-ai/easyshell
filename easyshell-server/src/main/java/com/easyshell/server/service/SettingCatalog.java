@@ -115,7 +115,7 @@ public final class SettingCatalog {
             live(key, "number", 0., 1., List.of(), "Memory/SOP retrieval", "NEXT_READ", "GENERIC");
         }
         live("ai.memory.vector-store-path", "string", null, null, List.of(), "MemoryVectorStoreConfig initialization", "SERVER_RESTART", "GENERIC");
-        live("ai.sop.extraction-cron", "cron", null, null, List.of(), "SopExtractor scheduled annotation", "SERVER_RESTART", "GENERIC");
+        readOnly("ai.sop.extraction-cron", "cron", "0 0 3 * * ?", "SOP extraction retired", "NOT_APPLIED");
         runtimeInteger("ai.sop.min-success-count");
         for (String key : List.of("banned-commands", "high-commands", "low-commands", "low-compound-commands")) {
             live("ai.risk." + key, "string-array", null, null, List.of(), "Existing CommandRiskEngine", "NEXT_READ", "GENERIC", "AI_RISK");
@@ -244,7 +244,6 @@ public final class SettingCatalog {
                         fail(key, "must not be empty");
                     }
                 }
-                case "cron" -> org.springframework.scheduling.support.CronExpression.parse(value);
                 default -> { }
             }
         } catch (BusinessException e) { throw e; }

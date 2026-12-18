@@ -134,7 +134,6 @@ public final class SettingPresentation {
             Map.entry("ai.memory.token-budget-ratio", "0.15"),
             Map.entry("ai.sop.confidence-threshold", "0.7"),
             Map.entry("ai.memory.vector-store-path", "data/memory-vectors.json"),
-            Map.entry("ai.sop.extraction-cron", "0 0 3 * * ?"),
             Map.entry("ai.sop.min-success-count", "3"),
             Map.entry("ai.risk.banned-commands", "[]"),
             Map.entry("ai.risk.high-commands", "[]"),

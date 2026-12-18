@@ -1,9 +1,9 @@
 package com.easyshell.server.ai.controller;
 
-import com.easyshell.server.ai.learning.SopExtractor;
 import com.easyshell.server.ai.model.entity.AiSopTemplate;
 import com.easyshell.server.ai.repository.AiSopTemplateRepository;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.common.exception.GlobalExceptionHandler;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,6 +14,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
 import java.util.Optional;
@@ -21,11 +22,13 @@ import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ExtendWith(MockitoExtension.class)
 class SopControllerTest {
     @Mock AiSopTemplateRepository repository;
-    @Mock SopExtractor extractor;
     @Mock UserRepository users;
     SopController controller;
     Authentication auth;
@@ -33,7 +36,7 @@ class SopControllerTest {
 
     @BeforeEach
     void setUp() {
-        controller = new SopController(repository, extractor, users);
+        controller = new SopController(repository, users);
         auth = new UsernamePasswordAuthenticationToken(1L, "", List.of(new SimpleGrantedAuthority("ROLE_super_admin")));
         user = new User();
         user.setId(1L);
@@ -105,9 +108,23 @@ class SopControllerTest {
         assertThat(controller.getById(7L, auth).getData()).isSameAs(global);
         assertThatThrownBy(() -> controller.update(7L, sop(1L), auth)).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> controller.delete(7L, auth)).isInstanceOf(BusinessException.class);
-        assertThatThrownBy(() -> controller.triggerExtraction(auth)).isInstanceOf(BusinessException.class);
-        verifyNoInteractions(extractor);
         verify(repository, never()).deleteById(7L);
+    }
+
+    @Test
+    void retiredExtractionChecksCurrentUserBeforeReturningGoneWithoutAccessingTemplates() throws Exception {
+        var mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        mvc.perform(post("/api/sop/extract")).andExpect(status().isForbidden());
+        validUser();
+        user.setStatus(0);
+        mvc.perform(post("/api/sop/extract").principal(auth)).andExpect(status().isForbidden());
+        user.setStatus(1);
+        mvc.perform(post("/api/sop/extract").principal(auth))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.code").value(410))
+                .andExpect(jsonPath("$.errorCode").value("SOP_EXTRACTION_RETIRED"));
+        verifyNoInteractions(repository);
     }
 
     @Test
@@ -121,7 +138,7 @@ class SopControllerTest {
         assertThatThrownBy(() -> controller.getById(7L, auth)).isInstanceOf(BusinessException.class);
         user.setStatus(0);
         assertThatThrownBy(() -> controller.delete(7L, auth)).isInstanceOf(BusinessException.class);
-        verifyNoInteractions(repository, extractor);
+        verifyNoInteractions(repository);
     }
 
     @Test
