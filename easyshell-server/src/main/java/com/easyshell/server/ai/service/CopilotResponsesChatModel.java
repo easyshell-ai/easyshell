@@ -40,6 +40,11 @@ public class CopilotResponsesChatModel implements ChatModel {
     private final WebClient webClient;
     private final Integer maxOutputTokens;
 
+    @Override
+    public ToolCallingChatOptions getDefaultOptions() {
+        return ToolCallingChatOptions.builder().model(model).maxTokens(maxOutputTokens).build();
+    }
+
     static ModelCapabilities transportCapabilities(ModelCapabilities declared) {
         return new ModelCapabilities(declared.maxTools(), declared.contextWindow(), declared.maxOutputTokens(),
                 false, false, declared.chat());

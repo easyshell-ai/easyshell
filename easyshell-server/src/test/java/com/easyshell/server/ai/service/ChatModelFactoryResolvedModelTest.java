@@ -8,6 +8,17 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class ChatModelFactoryResolvedModelTest {
+    @Test void legacyWindowAndResponseLimitAreVisibleToTheFinalRequest() {
+        var config = mock(com.easyshell.server.ai.config.AgenticConfigService.class);
+        when(config.getInt("ai.openai.context-window", -1)).thenReturn(16000);
+        var factory = spy(new ChatModelFactory(null, null, config, null));
+        var model = new CopilotResponsesChatModel("https://example.invalid", "test", "fixture", 1024);
+        doReturn(model).when(factory).getChatModel("openai", "requested");
+        var resolved = factory.resolveModel("openai", "requested");
+        assertThat(resolved.capabilities().contextWindow()).isEqualTo(16000);
+        assertThat(ChatModelFactory.toolChatOptions(resolved.chatModel(), java.util.List.of()).getMaxTokens()).isEqualTo(1024);
+    }
+
     @Test void catalogRefreshReusesClientButNotItsPreviousLimits() {
         var connections = mock(ProviderConnectionService.class);
         var factory = new ChatModelFactory(null, null, null, null, connections, mock(ModelOutboundPolicy.class));

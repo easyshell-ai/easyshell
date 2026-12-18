@@ -122,6 +122,8 @@ public class ChatModelFactory {
                 ? defaults.getModel() : requestedModel;
         var capabilities = "github-copilot".equals(provider) && requiresResponsesApi(selectedModel)
                 ? CopilotResponsesChatModel.transportCapabilities(ModelCapabilities.UNKNOWN) : ModelCapabilities.UNKNOWN;
+        int window = agenticConfigService == null ? -1 : agenticConfigService.getInt("ai." + provider + ".context-window", -1);
+        if (window > 0) capabilities = capabilities.restrictedBy(null, window, null, null);
         return new ResolvedModel(instance, provider, selectedModel, capabilities);
     }
 
