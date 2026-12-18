@@ -98,7 +98,7 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
             byte[] enrollmentToken=bound?context.bootstrap.enrollmentToken().getBytes(StandardCharsets.US_ASCII):null;
             byte[] bootstrapToken=legacy?context.legacy.registrationToken().getBytes(StandardCharsets.US_ASCII):null;
             byte[] config=bound?boundConfig(context,agentId,nonce)
-                    :legacy?legacyConfig(context,agentId,nonce,context.legacy.registrationToken()):config(context,agentId,nonce);
+                    :legacy?legacyConfig(context,agentId,nonce):config(context,agentId,nonce);
             byte[] unit=unit().getBytes(StandardCharsets.UTF_8);
             if (takeover && existing) takeoverExisting(session, context);
             if (takeover && !existing && residualPathPresent(session, context)) {
@@ -528,7 +528,10 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
         required(session,c,guard+" && test ! -L "+destination+" && test \"$(stat -c %a "+destination+")\" = "+mode+" && test \"$(sha256sum "+destination+" | cut -d' ' -f1)\" = '"+HostAgentArtifacts.sha(bytes)+"'",10000);
     }
 
-    private byte[] legacyConfig(AttemptContext c,String agent,String installationProof,String registrationToken)throws Exception {
+    private static final String AGENT_DEFAULTS = "\n  file:\n    enabled: true\n    root: /\n    allow-system-root: true\n    readonly: false"
+            + "\nheartbeat:\n  interval: 30\nlog:\n  level: info\n";
+
+    private byte[] legacyConfig(AttemptContext c,String agent,String installationProof)throws Exception {
         // The one-time bootstrap token is uploaded separately as /state/bootstrap-token.
         // No platform-wide registration secret is written for a new managed install.
         return ("server:\n  url: "+json.writeValueAsString(c.settings.url)
@@ -536,14 +539,14 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
                 +"\n  installation-proof: "+json.writeValueAsString(installationProof)
                 +"\n  token-file: "+json.writeValueAsString(ROOT+"/state/agent-token")
                 +"\n  bootstrap-token-file: "+json.writeValueAsString(ROOT+"/state/bootstrap-token")
-                +"\n  file:\n    enabled: true\n    root: /\n    allow-system-root: true\n    readonly: false"
-                +"\nheartbeat:\n  interval: 30\nmetrics:\n  interval: 60\nlog:\n  level: info\n").getBytes(StandardCharsets.UTF_8);
+                + AGENT_DEFAULTS).getBytes(StandardCharsets.UTF_8);
     }
 
     private byte[] config(AttemptContext c,String agent,String installationProof)throws Exception {
         // JSON string scalars are valid YAML scalars. Secret bytes travel only through SFTP.
         return ("server:\n  url: "+json.writeValueAsString(c.settings.url)+"\n  registration-secret: "+json.writeValueAsString(c.settings.bootstrap)
-                +"\nagent:\n  id: "+json.writeValueAsString(agent)+"\n  installation-proof: "+json.writeValueAsString(installationProof)+"\n  file:\n    enabled: true\n    root: /\n    allow-system-root: true\n    readonly: false\nheartbeat:\n  interval: 30\nmetrics:\n  interval: 60\nlog:\n  level: info\n").getBytes(StandardCharsets.UTF_8);
+                +"\nagent:\n  id: "+json.writeValueAsString(agent)+"\n  installation-proof: "+json.writeValueAsString(installationProof)
+                + AGENT_DEFAULTS).getBytes(StandardCharsets.UTF_8);
     }
 
     private byte[] boundConfig(AttemptContext c,String agent,String installationProof)throws Exception {
@@ -559,8 +562,7 @@ public class JschHostProvisionTransport implements HostProvisionTransport {
                 +"\n  generation: "+bound.generation()
                 +"\n  enrollment-token-file: "+json.writeValueAsString(ROOT+"/state/enrollment-token")
                 +"\n  allow-insecure-http: "+(bound.allowInsecureHttp()?"true":"false")
-                +"\n  file:\n    enabled: true\n    root: /\n    allow-system-root: true\n    readonly: false"
-                +"\nheartbeat:\n  interval: 30\nmetrics:\n  interval: 60\nlog:\n  level: info\n").getBytes(StandardCharsets.UTF_8);
+                + AGENT_DEFAULTS).getBytes(StandardCharsets.UTF_8);
     }
     static String unit(){return "[Unit]\nDescription=EasyShell Agent\nAfter=network.target\n[Service]\nType=simple\nExecStart=/opt/easyshell/easyshell-agent --config /opt/easyshell/configs/agent.yaml\nWorkingDirectory=/opt/easyshell\nRestart=on-failure\nRestartSec=10\n[Install]\nWantedBy=multi-user.target\n";}
 

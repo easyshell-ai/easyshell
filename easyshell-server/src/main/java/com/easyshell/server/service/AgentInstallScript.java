@@ -340,8 +340,6 @@ public final class AgentInstallScript {
                     readonly: false
                 heartbeat:
                   interval: 30
-                metrics:
-                  interval: 60
                 log:
                   level: info
                 YAML
