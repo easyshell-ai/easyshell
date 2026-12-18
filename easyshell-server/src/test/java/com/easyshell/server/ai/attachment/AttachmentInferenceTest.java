@@ -8,12 +8,14 @@ import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.orchestrator.*;
 import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.service.AiChatContinuationService;
 import com.easyshell.server.ai.service.AiChatService;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.support.TemplateH2Database;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.EntityManagerFactory;
 import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.AfterEach;
@@ -111,12 +113,16 @@ class AttachmentInferenceTest {
     }
 
     private List<Message> history(List<AiChatMessage> rows, String current) throws Exception {
+        return ReflectionTestUtils.invokeMethod(chat(), "renderHistory", rows, 7L, current,
+                AiChatService.HistoryScope.GLOBAL, Map.of());
+    }
+
+    private AiChatService chat() throws Exception {
         var constructor = AiChatService.class.getDeclaredConstructors()[0];
-        var chat = constructor.newInstance(Arrays.stream(constructor.getParameterTypes())
+        var chat = (AiChatService) constructor.newInstance(Arrays.stream(constructor.getParameterTypes())
                 .map(type -> type == AttachmentService.class ? attachments : mock(type)).toArray());
         ReflectionTestUtils.setField(chat, "sensitiveDataFilter", new SensitiveDataFilter());
-        return ReflectionTestUtils.invokeMethod(chat, "renderHistory", rows, 7L, current,
-                AiChatService.HistoryScope.GLOBAL, Map.of());
+        return chat;
     }
 
     @Test void preflightReadsSixOriginalsOnceAndKeepsCallerOrder() throws Exception {
@@ -179,7 +185,14 @@ class AttachmentInferenceTest {
             var versions = new HashSet<AttachmentInputs.Version>();
             AttachmentInputs.collect(List.of(rendered.get(index)), 7L, versions);
             assertThat(versions).extracting(AttachmentInputs.Version::id).containsExactly(expected.get(index));
+            var proof = AttachmentInputs.evidence((UserMessage) rendered.get(index), 7L);
+            var row = rows.get(index / 2);
+            assertThat(proof.sessionId()).isEqualTo(row.getSessionId());
+            assertThat(proof.messageId()).isEqualTo(row.getId());
+            assertThat(proof.attachments()).extracting(AttachmentInputs.Part::attachmentId).containsExactly(expected.get(index));
         }
+        assertThat(AttachmentInputs.evidence((UserMessage) rendered.get(6), 7L))
+                .isEqualTo(new AttachmentInputs.Evidence(session, rows.get(3).getId(), List.of()));
         var state = new AiMessageContextRepository.State(fork, 0, null, session, user.getId(), "THROUGH");
         new AiMessageContextRepository(jdbc).initialize(state, List.of(
                 new AiMessageContextRepository.Entry(session, user.getId()),
@@ -189,6 +202,49 @@ class AttachmentInferenceTest {
         tools.revalidate(run, branch, rendered);
         storage.delete(localImage);
         assertThatThrownBy(() -> tools.revalidate(run, branch, rendered)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test void resumeRebuildsOrderedDigestsFromFilteredTextAndRenderedPagesOnly() throws Exception {
+        var id = file("private.pdf", "application/pdf", new byte[]{1}, "abc", null);
+        var pages = List.of(new AttachmentParseProcess.Page(1, new byte[]{1}),
+                new AttachmentParseProcess.Page(3, new byte[]{2}));
+        when(parser.render(any(), anyLong(), anyInt(), anyLong(), anyLong(), anyInt(), anyInt(), anyLong()))
+                .thenReturn(new AttachmentParseProcess.Render(pages, AttachmentParseProcess.Status.OK));
+        var messages = history();
+        var reference = (UserMessage) messages.get(0);
+        var request = (UserMessage) messages.get(1);
+        var text = AttachmentInputs.evidence(reference, 7L);
+        var media = AttachmentInputs.evidence(request, 7L);
+        var material = text.attachments().get(0);
+        assertThat(material.kind()).isEqualTo(AttachmentInputs.Kind.TEXT);
+        assertThat(material.sha256()).isEqualTo("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assertThat(media.attachments()).extracting(AttachmentInputs.Part::page).containsExactly(1, 3);
+        assertThat(media.attachments()).extracting(AttachmentInputs.Part::sha256).containsExactly(
+                "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+                "dbc1b4c900ffe48d575b5da5c638040125f65db0fe3e24494b76ea986457d986");
+        assertThat(media.attachments()).allSatisfy(part -> {
+            assertThat(part.kind()).isEqualTo(AttachmentInputs.Kind.PDF_PAGE);
+            assertThat(part.attachmentId()).isEqualTo(id);
+            assertThat(part.revision()).isEqualTo(material.revision());
+        });
+        assertThat(new ObjectMapper().writeValueAsString(List.of(text, media)))
+                .doesNotContain("private.pdf", "\"abc\"", "fileKey", "uploader", "AQ==", "Ag==");
+        assertThat(reference.getText()).doesNotContain(material.sha256(), material.revision());
+        assertThat(request.getText()).isEqualTo("request");
+        var swapped = UserMessage.builder().text(request.getText()).metadata(request.getMetadata())
+                .media(List.of(request.getMedia().get(1), request.getMedia().get(0))).build();
+        assertThatThrownBy(() -> AttachmentInputs.evidence(swapped, 7L)).isInstanceOf(BusinessException.class);
+
+        var row = mock(AiChatContinuationService.Row.class);
+        when(row.sessionId()).thenReturn(session);
+        when(row.userId()).thenReturn(7L);
+        var payload = mock(ContinuationPayload.class);
+        when(payload.messages()).thenReturn(List.of(ContinuationPayload.message(request)));
+        var constructor = Class.forName("com.easyshell.server.ai.service.ResumeHistory").getDeclaredConstructors()[0];
+        constructor.setAccessible(true);
+        var active = constructor.newInstance(List.of(user), AiChatService.HistoryScope.GLOBAL, Map.of(), false);
+        List<Message> resumed = ReflectionTestUtils.invokeMethod(chat(), "resumeMessages", payload, row, active);
+        assertThat(resumed).extracting(m -> AttachmentInputs.evidence((UserMessage) m, 7L)).containsExactly(text, media);
     }
 
     @Test void historyRejectsMismatchedSourceSessionsBeforeReadingBlobs() throws Exception {
@@ -233,6 +289,9 @@ class AttachmentInferenceTest {
         var messages = history();
         var copy = UserMessage.builder().text(messages.get(0).getText())
                 .metadata(Map.of(ContinuationPayload.REFERENCE, ContinuationPayload.ATTACHMENT)).build();
+        assertThatThrownBy(() -> AttachmentInputs.evidence(copy, 7L)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> AttachmentInputs.evidence((UserMessage) messages.get(0), 8L))
+                .isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> tools.revalidate(run, actor, List.of(copy))).isInstanceOf(BusinessException.class);
         var other = new AiToolContext(8L, "ip", session, new AiToolContext.Global());
         assertThatThrownBy(() -> tools.revalidate(run, other, messages)).isInstanceOf(BusinessException.class);

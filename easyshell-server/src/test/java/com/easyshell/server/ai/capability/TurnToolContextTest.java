@@ -77,6 +77,7 @@ class TurnToolContextTest {
         assertThat(second.manage("bind", List.of(name))).containsEntry("status", "NEXT_STEP").containsEntry("revision", 3L);
         var third = new TurnToolContext(registry, true, null, store, "chat");
         assertThat(third.freeze().dispatch()).containsEntry(name, lookup).doesNotContainKey("listHosts");
+        assertThat(third.freeze().connectionId(name)).isEqualTo("source-id");
         verify(lookup, never()).call(anyString());
     }
 

@@ -39,6 +39,6 @@ public final class PromptSettings {
     public static String safeText(String value) {
         if (value == null || value.isBlank()) return value;
         String filtered = FILTER.filter(value);
-        return PRIVATE.matcher(filtered).find() ? "***" : filtered;
+        return PRIVATE.matcher(filtered).find() || !filtered.equals(value) && filtered.contains("***") ? "***" : filtered;
     }
 }

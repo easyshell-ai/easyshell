@@ -337,7 +337,7 @@ class GlobalSubAgentStartupTest {
         when(chatModelFactory.resolveModel(any(), any()))
                 .thenReturn(new ChatModelFactory.ResolvedModel(model, "mock", "mock-model"));
         var agent = operationsDefinition();
-        var initial = delegatedSessions.delegate(context, agent, "task", "first child request", null,
+        var initial = delegatedSessions.delegate(context, agent, "task", "first child request token=private", null,
                 List.of("listRecentTasks"), List.of("clusters.manual"));
         assertThat(awaitFinalized(initial.runId()).status()).isEqualTo("COMPLETED");
         String id = initial.childSessionId();
@@ -361,8 +361,21 @@ class GlobalSubAgentStartupTest {
         assertThat(prompts).hasSize(3);
         assertThat(provided(prompts.get(2))).isEqualTo(provided(prompts.get(1)));
         assertThat(prompts.get(2).getInstructions()).extracting(Message::getText)
-                .containsSubsequence("first child request", "child evidence", "second child request")
+                .containsSubsequence("first child request token=***", "child evidence", "second child request")
                 .doesNotContain("private-parent-only", "wrong selection", "wrong target");
+        var inputs = jdbc.queryForList("""
+                SELECT message_id FROM ai_chat_input WHERE session_id=? AND execution_user_id=?
+                  AND input_kind='DELEGATION' AND source_ref=? AND run_id IN (?,?) ORDER BY id
+                """, Long.class, id, activeUser.getId(), parent.getId(), initial.runId(), next.runId());
+        assertThat(inputs).hasSize(2).doesNotContain(secret.getId());
+        for (int i = 0; i < prompts.size(); i++) {
+            assertThat(prompts.get(i).getInstructions()).extracting(Message::getText)
+                    .contains("first child request token=***").doesNotContain("first child request token=private", "private-parent-only");
+            var ids = prompts.get(i).getInstructions().stream()
+                    .map(message -> message.getMetadata().get(ContinuationPayload.USER_MESSAGE_ID))
+                    .filter(java.util.Objects::nonNull).toList();
+            assertThat(ids).isEqualTo(i < 2 ? List.of(inputs.get(0)) : inputs);
+        }
         assertThat(bindings.open(id, List.of())).isEqualTo(selected);
         assertThat(bindings.open(parent.getId(), List.of())).isEqualTo(empty);
     }

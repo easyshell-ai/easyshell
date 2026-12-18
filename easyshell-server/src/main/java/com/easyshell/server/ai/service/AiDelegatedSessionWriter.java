@@ -6,6 +6,7 @@ import com.easyshell.server.ai.context.ModelHistory;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.model.vo.AiChatSegmentVO;
+import com.easyshell.server.ai.orchestrator.ContinuationPayload;
 import com.easyshell.server.ai.repository.AiChatMessageRepository;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.security.AiSessionAccess;
@@ -24,6 +25,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -139,7 +141,8 @@ public class AiDelegatedSessionWriter {
             var text = filter.filter(Objects.toString(row.getContent(), ""));
             if (text.isBlank()) continue;
             switch (row.getRole()) {
-                case "user" -> history.add(new UserMessage(text));
+                case "user" -> history.add(UserMessage.builder().text(text)
+                        .metadata(Map.of(ContinuationPayload.USER_MESSAGE_ID, row.getId())).build());
                 case "assistant" -> history.add(new AssistantMessage(text));
                 case AiChatMessage.BACKGROUND -> history.add(AiChatService.reportMessage(row, text));
             }

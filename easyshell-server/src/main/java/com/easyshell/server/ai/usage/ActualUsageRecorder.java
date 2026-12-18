@@ -6,8 +6,23 @@ import java.time.Instant;
  * Durable legacy-chat boundary. One invocationId per dispatched provider request, reused across
  * stream chunks and lifecycle updates. Team calls remain exclusively in their existing ledger.
  */
+@FunctionalInterface
 public interface ActualUsageRecorder {
     void record(Observation observation);
+
+    default void admit(Observation running, Request request) {
+        throw new IllegalStateException("USAGE_ADMISSION_UNAVAILABLE");
+    }
+
+    default void received(String invocationId) {}
+
+    record Request(long actorId, String runId, int iteration, int retry, String snapshotJson) {
+        public Request {
+            if (actorId <= 0 || runId == null || runId.isBlank() || runId.length() > 64
+                    || iteration < 1 || retry < 0 || retry > 1 || snapshotJson == null || snapshotJson.isBlank())
+                throw new IllegalArgumentException("INVALID_USAGE_REQUEST");
+        }
+    }
 
     enum Outcome { RUNNING, REPORTED, UNKNOWN, NOT_SENT }
 

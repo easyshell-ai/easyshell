@@ -157,7 +157,10 @@ public class ChatContextCompactionService {
     }
 
     /** A checkpoint plus the raw messages that must still be replayed verbatim. */
-    public record CheckpointContext(String checkpointText, List<AiChatMessage> tail) {
+    public record CheckpointContext(String checkpointText, List<AiChatMessage> tail, Long checkpointId) {
+        public CheckpointContext(String checkpointText, List<AiChatMessage> tail) {
+            this(checkpointText, tail, null);
+        }
         public boolean present() { return checkpointText != null && !checkpointText.isBlank(); }
     }
 
@@ -233,7 +236,7 @@ public class ChatContextCompactionService {
             return null;
         }
         List<AiChatMessage> tail = List.copyOf(sorted.subList(keepIndex, sorted.size()));
-        return new CheckpointContext(checkpointText(checkpoint.getSummary()), tail);
+        return new CheckpointContext(checkpointText(checkpoint.getSummary()), tail, checkpoint.getId());
     }
 
     /** Server-only checkpoint metadata. Bind the exact ordered, filtered prefix without copying prose. */

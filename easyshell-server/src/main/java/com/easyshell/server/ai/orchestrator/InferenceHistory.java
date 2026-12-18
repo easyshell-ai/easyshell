@@ -114,8 +114,7 @@ final class InferenceHistory {
         });
         int insert = 0;
         while (insert < history.size() && history.get(insert) instanceof org.springframework.ai.chat.messages.SystemMessage) insert++;
-        history.add(insert, UserMessage.builder().text(checkpoint.text())
-                .metadata(Map.of(ContinuationPayload.REFERENCE, ContinuationPayload.CHECKPOINT)).build());
+        history.add(insert, checkpoint.message());
         if (freshFrom > 0) freshFrom += history.size() - before;
     }
 

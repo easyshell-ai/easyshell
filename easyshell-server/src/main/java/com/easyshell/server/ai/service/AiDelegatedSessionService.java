@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import reactor.core.publisher.Flux;
@@ -44,6 +45,7 @@ public class AiDelegatedSessionService {
     private LiteUserAccess users;
     private SubagentTerminalNotificationService terminalNotifications;
     private ChatTurnService chatTurns;
+    private JdbcTemplate jdbc;
 
     @Autowired
     public void setResultAccess(AiChatSessionRepository sessions, LiteUserAccess users) {
@@ -53,10 +55,11 @@ public class AiDelegatedSessionService {
 
     @Autowired
     void setExecutionServices(ChatTurnService chatTurns, SubagentTerminalNotificationService terminalNotifications,
-                              SessionMutationLease sessionMutationLease) {
+                              SessionMutationLease sessionMutationLease, JdbcTemplate jdbc) {
         this.chatTurns = chatTurns;
         this.terminalNotifications = terminalNotifications;
         this.sessionMutationLease = sessionMutationLease;
+        this.jdbc = jdbc;
     }
 
     public AiDelegatedSessionService(AiDelegatedSessionWriter writer, AiChatRuns runs,
@@ -67,6 +70,30 @@ public class AiDelegatedSessionService {
     }
 
     public record Result(String childSessionId, String runId, String status, String content) { }
+
+    private record Task(long messageId, String text) { }
+
+    /** Verify the admission after commit, before exposing a message identity to the model loop. */
+    private void bindInput(OrchestrationRun run, AiToolContext child, String parentId, Task task) {
+        boolean matches = jdbc.query("""
+                SELECT i.run_id,i.session_id,i.input_kind,i.delivery,i.source_ref,
+                       m.session_id AS message_session,m.role,m.content,s.parent_session_id
+                FROM ai_chat_input i
+                JOIN ai_chat_message m ON m.id=i.message_id AND m.session_id=i.session_id
+                JOIN ai_chat_session s ON s.id=i.session_id
+                WHERE i.message_id=? AND i.run_id=? AND i.session_id=? AND i.execution_user_id=? AND i.requested_by IS NULL
+                  AND m.tool_call_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM ai_chat_input x WHERE x.run_id=i.run_id AND x.id<>i.id)
+                """, rs -> rs.next() && run.runId().equals(rs.getString("run_id"))
+                && child.sessionId().equals(rs.getString("session_id"))
+                && ChatInputs.Kind.DELEGATION.name().equals(rs.getString("input_kind"))
+                && "DIRECT".equals(rs.getString("delivery"))
+                && parentId.equals(rs.getString("source_ref")) && parentId.equals(rs.getString("parent_session_id"))
+                && child.sessionId().equals(rs.getString("message_session")) && "user".equals(rs.getString("role"))
+                && task.text().equals(rs.getString("content")), task.messageId(), run.runId(), child.sessionId(), child.userId());
+        if (!matches) throw new IllegalStateException("Delegated input unavailable");
+        run.bindDelegatedInput(task.messageId());
+    }
 
     /** Historical read only: never revalidate current host generations or admit execution. */
     @Transactional(readOnly = true)
@@ -122,7 +149,7 @@ public class AiDelegatedSessionService {
         BeanUtils.copyProperties(definition, frozen);
         var child = followUp ? new AiToolContext(parent.userId(), parent.sourceIp(), childSessionId,
                 parent.scope(), parent.executionMode()) : writer.newChild(parent);
-        var taskId = new AtomicReference<Long>();
+        var admitted = new AtomicReference<Task>();
         var lifetime = new OrchestrationRun(null, true);
         var finalized = new CompletableFuture<Void>();
         var released = new CompletableFuture<Void>();
@@ -132,10 +159,13 @@ public class AiDelegatedSessionService {
             try {
                 writer.requireExecution(child);
                 if (lifetime.isCancelled()) return;
+                var task = admitted.get();
+                bindInput(lifetime, child, parent.sessionId(), task);
+                if (lifetime.isCancelled()) return;
                 lifetime.stage("execute_subagent");
-                if (followUp) engine.executeAsSubAgent(frozen, prompt, lifetime, child, sink,
-                        writer.history(child, taskId.get()));
-                else engine.executeAsSubAgent(frozen, prompt, lifetime, child, sink);
+                if (followUp) engine.executeAsSubAgent(frozen, task.text(), lifetime, child, sink,
+                        writer.history(child, task.messageId()));
+                else engine.executeAsSubAgent(frozen, task.text(), lifetime, child, sink);
             } catch (Exception error) {
                 if (lifetime.isCancelled()) return;
                 lifetime.fail();
@@ -185,8 +215,8 @@ public class AiDelegatedSessionService {
                     var task = followUp ? writer.followUp(parent, child, frozen, prompt)
                             : writer.create(parent, child.sessionId(), frozen, description, prompt);
                     turn.set(chatTurns.startDelegation(child, parent.sessionId(), id, task));
-                    if (followUp) taskId.set(Objects.requireNonNull(task.getId()));
-                    else engine.initializeChildTools(child, frozen, toolIds, groupIds);
+                    admitted.set(new Task(task.getId(), task.getContent()));
+                    if (!followUp) engine.initializeChildTools(child, frozen, toolIds, groupIds);
                 } catch (BusinessException | TurnToolContext.OfferTooLarge unavailable) {
                     throw new Rejected(unavailable);
                 }

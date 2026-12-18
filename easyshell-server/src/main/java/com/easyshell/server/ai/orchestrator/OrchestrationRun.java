@@ -65,6 +65,7 @@ public final class OrchestrationRun {
     private volatile String sessionId;
     private volatile String runId;
     private final boolean delegated;
+    private volatile Long delegatedInputId;
     private volatile String executionStage;
     private volatile com.easyshell.server.ai.context.ChatExecutionMode executionMode;
     private volatile java.util.function.Consumer<AgentEvent> eventEmitter;
@@ -83,6 +84,16 @@ public final class OrchestrationRun {
     public ReviewFacts reviewFacts() { return reviewFacts; }
     public MaterialAnswer materialAnswer() { return materialAnswer; }
     public boolean isDelegated() { return delegated; }
+
+    /** The committed DELEGATION message, not the input ledger's own primary key. */
+    public Long delegatedInputId() { return delegatedInputId; }
+
+    public synchronized void bindDelegatedInput(long messageId) {
+        if (!delegated || runId == null || sessionId == null || messageId <= 0 || delegatedInputId != null) {
+            throw new IllegalStateException("Invalid delegated input binding");
+        }
+        delegatedInputId = messageId;
+    }
 
     /** The delegated run's registry assigns its ID before the source is subscribed. */
     public synchronized void bindRunId(String value) {
@@ -121,8 +132,11 @@ public final class OrchestrationRun {
         return platformConfirmations.remove(id);
     }
 
-    public void bindSession(String value, java.util.function.Consumer<AgentEvent> emitter) {
+    public synchronized void bindSession(String value, java.util.function.Consumer<AgentEvent> emitter) {
         if (value == null || value.isBlank()) throw new IllegalArgumentException("Session required");
+        if (delegatedInputId != null && !value.equals(sessionId)) {
+            throw new IllegalStateException("Delegated input session cannot change");
+        }
         sessionId = value; eventEmitter = emitter;
     }
 

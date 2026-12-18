@@ -8,6 +8,7 @@ import com.easyshell.server.ai.capability.CapabilityRegistry;
 import com.easyshell.server.ai.capability.CapabilityRegistry.ScopeKind;
 import com.easyshell.server.ai.capability.SessionToolBindings;
 import com.easyshell.server.ai.capability.ToolSnapshot;
+import com.easyshell.server.ai.usage.ActualUsageRecorder;
 import com.easyshell.server.ai.capability.TurnToolContext;
 import com.easyshell.server.ai.agent.AgentDefinition;
 import com.easyshell.server.ai.agent.AgentExecutionResolver;
@@ -446,7 +447,7 @@ public class OrchestratorEngine {
             revalidate.run();
             if (run.isCancelled() || run.isFailed()) throw new CancellationException();
             return client.stream(prompt);
-        }, request.getSessionId(), null, resolved.provider(), resolved.model());
+        }, request.getSessionId(), null, resolved.provider(), resolved.model(), null);
         var buffer = new StringBuilder();
         // Allow six-character JSON escapes for every UTF-16 unit plus the object envelope.
         int limit = purpose == Explanation.SCRIPT ? 140_000 : MAX_EXPLANATION_CHARS;
@@ -573,7 +574,9 @@ public class OrchestratorEngine {
             var ref = context.links().generation();
             request.getRun().bindInteractiveToolContext(context);
             var catalog = generationRegistry(context);
-            messages.add(0, new SystemMessage(BuiltinPrompt.GENERATION.content().formatted(ref.findingId(), ref.kind())));
+            var instructions = new InstructionSet();
+            instructions.add(BuiltinPrompt.GENERATION, BuiltinPrompt.GENERATION.content().formatted(ref.findingId(), ref.kind()));
+            messages.add(0, instructions.assemble(request));
             return bindPrimaryTools(request, catalog, true);
         }
         var prepared = subscription == null ? prepareAssistant(request)
@@ -593,52 +596,55 @@ public class OrchestratorEngine {
             addReference(messages, "frozen target inventory", resourceContext(context.scope()));
         }
         // Lite history is shared. A personal memory cannot be submitted to this model or emitted to SSE.
-        var system = new StringJoiner("\n\n");
-        system.add(Objects.requireNonNullElse(agenticConfigService.get("ai.prompt.base", null), BuiltinPrompt.BASE.content()));
-        system.add(BuiltinPrompt.TRUST.content());
-        if (request.getExecutionMode() == ChatExecutionMode.PLAN) system.add(BuiltinPrompt.PLAN.content());
-        if (slot != null) system.add(slot.systemPrompt());
+        var system = new InstructionSet();
+        String override = agenticConfigService.get(com.easyshell.server.ai.config.PromptSettings.BASE, null);
+        if (override == null) system.add(BuiltinPrompt.BASE);
+        else system.custom("base", override);
+        system.add(BuiltinPrompt.TRUST);
+        if (request.getExecutionMode() == ChatExecutionMode.PLAN) system.add(BuiltinPrompt.PLAN);
+        if (slot != null) system.agent(slot.key(), slot.systemPrompt(), slot.shippedRole());
         if (!request.isEnableTools()) {
-            system.add(BuiltinPrompt.NO_TOOLS.content());
+            system.add(BuiltinPrompt.NO_TOOLS);
         } else if (catalog.metricOnly()) {
-            system.add(BuiltinPrompt.SUBSCRIPTION.content());
+            system.add(BuiltinPrompt.SUBSCRIPTION);
         } else {
             if (!prepared.callbacks().isEmpty()) {
-                system.add(BuiltinPrompt.DISCOVERY.content());
-                if (catalog.interactive()) system.add(BuiltinPrompt.PERSISTENT_SELECTION.content());
+                system.add(BuiltinPrompt.DISCOVERY);
+                if (catalog.interactive()) system.add(BuiltinPrompt.PERSISTENT_SELECTION);
                 addReference(messages, "site records and knowledge", prepared.reference());
             } else if (catalog.interactive()) {
-                system.add(BuiltinPrompt.INTERACTIVE.content());
+                system.add(BuiltinPrompt.INTERACTIVE);
             }
             if (request.isReviewOnly()) {
-                system.add(BuiltinPrompt.REVIEW.content());
+                system.add(BuiltinPrompt.REVIEW);
             } else if (request.readOnlyTurn()) {
-                system.add(BuiltinPrompt.RETRIEVAL.content());
+                system.add(BuiltinPrompt.RETRIEVAL);
             } else {
                 addReference(messages, "project notebook", request.getKnowledgeContext());
                 if (request.getSelectedMcpId() != null) {
-                    system.add(BuiltinPrompt.MCP.content());
+                    system.add(BuiltinPrompt.MCP);
                 }
                 if (request.isSiteInteractive() && !isOperationsSession(context) && request.getExecutionMode() == ChatExecutionMode.BUILD
                         && (request.getResume() == null || request.getResume().primaryQuestion())
                         && request.getSelectedMcpId() == null && !isSecurityScanSession(context)) {
-                    system.add(BuiltinPrompt.FORMS.content());
+                    system.add(BuiltinPrompt.FORMS);
                 }
                 if (isOperationsSession(context)) {
-                    system.add(operations.instructions(context));
+                    system.add(context.links().configuration() ? BuiltinPrompt.CONFIGURATION : BuiltinPrompt.INCIDENT,
+                            operations.instructions(context));
                 } else if (context.links().scan() != null) {
                     system.add(context.executionMode() == ChatExecutionMode.PLAN
-                            ? BuiltinPrompt.INVESTIGATION_PLAN.content() : BuiltinPrompt.INVESTIGATION.content());
-                    if (request.isInvestigationRetry()) system.add(BuiltinPrompt.INVESTIGATION_RETRY.content());
+                            ? BuiltinPrompt.INVESTIGATION_PLAN : BuiltinPrompt.INVESTIGATION);
+                    if (request.isInvestigationRetry()) system.add(BuiltinPrompt.INVESTIGATION_RETRY);
                 } else {
-                    system.add(BuiltinPrompt.NOTEBOOK.content());
+                    system.add(BuiltinPrompt.NOTEBOOK);
                 }
             }
             if (request.getSelectedKnowledgeBaseId() != null || request.getConnectorId() != null) {
-                system.add(BuiltinPrompt.KNOWLEDGE.content());
+                system.add(BuiltinPrompt.KNOWLEDGE);
             }
         }
-        messages.add(0, new SystemMessage(system.toString()));
+        messages.add(0, system.assemble(request));
     }
 
     /** Run-end safety net; independent of which model loop path ended the turn. */
@@ -1001,16 +1007,18 @@ public class OrchestratorEngine {
                             }
                         }
                         if (budget != null && !budget.fits()) throw new RequestWindow.Exceeded();
+                        var evidence = actualUsageRecorder == null || request.getRun().runId() == null ? null
+                                : RequestEvidence.capture(request, prompt, snapshot, budget, iteration, emptyAttempt);
                         Flux<ChatResponse> streamFlux = trackedModelStream(() -> {
                             // Count even a synchronous failure, but only after usage and run admission.
                             invoked.set(true);
                             return chatModel.stream(prompt);
-                        }, request.getSessionId(), request.getAgentKey(), request.getProvider(), request.getModel());
+                        }, request.getSessionId(), request.getAgentKey(), request.getProvider(), request.getModel(), evidence);
                         if (backgroundOperations) streamFlux = boundOperationsModelStream(streamFlux,
                                 ChatModelFactory.OPERATIONS_MODEL_IDLE_TIMEOUT, ChatModelFactory.OPERATIONS_MODEL_DEADLINE);
                         // Only an upstream provider error permits a factual fallback. Local access
                         // checks below must never be mistaken for a failed provider.
-                        streamFlux.doOnError(error -> providerFailed.set(true)).doOnNext(chunk -> {
+                        streamFlux.doOnError(error -> providerFailed.set(!(error instanceof RecordingFailure))).doOnNext(chunk -> {
                             if (request.getRun().isCancelled()) return;
                             for (var generation : chunk.getResults()) {
                                 accumulator.observeFinish(generation.getMetadata().getFinishReasonCategory());
@@ -1901,10 +1909,12 @@ public class OrchestratorEngine {
         request.setReasoningEffort(agent.getReasoningEffort());
         request.setUserMessage(prompt);
         var spec = new ContinuationPayload.SubAgentSpec(agent.getName(), agent.getSystemPrompt(),
-                agent.getPermissions(), agent.getModelProvider(), agent.getModelName());
+                agent.getPermissions(), agent.getModelProvider(), agent.getModelName(), agent.getShippedRole());
         request.setSubAgent(spec);
         var messages = new ArrayList<>(childHistory);
-        messages.add(new UserMessage(prompt));
+        Long inputId = run.delegatedInputId();
+        messages.add(inputId == null ? new UserMessage(prompt) : UserMessage.builder().text(prompt)
+                .metadata(Map.of(ContinuationPayload.USER_MESSAGE_ID, inputId)).build());
         var tools = childTools(request, messages, null);
         bindFingerprint(request, spec.hash(), tools);
         run.stage("model_loop");
@@ -1921,10 +1931,14 @@ public class OrchestratorEngine {
         var tools = new TurnToolContext(catalog, catalog.interactive(), saved, sessionToolBindings,
                 context.sessionId(), request.getCapabilities().maxTools());
         request.setTurnState(ContinuationPayload.TurnState.child(tools.state()));
-        messages.add(0, new SystemMessage(spec.systemPrompt() + (catalog.interactive()
-                ? "\n" + BuiltinPrompt.CHILD.content() : "")));
+        var child = new InstructionSet();
+        child.agent(spec.name(), Objects.toString(spec.systemPrompt(), ""), spec.shippedRole());
+        if (catalog.interactive()) child.child();
+        messages.add(0, child.assemble(request));
         if (context.executionMode() == ChatExecutionMode.PLAN) {
-            messages.add(0, new SystemMessage(BuiltinPrompt.CHILD_PLAN.content()));
+            var plan = new InstructionSet();
+            plan.add(BuiltinPrompt.CHILD_PLAN);
+            messages.add(0, plan.assemble(request));
         }
         if (ResourceScopes.isBound(context.scope())) {
             addReference(messages, "frozen target inventory", resourceContext(context.scope()));
@@ -1988,14 +2002,15 @@ public class OrchestratorEngine {
 
     Flux<ChatResponse> trackedModelStream(ChatModel model, Prompt prompt, String sessionId,
                                          String agentId, String provider, String modelName) {
-        return trackedModelStream(() -> model.stream(prompt), sessionId, agentId, provider, modelName);
+        return trackedModelStream(() -> model.stream(prompt), sessionId, agentId, provider, modelName, null);
     }
 
     private Flux<ChatResponse> trackedModelStream(Supplier<Flux<ChatResponse>> invoke, String sessionId,
-                                                   String agentId, String provider, String modelName) {
+                                                   String agentId, String provider, String modelName,
+                                                   ActualUsageRecorder.Request evidence) {
         return Flux.defer(() -> {
             StreamDiagnostic diagnostic = new StreamDiagnostic();
-            return recordedModelStream(invoke, sessionId, agentId, provider, modelName)
+            return recordedModelStream(invoke, sessionId, agentId, provider, modelName, evidence)
                     .doOnNext(diagnostic::accept)
                     .concatWith(Flux.defer(() -> {
                         if (diagnostic.reasoningOnlyLength()) return Flux.error(new ReasoningOutputLimitException());
@@ -2010,8 +2025,16 @@ public class OrchestratorEngine {
         });
     }
 
+    private static final class RecordingFailure extends RuntimeException {
+        RecordingFailure(OrchestrationRun lifetime, RuntimeException cause) {
+            super("REQUEST_EVIDENCE_UNAVAILABLE", cause);
+            if (lifetime != null) lifetime.fail();
+        }
+    }
+
     private Flux<ChatResponse> recordedModelStream(Supplier<Flux<ChatResponse>> invoke, String sessionId,
-                                                    String agentId, String provider, String modelName) {
+                                                    String agentId, String provider, String modelName,
+                                                    ActualUsageRecorder.Request evidence) {
         // Constructor-only historical tests have no recorder; Spring injection is required.
         if (actualUsageRecorder == null) return runStream(invoke);
         return Flux.defer(() -> {
@@ -2022,13 +2045,16 @@ public class OrchestratorEngine {
                     sessionId, agentId, provider, modelName, started,
                     com.easyshell.server.ai.usage.ActualUsageRecorder.Outcome.RUNNING, null, null);
             OrchestrationRun lifetime = OrchestrationRun.current();
-            try { recorder.record(running); } // Admission storage failure prevents dispatch.
-            catch (RuntimeException storageFailure) {
-                if (lifetime != null) lifetime.fail();
-                throw storageFailure;
+            try {
+                if (evidence == null) recorder.record(running);
+                else recorder.admit(running, evidence);
+            } catch (RuntimeException storageFailure) {
+                throw new RecordingFailure(lifetime, storageFailure);
             }
             AtomicReference<org.springframework.ai.chat.metadata.Usage> latest = new AtomicReference<>();
             AtomicBoolean terminal = new AtomicBoolean();
+            AtomicBoolean entered = new AtomicBoolean();
+            AtomicBoolean received = new AtomicBoolean();
             java.util.function.Consumer<Boolean> settle = completed -> {
                 if (!terminal.compareAndSet(false, true)) return;
                 Long input = null;
@@ -2053,16 +2079,25 @@ public class OrchestratorEngine {
                 try {
                     recorder.record(new com.easyshell.server.ai.usage.ActualUsageRecorder.Observation(invocation,
                             sessionId, agentId, provider, modelName, started,
-                            input == null ? com.easyshell.server.ai.usage.ActualUsageRecorder.Outcome.UNKNOWN
-                                    : com.easyshell.server.ai.usage.ActualUsageRecorder.Outcome.REPORTED,
+                            !entered.get() ? ActualUsageRecorder.Outcome.NOT_SENT
+                                    : input == null ? ActualUsageRecorder.Outcome.UNKNOWN : ActualUsageRecorder.Outcome.REPORTED,
                             input, output));
                 } catch (RuntimeException storageFailure) {
-                    if (lifetime != null) lifetime.fail();
-                    throw storageFailure;
+                    throw new RecordingFailure(lifetime, storageFailure);
                 }
             };
             long callStarted = System.currentTimeMillis();
-            return runStream(invoke).doOnNext(chunk -> {
+            return runStream(() -> {
+                entered.set(true);
+                return invoke.get();
+            }).doOnNext(chunk -> {
+                if (evidence != null && received.compareAndSet(false, true)) {
+                    try {
+                        recorder.received(invocation);
+                    } catch (RuntimeException storageFailure) {
+                        throw new RecordingFailure(lifetime, storageFailure);
+                    }
+                }
                 var usage = chunk.getMetadata() == null ? null : chunk.getMetadata().getUsage();
                 if (usage != null && usage.getNativeUsage() != null) latest.set(usage);
             }).doOnComplete(() -> settle.accept(true))
@@ -2186,7 +2221,7 @@ public class OrchestratorEngine {
             return List.of();
         }
         if (items == null || items.isEmpty()) return List.of();
-        appendSteerItems(messages, items);
+        appendSteerItems(sessionId, messages, items);
         return items;
     }
 
@@ -2240,7 +2275,7 @@ public class OrchestratorEngine {
         if (claimed == null) {
             List<ChatSteerService.SteerItem> fallback = closeAndClaimSteers(sessionId);
             if (!fallback.isEmpty()) {
-                appendSteerItems(messages, fallback);
+                appendSteerItems(sessionId, messages, fallback);
             }
             return fallback;
         }
@@ -2265,7 +2300,7 @@ public class OrchestratorEngine {
                 sealed == null ? null : sealed.createdAt(),
                 sealed == null ? null : sealed.segments(),
                 admitted));
-        appendSteerItems(messages, claimed.steers());
+        appendSteerItems(request.getSessionId(), messages, claimed.steers());
         return claimed.steers();
     }
 
@@ -2288,10 +2323,10 @@ public class OrchestratorEngine {
     }
 
     /** Only the queue's durable report binding distinguishes context from a human steer. */
-    private void appendSteerItems(List<Message> messages, List<ChatSteerService.SteerItem> items) {
+    private void appendSteerItems(String sessionId, List<Message> messages, List<ChatSteerService.SteerItem> items) {
         for (var item : items) {
             String text = sensitiveDataFilter.filter(item.text());
-            messages.add(item.report() ? ContinuationPayload.report(item.messageId(), text)
+            messages.add(item.report() ? ContinuationPayload.report(sessionId, item.messageId(), text)
                     : UserMessage.builder().text(text).metadata(Map.of(ContinuationPayload.USER_MESSAGE_ID, item.messageId())).build());
         }
     }

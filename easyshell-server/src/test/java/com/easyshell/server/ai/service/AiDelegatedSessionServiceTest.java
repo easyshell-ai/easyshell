@@ -14,6 +14,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -102,7 +104,7 @@ class AiDelegatedSessionServiceTest {
     private final AiToolContext child = new AiToolContext(7L, "ip", "child", parent.scope());
 
     @BeforeEach void setUp() {
-        service.setExecutionServices(db.turns, notices, leases);
+        service.setExecutionServices(db.turns, notices, leases, db.jdbc);
         runs.setEventPublisher(event -> {
             if (event instanceof ChatRunEndedEvent terminal) ended.complete(terminal);
         });
@@ -185,10 +187,40 @@ class AiDelegatedSessionServiceTest {
         assertThat(owner.isDelegated()).isFalse();
         assertThat(worker.get().runId()).isEqualTo(receipt.runId());
         assertThat(worker.get().sessionId()).isEqualTo(child.sessionId());
+        db.assertDelegation(receipt.runId());
+        assertThat(worker.get().delegatedInputId()).isEqualTo(41L);
+        assertThat(owner.delegatedInputId()).isNull();
+        assertThatThrownBy(() -> worker.get().bindDelegatedInput(42L)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> worker.get().bindSession("parent", null)).isInstanceOf(IllegalStateException.class);
+        verify(writer, never()).history(any(), any());
         var frozen = ArgumentCaptor.forClass(AgentDefinition.class);
         verify(writer).create(same(parent), eq("child"), frozen.capture(), eq("task"), eq("prompt"));
         assertThat(frozen.getValue().getSystemPrompt()).isEqualTo("frozen prompt");
         verify(engine).executeAsSubAgent(same(frozen.getValue()), eq("prompt"), same(worker.get()), same(child), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "DELETE FROM ai_chat_input",
+            "UPDATE ai_chat_input SET execution_user_id=8",
+            "UPDATE ai_chat_input SET run_id='different'",
+            "UPDATE ai_chat_input SET session_id='parent'",
+            "UPDATE ai_chat_input SET source_ref='different'",
+            "UPDATE ai_chat_input SET input_kind='CHAT'",
+            "UPDATE ai_chat_input SET message_id=43",
+            "UPDATE ai_chat_message SET content='changed' WHERE id=41",
+            "INSERT INTO ai_chat_input(session_id,run_id,execution_user_id,input_kind,source_ref,delivery,message_id) "
+                    + "SELECT session_id,run_id,execution_user_id,input_kind,source_ref,delivery,43 FROM ai_chat_input"
+    })
+    void changedOrAmbiguousCommittedInputPreventsDispatch(String mutation) throws Exception {
+        var receipt = delegate("prompt");
+        db.assertDelegation(receipt.runId());
+        db.jdbc.update("INSERT INTO ai_chat_message(id,session_id,role,content) VALUES(43,'child','user','prompt')");
+        assertThat(db.jdbc.update(mutation)).isOne();
+        scheduled.remove().run();
+        assertThat(awaitTerminal(receipt.runId()).status()).isEqualTo("FAILED");
+        verify(engine).initializeChildTools(eq(child), any(), anyList(), anyList());
+        verifyNoMoreInteractions(engine);
     }
 
     @Test void failureIsRecordedWithoutLeakingProviderError() throws Exception {
@@ -311,7 +343,7 @@ class AiDelegatedSessionServiceTest {
             if (event instanceof ChatRunEndedEvent terminal) ended.complete(terminal);
         });
         var queuedService = new AiDelegatedSessionService(writer, queuedRuns, engine);
-        queuedService.setExecutionServices(db.turns, notices, leases);
+        queuedService.setExecutionServices(db.turns, notices, leases, db.jdbc);
 
         try {
             var receipt = queuedService.delegate(parent, AiDelegatedSessionWriterTest.definition(), "task", "prompt");
@@ -356,7 +388,7 @@ class AiDelegatedSessionServiceTest {
             db.assertDelegation(call.getArgument(2));
             throw new IllegalStateException("recovery unavailable");
         }).when(turns).startDelegation(eq(child), eq("parent"), anyString(), any());
-        service.setExecutionServices(turns, notices, leases);
+        service.setExecutionServices(turns, notices, leases, db.jdbc);
         assertThatThrownBy(() -> delegate("prompt"))
                 .hasMessage("recovery unavailable");
         assertThat(db.store.latest("child")).isEmpty();

@@ -14,20 +14,24 @@ public final class ToolSnapshot {
     private final Map<String, String> reasons;
     private final int schemaBytes;
     private final Long bindingRevision;
+    private final Map<String, String> connections;
 
     ToolSnapshot(Map<CapabilityRegistry.Entry, String> selected, Long bindingRevision) {
         this.bindingRevision = bindingRevision;
         var tools = new LinkedHashMap<String, ToolCallback>();
         var why = new LinkedHashMap<String, String>();
+        var sources = new LinkedHashMap<String, String>();
         selected.forEach((entry, reason) -> {
             if (tools.putIfAbsent(entry.name(), entry.callback()) != null) {
                 throw new IllegalStateException("Conflicting callback: " + entry.name());
             }
             why.put(entry.name(), reason);
+            if (entry.connectionId() != null) sources.put(entry.name(), entry.connectionId());
         });
         dispatch = Collections.unmodifiableMap(tools);
         identities = selected.keySet().stream().map(CapabilityRegistry.Entry::identity).toList();
         reasons = Collections.unmodifiableMap(why);
+        connections = Map.copyOf(sources);
         schemaBytes = selected.keySet().stream().mapToInt(CapabilityRegistry.Entry::schemaBytes).sum();
     }
 
@@ -37,6 +41,7 @@ public final class ToolSnapshot {
     public List<CapabilityRegistry.Identity> identities() { return identities; }
     /** Null for a transient catalog or a restored dispatch batch with no revision proof. */
     public Long bindingRevision() { return bindingRevision; }
+    public String connectionId(String name) { return connections.get(name); }
     public boolean isRead(String name, String arguments) {
         if (dispatch.get(name) instanceof OperationTool operation) return operation.isRead(arguments);
         return identities.stream().anyMatch(id -> id.capabilityKey().equals(name)

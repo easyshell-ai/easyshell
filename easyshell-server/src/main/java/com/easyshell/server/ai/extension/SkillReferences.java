@@ -68,6 +68,10 @@ public final class SkillReferences {
         selectedMessage = message;
     }
 
+    public boolean supplied(UserMessage message) {
+        return selectedMessage == message;
+    }
+
     void automatic(AiToolContext context, List<ExtensionService.PublishedSkill> catalog) {
         this.automaticContext = context;
         this.catalog = catalog;

@@ -54,7 +54,7 @@ class AiDelegatedSessionHandoffTest {
     private final AiDelegatedSessionService service = new AiDelegatedSessionService(writer, runs, engine);
 
     @BeforeEach void setUp() {
-        service.setExecutionServices(db.turns, notices, leases);
+        service.setExecutionServices(db.turns, notices, leases, db.jdbc);
         runs.setEventPublisher(event -> {
             if (event instanceof ChatRunEndedEvent terminal && "child".equals(terminal.sessionId())) {
                 ended.complete(terminal);
@@ -273,7 +273,7 @@ class AiDelegatedSessionHandoffTest {
         if (!scheduling) {
             var turns = spy(db.turns);
             doThrow(new RejectedExecutionException()).when(turns).publish(any());
-            service.setExecutionServices(turns, notices, leases);
+            service.setExecutionServices(turns, notices, leases, db.jdbc);
         }
         assertThatThrownBy(this::delegate).isInstanceOf(RejectedExecutionException.class);
         if (scheduling) scheduled.remove().run();

@@ -1706,8 +1706,8 @@ public class AiChatService {
         var tail = checkpoint != null ? checkpoint.tail() : ModelHistory.select(modelHistory, history).messages();
         List<Message> allMessages = new ArrayList<>();
         if (checkpoint != null && checkpoint.present()) {
-            allMessages.add(UserMessage.builder().text(checkpoint.checkpointText())
-                    .metadata(Map.of(ContinuationPayload.REFERENCE, ContinuationPayload.CHECKPOINT)).build());
+            allMessages.add(new OrchestratorRequest.HistoryCheckpoint(tail.get(0).getId(),
+                    checkpoint.checkpointText(), checkpoint.checkpointId()).message());
             // The summary is never authoritative for decisions, including after restart.
             var keepFrom = tail.get(0).getId();
             for (var row : history) {
@@ -1744,7 +1744,7 @@ public class AiChatService {
 
     static UserMessage reportMessage(AiChatMessage stored, String body) {
         var reference = SubagentReportReference.decode(stored.getProcessData());
-        return ContinuationPayload.report(stored.getId(), reference.render(body));
+        return ContinuationPayload.report(stored.getSessionId(), stored.getId(), reference.render(body));
     }
 
     private void loadHistory(OrchestratorRequest request, HistoryScope scope) {
@@ -1757,7 +1757,7 @@ public class AiChatService {
             var checkpoint = contextCompaction.compactRequest(sid, actor, request.getProvider(), request.getModel(),
                     request.getSourceIp(), admitted, budget);
             return checkpoint == null ? null : new OrchestratorRequest.HistoryCheckpoint(
-                    checkpoint.tail().get(0).getId(), checkpoint.checkpointText());
+                    checkpoint.tail().get(0).getId(), checkpoint.checkpointText(), checkpoint.checkpointId());
         });
     }
 
@@ -1804,7 +1804,7 @@ public class AiChatService {
 
     private static UserMessage durableUser(AiChatMessage message, String text) {
         return message.getId() == null ? new UserMessage(text) : UserMessage.builder().text(text)
-                .metadata(Map.of(ContinuationPayload.USER_MESSAGE_ID, message.getId())).build();
+                .metadata(AttachmentInputs.userMetadata(message.getSessionId(), message.getId())).build();
     }
 
     private Map<String, Map<Long, AttachmentService.MessageInputs>> historyAttachments(

@@ -22,8 +22,14 @@ public final class AgentDefinitionCatalog {
 
     /** Immutable value; callers can retain it as the configuration snapshot of a run. */
     public record Slot(String key, String displayName, String systemPrompt,
-                       String modelProvider, String modelName,
-                       boolean canBePrimary, boolean canBeSubagent) {}
+                        String modelProvider, String modelName,
+                       boolean canBePrimary, boolean canBeSubagent,
+                       @com.fasterxml.jackson.annotation.JsonIgnore BuiltinPrompt shippedRole) {
+        public Slot(String key, String displayName, String systemPrompt, String modelProvider, String modelName,
+                    boolean canBePrimary, boolean canBeSubagent) {
+            this(key, displayName, systemPrompt, modelProvider, modelName, canBePrimary, canBeSubagent, null);
+        }
+    }
 
     public record Settings(List<Slot> slots, String defaultAgentKey,
                            Map<String, String> legacyRoleMapping,
@@ -45,6 +51,6 @@ public final class AgentDefinitionCatalog {
 
     private static Slot defaultSlot(String key, String displayName, BuiltinPrompt role) {
         String prompt = role.content() + " " + BuiltinPrompt.AGENT_SAFETY.content();
-        return new Slot(key, displayName, prompt, null, null, true, true);
+        return new Slot(key, displayName, prompt, null, null, true, true, role);
     }
 }

@@ -190,7 +190,7 @@ class AiChatServiceCompactionContextTest {
             var first = QuestionWaitFixture.ask("one").messages().get(0);
             var second = QuestionWaitFixture.ask("two").messages().get(0);
             var pending = QuestionWaitFixture.ask("pending").messages().get(0);
-            var background = ContinuationPayload.message(ContinuationPayload.report(8, "PRIVATE"));
+            var background = ContinuationPayload.message(ContinuationPayload.report("s", 8, "PRIVATE"));
             when(payload.messages()).thenReturn(List.of(key(5), first, receipt("one"), key(7), second,
                     receipt("two"), background, pending));
             var resumed = resume(f, payload, ChatSessionLinks.NONE, null);

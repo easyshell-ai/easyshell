@@ -22,6 +22,7 @@ public class AgentExecutionResolver {
         snapshot.setName(slot.key());
         snapshot.setDisplayName(slot.displayName());
         snapshot.setSystemPrompt(slot.systemPrompt());
+        snapshot.setShippedRole(slot.shippedRole());
         snapshot.setModelProvider(slot.modelProvider());
         snapshot.setModelName(slot.modelName());
         snapshot.setMode("subagent");

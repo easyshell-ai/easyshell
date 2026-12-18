@@ -1,6 +1,8 @@
 package com.easyshell.server.ai.attachment;
 
 import com.easyshell.server.ai.attachment.entity.AiChatAttachment;
+import com.easyshell.server.ai.attachment.AttachmentInputs.Kind;
+import com.easyshell.server.ai.attachment.AttachmentInputs.Part;
 import com.easyshell.server.ai.attachment.AttachmentInputs.Version;
 import com.easyshell.server.ai.attachment.repository.AiChatAttachmentRepository;
 import com.easyshell.server.ai.model.entity.AiChatSession;
@@ -270,16 +272,20 @@ public class AttachmentService {
         var materials = contexts(files, userId);
         if (materials.isEmpty()) return materials;
         var versions = new ArrayList<Version>();
+        var parts = new ArrayList<Part>();
         try {
             for (var file : files) {
-                if (materials.stream().anyMatch(material -> file.getId().equals(material.attachmentId()))) {
-                    versions.add(Version.capture(file, storage));
-                }
+                if (parts.size() == materials.size()) break;
+                var material = materials.get(parts.size());
+                if (!file.getId().equals(material.attachmentId())) continue;
+                var version = Version.capture(file, storage);
+                versions.add(version);
+                parts.add(version.part(Kind.TEXT, null, material.text().getBytes(StandardCharsets.UTF_8)));
             }
         } catch (IOException unavailable) {
             throw AttachmentInputs.unavailable();
         }
-        return new AttachmentInputs<>(materials, userId, versions);
+        return new AttachmentInputs<>(materials, userId, versions, parts);
     }
 
     @Transactional(readOnly = true)
@@ -290,6 +296,7 @@ public class AttachmentService {
     private List<Media> media(List<AiChatAttachment> files, Long userId) {
         List<Media> media = new ArrayList<>();
         var versions = new ArrayList<Version>();
+        var parts = new ArrayList<Part>();
         for (var attachment : files) {
             boolean image = IMAGE_MEDIA_TYPES.contains(attachment.getMediaType());
             boolean pdf = "application/pdf".equals(attachment.getMediaType());
@@ -307,29 +314,24 @@ public class AttachmentService {
                             .name(filter.filter(attachment.getOriginalName()))
                             .id(attachment.getId())
                             .build());
+                    parts.add(version.part(Kind.IMAGE, null, bytes));
                 } else {
-                    media.addAll(pdfPageMedia(attachment));
+                    for (var page : pdfPages(attachment)) {
+                        media.add(Media.builder()
+                                .mimeType(MimeTypeUtils.IMAGE_PNG)
+                                .data(new ByteArrayResource(page.png()))
+                                .name(filter.filter(attachment.getOriginalName() + " · page " + page.number()))
+                                .id(attachment.getId() + "-page-" + page.number())
+                                .build());
+                        parts.add(version.part(Kind.PDF_PAGE, page.number(), page.png()));
+                    }
                 }
                 if (media.size() > before) versions.add(version);
             } catch (IOException unavailable) {
                 // Text/material context remains available; a missing image is not a retry trigger.
             }
         }
-        return new AttachmentInputs<>(media, userId, versions);
-    }
-
-    /** Providers that reject native PDF input still receive rendered pages as vision media. */
-    private List<Media> pdfPageMedia(AiChatAttachment attachment) {
-        List<Media> media = new ArrayList<>();
-        for (AttachmentParseProcess.Page page : pdfPages(attachment)) {
-            media.add(Media.builder()
-                    .mimeType(MimeTypeUtils.parseMimeType("image/png"))
-                    .data(new ByteArrayResource(page.png()))
-                    .name(filter.filter(attachment.getOriginalName() + " · page " + page.number()))
-                    .id(attachment.getId() + "-page-" + page.number())
-                    .build());
-        }
-        return List.copyOf(media);
+        return new AttachmentInputs<>(media, userId, versions, parts);
     }
 
     private List<AttachmentParseProcess.Page> pdfPages(AiChatAttachment attachment) {

@@ -68,7 +68,8 @@ public class AgentDefinitionSettingsService {
     @Transactional
     public Slot reset(String key) {
         Slot value = defaults(key);
-        return save(key, new Edit(value.displayName(), value.systemPrompt(), null, null));
+        configs.findByConfigKey(SLOT_PREFIX + key).ifPresent(configs::delete);
+        return value;
     }
 
     @Transactional

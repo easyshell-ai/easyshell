@@ -793,24 +793,85 @@ class ProgressivePrimaryLoopTest {
         assertThat(store.open("chat_primary", List.of())).isEqualTo(selected);
     }
 
-    @Test void compactionRechecksTheAssembledRequestBeforeTheFirstProviderCall() {
+    @Test void compactionRechecksTheAssembledRequestBeforeTheFirstProviderCall() throws Exception {
+        var usage = mock(ActualUsageRecorder.class);
+        engine.setActualUsageRecorder(usage);
         var request = turn("current");
         var limits = new ModelCapabilities(null, 32_000, 1024, null, null, null);
         when(dependency(ChatModelFactory.class).resolveModel(any(), any()))
                 .thenReturn(new ChatModelFactory.ResolvedModel(model, "test", "small", limits));
         var current = UserMessage.builder().text("current").metadata(Map.of(ContinuationPayload.USER_MESSAGE_ID, 7L)).build();
-        var attachment = UserMessage.builder().text("attached")
-                .metadata(Map.of(ContinuationPayload.REFERENCE, ContinuationPayload.ATTACHMENT)).build();
+        var attachment = com.easyshell.server.ai.attachment.AttachmentMessageFixture.text(3, "chat_primary", 7, "attached");
         request.setHistory(List.of(new UserMessage("old".repeat(40_000)), new AssistantMessage("old reply"), attachment, current));
         request.setCompaction(budget -> {
             assertThat(budget.fits()).isFalse();
             assertThat(budget.definitions()).isPositive();
-            return new OrchestratorRequest.HistoryCheckpoint(7L, "saved checkpoint");
+            return new OrchestratorRequest.HistoryCheckpoint(7L, "saved checkpoint", 22L);
         });
         run(request, Flux.just(output("done")));
         assertThat(prompts.get(0).getInstructions()).extracting(Message::getText)
                 .containsSubsequence("saved checkpoint", "attached", "current").doesNotContain("old reply");
         assertThat(request.getHistory()).hasSize(4);
+        var capture = ArgumentCaptor.forClass(ActualUsageRecorder.Request.class);
+        verify(usage).admit(any(), capture.capture());
+        var snapshot = new ObjectMapper().readTree(capture.getValue().snapshotJson());
+        assertThat(snapshot.path("compacted").asBoolean()).isTrue();
+        assertThat(snapshot.at("/inputs/0/checkpointId").asLong()).isEqualTo(22);
+        assertThat(snapshot.at("/inputs/0/keepFrom").asLong()).isEqualTo(7);
+        assertThat(snapshot.at("/inputs/1/attachments/0/attachmentId").asText()).isEqualTo("file");
+        assertThat(snapshot.path("inputs")).filteredOn(input -> "MESSAGE".equals(input.path("kind").asText()))
+                .extracting(input -> input.required("messageId").asLong()).containsExactly(7L);
+        assertThat(snapshot.path("inputs")).extracting(input -> input.path("kind").asText())
+                .containsSubsequence("CHECKPOINT", "ATTACHMENT", "MESSAGE");
+        assertThat(snapshot.at("/estimate/window").asInt()).isEqualTo(32_000);
+        assertThat(snapshot.at("/instructions/0/content").asText()).isEqualTo(prompts.get(0).getSystemMessage().getText());
+        assertThat(snapshot.path("tools")).extracting(tool -> tool.at("/identity/capabilityKey").asText())
+                .containsExactlyElementsOf(provided(0));
+        assertThat(capture.getValue().snapshotJson()).doesNotContain("old reply", "saved checkpoint", "private.txt");
+    }
+
+    @Test void forkedHistoryPreservesReportSourceAndWithholdsOnlyTheSensitiveInstructionSegment() throws Exception {
+        var usage = mock(ActualUsageRecorder.class);
+        engine.setActualUsageRecorder(usage);
+        when(dependency(AgenticConfigService.class).get("ai.prompt.base", null))
+                .thenReturn("password=\"synthetic first second\"");
+        var request = turn("continue");
+        request.setHistory(List.of(ContinuationPayload.report("source", 71L, "private report"), new UserMessage("continue")));
+        run(request, Flux.just(output("done")));
+        var capture = ArgumentCaptor.forClass(ActualUsageRecorder.Request.class);
+        verify(usage).admit(any(), capture.capture());
+        var raw = capture.getValue().snapshotJson();
+        assertThat(raw).doesNotContain("synthetic first", "second\"", "private report");
+        var data = new ObjectMapper().readTree(raw);
+        assertThat(data.at("/instructions/0/sources/0/visibility").asText()).isEqualTo("WITHHELD");
+        assertThat(data.at("/instructions/0/content").asText()).contains(BuiltinPrompt.TRUST.content())
+                .doesNotContain("synthetic", "second");
+        assertThat(data.path("inputs")).filteredOn(i -> "REPORT".equals(i.path("kind").asText()))
+                .singleElement().satisfies(i -> {
+                    assertThat(i.path("messageId").asLong()).isEqualTo(71L);
+                    assertThat(i.path("sessionId").asText()).isEqualTo("source");
+                });
+    }
+
+    @Test void compatibilityRetryGetsItsOwnRequestAndOnlyRealResponsesAreAcknowledged() throws Exception {
+        var usage = mock(ActualUsageRecorder.class);
+        engine.setActualUsageRecorder(usage);
+        var request = turn("private-user-text");
+        run(request, Flux.empty(), Flux.just(output("one"), output("two")));
+        var calls = ArgumentCaptor.forClass(ActualUsageRecorder.Observation.class);
+        var snapshots = ArgumentCaptor.forClass(ActualUsageRecorder.Request.class);
+        verify(usage, times(2)).admit(calls.capture(), snapshots.capture());
+        var first = calls.getAllValues().get(0).invocationId();
+        var second = calls.getAllValues().get(1).invocationId();
+        assertThat(first).isNotEqualTo(second);
+        verify(usage, never()).received(first);
+        verify(usage).received(second);
+        assertThat(snapshots.getAllValues()).extracting(ActualUsageRecorder.Request::retry).containsExactly(0, 1);
+        var snapshot = snapshots.getValue();
+        assertThat(snapshot.iteration()).isOne();
+        assertThat(snapshot.snapshotJson()).doesNotContain("private-user-text");
+        var json = new ObjectMapper().readTree(snapshot.snapshotJson());
+        assertThat(json.at("/retryInstruction/content").asText()).isEqualTo(prompts.get(1).getUserMessage().getText());
     }
 
     @Test void assembledRequestOverflowNeverCallsTheProviderOrRecordsAnInference() {
@@ -969,7 +1030,8 @@ class ProgressivePrimaryLoopTest {
         var offered = provided(0);
         assertThat(offered).contains("describeOpsPlan");
         verify(assistant).trace(same(request), eq(1), eq(offered), eq(List.of()), anyMap(), anyLong(), anyInt());
-        verify(usage).record(argThat(o -> o.outcome() == ActualUsageRecorder.Outcome.RUNNING));
+        verify(usage).admit(argThat(o -> o.outcome() == ActualUsageRecorder.Outcome.RUNNING),
+                argThat(snapshot -> snapshot.iteration() == 1 && snapshot.retry() == 0));
         verify(usage).record(argThat(o -> o.outcome() == ActualUsageRecorder.Outcome.UNKNOWN));
         verifyNoMoreInteractions(usage);
     }
@@ -977,12 +1039,16 @@ class ProgressivePrimaryLoopTest {
     @ParameterizedTest @ValueSource(booleans = {false, true})
     void cancellationOrFailureDuringUsageAdmissionNeverCreatesAProviderTrace(boolean cancel) {
         var request = turn("inspect");
-        engine.setActualUsageRecorder(observation -> {
-            if (observation.outcome() != ActualUsageRecorder.Outcome.RUNNING) return;
-            if (cancel) request.getRun().cancel();
-            else throw new IllegalStateException("storage unavailable");
-        });
+        var usage = mock(ActualUsageRecorder.class);
+        engine.setActualUsageRecorder(usage);
+        doAnswer(call -> {
+            if (!cancel) throw new IllegalStateException("storage unavailable");
+            request.getRun().cancel();
+            return null;
+        }).when(usage).admit(any(), any());
         stream(request);
+        verify(usage, never()).received(any());
+        if (cancel) verify(usage).record(argThat(o -> o.outcome() == ActualUsageRecorder.Outcome.NOT_SENT));
         assertThat(request.getRun().isCancelled()).isEqualTo(cancel);
         assertThat(request.getRun().isFailed()).isEqualTo(!cancel);
         verify(model, never()).stream(any(Prompt.class));
@@ -2042,6 +2108,22 @@ class ProgressivePrimaryLoopTest {
                     assertThat(event.getContent()).isEqualTo("report body");
                 });
         verify(steers).confirmDelivered(items);
+    }
+
+    @Test void responseProofFailureNeverPublishesAProviderFallbackOrRetries() {
+        var usage = mock(ActualUsageRecorder.class);
+        engine.setActualUsageRecorder(usage);
+        doThrow(new IllegalStateException("unavailable")).when(usage).received(anyString());
+        var request = turn("history");
+        when(assistant.prepare(request)).thenReturn(new AssistantTools.Prepared(true, reads, "facts"));
+        var events = stream(request, Flux.just(output("unconfirmed")));
+        assertThat(request.getRun().isFailed()).isTrue();
+        assertThat(events).extracting(AgentEvent::getType).contains(AgentEvent.Type.ERROR)
+                .doesNotContain(AgentEvent.Type.FACTS, AgentEvent.Type.CONTENT);
+        verify(assistant, never()).reviewAnswer(any(), any());
+        verify(usage).received(anyString());
+        verify(usage).record(argThat(o -> o.outcome() == ActualUsageRecorder.Outcome.UNKNOWN));
+        verify(model).stream(any(Prompt.class));
     }
 
     @Test void identicalTextCannotTurnHumanInputIntoABackgroundReport() {

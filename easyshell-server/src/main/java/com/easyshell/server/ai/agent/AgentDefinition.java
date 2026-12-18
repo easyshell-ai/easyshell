@@ -40,6 +40,10 @@ public class AgentDefinition {
     @Column(columnDefinition = "TEXT", nullable = false)
     private String systemPrompt;
 
+    @Transient
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private com.easyshell.server.ai.chat.BuiltinPrompt shippedRole;
+
     @Column(nullable = false)
     @com.fasterxml.jackson.annotation.JsonIgnore
     private Integer maxIterations = 15;

@@ -16,7 +16,7 @@ public class OrchestratorRequest {
     public OrchestratorRequest subscriptionCopy() {
         OrchestratorRequest copy = new OrchestratorRequest();
         org.springframework.beans.BeanUtils.copyProperties(this, copy, "run",
-                "targetAgentIds", "history", "resume");
+                "targetAgentIds", "history", "resume", "instructions");
         copy.history = history == null ? null : new ArrayList<>(history);
         copy.targetAgentIds = targetAgentIds == null ? null : new ArrayList<>(targetAgentIds);
         return copy;
@@ -68,6 +68,10 @@ public class OrchestratorRequest {
     @com.fasterxml.jackson.annotation.JsonIgnore
     private boolean investigationRetry;
     @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    @lombok.EqualsAndHashCode.Exclude
+    private final java.util.Map<Message, InstructionSet.Snapshot> instructions = new java.util.IdentityHashMap<>();
+    @com.fasterxml.jackson.annotation.JsonIgnore
     private String incidentRef;
     @com.fasterxml.jackson.annotation.JsonIgnore
     private String viewerZone;
@@ -106,7 +110,17 @@ public class OrchestratorRequest {
     private java.util.function.Function<RequestWindow, HistoryCheckpoint> compaction;
 
     /** The checkpoint covers a durable prefix, never live references or the active tool exchange. */
-    public record HistoryCheckpoint(long keepFrom, String text) { }
+    public record HistoryCheckpoint(long keepFrom, String text, Long checkpointId) {
+        public HistoryCheckpoint(long keepFrom, String text) { this(keepFrom, text, null); }
+
+        public org.springframework.ai.chat.messages.UserMessage message() {
+            var metadata = new java.util.HashMap<String, Object>();
+            metadata.put(ContinuationPayload.REFERENCE, ContinuationPayload.CHECKPOINT);
+            metadata.put("keepFrom", keepFrom);
+            if (checkpointId != null) metadata.put("checkpointId", checkpointId);
+            return org.springframework.ai.chat.messages.UserMessage.builder().text(text).metadata(metadata).build();
+        }
+    }
     /** Server-derived project knowledge snapshot for this submission; never model-supplied. */
     private String knowledgeContext;
 

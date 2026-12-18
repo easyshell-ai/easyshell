@@ -235,7 +235,11 @@ public record ContinuationPayload(
 
     /** Frozen child definition; never re-resolved from current settings on resume. */
     public record SubAgentSpec(String name, String systemPrompt, String permissions,
-                               String modelProvider, String modelName) {
+                               String modelProvider, String modelName,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) com.easyshell.server.ai.chat.BuiltinPrompt shippedRole) {
+        public SubAgentSpec(String name, String systemPrompt, String permissions, String modelProvider, String modelName) {
+            this(name, systemPrompt, permissions, modelProvider, modelName, null);
+        }
         public String hash() {
             return String.join("\n", name == null ? "" : name,
                     systemPrompt == null ? "" : systemPrompt,
@@ -291,14 +295,16 @@ public record ContinuationPayload(
     public static final String ATTACHMENT = "attachment material";
     private static final String HISTORICAL = "Historical context";
     public static final String SUBAGENT_REPORT = "SUBAGENT_REPORT";
-    private static final String REPORT_MESSAGE_ID = "reportMessageId";
+    static final String REPORT_MESSAGE_ID = "reportMessageId";
+    static final String REPORT_SESSION_ID = "reportSessionId";
     public static final String MATERIAL_UNAVAILABLE = "{\"status\":\"MATERIAL_UNAVAILABLE\","
             + "\"message\":\"The call already finished. Its material cannot be verified now. Do not repeat actions.\"}";
     static final String NOT_EXECUTED = "{\"status\":\"NOT_EXECUTED\",\"reason\":\"WAITING_FOR_USER\"}";
 
-    public static UserMessage report(long messageId, String envelope) {
+    public static UserMessage report(String sourceSession, long messageId, String envelope) {
         return UserMessage.builder().text(envelope)
-                .metadata(Map.of(REFERENCE, SUBAGENT_REPORT, REPORT_MESSAGE_ID, messageId)).build();
+                .metadata(Map.of(REFERENCE, SUBAGENT_REPORT, REPORT_MESSAGE_ID, messageId,
+                        REPORT_SESSION_ID, sourceSession)).build();
     }
 
     public static UserMessage historicalContext(String text) {
