@@ -3,6 +3,7 @@ package com.easyshell.server.ai.service;
 import com.easyshell.server.ai.model.dto.AiExecutionRequest;
 import com.easyshell.server.ai.model.vo.AiChatSessionVO.OpsSession;
 import com.easyshell.server.ai.model.vo.AiExecutionResult;
+import com.easyshell.server.ai.model.vo.ApprovalTaskVO;
 import com.easyshell.server.ai.model.vo.PendingApprovalVO;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
 import com.easyshell.server.ai.ops.repair.AiOpsRepairService;
@@ -10,6 +11,7 @@ import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.common.utils.ScriptParameterUtils;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.entity.Task;
+import com.easyshell.server.model.vo.TaskDetailVO.Confirmation;
 import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.service.AuditLogService;
@@ -18,10 +20,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.data.domain.Pageable;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @Slf4j
@@ -101,11 +105,11 @@ public class AiExecutionService {
         };
     }
 
-    public List<Task> getPendingApprovals() {
-        return taskRepository.findByApprovalStatusOrderByCreatedAtDesc("pending");
+    public long pendingApprovalCount() {
+        return taskRepository.countByApprovalStatus("pending");
     }
 
-    public List<Task> getApprovalHistory(String status) {
+    public List<ApprovalTaskVO> approvalInbox(String status) {
         List<String> statuses = switch (status == null ? "all" : status) {
             case "pending" -> List.of("pending");
             case "approved" -> List.of("approved");
@@ -113,7 +117,11 @@ public class AiExecutionService {
             case "expired" -> List.of("expired");
             default -> List.of("pending", "approved", "rejected", "expired");
         };
-        return taskRepository.findByApprovalStatusInOrderByCreatedAtDesc(statuses).stream().limit(100).toList();
+        var page = "pending".equals(status) ? Pageable.unpaged() : Pageable.ofSize(100);
+        var rows = taskRepository.findByApprovalStatusInOrderByCreatedAtDescIdDesc(statuses, page);
+        var confirmations = summaries(rows.stream().filter(row -> "pending".equals(row.approvalStatus()))
+                .map(TaskRepository.InboxTask::id).toList());
+        return rows.stream().map(row -> ApprovalTaskVO.from(row, confirmations.get(row.id()))).toList();
     }
 
     /** Session-scoped pending/expired approvals, derived from the frozen dispatch provenance. */
@@ -125,7 +133,9 @@ public class AiExecutionService {
     /** Pending/expired approvals for a session tree, resolved once from the frozen provenance. */
     public List<PendingApprovalVO> getPendingApprovalsForSessions(java.util.Collection<String> sessionIds) {
         if (sessionIds == null || sessionIds.isEmpty()) return List.of();
-        return approvalCandidates(sessionIds).stream().map(this::approvalView).toList();
+        var candidates = approvalCandidates(sessionIds);
+        var confirmations = summaries(candidates.stream().map(candidate -> candidate.task().getId()).toList());
+        return candidates.stream().map(row -> approvalView(row, confirmations.get(row.task().getId()))).toList();
     }
 
     private record ApprovalCandidate(Task task, String sessionId, OpsSession opsSession) {}
@@ -152,10 +162,9 @@ public class AiExecutionService {
         return result;
     }
 
-    private PendingApprovalVO approvalView(ApprovalCandidate candidate) {
+    private PendingApprovalVO approvalView(ApprovalCandidate candidate, Confirmation confirmation) {
         Task task = candidate.task();
-        var confirmation = confirmationSummary(task.getId());
-        var repair = AiOpsRepairService.SOURCE.equals(task.getSource()) && opsRepairs != null
+        var repair = AiOpsRepairService.SOURCE.equals(task.getSource()) && opsRepairs != null && task.getCreatedBy() != null
                 ? opsRepairs.review(task.getId(), task.getCreatedBy(), task.getRiskLevel()) : null;
         return new PendingApprovalVO(
                 task.getId(), task.getName(), task.getRiskLevel(), task.getApprovalStatus(),
@@ -169,11 +178,13 @@ public class AiExecutionService {
                 repair == null ? null : repair.repairEvidence(), candidate.opsSession());
     }
 
-    private com.easyshell.server.model.vo.TaskDetailVO.Confirmation confirmationSummary(String taskId) {
+    private Map<String, Confirmation> summaries(List<String> taskIds) {
+        if (taskIds.isEmpty()) return Map.of();
         try {
-            return taskService.confirmationSummary(taskId);
+            return taskService.confirmationSummaries(taskIds);
         } catch (RuntimeException unavailable) {
-            return null;
+            log.warn("Confirmation summaries unavailable for {} tasks", taskIds.size());
+            return Map.of();
         }
     }
 

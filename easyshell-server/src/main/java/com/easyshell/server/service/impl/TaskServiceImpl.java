@@ -52,8 +52,10 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -200,6 +202,11 @@ public class TaskServiceImpl implements TaskService {
     @Override
     public TaskDetailVO.Confirmation confirmationSummary(String pendingTaskId) {
         return confirmations.summary(pendingTaskId);
+    }
+
+    @Override
+    public Map<String, TaskDetailVO.Confirmation> confirmationSummaries(Collection<String> pendingTaskIds) {
+        return confirmations.summaries(pendingTaskIds);
     }
 
     public TaskServiceImpl(

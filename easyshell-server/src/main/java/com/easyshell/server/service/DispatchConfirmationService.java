@@ -21,6 +21,7 @@ import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.ai.resource.ResourceScope;
 import com.easyshell.server.model.entity.DispatchConfirmation;
 import com.easyshell.server.model.entity.Task;
+import com.easyshell.server.model.vo.TaskDetailVO;
 import com.easyshell.server.repository.*;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.security.ScriptAccess;
@@ -46,6 +47,7 @@ import java.util.function.Supplier;
 /** Personal intent persistence. Only the TaskService chokepoint may consume this evidence. */
 @Service
 public class DispatchConfirmationService implements DispatchEvidenceVerifier {
+    private static final int SUMMARY_BATCH_SIZE = 500;
     private final DispatchConfirmationRepository confirmations;
     private final TaskRepository tasks;
     private final TaskTargetSnapshotRepository snapshots;
@@ -601,20 +603,64 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
     }
 
     @Transactional(readOnly = true)
-    public com.easyshell.server.model.vo.TaskDetailVO.Confirmation summary(String pendingTaskId) {
-        return confirmations.findByPendingTaskId(pendingTaskId).map(c -> {
-            String status = c.getConsumedAt() != null ? "confirmed" : c.getStatus();
-            boolean expired = c.getExpiresAt() == null || !c.getExpiresAt().isAfter(LocalDateTime.now());
-            boolean valid = signatures.valid(c);
-            boolean confirmable = "pending".equals(status) && !expired && valid
-                    && (!ScheduledExecutionBinding.SOURCE.equals(c.getSource()) || hasScheduledScope(c));
-            if (!valid) status = "invalid";
-            else if ("pending".equals(status) && expired) status = "expired";
-            return new com.easyshell.server.model.vo.TaskDetailVO.Confirmation(c.getId(), status,
-                    c.getDispatchedTaskId(), c.getExpiresAt(), confirmable,
-                    valid ? c.getSubmittedBy() : null, valid ? targets(c) : null,
-                    valid ? c.getTimeoutSeconds() : null, valid ? c.getScriptPreview() : null);
-        }).orElse(null);
+    public TaskDetailVO.Confirmation summary(String pendingTaskId) {
+        return confirmations.findByPendingTaskId(pendingTaskId)
+                .filter(c -> Objects.equals(pendingTaskId, c.getPendingTaskId()))
+                .map(c -> projectSummary(c, false)).orElse(null);
+    }
+
+    /** Display evidence only. A missing, ambiguous or unreadable row must not hide another task. */
+    @Transactional(readOnly = true)
+    public Map<String, TaskDetailVO.Confirmation> summaries(Collection<String> pendingTaskIds) {
+        if (pendingTaskIds == null || pendingTaskIds.isEmpty()) return Map.of();
+        var ids = pendingTaskIds.stream().filter(id -> id != null && !id.isBlank() && id.length() <= 64)
+                .distinct().toList();
+        var result = new LinkedHashMap<String, TaskDetailVO.Confirmation>();
+        for (int start = 0; start < ids.size(); start += SUMMARY_BATCH_SIZE) {
+            var batch = ids.subList(start, Math.min(start + SUMMARY_BATCH_SIZE, ids.size()));
+            var byTask = new HashMap<String, DispatchConfirmation>();
+            var ambiguous = new HashSet<String>();
+            for (var row : confirmations.findByPendingTaskIdIn(batch)) {
+                String key = row.getPendingTaskId();
+                if (byTask.putIfAbsent(key, row) != null) ambiguous.add(key);
+            }
+            // A case-insensitive database may also return rows for other spellings.
+            for (String id : batch) {
+                var row = byTask.get(id);
+                if (row == null || ambiguous.contains(id)) continue;
+                try {
+                    var view = projectSummary(row, true);
+                    if (view != null) result.put(id, view);
+                } catch (BusinessException invalid) {
+                    // Invalid target JSON is row-local; a missing deployment signer is not.
+                    if (invalid.getCode() != 449) throw invalid;
+                }
+            }
+        }
+        return Collections.unmodifiableMap(result);
+    }
+
+    private TaskDetailVO.Confirmation projectSummary(DispatchConfirmation c, boolean skipMalformed) {
+        String status = c.getConsumedAt() != null ? "confirmed" : c.getStatus();
+        boolean expired = c.getExpiresAt() == null || !c.getExpiresAt().isAfter(LocalDateTime.now());
+        boolean valid = signatures.valid(c);
+        boolean confirmable = "pending".equals(status) && !expired && valid
+                && (!ScheduledExecutionBinding.SOURCE.equals(c.getSource()) || hasScheduledScope(c));
+        if (!valid) status = "invalid";
+        else if ("pending".equals(status) && expired) status = "expired";
+        var signedTargets = valid ? targets(c) : null;
+        if (skipMalformed && valid) {
+            if (signedTargets == null || signedTargets.isEmpty() || c.getSubmittedBy() == null || c.getSubmittedBy() <= 0
+                    || c.getTimeoutSeconds() == null || c.getTimeoutSeconds() <= 0 || c.getId().isBlank()
+                    || status == null || status.isBlank()) return null;
+            var agents = new HashSet<String>();
+            for (var target : signedTargets) {
+                if (target == null || !agents.add(target.agentId())) return null;
+            }
+        }
+        return new TaskDetailVO.Confirmation(c.getId(), status, c.getDispatchedTaskId(), c.getExpiresAt(), confirmable,
+                valid ? c.getSubmittedBy() : null, signedTargets,
+                valid ? c.getTimeoutSeconds() : null, valid ? c.getScriptPreview() : null);
     }
 
     private record Prepared(String id, Object transactionMarker) implements PreparedEvidence { }

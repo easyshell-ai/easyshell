@@ -5,7 +5,7 @@ import type { Page } from '@playwright/test';
 async function bootstrap(page: Page, mode: 'light' | 'dark') {
   await bootstrapFixture(page, mode);
   await page.route('**/src/api/**', route => route.continue());
-  await page.route('**/api/v1/ai/chat/pending-approvals*', route => route.fulfill({ json: { code: 200, data: [] } }));
+  await page.route('**/api/v1/ai/chat/pending-approvals/count', route => route.fulfill({ json: { code: 200, data: 0 } }));
   await page.route('**/api/v1/security/overview', route =>
     route.fulfill({ json: { code: 200, data: { totalFindings: 0, unresolvedFindings: 0, activeScans: 0, bySeverity: {}, byDisposition: {} } } }),
   );

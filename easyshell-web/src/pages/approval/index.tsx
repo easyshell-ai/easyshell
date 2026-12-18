@@ -5,9 +5,8 @@ import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import PageShell from '../../layouts/PageShell';
 import PageStats from '../../components/common/PageStats';
-import { getPendingApprovals } from '../../api/ai';
+import { getPendingApprovals, type ApprovalTask } from '../../api/ai';
 import { getWorkflowApprovals } from '../workflow/api';
-import type { Task } from '../../types';
 import type { WorkflowApproval } from '../workflow/types';
 import '../../styles/ops-table.css';
 
@@ -38,7 +37,7 @@ export default function ApprovalCenter() {
   const generation = useRef(0);
 
   // The visible list owns refreshes. Reuse its unfiltered result and fetch only missing totals.
-  const loadStats = useCallback((tasks?: Task[], workflows?: WorkflowApproval[]) => {
+  const loadStats = useCallback((tasks?: ApprovalTask[], workflows?: WorkflowApproval[]) => {
     const current = ++generation.current;
     Promise.all([
       tasks ?? getPendingApprovals('all').then(r => r.code === 200 ? r.data : null),

@@ -9,7 +9,9 @@ import com.easyshell.server.model.vo.TaskDetailVO;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 public interface TaskService {
     String SCRIPT_BLOCKED = "SCRIPT_BLOCKED";
@@ -74,9 +76,12 @@ public interface TaskService {
     }
 
     /** Internal read-only mapping for scheduled reports; grants no execution authority. */
-    default com.easyshell.server.model.vo.TaskDetailVO.Confirmation confirmationSummary(String pendingTaskId) {
+    default TaskDetailVO.Confirmation confirmationSummary(String pendingTaskId) {
         throw new UnsupportedOperationException("Dispatch confirmation unavailable");
     }
+
+    /** Read-only summaries keyed by exact pending task ID. Missing evidence grants no authority. */
+    Map<String, TaskDetailVO.Confirmation> confirmationSummaries(Collection<String> pendingTaskIds);
 
     /**
      * Dispatch entry point with explicit authority (B1-b / C-3).

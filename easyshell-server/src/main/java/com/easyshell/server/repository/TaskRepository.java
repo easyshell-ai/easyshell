@@ -47,7 +47,13 @@ public interface TaskRepository extends JpaRepository<Task, String> {
 
     long countByStatus(Integer status);
 
-    List<Task> findByApprovalStatusOrderByCreatedAtDesc(String approvalStatus);
+    long countByApprovalStatus(String approvalStatus);
+
+    record InboxTask(String id, String name, Long createdBy, LocalDateTime createdAt, String source,
+                     String approvalStatus, String riskLevel, String scriptContent) {}
+
+    List<InboxTask> findByApprovalStatusInOrderByCreatedAtDescIdDesc(
+            java.util.Collection<String> statuses, Pageable page);
 
     List<Task> findByApprovalStatusInOrderByCreatedAtDesc(java.util.Collection<String> approvalStatuses);
 

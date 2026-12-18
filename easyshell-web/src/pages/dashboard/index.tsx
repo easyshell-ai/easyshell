@@ -151,11 +151,11 @@ export default function Dashboard() {
   const loadOptionalBossInbox = useCallback((generation: number) => {
     const accountEpoch = getSessionEpoch();
     void Promise.resolve(
-      request.get('/v1/ai/chat/pending-approvals', { params: { status: 'pending' } }) as Promise<ApiResponse<Task[]>>,
+      request.get('/v1/ai/chat/pending-approvals/count') as Promise<ApiResponse<number>>,
     )
       .then(res => {
         if (!active.current || epoch.current !== generation || accountEpoch !== getSessionEpoch()) return;
-        if (res?.code === 200 && Array.isArray(res.data)) setPendingApprovalsCount(res.data.length);
+        if (res?.code === 200 && Number.isSafeInteger(res.data) && res.data >= 0) setPendingApprovalsCount(res.data);
       })
       .catch(() => {
         // Optional enhancement.

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Table,
   Card,
@@ -22,11 +22,13 @@ import {
   SearchOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { getPendingApprovals, approveExecution, rejectExecution } from '../../api/ai';
+import { getPendingApprovals, approveExecution, rejectExecution, type ApprovalTask } from '../../api/ai';
 import { isCollectorApproval } from '../../api/aiOps';
 import { getTaskDetail } from '../../api/task';
-import { getMe } from '../../api/auth';
-import type { Task, TaskDetail } from '../../types';
+import { getSessionEpoch } from '../../api/request';
+import { useVerifiedSession, type VerifiedSession } from '../../contexts/verifiedSession';
+import { useChatRead, useVisibleChatPoll, type ChatReadReason } from '../../hooks/chatRead';
+import type { TaskDetail } from '../../types';
 import type { ColumnsType } from 'antd/es/table';
 import { riskLevelMap, approvalStatusMap } from '../../utils/status';
 import { formatTime } from '../../utils/format';
@@ -35,13 +37,21 @@ import '../../styles/ops-table.css';
 import './approval.css';
 
 const { Title } = Typography;
-const submitterId = (detail: TaskDetail | undefined, task: Task | undefined) => detail?.confirmation?.submittedBy ?? (task?.createdBy == null ? undefined : Number(task.createdBy));
-const canApprove = (detail: TaskDetail | undefined) => detail?.confirmation?.confirmable === true && detail.task.riskLevel !== 'BANNED';
+const canApprove = (row: ApprovalTask) => row.confirmation?.confirmable === true && row.riskLevel !== 'BANNED';
 
-function matchesPendingTask(detail: TaskDetail | undefined, taskId: string) {
-  return detail?.task?.id === taskId && detail.task.approvalStatus === 'pending'
-    && detail.confirmation?.status === 'pending' && !detail.confirmation.dispatchedTaskId
-    && detail.confirmation.submittedBy != null;
+function pendingReview(row: ApprovalTask) {
+  return row.approvalStatus === 'pending' && row.confirmation?.status === 'pending'
+    && !!row.confirmation.id && !row.confirmation.dispatchedTaskId && row.confirmation.submittedBy != null;
+}
+
+async function reviewTask(taskId: string, signal: AbortSignal): Promise<ApprovalTask | null> {
+  if (!taskId) return null;
+  const { code, data } = await getTaskDetail(taskId, signal);
+  if (code !== 200 || data?.task?.id !== taskId) return null;
+  const { id, name, createdAt, source, riskLevel, approvalStatus } = data.task;
+  const row = { id, name, createdAt, source, riskLevel, approvalStatus, confirmation: data.confirmation,
+    scriptContent: data.confirmation?.scriptPreview };
+  return pendingReview(row) ? row : null;
 }
 
 type TaskScope = { id: string; clear: () => void };
@@ -50,10 +60,16 @@ interface ApprovalProps {
   embedded?: boolean;
   active?: boolean;
   scope?: TaskScope;
-  onListLoaded?: (allTasks?: Task[]) => void;
+  onListLoaded?: (allTasks?: ApprovalTask[]) => void;
 }
 
-const AiApproval: React.FC<ApprovalProps> = ({ embedded = false, active = true, scope, onListLoaded }) => {
+export default function AiApproval(props: ApprovalProps) {
+  const session = useVerifiedSession();
+  if (!session || props.active === false) return null;
+  return <ApprovalInbox key={JSON.stringify([session.epoch, session.userId, props.scope?.id])} {...props} session={session} />;
+}
+
+function ApprovalInbox({ embedded = false, scope, onListLoaded, session }: ApprovalProps & { session: VerifiedSession }) {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const compact = useMediaQuery('(max-width: 1199px)');
@@ -63,122 +79,84 @@ const AiApproval: React.FC<ApprovalProps> = ({ embedded = false, active = true, 
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'expired'>('all');
   const [keyword, setKeyword] = useState('');
   const [riskFilter, setRiskFilter] = useState<string | undefined>();
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [details, setDetails] = useState<Record<string, TaskDetail>>({});
-  const detailsRef = useRef<Record<string, TaskDetail>>({});
-  const [accountId, setAccountId] = useState<number>();
-  useEffect(() => { let active = true; getMe().then((res) => { if (active && res.code === 200) setAccountId(res.data.id); }).catch(() => {}); return () => { active = false; }; }, []);
-  const generation = useRef(0);
+  const [tasks, setTasks] = useState<ApprovalTask[]>([]);
+  const { epoch, userId: accountId } = session;
+  const view = useMemo(() => ({ epoch, statusFilter, scopedTaskId }), [epoch, statusFilter, scopedTaskId]);
+  const read = useChatRead(view);
+  const owner = useRef<AbortController | null>(null);
+  const decisions = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    const request = new AbortController();
+    owner.current = request;
+    return () => {
+      request.abort();
+      owner.current = null;
+    };
+  }, [view]);
   const [scriptModal, setScriptModal] = useState<{ visible: boolean; content: string; name: string; confirmation?: TaskDetail['confirmation'] }>({
     visible: false,
     content: '',
     name: '',
   });
 
-  const fetchTasks = useCallback(() => {
-    const current = ++generation.current;
+  const fetchTasks = useCallback((reason: ChatReadReason) => read(async current => {
+    const signal = owner.current?.signal;
+    if (!signal || signal.aborted) return;
     setLoading(true);
     setLoadError(false);
-    // History is capped at 100 rows. The pending list includes older outstanding requests.
-    getPendingApprovals(scopedTaskId === undefined ? statusFilter : 'pending')
-      .then(async (res) => {
-        if (current !== generation.current) return;
-        if (res.code !== 200 || !Array.isArray(res.data)) {
-          if (scopedTaskId !== undefined) setTasks([]);
-          setLoadError(true);
-          return;
-        }
-        if (scopedTaskId !== undefined) {
-          const match = scopedTaskId && res.data.find(task => task.id === scopedTaskId && task.approvalStatus === 'pending');
-          const detail = match ? await getTaskDetail(match.id) : undefined;
-          if (current !== generation.current) return;
-          if (detail?.code !== 200 || !matchesPendingTask(detail.data, scopedTaskId)) {
-            setTasks([]);
-            setDetails({});
-            return;
-          }
-          setDetails({ [scopedTaskId]: detail.data });
-          setTasks([detail.data.task]);
-          return;
-        }
-        setTasks(res.data);
-        onListLoaded?.(statusFilter === 'all' ? res.data : undefined);
-        // Only actionable rows need the expensive per-task detail. History rows are
-        // intentionally rendered from the list projection (the N+1 detail fan-out
-        // was the main cause of the slow confirmations page).
-        const actionable = res.data.filter(task => task.approvalStatus === 'pending');
-        const missing = actionable.filter(task => !detailsRef.current[task.id]);
-        const fetched = await Promise.all(missing.map(async (task) => {
-          try {
-            const detail = await getTaskDetail(task.id);
-            return [task.id, detail.code === 200 ? detail.data : null] as const;
-          } catch {
-            return [task.id, null] as const;
-          }
-        }));
-        if (current !== generation.current) return;
-        const nextDetails = { ...detailsRef.current };
-        for (const [id, detail] of fetched) {
-          if (detail) nextDetails[id] = detail;
-          else delete nextDetails[id];
-        }
-        for (const id of Object.keys(nextDetails)) {
-          if (!actionable.some(task => task.id === id)) delete nextDetails[id];
-        }
-        detailsRef.current = nextDetails;
-        setDetails(nextDetails);
-      })
-      .catch(() => { if (current === generation.current) { setTasks([]); setLoadError(true); message.error(t('approval.fetchError')); } })
-      .finally(() => { if (current === generation.current) setLoading(false); });
-  }, [scopedTaskId, statusFilter, onListLoaded]);
-
-  useEffect(() => {
-    if (!active) return;
-    fetchTasks();
-    const interval = setInterval(() => {
-      if (document.visibilityState !== 'hidden') fetchTasks();
-    }, 15000);
-    return () => {
-      ++generation.current;
-      clearInterval(interval);
-      detailsRef.current = {};
-    };
-  }, [active, fetchTasks]);
-
-  const handleApprove = async (taskId: string) => {
     try {
-      const detail = await getTaskDetail(taskId);
-      if (detail.code !== 200 || !canApprove(detail.data)
-        || (scopedTaskId !== undefined && !matchesPendingTask(detail.data, scopedTaskId))
-        || accountId === undefined || accountId !== submitterId(detail.data, detail.data.task)) {
-        message.warning(t('task.confirmation.unavailable'));
-        fetchTasks();
+      if (scopedTaskId !== undefined) {
+        const row = await reviewTask(scopedTaskId, signal);
+        if (current()) setTasks(row ? [row] : []);
         return;
       }
-      const res = await approveExecution(taskId);
-      if (res.code === 200) {
-        message.success(t(isCollectorApproval(detail.data.task) ? 'approval.filter.approved' : 'approval.approveSuccess'));
-        fetchTasks();
-      } else {
-        message.error(res.message || t('approval.approveError'));
+      const res = await getPendingApprovals(statusFilter, signal);
+      if (!current()) return;
+      if (res.code !== 200 || !Array.isArray(res.data)) {
+        setTasks([]);
+        setLoadError(true);
+        return;
       }
+      setTasks(res.data);
+      onListLoaded?.(statusFilter === 'all' ? res.data : undefined);
     } catch {
-      message.error(t('approval.approveError'));
+      if (current()) { setTasks([]); setLoadError(true); }
+    } finally {
+      if (current()) setLoading(false);
     }
-  };
+  }, reason), [read, scopedTaskId, statusFilter, onListLoaded]);
+  useVisibleChatPoll(fetchTasks, 15000);
+  const refresh = () => fetchTasks('invalidate');
 
-  const handleReject = async (taskId: string) => {
-    if (accountId === undefined || accountId !== submitterId(details[taskId], tasks.find((task) => task.id === taskId))) return;
+  const decide = async (task: ApprovalTask, approve: boolean) => {
+    const { id: taskId, confirmation: expected } = task;
+    const signal = owner.current?.signal;
+    if (!signal || !pendingReview(task) || expected?.submittedBy !== accountId || decisions.current.has(taskId)) return;
+    const current = () => !signal.aborted && getSessionEpoch() === epoch;
+    if (!current() || document.hidden) return;
+    decisions.current.add(taskId);
+    const failure = approve ? 'approval.approveError' : 'approval.rejectError';
     try {
-      const res = await rejectExecution(taskId);
+      const latest = await reviewTask(taskId, signal);
+      if (!current() || document.hidden) return;
+      if (!latest || latest.confirmation?.id !== expected.id || latest.confirmation.submittedBy !== accountId
+        || (approve && !canApprove(latest))) {
+        message.warning(t('task.confirmation.unavailable'));
+        return;
+      }
+      const res = await (approve ? approveExecution(taskId) : rejectExecution(taskId));
+      if (!current()) return;
       if (res.code === 200) {
-        message.success(t('approval.rejectSuccess'));
-        fetchTasks();
+        message.success(t(!approve ? 'approval.rejectSuccess'
+          : isCollectorApproval(latest) ? 'approval.filter.approved' : 'approval.approveSuccess'));
       } else {
-        message.error(res.message || t('approval.rejectError'));
+        message.error(t(failure));
       }
     } catch {
-      message.error(t('approval.rejectError'));
+      if (current()) message.error(t(failure));
+    } finally {
+      if (current()) await refresh();
+      decisions.current.delete(taskId);
     }
   };
 
@@ -201,12 +179,12 @@ const AiApproval: React.FC<ApprovalProps> = ({ embedded = false, active = true, 
       {status ? t(approvalStatusMap[status]?.text || status) : '—'}
     </Tag>
   );
-  const submittedBy = (record: Task) => `#${details[record.id]?.confirmation?.submittedBy ?? record.createdBy ?? '—'}`;
-  const preview = (record: Task) => setScriptModal({
-    visible: true, name: record.name, confirmation: details[record.id]?.confirmation,
-    content: record.scriptContent || details[record.id]?.confirmation?.scriptPreview || '',
+  const submittedBy = (record: ApprovalTask) => `#${record.confirmation?.submittedBy ?? record.createdBy ?? '—'}`;
+  const preview = (record: ApprovalTask) => setScriptModal({
+    visible: true, name: record.name, confirmation: record.confirmation,
+    content: record.confirmation?.scriptPreview ?? record.scriptContent ?? '',
   });
-  const actions = (record: Task) => {
+  const actions = (record: ApprovalTask) => {
     if (record.approvalStatus !== 'pending') {
       return record.scriptContent ? (
         <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => preview(record)}>
@@ -214,8 +192,8 @@ const AiApproval: React.FC<ApprovalProps> = ({ embedded = false, active = true, 
         </Button>
       ) : null;
     }
-    const confirmable = canApprove(details[record.id]);
-    const isSubmitter = accountId !== undefined && accountId === submitterId(details[record.id], record);
+    const confirmable = canApprove(record);
+    const isSubmitter = pendingReview(record) && record.confirmation?.submittedBy === accountId;
     const collector = isCollectorApproval(record);
     return (
       <Space wrap className="approval-actions">
@@ -223,7 +201,7 @@ const AiApproval: React.FC<ApprovalProps> = ({ embedded = false, active = true, 
         <Popconfirm
           title={t(collector ? 'aiOps.planView.approveCollector' : 'approval.confirmApprove')}
           description={t(collector ? 'aiOps.planView.collectorApprovalScope' : 'approval.confirmApproveDesc')}
-          onConfirm={() => handleApprove(record.id)}
+          onConfirm={() => decide(record, true)}
           okText={t('common.confirm')}
           cancelText={t('common.cancel')}
         >
@@ -234,7 +212,7 @@ const AiApproval: React.FC<ApprovalProps> = ({ embedded = false, active = true, 
         <Popconfirm
           title={t('approval.confirmReject')}
           description={t('approval.confirmRejectDesc')}
-          onConfirm={() => handleReject(record.id)}
+          onConfirm={() => decide(record, false)}
           okText={t('common.confirm')}
           cancelText={t('common.cancel')}
           okButtonProps={{ danger: true }}
@@ -247,7 +225,7 @@ const AiApproval: React.FC<ApprovalProps> = ({ embedded = false, active = true, 
     );
   };
 
-  const columns: ColumnsType<Task> = compact ? [{
+  const columns: ColumnsType<ApprovalTask> = compact ? [{
     key: 'summary',
     render: (_, record) => (
       <article className="approval-summary">
@@ -339,7 +317,7 @@ const AiApproval: React.FC<ApprovalProps> = ({ embedded = false, active = true, 
               onChange={setRiskFilter}
               options={['HIGH', 'MEDIUM', 'LOW', 'BANNED'].map(value => ({ value, label: t(`status.risk.${value.toLowerCase()}`) }))} />
           </>}
-          <Button icon={<ReloadOutlined />} onClick={fetchTasks} loading={loading}>
+          <Button icon={<ReloadOutlined />} onClick={refresh} loading={loading}>
             {t('common.refresh')}
           </Button>
         </div>
@@ -351,7 +329,7 @@ const AiApproval: React.FC<ApprovalProps> = ({ embedded = false, active = true, 
           showIcon
           style={{ marginBottom: 12 }}
           title={t('approval.fetchError')}
-          action={<Button size="small" onClick={fetchTasks}>{t('common.retry')}</Button>}
+          action={<Button size="small" onClick={refresh}>{t('common.retry')}</Button>}
         />
       )}
 
@@ -406,6 +384,4 @@ const AiApproval: React.FC<ApprovalProps> = ({ embedded = false, active = true, 
       </Modal>
     </div>
   );
-};
-
-export default AiApproval;
+}

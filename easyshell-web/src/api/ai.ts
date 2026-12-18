@@ -19,6 +19,7 @@ import type {
   ApiResponse,
   PageResponse,
   Task,
+  TaskDetail,
   AiConfigVO,
   AiConfigSaveRequest,
   AiTestRequest,
@@ -363,7 +364,7 @@ export function approveExecution(taskId: string, decision?: 'ALWAYS'): Promise<A
 }
 
 export function rejectExecution(taskId: string): Promise<ApiResponse<ChatDecisionResult>> {
-  return request.post(`/v1/ai/chat/reject/${taskId}`);
+  return request.post(`/v1/ai/chat/reject/${encodeURIComponent(taskId)}`);
 }
 
 export function decidePlatformOperation(sessionId: string, operationId: string, decision: 'confirm' | 'reject'): Promise<ApiResponse<null>> {
@@ -374,8 +375,14 @@ export function saveProcessData(sessionId: string, processData: string): Promise
   return request.post(`/v1/ai/chat/sessions/${sessionId}/process-data`, { processData });
 }
 
-export function getPendingApprovals(status: 'pending' | 'approved' | 'rejected' | 'expired' | 'all' = 'pending'): Promise<ApiResponse<Task[]>> {
-  return request.get('/v1/ai/chat/pending-approvals', { params: { status } });
+export type ApprovalTask = Pick<Task, 'id' | 'name' | 'createdAt' | 'source' | 'riskLevel' | 'approvalStatus'> & {
+  createdBy?: number | null;
+  scriptContent?: string | null;
+  confirmation?: TaskDetail['confirmation'];
+};
+
+export function getPendingApprovals(status: 'pending' | 'approved' | 'rejected' | 'expired' | 'all' = 'pending', signal?: AbortSignal): Promise<ApiResponse<ApprovalTask[]>> {
+  return request.get('/v1/ai/chat/pending-approvals', { params: { status }, signal });
 }
 
 export interface SessionApproval {

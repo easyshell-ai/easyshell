@@ -5,8 +5,12 @@ import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.risk.RiskLevel;
 import com.easyshell.server.ai.model.vo.RiskAssessment;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.service.ScheduledExecutionBinding;
+import com.easyshell.server.ai.service.ScheduledScriptIntent;
+import com.easyshell.server.ai.service.ScheduledScriptTargets;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.TaskCreateRequest;
+import com.easyshell.server.model.dto.TaskTargetSnapshot;
 import com.easyshell.server.model.entity.*;
 import com.easyshell.server.repository.*;
 import com.easyshell.server.security.LiteUserAccess;
@@ -20,6 +24,7 @@ import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -50,6 +55,7 @@ class DispatchConfirmationIntegrationTest extends MigratedH2TestSupport {
     @Autowired TaskRepository tasks;
     @Autowired PlatformTransactionManager transactionManager;
     @Autowired DispatchConfirmationHmac signatures;
+    @Autowired JdbcTemplate jdbc;
     @MockitoBean TaskService dispatcher;
     @MockitoBean TaskTargetSnapshotRepository snapshots;
     @MockitoBean ScriptAccess scripts;
@@ -81,6 +87,109 @@ class DispatchConfirmationIntegrationTest extends MigratedH2TestSupport {
     DispatchConfirmation evidence(Task pending) {
         return new TransactionTemplate(transactionManager).execute(tx -> confirmations.lockByPendingTaskId(pending.getId()).orElseThrow());
     }
+
+    @Test void summaryReadsScaleByDistinctRequestedIdsAndUseOneSelectForScalar() {
+        var ids = new ArrayList<String>();
+        var rows = new ArrayList<Object[]>();
+        var c = evidence(submit());
+        for (int i = 0; i < 601; i++) {
+            c.setId(UUID.randomUUID().toString());
+            c.setPendingTaskId("batch-" + i);
+            ids.add(c.getPendingTaskId());
+            rows.add(new Object[]{c.getId(), c.getPendingTaskId(), c.getSubmittedBy(), c.getSubmittedUsername(),
+                    c.getSource(), c.getScriptType(), c.getFinalScript(), c.getTargetsJson(), c.getScriptPreview(),
+                    c.getTimeoutSeconds(), signatures.sign(c), c.getRiskLevel(), c.getStatus(), c.getCreatedAt(),
+                    c.getExpiresAt(), c.getSignatureVersion(), c.getProvenanceJson()});
+        }
+        jdbc.batchUpdate("""
+                INSERT INTO dispatch_confirmation(id,pending_task_id,submitted_by,submitted_username,source,script_type,
+                    final_script,targets_json,script_preview,timeout_seconds,intent_hmac,risk_level,status,created_at,
+                    expires_at,signature_version,provenance_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """, rows);
+        var counter = new HostBatchReadCount(jdbc);
+        try {
+            assertThat(service.summaries(Arrays.asList(null, "", "  "))).isEmpty();
+            assertThat(counter.reads()).isZero();
+            var single = service.summary(ids.get(0));
+            assertThat(counter.reads()).isOne();
+            for (int size : List.of(1, 100, 500, 501)) {
+                var requested = new ArrayList<>(ids.subList(0, size));
+                requested.add(ids.get(0));
+                var summaries = service.summaries(requested);
+                assertThat(counter.reads()).as("distinct ids: %d", size).isEqualTo(size > 500 ? 2 : 1);
+                assertThat(summaries).hasSize(size).containsEntry(ids.get(0), single);
+                assertThat(summaries.values()).allSatisfy(view -> assertThat(view.confirmable()).isTrue());
+            }
+        } finally {
+            jdbc.execute("SET QUERY_STATISTICS FALSE");
+        }
+    }
+
+    @Test void signedScheduledAndExpiredEvidenceSurvivesMalformedAndTamperedNeighbors() throws Exception {
+        var good = submit().getId();
+        var scheduled = submit().getId();
+        var legacy = submit().getId();
+        var expired = submit().getId();
+        var tampered = submit().getId();
+        var malformed = submit().getId();
+        var nullTarget = submit().getId();
+        var duplicate = submit().getId();
+        var target = new TaskTargetSnapshot.Target("host", 7);
+        var mapper = new ObjectMapper();
+        var scope = new ScheduledExecutionBinding.Scope("occ", 7, "slot", 100,
+                new ScheduledScriptIntent(42L, 1, false, "digest", "shell", 60),
+                new ScheduledScriptTargets.Snapshot("agent", List.of("host"), List.of(target), List.of(), "fingerprint"));
+        String scopeJson = mapper.writeValueAsString(scope);
+        String duplicateJson = mapper.writeValueAsString(List.of(target, target));
+        new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+            for (var id : List.of(scheduled, legacy, expired, malformed, nullTarget, duplicate)) {
+                var c = confirmations.lockByPendingTaskId(id).orElseThrow();
+                if (id.equals(scheduled) || id.equals(legacy)) c.setSource(ScheduledExecutionBinding.SOURCE);
+                if (id.equals(scheduled)) c.setTargetsJson(scopeJson);
+                if (id.equals(expired)) c.setExpiresAt(c.getCreatedAt().minusMinutes(1));
+                if (id.equals(malformed)) c.setTargetsJson("{invalid");
+                if (id.equals(nullTarget)) c.setTargetsJson("[null]");
+                if (id.equals(duplicate)) c.setTargetsJson(duplicateJson);
+                c.setIntentHmac(signatures.sign(c));
+            }
+            confirmations.lockByPendingTaskId(tampered).orElseThrow().setScriptPreview("forged preview");
+        });
+        var summaries = service.summaries(List.of(malformed, scheduled, tampered, expired, nullTarget, legacy,
+                duplicate, "missing", good));
+        assertThat(summaries).containsOnlyKeys(good, scheduled, tampered, expired, legacy);
+        summaries.forEach((id, view) -> assertThat(view).isEqualTo(service.summary(id)));
+        assertThat(summaries.get(good).confirmable()).isTrue();
+        assertThat(summaries.get(scheduled).targets()).containsExactly(target);
+        assertThat(summaries.get(scheduled).confirmable()).isTrue();
+        assertThat(summaries.get(legacy).confirmable()).isFalse();
+        assertThat(summaries.get(expired).status()).isEqualTo("expired");
+        assertThat(summaries.get(expired).confirmable()).isFalse();
+        var invalid = summaries.get(tampered);
+        assertThat(invalid.status()).isEqualTo("invalid");
+        assertThat(invalid.confirmable()).isFalse();
+        assertThat(invalid.submittedBy()).isNull();
+        assertThat(invalid.targets()).isNull();
+        assertThat(invalid.timeoutSeconds()).isNull();
+        assertThat(invalid.scriptPreview()).isNull();
+        assertThatThrownBy(() -> service.summary(malformed)).isInstanceOf(BusinessException.class);
+        verifyNoInteractions(dispatcher);
+    }
+
+    @Test void duplicateRowsAndDatabaseCollationAliasesCannotSupplyAnotherTasksSummary() {
+        var repository = mock(DispatchConfirmationRepository.class);
+        var scoped = new DispatchConfirmationService(repository, tasks, snapshots, scripts, identities, hosts,
+                clusters, tags, risks, filter, users, audit, new ObjectMapper(), dispatcher, signatures, null, null);
+        var duplicate = evidence(submit());
+        var other = evidence(submit());
+        var exact = evidence(submit());
+        var alias = other.getPendingTaskId().toUpperCase(Locale.ROOT);
+        when(repository.findByPendingTaskIdIn(anyCollection())).thenReturn(List.of(duplicate, other, exact, duplicate));
+        when(repository.findByPendingTaskId(alias)).thenReturn(Optional.of(other));
+        assertThat(scoped.summaries(List.of(alias, duplicate.getPendingTaskId(), exact.getPendingTaskId())))
+                .containsOnlyKeys(exact.getPendingTaskId());
+        assertThat(scoped.summary(alias)).isNull();
+    }
+
     @Test void freezesOnceAndConsumesWithActualTaskInOneTransaction() {
         Task pending = submit();
         assertThat(pending.getScriptContent()).isEqualTo("echo {{B}}");
@@ -113,6 +222,10 @@ class DispatchConfirmationIntegrationTest extends MigratedH2TestSupport {
         Task executed = service.confirm(pending.getId(), 42L);
         assertThat(evidence(pending).getDispatchedTaskId()).isEqualTo(executed.getId());
         assertThat(evidence(pending).getConsumedAt()).isNotNull();
+        var consumed = service.summaries(List.of(pending.getId())).get(pending.getId());
+        assertThat(consumed.status()).isEqualTo("confirmed");
+        assertThat(consumed.dispatchedTaskId()).isEqualTo(executed.getId());
+        assertThat(consumed.confirmable()).isFalse();
         assertThatThrownBy(() -> service.confirm(pending.getId(), 42L)).isInstanceOf(BusinessException.class);
     }
     @Test void rejectsOtherActorAndMissingLegacyEvidence() {
@@ -260,6 +373,10 @@ class DispatchConfirmationIntegrationTest extends MigratedH2TestSupport {
         var tree = new ObjectMapper().findAndRegisterModules().valueToTree(summary);
         String json = tree.toString();
         assertThat(json).doesNotContain("PRIVATE_VALUE", "intentHmac", "finalScript", evidence(pending).getIntentHmac());
+        var batch = service.summaries(List.of(pending.getId()));
+        assertThat(batch).containsEntry(pending.getId(), summary);
+        assertThat(new ObjectMapper().findAndRegisterModules().writeValueAsString(batch))
+                .doesNotContain("PRIVATE_VALUE", "intentHmac", "finalScript", "provenanceJson", evidence(pending).getIntentHmac());
         new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
             var c = confirmations.lockByPendingTaskId(pending.getId()).orElseThrow(); c.setScriptPreview("forged preview");
         });

@@ -6,13 +6,16 @@ import com.easyshell.server.ai.risk.RiskLevel;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.entity.Script;
+import com.easyshell.server.model.vo.TaskDetailVO;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.security.ScriptAccess;
+import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.ClusterService;
+import com.easyshell.server.service.DispatchConfirmationService;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.HostIdentityService;
 import com.easyshell.server.service.TagService;
@@ -44,6 +47,19 @@ class TaskServiceImplPrepareTest {
     @BeforeEach
     void onlyDisplayPreparation() {
         verifyNoInteractions(tasks, jobs);
+    }
+
+    @Test
+    void batchSummariesUseOneReadBoundaryWithoutPreparingOrDispatchingTasks() {
+        var confirmations = mock(DispatchConfirmationService.class);
+        service.setConfirmationDependencies(confirmations, mock(LiteUserAccess.class));
+        var ids = List.of("pending-a", "pending-b");
+        var result = Map.of("pending-b", new TaskDetailVO.Confirmation("id", "invalid", null, null, false));
+        when(confirmations.summaries(ids)).thenReturn(result);
+        assertThat(service.confirmationSummaries(ids)).isEqualTo(result);
+        verify(confirmations).summaries(ids);
+        verifyNoMoreInteractions(confirmations);
+        verifyNoInteractions(tasks, jobs, scripts, agents, risk);
     }
 
     @Test

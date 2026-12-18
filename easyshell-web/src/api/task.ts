@@ -45,8 +45,8 @@ export function getTaskStats(): Promise<ApiResponse<TaskStats>> {
   return request.get('/v1/task/stats');
 }
 
-export function getTaskDetail(taskId: string): Promise<ApiResponse<TaskDetail>> {
-  return request.get(`/v1/task/${taskId}`);
+export function getTaskDetail(taskId: string, signal?: AbortSignal): Promise<ApiResponse<TaskDetail>> {
+  return request.get(`/v1/task/${encodeURIComponent(taskId)}`, { signal });
 }
 
 export function submitTaskForApproval(data: TaskCreateRequest): Promise<ApiResponse<Task>> {

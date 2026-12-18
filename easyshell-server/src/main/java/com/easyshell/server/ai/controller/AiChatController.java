@@ -14,7 +14,9 @@ import com.easyshell.server.ai.service.AiChatSubmissionService;
 import com.easyshell.server.ai.service.AiExecutionService;
 import com.easyshell.server.common.result.R;
 import com.easyshell.server.common.exception.BusinessException;
-import com.easyshell.server.model.entity.Task;
+import com.easyshell.server.ai.model.vo.ApprovalTaskVO;
+import com.easyshell.server.security.ActiveUser;
+import com.easyshell.server.security.CurrentUser;
 import com.easyshell.server.security.JwtAuthenticationFilter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -283,11 +285,15 @@ public class AiChatController {
 
     @GetMapping("/pending-approvals")
     @PreAuthorize("hasRole('USER')")
-    public R<List<Task>> getPendingApprovals(
-            @RequestParam(defaultValue = "pending") String status, Authentication auth) {
-        return R.ok("pending".equals(status)
-                ? aiExecutionService.getPendingApprovals()
-                : aiExecutionService.getApprovalHistory(status));
+    public R<List<ApprovalTaskVO>> getPendingApprovals(
+            @RequestParam(defaultValue = "pending") String status, @CurrentUser ActiveUser actor) {
+        return R.ok(aiExecutionService.approvalInbox(status));
+    }
+
+    @GetMapping("/pending-approvals/count")
+    @PreAuthorize("hasRole('USER')")
+    public R<Long> pendingApprovalCount(@CurrentUser ActiveUser actor) {
+        return R.ok(aiExecutionService.pendingApprovalCount());
     }
 
     @GetMapping("/sessions/{sessionId}/approvals")

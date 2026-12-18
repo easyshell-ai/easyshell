@@ -25,8 +25,9 @@ import static org.mockito.Mockito.*;
 
 class AiExecutionServiceSessionApprovalTest {
     private final TaskRepository tasks = mock(TaskRepository.class);
+    private final TaskService taskService = mock(TaskService.class);
     private final AiExecutionService service = new AiExecutionService(
-            mock(CommandRiskEngine.class), mock(TaskService.class), tasks,
+            mock(CommandRiskEngine.class), taskService, tasks,
             mock(AuditLogService.class), new ObjectMapper());
 
     private Task task(String id, String sessionId, boolean malformed) {
@@ -69,6 +70,8 @@ class AiExecutionServiceSessionApprovalTest {
         assertThat(result).extracting(com.easyshell.server.ai.model.vo.PendingApprovalVO::sessionId)
                 .containsExactly("chat_1", "child_1");
         assertThat(service.getPendingApprovalsForSessions(List.of())).isEmpty();
+        verify(taskService).confirmationSummaries(List.of("root", "child"));
+        verifyNoMoreInteractions(taskService);
     }
 
     @Test void incidentShellIsNotOrdinaryEvenWhenTheConfirmationSourceIsAiAuto() {
