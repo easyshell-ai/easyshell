@@ -35,6 +35,46 @@ describe("EasyShellClient response handling", () => {
       .mockResolvedValueOnce(response));
   }
 
+  it.each(["post", "put", "delete"] as const)("never repeats an unkeyed %s after a 401 or follows a redirect", async method => {
+    stubApiResponse(new Response(null, { status: 401 }));
+    const client = new EasyShellClient(config);
+    try {
+      await expect(client[method]("/api/v1/tag/1")).rejects.toMatchObject({ code: "AUTH_EXPIRED" });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch).toHaveBeenNthCalledWith(2, expect.any(URL), expect.objectContaining({
+        method: method.toUpperCase(), redirect: "error",
+      }));
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+        code: 200, message: "", data: { accessToken: "new-token", refreshToken: "new-refresh" },
+      })).mockResolvedValueOnce(Response.json({ code: 200, message: "", data: [] }));
+      await expect(client.get("/api/v1/tag")).resolves.toEqual([]);
+      expect(fetch).toHaveBeenCalledTimes(4);
+      expect(vi.mocked(fetch).mock.calls.map(([, options]) => options?.redirect))
+        .toEqual(["error", "error", "error", "follow"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("only retries a read once on a transport 401 and never retries an envelope 401", async () => {
+    stubApiResponse(new Response(null, { status: 401 }));
+    const client = new EasyShellClient(config);
+    try {
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+        code: 200, message: "", data: { accessToken: "renewed-token", refreshToken: "renewed-refresh" },
+      })).mockResolvedValueOnce(new Response(null, { status: 401 }));
+      await expect(client.get("/api/v1/tag")).rejects.toMatchObject({ code: "AUTH_EXPIRED" });
+      expect(vi.mocked(fetch).mock.calls.map(([url]) => new URL(String(url)).pathname))
+        .toEqual(["/api/v1/auth/login", "/api/v1/tag", "/api/v1/auth/refresh", "/api/v1/tag"]);
+      expect(vi.mocked(fetch).mock.calls[2][1]?.redirect).toBe("error");
+      stubApiResponse(Response.json({ code: 401, message: "", data: null }));
+      await expect(new EasyShellClient(config).get("/api/v1/tag")).rejects.toMatchObject({ code: "AUTH_EXPIRED" });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("recognizes an approval gate reported in an HTTP 200 API envelope", async () => {
     stubApiResponse(Response.json({ code: 449, message: "Review required", data: null }));
     try {

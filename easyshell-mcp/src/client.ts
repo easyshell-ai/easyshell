@@ -140,10 +140,12 @@ export class EasyShellClient {
     }
 
     const headers = new Headers();
-    headers.set("Authorization", `Bearer ${this.token}`);
+    const requestToken = this.token;
+    headers.set("Authorization", `Bearer ${requestToken}`);
     headers.set("Accept", "application/json");
     const chatSubmission = method === "POST" && path === CHAT_RUNS;
-    const replayable = method === "GET" || (!chatSubmission && !options.idempotencyKey);
+    // A redirect or authentication retry can repeat an already accepted mutation.
+    const replayable = method === "GET";
     if (chatSubmission) headers.set("X-EasyShell-Relay", "mcp");
     if (options.idempotencyKey) headers.set("Idempotency-Key", options.idempotencyKey);
     if (body !== undefined) {
@@ -167,9 +169,12 @@ export class EasyShellClient {
       );
     }
 
-    if (response.status === 401 && retryOnUnauthorized && replayable) {
-      await this.refreshOrLogin(options.signal);
-      return this.request(method, path, body, params, options, false);
+    if (response.status === 401) {
+      if (retryOnUnauthorized && replayable && !options.signal?.aborted) {
+        if (this.token === requestToken) await this.refreshOrLogin(options.signal);
+        return this.request(method, path, body, params, options, false);
+      }
+      if (this.token === requestToken) this.token = null;
     }
 
     const responseBody = await this.parseJson(response);
@@ -204,6 +209,7 @@ export class EasyShellClient {
     try {
       response = await fetch(endpoint, {
         method: "POST",
+        redirect: "error",
         signal,
         headers: {
           "Content-Type": "application/json",
@@ -247,6 +253,7 @@ export class EasyShellClient {
     try {
       response = await fetch(endpoint, {
         method: "POST",
+        redirect: "error",
         signal,
         headers: {
           "Content-Type": "application/json",
