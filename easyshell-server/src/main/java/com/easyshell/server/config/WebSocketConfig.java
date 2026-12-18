@@ -41,29 +41,28 @@ public class WebSocketConfig implements WebSocketConfigurer {
                 .filter(s -> !s.isEmpty())
                 .toList();
 
-        registry.addHandler(taskLogHandler, "/ws/task/log/*")
+        registry.addHandler(new BoundedTextHandler(taskLogHandler), "/ws/task/log/*")
                 .setAllowedOrigins(origins.toArray(new String[0]))
                 .addInterceptors(webSocketAuthInterceptor);
-        registry.addHandler(agentHandler, "/ws/agent/*")
+        registry.addHandler(new BoundedTextHandler(agentHandler), "/ws/agent/*")
                 .setAllowedOrigins(origins.toArray(new String[0]))
                 .addInterceptors(webSocketAuthInterceptor);
-        registry.addHandler(terminalHandler, "/ws/terminal/*")
+        registry.addHandler(new BoundedTextHandler(terminalHandler), "/ws/terminal/*")
                 .setAllowedOrigins(origins.toArray(new String[0]))
                 .addInterceptors(webSocketAuthInterceptor);
         // Live workflow run channel (§6.4). The handshake authenticates only.
         // Check resource access in afterConnectionEstablished, matching /ws/task/log.
-        registry.addHandler(workflowRunHandler, "/ws/workflow/run/*")
+        registry.addHandler(new BoundedTextHandler(workflowRunHandler), "/ws/workflow/run/*")
                 .setAllowedOrigins(origins.toArray(new String[0]))
                 .addInterceptors(webSocketAuthInterceptor);
     }
 
-    private static final int ONE_MB = 1024 * 1024;
-
     @Bean
     public ServletServerContainerFactoryBean createWebSocketContainer() {
         ServletServerContainerFactoryBean container = new ServletServerContainerFactoryBean();
-        container.setMaxTextMessageBufferSize(ONE_MB);
-        container.setMaxBinaryMessageBufferSize(ONE_MB);
+        // Tomcat allocates both buffers eagerly for every connection, even idle Agents.
+        container.setMaxTextMessageBufferSize(8192);
+        container.setMaxBinaryMessageBufferSize(8192);
         // Reap idle sessions instead of keeping them forever (L9)
         container.setMaxSessionIdleTimeout(30 * 60 * 1000L);
         return container;
