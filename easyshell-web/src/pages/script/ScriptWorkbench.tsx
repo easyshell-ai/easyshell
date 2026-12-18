@@ -1,5 +1,5 @@
-import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { useState, useCallback, useMemo, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { useParams, useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button, Input, Select, Space, Typography, message, theme, Spin, Tooltip, Alert, Modal, Segmented } from 'antd';
 import {
@@ -10,7 +10,9 @@ import {
 import CodeMirror from '@uiw/react-codemirror';
 import { StreamLanguage } from '@codemirror/language';
 import { shell } from '@codemirror/legacy-modes/mode/shell';
-import { getScript, createScript, updateScript } from '../../api/script';
+import { getScript, createScript, updateScript, type ScriptGenerationResult } from '../../api/script';
+import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
+import type { ScriptRequest } from '../../types';
 import { getMarketScript } from '../../api/market';
 import { normalizeScriptOS, scriptOSOptions } from '../../utils/scriptOS';
 import ScriptAiPanel from './ScriptAiPanel';
@@ -20,23 +22,45 @@ import { useResponsive } from '../../hooks/useResponsive';
 
 const MIN_PANEL_PCT = 20; // minimum panel width %
 const DEFAULT_LEFT_PCT = 55;
-const EMPTY_DRAFT = JSON.stringify({ name: '', description: '', content: '', scriptType: 'bash', supportedOS: [] });
+const EMPTY_DRAFT: ScriptRequest = { name: '', description: '', content: '', scriptType: 'bash', supportedOS: [] };
+
+interface DocumentSource {
+  id?: string;
+  templateId: string | null;
+  marketSlug: string | null;
+  epoch: number;
+}
+
+async function loadDocument({ id, templateId, marketSlug }: DocumentSource) {
+  if (marketSlug) return { script: await getMarketScript(marketSlug), copy: true };
+  const resource = id || templateId;
+  if (!resource || !/^[1-9]\d*$/.test(resource) || !Number.isSafeInteger(Number(resource))) throw new Error('id');
+  const res = await getScript(Number(resource));
+  if (res.code !== 200 || res.data?.id !== Number(resource)) throw new Error('id');
+  return { script: res.data, copy: res.data.isTemplate || !!templateId };
+}
 
 export default function ScriptWorkbench() {
   const { id } = useParams();
+  const [params] = useSearchParams();
+  const { key } = useLocation();
+  const epoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch);
+  const source = { id, templateId: params.get('templateId'), marketSlug: params.get('marketSlug'), epoch };
+  return <ScriptDocument key={JSON.stringify([key, source])} source={source} />;
+}
+
+function ScriptDocument({ source }: { source: DocumentSource }) {
+  const { id, templateId, marketSlug, epoch } = source;
   const navigate = useNavigate();
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const { isDark } = useTheme();
   const { isMobile } = useResponsive();
   const isEdit = !!id;
-  const [searchParams] = useSearchParams();
-  const templateId = searchParams.get('templateId');
-  const marketSlug = searchParams.get('marketSlug');
+  const marketSource = !!marketSlug;
   const [templateCopy, setTemplateCopy] = useState(false);
-  const [marketSource, setMarketSource] = useState(false);
   const [loadError, setLoadError] = useState(false);
-  const [baseline, setBaseline] = useState(EMPTY_DRAFT);
+  const [baseline, setBaseline] = useState(JSON.stringify(EMPTY_DRAFT));
   const [saved, setSaved] = useState(false);
   const savedTarget = useRef('/script');
   useEffect(() => {
@@ -46,19 +70,30 @@ export default function ScriptWorkbench() {
     navigate(target, { replace: true });
   }, [navigate, saved]);
   const saveLock = useRef(false);
-  const loadGeneration = useRef(0);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [loadAttempt, setLoadAttempt] = useState(0);
 
-  const [loading, setLoading] = useState(isEdit || !!marketSlug);
+  const [loading, setLoading] = useState(isEdit || !!templateId || marketSource);
   const [saving, setSaving] = useState(false);
 
-  // Form State
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [content, setContent] = useState('');
-  const [scriptType, setScriptType] = useState('bash');
-  const [supportedOS, setSupportedOS] = useState<string[]>([]);
-  const draft = { name, description, content, scriptType, supportedOS };
+  const [draft, setDraft] = useState(EMPTY_DRAFT);
+  const { name, description, content, scriptType, supportedOS } = draft;
+  const [revision, setRevision] = useState(0);
+  const latestRevision = useRef(0);
+  const editable = !loading && !loadError && !saving && !saved;
+  const edit = useCallback((changes: Partial<ScriptRequest>) => {
+    if (!editable || !mounted.current || saveLock.current || getSessionEpoch() !== epoch) return null;
+    // Invalidate an outstanding Apply synchronously, even before React commits a batched edit.
+    const next = ++latestRevision.current;
+    setRevision(next);
+    setDraft(previous => ({ ...previous, ...changes }));
+    return next;
+  }, [editable, epoch]);
+  const editContent = useCallback((content: string) => { edit({ content }); }, [edit]);
   const dirty = templateCopy || JSON.stringify(draft) !== baseline;
 
   // Panel layout state
@@ -69,79 +104,28 @@ export default function ScriptWorkbench() {
   const draggingRef = useRef(false);
   const editorContainerRef = useRef<HTMLDivElement>(null);
 
-  const loadScript = async () => {
-    const generation = ++loadGeneration.current;
-    try {
-      setLoading(true);
-      setLoadError(false);
-      const resource = id || templateId;
-      if (!resource || !/^[1-9]\d*$/.test(resource)) throw new Error('id');
-      const res = await getScript(Number(resource));
-      if (generation !== loadGeneration.current) return;
-      if (res.code === 200 && res.data?.id === Number(resource)) {
-        const script = res.data;
-        setTemplateCopy(script.isTemplate || !!templateId);
-        setName(script.name);
-        setDescription(script.description || '');
-        setContent(script.content);
-        setScriptType(script.scriptType);
-        const platforms = normalizeScriptOS(script.supportedOS);
-        setSupportedOS(platforms);
-        setBaseline(JSON.stringify({
-          name: script.name, description: script.description || '', content: script.content,
-          scriptType: script.scriptType, supportedOS: platforms,
-        }));
-      } else {
-        setLoadError(true);
-        message.error(res.message || t('script.workbench.loadFailed'));
-      }
-    } catch {
-      if (generation !== loadGeneration.current) return;
-      setLoadError(true);
-      message.error(t('script.workbench.loadFailed'));
-    } finally {
-      if (generation === loadGeneration.current) setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    setName(''); setDescription(''); setContent(''); setScriptType('bash');
-    setSupportedOS([]);
-    setTemplateCopy(false); setMarketSource(false); setLoadError(false); setSaved(false);
-    setBaseline(EMPTY_DRAFT);
-    if (marketSlug) {
-      const generation = ++loadGeneration.current;
-      setLoading(true);
-      getMarketScript(marketSlug)
-        .then((script) => {
-          if (generation !== loadGeneration.current) return;
-          setName(script.name);
-          setDescription(script.description || '');
-          setContent(script.content);
-          setScriptType(script.scriptType);
-          const platforms = normalizeScriptOS(script.supportedOS);
-          setSupportedOS(platforms);
-          setTemplateCopy(true);
-          setMarketSource(true);
-          setBaseline(JSON.stringify({
-            name: script.name, description: script.description || '', content: script.content,
-            scriptType: script.scriptType, supportedOS: platforms,
-          }));
-        })
-        .catch(() => {
-          if (generation === loadGeneration.current) setLoadError(true);
-        })
-        .finally(() => {
-          if (generation === loadGeneration.current) setLoading(false);
-        });
-    } else if (isEdit || templateId) {
-      loadScript();
-    } else setLoading(false);
-    return () => { ++loadGeneration.current; };
-  }, [id, isEdit, templateId, marketSlug, loadAttempt]);
+    if (!id && !templateId && !marketSlug) return;
+    let active = true;
+    loadDocument({ id, templateId, marketSlug, epoch }).then(({ script, copy }) => {
+      if (!active || getSessionEpoch() !== epoch) return;
+      const initial = {
+        name: script.name, description: script.description || '', content: script.content,
+        scriptType: script.scriptType, supportedOS: normalizeScriptOS(script.supportedOS),
+      };
+      setDraft(initial);
+      setBaseline(JSON.stringify(initial));
+      setTemplateCopy(copy);
+    }).catch(() => {
+      if (active) setLoadError(true);
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [id, templateId, marketSlug, epoch, loadAttempt]);
 
   const handleSave = async (run = false) => {
-    if (saveLock.current || loadError) return;
+    if (saveLock.current || !editable || getSessionEpoch() !== epoch || revision !== latestRevision.current) return;
     if (!name.trim()) {
       message.error(t('script.pleaseInputName'));
       return;
@@ -161,6 +145,7 @@ export default function ScriptWorkbench() {
         res = await createScript(draft);
       }
 
+      if (!mounted.current || epoch !== getSessionEpoch()) return;
       if (res.code === 200 && Number.isSafeInteger(res.data?.id) && res.data.id > 0) {
         savedTarget.current = run ? `/task?compose=1&scriptId=${res.data.id}` : '/script';
         setSaved(true);
@@ -169,7 +154,7 @@ export default function ScriptWorkbench() {
         message.error(res.message || t('common.operationFailed'));
       }
     } catch {
-      message.error(t('common.operationFailed'));
+      if (mounted.current && epoch === getSessionEpoch()) message.error(t('common.operationFailed'));
     } finally {
       saveLock.current = false;
       setSaving(false);
@@ -182,12 +167,10 @@ export default function ScriptWorkbench() {
     } else navigate('/script');
   };
 
-  const handleAiApply = useCallback((data: { name: string; description: string; content: string }) => {
-    if (saveLock.current) return;
-    setName(previous => data.name || previous);
-    setDescription(previous => data.description || previous);
-    setContent(data.content);
-  }, []);
+  const handleAiApply = ({ name, description, content }: ScriptGenerationResult, expectedRevision: number) => {
+    if (expectedRevision !== latestRevision.current) return null;
+    return edit({ name, description, content });
+  };
 
   const extensions = useMemo(() => {
     return [StreamLanguage.define(shell)];
@@ -251,7 +234,11 @@ export default function ScriptWorkbench() {
       overflow: 'hidden'
     }}>
       <DraftNavigationGuard dirty={!saved && (saving || dirty)} />
-      {loadError && <Alert type="error" title={t('script.workbench.loadFailed')} action={<Button onClick={() => setLoadAttempt(value => value + 1)}>{t('common.retry')}</Button>} />}
+      {loadError && <Alert type="error" title={t('script.workbench.loadFailed')} action={<Button onClick={() => {
+        setLoading(true);
+        setLoadError(false);
+        setLoadAttempt(value => value + 1);
+      }}>{t('common.retry')}</Button>} />}
       {marketSource && <Alert type="info" showIcon title={t('script.workbench.marketHint')} style={{ margin: '12px 16px 0' }} />}
       {/* Header */}
       <div style={{
@@ -333,15 +320,15 @@ export default function ScriptWorkbench() {
                 <Input
                   placeholder={t('script.scriptName')}
                   value={name}
-                  disabled={saving}
-                  onChange={e => setName(e.target.value)}
+                  disabled={!editable}
+                  onChange={e => edit({ name: e.target.value })}
                   style={{ flex: 1 }}
                   size="middle"
                 />
                 <Select
                   value={scriptType}
-                  disabled={saving}
-                  onChange={setScriptType}
+                  disabled={!editable}
+                  onChange={scriptType => edit({ scriptType })}
                   style={{ width: isMobile ? 96 : 120 }}
                   options={[
                     { value: 'bash', label: 'Bash' },
@@ -352,16 +339,16 @@ export default function ScriptWorkbench() {
               <Input
                 placeholder={t('script.description')}
                 value={description}
-                disabled={saving}
-                onChange={e => setDescription(e.target.value)}
+                disabled={!editable}
+                onChange={e => edit({ description: e.target.value })}
                 size="middle"
               />
               <Select
                 mode="multiple"
                 allowClear
                 value={supportedOS}
-                disabled={saving}
-                onChange={setSupportedOS}
+                disabled={!editable}
+                onChange={supportedOS => edit({ supportedOS })}
                 placeholder={t('script.osOptional')}
                 aria-label={t('script.operatingSystems')}
                 style={{ width: '100%' }}
@@ -391,10 +378,10 @@ export default function ScriptWorkbench() {
             }}>
               <CodeMirror
                 value={content}
-                editable={!saving}
+                editable={editable}
                 height="100%"
                 extensions={extensions}
-                onChange={setContent}
+                onChange={editContent}
                 theme={isDark ? 'dark' : 'light'}
                 style={{ flex: 1, overflow: 'auto' }}
               />
@@ -477,6 +464,8 @@ export default function ScriptWorkbench() {
 
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '8px 16px 16px 16px', minHeight: 0, overflow: 'auto' }}>
             <ScriptAiPanel
+              revision={revision}
+              disabled={!editable}
               scriptType={scriptType}
               currentScript={content}
               onApply={handleAiApply}

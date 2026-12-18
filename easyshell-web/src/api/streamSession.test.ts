@@ -15,9 +15,11 @@ vi.mock('./request', () => ({
 }));
 vi.mock('../i18n', () => ({ default: { language: 'en-US' } }));
 
+const scriptDone = { type: 'DONE', result: { name: 'name', description: 'description', content: 'body', summary: '' } };
+const headers = new Headers({ 'Content-Type': 'text/event-stream' });
 const starts = [
-  { name: 'script', start: (...[event, error, complete]: Parameters<typeof generateScript> extends [unknown, ...infer Callbacks] ? Callbacks : never) =>
-    generateScript({ prompt: '', os: '', scriptType: '', language: '' }, event, error, complete) },
+  { name: 'script', start: (event: Parameters<typeof generateScript>[1]) =>
+    generateScript({ prompt: '', os: '', scriptType: '', language: '' }, event) },
   { name: 'chat', start: (...[event, error, complete]: Parameters<typeof sendChatStream> extends [unknown, ...infer Callbacks] ? Callbacks : never) =>
     sendChatStream({} as Parameters<typeof sendChatStream>[0], event, error, complete) },
 ];
@@ -39,7 +41,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-describe.each(starts)('$name stream session isolation', ({ start }) => {
+describe.each(starts)('$name stream session isolation', ({ start, name }) => {
   it('aborts a request still waiting for response headers', async () => {
     vi.useFakeTimers();
     const response = deferred<Response>();
@@ -64,7 +66,7 @@ describe.each(starts)('$name stream session isolation', ({ start }) => {
   it('actively cancels an idle reader on session change and cleans up', async () => {
     const pending = deferred<ReadableStreamReadResult<Uint8Array>>();
     const cancel = vi.fn(() => { pending.resolve({ done: true, value: undefined }); return Promise.resolve(); });
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => ({ read: () => pending.promise, cancel }) } });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, headers, body: { getReader: () => ({ read: () => pending.promise, cancel }) } });
     vi.stubGlobal('fetch', fetchMock);
     const event = vi.fn(), error = vi.fn(), complete = vi.fn();
     const controller = start(event, error, complete);
@@ -84,7 +86,7 @@ describe.each(starts)('$name stream session isolation', ({ start }) => {
   it('cleans up subscriptions on completion and external abort', async () => {
     const cancel = vi.fn().mockResolvedValue(undefined);
     const pending = deferred<ReadableStreamReadResult<Uint8Array>>();
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => ({ read: () => pending.promise, cancel }) } }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, headers, body: { getReader: () => ({ read: () => pending.promise, cancel }) } }));
     const controller = start(vi.fn(), vi.fn(), vi.fn());
     await flush();
     controller.abort();
@@ -117,7 +119,7 @@ describe.each(starts)('$name stream session isolation', ({ start }) => {
 
   it('drops late stream events and completion after a session change', async () => {
     const read = deferred<ReadableStreamReadResult<Uint8Array>>();
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => ({ read: () => read.promise }) } }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, headers, body: { getReader: () => ({ read: () => read.promise, cancel: async () => {} }) } }));
     const event = vi.fn(), error = vi.fn(), complete = vi.fn();
     start(event, error, complete);
     await flush();
@@ -129,14 +131,16 @@ describe.each(starts)('$name stream session isolation', ({ start }) => {
     expect(complete).not.toHaveBeenCalled();
   });
 
-  it('delivers current-session events and completion', async () => {
-    const read = vi.fn().mockResolvedValueOnce({ done: false, value: new TextEncoder().encode('data: {"type":"DONE"}\n') });
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => ({ read }) } }));
+  it('delivers current-session terminal events', async () => {
+    const terminal = name === 'script' ? scriptDone : { type: 'DONE' };
+    const read = vi.fn().mockResolvedValueOnce({ done: false, value: new TextEncoder().encode(`data: ${JSON.stringify(terminal)}\n\n`) })
+      .mockResolvedValue({ done: true });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, headers, body: { getReader: () => ({ read, cancel: async () => {} }) } }));
     const event = vi.fn(), error = vi.fn(), complete = vi.fn();
     start(event, error, complete);
     await flush();
-    expect(event).toHaveBeenCalledWith({ type: 'DONE' });
-    expect(complete).toHaveBeenCalledOnce();
+    expect(event).toHaveBeenCalledWith(terminal);
+    if (name === 'chat') expect(complete).toHaveBeenCalledOnce();
     expect(error).not.toHaveBeenCalled();
     expect(session.listeners.size).toBe(0);
   });
