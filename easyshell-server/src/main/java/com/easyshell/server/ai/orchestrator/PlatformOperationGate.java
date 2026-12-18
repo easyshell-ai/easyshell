@@ -32,9 +32,9 @@ public class PlatformOperationGate {
     }
 
     public String request(OrchestrationRun run, Long actorId, Map<String, Object> intent,
-                          String title, String risk, String target,
+                          String target,
                           Map<String, Object> display, Supplier<String> apply) {
-        return requestUntil(run, actorId, intent, title, risk, target, display, null, apply);
+        return requestUntil(run, actorId, intent, target, display, null, apply);
     }
 
     public Instant newConfirmationDeadline() {
@@ -42,7 +42,7 @@ public class PlatformOperationGate {
     }
 
     public String requestUntil(OrchestrationRun run, Long actorId, Map<String, Object> intent,
-                               String title, String risk, String target, Map<String, Object> display,
+                               String target, Map<String, Object> display,
                                Instant expiresAt, Supplier<String> apply) {
         String blocked = blockedReason(run);
         if (blocked != null) return blocked;
@@ -62,8 +62,6 @@ public class PlatformOperationGate {
             var data = new LinkedHashMap<String, Object>(intent);
             if (display != null) data.putAll(display);
             data.put("operationId", pending.id());
-            data.put("title", title);
-            data.put("risk", risk);
             data.put("target", target);
             if (!run.emit(AgentEvent.platformOperationConfirmation(Map.copyOf(data)))) {
                 return "错误：无法显示平台操作确认卡，操作未执行。";

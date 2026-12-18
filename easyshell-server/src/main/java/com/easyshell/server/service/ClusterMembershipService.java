@@ -2,6 +2,9 @@ package com.easyshell.server.service;
 
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.ClusterAgent;
+import com.easyshell.server.service.ClusterService.FieldImpact;
+import com.easyshell.server.service.ClusterService.ManualAction;
+import com.easyshell.server.service.ClusterService.ManualTarget;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -9,15 +12,24 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
-/** Owns membership writes and current parent reads. Never acquires user/session locks.
- * Lock order: cluster parent, then host ledgers in host-id order. */
+import static com.easyshell.server.service.ClusterService.MAX_REVIEW_HOSTS;
+
+/** Owns membership writes and current parent reads. Manual confirmations lock the parent,
+ * sorted ledgers, the caller's actor, then agent rows, in that order. */
 @Service
 public class ClusterMembershipService {
     private final JdbcTemplate jdbc;
@@ -77,26 +89,172 @@ public class ClusterMembershipService {
 
     /** Validates a fixed manual membership edit before any member or field is written. */
     @Transactional(propagation = Propagation.MANDATORY)
-    public void verifyReviewedChange(long clusterId, long expectedRevision, Map<String, Long> hosts, boolean removing) {
+    public void verifyReviewedChange(long clusterId, long expectedRevision, Map<String, Long> hosts, boolean removing,
+                                     Runnable lockActor) {
+        var current = reviewedMembers(clusterId, expectedRevision);
+        if (hosts.keySet().stream().anyMatch(id -> current.contains(id) != removing)) throw reviewedChangeConflict();
+        lockReviewedLedgers(hosts);
+        lockActor.run();
+        reviewedAgents(hosts.keySet(), true);
+        requireManual(clusterId);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public ManualTarget reviewManualTarget(long id, ManualAction action, List<String> selection) {
+        return readTarget(id, action, selection, null, null);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void verifyReviewedTarget(ManualTarget target, Map<String, Long> hosts, Runnable lockActor) {
+        if (hosts == null || lockActor == null) throw reviewedChangeConflict();
+        var current = readTarget(target.id(), target.action(), target.selection(), hosts, lockActor);
+        if (!target.equals(current)) throw reviewedChangeConflict();
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<String> changeReviewedMembership(ManualTarget target, Map<String, Long> expectedGenerations,
+                                                 Runnable lockActor, Runnable beforeWrite) {
+        verifyReviewedTarget(target, expectedGenerations, lockActor);
+        boolean adding = target.action() == ManualAction.ADD;
+        var ids = target.changedIds();
+        if (ids.isEmpty()) throw reviewedChangeConflict();
+        beforeWrite.run();
+        applyChanges(target.id(), target.revision(), adding ? ids : List.of(), adding ? List.of() : ids);
+        return ids;
+    }
+
+    private ManualTarget readTarget(long id, ManualAction action, List<String> selection, Map<String, Long> expected,
+                                    Runnable lockActor) {
+        boolean invalidSelection = switch (action) {
+            case ADD -> selection.isEmpty();
+            case REMOVE -> selection.size() != 1;
+            case DELETE, UPDATE -> !selection.isEmpty();
+        };
+        if (invalidSelection || selection.size() > MAX_REVIEW_HOSTS) throw BusinessException.coded(400, "HOST_SELECTION_INVALID");
+        record Parent(String name, String description, long revision) {}
+        var parents = jdbc.query("SELECT name,description,membership_revision FROM cluster WHERE id=? FOR UPDATE",
+                (rs, row) -> new Parent(rs.getString(1), rs.getString(2), rs.getLong(3)), id);
+        if (parents.size() != 1 || parents.get(0).revision() <= 0) throw reviewedChangeConflict();
+        var parent = parents.get(0);
+        var members = reviewedSelection(id, action, selection);
+        var required = action == ManualAction.DELETE ? members : Set.copyOf(selection);
+        if (expected != null) {
+            if (!required.equals(expected.keySet())) throw reviewedChangeConflict();
+            lockReviewedLedgers(expected);
+            // Managed uninstall holds the actor while updating agent.lifecycle_state.
+            lockActor.run();
+        }
+        var names = reviewedAgents(required, expected != null);
+        requireManual(id);
+        String hostname = null;
+        FieldImpact impact = null;
+        if (action == ManualAction.REMOVE) {
+            String host = selection.get(0);
+            if (!members.contains(host)) throw reviewedChangeConflict();
+            hostname = names.get(host);
+            impact = fieldImpact(id, members, host);
+        } else if (action == ManualAction.DELETE) {
+            impact = fieldImpact(id, members, null);
+        }
+        return new ManualTarget(id, parent.name(), parent.description(), parent.revision(), action, selection,
+                members, hostname, impact);
+    }
+
+    private Map<String, String> reviewedAgents(Set<String> ids, boolean lock) {
+        if (ids.isEmpty()) return Map.of();
+        if (ids.size() > MAX_REVIEW_HOSTS) throw reviewedChangeConflict();
+        var names = new java.util.HashMap<String, String>();
+        String sql = "SELECT id,hostname FROM agent WHERE id IN (" + String.join(",", Collections.nCopies(ids.size(), "?"))
+                + ") AND (lifecycle_state IS NULL OR lifecycle_state <> 'DELETING')" + (lock ? " FOR UPDATE" : "");
+        jdbc.query(sql, rs -> {
+            String id = rs.getString(1);
+            if (!ids.contains(id) || names.containsKey(id)) throw reviewedChangeConflict();
+            names.put(id, rs.getString(2));
+        }, ids.toArray());
+        if (!names.keySet().equals(ids)) throw reviewedChangeConflict();
+        return names;
+    }
+
+    private Set<String> reviewedSelection(long id, ManualAction action, List<String> selection) {
+        if (action == ManualAction.UPDATE) return Set.of();
+        var args = new ArrayList<Object>();
+        args.add(id);
+        String query = "SELECT agent_id FROM cluster_agent WHERE cluster_id=?";
+        if (action != ManualAction.DELETE) {
+            query += " AND agent_id IN (" + String.join(",", Collections.nCopies(selection.size(), "?")) + ")";
+            args.addAll(selection);
+        }
+        args.add(MAX_REVIEW_HOSTS + 1);
+        var rows = jdbc.queryForList(query + " LIMIT ? FOR UPDATE", String.class, args.toArray());
+        if (rows.size() > MAX_REVIEW_HOSTS) throw BusinessException.coded(400, "HOST_SELECTION_INVALID");
+        if (action != ManualAction.DELETE && !Set.copyOf(selection).containsAll(rows)) throw reviewedChangeConflict();
+        return Set.copyOf(rows);
+    }
+
+    // Read the rows the DELETE statements will actually affect, including raw JSON, without a lossy VO projection.
+    private FieldImpact fieldImpact(long id, Set<String> members, String host) {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException(unavailable);
+        }
+        var fields = new HashSet<Long>();
+        jdbc.query("""
+                SELECT id,label,field_type,options_json,required,sort_order,created_at FROM cluster_custom_field
+                 WHERE cluster_id=? ORDER BY id LIMIT 31 FOR UPDATE
+                """, rs -> {
+            if (!fields.add(rs.getLong(1)) || fields.size() > 30) throw reviewedChangeConflict();
+            hashRow(digest, rs, 7);
+        }, id);
+        String where = " FROM cluster_agent_field WHERE cluster_id=?" + (host == null ? "" : " AND agent_id=?");
+        Object[] args = host == null ? new Object[]{id} : new Object[]{id, host};
+        // The parent serializes field writers. Bound both row count and payload before the driver buffers TEXT.
+        int limit = fields.size() * members.size();
+        var count = jdbc.queryForObject("SELECT COUNT(*),COALESCE(SUM(OCTET_LENGTH(value_json)),0)" + where,
+                (rs, row) -> {
+                    if (rs.getLong(1) > limit || rs.getLong(2) > 32L * 1024 * 1024) throw reviewedChangeConflict();
+                    return rs.getInt(1);
+                }, args);
+        int[] seen = {0};
+        jdbc.query("SELECT agent_id,field_id,value_json,updated_at" + where + " ORDER BY agent_id,field_id FOR UPDATE", rs -> {
+            if (!members.contains(rs.getString(1)) || !fields.contains(rs.getLong(2))) throw reviewedChangeConflict();
+            hashRow(digest, rs, 4);
+            seen[0]++;
+        }, args);
+        if (count == null || count != seen[0]) throw reviewedChangeConflict();
+        return new FieldImpact(host == null ? fields.size() : 0, count, HexFormat.of().formatHex(digest.digest()));
+    }
+
+    private static void hashRow(MessageDigest digest, java.sql.ResultSet rs, int columns) throws java.sql.SQLException {
+        digest.update((byte) columns);
+        for (int i = 1; i <= columns; i++) {
+            String text = rs.getString(i);
+            byte[] bytes = text == null ? null : text.getBytes(StandardCharsets.UTF_8);
+            digest.update(ByteBuffer.allocate(4).putInt(bytes == null ? -1 : bytes.length).array());
+            if (bytes != null) digest.update(bytes);
+        }
+    }
+
+    private Set<String> reviewedMembers(long clusterId, long expectedRevision) {
         var snapshot = snapshot(clusterId).orElseThrow(() -> new BusinessException(404, "Cluster not found"));
         if (snapshot.revision() != expectedRevision) throw reviewedChangeConflict();
-        var current = snapshot.members().stream().map(ClusterAgent::getAgentId)
+        return snapshot.members().stream().map(ClusterAgent::getAgentId)
                 .collect(java.util.stream.Collectors.toSet());
+    }
+
+    private void lockReviewedLedgers(Map<String, Long> hosts) {
         for (String hostId : hosts.keySet().stream().sorted().toList()) {
-            if (current.contains(hostId) != removing) throw reviewedChangeConflict();
-            var generation = jdbc.query("""
-                    SELECT generation FROM host_identity
-                     WHERE agent_id = ? AND active = TRUE FOR UPDATE
-                    """, (rs, row) -> rs.getLong(1), hostId);
-            if (generation.size() != 1 || !generation.get(0).equals(hosts.get(hostId))
-                    || jdbc.queryForList("""
-                            SELECT id FROM agent
-                             WHERE id = ? AND (lifecycle_state IS NULL OR lifecycle_state <> 'DELETING') FOR UPDATE
-                            """, String.class, hostId).isEmpty()) {
-                throw reviewedChangeConflict();
-            }
+            long generation = lockActiveGeneration(hostId);
+            if (generation <= 0 || !Long.valueOf(generation).equals(hosts.get(hostId))) throw reviewedChangeConflict();
         }
-        requireManual(clusterId);
+    }
+
+    // Compare both stored keys in Java: a case- or padding-insensitive SQL match is not identity.
+    private long lockActiveGeneration(String hostId) {
+        var live = jdbc.query("SELECT agent_id, generation, active FROM host_identity WHERE agent_id = ? FOR UPDATE",
+                (rs, row) -> hostId.equals(rs.getString(1)) && rs.getBoolean(3) ? rs.getLong(2) : 0L, hostId);
+        return live.size() == 1 ? live.get(0) : 0;
     }
 
     private static BusinessException reviewedChangeConflict() {
@@ -131,39 +289,44 @@ public class ClusterMembershipService {
         boolean candidateChanged = false;
         for (String hostId : agentIds.stream().distinct().sorted().toList()) {
             // Do not invent host identities. Registration/retirement uses the same ledger lock.
-            var live = jdbc.query("SELECT generation, active FROM host_identity WHERE agent_id = ? FOR UPDATE",
-                    (rs, row) -> rs.getBoolean(2) ? rs.getLong(1) : 0L, hostId);
-            long generation = live.size() == 1 ? live.get(0) : 0;
+            long generation = lockActiveGeneration(hostId);
             if (expectedGenerations != null && generation != expectedGenerations.get(hostId)) {
                 candidateChanged = true;
                 continue;
             }
-            if (generation <= 0) continue;
-            var hosts = jdbc.query("SELECT id FROM agent WHERE id = ? FOR UPDATE", (rs, row) -> rs.getString(1), hostId);
-            if (hosts.size() == 1) eligible.add(hostId);
+            if (generation > 0) eligible.add(hostId);
+        }
+        if (expectedGenerations != null) {
+            for (int start = 0; start < eligible.size(); start += MAX_REVIEW_HOSTS) {
+                int end = Math.min(eligible.size(), start + MAX_REVIEW_HOSTS);
+                reviewedAgents(Set.copyOf(eligible.subList(start, end)), true);
+            }
+        } else {
+            eligible.removeIf(id -> !jdbc.queryForList("SELECT id FROM agent WHERE id = ? FOR UPDATE", String.class, id)
+                    .equals(List.of(id)));
         }
         // In RR a missing rule row can take a gap lock. Finish all identity locking before it.
         requireManual(clusterId);
         if (candidateChanged) {
             throw new BusinessException(409, "CLUSTER_CANDIDATE_CHANGED", "Selected host identity changed");
         }
-        var added = new ArrayList<String>();
-        for (String hostId : eligible) {
-            var existing = jdbc.query("SELECT agent_id FROM cluster_agent WHERE cluster_id = ? AND agent_id = ? FOR UPDATE",
-                    (rs, row) -> rs.getString(1), clusterId, hostId);
-            if (!existing.isEmpty()) continue;
-            insertMember(clusterId, hostId);
-            added.add(hostId);
-        }
-        if (!added.isEmpty()) advance(clusterId, revision);
-        return List.copyOf(added);
+        var added = eligible.stream().filter(id -> !lockExactMember(clusterId, id)).toList();
+        applyChanges(clusterId, revision, added, List.of());
+        return added;
     }
 
     @Transactional
     public void removeAgent(Long clusterId, String hostId) {
         long revision = requireParent(clusterId);
         requireManual(clusterId);
-        applyChanges(clusterId, revision, List.of(), List.of(hostId));
+        if (lockExactMember(clusterId, hostId)) applyChanges(clusterId, revision, List.of(), List.of(hostId));
+    }
+
+    private boolean lockExactMember(Long clusterId, String hostId) {
+        var existing = jdbc.queryForList("SELECT agent_id FROM cluster_agent WHERE cluster_id = ? AND agent_id = ? FOR UPDATE",
+                String.class, clusterId, hostId);
+        if (!existing.isEmpty() && !existing.equals(List.of(hostId))) throw reviewedChangeConflict();
+        return !existing.isEmpty();
     }
 
     /** Non-locking discovery; retirement rechecks at READ COMMITTED after locking the identity. */

@@ -99,16 +99,49 @@ class ClusterMembershipServiceTest {
 
     @Test void reviewedMembershipFailsClosedOnChangedRevisionOrGeneration() {
         tx.executeWithoutResult(status -> {
-            service.verifyReviewedChange(7, 1, Map.of("a", 1L, "z", 1L), false);
+            service.verifyReviewedChange(7, 1, Map.of("a", 1L, "z", 1L), false, () -> {});
             service.addAgents(7L, List.of("a", "z"), Map.of("a", 1L, "z", 1L));
         });
-        assertReviewedConflict(() -> service.verifyReviewedChange(7, 1, Map.of("a", 1L), true));
+        assertReviewedConflict(() -> service.verifyReviewedChange(7, 1, Map.of("a", 1L), true, () -> {}));
         jdbc.update("UPDATE host_identity SET generation=2 WHERE agent_id='z'");
-        assertReviewedConflict(() -> service.verifyReviewedChange(7, 2, Map.of("a", 1L, "z", 1L), true));
+        assertReviewedConflict(() -> service.verifyReviewedChange(7, 2, Map.of("a", 1L, "z", 1L), true, () -> {}));
         jdbc.update("UPDATE agent SET lifecycle_state='DELETING' WHERE id='z'");
-        assertReviewedConflict(() -> service.verifyReviewedChange(7, 2, Map.of("z", 2L), true));
+        assertReviewedConflict(() -> service.verifyReviewedChange(7, 2, Map.of("z", 2L), true, () -> {}));
         assertThat(jdbc.queryForList("SELECT agent_id FROM cluster_agent ORDER BY agent_id", String.class))
                 .containsExactly("a", "z");
+    }
+
+    @Test void reviewedWritesRejectCollationAliasesInEachLockedSource() {
+        jdbc.execute("ALTER TABLE host_identity ALTER COLUMN agent_id VARCHAR_IGNORECASE(64) NOT NULL");
+        jdbc.update("UPDATE host_identity SET agent_id='A' WHERE agent_id='a'");
+        assertReviewedConflict(() -> service.addAgents(7L, List.of("a", "z"), Map.of("a", 1L, "z", 1L)));
+        assertThat(revision()).isOne();
+        jdbc.update("UPDATE host_identity SET agent_id='a' WHERE agent_id='A'");
+        service.addAgents(7L, List.of("a"));
+        jdbc.execute("ALTER TABLE cluster_agent ALTER COLUMN agent_id VARCHAR_IGNORECASE(64) NOT NULL");
+        assertReviewedConflict(() -> service.removeAgent(7L, "A"));
+        assertReviewedConflict(() -> service.reviewManualTarget(7, ClusterService.ManualAction.REMOVE, List.of("A")));
+        var target = tx.execute(status -> service.reviewManualTarget(7, ClusterService.ManualAction.REMOVE, List.of("a")));
+        jdbc.execute("ALTER TABLE agent ALTER COLUMN id VARCHAR_IGNORECASE(64) NOT NULL");
+        jdbc.update("UPDATE agent SET id='A' WHERE id='a'");
+        assertReviewedConflict(() -> service.verifyReviewedTarget(target, Map.of("a", 1L), () -> {}));
+        assertThat(revision()).isEqualTo(2);
+        assertThat(jdbc.queryForList("SELECT agent_id FROM cluster_agent", String.class)).containsExactly("a");
+    }
+
+    @Test void reviewedBatchCannotSilentlySkipAMissingOrDeletingAgent() {
+        jdbc.update("UPDATE agent SET lifecycle_state='DELETING' WHERE id='z'");
+        assertReviewedConflict(() -> service.addAgents(7L, List.of("a", "z"), Map.of("a", 1L, "z", 1L)));
+        jdbc.update("DELETE FROM agent WHERE id='z'");
+        assertReviewedConflict(() -> service.addAgents(7L, List.of("a", "z"), Map.of("a", 1L, "z", 1L)));
+        assertThat(revision()).isOne();
+        assertThat(jdbc.queryForList("SELECT agent_id FROM cluster_agent", String.class)).isEmpty();
+    }
+
+    @Test void actorBoundaryPrecedesFinalLifecycleCheck() {
+        assertReviewedConflict(() -> service.verifyReviewedChange(7, 1, Map.of("a", 1L), false,
+                () -> jdbc.update("UPDATE agent SET lifecycle_state='DELETING' WHERE id='a'")));
+        assertThat(revision()).isOne();
     }
 
     private void assertReviewedConflict(Runnable change) {

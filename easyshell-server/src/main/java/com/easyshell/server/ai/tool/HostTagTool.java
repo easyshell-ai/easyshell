@@ -104,7 +104,6 @@ public class HostTagTool {
         intent.put("generation", generation.getAsLong());
         intent.put("hostname", agent.getHostname()); intent.put("tagName", tagName);
         return gate.request(OrchestrationRun.current(), currentUserId, intent,
-                "添加主机标签", "将给主机添加标签；标签不存在时会自动创建。",
                 agent.getHostname(), null,
                 () -> writeTag(agentId, generation.getAsLong(), tagName, true));
     }
@@ -126,7 +125,6 @@ public class HostTagTool {
         intent.put("generation", generation.getAsLong());
         intent.put("hostname", agent.getHostname()); intent.put("tagName", tagName);
         return gate.request(OrchestrationRun.current(), currentUserId, intent,
-                "移除主机标签", "将从主机移除指定标签。",
                 agent.getHostname(), null,
                 () -> writeTag(agentId, generation.getAsLong(), tagName, false));
     }

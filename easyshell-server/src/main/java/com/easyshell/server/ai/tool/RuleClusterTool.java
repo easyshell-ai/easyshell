@@ -137,8 +137,7 @@ public class RuleClusterTool {
                 var intent = presentation(DELETE_RULE_CLUSTER, clusterId, ruleVersion, current.rule(), current.schedule(),
                         current.executorId(), expires, new Counts(0, current.visibleMembers(), 0, 0),
                         approved.taskReferences().complete(), current.description());
-                return gate.requestUntil(run, context.userId(), intent, "Delete rule cluster",
-                        "Permanently deletes the cluster and its membership links. Hosts are not deleted.",
+                return gate.requestUntil(run, context.userId(), intent,
                         displayText(current.name()), Map.of("visibleMemberCount", current.visibleMembers()), expires, () -> {
                             rules.deleteForAi(context.userId(), approved, expires);
                             recordSuccess(DELETE_RULE_CLUSTER, clusterId, ruleVersion);
@@ -167,8 +166,7 @@ public class RuleClusterTool {
             if (!create && !draft.name().trim().equals(approved.currentName())) {
                 target = displayText(approved.currentName()) + " → " + target;
             }
-            return gate.requestUntil(run, context.userId(), intent, create ? "Create rule cluster" : "Update rule cluster",
-                    "Publishing queues a membership evaluation using stored facts and tags.",
+            return gate.requestUntil(run, context.userId(), intent,
                     target, Map.of(), deadline, () -> {
                         Published result = rules.publishForAi(clusterId, context.userId(), preview.previewId(), deadline);
                         recordSuccess(action, result.clusterId(), result.ruleVersion());

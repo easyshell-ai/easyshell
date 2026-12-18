@@ -28,8 +28,7 @@ class ToolActiveAccountTest {
 
     @Test void disabledClusterActorCannotReadEvenEmptyMetadata() {
         var service=mock(ClusterService.class);var users=mock(LiteUserAccess.class);
-        var root=new ClusterManageTool(service,mock(HostAclService.class));
-        org.springframework.test.util.ReflectionTestUtils.setField(root,"users",users);
+        var root=ClusterManageToolTest.readTool(service,mock(HostAclService.class),users,mock(ClusterCatalog.class));
         var bound=root.forUser(1L,"");
         doThrow(new IllegalStateException("disabled")).when(users).requireActive(1L);
         assertTrue(bound.listClusters().contains("失败"));assertTrue(bound.getClusterDetail(7L).contains("失败"));

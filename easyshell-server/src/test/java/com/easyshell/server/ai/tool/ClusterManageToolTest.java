@@ -1,15 +1,21 @@
 package com.easyshell.server.ai.tool;
 
+import com.easyshell.server.ai.orchestrator.PlatformOperationConfirmationManager;
+import com.easyshell.server.ai.orchestrator.PlatformOperationGate;
+import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.model.vo.ClusterCustomFieldVO;
 import com.easyshell.server.model.vo.ClusterVO;
+import com.easyshell.server.repository.UserRepository;
+import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.AuditLogService;
 import com.easyshell.server.service.ClusterService;
 import com.easyshell.server.service.ClusterCatalog;
 import com.easyshell.server.service.ClusterCatalog.ChatDetail;
 import com.easyshell.server.service.ClusterCatalog.ChatMember;
 import com.easyshell.server.service.HostAclService;
-import com.easyshell.server.service.classification.RuleRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.util.List;
 import java.util.Map;
@@ -19,6 +25,11 @@ import static org.mockito.Mockito.*;
 
 class ClusterManageToolTest {
     private static final ChatMember VISIBLE = new ChatMember("a", "visible", "1.1.1.1", 1, Map.of());
+
+    static ClusterManageTool readTool(ClusterService service, HostAclService acl, LiteUserAccess users, ClusterCatalog catalog) {
+        return new ClusterManageTool(service, acl, users, mock(UserRepository.class), new SensitiveDataFilter(),
+                catalog, mock(PlatformOperationGate.class), mock(AuditLogService.class), mock(PlatformTransactionManager.class));
+    }
 
     @Test
     void springCreatesBeanAndUserBindingsRemainIsolated() {
@@ -32,9 +43,12 @@ class ClusterManageToolTest {
             context.registerBean(ClusterService.class, () -> service);
             context.registerBean(ClusterCatalog.class, () -> catalog);
             context.registerBean(HostAclService.class, () -> acl);
-            context.registerBean(RuleRepository.class, () -> mock(RuleRepository.class));
-            context.registerBean(com.easyshell.server.security.LiteUserAccess.class,()->mock(com.easyshell.server.security.LiteUserAccess.class));
-            context.register(ClusterManageTool.class);
+            context.register(SensitiveDataFilter.class);
+            context.registerBean(LiteUserAccess.class, () -> mock(LiteUserAccess.class));
+            context.registerBean(UserRepository.class, () -> mock(UserRepository.class));
+            context.registerBean(AuditLogService.class, () -> mock(AuditLogService.class));
+            context.registerBean(PlatformTransactionManager.class, () -> mock(PlatformTransactionManager.class));
+            context.register(ClusterManageTool.class, PlatformOperationGate.class, PlatformOperationConfirmationManager.class);
             context.refresh();
 
             ClusterManageTool bean = context.getBean(ClusterManageTool.class);
@@ -53,14 +67,12 @@ class ClusterManageToolTest {
     void identityAndViewPermissionFilterMembersAndCounts() {
         ClusterService service = mock(ClusterService.class);
         HostAclService acl = mock(HostAclService.class);
-        ClusterManageTool tool = new ClusterManageTool(service, acl);
-        org.springframework.test.util.ReflectionTestUtils.setField(tool,"users",mock(com.easyshell.server.security.LiteUserAccess.class));
+        var catalog = mock(ClusterCatalog.class);
+        var tool = readTool(service, acl, mock(LiteUserAccess.class), catalog);
         assertThat(tool.listClusters()).contains("拒绝");
         assertThat(tool.getClusterDetail(1L)).contains("拒绝");
         verifyNoInteractions(service, acl);
 
-        var catalog = mock(ClusterCatalog.class);
-        org.springframework.test.util.ReflectionTestUtils.setField(tool, "catalog", catalog);
         when(catalog.list(1L)).thenReturn(List.of(ClusterVO.builder().id(1L).name("cluster").agentCount(1).build()));
         when(catalog.chatDetail(1L, 9L)).thenReturn(new ChatDetail(9L, "cluster", null, List.of(), List.of(VISIBLE)));
         var bound = tool.forUser(1L, "");
@@ -75,9 +87,7 @@ class ClusterManageToolTest {
         HostAclService acl = mock(HostAclService.class);
         var catalog = mock(ClusterCatalog.class);
         when(catalog.chatDetail(42L, 1L)).thenThrow(new IllegalStateException("secret"));
-        var root=new ClusterManageTool(service,acl);
-        org.springframework.test.util.ReflectionTestUtils.setField(root, "catalog", catalog);
-        org.springframework.test.util.ReflectionTestUtils.setField(root,"users",mock(com.easyshell.server.security.LiteUserAccess.class));
+        var root = readTool(service, acl, mock(LiteUserAccess.class), catalog);
         var tool = root.forUser(42L, "");
         assertThat(tool.getClusterDetail(1L)).contains("失败").doesNotContain("secret");
         verify(catalog).chatDetail(42L, 1L);
@@ -99,10 +109,7 @@ class ClusterManageToolTest {
         when(catalog.chatDetail(1L, 1L)).thenReturn(new ChatDetail(1L, "prod", null,
                 List.of(environment, tier), List.of(agent)));
 
-        var root = new ClusterManageTool(service, acl);
-        org.springframework.test.util.ReflectionTestUtils.setField(root, "catalog", catalog);
-        org.springframework.test.util.ReflectionTestUtils.setField(root, "users",
-                mock(com.easyshell.server.security.LiteUserAccess.class));
+        var root = readTool(service, acl, mock(LiteUserAccess.class), catalog);
         var tool = root.forUser(1L, "");
         assertThat(tool.listClusters()).contains("Environment(text", "必填");
         assertThat(tool.getClusterDetail(1L)).contains("Environment=production", "Tier=prod");

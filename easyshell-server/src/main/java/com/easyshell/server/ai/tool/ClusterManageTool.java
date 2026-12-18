@@ -1,65 +1,83 @@
 package com.easyshell.server.ai.tool;
 
-import com.easyshell.server.model.vo.ClusterVO;
-import com.easyshell.server.model.entity.Agent;
-import com.easyshell.server.service.ClusterService;
-import com.easyshell.server.service.ClusterCatalog;
-import com.easyshell.server.service.HostAclService;
-import com.easyshell.server.service.AuditLogService;
-import com.easyshell.server.service.classification.RuleRepository;
+import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
-import com.easyshell.server.ai.orchestrator.PlatformOperationConfirmationManager;
+import com.easyshell.server.ai.orchestrator.PlatformOperationGate;
+import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.model.dto.ClusterRequest;
+import com.easyshell.server.model.vo.ClusterVO;
+import com.easyshell.server.repository.UserRepository;
+import com.easyshell.server.security.LiteUserAccess;
+import com.easyshell.server.service.AuditLogService;
+import com.easyshell.server.service.ClusterCatalog;
+import com.easyshell.server.service.ClusterService;
+import com.easyshell.server.service.ClusterService.ManualAction;
+import com.easyshell.server.service.ClusterService.ManualTarget;
+import com.easyshell.server.service.HostAclService;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 @Component
 public class ClusterManageTool {
 
+    private static final Pattern UNSAFE_TEXT = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]|\\*{3}");
+    private static final long MAX_SAFE_INTEGER = 9_007_199_254_740_991L;
+
     private final ClusterService clusterService;
     private final HostAclService hostAclService;
     private final AuditLogService auditLogService;
-    private final PlatformOperationConfirmationManager confirmations;
+    private final PlatformOperationGate gate;
+    private final LiteUserAccess users;
+    private final UserRepository accounts;
+    private final SensitiveDataFilter filter;
+    private final ClusterCatalog catalog;
+    private final TransactionTemplate transactions;
     private final Long currentUserId;
-    @Autowired private com.easyshell.server.security.LiteUserAccess users;
-    @Autowired private RuleRepository rules;
-    @Autowired private ClusterCatalog catalog;
 
     @Autowired
-    public ClusterManageTool(ClusterService clusterService, HostAclService hostAclService,
-                             com.easyshell.server.security.LiteUserAccess users) {
-        this(clusterService, hostAclService, (AuditLogService) null, (PlatformOperationConfirmationManager) null, null);
-        this.users = users;
-    }
-
-    public ClusterManageTool(ClusterService clusterService, HostAclService hostAclService) {
-        this(clusterService, hostAclService, (AuditLogService) null, (PlatformOperationConfirmationManager) null, null);
-    }
-
-    public ClusterManageTool(ClusterService clusterService, HostAclService hostAclService, AuditLogService auditLogService,
-                             PlatformOperationConfirmationManager confirmations) {
-        this(clusterService, hostAclService, auditLogService, confirmations, null);
-    }
-
-    private ClusterManageTool(ClusterService clusterService, HostAclService hostAclService, AuditLogService auditLogService,
-                              PlatformOperationConfirmationManager confirmations, Long userId) {
+    public ClusterManageTool(ClusterService clusterService, HostAclService hostAclService, LiteUserAccess users,
+                             UserRepository accounts, SensitiveDataFilter filter, ClusterCatalog catalog,
+                             PlatformOperationGate gate, AuditLogService auditLogService, PlatformTransactionManager manager) {
         this.clusterService = clusterService;
         this.hostAclService = hostAclService;
+        this.users = users;
+        this.accounts = accounts;
+        this.filter = filter;
+        this.catalog = catalog;
         this.auditLogService = auditLogService;
-        this.confirmations = confirmations;
+        this.gate = gate;
+        this.transactions = new TransactionTemplate(manager);
+        this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        this.currentUserId = null;
+    }
+
+    private ClusterManageTool(ClusterManageTool root, Long userId) {
+        this.clusterService = root.clusterService;
+        this.hostAclService = root.hostAclService;
+        this.users = root.users;
+        this.accounts = root.accounts;
+        this.filter = root.filter;
+        this.catalog = root.catalog;
+        this.auditLogService = root.auditLogService;
+        this.gate = root.gate;
+        this.transactions = root.transactions;
         this.currentUserId = userId;
     }
 
     public ClusterManageTool forUser(Long userId, String sourceIp) {
-        var bound = new ClusterManageTool(clusterService, hostAclService, auditLogService, confirmations, userId);
-        bound.users = users;
-        bound.rules = rules;
-        bound.catalog = catalog;
-        return bound;
+        return new ClusterManageTool(this, userId);
     }
 
     @Tool(description = "查询所有集群列表，包括集群名称、描述、包含的主机数量和自定义字段定义")
@@ -133,98 +151,95 @@ public class ClusterManageTool {
     @Tool(description = "请求将指定主机加入指定集群。先生成平台操作确认卡，当前用户确认后才会执行。")
     public String requestAddClusterMembers(@ToolParam(description = "集群 ID") Long clusterId,
                                            @ToolParam(description = "要加入的主机 Agent ID 列表") List<String> agentIds) {
-        if (!active()) return "错误：需要有效账号，操作已拒绝。";
-        String blocked = platformOperationBlockedReason();
-        if (blocked != null) return blocked;
-        try {
-            if (agentIds == null || agentIds.isEmpty() || agentIds.stream().anyMatch(id -> id == null || id.isBlank()))
-                throw new BusinessException(400, "Agent IDs required");
+        return mutation(() -> {
+            if (agentIds == null || agentIds.isEmpty() || agentIds.size() > ClusterService.MAX_REVIEW_HOSTS)
+                return "HOST_SELECTION_INVALID";
+            agentIds.forEach(this::requireHostId);
             List<String> ids = agentIds.stream().distinct().sorted().toList();
-            var cluster = clusterService.getDetail(clusterId);
-            var existing = cluster.getAgents().stream().map(Agent::getId).collect(java.util.stream.Collectors.toSet());
-            var hosts = ids.stream().filter(id -> !existing.contains(id)).map(id -> {
-                if (!hostAclService.canAccess(currentUserId, id)) throw new BusinessException(404, "Host unavailable");
-                return id;
-            }).toList();
-            if (hosts.isEmpty()) return "这些主机已在集群中，无需变更。";
-            var intent = new java.util.LinkedHashMap<String, Object>();
-            intent.put("action", "ADD_CLUSTER_MEMBERS"); intent.put("clusterId", clusterId); intent.put("clusterName", cluster.getName());
-            intent.put("agentIds", hosts); intent.put("existingAgentIds", ids.stream().filter(existing::contains).toList());
-            return requestConfirmation(intent, "加入集群", "将主机加入集群会改变集群成员关系，可能影响按集群寻址的巡检和任务。请核对目标后确认。");
-        } catch (Exception error) { return "无法准备集群成员变更：" + safe(error); }
+            var generations = freezeGenerations(ids);
+            var target = target(clusterId, ManualAction.ADD, ids);
+            var additions = target.changedIds();
+            if (additions.isEmpty()) return "这些主机已在集群中，无需变更。";
+            var intent = Map.<String, Object>of("action", "ADD_CLUSTER_MEMBERS", "clusterId", clusterId,
+                    "clusterName", target.name(), "membershipRevision", target.revision(), "agentIds", additions,
+                    "existingAgentIds", ids.stream().filter(target.members()::contains).toList(), "generations", generations);
+            return confirm(intent, target.name(), target, generations, () -> {
+                audit("AI_PLATFORM_ADD_CLUSTER_MEMBERS", clusterId, String.join(",", additions));
+                return "已将 " + additions.size() + " 台主机加入集群「" + target.name() + "」。";
+            });
+        });
     }
 
     @Tool(description = "请求将指定主机从指定集群移除。先生成平台操作确认卡，当前用户确认后才会执行。")
     public String requestRemoveClusterMember(@ToolParam(description = "集群 ID") Long clusterId,
                                              @ToolParam(description = "要移除的主机 Agent ID") String agentId) {
-        if (!active()) return "错误：需要有效账号，操作已拒绝。";
-        String blocked = platformOperationBlockedReason();
-        if (blocked != null) return blocked;
-        if (agentId == null || agentId.isBlank()) return "错误：请指定要移除的主机。";
-        try {
-            var cluster = clusterService.getDetail(clusterId);
-            Agent member = cluster.getAgents().stream().filter(a -> agentId.equals(a.getId())).findFirst()
-                    .orElseThrow(() -> new BusinessException(404, "Host is not a cluster member"));
-            var intent = new java.util.LinkedHashMap<String, Object>();
-            intent.put("action", "REMOVE_CLUSTER_MEMBER"); intent.put("clusterId", clusterId); intent.put("clusterName", cluster.getName());
-            intent.put("agentId", agentId); intent.put("hostname", member.getHostname());
-            return requestConfirmation(intent, "从集群移除主机", "移除主机会改变集群成员关系，可能影响按集群寻址的巡检和任务。请核对目标后确认。");
-        } catch (Exception error) { return "无法准备集群成员变更：" + safe(error); }
+        return mutation(() -> {
+            requireHostId(agentId);
+            var generations = freezeGenerations(List.of(agentId));
+            var target = target(clusterId, ManualAction.REMOVE, List.of(agentId));
+            String hostname = target.hostname();
+            requireDisplayable(hostname, 128);
+            var intent = Map.<String, Object>of("action", "REMOVE_CLUSTER_MEMBER", "clusterId", clusterId,
+                    "clusterName", target.name(), "membershipRevision", target.revision(), "agentId", agentId,
+                    "hostname", hostname, "generation", generations.get(agentId),
+                    "fieldCount", target.impact().fieldCount(), "valueCount", target.impact().valueCount());
+            return confirm(intent, target.name(), target, generations, () -> {
+                audit("AI_PLATFORM_REMOVE_CLUSTER_MEMBER", clusterId, agentId);
+                return "已将主机「" + hostname + "」从集群「" + target.name() + "」移除。";
+            });
+        });
     }
 
     @Tool(description = "请求创建集群。先生成平台操作确认卡，当前用户确认后才会执行。")
     public String requestCreateCluster(@ToolParam(description = "集群名称") String name,
                                        @ToolParam(description = "集群描述", required = false) String description) {
-        if (!active()) return "错误：需要有效账号，操作已拒绝。";
-        String blocked = platformOperationBlockedReason();
-        if (blocked != null) return blocked;
-        if (name == null || name.isBlank()) return "错误：集群名称不能为空。";
-        try {
-            String trimmed = name.trim();
-            if (clusterService.existsByName(trimmed))
-                return "集群名称已存在，请更换名称。";
-            var intent = new java.util.LinkedHashMap<String, Object>();
-            intent.put("action", "CREATE_CLUSTER"); intent.put("name", trimmed);
-            intent.put("description", description == null ? "" : description.trim());
-            return requestConfirmation(intent, "创建集群", "将创建一个新的集群。请核对名称和描述后确认。");
-        } catch (Exception error) { return "无法准备创建集群：" + safe(error); }
+        return mutation(() -> {
+            var request = metadata(name, description);
+            if (clusterService.existsByName(request.getName())) return "CLUSTER_NAME_EXISTS";
+            var intent = Map.<String, Object>of("action", "CREATE_CLUSTER", "name", request.getName(),
+                    "description", request.getDescription());
+            return confirm(intent, request.getName(), null, Map.of(), () -> {
+                var created = clusterService.create(request, currentUserId);
+                audit("AI_PLATFORM_CREATE_CLUSTER", created.getId(), created.getName());
+                return "已创建集群「" + created.getName() + "」(ID: " + created.getId() + ")。";
+            });
+        });
     }
 
     @Tool(description = "请求修改集群名称或描述。先生成平台操作确认卡，当前用户确认后才会执行。")
     public String requestUpdateCluster(@ToolParam(description = "集群 ID") Long clusterId,
                                        @ToolParam(description = "新的集群名称") String name,
                                        @ToolParam(description = "新的集群描述", required = false) String description) {
-        if (!active()) return "错误：需要有效账号，操作已拒绝。";
-        String blocked = platformOperationBlockedReason();
-        if (blocked != null) return blocked;
-        if (name == null || name.isBlank()) return "错误：集群名称不能为空。";
-        try {
-            var cluster = clusterService.getDetail(clusterId);
-            var intent = new java.util.LinkedHashMap<String, Object>();
-            intent.put("action", "UPDATE_CLUSTER"); intent.put("clusterId", clusterId);
-            intent.put("currentName", cluster.getName());
-            intent.put("currentDescription", cluster.getDescription() == null ? "" : cluster.getDescription());
-            intent.put("name", name.trim()); intent.put("description", description == null ? "" : description.trim());
-            return requestConfirmation(intent, "修改集群", "将修改集群名称或描述。请核对变更内容后确认。");
-        } catch (Exception error) { return "无法准备修改集群：" + safe(error); }
+        return mutation(() -> {
+            var request = metadata(name, description);
+            var target = target(clusterId, ManualAction.UPDATE, List.of());
+            var intent = Map.<String, Object>of("action", "UPDATE_CLUSTER", "clusterId", clusterId,
+                    "currentName", target.name(),
+                    "name", request.getName(), "description", request.getDescription());
+            return confirm(intent, target.name() + " → " + request.getName(), target, Map.of(), () -> {
+                var updated = clusterService.update(clusterId, request);
+                audit("AI_PLATFORM_UPDATE_CLUSTER", clusterId, updated.getName());
+                return "已更新集群「" + updated.getName() + "」。";
+            });
+        });
     }
 
     @Tool(description = "请求删除集群。会同时移除集群成员关系，先生成平台操作确认卡，当前用户确认后才会执行。")
     public String requestDeleteCluster(@ToolParam(description = "集群 ID") Long clusterId) {
-        if (!active()) return "错误：需要有效账号，操作已拒绝。";
-        String blocked = platformOperationBlockedReason();
-        if (blocked != null) return blocked;
-        try {
-            if (rules != null && rules.findCurrent(clusterId) != null) {
-                return "This is a rule cluster. Use requestDeleteRuleCluster or the manual cluster controls.";
-            }
-            var cluster = clusterService.getDetail(clusterId);
-            var intent = new java.util.LinkedHashMap<String, Object>();
-            intent.put("action", "DELETE_CLUSTER"); intent.put("clusterId", clusterId); intent.put("clusterName", cluster.getName());
-            intent.put("memberIds", cluster.getAgents().stream().map(Agent::getId).sorted().toList());
-            return requestConfirmation(intent, "删除集群",
-                    "将永久删除集群及其成员关系，不会卸载主机。该操作不可撤销，请确认目标集群。");
-        } catch (Exception error) { return "无法准备删除集群：" + safe(error); }
+        return mutation(() -> {
+            var target = target(clusterId, ManualAction.DELETE, List.of());
+            var ids = target.members().stream().sorted().toList();
+            ids.forEach(this::requireHostId);
+            var generations = freezeGenerations(ids);
+            var intent = Map.<String, Object>of("action", "DELETE_CLUSTER", "clusterId", clusterId,
+                    "clusterName", target.name(), "membershipRevision", target.revision(), "memberIds", ids,
+                    "generations", generations, "fieldCount", target.impact().fieldCount(), "valueCount", target.impact().valueCount());
+            return confirm(intent, target.name(), target, generations, () -> {
+                clusterService.deleteManual(clusterId);
+                audit("AI_PLATFORM_DELETE_CLUSTER", clusterId, target.name());
+                return "已删除集群「" + target.name() + "」。";
+            });
+        });
     }
 
     private String formatDefinitions(java.util.List<com.easyshell.server.model.vo.ClusterCustomFieldVO> fields) {
@@ -243,146 +258,92 @@ public class ClusterManageTool {
         return String.valueOf(value);
     }
 
-    private boolean active() {
-        if (currentUserId == null || currentUserId <= 0) return false;
-        try { users.requireActive(currentUserId); return true; } catch (RuntimeException ignored) { return false; }
+    private ClusterRequest metadata(String name, String description) {
+        requireDisplayable(name, 128);
+        if (description != null && !description.isEmpty()) requireDisplayable(description, 512);
+        var request = new ClusterRequest();
+        request.setName(name.trim());
+        request.setDescription(description == null ? "" : description.trim());
+        return request;
     }
 
-    /** Reads are allowed in PLAN; only an active BUILD run may request a platform mutation. */
-    private String platformOperationBlockedReason() {
-        OrchestrationRun run = OrchestrationRun.current();
-        if (run == null) return "错误：平台操作只能在有效 AI 对话中发起。";
-        if (run.executionMode() == com.easyshell.server.ai.context.ChatExecutionMode.PLAN)
-            return "错误：Plan 模式只允许查询和准备，不能变更集群。";
-        if (run.sessionId() == null || run.sessionId().isBlank()) return "错误：当前对话身份不可用，操作已拒绝。";
-        if (!run.hasEventEmitter()) return "错误：当前对话无法显示确认卡，操作未执行。";
-        if (confirmations == null) return "错误：平台操作确认不可用。";
-        return null;
+    private ManualTarget target(Long id, ManualAction action, List<String> selection) {
+        if (id == null || id <= 0 || id > MAX_SAFE_INTEGER) throw BusinessException.coded(400, "CLUSTER_TARGET_INVALID");
+        var target = clusterService.reviewManualTarget(id, action, selection);
+        if (target.id() != id || target.action() != action || !target.selection().equals(selection)
+                || target.revision() <= 0 || target.revision() > MAX_SAFE_INTEGER
+                || target.members().size() > ClusterService.MAX_REVIEW_HOSTS)
+            throw BusinessException.coded(400, "CLUSTER_TARGET_INVALID");
+        requireDisplayable(target.name(), 128);
+        return target;
     }
 
-    private String requestConfirmation(java.util.Map<String, Object> intent, String title, String risk) throws Exception {
-        String blocked = platformOperationBlockedReason();
-        if (blocked != null) return blocked;
-        OrchestrationRun run = OrchestrationRun.current();
-        var pending = confirmations.register(run.sessionId(), currentUserId, intent);
-        var boundIntent = new java.util.LinkedHashMap<String, Object>(intent);
-        boundIntent.put("operationId", pending.id());
-        var cancelHook = run.onCancel(() -> confirmations.cancel(pending.id()));
+    private void requireHostId(String id) {
+        requireDisplayable(id, 64);
+        if (!id.equals(id.strip()) || id.indexOf(',') >= 0) throw BusinessException.coded(400, "HOST_SELECTION_INVALID");
+    }
+
+    private void requireDisplayable(String value, int maximum) {
+        if (value == null || value.length() > maximum || value.isBlank() || UNSAFE_TEXT.matcher(value).find())
+            throw BusinessException.coded(400, "CLUSTER_METADATA_INVALID");
+        var evidence = filter.evidence(value);
+        if (!evidence.retained() || !value.equals(evidence.text())) throw BusinessException.coded(400, "CLUSTER_METADATA_INVALID");
+    }
+
+    private Map<String, Long> freezeGenerations(List<String> ids) {
+        var hosts = Map.copyOf(hostAclService.requireActiveGenerations(currentUserId, ids));
+        if (!hosts.keySet().equals(Set.copyOf(ids)) || hosts.values().stream().anyMatch(value -> value <= 0 || value > MAX_SAFE_INTEGER))
+            throw BusinessException.coded(403, "HOST_SELECTION_UNAVAILABLE");
+        return hosts;
+    }
+
+    private String mutation(Supplier<String> prepare) {
         try {
-            run.registerPlatformConfirmation(pending.id(), boundIntent);
-        } catch (RuntimeException refused) {
-            confirmations.cancel(pending.id());
-            try { cancelHook.close(); } catch (Exception ignored) { }
-            return "错误：当前对话已结束，平台操作未执行。";
-        }
-        var data = new java.util.LinkedHashMap<String, Object>(intent);
-        data.put("operationId", pending.id()); data.put("title", title); data.put("risk", risk);
-        data.put("target", switch (String.valueOf(intent.get("action"))) {
-            case "CREATE_CLUSTER" -> String.valueOf(intent.get("name"));
-            case "UPDATE_CLUSTER" -> intent.get("currentName") + " → " + intent.get("name");
-            default -> String.valueOf(intent.get("clusterName"));
-        });
-        if (!run.emit(com.easyshell.server.ai.orchestrator.AgentEvent.platformOperationConfirmation(data))) {
-            confirmations.cancel(pending.id());
-            run.removePlatformConfirmation(pending.id());
-            try { cancelHook.close(); } catch (Exception ignored) { }
-            return "错误：无法显示平台操作确认卡，操作未执行。";
-        }
-        try {
-            Boolean accepted = pending.decision().get();
-            var exact = run.consumePlatformConfirmation(pending.id());
-            if (!Boolean.TRUE.equals(accepted) || exact == null) return "平台操作已取消或确认已失效，不会执行。";
-            if (run.isCancelled()) return "对话已取消，平台操作未执行。";
-            return apply(exact);
-        } catch (InterruptedException interrupted) {
-            run.removePlatformConfirmation(pending.id());
-            Thread.currentThread().interrupt(); return "平台操作等待确认已中断，不会执行。";
-        } catch (java.util.concurrent.ExecutionException failed) {
-            run.removePlatformConfirmation(pending.id());
-            return failed.getCause() instanceof java.util.concurrent.TimeoutException
-                    ? "平台操作确认已超时，不会执行。" : "平台操作确认失败，不会执行。";
-        } finally {
-            try { cancelHook.close(); } catch (Exception ignored) { }
+            var run = OrchestrationRun.current();
+            String blocked = gate.blockedReason(run);
+            if (blocked != null) return blocked;
+            if (currentUserId == null || currentUserId <= 0 || run.executionMode() != ChatExecutionMode.BUILD
+                    || run.isCancelled()) return "CLUSTER_OPERATION_DENIED";
+            users.requireActive(currentUserId);
+            return prepare.get();
+        } catch (BusinessException error) {
+            return error.getErrorCode() == null ? "CLUSTER_OPERATION_FAILED" : error.getErrorCode();
+        } catch (RuntimeException error) {
+            return "CLUSTER_OPERATION_FAILED";
         }
     }
 
-    private String apply(java.util.Map<String, Object> intent) {
-        if (!active()) throw new BusinessException(403, "Active user required");
-        String action = String.valueOf(intent.get("action"));
-        if ("CREATE_CLUSTER".equals(action)) {
-            var request = new com.easyshell.server.model.dto.ClusterRequest();
-            request.setName(String.valueOf(intent.get("name")));
-            request.setDescription(String.valueOf(intent.get("description")));
-            var created = clusterService.create(request, currentUserId);
-            if (auditLogService != null) auditLogService.logSync(currentUserId, "AI", "AI_PLATFORM_CREATE_CLUSTER",
-                    "cluster", String.valueOf(created.getId()), created.getName(), null, "success");
-            return "已创建集群「" + created.getName() + "」(ID: " + created.getId() + ")。";
-        }
-        if ("UPDATE_CLUSTER".equals(action)) {
-            Long id = ((Number) intent.get("clusterId")).longValue();
-            var current = clusterService.getDetail(id);
-            String currentDescription = current.getDescription() == null ? "" : current.getDescription();
-            if (!current.getName().equals(intent.get("currentName"))
-                    || !currentDescription.equals(intent.get("currentDescription")))
-                throw new BusinessException(409, "Cluster changed after confirmation");
-            var request = new com.easyshell.server.model.dto.ClusterRequest();
-            request.setName(String.valueOf(intent.get("name")));
-            request.setDescription(String.valueOf(intent.get("description")));
-            var updated = clusterService.update(id, request);
-            if (auditLogService != null) auditLogService.logSync(currentUserId, "AI", "AI_PLATFORM_UPDATE_CLUSTER",
-                    "cluster", String.valueOf(id), updated.getName(), null, "success");
-            return "已更新集群「" + updated.getName() + "」。";
-        }
-        if ("DELETE_CLUSTER".equals(action)) {
-            Long id = ((Number) intent.get("clusterId")).longValue();
-            var current = clusterService.getDetail(id);
-            if (!current.getName().equals(intent.get("clusterName")))
-                throw new BusinessException(409, "Cluster changed after confirmation");
-            var currentMembers = current.getAgents().stream().map(Agent::getId).sorted().toList();
-            if (!currentMembers.equals(intent.get("memberIds")))
-                throw new BusinessException(409, "Cluster membership changed after confirmation");
-            clusterService.deleteManual(id);
-            if (auditLogService != null) auditLogService.logSync(currentUserId, "AI", "AI_PLATFORM_DELETE_CLUSTER",
-                    "cluster", String.valueOf(id), current.getName(), null, "success");
-            return "已删除集群「" + current.getName() + "」。";
-        }
-        if (!"ADD_CLUSTER_MEMBERS".equals(action) && !"REMOVE_CLUSTER_MEMBER".equals(action))
-            throw new BusinessException(400, "Unsupported platform operation");
-        Long clusterId = ((Number) intent.get("clusterId")).longValue();
-        var current = clusterService.getDetail(clusterId);
-        if (!current.getName().equals(intent.get("clusterName"))) throw new BusinessException(409, "Cluster changed after confirmation");
-        if ("ADD_CLUSTER_MEMBERS".equals(action)) {
-            @SuppressWarnings("unchecked") List<String> ids = (List<String>) intent.get("agentIds");
-            var currentIds = current.getAgents().stream().map(Agent::getId).collect(java.util.stream.Collectors.toSet());
-            if (!ids.stream().filter(currentIds::contains).toList().equals(intent.get("existingAgentIds")))
-                throw new BusinessException(409, "Cluster membership changed after confirmation");
-            for (String id : ids) if (!hostAclService.canAccess(currentUserId, id))
-                throw new BusinessException(404, "Host unavailable");
-            clusterService.addAgents(clusterId, ids);
-            if (auditLogService != null) auditLogService.logSync(currentUserId, "AI", "AI_PLATFORM_ADD_CLUSTER_MEMBERS", "cluster", String.valueOf(clusterId), String.join(",", ids), null, "success");
-            return "已将 " + ids.size() + " 台主机加入集群「" + intent.get("clusterName") + "」。";
-        }
-        if (!"REMOVE_CLUSTER_MEMBER".equals(action)) throw new BusinessException(400, "Unsupported platform operation");
-        String agentId = String.valueOf(intent.get("agentId"));
-        if (current.getAgents().stream().noneMatch(agent -> agentId.equals(agent.getId())))
-            throw new BusinessException(409, "Cluster membership changed after confirmation");
-        clusterService.removeAgent(clusterId, agentId);
-        if (auditLogService != null) auditLogService.logSync(currentUserId, "AI", "AI_PLATFORM_REMOVE_CLUSTER_MEMBER", "cluster", String.valueOf(clusterId), agentId, null, "success");
-        return "已将主机「" + intent.get("hostname") + "」从集群「" + intent.get("clusterName") + "」移除。";
-    }
-
-    private String safe(Exception error) {
-        if (!(error instanceof BusinessException)) return "请先核对集群和主机信息。";
-        String message = String.valueOf(error.getMessage());
-        if (message.startsWith("Cluster name already exists")) return "集群名称已存在，请更换名称。";
-        if (message.startsWith("Cluster not found")) return "集群不存在。";
-        return switch (message) {
-            case "Agent IDs required" -> "请指定要加入的主机。";
-            case "Host unavailable" -> "主机不存在或无权访问。";
-            case "Host is not a cluster member" -> "该主机不在目标集群中。";
-            case "Cluster changed after confirmation" -> "集群在确认后发生变化，请重新发起。";
-            case "Cluster membership changed after confirmation" -> "集群成员在确认后发生变化，请重新发起。";
-            default -> "请先核对集群和主机信息。";
+    private String confirm(Map<String, Object> intent, String displayTarget, ManualTarget target,
+                           Map<String, Long> generations, Supplier<String> write) {
+        requireDisplayable(displayTarget, 128 + 3 + 128);
+        // IDs also appear as structured keys in generation maps, where redaction has additional rules.
+        if (!intent.equals(filter.filterJson(intent))) throw BusinessException.coded(400, "CLUSTER_METADATA_INVALID");
+        var run = OrchestrationRun.current();
+        String session = run.sessionId();
+        Runnable beforeWrite = () -> {
+            if (!generations.isEmpty() && !generations.equals(freezeGenerations(generations.keySet().stream().sorted().toList())))
+                throw BusinessException.coded(409, "CLUSTER_CANDIDATE_CHANGED");
+            if (run.executionMode() != ChatExecutionMode.BUILD || !session.equals(run.sessionId())
+                    || !run.hasEventEmitter() || run.isCancelled()) throw BusinessException.coded(403, "CLUSTER_OPERATION_DENIED");
         };
+        return gate.request(run, currentUserId, intent, displayTarget, Map.of(), () -> transactions.execute(status -> {
+            if (target != null && (target.action() == ManualAction.ADD || target.action() == ManualAction.REMOVE)) {
+                clusterService.changeReviewedMembership(target, generations, this::lockActor, beforeWrite);
+            } else {
+                if (target == null) lockActor();
+                else clusterService.lockReviewedTarget(target, generations, this::lockActor);
+                beforeWrite.run();
+            }
+            return write.get();
+        }));
+    }
+
+    private void lockActor() {
+        accounts.findByIdForUpdate(currentUserId).filter(user -> Integer.valueOf(1).equals(user.getStatus()))
+                .orElseThrow(() -> BusinessException.coded(403, "CLUSTER_OPERATION_DENIED"));
+    }
+
+    private void audit(String action, Long clusterId, String detail) {
+        auditLogService.logSync(currentUserId, "AI", action, "cluster", clusterId.toString(), detail, null, "success");
     }
 }

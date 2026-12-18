@@ -129,7 +129,7 @@ class RuleClusterToolTest {
         try {
             var result = executor.submit(() -> run.call(() -> callback.call(input)));
             var data = event();
-            assertThat(data).containsOnlyKeys("action", "operationId", "title", "risk", "target", "description",
+            assertThat(data).containsOnlyKeys("action", "operationId", "target", "description",
                     "ruleConditions", "schedule", "executorId", "expiresAt", "ruleCounts", "taskReferencesComplete")
                     .containsEntry("action", "CREATE_RULE_CLUSTER").containsEntry("target", "Ubuntu Fleet")
                     .containsEntry("description", "Observed servers").containsEntry("executorId", 1L)

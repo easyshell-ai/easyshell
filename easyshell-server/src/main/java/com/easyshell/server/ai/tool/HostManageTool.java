@@ -121,7 +121,6 @@ public class HostManageTool {
             display.put("agentMode", mode);
             String target = username + "@" + address + ":" + port;
             String result = gate.request(OrchestrationRun.current(), currentUserId, intent,
-                    "添加主机", "将通过 SSH 连接目标主机并安装 Agent。请核对地址和认证方式。",
                     target, display,
                     () -> addHostNow(address, port, username, passwordAuth ? sshPassword : null,
                             keyAuth ? privateKeyAttachmentId : null, hostName, mode));
@@ -214,9 +213,6 @@ public class HostManageTool {
             String target = (agent.getHostname() == null ? agentId : agent.getHostname())
                     + (agent.getIp() == null ? "" : " (" + agent.getIp() + ")");
             return gate.request(OrchestrationRun.current(), currentUserId, intent,
-                    "移除主机", Boolean.TRUE.equals(uninstallAgent)
-                            ? "将先通过可信托管 SSH 卸载远端 Agent，成功后移除平台记录；无法证明托管安装时不会自动卸载。"
-                            : "将从平台移除主机和 Agent 记录，并清除标签与监控数据；不会远程卸载 Agent 文件。",
                     target, display, () -> removeHostNow(agentId, Boolean.TRUE.equals(uninstallAgent)));
         } catch (Exception e) {
             return "移除主机失败: " + safeMessage(e);
@@ -302,8 +298,6 @@ public class HostManageTool {
             display.put("detail", "replace-existing-installation");
             String target = vo.getSshUsername() + "@" + vo.getIp() + ":" + vo.getSshPort();
             return gate.request(OrchestrationRun.current(), currentUserId, intent,
-                    "接管主机", "将停止目标主机上已有的 EasyShell Agent，把旧文件移入服务端备份后重新安装。"
-                            + "旧 Agent 的配置和身份会被替换，请确认这是预期操作。",
                     target, display, () -> takeoverNow(credentialId, confirmIp));
         } catch (Exception e) {
             return "接管主机失败: " + safeMessage(e);

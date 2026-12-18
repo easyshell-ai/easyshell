@@ -61,8 +61,8 @@ public class ClusterInventoryMutationService {
         if (removing && change.fieldValues() != null && !change.fieldValues().isEmpty()) {
             throw new BusinessException(400, "Removal cannot change custom field values");
         }
-        membership.verifyReviewedChange(clusterId, change.membershipRevision(), change.generations(), removing);
-        requireLockedActor(actor.id());
+        membership.verifyReviewedChange(clusterId, change.membershipRevision(), change.generations(), removing,
+                () -> requireLockedActor(actor.id()));
         if (!acl.requireActiveAgentIds(actor.id()).containsAll(change.generations().keySet())) {
             throw new BusinessException(403, "Host access denied");
         }

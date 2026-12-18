@@ -20,6 +20,7 @@ import com.easyshell.server.service.classification.RuleRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
@@ -148,6 +149,29 @@ public class ClusterServiceImpl implements ClusterService {
 
     @Override
     @Transactional
+    public ManualTarget reviewManualTarget(long id, ManualAction action, List<String> selection) {
+        return membershipService.reviewManualTarget(id, action, selection);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockReviewedTarget(ManualTarget target, Map<String, Long> generations, Runnable lockActor) {
+        membershipService.verifyReviewedTarget(target, generations, lockActor);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void changeReviewedMembership(ManualTarget target, Map<String, Long> generations, Runnable lockActor, Runnable beforeWrite) {
+        var changed = membershipService.changeReviewedMembership(target, generations, lockActor, beforeWrite);
+        if (target.action() == ManualAction.ADD) {
+            saveAddedFields(target.id(), changed, Map.of());
+        } else {
+            customFields.deleteMember(target.id(), changed.get(0));
+        }
+    }
+
+    @Override
+    @Transactional
     public void addAgents(Long clusterId, List<String> agentIds) {
         addAgents(clusterId, agentIds, Map.of());
     }
@@ -162,13 +186,12 @@ public class ClusterServiceImpl implements ClusterService {
     @Transactional
     public void addAgents(Long clusterId, List<String> agentIds, Map<String, Object> fieldValues,
                           Map<String, Long> expectedGenerations) {
-        if (customFields == null) {
-            if (expectedGenerations == null) membershipService.addAgents(clusterId, agentIds);
-            else membershipService.addAgents(clusterId, agentIds, expectedGenerations);
-            return;
-        }
         List<String> added = expectedGenerations == null ? membershipService.addAgents(clusterId, agentIds)
                 : membershipService.addAgents(clusterId, agentIds, expectedGenerations);
+        if (customFields != null) saveAddedFields(clusterId, added, fieldValues);
+    }
+
+    private void saveAddedFields(long clusterId, List<String> added, Map<String, Object> fieldValues) {
         // The membership writer still holds the parent through field validation and commit.
         Map<Long, Object> normalized = customFields.validateValues(clusterId, fieldValues);
         customFields.saveValues(clusterId, added, normalized);

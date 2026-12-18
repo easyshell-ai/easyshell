@@ -98,7 +98,6 @@ public class ScriptManageTool {
             intent.put("action", "CREATE_SCRIPT"); intent.put("name", name.trim());
             if (description != null && !description.isBlank()) intent.put("description", description.trim());
             return gate.request(OrchestrationRun.current(), currentUserId, intent,
-                    "创建脚本", "将在脚本库中创建一个新脚本，不会立即执行。",
                     name.trim(), null, () -> createScript(name, content, description));
         } catch (Exception e) {
             return "创建脚本失败: " + e.getMessage();

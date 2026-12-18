@@ -108,7 +108,6 @@ public final class ScopedSoftwareInventoryTools {
             return gate.request(run, context.userId(), Map.of("action", "UPDATE_SOFTWARE_INVENTORY_ENTRY",
                     "agentId", target.hostId(), "generation", target.generation(), "entryId", entryId,
                     "revision", revision, "entry", entry, "taskId", taskId),
-                    "Update an inventory record", "Replaces fields on a human-confirmed record.",
                     current.name(), Map.of("description", proposed), () -> {
                         requireMutation();
                         return output.encode(inventory.update(target.hostId(), target.generation(), context.userId(),
@@ -128,7 +127,6 @@ public final class ScopedSoftwareInventoryTools {
             return gate.request(run, context.userId(), Map.of(
                     "action", "DELETE_SOFTWARE_INVENTORY_ENTRY", "agentId", target.hostId(),
                     "generation", target.generation(), "entryId", entryId, "revision", revision),
-                    "Remove software inventory record", "Removes a record from the inventory. It does not uninstall software.",
                     current.name(), null, () -> {
                         requireMutation();
                         inventory.delete(target.hostId(), target.generation(), context.userId(), Origin.AI,
