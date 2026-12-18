@@ -31,7 +31,7 @@ class HostSecurityDispatchEvidenceTest {
             var binding = receipts.boundRun("run-1", "session-1", 7L);
             assertThat(binding).isEqualTo(new HostSecurityDispatchEvidence.RunBinding(11L, "run-1", "session-1", 7L));
             receipts.append(binding, "accepted-invocation", "task-1", false);
-            assertThat(receipts.tasks(11L, "session-1", 7L, null)).isEmpty();
+            assertThat(receipts.dispatchedTaskIds(11L, "session-1", 7L, null)).isEmpty();
             return "accepted fixture";
         }, denied -> fail("fixture never requests confirmation"));
 
@@ -43,10 +43,9 @@ class HostSecurityDispatchEvidenceTest {
 
         jdbc.update("UPDATE host_security_scan SET ai_run_id='run-2' WHERE id=11");
         var freshReader = new HostSecurityDispatchEvidence(new JdbcTemplate(source));
-        assertThat(freshReader.tasks(11L, "session-1", 7L, null))
-                .containsExactly(new HostSecurityDispatchEvidence.TaskBinding("task-1", false));
-        assertThat(freshReader.tasks(11L, "session-1", 7L, "task-2")).isEmpty();
-        assertThat(freshReader.tasks(11L, "session-1", 8L, "task-1")).isEmpty();
+        assertThat(freshReader.dispatchedTaskIds(11L, "session-1", 7L, null)).containsExactly("task-1");
+        assertThat(freshReader.dispatchedTaskIds(11L, "session-1", 7L, "task-2")).isEmpty();
+        assertThat(freshReader.dispatchedTaskIds(11L, "session-1", 8L, "task-1")).isEmpty();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_security_dispatch_evidence", Integer.class)).isEqualTo(1);
     }
 }

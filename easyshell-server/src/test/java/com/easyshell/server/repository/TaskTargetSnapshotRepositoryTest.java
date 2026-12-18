@@ -13,6 +13,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -57,6 +58,24 @@ class TaskTargetSnapshotRepositoryTest {
         assertTrue(repository.findComplete("partial").isEmpty());
         jdbc.update("INSERT INTO task_target_snapshot_item VALUES ('partial', 'b', 0)");
         assertTrue(repository.findComplete("partial").isEmpty());
+    }
+
+    @Test
+    void batchRejectsIncompleteOrInvalidNeighborsWithoutLosingValidTargets() {
+        var good = new TaskTargetSnapshot("ok", List.of(new Target("a", 1), new Target("b", 2)));
+        transaction.executeWithoutResult(status -> repository.create(good));
+        jdbc.update("""
+                INSERT INTO task_target_snapshot VALUES ('partial',1,0),('empty',1,1),('damaged',2,1),
+                        ('wrong-count',1,1),('blank',1,1),('bad-flag',1,2)
+                """);
+        jdbc.update("""
+                INSERT INTO task_target_snapshot_item VALUES ('partial','a',1),('damaged','a',1),('damaged','b',0),
+                        ('wrong-count','a',1),('wrong-count','b',2),('blank',' ',1),('bad-flag','a',1)
+                """);
+        var ids = Set.of("ok", "partial", "empty", "damaged", "wrong-count", "blank", "bad-flag", "absent");
+        assertEquals(java.util.Map.of("ok", good), repository.findAllComplete(ids));
+        assertTrue(repository.findAllComplete(Set.of()).isEmpty());
+        for (String id : ids) assertEquals(id.equals("ok"), repository.findComplete(id).isPresent());
     }
 
     @Test

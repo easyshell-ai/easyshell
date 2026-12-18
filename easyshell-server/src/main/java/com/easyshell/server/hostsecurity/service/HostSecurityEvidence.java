@@ -3,44 +3,37 @@ package com.easyshell.server.hostsecurity.service;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScan;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScanTarget;
 import com.easyshell.server.hostsecurity.entity.HostSecurityScanTargetId;
+import com.easyshell.server.hostsecurity.service.HostSecurityDispatchEvidence.TaskMetadata;
 import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.model.dto.TaskTargetSnapshot;
-import com.easyshell.server.model.entity.Job;
-import com.easyshell.server.repository.DispatchConfirmationRepository;
-import com.easyshell.server.repository.JobRepository;
 import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.service.DispatchProvenanceCodec;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /** Read-side qualification of existing evidence. Nothing here creates or runs tasks. */
 @Service
 public class HostSecurityEvidence {
+    private static final int TASK_BATCH = 500;
     private final HostSecurityDispatchEvidence dispatchEvidence;
-    private final JdbcTemplate jdbc;
     private final TaskTargetSnapshotRepository snapshots;
-    private final JobRepository jobs;
-    private final DispatchConfirmationRepository confirmations;
     private final DispatchProvenanceCodec provenance;
 
-    public HostSecurityEvidence(HostSecurityDispatchEvidence dispatchEvidence, JdbcTemplate jdbc,
-                                TaskTargetSnapshotRepository snapshots, JobRepository jobs,
-                                DispatchConfirmationRepository confirmations,
-                                DispatchProvenanceCodec provenance) {
+    public HostSecurityEvidence(HostSecurityDispatchEvidence dispatchEvidence,
+                                TaskTargetSnapshotRepository snapshots, DispatchProvenanceCodec provenance) {
         this.dispatchEvidence = dispatchEvidence;
-        this.jdbc = jdbc;
         this.snapshots = snapshots;
-        this.jobs = jobs;
-        this.confirmations = confirmations;
         this.provenance = provenance;
     }
 
     public record Evidence(String taskId, String jobId, HostSecurityScanTargetId target) { }
+    private record TaskAgent(String taskId, String agentId) { }
 
     public Optional<Evidence> find(HostSecurityScan scan, List<HostSecurityScanTarget> frozen,
                                    HostSecurityScanTargetId target, String taskId, String jobId) {
@@ -53,75 +46,68 @@ public class HostSecurityEvidence {
     }
 
     private List<Evidence> evidence(HostSecurityScan scan, List<HostSecurityScanTarget> frozen, String requestedTaskId) {
-        if (scan.getAiSessionId() == null || scan.getActorUserId() == null || frozen == null || frozen.isEmpty()) {
-            return List.of();
-        }
+        if (scan.getId() == null || scan.getAiSessionId() == null || scan.getActorUserId() == null
+                || frozen == null || frozen.isEmpty()) return List.of();
+        var scope = frozen.stream().map(HostSecurityScanTarget::getId).collect(Collectors.toSet());
+        var ids = dispatchEvidence.dispatchedTaskIds(scan.getId(), scan.getAiSessionId(), scan.getActorUserId(),
+                requestedTaskId);
         var result = new ArrayList<Evidence>();
-        var seenTasks = new java.util.HashSet<String>();
-        for (var binding : dispatchEvidence.tasks(scan.getId(), scan.getAiSessionId(), scan.getActorUserId(), requestedTaskId)) {
-            String taskId = dispatchedTask(binding, scan);
-            if (taskId == null || requestedTaskId != null && !requestedTaskId.equals(taskId)
-                    || !seenTasks.add(taskId)) continue;
-            result.addAll(taskEvidence(scan, frozen, taskId));
+        for (int start = 0; start < ids.size(); start += TASK_BATCH) {
+            var batch = ids.subList(start, Math.min(start + TASK_BATCH, ids.size()));
+            result.addAll(batchEvidence(scan, scope, batch));
         }
-        return result.stream().distinct().toList();
+        return List.copyOf(result);
     }
 
-    private String dispatchedTask(HostSecurityDispatchEvidence.TaskBinding binding, HostSecurityScan scan) {
-        if (!binding.pendingConfirmation()) return binding.taskId();
-        String pending = binding.taskId();
-        return confirmations.findByPendingTaskId(pending)
-                .filter(row -> "approved".equals(row.getStatus()) && row.getConsumedAt() != null
-                        && pending.equals(row.getPendingTaskId()) && Objects.equals(scan.getActorUserId(), row.getSubmittedBy()))
-                .map(row -> row.getDispatchedTaskId()).orElse(null);
-    }
-
-    private List<Evidence> taskEvidence(HostSecurityScan scan, List<HostSecurityScanTarget> frozen, String taskId) {
-        var task = dispatchEvidence.taskMetadata(taskId).orElse(null);
-        if (task == null || !taskId.equals(task.id()) || !Objects.equals(scan.getActorUserId(), task.createdBy())
-                || !"shell".equals(task.scriptType())) return List.of();
-        var snapshot = snapshots.findComplete(taskId).orElse(null);
-        if (snapshot == null || !taskId.equals(snapshot.taskId())) return List.of();
-        List<TaskTargetSnapshot.Target> allowed;
-        try {
-            var origin = provenance.decode(task.provenanceJson());
-            if (!origin.resourceBound() || origin.source().type() != DispatchSource.Type.CHAT_SESSION
-                    || !scan.getAiSessionId().equals(origin.sessionId())
-                    || !Objects.equals(scan.getActorUserId(), origin.actorUserId())) return List.of();
-            allowed = origin.allowedTargets();
-        } catch (IllegalArgumentException invalid) {
-            return List.of();
+    private List<Evidence> batchEvidence(HostSecurityScan scan, Set<HostSecurityScanTargetId> scope, List<String> ids) {
+        var batch = new HashSet<>(ids);
+        var complete = snapshots.findAllComplete(batch);
+        if (complete.isEmpty()) return List.of();
+        var qualified = new HashSet<String>();
+        for (var task : dispatchEvidence.taskMetadata(complete.keySet())) {
+            var snapshot = complete.get(task.id());
+            if (snapshot != null && inScope(scan, scope, task, snapshot)) qualified.add(task.id());
         }
+        if (qualified.isEmpty()) return List.of();
 
-        // Reject out-of-scope task batches, even when one member is inside the investigation.
-        if (!allowed.containsAll(snapshot.targets()) || snapshot.targets().stream().anyMatch(target ->
-                frozen.stream().noneMatch(row -> exactTarget(scan, row.getId(), target.agentId(), target.generation())))) {
-            return List.of();
-        }
-        List<Job> taskJobs = jobs.findByTaskId(taskId);
+        // The left join produces at least one row per job. A second job (even failed or unbound)
+        // or a second matching RESULT both make the task/agent pair ambiguous.
+        var jobs = dispatchEvidence.jobReceipts(qualified).stream()
+                .collect(Collectors.groupingBy(job -> new TaskAgent(job.taskId(), job.agentId())));
         var result = new ArrayList<Evidence>();
-        for (TaskTargetSnapshot.Target target : snapshot.targets()) {
-            var matching = taskJobs.stream().filter(job -> target.agentId().equals(job.getAgentId())).toList();
-            if (matching.size() != 1) continue;
-            Job job = matching.get(0);
-            if (job.getId() == null || job.getId().isBlank() || !taskId.equals(job.getTaskId())
-                    || !Objects.equals(target.generation(), job.getTargetGeneration())
-                    || !Objects.equals(job.getStatus(), 2) || !Objects.equals(job.getExitCode(), 0)) continue;
-            // A successful job projection alone is not the authenticated result receipt.
-            Integer receipts = jdbc.queryForObject("SELECT COUNT(*) FROM job_send_attempt WHERE job_id=? "
-                            + "AND task_id=? AND agent_id=? AND generation=? AND state='RESULT' "
-                            + "AND result_status=2 AND result_exit_code=0", Integer.class,
-                    job.getId(), taskId, target.agentId(), target.generation());
-            if (!Integer.valueOf(1).equals(receipts)) continue;
-            result.add(new Evidence(taskId, job.getId(),
-                    new HostSecurityScanTargetId(scan.getId(), target.agentId(), target.generation())));
+        for (String id : ids) {
+            if (!qualified.contains(id)) continue;
+            for (var target : complete.get(id).targets()) {
+                var matching = jobs.get(new TaskAgent(id, target.agentId()));
+                if (matching == null || matching.size() != 1) continue;
+                var job = matching.get(0);
+                if (job.jobId() == null || job.jobId().isBlank() || job.generation() == null
+                        || job.generation() != target.generation() || !Integer.valueOf(2).equals(job.status())
+                        || !Integer.valueOf(0).equals(job.exitCode()) || !job.successfulReceipt()) continue;
+                result.add(new Evidence(id, job.jobId(), targetId(scan, target)));
+            }
         }
         return result;
     }
 
-    private static boolean exactTarget(HostSecurityScan scan, HostSecurityScanTargetId target, String agentId, long generation) {
-        return scan.getId().equals(target.getScanId()) && agentId.equals(target.getAgentId())
-                && Objects.equals(generation, target.getGeneration());
+    private boolean inScope(HostSecurityScan scan, Set<HostSecurityScanTargetId> scope,
+                            TaskMetadata task, TaskTargetSnapshot snapshot) {
+        if (!task.id().equals(snapshot.taskId()) || !scan.getActorUserId().equals(task.createdBy())
+                || !"shell".equals(task.scriptType())) return false;
+        try {
+            var origin = provenance.decode(task.provenanceJson());
+            if (!origin.resourceBound() || origin.source().type() != DispatchSource.Type.CHAT_SESSION
+                    || !scan.getAiSessionId().equals(origin.sessionId())
+                    || !scan.getActorUserId().equals(origin.actorUserId())) return false;
+            var allowed = new HashSet<>(origin.allowedTargets());
+            return snapshot.targets().stream().allMatch(target -> allowed.contains(target)
+                    && scope.contains(targetId(scan, target)));
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
+    private static HostSecurityScanTargetId targetId(HostSecurityScan scan, TaskTargetSnapshot.Target target) {
+        return new HostSecurityScanTargetId(scan.getId(), target.agentId(), target.generation());
+    }
 }
