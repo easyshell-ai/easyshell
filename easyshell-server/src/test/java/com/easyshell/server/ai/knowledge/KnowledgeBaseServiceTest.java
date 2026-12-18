@@ -96,7 +96,10 @@ class KnowledgeBaseServiceTest {
         assertThatThrownBy(() -> tx.execute(status -> service.updateBase(7L, base.id(), rename)))
                 .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getCode()).isEqualTo(409));
         assertThatThrownBy(() -> service.updateBase(8L, base.id(), rename))
-                .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getCode()).isEqualTo(409));
+                .isInstanceOfSatisfying(BusinessException.class, failure -> {
+                    assertThat(failure.getCode()).isEqualTo(409);
+                    assertThat(failure.getErrorCode()).isEqualTo("KNOWLEDGE_BASE_VERSION_CONFLICT");
+                });
 
         var invalid = new KnowledgeBaseService.BasePatch();
         invalid.setAgentKeys(List.of(" ", "unknown"));

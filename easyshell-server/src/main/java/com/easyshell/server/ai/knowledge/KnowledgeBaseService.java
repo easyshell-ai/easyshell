@@ -216,7 +216,7 @@ public class KnowledgeBaseService {
                         WHERE id=? AND scope<>'SYSTEM'
                         """,
                 name, description, enabled, baseId);
-        if (updated != 1) throw new BusinessException(404, "KNOWLEDGE_BASE_NOT_FOUND");
+        if (updated != 1) throw BusinessException.coded(404, "KNOWLEDGE_BASE_NOT_FOUND");
         return base(userId, baseId);
     }
 
@@ -283,7 +283,7 @@ public class KnowledgeBaseService {
                         WHERE id=? AND knowledge_base_id=? AND version=?
                         """,
                 title, when, content, enabled, sortOrder, current.id(), current.knowledgeBaseId(), current.version());
-        if (updated != 1) throw new BusinessException(409, "KNOWLEDGE_ENTRY_VERSION_CONFLICT");
+        if (updated != 1) throw BusinessException.coded(409, "KNOWLEDGE_ENTRY_VERSION_CONFLICT");
         return entry(current.knowledgeBaseId(), current.id());
     }
 
@@ -345,7 +345,7 @@ public class KnowledgeBaseService {
         requireUser(actor);
         var draft = draft(baseId, request);
         if (!draft.digest().equals(request.previewDigest())) {
-            throw new BusinessException(409, "KNOWLEDGE_PREVIEW_CHANGED");
+            throw BusinessException.coded(409, "KNOWLEDGE_PREVIEW_CHANGED");
         }
         requireBase(actor, baseId, true);
         EntryView current = currentDocument(baseId, request, true);
@@ -363,7 +363,7 @@ public class KnowledgeBaseService {
     private EntryView currentDocument(String baseId, DocumentRequest request, boolean lock) {
         if (request.entryId() == null && request.expectedVersion() == null) return null;
         if (request.entryId() == null || request.expectedVersion() == null) {
-            throw new BusinessException(400, "KNOWLEDGE_INVALID_VERSION");
+            throw BusinessException.coded(400, "KNOWLEDGE_INVALID_VERSION");
         }
         var current = entry(baseId, request.entryId(), lock);
         checkVersion(request.expectedVersion(), current.version(), "KNOWLEDGE_ENTRY_VERSION_CONFLICT");
@@ -402,15 +402,15 @@ public class KnowledgeBaseService {
     private static List<ImportBlock> parseImport(ImportRequest request) {
         String content = request == null ? null : request.content();
         if (content == null || content.isBlank()) {
-            throw new BusinessException(400, "KNOWLEDGE_ENTRY_CONTENT_REQUIRED");
+            throw BusinessException.coded(400, "KNOWLEDGE_ENTRY_CONTENT_REQUIRED");
         }
         if (content.length() > MAX_CONTENT) {
-            throw new BusinessException(400, "KNOWLEDGE_ENTRY_CONTENT_TOO_LONG");
+            throw BusinessException.coded(400, "KNOWLEDGE_ENTRY_CONTENT_TOO_LONG");
         }
         String delimiter = request == null ? null : request.delimiter();
         if (delimiter == null || delimiter.isBlank()) delimiter = "##";
         delimiter = delimiter.strip();
-        if (delimiter.length() > 32) throw new BusinessException(400, "DELIMITER_TOO_LONG");
+        if (delimiter.length() > 32) throw BusinessException.coded(400, "DELIMITER_TOO_LONG");
         String when = bounded(request == null ? null : request.whenToUse(), MAX_WHEN);
         List<ImportBlock> blocks = new ArrayList<>();
         if (delimiter.equals("##")) {
@@ -424,7 +424,7 @@ public class KnowledgeBaseService {
             }
             addImportBlock(blocks, null, content.substring(start), when, true);
         }
-        if (blocks.isEmpty()) throw new BusinessException(400, "NO_KNOWLEDGE_BLOCKS");
+        if (blocks.isEmpty()) throw BusinessException.coded(400, "NO_KNOWLEDGE_BLOCKS");
         return List.copyOf(blocks);
     }
 
@@ -470,7 +470,7 @@ public class KnowledgeBaseService {
     private static void addImportBlock(List<ImportBlock> blocks, String heading, String raw, String when,
                                        boolean customDelimiter) {
         if (heading == null && raw.isBlank()) return;
-        if (blocks.size() >= MAX_IMPORT_BLOCKS) throw new BusinessException(400, "TOO_MANY_IMPORT_BLOCKS");
+        if (blocks.size() >= MAX_IMPORT_BLOCKS) throw BusinessException.coded(400, "TOO_MANY_IMPORT_BLOCKS");
         String body = customDelimiter ? raw.strip() : trimBlankLines(raw);
         String title = heading;
         if (title == null) {
@@ -559,12 +559,12 @@ public class KnowledgeBaseService {
         requireUser(userId);
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ai_knowledge_base "
                 + "WHERE id=? AND enabled=TRUE", Integer.class, baseId);
-        if (count == null || count != 1) throw new BusinessException(404, "KNOWLEDGE_BASE_NOT_FOUND");
+        if (count == null || count != 1) throw BusinessException.coded(404, "KNOWLEDGE_BASE_NOT_FOUND");
     }
 
     private static String normalizeQuery(String query) {
         String normalized = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
-        if (normalized.length() > MAX_QUERY_LENGTH) throw new BusinessException(400, "KNOWLEDGE_QUERY_TOO_LONG");
+        if (normalized.length() > MAX_QUERY_LENGTH) throw BusinessException.coded(400, "KNOWLEDGE_QUERY_TOO_LONG");
         return normalized;
     }
 
@@ -616,14 +616,14 @@ public class KnowledgeBaseService {
     }
 
     private BaseRow requireBase(Long userId, String baseId, boolean write, boolean lock) {
-        if (baseId == null || baseId.isBlank()) throw new BusinessException(404, "KNOWLEDGE_BASE_NOT_FOUND");
+        if (baseId == null || baseId.isBlank()) throw BusinessException.coded(404, "KNOWLEDGE_BASE_NOT_FOUND");
         List<BaseRow> rows = jdbc.query("SELECT id,scope,owner_user_id,name,description,enabled,version "
                         + "FROM ai_knowledge_base WHERE id=?" + (lock ? " FOR UPDATE" : ""),
                 (rs, row) -> baseRow(rs), baseId);
-        if (rows.isEmpty()) throw new BusinessException(404, "KNOWLEDGE_BASE_NOT_FOUND");
+        if (rows.isEmpty()) throw BusinessException.coded(404, "KNOWLEDGE_BASE_NOT_FOUND");
         BaseRow row = rows.get(0);
         if ("SYSTEM".equals(row.scope())) {
-            if (write) throw new BusinessException(403, "SYSTEM_KNOWLEDGE_READ_ONLY");
+            if (write) throw BusinessException.coded(403, "SYSTEM_KNOWLEDGE_READ_ONLY");
             return row;
         }
         return row;
@@ -634,15 +634,15 @@ public class KnowledgeBaseService {
                 Integer.class, baseId);
         int last = max == null ? -1 : max;
         if ((long) last + count > Integer.MAX_VALUE) {
-            throw new BusinessException(409, "KNOWLEDGE_SORT_ORDER_EXHAUSTED");
+            throw BusinessException.coded(409, "KNOWLEDGE_SORT_ORDER_EXHAUSTED");
         }
         return last + 1;
     }
 
     private static void checkVersion(Long expected, long current, String conflict) {
         if (expected == null) return;
-        if (expected < 0) throw new BusinessException(400, "KNOWLEDGE_INVALID_VERSION");
-        if (expected != current) throw new BusinessException(409, conflict);
+        if (expected < 0) throw BusinessException.coded(400, "KNOWLEDGE_INVALID_VERSION");
+        if (expected != current) throw BusinessException.coded(409, conflict);
     }
 
     private void touchBase(String baseId) {
@@ -659,7 +659,7 @@ public class KnowledgeBaseService {
                         + "version,created_at,updated_at FROM ai_knowledge_entry "
                         + "WHERE id=? AND knowledge_base_id=?" + (lock ? " FOR UPDATE" : ""),
                 (rs, row) -> entryView(rs), entryId, baseId).stream().findFirst()
-                .orElseThrow(() -> new BusinessException(404, "KNOWLEDGE_ENTRY_NOT_FOUND"));
+                .orElseThrow(() -> BusinessException.coded(404, "KNOWLEDGE_ENTRY_NOT_FOUND"));
     }
 
     private BaseView baseView(ResultSet rs) throws SQLException {
@@ -706,29 +706,29 @@ public class KnowledgeBaseService {
 
     private static String requiredName(String value) {
         String text = value == null ? "" : value.strip();
-        if (text.isBlank()) throw new BusinessException(400, "KNOWLEDGE_BASE_NAME_REQUIRED");
-        if (text.length() > MAX_NAME) throw new BusinessException(400, "KNOWLEDGE_BASE_NAME_TOO_LONG");
+        if (text.isBlank()) throw BusinessException.coded(400, "KNOWLEDGE_BASE_NAME_REQUIRED");
+        if (text.length() > MAX_NAME) throw BusinessException.coded(400, "KNOWLEDGE_BASE_NAME_TOO_LONG");
         return text;
     }
 
     private static String requiredTitle(String value) {
         String text = value == null ? "" : value.strip();
-        if (text.isBlank()) throw new BusinessException(400, "KNOWLEDGE_ENTRY_TITLE_REQUIRED");
-        if (text.length() > MAX_TITLE) throw new BusinessException(400, "KNOWLEDGE_ENTRY_TITLE_TOO_LONG");
+        if (text.isBlank()) throw BusinessException.coded(400, "KNOWLEDGE_ENTRY_TITLE_REQUIRED");
+        if (text.length() > MAX_TITLE) throw BusinessException.coded(400, "KNOWLEDGE_ENTRY_TITLE_TOO_LONG");
         return text;
     }
 
     private static String requiredContent(String value) {
         String text = value == null ? "" : value;
-        if (text.isBlank()) throw new BusinessException(400, "KNOWLEDGE_ENTRY_CONTENT_REQUIRED");
-        if (text.length() > MAX_CONTENT) throw new BusinessException(400, "KNOWLEDGE_ENTRY_CONTENT_TOO_LONG");
+        if (text.isBlank()) throw BusinessException.coded(400, "KNOWLEDGE_ENTRY_CONTENT_REQUIRED");
+        if (text.length() > MAX_CONTENT) throw BusinessException.coded(400, "KNOWLEDGE_ENTRY_CONTENT_TOO_LONG");
         return text;
     }
 
     private static String bounded(String value, int max) {
         if (value == null) return null;
         String text = value.strip();
-        if (text.length() > max) throw new BusinessException(400, "KNOWLEDGE_FIELD_TOO_LONG");
+        if (text.length() > max) throw BusinessException.coded(400, "KNOWLEDGE_FIELD_TOO_LONG");
         return text.isBlank() ? null : text;
     }
 }

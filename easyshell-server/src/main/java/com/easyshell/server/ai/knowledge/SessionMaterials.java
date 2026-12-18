@@ -70,7 +70,7 @@ public class SessionMaterials {
         long start = System.nanoTime();
         Scope scope = scope(actor, sessionId);
         if (query == null || query.isBlank() || query.length() > KnowledgeBaseService.MAX_QUERY_LENGTH) {
-            throw new BusinessException(400, "KNOWLEDGE_INVALID_QUERY");
+            throw BusinessException.coded(400, "KNOWLEDGE_INVALID_QUERY");
         }
         int count = Math.min(10, limit <= 0 ? 5 : limit);
         var terms = new KnowledgeTerms(query);
@@ -159,11 +159,11 @@ public class SessionMaterials {
 
     private Scope scope(Long actor, String sessionId) {
         if (actor == null || actor <= 0 || sessionId == null || sessionId.isBlank() || sessionId.length() > 64) {
-            throw new BusinessException(403, "PROJECT_MATERIAL_UNAVAILABLE");
+            throw BusinessException.coded(403, "PROJECT_MATERIAL_UNAVAILABLE");
         }
         var session = sessions.requireReadable(sessionId, actor);
         if (!sessionId.equals(session.getId()) || session.getParentSessionId() != null || session.getArchivedAt() != null) {
-            throw new BusinessException(403, "PROJECT_MATERIAL_UNAVAILABLE");
+            throw BusinessException.coded(403, "PROJECT_MATERIAL_UNAVAILABLE");
         }
         return new Scope(actor, sessionId, session.getWorkspaceClusterId() == null ? 0L : session.getWorkspaceClusterId());
     }
