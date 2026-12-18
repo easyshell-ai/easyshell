@@ -1423,8 +1423,11 @@
         "removeHost": "Remove host",
         "addTag": "Add host tag",
         "removeTag": "Remove host tag",
-        "createScript": "Create script"
+        "createScript": "Create script",
+        "sendNotification": "Send notification"
       },
+      "riskExternalDelivery": "Confirming sends the full message below outside EasyShell. Anyone with access to the destination channel may read it.",
+      "notificationMessage": "Full message to send",
       "risk": "This changes platform configuration or resource relationships and may affect later tasks and inspections. Nothing changes until you confirm.",
       "riskDelete": "This permanently deletes the cluster and its membership links; hosts are not uninstalled. This cannot be undone.",
       "rulePublish": "Publishing enables automatic refresh and queues a new evaluation. The preview is not the committed membership result.",

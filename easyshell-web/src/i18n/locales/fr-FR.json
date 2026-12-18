@@ -1338,6 +1338,7 @@
         "addTag": "Ajouter une balise hôte",
         "removeTag": "Supprimer la balise hôte",
         "createScript": "Créer un script",
+        "sendNotification": "Envoyer une notification",
         "createRule": "Créer un cluster basé sur une règle",
         "updateRule": "Publier les modifications du cluster basé sur une règle",
         "deleteRule": "Supprimer le cluster basé sur une règle"
@@ -1348,6 +1349,8 @@
       "riskRemoveHost": "Cela supprime l'enregistrement hôte et agent et efface les balises et les métriques; les fichiers d'agent distant ne sont pas désinstallés.",
       "riskManagedUninstall": "L'agent géré est d'abord arrêté et désinstallé, puis l'enregistrement de la plateforme est supprimé. L'enregistrement de connexion est archivé pour audit.",
       "riskTakeoverHost": "L'agent existant est arrêté, ses fichiers déplacés vers une sauvegarde côté serveur, puis un remplacement est installé. L'ancienne configuration et l'identité sont remplacées.",
+      "riskExternalDelivery": "Si vous confirmez, le message ci-dessous sera envoyé en intégralité à un service externe à EasyShell. Toute personne ayant accès au canal de destination pourra le lire.",
+      "notificationMessage": "Message complet à envoyer",
       "auth": {
         "key": "Pièce jointe à clé privée",
         "password": "Mot de passe SSH"

@@ -1338,6 +1338,7 @@
         "addTag": "Agregar la etiqueta host",
         "removeTag": "Quitar la etiqueta de host",
         "createScript": "Crear script",
+        "sendNotification": "Enviar notificación",
         "createRule": "Crear un clúster basado en reglas",
         "updateRule": "Publicar cambios del clúster basado en reglas",
         "deleteRule": "Eliminar el clúster basado en reglas"
@@ -1348,6 +1349,8 @@
       "riskRemoveHost": "Esto elimina el registro de host y agente y elimina las etiquetas y métricas; los archivos de agente remoto no se desinstalan.",
       "riskManagedUninstall": "Primero se detiene y desinstala el agente gestionado y luego se elimina el registro de la plataforma. El registro de conexión se archiva para auditoría.",
       "riskTakeoverHost": "Se detiene el agente existente, sus archivos se mueven a una copia de seguridad del servidor y se instala un reemplazo. La configuración e identidad anteriores se sustituyen.",
+      "riskExternalDelivery": "Al confirmar, se enviará el mensaje completo que aparece a continuación fuera de EasyShell. Cualquier persona con acceso al canal de destino podría leerlo.",
+      "notificationMessage": "Mensaje completo que se enviará",
       "auth": {
         "key": "Adjunción de llave privada",
         "password": "Contraseña SSH"

@@ -26,6 +26,7 @@ import type { AiChatSession, AiChatMessage, AiChatRequest, AiToolCall, AgentEven
 import type { AiChatCompaction, ApprovalRequest, PendingChatMessage, PlatformOperationRequest, ProcessData, ActiveStreamState, CompletedStreamResult, ChatRecoverySnapshot, ChatRunSnapshot, ChatRunState, TerminalChatReply } from '../pages/ai/chat/types';
 import type { AiChatQueueItem } from '../api/ai';
 import { CHAT_QUEUE_REFRESH_EVENT } from '../pages/ai/chat/queueSendNow';
+import { completeNotification, isNotificationReview, platformOperationReader } from '../pages/ai/chat/notificationReview';
 import { denied, readStatus, settledRun, verifiedRecovery } from '../pages/ai/chat/chatLifecycle';
 import type { RunIssue } from '../pages/ai/chat/types';
 import { appendSteerApplied, applySteerAdmitted } from '../pages/ai/chat/steerTimeline';
@@ -1951,6 +1952,7 @@ export function useAiChat(options?: {
       : (data, onEvent, onError, onComplete) => sendChatStream(data!, onEvent, onError, onComplete);
     const isViewingRun = () => mountedRef.current && attachedStreamRef.current === singletonState
       && (currentSessionIdRef.current || '') === singletonState.sessionId;
+    const readPlatformOperation = platformOperationReader();
     const handleEvent = (event: AgentEvent, source: 'live' | 'replay' | 'compact' = 'live') => {
         if (!isCurrentEpoch() || activeStream !== singletonState) return;
         if (!eventBelongsToSession(event, singletonState.sessionId)) return;
@@ -2066,8 +2068,8 @@ export function useAiChat(options?: {
             break;
           }
           case 'PLATFORM_OPERATION_CONFIRMATION': {
-            const data = event.platformOperationData as unknown as PlatformOperationRequest | undefined;
-            if (data?.operationId && data.action && !runDecisionAcks.get(singletonState)?.platformOperations.has(data.operationId)) {
+            const data = readPlatformOperation(event.platformOperationData);
+            if (data && !runDecisionAcks.get(singletonState)?.platformOperations.has(data.operationId)) {
               if (!singletonState.segments.some(segment => segment.kind === 'platformOperation' && segment.operationId === data.operationId)) {
                 singletonState.segments = [...singletonState.segments, { kind: 'platformOperation', operationId: data.operationId }];
               }
@@ -3185,8 +3187,11 @@ export function useAiChat(options?: {
   const handlePlatformOperation = useCallback(async (operationId: string, decision: 'confirm' | 'reject') => {
     const stream = attachedStreamRef.current;
     if (!currentSessionId || !stream || activeStream !== stream || stream.sessionId !== currentSessionId
-      || currentSessionIdRef.current !== currentSessionId
-      || !stream.pendingPlatformOperations?.some(item => item.operationId === operationId)) return;
+      || currentSessionIdRef.current !== currentSessionId) return;
+    const operation = stream.pendingPlatformOperations?.find(item => item.operationId === operationId);
+    if (!operation) return;
+    if (decision === 'confirm' && isNotificationReview(operation) && (!completeNotification(operation)
+      || Date.parse(operation.expiresAt) <= Date.now() || (stream.runState && stream.runState.status !== 'RUNNING'))) return;
     const pendingDecisions = platformDecisionsInFlight.get(stream) ?? new Set<string>();
     if (pendingDecisions.has(operationId)) return;
     pendingDecisions.add(operationId);

@@ -1338,6 +1338,7 @@
         "addTag": "호스트 태그 추가",
         "removeTag": "호스트 태그를 제거",
         "createScript": "스크립트",
+        "sendNotification": "알림 보내기",
         "createRule": "규칙 클러스터 만들기",
         "updateRule": "규칙 클러스터 변경 사항 게시",
         "deleteRule": "규칙 클러스터 삭제"
@@ -1348,6 +1349,8 @@
       "riskRemoveHost": "이것은 호스트 및 에이전트 레코드를 제거하고 태그와 메트릭스를 삭제합니다. 원격 에이전트 파일은 제거되지 않습니다.",
       "riskManagedUninstall": "호스트의 관리형 Agent를 중지 및 제거한 후 플랫폼 기록을 삭제합니다. 연결 기록은 감사를 위해 보관됩니다.",
       "riskTakeoverHost": "기존 Agent를 중지하고 이전 파일을 서버 측 백업으로 옮긴 뒤 대체 버전을 설치합니다. 이전 구성과 ID가 교체됩니다.",
+      "riskExternalDelivery": "확인하면 아래 메시지 전체가 EasyShell 외부로 전송됩니다. 대상 채널에 접근할 수 있는 사람은 누구나 메시지를 읽을 수 있습니다.",
+      "notificationMessage": "보낼 메시지 전문",
       "auth": {
         "key": "개인 키 첨부",
         "password": "SSH 암호"

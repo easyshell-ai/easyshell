@@ -1338,6 +1338,7 @@
         "addTag": "新增主機標籤",
         "removeTag": "刪除主機標籤",
         "createScript": "建立指令碼",
+        "sendNotification": "傳送通知",
         "createRule": "建立規則叢集",
         "updateRule": "發佈規則叢集變更",
         "deleteRule": "刪除規則叢集"
@@ -1348,6 +1349,8 @@
       "riskRemoveHost": "這將刪除主機和代理記錄,並清除標記和度量衡;遠端代理檔案不會被取消安裝.",
       "riskManagedUninstall": "將先停止並解除安裝主機上的託管 Agent，再移除平台記錄；連線記錄會封存以供稽核。",
       "riskTakeoverHost": "將停止主機上已有的 Agent，把舊檔案移入伺服器端備份後安裝替代版本。舊設定和身分會被替換。",
+      "riskExternalDelivery": "確認後，下方完整訊息將傳送至 EasyShell 以外的服務。所有可存取目標頻道的人都可能看到這則訊息。",
+      "notificationMessage": "待傳送的完整訊息",
       "auth": {
         "key": "私鑰附件",
         "password": "SSH 密碼"

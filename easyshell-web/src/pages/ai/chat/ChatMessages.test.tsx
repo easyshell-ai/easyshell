@@ -634,6 +634,64 @@ it('renders a platform operation card with exact targets and forwards both decis
   expect(onPlatformOperation).toHaveBeenCalledWith('op-1', 'reject');
 });
 
+it('shows the exact outbound notification as inert, keyboard-scrollable text with the channel, risk and expiry', () => {
+  const decide = vi.fn();
+  const notificationMessage = '[WARN]  <img src="test"> [link](https://example.org)\n\t'.padEnd(4094, 'x') + '  ';
+  const expiresAt = new Date(Date.now() + 60_000).toISOString().replace('Z', '123456Z');
+  const op = { operationId: 'notice', action: 'SEND_NOTIFICATION', target: 'wechat-work',
+    notificationMessage, expiresAt, risk: 'EXTERNAL_DELIVERY' };
+  render(<ChatMessages {...props()} loading pendingPlatformOperations={[op]} onPlatformOperation={decide}
+    streamingSegments={[{ kind: 'platformOperation', operationId: 'notice' }]} />);
+  expect(screen.getByText('workspace.platformOperation.action.sendNotification: wechat-work')).toBeTruthy();
+  expect(screen.getByText('workspace.platformOperation.riskExternalDelivery')).toBeTruthy();
+  expect(screen.getByText(/workspace\.confirmationExpiry/).querySelector('time')?.dateTime).toBe(expiresAt);
+  const preview = screen.getByRole('region', { name: 'workspace.platformOperation.notificationMessage' });
+  expect(preview.textContent).toBe(notificationMessage);
+  expect(preview.childElementCount).toBe(0);
+  expect(preview.tabIndex).toBe(0);
+  expect(decide).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.platformOperation.confirm' }));
+  expect(decide).toHaveBeenCalledExactlyOnceWith('notice', 'confirm');
+});
+
+it('keeps incomplete, invalid and expired notification reviews rejectable only', () => {
+  const decide = vi.fn();
+  const op = { action: 'SEND_NOTIFICATION', target: 'slack', notificationMessage: '[INFO] hello',
+    risk: 'EXTERNAL_DELIVERY', expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  const invalid = [
+    { notificationMessage: undefined }, { notificationMessage: '  ' }, { notificationMessage: 'x'.repeat(4097) },
+    { target: 'unknown' }, { target: 'slack,discord' }, { target: 'SLACK' }, { risk: 'OTHER' },
+    { expiresAt: '2099-02-30T00:00:00Z' }, { expiresAt: '2099' }, { expiresAt: undefined },
+    { expiresAt: new Date(Date.now() - 1).toISOString() },
+  ].map((patch, index) => ({ ...op, ...patch, operationId: `notice-${index}` }));
+  render(<ChatMessages {...props()} pendingPlatformOperations={invalid} onPlatformOperation={decide} />);
+  const confirms = screen.getAllByRole<HTMLButtonElement>('button', { name: 'workspace.platformOperation.confirm' });
+  expect(confirms).toHaveLength(invalid.length);
+  expect(confirms.every(button => button.disabled)).toBe(true);
+  expect(screen.getByText('workspace.platformOperation.rulePreviewExpired')).toBeTruthy();
+  screen.getAllByRole('button', { name: 'workspace.platformOperation.cancel' }).forEach(button => fireEvent.click(button));
+  expect(decide.mock.calls).toEqual(invalid.map(op => [op.operationId, 'reject']));
+});
+
+it('expires a notification while open and rechecks the deadline before a delayed timer fires', () => {
+  vi.useFakeTimers();
+  try {
+    const decide = vi.fn();
+    const requests = [1000, 2000].map(delay => ({ operationId: String(delay), action: 'SEND_NOTIFICATION',
+      target: 'telegram', notificationMessage: '[INFO] test', risk: 'EXTERNAL_DELIVERY',
+      expiresAt: new Date(Date.now() + delay).toISOString() }));
+    render(<ChatMessages {...props()} pendingPlatformOperations={requests} onPlatformOperation={decide} />);
+    const [first, second] = screen.getAllByRole<HTMLButtonElement>('button', { name: 'workspace.platformOperation.confirm' });
+    act(() => vi.advanceTimersByTime(1000));
+    expect(first.disabled).toBe(true);
+    expect(second.disabled).toBe(false);
+    vi.setSystemTime(Date.now() + 1000);
+    fireEvent.click(second);
+    expect(decide).not.toHaveBeenCalled();
+    expect(second.disabled).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+
 it('renders the new descriptions including an explicit clear on manual cluster approval', () => {
   const callbacks = props();
   callbacks.pendingPlatformOperations = [

@@ -1338,6 +1338,7 @@
         "addTag": "Host-Tag hinzufügen",
         "removeTag": "Host-Tag entfernen",
         "createScript": "Erstellen eines Skripts",
+        "sendNotification": "Benachrichtigung senden",
         "createRule": "Regelbasierten Cluster erstellen",
         "updateRule": "Änderungen am regelbasierten Cluster veröffentlichen",
         "deleteRule": "Regelbasierten Cluster löschen"
@@ -1348,6 +1349,8 @@
       "riskRemoveHost": "Dadurch werden der Host- und Agent-Eintrag entfernt und Tags und Metriken gelöscht; Remote-Agent-Dateien werden nicht deinstalliert.",
       "riskManagedUninstall": "Der verwaltete Agent wird zuerst gestoppt und entfernt, danach der Plattformdatensatz. Der Verbindungsdatensatz bleibt für die Prüfung archiviert.",
       "riskTakeoverHost": "Der vorhandene Agent wird gestoppt, seine Dateien werden in ein serverseitiges Backup verschoben, dann wird ein Ersatz installiert. Alte Konfiguration und Identität werden ersetzt.",
+      "riskExternalDelivery": "Mit Ihrer Bestätigung wird die folgende Nachricht vollständig an einen Dienst außerhalb von EasyShell gesendet. Alle Personen mit Zugriff auf den Zielkanal können sie möglicherweise lesen.",
+      "notificationMessage": "Vollständige Nachricht zum Versand",
       "auth": {
         "key": "Anlage mit privatem Schlüssel",
         "password": "SSH-Passwort"

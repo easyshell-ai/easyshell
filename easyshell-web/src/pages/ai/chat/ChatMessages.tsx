@@ -18,6 +18,7 @@ import { uniqueWorkflowDraftResults } from './workflowToolResult';
 import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
 import type { AiChatCompaction, ApprovalRequest, ChatRunState, PendingChatMessage, PlatformOperationRequest, ProcessData, StreamSegment, TerminalChatReply } from './types';
 import { settledRun } from './chatLifecycle';
+import { completeNotification, isNotificationReview } from './notificationReview';
 import EvidenceCards from './EvidenceCards';
 import ContextCompactionNotice from './ContextCompactionNotice';
 import type { ChatContextMessage } from '../../../api/chatContext';
@@ -60,7 +61,7 @@ const EMPTY_APPROVAL_HISTORY: ApprovalHistoryItem[] = [];
 const EMPTY_QUESTIONS: ChatQuestion[] = [];
 const EMPTY_PENDING_MESSAGES: PendingChatMessage[] = [];
 
-function ruleApprovalDeadline(operation: PlatformOperationRequest) {
+function approvalDeadline(operation: PlatformOperationRequest) {
   return typeof operation.expiresAt === 'string' ? Date.parse(operation.expiresAt) : NaN;
 }
 
@@ -212,7 +213,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   onViewProcess, onApprove, onAlwaysApprove, onReject,
 }) => {
   const { token } = theme.useToken();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const view = JSON.stringify([currentSessionId, chatView]);
   const { viewportRef, columnRef, detached, onScroll, onWheel, onKeyDown, onTouchStart, onTouchMove, jumpToLatest, suspendFollow } = useChatScroll(view);
   const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
@@ -537,11 +538,11 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   const waitingForInput = !!(onPlatformOperation && pendingPlatformOperations.length > 0) || hasCurrentRunWait;
   const [approvalClock, setApprovalClock] = useState(Date.now);
   useEffect(() => {
-    const deadline = pendingPlatformOperations.map(ruleApprovalDeadline)
+    const deadline = pendingPlatformOperations.map(approvalDeadline)
       .filter(value => Number.isFinite(value) && value > approvalClock)
       .sort((first, second) => first - second)[0];
     if (deadline === undefined) return;
-    const delay = Math.max(0, deadline - Date.now() + 1);
+    const delay = Math.max(0, deadline - Date.now());
     const timer = window.setTimeout(() => setApprovalClock(Date.now()), Math.min(2_147_483_647, delay));
     return () => window.clearTimeout(timer);
   }, [approvalClock, pendingPlatformOperations]);
@@ -549,13 +550,16 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   const renderPlatformOperation = (id: string) => {
     const operation = pendingPlatformOperations.find(item => item.operationId === id);
     if (!operation) return null;
+    const notification = isNotificationReview(operation);
+    const incompleteNotification = notification && !completeNotification(operation);
+    const retiredNotification = notification && runState && runState.status !== 'RUNNING';
     const rulePublish = operation.action === 'CREATE_RULE_CLUSTER' || operation.action === 'UPDATE_RULE_CLUSTER';
     const ruleDelete = operation.action === 'DELETE_RULE_CLUSTER';
     const ruleChange = rulePublish || ruleDelete;
     const incompleteCluster = incompleteClusterReview(operation);
     const displayTarget = operation.action === 'UPDATE_CLUSTER' && !incompleteCluster
       ? `${operation.currentName} → ${operation.name}` : operation.target;
-    const deadline = ruleApprovalDeadline(operation);
+    const deadline = approvalDeadline(operation);
     const conditions = Array.isArray(operation.ruleConditions) ? operation.ruleConditions.filter(hasText) : [];
     const visibleMemberCount = operation.visibleMemberCount ?? -1;
     const incompleteRule = ruleChange && (!Number.isFinite(deadline) || !hasText(operation.target)
@@ -568,13 +572,27 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
       || (operation.action !== 'CREATE_RULE_CLUSTER'
         && (!Number.isSafeInteger(operation.clusterId) || !Number.isSafeInteger(operation.ruleVersion)))
       || (ruleDelete && (!Number.isSafeInteger(visibleMemberCount) || visibleMemberCount < 0)));
-    const expired = ruleChange && Number.isFinite(deadline) && deadline <= approvalClock;
+    const expired = (ruleChange || notification) && Number.isFinite(deadline) && deadline <= approvalClock;
     const inventoryAction = operation.action === 'DELETE_SOFTWARE_INVENTORY_ENTRY' ? 'deleteEntry'
       : operation.action === 'UPDATE_SOFTWARE_INVENTORY_ENTRY' ? 'updateEntry' : undefined;
     const incompleteInventory = Boolean(inventoryAction && (!hasText(operation.entryId) || !Number.isSafeInteger(operation.revision)
       || Number(operation.revision) < 1));
     return <div key={id} className="workspace-timeline-card" aria-label={t('workspace.platformOperation.pendingAria')}>
       <Alert type="warning" showIcon title={t('workspace.platformOperation.title')} description={<>
+        {notification ? <div className="workspace-notification-approval">
+          <div>{t('workspace.platformOperation.action.sendNotification')}{!incompleteNotification && `: ${operation.target}`}</div>
+          <div>{t('workspace.platformOperation.riskExternalDelivery')}</div>
+          {!incompleteNotification && <>
+            <div>{t('workspace.confirmationExpiry')}: <time dateTime={operation.expiresAt}>
+              {new Date(deadline).toLocaleString(i18n?.resolvedLanguage)}
+            </time></div>
+            <div className="workspace-notification-message" role="region" tabIndex={0}
+              aria-label={t('workspace.platformOperation.notificationMessage')} dir="auto">{operation.notificationMessage}</div>
+          </>}
+          {(expired || retiredNotification || incompleteNotification) && <div role="status">{t(expired
+            ? 'workspace.platformOperation.rulePreviewExpired' : retiredNotification
+              ? 'workspace.platformOperation.noLongerPending' : 'workspace.platformOperation.rulePreviewUnavailable')}</div>}
+        </div> : <>
         <div>{inventoryAction
           ? t(`aiInventoryCapabilities.${inventoryAction}`)
           : t(`workspace.platformOperation.action.${PLATFORM_ACTION_KEYS[operation.action] || 'update'}`)}: {displayTarget}</div>
@@ -639,10 +657,11 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
           : operation.action === 'ADD_HOST' ? 'workspace.platformOperation.riskAddHost'
           : operation.action === 'TAKEOVER_HOST' ? 'workspace.platformOperation.riskTakeoverHost'
           : 'workspace.platformOperation.risk')}</div>
-        <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-          <Button type="primary" disabled={incompleteRule || expired || incompleteInventory || incompleteCluster}
+        </>}
+        <div className="workspace-platform-actions">
+          <Button type="primary" disabled={incompleteRule || expired || incompleteInventory || incompleteCluster || incompleteNotification || retiredNotification}
             onClick={() => {
-              if (ruleChange && deadline <= Date.now()) {
+              if ((ruleChange || notification) && deadline <= Date.now()) {
                 setApprovalClock(Date.now());
                 return;
               }

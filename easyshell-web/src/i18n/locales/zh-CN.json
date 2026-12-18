@@ -1423,8 +1423,11 @@
         "removeHost": "移除主机",
         "addTag": "添加主机标签",
         "removeTag": "移除主机标签",
-        "createScript": "创建脚本"
+        "createScript": "创建脚本",
+        "sendNotification": "发送通知"
       },
+      "riskExternalDelivery": "确认后，下方完整消息将发送到 EasyShell 之外。有权访问目标渠道的人都可能看到这条消息。",
+      "notificationMessage": "待发送的完整消息",
       "risk": "该操作会改变平台配置或资源关系，可能影响后续任务与巡检。确认前不会修改平台数据。",
       "riskDelete": "将永久删除集群及其成员关系，主机不会被卸载。此操作不可撤销，请确认目标集群。",
       "rulePublish": "发布会启用自动刷新并排队重新评估。预览结果不代表最终成员名单。",

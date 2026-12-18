@@ -47,8 +47,10 @@ export interface PlatformOperationRequest {
   action: string;
   entryId?: string;
   revision?: number;
-  /** Server-provided display target: cluster name, create name, or "old → new". */
+  /** Server-provided display target, including the single channel key for notifications. */
   target: string;
+  /** Final filtered text, including any server-supplied notification prefix. */
+  notificationMessage?: string;
   title?: string;
   clusterId?: number;
   clusterName?: string;

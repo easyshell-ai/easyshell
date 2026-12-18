@@ -1338,6 +1338,7 @@
         "addTag": "Adicionar etiqueta da máquina",
         "removeTag": "Remover etiqueta da máquina",
         "createScript": "Criar um programa",
+        "sendNotification": "Enviar notificação",
         "createRule": "Criar um cluster baseado em regras",
         "updateRule": "Publicar alterações do cluster baseado em regras",
         "deleteRule": "Excluir o cluster baseado em regras"
@@ -1348,6 +1349,8 @@
       "riskRemoveHost": "Isso remove o registro de host e agente e limpa tags e métricas; arquivos de agente remoto não são desinstalados.",
       "riskManagedUninstall": "O agente gerenciado é parado e removido primeiro, depois o registro da plataforma. O registro de conexão é arquivado para auditoria.",
       "riskTakeoverHost": "O agente existente é parado, os arquivos são movidos para um backup no servidor e uma substituição é instalada. A configuração e identidade antigas são substituídas.",
+      "riskExternalDelivery": "Ao confirmar, você enviará a mensagem completa abaixo para fora do EasyShell. Qualquer pessoa com acesso ao canal de destino poderá lê-la.",
+      "notificationMessage": "Mensagem completa a enviar",
       "auth": {
         "key": "Anexamento de chave privada",
         "password": "Senha do SSH"

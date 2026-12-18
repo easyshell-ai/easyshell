@@ -962,6 +962,56 @@ describe('chat run hook recovery', () => {
     ]);
   });
 
+  it('keeps notification consent bound to a single unchanged preview across live, full and compact replay', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('session'));
+    const [, onEvent, , , , , onSnapshot] = mocks.send.mock.calls[0];
+    const data = { operationId: 'notice', action: 'SEND_NOTIFICATION', target: 'discord', risk: 'EXTERNAL_DELIVERY',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(), notificationMessage: '[INFO] exact\n  text' };
+    const event: AgentEvent = { type: 'PLATFORM_OPERATION_CONFIRMATION', platformOperationData: data };
+    act(() => onEvent(event));
+    expect(hook.result.current.pendingPlatformOperations).toEqual([data]);
+    const full = { ...run, latestSequence: 1, events: sequenced([event]) };
+    act(() => onSnapshot(full));
+    expect(hook.result.current.pendingPlatformOperations).toEqual([data]);
+    const compact = { ...run, oldestSequence: 2, latestSequence: 2, presentationEvents: [event] };
+    act(() => onSnapshot(compact));
+    expect(hook.result.current.pendingPlatformOperations).toEqual([data]);
+    expect(mocks.decideOperation).not.toHaveBeenCalled();
+    await act(async () => hook.result.current.handlePlatformOperation('notice', 'confirm'));
+    act(() => onSnapshot(full));
+    act(() => onEvent(event));
+    expect(hook.result.current.pendingPlatformOperations).toEqual([]);
+    await act(async () => hook.result.current.handlePlatformOperation('notice', 'confirm'));
+    expect(mocks.decideOperation).toHaveBeenCalledExactlyOnceWith('session', 'notice', 'confirm');
+  });
+
+  it('blocks stale, malformed and conflicting notification data at the decision boundary while preserving rejection', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('session'));
+    const [, onEvent, , , , , onSnapshot] = mocks.send.mock.calls[0];
+    const data = { action: 'SEND_NOTIFICATION', target: 'feishu', risk: 'EXTERNAL_DELIVERY',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(), notificationMessage: '[INFO] exact' };
+    const event = (operationId: unknown, patch: Record<string, unknown> = {}): AgentEvent => ({
+      type: 'PLATFORM_OPERATION_CONFIRMATION', platformOperationData: { ...data, operationId, ...patch },
+    });
+    act(() => onEvent(event(42)));
+    expect(hook.result.current.pendingPlatformOperations).toEqual([]);
+    const stale = event('changed');
+    act(() => onEvent(stale));
+    const bad = [event('expired', { expiresAt: new Date(Date.now() - 1).toISOString() }),
+      event('changed', { target: 'dingtalk' }), event('object', { notificationMessage: { text: 'body' } }),
+      event('array', { target: ['discord'] }), event('action', { action: false }), event('risk', { risk: null })];
+    act(() => onSnapshot({ ...run, latestSequence: bad.length, events: sequenced(bad) }));
+    act(() => onEvent(stale));
+    const ids = hook.result.current.pendingPlatformOperations.map(item => item.operationId);
+    expect(ids).toHaveLength(bad.length);
+    for (const id of ids) await act(async () => hook.result.current.handlePlatformOperation(id, 'confirm'));
+    expect(mocks.decideOperation).not.toHaveBeenCalled();
+    for (const id of ids) await act(async () => hook.result.current.handlePlatformOperation(id, 'reject'));
+    expect(mocks.decideOperation.mock.calls).toEqual(ids.map(id => ['session', id, 'reject']));
+  });
+
   it('applies a platform acknowledgement to the originating projection after reset and while off-view', async () => {
     let resolve!: (value: unknown) => void;
     mocks.decideOperation.mockReturnValueOnce(new Promise(done => { resolve = done; }));
