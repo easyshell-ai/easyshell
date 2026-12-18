@@ -717,13 +717,62 @@ class ChatEvidenceTest {
     void sessionMaterialRequiresALiveReferenceInTheViewingChat() {
         var block = Map.of("blockRef", "project:ref", "revision", "42", "title", "Note", "content", "PRIVATE");
         cards.record(request, "BLOCK", block);
+        cards.record(request, "KNOWLEDGE", Map.of("items", List.of(block, block)));
+        commit(1);
+        branches.initialize(new State("chat", 0, null, null, null, null), List.of(new Entry("chat", 1)), 7, "INITIAL");
+        branches.initialize(new State("fork", 0, null, "chat", 1L, "THROUGH"), List.of(new Entry("chat", 1)), 8, "FORK");
         when(materials.read(7L, "chat", "project:ref", "CURRENT", null))
                 .thenReturn(Map.copyOf(block)).thenThrow(new BusinessException(404, "withdrawn"));
-        var available = cards.read("chat", null, "run", 7L).items().get(0).value();
+        when(materials.read(8L, "fork", "project:ref", "CURRENT", null)).thenThrow(new BusinessException(403, "denied"));
+        var visible = cards.read("chat", 1L, null, 7L).items();
+        var available = visible.get(0).value();
         assertThat(available.path("sessionId").textValue()).isEqualTo("chat");
         assertThat(available.toString()).contains("Note").doesNotContain("PRIVATE");
-        assertThat(cards.read("chat", null, "run", 7L).items().get(0).value().isEmpty()).isTrue();
+        assertThat(visible.get(1).value().at("/items/0")).isEqualTo(available);
+        assertThat(visible.get(1).value().at("/items/1")).isEqualTo(available);
+        for (var hidden : List.of(cards.read("fork", 1L, null, 8L), cards.read("chat", null, "run", 7L))) {
+            assertThat(hidden.items().get(0).value().isEmpty()).isTrue();
+            assertThat(hidden.items().get(1).value().path("coverage").textValue()).isEqualTo("UNAVAILABLE");
+            assertThat(hidden.toString()).doesNotContain("Note", "project:ref", "sessionId");
+        }
+        verify(materials, times(2)).read(7L, "chat", "project:ref", "CURRENT", null);
+        verify(materials).read(8L, "fork", "project:ref", "CURRENT", null);
+        verifyNoMoreInteractions(materials);
         verifyNoInteractions(knowledge);
+    }
+
+    @Test
+    void repeatedProofsShareOneLookupPerScopeAndRecheckBothGrantsAndDenialsOnTheNextRead() {
+        var first = Map.of("blockRef", "local:ref", "baseId", "first", "revision", "42");
+        var second = Map.of("blockRef", "local:ref", "baseId", "second", "revision", "42");
+        cards.record(request, "BLOCK", first);
+        cards.record(request, "KNOWLEDGE", Map.of("items", List.of(first, second, first, second,
+                Map.of("blockRef", "local:ref", "baseId", "first"))));
+        when(knowledge.read(7L, "local:ref", "first", "CURRENT", null, null))
+                .thenReturn(Map.of("blockRef", "local:ref", "revision", "42", "title", "Original"))
+                .thenReturn(Map.of("blockRef", "local:ref", "revision", "43", "title", "Replacement"));
+        when(knowledge.read(7L, "local:ref", "second", "CURRENT", null, null))
+                .thenThrow(new BusinessException(403, "denied"))
+                .thenReturn(Map.of("blockRef", "local:ref", "revision", "42", "title", "Restored"));
+
+        var initial = cards.read("chat", null, "run", 7L).items();
+        assertThat(initial.get(0).value().path("title").textValue()).isEqualTo("Original");
+        var page = initial.get(1).value();
+        assertThat(page.path("coverage").textValue()).isEqualTo("PARTIAL");
+        assertThat(page.at("/items/0")).isEqualTo(initial.get(0).value());
+        assertThat(page.at("/items/2")).isEqualTo(initial.get(0).value());
+        for (int index : List.of(1, 3, 4)) assertThat(page.path("items").get(index).isEmpty()).isTrue();
+        verify(knowledge).read(7L, "local:ref", "first", "CURRENT", null, null);
+        verify(knowledge).read(7L, "local:ref", "second", "CURRENT", null, null);
+
+        var refreshed = cards.read("chat", null, "run", 7L).items();
+        assertThat(refreshed.get(0).value().isEmpty()).isTrue();
+        var items = refreshed.get(1).value().path("items");
+        for (int index : List.of(0, 2, 4)) assertThat(items.get(index).isEmpty()).isTrue();
+        for (int index : List.of(1, 3)) assertThat(items.get(index).path("title").textValue()).isEqualTo("Restored");
+        verify(knowledge, times(2)).read(7L, "local:ref", "first", "CURRENT", null, null);
+        verify(knowledge, times(2)).read(7L, "local:ref", "second", "CURRENT", null, null);
+        verifyNoMoreInteractions(knowledge);
     }
 
     @Test
@@ -758,11 +807,14 @@ class ChatEvidenceTest {
         other.put("connectorId", otherSelection);
         var stale = externalHit();
         stale.put("revision", "r6");
+        var switched = externalHit();
+        switched.put("connectorId", otherSelection);
         var local = Map.of("blockRef", "local:doc", "revision", "1", "connectorName", "PRIVATE");
         cards.record(request, "BLOCK", externalHit());
-        cards.record(request, "KNOWLEDGE", Map.of("items", List.of(externalHit(), other, stale, local)));
+        cards.record(request, "KNOWLEDGE", Map.of("items", List.of(externalHit(), other, stale, local, switched, switched)));
         verifyNoInteractions(connectors);
         when(knowledge.read(7L, EXTERNAL_REF, null, "CURRENT", null, SELECTION)).thenReturn(externalHit());
+        when(knowledge.read(7L, EXTERNAL_REF, null, "CURRENT", null, otherSelection)).thenReturn(externalHit());
         when(knowledge.read(7L, otherRef, null, "CURRENT", null, otherSelection)).thenReturn(other);
         when(knowledge.read(7L, "local:doc", null, "CURRENT", null, null))
                 .thenReturn(Map.of("blockRef", "local:doc", "revision", "1", "title", "Local"));
@@ -785,6 +837,8 @@ class ChatEvidenceTest {
         assertThat(page.at("/items/2").isEmpty()).isTrue();
         assertThat(page.at("/items/3/title").textValue()).isEqualTo("Local");
         assertThat(page.at("/items/3").has("connectorName")).isFalse();
+        assertThat(page.at("/items/4").isEmpty()).isTrue();
+        assertThat(page.at("/items/5").isEmpty()).isTrue();
         assertThat(result.toString()).doesNotContain("PRIVATE", "https:", "description");
         assertThat(db.queryForList("SELECT card_json FROM ai_chat_evidence_ref", String.class))
                 .allSatisfy(row -> assertThat(row).doesNotContain("connectorName", "Manuals", "Runbooks", "PRIVATE", "url", "title"));

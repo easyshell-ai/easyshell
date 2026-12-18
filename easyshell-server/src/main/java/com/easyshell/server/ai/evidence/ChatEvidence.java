@@ -38,6 +38,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -305,6 +306,8 @@ public class ChatEvidence {
             }
         }, source, runId == null ? messageId : runId);
         var titles = siteTitles(actor, cards);
+        // One active context and origin per read. Share only display metadata or denial, never block content.
+        var blocks = new HashMap<BlockProof, Optional<BlockLabel>>();
         var external = new HashMap<String, List<ObjectNode>>();
         for (var card : cards) {
             var value = card.value();
@@ -316,7 +319,7 @@ public class ChatEvidence {
                     for (var item : items) {
                         if (!(item instanceof ObjectNode row)) continue;
                         if (records) showSite(row, titles);
-                        else showBlock(actor, sessionId, row, external);
+                        else showBlock(actor, sessionId, row, blocks, external);
                         if (!row.isEmpty()) visible++;
                     }
                     if (visible < items.size() || items.isEmpty() && value.at("/counts/total").asLong() > 0) {
@@ -335,7 +338,7 @@ public class ChatEvidence {
                     }
                 }
                 case "DETAIL" -> showSite(value, titles);
-                case "BLOCK" -> showBlock(actor, sessionId, value, external);
+                case "BLOCK" -> showBlock(actor, sessionId, value, blocks, external);
                 case "TRACE" -> { }
                 default -> throw new IllegalStateException("Invalid chat evidence kind");
             }
@@ -540,37 +543,52 @@ public class ChatEvidence {
         else card.put("title", title);
     }
 
-    private void showBlock(Long actor, String sessionId, ObjectNode card, Map<String, List<ObjectNode>> external) {
-        String ref = card.path("blockRef").asText(null);
+    private record BlockProof(Long actor, String sessionId, String ref, String baseId, String connectorId, String revision) {}
+    private record BlockLabel(String title, String source, String sessionId) {}
+
+    private void showBlock(Long actor, String sessionId, ObjectNode card, Map<BlockProof, Optional<BlockLabel>> blocks,
+                           Map<String, List<ObjectNode>> external) {
+        String ref = card.path("blockRef").textValue();
         if (ref == null) return;
+        if (!card.hasNonNull("revision")) {
+            card.removeAll();
+            return;
+        }
+        var proof = new BlockProof(actor, sessionId, ref, card.path("baseId").textValue(),
+                card.path("connectorId").textValue(), card.get("revision").asText());
+        var label = blocks.computeIfAbsent(proof, this::resolveBlock).orElse(null);
+        if (label == null) {
+            card.removeAll();
+            return;
+        }
+        if (label.title() != null) card.put("title", label.title());
+        if (label.source() != null) card.put("source", label.source());
+        if (label.sessionId() != null) card.put("sessionId", label.sessionId());
+        if (proof.connectorId() != null) external.computeIfAbsent(proof.connectorId(), key -> new ArrayList<>()).add(card);
+    }
+
+    private Optional<BlockLabel> resolveBlock(BlockProof proof) {
         try {
-            boolean project = ref.startsWith("project:");
-            String connectorId = card.path("connectorId").textValue();
+            boolean project = proof.ref().startsWith("project:");
+            String connectorId = proof.connectorId();
             // External references are pinned to an actor and selection. CURRENT is a local cache read only.
-            var current = project ? materials.read(actor, sessionId, ref, "CURRENT", null)
-                    : knowledge.read(actor, ref, card.path("baseId").textValue(), "CURRENT", null, connectorId);
-            if (current == null || "UNAVAILABLE".equals(current.get("status")) || !ref.equals(current.get("blockRef"))
-                    || !card.hasNonNull("revision")
-                    || !card.get("revision").asText().equals(Objects.toString(current.get("revision"), null))) {
-                card.removeAll();
-                return;
+            var current = project ? materials.read(proof.actor(), proof.sessionId(), proof.ref(), "CURRENT", null)
+                    : knowledge.read(proof.actor(), proof.ref(), proof.baseId(), "CURRENT", null, connectorId);
+            if (current == null || "UNAVAILABLE".equals(current.get("status")) || !proof.ref().equals(current.get("blockRef"))
+                    || !proof.revision().equals(Objects.toString(current.get("revision"), null))) {
+                return Optional.empty();
             }
             if (connectorId != null) {
                 if (!connectorId.equals(current.get("connectorId")) || !"HIT".equals(current.getOrDefault("status", "HIT"))
                         || "UNAVAILABLE".equals(current.get("coverage"))
-                        || !"external".equals(current.getOrDefault("source", "external"))) card.removeAll();
-                else {
-                    card.put("source", "external");
-                    external.computeIfAbsent(connectorId, key -> new ArrayList<>()).add(card);
-                }
-                return;
+                        || !"external".equals(current.getOrDefault("source", "external"))) return Optional.empty();
+                return Optional.of(new BlockLabel(null, "external", null));
             }
-            if (current.get("title") instanceof String title) card.put("title", title);
-            if (current.get("source") instanceof String source) card.put("source", source);
-            if (project) card.put("sessionId", sessionId);
+            return Optional.of(new BlockLabel(current.get("title") instanceof String title ? title : null,
+                    current.get("source") instanceof String source ? source : null, project ? proof.sessionId() : null));
         } catch (BusinessException denied) {
             if (denied.getCode() >= 500) throw denied;
-            card.removeAll();
+            return Optional.empty();
         }
     }
 
