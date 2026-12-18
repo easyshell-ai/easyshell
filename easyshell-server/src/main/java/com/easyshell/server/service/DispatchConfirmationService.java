@@ -173,7 +173,7 @@ public class DispatchConfirmationService implements DispatchEvidenceVerifier {
         if (risk.getOverallRisk() == RiskLevel.LOW && !AiOpsRepairService.SOURCE.equals(source)
                 && !AiOpsCollectorApprovals.SOURCE.equals(source))
             throw new BusinessException(400, "Script does not require confirmation");
-        if (risk.getOverallRisk() == RiskLevel.BANNED) throw new BusinessException(449, "Script is blocked");
+        if (risk.getOverallRisk() == RiskLevel.BANNED) throw new BusinessException(449, TaskService.SCRIPT_BLOCKED, "Script is blocked");
         var ids = new TreeSet<String>();
         List<TaskTargetSnapshot.Target> targets;
         if (provenance.source() != null) {

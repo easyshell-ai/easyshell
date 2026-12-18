@@ -12,6 +12,9 @@ import java.util.List;
 
 public interface TaskService {
 
+    String SCRIPT_BLOCKED = "SCRIPT_BLOCKED";
+    String CONFIRMATION_REQUIRED = "SCRIPT_CONFIRMATION_REQUIRED";
+
     default Task createAndDispatchSelected(TaskCreateRequest request, Long actor,
             com.easyshell.server.model.dto.DispatchSource source,
             List<com.easyshell.server.ai.resource.ResourceScope> expectedProofs) {

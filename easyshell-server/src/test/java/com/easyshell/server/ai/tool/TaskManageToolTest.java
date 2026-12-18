@@ -104,7 +104,7 @@ class TaskManageToolTest {
     void createTask_blockedByRiskGate_convertsToConfirmation() {
         when(agentRepository.existsById("ag_1")).thenReturn(true);
         when(taskService.createAndDispatch(any(TaskCreateRequest.class), eq(42L)))
-                .thenThrow(new BusinessException(449, "包含高危命令，需管理员审批后执行"));
+                .thenThrow(new BusinessException(449, TaskService.CONFIRMATION_REQUIRED, "Dispatch blocked pending review"));
         when(taskService.submitForConfirmation(any(TaskCreateRequest.class), eq(42L), eq("ai-chat"), eq("10.0.0.1")))
                 .thenReturn(task("task_confirm", 42L));
 
@@ -121,7 +121,7 @@ class TaskManageToolTest {
     void createTask_blockedInChatContext_usesChatConfirmation() {
         when(agentRepository.existsById("ag_1")).thenReturn(true);
         when(taskService.createAndDispatch(any(TaskCreateRequest.class), eq(42L)))
-                .thenThrow(new BusinessException(449, "需人工确认"));
+                .thenThrow(new BusinessException(449, TaskService.CONFIRMATION_REQUIRED, "需人工确认"));
         when(taskService.submitForConfirmation(any(TaskCreateRequest.class), eq(42L), eq("ai-chat"),
                 eq("10.0.0.1"), any(), org.mockito.ArgumentMatchers.isNull())).thenReturn(task("task_chat_confirm", 42L));
 
@@ -132,6 +132,19 @@ class TaskManageToolTest {
         assertThat(result).contains("task_chat_confirm");
         verify(taskService).submitForConfirmation(any(TaskCreateRequest.class), eq(42L), eq("ai-chat"),
                 eq("10.0.0.1"), any(), org.mockito.ArgumentMatchers.isNull());
+    }
+
+    @Test
+    void bannedAndUnclassifiedRejectionsCannotCreateAConfirmation() {
+        when(agentRepository.existsById("ag_1")).thenReturn(true);
+        when(taskService.createAndDispatch(any(TaskCreateRequest.class), eq(42L)))
+                .thenThrow(new BusinessException(449, TaskService.SCRIPT_BLOCKED, "需人工确认"))
+                .thenThrow(new BusinessException(449, "Confirmation required"));
+        var scoped = tool.forUser(42L, "10.0.0.1");
+        scoped.createTask("df -h", "ag_1", "disk check", 60);
+        scoped.createTask("df -h", "ag_1", "disk check", 60);
+        verify(taskService, org.mockito.Mockito.times(2)).createAndDispatch(any(), eq(42L));
+        org.mockito.Mockito.verifyNoMoreInteractions(taskService);
     }
 
     @Test

@@ -256,49 +256,34 @@ public class TaskManageTool {
             request.setAgentIds(agentIdList);
             request.setTimeoutSeconds(timeoutSeconds > 0 ? timeoutSeconds : 3600);
 
-            var invocation = com.easyshell.server.ai.tool.scope.ServerToolInvocation.current();
-            boolean trackedChatCall = invocation != null && invocation.context() != null && currentSessionId != null;
-            String sourceIp = currentSourceIp == null || currentSourceIp.isBlank() ? "ai-chat" : currentSourceIp;
-            Task task = trackedChatCall
-                    ? taskService.createAndDispatch(request, currentUserId,
-                            DispatchSource.chatSession(currentSessionId, sourceIp), null)
-                    : taskService.createAndDispatch(request, currentUserId);
-            return String.format("任务创建成功！任务ID: %s, 名称: %s, 目标主机数: %d",
-                    task.getId(), task.getName(), request.getAgentIds().size());
-        } catch (BusinessException blocked) {
-            if (blocked.getCode() != 449) return "创建任务失败: " + blocked.getMessage();
-            if (blocked.getMessage() != null && (blocked.getMessage().contains("blocked")
-                    || blocked.getMessage().contains("封禁"))) {
-                return "任务被拒绝：脚本命中封禁规则，不能通过确认解除。";
-            }
-            try {
-                String sourceIp = currentSourceIp == null || currentSourceIp.isBlank() ? "ai-chat" : currentSourceIp;
-                Task pending = currentSessionId == null || currentSessionId.isBlank()
-                        ? taskService.submitForConfirmation(requestForConfirmation(agentIds, scriptContent, name, timeoutSeconds),
-                            currentUserId, "ai-chat", sourceIp)
-                        : taskService.submitForConfirmation(requestForConfirmation(agentIds, scriptContent, name, timeoutSeconds),
-                            currentUserId, "ai-chat", sourceIp,
-                            DispatchSource.chatSession(currentSessionId, sourceIp), null);
-                return "脚本需要人工确认，已生成待确认记录。任务ID: " + pending.getId()
-                        + "\n请在聊天输入框上方的确认卡或任务中心由本人确认；确认后不会重复创建任务。";
-            } catch (BusinessException rejected) {
-                return "任务未创建：" + rejected.getMessage();
-            }
+            return dispatch(request);
         } catch (Exception e) {
             return "创建任务失败: " + e.getMessage();
         }
     }
 
-    private TaskCreateRequest requestForConfirmation(String agentIds, String scriptContent,
-                                                      String name, int timeoutSeconds) {
-        List<String> agentIdList = List.of(agentIds.split(",")).stream()
-                .map(String::trim).filter(s -> !s.isEmpty()).toList();
-        TaskCreateRequest request = new TaskCreateRequest();
-        request.setName(name);
-        request.setScriptContent(scriptContent);
-        request.setAgentIds(agentIdList);
-        request.setTimeoutSeconds(timeoutSeconds > 0 ? timeoutSeconds : 3600);
-        return request;
+    private String dispatch(TaskCreateRequest request) {
+        var invocation = com.easyshell.server.ai.tool.scope.ServerToolInvocation.current();
+        String sourceIp = currentSourceIp == null || currentSourceIp.isBlank() ? "ai-chat" : currentSourceIp;
+        var source = currentSessionId == null || currentSessionId.isBlank() ? null
+                : DispatchSource.chatSession(currentSessionId, sourceIp);
+        try {
+            Task task = invocation != null && invocation.context() != null && source != null
+                    ? taskService.createAndDispatch(request, currentUserId, source, null)
+                    : taskService.createAndDispatch(request, currentUserId);
+            return String.format("任务创建成功！任务ID: %s, 名称: %s, 目标主机数: %d",
+                    task.getId(), task.getName(), request.getAgentIds().size());
+        } catch (BusinessException blocked) {
+            if (TaskService.SCRIPT_BLOCKED.equals(blocked.getErrorCode())) {
+                return "任务被拒绝：脚本命中封禁规则，不能通过确认解除。";
+            }
+            if (blocked.getCode() != 449 || !TaskService.CONFIRMATION_REQUIRED.equals(blocked.getErrorCode())) throw blocked;
+            Task pending = source == null
+                    ? taskService.submitForConfirmation(request, currentUserId, "ai-chat", sourceIp)
+                    : taskService.submitForConfirmation(request, currentUserId, "ai-chat", sourceIp, source, null);
+            return "脚本需要人工确认，已生成待确认记录。任务ID: " + pending.getId()
+                    + "\n请在聊天输入框上方的确认卡或任务中心由本人确认；确认后不会重复创建任务。";
+        }
     }
 
     private String formatTaskStatus(Integer status) {

@@ -520,19 +520,18 @@ public class TaskServiceImpl implements TaskService {
                                  DispatchEvidenceVerifier.DispatchContext context) {
         RiskAssessment risk = riskEngine.assessScript(scriptContent);
 
+        if (risk.getOverallRisk() == RiskLevel.BANNED) {
+            log.warn("Blocked banned script dispatch: authority={}", authority);
+            throw new BusinessException(449, SCRIPT_BLOCKED, "Script is blocked");
+        }
         if (authority == null) {
             if (risk.getOverallRisk() != RiskLevel.LOW) {
                 log.warn("Blocked dispatch at chokepoint: risk={}", risk.getOverallRisk());
-                throw new BusinessException(449, "需人工确认");
+                throw new BusinessException(449, CONFIRMATION_REQUIRED, "需人工确认");
             }
             return;
         }
 
-        // Reject blocked commands without consuming prepared evidence.
-        if (risk.getOverallRisk() == RiskLevel.BANNED) {
-            log.warn("Blocked banned script dispatch despite authority={}", authority);
-            throw new BusinessException(449, "Script is blocked");
-        }
         if (authority == DispatchAuthority.AI_OPS_REUSE && risk.getOverallRisk() == RiskLevel.HIGH) {
             throw new BusinessException(449, "Current risk requires a personal confirmation");
         }
