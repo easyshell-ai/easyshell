@@ -150,6 +150,7 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
   const selectedProbeIds = Form.useWatch('probeIds', form) ?? initial.probeIds;
   const selectedObjective = Form.useWatch('objective', form) ?? initial.objective;
   const selectedChannels = Form.useWatch('notifyChannels', form) ?? initial.notifyChannels;
+  const notifyCompleted = Form.useWatch('notifyCompleted', form) ?? initial.notifyCompleted;
   const initialProvider = plan?.provider === 'default' ? '' : plan?.provider ?? '';
   const initialModel = plan?.model ?? '';
   const catalog = useWorkspaceModels();
@@ -642,9 +643,15 @@ function PlanForm({ plan, startManual = false, approvalDisabled, close, saved, c
             onOpenChange={open => { if (open) config.reload(); }} />
         </OpsFormField>
         <Button type="link" size="small" onClick={() => requestSettings('channels')}>{t('aiOps.manageChannels')}</Button>
-        <OpsFormField name="notifyCompleted" fieldId={fieldId('notifyCompleted')} label={t('aiOps.notifyCompleted')} valuePropName="checked"
-          hint={t('aiOps.notifyHint')}><Switch aria-label={t('aiOps.notifyCompleted')} /></OpsFormField>
+        <OpsFormField name="notifyCompleted" fieldId={fieldId('notifyCompleted')} label={t('aiOps.notifyCompleted')} valuePropName="checked">
+          <Switch aria-label={t('aiOps.notifyCompleted')} />
+        </OpsFormField>
       </details>
+      <div className="ops-plan-hint" role="status" aria-atomic="true">
+        <strong>{t(notifyCompleted ? 'aiOps.notifyRecoveryOn' : 'aiOps.notifyRecoveryOff')}</strong>
+        <div>{t('aiOps.notifyInApp')}</div>
+        <div>{t(externalChannels ? 'aiOps.notifyExternalSelected' : 'aiOps.notifyExternalNone')}</div>
+      </div>
     </Form>;
   if (card) return <div className="ops-editor ops-plan-card">
     {fields}

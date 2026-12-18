@@ -153,9 +153,19 @@ it('keeps the plan defaults, notification edits and network-only scope without s
   mount(card);
   expect(screen.queryByRole('combobox', { name: 'aiOps.hosts' })).toBeNull();
   expect(screen.getByText('workspaceModels.formInherit')).toBeTruthy();
+  expect(screen.getByText('aiOps.notifyRecoveryOff').closest('details')).toBeNull();
+  expect(screen.getByText('aiOps.notifyInApp').closest('details')).toBeNull();
+  expect(screen.getByText('aiOps.notifyExternalNone').closest('details')).toBeNull();
   fireEvent.click(screen.getByText('settingsDialog.advanced'));
   await choose('monitor.notifyChannels', 'scheduled.channel.slack');
+  await screen.findByText('aiOps.notifyExternalSelected');
+  expect(screen.getByText('aiOps.notifyRecoveryOff')).toBeTruthy();
   fireEvent.click(screen.getByRole('switch', { name: 'aiOps.notifyCompleted' }));
+  fireEvent.click(screen.getByText('settingsDialog.advanced'));
+  expect((await screen.findByText('aiOps.notifyRecoveryOn')).closest('details')).toBeNull();
+  expect(screen.getByText('aiOps.notifyExternalSelected').closest('details')).toBeNull();
+  expect(screen.queryByText('aiOps.notifyRecoveryOff')).toBeNull();
+  expect(screen.queryByText('aiOps.notifyExternalNone')).toBeNull();
   expect(card.onEdit.mock.lastCall?.[0]).toMatchObject({
     targetType: null, targetIds: [], networkTargets: [address], notifyCompleted: true, notifyChannels: ['inapp', 'slack'],
   });
@@ -166,6 +176,23 @@ it('keeps the plan defaults, notification edits and network-only scope without s
     name: 'Watch CPU', objective: 'Watch CPU', targetType: null, targetIds: [], networkTargets: [address], probeIds: [],
     enabled: true, autoConfigure: true, notifyChannels: ['inapp', 'slack'], notifyCompleted: true,
   });
+});
+
+it('keeps in-app notices visible in the modal even when the saved channel list is empty', async () => {
+  render(<MemoryRouter><OpsPlanEditor plan={{ ...plan, notifyCompleted: true, notifyChannels: [] }}
+    close={vi.fn()} saved={vi.fn()} /></MemoryRouter>);
+  expect(screen.getByText('settingsDialog.advanced').closest('details')?.open).toBe(false);
+  expect(screen.getByText('aiOps.notifyRecoveryOn').closest('details')).toBeNull();
+  expect(screen.getByText('aiOps.notifyExternalNone').closest('details')).toBeNull();
+  expect(screen.getByText('aiOps.notifyInApp').closest('details')).toBeNull();
+  fireEvent.click(screen.getByText('settingsDialog.advanced'));
+  fireEvent.click(screen.getByRole('switch', { name: 'aiOps.notifyCompleted' }));
+  await screen.findByText('aiOps.notifyRecoveryOff');
+  expect(screen.getByText('aiOps.notifyInApp')).toBeTruthy();
+  await choose('monitor.notifyChannels', 'scheduled.channel.slack');
+  await screen.findByText('aiOps.notifyExternalSelected');
+  expect(screen.getByText('aiOps.notifyInApp')).toBeTruthy();
+  expect(http.put).not.toHaveBeenCalled();
 });
 
 it('refreshes similar plans on a scope change and ignores an obsolete response', async () => {
