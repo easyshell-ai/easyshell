@@ -319,7 +319,9 @@ it.each([undefined, { id: 'different' }, { type: 'SECURITY_SCAN' }, { version: 3
   expect(document.body.textContent).not.toMatch(/leaked|lost|unknown/);
   fireEvent.click(screen.getByText('common.retry'));
   await screen.findByText(copy.discarded);
-  expect(read.mock.calls.slice(1).map(([url]) => url)).toEqual([draftPath, draftPath, draftPath, draftPath, planReply]);
+  // The cancellation renders before the visible receipt's passive effect reads its reply.
+  await waitFor(() => expect(read.mock.calls.slice(1).map(([url]) => url))
+    .toEqual([draftPath, draftPath, draftPath, draftPath, planReply]));
   expect(post).toHaveBeenCalledOnce();
 });
 
