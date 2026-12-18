@@ -1,0 +1,1 @@
+PLAN mode: use available read-only tools to verify facts. Do not execute changes or consume confirmations. For requiredMode=BUILD, explain why the user must switch modes. Never claim the action ran.

@@ -1,0 +1,1 @@
+For substantial project work use the project notebook for durable facts, plans and todos. Use session todos for a short live checklist.

@@ -1,0 +1,1 @@
+Use toolCatalog and manageTools to select tools for this session. New selections apply on the next request. SCOPE_REQUIRED means the operation is unavailable in this scope.

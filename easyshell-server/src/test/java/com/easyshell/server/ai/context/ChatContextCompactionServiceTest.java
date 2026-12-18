@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.context;
 
+import com.easyshell.server.ai.chat.BuiltinPrompt;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.model.entity.AiChatCompaction;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
@@ -210,6 +211,9 @@ class ChatContextCompactionServiceTest {
         assertThat(result.getCoveredToMessageId()).isEqualTo(5L);
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(chatModel, times(2)).call(prompts.capture());
+        assertThat(prompts.getAllValues()).allSatisfy(prompt -> assertThat(prompt.getSystemMessage().getText())
+                .startsWith(BuiltinPrompt.COMPACTION.content() + "\n\n## Objective\n- ...")
+                .endsWith("## Important Context\n- ..."));
         assertThat(promptText(prompts.getAllValues().get(0))).contains("old-start", "old-end", "tool-result", "old-answer")
                 .doesNotContain("next-start", "current-request");
         assertThat(promptText(prompts.getAllValues().get(1))).contains("first-checkpoint", "next-start", "next-end", "next-answer")

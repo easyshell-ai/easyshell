@@ -1,6 +1,6 @@
 package com.easyshell.server.ai.assistant;
 
-import com.easyshell.server.ai.chat.SystemPrompts;
+import com.easyshell.server.ai.chat.BuiltinPrompt;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.knowledge.external.ConnectorTransport;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
@@ -294,7 +294,7 @@ class ExternalChatIntegrationTest {
         // path must now summarize the prefix and use the resulting checkpoint for inference.
         String next = "What is jitter?";
         String previousBuffer = settings.get("ai.compaction.buffer", "15%");
-        int ceiling = tokens.estimate(SystemPrompts.OPS_ASSISTANT) + tokens.estimate(next) + 8;
+        int ceiling = tokens.estimate(BuiltinPrompt.BASE.content()) + tokens.estimate(next) + 8;
         try {
             configure("ai.compaction.buffer", Integer.toString(models.getContextWindowSize("openai") - ceiling));
             askOrdinary(next, "Jitter is variation in delay.");

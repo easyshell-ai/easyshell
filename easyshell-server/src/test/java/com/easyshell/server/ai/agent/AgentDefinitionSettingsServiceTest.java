@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.agent;
 
+import com.easyshell.server.ai.chat.BuiltinPrompt;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.SystemConfigRepository;
@@ -25,11 +26,16 @@ class AgentDefinitionSettingsServiceTest {
             var transactions = new TransactionTemplate(new JpaTransactionManager(factory));
             var service = new AgentDefinitionSettingsService(repository, new ObjectMapper());
             transactions.executeWithoutResult(status -> {
-                assertThat(service.settings().slots()).extracting(AgentDefinitionCatalog.Slot::key)
+                var defaults = service.settings();
+                assertThat(defaults.slots()).extracting(AgentDefinitionCatalog.Slot::key)
                         .containsExactly("expert", "operations", "security");
-                assertThat(service.settings().legacyExecutionIntegrated()).isTrue();
-                assertThat(service.settings().legacyRoleMapping()).isEmpty();
-                assertThat(service.settings().slots()).allSatisfy(slot -> {
+                String safety = " " + BuiltinPrompt.AGENT_SAFETY.content();
+                assertThat(defaults.slots()).extracting(AgentDefinitionCatalog.Slot::systemPrompt)
+                        .containsExactly(BuiltinPrompt.EXPERT.content() + safety,
+                                BuiltinPrompt.OPERATIONS.content() + safety, BuiltinPrompt.SECURITY.content() + safety);
+                assertThat(defaults.legacyExecutionIntegrated()).isTrue();
+                assertThat(defaults.legacyRoleMapping()).isEmpty();
+                assertThat(defaults.slots()).allSatisfy(slot -> {
                     assertThat(slot.canBePrimary()).isTrue();
                     assertThat(slot.canBeSubagent()).isTrue();
                 });

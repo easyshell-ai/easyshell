@@ -865,7 +865,7 @@ public class AiChatService {
                 loadHistory(subscriptionRequest, HistoryScope.GLOBAL);
                 if (workspaceCapture != null && !workspaceCapture.hasHosts()) {
                     subscriptionRequest.getHistory().add(0, new SystemMessage(
-                            "The selected scope has no target hosts. Host access and dispatch are unavailable."));
+                            com.easyshell.server.ai.chat.BuiltinPrompt.EMPTY_TARGETS.content()));
                 }
                 if (report == null) humanTurns.bind(subscriptionRequest, saved, registered.finalized);
                 if (existingSession == null) triggerPreviousSessionSummarization(userId, sid);

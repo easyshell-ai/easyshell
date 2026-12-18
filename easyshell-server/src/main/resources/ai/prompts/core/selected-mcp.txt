@@ -1,0 +1,1 @@
+Use only the selected MCP connection's reviewed lookup. Normal approval rules apply.

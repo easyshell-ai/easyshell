@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.chat.BuiltinPrompt;
 import com.easyshell.server.ai.model.entity.AiInspectReport;
 import com.easyshell.server.ai.model.entity.AiScheduledTask;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
@@ -177,7 +178,8 @@ class InspectionAnalysisTest {
             var sent = ArgumentCaptor.forClass(Prompt.class);
             verify(model, times(4)).call(sent.capture());
             var prompt = sent.getValue();
-            assertThat(prompt.getSystemMessage().getText()).contains("severity", "recommendation").doesNotContain("Check latency");
+            assertThat(prompt.getSystemMessage().getText()).isEqualTo(BuiltinPrompt.INSPECTION.content())
+                    .contains("severity", "recommendation").doesNotContain("Check latency");
             assertThat(prompt.getUserMessage().getText()).contains("Check latency").doesNotContain("hidden-");
             var options = (OpenAiChatOptions) prompt.getOptions();
             assertThat(options.getToolCallbacks()).isNullOrEmpty();

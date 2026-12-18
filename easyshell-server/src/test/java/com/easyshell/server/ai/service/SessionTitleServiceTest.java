@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.chat.BuiltinPrompt;
 import com.easyshell.server.ai.memory.AiBackgroundTasks;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
@@ -128,6 +129,7 @@ class SessionTitleServiceTest {
         when(model.call(any(Prompt.class))).thenAnswer(call -> {
             Prompt prompt = call.getArgument(0);
             assertThat(prompt.getInstructions()).hasSize(2);
+            assertThat(prompt.getSystemMessage().getText()).isEqualTo(BuiltinPrompt.TITLE.content());
             assertThat(prompt.getUserMessage().getText()).startsWith("你是谁\n看下磁盘占用\n")
                     .doesNotContain("reverted", "synthetic", "fourth", "confidential");
             session.setTitlePending(false);

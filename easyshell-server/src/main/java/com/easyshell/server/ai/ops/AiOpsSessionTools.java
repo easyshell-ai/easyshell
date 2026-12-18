@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.ops;
 
+import com.easyshell.server.ai.chat.BuiltinPrompt;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.ai.tool.scope.OpsSessionToolProvider;
 import com.easyshell.server.common.exception.BusinessException;
@@ -49,21 +50,10 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
     private final AiOpsNativeMonitors nativeMonitors;
     private final MonitorSourceDecisions sources;
 
-    private static final String CONFIGURATION = configurationInstructions();
-
-    private static String configurationInstructions() {
-        var resource = new org.springframework.core.io.ClassPathResource("ai/prompts/operations/configuration.txt");
-        try {
-            return resource.getContentAsString(java.nio.charset.StandardCharsets.UTF_8).strip();
-        } catch (java.io.IOException unavailable) {
-            throw new IllegalStateException("Missing operations configuration instructions", unavailable);
-        }
-    }
-
     @Override
     public String operationsInstructions(AiToolContext context) {
         return context.links().configuration() && context.links().operations().actorId() == context.userId()
-                ? CONFIGURATION : "";
+                ? BuiltinPrompt.CONFIGURATION.content() : "";
     }
 
     @Override

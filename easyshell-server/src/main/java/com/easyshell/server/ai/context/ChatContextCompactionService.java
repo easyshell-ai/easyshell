@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.context;
 
+import com.easyshell.server.ai.chat.BuiltinPrompt;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.model.entity.AiChatCompaction;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
@@ -114,22 +115,8 @@ public class ChatContextCompactionService {
     }
 
     private static final List<Section> SECTIONS = List.of(Section.values());
-    private static final String SUMMARY_SYSTEM_PROMPT = """
-            You maintain a compact, durable checkpoint for an ongoing operations assistant conversation.
-            Summarize the supplied conversation segment for a future model turn.
-
-            Rules:
-            - Return ONLY the Markdown summary, with no preface, commentary, or code fence.
-            - Do not continue the user's task and do not call tools.
-            - Do not mention summarization, compaction, or this instruction.
-            - Fill every section with at least one short single-line item, replacing all placeholders.
-            - Work State contains only its three subsections. Number Next Move items starting at 1.
-            - Preserve exact file paths, symbols, commands, URLs, host IDs, task IDs, error strings,
-              versions, and workflow status (uncommitted/committed/pushed/review/merged).
-            - Keep only unresolved or still-relevant issues.
-            - Use exactly this template and keep every heading:
-
-            """ + SECTIONS.stream().map(Section::template).collect(Collectors.joining("\n\n"));
+    private static final String SUMMARY_SYSTEM_PROMPT = BuiltinPrompt.COMPACTION.content() + "\n\n"
+            + SECTIONS.stream().map(Section::template).collect(Collectors.joining("\n\n"));
 
     private final AiChatSessionRepository sessions;
     private final AiChatCompactionRepository compactions;

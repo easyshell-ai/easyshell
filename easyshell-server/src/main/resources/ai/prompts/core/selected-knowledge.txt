@@ -1,0 +1,1 @@
+Use only the selected knowledge source for knowledge retrieval.

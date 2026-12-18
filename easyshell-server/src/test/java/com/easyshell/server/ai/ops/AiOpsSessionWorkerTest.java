@@ -55,11 +55,11 @@ class AiOpsSessionWorkerTest {
         var request = ArgumentCaptor.forClass(AiChatRequest.class);
         verify(chat).startOperationsRun(request.capture(), eq(71L), eq("ai-ops"), any());
         String message = request.getValue().getMessage();
-        assertThat(message).contains(plan.objective(), "readOpsIncident")
-                .doesNotContain("private-target", "private-agent", "private-sample", "private-scope", "incidentId");
-        assertThat(mapper.readTree(message.substring(message.indexOf('{')))).isEqualTo(mapper.readTree("""
-                {"trigger":{"metric":"cpu_percent","value":91.0,"unit":"%","observedAt":"2026-01-02T03:04:05"},
-                 "latest":{"metric":"cpu_percent","value":96.0,"unit":"%","observedAt":"2026-01-02T03:05:05"}}
+        assertThat(mapper.readTree(message)).isEqualTo(mapper.readTree("""
+                {"input":{"kind":"TASK_START","objective":"Investigate utilization"},
+                 "evidence":{
+                   "trigger":{"metric":"cpu_percent","value":91.0,"unit":"%","observedAt":"2026-01-02T03:04:05"},
+                   "latest":{"metric":"cpu_percent","value":96.0,"unit":"%","observedAt":"2026-01-02T03:05:05"}}}
                 """));
     }
 

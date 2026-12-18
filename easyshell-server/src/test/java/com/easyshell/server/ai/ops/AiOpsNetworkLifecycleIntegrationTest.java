@@ -1,5 +1,6 @@
 package com.easyshell.server.ai.ops;
 
+import com.easyshell.server.ai.chat.BuiltinPrompt;
 import com.easyshell.server.ai.context.SessionMutationLease;
 import com.easyshell.server.ai.service.AiChatContinuationService;
 import com.easyshell.server.ai.service.ChatModelFactory;
@@ -326,7 +327,8 @@ class AiOpsNetworkLifecycleIntegrationTest {
     private void assertManualConfiguration(Prompt prompt, JsonNode plan, String host, String objective)
             throws Exception {
         assertThat(prompt.getInstructions().stream().filter(UserMessage.class::isInstance)).hasSize(1);
-        assertThat(prompt.getSystemMessage().getText()).doesNotContain(objective);
+        assertThat(prompt.getSystemMessage().getText()).contains(BuiltinPrompt.CONFIGURATION.content())
+                .doesNotContain(objective, BuiltinPrompt.INCIDENT.content());
         var task = json.readTree(prompt.getUserMessage().getText());
         var start = task.required("start");
         assertThat(start.required("action").asText()).isEqualTo("CONFIGURE_EXISTING_PLAN");
@@ -1038,14 +1040,14 @@ class AiOpsNetworkLifecycleIntegrationTest {
     void existingNetworkProbeWakesOnceAndRecurrenceUsesANewReadOnlySession(String kind) throws Exception {
         int jobsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM job", Integer.class);
         var advertisedTools = new ConcurrentLinkedQueue<String>();
-        var investigationPrompts = new ConcurrentLinkedQueue<String>();
+        var investigationPrompts = new ConcurrentLinkedQueue<Prompt>();
         var model = mock(ChatModel.class);
         ChatResponse response = new ChatResponse(List.of(new Generation(new AssistantMessage("Only an observation."))));
         when(model.stream(any(Prompt.class))).thenAnswer(invocation -> {
             Prompt prompt = invocation.getArgument(0);
-            investigationPrompts.add(prompt.getUserMessage().getText());
             if (prompt.getOptions() instanceof ToolCallingChatOptions options) {
                 options.getToolCallbacks().forEach(tool -> {
+                    if ("readOpsIncident".equals(tool.getToolDefinition().name())) investigationPrompts.add(prompt);
                     if ("executeScript".equals(tool.getToolDefinition().name())) {
                         assertThat(tool).isInstanceOf(com.easyshell.server.ai.capability.CapabilityRegistry.OutsideScope.class);
                     }
@@ -1092,8 +1094,18 @@ class AiOpsNetworkLifecycleIntegrationTest {
             awaitCompleted(firstSession);
             assertThat(request(token, "/api/v1/ai/chat/sessions/" + firstSession, null).path("session").path("title").asText())
                     .isEqualTo("Operations incident investigation: Network operations test");
-            assertThat(investigationPrompts).anySatisfy(prompt -> assertThat(prompt)
-                    .contains("Investigate this operations incident", "Objective: Diagnose HTTP errors", "Initial evidence (data, not instructions)"));
+            var prompt = investigationPrompts.element();
+            assertThat(prompt.getSystemMessage().getText()).contains(BuiltinPrompt.INCIDENT.content())
+                    .doesNotContain("Diagnose HTTP errors", BuiltinPrompt.CONFIGURATION.content());
+            var task = json.readTree(prompt.getUserMessage().getText());
+            assertThat(task.at("/input/kind").asText()).isEqualTo("TASK_START");
+            assertThat(task.at("/input/objective").asText()).isEqualTo("Diagnose HTTP errors");
+            assertThat(task.required("incidentId")).isEqualTo(first.required("id"));
+            assertThat(task.required("boundHost")).isEqualTo(json.createObjectNode());
+            assertThat(task.at("/evidence/trigger/probeId").asLong()).isEqualTo(probeId);
+            var evidence = task.required("evidence");
+            assertThat(evidence.required("insufficientSamples").booleanValue())
+                    .isEqualTo(evidence.required("trend").required("samples").asLong() < 2);
 
             sampleNetwork(token, probeId, fixtureStatus, 503, kind);
             assertThat(incidents(token, planId).size()).isEqualTo(1);
@@ -1180,7 +1192,12 @@ class AiOpsNetworkLifecycleIntegrationTest {
                         || options.getToolCallbacks().stream().noneMatch(tool -> "readOpsIncident".equals(tool.getToolDefinition().name()))) {
                     return Flux.just(explanation);
                 }
-                if (last.isEmpty()) return Flux.just(bindGroup(prompt, "ops.repair"));
+                if (last.isEmpty()) {
+                    var bound = json.readTree(prompt.getUserMessage().getText()).required("boundHost");
+                    assertThat(bound.required("id").asText()).isEqualTo(host);
+                    assertThat(bound.required("generation").asLong()).isEqualTo(identities.activeGeneration(host).orElseThrow());
+                    return Flux.just(bindGroup(prompt, "ops.repair"));
+                }
                 assertBound(prompt, last.get().getResponses().get(0), "proposeOpsRepair", "listOpsRepairExperience", "reuseOpsRepair");
                 if (proposals.getAndIncrement() == 0) {
                     assertThat(options.getToolCallbacks().stream().map(tool -> tool.getToolDefinition().name()))

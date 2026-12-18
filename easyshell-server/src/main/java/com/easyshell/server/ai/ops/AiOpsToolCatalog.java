@@ -2,6 +2,7 @@ package com.easyshell.server.ai.ops;
 
 import com.easyshell.server.ai.capability.CapabilityRegistry;
 import com.easyshell.server.ai.capability.CapabilityRegistry.ScopeKind;
+import com.easyshell.server.ai.chat.BuiltinPrompt;
 import com.easyshell.server.ai.context.ChatExecutionMode;
 import com.easyshell.server.ai.context.PlanToolPolicy.Origin;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
@@ -70,9 +71,7 @@ public record AiOpsToolCatalog(AiOpsIncidentContext incidents, AiOpsSessionTools
 
     public String instructions(AiToolContext context) {
         if (context.links().configuration()) return nativeTools.operationsInstructions(context);
-        String policy = "Start from the original monitoring evidence and relevant verified repair experience. "
-                + "Use a shell only on the incident's bound host when needed. Use the repair workflow for "
-                + "changes that require before/after verification or reuse authorization.";
+        String policy = BuiltinPrompt.INCIDENT.content();
         String guidance = providers.orderedStream().map(provider -> provider.operationsInstructions(context))
                 .filter(text -> !text.isBlank()).collect(Collectors.joining("\n\n"));
         return guidance.isBlank() ? policy : policy + "\n\n" + guidance;

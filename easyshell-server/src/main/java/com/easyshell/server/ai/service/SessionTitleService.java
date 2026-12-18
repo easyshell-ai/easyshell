@@ -1,20 +1,18 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.chat.BuiltinPrompt;
 import com.easyshell.server.ai.memory.AiBackgroundTasks;
 import com.easyshell.server.ai.repository.AiChatSessionRepository;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.prompt.Prompt;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Objects;
 
@@ -48,7 +46,7 @@ public class SessionTitleService {
     private final String instructions;
 
     public SessionTitleService(AiChatSessionRepository sessions, JdbcTemplate jdbc, ChatModelFactory models,
-            AiBackgroundTasks background, SensitiveDataFilter filter, PlatformTransactionManager transactions) throws IOException {
+            AiBackgroundTasks background, SensitiveDataFilter filter, PlatformTransactionManager transactions) {
         this.sessions = sessions;
         this.jdbc = jdbc;
         this.models = models;
@@ -56,7 +54,7 @@ public class SessionTitleService {
         this.filter = filter;
         this.transaction = new TransactionTemplate(transactions);
         transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-        instructions = new ClassPathResource("ai/prompts/internal/title.txt").getContentAsString(StandardCharsets.UTF_8).strip();
+        instructions = BuiltinPrompt.TITLE.content();
     }
 
     public void generateIfNeeded(String sessionId, Long userId) {

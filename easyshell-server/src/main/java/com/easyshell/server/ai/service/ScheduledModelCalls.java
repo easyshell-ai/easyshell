@@ -1,15 +1,14 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.chat.BuiltinPrompt;
 import com.easyshell.server.ai.model.entity.AiScheduledTask;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.prompt.Prompt;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
 
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.SynchronousQueue;
@@ -37,8 +36,7 @@ final class ScheduledModelCalls {
             var defaults = model.getDefaultOptions();
             var options = effort == null || defaults == null ? null
                     : ChatModelFactory.applyReasoning(defaults.mutate(), effort, false);
-            var instructions = new ClassPathResource("ai/prompts/internal/inspection.txt")
-                    .getContentAsString(StandardCharsets.UTF_8).strip();
+            var instructions = BuiltinPrompt.INSPECTION.content();
             var request = new Prompt(List.of(new SystemMessage(instructions), new UserMessage(prompt)), options);
             return TextOnlyModel.call(model, request);
         });

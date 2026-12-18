@@ -3,6 +3,7 @@ package com.easyshell.server.ai.controller;
 import com.easyshell.server.security.AuditUsers;
 import com.easyshell.server.ai.config.AiConfigRefreshService;
 import com.easyshell.server.ai.channel.ChannelMessageRouter;
+import com.easyshell.server.ai.chat.BuiltinPrompt;
 import com.easyshell.server.ai.model.dto.AiConfigSaveRequest;
 import com.easyshell.server.ai.model.dto.AiTestRequest;
 import com.easyshell.server.ai.model.vo.AiConfigVO;
@@ -83,6 +84,11 @@ public class AiConfigController {
     }
 
     private static final String MASKED_KEY_PATTERN = "***";
+
+    @GetMapping("/prompts")
+    public R<List<BuiltinPrompt.Definition>> builtinPrompts() {
+        return R.ok(BuiltinPrompt.catalog());
+    }
 
     @GetMapping
     public R<AiConfigVO> getConfig() {
