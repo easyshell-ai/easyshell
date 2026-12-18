@@ -172,7 +172,7 @@ class AgentBootstrapServiceTest {
     void staleOrInactiveConfigWritesLeaveTheReplacementOverrideAndAuditUntouched() {
         seedHost("ag_cfg", 4, false, 0, null);
         var audit = mock(AuditLogService.class);
-        var config = new AgentConfigService(jdbc, agents, mock(SystemConfigService.class),
+        var config = new AgentConfigService(jdbc, mock(SystemConfigService.class),
                 serverUrls, audit, new ObjectMapper());
         String original = "{\"logLevel\":\"info\"}";
         jdbc.update("INSERT INTO agent_config_override(agent_id,config_json,updated_by,updated_at) "
@@ -422,10 +422,9 @@ class AgentBootstrapServiceTest {
     void configV2AndPerHostOverridesAreCanonicalAndWhitelisted() {
         seedHost("ag_cfg", 1, false, 0, null);
         SystemConfigService systemConfigs = mock(SystemConfigService.class);
-        when(systemConfigs.getAgentConfig()).thenReturn(Map.of("agent.heartbeat.interval", "45"));
         jdbc.update("DELETE FROM system_config WHERE config_key IN ('agent.heartbeat.interval','server.external-url')");
         jdbc.update("INSERT INTO system_config(config_key,config_value) VALUES('agent.heartbeat.interval','045')");
-        AgentConfigService config = new AgentConfigService(jdbc, agents, systemConfigs, serverUrls,
+        AgentConfigService config = new AgentConfigService(jdbc, systemConfigs, serverUrls,
                 mock(AuditLogService.class), new ObjectMapper());
 
         var v2 = tx.execute(status -> config.configV2("ag_cfg"));
@@ -435,6 +434,8 @@ class AgentBootstrapServiceTest {
         assertEquals("info", v2.values().get("agent.log.level"));
         assertEquals(AgentConfigService.hash(v2.values()), v2.hash());
         assertEquals("http://127.0.0.1:18080", v2.serverUrl());
+        jdbc.update("INSERT INTO agent_bound_key(agent_id,generation,public_key) VALUES('ag_cfg',1,'fixture'),('ag_cfg',2,'next')");
+        assertEquals("bound", config.configV2("ag_cfg").mode());
 
         var host = new ReviewedHost("ag_cfg", 1L);
         var updated = tx.execute(status -> config.updateHostConfig(host,
@@ -453,12 +454,19 @@ class AgentBootstrapServiceTest {
         assertThrows(BusinessException.class, () -> tx.executeWithoutResult(status ->
                 config.updateHostConfig(host, Map.of("logLevel", "trace"), 7L, "tester")));
 
-        Agent agent = stored.get("ag_cfg");
-        agent.setRuntimeJson("{\"heartbeatInterval\":60,\"logLevel\":\"debug\",\"configHash\":\""
-                + updated.desiredHash() + "\"}");
+        jdbc.update("UPDATE agent SET runtime_generation=1,runtime_json=? WHERE id='ag_cfg'",
+                "{\"heartbeatInterval\":60,\"logLevel\":\"debug\",\"configHash\":\"" + updated.desiredHash() + "\"}");
+        var reads = new HostBatchReadCount(jdbc);
         var applied = tx.execute(status -> config.hostConfig("ag_cfg"));
+        assertEquals(1, reads.reads());
         assertFalse(applied.pending());
         assertEquals(updated.desiredHash(), applied.appliedHash());
+        jdbc.update("UPDATE host_identity SET generation=2 WHERE agent_id='ag_cfg'");
+        var replaced = config.hostConfig("ag_cfg");
+        assertNull(replaced.appliedHash());
+        assertTrue(replaced.applied().isEmpty());
+        jdbc.update("UPDATE host_identity SET active=0 WHERE agent_id='ag_cfg'");
+        assertEquals(404, assertThrows(BusinessException.class, () -> config.hostConfig("ag_cfg")).getCode());
     }
 
     private AgentBootstrapService.ManagedTarget seedManagedInstall(String agentId) {

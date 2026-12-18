@@ -10,7 +10,6 @@ import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.security.CurrentUser;
 import com.easyshell.server.service.AgentRuntimeService;
-import com.easyshell.server.service.AgentService;
 import com.easyshell.server.service.DashboardStatisticsService;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.HostLifecycleService;
@@ -30,7 +29,6 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class HostController {
 
-    private final AgentService agentService;
     private final AgentRuntimeService runtimeService;
     private final TagService tagService;
     private final MetricSnapshotRepository metricSnapshotRepository;
@@ -55,10 +53,9 @@ public class HostController {
     @GetMapping("/{agentId}")
     public R<Agent> detail(@PathVariable String agentId, @CurrentUser ActiveUser actor) {
         requireView(actor.id(), agentId);
-        return agentService.findById(agentId)
+        return runtimeService.detail(actor.id(), agentId)
                 .map(agent -> {
-                    runtimeService.enrich(agent);
-                    agent.setConnected(agentSockets.isAgentConnected(agent.getId()));
+                    agent.setConnected(agentSockets.isAgentConnected(agent.getId(), agent.getGeneration()));
                     return R.ok(agent);
                 })
                 .orElse(R.fail(404, "Agent not found"));

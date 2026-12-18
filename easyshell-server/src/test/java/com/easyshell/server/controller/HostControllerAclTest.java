@@ -6,7 +6,6 @@ import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.repository.ScriptRepository;
 import com.easyshell.server.repository.TaskRepository;
 import com.easyshell.server.service.AgentRuntimeService;
-import com.easyshell.server.service.AgentService;
 import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.TagService;
@@ -29,7 +28,6 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class HostControllerAclTest {
-    @Mock AgentService agents;
     @Mock AgentRuntimeService runtimeService;
     @Mock HostAclService acl;
     @Mock TagService tags;
@@ -63,15 +61,15 @@ class HostControllerAclTest {
         assertEquals(403, assertThrows(BusinessException.class, () -> controller.detail("hidden", user)).getCode());
         assertEquals(403, assertThrows(BusinessException.class, () -> controller.agentTags("hidden", user)).getCode());
         assertEquals(403, assertThrows(BusinessException.class, () -> controller.getMetrics("hidden", "1h", user)).getCode());
-        verifyNoInteractions(agents, tags, metrics);
+        verifyNoInteractions(runtimeService, tags, metrics);
     }
 
     @Test
     void allowedDetailReadsHost() {
         Agent host = agent("visible", 0, 0.0);
         when(acl.canAccess(7L, "visible")).thenReturn(true);
-        when(agents.findById("visible")).thenReturn(Optional.of(host));
-        when(agentSockets.isAgentConnected("visible")).thenReturn(true);
+        when(runtimeService.detail(7L, "visible")).thenReturn(Optional.of(host));
+        when(agentSockets.isAgentConnected("visible", 3L)).thenReturn(true);
         assertSame(host, controller.detail("visible", user).getData());
         assertEquals(Boolean.TRUE, host.getConnected());
     }

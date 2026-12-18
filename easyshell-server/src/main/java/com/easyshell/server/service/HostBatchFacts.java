@@ -176,9 +176,9 @@ final class HostBatchFacts {
         var row = active.get(0);
         if (active.size() != 1 || !"INSTALLED".equals(row.get("lifecycle")) || HostBatchTargets.truth(row.get("archived"))
                 || !row.get("install_target_revision").equals(row.get("target_revision"))) {
-            throw new BusinessException(409, "PROVEN_MANAGED_INSTALL_REQUIRED");
+            throw BusinessException.coded(409, "PROVEN_MANAGED_INSTALL_REQUIRED");
         }
-        if (row.get("active_attempt_id") != null) throw new BusinessException(409, "PROVISION_ALREADY_ACTIVE");
+        if (row.get("active_attempt_id") != null) throw BusinessException.coded(409, "PROVISION_ALREADY_ACTIVE");
         return ((Number) row.get("credential_id")).longValue();
     }
 }

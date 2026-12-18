@@ -229,7 +229,7 @@ public class HostProvisionServiceImpl implements HostProvisionService {
                 .createdAt(StorageTime.iso(entity.getCreatedAt()))
                 .updatedAt(StorageTime.iso(entity.getUpdatedAt()));
         if (linkedAgentId != null) {
-            agentRepository.findById(linkedAgentId).ifPresent(agent -> {
+            agentRepository.findById(linkedAgentId).filter(agent -> linkedAgentId.equals(agent.getId())).ifPresent(agent -> {
                 if (runtimeService != null) runtimeService.enrich(agent);
                 SavedHostTargets.applyAgent(builder, agent);
             });
@@ -268,7 +268,7 @@ public class HostProvisionServiceImpl implements HostProvisionService {
         if (!java.util.Set.of("FAILED", "INTERRUPTED_UNKNOWN", "UNINSTALLED", "RECONCILIATION_INCONCLUSIVE",
                         "BLOCKED_EXISTING_INSTALLATION")
                 .contains(credential.getProvisionStatus())) return false;
-        if (attempts.linkedAgentId(credential.getId()) != null) return false;
+        if (attempts.hasPossibleLink(credential.getId())) return false;
         return !attempts.hasInstalledManagedInstall(credential.getId());
     }
 

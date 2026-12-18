@@ -90,8 +90,9 @@ class SavedHostTargetsTest {
         seedTargets(6);
         db.update("""
                 UPDATE agent SET hostname='live',cpu_cores=8,mem_total=4096,cpu_usage=10.5,lifecycle_state='DELETING',
-                    runtime_json='{"agentVersion":"v2"}',last_heartbeat='2026-03-03' WHERE id='host-2'
-                """);
+                    runtime_json='{"agentVersion":"v2"}',runtime_generation=7,last_heartbeat='2026-03-03',
+                    metric_generation=7,metric_sample_id='fixture',metric_sampled_at=?,metric_received_at=? WHERE id='host-2'
+                """, StorageTime.now().minusSeconds(2), StorageTime.now().minusSeconds(1));
         db.update("INSERT INTO host_identity(agent_id,generation,active) VALUES('host-2',7,1)");
         db.update("INSERT INTO agent_bound_key(agent_id,generation,public_key) VALUES('host-2',7,'fixture')");
         install("a", 1, 2, "host-1", "INSTALLED", 2);
@@ -123,6 +124,11 @@ class SavedHostTargetsTest {
             assertThat(row.getLifecyclePending()).isFalse();
             assertThat(row.getLifecycleState()).isEqualTo("DELETING");
             assertThat(row.getRuntime().getAgentVersion()).isEqualTo("v2");
+        });
+        db.update("UPDATE host_identity SET generation=8 WHERE agent_id='host-2'");
+        assertThat(service.listAll()).filteredOn(row -> "host-2".equals(row.getAgentId())).hasSize(2).allSatisfy(row -> {
+            assertThat(row.getCpuUsage()).isNull();
+            assertThat(row.getRuntime()).isNull();
         });
     }
 

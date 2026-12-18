@@ -4,6 +4,7 @@ import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.entity.Agent;
 import com.easyshell.server.model.vo.HostCredentialVO;
 import com.easyshell.server.service.AgentRuntimeService;
+import com.easyshell.server.service.CurrentHostMetrics;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.BeanPropertyRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -39,6 +40,8 @@ public class SavedHostTargets {
                 FROM host_managed_install i
                 JOIN host_credential target ON target.id=i.credential_id AND target.target_revision=i.target_revision
                 JOIN agent a ON a.id=i.agent_id
+                  AND OCTET_LENGTH(a.id)=OCTET_LENGTH(i.agent_id)
+                  AND CAST(a.id AS BINARY(256))=CAST(i.agent_id AS BINARY(256))
                 WHERE i.lifecycle IN ('INSTALLED','PREPARED','OPERATING','UNKNOWN','UNINSTALLED_RESIDUALS')
             ) binding ON binding.credential_id=c.id AND binding.rn=1
             LEFT JOIN (
@@ -50,7 +53,8 @@ public class SavedHostTargets {
 
     private static final String AGENTS = """
             SELECT id,status,hostname,os,arch,kernel,cpu_model,cpu_cores,mem_total,agent_version,
-                   cpu_usage,mem_usage,disk_usage,last_heartbeat,registered_at,lifecycle_state,runtime_json
+                   cpu_usage,mem_usage,disk_usage,metric_sample_id,metric_generation,metric_sampled_at,metric_received_at,
+                   last_heartbeat,registered_at,lifecycle_state,runtime_json,runtime_generation
             FROM agent WHERE id IN (:ids)
             """;
 
@@ -86,18 +90,22 @@ public class SavedHostTargets {
             var rows = named.query(AGENTS, Map.of("ids", batch), mapper);
             runtime.enrich(rows);
             for (var agent : rows) {
-                for (var target : linked.get(agent.getId())) applyAgent(target.fields(), agent);
+                for (var target : linked.getOrDefault(agent.getId(), List.of())) applyAgent(target.fields(), agent);
             }
         }
     }
 
     static void applyAgent(HostCredentialVO.HostCredentialVOBuilder builder, Agent agent) {
+        if (CurrentHostMetrics.fresh(agent, StorageTime.now())) {
+            builder.cpuUsage(CurrentHostMetrics.percent(agent.getCpuUsage()))
+                    .memUsage(CurrentHostMetrics.percent(agent.getMemUsage()))
+                    .diskUsage(CurrentHostMetrics.percent(agent.getDiskUsage()));
+        }
         builder.agentId(agent.getId()).agentStatus(agent.getStatus())
                 .hostname(agent.getHostname()).hostName(agent.getHostname())
                 .os(agent.getOs()).arch(agent.getArch()).kernel(agent.getKernel())
                 .cpuModel(agent.getCpuModel()).cpuCores(agent.getCpuCores()).memTotal(agent.getMemTotal())
                 .agentVersion(agent.getAgentVersion())
-                .cpuUsage(agent.getCpuUsage()).memUsage(agent.getMemUsage()).diskUsage(agent.getDiskUsage())
                 .lastHeartbeat(StorageTime.iso(agent.getLastHeartbeat()))
                 .registeredAt(StorageTime.iso(agent.getRegisteredAt()))
                 .authMode(agent.getAuthMode()).generation(agent.getGeneration())

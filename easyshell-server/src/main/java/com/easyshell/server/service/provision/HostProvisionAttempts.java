@@ -123,12 +123,12 @@ public class HostProvisionAttempts {
     private String queue(Long credentialId,String operation,String confirmationId,TransactionTemplate transaction,
                          java.util.function.Consumer<String> persistReference) {
         if (!Set.of("INSTALL","INSPECT","REINSTALL","UNINSTALL","TAKEOVER").contains(operation)) throw new BusinessException(400,"INVALID_OPERATION");
-        if (!ready) throw new BusinessException(503, "PROVISION_OWNER_NOT_READY");
+        if (!ready) throw BusinessException.coded(503, "PROVISION_OWNER_NOT_READY");
         Long actor = users.requireActive(SecurityContextHolder.getContext().getAuthentication()).getId();
         var frozen=settings.freeze();
         if (("INSTALL".equals(operation) || "TAKEOVER".equals(operation))
                 && (frozen.url==null || frozen.url.isBlank())) {
-            throw new BusinessException(503, "SERVER_URL_NOT_CONFIGURED: set server.external-url or PROVISION_SERVER_URL");
+            throw BusinessException.coded(503, "SERVER_URL_NOT_CONFIGURED");
         }
         return transaction.execute(status -> {
             // Shared row serializes normalized duplicate saves and attempt/archive changes.
@@ -136,28 +136,30 @@ public class HostProvisionAttempts {
             var user = userRepository.findByIdForUpdate(actor).filter(u -> Integer.valueOf(1).equals(u.getStatus()))
                     .orElseThrow(() -> new BusinessException(401, "ACTIVE_USER_REQUIRED"));
             var targets = jdbc.queryForList("SELECT active_attempt_id,archived_at,provision_status,target_revision,eligible_revision,bootstrap_session_id,lifecycle_session_id FROM host_credential WHERE id=? FOR UPDATE", credentialId);
-            if (targets.isEmpty()) throw new BusinessException(404, "TARGET_NOT_FOUND");
+            if (targets.isEmpty()) throw BusinessException.coded(404, "TARGET_NOT_FOUND");
             var target = targets.get(0);
-            if (target.get("archived_at") != null) throw new BusinessException(409, "TARGET_ARCHIVED");
-            if (target.get("active_attempt_id") != null) throw new BusinessException(409, "PROVISION_ALREADY_ACTIVE");
-            if (target.get("lifecycle_session_id") != null) throw new BusinessException(409, "LIFECYCLE_SESSION_ACTIVE");
+            if (target.get("archived_at") != null) throw BusinessException.coded(409, "TARGET_ARCHIVED");
+            if (target.get("active_attempt_id") != null) throw BusinessException.coded(409, "PROVISION_ALREADY_ACTIVE");
+            if (target.get("lifecycle_session_id") != null) throw BusinessException.coded(409, "LIFECYCLE_SESSION_ACTIVE");
             String previous = (String) target.get("provision_status");
             boolean eligible=target.get("eligible_revision")!=null && ((Number)target.get("eligible_revision")).longValue()==((Number)target.get("target_revision")).longValue();
             if (operation.equals("INSTALL") && !eligible && !previous.equals("SAVED"))
-                throw new BusinessException(409, "TARGET_RECONCILIATION_REQUIRED");
+                throw BusinessException.coded(409, "TARGET_RECONCILIATION_REQUIRED");
             if (operation.equals("TAKEOVER")
                     && !Set.of("EXISTING_INSTALLATION","BLOCKED_EXISTING_INSTALLATION","FAILED","INTERRUPTED_UNKNOWN").contains(previous))
                 throw new BusinessException(409, "TAKEOVER_NOT_ELIGIBLE");
             Map<String,Object> confirmation=null;
             if(operation.equals("REINSTALL")||operation.equals("UNINSTALL")){
                 var confirmations=jdbc.queryForList("SELECT * FROM host_provision_confirmation WHERE id=? AND actor_id=? AND credential_id=? AND consumed_at IS NULL AND expires_at>? FOR UPDATE",confirmationId,actor,credentialId,Timestamp.from(Instant.now()));
-                if(confirmations.isEmpty())throw new BusinessException(409,"CONFIRMATION_INVALID_OR_EXPIRED");
+                if (confirmations.isEmpty()) throw BusinessException.coded(409, "CONFIRMATION_INVALID_OR_EXPIRED");
                 confirmation=confirmations.get(0);
                 var installations=jdbc.queryForList("SELECT revision,target_revision,lifecycle FROM host_managed_install WHERE id=? AND credential_id=? FOR UPDATE",confirmation.get("install_id"),credentialId);
                 if(installations.isEmpty()||!operation.equals(confirmation.get("operation"))
                         ||!installations.get(0).get("revision").toString().equals(confirmation.get("install_revision").toString())
                         ||!target.get("target_revision").toString().equals(confirmation.get("target_revision").toString())
-                        ||!Set.of("INSTALLED").contains(installations.get(0).get("lifecycle")))throw new BusinessException(409,"CONFIRMATION_TARGET_CHANGED");
+                        || !"INSTALLED".equals(installations.get(0).get("lifecycle"))) {
+                    throw BusinessException.coded(409, "CONFIRMATION_TARGET_CHANGED");
+                }
                 jdbc.update("UPDATE host_provision_confirmation SET consumed_at=? WHERE id=? AND consumed_at IS NULL",Timestamp.from(Instant.now()),confirmationId);
             }
             String id = UUID.randomUUID().toString();
@@ -172,7 +174,7 @@ public class HostProvisionAttempts {
                     var active = jdbc.queryForList("SELECT h.generation FROM host_managed_install i JOIN host_identity h "
                             + "ON h.agent_id=i.agent_id WHERE i.id=? AND h.active=1", Long.class, confirmation.get("install_id"));
                     if (active.size() != 1 || active.get(0) <= 0) {
-                        throw new BusinessException(409, "AGENT_IDENTITY_NOT_ACTIVE");
+                        throw BusinessException.coded(409, "AGENT_IDENTITY_NOT_ACTIVE");
                     }
                     generation = active.get(0);
                 }
@@ -202,10 +204,14 @@ public class HostProvisionAttempts {
 
     public void lockForSave() { requireOwner(); }
     private void requireOwner() {
-        if (!ownership.valid()) { ready=false; contexts.values().forEach(AttemptContext::cancel); throw new BusinessException(503,"PROVISION_OWNER_LOST"); }
+        if (!ownership.valid()) {
+            ready = false;
+            contexts.values().forEach(AttemptContext::cancel);
+            throw BusinessException.coded(503, "PROVISION_OWNER_LOST");
+        }
         var current = jdbc.queryForList("SELECT owner_id FROM host_provision_owner WHERE id=1 FOR UPDATE");
         if (!ready || current.isEmpty() || !owner.equals(current.get(0).get("owner_id")))
-            throw new BusinessException(503, "PROVISION_OWNER_NOT_READY");
+            throw BusinessException.coded(503, "PROVISION_OWNER_NOT_READY");
     }
 
     private void reserveWorker(String id, Long credential, HostProvisionSettings.Snapshot frozen) {
@@ -471,18 +477,27 @@ public class HostProvisionAttempts {
         return rows.isEmpty() ? Map.of() : rows.get(0);
     }
 
-    /**
-     * The installation records which Agent this connection belongs to, even when a
-     * failed operation invalidates proof for further remote changes.
-     */
+    private static final String CURRENT_LINKS = """
+            FROM host_managed_install i JOIN agent a ON a.id=i.agent_id
+            JOIN host_credential c ON c.id=i.credential_id
+            WHERE i.credential_id=? AND i.target_revision=c.target_revision
+              AND i.lifecycle IN ('INSTALLED','PREPARED','OPERATING','UNKNOWN','UNINSTALLED_RESIDUALS')
+            """;
+
+    /** Even a collation alias is enough to block replacement, never to disclose a host. */
+    public boolean hasPossibleLink(Long credential) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 " + CURRENT_LINKS + ")",
+                Boolean.class, credential));
+    }
+
+    /** Rank only exact links on the credential's current revision, as in the saved-target list. */
     public String linkedAgentId(Long credential) {
         if (credential == null) return null;
-        var rows = jdbc.query("SELECT i.agent_id FROM host_managed_install i "
-                        + "JOIN agent a ON a.id=i.agent_id JOIN host_credential c ON c.id=i.credential_id "
-                        + "WHERE i.credential_id=? AND i.target_revision=c.target_revision "
-                        + "AND i.lifecycle IN ('INSTALLED','PREPARED','OPERATING','UNKNOWN','UNINSTALLED_RESIDUALS') "
-                        + "ORDER BY i.created_at DESC,i.id DESC LIMIT 1",
-                (rs, row) -> rs.getString(1), credential);
+        var rows = jdbc.queryForList("SELECT i.agent_id " + CURRENT_LINKS + """
+                AND OCTET_LENGTH(a.id)=OCTET_LENGTH(i.agent_id)
+                AND CAST(a.id AS BINARY(256))=CAST(i.agent_id AS BINARY(256))
+                ORDER BY i.created_at DESC,i.id DESC LIMIT 1
+                """, String.class, credential);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
@@ -515,9 +530,9 @@ public class HostProvisionAttempts {
         var row = rows.get(0);
         if (rows.size() != 1 || !"INSTALLED".equals(row.get("lifecycle")) || row.get("archived_at") != null
                 || !row.get("install_revision").equals(row.get("target_revision"))) {
-            throw new BusinessException(409, "PROVEN_MANAGED_INSTALL_REQUIRED");
+            throw BusinessException.coded(409, "PROVEN_MANAGED_INSTALL_REQUIRED");
         }
-        if (row.get("active_attempt_id") != null) throw new BusinessException(409, "PROVISION_ALREADY_ACTIVE");
+        if (row.get("active_attempt_id") != null) throw BusinessException.coded(409, "PROVISION_ALREADY_ACTIVE");
         return ((Number) row.get("credential_id")).longValue();
     }
 
@@ -560,7 +575,7 @@ public class HostProvisionAttempts {
             var rows = jdbc.queryForList("SELECT active_attempt_id,lifecycle_session_id FROM host_credential WHERE id=? FOR UPDATE", credential);
             if (rows.isEmpty()) throw new BusinessException(404, "TARGET_NOT_FOUND");
             if (rows.get(0).get("active_attempt_id") != null || rows.get(0).get("lifecycle_session_id") != null)
-                throw new BusinessException(409, "PROVISION_ALREADY_ACTIVE");
+                throw BusinessException.coded(409, "PROVISION_ALREADY_ACTIVE");
             persistReference.run();
             jdbc.update("UPDATE host_credential SET archived_at=CURRENT_TIMESTAMP(6) WHERE id=?", credential);
             audit.logSync(actor, user.getUsername(), "HOST_CREDENTIAL_ARCHIVED", "host_credential", credential.toString(), "ARCHIVED", null, "success");
@@ -596,9 +611,9 @@ public class HostProvisionAttempts {
         String sha="";
         if(operation.equals("REINSTALL")){
             var installations=jdbc.queryForList("SELECT arch FROM host_managed_install WHERE credential_id=? AND lifecycle='INSTALLED'",credential);
-            if(installations.size()!=1)throw new BusinessException(409,"PROVEN_MANAGED_INSTALL_REQUIRED");
+            if (installations.size() != 1) throw BusinessException.coded(409, "PROVEN_MANAGED_INSTALL_REQUIRED");
             try{sha=artifacts.load(settings.freeze(),(String)installations.get(0).get("arch")).sha256();}
-            catch(Exception unavailable){throw new BusinessException(503,"APPROVED_ARTIFACT_REQUIRED");}
+            catch (Exception unavailable) { throw BusinessException.coded(503, "APPROVED_ARTIFACT_REQUIRED"); }
         }
         String digest=sha;
         return transaction.execute(status->{
@@ -606,9 +621,9 @@ public class HostProvisionAttempts {
             userRepository.findByIdForUpdate(actor.getId()).filter(u->Integer.valueOf(1).equals(u.getStatus()))
                     .orElseThrow(()->new BusinessException(401,"ACTIVE_USER_REQUIRED"));
             var rows=jdbc.queryForList("SELECT i.id,i.revision,c.target_revision,c.active_attempt_id FROM host_managed_install i JOIN host_credential c ON c.id=i.credential_id WHERE c.id=? AND c.archived_at IS NULL AND i.lifecycle='INSTALLED' ORDER BY i.created_at DESC FOR UPDATE",credential);
-            if(rows.size()!=1)throw new BusinessException(409,"PROVEN_MANAGED_INSTALL_REQUIRED");
+            if (rows.size() != 1) throw BusinessException.coded(409, "PROVEN_MANAGED_INSTALL_REQUIRED");
             var row=rows.get(0);
-            if(row.get("active_attempt_id")!=null)throw new BusinessException(409,"PROVISION_ALREADY_ACTIVE");
+            if (row.get("active_attempt_id") != null) throw BusinessException.coded(409, "PROVISION_ALREADY_ACTIVE");
             String id=UUID.randomUUID().toString();Instant expiry=Instant.now().plusSeconds(600).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
             jdbc.update("INSERT INTO host_provision_confirmation(id,actor_id,credential_id,install_id,install_revision,target_revision,operation,artifact_sha256,expires_at) VALUES(?,?,?,?,?,?,?,?,?)",id,actor.getId(),credential,row.get("id"),row.get("revision"),row.get("target_revision"),operation,digest,Timestamp.from(expiry));
             audit.logSync(actor.getId(),actor.getUsername(),"HOST_MANAGED_INTENT","host_provision_confirmation",id,operation,null,"success");
@@ -618,7 +633,7 @@ public class HostProvisionAttempts {
     public String consumeConfirmation(Long credential,String confirmation){
         var actor=users.requireActive(SecurityContextHolder.getContext().getAuthentication());
         var rows=jdbc.queryForList("SELECT operation FROM host_provision_confirmation WHERE id=? AND actor_id=? AND credential_id=?",confirmation,actor.getId(),credential);
-        if(rows.isEmpty())throw new BusinessException(409,"CONFIRMATION_INVALID_OR_EXPIRED");
+        if (rows.isEmpty()) throw BusinessException.coded(409, "CONFIRMATION_INVALID_OR_EXPIRED");
         return queue(credential,(String)rows.get(0).get("operation"),confirmation);
     }
 

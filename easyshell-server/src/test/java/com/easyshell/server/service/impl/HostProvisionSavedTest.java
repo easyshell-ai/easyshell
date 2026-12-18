@@ -74,6 +74,19 @@ class HostProvisionSavedTest {
         verifyNoInteractions(crypto);
     }
 
+    @Test void ambiguousInstallationLinkBlocksReplacementEvenWhenNoAgentCanBeDisplayed() {
+        var existing = new HostCredential();
+        existing.setId(2L);
+        existing.setIp("example.com");
+        existing.setProvisionStatus("INTERRUPTED_UNKNOWN");
+        when(credentials.findByIpIgnoreCaseAndSshPortAndArchivedAtIsNull("example.com", 22)).thenReturn(List.of(existing));
+        var attempts = (com.easyshell.server.service.provision.HostProvisionAttempts)
+                ReflectionTestUtils.getField(service, "attempts");
+        when(attempts.hasPossibleLink(2L)).thenReturn(true);
+        assertThatThrownBy(() -> service.provision(request())).hasMessage("TARGET_ALREADY_SAVED");
+        verify(credentials, never()).save(any());
+    }
+
     @Test void staleTerminalDuplicateIsArchivedAndReplaced() {
         var stale = new HostCredential(); stale.setId(2L); stale.setIp("example.com");
         stale.setProvisionStatus("INTERRUPTED_UNKNOWN");

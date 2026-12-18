@@ -96,7 +96,7 @@ class HostBatchServiceTest {
         when(urls.resolve()).thenReturn(Optional.of("https://platform.example"));
         var systemConfig = mock(SystemConfigService.class);
         when(systemConfig.getAgentConfig()).thenReturn(Map.of(AgentConfigService.KEY_HEARTBEAT, "30"));
-        config = new AgentConfigService(jdbc, agents, systemConfig, urls, audit, json);
+        config = new AgentConfigService(jdbc, systemConfig, urls, audit, json);
         actions = new HostActionService(jdbc, manager, liteUsers, agents, identities, socket, audit, json,
                 mock(AgentCredentialGate.class));
         targets = new HostBatchTargets(jdbc, json, agents, acl, actions, lifecycle, attempts, managed,
@@ -453,6 +453,14 @@ class HostBatchServiceTest {
         service.confirm(preview.id(), ACTOR, SESSION);
         verify(socket, times(1)).sendHostAction(eq("unknown"), anyString(), anyString(), anyLong());
         verify(socket, times(1)).sendHostAction(eq("unsent"), anyString(), anyString(), anyLong());
+    }
+
+    @Test
+    void receiptAndRetryPolicyNeverInferAReasonFromExceptionText() {
+        assertThat(HostBatchTargets.reason(new BusinessException(503, "PROVISION_OWNER_LOST: detail")))
+                .isEqualTo("DOMAIN_REJECTED");
+        assertThat(HostBatchTargets.reason(new BusinessException(409, "HOST_GENERATION_CHANGED", "BATCH_PREVIEW_STALE")))
+                .isEqualTo("HOST_GENERATION_CHANGED");
     }
 
     @Test

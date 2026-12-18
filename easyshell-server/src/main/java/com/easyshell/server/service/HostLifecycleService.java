@@ -135,7 +135,7 @@ public class HostLifecycleService {
         if (bootstrapSchema && !jdbc.queryForList(
                 "SELECT id FROM agent_bootstrap_session WHERE agent_id=? AND status='WAITING' AND expires_at>? FOR UPDATE",
                 agentId, Timestamp.from(Instant.now())).isEmpty()) {
-            throw new BusinessException(409, "LIFECYCLE_SESSION_ACTIVE");
+            throw BusinessException.coded(409, "LIFECYCLE_SESSION_ACTIVE");
         }
         Agent agent = agents.findById(agentId).orElse(null);
         if (agent == null && (claim == null || identity.active())) {
@@ -193,8 +193,8 @@ public class HostLifecycleService {
         var credentialIds = associatedCredentials(agentId, bootstrapSchema);
         for (Long id : credentialIds) {
             var reservation = jdbc.queryForMap("SELECT active_attempt_id,lifecycle_session_id FROM host_credential WHERE id=? FOR UPDATE", id);
-            if (reservation.get("active_attempt_id") != null) throw new BusinessException(409, "PROVISION_ALREADY_ACTIVE");
-            if (reservation.get("lifecycle_session_id") != null) throw new BusinessException(409, "LIFECYCLE_SESSION_ACTIVE");
+            if (reservation.get("active_attempt_id") != null) throw BusinessException.coded(409, "PROVISION_ALREADY_ACTIVE");
+            if (reservation.get("lifecycle_session_id") != null) throw BusinessException.coded(409, "LIFECYCLE_SESSION_ACTIVE");
         }
         return credentialIds;
     }

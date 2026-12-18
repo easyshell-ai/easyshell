@@ -49,6 +49,13 @@ class AgentRuntimeBatchTest {
         assertThat(replaced.getGeneration()).isEqualTo(4L);
         assertThat(replaced.getRuntime()).isNull();
         assertThat(replaced.getMemUsage()).isNull();
+        assertThat(runtime.detail(7L, "h2")).hasValueSatisfying(detail -> {
+            assertThat(detail.getRuntime()).isNull();
+            assertThat(detail.getMemUsage()).isNull();
+            assertThat(detail.getGeneration()).isEqualTo(4L);
+        });
+        assertThat(count.reads()).isOne();
+        assertThat(runtime.detail(7L, "H1")).isEmpty();
         assertThat(rows.stream().filter(a -> a.getId().equals("h3")).findFirst().orElseThrow().getCpuUsage()).isNull();
         jdbc.update("UPDATE sys_user SET status=0 WHERE id=7");
         assertThat(runtime.inventory(7L)).isEmpty();
@@ -85,8 +92,10 @@ class AgentRuntimeBatchTest {
         session("d", "shared", "FAILED", "bound", now.plusSeconds(2), now.plusSeconds(120));
         session("e", "allocated", "WAITING", "bound", now, now.plusSeconds(120));
         var never = agent("shared");
+        never.setRuntimeGeneration(7L);
         never.setRuntimeJson("{\"agentVersion\":\"test\"}");
         var beat = agent("shared");
+        beat.setRuntimeGeneration(7L);
         beat.setLastHeartbeat(LocalDateTime.now());
         beat.setRuntimeJson("bad snapshot");
         var version = agent("shared");

@@ -218,7 +218,6 @@ class HostBatchTargets {
 
     static String reason(BusinessException failure) {
         String code = failure.getErrorCode();
-        if (code == null && failure.getMessage() != null) code = failure.getMessage().split(":", 2)[0];
         return code != null && code.matches("[A-Z][A-Z0-9_]{2,63}") ? code : "DOMAIN_REJECTED";
     }
 

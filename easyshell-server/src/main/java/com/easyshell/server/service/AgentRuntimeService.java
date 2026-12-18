@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Persists bounded Agent diagnostics. The authenticated generation is stored separately
@@ -36,9 +37,18 @@ public class AgentRuntimeService {
 
     /** One Lite inventory snapshot: no ID round trip, managed entities or per-host database reads. */
     public List<Agent> inventory(long actor) {
+        return inventory(actor, null);
+    }
+
+    public Optional<Agent> detail(long actor, String id) {
+        if (id == null || id.isBlank()) return Optional.empty();
+        return inventory(actor, id).stream().filter(agent -> id.equals(agent.getId())).findFirst();
+    }
+
+    private List<Agent> inventory(long actor, String id) {
         if (actor <= 0) return List.of();
         var now = com.easyshell.server.common.time.StorageTime.now();
-        return jdbc.query("""
+        String sql = """
                 SELECT a.id,a.hostname,a.ip,a.reported_ip,a.connection_ip,a.ip_source,a.os,a.arch,a.kernel,
                        a.cpu_model,a.cpu_cores,a.mem_total,a.agent_version,a.status,a.last_heartbeat,
                        a.last_heartbeat_epoch_ms,a.registered_at,a.registered_epoch_ms,a.lifecycle_state,
@@ -55,8 +65,10 @@ public class AgentRuntimeService {
                 FROM agent a JOIN host_identity i ON i.agent_id=a.id AND i.active=1 AND i.generation>0
                   AND OCTET_LENGTH(i.agent_id)=OCTET_LENGTH(a.id)
                   AND CAST(i.agent_id AS BINARY(256))=CAST(a.id AS BINARY(256))
-                JOIN sys_user u ON u.id=? AND u.status=1 ORDER BY a.id
-                """, (row, index) -> {
+                JOIN sys_user u ON u.id=? AND u.status=1
+                """ + (id == null ? " ORDER BY a.id" : " WHERE a.id=?");
+        var expiresAfter = Timestamp.from(Instant.now());
+        return jdbc.query(sql, (row, index) -> {
             var agent = new Agent();
             agent.setId(row.getString("id"));
             agent.setHostname(row.getString("hostname"));
@@ -81,6 +93,7 @@ public class AgentRuntimeService {
             agent.setUpdatedAt(row.getObject("updated_at", LocalDateTime.class));
             long generation = row.getLong("generation");
             if (row.getLong("runtime_generation") == generation) {
+                agent.setRuntimeGeneration(generation);
                 agent.setRuntimeJson(row.getString("runtime_json"));
                 agent.setRuntimeUpdatedAt(row.getObject("runtime_updated_at", LocalDateTime.class));
             }
@@ -91,7 +104,7 @@ public class AgentRuntimeService {
             }
             apply(agent, new Identity(row.getBoolean("bound") ? "bound" : "legacy", generation), row.getString("pending"));
             return agent;
-        }, Timestamp.from(Instant.now()), actor);
+        }, id == null ? new Object[]{expiresAfter, actor} : new Object[]{expiresAfter, actor, id});
     }
 
     @Transactional
@@ -136,7 +149,8 @@ public class AgentRuntimeService {
                 agent.getLastHeartbeat() != null, agent.getAgentVersion())) mode = pending;
         agent.setAuthMode(mode);
         agent.setGeneration(identity.generation());
-        if (agent.getRuntimeJson() == null || agent.getRuntimeJson().isBlank()) {
+        if (identity.generation() == null || !identity.generation().equals(agent.getRuntimeGeneration())
+                || agent.getRuntimeJson() == null || agent.getRuntimeJson().isBlank()) {
             agent.setRuntime(null);
             return;
         }
@@ -174,7 +188,8 @@ public class AgentRuntimeService {
                 named.query("""
                         SELECT agent_id,mode FROM (
                             SELECT agent_id,mode,ROW_NUMBER() OVER (
-                                PARTITION BY agent_id ORDER BY created_at DESC,id DESC) AS rn
+                                PARTITION BY OCTET_LENGTH(agent_id),CAST(agent_id AS BINARY(256))
+                                ORDER BY created_at DESC,id DESC) AS rn
                             FROM agent_bootstrap_session
                             WHERE agent_id IN (:ids) AND status='WAITING' AND expires_at>:now
                         ) ranked WHERE rn=1

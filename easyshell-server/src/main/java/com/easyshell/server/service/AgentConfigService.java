@@ -2,8 +2,6 @@ package com.easyshell.server.service;
 
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.AgentRuntimeReport;
-import com.easyshell.server.model.entity.Agent;
-import com.easyshell.server.repository.AgentRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -35,16 +33,14 @@ public class AgentConfigService {
     private static final Set<String> LOG_LEVELS = Set.of("debug", "info", "warn", "error");
 
     private final JdbcTemplate jdbc;
-    private final AgentRepository agents;
     private final SystemConfigService systemConfigs;
     private final AgentServerUrlService serverUrls;
     private final AuditLogService audit;
     private final ObjectMapper json;
 
-    public AgentConfigService(JdbcTemplate jdbc, AgentRepository agents, SystemConfigService systemConfigs,
+    public AgentConfigService(JdbcTemplate jdbc, SystemConfigService systemConfigs,
             AgentServerUrlService serverUrls, AuditLogService audit, ObjectMapper json) {
         this.jdbc = jdbc;
-        this.agents = agents;
         this.systemConfigs = systemConfigs;
         this.serverUrls = serverUrls;
         this.audit = audit;
@@ -59,9 +55,10 @@ public class AgentConfigService {
                        (SELECT config_value FROM system_config WHERE config_key='server.external-url'),
                        (SELECT config_json FROM agent_config_override WHERE agent_id=?
                             AND OCTET_LENGTH(agent_id)=OCTET_LENGTH(?) AND CAST(agent_id AS BINARY(256))=CAST(? AS BINARY(256))),
-                       EXISTS(SELECT 1 FROM agent_bound_key WHERE agent_id=?)
+                       EXISTS(SELECT 1 FROM agent_bound_key WHERE agent_id=?
+                            AND OCTET_LENGTH(agent_id)=OCTET_LENGTH(?) AND CAST(agent_id AS BINARY(256))=CAST(? AS BINARY(256)))
                 """, (rs, row) -> new Inputs(rs.getString(1), rs.getString(2), rs.getString(3), rs.getBoolean(4)),
-                agentId, agentId, agentId, agentId);
+                agentId, agentId, agentId, agentId, agentId, agentId);
         var values = effective(inputs.heartbeat(), parseOverride(inputs.override()));
         String serverUrl;
         try {
@@ -77,10 +74,28 @@ public class AgentConfigService {
 
     @Transactional(readOnly = true)
     public HostConfig hostConfig(String agentId) {
-        Agent agent = requireAgent(agentId);
-        Map<String, String> desired = effective(globalHeartbeat(), readOverride(agentId, false));
+        if (agentId == null || !agentId.matches("[A-Za-z0-9_.:-]{1,64}")) {
+            throw new BusinessException(404, "Agent not found");
+        }
+        var rows = jdbc.query("""
+                SELECT a.id,i.agent_id,o.agent_id,o.config_json,
+                       (SELECT config_value FROM system_config WHERE config_key='agent.heartbeat.interval'),
+                       CASE WHEN a.runtime_generation=i.generation THEN a.runtime_json END
+                FROM agent a JOIN host_identity i ON i.agent_id=a.id AND i.active=1 AND i.generation>0
+                LEFT JOIN agent_config_override o ON o.agent_id=a.id WHERE a.id=?
+                """, (rs, index) -> {
+            if (!agentId.equals(rs.getString(1)) || !agentId.equals(rs.getString(2))) {
+                throw new BusinessException(404, "Agent not found");
+            }
+            String override = agentId.equals(rs.getString(3)) ? rs.getString(4) : null;
+            return hostConfig(effective(rs.getString(5), parseOverride(override)), runtimeReport(rs.getString(6)));
+        }, agentId);
+        if (rows.size() != 1) throw new BusinessException(404, "Agent not found");
+        return rows.get(0);
+    }
+
+    private static HostConfig hostConfig(Map<String, String> desired, AgentRuntimeReport reported) {
         Map<String, Object> desiredView = view(desired);
-        AgentRuntimeReport reported = runtimeReport(agent);
         Map<String, Object> appliedView = new LinkedHashMap<>();
         String appliedHash = null;
         if (reported != null) {
@@ -99,7 +114,7 @@ public class AgentConfigService {
     public HostConfig updateHostConfig(ReviewedHost host, Map<String, Object> body, long actorId, String actorName) {
         host.lock(jdbc);
         String agentId = host.agentId();
-        Map<String, Object> overrides = readOverride(agentId, true);
+        Map<String, Object> overrides = lockOverride(agentId);
         overrides.putAll(normalizeEdits(body));
         if (overrides.isEmpty()) {
             jdbc.update("DELETE FROM agent_config_override WHERE agent_id=?", agentId);
@@ -191,22 +206,20 @@ public class AgentConfigService {
         return result;
     }
 
-    private AgentRuntimeReport runtimeReport(Agent agent) {
-        if (agent.getRuntimeJson() == null || agent.getRuntimeJson().isBlank()) return null;
+    private AgentRuntimeReport runtimeReport(String snapshot) {
+        if (snapshot == null || snapshot.isBlank()) return null;
         try {
-            return json.readValue(agent.getRuntimeJson(), AgentRuntimeReport.class);
+            return json.readValue(snapshot, AgentRuntimeReport.class);
         } catch (Exception invalid) {
             return null;
         }
     }
 
-    private Map<String, Object> readOverride(String agentId, boolean lock) {
-        var rows = jdbc.query("SELECT agent_id,config_json FROM agent_config_override WHERE agent_id=? "
-                        + (lock ? "FOR UPDATE" : ""),
+    private Map<String, Object> lockOverride(String agentId) {
+        var rows = jdbc.query("SELECT agent_id,config_json FROM agent_config_override WHERE agent_id=? FOR UPDATE",
                 (rs, row) -> {
                     if (agentId.equals(rs.getString(1))) return rs.getString(2);
-                    if (lock) throw BusinessException.coded(409, "AGENT_IDENTITY_CHANGED");
-                    return null;
+                    throw BusinessException.coded(409, "AGENT_IDENTITY_CHANGED");
                 }, agentId);
         return parseOverride(rows.isEmpty() ? null : rows.get(0));
     }
@@ -218,14 +231,6 @@ public class AgentConfigService {
         } catch (Exception invalid) {
             return new LinkedHashMap<>();
         }
-    }
-
-    private Agent requireAgent(String agentId) {
-        if (agentId == null || !agentId.matches("[A-Za-z0-9_.:-]{1,64}")) {
-            throw new BusinessException(404, "Agent not found");
-        }
-        return agents.findById(agentId).filter(agent -> agentId.equals(agent.getId()))
-                .orElseThrow(() -> new BusinessException(404, "Agent not found"));
     }
 
     static int interval(String value) {
