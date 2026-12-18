@@ -199,8 +199,21 @@ public class CommandRiskEngine {
     );
 
     public RiskAssessment assessScript(String scriptContent) {
-        RiskRules rules = buildRules();
+        return assessScript(scriptContent, buildRules());
+    }
 
+    /** Evaluate a read projection against one policy snapshot. Actions still assess their own scripts. */
+    public Map<String, RiskLevel> assessScriptLevels(Collection<String> scripts) {
+        if (scripts.isEmpty()) return Map.of();
+        RiskRules rules = buildRules();
+        var levels = new HashMap<String, RiskLevel>();
+        for (String script : scripts) {
+            levels.computeIfAbsent(script, value -> assessScript(value, rules).getOverallRisk());
+        }
+        return levels;
+    }
+
+    private RiskAssessment assessScript(String scriptContent, RiskRules rules) {
         if (scriptContent == null || scriptContent.isBlank()) {
             return RiskAssessment.of(RiskLevel.LOW, Collections.emptyList());
         }
@@ -266,7 +279,7 @@ public class CommandRiskEngine {
                 .orElse(RiskLevel.LOW);
 
         return RiskAssessment.of(maxRisk, commandRisks);
-        }
+    }
 
     public RiskLevel classifyCommand(String command) {
         return classifyCommand(command, buildRules());

@@ -229,7 +229,7 @@ public class AiOpsSessionTools implements OpsSessionToolProvider {
         }
         var selected = Set.copyOf(scope.plan().definition().probeIds());
         var ids = requested.stream().filter(selected::contains).toList();
-        var visible = store.linkedNetwork(scope.plan().id(), ids).stream().filter(link -> {
+        var visible = store.linkedNetwork(scope.plan(), ids).stream().filter(link -> {
             if (scope.configuration() && !scope.bounded()) return true;
             return link.agentId() != null && link.generation() != null
                     && Objects.equals(scope.hosts().get(link.agentId()), link.generation());

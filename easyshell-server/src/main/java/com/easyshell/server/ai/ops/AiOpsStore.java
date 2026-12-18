@@ -291,11 +291,12 @@ class AiOpsStore {
                        LocalDateTime leaseUntil, String metrics) {}
 
     record InstanceState(long ruleId, Instance instance, Long probeVersion, boolean probeEnabled,
-                         String script, TrialSample sample) {}
+                         String script, TrialSample sample, String probeAgent, LocalDateTime probeCreatedAt) {}
 
     List<InstanceState> ruleInstanceStates(PlanRow plan, Long ruleId) {
         return jdbc.query("""
                 SELECT i.*,p.version AS probe_version,p.enabled AS probe_enabled,p.script_content,
+                       p.target_agent_id AS probe_agent,p.created_at AS probe_created_at,
                        r.status AS run_status,r.error_code,r.started_at,r.finished_at,r.lease_until,r.result_json
                 FROM ai_ops_rule_instance i
                 JOIN ai_ops_rule ar ON ar.id=i.rule_id AND ar.plan_id=i.plan_id
@@ -313,7 +314,8 @@ class AiOpsStore {
                             time(rs, "started_at"), time(rs, "finished_at"), time(rs, "lease_until"),
                             rs.getString("result_json"));
                     return new InstanceState(rs.getLong("rule_id"), instance(rs, n), rs.getObject("probe_version", Long.class),
-                            rs.getBoolean("probe_enabled"), rs.getString("script_content"), run);
+                            rs.getBoolean("probe_enabled"), rs.getString("script_content"), run,
+                            rs.getString("probe_agent"), time(rs, "probe_created_at"));
                 }, ruleId == null ? new Object[] {plan.actorId(), plan.id()}
                         : new Object[] {plan.actorId(), plan.id(), ruleId});
     }
@@ -356,13 +358,18 @@ class AiOpsStore {
                 this::mapNetwork, planId, probeId);
     }
 
-    List<NetworkRow> linkedNetwork(long planId, List<Long> probeIds) {
+    List<NetworkRow> linkedNetwork(PlanRow plan, List<Long> probeIds) {
         if (probeIds.isEmpty()) return List.of();
         var args = new ArrayList<Long>();
-        args.add(planId);
+        args.add(plan.id());
+        args.add(plan.actorId());
+        args.add(plan.version());
+        args.add(plan.wakeVersion());
         args.addAll(probeIds);
         return jdbc.query("""
-                SELECT * FROM ai_ops_network_probe WHERE plan_id=? AND linked=TRUE AND probe_id IN (%s)
+                SELECT n.* FROM ai_ops_network_probe n JOIN ai_ops_plan p ON p.id=n.plan_id
+                WHERE p.id=? AND p.actor_id=? AND p.version=? AND p.wake_version=? AND p.deleted=FALSE
+                  AND n.linked=TRUE AND n.probe_id IN (%s)
                 """.formatted(placeholders(probeIds.size())), this::mapNetwork, args.toArray());
     }
 

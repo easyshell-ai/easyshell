@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -54,9 +55,14 @@ class AiOpsRules {
         var hosts = currentHosts(plan, scope);
         var states = store.ruleInstanceStates(plan, null).stream().collect(Collectors.groupingBy(InstanceState::ruleId));
         var changes = store.ruleChanges(rows);
+        var scripts = new LinkedHashMap<Long, String>();
+        for (var row : rows) {
+            if (AiOpsCollectors.custom(row.definition())) scripts.put(row.id(), AiOpsCollectors.script(row.definition()));
+        }
+        var projection = scripts.isEmpty() ? null : approvals.project(plan, scripts, hosts.keySet(), states);
         var now = LocalDateTime.now();
         return rows.stream().map(r -> view(plan, r, scope, hosts, states.getOrDefault(r.id(), List.of()),
-                changes.getOrDefault(r.id(), List.of()), now)).toList();
+                changes.getOrDefault(r.id(), List.of()), now, projection)).toList();
     }
 
     Rule detail(long planId, long ruleId, AiToolContext context) {
@@ -422,18 +428,20 @@ class AiOpsRules {
 
     private Rule view(PlanRow plan, RuleRow row, AiOpsSessionAccess.Scope scope) {
         return view(plan, row, scope, currentHosts(plan, scope), store.ruleInstanceStates(plan, row.id()),
-                store.changes(row.id()), LocalDateTime.now());
+                store.changes(row.id()), LocalDateTime.now(), null);
     }
 
     private Rule view(PlanRow plan, RuleRow row, AiOpsSessionAccess.Scope scope, Map<String, Long> hosts,
-                      List<InstanceState> states, List<Change> history, LocalDateTime now) {
+                      List<InstanceState> states, List<Change> history, LocalDateTime now,
+                      AiOpsCollectorApprovals.ListProjection projection) {
         RuleInput d = row.definition();
         var instances = states.stream().map(InstanceState::instance)
                 .filter(i -> scope == null || scope.hosts().containsKey(i.agentId())).toList();
         var changes = history.stream().filter(change -> scope == null
                 || scope.configuration() && !scope.bounded() || change.definition().agentId() == null
                 || scope.hosts().containsKey(change.definition().agentId())).toList();
-        String script = AiOpsCollectors.script(d);
+        String script = projection != null && AiOpsCollectors.custom(d)
+                ? projection.scripts().get(row.id()) : AiOpsCollectors.script(d);
         var current = states.stream().filter(state -> currentInstance(row, state, hosts, script)).toList();
         int expected = d.agentId() == null ? hosts.size() : hosts.containsKey(d.agentId()) ? 1 : 0;
         boolean completeScope = expected > 0 && current.size() == expected;
@@ -441,7 +449,7 @@ class AiOpsRules {
         if (AiOpsCollectors.custom(d)) {
             var grants = current.stream().map(InstanceState::instance).sorted(Comparator.comparing(Instance::agentId))
                     .map(i -> new ProbeGrant(i.probeId(), i.agentId(), i.generation())).toList();
-            authorization = approvals.currentAuthorization(plan, row, script, grants, completeScope, now);
+            authorization = approvals.currentAuthorization(plan, row, script, grants, completeScope, now, projection);
         } else {
             authorization = CollectorAuthorization.notRequired();
         }

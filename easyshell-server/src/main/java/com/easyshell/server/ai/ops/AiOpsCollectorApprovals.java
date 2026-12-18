@@ -23,16 +23,21 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import static com.easyshell.server.ai.ops.AiOpsModels.CollectorTrial;
 import static com.easyshell.server.ai.ops.AiOpsModels.CollectorTrialStatus.SCOPE_CHANGED;
 import static com.easyshell.server.ai.ops.AiOpsModels.CollectorTrialStatus.UNKNOWN;
 import static com.easyshell.server.ai.ops.AiOpsModels.Instance;
 import static com.easyshell.server.ai.ops.AiOpsModels.RuleInput;
+import static com.easyshell.server.ai.ops.AiOpsStore.InstanceState;
 import static com.easyshell.server.ai.ops.AiOpsStore.PlanRow;
 import static com.easyshell.server.ai.ops.AiOpsStore.RuleRow;
 
@@ -74,7 +79,11 @@ public class AiOpsCollectorApprovals {
         String script = AiOpsCollectors.script(definition);
         RiskLevel risk = risks.assessScript(script).getOverallRisk();
         if (risk == RiskLevel.BANNED) throw new BusinessException(449, "AI_OPS_COLLECTOR_SCRIPT_BLOCKED");
-        return risk != RiskLevel.LOW || !MonitorCustomReadOnlyScript.accepts(script);
+        return !automaticallyAdmitted(risk, script);
+    }
+
+    private static boolean automaticallyAdmitted(RiskLevel risk, String script) {
+        return risk == RiskLevel.LOW && MonitorCustomReadOnlyScript.accepts(script);
     }
 
     void request(PlanRow plan, RuleRow rule, long actor, AiToolContext context) {
@@ -202,22 +211,74 @@ public class AiOpsCollectorApprovals {
                 || !consent.probes().equals(grants(plan, rule));
     }
 
+    /** Read-only facts for one list response. Never reused for admission, trial or dispatch. */
+    record ListProjection(Map<Long, String> scripts, Map<String, RiskLevel> levels, Map<Long, Consent> consents,
+                          Map<String, DispatchConfirmation> confirmations, Set<ProbeGrant> continuous) {}
+
+    ListProjection project(PlanRow plan, Map<Long, String> scripts, Collection<String> hosts,
+                           Map<Long, List<InstanceState>> states) {
+        var levels = risks.assessScriptLevels(scripts.values());
+        var required = scripts.entrySet().stream().filter(entry -> {
+            var risk = levels.get(entry.getValue());
+            return risk != RiskLevel.BANNED && !automaticallyAdmitted(risk, entry.getValue());
+        }).map(Map.Entry::getKey).toList();
+        var consents = new HashMap<Long, Consent>();
+        var decisions = new HashMap<String, DispatchConfirmation>();
+        // Owners can also see deleted rules, so the active rule limit does not bound this query.
+        for (int from = 0; from < required.size(); from += 500) {
+            var batch = required.subList(from, Math.min(from + 500, required.size()));
+            var rows = store.jdbc.query("SELECT * FROM ai_ops_collector_consent WHERE rule_id IN ("
+                    + AiOpsStore.placeholders(batch.size()) + ")", this::readConsent, batch.toArray());
+            rows.forEach(row -> consents.put(row.ruleId(), row));
+            var tasks = rows.stream().filter(row -> plan.enabled() && row.planId() == plan.id()).map(Consent::taskId).toList();
+            if (!tasks.isEmpty()) {
+                for (var decision : confirmations.findByPendingTaskIdIn(tasks)) {
+                    decisions.put(decision.getPendingTaskId(), decision);
+                }
+            }
+        }
+        var continuous = new HashSet<ProbeGrant>();
+        if ("cluster".equals(plan.definition().targetType())) {
+            var joined = new AiOpsMembership(store.jdbc, plan.definition()).membershipSince(hosts);
+            for (long id : scripts.keySet()) {
+                for (var state : states.getOrDefault(id, List.of())) {
+                    var instance = state.instance();
+                    if (continuous(instance.agentId(), state.probeAgent(), joined.get(instance.agentId()),
+                            state.probeCreatedAt())) {
+                        continuous.add(new ProbeGrant(instance.probeId(), instance.agentId(), instance.generation()));
+                    }
+                }
+            }
+        }
+        return new ListProjection(scripts, levels, consents, decisions, continuous);
+    }
+
     CollectorAuthorization currentAuthorization(PlanRow plan, RuleRow rule, String script, List<ProbeGrant> probes,
                                                 boolean completeScope, LocalDateTime now) {
-        RiskLevel risk = risks.assessScript(script).getOverallRisk();
+        return currentAuthorization(plan, rule, script, probes, completeScope, now, null);
+    }
+
+    CollectorAuthorization currentAuthorization(PlanRow plan, RuleRow rule, String script, List<ProbeGrant> probes,
+                                                boolean completeScope, LocalDateTime now, ListProjection projection) {
+        RiskLevel risk = projection == null ? risks.assessScript(script).getOverallRisk() : projection.levels().get(script);
         if (risk == RiskLevel.BANNED) return scopeChanged("AI_OPS_COLLECTOR_RISK_CHANGED");
-        var current = "cluster".equals(plan.definition().targetType()) ? continuous(plan, rule, probes, false) : probes;
-        if (risk == RiskLevel.LOW && MonitorCustomReadOnlyScript.accepts(script)) {
+        var current = probes;
+        if ("cluster".equals(plan.definition().targetType())) {
+            current = projection == null ? continuous(plan, rule, probes, false)
+                    : probes.stream().filter(projection.continuous()::contains).toList();
+        }
+        if (automaticallyAdmitted(risk, script)) {
             return current.size() == probes.size() ? CollectorAuthorization.notRequired()
                     : new CollectorAuthorization(null, null, false,
                         new CollectorTrial(SCOPE_CHANGED, "AI_OPS_COLLECTOR_APPROVAL_SCOPE_CHANGED"), current);
         }
-        var consent = consent(rule.id());
+        var consent = projection == null ? consent(rule.id()) : projection.consents().get(rule.id());
         if (consent == null) return unknownAuthorization();
         if (!plan.enabled() || consent.planId() != plan.id()) {
             return scopeChanged("AI_OPS_COLLECTOR_APPROVAL_SCOPE_CHANGED");
         }
-        var approval = confirmations.findByPendingTaskId(consent.taskId()).orElse(null);
+        var approval = projection == null ? confirmations.findByPendingTaskId(consent.taskId()).orElse(null)
+                : projection.confirmations().get(consent.taskId());
         if (approval == null) return unknownAuthorization();
         try {
             if (!matches(consent, rule, approval, plan.actorId())) {
@@ -296,13 +357,15 @@ public class AiOpsCollectorApprovals {
                     AND p.kind='SHELL' AND p.retired_at IS NULL
                 """, rs -> {
             String agent = rs.getString("agent_id");
-            var since = joined.get(agent);
-            if (agent.equals(rs.getString("target_agent_id")) && since != null
-                    && !since.isAfter(AiOpsStore.time(rs, "created_at"))) {
+            if (continuous(agent, rs.getString("target_agent_id"), joined.get(agent), AiOpsStore.time(rs, "created_at"))) {
                 valid.add(new ProbeGrant(rs.getLong("probe_id"), agent, rs.getLong("generation")));
             }
         }, plan.id(), rule.id(), rule.probeRevision(), plan.actorId());
         return probes.stream().filter(valid::contains).toList();
+    }
+
+    private static boolean continuous(String agent, String probeAgent, LocalDateTime since, LocalDateTime createdAt) {
+        return agent.equals(probeAgent) && since != null && createdAt != null && !since.isAfter(createdAt);
     }
 
     private String fingerprint(RuleRow rule) {

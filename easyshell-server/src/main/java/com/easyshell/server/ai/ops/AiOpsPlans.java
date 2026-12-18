@@ -349,7 +349,7 @@ class AiOpsPlans {
         // The create response already links to a readable conversation; admission still belongs to the worker.
         chatSessions.reserveConfiguration(session, plan, origin,
                 !targets.generations(plan.definition(), plan.actorId()).isEmpty(),
-                !store.linkedNetwork(plan.id(), plan.definition().probeIds()).isEmpty());
+                !store.linkedNetwork(plan, plan.definition().probeIds()).isEmpty());
         return new Start(session, null, "PENDING", null);
     }
 

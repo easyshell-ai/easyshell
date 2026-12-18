@@ -1,8 +1,15 @@
 package com.easyshell.server.ai.ops;
 
+import com.easyshell.server.ai.config.AgenticConfigService;
+import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.model.dto.TaskTargetSnapshot;
 import com.easyshell.server.model.entity.Cluster;
+import com.easyshell.server.model.entity.DispatchConfirmation;
+import com.easyshell.server.monitor.service.MonitorProbeEvidenceVerifier;
 import com.easyshell.server.repository.ClusterRepository;
+import com.easyshell.server.repository.DispatchConfirmationRepository;
+import com.easyshell.server.service.DispatchConfirmationHmac;
 import com.easyshell.server.support.TemplateH2Database;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -12,8 +19,14 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.LocalDateTime;
+import java.util.Base64;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
@@ -21,6 +34,8 @@ import static com.easyshell.server.ai.ops.AiOpsModels.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -168,6 +183,128 @@ class AiOpsBatchReadsTest {
     }
 
     @Test
+    void mixedCollectorListsBatchDecisionsAndRecheckConsentSignaturesAndContinuousMembership() {
+        var definition = new PlanInput("watch", "uptime", "cluster", List.of("8", "9"), List.of(),
+                true, false, List.of(), null, null, null);
+        jdbc.update("INSERT INTO ai_ops_plan(id,actor_id,version,name,definition_json,enabled) VALUES(19,41,1,'ops',?,TRUE)",
+                store.json(definition));
+        jdbc.update("""
+                INSERT INTO cluster_agent(cluster_id,agent_id,created_at) VALUES
+                    (8,'local','2026-01-01'),(9,'local','2026-01-01'),(9,'remote','2026-01-01')
+                """);
+        jdbc.update("INSERT INTO ai_ops_rule(id,plan_id,version,probe_revision,definition_json,enabled) VALUES(1,19,1,1,?,FALSE)",
+                store.json(rule("local")));
+        var targets = mock(AiOpsTargets.class);
+        when(targets.generations(definition, 41)).thenReturn(Map.of("local", 7L, "remote", 7L));
+        var sessions = mock(AiOpsSessionAccess.class);
+        var tools = new AiToolContext(41L, null, "ops_config_test", new AiToolContext.Global());
+        when(sessions.require(tools, false)).thenReturn(new AiOpsSessionAccess.Scope(store.plan(19, false), null,
+                tools.executionMode(), true, Map.of("local", 7L), List.of(), null));
+        var signatures = new DispatchConfirmationHmac(Base64.getEncoder().encodeToString(new byte[32]));
+        var decisions = new HashMap<String, DispatchConfirmation>();
+        var confirmations = mock(DispatchConfirmationRepository.class);
+        when(confirmations.findByPendingTaskIdIn(anyCollection())).thenAnswer(call -> {
+            Collection<String> ids = call.getArgument(0);
+            return decisions.values().stream().filter(d -> ids.contains(d.getPendingTaskId())).toList();
+        });
+        when(confirmations.findByPendingTaskId("task-5")).thenAnswer(call -> Optional.of(decisions.get("task-5")));
+        var settings = mock(AgenticConfigService.class);
+        var approvals = new AiOpsCollectorApprovals(store, targets, new CommandRiskEngine(settings), signatures,
+                confirmations, null, null);
+        var plans = new AiOpsPlans(store, targets, null, null, null, null, null);
+        var rules = new AiOpsRules(store, plans, targets, null, sessions, null, approvals, null);
+        for (int count : List.of(1, 19)) {
+            while (decisions.size() < count) {
+                var decision = approvedCollector(decisions.size() + 2, signatures);
+                decisions.put(decision.getPendingTaskId(), decision);
+            }
+            queries.set(0);
+            clearInvocations(confirmations, settings);
+            var listed = rules.list(19, null);
+            assertThat(queries.get()).isEqualTo(6);
+            verify(confirmations).findByPendingTaskIdIn(anyCollection());
+            verifyNoMoreInteractions(confirmations);
+            verify(settings).getStringSet("ai.risk.banned-commands", Set.of());
+            assertThat(listed).hasSize(count + 1);
+            assertThat(listed.get(0).collector()).isEqualTo("DISK_ROOT_PERCENT");
+            assertThat(listed.subList(1, listed.size())).allSatisfy(row -> {
+                assertThat(row.approvalStatus()).isEqualTo("approved");
+                assertThat(row.activeInstanceCount()).isEqualTo(2);
+            });
+        }
+
+        approvals.clear(2);
+        decisions.get("task-3").setIntentHmac("invalid");
+        decisions.get("task-4").setStatus("rejected");
+        var revoked = rules.list(19, null);
+        assertThat(revoked.subList(1, 4)).extracting(Rule::activeInstanceCount).containsOnly(0L);
+        assertThat(revoked.get(1).collectorTrial().status()).isEqualTo(CollectorTrialStatus.UNKNOWN);
+        assertThat(revoked.get(2).collectorTrial().status()).isEqualTo(CollectorTrialStatus.SCOPE_CHANGED);
+        assertThat(revoked.get(3).approvalStatus()).isEqualTo("rejected");
+        assertThat(revoked.get(4).activeInstanceCount()).isEqualTo(2);
+
+        // One uninterrupted membership still covers local; remote has no surviving path.
+        jdbc.update("UPDATE cluster_agent SET created_at='2026-01-03' WHERE cluster_id=9");
+        var partial = rules.list(19, null).get(4);
+        assertThat(partial.approvalStatus()).isNull();
+        assertThat(partial.collectorTrial().status()).isEqualTo(CollectorTrialStatus.SCOPE_CHANGED);
+        assertThat(partial.activeInstanceCount()).isOne();
+        assertThat(rules.detail(19, 5, null)).isEqualTo(partial);
+        verify(confirmations).findByPendingTaskId("task-5");
+        var restricted = rules.list(19, tools).get(4);
+        assertThat(restricted.instances()).extracting(Instance::agentId).containsExactly("local");
+        assertThat(restricted.activeInstanceCount()).isOne();
+        assertThat(restricted.collectorTrial()).isEqualTo(partial.collectorTrial());
+        jdbc.update("DELETE FROM cluster_agent WHERE cluster_id=8");
+        assertThat(rules.list(19, tools).get(4).activeInstanceCount()).isZero();
+    }
+
+    private DispatchConfirmation approvedCollector(int id, DispatchConfirmationHmac signatures) {
+        var script = "awk '{print $2 + " + id + "}' /proc/uptime";
+        var input = new RuleInput("idle", "CUSTOM_SHELL", "GT", 80., 60, 10, true, null, null, null, script, "s");
+        var frozen = new RuleInput("idle", "CUSTOM_SHELL", "GT", 80., 60, 10, false, null, null, null, script, "s");
+        jdbc.update("INSERT INTO ai_ops_rule(id,plan_id,version,probe_revision,definition_json,enabled) VALUES(?,19,1,1,?,TRUE)",
+                id, store.json(input));
+        var probes = List.of(new AiOpsCollectorApprovals.ProbeGrant(2L * id, "local", 7),
+                new AiOpsCollectorApprovals.ProbeGrant(2L * id + 1, "remote", 7));
+        for (var probe : probes) {
+            jdbc.update("""
+                    INSERT INTO monitor_probe(id,name,kind,target,target_agent_id,target_generation,managed,enabled,
+                        interval_seconds,timeout_seconds,created_by,created_at,script_content)
+                    VALUES(?,'idle','SHELL',?,?,7,TRUE,TRUE,60,10,41,'2026-01-02',?)
+                    """, probe.probeId(), probe.agentId(), probe.agentId(), script);
+            jdbc.update("""
+                    INSERT INTO ai_ops_rule_instance(rule_id,plan_id,agent_id,generation,probe_id,rule_version,status)
+                    VALUES(?,19,?,7,?,1,'ACTIVE')
+                    """, id, probe.agentId(), probe.probeId());
+        }
+        jdbc.update("""
+                INSERT INTO ai_ops_collector_consent(rule_id,plan_id,plan_version,pending_task_id,rule_fingerprint,probes_json)
+                VALUES(?,19,1,?,?,?)
+                """, id, "task-" + id, MonitorProbeEvidenceVerifier.sha256(store.json(frozen)), store.json(probes));
+        var decision = new DispatchConfirmation();
+        decision.setId("approval-" + id);
+        decision.setPendingTaskId("task-" + id);
+        decision.setSource(AiOpsCollectorApprovals.SOURCE);
+        decision.setSubmittedBy(41L);
+        decision.setSubmittedUsername("owner");
+        decision.setCreatedAt(LocalDateTime.of(2026, 1, 2, 0, 0));
+        decision.setExpiresAt(decision.getCreatedAt().plusHours(1));
+        decision.setStatus("approved");
+        decision.setDecidedAt(decision.getCreatedAt().plusMinutes(1));
+        decision.setDecidedBy(41L);
+        decision.setScriptType("shell");
+        decision.setFinalScript(script);
+        decision.setScriptPreview(script);
+        decision.setRiskLevel("HIGH");
+        decision.setTimeoutSeconds(10);
+        decision.setTargetsJson(store.json(probes.stream()
+                .map(p -> new TaskTargetSnapshot.Target(p.agentId(), p.generation())).toList()));
+        decision.setIntentHmac(signatures.sign(decision));
+        return decision;
+    }
+
+    @Test
     void clusterValidationChecksTheWholeNormalizedSetAndRejectsPartialResults() {
         var clusters = mock(ClusterRepository.class);
         var targets = mock(AiOpsTargets.class);
@@ -212,6 +349,9 @@ class AiOpsBatchReadsTest {
         when(sessions.require(context, false)).thenReturn(new AiOpsSessionAccess.Scope(plan, null,
                 context.executionMode(), false, Map.of(), List.of(), null));
         assertThat(reader.describeOpsPlan().linkedProbeIds()).containsExactly(2L, 4L, 1L);
+        jdbc.update("UPDATE ai_ops_plan SET version=2 WHERE id=19");
+        assertThat(reader.describeOpsPlan().linkedProbeIds()).isEmpty();
+        assertThatThrownBy(() -> reader.readOpsNetworkProbe(1)).hasMessage("AI_OPS_SESSION_SCOPE_UNAVAILABLE");
     }
 
     @Test

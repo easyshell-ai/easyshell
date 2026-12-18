@@ -39,7 +39,8 @@ class AiOpsNativeMonitors {
     private final TransactionTemplate transactions;
     private final MonitorSourceDecisions sources;
 
-    List<PlanMonitor> list(long planId, AiToolContext context) {
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public List<PlanMonitor> list(long planId, AiToolContext context) {
         var scope = scope(planId, context, false);
         var plan = scope.plan();
         boolean eligiblePlan = incidents.eligiblePlan(plan);
@@ -51,6 +52,8 @@ class AiOpsNativeMonitors {
                         AND p.target_agent_id IS NULL AND p.target_generation IS NULL
                         AND n.agent_id IS NULL AND n.generation IS NULL THEN TRUE ELSE FALSE END AS owned_current
                 FROM ai_ops_network_probe n JOIN monitor_probe p ON p.id=n.probe_id
+                JOIN ai_ops_plan plan ON plan.id=n.plan_id AND plan.version=? AND plan.actor_id=p.created_by
+                    AND plan.deleted=FALSE AND plan.wake_version=?
                 LEFT JOIN ai_ops_native_monitor m ON m.probe_id=p.id AND m.plan_id=n.plan_id AND m.retired=FALSE
                 LEFT JOIN sys_user u ON u.id=p.created_by AND u.status=1
                 LEFT JOIN ai_ops_network_reuse r ON r.plan_id=n.plan_id AND r.probe_id=p.id
@@ -78,7 +81,7 @@ class AiOpsNativeMonitors {
                     && (!owned || rs.getBoolean("owned_current") && nativeAccess.matchesEndpoint(
                             plan, endpoint, monitor.kind(), rs.getString("target"), monitor.configJson()));
             return new Listed(monitor, store.mapNetwork(rs, n), currentBinding);
-        }, plan.id(), plan.actorId()).stream().filter(Objects::nonNull).toList();
+        }, plan.version(), plan.wakeVersion(), plan.id(), plan.actorId()).stream().filter(Objects::nonNull).toList();
         var hosts = listed.stream().filter(Listed::current).map(row -> row.link().agentId())
                 .filter(Objects::nonNull).distinct().toList();
         var generations = hosts.isEmpty() ? Map.<String, Long>of() : targets.linkedGenerations(plan, hosts);
