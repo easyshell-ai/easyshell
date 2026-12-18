@@ -137,14 +137,7 @@ public class AiMessageContextService {
                 .orElseThrow(() -> new BusinessException(404, "Message not found"));
         if (!sessionId.equals(message.getSessionId())) throw new BusinessException(409, "Message source mismatch");
         // Ordinary sessions keep their original storage until the first explicit context mutation.
-        Optional<State> existing = store.state(sessionId);
-        if (existing.isEmpty()) return;
-        State state = existing.get();
-        List<Entry> current = store.entries(sessionId, state.revision());
-        if (current.stream().anyMatch(entry -> entry.sourceMessageId() == localMessageId)) return;
-        List<Entry> next = new ArrayList<>(current);
-        next.add(new Entry(sessionId, localMessageId));
-        store.advance(state, next, null, session.getUserId(), "APPEND");
+        store.state(sessionId).ifPresent(state -> store.append(state, localMessageId, session.getUserId()));
     }
 
     public ContextView revert(String sessionId, RevertRequest request, Long userId, String sourceIp) {
@@ -154,7 +147,7 @@ public class AiMessageContextService {
             State state = prepare(sessionId, request.expectedRevision(), userId);
             List<AiChatMessage> current = resolve(store.entries(sessionId, state.revision()), userId);
             int index = boundaryIndex(current, request.messageId());
-            if (!"user".equals(current.get(index).getRole())) throw badRequest();
+            requireHumanBoundary(current.get(index));
             State next = store.advance(state, entries(current.subList(0, index)), state.revision(), userId, "REVERT");
             log(userId, "AI_CHAT_CONTEXT_REVERT", sessionId, "messageId=" + request.messageId(), sourceIp);
             return view(next, userId);
@@ -214,7 +207,7 @@ public class AiMessageContextService {
                 int index = boundaryIndex(current, request.messageId());
                 AiChatMessage selected = current.get(index);
                 if (request.boundary() == Boundary.BEFORE) {
-                    if (!"user".equals(selected.getRole())) throw badRequest();
+                    requireHumanBoundary(selected);
                 } else {
                     // Only a final aggregated assistant, never a tool-call envelope or mid-turn assistant.
                     if (!"assistant".equals(selected.getRole()) || selected.getToolCallId() != null
@@ -420,6 +413,11 @@ public class AiMessageContextService {
 
     private static List<Entry> entries(List<AiChatMessage> messages) {
         return messages.stream().map(message -> new Entry(message.getSessionId(), message.getId())).toList();
+    }
+
+    private void requireHumanBoundary(AiChatMessage message) {
+        if (!"user".equals(message.getRole()) || !store.launches(List.of(
+                new Entry(message.getSessionId(), message.getId()))).isEmpty()) throw badRequest();
     }
 
     private static int boundaryIndex(List<AiChatMessage> messages, long messageId) {

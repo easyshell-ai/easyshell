@@ -119,6 +119,28 @@ public class AiMessageContextRepository {
     public State advance(State current, List<Entry> entries, Long restore, long actor, String operation) {
         long next = Math.incrementExact(current.revision());
         snapshot(current.sessionId(), next, entries, actor, operation);
+        return publish(current, next, restore);
+    }
+
+    /** Caller holds the session lock. Copy the immutable prefix without loading it into the JVM. */
+    void append(State current, long messageId, long actor) {
+        String session = current.sessionId();
+        if (!jdbc.queryForList("""
+                SELECT source_message_id FROM ai_chat_context_entry
+                WHERE session_id=? AND revision=? AND source_message_id=?
+                """, Long.class, session, current.revision(), messageId).isEmpty()) return;
+        long next = Math.incrementExact(current.revision());
+        recordRevision(session, next, actor, "APPEND");
+        int ordinal = jdbc.update("""
+                INSERT INTO ai_chat_context_entry(session_id,revision,ordinal,source_session_id,source_message_id)
+                SELECT session_id,?,ordinal,source_session_id,source_message_id FROM ai_chat_context_entry
+                WHERE session_id=? AND revision=?
+                """, next, session, current.revision());
+        jdbc.update(INSERT_ENTRY + "(?,?,?,?,?)", session, next, ordinal, session, messageId);
+        publish(current, next, null);
+    }
+
+    private State publish(State current, long next, Long restore) {
         if (jdbc.update("UPDATE ai_chat_context_state SET revision=?,restore_revision=? WHERE session_id=? AND revision=?",
                 next, restore, current.sessionId(), current.revision()) != 1) {
             throw new IllegalStateException("Chat context changed without session lock");
@@ -127,13 +149,29 @@ public class AiMessageContextRepository {
                 current.branchFromMessageId(), current.branchBoundary());
     }
 
-    private void snapshot(String sessionId, long revision, List<Entry> entries, long actor, String operation) {
+    private static final String INSERT_ENTRY = """
+            INSERT INTO ai_chat_context_entry(session_id,revision,ordinal,source_session_id,source_message_id) VALUES
+            """;
+
+    private void recordRevision(String sessionId, long revision, long actor, String operation) {
         jdbc.update("INSERT INTO ai_chat_context_revision(session_id,revision,operation,created_by) VALUES (?,?,?,?)",
                 sessionId, revision, operation, actor);
-        for (int i = 0; i < entries.size(); i++) {
-            Entry entry = entries.get(i);
-            jdbc.update("INSERT INTO ai_chat_context_entry(session_id,revision,ordinal,source_session_id,source_message_id) "
-                    + "VALUES (?,?,?,?,?)", sessionId, revision, i, entry.sourceSessionId(), entry.sourceMessageId());
+    }
+
+    private void snapshot(String sessionId, long revision, List<Entry> entries, long actor, String operation) {
+        recordRevision(sessionId, revision, actor, operation);
+        for (int start = 0; start < entries.size(); start += 500) {
+            int count = Math.min(500, entries.size() - start);
+            Object[] args = new Object[count * 5];
+            for (int i = 0; i < count; i++) {
+                Entry entry = entries.get(start + i);
+                args[5 * i] = sessionId;
+                args[5 * i + 1] = revision;
+                args[5 * i + 2] = start + i;
+                args[5 * i + 3] = entry.sourceSessionId();
+                args[5 * i + 4] = entry.sourceMessageId();
+            }
+            jdbc.update(INSERT_ENTRY + String.join(",", Collections.nCopies(count, "(?,?,?,?,?)")), args);
         }
     }
 

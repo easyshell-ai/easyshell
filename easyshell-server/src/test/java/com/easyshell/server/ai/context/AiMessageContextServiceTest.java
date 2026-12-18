@@ -236,11 +236,10 @@ class AiMessageContextServiceTest {
         var saved = new State("source", 1, 0L, null, null, null);
         var newMessage = message(5, "user");
         when(store.state("source")).thenReturn(Optional.of(saved));
-        when(store.entries("source", 1)).thenReturn(List.of(new Entry("source", 1)));
         when(messages.findById(5L)).thenReturn(Optional.of(newMessage));
         try (var run = leases.acquire("source")) { service.appendLocked("source", 5L); }
-        verify(store).advance(saved, List.of(new Entry("source", 1), new Entry("source", 5)), null, 1, "APPEND");
-        verify(store, never()).entries("source", 0);
+        verify(store).append(saved, 5L, 1L);
+        verify(store, never()).entries(anyString(), anyLong());
     }
 
     @Test void ordinarySessionAppendDoesNotInitializeOrCopyContextHistory() {
@@ -248,8 +247,32 @@ class AiMessageContextServiceTest {
         when(messages.findById(5L)).thenReturn(Optional.of(message(5, "user")));
         try (var run = leases.acquire("source")) { service.appendLocked("source", 5L); }
         verify(store, never()).initialize(any(), anyList(), anyLong(), anyString());
+        verify(store, never()).append(any(), anyLong(), anyLong());
         verify(store, never()).advance(any(), anyList(), any(), anyLong(), anyString());
         verify(messages, never()).findBySessionIdOrderByCreatedAtAsc(anyString());
+    }
+
+    @Test void missingUnsafeAndTaskBoundariesCannotProducePartialTurns() {
+        var user = message(1, "user");
+        var assistant = message(2, "assistant");
+        assistant.setToolCallId("unfinished");
+        var inputs = List.of(new Entry("source", 1), new Entry("source", 2));
+        when(store.entries("source", 0)).thenReturn(inputs);
+        when(messages.findAllById(List.of(1L, 2L))).thenReturn(List.of(user, assistant));
+        for (long id : List.of(2L, 99L)) {
+            assertThrows(BusinessException.class, () -> service.revert("source", new RevertRequest(id, 0), 2L, "ip"));
+        }
+        for (var request : List.of(new ForkRequest(1, Boundary.THROUGH, 0), new ForkRequest(2, Boundary.THROUGH, 0),
+                new ForkRequest(2, Boundary.BEFORE, 0))) {
+            assertThrows(BusinessException.class, () -> service.fork("source", request, "fork-idempotency-123", 2L, "ip"));
+        }
+        when(store.launches(List.of(inputs.get(0)))).thenReturn(Map.of(inputs.get(0), new Launch(TaskOrigin.UNKNOWN, 0, 0, null)));
+        assertThrows(BusinessException.class, () -> service.revert("source", new RevertRequest(1, 0), 2L, "ip"));
+        assertThrows(BusinessException.class, () -> service.fork("source", new ForkRequest(1, Boundary.BEFORE, 0),
+                "fork-idempotency-123", 2L, "ip"));
+        verify(store, never()).advance(any(), anyList(), any(), anyLong(), anyString());
+        verify(sessions, never()).saveAndFlush(any());
+        verifyNoInteractions(audit);
     }
 
     @Test void forkReplayReturnsOriginalReceiptAndConflictingPayloadCannotCreateSecondBranch() {

@@ -9,6 +9,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 
@@ -21,6 +23,35 @@ class ChatHistoryWindowTest {
     private final ChatHistoryWindow window = new ChatHistoryWindow(db);
 
     @AfterEach void close() { db.execute("SHUTDOWN"); }
+
+    @Test void managedAppendCopiesOnlyTheRetainedPrefixAndRollsBackOnRevisionConflict() {
+        db.update("""
+                INSERT INTO ai_chat_message(id,session_id,role,content)
+                SELECT x,'Root','user','original' FROM SYSTEM_RANGE(1,1001) AS numbers(x)
+                """);
+        db.update("INSERT INTO ai_chat_message(id,session_id,role,content) VALUES (1002,'Fork','user','new')");
+        var store = new AiMessageContextRepository(db);
+        var original = new State("Fork", 0, null, "Root", 1001L, "THROUGH");
+        var entries = java.util.stream.LongStream.rangeClosed(1, 1001).mapToObj(id -> new Entry("Root", id)).toList();
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(db.getDataSource()));
+        tx.executeWithoutResult(status -> store.initialize(original, entries, 1, "FORK"));
+        var retained = entries.subList(0, 501);
+        var reverted = tx.execute(status -> store.advance(original, retained, 0L, 1, "REVERT"));
+        tx.executeWithoutResult(status -> store.append(reverted, 1002, 1));
+        var current = store.state("Fork").orElseThrow();
+        assertThat(current.restoreRevision()).isNull();
+        assertThat(current.revision()).isEqualTo(2);
+        assertThat(store.entries("Fork", 0)).isEqualTo(entries);
+        assertThat(store.entries("Fork", 1)).isEqualTo(retained);
+        assertThat(store.entries("Fork", 2)).hasSize(502).startsWith(retained.toArray(Entry[]::new))
+                .endsWith(new Entry("Fork", 1002));
+        tx.executeWithoutResult(status -> store.append(current, 1002, 1));
+        assertThat(store.state("Fork").orElseThrow()).isEqualTo(current);
+        var stale = new State("Fork", 8, null, "Root", 1001L, "THROUGH");
+        assertThrows(IllegalStateException.class, () -> tx.executeWithoutResult(status -> store.append(stale, 1002, 1)));
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM ai_chat_context_revision WHERE session_id='Fork'", Long.class)).isEqualTo(3);
+        assertThat(store.entries("Fork", 9)).isEmpty();
+    }
 
     @Test void localCursorBreaksTimestampTiesAndContinuesIntoUndatedMessages() {
         db.update("""
