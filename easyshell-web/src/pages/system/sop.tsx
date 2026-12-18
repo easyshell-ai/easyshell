@@ -1,4 +1,6 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { useHighlightedSetting, useSettingsEpoch } from './useSettingsSession';
+import { useSettingsPage } from './useSettingsPage';
 import {
   Card,
   Alert,
@@ -40,51 +42,38 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
   const [embeddingConfigured, setEmbeddingConfigured] = useState(true);
   const [sopReady, setSopReady] = useState(true);
   const [readinessMissing, setReadinessMissing] = useState<string[]>([]);
-  const [data, setData] = useState<AiSopTemplate[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(0);
-  const [pageSize, setPageSize] = useState(20);
+  const { data, total, page, pageSize, loading, changePage, refresh, current } =
+    useSettingsPage(getSopList, 20, 'sop.fetchError');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingSop, setEditingSop] = useState<AiSopTemplate | null>(null);
   const [form] = Form.useForm();
-  const [paramsOpen, setParamsOpen] = useState(() => !!highlightKey?.startsWith('ai.sop.'));
+  const [paramsOpen, setParamsOpen] = useHighlightedSetting(
+    highlightKey?.startsWith('ai.sop.') ? highlightKey : undefined, true, false);
+  const editAttempt = useRef(0);
+  const closeEdit = () => {
+    editAttempt.current++;
+    setModalOpen(false);
+    setEditingSop(null);
+  };
 
   useEffect(() => {
-    if (highlightKey?.startsWith('ai.sop.')) setParamsOpen(true);
-  }, [highlightKey]);
-
-  const fetchData = useCallback(() => {
-    setLoading(true);
-    getSopList(page, pageSize)
-      .then((res) => {
-        if (res.code === 200 && res.data) {
-          setData(res.data.content || []);
-          setTotal(res.data.totalElements || 0);
-        }
-      })
-      .catch(() => message.error(t('sop.fetchError')))
-      .finally(() => setLoading(false));
-  }, [page, pageSize, t]);
-
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
-  
-  useEffect(() => {
+    let active = true;
     getAiReadiness().then((res) => {
-      if (res.data) {
+      if (!active || !current()) return;
+      if (res.code === 200 && res.data) {
         setSopReady(res.data.sopReady);
         setEmbeddingConfigured(res.data.embeddingReady);
         setReadinessMissing(res.data.missing || []);
-      }
+      } else setSopReady(false);
     }).catch(() => {
       // Keep the page usable if readiness is temporarily unavailable; do not claim ready.
-      setSopReady(false);
+      if (active && current()) setSopReady(false);
     });
-  }, []);
+    return () => { active = false; };
+  }, [current]);
 
   const openEdit = (sop: AiSopTemplate) => {
+    editAttempt.current++;
     setEditingSop(sop);
     form.setFieldsValue({
       title: sop.title,
@@ -98,58 +87,63 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
   };
 
   const handleSubmit = async (values: AiSopTemplateRequest) => {
-    if (!editingSop) return;
+    if (!editingSop || !current()) return;
+    const attempt = ++editAttempt.current;
     try {
       const res = await updateSop(editingSop.id, values);
+      if (!current() || editAttempt.current !== attempt) return;
       if (res.code === 200) {
         message.success(t('sop.updateSuccess'));
-        setModalOpen(false);
-        fetchData();
+        closeEdit();
+        refresh();
       } else {
         message.error(res.message || t('sop.updateError'));
       }
     } catch {
-      message.error(t('sop.updateError'));
+      if (current() && editAttempt.current === attempt) message.error(t('sop.updateError'));
     }
   };
 
   const handleToggle = async (sop: AiSopTemplate) => {
     try {
       const res = await updateSop(sop.id, { enabled: !sop.enabled });
+      if (!current()) return;
       if (res.code === 200) {
-        fetchData();
+        refresh();
       } else {
         message.error(res.message || t('sop.updateError'));
       }
     } catch {
-      message.error(t('sop.updateError'));
+      if (current()) message.error(t('sop.updateError'));
     }
   };
 
   const handleDelete = async (id: number) => {
     try {
       const res = await deleteSop(id);
+      if (!current()) return;
       if (res.code === 200) {
         message.success(t('sop.deleteSuccess'));
-        fetchData();
+        refresh();
       } else {
         message.error(res.message || t('sop.deleteError'));
       }
     } catch {
-      message.error(t('sop.deleteError'));
+      if (current()) message.error(t('sop.deleteError'));
     }
   };
 
   const handleExtract = async () => {
     try {
       const res = await triggerSopExtraction();
+      if (!current()) return;
       if (res.code === 200) {
         message.success(t('sop.extractSuccess'));
       } else {
         message.error(res.message || t('sop.extractError'));
       }
     } catch {
-      message.error(t('sop.extractError'));
+      if (current()) message.error(t('sop.extractError'));
     }
   };
 
@@ -300,10 +294,7 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
             pageSize,
             total,
             showTotal: (total) => t('sop.total', { count: total }),
-            onChange: (p, s) => {
-              setPage(p - 1);
-              setPageSize(s);
-            },
+            onChange: changePage,
           }}
         />
       </Card>
@@ -311,10 +302,7 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
       <Modal
         title={t('sop.editTitle')}
         open={modalOpen}
-        onCancel={() => {
-          setModalOpen(false);
-          setEditingSop(null);
-        }}
+        onCancel={closeEdit}
         footer={null}
         destroyOnClose
         width={640}
@@ -351,7 +339,7 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
 
           <Form.Item>
             <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
-              <Button onClick={() => setModalOpen(false)}>{t('common.cancel')}</Button>
+              <Button onClick={closeEdit}>{t('common.cancel')}</Button>
               <Button type="primary" htmlType="submit">
                 {t('common.save')}
               </Button>
@@ -363,4 +351,6 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
   );
 };
 
-export default SopManagement;
+export default function SopSettings(props: { highlightKey?: string }) {
+  return <SopManagement key={useSettingsEpoch()} {...props} />;
+}

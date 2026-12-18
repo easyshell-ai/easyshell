@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useEffectEvent, useRef } from 'react';
+import { useSettingsEpoch, useSettingsSession } from './useSettingsSession';
 import {
   Card,
   Button,
@@ -39,7 +40,10 @@ const RiskConfig: React.FC = () => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const { isMobile } = useResponsive();
-  const [loading, setLoading] = useState(false);
+  const current = useSettingsSession();
+  const [loading, setLoading] = useState(true);
+  const [revision, setRevision] = useState(0);
+  const assessmentId = useRef(0);
   const [saving, setSaving] = useState(false);
   const [assessing, setAssessing] = useState(false);
 
@@ -62,10 +66,12 @@ const RiskConfig: React.FC = () => {
   const [scriptContent, setScriptContent] = useState('');
   const [assessment, setAssessment] = useState<RiskAssessment | null>(null);
 
-  const fetchRules = useCallback(() => {
-    setLoading(true);
+  const showLoadError = useEffectEvent(() => message.error(t('risk.fetchError')));
+  useEffect(() => {
+    let active = true;
     getRiskRules()
       .then((res) => {
+        if (!active || !current()) return;
         if (res.code === 200 && res.data) {
           setBannedCommands(res.data.bannedCommands || []);
           setHighCommands(res.data.highCommands || []);
@@ -77,17 +83,15 @@ const RiskConfig: React.FC = () => {
           setDefaultLowCompound(res.data.defaultLowCompoundCommands || []);
           setBuiltinFromDeployment(res.data.builtinFromDeployment === true);
           setDirty(false);
-        }
+        } else showLoadError();
       })
-      .catch(() => message.error(t('risk.fetchError')))
-      .finally(() => setLoading(false));
-  }, []);
-
-  useEffect(() => {
-    fetchRules();
-  }, [fetchRules]);
+      .catch(() => { if (active && current()) showLoadError(); })
+      .finally(() => { if (active && current()) setLoading(false); });
+    return () => { active = false; };
+  }, [current, revision]);
 
   const handleSave = async () => {
+    if (!current() || saving) return;
     setSaving(true);
     try {
       const res = await saveRiskRules({
@@ -96,16 +100,18 @@ const RiskConfig: React.FC = () => {
         lowCommands,
         lowCompoundCommands,
       });
+      if (!current()) return;
       if (res.code === 200) {
         message.success(t('risk.saveSuccess'));
-        fetchRules();
+        setLoading(true);
+        setRevision(value => value + 1);
       } else {
         message.error(res.message || t('risk.saveError'));
       }
     } catch {
-      message.error(t('risk.saveError'));
+      if (current()) message.error(t('risk.saveError'));
     } finally {
-      setSaving(false);
+      if (current()) setSaving(false);
     }
   };
 
@@ -114,19 +120,21 @@ const RiskConfig: React.FC = () => {
       message.warning(t('risk.scriptRequired'));
       return;
     }
+    const id = ++assessmentId.current;
     setAssessing(true);
     setAssessment(null);
     try {
       const res = await assessRisk({ scriptContent });
+      if (!current() || id !== assessmentId.current) return;
       if (res.code === 200 && res.data) {
         setAssessment(res.data);
       } else {
         message.error(res.message || t('risk.assessError'));
       }
     } catch {
-      message.error(t('risk.assessError'));
+      if (current() && id === assessmentId.current) message.error(t('risk.assessError'));
     } finally {
-      setAssessing(false);
+      if (current() && id === assessmentId.current) setAssessing(false);
     }
   };
 
@@ -195,7 +203,7 @@ const RiskConfig: React.FC = () => {
               <Tag
                 key={`custom-${cmd}`}
                 color={color}
-                closable
+                closable={!saving}
                 onClose={() => removeCommand(commands, setCommands, cmd)}
                 style={{ marginBottom: 4 }}
               >
@@ -209,6 +217,7 @@ const RiskConfig: React.FC = () => {
       <Space.Compact style={{ width: '100%' }}>
         <Input
           value={newValue}
+          disabled={saving}
           onChange={(e) => setNewValue(e.target.value)}
           onPressEnter={() => addCommand(commands, setCommands, newValue, setNewValue)}
           placeholder={placeholder}
@@ -217,6 +226,7 @@ const RiskConfig: React.FC = () => {
         <Button
           type="primary"
           icon={<PlusOutlined />}
+          disabled={saving}
           onClick={() => addCommand(commands, setCommands, newValue, setNewValue)}
         >
           {t('common.add')}
@@ -369,7 +379,12 @@ const RiskConfig: React.FC = () => {
 
         <TextArea
           value={scriptContent}
-          onChange={(e) => setScriptContent(e.target.value)}
+          onChange={(e) => {
+            assessmentId.current++;
+            setAssessing(false);
+            setAssessment(null);
+            setScriptContent(e.target.value);
+          }}
           rows={8}
           placeholder={t('risk.scriptAssess.placeholder')}
           style={{ marginBottom: 12, fontFamily: 'monospace' }}
@@ -463,4 +478,6 @@ const RiskConfig: React.FC = () => {
   );
 };
 
-export default RiskConfig;
+export default function RiskSettings() {
+  return <RiskConfig key={useSettingsEpoch()} />;
+}

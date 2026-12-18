@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import AiProviderSettings from './AiProviderSettings';
 import { getAiConfig, getAiReadiness, saveAiConfig } from '../../api/ai';
+import { notifyAiReadinessChanged } from '../../utils/settingsNavigation';
 
 vi.mock('react-i18next', async () => {
   const { translateForTest } = await import('../../i18n/testTranslate');
@@ -27,6 +28,20 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
 describe('AI provider settings', () => {
+  it('ignores a stale readiness error after the refreshed result arrives', async () => {
+    let reject!: (error: Error) => void;
+    vi.mocked(getAiReadiness).mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }))
+      .mockResolvedValueOnce({ code: 200, data: {
+        aiEnabled: true, chatProvider: '', chatModel: '', chatReady: false,
+        embeddingProvider: '', embeddingModel: '', embeddingReady: false, sopReady: false, missing: [],
+      } } as never);
+    render(<AiProviderSettings />);
+    await act(async () => { notifyAiReadinessChanged(); });
+    await screen.findByText('Chat model not ready');
+    await act(async () => reject(new Error('offline')));
+    expect(screen.getByText('Chat model not ready')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
   it('shows an actionable warning when AI is enabled but no chat model is ready', async () => {
     vi.mocked(getAiReadiness).mockResolvedValue({ code: 200, data: {
       aiEnabled: true, chatProvider: '', chatModel: '', chatReady: false,

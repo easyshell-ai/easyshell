@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import ProviderConnections from './ProviderConnections';
-import { getConnectionModels, getModelDefaults, getProviderConnections, patchProviderModel, saveModelDefaults } from '../../api/ai';
+import { clearSession } from '../../api/request';
+import { getConnectionModels, getModelDefaults, getProviderConnections, patchProviderModel, saveModelDefaults, updateProviderConnection, syncProviderModels } from '../../api/ai';
 
 vi.mock('react-i18next', async () => {
   const { translateForTest } = await import('../../i18n/testTranslate');
@@ -19,6 +20,86 @@ beforeAll(() => {
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 });
 afterEach(cleanup);
+
+describe('credential edit isolation', () => {
+  const first = { id: 'one', displayName: 'First gateway', revision: 1, enabled: true, credentialPresent: true,
+    baseUrl: 'https://one.test', protocol: 'OPENAI_CHAT_COMPATIBLE', archived: false };
+  const second = { ...first, id: 'two', displayName: 'Second gateway', revision: 8, baseUrl: 'https://two.test' };
+
+  async function setup() {
+    vi.mocked(updateProviderConnection).mockReset();
+    vi.mocked(getProviderConnections).mockResolvedValue({ code: 200, data: [first, second] } as never);
+    vi.mocked(getModelDefaults).mockResolvedValue({ code: 200, data: { chat: '', embedding: '' } } as never);
+    vi.mocked(getConnectionModels).mockResolvedValue({ code: 200, data: [] } as never);
+    render(<ProviderConnections />);
+    await screen.findByText(first.displayName);
+  }
+
+  async function edit(index: number) {
+    fireEvent.click(screen.getAllByRole('button', { name: /Manage$/ })[index]);
+    const dialog = within(await screen.findByRole('dialog'));
+    return {
+      key: dialog.getByLabelText(/Replace API key/) as HTMLInputElement,
+      clear: dialog.getAllByRole('switch')[0],
+      cancel: dialog.getByRole('button', { name: /Cancel/i }),
+      save: dialog.getByRole('button', { name: /^OK$/i }),
+    };
+  }
+
+  it('discards replacement and clear intent on cancel even if the next editor is the same connection', async () => {
+    await setup();
+    const original = await edit(0);
+    fireEvent.change(original.key, { target: { value: 'discard-this' } });
+    fireEvent.click(original.clear);
+    expect(original.clear.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(original.cancel);
+    const reopened = await edit(0);
+    expect(reopened.key.value).toBe('');
+    expect(reopened.clear.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(reopened.clear);
+    fireEvent.click(reopened.cancel);
+    const next = await edit(1);
+    vi.mocked(updateProviderConnection).mockResolvedValueOnce({ code: 200, data: second } as never);
+    fireEvent.click(next.save);
+    await waitFor(() => expect(updateProviderConnection).toHaveBeenCalledWith('two', {
+      displayName: second.displayName, baseUrl: second.baseUrl, enabled: true, revision: 8,
+      apiKey: undefined, replaceApiKey: false, clearCredential: false,
+    }));
+  });
+
+  it('does not close a new account’s editor when the previous account’s request completes', async () => {
+    await setup();
+    let resolve!: (value: never) => void;
+    vi.mocked(updateProviderConnection).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    const original = await edit(0);
+    fireEvent.click(original.clear);
+    fireEvent.click(original.save);
+    await waitFor(() => expect(updateProviderConnection).toHaveBeenCalledOnce());
+    await act(async () => { clearSession(); });
+    await screen.findByText(first.displayName);
+    const next = await edit(1);
+    fireEvent.change(next.key, { target: { value: 'new-draft' } });
+    await act(async () => resolve({ code: 200, data: first } as never));
+    expect(screen.getByRole('dialog').contains(next.key)).toBe(true);
+    expect(next.key.value).toBe('new-draft');
+    expect(next.clear.getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('drops the old credential draft when a pending sync changes the revision', async () => {
+    await setup();
+    let resolve!: (value: never) => void;
+    vi.mocked(syncProviderModels).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    fireEvent.click(screen.getAllByRole('button', { name: /Sync/i })[0]);
+    const original = await edit(0);
+    fireEvent.click(original.clear);
+    vi.mocked(getProviderConnections).mockResolvedValue({ code: 200, data: [{ ...first, revision: 2 }] } as never);
+    await act(async () => resolve({ code: 200 } as never));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const next = await edit(0);
+    expect(next.clear.getAttribute('aria-checked')).toBe('false');
+    expect(updateProviderConnection).not.toHaveBeenCalled();
+  });
+});
 
 describe('additional provider connections', () => {
   it('shows connection models and the current default references', async () => {

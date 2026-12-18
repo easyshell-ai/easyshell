@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MemoryManagement from './memory';
 import { getMemoryList } from '../../api/memory';
@@ -72,5 +72,20 @@ describe('memory management table', () => {
     await screen.findByText('summary 1');
     fireEvent.click(screen.getByText('2'));
     await waitFor(() => expect(getMemoryList).toHaveBeenLastCalledWith(1, 10));
+  });
+
+  it('keeps the newest page when an older request settles last', async () => {
+    render(<MemoryManagement />);
+    await screen.findByText('summary 1');
+    let resolve!: (value: Awaited<ReturnType<typeof getMemoryList>>) => void;
+    vi.mocked(getMemoryList).mockReturnValueOnce(new Promise(done => { resolve = done; }))
+      .mockResolvedValueOnce({ code: 200, message: '', data: { ...page(), content: [summary(3)] } });
+    fireEvent.click(screen.getByText('2'));
+    await waitFor(() => expect(getMemoryList).toHaveBeenLastCalledWith(1, 10));
+    fireEvent.click(screen.getByText('3'));
+    await screen.findByText('summary 3');
+    await act(async () => resolve({ code: 200, message: '', data: { ...page(), content: [summary(2)] } }));
+    expect(screen.queryByText('summary 2')).toBeNull();
+    expect(screen.getByText('summary 3')).toBeTruthy();
   });
 });

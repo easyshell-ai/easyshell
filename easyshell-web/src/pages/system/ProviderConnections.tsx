@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSettingsEpoch, useSettingsSession } from './useSettingsSession';
 import {
   Alert, Button, Empty, Form, Input, Modal, Popconfirm, Select, Space,
   Spin, Switch, Table, Tag, Typography, message,
@@ -32,8 +33,15 @@ const protocolLabel = (value: string, t: (key: string) => string) => {
   return protocol.labelKey ? t(protocol.labelKey) : protocol.label;
 };
 
-export default function ProviderConnections({ highlightKey }: { highlightKey?: string } = {}) {
+export default function ProviderConnections(props: { highlightKey?: string } = {}) {
+  return <ConnectionsPanel key={useSettingsEpoch()} {...props} />;
+}
+
+function ConnectionsPanel({ highlightKey }: { highlightKey?: string }) {
   const { t } = useTranslation();
+  const current = useSettingsSession();
+  const latest = useRef<symbol | null>(null);
+  const editor = useRef<{ connection?: AiProviderConnection } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [connections, setConnections] = useState<AiProviderConnection[]>([]);
@@ -45,19 +53,34 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
   const [addForm] = Form.useForm<AiProviderDraft>();
   const [editForm] = Form.useForm();
 
-  const fetchConnections = useCallback(() => Promise.all([
-    getProviderConnections(true), getModelDefaults(),
-  ]).then(async ([connectionResponse, defaultResponse]) => {
-    if (connectionResponse.code !== 200 || !Array.isArray(connectionResponse.data)) throw new Error('connections');
-    setConnections(connectionResponse.data);
-    if (defaultResponse.code === 200 && defaultResponse.data) setDefaults(defaultResponse.data);
-    const loaded: Record<string, AiProviderModel[]> = {};
-    await Promise.all(connectionResponse.data.filter(item => !item.archived).map(async connection => {
-      const response = await getConnectionModels(connection.id, true).catch(() => null);
-      if (response?.code === 200 && Array.isArray(response.data)) loaded[connection.id] = response.data;
-    }));
-    setModels(loaded);
-  }).catch(() => setError(true)).finally(() => setLoading(false)), []);
+  const closeEditor = useCallback(() => {
+    editor.current = null;
+    setEditing(null);
+    setAddOpen(false);
+    setBusy(prev => prev === 'create' || prev === 'edit' ? null : prev);
+  }, []);
+
+  const fetchConnections = useCallback(() => {
+    const request = Symbol();
+    latest.current = request;
+    const valid = () => current() && latest.current === request;
+    return Promise.all([getProviderConnections(true), getModelDefaults()]).then(async ([response, defaultResponse]) => {
+      if (!valid()) return;
+      if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('connections');
+      const active = response.data.filter(item => !item.archived);
+      const target = editor.current?.connection;
+      if (target && !active.some(item => item.id === target.id && item.revision === target.revision)) closeEditor();
+      const loaded: Record<string, AiProviderModel[]> = {};
+      await Promise.all(active.map(async connection => {
+        const result = await getConnectionModels(connection.id, true).catch(() => null);
+        if (result?.code === 200 && Array.isArray(result.data)) loaded[connection.id] = result.data;
+      }));
+      if (!valid()) return;
+      setConnections(response.data);
+      if (defaultResponse.code === 200 && defaultResponse.data) setDefaults(defaultResponse.data);
+      setModels(loaded);
+    }).catch(() => { if (valid()) setError(true); }).finally(() => { if (valid()) setLoading(false); });
+  }, [current, closeEditor]);
 
   useEffect(() => { void fetchConnections(); }, [fetchConnections]);
 
@@ -71,13 +94,14 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
     if (!highlightKey) return;
     const node = document.querySelector<HTMLElement>(`[data-connection-id="${highlightKey.replace(/["\\]/g, '')}"]`);
     if (!node) return;
-    node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    node.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
     node.classList.add('settings-row-focus');
     const timer = window.setTimeout(() => node.classList.remove('settings-row-focus'), 2400);
     return () => { window.clearTimeout(timer); node.classList.remove('settings-row-focus'); };
-  }, [highlightKey]);
+  }, [highlightKey, connections]);
 
   const openAdd = () => {
+    editor.current = {};
     addForm.resetFields();
     addForm.setFieldsValue({
       protocol: 'OPENAI_CHAT_COMPATIBLE', authType: 'API_KEY',
@@ -87,28 +111,35 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
   };
 
   const submitAdd = async () => {
-    const values = await addForm.validateFields();
+    const attempt = editor.current;
+    const valid = () => !!attempt && current() && attempt === editor.current;
+    const values = await addForm.validateFields().catch(() => null);
+    if (!values || !valid()) return;
     setBusy('create');
     try {
       const response = await createProviderConnection(values);
+      if (!valid()) return;
       if (response.code !== 200) {
         message.error(response.message || t('aiConfig.connections.createFailed'));
         return;
       }
       message.success(t('aiConfig.connections.created'));
-      setAddOpen(false);
+      closeEditor();
       notifyAiReadinessChanged();
       await load();
     } catch {
-      message.error(t('aiConfig.connections.createFailed'));
+      if (valid()) message.error(t('aiConfig.connections.createFailed'));
     } finally {
-      setBusy(null);
+      if (valid()) setBusy(null);
     }
   };
 
   const submitEdit = async () => {
-    if (!editing) return;
-    const values = await editForm.validateFields();
+    if (!editing || editor.current?.connection !== editing) return;
+    const attempt = editor.current;
+    const valid = () => !!attempt && current() && attempt === editor.current;
+    const values = await editForm.validateFields().catch(() => null);
+    if (!values || !valid()) return;
     setBusy('edit');
     try {
       const response = await updateProviderConnection(editing.id, {
@@ -120,18 +151,19 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
         apiKey: values.apiKey || undefined,
         clearCredential: Boolean(values.clearCredential),
       });
+      if (!valid()) return;
       if (response.code !== 200) {
         message.error(response.message || t('aiConfig.connections.updateFailed'));
         return;
       }
       message.success(t('aiConfig.connections.updated'));
-      setEditing(null);
+      closeEditor();
       notifyAiReadinessChanged();
       await load();
     } catch {
-      message.error(t('aiConfig.connections.updateFailed'));
+      if (valid()) message.error(t('aiConfig.connections.updateFailed'));
     } finally {
-      setBusy(null);
+      if (valid()) setBusy(null);
     }
   };
 
@@ -139,13 +171,14 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
     setBusy(`sync-${connection.id}`);
     try {
       const response = await syncProviderModels(connection.id);
+      if (!current()) return;
       if (response.code !== 200) message.error(response.message || t('aiConfig.connections.syncFailed'));
       else { message.success(t('aiConfig.connections.synced')); notifyAiReadinessChanged(); }
       await load();
     } catch {
-      message.error(t('aiConfig.connections.syncFailed'));
+      if (current()) message.error(t('aiConfig.connections.syncFailed'));
     } finally {
-      setBusy(null);
+      if (current()) setBusy(null);
     }
   };
 
@@ -153,17 +186,19 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
     setBusy(`test-${connection.id}`);
     try {
       const response = await testProviderConnection(connection.id);
+      if (!current()) return;
       if (response.data?.success) message.success(response.data.message || t('aiConfig.connections.testOk'));
       else message.error(response.data?.message || t('aiConfig.connections.testFailed'));
     } catch {
-      message.error(t('aiConfig.connections.testFailed'));
+      if (current()) message.error(t('aiConfig.connections.testFailed'));
     } finally {
-      setBusy(null);
+      if (current()) setBusy(null);
     }
   };
 
   const archive = async (connection: AiProviderConnection) => {
     const response = await archiveProviderConnection(connection.id, connection.revision);
+    if (!current()) return;
     if (response.code !== 200) message.error(response.message || t('aiConfig.connections.archiveFailed'));
     else { message.success(t('aiConfig.connections.archived')); notifyAiReadinessChanged(); await load(); }
   };
@@ -171,12 +206,14 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
   const setDefault = async (connection: AiProviderConnection, model: AiProviderModel, kind: 'chat' | 'embedding') => {
     const value = `${connection.id}|${model.modelId}`;
     const response = await saveModelDefaults(kind === 'chat' ? { chat: value } : { embedding: value });
+    if (!current()) return;
     if (response.code !== 200) message.error(response.message || t('aiConfig.connections.defaultFailed'));
     else { setDefaults(response.data || defaults); message.success(t('aiConfig.connections.defaultSaved')); notifyAiReadinessChanged(); }
   };
 
   const toggleModel = async (connection: AiProviderConnection, model: AiProviderModel, enabled: boolean) => {
     const response = await patchProviderModel(connection.id, model.id, { enabled });
+    if (!current()) return;
     if (response.code !== 200) message.error(response.message || t('aiConfig.connections.modelUpdateFailed'));
     else { setModels(previous => ({ ...previous, [connection.id]: (previous[connection.id] || []).map(item => item.id === model.id ? response.data! : item) })); notifyAiReadinessChanged(); }
   };
@@ -190,6 +227,7 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
       // committed by the server. Apply every fulfilled 200 result, then report the rest.
       const results = await Promise.allSettled(candidates.map(model =>
         patchProviderModel(connection.id, model.id, { enabled })));
+      if (!current()) return;
       const updated = new Map<number, AiProviderModel>();
       for (const result of results) {
         if (result.status === 'fulfilled' && result.value.code === 200 && result.value.data) {
@@ -207,14 +245,15 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
         message.error(t('aiConfig.connections.modelBulkFailed'));
       }
     } catch {
-      message.error(t('aiConfig.connections.modelBulkFailed'));
+      if (current()) message.error(t('aiConfig.connections.modelBulkFailed'));
     } finally {
-      setBusy(null);
+      if (current()) setBusy(null);
     }
   };
 
   const removeModel = async (connection: AiProviderConnection, model: AiProviderModel) => {
     const response = await deleteProviderModel(connection.id, model.id);
+    if (!current()) return;
     if (response.code !== 200) message.error(response.message || t('aiConfig.connections.modelDeleteFailed'));
     else { setModels(previous => ({ ...previous, [connection.id]: (previous[connection.id] || []).filter(item => item.id !== model.id) })); notifyAiReadinessChanged(); }
   };
@@ -245,6 +284,7 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
     setSetDefaultBusy(true);
     try {
       const response = await saveModelDefaults(patch);
+      if (!current()) return;
       if (response.code !== 200) message.error(response.message || t('aiConfig.connections.defaultFailed'));
       else {
         setDefaults(response.data || defaults);
@@ -252,9 +292,9 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
         notifyAiReadinessChanged();
       }
     } catch {
-      message.error(t('aiConfig.connections.defaultFailed'));
+      if (current()) message.error(t('aiConfig.connections.defaultFailed'));
     } finally {
-      setSetDefaultBusy(false);
+      if (current()) setSetDefaultBusy(false);
     }
   };
 
@@ -264,6 +304,7 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
     const model = ref && (models[ref.connectionId] || []).find(item => item.modelId === ref.modelId);
     if (!connection || !model) {
       const response = await saveModelDefaults(kind === 'chat' ? { chat: '' } : { embedding: '' });
+      if (!current()) return;
       if (response.code === 200) {
         setDefaults(response.data || { ...defaults, [kind]: '' });
         notifyAiReadinessChanged();
@@ -271,7 +312,7 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
       return;
     }
     setSetDefaultBusy(true);
-    try { await setDefault(connection, model, kind); } finally { setSetDefaultBusy(false); }
+    try { await setDefault(connection, model, kind); } finally { if (current()) setSetDefaultBusy(false); }
   };
 
   return <section className="provider-connections" aria-label={t('aiConfig.connections.title')}>
@@ -311,10 +352,11 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
         <Button onClick={async () => {
           try {
             const response = await importLegacyConnections();
+            if (!current()) return;
             if (response.code !== 200) message.error(response.message || t('aiConfig.connections.importFailed'));
             else { message.success(t('aiConfig.connections.imported')); notifyAiReadinessChanged(); await load(); }
           } catch {
-            message.error(t('aiConfig.connections.importFailed'));
+            if (current()) message.error(t('aiConfig.connections.importFailed'));
           }
         }}>{t('aiConfig.connections.importLegacy')}</Button>
         <Button type="primary" icon={<PlusOutlined />} onClick={openAdd}>{t('aiConfig.connections.add')}</Button>
@@ -350,8 +392,8 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
               </div>
               <Space wrap size={4}>
                 <Button size="small" type="text" icon={<SettingOutlined />} onClick={() => {
+                  editor.current = { connection };
                   setEditing(connection);
-                  editForm.setFieldsValue({ displayName: connection.displayName, baseUrl: connection.baseUrl, enabled: connection.enabled, apiKey: '' });
                 }}>{t('aiConfig.connections.manage')}</Button>
                 <Button size="small" type="text" icon={<ReloadOutlined />} loading={busy === `sync-${connection.id}`} onClick={() => sync(connection)}>
                   {t('aiConfig.connections.sync')}
@@ -427,7 +469,7 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
     </>}
 
     <Modal open={addOpen} title={t('aiConfig.connections.add')}
-      onCancel={() => setAddOpen(false)} onOk={submitAdd} confirmLoading={busy === 'create'} destroyOnHidden>
+      onCancel={() => { addForm.resetFields(); closeEditor(); }} onOk={submitAdd} confirmLoading={busy === 'create'} destroyOnHidden>
       <Form form={addForm} layout="vertical">
         <Form.Item name="displayName" label={t('aiConfig.connections.name')} rules={[{ required: true, whitespace: true }]}>
           <Input maxLength={128} placeholder={t('aiConfig.connections.namePlaceholder')} />
@@ -455,9 +497,12 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
       </Form>
     </Modal>
 
-    <Modal open={!!editing} title={editing?.displayName} onCancel={() => setEditing(null)}
+    {editing && <Modal key={`${editing.id}:${editing.revision}`} open title={editing.displayName} onCancel={closeEditor}
       onOk={submitEdit} confirmLoading={busy === 'edit'} destroyOnHidden>
-      <Form form={editForm} layout="vertical">
+      <Form form={editForm} layout="vertical" clearOnDestroy initialValues={{
+        displayName: editing.displayName, baseUrl: editing.baseUrl ?? '', enabled: editing.enabled,
+        apiKey: '', clearCredential: false,
+      }}>
         <Form.Item name="displayName" label={t('aiConfig.connections.name')} rules={[{ required: true, whitespace: true }]}>
           <Input maxLength={128} />
         </Form.Item>
@@ -475,7 +520,7 @@ export default function ProviderConnections({ highlightKey }: { highlightKey?: s
           {t('aiConfig.connections.requiredModelHint')}
         </Typography.Text>
       </Form>
-    </Modal>
+    </Modal>}
   </section>;
 }
 

@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useEffectEvent, useCallback, useRef } from 'react';
+import { useHighlightedSetting, useSettingsEpoch, useSettingsSession } from './useSettingsSession';
 import {
   Card,
   Button,
@@ -94,7 +95,8 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const { isMobile } = useResponsive();
-  const [loading, setLoading] = useState(false);
+  const current = useSettingsSession();
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const savePending = useRef(false);
   const [catalog, setCatalog] = useState<SettingDefinitionVO[]>([]);
@@ -103,34 +105,47 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
   const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [fetchError, setFetchError] = useState(false);
   const [configReady, setConfigReady] = useState(false);
-  const fetchGeneration = useRef(0);
-  const dirty = useRef(false);
+  const [configAttempt, setConfigAttempt] = useState(0);
   const originalConfig = useRef<AiConfigVO | null>(null);
-  useEffect(() => { let active = true; setCatalog([]); setCatalogLoading(true); setCatalogError(false); getSettingCatalog().then(response => {
-    if (!active) return;
-    if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('catalog');
-    setCatalog(response.data);
-  }).catch(() => { if (active) { setCatalog([]); setCatalogError(true); } }).finally(() => { if (active) setCatalogLoading(false); }); return () => { active = false; }; }, [catalogAttempt]);
+  useEffect(() => {
+    let active = true;
+    getSettingCatalog().then(response => {
+      if (!active || !current()) return;
+      if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('catalog');
+      setCatalog(response.data);
+    }).catch(() => { if (active && current()) setCatalogError(true); })
+      .finally(() => { if (active && current()) setCatalogLoading(false); });
+    return () => { active = false; };
+  }, [catalogAttempt, current]);
+  const retryCatalog = () => {
+    setCatalogLoading(true);
+    setCatalogError(false);
+    setCatalogAttempt(value => value + 1);
+  };
   const editable = (key: string, model?: string) => {
     return !catalogLoading && !catalogError && settingEditable(catalog, key, 'AI_CONFIG', model);
   };
   const [enabled, setEnabled] = useState(false);
   const [defaultProvider, setDefaultProvider] = useState('openai');
   const [providerForms, setProviderForms] = useState<Record<string, ProviderForm>>({});
-  const [providerView, setProviderView] = useState<string | null>(null);
-  useEffect(() => {
-    if (!highlightKey) return;
-    const match = /^ai\.([a-z0-9-]+)\./.exec(highlightKey);
-    if (match && BUILTIN_PROVIDERS[match[1]]) setProviderView(match[1]);
-  }, [highlightKey]);
+  const target = /^ai\.([a-z0-9-]+)\./.exec(highlightKey ?? '')?.[1];
+  const [providerView, setProviderView] = useHighlightedSetting<string | null>(
+    target && Object.hasOwn(BUILTIN_PROVIDERS, target) ? highlightKey : undefined, target ?? null, null);
   const [testStates, setTestStates] = useState<Record<string, TestState>>({});
+  const tests = useRef(new Map<string, symbol>());
+  const modelReads = useRef(new Map<string, symbol>());
 
   // GitHub Copilot OAuth Device Flow state
   const [copilotAuthed, setCopilotAuthed] = useState(false);
   const [copilotLoading, setCopilotLoading] = useState(false);
-  const [copilotDeviceInfo, setCopilotDeviceInfo] = useState<{ userCode: string; verificationUri: string; deviceCode: string } | null>(null);
-  const [copilotPolling, setCopilotPolling] = useState(false);
-  const copilotPollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [copilotDeviceInfo, setCopilotDeviceInfo] = useState<{ userCode: string; verificationUri: string } | null>(null);
+  const copilotAttempt = useRef<{ timer?: ReturnType<typeof setTimeout> } | null>(null);
+  const startAttempt = useCallback(() => {
+    clearTimeout(copilotAttempt.current?.timer);
+    const attempt: { timer?: ReturnType<typeof setTimeout> } = {};
+    copilotAttempt.current = attempt;
+    return { attempt, valid: () => current() && copilotAttempt.current === attempt };
+  }, [current]);
   const [providerModels, setProviderModels] = useState<Record<string, { id: string; name: string }[]>>({});
   const [providerModelsLoading, setProviderModelsLoading] = useState<Record<string, boolean>>({});
 
@@ -138,14 +153,19 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
     return Object.entries(BUILTIN_PROVIDERS).map(([key, cfg]) => ({ key, label: cfg.label }));
   };
 
-  const fetchConfig = useCallback(() => {
-    const request = ++fetchGeneration.current;
+  const fetchConfig = () => {
     setLoading(true);
     setFetchError(false);
     setConfigReady(false);
+    setConfigAttempt(value => value + 1);
+    tests.current.clear();
+    setTestStates({});
+  };
+  useEffect(() => {
+    let active = true;
     getAiConfig()
       .then((res) => {
-        if (request !== fetchGeneration.current || dirty.current) return;
+        if (!active || !current()) return;
         if (res.code === 200 && res.data) {
           const data = res.data;
           originalConfig.current = data;
@@ -167,29 +187,21 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
           setProviderForms(forms);
         } else throw new Error('config');
       })
-      .catch(() => { if (request === fetchGeneration.current) setFetchError(true); })
-      .finally(() => { if (request === fetchGeneration.current) setLoading(false); });
-  }, []);
-
-  useEffect(() => {
-    fetchConfig();
-  }, [fetchConfig]);
-
-  useEffect(() => {
-    copilotGetStatus()
-      .then((res) => {
-        if (res.code === 200 && res.data) {
-          setCopilotAuthed(res.data.authenticated);
-        }
-      })
-      .catch(() => {});
-  }, []);
+      .catch(() => { if (active && current()) setFetchError(true); })
+      .finally(() => { if (active && current()) setLoading(false); });
+    return () => { active = false; };
+  }, [configAttempt, current]);
 
   const fetchProviderModelsList = useCallback((provider: string) => {
+    if (!current()) return;
+    const request = Symbol();
+    modelReads.current.set(provider, request);
+    const valid = () => current() && modelReads.current.get(provider) === request;
     setProviderModelsLoading((prev) => ({ ...prev, [provider]: true }));
     const apiFn = provider === 'github-copilot' ? getCopilotModels() : getProviderModels(provider);
     apiFn
       .then((res) => {
+        if (!valid()) return;
         if (res.code === 200 && res.data) {
           const models = res.data.map((m: { id: string; name?: string }) => ({ id: m.id, name: m.name || m.id }));
           setProviderModels((prev) => ({ ...prev, [provider]: models }));
@@ -198,28 +210,26 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
           message.error(res.message || t('aiConfig.provider.refreshModelsError'));
         }
       })
-      .catch(() => message.error(t('aiConfig.provider.refreshModelsError')))
-      .finally(() => setProviderModelsLoading((prev) => ({ ...prev, [provider]: false })));
-  }, [t]);
+      .catch(() => { if (valid()) message.error(t('aiConfig.provider.refreshModelsError')); })
+      .finally(() => { if (valid()) setProviderModelsLoading((prev) => ({ ...prev, [provider]: false })); });
+  }, [t, current]);
 
+  const loadCopilotModels = useEffectEvent(() => fetchProviderModelsList('github-copilot'));
   useEffect(() => {
-    if (copilotAuthed) {
-      fetchProviderModelsList('github-copilot');
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [copilotAuthed]);
-
-  useEffect(() => {
+    const { valid } = startAttempt();
+    copilotGetStatus().then(res => {
+      if (!valid() || res.code !== 200 || !res.data) return;
+      setCopilotAuthed(res.data.authenticated);
+      if (res.data.authenticated) loadCopilotModels();
+    }).catch(() => {});
     return () => {
-      ++fetchGeneration.current;
-      if (copilotPollTimer.current) {
-        clearTimeout(copilotPollTimer.current);
-      }
+      clearTimeout(copilotAttempt.current?.timer);
+      copilotAttempt.current = null;
     };
-  }, []);
+  }, [startAttempt]);
 
   const handleSave = async () => {
-    if (savePending.current || !configReady || catalogLoading || catalogError || !catalog.length) return;
+    if (!current() || savePending.current || !configReady || catalogLoading || catalogError || !catalog.length) return;
     savePending.current = true;
     setSaving(true);
     try {
@@ -242,22 +252,25 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
         providers,
       });
 
+      if (!current()) return;
       if (res.code === 200) {
-        dirty.current = false;
         message.success(t('aiConfig.saveSuccess'));
         fetchConfig();
       } else {
         message.error(res.message || t('aiConfig.saveError'));
       }
     } catch {
-      message.error(t('aiConfig.saveError'));
+      if (current()) message.error(t('aiConfig.saveError'));
     } finally {
       savePending.current = false;
-      setSaving(false);
+      if (current()) setSaving(false);
     }
   };
 
   const handleTest = async (provider: string) => {
+    const request = Symbol();
+    tests.current.set(provider, request);
+    const valid = () => current() && tests.current.get(provider) === request;
     setTestStates((prev) => ({ ...prev, [provider]: { loading: true, result: null } }));
 
     const form = providerForms[provider];
@@ -268,7 +281,7 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
         baseUrl: form?.baseUrl || undefined,
         model: form?.model || undefined,
       });
-
+      if (!valid()) return;
       if (res.code === 200) {
         setTestStates((prev) => ({ ...prev, [provider]: { loading: false, result: res.data } }));
       } else {
@@ -281,6 +294,7 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
         }));
       }
     } catch {
+      if (!valid()) return;
       setTestStates((prev) => ({
         ...prev,
         [provider]: {
@@ -292,7 +306,8 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
   };
 
   const updateProviderForm = (provider: string, field: string, value: string | number | undefined) => {
-    dirty.current = true;
+    tests.current.delete(provider);
+    setTestStates(prev => ({ ...prev, [provider]: { loading: false, result: null } }));
     setProviderForms((prev) => ({
       ...prev,
       [provider]: { ...(prev[provider] || { apiKey: '', baseUrl: '', model: '' }), [field]: value },
@@ -300,29 +315,31 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
   };
 
   const handleCopilotLogin = async () => {
+    if (!current()) return;
+    const { attempt, valid } = startAttempt();
+    setCopilotDeviceInfo(null);
     setCopilotLoading(true);
     try {
       const res = await copilotRequestDeviceCode();
+      if (!valid()) return;
       if (res.code === 200 && res.data) {
         const { deviceCode, userCode, verificationUri, interval } = res.data;
-        setCopilotDeviceInfo({ userCode, verificationUri, deviceCode });
+        setCopilotDeviceInfo({ userCode, verificationUri });
         window.open(verificationUri, '_blank', 'noopener,noreferrer');
-        setCopilotPolling(true);
         let currentInterval = Math.max((interval || 8) * 1000, 8000);
         const poll = async () => {
+          if (!valid()) return;
           try {
             const pollRes = await copilotPollToken(deviceCode);
+            if (!valid()) return;
             if (pollRes.code === 200 && pollRes.data) {
               if (pollRes.data.status === 'success') {
-                copilotPollTimer.current = null;
-                setCopilotPolling(false);
                 setCopilotDeviceInfo(null);
                 setCopilotAuthed(true);
                 message.success(t('aiConfig.provider.copilotAuthSuccess'));
+                fetchProviderModelsList('github-copilot');
                 return;
               } else if (pollRes.data.status === 'expired_token' || pollRes.data.status === 'access_denied') {
-                copilotPollTimer.current = null;
-                setCopilotPolling(false);
                 setCopilotDeviceInfo(null);
                 message.error(pollRes.data.message || t('aiConfig.provider.copilotAuthFailed'));
                 return;
@@ -331,28 +348,37 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
               }
             }
           } catch {
-            // ignore poll errors
+            // Retry transient failures only while this login still owns the timer.
           }
-          copilotPollTimer.current = setTimeout(poll, currentInterval);
+          if (valid()) attempt.timer = setTimeout(poll, currentInterval);
         };
-        copilotPollTimer.current = setTimeout(poll, currentInterval);
+        if (valid()) attempt.timer = setTimeout(poll, currentInterval);
       } else {
         message.error(res.message || t('aiConfig.provider.copilotDeviceCodeError'));
       }
     } catch {
-      message.error(t('aiConfig.provider.copilotDeviceCodeError'));
+      if (valid()) message.error(t('aiConfig.provider.copilotDeviceCodeError'));
     } finally {
-      setCopilotLoading(false);
+      if (valid()) setCopilotLoading(false);
     }
   };
 
   const handleCopilotLogout = async () => {
+    if (!current()) return;
+    const { valid } = startAttempt();
     try {
-      await copilotLogout();
+      const response = await copilotLogout();
+      if (!valid()) return;
+      if (response.code !== 200) throw new Error('logout');
+      modelReads.current.delete('github-copilot');
+      tests.current.delete('github-copilot');
+      setProviderModels(prev => ({ ...prev, 'github-copilot': [] }));
+      setProviderModelsLoading(prev => ({ ...prev, 'github-copilot': false }));
+      setTestStates(prev => ({ ...prev, 'github-copilot': { loading: false, result: null } }));
       setCopilotAuthed(false);
       message.success(t('aiConfig.provider.copilotLogoutSuccess'));
     } catch {
-      message.error(t('aiConfig.provider.copilotLogoutError'));
+      if (valid()) message.error(t('aiConfig.provider.copilotLogoutError'));
     }
   };
 
@@ -442,12 +468,10 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
                           >
                             {copilotDeviceInfo.userCode}
                           </Text>
-                          {copilotPolling && (
-                            <Space>
-                              <LoadingOutlined />
-                              <Text type="secondary">{t('aiConfig.provider.copilotPolling')}</Text>
-                            </Space>
-                          )}
+                          <Space>
+                            <LoadingOutlined />
+                            <Text type="secondary">{t('aiConfig.provider.copilotPolling')}</Text>
+                          </Space>
                           <Button
                             type="link"
                             style={{ padding: 0 }}
@@ -630,14 +654,12 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
   }
 
   return (
-    <div onChangeCapture={() => { dirty.current = true; }} onPointerDownCapture={event => {
-      if ((event.target as HTMLElement).closest('.ant-select, .ant-switch, .ant-slider')) dirty.current = true;
-    }}>
+    <div>
       <Alert style={{ marginBottom: 16 }} type="warning" showIcon
         title={t('aiConfig.legacyPageTitle')}
         description={t('aiConfig.legacyPageHint')} />
       {fetchError && <Alert type="error" title={t('aiConfig.fetchError')} action={<Button onClick={() => fetchConfig()}>{t('common.retry')}</Button>} />}
-      {catalogError && <Alert type="error" title={t('config.catalogFailed')} action={<Button onClick={() => setCatalogAttempt(value => value + 1)}>{t('common.retry')}</Button>} />}
+      {catalogError && <Alert type="error" title={t('config.catalogFailed')} action={<Button onClick={retryCatalog}>{t('common.retry')}</Button>} />}
       <div style={{ 
         marginBottom: 16, 
         display: 'flex', 
@@ -666,7 +688,7 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
           <Col xs={24} sm={12} md={8}>
             <Space size="middle" wrap>
               <Text strong style={{ color: token.colorText }}>{t('aiConfig.enableAi')}</Text>
-              <Switch disabled={saving || !configReady || catalogLoading || catalogError} checked={enabled} onChange={value => { dirty.current = true; setEnabled(value); }} />
+              <Switch disabled={saving || !configReady || catalogLoading || catalogError} checked={enabled} onChange={setEnabled} />
               <Text type="secondary">{t('aiConfig.admissionHint')}</Text>
             </Space>
           </Col>
@@ -680,7 +702,7 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
               <Text strong style={{ color: token.colorText }}>{t('aiConfig.defaultProvider')}</Text>
               <Select
                 value={defaultProvider}
-                onChange={value => { dirty.current = true; setDefaultProvider(value); }}
+                onChange={setDefaultProvider}
                 style={{ width: isMobile ? 140 : 160 }}
                 disabled={saving || !enabled || !configReady || catalogLoading || catalogError}
                 options={allProviders().map(({ key, label }) => ({ label, value: key }))}
@@ -763,4 +785,6 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
   );
 };
 
-export default AiConfig;
+export default function AiSettings(props: { highlightKey?: string }) {
+  return <AiConfig key={useSettingsEpoch()} {...props} />;
+}

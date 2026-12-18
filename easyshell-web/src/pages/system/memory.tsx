@@ -1,4 +1,6 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useEffect, useRef } from 'react';
+import { useHighlightedSetting, useSettingsEpoch } from './useSettingsSession';
+import { useSettingsPage } from './useSettingsPage';
 import {
   Card,
   Table,
@@ -31,75 +33,56 @@ const outcomeColorMap: Record<string, string> = {
 const MemoryManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
-  const [data, setData] = useState<AiSessionSummary[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(0);
-  const [pageSize, setPageSize] = useState(10);
-  const [paramsOpen, setParamsOpen] = useState(() => !!highlightKey?.startsWith('ai.memory.'));
-
-  useEffect(() => {
-    if (highlightKey?.startsWith('ai.memory.')) setParamsOpen(true);
-  }, [highlightKey]);
-
-  const fetchData = useCallback(() => {
-    setLoading(true);
-    getMemoryList(page, pageSize)
-      .then((res) => {
-        if (res.code === 200 && res.data) {
-          setData(res.data.content || []);
-          setTotal(res.data.totalElements || 0);
-        }
-      })
-      .catch(() => message.error(t('memory.fetchError')))
-      .finally(() => setLoading(false));
-  }, [page, pageSize, t]);
-
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
-  
+  const { data, total, page, pageSize, loading, changePage, refresh, current } =
+    useSettingsPage(getMemoryList, 10, 'memory.fetchError');
+  const [paramsOpen, setParamsOpen] = useHighlightedSetting(
+    highlightKey?.startsWith('ai.memory.') ? highlightKey : undefined, true, false);
+  const summaryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(summaryTimer.current), []);
 
   const handleDelete = async (id: number) => {
     try {
       const res = await deleteMemory(id);
+      if (!current()) return;
       if (res.code === 200) {
         message.success(t('memory.deleteSuccess'));
-        fetchData();
+        refresh();
       } else {
         message.error(res.message || t('memory.deleteError'));
       }
     } catch {
-      message.error(t('memory.deleteError'));
+      if (current()) message.error(t('memory.deleteError'));
     }
   };
 
   const handleClearAll = async () => {
     try {
       const res = await clearAllMemory();
+      if (!current()) return;
       if (res.code === 200) {
         message.success(t('memory.clearSuccess'));
-        setPage(0);
-        if (page === 0) fetchData();
+        refresh(true);
       } else {
         message.error(res.message || t('memory.deleteError'));
       }
     } catch {
-      message.error(t('memory.deleteError'));
+      if (current()) message.error(t('memory.deleteError'));
     }
   };
 
   const handleTriggerSummarization = async () => {
     try {
       const res = await triggerSummarization();
+      if (!current()) return;
       if (res.code === 200) {
         message.success(t('memory.triggerSuccess'));
-        setTimeout(() => fetchData(), 5000);
+        clearTimeout(summaryTimer.current);
+        summaryTimer.current = setTimeout(() => { if (current()) refresh(); }, 5000);
       } else {
         message.error(res.message || t('memory.triggerError'));
       }
     } catch {
-      message.error(t('memory.triggerError'));
+      if (current()) message.error(t('memory.triggerError'));
     }
   };
 
@@ -227,10 +210,7 @@ const MemoryManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey })
             pageSizeOptions: [10, 20, 50],
             position: ['bottomRight'],
             showTotal: (total) => t('memory.total', { count: total }),
-            onChange: (p, s) => {
-              setPage(p - 1);
-              setPageSize(s);
-            },
+            onChange: changePage,
           }}
         />
       </Card>
@@ -238,4 +218,6 @@ const MemoryManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey })
   );
 };
 
-export default MemoryManagement;
+export default function MemorySettings(props: { highlightKey?: string }) {
+  return <MemoryManagement key={useSettingsEpoch()} {...props} />;
+}
