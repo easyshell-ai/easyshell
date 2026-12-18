@@ -26,6 +26,14 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 class SettingsPolicyTest {
+    @Test void databaseAliasesUseTheRequestedAgentKey() {
+        var repository = mock(SystemConfigRepository.class);
+        when(repository.findByConfigKey(AgentConfigService.KEY_HEARTBEAT))
+                .thenReturn(Optional.of(row("AGENT.HEARTBEAT.INTERVAL  ", "120")));
+        var service = new SystemConfigServiceImpl(repository, mock(AiConfigRefreshService.class));
+        assertEquals(Map.of(AgentConfigService.KEY_HEARTBEAT, "120"), service.getAgentConfig());
+    }
+
     static Stream<String> protectedKeys() {
         return SettingCatalog.definitions().stream().filter(d -> !d.writeSurfaces().contains("GENERIC"))
                 .map(d -> d.key());

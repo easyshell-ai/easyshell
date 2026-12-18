@@ -64,7 +64,7 @@ class AgentHttpGenerationBarrierTest {
     @Test void authenticatedOldTokenCannotHeartbeatOrReadConfigAfterRetireAndRebuild() throws Exception {
         afterBoundFilter(() -> {
             // Retirement/rebuild completes after filter validation, before either business lock.
-            when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 4, true));
+            when(identities.lockExisting("host")).thenReturn(new HostIdentityService.Identity("host", 4, true));
             var heartbeat = new AgentHeartbeatRequest();
             heartbeat.setAgentId("host");
             var auth = SecurityContextHolder.getContext().getAuthentication();
@@ -77,7 +77,7 @@ class AgentHttpGenerationBarrierTest {
 
     @Test void sameGenerationWritesAndReadsOnlyAfterGate() throws Exception {
         afterBoundFilter(() -> {
-            when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 3, true));
+            when(identities.lockExisting("host")).thenReturn(new HostIdentityService.Identity("host", 3, true));
             var agent = new Agent(); agent.setId("host");
             when(agents.findById("host")).thenReturn(Optional.of(agent));
             when(configs.getAgentConfig()).thenReturn(Map.of("interval", "10"));
@@ -86,11 +86,11 @@ class AgentHttpGenerationBarrierTest {
             controller.heartbeat(heartbeat, auth, new MockHttpServletRequest());
             controller.getAgentConfig(auth);
             var order = inOrder(identities, agents, metrics, configs);
-            order.verify(identities).lock("host");
+            order.verify(identities).lockExisting("host");
             order.verify(agents).findById("host");
             order.verify(agents).save(agent);
             order.verify(metrics).save(any());
-            order.verify(identities).lock("host");
+            order.verify(identities).lockExisting("host");
             order.verify(configs).getAgentConfig();
         });
     }

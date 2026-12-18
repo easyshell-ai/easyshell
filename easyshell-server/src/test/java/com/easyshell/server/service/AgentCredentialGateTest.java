@@ -23,11 +23,13 @@ class AgentCredentialGateTest {
 
     @Test void boundChecksExactGenerationActiveAndExpiryWithoutLegacyFallback() {
         var credential = bound(3, Instant.now().plusSeconds(60));
-        when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 4, true));
         assertThrows(BusinessException.class, () -> gate.configSnapshot(credential));
-        when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 3, false));
+        verify(identities, never()).lock(anyString());
+        when(identities.lockExisting("host")).thenReturn(new HostIdentityService.Identity("host", 4, true));
+        assertThrows(BusinessException.class, () -> gate.configSnapshot(credential));
+        when(identities.lockExisting("host")).thenReturn(new HostIdentityService.Identity("host", 3, false));
         assertThrows(BusinessException.class, () -> gate.lockCurrent(credential));
-        when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 3, true));
+        when(identities.lockExisting("host")).thenReturn(new HostIdentityService.Identity("host", 3, true));
         assertThrows(BusinessException.class, () -> gate.lockCurrent(bound(3, Instant.EPOCH)));
         assertThrows(BusinessException.class, () -> gate.lockCurrent(null));
         verifyNoInteractions(credentials, configs);
@@ -35,7 +37,7 @@ class AgentCredentialGateTest {
 
     @Test void legacyHasNoTokenGenerationAndMustRecheckBindingUnderLock() {
         var legacy = new AgentCredentialContext("host", AgentCredentialContext.Kind.LEGACY, null, Instant.now().plusSeconds(60));
-        when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 8, true));
+        when(identities.lockExisting("host")).thenReturn(new HostIdentityService.Identity("host", 8, true));
         assertThrows(BusinessException.class, () -> gate.lockCurrent(legacy));
         when(credentials.permitsLegacyLocked("host")).thenReturn(true);
         assertEquals(8, gate.lockCurrent(legacy).generation());
@@ -49,23 +51,23 @@ class AgentCredentialGateTest {
     @Test void legacyTokenGenerationMustMatchTheLiveGeneration() {
         var legacy = new AgentCredentialContext("host", AgentCredentialContext.Kind.LEGACY, 3L,
                 Instant.now().plusSeconds(60));
-        when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 3, true));
+        when(identities.lockExisting("host")).thenReturn(new HostIdentityService.Identity("host", 3, true));
         when(credentials.permitsLegacyLocked("host")).thenReturn(true);
         assertEquals(3, gate.lockCurrent(legacy).generation());
 
-        when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 4, true));
+        when(identities.lockExisting("host")).thenReturn(new HostIdentityService.Identity("host", 4, true));
         assertThrows(BusinessException.class, () -> gate.lockCurrent(legacy));
     }
 
     @Test void configIsCopiedAfterIdentityValidation() {
         var source = new HashMap<>(Map.of("interval", "10"));
-        when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 3, true));
+        when(identities.lockExisting("host")).thenReturn(new HostIdentityService.Identity("host", 3, true));
         when(configs.getAgentConfig()).thenReturn(source);
         var snapshot = gate.configSnapshot(bound(3, Instant.now().plusSeconds(60)));
         source.put("interval", "20");
         assertEquals("10", snapshot.get("interval"));
         var order = inOrder(identities, configs);
-        order.verify(identities).lock("host");
+        order.verify(identities).lockExisting("host");
         order.verify(configs).getAgentConfig();
     }
 }

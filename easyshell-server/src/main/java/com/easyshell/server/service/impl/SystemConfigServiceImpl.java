@@ -8,6 +8,7 @@ import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.model.vo.SystemConfigVO;
 import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.service.SystemConfigService;
+import com.easyshell.server.service.AgentConfigService;
 import com.easyshell.server.service.SettingCatalog;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -141,9 +142,8 @@ public class SystemConfigServiceImpl implements SystemConfigService {
     @Override
     public Map<String, String> getAgentConfig() {
         Map<String, String> configMap = new HashMap<>();
-        systemConfigRepository.findByConfigKey("agent.heartbeat.interval").ifPresent(config -> {
-            configMap.put(config.getConfigKey(), config.getConfigValue());
-        });
+        systemConfigRepository.findByConfigKey(AgentConfigService.KEY_HEARTBEAT)
+                .ifPresent(config -> configMap.put(AgentConfigService.KEY_HEARTBEAT, config.getConfigValue()));
         return configMap;
     }
 

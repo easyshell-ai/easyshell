@@ -37,17 +37,15 @@ public class AgentConfigService {
     private final JdbcTemplate jdbc;
     private final AgentRepository agents;
     private final SystemConfigService systemConfigs;
-    private final AgentRuntimeService runtime;
     private final AgentServerUrlService serverUrls;
     private final AuditLogService audit;
     private final ObjectMapper json;
 
     public AgentConfigService(JdbcTemplate jdbc, AgentRepository agents, SystemConfigService systemConfigs,
-            AgentRuntimeService runtime, AgentServerUrlService serverUrls, AuditLogService audit, ObjectMapper json) {
+            AgentServerUrlService serverUrls, AuditLogService audit, ObjectMapper json) {
         this.jdbc = jdbc;
         this.agents = agents;
         this.systemConfigs = systemConfigs;
-        this.runtime = runtime;
         this.serverUrls = serverUrls;
         this.audit = audit;
         this.json = json;
@@ -55,23 +53,34 @@ public class AgentConfigService {
 
     @Transactional(readOnly = true)
     public ConfigV2 configV2(String agentId) {
-        Map<String, String> values = desiredValues(agentId);
+        // The controller holds the authenticated identity lock. Read all effective inputs in one snapshot.
+        var inputs = jdbc.queryForObject("""
+                SELECT (SELECT config_value FROM system_config WHERE config_key='agent.heartbeat.interval'),
+                       (SELECT config_value FROM system_config WHERE config_key='server.external-url'),
+                       (SELECT config_json FROM agent_config_override WHERE agent_id=?
+                            AND OCTET_LENGTH(agent_id)=OCTET_LENGTH(?) AND CAST(agent_id AS BINARY(256))=CAST(? AS BINARY(256))),
+                       EXISTS(SELECT 1 FROM agent_bound_key WHERE agent_id=?)
+                """, (rs, row) -> new Inputs(rs.getString(1), rs.getString(2), rs.getString(3), rs.getBoolean(4)),
+                agentId, agentId, agentId, agentId);
+        var values = effective(inputs.heartbeat(), parseOverride(inputs.override()));
         String serverUrl;
         try {
-            serverUrl = serverUrls.resolve().orElse("");
+            serverUrl = serverUrls.resolve(inputs.url()).orElse("");
         } catch (BusinessException invalid) {
             // A broken advertised URL must not stop Agents from applying live config.
             serverUrl = "";
         }
-        return new ConfigV2(hash(values), values, serverUrl, runtime.mode(agentId));
+        return new ConfigV2(hash(values), values, serverUrl, inputs.bound() ? "bound" : "legacy");
     }
+
+    private record Inputs(String heartbeat, String url, String override, boolean bound) {}
 
     @Transactional(readOnly = true)
     public HostConfig hostConfig(String agentId) {
-        requireAgent(agentId);
-        Map<String, String> desired = desiredValues(agentId);
+        Agent agent = requireAgent(agentId);
+        Map<String, String> desired = effective(globalHeartbeat(), readOverride(agentId, false));
         Map<String, Object> desiredView = view(desired);
-        AgentRuntimeReport reported = runtimeReport(agentId);
+        AgentRuntimeReport reported = runtimeReport(agent);
         Map<String, Object> appliedView = new LinkedHashMap<>();
         String appliedHash = null;
         if (reported != null) {
@@ -79,9 +88,7 @@ public class AgentConfigService {
                 appliedView.put("heartbeatInterval", reported.getHeartbeatInterval());
             }
             if (reported.getLogLevel() != null) appliedView.put("logLevel", reported.getLogLevel());
-            if (reported.getConfigHash() != null && reported.getConfigHash().matches("[a-f0-9]{64}")) {
-                appliedHash = reported.getConfigHash();
-            }
+            appliedHash = verifiedHash(reported);
         }
         String desiredHash = hash(desired);
         boolean pending = appliedHash != null && !appliedHash.equals(desiredHash);
@@ -134,13 +141,15 @@ public class AgentConfigService {
         return edits;
     }
 
-    /** Canonical effective map used by both Agent v2 polling and per-host comparisons. */
-    public Map<String, String> desiredValues(String agentId) {
-        Map<String, String> values = new TreeMap<>();
-        String globalHeartbeat = systemConfigs.getAgentConfig().get(KEY_HEARTBEAT);
-        values.put(KEY_HEARTBEAT, validHeartbeat(globalHeartbeat) ? globalHeartbeat.trim() : "30");
+    String globalHeartbeat() {
+        return systemConfigs.getAgentConfig().get(KEY_HEARTBEAT);
+    }
+
+    static Map<String, String> effective(String globalHeartbeat, Map<String, Object> override) {
+        Map<String, String> values = new LinkedHashMap<>();
+        int interval = interval(globalHeartbeat);
+        values.put(KEY_HEARTBEAT, interval > 0 ? Integer.toString(interval) : "30");
         values.put(KEY_LOG_LEVEL, "info");
-        Map<String, Object> override = readOverride(agentId, false);
         if (override.get("heartbeatInterval") != null) {
             int value = integerValue(override.get("heartbeatInterval"));
             if (value >= 1 && value <= 3600) values.put(KEY_HEARTBEAT, String.valueOf(value));
@@ -166,16 +175,24 @@ public class AgentConfigService {
         }
     }
 
-    private Map<String, Object> view(Map<String, String> values) {
+    static String verifiedHash(AgentRuntimeReport report) {
+        Integer interval = report.getHeartbeatInterval();
+        String level = report.getLogLevel();
+        if (interval == null || interval < 1 || interval > 3600 || level == null || !LOG_LEVELS.contains(level)
+                || report.getConfigHash() == null) return null;
+        String digest = hash(Map.of(KEY_HEARTBEAT, interval.toString(), KEY_LOG_LEVEL, level));
+        return digest.equals(report.getConfigHash()) ? digest : null;
+    }
+
+    static Map<String, Object> view(Map<String, String> values) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("heartbeatInterval", Integer.parseInt(values.getOrDefault(KEY_HEARTBEAT, "30")));
         result.put("logLevel", values.getOrDefault(KEY_LOG_LEVEL, "info"));
         return result;
     }
 
-    private AgentRuntimeReport runtimeReport(String agentId) {
-        Agent agent = agents.findById(agentId).orElse(null);
-        if (agent == null || agent.getRuntimeJson() == null || agent.getRuntimeJson().isBlank()) return null;
+    private AgentRuntimeReport runtimeReport(Agent agent) {
+        if (agent.getRuntimeJson() == null || agent.getRuntimeJson().isBlank()) return null;
         try {
             return json.readValue(agent.getRuntimeJson(), AgentRuntimeReport.class);
         } catch (Exception invalid) {
@@ -184,35 +201,46 @@ public class AgentConfigService {
     }
 
     private Map<String, Object> readOverride(String agentId, boolean lock) {
-        var rows = jdbc.query("SELECT config_json FROM agent_config_override WHERE agent_id=? "
+        var rows = jdbc.query("SELECT agent_id,config_json FROM agent_config_override WHERE agent_id=? "
                         + (lock ? "FOR UPDATE" : ""),
-                (rs, row) -> rs.getString(1), agentId);
-        if (rows.isEmpty() || rows.get(0) == null || rows.get(0).isBlank()) return new LinkedHashMap<>();
+                (rs, row) -> {
+                    if (agentId.equals(rs.getString(1))) return rs.getString(2);
+                    if (lock) throw BusinessException.coded(409, "AGENT_IDENTITY_CHANGED");
+                    return null;
+                }, agentId);
+        return parseOverride(rows.isEmpty() ? null : rows.get(0));
+    }
+
+    Map<String, Object> parseOverride(String stored) {
+        if (stored == null || stored.isBlank()) return new LinkedHashMap<>();
         try {
-            return new LinkedHashMap<>(json.readValue(rows.get(0), new TypeReference<Map<String, Object>>() { }));
+            return new LinkedHashMap<>(json.readValue(stored, new TypeReference<Map<String, Object>>() { }));
         } catch (Exception invalid) {
             return new LinkedHashMap<>();
         }
     }
 
-    private void requireAgent(String agentId) {
-        if (agentId == null || !agentId.matches("[A-Za-z0-9_.:-]{1,64}") || agents.findById(agentId).isEmpty()) {
+    private Agent requireAgent(String agentId) {
+        if (agentId == null || !agentId.matches("[A-Za-z0-9_.:-]{1,64}")) {
             throw new BusinessException(404, "Agent not found");
         }
+        return agents.findById(agentId).filter(agent -> agentId.equals(agent.getId()))
+                .orElseThrow(() -> new BusinessException(404, "Agent not found"));
     }
 
-    private static boolean validHeartbeat(String value) {
-        if (value == null) return false;
+    static int interval(String value) {
+        if (value == null) return 0;
         try {
             int parsed = Integer.parseInt(value.trim());
-            return parsed >= 1 && parsed <= 3600;
+            return parsed >= 1 && parsed <= 3600 ? parsed : 0;
         } catch (NumberFormatException invalid) {
-            return false;
+            return 0;
         }
     }
 
     private static int integerValue(Object value) {
-        if (value instanceof Number number) {
+        if (value instanceof Integer || value instanceof Long) {
+            Number number = (Number) value;
             long parsed = number.longValue();
             if (parsed < Integer.MIN_VALUE || parsed > Integer.MAX_VALUE) throw BusinessException.coded(400, "INVALID_CONFIG_VALUE");
             return (int) parsed;

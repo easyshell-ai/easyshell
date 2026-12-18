@@ -61,7 +61,7 @@ class HostBatchTargets {
             }
         }
         facts.loadEvidence(action, generations, true);
-        var configs = action == Action.UPDATE_CONFIG && !generations.isEmpty() ? new HostBatchConfig(json, config) : null;
+        var configs = action == Action.UPDATE_CONFIG && !generations.isEmpty() ? new HostBatchConfig(config) : null;
         return targets.stream().map(target -> {
             if (target.agentId() == null) return credential(action, target, facts.credentials.get(target.credentialId()));
             var agent = facts.agents.get(target.agentId());

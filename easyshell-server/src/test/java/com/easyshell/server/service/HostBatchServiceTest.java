@@ -96,7 +96,7 @@ class HostBatchServiceTest {
         when(urls.resolve()).thenReturn(Optional.of("https://platform.example"));
         var systemConfig = mock(SystemConfigService.class);
         when(systemConfig.getAgentConfig()).thenReturn(Map.of(AgentConfigService.KEY_HEARTBEAT, "30"));
-        config = new AgentConfigService(jdbc, agents, systemConfig, mock(AgentRuntimeService.class), urls, audit, json);
+        config = new AgentConfigService(jdbc, agents, systemConfig, urls, audit, json);
         actions = new HostActionService(jdbc, manager, liteUsers, agents, identities, socket, audit, json,
                 mock(AgentCredentialGate.class));
         targets = new HostBatchTargets(jdbc, json, agents, acl, actions, lifecycle, attempts, managed,
@@ -211,6 +211,25 @@ class HostBatchServiceTest {
     }
 
     @Test
+    void archivePreviewUsesOneCredentialProjectionForTheWholeRequest() {
+        var all = IntStream.rangeClosed(1, 100).mapToObj(i -> new Target(null, (long) i)).toList();
+        jdbc.update("""
+                INSERT INTO host_credential(id,ip,ssh_port,ssh_username,auth_type,provision_status)
+                SELECT n,CONCAT('192.0.2.',n),22,'fixture','password','SAVED' FROM SYSTEM_RANGE(1,100) AS ids(n)
+                """);
+        var counter = new HostBatchReadCount(jdbc);
+        long small = 0;
+        for (int size : List.of(1, 100)) {
+            var preview = service.preview(new Request(Action.ARCHIVE, all.subList(0, size), Map.of()), ACTOR, SESSION);
+            long reads = counter.reads();
+            if (size == 1) small = reads;
+            assertThat(reads).isEqualTo(small).isBetween(1L, 5L);
+            assertThat(preview.targets()).hasSize(size).extracting(PreviewTarget::applicability)
+                    .containsOnly(Applicability.EXECUTABLE);
+        }
+    }
+
+    @Test
     void removalIncludesHistoricalAndBootstrapOnlyCredentialsWithFreshReservationEvidence() {
         agent("first", 3, true);
         agent("second", 3, true);
@@ -284,7 +303,7 @@ class HostBatchServiceTest {
         jdbc.update("DELETE FROM agent_config_override WHERE agent_id='b'");
         var counter = new HostBatchReadCount(jdbc);
         var recent = service.recent(ACTOR, SESSION, 50);
-        assertThat(counter.reads()).isEqualTo(4);
+        assertThat(counter.reads()).isEqualTo(3);
         assertThat(recent.get(0).targets()).extracting(ReceiptTarget::reason)
                 .containsExactly("AGENT_GENERATION_CHANGED", "CONFIG_SUPERSEDED", null);
         assertThat(recent.get(0).targets().get(2).status()).isEqualTo("AWAITING_ONLINE");
@@ -451,6 +470,11 @@ class HostBatchServiceTest {
         var report = new AgentRuntimeReport();
         report.setConfigHash(target.referenceId());
         var runtime = new AgentRuntimeService(json, jdbc);
+        runtime.record(agent, report, 3L);
+        report.setHeartbeatInterval(60);
+        report.setLogLevel("warn");
+        runtime.record(agent, report, 3L);
+        report.setHeartbeatInterval(30);
         runtime.record(agent, report, 2L);
         assertThat(reload().receipt(preview.id(), ACTOR, SESSION).targets().get(0).status()).isEqualTo("AWAITING_ONLINE");
         runtime.record(agent, report, 3L);

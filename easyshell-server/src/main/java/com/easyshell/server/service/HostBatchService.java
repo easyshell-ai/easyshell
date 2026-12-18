@@ -449,8 +449,14 @@ public class HostBatchService {
                     AND s.agent_id=t.agent_id AND s.generation=t.generation AND s.operation='MIGRATE_URL'
                 LEFT JOIN host_identity i ON t.reference_type='CONFIG_HASH' AND i.agent_id=t.agent_id
                     AND i.active=1 AND i.generation>0 AND i.generation=t.generation
+                    AND OCTET_LENGTH(i.agent_id)=OCTET_LENGTH(t.agent_id)
+                    AND CAST(i.agent_id AS BINARY(256))=CAST(t.agent_id AS BINARY(256))
                 LEFT JOIN agent a ON a.id=i.agent_id
+                    AND OCTET_LENGTH(a.id)=OCTET_LENGTH(i.agent_id)
+                    AND CAST(a.id AS BINARY(256))=CAST(i.agent_id AS BINARY(256))
                 LEFT JOIN agent_config_override c ON c.agent_id=a.id
+                    AND OCTET_LENGTH(c.agent_id)=OCTET_LENGTH(a.id)
+                    AND CAST(c.agent_id AS BINARY(256))=CAST(a.id AS BINARY(256))
                 WHERE t.batch_id IN (:ids) AND (
                     (t.status='CLAIMED' AND t.claimed_at IS NOT NULL AND t.reference_id IS NULL)
                     OR (t.status IN ('ACCEPTED','AWAITING_ONLINE','UNKNOWN')
@@ -477,7 +483,7 @@ public class HostBatchService {
         HostBatchConfig desired = null;
         for (String id : batchIds) {
             for (var row : candidates.getOrDefault(id, List.of())) {
-                if (row.configAgent() != null && desired == null) desired = new HostBatchConfig(json, config);
+                if (row.configAgent() != null && desired == null) desired = new HostBatchConfig(config);
                 applyOutcome(row, desired);
             }
         }

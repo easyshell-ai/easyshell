@@ -21,8 +21,8 @@ public class AgentCredentialGate {
     @Transactional(propagation = Propagation.MANDATORY)
     public HostIdentityService.Identity lockCurrent(AgentCredentialContext credential) {
         if (credential == null) throw new BusinessException(401, "Agent credential context required");
-        var identity = identities.lock(credential.agentId());
-        if (!credential.agentId().equals(identity.agentId()) || !identity.active() || identity.generation() <= 0
+        var identity = identities.lockExisting(credential.agentId());
+        if (identity == null || !credential.agentId().equals(identity.agentId()) || !identity.active() || identity.generation() <= 0
                 || !credential.expiresAt().isAfter(Instant.now())) {
             throw new BusinessException(401, "Agent credential is not current");
         }

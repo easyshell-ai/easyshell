@@ -44,20 +44,21 @@ public class AgentRuntimeService {
                 return;
             }
             agent.setRuntimeJson(serialized);
-            agent.setRuntimeUpdatedAt(LocalDateTime.now());
+            agent.setRuntimeUpdatedAt(com.easyshell.server.common.time.StorageTime.now());
             agent.setRuntimeGeneration(generation);
         } catch (Exception invalid) {
             log.warn("Ignoring invalid Agent runtime snapshot for {}", agent.getId());
             return;
         }
-        String hash = report.getConfigHash();
-        if (generation != null && hash != null && hash.matches("[a-f0-9]{64}")) {
+        String hash = AgentConfigService.verifiedHash(report);
+        if (generation != null && hash != null) {
             // Runs with the authenticated identity lock, in the heartbeat transaction.
             // A report that arrived before the configuration write cannot see this reference.
             jdbc.update("UPDATE host_batch_target SET status='COMPLETED',reason=NULL "
                             + "WHERE agent_id=? AND generation=? AND reference_type='CONFIG_HASH' "
-                            + "AND reference_id=? AND status IN ('ACCEPTED','AWAITING_ONLINE')",
-                    agent.getId(), generation, hash);
+                            + "AND reference_id=? AND status IN ('ACCEPTED','AWAITING_ONLINE') "
+                            + "AND OCTET_LENGTH(agent_id)=OCTET_LENGTH(?) AND CAST(agent_id AS BINARY(256))=CAST(? AS BINARY(256))",
+                    agent.getId(), generation, hash, agent.getId(), agent.getId());
         }
     }
 
@@ -125,10 +126,6 @@ public class AgentRuntimeService {
         for (Agent agent : agents) {
             if (agent != null) apply(agent, identities.getOrDefault(agent.getId(), LEGACY), waiting.get(agent.getId()));
         }
-    }
-
-    public String mode(String agentId) {
-        return identity(agentId).mode();
     }
 
     private String waitingLifecycleMode(String agentId) {

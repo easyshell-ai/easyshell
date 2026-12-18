@@ -80,7 +80,9 @@ class AgentRuntimeBatchTest {
         var single = agent("shared");
         runtime.enrich(single);
         assertThat(single.getAuthMode()).isEqualTo(never.getAuthMode());
-        assertThat(runtime.mode("shared")).isEqualTo("bound");
+        single.setAgentVersion("active");
+        runtime.enrich(single);
+        assertThat(single.getAuthMode()).isEqualTo("bound");
     }
 
     private static Agent agent(String id) {

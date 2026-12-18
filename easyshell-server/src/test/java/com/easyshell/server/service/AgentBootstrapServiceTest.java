@@ -172,7 +172,7 @@ class AgentBootstrapServiceTest {
     void staleOrInactiveConfigWritesLeaveTheReplacementOverrideAndAuditUntouched() {
         seedHost("ag_cfg", 4, false, 0, null);
         var audit = mock(AuditLogService.class);
-        var config = new AgentConfigService(jdbc, agents, mock(SystemConfigService.class), mock(AgentRuntimeService.class),
+        var config = new AgentConfigService(jdbc, agents, mock(SystemConfigService.class),
                 serverUrls, audit, new ObjectMapper());
         String original = "{\"logLevel\":\"info\"}";
         jdbc.update("INSERT INTO agent_config_override(agent_id,config_json,updated_by,updated_at) "
@@ -423,12 +423,14 @@ class AgentBootstrapServiceTest {
         seedHost("ag_cfg", 1, false, 0, null);
         SystemConfigService systemConfigs = mock(SystemConfigService.class);
         when(systemConfigs.getAgentConfig()).thenReturn(Map.of("agent.heartbeat.interval", "45"));
-        AgentRuntimeService runtime = mock(AgentRuntimeService.class);
-        when(runtime.mode("ag_cfg")).thenReturn("legacy");
-        AgentConfigService config = new AgentConfigService(jdbc, agents, systemConfigs, runtime, serverUrls,
+        jdbc.update("DELETE FROM system_config WHERE config_key IN ('agent.heartbeat.interval','server.external-url')");
+        jdbc.update("INSERT INTO system_config(config_key,config_value) VALUES('agent.heartbeat.interval','045')");
+        AgentConfigService config = new AgentConfigService(jdbc, agents, systemConfigs, serverUrls,
                 mock(AuditLogService.class), new ObjectMapper());
 
         var v2 = tx.execute(status -> config.configV2("ag_cfg"));
+        assertEquals("legacy", v2.mode());
+        assertEquals(v2.hash(), config.hostConfig("ag_cfg").desiredHash());
         assertEquals("45", v2.values().get("agent.heartbeat.interval"));
         assertEquals("info", v2.values().get("agent.log.level"));
         assertEquals(AgentConfigService.hash(v2.values()), v2.hash());
@@ -447,6 +449,7 @@ class AgentBootstrapServiceTest {
                 config.updateHostConfig(host, Map.of("fileRoot", "/"), 7L, "tester")));
         assertThrows(BusinessException.class, () -> tx.executeWithoutResult(status ->
                 config.updateHostConfig(host, Map.of("heartbeatInterval", 0), 7L, "tester")));
+        assertThrows(BusinessException.class, () -> AgentConfigService.normalizeEdits(Map.of("heartbeatInterval", 30.5)));
         assertThrows(BusinessException.class, () -> tx.executeWithoutResult(status ->
                 config.updateHostConfig(host, Map.of("logLevel", "trace"), 7L, "tester")));
 

@@ -27,14 +27,14 @@ public class AgentServerUrlService {
     }
 
     public Optional<String> resolve() {
-        String configured = configs.findByConfigKey("server.external-url")
-                .map(config -> config.getConfigValue())
-                .map(AgentServerUrlService::trimUrl)
-                .filter(value -> !value.isBlank())
-                .orElse(null);
+        return resolve(configs.findByConfigKey("server.external-url").map(config -> config.getConfigValue()).orElse(null));
+    }
+
+    Optional<String> resolve(String stored) {
+        String configured = trimUrl(stored);
         String environment = trimUrl(environmentUrl);
-        String effective = configured != null ? configured : (environment.isBlank() ? null : environment);
-        if (effective == null) return Optional.empty();
+        String effective = configured.isBlank() ? environment : configured;
+        if (effective.isBlank()) return Optional.empty();
         validateOrigin(effective);
         return Optional.of(effective);
     }
