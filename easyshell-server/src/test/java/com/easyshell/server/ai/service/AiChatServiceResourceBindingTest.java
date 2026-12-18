@@ -592,7 +592,7 @@ class AiChatServiceResourceBindingTest {
                 new ContinuationPayload.MessagePayload("tool", null, List.of(), List.of(result), null)));
         List<org.springframework.ai.chat.messages.Message> messages =
                 ReflectionTestUtils.invokeMethod(service, "resumeMessages", old, row,
-                        new ResumeHistory(List.of(user), AiChatService.HistoryScope.BOUND, Map.of()));
+                        new ResumeHistory(List.of(user), AiChatService.HistoryScope.BOUND, Map.of(), false));
         assertThat(messages).hasSize(3);
         assertThat(messages.get(0).getText()).isEqualTo("question");
         var envelope = (org.springframework.ai.chat.messages.AssistantMessage) messages.get(1);

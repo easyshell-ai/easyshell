@@ -107,6 +107,27 @@ class AiChatServiceCompactionContextTest {
         }
     }
 
+    @Test void investigationRetryUsesTheFirstInputAndRetainsLiteralObjectivesAfterCompaction() {
+        try (var f = suspended("SCAN_RETRY", "prior-run")) {
+            var objective = "@knowledge:kb_example preserve this objective";
+            f.jdbc.update("UPDATE ai_chat_message SET content=? WHERE id=5", objective);
+            var payload = mock(ContinuationPayload.class);
+            when(payload.messages()).thenReturn(List.of(key(5)));
+            var links = ChatSessionLinks.forScan(new com.easyshell.server.hostsecurity.model.InvestigationRef(7, 1,
+                    com.easyshell.server.hostsecurity.model.HostSecurityScanType.MANUAL, null, null));
+            var row = f.continuations.find("c1");
+            var history = ResumeHistory.read(f.jdbc, depend(AiSessionAccess.class), row, links, null, payload);
+            assertThat(history.investigationRetry()).isTrue();
+            when(compaction.checkpointContext("s", history.active(), 1L)).thenReturn(
+                    new ChatContextCompactionService.CheckpointContext("summary", history.active().subList(4, 5)));
+            List<Message> messages = ReflectionTestUtils.invokeMethod(service, "resumeMessages", payload, row, history);
+            assertThat(messages).extracting(Message::getText).containsExactly("summary", objective);
+            assertThatThrownBy(() -> resume(f, payload, ChatSessionLinks.NONE, null)).isInstanceOf(BusinessException.class);
+            when(payload.selectedKnowledgeBaseId()).thenReturn("kb_example");
+            assertThatThrownBy(() -> resume(f, payload, links, null)).isInstanceOf(BusinessException.class);
+        }
+    }
+
     @Test void resumeRejectsAReplacedInputEvenWhenAnotherActiveRowHasIdenticalText() {
         try (var f = suspended("CHAT", null)) {
             var payload = mock(ContinuationPayload.class);

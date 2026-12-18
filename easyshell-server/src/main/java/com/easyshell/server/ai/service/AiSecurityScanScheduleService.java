@@ -123,7 +123,7 @@ public class AiSecurityScanScheduleService {
         String occurrenceKey = manualRun ? manual.occurrenceKey() : SecurityScanPlanKey.scheduled(task, planTime, version);
         AiSecurityScanPolicy policy = parsePolicy(task);
         TargetResolution resolution = resolveTargets(task);
-        List<Map<String, Object>> targetSnapshots = buildTargetSnapshots(resolution);
+        var targetSnapshots = buildTargetSnapshots(resolution);
         String definitionJson = definitionSnapshot(task, policy, planTime, occurrenceKey, version,
                 trigger, targetSnapshots);
         String targetJson = targetSnapshot(task, resolution, targetSnapshots);
@@ -206,10 +206,7 @@ public class AiSecurityScanScheduleService {
         var start = new ChatLaunch.Investigation(scan.getId(), actorId, sessionId, null, schedule);
         AiChatRequest chat = new AiChatRequest();
         chat.setSessionId(sessionId);
-        String conclusionInstruction = policy.executionMode() == com.easyshell.server.ai.context.ChatExecutionMode.PLAN
-                ? "PLAN 是只读评估。不要执行主机检查或修改风险记录；调用 summarizeSecurityInvestigation 保存评估结论，区分已读资料与尚未验证的主机范围。"
-                : HostSecurityScanService.SUMMARY_INSTRUCTION;
-        chat.setMessage(policy.message() + "\n\n" + conclusionInstruction);
+        chat.setMessage(json(start.input(policy.objective(), policy.scope(), targetSnapshots)));
         chat.setTargetAgentIds(resolution.activeAgentIds());
         chat.setProvider(policy.provider());
         chat.setModel(policy.model());
@@ -328,7 +325,7 @@ public class AiSecurityScanScheduleService {
 
     private String definitionSnapshot(AiScheduledTask task, AiSecurityScanPolicy policy,
                                       Instant planTime, String occurrenceKey, int version,
-                                      ScheduleTrigger trigger, List<Map<String, Object>> targetSnapshots) {
+                                      ScheduleTrigger trigger, List<ChatLaunch.Investigation.Target> targetSnapshots) {
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("schemaVersion", 2);
         snapshot.put("scanType", "SCHEDULED");
@@ -357,7 +354,7 @@ public class AiSecurityScanScheduleService {
     }
 
     private String targetSnapshot(AiScheduledTask task, TargetResolution resolution,
-                                  List<Map<String, Object>> targetSnapshots) {
+                                  List<ChatLaunch.Investigation.Target> targetSnapshots) {
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("schemaVersion", 1);
         snapshot.put("targetType", task.getTargetType());
@@ -368,7 +365,7 @@ public class AiSecurityScanScheduleService {
         return json(snapshot);
     }
 
-    private List<Map<String, Object>> buildTargetSnapshots(TargetResolution resolution) {
+    private List<ChatLaunch.Investigation.Target> buildTargetSnapshots(TargetResolution resolution) {
         if (resolution.targetGenerations().isEmpty()) return List.of();
         Map<String, Agent> agentMap = new HashMap<>();
         if (agents != null) {
@@ -379,20 +376,13 @@ public class AiSecurityScanScheduleService {
                 }
             }
         }
-        List<Map<String, Object>> result = new ArrayList<>();
+        List<ChatLaunch.Investigation.Target> result = new ArrayList<>();
         for (HostSecurityScanAdmissionWriter.TargetGeneration target : resolution.targetGenerations()) {
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("agentId", target.agentId());
-            item.put("generation", target.generation());
             Agent agent = agentMap.get(target.agentId());
-            if (agent != null) {
-                if (agent.getHostname() != null && !agent.getHostname().isBlank()) {
-                    item.put("hostname", agent.getHostname().trim());
-                }
-                String ip = HostSecurityScanService.effectiveIp(agent);
-                if (ip != null) item.put("ip", ip);
-            }
-            result.add(item);
+            String hostname = agent == null ? null : agent.getHostname();
+            result.add(new ChatLaunch.Investigation.Target(target.agentId(), target.generation(),
+                    hostname == null || hostname.isBlank() ? null : hostname.trim(),
+                    agent == null ? null : HostSecurityScanService.effectiveIp(agent)));
         }
         return List.copyOf(result);
     }

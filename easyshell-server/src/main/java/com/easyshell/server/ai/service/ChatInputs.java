@@ -21,19 +21,21 @@ final class ChatInputs {
 
     record Origin(Kind kind, Long requestedBy, String ref) {}
 
+    static Origin investigation(ChatLaunch.Investigation scan) {
+        var schedule = scan.schedule();
+        if (schedule != null) {
+            return new Origin(schedule.manual() ? Kind.SCAN_IMMEDIATE : Kind.SCAN_TIMER,
+                    schedule.requestedBy(), schedule.occurrenceId());
+        }
+        if (scan.failedRunId() != null) return new Origin(Kind.SCAN_RETRY, scan.actorId(), scan.failedRunId());
+        return new Origin(Kind.SCAN_MANUAL, scan.actorId(), Long.toString(scan.scanId()));
+    }
+
     static Origin origin(ChatLaunch launch, long actor, ChatSessionLinks links, String reviewRef) {
         if (launch instanceof ChatLaunch.Generation generation) {
             return new Origin(Kind.FINDING_GENERATION, actor, Long.toString(generation.ref().findingId()));
         }
-        if (launch instanceof ChatLaunch.Investigation scan) {
-            var schedule = scan.schedule();
-            if (schedule != null) {
-                return new Origin(schedule.manual() ? Kind.SCAN_IMMEDIATE : Kind.SCAN_TIMER,
-                        schedule.requestedBy(), schedule.occurrenceId());
-            }
-            if (scan.failedRunId() != null) return new Origin(Kind.SCAN_RETRY, actor, scan.failedRunId());
-            return new Origin(Kind.SCAN_MANUAL, actor, Long.toString(scan.scanId()));
-        }
+        if (launch instanceof ChatLaunch.Investigation scan) return investigation(scan);
         if (launch == ChatLaunch.Entry.OPERATIONS) {
             var start = links.operations();
             var trigger = start.origin();

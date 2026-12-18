@@ -37,6 +37,8 @@ public enum BuiltinPrompt {
     SUBSCRIPTION("operations", "subscription"),
     GENERATION("security", "finding-generation"),
     INVESTIGATION("security", "investigation"),
+    INVESTIGATION_PLAN("security", "investigation-plan"),
+    INVESTIGATION_RETRY("security", "investigation-retry"),
     INSPECTION("inspection", "analysis"),
     DRAFT_RECEIPT("internal", "draft-receipt"),
     INQUIRY("internal", "inquiry"),

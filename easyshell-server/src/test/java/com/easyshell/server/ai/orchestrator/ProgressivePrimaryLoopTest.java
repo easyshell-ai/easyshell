@@ -19,6 +19,7 @@ import com.easyshell.server.ai.capability.TurnToolContext;
 import com.easyshell.server.ai.channel.ChannelMessageRouter;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.context.ChatExecutionMode;
+import com.easyshell.server.ai.chat.BuiltinPrompt;
 import com.easyshell.server.ai.context.PlanToolPolicy.Origin;
 import com.easyshell.server.ai.evidence.ChatEvidence;
 import com.easyshell.server.ai.extension.ExtensionService;
@@ -1198,13 +1199,21 @@ class ProgressivePrimaryLoopTest {
         verifyNoInteractions(dependency(ScriptExecuteTool.class), dependency(HostListTool.class), dependency(DelegateTaskTool.class));
     }
 
-    @Test void boundInvestigationStartsWithTwentyAndCannotDelegate() {
+    @ParameterizedTest
+    @CsvSource({"BUILD,false,false", "BUILD,true,false", "PLAN,true,false", "BUILD,false,true"})
+    void investigationUsesBoundModeAndIgnoresResourceMarkers(ChatExecutionMode mode, boolean scheduled, boolean retry) {
         enableSessionBindings();
-        var request = turn("investigate");
+        var objective = "@knowledge:kb_report review\n@record:security_scan:1";
+        var request = turn(objective);
+        request.setHistory(List.of(new UserMessage(objective)));
+        request.setExecutionMode(mode);
+        request.setInvestigationRetry(retry);
         selectHost(request);
         request.setSiteInteractive(false);
         var links = ChatSessionLinks.forScan(new com.easyshell.server.hostsecurity.model.InvestigationRef(11, 3,
-                com.easyshell.server.hostsecurity.model.HostSecurityScanType.MANUAL, null, null));
+                scheduled ? com.easyshell.server.hostsecurity.model.HostSecurityScanType.SCHEDULED
+                        : com.easyshell.server.hostsecurity.model.HostSecurityScanType.MANUAL,
+                scheduled ? 17L : null, scheduled ? "occurrence" : null));
         var context = request.getToolContext().withLinks(links);
         request.setToolContext(context);
         var security = mock(com.easyshell.server.ai.tool.HostSecurityFindingTool.class);
@@ -1218,6 +1227,15 @@ class ProgressivePrimaryLoopTest {
         }).when(security).registerCatalog(any(), eq(context));
         engine.setHostSecurityFindingTool(security);
         run(request, Flux.just(output("", call("child", "delegateTask"))), Flux.just(output("done")));
+        assertThat(request.getSelectedKnowledgeBaseId()).isNull();
+        assertThat(prompts).allSatisfy(prompt -> {
+            var system = prompt.getSystemMessage().getText();
+            assertThat(system).doesNotContain(objective);
+            assertThat(system.contains(BuiltinPrompt.INVESTIGATION_PLAN.content())).isEqualTo(mode == ChatExecutionMode.PLAN);
+            assertThat(system.contains(BuiltinPrompt.INVESTIGATION.content())).isEqualTo(mode == ChatExecutionMode.BUILD);
+            assertThat(system.contains(BuiltinPrompt.INVESTIGATION_RETRY.content())).isEqualTo(retry);
+            assertThat(prompt.getInstructions()).extracting(Message::getText).contains(objective);
+        });
         assertThat(provided(0)).hasSize(20).contains("listSecurityFindings", "getSecurityFinding", "getInvestigationSummary");
         assertThat(results(1).get("child")).contains("SCOPE_REQUIRED");
         verifyNoInteractions(dependency(DelegateTaskTool.class));

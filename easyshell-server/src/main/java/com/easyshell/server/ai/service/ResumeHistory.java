@@ -13,7 +13,8 @@ import java.util.List;
 import java.util.Map;
 
 /** The suspended attempt can inherit its turn's inputs, never its session's latest message. */
-record ResumeHistory(List<AiChatMessage> active, AiChatService.HistoryScope scope, Map<Long, AiChatMessage> steers) {
+record ResumeHistory(List<AiChatMessage> active, AiChatService.HistoryScope scope, Map<Long, AiChatMessage> steers,
+                     boolean investigationRetry) {
     private record Input(long id, ChatInputs.Kind kind, String ref, boolean bound) {
         String role() { return kind == ChatInputs.Kind.REPORT ? AiChatMessage.BACKGROUND : "user"; }
     }
@@ -23,6 +24,18 @@ record ResumeHistory(List<AiChatMessage> active, AiChatService.HistoryScope scop
         var session = row.sessionId();
         var inputs = inputs(jdbc, row);
         var first = inputs.get(0);
+        var scan = links.scan();
+        // Older first attempts can lack source_ref. InvestigationHandoff already proves the exact scan and turn.
+        boolean sourceMatches = switch (first.kind) {
+            case SCAN_MANUAL -> scan != null && scan.taskId() == null
+                    && (first.ref == null || Long.toString(scan.scanId()).equals(first.ref));
+            case SCAN_RETRY -> scan != null && scan.taskId() == null && first.ref != null && !first.ref.isBlank();
+            case SCAN_TIMER, SCAN_IMMEDIATE -> scan != null && scan.taskId() != null
+                    && (first.ref == null || scan.occurrenceId().equals(first.ref));
+            default -> scan == null;
+        };
+        if (!sourceMatches || scan != null && (scan.actorId() != row.userId() || payload.selectedMcpId() != null
+                || payload.selectedKnowledgeBaseId() != null)) throw unavailable();
         boolean generation = links.generation() != null;
         boolean review = first.kind == ChatInputs.Kind.REVIEW;
         boolean isolated = generation || review;
@@ -53,10 +66,11 @@ record ResumeHistory(List<AiChatMessage> active, AiChatService.HistoryScope scop
         verifyKeys(payload, active, start);
         if (generation) active.get(0).setContent(AiChatService.generationTask(links.generation()));
         var scope = parent != null ? AiChatService.HistoryScope.CHILD : isolated ? AiChatService.HistoryScope.TASK
+                : scan != null ? AiChatService.HistoryScope.INVESTIGATION
                 : first.bound ? AiChatService.HistoryScope.BOUND : AiChatService.HistoryScope.GLOBAL;
         var steers = active.subList(start + 1, active.size()).stream().collect(
                 java.util.stream.Collectors.toUnmodifiableMap(AiChatMessage::getId, message -> message));
-        return new ResumeHistory(active.subList(0, start + 1), scope, steers);
+        return new ResumeHistory(active.subList(0, start + 1), scope, steers, first.kind == ChatInputs.Kind.SCAN_RETRY);
     }
 
     private static List<Input> inputs(JdbcTemplate jdbc, AiChatContinuationService.Row row) {

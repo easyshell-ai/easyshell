@@ -696,6 +696,7 @@ public class AiChatService {
             RegisteredRun registered, ChatLaunch launch) {
         boolean operationsStartup = launch == ChatLaunch.Entry.OPERATIONS;
         var report = launch instanceof ChatLaunch.Report delivery ? delivery.notification() : null;
+        boolean taskStart = operationsStartup || launch instanceof ChatLaunch.Investigation;
         if (userId == null || userId <= 0) throw new BusinessException(403, "无法确定当前用户身份");
         var orchRequest = new OrchestratorRequest();
         if (launch instanceof ChatLaunch.DraftReceipt receipt) {
@@ -710,7 +711,7 @@ public class AiChatService {
         SiteInput site;
         List<String> attachmentIds = attachmentIds(request);
         try {
-            site = validateSiteSelection(request, operationsStartup);
+            site = validateSiteSelection(request, taskStart);
             if (operationsStartup) site.links().requireUnboundStart(userId);
             if (launch instanceof ChatLaunch.Investigation start) site.links().requireInvestigation(start);
             if (!operationsStartup && request.isSiteSubmission()) {
@@ -755,7 +756,7 @@ public class AiChatService {
             throw new ChatAdmissionRejection(rejection.getCode(), rejection.getMessage());
         }
         String originalMessage = request.getMessage();
-        var selection = operationsStartup ? ChatResourceSelection.literal(filteredMessage) : ChatResourceSelection.parse(filteredMessage);
+        var selection = taskStart ? ChatResourceSelection.literal(filteredMessage) : ChatResourceSelection.parse(filteredMessage);
         if (selection.selected() && selection.query().isBlank()) {
             throw new com.easyshell.server.ai.security.ChatAdmissionRejection(400, "Enter a message to use the selected resources");
         }
@@ -770,7 +771,8 @@ public class AiChatService {
         if (Boolean.FALSE.equals(request.getEnableTools()) && (selection.mcpId() != null || selection.knowledgeId() != null)) {
             throw new com.easyshell.server.ai.security.ChatAdmissionRejection(403, "Enable chat tools to use the selected MCP connection or knowledge base");
         }
-        applySiteSelection(orchRequest, request, operationsStartup);
+        applySiteSelection(orchRequest, request, taskStart);
+        orchRequest.setInvestigationRetry(launch instanceof ChatLaunch.Investigation start && start.failedRunId() != null);
         orchRequest.setRelayChat(request.isRelayChat() && ChatSessionLinks.NONE.equals(site.links())
                 && !Boolean.FALSE.equals(request.getEnableTools()));
         if (admission instanceof com.easyshell.server.ai.security.ChatAdmission.BoundChat bound) {
@@ -862,7 +864,7 @@ public class AiChatService {
                 subscriptionRequest.setToolContext(context.withLinks(links));
             }
             return executeRegistered(registered, subscriptionRequest, username, () -> {
-                loadHistory(subscriptionRequest, HistoryScope.GLOBAL);
+                loadHistory(subscriptionRequest, links.scan() == null ? HistoryScope.GLOBAL : HistoryScope.INVESTIGATION);
                 if (workspaceCapture != null && !workspaceCapture.hasHosts()) {
                     subscriptionRequest.getHistory().add(0, new SystemMessage(
                             com.easyshell.server.ai.chat.BuiltinPrompt.EMPTY_TARGETS.content()));
@@ -1234,6 +1236,7 @@ public class AiChatService {
 
             request = new OrchestratorRequest();
             request.setOperationsStartup(links.startupTurn(jdbc, row.sessionId(), row.userId(), row.suspendedRunId()));
+            request.setInvestigationRetry(history.investigationRetry());
             request.setSessionId(row.sessionId());
             request.setUserId(row.userId());
             request.setSourceIp(payload.sourceIp());
@@ -1337,7 +1340,7 @@ public class AiChatService {
         anchors.addAll(history.steers().values());
         var receipts = historyReceipts.forHistory(row.sessionId(), row.userId(), anchors);
         var messages = renderHistory(history.active(), row.userId(), row.sessionId(), history.scope(), receipts);
-        if (history.scope() == HistoryScope.GLOBAL) {
+        if (history.scope() == HistoryScope.GLOBAL || history.scope() == HistoryScope.INVESTIGATION) {
             messages.replaceAll(message -> message instanceof SystemMessage
                     ? ContinuationPayload.historicalContext(message.getText()) : message);
         }
@@ -1688,7 +1691,7 @@ public class AiChatService {
         log.debug("Saved processData for message {} in session {}", lastAssistant.getId(), sessionId);
     }
 
-    public enum HistoryScope { GLOBAL, BOUND, CHILD, TASK, REVIEW }
+    public enum HistoryScope { GLOBAL, BOUND, CHILD, TASK, REVIEW, INVESTIGATION }
 
     /** Render the entire authorized tail. Only the assembled inference request can be budgeted. */
     private List<Message> buildMessages(List<AiChatMessage> history, Long userId, String sessionId, HistoryScope scope) {
@@ -1697,7 +1700,7 @@ public class AiChatService {
 
     private List<Message> renderHistory(List<AiChatMessage> history, Long userId, String sessionId, HistoryScope scope,
                                         Map<Long, List<UserMessage>> receipts) {
-        boolean conversation = scope == HistoryScope.GLOBAL || scope == HistoryScope.BOUND;
+        boolean conversation = scope == HistoryScope.GLOBAL || scope == HistoryScope.BOUND || scope == HistoryScope.INVESTIGATION;
         var checkpoint = conversation && contextCompaction != null
                 ? contextCompaction.checkpointContext(sessionId, history, userId) : null;
         var tail = checkpoint != null ? checkpoint.tail() : ModelHistory.select(modelHistory, history).messages();
@@ -1719,7 +1722,8 @@ public class AiChatService {
             String content = sensitiveDataFilter.filter(msg.getContent() == null ? "" : msg.getContent());
             switch (msg.getRole()) {
                 case "user" -> {
-                    String text = scope == HistoryScope.CHILD ? content : ChatResourceSelection.parse(content).query();
+                    String text = scope == HistoryScope.CHILD || scope == HistoryScope.INVESTIGATION
+                            ? content : ChatResourceSelection.parse(content).query();
                     var source = conversation ? inputs.get(msg.getSessionId()) : null;
                     var files = source == null || msg.getId() == null ? null : source.get(msg.getId());
                     if (files != null) addAttachmentMaterials(allMessages, msg, files.materials());
@@ -1730,7 +1734,7 @@ public class AiChatService {
                     if (scope != HistoryScope.REVIEW) allMessages.add(reportMessage(msg, content));
                 }
                 case "system" -> {
-                    if (scope == HistoryScope.GLOBAL) allMessages.add(new SystemMessage(content));
+                    if (scope == HistoryScope.GLOBAL || scope == HistoryScope.INVESTIGATION) allMessages.add(new SystemMessage(content));
                 }
             }
             if (msg.getId() != null) allMessages.addAll(receipts.getOrDefault(msg.getId(), List.of()));

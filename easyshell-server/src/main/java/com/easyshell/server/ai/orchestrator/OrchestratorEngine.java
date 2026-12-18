@@ -354,7 +354,8 @@ public class OrchestratorEngine {
                         ? reference("Historical context", message.getText()) : message);
             }
             if (request.getUserMessage() == null) request.setUserMessage(extractLastUserMessage(messages));
-            var selection = request.isOperationsStartup() ? ChatResourceSelection.literal(request.getUserMessage())
+            var selection = request.isOperationsStartup() || request.getToolContext().links().scan() != null
+                    ? ChatResourceSelection.literal(request.getUserMessage())
                     : ChatResourceSelection.parse(request.getUserMessage());
             if (generation(request.getToolContext()) && selection.selected()) throw generationDenied();
             request.setSelectedMcpId(selection.mcpId());
@@ -625,8 +626,10 @@ public class OrchestratorEngine {
                 }
                 if (isOperationsSession(context)) {
                     system.add(operations.instructions(context));
-                } else if (isSecurityScanSession(context)) {
-                    system.add(BuiltinPrompt.INVESTIGATION.content());
+                } else if (context.links().scan() != null) {
+                    system.add(context.executionMode() == ChatExecutionMode.PLAN
+                            ? BuiltinPrompt.INVESTIGATION_PLAN.content() : BuiltinPrompt.INVESTIGATION.content());
+                    if (request.isInvestigationRetry()) system.add(BuiltinPrompt.INVESTIGATION_RETRY.content());
                 } else {
                     system.add(BuiltinPrompt.NOTEBOOK.content());
                 }

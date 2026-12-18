@@ -64,6 +64,9 @@ public class OrchestratorRequest {
     /** True only for the worker's initial turn, including its own resumed attempts. */
     @com.fasterxml.jackson.annotation.JsonIgnore
     private boolean operationsStartup;
+    /** Reconstructed from the original direct input, including after a suspended turn. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private boolean investigationRetry;
     @com.fasterxml.jackson.annotation.JsonIgnore
     private String incidentRef;
     @com.fasterxml.jackson.annotation.JsonIgnore

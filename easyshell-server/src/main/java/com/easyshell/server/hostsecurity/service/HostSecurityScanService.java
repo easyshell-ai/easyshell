@@ -79,8 +79,6 @@ import java.util.stream.Collectors;
 @Slf4j
 @Service
 public class HostSecurityScanService {
-    public static final String SUMMARY_INSTRUCTION = "在结束调查前调用 summarizeSecurityInvestigation，提交简明结论、检查范围、主要发现、未覆盖范围和建议；不要把未验证的结论当成事实。";
-
     public static boolean isPlanningOnly(HostSecurityScan scan, ObjectMapper json) {
         if (scan.getScanType() != HostSecurityScanType.SCHEDULED) return false;
         JsonNode definition = HostSecurityJson.readTree(json, scan.getDefinitionSnapshotJson());
@@ -540,11 +538,8 @@ public class HostSecurityScanService {
             throw new BusinessException(503, "AI_SUBMISSION_UNAVAILABLE");
         }
 
-        AiChatRequest chatReq = buildManualChatRequest(scan, targetAgentIds, definition);
-        if (failedRunId != null) {
-            chatReq.setMessage("继续上次失败的调查。先核对已有证据，不重复执行已完成或结果未知的任务。\n" + chatReq.getMessage());
-        }
         var start = new ChatLaunch.Investigation(scanId, actor.id(), scan.getAiSessionId(), failedRunId, null);
+        AiChatRequest chatReq = buildManualChatRequest(scan, frozen, definition, start);
         var submitted = chatSubmissions.submitInvestigation(
                 chatReq, start, startKey, clientIp, (runId, sessionId) -> inTx(() -> failedRunId == null
                         ? bindInitialRun(scanId, actor.id(), sessionId, runId, clientIp, frozen)
@@ -1292,44 +1287,27 @@ public class HostSecurityScanService {
         }
     }
 
-    private AiChatRequest buildManualChatRequest(HostSecurityScan scan, List<String> targetAgentIds, JsonNode definition) {
+    private AiChatRequest buildManualChatRequest(HostSecurityScan scan, Map<String, Long> frozen, JsonNode definition,
+                                                  ChatLaunch.Investigation start) {
         JsonNode reqNode = HostSecurityJson.readTree(json, scan.getRequestSnapshotJson());
-        String objective = reqNode != null && reqNode.hasNonNull("objective")
-                ? reqNode.get("objective").asText() : "对目标主机进行安全风险排查";
-        String scope = reqNode != null && reqNode.hasNonNull("scope")
-                ? reqNode.get("scope").asText() : null;
-
-        Map<String, Agent> agentMap = loadAgents(targetAgentIds);
-        List<String> targetLines = new ArrayList<>();
-        for (String agentId : targetAgentIds) {
-            Agent a = agentMap.get(agentId);
-            if (a != null) {
-                String name = blankToNull(a.getHostname());
-                String ip = effectiveIp(a);
-                targetLines.add((name != null ? name : agentId)
-                        + (ip != null ? " (" + ip + ", id=" + agentId + ")" : " (id=" + agentId + ")"));
-            } else {
-                targetLines.add(agentId);
+        String objective = reqNode == null ? null : reqNode.path("objective").textValue();
+        String scope = reqNode == null ? null : reqNode.path("scope").textValue();
+        var captured = new ArrayList<ChatLaunch.Investigation.Target>(frozen.size());
+        if (definition != null && definition.has("targets")) {
+            for (var target : definition.path("targets")) {
+                captured.add(new ChatLaunch.Investigation.Target(target.path("agentId").textValue(),
+                        target.path("generation").longValue(), target.path("hostname").textValue(),
+                        target.path("ip").textValue()));
             }
+        } else {
+            // Legacy entries prove only the admitted identities, not current display labels.
+            frozen.forEach((id, generation) -> captured.add(new ChatLaunch.Investigation.Target(id, generation, null, null)));
         }
-
-        StringBuilder msg = new StringBuilder();
-        msg.append("请对以下目标服务器执行安全调查（仅调查，不主动修改或修复配置；所有检查命令仍遵守平台风控）：\n");
-        msg.append("目标主机：").append(String.join("；", targetLines)).append("\n");
-        msg.append("调查关注点：").append(objective.trim()).append("\n");
-        if (scope != null && !scope.isBlank()) {
-            msg.append("调查范围与限制：").append(scope.trim()).append("\n");
-        }
-        msg.append("\n执行要求：\n")
-                .append("1. 基于实际主机检查证据通过 createOrUpdateSecurityFinding 登记发现的风险，")
-                .append("填写定级理由（severityRationale）和成立条件（attackScenario）；证据不足时在总结中说明。已有风险复用 findingId，新风险使用不依赖标题的 findingKey。\n")
-                .append("2. 对需要验证或修复的风险，优先通过 saveSecurityFindingScript（或 verification/remediation 结构化脚本字段）保存可审阅的验证脚本（VERIFY）与修复方案（REMEDIATE），不要直接执行修复操作。\n")
-                .append("3. ").append(SUMMARY_INSTRUCTION);
 
         AiChatRequest chat = new AiChatRequest();
         chat.setSessionId(scan.getAiSessionId());
-        chat.setMessage(msg.toString());
-        chat.setTargetAgentIds(targetAgentIds);
+        chat.setMessage(HostSecurityJson.toJson(json, start.input(objective, scope, captured)));
+        chat.setTargetAgentIds(List.copyOf(frozen.keySet()));
         chat.setExecutionMode(ChatExecutionMode.BUILD);
         chat.setEnableTools(true);
         String agentKey = definition == null ? null : blankToNull(definition.path("agentKey").asText(null));

@@ -8,6 +8,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.util.HashSet;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -60,12 +61,12 @@ public class ModelHistory {
             bound.addAll(jdbc.queryForList(MATERIAL_ANSWERS, Map.of("sources", sources), Long.class));
         }
         // A fork can inherit just a prefix. Changes beyond it are not part of this projection.
+        var selections = materialSelections(active);
         var excluded = new HashSet<Long>();
         boolean material = false;
         for (var message : active) {
             if ("user".equals(message.getRole())) {
-                var selection = ChatResourceSelection.parse(message.getContent());
-                material = selection.referenceSelected() || selection.knowledgeId() != null || selection.skillId() != null;
+                material = selections.contains(message);
                 continue;
             }
             // A child outcome is an independent reference, not part of a prior material answer.
@@ -77,6 +78,33 @@ public class ModelHistory {
             if (material) excluded.add(message.getId());
         }
         return excluded;
+    }
+
+    /** Legacy scheduled objectives could begin with a resource marker. Only the input ledger identifies launches. */
+    private Set<AiChatMessage> materialSelections(List<AiChatMessage> active) {
+        var selected = new HashSet<AiChatMessage>();
+        var candidates = new ArrayList<AiMessageContextRepository.Entry>();
+        for (var message : active) {
+            if (!"user".equals(message.getRole())) continue;
+            var selection = ChatResourceSelection.parse(message.getContent());
+            if (!selection.referenceSelected() && selection.knowledgeId() == null && selection.skillId() == null) continue;
+            selected.add(message);
+            if (message.getSessionId() != null && message.getId() != null) {
+                candidates.add(new AiMessageContextRepository.Entry(message.getSessionId(), message.getId()));
+            }
+        }
+        if (!candidates.isEmpty()) {
+            var launches = revisions.launches(candidates);
+            selected.removeIf(message -> {
+                if (message.getId() == null) return false;
+                var launch = launches.get(new AiMessageContextRepository.Entry(message.getSessionId(), message.getId()));
+                return launch != null && switch (launch.origin()) {
+                    case SCAN_MANUAL, SCAN_TIMER, SCAN_IMMEDIATE, SCAN_RETRY -> true;
+                    default -> false;
+                };
+            });
+        }
+        return selected;
     }
 
     private static boolean materialTrace(String data) {

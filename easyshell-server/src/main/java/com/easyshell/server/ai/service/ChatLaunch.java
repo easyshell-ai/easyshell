@@ -2,7 +2,9 @@ package com.easyshell.server.ai.service;
 
 import com.easyshell.server.hostsecurity.model.FindingScriptRef;
 import com.easyshell.server.hostsecurity.model.HostSecurityScanType;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
+import java.util.List;
 import java.util.Objects;
 
 /** Server-only input to one admission. A lookup or a later turn does not inherit the launch. */
@@ -43,6 +45,17 @@ public sealed interface ChatLaunch {
 
     record Investigation(long scanId, long actorId, String sessionId, String failedRunId, Schedule schedule)
             implements ChatLaunch {
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        public record Target(String agentId, long generation, String hostname, String ip) {}
+
+        /** Project only captured task facts, never the policy, provider settings or launch credentials. */
+        public record Input(String type, String source, String objective, String scope, List<Target> targets) {}
+
+        public Input input(String objective, String scope, List<Target> targets) {
+            return new Input("TASK_START", ChatInputs.investigation(this).kind().name(), objective, scope,
+                    List.copyOf(targets));
+        }
+
         public Investigation {
             if (scanId <= 0 || actorId <= 0 || sessionId == null || sessionId.isBlank()
                     || schedule != null && schedule.manual() && schedule.requestedBy() == null

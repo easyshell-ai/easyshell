@@ -75,10 +75,6 @@ public record AiSecurityScanPolicy(String objective, String scope, ChatExecution
         return snapshot;
     }
 
-    public String message() {
-        return scope == null || scope.isBlank() ? objective : objective + "\n\nScope: " + scope;
-    }
-
     private static String required(JsonNode root, String field, int max) {
         String value = optional(root, field, max);
         if (value == null) throw new BusinessException(400, "securityPolicyJson." + field + " is required");
