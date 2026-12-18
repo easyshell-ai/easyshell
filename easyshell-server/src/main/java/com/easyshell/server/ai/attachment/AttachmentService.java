@@ -12,6 +12,7 @@ import com.easyshell.server.security.LiteUserAccess;
 import jakarta.annotation.PreDestroy;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import org.springframework.ai.content.Media;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.stereotype.Service;
@@ -38,6 +39,7 @@ public class AttachmentService {
     public static final int MAX_ATTACHMENTS = 6;
     private static final String REUSE = "reuse:";
     private static final int CONTEXT_CHARS = 64_000;
+    private static final int HISTORY_BATCH = 128;
     private static final Set<String> TEXT_EXTENSIONS = Set.of("txt", "log", "json", "yaml", "yml", "md", "markdown",
             "pem", "key");
     private static final Pattern SSH_KEY_FILENAME = Pattern.compile("(?i)id_(rsa|ed25519|ecdsa|dsa)");
@@ -103,6 +105,7 @@ public class AttachmentService {
                        Long messageId, String parseStatus, String text, boolean truncated, LocalDateTime createdAt) {}
     public record Download(String name, long sizeBytes, InputStream stream) {}
     public record Context(String attachmentId, String name, String text, boolean truncated) {}
+    public record MessageInputs(List<Context> materials, List<Media> media) {}
     public record SshKey(String name, String content) {}
     public record Metadata(String id, String name, String mediaType, long sizeBytes, String parseStatus,
                            String sessionId, Long messageId, LocalDateTime createdAt) {}
@@ -241,9 +244,36 @@ public class AttachmentService {
         return result;
     }
 
+    /** Read one authorized history source. Keep text budgets and provenance local to each message. */
+    public Map<Long, MessageInputs> inputsForMessages(String sessionId, Collection<Long> messageIds, Long userId) {
+        var source = sessions.requireReadable(sessionId, userId);
+        if (source == null || sessionId == null || !sessionId.equals(source.getId())) throw AttachmentInputs.unavailable();
+        var ids = messageIds.stream().filter(Objects::nonNull).distinct().toList();
+        var result = new HashMap<Long, MessageInputs>();
+        for (int start = 0; start < ids.size(); start += HISTORY_BATCH) {
+            var batch = ids.subList(start, Math.min(start + HISTORY_BATCH, ids.size()));
+            var grouped = new LinkedHashMap<Long, List<AiChatAttachment>>();
+            for (Long id : batch) grouped.put(id, new ArrayList<>());
+            for (var file : attachments.findByMessageIdInOrderByCreatedAtAsc(batch)) {
+                var files = grouped.get(file.getMessageId());
+                if (files == null || !sessionId.equals(file.getSessionId())) {
+                    throw new BusinessException(409, "Attachment message association is inconsistent");
+                }
+                files.add(file);
+            }
+            grouped.forEach((id, files) -> {
+                if (!files.isEmpty()) result.put(id, new MessageInputs(materials(files, userId), media(files, userId)));
+            });
+        }
+        return result;
+    }
+
     @Transactional(readOnly = true)
     public List<Context> contextForMessage(String sessionId, Long messageId, Long userId) {
-        var files = messageAttachments(sessionId, messageId, userId);
+        return materials(messageAttachments(sessionId, messageId, userId), userId);
+    }
+
+    private List<Context> materials(List<AiChatAttachment> files, Long userId) {
         var materials = contexts(files, userId);
         if (materials.isEmpty()) return materials;
         var versions = new ArrayList<Version>();
@@ -260,10 +290,14 @@ public class AttachmentService {
     }
 
     @Transactional(readOnly = true)
-    public List<org.springframework.ai.content.Media> mediaForMessage(String sessionId, Long messageId, Long userId) {
-        List<org.springframework.ai.content.Media> media = new ArrayList<>();
+    public List<Media> mediaForMessage(String sessionId, Long messageId, Long userId) {
+        return media(messageAttachments(sessionId, messageId, userId), userId);
+    }
+
+    private List<Media> media(List<AiChatAttachment> files, Long userId) {
+        List<Media> media = new ArrayList<>();
         var versions = new ArrayList<Version>();
-        for (var attachment : messageAttachments(sessionId, messageId, userId)) {
+        for (var attachment : files) {
             boolean image = IMAGE_MEDIA_TYPES.contains(attachment.getMediaType());
             boolean pdf = "application/pdf".equals(attachment.getMediaType());
             if (!image && !pdf) continue;
@@ -274,7 +308,7 @@ public class AttachmentService {
                 int before = media.size();
                 if (image) {
                     byte[] bytes = storage.read(attachment.storageId(), attachment.getSizeBytes());
-                    media.add(org.springframework.ai.content.Media.builder()
+                    media.add(Media.builder()
                             .mimeType(MimeTypeUtils.parseMimeType(attachment.getMediaType()))
                             .data(new ByteArrayResource(bytes))
                             .name(filter.filter(attachment.getOriginalName()))
@@ -292,10 +326,10 @@ public class AttachmentService {
     }
 
     /** Providers that reject native PDF input still receive rendered pages as vision media. */
-    private List<org.springframework.ai.content.Media> pdfPageMedia(AiChatAttachment attachment) {
-        List<org.springframework.ai.content.Media> media = new ArrayList<>();
+    private List<Media> pdfPageMedia(AiChatAttachment attachment) {
+        List<Media> media = new ArrayList<>();
         for (AttachmentParseProcess.Page page : pdfPages(attachment)) {
-            media.add(org.springframework.ai.content.Media.builder()
+            media.add(Media.builder()
                     .mimeType(MimeTypeUtils.parseMimeType("image/png"))
                     .data(new ByteArrayResource(page.png()))
                     .name(filter.filter(attachment.getOriginalName() + " · page " + page.number()))
@@ -579,10 +613,16 @@ public class AttachmentService {
     public List<Context> resolveForChat(List<String> ids, String sessionId, Long userId) {
         users.requireActive(userId);
         if (sessionId != null) sessions.requireReadable(sessionId, userId);
+        var checked = checkedIds(ids);
+        if (checked.isEmpty()) return List.of();
+        var originals = new HashMap<String, AiChatAttachment>();
+        for (var attachment : attachments.findAllById(checked.stream().map(AttachmentService::originalId).toList())) {
+            originals.put(attachment.getId(), attachment);
+        }
         List<AiChatAttachment> result = new ArrayList<>();
-        for (String id : checkedIds(ids)) {
-            var attachment = attachments.findById(originalId(id))
-                    .orElseThrow(() -> new BusinessException(404, "Attachment not found"));
+        for (String id : checked) {
+            var attachment = originals.get(originalId(id));
+            if (attachment == null) throw new BusinessException(404, "Attachment not found");
             requireBindable(attachment, id, sessionId, null, userId);
             result.add(attachment);
         }

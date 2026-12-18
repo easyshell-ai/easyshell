@@ -163,7 +163,7 @@ class HostSecurityUsabilityTest {
         when(scans.save(any(HostSecurityScan.class))).thenAnswer(inv -> inv.getArgument(0));
         when(scans.saveAndFlush(any(HostSecurityScan.class))).thenAnswer(inv -> inv.getArgument(0));
         when(targets.findByScanId(11L)).thenReturn(List.of(target));
-        when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.of(3L));
+        when(identities.activeGenerations(List.of("host-1"))).thenReturn(Map.of("host-1", 3L));
         AiChatSession session = new AiChatSession();
         session.setId("chat_ca531cc0d4d5476d");
         session.setUserId(7L);
@@ -221,8 +221,8 @@ class HostSecurityUsabilityTest {
         HostSecurityScanTarget target = scanTarget(11L, "host-1", 3L);
         when(scans.findById(11L)).thenReturn(Optional.of(scan));
         when(targets.findByScanId(11L)).thenReturn(List.of(target));
-        when(identities.activeGenerations(List.of("host-1"))).thenReturn(Map.of("host-1", 3L));
-        when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.of(4L));
+        when(identities.activeGenerations(List.of("host-1")))
+                .thenReturn(Map.of("host-1", 3L)).thenReturn(Map.of("host-1", 4L));
         AiChatSession session = new AiChatSession();
         session.setId("chat_legacy");
         session.setUserId(7L);
@@ -237,7 +237,8 @@ class HostSecurityUsabilityTest {
                     assertThat(failure.getCode()).isEqualTo(409);
                     assertThat(failure.getMessage()).contains("TARGET_GENERATION_CHANGED: host-1");
                 });
-        verify(identities).activeGeneration("host-1");
+        verify(identities, times(2)).activeGenerations(List.of("host-1"));
+        verifyNoMoreInteractions(identities);
         verify(chatSubmissions, never()).submit(any(), anyLong(), anyString(), any());
         verify(chatSubmissions, never()).submitInvestigation(any(), any(), any(), any(), any());
     }
@@ -269,7 +270,7 @@ class HostSecurityUsabilityTest {
         HostSecurityScanTarget target = scanTarget(11L, "host-1", 3L);
         when(scans.findById(11L)).thenReturn(Optional.of(scan));
         when(targets.findByScanId(11L)).thenReturn(List.of(target));
-        when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.of(4L));
+        when(identities.activeGenerations(List.of("host-1"))).thenReturn(Map.of("host-1", 4L));
         AiChatSession session = new AiChatSession();
         session.setId("chat_empty");
         session.setUserId(7L);

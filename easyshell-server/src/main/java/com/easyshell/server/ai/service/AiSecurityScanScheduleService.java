@@ -35,7 +35,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.OptionalLong;
 import java.util.TreeSet;
 
 /**
@@ -274,21 +273,23 @@ public class AiSecurityScanScheduleService {
             return new TargetResolution(List.copyOf(unique), List.of(), List.of(), List.of(),
                     "TARGET_LIMIT_EXCEEDED");
         }
+        List<String> agentIds = List.copyOf(unique);
+        Map<String, Long> generations = agentIds.isEmpty() ? Map.of() : identities.activeGenerations(agentIds);
         List<String> active = new ArrayList<>();
         List<HostSecurityScanAdmissionWriter.TargetGeneration> frozen = new ArrayList<>();
         List<String> inactive = new ArrayList<>();
-        for (String agentId : unique) {
-            OptionalLong generation = identities.activeGeneration(agentId);
-            if (generation.isEmpty()) {
+        for (String agentId : agentIds) {
+            Long generation = generations.get(agentId);
+            if (generation == null) {
                 inactive.add(agentId);
             } else {
                 active.add(agentId);
-                frozen.add(new HostSecurityScanAdmissionWriter.TargetGeneration(agentId, generation.getAsLong()));
+                frozen.add(new HostSecurityScanAdmissionWriter.TargetGeneration(agentId, generation));
             }
         }
         String reason = unique.isEmpty() ? "NO_TARGET_HOSTS"
                 : inactive.isEmpty() ? null : "TARGET_NOT_ACTIVE: " + String.join(",", inactive);
-        return new TargetResolution(List.copyOf(unique), List.copyOf(active), List.copyOf(frozen),
+        return new TargetResolution(agentIds, List.copyOf(active), List.copyOf(frozen),
                 inactive, reason);
     }
 

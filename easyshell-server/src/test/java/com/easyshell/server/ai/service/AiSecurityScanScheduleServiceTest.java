@@ -32,7 +32,6 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.OptionalLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -55,10 +54,10 @@ class AiSecurityScanScheduleServiceTest {
     private final LiteUserAccess users = mock(LiteUserAccess.class);
     private final AuditLogService audit = mock(AuditLogService.class);
     private final AgentRepository agents = mock(AgentRepository.class);
-    private final AiSecurityScanScheduleService service = serviceWith(occurrences);
+    private final AiSecurityScanScheduleService service = serviceWith(occurrences, identities);
 
-    private AiSecurityScanScheduleService serviceWith(AiScheduleOccurrenceService journal) {
-        return new AiSecurityScanScheduleService(scheduledTasks, journal, targetResolver, identities, scans,
+    private AiSecurityScanScheduleService serviceWith(AiScheduleOccurrenceService journal, HostIdentityService ledger) {
+        return new AiSecurityScanScheduleService(scheduledTasks, journal, targetResolver, ledger, scans,
                 recovery, scanRepository, sessions, workspaces, chatService, users, audit,
                 new com.easyshell.server.ai.security.SensitiveDataFilter(), new ObjectMapper());
     }
@@ -77,7 +76,7 @@ class AiSecurityScanScheduleServiceTest {
         user.setStatus(1);
         when(users.requireActive(7L)).thenReturn(user);
         when(targetResolver.resolve(any())).thenReturn(List.of("host-1"));
-        when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.of(9L));
+        when(identities.activeGenerations(List.of("host-1"))).thenReturn(Map.of("host-1", 9L));
         when(occurrences.claimSecurity(anyLong(), anyString(), any(), anyInt(), anyString(), anyString(), any()))
                 .thenReturn("occ-1");
         AiChatSession session = new AiChatSession();
@@ -117,7 +116,8 @@ class AiSecurityScanScheduleServiceTest {
         assertThat(definition.getValue()).contains("HOST_SECURITY_H3", "\"objective\":\"check ssh\"",
                 "\"hostname\":\"prod-sec-01\"", "\"ip\":\"10.10.0.12\"");
         assertThat(targets.getValue()).contains("\"generation\":9", "\"hostname\":\"prod-sec-01\"");
-        verify(identities, times(1)).activeGeneration("host-1");
+        verify(identities).activeGenerations(List.of("host-1"));
+        verifyNoMoreInteractions(identities);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<HostSecurityScanAdmissionWriter.TargetGeneration>> frozen =
@@ -198,7 +198,7 @@ class AiSecurityScanScheduleServiceTest {
     void distinctSameMinuteIntentsKeepTheirTimesAndALaterRetryDoesNotReplaceHistory() {
         var journal = new AiScheduleOccurrenceService(new JdbcTemplate(
                 new DriverManagerDataSource(TemplateH2Database.newUrl(), "sa", "")));
-        var security = serviceWith(journal);
+        var security = serviceWith(journal, identities);
         var task = task();
         when(scheduledTasks.lockById(5L)).thenReturn(Optional.of(task));
         var active = new HostSecurityScan();
@@ -279,9 +279,42 @@ class AiSecurityScanScheduleServiceTest {
     }
 
     @Test
+    void scheduleResolvesFiftyDistinctTargetsInOneReadAndReportsAllInactiveIdsInOrder() throws Exception {
+        var db = new JdbcTemplate(new DriverManagerDataSource(TemplateH2Database.newUrl(), "sa", ""));
+        var security = serviceWith(occurrences, new HostIdentityService(db, agents));
+        try {
+            var ids = new java.util.ArrayList<String>();
+            for (int i = 0; i < 48; i++) ids.add("host-" + i);
+            db.batchUpdate("INSERT INTO agent(id,hostname,ip,status) VALUES(?,?,'192.0.2.1',1)",
+                    ids.stream().map(id -> new Object[]{id, id}).toList());
+            db.update("INSERT INTO host_identity(agent_id,generation,active) SELECT id,300,1 FROM agent");
+            ids.addAll(List.of("z-missing", " host-1 ", "a-missing"));
+            when(targetResolver.resolve(any())).thenReturn(ids);
+            db.execute("SET QUERY_STATISTICS TRUE");
+            security.execute(task(), PLANNED, null);
+            assertThat(db.queryForObject("""
+                    SELECT SUM(execution_count) FROM information_schema.query_statistics
+                    WHERE UPPER(TRIM(sql_statement)) LIKE 'SELECT %'
+                      AND UPPER(sql_statement) NOT LIKE '%QUERY_STATISTICS%'
+                    """, Long.class)).isOne();
+            var snapshot = ArgumentCaptor.forClass(String.class);
+            verify(occurrences).claimSecurity(eq(5L), anyString(), eq(PLANNED), eq(1), anyString(),
+                    snapshot.capture(), eq(ScheduleTrigger.TIMER));
+            var resolved = new ObjectMapper().readTree(snapshot.getValue());
+            assertThat(resolved.path("requestedAgentIds").size()).isEqualTo(50);
+            assertThat(resolved.path("targets").size()).isEqualTo(48);
+            assertThat(resolved.path("targets").get(0).path("generation").asLong()).isEqualTo(300L);
+            verify(occurrences).skipped("occ-1", "TARGET_NOT_ACTIVE: a-missing,z-missing");
+            verifyNoInteractions(scans, chatService);
+        } finally {
+            db.execute("SHUTDOWN");
+        }
+    }
+
+    @Test
     @DisplayName("no active target generation is recorded and not retried")
     void inactiveTargetSkipsWithoutRun() {
-        when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.empty());
+        when(identities.activeGenerations(List.of("host-1"))).thenReturn(Map.of());
 
         service.execute(task(), PLANNED, null);
 

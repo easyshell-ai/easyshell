@@ -64,7 +64,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
@@ -371,17 +370,18 @@ public class HostSecurityScanService {
         }
         requireConnectedTargets(agentIds);
         Map<String, Agent> agentMap = loadAgents(agentIds);
+        Map<String, Long> active = identities.activeGenerations(agentIds);
         Map<String, Long> generations = new LinkedHashMap<>();
         List<Map<String, Object>> targetSnapshots = new ArrayList<>();
         for (String agentId : agentIds) {
-            OptionalLong generation = identities.activeGeneration(agentId);
-            if (generation.isEmpty()) {
+            Long generation = active.get(agentId);
+            if (generation == null) {
                 throw new BusinessException(400, "TARGET_NOT_ACTIVE: " + agentId);
             }
-            generations.put(agentId, generation.getAsLong());
+            generations.put(agentId, generation);
             Map<String, Object> target = new LinkedHashMap<>();
             target.put("agentId", agentId);
-            target.put("generation", generation.getAsLong());
+            target.put("generation", generation);
             Agent agent = agentMap.get(agentId);
             if (agent != null) {
                 String hostname = blankToNull(agent.getHostname());
@@ -524,12 +524,13 @@ public class HostSecurityScanService {
         JsonNode definition = HostSecurityJson.readTree(json, scan.getDefinitionSnapshotJson());
         requireAdmittedTargets(definition, frozen);
         List<String> targetAgentIds = List.copyOf(frozen.keySet());
+        Map<String, Long> active = identities.activeGenerations(targetAgentIds);
         for (String agentId : targetAgentIds) {
-            OptionalLong currentGen = identities.activeGeneration(agentId);
-            if (currentGen.isEmpty()) {
+            Long currentGen = active.get(agentId);
+            if (currentGen == null) {
                 throw new BusinessException(409, "TARGET_NOT_ACTIVE: " + agentId);
             }
-            if (currentGen.getAsLong() != frozen.get(agentId)) {
+            if (!currentGen.equals(frozen.get(agentId))) {
                 throw new BusinessException(409, "TARGET_GENERATION_CHANGED: " + agentId);
             }
         }

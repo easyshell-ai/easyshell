@@ -44,7 +44,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.OptionalLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -80,7 +79,7 @@ class HostSecurityScanServiceTest {
         service.setAgentConnections(agentConnections);
         when(agentConnections.isConnected(anyString())).thenReturn(true);
         when(sessions.findById("session-1")).thenReturn(Optional.of(session("session-1", 7L)));
-        when(identities.activeGeneration(anyString())).thenReturn(OptionalLong.of(3L));
+        when(identities.activeGenerations(List.of("host-1"))).thenReturn(Map.of("host-1", 3L));
         when(writer.admit(any(HostSecurityScan.class), anyMap(), any(), eq("alice"), any()))
                 .thenAnswer(invocation -> {
                     HostSecurityScan scan = invocation.getArgument(0);
@@ -93,6 +92,7 @@ class HostSecurityScanServiceTest {
     @Test
     @DisplayName("admission freezes each target generation and stores session/actor snapshots")
     void admissionFreezesTargets() {
+        when(identities.activeGenerations(List.of("host-1", "host-2"))).thenReturn(Map.of("host-1", 3L, "host-2", 4L));
         HostSecurityScan scan = service.create(request("host-1", "host-2"), KEY, actor, "127.0.0.1");
 
         assertThat(scan.getId()).isEqualTo(42L);
@@ -106,7 +106,9 @@ class HostSecurityScanServiceTest {
         assertThat(scan.getRequestSnapshotJson()).contains("host-1", "host-2", "\"objective\"");
         assertThat(scan.getDefinitionSnapshotJson()).contains("\"generation\":3");
 
-        verify(writer).admit(scan, Map.of("host-1", 3L, "host-2", 3L),
+        verify(identities).activeGenerations(List.of("host-1", "host-2"));
+        verifyNoMoreInteractions(identities);
+        verify(writer).admit(scan, Map.of("host-1", 3L, "host-2", 4L),
                 new Confirmation(KEY, null, null, null, null, null), "alice", "127.0.0.1");
     }
 
@@ -244,7 +246,7 @@ class HostSecurityScanServiceTest {
                     error -> assertThat(error.getCode()).isEqualTo(409)).hasMessage("IDEMPOTENCY_CONFLICT");
         }
         verify(writer).admit(any(), anyMap(), any(), anyString(), any());
-        verify(identities).activeGeneration("host-1");
+        verify(identities).activeGenerations(List.of("host-1"));
     }
 
     @Test
@@ -460,7 +462,7 @@ class HostSecurityScanServiceTest {
     @Test
     @DisplayName("target without an active generation is rejected before persistence")
     void inactiveTargetRejected() {
-        when(identities.activeGeneration("host-1")).thenReturn(OptionalLong.empty());
+        when(identities.activeGenerations(List.of("host-1"))).thenReturn(Map.of());
 
         assertThatThrownBy(() -> service.create(request("host-1"), KEY, actor, null))
                 .isInstanceOf(BusinessException.class)

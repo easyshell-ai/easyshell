@@ -17,6 +17,7 @@ import org.springframework.stereotype.Component;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -70,22 +71,26 @@ class TagSuggestionProposalInventory {
         users.requireActive(actorId);
         Map<String, HostIdentity> rows = new LinkedHashMap<>();
         named.query("""
-                SELECT a.id, a.hostname, i.generation, a.lifecycle_state,
+                SELECT a.id, a.hostname, i.agent_id, i.generation, a.lifecycle_state,
                        a.registered_at, a.last_heartbeat, a.agent_version
                 FROM agent a JOIN host_identity i ON i.agent_id = a.id
                 WHERE a.id IN (:ids) AND i.active = 1 AND i.generation > 0
                 """, Map.of("ids", ids), rs -> {
-            if (registeredAndAvailable(rs)) {
-                rows.put(rs.getString("id"), new HostIdentity(rs.getString("hostname"), rs.getLong("generation")));
+            String id = rs.getString("id");
+            if (id.equals(rs.getString("agent_id")) && registeredAndAvailable(rs)) {
+                rows.put(id, new HostIdentity(rs.getString("hostname"), rs.getLong("generation")));
             }
         });
         Map<String, HostIdentity> authorized = new LinkedHashMap<>();
+        Map<String, Long> generations = new LinkedHashMap<>();
         for (String id : ids) {
             // Exact match even when the database treats differently cased IDs as equal.
             var host = rows.get(id);
-            if (host == null || !acl.isActiveGeneration(actorId, id, host.generation())) throw hostChanged();
+            if (host == null) throw hostChanged();
             authorized.put(id, host);
+            generations.put(id, host.generation());
         }
+        if (!acl.matchesGenerations(actorId, generations)) throw hostChanged();
         return authorized;
     }
 
@@ -149,9 +154,22 @@ class TagSuggestionProposalInventory {
         return result;
     }
 
-    ExistingTag existingTag(String name) {
-        return jdbc.query("SELECT id, name, color FROM tag WHERE name = ?", rs ->
-                rs.next() ? new ExistingTag(rs.getLong("id"), rs.getString("name"), rs.getString("color")) : null, name);
+    Map<String, ExistingTag> existingTags(List<String> names) {
+        if (names.isEmpty()) return Map.of();
+        // The model supplies at most eight names. Let the column's collation match each original
+        // candidate independently; the stored spelling may differ and must survive confirmation.
+        String matches = String.join(", ", Collections.nCopies(names.size(), "name = ?"));
+        String placeholders = String.join(", ", Collections.nCopies(names.size(), "?"));
+        var args = new ArrayList<>(names);
+        args.addAll(names);
+        Map<String, ExistingTag> result = new LinkedHashMap<>();
+        jdbc.query("SELECT id, name, color, " + matches + " FROM tag WHERE name IN (" + placeholders + ")", rs -> {
+            var tag = new ExistingTag(rs.getLong("id"), rs.getString("name"), rs.getString("color"));
+            for (int i = 0; i < names.size(); i++) {
+                if (rs.getBoolean(4 + i)) result.put(names.get(i), tag);
+            }
+        }, args.toArray());
+        return result;
     }
 
     private Map<String, Set<String>> linkedTagNames(Set<String> ids) {

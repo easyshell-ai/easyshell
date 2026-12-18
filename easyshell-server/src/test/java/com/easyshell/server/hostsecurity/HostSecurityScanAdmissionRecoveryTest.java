@@ -149,6 +149,7 @@ class HostSecurityScanAdmissionRecoveryTest {
     private static final String CHAT_KEY = "chat-admission-original-key";
     private static final String CHAT_SESSION = "chat-investigation";
     private static final Map<String, Long> EXPECTED = Map.of("z-host", 9L, "a-host", 3L);
+    private static final List<String> PREFLIGHT_IDS = List.of("a-host", "z-host");
 
     @BeforeEach
     void setup() {
@@ -281,7 +282,7 @@ class HostSecurityScanAdmissionRecoveryTest {
             var result = call.callRealMethod();
             jdbc.update("UPDATE ai_provider_model SET missing=TRUE WHERE id=?", model);
             return result;
-        }).when(preflight).activeGeneration("z-host");
+        }).when(preflight).activeGenerations(PREFLIGHT_IDS);
         assertThatThrownBy(() -> confirm(request)).isInstanceOfSatisfying(BusinessException.class,
                 error -> assertThat(error.getCode()).isEqualTo(400)).hasMessage("SCAN_MODEL_UNAVAILABLE");
         assertThat(sessions.count()).isZero();
@@ -314,7 +315,7 @@ class HostSecurityScanAdmissionRecoveryTest {
                 jdbc.update("INSERT INTO ai_chat_message(session_id,role,content) VALUES(?,'user','late')", CHAT_SESSION);
             });
             return result;
-        }).when(preflight).activeGeneration("z-host");
+        }).when(preflight).activeGenerations(PREFLIGHT_IDS);
         conflict(() -> lifecycle.create(request, CHAT_KEY, OWNER, "local"));
         assertThat(scans.investigationSession(CHAT_SESSION)).isZero();
         assertThat(jdbc.queryForList("SELECT content FROM ai_chat_message", String.class)).containsExactly("late");
@@ -586,7 +587,7 @@ class HostSecurityScanAdmissionRecoveryTest {
             var observed = invocation.callRealMethod();
             jdbc.update("UPDATE host_identity SET generation=10 WHERE agent_id='z-host'");
             return observed;
-        }).when(preflight).activeGeneration("z-host");
+        }).when(preflight).activeGenerations(PREFLIGHT_IDS);
         if (inline) conflict(() -> confirm(request));
         else conflict(() -> lifecycle.create(request, CHAT_KEY, OWNER, "local"));
         assertThat(sessions.count()).isEqualTo(fresh ? 0 : 1);
@@ -689,13 +690,14 @@ class HostSecurityScanAdmissionRecoveryTest {
             var result = invocation.callRealMethod();
             ready.await(10, TimeUnit.SECONDS);
             return result;
-        }).when(preflight).activeGeneration("z-host");
+        }).when(preflight).activeGenerations(PREFLIGHT_IDS);
         var pool = Executors.newFixedThreadPool(2);
         try {
             var first = pool.submit(create);
             var second = pool.submit(create);
             var one = first.get(15, TimeUnit.SECONDS);
             var two = second.get(15, TimeUnit.SECONDS);
+            verify(preflight, times(2)).activeGenerations(PREFLIGHT_IDS);
             assertThat(one.getId()).isEqualTo(two.getId());
             assertThat(one.getAiSessionId()).isEqualTo(two.getAiSessionId());
             assertThat(approvals.get(7L, one.getAiSessionId()).version()).isOne();
@@ -720,6 +722,42 @@ class HostSecurityScanAdmissionRecoveryTest {
         verify(chat).startInvestigationRun(any(), eq(launch(scan, null)), anyString(), any());
         assertThat(jdbc.queryForList("SELECT state FROM ai_chat_submission", String.class)).containsExactly("UNKNOWN");
         assertPassive(scan, chat);
+    }
+
+    @Test
+    void manualSubmissionRereadsAllFiftyGenerationsAndRejectsReplacementBeforeClaim() {
+        var request = chatRequest();
+        var ids = new java.util.ArrayList<>(request.getTargetAgentIds());
+        for (int i = 0; i < 48; i++) ids.add("host-" + i);
+        jdbc.batchUpdate("INSERT INTO agent(id,hostname,ip,status) VALUES(?,?,'192.0.2.3',1)",
+                ids.subList(2, ids.size()).stream().map(id -> new Object[]{id, id}).toList());
+        jdbc.update("INSERT INTO host_identity(agent_id,generation,active) SELECT id,300,1 FROM agent WHERE id LIKE 'host-%'");
+        request.setTargetAgentIds(ids);
+        var chat = submissionLedger();
+        jdbc.execute("SET QUERY_STATISTICS TRUE");
+        try {
+            var scan = lifecycle.create(request, CHAT_KEY, OWNER, "local");
+            assertThat(preflightReads()).isOne();
+            assertThat(targets.findByScanId(scan.getId())).hasSize(50);
+            jdbc.update("UPDATE host_identity SET generation=10 WHERE agent_id='z-host'");
+            assertThatThrownBy(() -> lifecycle.start(scan.getId(), OWNER, "local"))
+                    .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(409))
+                    .hasMessage("TARGET_GENERATION_CHANGED: z-host");
+            assertThat(preflightReads()).isEqualTo(2L);
+            verify(preflight, times(2)).activeGenerations(ids.stream().sorted().toList());
+            verifyNoInteractions(chat);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_chat_submission", Long.class)).isZero();
+        } finally {
+            jdbc.execute("SET QUERY_STATISTICS FALSE");
+        }
+    }
+
+    private long preflightReads() {
+        return jdbc.queryForObject("""
+                SELECT COALESCE(SUM(execution_count),0) FROM information_schema.query_statistics
+                WHERE LOWER(sql_statement) LIKE '% from host_identity % join agent %'
+                  AND LOWER(sql_statement) NOT LIKE '%query_statistics%'
+                """, Long.class);
     }
 
     @Test

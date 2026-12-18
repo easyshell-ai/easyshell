@@ -64,8 +64,9 @@ class ChatAttachmentIntegrationTest {
     @Test void modelHistoryKeepsOriginalMessageSeparateAndUsesOnlyFilteredTraceableAttachmentContext() {
         var message = new AiChatMessage(); message.setId(7L); message.setSessionId("s"); message.setRole("user");
         message.setContent("Review this file password=user-secret");
-        when(attachments.contextForMessage("s", 7L, 2L)).thenReturn(List.of(
-                new AttachmentService.Context("opaque-id", "events.log", "password=***\nhello", false)));
+        var material = new AttachmentService.Context("opaque-id", "events.log", "password=***\nhello", false);
+        when(attachments.inputsForMessages("s", List.of(7L), 2L)).thenReturn(Map.of(
+                7L, new AttachmentService.MessageInputs(List.of(material), List.of())));
         @SuppressWarnings("unchecked") List<Message> history = ReflectionTestUtils.invokeMethod(service,
                 "buildMessages", List.of(message), 2L, "s", AiChatService.HistoryScope.GLOBAL);
         assertThat(history).hasSize(2);

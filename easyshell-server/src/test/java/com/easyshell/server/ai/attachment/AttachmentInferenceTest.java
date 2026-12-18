@@ -12,7 +12,10 @@ import com.easyshell.server.ai.service.AiChatService;
 import com.easyshell.server.ai.service.ChatModelFactory;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
 import com.easyshell.server.common.exception.BusinessException;
+import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.support.TemplateH2Database;
+import jakarta.persistence.EntityManagerFactory;
+import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -42,7 +45,8 @@ import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-@DataJpaTest(showSql = false, properties = {"spring.jpa.hibernate.ddl-auto=none", "spring.flyway.enabled=false"})
+@DataJpaTest(showSql = false, properties = {"spring.jpa.hibernate.ddl-auto=none", "spring.flyway.enabled=false",
+        "spring.jpa.properties.hibernate.generate_statistics=true"})
 @ActiveProfiles("test")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
@@ -54,6 +58,7 @@ class AttachmentInferenceTest {
     }
 
     @Autowired JdbcTemplate jdbc;
+    @Autowired EntityManagerFactory factory;
     @Autowired AiChatAttachmentRepository repository;
     private final AiSessionAccess access = mock(AiSessionAccess.class);
     private final AiMessageContextService contexts = mock(AiMessageContextService.class);
@@ -68,7 +73,7 @@ class AttachmentInferenceTest {
 
     @BeforeEach void setup(@TempDir Path directory) {
         storage = spy(new AttachmentStorage(directory.toString()));
-        attachments = new AttachmentService(repository, null, null, access, new SensitiveDataFilter(), storage,
+        attachments = new AttachmentService(repository, null, mock(LiteUserAccess.class), access, new SensitiveDataFilter(), storage,
                 parser, null, null);
         tools = new SessionFileTools(contexts, attachments);
         jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES (?,7,'test',1)", session);
@@ -76,6 +81,7 @@ class AttachmentInferenceTest {
         user.setId(jdbc.queryForObject("SELECT id FROM ai_chat_message WHERE session_id=?", Long.class, session));
         user.setSessionId(session);
         user.setRole("user");
+        user.setContent("request");
         when(contexts.activeMessages(session, 7L)).thenReturn(List.of(user));
         when(access.requireReadable(anyString(), eq(7L))).thenAnswer(invocation -> {
             var current = new AiChatSession();
@@ -101,14 +107,102 @@ class AttachmentInferenceTest {
     }
 
     private List<Message> history() throws Exception {
+        return history(List.of(user), session);
+    }
+
+    private List<Message> history(List<AiChatMessage> rows, String current) throws Exception {
         var constructor = AiChatService.class.getDeclaredConstructors()[0];
         var chat = constructor.newInstance(Arrays.stream(constructor.getParameterTypes())
                 .map(type -> type == AttachmentService.class ? attachments : mock(type)).toArray());
-        List<Message> history = new ArrayList<>();
-        ReflectionTestUtils.invokeMethod(chat, "addAttachmentMaterials", history, user, 7L);
-        UserMessage message = ReflectionTestUtils.invokeMethod(chat, "userMessageWithAttachments", user, "request", 7L);
-        history.add(message);
-        return history;
+        ReflectionTestUtils.setField(chat, "sensitiveDataFilter", new SensitiveDataFilter());
+        return ReflectionTestUtils.invokeMethod(chat, "renderHistory", rows, 7L, current,
+                AiChatService.HistoryScope.GLOBAL, Map.of());
+    }
+
+    @Test void preflightReadsSixOriginalsOnceAndKeepsCallerOrder() throws Exception {
+        var originals = new ArrayList<String>();
+        for (int i = 0; i < 6; i++) originals.add(file("note-" + i + ".txt", "text/plain", new byte[]{1}, "note", null));
+        originals.sort(Comparator.reverseOrder());
+        var stats = factory.unwrap(SessionFactory.class).getStatistics();
+        stats.clear();
+        var result = attachments.resolveForChat(originals.stream().map(id -> "reuse:" + id).toList(), session, 7L);
+        assertThat(stats.getPrepareStatementCount()).isOne();
+        assertThat(result).extracting(AttachmentService.Context::attachmentId).containsExactlyElementsOf(originals);
+    }
+
+    @Test void readsEachHistorySourceInBatchesAndRetainsIndependentTextAndMediaProofs() throws Exception {
+        var text = file("first.txt", "text/plain", new byte[]{1}, "first text", null);
+        var image = file("first.png", "image/png", new byte[]{2}, "", null);
+        String fork = UUID.randomUUID().toString();
+        jdbc.update("INSERT INTO ai_chat_session(id,user_id,title,message_count) VALUES (?,7,'fork',1)", fork);
+        jdbc.update("INSERT INTO ai_chat_message(session_id,role,content) VALUES (?,'user','local')", fork);
+        var local = new AiChatMessage();
+        local.setSessionId(fork);
+        local.setId(jdbc.queryForObject("SELECT id FROM ai_chat_message WHERE session_id=?", Long.class, fork));
+        local.setRole("user");
+        local.setContent("local");
+        var localText = file("second.txt", "text/plain", new byte[]{3}, "second text", null);
+        var localImage = file("second.png", "image/png", new byte[]{4}, "", null);
+        jdbc.update("UPDATE ai_chat_attachment SET session_id=?,message_id=? WHERE id IN (?,?)",
+                fork, local.getId(), localText, localImage);
+        jdbc.update("INSERT INTO ai_chat_message(session_id,role,content) VALUES (?,'user','next')", fork);
+        var next = new AiChatMessage();
+        next.setSessionId(fork);
+        next.setId(jdbc.queryForObject("SELECT MAX(id) FROM ai_chat_message WHERE session_id=?", Long.class, fork));
+        next.setRole("user");
+        next.setContent("next");
+        var nextText = file("third.txt", "text/plain", new byte[]{5}, "third text", null);
+        jdbc.update("UPDATE ai_chat_attachment SET session_id=?,message_id=? WHERE id=?", fork, next.getId(), nextText);
+        var rows = new ArrayList<>(List.of(user, local, next));
+        for (long i = 1; i <= 128; i++) {
+            var row = new AiChatMessage();
+            row.setId(next.getId() + i);
+            row.setSessionId(session);
+            row.setRole("user");
+            row.setContent("plain");
+            rows.add(row);
+        }
+        var stats = factory.unwrap(SessionFactory.class).getStatistics();
+        stats.clear();
+        var rendered = history(rows, fork);
+        assertThat(stats.getPrepareStatementCount()).isEqualTo(3);
+        verify(access).requireReadable(session, 7L);
+        verify(access).requireReadable(fork, 7L);
+        assertThat(rendered).hasSize(rows.size() + 3);
+        assertThat(rendered.get(0).getText()).contains(session, "first text").doesNotContain("second text");
+        assertThat(rendered.get(2).getText()).contains(fork, "second text").doesNotContain("first text", "third text");
+        assertThat(rendered.get(4).getText()).contains(fork, "third text").doesNotContain("second text");
+        assertThat(rendered.get(1).getText()).isEqualTo("request");
+        assertThat(rendered.get(3).getText()).isEqualTo("local");
+        var expected = List.of(text, image, localText, localImage, nextText);
+        for (int index = 0; index < expected.size(); index++) {
+            var versions = new HashSet<AttachmentInputs.Version>();
+            AttachmentInputs.collect(List.of(rendered.get(index)), 7L, versions);
+            assertThat(versions).extracting(AttachmentInputs.Version::id).containsExactly(expected.get(index));
+        }
+        var state = new AiMessageContextRepository.State(fork, 0, null, session, user.getId(), "THROUGH");
+        new AiMessageContextRepository(jdbc).initialize(state, List.of(
+                new AiMessageContextRepository.Entry(session, user.getId()),
+                new AiMessageContextRepository.Entry(fork, local.getId()),
+                new AiMessageContextRepository.Entry(fork, next.getId())), 7, "FORK");
+        var branch = new AiToolContext(7L, "ip", fork, new AiToolContext.Global());
+        tools.revalidate(run, branch, rendered);
+        storage.delete(localImage);
+        assertThatThrownBy(() -> tools.revalidate(run, branch, rendered)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test void historyRejectsMismatchedSourceSessionsBeforeReadingBlobs() throws Exception {
+        var id = file("photo.png", "image/png", new byte[]{42}, "", null);
+        jdbc.update("UPDATE ai_chat_attachment SET session_id=? WHERE id=?", "other", id);
+        assertThatThrownBy(this::history).isInstanceOf(BusinessException.class);
+        verify(storage, never()).read(anyString(), anyLong());
+        var wrong = new AiChatSession();
+        wrong.setId("different");
+        when(access.requireReadable(session, 7L)).thenReturn(wrong);
+        var stats = factory.unwrap(SessionFactory.class).getStatistics();
+        stats.clear();
+        assertThatThrownBy(this::history).isInstanceOf(BusinessException.class);
+        assertThat(stats.getPrepareStatementCount()).isZero();
     }
 
     @Test void rechecksSharedTextAgainstTheForkAndOriginalSourceEvenAfterCompaction() throws Exception {

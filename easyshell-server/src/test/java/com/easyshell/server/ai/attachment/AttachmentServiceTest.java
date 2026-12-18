@@ -52,6 +52,13 @@ class AttachmentServiceTest {
             AiChatAttachment item = call.getArgument(0); stored.put(item.getId(), item); return item;
         });
         when(attachments.findById(any())).thenAnswer(call -> Optional.ofNullable(stored.get(call.getArgument(0))));
+        when(attachments.findAllById(any())).thenAnswer(call -> {
+            Iterable<String> ids = call.getArgument(0);
+            var rows = new ArrayList<AiChatAttachment>();
+            for (String id : ids) if (stored.containsKey(id)) rows.add(stored.get(id));
+            Collections.reverse(rows);
+            return rows;
+        });
         when(attachments.findForUpdate(any())).thenAnswer(call -> Optional.ofNullable(stored.get(call.getArgument(0))));
         when(attachments.findByMessageIdOrderByCreatedAtAsc(any())).thenAnswer(call ->
                 stored.values().stream().filter(item -> java.util.Objects.equals(item.getMessageId(), call.getArgument(0))).toList());
@@ -195,6 +202,26 @@ class AttachmentServiceTest {
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(409));
         when(sessions.findById("s")).thenReturn(Optional.empty());
         assertThatThrownBy(() -> service.read(view.id(), 2L)).isInstanceOf(BusinessException.class);
+    }
+
+    @Test void preflightBatchesOriginalsInRequestOrderAndRechecksReusedBlobs() throws Exception {
+        String first = upload("first.txt", "text/plain", "first".getBytes()).id();
+        String second = upload("second.txt", "text/plain", "second".getBytes()).id();
+        var ids = List.of("reuse:" + second, first);
+        assertThat(service.resolveForChat(ids, null, 1L)).extracting(AttachmentService.Context::attachmentId)
+                .containsExactly(second, first);
+        verify(attachments).findAllById(List.of(second, first));
+        verify(attachments, never()).findById(anyString());
+        verify(attachments, never()).findForUpdate(anyString());
+
+        assertThatThrownBy(() -> service.resolveForChat(List.of(first, "reuse:" + first), null, 1L))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(400));
+        stored.remove(first);
+        assertThatThrownBy(() -> service.resolveForChat(ids, null, 1L))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(404));
+        Files.delete(directory.resolve(second + ".blob"));
+        assertThatThrownBy(() -> service.resolveForChat(List.of("reuse:" + second), null, 1L))
+                .isInstanceOfSatisfying(BusinessException.class, error -> assertThat(error.getCode()).isEqualTo(404));
     }
 
     @Test void cannotBindToAssistantOrWrongSessionAndBoundsCombinedContext() {

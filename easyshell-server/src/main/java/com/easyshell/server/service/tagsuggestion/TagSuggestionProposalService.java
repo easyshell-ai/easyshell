@@ -64,13 +64,15 @@ public class TagSuggestionProposalService {
 
         // There is no database transaction or row lock across the outbound call.
         var response = model.call(proofsByHostRef, () -> inventory.requireUnchanged(actorId, selected));
-        List<Candidate> candidates = model.parse(response, proofsByHostRef).stream().map(candidate -> {
+        var suggestions = model.parse(response, proofsByHostRef);
+        var existing = inventory.existingTags(suggestions.stream().map(TagSuggestionProposalModel.Suggestion::name).toList());
+        List<Candidate> candidates = suggestions.stream().map(candidate -> {
             List<Host> hosts = candidate.hosts().stream().map(host -> {
                 String id = idsByRef.get(host.hostRef());
                 var identity = selected.get(id);
                 return new Host(id, identity.hostname(), identity.generation(), host.evidence());
             }).toList();
-            return new Candidate(uuid(), candidate.name(), inventory.existingTag(candidate.name()), hosts);
+            return new Candidate(uuid(), candidate.name(), existing.get(candidate.name()), hosts);
         }).toList();
 
         Instant expiresAt = Instant.now().plus(PROPOSAL_LIFETIME).truncatedTo(ChronoUnit.MICROS);

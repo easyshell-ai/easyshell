@@ -27,7 +27,6 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -53,8 +52,6 @@ class AiChatServiceCompactionContextTest {
         compaction = depend(ChatContextCompactionService.class);
         attachments = depend(AttachmentService.class);
         when(depend(SensitiveDataFilter.class).filter(anyString())).thenAnswer(call -> call.getArgument(0));
-        when(attachments.contextForMessage(anyString(), anyLong(), anyLong())).thenReturn(List.of());
-        when(attachments.mediaForMessage(anyString(), anyLong(), anyLong())).thenReturn(List.of());
     }
 
     private <T> T depend(Class<T> type) { return type.cast(dependencies.get(type)); }
@@ -95,8 +92,9 @@ class AiChatServiceCompactionContextTest {
                 assertThat(active).extracting(AiChatMessage::getId).containsExactly(1L, 2L, 3L, 4L, 5L);
                 return new ChatContextCompactionService.CheckpointContext("summary", active.subList(2, 5));
             });
-            when(attachments.contextForMessage("s", 5L, 1L)).thenReturn(List.of(
-                    new AttachmentService.Context("file", "note", "authorized", false)));
+            var material = new AttachmentService.Context("file", "note", "authorized", false);
+            when(attachments.inputsForMessages("s", List.of(3L, 5L), 1L)).thenReturn(Map.of(
+                    5L, new AttachmentService.MessageInputs(List.of(material), List.of())));
             var messages = resume(f, payload, ChatSessionLinks.NONE, null);
             assertThat(messages).hasSize(6);
             assertThat(messages.subList(0, 3)).extracting(Message::getText).containsExactly("summary", "same", "ordinary");
@@ -105,7 +103,7 @@ class AiChatServiceCompactionContextTest {
             assertThat(messages.get(4).getText()).isEqualTo("same");
             assertThat(((AssistantMessage) messages.get(5)).getToolCalls()).extracting(AssistantMessage.ToolCall::id)
                     .containsExactly("pending");
-            verify(attachments).mediaForMessage("s", 5L, 1L);
+            verify(attachments).inputsForMessages("s", List.of(3L, 5L), 1L);
         }
     }
 
@@ -228,6 +226,13 @@ class AiChatServiceCompactionContextTest {
             when(depend(ModelHistory.class).excluded(anyList())).thenReturn(Set.of(2L));
             assertThatThrownBy(() -> resume(f, payload, ChatSessionLinks.NONE, null))
                     .isInstanceOf(BusinessException.class).hasMessage("CONTINUATION_ATTACHMENT_MISSING");
+            var image = org.springframework.ai.content.Media.builder().mimeType(org.springframework.util.MimeTypeUtils.IMAGE_PNG)
+                    .data(new org.springframework.core.io.ByteArrayResource(new byte[]{1})).id("image").build();
+            when(attachments.inputsForMessages("s", List.of(1L, 3L, 5L), 1L)).thenReturn(Map.of(
+                    5L, new AttachmentService.MessageInputs(List.of(), List.of(image))));
+            var restored = resume(f, payload, ChatSessionLinks.NONE, null);
+            assertThat(((UserMessage) restored.get(3)).getMedia()).containsExactly(image);
+            assertThat(restored.get(3).getMetadata()).containsEntry("attachmentMessageId", 5L);
             when(payload.messages()).thenReturn(List.of(new ContinuationPayload.MessagePayload(
                     "user", "PRIVATE", List.of(), List.of(), null)));
             assertThat(resume(f, payload, ChatSessionLinks.NONE, null)).extracting(Message::getText)

@@ -43,8 +43,11 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import javax.sql.DataSource;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -57,6 +60,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.IntStream;
@@ -85,16 +89,28 @@ class TagSuggestionProposalServiceTest {
     private final Map<String, String> configs = new ConcurrentHashMap<>();
     private HttpServer provider;
     private MockMvc mvc;
-    private JdbcTemplate jdbc;
+    private CountingJdbc jdbc;
+    private TagSuggestionProposalInventory inventory;
     private HostFactsService facts;
     private TagSuggestionProposalStore store;
     private TransactionTemplate transactions;
+
+    private static final class CountingJdbc extends JdbcTemplate {
+        private final AtomicInteger statements = new AtomicInteger();
+
+        CountingJdbc(DataSource source) { super(source); }
+
+        @Override protected void applyStatementSettings(Statement statement) throws SQLException {
+            super.applyStatementSettings(statement);
+            statements.incrementAndGet();
+        }
+    }
 
     @BeforeEach
     void setUp() throws Exception {
         var source = new DriverManagerDataSource(
                 TemplateH2Database.newUrl(";MODE=MySQL;DATABASE_TO_LOWER=TRUE"), "sa", "");
-        jdbc = new JdbcTemplate(source);
+        jdbc = new CountingJdbc(source);
         var manager = new DataSourceTransactionManager(source);
         transactions = new TransactionTemplate(manager);
         transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -125,12 +141,12 @@ class TagSuggestionProposalServiceTest {
         when(providerConfig.get(ModelOutboundPolicy.ALLOWLIST_KEY, "")).thenReturn("127.0.0.1/32");
         var policy = new ModelOutboundPolicy(providerConfig);
         var factory = new ChatModelFactory(configRepository, mock(CryptoUtils.class), providerConfig, null, null, policy);
-        var inventory = spy(new TagSuggestionProposalInventory(jdbc, access, acl, facts,
+        inventory = spy(new TagSuggestionProposalInventory(jdbc, access, acl, facts,
                 new TagSuggestionApplicationStore(jdbc)));
         doAnswer(call -> {
             duringTagLookup.get().run();
             return call.callRealMethod();
-        }).when(inventory).existingTag(anyString());
+        }).when(inventory).existingTags(anyList());
         var service = new TagSuggestionProposalService(inventory,
                 new TagSuggestionProposalModel(factory, configRepository, json), store, manager);
         var currentUser = new CurrentUserArgumentResolver(access);
@@ -155,6 +171,57 @@ class TagSuggestionProposalServiceTest {
     @AfterEach
     void stopProvider() {
         if (provider != null) provider.stop(0);
+    }
+
+    @Test
+    void eachAuthorizationReadsTheWholeSelectionAtConstantCostIncludingRegisteredOfflineHosts() {
+        var ids = new ArrayList<>(List.of(WEB_HOST, DB_HOST));
+        for (int i = 2; i < TagSuggestionProposalService.MAX_HOSTS; i++) {
+            String id = "offline-" + i;
+            insertHost(id, "web", i, null);
+            ids.add(id);
+        }
+        for (var selection : List.of(List.of(DB_HOST), ids)) {
+            jdbc.statements.set(0);
+            var selected = inventory.authorizedHosts(7, selection);
+            assertThat(selected.keySet()).containsExactlyElementsOf(selection);
+            // Includes the initial actor check and the independent account check in HostAclService.
+            assertThat(jdbc.statements.get()).isEqualTo(4);
+            jdbc.statements.set(0);
+            inventory.requireUnchanged(7, selected);
+            assertThat(jdbc.statements.get()).isEqualTo(4);
+        }
+    }
+
+    @Test
+    void oneNameQueryMapsEachCandidateUsingDatabaseEqualityAndKeepsTheStoredSpelling() throws Exception {
+        jdbc.update("INSERT INTO tag(id,name,color) VALUES(45,'Web','#123456')");
+        assertThat(inventory.existingTags(List.of("database", "Database"))).containsOnlyKeys("Database");
+        jdbc.execute("ALTER TABLE tag ALTER COLUMN name VARCHAR_IGNORECASE(64) NOT NULL");
+        var names = List.of("Web", "missing", "database", "db", "worker", "Database", "WEB", "edge");
+        jdbc.statements.set(0);
+        assertThat(inventory.existingTags(List.of())).isEmpty();
+        assertThat(jdbc.statements.get()).isZero();
+        var tags = inventory.existingTags(names);
+        assertThat(jdbc.statements.get()).isOne();
+        var database = new TagSuggestionProposal.ExistingTag(43, "Database", "#654321");
+        var web = new TagSuggestionProposal.ExistingTag(45, "Web", "#123456");
+        assertThat(tags).isEqualTo(Map.of("Web", web, "WEB", web, "database", database, "Database", database));
+
+        answer.set(input -> {
+            var host = input.at("/hosts/0");
+            return """
+                    {"candidates":[{"name":"database","hosts":[{"hostRef":"%1$s","evidenceRefs":["%2$s"]}]},
+                                   {"name":"missing","hosts":[{"hostRef":"%1$s","evidenceRefs":["%2$s"]}]},
+                                   {"name":"Web","hosts":[{"hostRef":"%1$s","evidenceRefs":["%2$s"]}]}]}"""
+                    .formatted(host.path("hostRef").asText(), host.at("/evidence/0/ref").asText());
+        });
+        var response = generate(BOTH_HOSTS).andExpect(status().isOk()).andReturn().getResponse();
+        String id = json.readTree(response.getContentAsString()).at("/data/proposalId").asText();
+        var candidates = store.find(id, 7).candidates();
+        assertThat(candidates).extracting(TagSuggestionProposal.Candidate::name).containsExactly("database", "missing", "Web");
+        assertThat(candidates).extracting(TagSuggestionProposal.Candidate::existingTag).containsExactly(database, null, web);
+        verify(inventory).existingTags(List.of("database", "missing", "Web"));
     }
 
     @Test
@@ -249,10 +316,16 @@ class TagSuggestionProposalServiceTest {
         assertThat(count("host_tag_suggestion_proposal")).isEqualTo(1);
     }
 
-    @Test
-    void aLifecycleChangeWhileBuildingInputPreventsTheProviderCall() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"deleting", "generation", "retired"})
+    void aScopeChangeWhileBuildingInputPreventsTheProviderCall(String change) throws Exception {
         when(facts.readCurrentEvidence(Map.of(DB_HOST, 3L, WEB_HOST, 2L))).thenAnswer(call -> {
-            jdbc.update("UPDATE agent SET lifecycle_state = 'DELETING' WHERE id = ?", DB_HOST);
+            switch (change) {
+                case "deleting" -> jdbc.update("UPDATE agent SET lifecycle_state = 'DELETING' WHERE id = ?", DB_HOST);
+                case "generation" -> jdbc.update("UPDATE host_identity SET generation = 4 WHERE agent_id = ?", WEB_HOST);
+                case "retired" -> jdbc.update("UPDATE host_identity SET active = 0 WHERE agent_id = ?", WEB_HOST);
+                default -> throw new AssertionError(change);
+            }
             return Map.of();
         });
         generate(BOTH_HOSTS).andExpect(status().isConflict())
@@ -380,6 +453,8 @@ class TagSuggestionProposalServiceTest {
         generate("{\"agentIds\":[]}").andExpect(status().isBadRequest());
         generate("{broken").andExpect(status().isBadRequest());
         generate("{\"agentIds\":[\"missing\"]}").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("TAG_SUGGESTIONS_HOST_CHANGED"));
+        generate(BOTH_HOSTS.replace(WEB_HOST, "Private-agent-web-generation-2")).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("TAG_SUGGESTIONS_HOST_CHANGED"));
         jdbc.update("UPDATE agent SET lifecycle_state = 'DELETING' WHERE id = ?", WEB_HOST);
         generate(BOTH_HOSTS).andExpect(status().isConflict());
