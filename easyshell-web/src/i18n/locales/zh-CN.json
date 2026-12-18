@@ -7020,6 +7020,9 @@
   "errors": {
     "CHAT_MODEL_UNAVAILABLE": "没有可用的对话模型，请检查模型设置。",
     "MODEL_CONNECTION_CHANGED": "同步期间连接已变更，请刷新模型列表。",
+    "MODEL_MEDIA_UNSUPPORTED": "请选择支持当前附件的模型。",
+    "MODEL_CONTEXT_WINDOW_EXCEEDED": "请求超出模型的上下文窗口，请压缩会话或切换到上下文窗口更大的模型。",
+    "MODEL_TOOL_LIMIT_EXCEEDED": "当前会话的工具数量超出模型上限，请卸载部分工具或切换模型。",
     "MODEL_OUTPUT_LIMIT_EXCEEDED": "配置的输出长度超过模型上限。",
     "INVALID_MODEL_PARAMETERS": "请检查模型参数。",
     "INVALID_MODEL_CHAT_SUPPORT": "对话能力必须设为 true 或 false。",

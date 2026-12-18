@@ -6937,6 +6937,9 @@
   "errors": {
     "CHAT_MODEL_UNAVAILABLE": "利用できるチャットモデルがありません。設定を確認してください。",
     "MODEL_CONNECTION_CHANGED": "同期中に接続が変更されました。モデル一覧を更新してください。",
+    "MODEL_MEDIA_UNSUPPORTED": "添付ファイルに対応したモデルを選択してください。",
+    "MODEL_CONTEXT_WINDOW_EXCEEDED": "リクエストがモデルのコンテキスト上限を超えています。会話を圧縮するか、上限の大きいモデルに切り替えてください。",
+    "MODEL_TOOL_LIMIT_EXCEEDED": "ツール数がモデルの上限を超えています。ツールを減らすか、モデルを変更してください。",
     "MODEL_OUTPUT_LIMIT_EXCEEDED": "設定した出力長がモデルの上限を超えています。",
     "INVALID_MODEL_PARAMETERS": "モデルのパラメーターを確認してください。",
     "INVALID_MODEL_CHAT_SUPPORT": "チャット対応には true または false を指定してください。",

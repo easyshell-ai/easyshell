@@ -6937,6 +6937,9 @@
   "errors": {
     "CHAT_MODEL_UNAVAILABLE": "Nenhum modelo de chat compatível disponível. Confira as configurações.",
     "MODEL_CONNECTION_CHANGED": "A conexão mudou durante a sincronização. Atualize a lista de modelos.",
+    "MODEL_MEDIA_UNSUPPORTED": "Escolha um modelo compatível com os anexos.",
+    "MODEL_CONTEXT_WINDOW_EXCEEDED": "A solicitação excede a janela de contexto. Compacte a conversa ou escolha um modelo com uma janela maior.",
+    "MODEL_TOOL_LIMIT_EXCEEDED": "Há ferramentas demais para este modelo. Remova algumas ou troque de modelo.",
     "MODEL_OUTPUT_LIMIT_EXCEEDED": "A saída configurada excede o limite do modelo.",
     "INVALID_MODEL_PARAMETERS": "Confira os parâmetros do modelo.",
     "INVALID_MODEL_CHAT_SUPPORT": "O suporte ao chat deve ser true ou false.",
