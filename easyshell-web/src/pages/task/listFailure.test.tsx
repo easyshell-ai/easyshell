@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue || key }) }));
@@ -32,6 +32,21 @@ afterEach(cleanup);
 
 describe('task list failures', () => {
   const page = (content: unknown[]) => ({ code: 200, data: { content, totalElements: content.length, totalPages: content.length ? 1 : 0, size: 20, number: 0 } });
+
+  it('does not replace a filtered page with a late failure of the initial request', async () => {
+    let reject!: (error: Error) => void;
+    vi.mocked(getTaskPage).mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }))
+      .mockResolvedValueOnce(page([{ id: 'matching', name: 'Current result', status: 2, successCount: 1, failedCount: 0, totalCount: 1 }]) as never);
+    render(<MemoryRouter><TaskPage /></MemoryRouter>);
+    const search = screen.getByPlaceholderText('taskCenter.filters.keywordPlaceholder');
+    fireEvent.change(search, { target: { value: 'Current' } });
+    fireEvent.keyDown(search, { key: 'Enter', code: 'Enter', keyCode: 13 });
+    await screen.findByText('Current result');
+    await act(async () => reject(new Error('offline')));
+    expect(screen.queryByText('task.composer.listFailed')).toBeNull();
+    expect(screen.getByText('Current result')).toBeTruthy();
+    expect(getTaskPage).toHaveBeenCalledTimes(2);
+  });
 
   it.each(['envelope', 'http', 'network'])('shows %s failure instead of an empty table and recovers', async (kind) => {
     if (kind === 'envelope') vi.mocked(getTaskPage).mockResolvedValueOnce({ code: 503 } as never);

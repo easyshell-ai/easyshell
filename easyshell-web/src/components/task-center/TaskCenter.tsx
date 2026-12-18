@@ -4,7 +4,8 @@ import {
   MessageOutlined, RadarChartOutlined, ReloadOutlined, SafetyOutlined, SecurityScanOutlined,
 } from '@ant-design/icons';
 import { Alert, Badge, Button, Empty, Pagination, Segmented, Spin, Tabs, Tag, Tooltip } from 'antd';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
@@ -72,43 +73,54 @@ function TasksPane({ onClose }: { onClose: () => void }) {
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
   const [state, setState] = useState<Snapshot>({ entries: [], approvals: 0, pages: 1, error: false });
-  const generation = useRef(0);
-  const busy = useRef(false);
-  const refresh = useCallback(async () => {
-    if (document.visibilityState === 'hidden' || busy.current) return;
-    const current = generation.current;
-    busy.current = true;
-    setLoading(true);
-    try {
-      const next = await loadCenter(view, page);
-      if (current !== generation.current) return;
-      setState(next);
-    } catch {
-      if (current === generation.current) setState(previous => ({ ...previous, error: true }));
-    } finally {
-      if (current === generation.current) { busy.current = false; setLoading(false); }
-    }
-  }, [view, page]);
+  const [epoch] = useState(getSessionEpoch);
+  const retry = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    busy.current = false;
+    let active = true;
+    let busy = false;
+    const current = () => active && epoch === getSessionEpoch();
+    const refresh = async () => {
+      if (!current() || document.visibilityState === 'hidden' || busy) return;
+      busy = true;
+      try {
+        const next = await loadCenter(view, page);
+        if (current()) setState(next);
+      } catch {
+        if (current()) setState(previous => ({ ...previous, error: true }));
+      } finally {
+        busy = false;
+        if (current()) setLoading(false);
+      }
+    };
+    retry.current = () => {
+      if (!busy && current() && document.visibilityState !== 'hidden') {
+        setLoading(true);
+        void refresh();
+      }
+    };
     void refresh();
     const timer = window.setInterval(() => void refresh(), 30000);
     const onVisibility = () => { if (document.visibilityState === 'visible') void refresh(); };
     document.addEventListener('visibilitychange', onVisibility);
-    return () => { generation.current++; window.clearInterval(timer); document.removeEventListener('visibilitychange', onVisibility); };
-  }, [refresh]);
+    return () => {
+      active = false;
+      retry.current = null;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [epoch, view, page]);
 
   return <div className="task-center-tasks-pane">
     <div className="task-center-tabbar">
-      <Segmented size="small" value={view} onChange={next => { generation.current++; setState({ entries: [], approvals: 0, pages: 1, error: false }); setView(next as View); setPage(0); }}
+      <Segmented size="small" value={view} onChange={next => { setLoading(true); setState({ entries: [], approvals: 0, pages: 1, error: false }); setView(next as View); setPage(0); }}
         options={[
           { value: 'active', label: t('nav.taskCenter.active') },
           { value: 'completed', label: t('nav.taskCenter.completed') },
           { value: 'history', label: t('nav.taskCenter.history') },
         ]} />
     </div>
-    {state.error && <Alert type="error" showIcon title={t('nav.taskCenter.loadFailed')} action={<Button size="small" onClick={() => void refresh()}>{t('common.refresh')}</Button>} />}
+    {state.error && <Alert type="error" showIcon title={t('nav.taskCenter.loadFailed')} action={<Button size="small" onClick={() => retry.current?.()}>{t('common.refresh')}</Button>} />}
     {!!state.approvals && <div className="task-center-pending">
       <ExclamationCircleOutlined />
       <span>{t('nav.taskCenter.pendingApprovals', { count: state.approvals })}</span>
@@ -124,12 +136,22 @@ function TasksPane({ onClose }: { onClose: () => void }) {
           {!entry.progress && entry.active && <ClockCircleOutlined />}
         </Link>)}
       </div>
-      {state.pages > 1 && <Pagination size="small" simple current={page + 1} total={state.pages * 5} pageSize={5} onChange={next => { generation.current++; setState({ entries: [], approvals: 0, pages: state.pages, error: false }); setPage(next - 1); }} />}
+      {state.pages > 1 && <Pagination size="small" simple current={page + 1} total={state.pages * 5} pageSize={5} onChange={next => {
+        if (next === page + 1) return;
+        setLoading(true);
+        setState({ entries: [], approvals: 0, pages: state.pages, error: false });
+        setPage(next - 1);
+      }} />}
     </Spin>
   </div>;
 }
 
 export default function TaskCenter() {
+  const epoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch, getSessionEpoch);
+  return <CenterPanel key={epoch} />;
+}
+
+function CenterPanel() {
   const { t } = useTranslation();
   const location = useLocation();
   const session = new URLSearchParams(location.search).get('session');

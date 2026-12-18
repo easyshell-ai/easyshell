@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
-import { useHighlightedSetting, useSettingsEpoch } from './useSettingsSession';
+import { useSessionEpoch } from '../../hooks/useSessionOwner';
+import { useHighlightedSetting } from './useHighlightedSetting';
 import { useSettingsPage } from './useSettingsPage';
 import {
   Card,
@@ -352,5 +353,5 @@ const SopManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey }) =>
 };
 
 export default function SopSettings(props: { highlightKey?: string }) {
-  return <SopManagement key={useSettingsEpoch()} {...props} />;
+  return <SopManagement key={useSessionEpoch()} {...props} />;
 }

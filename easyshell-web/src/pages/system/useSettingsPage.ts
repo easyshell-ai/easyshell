@@ -2,11 +2,11 @@ import { useEffect, useEffectEvent, useState } from 'react';
 import { message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { ApiResponse, PageResponse } from '../../types';
-import { useSettingsSession } from './useSettingsSession';
+import { useSessionOwner } from '../../hooks/useSessionOwner';
 
 export function useSettingsPage<T>(read: (page: number, size: number) => Promise<ApiResponse<PageResponse<T>>>,
   size: number, errorKey: string) {
-  const current = useSettingsSession();
+  const current = useSessionOwner();
   const { t } = useTranslation();
   const showError = useEffectEvent(() => message.error(t(errorKey)));
   const [query, setQuery] = useState({ page: 0, size });

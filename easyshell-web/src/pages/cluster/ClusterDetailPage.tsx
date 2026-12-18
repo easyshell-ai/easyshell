@@ -39,12 +39,14 @@ import { MemberCompactMetadata, MemberResourceUsage, MemberSystemAgent } from '.
 import { RuleTypeBadge } from './RuleIndicators';
 import { connectionOf, HostConnection, RosterConnections, type Connection } from './ClusterConnection';
 import ClusterMemberFields from './ClusterMemberFields';
+import { useClusterAccountKey, useClusterOwner } from './useClusterOwner';
 import '../../styles/ops-table.css';
 import './cluster.css';
 
 export default function ClusterDetailPage() {
   const { id } = useParams<{ id: string }>();
-  return <ClusterDetail key={id} clusterId={Number(id)} />;
+  const account = useClusterAccountKey();
+  return <ClusterDetail key={`${account}:${id}`} clusterId={Number(id)} />;
 }
 
 function ClusterDetail({ clusterId }: { clusterId: number }) {
@@ -53,10 +55,12 @@ function ClusterDetail({ clusterId }: { clusterId: number }) {
   const { t } = useTranslation();
   const [modal, modalContext] = Modal.useModal();
   const [cluster, setCluster] = useState<ClusterDetailVO | null>(null);
-  const [loading, setLoading] = useState(true);
+  const validId = Number.isSafeInteger(clusterId) && clusterId > 0;
+  const current = useClusterOwner();
   const [error, setError] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
-  const [addHosts, setAddHosts] = useState<{ candidates?: PreviewCandidate[]; trigger?: HTMLElement } | null>(null);
+  const [addRequest, setAddHosts] = useState<{ candidates?: PreviewCandidate[]; trigger?: HTMLElement } | null>(null);
+  const addHosts: typeof addRequest = addRequest ?? (searchParams.get('action') === 'add' ? {} : null);
   const [previewOpen, setPreviewOpen] = useState(() => searchParams.get('classification') === '1');
   const returnedTemplate = searchParams.get('savedTemplate');
   const initialTemplateId = returnedTemplate && /^[\w-]{1,128}$/.test(returnedTemplate) ? returnedTemplate : undefined;
@@ -68,56 +72,58 @@ function ClusterDetail({ clusterId }: { clusterId: number }) {
   const [paging, setPaging] = useState({ current: 1, pageSize: 20 });
   const screens = Grid.useBreakpoint();
   const compact = !screens.md;
-  const detailRequest = useRef(0);
+  const detailRequest = useRef<{ controller: AbortController; quiet: boolean } | null>(null);
+  const latest = useRef<ClusterDetailVO | null>(null);
+  const writing = useRef(false);
 
   const load = useCallback(async (quiet = false) => {
-    const requestId = ++detailRequest.current;
-    if (!Number.isInteger(clusterId) || clusterId <= 0) {
-      setError(true);
-      setLoading(false);
-      return;
-    }
-    if (!quiet) {
-      setLoading(true);
-      setError(false);
-    }
-    try {
-      const response = await getClusterDetail(clusterId);
-      if (requestId !== detailRequest.current) return;
-      if (response.code !== 200 || !response.data || response.data.id !== clusterId) throw new Error('detail');
+    if (!validId || !current() || (quiet && (detailRequest.current || writing.current))) return;
+    detailRequest.current?.controller.abort();
+    const request = { controller: new AbortController(), quiet };
+    detailRequest.current = request;
+    return getClusterDetail(clusterId, request.controller.signal).then(response => {
+      if (!current() || request.controller.signal.aborted) return;
+      const previous = latest.current;
+      if (response.code !== 200 || response.data?.id !== clusterId || !Array.isArray(response.data.agents)
+        || (previous?.membershipRevision != null && (response.data.membershipRevision ?? -1) < previous.membershipRevision)) {
+        throw new Error('detail');
+      }
       const detail = response.data;
+      latest.current = detail;
+      setError(false);
       setCluster(detail);
-      setSelected(current => current.filter(idValue => detail.agents.some(agent => agent.id === idValue)));
+      const generations = new Map(previous?.agents.map(agent => [agent.id, agent.generation]));
+      const retained = new Set(detail.agents.filter(agent => generations.get(agent.id) === agent.generation).map(agent => agent.id));
+      setSelected(ids => ids.filter(id => retained.has(id)));
       return detail;
-    } catch {
-      if (requestId === detailRequest.current && !quiet) setError(true);
-    } finally {
-      if (requestId === detailRequest.current) setLoading(false);
-    }
-  }, [clusterId]);
+    }).catch(() => {
+      if (current() && !request.controller.signal.aborted && !quiet) setError(true);
+      return undefined;
+    }).finally(() => {
+      if (request === detailRequest.current) detailRequest.current = null;
+    });
+  }, [clusterId, current, validId]);
 
   useEffect(() => {
     void load();
-    return () => { detailRequest.current += 1; };
+    return () => detailRequest.current?.controller.abort();
   }, [load]);
 
   const manual = cluster !== null && cluster.ruleSummary?.type !== 'RULE';
+  const editing = !!addHosts || editOpen || fieldsOpen;
   useEffect(() => {
-    if (!manual || error) return;
+    if (!manual || error || editing) return;
     const timer = window.setInterval(() => { if (!document.hidden) void load(true); }, 15000);
-    return () => window.clearInterval(timer);
-  }, [error, load, manual]);
+    return () => {
+      window.clearInterval(timer);
+      if (detailRequest.current?.quiet) {
+        detailRequest.current.controller.abort();
+        detailRequest.current = null;
+      }
+    };
+  }, [editing, error, load, manual]);
 
-  useEffect(() => {
-    if (cluster && cluster.ruleSummary?.type !== 'RULE' && searchParams.get('action') === 'add') {
-      setAddHosts({});
-      const next = new URLSearchParams(searchParams);
-      next.delete('action');
-      setSearchParams(next, { replace: true });
-    }
-  }, [cluster, searchParams, setSearchParams]);
-
-  const agents = cluster?.agents ?? [];
+  const agents = useMemo(() => cluster?.agents ?? [], [cluster]);
   const online = useMemo(() => agents.filter(agent => connectionOf(agent) === 'online'), [agents]);
 
   const stats = useMemo(() => {
@@ -157,37 +163,52 @@ function ClusterDetail({ clusterId }: { clusterId: number }) {
   }, [online, selected]);
 
   const removeOne = async (agent: Agent) => {
+    if (!current() || writing.current || latest.current?.membershipRevision !== cluster?.membershipRevision
+      || !latest.current?.agents.some(item => item.id === agent.id && item.generation === agent.generation)) return;
+    writing.current = true;
     try {
       const response = await removeClusterAgent(clusterId, agent.id);
+      if (!current()) return;
       if (response.code !== 200) throw new Error(response.message || 'remove');
       message.success(t('cluster.detail.removedOne', { host: agent.hostname || agent.id }));
       await load();
     } catch {
-      message.error(t('cluster.detail.removeFailed'));
+      if (current()) message.error(t('cluster.detail.removeFailed'));
+    } finally {
+      writing.current = false;
     }
   };
 
   const removeSelected = async () => {
-    if (!selected.length) return;
+    if (!current() || writing.current || !selected.length || latest.current !== cluster) return;
+    writing.current = true;
     try {
       const response = await removeClusterAgents(clusterId, selected);
+      if (!current()) return;
       if (response.code !== 200) throw new Error(response.message || 'remove');
       message.success(t('cluster.detail.removedMany', { count: selected.length }));
-      setSelected([]);
+      setSelected(ids => ids.filter(id => !selected.includes(id)));
       await load();
     } catch {
-      message.error(t('cluster.detail.removeFailed'));
+      if (current()) message.error(t('cluster.detail.removeFailed'));
+    } finally {
+      writing.current = false;
     }
   };
 
   const deleteClusterNow = async () => {
+    if (!current() || writing.current || latest.current?.membershipRevision !== cluster?.membershipRevision) return;
+    writing.current = true;
     try {
       const response = await deleteCluster(clusterId);
+      if (!current()) return;
       if (response.code !== 200) throw new Error(response.message || 'delete');
       message.success(t('common.deleteSuccess'));
       navigate('/cluster');
     } catch {
-      message.error(t('common.deleteFailed'));
+      if (current()) message.error(t('common.deleteFailed'));
+    } finally {
+      writing.current = false;
     }
   };
 
@@ -293,10 +314,10 @@ function ClusterDetail({ clusterId }: { clusterId: number }) {
     onChange: keys => setSelected(keys.map(String)),
   };
 
-  if (error) {
+  if (error || !validId) {
     return (
       <PageShell title={t('cluster.detail.title')} icon={<ClusterOutlined />}>
-        <Alert type="error" showIcon title={t('cluster.detailLoadFailed')} action={<Button onClick={() => void load()}>{t('common.refresh')}</Button>} />
+        <Alert type="error" showIcon title={t('cluster.detailLoadFailed')} action={<Button onClick={() => { setError(false); void load(); }}>{t('common.refresh')}</Button>} />
       </PageShell>
     );
   }
@@ -333,7 +354,7 @@ function ClusterDetail({ clusterId }: { clusterId: number }) {
         <RuleTypeBadge rule={false} />
         {cluster.description && <span className="cluster-workspace-meta-desc">{cluster.description}</span>}
       </span>}
-      loading={loading && !cluster}
+      loading={!cluster}
       extra={<Space wrap>
         <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddHosts({})} disabled={!cluster}>
           {t('cluster.detail.addHosts')}
@@ -497,6 +518,11 @@ function ClusterDetail({ clusterId }: { clusterId: number }) {
             onClose={() => {
               const trigger = addHosts.trigger;
               setAddHosts(null);
+              if (searchParams.get('action') === 'add') {
+                const next = new URLSearchParams(searchParams);
+                next.delete('action');
+                setSearchParams(next, { replace: true });
+              }
               if (trigger) requestAnimationFrame(() => {
                 if (trigger.isConnected && !trigger.matches(':disabled')) trigger.focus();
                 else previewButton.current?.focus();

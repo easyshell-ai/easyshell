@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Form, Input, Modal, Select, message } from 'antd';
 import { ClusterOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -7,6 +7,7 @@ import { AssetAppearanceEditor } from '../../components/common/AssetAppearance';
 import type { ClusterRequest, ClusterVO } from '../../types';
 import { normalizeAssetAppearance } from '../../types/inventoryAppearance';
 import ClusterCustomFieldDefinitionList from './ClusterCustomFieldDefinitionList';
+import { useClusterAccountKey, useClusterOwner } from './useClusterOwner';
 
 const { TextArea } = Input;
 
@@ -36,7 +37,12 @@ function formValues(cluster: ClusterVO): ClusterRequest {
 }
 
 /** Shared create/edit form used by the cluster list, cluster detail and host detail. */
-export default function ClusterFormModal({
+export default function ClusterFormModal(props: ClusterFormModalProps) {
+  const account = useClusterAccountKey();
+  return props.open ? <ClusterForm key={`${account}:${props.cluster?.id ?? 'new'}`} {...props} /> : null;
+}
+
+function ClusterForm({
   open,
   cluster,
   onClose,
@@ -49,20 +55,15 @@ export default function ClusterFormModal({
   const [mode, setMode] = useState<'MANUAL' | 'RULE'>('MANUAL');
   const pending = useRef(false);
   const name = Form.useWatch('name', form);
-
-  useEffect(() => {
-    if (!open) return;
-    setMode('MANUAL');
-    if (cluster) form.setFieldsValue(formValues(cluster));
-    else form.resetFields();
-  }, [cluster, form, open]);
+  const current = useClusterOwner();
+  const [initial] = useState(() => cluster ? formValues(cluster) : undefined);
 
   const close = () => {
     if (!pending.current) onClose();
   };
 
   const submit = async () => {
-    if (pending.current) return;
+    if (pending.current || !current()) return;
     if (!cluster && mode === 'RULE' && onCreateRule) {
       onCreateRule({ name: form.getFieldValue('name') ?? '', description: form.getFieldValue('description') ?? '',
         appearance: form.getFieldValue('appearance') });
@@ -79,14 +80,16 @@ export default function ClusterFormModal({
         return;
       }
       try {
-        const original = normalizeAssetAppearance(cluster?.appearance);
+        if (!current()) return;
+        const original = normalizeAssetAppearance(initial?.appearance);
         if (values.appearance?.icon === original.icon && values.appearance?.color === original.color) {
           delete values.appearance;
         }
         const response = cluster
           ? await updateCluster(cluster.id, values)
           : await createCluster(values);
-        if (response.code !== 200) {
+        if (!current()) return;
+        if (response.code !== 200 || (cluster && response.data?.id != null && response.data.id !== cluster.id)) {
           message.error(response.message || t('common.operationFailed'));
           return;
         }
@@ -94,11 +97,11 @@ export default function ClusterFormModal({
         onSaved();
         onClose();
       } catch {
-        message.error(t('common.operationFailed'));
+        if (current()) message.error(t('common.operationFailed'));
       }
     } finally {
       pending.current = false;
-      setSubmitting(false);
+      if (current()) setSubmitting(false);
     }
   };
 
@@ -139,7 +142,7 @@ export default function ClusterFormModal({
         <p className="cluster-mode-banner-desc">{t(mode === 'RULE' ? 'ruleCluster.type.description' : 'inventoryAudit.manualMode')}</p>
       </div>
     )}
-    <Form form={form} disabled={submitting} layout="vertical" style={{ marginTop: 12 }}>
+    <Form form={form} initialValues={initial} disabled={submitting} layout="vertical" style={{ marginTop: 12 }}>
       <Form.Item name="name" label={t('cluster.field.name')} rules={[{ required: true, message: t('cluster.field.nameRequired') }]}>
         <Input placeholder={t('cluster.field.namePlaceholder')} />
       </Form.Item>

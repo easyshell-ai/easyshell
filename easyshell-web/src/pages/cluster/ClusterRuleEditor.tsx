@@ -32,6 +32,7 @@ import {
 } from './rulePresentation';
 import { isEmptyClusterFieldValue } from './clusterCustomFields';
 import { useRuleQuery } from './useRuleQuery';
+import { useClusterAccountKey, useClusterOwner } from './useClusterOwner';
 import './cluster.css';
 
 const days = [1, 2, 3, 4, 5, 6, 7];
@@ -46,14 +47,19 @@ type PreviewState = { data: RulePreview; draft: RuleDraft; rosterCount: number }
 
 async function readEditorBase(id: number, signal: AbortSignal): Promise<EditorBase> {
   const detail = readRuleResponse(await getClusterDetail(id, signal));
+  if (signal.aborted || detail.id !== id) throw new RuleRequestError('RULE_VERSION_CHANGED');
   if (detail.ruleSummary?.type !== 'RULE') throw new RuleRequestError('MANUAL_CLUSTER');
   const rule = readRuleResponse(await getClusterRule(id, signal));
+  if (rule.clusterId !== id || (detail.membershipRevision != null && detail.membershipRevision !== rule.membershipRevision)) {
+    throw new RuleRequestError('RULE_VERSION_CHANGED');
+  }
   return { detail, rule };
 }
 
 export default function ClusterRuleEditor() {
   const { id } = useParams<{ id: string }>();
-  return <RuleEditorRoute key={id ?? 'new'} id={id === undefined ? undefined : Number(id)} />;
+  const account = useClusterAccountKey();
+  return <RuleEditorRoute key={`${account}:${id ?? 'new'}`} id={id === undefined ? undefined : Number(id)} />;
 }
 
 function RuleEditorRoute({ id }: { id?: number }) {
@@ -71,6 +77,7 @@ function RuleEditorRoute({ id }: { id?: number }) {
 }
 
 function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase | null }) {
+  const current = useClusterOwner();
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const { state } = useLocation();
@@ -137,7 +144,7 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
   }, [preview]);
 
   const begin = (action: Pending) => {
-    if (controller.current) return;
+    if (!current() || controller.current) return;
     const request = new AbortController();
     controller.current = request;
     setPending(action);
@@ -205,7 +212,10 @@ function RuleEditor({ id, initialBase }: { id?: number; initialBase: EditorBase 
       const published = readRuleResponse(await (styled
         ? publishClusterRule(id, preview.data.previewId, request.signal, appearance)
         : publishClusterRule(id, preview.data.previewId, request.signal)));
-      if (!request.signal.aborted) navigate(`/cluster/${published.clusterId}`, { replace: true });
+      if (!Number.isSafeInteger(published.clusterId) || published.clusterId <= 0 || (id != null && published.clusterId !== id)) {
+        throw new Error('publication');
+      }
+      if (current() && !request.signal.aborted) navigate(`/cluster/${published.clusterId}`, { replace: true });
     } catch (failure) {
       if (request.signal.aborted) return;
       if (!(failure instanceof RuleRequestError)) {

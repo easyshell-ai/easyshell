@@ -15,6 +15,7 @@ vi.mock('../workflow/api', () => ({ getWorkflowPage: vi.fn(), getWorkflowDetail:
 vi.mock('@uiw/react-codemirror', () => ({ default: () => null }));
 
 import TaskPage from './index';
+import { clearSession } from '../../api/request';
 import { getTaskDetail, getTaskPage } from '../../api/task';
 import { getScriptList } from '../../api/script';
 import { getHostList } from '../../api/host';
@@ -109,6 +110,47 @@ function showPage(path = '/task') {
 }
 
 describe('task cross-module entry', () => {
+  it('deduplicates visible refreshes and discards a late poll when the task changes', async () => {
+    let resolve!: (value: never) => void;
+    const detail = (id: string, name: string, status: number) => ({ code: 200, data: { task: { id, name, status }, jobs: [] } });
+    vi.mocked(getTaskDetail).mockResolvedValueOnce(detail('a', 'Pending task', 7) as never)
+      .mockReturnValueOnce(new Promise(done => { resolve = done; }))
+      .mockResolvedValueOnce(detail('b', 'Current task', 2) as never);
+    const router = createMemoryRouter([{ path: '/task', element: <TaskPage /> }], { initialEntries: ['/task?taskId=a'] });
+    render(<RouterProvider router={router} />);
+    await screen.findByText('Pending task');
+    const refresh = screen.getByRole('button', { name: name => name.endsWith(i18next.t('task.refresh')) });
+    fireEvent.click(refresh);
+    fireEvent.click(refresh);
+    fireEvent(document, new Event('visibilitychange'));
+    expect(getTaskDetail).toHaveBeenCalledTimes(2);
+    const signal = vi.mocked(getTaskDetail).mock.calls[1][1];
+    await act(async () => { await router.navigate('/task?taskId=b'); });
+    await screen.findByText('Current task');
+    expect(signal?.aborted).toBe(true);
+    await act(async () => resolve(detail('a', 'Late result', 2) as never));
+    expect(screen.queryByText('Late result')).toBeNull();
+    expect(screen.getByText('Current task')).toBeTruthy();
+    expect(getTaskPage).toHaveBeenCalledOnce();
+  });
+
+  it('does not navigate on a workflow trigger receipt after an account switch', async () => {
+    let resolve!: (value: never) => void;
+    vi.mocked(triggerWorkflowRun).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    showPage();
+    fireEvent.click(screen.getByRole('button', { name: name => name.endsWith(i18next.t('task.runWorkflow')) }));
+    const row = (await screen.findByText('Owned workflow')).closest('tr')!;
+    fireEvent.click(within(row).getByRole('button', { name: i18next.t('workflow.trigger.action') }));
+    const input = await screen.findByTestId('trigger-variable-published_input');
+    fireEvent.click(within(input.closest('[role="dialog"]') as HTMLElement).getByRole('button', { name: i18next.t('workflow.trigger.submit') }));
+    await waitFor(() => expect(triggerWorkflowRun).toHaveBeenCalledOnce());
+    await act(async () => { clearSession(); });
+    await act(async () => resolve({ code: 200, data: { id: 'previous-run' } } as never));
+    expect(screen.queryByText('run destination')).toBeNull();
+    expect(screen.queryByTestId('trigger-variable-published_input')).toBeNull();
+    expect(screen.queryByText(i18next.t('workflow.trigger.success'))).toBeNull();
+  });
+
   it('keeps UNKNOWN readable and queryable until a trusted late result resolves it', async () => {
     vi.mocked(getTaskDetail).mockResolvedValueOnce({ code: 200, data: { task: { id: 'unknown', name: 'Unresolved dispatch', status: 7 }, jobs: [{ id: 'job', taskId: 'unknown', agentId: 'host', status: 6 }] } } as never)
       .mockResolvedValue({ code: 200, data: { task: { id: 'unknown', name: 'Resolved dispatch', status: 2 }, jobs: [{ id: 'job', taskId: 'unknown', agentId: 'host', status: 2 }] } } as never);
@@ -123,7 +165,7 @@ describe('task cross-module entry', () => {
   it('rejects a detail response for a different task ID', async () => {
     vi.mocked(getTaskDetail).mockResolvedValue({ code: 200, data: { task: { id: 'wrong', name: 'Wrong detail', status: 2 }, jobs: [] } } as never);
     showPage('/task?taskId=requested');
-    await waitFor(() => expect(getTaskDetail).toHaveBeenCalledWith('requested'));
+    await waitFor(() => expect(getTaskDetail).toHaveBeenCalledWith('requested', expect.any(AbortSignal)));
     await screen.findByText(i18next.t('task.detailLoadFailed'));
     expect(screen.queryByText('Wrong detail')).toBeNull();
   });
@@ -147,7 +189,7 @@ describe('task cross-module entry', () => {
       .mockResolvedValue({ code: 200, data: { task: { id: 'actual-1', name: 'Real dispatch', status: 2 }, jobs: [] } } as never);
     showPage('/task?taskId=request-1');
     fireEvent.click(await screen.findByRole('button', { name: i18next.t('task.confirmation.openDispatched') }));
-    await waitFor(() => expect(getTaskDetail).toHaveBeenCalledWith('actual-1'));
+    await waitFor(() => expect(getTaskDetail).toHaveBeenCalledWith('actual-1', expect.any(AbortSignal)));
     expect(await screen.findByText('Real dispatch')).toBeTruthy();
   });
 
@@ -188,7 +230,7 @@ describe('task cross-module entry', () => {
   it('uses authorized task detail for deep links and ignores a forged run id', async () => {
     vi.mocked(getTaskDetail).mockResolvedValue({ code: 403 } as never);
     showPage('/task?taskId=task-1&runId=forged');
-    await waitFor(() => expect(getTaskDetail).toHaveBeenCalledWith('task-1'));
+    await waitFor(() => expect(getTaskDetail).toHaveBeenCalledWith('task-1', expect.any(AbortSignal)));
     await screen.findByRole('alert');
     expect(screen.queryByText('forged')).toBeNull();
     expect(screen.queryByText('run destination')).toBeNull();

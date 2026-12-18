@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import TaskCenter from './TaskCenter';
 import { getTaskPage } from '../../api/task';
@@ -55,6 +55,28 @@ afterEach(() => {
 });
 
 describe('task center notification panel', () => {
+  it('ignores a stale status batch and coalesces visibility refreshes during a read', async () => {
+    let resolve!: (value: never) => void;
+    const item = (name: string) => ({ id: name, name, status: 2, createdAt: '2026-01-02T00:00:00Z' });
+    vi.mocked(getTaskPage).mockReturnValueOnce(new Promise(done => { resolve = done; }))
+      .mockImplementation(async query => ({ code: 200, data: {
+        ...emptyTaskPage, content: query.status === 2 ? [item('Completed task')] : [],
+      } } as never));
+    vi.mocked(getWorkflowRuns).mockResolvedValue({ code: 200, data: emptyRunPage } as never);
+    vi.mocked(getPendingWorkflowApprovals).mockResolvedValue({ code: 200, data: [] } as never);
+    render(<MemoryRouter><TaskCenter /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'nav.taskCenter.notifications' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'taskCenter.tasks' }));
+    await waitFor(() => expect(getTaskPage).toHaveBeenCalledTimes(3));
+    fireEvent(document, new Event('visibilitychange'));
+    expect(getPendingWorkflowApprovals).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByText('nav.taskCenter.completed'));
+    await screen.findByText('Completed task');
+    await act(async () => resolve({ code: 200, data: { ...emptyTaskPage, content: [item('Stale task')] } } as never));
+    expect(screen.queryByText('Stale task')).toBeNull();
+    expect(screen.getByText('Completed task')).toBeTruthy();
+    expect(getPendingWorkflowApprovals).toHaveBeenCalledTimes(2);
+  });
   it('opens the exact inspection report and marks only the sessionless decision notice read', async () => {
     const notice = { kind: 'INSPECTION_DECISION_UNKNOWN', title: 'INSPECTION_DECISION_UNKNOWN', state: 'UNREAD',
       createdAt: '2026-12-18T06:00:00Z', sessionId: null, requestId: '721', body: '306' } as const;

@@ -9,6 +9,7 @@ import { getHostList } from '../../api/host';
 import { getClusterList } from '../../api/cluster';
 import { getTagList } from '../../api/tag';
 import { createTask, submitTaskForApproval } from '../../api/task';
+import { clearSession } from '../../api/request';
 import { Form, Modal } from 'antd';
 vi.mock('../../api/script', () => ({ getScript: vi.fn(), getScriptList: vi.fn(), getScriptParameters: vi.fn() }));
 vi.mock('../../api/host', () => ({ getHostList: vi.fn() }));
@@ -136,4 +137,33 @@ it('ignores stale script responses when source identity changes', async () => {
   await act(async () => resolve({ code: 200, data: script } as never));
   expect(await screen.findByText('Second · v2 · bash')).toBeTruthy();
   expect(screen.queryByText('Saved script · v2 · bash')).toBeNull();
+  expect(getHostList).toHaveBeenCalledOnce();
+});
+
+it('does not open a risk dialog for a create response from a previous account', async () => {
+  let resolve!: (value: never) => void;
+  vi.mocked(createTask).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  const created = vi.fn();
+  render(<I18nextProvider i18n={i18n}><TaskComposer scriptId="1" onClose={vi.fn()} onCreated={created} /></I18nextProvider>);
+  await screen.findByText('Saved script · v2 · bash');
+  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  fireEvent.mouseDown(screen.getByLabelText(en.task.targetHost));
+  fireEvent.click(await screen.findByText('Host (1)', { selector: '.ant-select-item-option-content' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  fireEvent.change(screen.getByLabelText(en.task.col.name), { target: { value: 'Old draft' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Review' }));
+  await screen.findByText(en.task.composer.explicitExecute);
+  fireEvent.click(screen.getByRole('button', { name: en.task.executeTask }));
+  expect(createTask).toHaveBeenCalledOnce();
+  const confirm = vi.spyOn(Modal, 'confirm');
+  try {
+    await act(async () => {
+      clearSession();
+      resolve({ code: 449, data: { overallRisk: 'HIGH', explanation: 'Previous account' } } as never);
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(created).not.toHaveBeenCalled();
+    expect(submitTaskForApproval).not.toHaveBeenCalled();
+    expect(screen.queryByText(en.task.composer.explicitExecute)).toBeNull();
+  } finally { confirm.mockRestore(); }
 });

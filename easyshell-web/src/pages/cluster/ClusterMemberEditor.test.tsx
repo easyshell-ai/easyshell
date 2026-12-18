@@ -6,6 +6,8 @@ import en from '../../i18n/locales/en-US.json';
 import ClusterMemberEditor from './ClusterMemberEditor';
 import { addClusterAgents, getClusterDetail, removeClusterAgent } from '../../api/cluster';
 import { getHostList } from '../../api/host';
+import { getSessionEpoch } from '../../api/request';
+import { VerifiedSessionContext } from '../../contexts/verifiedSession';
 vi.mock('../../api/cluster', () => ({ addClusterAgents: vi.fn(), getClusterDetail: vi.fn(), removeClusterAgent: vi.fn() }));
 vi.mock('../../api/host', () => ({ getHostList: vi.fn() }));
 Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }) });
@@ -24,6 +26,40 @@ function show(id = 1, close = vi.fn(), reconciled = vi.fn()) {
   return render(<I18nextProvider i18n={i18n}><ClusterMemberEditor clusterId={id} onClose={close} onReconciled={reconciled} /></I18nextProvider>);
 }
 describe('authoritative member editor', () => {
+  it('does not reconcile or close the next account’s editor when a write completes late', async () => {
+    let finish!: (value: never) => void;
+    vi.mocked(addClusterAgents).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const close = vi.fn(), reconciled = vi.fn();
+    const editor = (userId: number) => <VerifiedSessionContext.Provider value={{ userId, epoch: getSessionEpoch() }}>
+      <I18nextProvider i18n={i18n}><ClusterMemberEditor clusterId={1} onClose={close} onReconciled={reconciled} /></I18nextProvider>
+    </VerifiedSessionContext.Provider>;
+    const view = render(editor(7));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Beta · 2' }));
+    fireEvent.click(screen.getByRole('button', { name: /Save$/ }));
+    expect(addClusterAgents).toHaveBeenCalledOnce();
+    view.rerender(editor(8));
+    const beta = await screen.findByRole('checkbox', { name: 'Beta · 2' }) as HTMLInputElement;
+    expect(beta.checked).toBe(false);
+    await act(async () => finish({ code: 200 } as never));
+    expect(getClusterDetail).toHaveBeenCalledTimes(2);
+    expect(reconciled).toHaveBeenCalledTimes(2);
+    expect(close).not.toHaveBeenCalled();
+    expect(beta.disabled).toBe(false);
+  });
+
+  it('rejects a stale reconciliation even if its roster matches the requested change', async () => {
+    vi.mocked(addClusterAgents).mockResolvedValue({ code: 200 } as never);
+    vi.mocked(getClusterDetail)
+      .mockResolvedValueOnce({ code: 200, data: { ...detail().data, membershipRevision: 7 } } as never)
+      .mockResolvedValueOnce({ code: 200, data: { ...detail(1, hosts).data, membershipRevision: 6 } } as never);
+    const close = vi.fn(), reconciled = vi.fn();
+    show(1, close, reconciled);
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Beta · 2' }));
+    fireEvent.click(screen.getByRole('button', { name: /Save$/ }));
+    await screen.findByText(en.cluster.reconcileFailed);
+    expect(reconciled).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+  });
   it('shows a newly discovered member and its pending removal after reconciliation', async () => {
     const unknown = { id: 'c', hostname: 'Concurrent host', ip: '3' };
     vi.mocked(addClusterAgents).mockResolvedValue({ code: 500 } as never);

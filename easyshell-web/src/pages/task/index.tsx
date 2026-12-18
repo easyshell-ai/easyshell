@@ -1,4 +1,5 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useState, useMemo, useRef } from 'react';
+import { useSessionEpoch, useSessionOwner } from '../../hooks/useSessionOwner';
 import { useTranslation } from 'react-i18next';
 import {
   Table, Button, Tag, Space, Card, Tabs, Input, Select, DatePicker,
@@ -20,7 +21,7 @@ import { usePoller } from '../../hooks/usePolling';
 import { useMediaQuery } from '../../hooks/useResponsive';
 import { buildTaskLogWsUrl } from '../../utils/ws';
 import { formatTaskLogLines } from '../../utils/taskLog';
-import type { Task, TaskDetail, Job, PageResponse } from '../../types';
+import type { ApiResponse, Task, TaskDetail, Job, PageResponse } from '../../types';
 import { taskStatusEntry, taskStatusMap, jobStatusMap } from '../../utils/status';
 import PageShell from '../../layouts/PageShell';
 import PageStats from '../../components/common/PageStats';
@@ -44,6 +45,27 @@ const emptyPage = <T,>(size: number, page: number): PageResponse<T> => ({
   content: [], totalElements: 0, totalPages: 0, size, number: page,
 });
 
+function useHistoryPage<T, Q extends { page: number; size: number }>(query: Q, revision: number,
+  read: (query: Q) => Promise<ApiResponse<PageResponse<T>>>, enabled = true) {
+  const current = useSessionOwner();
+  const [result, setResult] = useState<{ query: Q; revision: number; page: PageResponse<T> | null }>();
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    read(query).then(response => {
+      if (!active || !current()) return;
+      const page = response.code === 200 ? response.data ?? emptyPage<T>(query.size, query.page) : null;
+      setResult({ query, revision, page });
+    }).catch(() => {
+      if (active && current()) setResult({ query, revision, page: null });
+    });
+    return () => { active = false; };
+  }, [current, enabled, query, read, revision]);
+  const loading = !result || query !== result.query || revision !== result.revision;
+  const page = result?.page;
+  return { page: loading && page ? { ...page, content: [] } : page, loading, error: !loading && !page };
+}
+
 function JobDetails({ job }: { job: Job }) {
   const { t } = useTranslation();
   return <div className="task-job-detail">
@@ -57,36 +79,54 @@ function JobDetails({ job }: { job: Job }) {
 
 const TaskPage: React.FC = () => {
   const { t } = useTranslation();
-  const compactDetail = useMediaQuery('(max-width: 767px)');
+  const current = useSessionOwner();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const taskIdFromUrl = searchParams.get('taskId');
-  const [composerOpen, setComposerOpen] = useState(!taskIdFromUrl && searchParams.get('compose') === '1');
-  const composeFromUrl = searchParams.get('compose') === '1';
-  useEffect(() => {
-    if (taskIdFromUrl) setComposerOpen(false);
-    else if (composeFromUrl) setComposerOpen(true);
-  }, [taskIdFromUrl, composeFromUrl]);
-  const closeComposer = () => {
+  const composeFromUrl = !taskIdFromUrl && searchParams.get('compose') === '1';
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [localTask, setLocalTask] = useState<string>();
+  const handoff = JSON.stringify([taskIdFromUrl, composeFromUrl, searchParams.get('scriptId')]);
+  const [lastHandoff, setLastHandoff] = useState(handoff);
+  const selectedTask = localTask || taskIdFromUrl;
+  const closePanel = (createdId?: string) => {
     setComposerOpen(false);
-    setSearchParams(previous => { const next = new URLSearchParams(previous); next.delete('compose'); next.delete('scriptId'); return next; }, { replace: true });
+    setLocalTask(createdId);
+    if (!taskIdFromUrl && !composeFromUrl && !searchParams.has('scriptId')) return;
+    setSearchParams(previous => {
+      const next = new URLSearchParams(previous);
+      next.delete('compose');
+      next.delete('taskId');
+      next.delete('scriptId');
+      if (createdId) next.set('taskId', createdId);
+      return next;
+    }, { replace: true });
   };
   const [workflowPickerOpen, setWorkflowPickerOpen] = useState(false);
   const [workflowLoading, setWorkflowLoading] = useState(false);
   const [workflowPage, setWorkflowPage] = useState({ content: [] as WorkflowSummary[], number: 0, totalElements: 0, size: 20 });
-  const [triggerTarget, setTriggerTarget] = useState<{ id: number; name: string; versionId: number; version: number; definition: WorkflowDefinition } | null>(null);
+  const [triggerTarget, setTriggerTarget] = useState<{ id: number; name: string; versionId: number; version: number; definition: WorkflowDefinition; selection: number } | null>(null);
   const [triggerLoading, setTriggerLoading] = useState(false);
   const workflowRequestRef = useRef(0);
-  const detailRequestRef = useRef(0);
-  const taskListRequestRef = useRef(0);
-  const runListRequestRef = useRef(0);
+  const triggerOwner = useRef<symbol | null>(null);
+  if (lastHandoff !== handoff) {
+    setLastHandoff(handoff);
+    setComposerOpen(false);
+    setLocalTask(undefined);
+    setWorkflowPickerOpen(false);
+    setWorkflowLoading(false);
+    setTriggerTarget(null);
+    setTriggerLoading(false);
+  }
+  useLayoutEffect(() => {
+    ++workflowRequestRef.current;
+    triggerOwner.current = null;
+  }, [handoff]);
 
   const [historyTab, setHistoryTab] = useState<'tasks' | 'runs'>('tasks');
-  const [taskPage, setTaskPage] = useState<PageResponse<Task> | null>(null);
   const [taskPageIndex, setTaskPageIndex] = useState(0);
-  const [taskReloadToken, setTaskReloadToken] = useState(0);
-  const [taskLoading, setTaskLoading] = useState(true);
-  const [taskListError, setTaskListError] = useState<'identity' | 'fetch' | null>(null);
+  const [statsRevision, setStatsRevision] = useState(0);
+  const [taskRefresh, setTaskRefresh] = useState(0);
   const [taskStats, setTaskStats] = useState<TaskStats | null>(null);
   const [keywordInput, setKeywordInput] = useState('');
   const [keyword, setKeyword] = useState('');
@@ -95,187 +135,56 @@ const TaskPage: React.FC = () => {
   const [riskFilter, setRiskFilter] = useState<string | undefined>();
   const [dateRange, setDateRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null);
 
-  const [runPage, setRunPage] = useState<PageResponse<WorkflowRunControlSummary> | null>(null);
   const [runPageIndex, setRunPageIndex] = useState(0);
-  const [runLoading, setRunLoading] = useState(true);
-  const [runError, setRunError] = useState(false);
-
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [taskDetail, setTaskDetail] = useState<TaskDetail | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [logs, setLogs] = useState<string[]>([]);
-  const [wsTaskId, setWsTaskId] = useState<string | null>(null);
-  const [hasRealLogs, setHasRealLogs] = useState(false);
-  const logContainerRef = useRef<HTMLDivElement>(null);
-  const wsStatus = useReconnectingWebSocket(
-    (ticket) => buildTaskLogWsUrl(wsTaskId || '', ticket, window.location),
-    {
-      enabled: drawerOpen && !!wsTaskId,
-      connectKey: wsTaskId,
-      onMessage: (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          const lines = formatTaskLogLines(data.jobId, data.log);
-          setHasRealLogs(true);
-          setLogs((prev) => [...prev, ...lines].slice(-MAX_TASK_LOG_LINES));
-        } catch {
-          setHasRealLogs(true);
-          setLogs((prev) => [...prev, event.data].slice(-MAX_TASK_LOG_LINES));
-        }
-      },
-    },
-  ).status;
-  // 'reconnecting' is shown as disconnected until the next socket opens.
-  const wsDisplayStatus = wsStatus === 'connected' ? 'connected' : wsStatus === 'idle' ? 'idle' : 'disconnected';
-
-  const refreshTaskDetail = useCallback((taskId: string) => {
-    const request = detailRequestRef.current;
-    getTaskDetail(taskId).then((res) => {
-      if (request !== detailRequestRef.current) return;
-      if (res.code === 200 && res.data?.task?.id === taskId) {
-        setTaskDetail(res.data);
-      }
-    }).catch(() => {});
-  }, []);
-
-  // A terminal task no longer changes; UNKNOWN (7) stays polled because it can still be
-  // reconciled by the server. Logs keep streaming over the WebSocket in the meantime.
-  const taskTerminal = !!taskDetail && taskDetail.task.status >= 2 && taskDetail.task.status !== 7;
-  usePoller(() => {
-    if (wsTaskId) refreshTaskDetail(wsTaskId);
-  }, {
-    interval: 5000,
-    enabled: drawerOpen && !!wsTaskId && !taskTerminal,
-  });
-
-  const loadTaskPage = useCallback((page: number) => {
-    const requestId = ++taskListRequestRef.current;
-    setTaskLoading(true);
-    setTaskListError(null);
-    getTaskPage({
-      page, size: TASK_PAGE_SIZE, status: statusFilter, q: keyword.trim() || undefined,
+  const [runRefresh, setRunRefresh] = useState(0);
+  const taskQuery = useMemo(() => ({
+      page: taskPageIndex, size: TASK_PAGE_SIZE, status: statusFilter, q: keyword.trim() || undefined,
       source: sourceFilter, riskLevel: riskFilter,
       from: dateRange?.[0]?.startOf('second').toISOString(),
       to: dateRange?.[1]?.startOf('second').add(1, 'second').toISOString(),
-    })
-      .then((res) => {
-        if (requestId !== taskListRequestRef.current) return;
-        if (res.code === 200) setTaskPage(res.data ?? emptyPage<Task>(TASK_PAGE_SIZE, page));
-        else setTaskListError(res.code === 503 ? 'identity' : 'fetch');
-      })
-      .catch((error: unknown) => {
-        if (requestId !== taskListRequestRef.current) return;
-        const code = (error as { response?: { data?: { code?: number } } })?.response?.data?.code;
-        setTaskListError(code === 503 ? 'identity' : 'fetch');
-      })
-      .finally(() => { if (requestId === taskListRequestRef.current) setTaskLoading(false); });
-  }, [dateRange, keyword, riskFilter, sourceFilter, statusFilter]);
+  }), [taskPageIndex, dateRange, keyword, riskFilter, sourceFilter, statusFilter]);
+  const runQuery = useMemo(() => ({ page: runPageIndex, size: RUN_PAGE_SIZE }), [runPageIndex]);
+  const { page: taskPage, loading: taskLoading, error: taskListError } = useHistoryPage<Task, typeof taskQuery>(
+    taskQuery, taskRefresh, getTaskPage);
+  const { page: runPage, loading: runLoading, error: runError } = useHistoryPage<WorkflowRunControlSummary, typeof runQuery>(
+    runQuery, runRefresh, getWorkflowRuns, historyTab === 'runs');
 
-  const loadTaskStats = useCallback(() => {
+  useEffect(() => {
+    let active = true;
     getTaskStats()
-      .then(res => { if (res.code === 200 && res.data) setTaskStats(res.data); })
+      .then(res => { if (active && current() && res.code === 200 && res.data) setTaskStats(res.data); })
       .catch(() => { /* stats are non-blocking */ });
-  }, []);
-
-  useEffect(() => { loadTaskStats(); }, [loadTaskStats, taskReloadToken]);
-
-  const loadRunPage = useCallback((page: number) => {
-    const requestId = ++runListRequestRef.current;
-    setRunLoading(true);
-    setRunError(false);
-    getWorkflowRuns({ page, size: RUN_PAGE_SIZE })
-      .then((res) => {
-        if (requestId !== runListRequestRef.current) return;
-        if (res.code === 200) setRunPage(res.data ?? emptyPage<WorkflowRunControlSummary>(RUN_PAGE_SIZE, page));
-        else setRunError(true);
-      })
-      .catch(() => { if (requestId === runListRequestRef.current) setRunError(true); })
-      .finally(() => { if (requestId === runListRequestRef.current) setRunLoading(false); });
-  }, []);
-
-  useEffect(() => { loadTaskPage(taskPageIndex); }, [loadTaskPage, taskPageIndex, taskReloadToken]);
-
-  // Workflow history is loaded the first time its tab is opened, so mounting the
-  // task centre never pays for two full list requests.
-  useEffect(() => {
-    if (historyTab === 'runs') loadRunPage(runPageIndex);
-  }, [historyTab, loadRunPage, runPageIndex]);
-
-  useEffect(() => {
-    if (logContainerRef.current) {
-      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
-    }
-  }, [logs]);
-
-  useEffect(() => {
-    return () => {
-      ++detailRequestRef.current;
-      ++workflowRequestRef.current;
-      ++taskListRequestRef.current;
-      ++runListRequestRef.current;
-    };
-  }, []);
-
-  const handleViewDetail = useCallback((taskId: string) => {
-    const requestId = ++detailRequestRef.current;
-    setDrawerOpen(true);
-    setDetailLoading(true);
-    setTaskDetail(null);
-    setWsTaskId(null);
-    setLogs([]);
-    setHasRealLogs(false);
-    getTaskDetail(taskId)
-      .then((res) => {
-        if (requestId !== detailRequestRef.current) return;
-        if (res.code === 200 && res.data?.task?.id === taskId) {
-          setTaskDetail(res.data);
-          setWsTaskId(taskId);
-        } else {
-          message.error(res.code === 403 ? t('workflow.error.403') : t('task.detailLoadFailed'));
-        }
-      })
-      .catch(() => { if (requestId === detailRequestRef.current) message.error(t('task.detailLoadFailed')); })
-      .finally(() => { if (requestId === detailRequestRef.current) setDetailLoading(false); });
-  }, [t]);
-
-  useEffect(() => {
-    if (taskIdFromUrl) handleViewDetail(taskIdFromUrl);
-  }, [taskIdFromUrl, handleViewDetail]);
-
-  const handleCloseDrawer = () => {
-    ++detailRequestRef.current;
-    setDrawerOpen(false);
-    if (taskIdFromUrl) setSearchParams(previous => { const next = new URLSearchParams(previous); next.delete('taskId'); next.delete('compose'); next.delete('scriptId'); return next; }, { replace: true });
-    setTaskDetail(null);
-    setLogs([]);
-    setHasRealLogs(false);
-    setWsTaskId(null);
-  };
+    return () => { active = false; };
+  }, [current, statsRevision]);
 
   const loadWorkflows = async (page: number) => {
     const requestId = ++workflowRequestRef.current;
+    const valid = () => current() && requestId === workflowRequestRef.current;
     setWorkflowLoading(true);
     setWorkflowPage((prev) => ({ ...prev, content: [] }));
     try {
       const res = await getWorkflowPage({ page, size: 20, status: 'published' });
+      if (!valid()) return;
       if (res.code !== 200 || !res.data) {
-        if (requestId === workflowRequestRef.current) message.error(res.code === 403 ? t('workflow.error.403') : t('workflow.list.fetchFailed'));
+        message.error(res.code === 403 ? t('workflow.error.403') : t('workflow.list.fetchFailed'));
         return;
       }
-      if (requestId === workflowRequestRef.current) setWorkflowPage(res.data);
+      setWorkflowPage(res.data);
     } catch {
-      if (requestId === workflowRequestRef.current) message.error(t('workflow.list.fetchFailed'));
+      if (valid()) message.error(t('workflow.list.fetchFailed'));
     } finally {
-      if (requestId === workflowRequestRef.current) setWorkflowLoading(false);
+      if (valid()) setWorkflowLoading(false);
     }
   };
 
   const selectWorkflow = async (workflow: WorkflowSummary) => {
     const requestId = ++workflowRequestRef.current;
+    const valid = () => current() && requestId === workflowRequestRef.current;
     setWorkflowLoading(true);
     try {
       const detail = await getWorkflowDetail(workflow.id);
-      if (detail.code !== 200 || !detail.data?.workflow) {
+      if (!valid()) return;
+      if (detail.code !== 200 || detail.data?.workflow?.id !== workflow.id) {
         message.error(detail.code === 403 ? t('workflow.error.403') : t('workflow.list.fetchFailed'));
         return;
       }
@@ -285,35 +194,41 @@ const TaskPage: React.FC = () => {
         return;
       }
       const version = await getWorkflowVersion(workflow.id, versionId);
+      if (!valid()) return;
       if (version.code !== 200 || version.data?.id !== versionId || !version.data.definition) {
         message.error(version.code === 403 ? t('workflow.error.403') : t('workflow.list.fetchFailed'));
         return;
       }
-      if (requestId !== workflowRequestRef.current) return;
       setWorkflowPickerOpen(false);
-      setTriggerTarget({ id: workflow.id, name: detail.data.workflow.name, versionId, version: version.data.version, definition: version.data.definition });
+      setTriggerTarget({ id: workflow.id, name: detail.data.workflow.name, versionId, version: version.data.version,
+        definition: version.data.definition, selection: requestId });
     } catch {
-      if (requestId === workflowRequestRef.current) message.error(t('workflow.list.fetchFailed'));
+      if (valid()) message.error(t('workflow.list.fetchFailed'));
     } finally {
-      if (requestId === workflowRequestRef.current) setWorkflowLoading(false);
+      if (valid()) setWorkflowLoading(false);
     }
   };
 
   const handleTriggerWorkflow = async (inputs: Record<string, unknown>, idempotencyKey: string) => {
-    if (!triggerTarget || triggerLoading) return;
+    if (!current() || !triggerTarget || triggerTarget.selection !== workflowRequestRef.current || triggerOwner.current) return;
+    const operation = Symbol();
+    triggerOwner.current = operation;
+    const owns = () => current() && triggerOwner.current === operation;
     setTriggerLoading(true);
     try {
       const res = await triggerWorkflowRun(triggerTarget.id, { input: inputs, idempotencyKey, versionId: triggerTarget.versionId });
+      if (!owns()) return;
       if (res.code === 200 && res.data?.id) {
+        ++workflowRequestRef.current;
         setTriggerTarget(null);
         message.success(t('workflow.trigger.success'));
-        navigate(`/workflow/run/${res.data.id}`);
+        navigate(`/workflow/run/${encodeURIComponent(res.data.id)}`);
       } else if (res.code === 403) message.error(t('workflow.error.403'));
       else if (res.code === 409) message.warning(t('workflow.trigger.notPublished'));
       else if (res.code === 429) message.warning(t('workflow.trigger.concurrency'));
       else message.error(res.message || t('workflow.trigger.failed'));
-    } catch { message.error(t('workflow.trigger.failed')); }
-    finally { setTriggerLoading(false); }
+    } catch { if (owns()) message.error(t('workflow.trigger.failed')); }
+    finally { if (owns()) { triggerOwner.current = null; setTriggerLoading(false); } }
   };
 
   const taskColumns: ColumnsType<Task> = [
@@ -354,7 +269,7 @@ const TaskPage: React.FC = () => {
     {
       title: t('task.col.actions'), key: 'action', width: 126, fixed: 'right',
       render: (_, record) => (
-        <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => handleViewDetail(record.id)}>
+        <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => setLocalTask(record.id)}>
           {t('task.detail')}
         </Button>
       ),
@@ -396,54 +311,21 @@ const TaskPage: React.FC = () => {
     },
   ];
 
-  const jobStatus = (status: number) => {
-    const entry = jobStatusMap[status] || { color: 'warning', text: 'common.unknown' };
-    return <Tag className="ops-chip" color={entry.color}>{t(entry.text)}</Tag>;
-  };
-  const jobColumns: ColumnsType<Job> = [
-    { title: t('task.job.agentId'), dataIndex: 'agentId', key: 'agentId', render: value => value || '—' },
-    {
-      title: t('task.col.status'), dataIndex: 'status', key: 'status', width: '24%',
-      render: jobStatus,
-    },
-    {
-      title: t('task.job.exitCode'), dataIndex: 'exitCode', key: 'exitCode', width: '20%',
-      render: (value: number | null) => value ?? '—',
-    },
-  ];
-
   const resetTaskFilters = () => {
+    setKeywordInput('');
     setKeyword('');
     setStatusFilter(undefined);
     setSourceFilter(undefined);
     setRiskFilter(undefined);
     setDateRange(null);
     setTaskPageIndex(0);
-    setTaskReloadToken(token => token + 1);
+    setTaskRefresh(token => token + 1);
   };
 
   const refreshActive = () => {
-    if (historyTab === 'tasks') loadTaskPage(taskPageIndex);
-    else loadRunPage(runPageIndex);
+    if (historyTab === 'tasks') setTaskRefresh(value => value + 1);
+    else setRunRefresh(value => value + 1);
   };
-
-  const displayLogs: string[] = [];
-  if (taskDetail) {
-    if (wsDisplayStatus === 'connected') {
-      displayLogs.push(`[${t('task.system')}] ${t('task.logConnected')}`);
-    }
-    if (hasRealLogs && logs.length > 0) {
-      displayLogs.push(...logs);
-    } else {
-      // Until the first live log arrives, show the output captured by each job.
-      for (const job of taskDetail.jobs ?? []) {
-        if (job.output) displayLogs.push(`[${job.agentId?.slice(0, 12) || 'agent'}] ${job.output}`);
-      }
-    }
-    if (wsDisplayStatus === 'disconnected') {
-      displayLogs.push(`[${t('task.system')}] ${t('task.logDisconnected')}`);
-    }
-  }
 
   return (
     <PageShell
@@ -461,12 +343,12 @@ const TaskPage: React.FC = () => {
         { key: 'failed', label: t('taskCenter.stats.failed'), value: taskStats?.failed ?? '—', tone: 'error', hint: t('taskCenter.stats.failedHint') },
         { key: 'approval', label: t('taskCenter.stats.pendingApproval'), value: taskStats?.pendingApproval ?? '—', tone: 'warning', hint: t('taskCenter.stats.pendingApprovalHint') },
       ]} />
-      {composerOpen && !taskIdFromUrl && <TaskComposer scriptId={searchParams.get('scriptId')} onClose={closeComposer} onCreated={id => {
-        closeComposer();
+      {(composerOpen || composeFromUrl) && !selectedTask && <TaskComposer scriptId={searchParams.get('scriptId')} onClose={() => closePanel()} onCreated={id => {
+        closePanel(id);
         setHistoryTab('tasks');
         setTaskPageIndex(0);
-        setTaskReloadToken(token => token + 1);
-        if (id) handleViewDetail(id);
+        setTaskRefresh(value => value + 1);
+        setStatsRevision(value => value + 1);
       }} />}
 
       <Card
@@ -521,7 +403,7 @@ const TaskPage: React.FC = () => {
                       type="error"
                       showIcon
                       message={t('task.composer.listFailed')}
-                      action={<Button size="small" onClick={() => loadTaskPage(taskPageIndex)}>{t('common.refresh')}</Button>}
+                      action={<Button size="small" onClick={refreshActive}>{t('common.refresh')}</Button>}
                     />
                   </div>
                 ) : (
@@ -556,7 +438,7 @@ const TaskPage: React.FC = () => {
                     type="error"
                     showIcon
                     message={t('workflow.list.fetchFailed')}
-                    action={<Button size="small" onClick={() => loadRunPage(runPageIndex)}>{t('common.refresh')}</Button>}
+                    action={<Button size="small" onClick={refreshActive}>{t('common.refresh')}</Button>}
                   />
                 </div>
               ) : (
@@ -594,9 +476,99 @@ const TaskPage: React.FC = () => {
           ]}
           pagination={{ current: workflowPage.number + 1, pageSize: workflowPage.size, total: workflowPage.totalElements, showSizeChanger: false, onChange: (page) => void loadWorkflows(page - 1) }} />
       </Modal>
-      {triggerTarget && <TriggerModal open definition={triggerTarget.definition} workflowName={triggerTarget.name} version={triggerTarget.version} loading={triggerLoading} onCancel={() => setTriggerTarget(null)} onSubmit={(inputs, key) => void handleTriggerWorkflow(inputs, key)} />}
+      {triggerTarget && <TriggerModal open definition={triggerTarget.definition} workflowName={triggerTarget.name} version={triggerTarget.version} loading={triggerLoading} onCancel={() => {
+        ++workflowRequestRef.current;
+        triggerOwner.current = null;
+        setTriggerLoading(false);
+        setTriggerTarget(null);
+      }} onSubmit={handleTriggerWorkflow} />}
+      {selectedTask && <TaskDrawer key={selectedTask} taskId={selectedTask}
+        onClose={() => closePanel()} onSelect={setLocalTask} />}
+    </PageShell>
+  );
+};
 
-      <DetailDrawer title={t('task.taskDetail')} open={drawerOpen} onClose={handleCloseDrawer}>
+function TaskDrawer({ taskId, onClose, onSelect }: { taskId: string; onClose: () => void; onSelect: (id: string) => void }) {
+  const { t } = useTranslation();
+  const current = useSessionOwner();
+  const compactDetail = useMediaQuery('(max-width: 767px)');
+  const navigate = useNavigate();
+  const [taskDetail, setTaskDetail] = useState<TaskDetail | null>();
+  const detailLoading = taskDetail === undefined;
+  const pending = useRef<AbortController | null>(null);
+  const showError = useEffectEvent((code?: number) => {
+    message.error(t(code === 403 ? 'workflow.error.403' : 'task.detailLoadFailed'));
+  });
+  useEffect(() => {
+    const request = new AbortController();
+    getTaskDetail(taskId, request.signal).then(response => {
+      if (request.signal.aborted || !current()) return;
+      if (response.code === 200 && response.data?.task?.id === taskId) setTaskDetail(response.data);
+      else { setTaskDetail(null); showError(response.code); }
+    }).catch(() => {
+      if (!request.signal.aborted && current()) { setTaskDetail(null); showError(); }
+    });
+    return () => { request.abort(); pending.current?.abort(); };
+  }, [current, taskId]);
+
+  const refreshTaskDetail = async () => {
+    if (!current() || pending.current || !taskDetail) return;
+    const request = new AbortController();
+    pending.current = request;
+    try {
+      const response = await getTaskDetail(taskId, request.signal);
+      if (request.signal.aborted || !current()) return;
+      if (response.code === 200 && response.data?.task?.id === taskId) setTaskDetail(response.data);
+      else if ([401, 403, 404].includes(response.code)) setTaskDetail(null);
+    } catch (error) {
+      // Keep the last confirmed snapshot on transient errors.
+      const status = (error as { response?: { status?: number } })?.response?.status;
+      if (current() && status && [401, 403, 404].includes(status)) setTaskDetail(null);
+    } finally { if (pending.current === request) pending.current = null; }
+  };
+  // UNKNOWN remains eligible for a late result.
+  usePoller(refreshTaskDetail, { interval: 5000, enabled: !!taskDetail && [0, 1, 7].includes(taskDetail.task.status) });
+
+  const [logs, setLogs] = useState<string[]>([]);
+  const logContainerRef = useRef<HTMLDivElement>(null);
+  const wsStatus = useReconnectingWebSocket(ticket => buildTaskLogWsUrl(taskId, ticket, window.location), {
+    enabled: !!taskDetail, connectKey: taskId,
+    onMessage: event => {
+      if (!current()) return;
+      try {
+        const data = JSON.parse(event.data);
+        const lines = formatTaskLogLines(data.jobId, data.log);
+        setLogs(prev => [...prev, ...lines].slice(-MAX_TASK_LOG_LINES));
+      } catch {
+        setLogs(prev => [...prev, event.data].slice(-MAX_TASK_LOG_LINES));
+      }
+    },
+  }).status;
+  useEffect(() => {
+    const container = logContainerRef.current;
+    if (container) container.scrollTop = container.scrollHeight;
+  }, [logs]);
+  const displayLogs: string[] = [];
+  if (taskDetail) {
+    if (wsStatus === 'connected') displayLogs.push(`[${t('task.system')}] ${t('task.logConnected')}`);
+    if (logs.length > 0) displayLogs.push(...logs);
+    else for (const job of taskDetail.jobs ?? []) {
+      if (job.output) displayLogs.push(`[${job.agentId?.slice(0, 12) || 'agent'}] ${job.output}`);
+    }
+    if (wsStatus !== 'connected' && wsStatus !== 'idle') displayLogs.push(`[${t('task.system')}] ${t('task.logDisconnected')}`);
+  }
+  const jobStatus = (status: number) => {
+    const entry = jobStatusMap[status] || { color: 'warning', text: 'common.unknown' };
+    return <Tag className="ops-chip" color={entry.color}>{t(entry.text)}</Tag>;
+  };
+  const jobColumns: ColumnsType<Job> = [
+    { title: t('task.job.agentId'), dataIndex: 'agentId', key: 'agentId', render: value => value || '—' },
+    { title: t('task.col.status'), dataIndex: 'status', key: 'status', width: '24%', render: jobStatus },
+    { title: t('task.job.exitCode'), dataIndex: 'exitCode', key: 'exitCode', width: '20%', render: (value: number | null) => value ?? '—' },
+  ];
+
+  return (
+      <DetailDrawer title={t('task.taskDetail')} open onClose={onClose}>
         {taskDetail && (
           <>
             <div className="es-detail-panel">
@@ -612,7 +584,7 @@ const TaskPage: React.FC = () => {
               </div>
               {taskDetail.task.status === 7 && <Alert type="warning" showIcon title={t('status.task.unknown')} description={t('task.unknownHint')} />}
               <div className="es-detail-actions">
-                <Button icon={<ReloadOutlined />} onClick={() => refreshTaskDetail(taskDetail.task.id)}>
+                <Button icon={<ReloadOutlined />} onClick={() => void refreshTaskDetail()}>
                   {t('task.refresh')}
                 </Button>
               </div>
@@ -623,7 +595,7 @@ const TaskPage: React.FC = () => {
               title={t('task.confirmation.status', { status: t(`task.confirmation.${taskDetail.confirmation.status}`, { defaultValue: t('common.unknown') }) })}
               description={<Space orientation="vertical">
                 <span>{t('task.confirmation.expiresAt')}: {dayjs(taskDetail.confirmation.expiresAt).format('YYYY-MM-DD HH:mm:ss Z')}</span>
-                {taskDetail.confirmation.dispatchedTaskId ? <Button onClick={() => handleViewDetail(taskDetail.confirmation!.dispatchedTaskId!)}>{t('task.confirmation.openDispatched')}</Button>
+                {taskDetail.confirmation.dispatchedTaskId ? <Button onClick={() => onSelect(taskDetail.confirmation!.dispatchedTaskId!)}>{t('task.confirmation.openDispatched')}</Button>
                   : taskDetail.confirmation.confirmable ? <Button onClick={() => navigate(`/approvals?kind=task&taskId=${encodeURIComponent(taskDetail.task.id)}`)}>{t('task.confirmation.review')}</Button>
                     : <span>{t('task.confirmation.unavailable')}</span>}
               </Space>} />}
@@ -682,8 +654,9 @@ const TaskPage: React.FC = () => {
           <Typography.Text type="secondary" role="status">{t('common.loading')}</Typography.Text>
         )}
       </DetailDrawer>
-    </PageShell>
   );
-};
+}
 
-export default TaskPage;
+export default function TaskRoute() {
+  return <TaskPage key={useSessionEpoch()} />;
+}

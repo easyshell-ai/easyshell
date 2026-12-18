@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useSettingsEpoch, useSettingsSession } from './useSettingsSession';
+import { useSessionEpoch, useSessionOwner } from '../../hooks/useSessionOwner';
 import { Alert, Button, Card, Space, Switch, Tag, Typography, message } from 'antd';
 import HelpTip from '../../components/HelpTip';
 import { useTranslation } from 'react-i18next';
@@ -10,12 +10,12 @@ import ProviderConnections from './ProviderConnections';
 
 /** Normal settings entry for AI providers. Legacy fixed slots live only on the old route. */
 export default function AiProviderSettings(props: { highlightKey?: string }) {
-  return <ProviderPanel key={useSettingsEpoch()} {...props} />;
+  return <ProviderPanel key={useSessionEpoch()} {...props} />;
 }
 
 function ProviderPanel({ highlightKey }: { highlightKey?: string }) {
   const { t } = useTranslation();
-  const current = useSettingsSession();
+  const current = useSessionOwner();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState(false);

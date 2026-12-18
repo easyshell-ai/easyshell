@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
-import { useHighlightedSetting, useSettingsEpoch } from './useSettingsSession';
+import { useSessionEpoch } from '../../hooks/useSessionOwner';
+import { useHighlightedSetting } from './useHighlightedSetting';
 import { useSettingsPage } from './useSettingsPage';
 import {
   Card,
@@ -219,5 +220,5 @@ const MemoryManagement: React.FC<{ highlightKey?: string }> = ({ highlightKey })
 };
 
 export default function MemorySettings(props: { highlightKey?: string }) {
-  return <MemoryManagement key={useSettingsEpoch()} {...props} />;
+  return <MemoryManagement key={useSessionEpoch()} {...props} />;
 }

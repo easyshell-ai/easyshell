@@ -15,6 +15,7 @@ import { getClusterList } from '../../api/cluster';
 import ClusterCard from './ClusterCard';
 import ClusterFormModal from './ClusterFormModal';
 import ClusterScopeModal from './ClusterScopeModal';
+import { useClusterAccountKey, useClusterOwner } from './useClusterOwner';
 import ClassificationGuide from './ClassificationGuide';
 import { ClusterConnections } from './ClusterConnection';
 import { RuleStatusBadge, RuleTypeBadge } from './RuleIndicators';
@@ -46,6 +47,12 @@ const ruleStatuses = ['', 'ENABLED', 'PAUSED', 'NEEDS_ATTENTION'] as const;
 const nextRefresh = (cluster: ClusterVO) => cluster.ruleSummary?.type === 'RULE' ? cluster.ruleSummary.nextRefreshAt : null;
 
 const ClusterPage: React.FC = () => {
+  const account = useClusterAccountKey();
+  return <ClusterList key={account} />;
+};
+
+const ClusterList: React.FC = () => {
+  const current = useClusterOwner();
   const { t, i18n } = useTranslation();
   const copy = useInventoryListCopy();
   const navigate = useNavigate();
@@ -79,14 +86,16 @@ const ClusterPage: React.FC = () => {
   const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [review, setReview] = useState<{ mode: 'delete' | 'members' | 'view'; single?: ClusterVO }>();
-  const listRequest = useRef(0);
+  const listRequest = useRef<symbol | null>(null);
 
-  const fetchClusters = useCallback((quiet = false) => {
-    const request = ++listRequest.current;
-    if (!quiet) setLoading(true);
+  const fetchClusters = useCallback(() => {
+    if (!current()) return;
+    const request = Symbol();
+    listRequest.current = request;
+    const ownsRead = () => current() && request === listRequest.current;
     getClusterList()
       .then((res) => {
-        if (request !== listRequest.current) return;
+        if (!ownsRead()) return;
         if (res.code !== 200 || !Array.isArray(res.data)) throw new Error('list');
         setClusters(res.data);
         setReadAt(Date.now());
@@ -94,16 +103,20 @@ const ClusterPage: React.FC = () => {
         setSelectedIds(previous => previous.filter(id => availableIds.has(id)));
         setListError(false);
       })
-      .catch(() => { if (request === listRequest.current) setListError(true); })
-      .finally(() => { if (request === listRequest.current) setLoading(false); });
-  }, []);
+      .catch(() => { if (ownsRead()) setListError(true); })
+      .finally(() => {
+        if (!ownsRead()) return;
+        listRequest.current = null;
+        setLoading(false);
+      });
+  }, [current]);
 
   useEffect(() => {
     fetchClusters();
     const timer = window.setInterval(() => {
-      if (!document.hidden) fetchClusters(true);
+      if (!document.hidden && !listRequest.current) fetchClusters();
     }, 15000);
-    return () => { window.clearInterval(timer); ++listRequest.current; };
+    return () => { window.clearInterval(timer); listRequest.current = null; };
   }, [fetchClusters]);
 
   const handleCreate = () => {
@@ -121,11 +134,12 @@ const ClusterPage: React.FC = () => {
   };
 
   const handleDeleted = (ids: number[]) => {
+    if (!current()) return;
     const removed = new Set(ids);
     setSelectedIds(previous => previous.filter(id => !removed.has(id)));
     setClusters(previous => previous.filter(cluster => !removed.has(cluster.id)));
     message.success(t('common.deleteSuccess'));
-    fetchClusters(true);
+    fetchClusters();
   };
 
   const handleAddHosts = (record: ClusterVO) => {
@@ -520,7 +534,7 @@ const ClusterPage: React.FC = () => {
           showIcon
           title={t('cluster.listLoadFailed')}
           description={readAt ? t('inventoryAudit.stale', { time: dayjs(readAt).format('HH:mm') }) : undefined}
-          action={<Button onClick={() => fetchClusters()}>{t('common.refresh')}</Button>}
+          action={<Button onClick={() => { setLoading(true); fetchClusters(); }}>{t('common.refresh')}</Button>}
         />
       )}
       {view === 'cards' && cardRows.length > 0 && <div className="inventory-list-fields">

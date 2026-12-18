@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Alert, Button, Checkbox, Divider, Empty, Input, Modal, Space, Spin, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { addClusterAgents, getClusterDetail, removeClusterAgent } from '../../api/cluster';
@@ -6,11 +6,23 @@ import { getHostList } from '../../api/host';
 import type { Agent, ClusterCustomField, ClusterDetailVO, ClusterFieldValue } from '../../types';
 import ClusterCustomFieldInputs from './ClusterCustomFieldInputs';
 import { isEmptyClusterFieldValue, missingRequiredClusterFields } from './clusterCustomFields';
+import { useClusterAccountKey, useClusterOwner } from './useClusterOwner';
 
 interface Props { clusterId: number; onClose: () => void; onReconciled: (detail: ClusterDetailVO) => void }
-export default function ClusterMemberEditor({ clusterId, onClose, onReconciled }: Props) {
+export default function ClusterMemberEditor(props: Props) {
+  const account = useClusterAccountKey();
+  return <MemberEditor key={`${account}:${props.clusterId}`} {...props} />;
+}
+
+function MemberEditor({ clusterId, onClose, onReconciled }: Props) {
   const { t } = useTranslation();
-  const generation = useRef(0);
+  const current = useClusterOwner();
+  const callbacks = useRef({ onClose, onReconciled });
+  useLayoutEffect(() => { callbacks.current = { onClose, onReconciled }; }, [onClose, onReconciled]);
+  const [attempt, setAttempt] = useState(0);
+  const revision = useRef<number | undefined>(undefined);
+  const reconciliation = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => reconciliation.current?.abort(), []);
   const writing = useRef(false);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [catalog, setCatalog] = useState<Agent[]>([]);
@@ -24,13 +36,15 @@ export default function ClusterMemberEditor({ clusterId, onClose, onReconciled }
   const [notice, setNotice] = useState<'partial' | 'reconcileFailed' | null>(null);
   const [unresolved, setUnresolved] = useState<string[]>([]);
   const desiredRef = useRef<string[] | null>(null);
-  const load = useCallback(async () => {
-    const request = ++generation.current;
-    setStatus('loading');
-    try {
-      const [detail, hosts] = await Promise.all([getClusterDetail(clusterId), getHostList()]);
-      if (request !== generation.current) return;
-      if (detail.code !== 200 || detail.data?.id !== clusterId || !Array.isArray(detail.data.agents) || hosts.code !== 200 || !Array.isArray(hosts.data)) throw new Error('catalog');
+  useEffect(() => {
+    const request = new AbortController();
+    const { signal } = request;
+    void Promise.all([getClusterDetail(clusterId, signal), getHostList(signal)]).then(([detail, hosts]) => {
+      if (signal.aborted || !current()) return;
+      if (detail.code !== 200 || detail.data?.id !== clusterId || !Array.isArray(detail.data.agents)
+        || detail.data.ruleSummary?.type === 'RULE' || hosts.code !== 200 || !Array.isArray(hosts.data)
+        || (revision.current != null && (detail.data.membershipRevision ?? -1) < revision.current)) throw new Error('catalog');
+      revision.current = detail.data.membershipRevision;
       const ids = detail.data.agents.map(agent => agent.id);
       const desired = desiredRef.current;
       setCatalog([...new Map([...hosts.data, ...detail.data.agents].map(agent => [agent.id, agent])).values()]);
@@ -42,21 +56,19 @@ export default function ClusterMemberEditor({ clusterId, onClose, onReconciled }
       setSelected(desired ?? ids);
       setUnresolved(desired ? [...new Set([...desired, ...ids])].filter(id => desired.includes(id) !== ids.includes(id)) : []);
       setStatus('ready');
-      writing.current = false;
-      setSaving(false);
-      onReconciled(detail.data);
-    } catch {
-      if (request !== generation.current) return;
+      callbacks.current.onReconciled(detail.data);
+    }).catch(() => {
+      if (signal.aborted || !current()) return;
       setStatus('error');
       if (desiredRef.current) setNotice('reconcileFailed');
-    }
-  }, [clusterId, onReconciled]);
-  useEffect(() => { void load(); return () => { ++generation.current; }; }, [load]);
+    });
+    return () => request.abort();
+  }, [attempt, clusterId, current]);
   const submit = async () => {
-    if (writing.current || status !== 'ready') return;
+    if (!current() || writing.current || status !== 'ready') return;
     writing.current = true;
     setSaving(true);
-    const request = generation.current, target = clusterId, desired = [...selected];
+    const target = clusterId, desired = [...selected];
     desiredRef.current = desired;
     const additions = desired.filter(id => !existing.includes(id));
     const removals = existing.filter(id => !desired.includes(id));
@@ -79,27 +91,34 @@ export default function ClusterMemberEditor({ clusterId, onClose, onReconciled }
       : null;
     const calls = [...(addCall ? [addCall] : []), ...removals.map(id => removeClusterAgent(target, id))];
     const results = await Promise.allSettled(calls);
-    if (request !== generation.current) return;
+    if (!current()) return;
     const failed = results.some(result => result.status === 'rejected' || result.value.code !== 200);
     // Every write is followed by an authoritative read, including successful envelopes.
     setStatus('loading');
     try {
-      const response = await getClusterDetail(target);
-      if (request !== generation.current) return;
-      if (response.code !== 200 || response.data?.id !== target || !Array.isArray(response.data.agents)) throw new Error('reconcile');
+      const request = new AbortController();
+      reconciliation.current = request;
+      const response = await getClusterDetail(target, request.signal);
+      if (!current() || request.signal.aborted) return;
+      if (response.code !== 200 || response.data?.id !== target || !Array.isArray(response.data.agents)
+        || response.data.ruleSummary?.type === 'RULE'
+        || (revision.current != null && (response.data.membershipRevision ?? -1) < revision.current)) throw new Error('reconcile');
+      revision.current = response.data.membershipRevision;
       const ids = response.data.agents.map(agent => agent.id);
       const pending = [...new Set([...desired, ...ids])].filter(id => desired.includes(id) !== ids.includes(id));
       setCatalog(current => [...new Map([...current, ...response.data.agents].map(agent => [agent.id, agent])).values()]);
       setExisting(ids);
       setUnresolved(pending);
       setStatus('ready');
-      onReconciled(response.data);
-      if (!failed && !pending.length) onClose();
+      callbacks.current.onReconciled(response.data);
+      if (!failed && !pending.length) callbacks.current.onClose();
       else setNotice('partial');
     } catch {
-      if (request === generation.current) { setStatus('error'); setNotice('reconcileFailed'); }
+      if (current()) { setStatus('error'); setNotice('reconcileFailed'); }
     } finally {
-      if (request === generation.current) { writing.current = false; setSaving(false); }
+      reconciliation.current = null;
+      writing.current = false;
+      if (current()) setSaving(false);
     }
   };
   const visible = catalog.filter(agent => `${agent.hostname} ${agent.ip} ${agent.id}`.toLowerCase().includes(query.toLowerCase()));
@@ -110,7 +129,7 @@ export default function ClusterMemberEditor({ clusterId, onClose, onReconciled }
       const agent = catalog.find(item => item.id === id);
       return <li key={id}>{selected.includes(id) ? t('cluster.pendingAdd') : t('cluster.pendingRemove')}: {agent?.hostname || id} · {agent?.ip || id}</li>;
     })}</ul>}
-    {status === 'error' ? <Alert type="error" showIcon message={t('cluster.membersLoadFailed')} action={<Button onClick={() => void load()}>{t('common.refresh')}</Button>} />
+    {status === 'error' ? <Alert type="error" showIcon message={t('cluster.membersLoadFailed')} action={<Button onClick={() => { setStatus('loading'); setAttempt(n => n + 1); }}>{t('common.refresh')}</Button>} />
       : status === 'loading' ? <Spin aria-label={t('common.loading')} /> : <>
         <Input aria-label={t('cluster.searchMembers')} placeholder={t('cluster.searchMembers')} value={query} onChange={event => setQuery(event.target.value)} allowClear disabled={saving} />
         <Typography.Paragraph style={{ marginTop: 12 }}>{t('cluster.selectedCount', { count: selected.length })}</Typography.Paragraph>

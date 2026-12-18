@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Alert, Button, Modal, Radio, Space, Spin } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { confirmClusterDelete, getClusterDeletePreview, getClusterDetail, type ClusterDeletePreview } from '../../api/cluster';
 import type { Agent, ClusterDetailVO, ClusterVO } from '../../types';
+import { useClusterOwner } from './useClusterOwner';
 
-async function readCluster(id: number) {
-  const { code, data } = await getClusterDetail(id);
+async function readCluster(id: number, signal: AbortSignal) {
+  const { code, data } = await getClusterDetail(id, signal);
   if (code !== 200 || data?.id !== id || !Array.isArray(data.agents)) throw new Error('detail');
   return data;
 }
@@ -36,21 +37,26 @@ export default function ClusterScopeModal({ mode, selected, matchingIds, onClose
   const [failures, setFailures] = useState<{ id: number; name: string; reason: string }[]>([]);
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
+  const current = useClusterOwner();
 
   useEffect(() => {
     if (!targets?.length || mode === 'view') return;
-    let active = true;
-    const failure = () => { if (active) setError(t('inventoryAudit.membersUnavailable')); };
+    const request = new AbortController();
+    const active = () => !request.signal.aborted && current();
+    const failure = () => { if (active()) setError(t('inventoryAudit.membersUnavailable')); };
     if (mode === 'delete') {
       void Promise.all(targets.map(cluster => readDeletePreview(cluster.id)))
-        .then(result => { if (active) setPreviews(result); }).catch(failure);
+        .then(result => { if (active()) setPreviews(result); }).catch(failure);
     } else {
-      void Promise.all(targets.map(cluster => readCluster(cluster.id)))
-        .then(result => { if (active) setDetails(result); }).catch(failure);
+      void Promise.all(targets.map(cluster => readCluster(cluster.id, request.signal)))
+        .then(result => { if (active()) setDetails(result); }).catch(failure);
     }
-    return () => { active = false; };
-  }, [mode, targets, t]);
-  const scopeChanged = range === 'matching' && targets?.some(cluster => !matchingIds.has(cluster.id));
+    return () => request.abort();
+  }, [current, mode, targets, t]);
+  const selectedIds = new Set(selected.map(cluster => cluster.id));
+  const scopeChanged = targets?.some(cluster => !selectedIds.has(cluster.id) || (range === 'matching' && !matchingIds.has(cluster.id)));
+  const review = useRef(previews);
+  useLayoutEffect(() => { review.current = scopeChanged ? undefined : previews; }, [previews, scopeChanged]);
 
   function chooseScope(value: 'matching' | 'all') {
     setRange(value);
@@ -61,12 +67,13 @@ export default function ClusterScopeModal({ mode, selected, matchingIds, onClose
   }
 
   const submit = async () => {
-    if (mode !== 'delete' || !previews?.length || submitting.current || error || scopeChanged || failures.length) return;
+    if (!current() || mode !== 'delete' || !previews?.length || submitting.current || error || scopeChanged || failures.length) return;
     submitting.current = true;
     setBusy(true);
     try {
       const fresh = await Promise.all(previews.map(cluster => readDeletePreview(cluster.clusterId)));
-      if (fresh.some((cluster, index) => cluster.confirmation !== previews[index].confirmation)) {
+      if (!current()) return;
+      if (review.current !== previews || fresh.some((cluster, index) => cluster.confirmation !== previews[index].confirmation)) {
         setError(t('inventoryAudit.clusterDeleteVersionChanged'));
         return;
       }
@@ -75,6 +82,7 @@ export default function ClusterScopeModal({ mode, selected, matchingIds, onClose
         const reason = result ? result.message || t('common.deleteFailed') : t('inventoryAudit.clusterDeleteUnverified');
         return { preview, success: result?.code === 200, reason };
       }));
+      if (!current()) return;
       setFailures(results.filter(result => !result.success).map(({ preview, reason }) => ({
         id: preview.clusterId, name: preview.name, reason,
       })));
@@ -82,10 +90,10 @@ export default function ClusterScopeModal({ mode, selected, matchingIds, onClose
       if (deleted.length) onDeleted(deleted);
       if (deleted.length === results.length) onClose();
     } catch {
-      setError(t('inventoryAudit.clusterDeleteVersionChanged'));
+      if (current()) setError(t('inventoryAudit.clusterDeleteVersionChanged'));
     } finally {
       submitting.current = false;
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   };
 

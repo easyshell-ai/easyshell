@@ -1,5 +1,6 @@
 import { useState, useEffect, useEffectEvent, useCallback, useRef } from 'react';
-import { useHighlightedSetting, useSettingsEpoch, useSettingsSession } from './useSettingsSession';
+import { useSessionEpoch, useSessionOwner } from '../../hooks/useSessionOwner';
+import { useHighlightedSetting } from './useHighlightedSetting';
 import {
   Card,
   Button,
@@ -95,7 +96,7 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const { isMobile } = useResponsive();
-  const current = useSettingsSession();
+  const current = useSessionOwner();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const savePending = useRef(false);
@@ -786,5 +787,5 @@ const AiConfig: React.FC<{ highlightKey?: string }> = ({ highlightKey }) => {
 };
 
 export default function AiSettings(props: { highlightKey?: string }) {
-  return <AiConfig key={useSettingsEpoch()} {...props} />;
+  return <AiConfig key={useSessionEpoch()} {...props} />;
 }

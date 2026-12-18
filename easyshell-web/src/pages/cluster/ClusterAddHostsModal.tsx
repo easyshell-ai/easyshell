@@ -7,6 +7,7 @@ import type { Agent, ClusterDetailVO, ClusterFieldValue } from '../../types';
 import type { PreviewCandidate } from './ClassificationPreviewPanel';
 import ClusterCustomFieldInputs from './ClusterCustomFieldInputs';
 import { isEmptyClusterFieldValue, missingRequiredClusterFields } from './clusterCustomFields';
+import { useClusterOwner } from './useClusterOwner';
 
 interface Props {
   open: boolean;
@@ -30,7 +31,8 @@ export default function ClusterAddHostsModal({ open, cluster, single = false, pr
   const [error, setError] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [fieldValues, setFieldValues] = useState<Record<string, ClusterFieldValue>>({});
-  const mounted = useRef(false);
+  const active = useClusterOwner();
+  const writing = useRef(false);
   const current = reviewDetail ?? cluster;
   const fields = current.customFields ?? [];
   const existing = new Set([...current.agents, ...cluster.agents].map(agent => agent.id));
@@ -41,19 +43,16 @@ export default function ClusterAddHostsModal({ open, cluster, single = false, pr
     `${host.hostname || ''} ${host.ip || ''} ${host.id}`.toLowerCase().includes(query.toLowerCase()));
 
   useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-
-  useEffect(() => {
     if (!open) return;
-    let ignore = false;
-    Promise.all([getHostList(), previewCandidates ? getClusterDetail(clusterId) : null])
+    const request = new AbortController();
+    const ownsRead = () => !request.signal.aborted && active();
+    Promise.all([getHostList(request.signal), previewCandidates ? getClusterDetail(clusterId, request.signal) : null])
       .then(([response, detail]) => {
-        if (ignore) return;
+        if (!ownsRead()) return;
         if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('hosts');
         if (detail) {
-          if (detail.code !== 200 || detail.data?.id !== clusterId) throw new Error('cluster');
+          if (detail.code !== 200 || detail.data?.id !== clusterId || !Array.isArray(detail.data.agents)
+            || detail.data.ruleSummary?.type === 'RULE') throw new Error('cluster');
           setReviewDetail(detail.data);
           const members = new Set(detail.data.agents.map(agent => agent.id));
           setSelected(response.data
@@ -64,11 +63,11 @@ export default function ClusterAddHostsModal({ open, cluster, single = false, pr
         setHosts(response.data);
       })
       .catch(() => {
-        if (!ignore) setError(t(previewCandidates ? 'cluster.membersLoadFailed' : 'cluster.addHosts.loadFailed'));
+        if (ownsRead()) setError(t(previewCandidates ? 'cluster.membersLoadFailed' : 'cluster.addHosts.loadFailed'));
       })
-      .finally(() => { if (!ignore) setLoading(false); });
-    return () => { ignore = true; };
-  }, [clusterId, open, previewCandidates, t]);
+      .finally(() => { if (ownsRead()) setLoading(false); });
+    return () => request.abort();
+  }, [active, clusterId, open, previewCandidates, t]);
 
   const toggle = (agentId: string, checked: boolean) => {
     setFieldError(null);
@@ -80,7 +79,7 @@ export default function ClusterAddHostsModal({ open, cluster, single = false, pr
   };
 
   const submit = async () => {
-    if (!selectedIds.length || saving) return;
+    if (!active() || !selectedIds.length || writing.current || loading) return;
     if (fields.length) {
       const missing = missingRequiredClusterFields(fields, fieldValues);
       if (missing.length) {
@@ -90,6 +89,7 @@ export default function ClusterAddHostsModal({ open, cluster, single = false, pr
     }
     const supplied = Object.fromEntries(Object.entries(fieldValues)
       .filter(([key, value]) => fields.some(field => String(field.id) === key) && !isEmptyClusterFieldValue(value)));
+    writing.current = true;
     setSaving(true);
     setError(null);
     let failure: string | undefined;
@@ -107,13 +107,17 @@ export default function ClusterAddHostsModal({ open, cluster, single = false, pr
     } catch {
       failure = t('cluster.addHosts.failed');
     }
-    if (!mounted.current) return;
-    const updated = await onChanged();
-    if (!mounted.current) return;
+    if (!active()) return;
+    const updated = await onChanged().catch(() => undefined);
+    if (!active()) return;
+    writing.current = false;
     setSaving(false);
     if (candidateChanged) message.warning(t('classification.candidatesChanged'));
-    else if (!updated) message.warning(t('cluster.reconcileFailed'));
-    else if (selectedIds.every(id => updated.agents.some(agent => agent.id === id))) {
+    else if (updated?.id !== clusterId || !Array.isArray(updated.agents)
+      || (current.membershipRevision != null && (updated.membershipRevision ?? -1) < current.membershipRevision)) {
+      message.warning(t('cluster.reconcileFailed'));
+    } else if (selectedIds.every(id => updated.agents.some(agent => agent.id === id
+      && (!expectedGenerations || agent.generation === expectedGenerations[id])))) {
       message.success(t('classification.membersVerified'));
     } else if (failure) {
       if (previewCandidates) setReviewDetail(updated);

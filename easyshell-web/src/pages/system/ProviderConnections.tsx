@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSettingsEpoch, useSettingsSession } from './useSettingsSession';
+import { useSessionEpoch, useSessionOwner } from '../../hooks/useSessionOwner';
 import {
   Alert, Button, Empty, Form, Input, Modal, Popconfirm, Select, Space,
   Spin, Switch, Table, Tag, Typography, message,
@@ -34,12 +34,12 @@ const protocolLabel = (value: string, t: (key: string) => string) => {
 };
 
 export default function ProviderConnections(props: { highlightKey?: string } = {}) {
-  return <ConnectionsPanel key={useSettingsEpoch()} {...props} />;
+  return <ConnectionsPanel key={useSessionEpoch()} {...props} />;
 }
 
 function ConnectionsPanel({ highlightKey }: { highlightKey?: string }) {
   const { t } = useTranslation();
-  const current = useSettingsSession();
+  const current = useSessionOwner();
   const latest = useRef<symbol | null>(null);
   const editor = useRef<{ connection?: AiProviderConnection } | null>(null);
   const [loading, setLoading] = useState(true);

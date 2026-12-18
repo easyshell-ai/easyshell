@@ -1,5 +1,5 @@
 import { useState, useEffect, useEffectEvent, useRef } from 'react';
-import { useSettingsEpoch, useSettingsSession } from './useSettingsSession';
+import { useSessionEpoch, useSessionOwner } from '../../hooks/useSessionOwner';
 import {
   Card,
   Button,
@@ -40,7 +40,7 @@ const RiskConfig: React.FC = () => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
   const { isMobile } = useResponsive();
-  const current = useSettingsSession();
+  const current = useSessionOwner();
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
   const assessmentId = useRef(0);
@@ -479,5 +479,5 @@ const RiskConfig: React.FC = () => {
 };
 
 export default function RiskSettings() {
-  return <RiskConfig key={useSettingsEpoch()} />;
+  return <RiskConfig key={useSessionEpoch()} />;
 }

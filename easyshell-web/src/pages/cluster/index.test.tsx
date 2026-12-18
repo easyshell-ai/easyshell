@@ -7,6 +7,8 @@ import en from '../../i18n/locales/en-US.json';
 import ClusterPage from './index';
 import { confirmClusterDelete, createCluster, getClusterDeletePreview, getClusterList } from '../../api/cluster';
 import { inventoryAuditFor } from '../../i18n/inventoryAudit';
+import { getSessionEpoch } from '../../api/request';
+import { VerifiedSessionContext } from '../../contexts/verifiedSession';
 vi.mock('../../api/cluster', () => ({ getClusterList: vi.fn(), getClusterDetail: vi.fn(), createCluster: vi.fn(), updateCluster: vi.fn(), getClusterDeletePreview: vi.fn(), confirmClusterDelete: vi.fn(), addClusterAgents: vi.fn(), removeClusterAgent: vi.fn() }));
 Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }) });
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
@@ -71,6 +73,32 @@ it('names the deletion target and refuses a second check with changed membership
   fireEvent.click(dialog.getByRole('button', { name: 'Delete cluster' }));
   expect(await dialog.findByText(/cluster has changed/)).toBeTruthy();
   expect(confirmClusterDelete).not.toHaveBeenCalled();
+});
+
+it('does not send a deletion when the second preview completes after an account switch', async () => {
+  const preview = { code: 200, data: { clusterId: 1, name: 'First', rule: false, visibleMemberCount: 1,
+    customFieldCount: 0, confirmation: 'same-membership' } };
+  let finish!: (value: never) => void;
+  vi.mocked(getClusterDeletePreview).mockResolvedValueOnce(preview as never)
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const page = (userId: number) => <VerifiedSessionContext.Provider value={{ userId, epoch: getSessionEpoch() }}>
+    <I18nextProvider i18n={i18n}><MemoryRouter><ClusterPage /></MemoryRouter></I18nextProvider>
+  </VerifiedSessionContext.Provider>;
+  const view = render(page(7));
+  await screen.findByText('First');
+  showTable();
+  fireEvent.click(await screen.findByRole('button', { name: `${en.common.actions} · First` }));
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete cluster' }));
+  const dialog = within(await screen.findByRole('dialog'));
+  await dialog.findByText('First · #1');
+  fireEvent.click(dialog.getByRole('button', { name: 'Delete cluster' }));
+  expect(getClusterDeletePreview).toHaveBeenCalledTimes(2);
+  vi.mocked(getClusterList).mockResolvedValue({ code: 200, data: [{ id: 2, name: 'New owner', agentCount: 1 }] } as never);
+  view.rerender(page(8));
+  await screen.findByText('New owner');
+  await act(async () => finish(preview as never));
+  expect(confirmClusterDelete).not.toHaveBeenCalled();
+  expect(screen.queryByRole('dialog')).toBeNull();
 });
 
 it('appends to the card list without selecting new cards or restoring selections after remount', async () => {

@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Alert, Modal, Typography, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { updateClusterAgentFields } from '../../api/cluster';
 import type { ClusterDetailVO, ClusterFieldValue } from '../../types';
 import ClusterCustomFieldInputs from './ClusterCustomFieldInputs';
 import { isEmptyClusterFieldValue } from './clusterCustomFields';
+import { useClusterAccountKey, useClusterOwner } from './useClusterOwner';
 
 interface Props {
   open: boolean;
@@ -15,39 +16,46 @@ interface Props {
 }
 
 /** Partial update for selected existing members: blank fields keep their current value. */
-export default function ClusterFieldsUpdateModal({ open, cluster, agentIds, onClose, onChanged }: Props) {
+export default function ClusterFieldsUpdateModal(props: Props) {
+  const account = useClusterAccountKey();
+  const { cluster, agentIds } = props;
+  return props.open && agentIds.length > 0 ? <FieldsUpdate key={JSON.stringify([account, cluster.id,
+    cluster.membershipRevision, agentIds, cluster.customFields])} {...props} /> : null;
+}
+
+function FieldsUpdate({ open, cluster, agentIds, onClose, onChanged }: Props) {
   const { t } = useTranslation();
   const [values, setValues] = useState<Record<string, ClusterFieldValue>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fields = cluster.customFields ?? [];
 
-  useEffect(() => {
-    if (!open) return;
-    setValues({});
-    setError(null);
-  }, [open]);
+  const current = useClusterOwner();
+  const writing = useRef(false);
 
   const submit = async () => {
-    if (saving) return;
+    if (!current() || writing.current) return;
     const supplied = Object.fromEntries(Object.entries(values)
       .filter(([key, value]) => fields.some(field => String(field.id) === key) && !isEmptyClusterFieldValue(value)));
     if (!Object.keys(supplied).length) {
       setError(t('cluster.fieldsUpdate.empty'));
       return;
     }
+    writing.current = true;
     setSaving(true);
     setError(null);
     try {
       const response = await updateClusterAgentFields(cluster.id, agentIds, supplied);
+      if (!current()) return;
       if (response.code !== 200) throw new Error(response.message || 'update');
       message.success(t('cluster.fieldsUpdate.success', { count: agentIds.length }));
       await onChanged();
-      onClose();
+      if (current()) onClose();
     } catch (failure) {
-      setError(failure instanceof Error && failure.message ? failure.message : t('cluster.fieldsUpdate.failed'));
+      if (current()) setError(failure instanceof Error && failure.message ? failure.message : t('cluster.fieldsUpdate.failed'));
     } finally {
-      setSaving(false);
+      writing.current = false;
+      if (current()) setSaving(false);
     }
   };
 
@@ -55,6 +63,7 @@ export default function ClusterFieldsUpdateModal({ open, cluster, agentIds, onCl
     open={open}
     title={t('cluster.fieldsUpdate.title', { count: agentIds.length })}
     onCancel={saving ? undefined : onClose}
+    cancelButtonProps={{ disabled: saving }}
     onOk={() => void submit()}
     confirmLoading={saving}
     okButtonProps={{ disabled: !fields.length }}

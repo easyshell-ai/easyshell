@@ -37,6 +37,7 @@ import {
   formatRuleTime, readRuleResponse, ruleErrorCode, ruleErrorText, scheduleLabel,
 } from './rulePresentation';
 import { useRuleQuery } from './useRuleQuery';
+import { useClusterOwner } from './useClusterOwner';
 
 type RuleTab = 'members' | 'rule' | 'history';
 type Snapshot = { rule: ClusterRule; detail: ClusterDetailVO; latest: RuleBatch | null; historyAvailable: boolean };
@@ -45,7 +46,8 @@ function isRunning(batch?: RuleBatch | null) {
   return batch?.status === 'QUEUED' || batch?.status === 'SYNCING' || batch?.status === 'APPLYING';
 }
 
-function useRuleSnapshot(id: number) {
+function useRuleSnapshot(id: number, initialRevision?: number) {
+  const acceptedRevision = useRef({ membership: initialRevision, version: 0 });
   const [revision, setRevision] = useState(0);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [failure, setFailure] = useState<string | null>();
@@ -63,7 +65,11 @@ function useRuleSnapshot(id: number) {
         if (controller.signal.aborted) return;
         const rule = readRuleResponse(ruleResponse);
         const detail = readRuleResponse(detailResponse);
-        if (rule.clusterId !== id || detail.id !== id) throw new Error('cluster');
+        if (rule.clusterId !== id || detail.id !== id || detail.ruleSummary?.type !== 'RULE'
+          || (detail.membershipRevision != null && detail.membershipRevision !== rule.membershipRevision)
+          || (acceptedRevision.current.membership != null && rule.membershipRevision < acceptedRevision.current.membership)
+          || rule.ruleVersion < acceptedRevision.current.version) throw new Error('cluster');
+        acceptedRevision.current = { membership: rule.membershipRevision, version: rule.ruleVersion };
         const historyAvailable = batchesResponse?.code === 200 && Array.isArray(batchesResponse.data?.items);
         const recent = historyAvailable ? batchesResponse.data.items[0] : null;
         const latest = [recent, rule.activeBatch, rule.latestSuccessfulBatch]
@@ -89,7 +95,8 @@ export default function RuleClusterDetail({ initial }: { initial: ClusterDetailV
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const { id } = initial;
-  const { snapshot, failure, reload } = useRuleSnapshot(id);
+  const { snapshot, failure, reload } = useRuleSnapshot(id, initial.membershipRevision);
+  const current = useClusterOwner();
   const { result: tagResult } = useRuleQuery(getTagList);
   const [pending, setPending] = useState<string | null>(null);
   const [editAppearance, setEditAppearance] = useState(false);
@@ -122,14 +129,14 @@ export default function RuleClusterDetail({ initial }: { initial: ClusterDetailV
   }, [detail.agents]);
 
   const perform = async <T,>(action: string, send: (signal: AbortSignal) => Promise<ApiResponse<T>>, done?: (result: T) => void) => {
-    if (request.current) return;
+    if (!current() || request.current) return;
     const controller = new AbortController();
     request.current = controller;
     setPending(action);
     setError(undefined);
     try {
       const payload = readRuleResponse(await send(controller.signal));
-      if (!controller.signal.aborted) done?.(payload);
+      if (current() && !controller.signal.aborted) done?.(payload);
     } catch (failure) {
       if (!controller.signal.aborted) setError(ruleErrorCode(failure));
     } finally {
