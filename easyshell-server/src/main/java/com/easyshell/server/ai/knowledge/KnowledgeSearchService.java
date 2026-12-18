@@ -133,11 +133,11 @@ public class KnowledgeSearchService {
     }
 
     /** Delegation supplies no personal source or external connector selection. */
-    public Map<String, Object> readLocal(Long actor, String blockRef, String direction, String cursor) {
+    public Map<String, Object> readLocal(Long actor, String blockRef, String baseId, String direction, String cursor) {
         if (blockRef == null || !blockRef.startsWith(LocalKnowledge.KIND + ":")) {
             throw BusinessException.coded(403, "KNOWLEDGE_SELECTION_MISMATCH");
         }
-        return read(actor, blockRef, null, direction, cursor, null);
+        return read(actor, blockRef, baseId, direction, cursor, null);
     }
 
     public Map<String, Object> read(Long actor, String blockRef, String baseId, String direction, String cursor,

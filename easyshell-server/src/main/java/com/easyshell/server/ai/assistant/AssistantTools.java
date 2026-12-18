@@ -78,7 +78,11 @@ public class AssistantTools implements SharedReadRegistration {
         };
     }
 
-    public record Prepared(boolean reviewOnly, List<ToolCallback> callbacks, String reference) {
+    public record Prepared(boolean reviewOnly, List<ToolCallback> callbacks, String reference, Reads manualReads) {
+        public Prepared(boolean reviewOnly, List<ToolCallback> callbacks, String reference) {
+            this(reviewOnly, callbacks, reference, null);
+        }
+
         public Prepared {
             callbacks = List.copyOf(callbacks);
         }
@@ -143,7 +147,7 @@ public class AssistantTools implements SharedReadRegistration {
             }
             return callback;
         }).toList();
-        return new Prepared(review, callbacks, reference);
+        return new Prepared(review, callbacks, reference, connectorId == null ? tools : null);
     }
 
     private boolean eligible(OrchestratorRequest request) {
@@ -233,6 +237,10 @@ public class AssistantTools implements SharedReadRegistration {
             this.selectedBlock = selection.blockRef();
             this.selectedRecord = selection.recordRef();
             if (selectedRecord != null) permittedDetails.add(selectedRecord);
+        }
+
+        public boolean matchesManualScope(Long actor, String selectedBase) {
+            return connectorId == null && context.userId().equals(actor) && Objects.equals(baseId, selectedBase);
         }
 
         private String selectedReference() {

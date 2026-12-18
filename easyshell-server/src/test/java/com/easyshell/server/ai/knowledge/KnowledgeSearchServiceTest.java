@@ -144,6 +144,12 @@ class KnowledgeSearchServiceTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.content").value("last"))
                 .andExpect(jsonPath("$.data.complete").value(true)).andExpect(jsonPath("$.data.revision").value("0"));
         assertThat(search.read(9L, ref, "other", "CURRENT", null, null)).doesNotContainKey("content");
+        var manuals = new KnowledgeBaseTool(knowledge, Optional.of(search));
+        var other = knowledge.createBase(9L, new KnowledgeBaseService.BaseRequest("Two", null, true, null)).id();
+        assertThat(manuals.forContext(9L, "worker", base).localBlocks().readKnowledgeBlock(ref, "NEXT", null))
+                .containsEntry("content", "last");
+        assertThat(manuals.forContext(9L, "worker", other).localBlocks().readKnowledgeBlock(ref, "NEXT", null))
+                .doesNotContainKey("content");
         verifyNoInteractions(lessons, connector);
     }
 

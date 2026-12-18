@@ -25,6 +25,8 @@ import com.easyshell.server.ai.evidence.ChatEvidence;
 import com.easyshell.server.ai.extension.ExtensionService;
 import com.easyshell.server.ai.extension.McpChatTools;
 import com.easyshell.server.ai.knowledge.KnowledgeSearchService;
+import com.easyshell.server.ai.knowledge.KnowledgeSource;
+import com.easyshell.server.ai.knowledge.SessionMaterials;
 import com.easyshell.server.ai.knowledge.external.ExternalKnowledge;
 import com.easyshell.server.ai.model.entity.AiIterationMessage;
 import com.easyshell.server.ai.model.entity.AiChatSession;
@@ -48,6 +50,7 @@ import com.easyshell.server.ai.tool.AskUserTool;
 import com.easyshell.server.ai.tool.ClusterManageTool;
 import com.easyshell.server.ai.tool.HostListTool;
 import com.easyshell.server.ai.tool.HostSecurityFindingTool;
+import com.easyshell.server.ai.tool.KnowledgeBaseTool;
 import com.easyshell.server.ai.tool.ProjectKnowledgeTool;
 import com.easyshell.server.ai.tool.SessionTodoTool;
 import com.easyshell.server.ai.tool.TaskManageTool;
@@ -585,15 +588,18 @@ class ProgressivePrimaryLoopTest {
         var store = new SessionToolBindings(db, new ObjectMapper());
         ReflectionTestUtils.setField(engine, "sessionToolBindings", store);
         ReflectionTestUtils.setField(engine, "sessionFileTools", new SessionFileTools(null, null));
-        var manuals = new com.easyshell.server.ai.tool.KnowledgeBaseTool(null, Optional.of(
-                mock(com.easyshell.server.ai.knowledge.KnowledgeSearchService.class)));
-        when(dependency(com.easyshell.server.ai.tool.KnowledgeBaseTool.class).forContext(any(), any(), any()))
-                .thenReturn(manuals.forContext(3L, null));
+        bindManuals(mock(KnowledgeSearchService.class));
         when(dependency(AskUserTool.class).forContext(any())).thenReturn(mock(AskUserTool.class));
         when(dependency(DelegateTaskTool.class).forContext(any())).thenReturn(mock(DelegateTaskTool.class));
         when(dependency(ProjectKnowledgeTool.class).forContext(any())).thenReturn(mock(ProjectKnowledgeTool.class));
         when(dependency(SessionTodoTool.class).forContext(any())).thenReturn(mock(SessionTodoTool.class));
         return store;
+    }
+
+    private void bindManuals(KnowledgeSearchService search) {
+        var manuals = new KnowledgeBaseTool(null, Optional.of(search));
+        when(dependency(KnowledgeBaseTool.class).forContext(any(), any(), any()))
+                .thenAnswer(call -> manuals.forContext(call.getArgument(0), call.getArgument(1), call.getArgument(2)));
     }
 
     @Test void emptyScopeKeepsCoreToolsWithoutFallingBackToGlobalHostAccess() {
@@ -686,6 +692,86 @@ class ProgressivePrimaryLoopTest {
             assertThat(store.current(context.sessionId()).revision()).isEqualTo(2);
         }
         verifyNoInteractions(dependency(ScriptExecuteTool.class), dependency(HostListTool.class), dependency(DelegateTaskTool.class));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"scan,BUILD", "scan,PLAN", "configuration,BUILD", "configuration,PLAN", "incident,PLAN"})
+    void managedHumanReadsExperienceThroughTheWorkersSavedContracts(String session, ChatExecutionMode mode) {
+        var db = new JdbcTemplate(new DriverManagerDataSource(TemplateH2Database.newUrl(), "sa", ""));
+        var store = enableSessionBindings(db);
+        var worker = turn("startup");
+        worker.setSiteInteractive(false);
+        worker.setInteractiveChat(false);
+        var site = mock(SiteRecords.class);
+        boolean incident = session.equals("incident");
+        if (session.equals("scan")) {
+            selectHost(worker);
+            var links = ChatSessionLinks.forScan(new com.easyshell.server.hostsecurity.model.InvestigationRef(
+                    11, 3, com.easyshell.server.hostsecurity.model.HostSecurityScanType.MANUAL, null, null));
+            worker.setToolContext(worker.getToolContext().withLinks(links));
+        } else {
+            var links = new ChatSessionLinks(new ChatSessionLinks.Operations(2, 1L, 3, incident ? 1L : null,
+                    "initial", null), null, false);
+            var context = new AiToolContext(3L, "ip", worker.getSessionId(), new AiToolContext.Global()).withLinks(links);
+            worker.setToolContext(context);
+            worker.setOperationsStartup(true);
+            var incidents = mock(AiOpsIncidentContext.class);
+            when(incidents.findBySession(context.sessionId())).thenReturn(Optional.of(new AiOpsIncidentContext.Context(
+                    1, 2, 3, null, null, true, context.sessionId(), null, null, null)));
+            var ops = mock(AiOpsSessionTools.class);
+            var catalog = new ToolCallback[]{tool(incident ? "readOpsIncident" : "describeOpsPlan")};
+            when(ops.catalog(any())).thenReturn(catalog);
+            when(ops.operationsCallbacks(any())).thenReturn(catalog);
+            when(ops.operationsInstructions(any())).thenReturn("");
+            installOperations(incidents, ops);
+            when(site.read(3L, "ops:1")).thenReturn(Map.of("domain", "OPS_INCIDENT", "ref", "ops:1", "status", "RECOVERED"));
+        }
+
+        String ref = "experience:repair:45:1";
+        var lessons = mock(KnowledgeSource.class);
+        when(lessons.kind()).thenReturn("experience");
+        when(lessons.search(3L, "gateway", 5, null)).thenReturn(List.of(Map.of("blockRef", ref, "snippet", "lesson excerpt")));
+        when(lessons.read(3L, ref, "CURRENT", null, null)).thenReturn(Map.of("blockRef", ref, "content", "lesson body"));
+        when(lessons.permitsReuse(3L, ref, null)).thenReturn(true);
+        var external = mock(ExternalKnowledge.class);
+        when(external.kind()).thenReturn("external");
+        var materials = mock(SessionMaterials.class);
+        var shared = new KnowledgeSearchService(db, List.of(lessons, external));
+        clearInvocations(lessons, external);
+        bindManuals(shared);
+        var evidence = mock(ChatEvidence.class);
+        ReflectionTestUtils.setField(engine, "assistantTools", new AssistantTools(site,
+                new TurnKnowledge(shared, null, materials, external), evidence, new ObjectMapper(), "UTC"));
+        var search = new AssistantMessage.ToolCall("search", "function", "searchKnowledge", "{\"query\":\"gateway\",\"topK\":5}");
+        var block = new AssistantMessage.ToolCall("block", "function", "readKnowledgeBlock", "{\"blockRef\":\"" + ref + "\"}");
+        run(worker, Flux.just(output("", search, block)), Flux.just(output("done")));
+        assertThat(results(1).get("search")).contains("local").doesNotContain("experience");
+        assertThat(results(1).get("block")).contains("REJECTED");
+        verifyNoInteractions(lessons, materials, external);
+        var saved = store.current(worker.getSessionId());
+        assertThat(saved.tools()).filteredOn(id -> id.capabilityKey().equals("searchKnowledge"))
+                .extracting(CapabilityRegistry.Identity::origin).containsExactly(Origin.KNOWLEDGE);
+        assertThat(saved.tools()).filteredOn(id -> id.capabilityKey().equals("readKnowledgeBlock"))
+                .extracting(CapabilityRegistry.Identity::origin).containsExactly(Origin.LOCAL_KNOWLEDGE);
+
+        var human = turn("follow up");
+        human.setExecutionMode(mode);
+        human.setToolContext(worker.getToolContext().withExecutionMode(mode));
+        human.setIncidentRef(human.getToolContext().links().incidentRef());
+        var extra = new AssistantMessage.ToolCall("extra", "function", "searchKnowledge",
+                "{\"query\":\"gateway\",\"topK\":5,\"sessionMaterials\":true}");
+        var project = new AssistantMessage.ToolCall("project", "function", "readKnowledgeBlock", "{\"blockRef\":\"project:1\"}");
+        var remote = new AssistantMessage.ToolCall("remote", "function", "readKnowledgeBlock", "{\"blockRef\":\"external:1\"}");
+        run(human, Flux.just(output("", search)), Flux.just(output("", block, extra, project, remote)), Flux.just(output("done")));
+        assertThat(provided(0)).contains("searchKnowledge", "readKnowledgeBlock");
+        assertThat(results(1).get("search")).contains(ref, "lesson excerpt");
+        assertThat(results(2).get("block")).contains(ref, "lesson body");
+        for (var id : List.of("project", "remote")) assertThat(results(2).get(id)).contains("RESTRICTED");
+        verify(evidence, atLeastOnce()).record(same(human), eq("KNOWLEDGE"), anyMap());
+        verify(evidence).record(same(human), eq("BLOCK"), anyMap());
+        verify(lessons, atLeastOnce()).permitsReuse(3L, ref, null);
+        verifyNoInteractions(materials, external);
+        assertThat(store.current(worker.getSessionId())).isEqualTo(saved);
     }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})

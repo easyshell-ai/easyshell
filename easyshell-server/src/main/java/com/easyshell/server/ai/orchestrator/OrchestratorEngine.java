@@ -576,7 +576,7 @@ public class OrchestratorEngine {
         var prepared = subscription == null ? prepareAssistant(request)
                 : new AssistantTools.Prepared(request.isReviewOnly(), List.of(), "");
         if (subscription == null) addSelectedSkill(request, messages, selection);
-        var catalog = subscription != null ? subscription : primaryRegistry(request, managedSession(request, prepared));
+        var catalog = subscription != null ? subscription : primaryRegistry(request, prepared);
         addPrimaryContext(request, slot, prepared, messages, catalog);
         return primaryTools(request, catalog, prepared);
     }
@@ -696,7 +696,7 @@ public class OrchestratorEngine {
 
     private CapabilityRegistry subAgentRegistry(AiToolContext context, String permissions, String agentKey) {
         if (generation(context)) throw generationDenied();
-        var registry = executionRegistry(context, false, agentKey, null, sessionToolBindings != null);
+        var registry = executionRegistry(context, false, agentKey, null, sessionToolBindings != null, null);
         if (registry.interactive()) {
             registry.register(Origin.FILES, sessionFileTools.callbacks(context));
             if (registry.allowsDelegation()) register(registry, Origin.DELEGATED_RESULT, getTaskResultTool.forContext(context));
@@ -772,8 +772,8 @@ public class OrchestratorEngine {
         boolean humanPrimary = !catalog.metricOnly() && request.isEnableTools() && request.isSiteInteractive()
                 && !prepared.callbacks().isEmpty() && (!restrictedReview || catalog.interactive());
         if (humanPrimary) {
-            boolean localManuals = !restrictedReview && useLocalManuals(catalog, context);
-            if (!localManuals) catalog.removeOrigins(Origin.KNOWLEDGE, Origin.LOCAL_KNOWLEDGE);
+            boolean workerContracts = catalog.interactive() && !restrictedReview && workerManuals(context);
+            if (!workerContracts) catalog.removeOrigins(Origin.KNOWLEDGE, Origin.LOCAL_KNOWLEDGE);
             if (catalog.allowsDelegation()) {
                 register(catalog, Origin.DELEGATED_RESULT, getTaskResultTool.forContext(context));
             }
@@ -783,7 +783,7 @@ public class OrchestratorEngine {
                     && !isSecurityScanSession(context)) {
                 businessFormTools.register(catalog, request);
             }
-            registerAssistantReads(request, prepared, catalog, localManuals);
+            registerAssistantReads(request, prepared, catalog, workerContracts);
         }
         if (catalog.interactive() && !restrictedReview) {
             catalog.groupOperations();
@@ -820,18 +820,17 @@ public class OrchestratorEngine {
         return tools;
     }
 
-    private static boolean useLocalManuals(CapabilityRegistry catalog, AiToolContext context) {
-        // Preserve the worker's local-only contracts on subsequent human turns.
-        return catalog.interactive() && (context.links().operations() != null || context.links().scan() != null);
+    private static boolean workerManuals(AiToolContext context) {
+        return context.links().operations() != null || context.links().scan() != null;
     }
 
     private static void registerAssistantReads(OrchestratorRequest request, AssistantTools.Prepared prepared,
-                                               CapabilityRegistry catalog, boolean localManuals) {
+                                               CapabilityRegistry catalog, boolean workerContracts) {
         for (var callback : prepared.callbacks()) {
             switch (callback.getToolDefinition().name()) {
                 case "searchSiteRecords", "readSiteRecord" -> catalog.register(Origin.SITE, callback);
                 case "searchKnowledge", "readKnowledgeBlock" -> {
-                    if (localManuals) continue;
+                    if (workerContracts) continue;
                     if (request.getConnectorId() == null) {
                         catalog.registerSource(Origin.LOCAL_KNOWLEDGE, request.getSelectedKnowledgeBaseId(), callback);
                     } else if (!request.isReviewOnly()) {
@@ -1545,7 +1544,7 @@ public class OrchestratorEngine {
 
     public ToolCallback[] executionCallbacks(AiToolContext context, boolean workflow, String agentKey) {
         if (generation(context)) return new ToolCallback[0];
-        return executionRegistry(context, workflow, agentKey, null, false).callbacks();
+        return executionRegistry(context, workflow, agentKey, null, false, null).callbacks();
     }
 
     private CapabilityRegistry registry(AiToolContext context) {
@@ -1558,13 +1557,14 @@ public class OrchestratorEngine {
     }
 
     private CapabilityRegistry executionRegistry(AiToolContext context, boolean workflow, String agentKey,
-                                                 String selectedKnowledgeBaseId, boolean interactive) {
+                                                 String selectedKnowledgeBaseId, boolean interactive,
+                                                 AssistantTools.Reads manualReads) {
         Objects.requireNonNull(context, "Trusted execution context required");
         if (generation(context)) throw generationDenied();
         var callbacks = registry(context, interactive);
         if (isOperationsSession(context)) {
             operations.register(callbacks, context);
-            registerManuals(callbacks, context, agentKey, selectedKnowledgeBaseId);
+            registerManuals(callbacks, context, agentKey, selectedKnowledgeBaseId, manualReads);
             if (callbacks.callbacks().length > 0) registerQuestion(callbacks, context);
             if (interactive) {
                 restrictedCore(callbacks);
@@ -1597,7 +1597,7 @@ public class OrchestratorEngine {
         }
         registerSecurity(callbacks, context);
         if (bound && interactive) restrictedCore(callbacks);
-        registerManuals(callbacks, context, agentKey, selectedKnowledgeBaseId);
+        registerManuals(callbacks, context, agentKey, selectedKnowledgeBaseId, manualReads);
         registerNotes(callbacks, context);
         if (workflow && !bound && (interactive || context.executionMode() == ChatExecutionMode.BUILD)) {
             callbacks.register(Origin.WORKFLOW, workflowDraftTool.callbacks(context));
@@ -1622,10 +1622,12 @@ public class OrchestratorEngine {
         if (askUserTool != null) register(callbacks, Origin.USER_QUESTION, askUserTool.forContext(context));
     }
 
-    private void registerManuals(CapabilityRegistry callbacks, AiToolContext context, String agentKey, String selectedKnowledgeBaseId) {
+    private void registerManuals(CapabilityRegistry callbacks, AiToolContext context, String agentKey,
+                                 String selectedKnowledgeBaseId, AssistantTools.Reads manualReads) {
         var knowledge = knowledgeBaseTool == null ? null
                 : knowledgeBaseTool.forContext(context.userId(), agentKey, selectedKnowledgeBaseId);
         if (knowledge != null) {
+            if (manualReads != null) knowledge = knowledge.withManualReads(manualReads);
             callbacks.registerSource(Origin.KNOWLEDGE, selectedKnowledgeBaseId, ToolCallbacks.from(knowledge));
             if (callbacks.interactive()) register(callbacks, Origin.LOCAL_KNOWLEDGE, knowledge.localBlocks());
         }
@@ -1686,7 +1688,7 @@ public class OrchestratorEngine {
 
     private CapabilityRegistry resolvedPrimaryRegistry(OrchestratorRequest request) {
         var subscription = subscriptionRegistry(request);
-        return subscription != null ? subscription : primaryRegistry(request, false);
+        return subscription != null ? subscription : primaryRegistry(request, null);
     }
 
     /** Resolve the persisted incident again on resume. Neither worker text nor a tool name proves its origin. */
@@ -1696,10 +1698,14 @@ public class OrchestratorEngine {
         return operations.subscription(context).orElse(null);
     }
 
-    private CapabilityRegistry primaryRegistry(OrchestratorRequest request, boolean interactive) {
+    private CapabilityRegistry primaryRegistry(OrchestratorRequest request, AssistantTools.Prepared prepared) {
         AiToolContext context = request.getToolContext();
         if (!request.isEnableTools()) return registry(context);
         if (generation(context)) return generationRegistry(context);
+        boolean interactive = prepared != null && managedSession(request, prepared);
+        // Only an admitted human primary can use evidence-aware reads under the saved worker identities.
+        var manualReads = interactive && workerManuals(context) && !request.isOperationsStartup()
+                && request.isSiteInteractive() && request.getConnectorId() == null ? prepared.manualReads() : null;
         if (context.links().incidentRef() != null && interactive && request.isReviewOnly()) {
             boolean sameSession = isOperationsSession(context);
             var review = sameSession ? CapabilityRegistry.incidentReview(sessionToolBindings.current(context.sessionId()))
@@ -1708,7 +1714,7 @@ public class OrchestratorEngine {
             if (!review.interactive() || restrictedIncidentReview(request)) return review;
             if (sameSession) {
                 operations.register(review, context);
-                registerManuals(review, context, request.getAgentKey(), null);
+                registerManuals(review, context, request.getAgentKey(), null, manualReads);
             }
             restrictedCore(review);
             review.describeMissing(Origin.USER_QUESTION, AskUserTool.class, "askUser");
@@ -1720,7 +1726,8 @@ public class OrchestratorEngine {
         if (request.readOnlyTurn() || AssistantTools.retrievalOnly(request)) {
             return new CapabilityRegistry(context.executionMode(), ScopeKind.RETRIEVAL);
         }
-        var base = executionRegistry(context, true, request.getAgentKey(), request.getSelectedKnowledgeBaseId(), interactive);
+        var base = executionRegistry(context, true, request.getAgentKey(), request.getSelectedKnowledgeBaseId(),
+                interactive, manualReads);
         if (isOperationsSession(context)) return base;
         if (softwareInventoryTools != null && request.isInteractiveHostInventory()
                 && request.getRun() != null && !isSecurityScanSession(context)) {
