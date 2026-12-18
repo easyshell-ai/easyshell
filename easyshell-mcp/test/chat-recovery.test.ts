@@ -10,6 +10,15 @@ const chatPath = "/api/v1/ai/chat";
 const key = "original-request:2026-12-11";
 const login = { accessToken: "test-token", refreshToken: "test-refresh" };
 const envelope = (data: unknown) => Response.json({ code: 200, message: "", data });
+const ids = { runId: "run_exact", sessionId: "session_exact" };
+const workflowDraftResult = {
+  schemaVersion: 1, callId: "call_1", toolName: "readWorkflow",
+  result: { status: "SUCCEEDED", code: "WORKFLOW_READ", resourceRef: { type: "workflow", id: "7" } },
+};
+const event = {
+  type: "TOOL_RESULT", toolName: workflowDraftResult.toolName, callId: workflowDraftResult.callId,
+  workflowDraftResult: { ...workflowDraftResult, error: "raw error" }, toolResult: "raw result",
+};
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -34,6 +43,87 @@ async function withChat(run: (client: Client) => Promise<void>) {
     await server.close();
   }
 }
+
+function stubRun(snapshot: unknown) {
+  const request = vi.fn(async (url: URL, _init: RequestInit) => {
+    if (url.pathname === "/api/v1/auth/login") return envelope(login);
+    if (url.pathname === `${chatPath}/runs` || url.pathname === `${chatPath}/runs/submission`) {
+      return envelope({ ...ids, status: "ASSOCIATED", run: snapshot });
+    }
+    if (url.pathname === `${chatPath}/sessions/${ids.sessionId}/recovery`) {
+      return envelope({ sessionId: ids.sessionId, run: snapshot });
+    }
+    return envelope(snapshot);
+  });
+  vi.stubGlobal("fetch", request);
+  return request;
+}
+
+it("projects the same bounded recorded reply and trusted workflow results on POST and exact GET", async () => {
+  const prefix = "a".repeat(15_999);
+  const metadata = { ...ids, status: "COMPLETED", finalized: true, assistantMessageId: 21 };
+  const request = stubRun({
+    ...metadata, content: `${prefix}🚀tail`, error: "raw error", messages: ["private"],
+    presentationEvents: [event, { ...event, callId: "wrong" }, { ...event, type: "TOOL_CALL" },
+      { ...event, workflowDraftResult: { draftId: 12 } }],
+  });
+  const expected = { ...metadata, content: prefix, contentTruncated: true, toolResults: [workflowDraftResult] };
+  await withChat(async client => {
+    const submitted = await client.callTool({ name: "ai_chat", arguments: {
+      message: "Report status", sessionId: ids.sessionId, requestId: key,
+    } });
+    expect(JSON.parse((submitted.content as { text: string }[])[0].text)).toEqual({ requestId: key, ...expected });
+    for (const [args, projection] of [
+      [{ ...ids, includeContent: true }, expected],
+      [ids, metadata],
+      [{ runId: ids.runId, includeContent: true }, metadata],
+    ] as const) {
+      const reply = await client.callTool({ name: "get_chat_run", arguments: args });
+      expect(JSON.parse((reply.content as { text: string }[])[0].text)).toEqual(projection);
+    }
+  });
+  expect(request.mock.calls.map(([, init]) => init.method)).toEqual(["POST", "POST", "GET", "GET", "GET"]);
+});
+
+it.each([false, undefined, "true"])("withholds provisional failures with finalized=%s across chat and GETs", async finalized => {
+  const budget = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => ms === 20_000 ? budget.signal : timeout(ms));
+  const metadata = { ...ids, status: "FAILED", errorCode: "MODEL_REQUEST_FAILED" };
+  const request = stubRun({ ...metadata, finalized, content: "partial", error: "raw error", presentationEvents: [event] });
+  const expected = { ...metadata, finalized: false };
+  await withChat(async client => {
+    budget.abort();
+    const initial = await client.callTool({ name: "ai_chat", arguments: { message: "Report status", requestId: key } });
+    expect(JSON.parse((initial.content as { text: string }[])[0].text)).toEqual({ requestId: key, ...expected });
+    const exact = await client.callTool({ name: "get_chat_run", arguments: { ...ids, includeContent: true } });
+    expect(JSON.parse((exact.content as { text: string }[])[0].text)).toEqual(expected);
+    const receipt = await client.callTool({ name: "get_chat_submission", arguments: { requestId: key } });
+    const recovery = await client.callTool({ name: "get_chat_session_recovery", arguments: { sessionId: ids.sessionId } });
+    for (const result of [receipt, recovery]) {
+      expect(JSON.parse((result.content as { text: string }[])[0].text).run).toEqual(expected);
+    }
+  });
+  expect(request.mock.calls.map(([, init]) => init.method)).toEqual(["POST", "POST", "GET", "GET", "GET"]);
+});
+
+it.each([{ runId: "other" }, { sessionId: "other" }, { sessionId: undefined }, { runId: undefined }])(
+  "rejects finalized snapshots with a mismatched or missing identity: %j", async mismatch => {
+    stubRun({ ...ids, ...mismatch, status: "COMPLETED", finalized: true, content: "private", presentationEvents: [event] });
+    await withChat(async client => {
+      const initial = await client.callTool({ name: "ai_chat", arguments: { message: "Report status", requestId: key } });
+      expect(JSON.parse((initial.content as { text: string }[])[0].text)).toEqual({
+        requestId: key, ...ids, status: "ASSOCIATED", finalized: false,
+        statusReadFailed: true, statusReadErrorCode: "INVALID_RESPONSE",
+      });
+      const exact = await client.callTool({ name: "get_chat_run", arguments: { ...ids, includeContent: true } });
+      const receipt = await client.callTool({ name: "get_chat_submission", arguments: { requestId: key } });
+      for (const result of [exact, receipt]) {
+        expect(result).toMatchObject({ isError: true, content: [{ text: "[INVALID_RESPONSE] Chat request failed." }] });
+      }
+    });
+  },
+);
 
 it("recovers an unacknowledged PLAN from its original key and reads its successor without another Chat POST", async () => {
   const originalRun = {
@@ -85,7 +175,9 @@ it("recovers an unacknowledged PLAN from its original key and reads its successo
     const submitted = await client.callTool({ name: "ai_chat", arguments: {
       message: "Summarize readiness", executionMode: "PLAN", requestId: key,
     } });
-    expect(submitted).toMatchObject({ content: [{ text: JSON.stringify({ requestId: key, status: "UNKNOWN" }, null, 2) }] });
+    expect(submitted).toMatchObject({ content: [{ text: JSON.stringify({
+      requestId: key, status: "UNKNOWN", errorCode: "NETWORK_ERROR",
+    }, null, 2) }] });
 
     const submission = await client.callTool({ name: "get_chat_submission", arguments: { requestId: key } });
     expect(submission).toMatchObject({ content: [{ text: JSON.stringify({
@@ -101,7 +193,9 @@ it("recovers an unacknowledged PLAN from its original key and reads its successo
     }, null, 2) }] });
     const [{ text: recovered }] = recovery.content as { text: string }[];
     const completed = await client.callTool({
-      name: "get_chat_run", arguments: { runId: JSON.parse(recovered).run.runId, includeContent: true },
+      name: "get_chat_run", arguments: {
+        runId: JSON.parse(recovered).run.runId, sessionId: JSON.parse(recovered).sessionId, includeContent: true,
+      },
     });
     const [{ text: completedText }] = completed.content as { text: string }[];
     expect(JSON.parse(completedText)).toEqual({
@@ -112,7 +206,7 @@ it("recovers an unacknowledged PLAN from its original key and reads its successo
   expect(calls.filter(call => call.path.startsWith(chatPath))).toEqual([
     {
       path: `${chatPath}/runs`, method: "POST", key,
-      body: JSON.stringify({ message: "Summarize readiness", skipPlanning: false, executionMode: "PLAN", enableTools: true }),
+      body: JSON.stringify({ message: "Summarize readiness", executionMode: "PLAN", enableTools: true }),
     },
     { path: `${chatPath}/runs/submission`, method: "GET", key, body: undefined },
     { path: `${chatPath}/runs/submission`, method: "GET", key, body: undefined },
@@ -132,7 +226,9 @@ it.each(["ai_chat", "send_notification"])("recovers the assistant reply with GET
     if (url.pathname === "/api/v1/auth/login") return envelope(login);
     if (url.pathname === `${chatPath}/runs`) {
       budget.abort();
-      return envelope({ ...ids, status: "ASSOCIATED", run: { status: "RUNNING" } });
+      return envelope({ ...ids, status: "ASSOCIATED", run: {
+        ...ids, status: "RUNNING", finalized: false, content: "partial", error: "raw error",
+      } });
     }
     expect(url.pathname).toBe(`${chatPath}/runs/${ids.runId}`);
     return envelope({
@@ -145,10 +241,10 @@ it.each(["ai_chat", "send_notification"])("recovers the assistant reply with GET
   await withChat(async client => {
     const submitted = await client.callTool({ name: tool, arguments: { message: "Report status", requestId: key } });
     expect(submitted).toMatchObject({ content: [{ text: JSON.stringify({
-      requestId: key, ...ids, status: "RUNNING",
+      requestId: key, ...ids, status: "RUNNING", finalized: false,
     }, null, 2) }] });
     const reply = await client.callTool({
-      name: "get_chat_run", arguments: { runId: ids.runId, includeContent: true },
+      name: "get_chat_run", arguments: { ...ids, includeContent: true },
     });
     const [{ text }] = reply.content as { text: string }[];
     expect(JSON.parse(text)).toEqual({
@@ -185,9 +281,9 @@ it("keeps missing receipts, expired runs and uncertain submissions distinct with
     const absent = await client.callTool({
       name: "get_chat_submission", arguments: { requestId: "absent-request-2026-12-11" },
     });
-    expect(absent).toMatchObject({ isError: true, content: [{ text: "[NOT_FOUND] Chat submission not found" }] });
+    expect(absent).toMatchObject({ isError: true, content: [{ text: "[NOT_FOUND] Chat request failed." }] });
     const expired = await client.callTool({ name: "get_chat_run", arguments: { runId: "run_expired" } });
-    expect(expired).toMatchObject({ isError: true, content: [{ text: "[GONE] Run is unavailable" }] });
+    expect(expired).toMatchObject({ isError: true, content: [{ text: "[GONE] Chat request failed." }] });
     const unknown = await client.callTool({ name: "get_chat_submission", arguments: { requestId: key } });
     expect(unknown).toMatchObject({ content: [{ text: JSON.stringify({
       requestId: key, status: "UNKNOWN", runId: null, sessionId: null, canRetire: true, run: null,

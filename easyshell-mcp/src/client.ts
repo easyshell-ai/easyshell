@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { projectRun, projectSubmission, readSubmission } from "./chat-projection.js";
 import type { EasyShellConfig } from "./config.js";
 import { EasyShellError, mapHttpError } from "./errors.js";
 
@@ -18,26 +19,7 @@ interface ChatRequest {
   message: string;
   sessionId?: string;
   targetAgentIds?: string[];
-  skipPlanning?: boolean;
   executionMode?: "PLAN" | "BUILD";
-}
-
-interface ChatRun {
-  status: string;
-  content?: string;
-  contentTruncated?: boolean;
-  error?: string | null;
-  presentationEvents?: { workflowDraftResult?: unknown }[];
-}
-
-interface ChatSubmission {
-  status: string;
-  retryable?: boolean;
-  runId: string | null;
-  sessionId: string | null;
-  run: ChatRun | null;
-  canRetire?: boolean;
-  sessionUnavailable?: boolean;
 }
 
 interface RequestOptions {
@@ -73,48 +55,49 @@ export class EasyShellClient {
     return this.request<T>("DELETE", path);
   }
 
-  public async getChatSubmission(requestId: string): Promise<ChatSubmission> {
-    return this.request("GET", `${CHAT_RUNS}/submission`, undefined, undefined, { idempotencyKey: requestId });
+  public async getChatSubmission(requestId: string) {
+    const value = await this.request("GET", `${CHAT_RUNS}/submission`, undefined, undefined, { idempotencyKey: requestId });
+    return projectSubmission(value);
   }
 
   public async chat(request: ChatRequest, requestId: string = randomUUID()) {
     const signal = AbortSignal.timeout(CHAT_WAIT_MS);
-    let submission: ChatSubmission;
+    let submission;
     try {
-      submission = await this.request<ChatSubmission>("POST", CHAT_RUNS, { ...request, enableTools: true },
-        undefined, { idempotencyKey: requestId, signal });
+      const { message, sessionId, targetAgentIds, executionMode } = request;
+      const body = { message, sessionId, targetAgentIds, executionMode, enableTools: true };
+      const value = await this.request("POST", CHAT_RUNS, body, undefined, { idempotencyKey: requestId, signal });
+      submission = readSubmission(value, sessionId);
     } catch (error) {
-      if (!signal.aborted && (!(error instanceof EasyShellError)
-        || (error.statusCode > 0 && error.statusCode < 500 && error.code !== "INVALID_RESPONSE"))) {
-        throw error;
+      if (error instanceof EasyShellError && !signal.aborted && error.statusCode >= 400
+        && error.statusCode < 500 && error.statusCode !== 401 && error.statusCode !== 408) {
+        throw new EasyShellError("Chat submission rejected.", error.statusCode, error.code);
       }
-      return { requestId, status: "UNKNOWN" };
+      return { requestId, status: "UNKNOWN", errorCode: error instanceof EasyShellError ? error.code : undefined };
     }
 
     const { runId, sessionId, sessionUnavailable } = submission;
-    if (!runId || sessionUnavailable) {
+    if (!runId || !sessionId || sessionUnavailable) {
       return { requestId, runId, sessionId, status: sessionUnavailable ? "SESSION_UNAVAILABLE" : submission.status };
     }
 
-    let run = submission.run;
-    let statusReadFailed = false;
+    const ids = { runId, sessionId };
+    let run: ReturnType<typeof projectRun> | undefined;
     try {
-      while (!run || run.status === "RUNNING" || run.status === "STOPPING") {
+      if (submission.run != null) run = projectRun(submission.run, ids, true);
+      while (!run?.finalized) {
         await delay(500, undefined, { signal });
-        run = await this.request<ChatRun>("GET", `${CHAT_RUNS}/${encodeURIComponent(runId)}`, undefined,
+        const value = await this.request("GET", `${CHAT_RUNS}/${encodeURIComponent(runId)}`, undefined,
           undefined, { signal });
+        run = projectRun(value, ids, true);
       }
+      return { requestId, ...run };
     } catch (error) {
-      // Keep the last known run and request ID so a connection failure never forces a new submission.
-      if (!signal.aborted && !(error instanceof EasyShellError)) throw error;
-      statusReadFailed = !signal.aborted;
+      const last = run ?? { ...ids, status: submission.status, finalized: false };
+      if (signal.aborted) return { requestId, ...last };
+      return { requestId, ...last, statusReadFailed: true,
+        statusReadErrorCode: error instanceof EasyShellError ? error.code : undefined };
     }
-    return {
-      requestId, runId, sessionId, status: run?.status ?? submission.status,
-      content: run?.content, contentTruncated: run?.contentTruncated, error: run?.error,
-      toolResults: run?.presentationEvents?.flatMap(event => event.workflowDraftResult ? [event.workflowDraftResult] : []),
-      ...(statusReadFailed ? { statusReadFailed } : {}),
-    };
   }
 
   private async request<T>(
@@ -144,6 +127,8 @@ export class EasyShellClient {
     const headers = new Headers();
     headers.set("Authorization", `Bearer ${this.token}`);
     headers.set("Accept", "application/json");
+    const chatSubmission = method === "POST" && path === CHAT_RUNS;
+    if (chatSubmission) headers.set("X-EasyShell-Relay", "mcp");
     if (options.idempotencyKey) headers.set("Idempotency-Key", options.idempotencyKey);
     if (body !== undefined) {
       headers.set("Content-Type", "application/json");
@@ -156,6 +141,7 @@ export class EasyShellClient {
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: options.signal,
+        redirect: chatSubmission ? "error" : "follow",
       });
     } catch (error) {
       throw new EasyShellError(
@@ -165,7 +151,7 @@ export class EasyShellClient {
       );
     }
 
-    if (response.status === 401 && retryOnUnauthorized) {
+    if (response.status === 401 && retryOnUnauthorized && !chatSubmission) {
       await this.refreshOrLogin(options.signal);
       return this.request(method, path, body, params, options, false);
     }
