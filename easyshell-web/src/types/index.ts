@@ -570,7 +570,6 @@ export interface AiEmbeddingConfig {
 export interface AiOrchestratorConfig {
   sopEnabled: boolean;
   memoryEnabled: boolean;
-  systemPromptOverride: string;
 }
 
 export interface AiChannelConfig {
@@ -595,7 +594,7 @@ export interface AiConfigSaveRequest {
   providers?: Record<string, { apiKey?: string; baseUrl?: string; model?: string; temperature?: number; topP?: number; maxTokens?: number }>;
   channels?: Record<string, { enabled?: boolean; settings?: Record<string, string> }>;
   embedding?: { provider?: string; model?: string; apiKey?: string; baseUrl?: string };
-  orchestrator?: { sopEnabled?: boolean; memoryEnabled?: boolean; systemPromptOverride?: string };
+  orchestrator?: { sopEnabled?: boolean; memoryEnabled?: boolean };
 }
 
 export interface AiTestRequest {

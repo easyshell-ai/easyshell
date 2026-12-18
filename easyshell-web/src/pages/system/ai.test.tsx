@@ -19,7 +19,7 @@ const config: AiConfigVO = {
   defaultProvider: 'openai',
   providers: { openai: { provider: 'openai', apiKey: '***', baseUrl: 'https://example.test', model: 'gpt-4o', maxTokens: 8192 } },
   channels: {},
-  orchestrator: { sopEnabled: true, memoryEnabled: true, systemPromptOverride: '' },
+  orchestrator: { sopEnabled: true, memoryEnabled: true },
 };
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(getSettingCatalog).mockResolvedValue({ code: 200, data: [{ key: 'ai.enabled', supportStatus: 'SUPPORTED', writeSurfaces: ['AI_CONFIG'], applicability: null }] } as never); });
 afterEach(async () => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); await act(async () => { message.destroy(); await new Promise(resolve => setTimeout(resolve, 350)); }); });

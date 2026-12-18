@@ -4,7 +4,7 @@ import com.easyshell.server.security.AuditUsers;
 import com.easyshell.server.ai.config.AiConfigRefreshService;
 import com.easyshell.server.ai.channel.ChannelMessageRouter;
 import com.easyshell.server.ai.chat.BuiltinPrompt;
-import com.easyshell.server.ai.security.SensitiveDataFilter;
+import com.easyshell.server.ai.config.PromptSettings;
 import com.easyshell.server.ai.model.dto.AiConfigSaveRequest;
 import com.easyshell.server.ai.model.dto.AiTestRequest;
 import com.easyshell.server.ai.model.vo.AiConfigVO;
@@ -96,18 +96,16 @@ public class AiConfigController {
 
     @GetMapping("/prompts/custom")
     public R<List<SavedPrompt>> savedPrompts() {
-        var filter = new SensitiveDataFilter();
         var result = new java.util.ArrayList<SavedPrompt>();
         for (var row : systemConfigRepository.savedPromptSettings()) {
             String key = row.getConfigKey();
             String value = row.getConfigValue();
             if (value == null || value.isBlank()) continue;
             // Database collations can also return aliases of these settings.
-            boolean primary = "ai.prompt.base".equals(key);
-            if (!primary && !"ai.orchestrator.system-prompt-override".equals(key)
-                    && !key.startsWith("ai.prompt.task.")) continue;
+            boolean primary = PromptSettings.activeBase(row);
+            if (!primary && !PromptSettings.archived(key)) continue;
             result.add(new SavedPrompt(key, primary ? PromptScope.PRIMARY_BASE : PromptScope.NOT_APPLIED,
-                    filter.isSensitiveField(key) ? MASKED_KEY_PATTERN : filter.filter(value)));
+                    PromptSettings.display(row)));
         }
         return R.ok(result);
     }
@@ -394,7 +392,6 @@ public class AiConfigController {
         return AiConfigVO.OrchestratorConfigVO.builder()
                 .sopEnabled(getBooleanConfigValue("ai.memory.sop-enabled", true))
                 .memoryEnabled(getBooleanConfigValue("ai.memory.enabled", true))
-                .systemPromptOverride(getConfigValue("ai.orchestrator.system-prompt-override"))
                 .build();
     }
 

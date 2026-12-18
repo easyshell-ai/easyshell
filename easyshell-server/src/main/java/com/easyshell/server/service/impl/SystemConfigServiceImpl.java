@@ -1,6 +1,7 @@
 package com.easyshell.server.service.impl;
 
 import com.easyshell.server.ai.config.AiConfigRefreshService;
+import com.easyshell.server.ai.config.PromptSettings;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.SystemConfigRequest;
 import com.easyshell.server.model.entity.SystemConfig;
@@ -150,14 +151,19 @@ public class SystemConfigServiceImpl implements SystemConfigService {
         return SystemConfigVO.builder()
                 .id(config.getId())
                 .configKey(config.getConfigKey())
-                .configValue((SettingCatalog.known(config.getConfigKey()) ? SettingCatalog.secret(config.getConfigKey())
-                        : sensitiveDataFilter.isSensitiveField(config.getConfigKey()))
-                        && config.getConfigValue() != null && !config.getConfigValue().isEmpty()
-                        ? "***" : config.getConfigValue())
+                .configValue(displayValue(config))
                 .description(config.getDescription())
                 .configGroup(config.getConfigGroup())
                 .updatedAt(config.getUpdatedAt())
                 .build();
+    }
+
+    private String displayValue(SystemConfig config) {
+        String key = config.getConfigKey();
+        if (PromptSettings.promptKey(key)) return PromptSettings.display(config);
+        boolean secret = SettingCatalog.known(key) ? SettingCatalog.secret(key) : sensitiveDataFilter.isSensitiveField(key);
+        String value = config.getConfigValue();
+        return secret && value != null && !value.isEmpty() ? "***" : value;
     }
 
     private void rejectMaskedSecret(SystemConfigRequest request) {

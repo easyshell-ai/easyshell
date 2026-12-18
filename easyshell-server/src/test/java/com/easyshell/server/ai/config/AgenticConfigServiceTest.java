@@ -43,6 +43,17 @@ class AgenticConfigServiceTest {
     @Nested
     @DisplayName("get(String)")
     class GetString {
+        @Test void blankAndCollationAliasesNeverReplaceTheShippedBase() {
+            String key = PromptSettings.BASE;
+            when(repository.findByConfigKey(key)).thenReturn(Optional.of(configWith("AI.PROMPT.BASE", "alias")))
+                    .thenReturn(Optional.of(configWith(key, "  \n")))
+                    .thenReturn(Optional.of(configWith(key, "exact")));
+            for (String expected : List.of("fallback", "fallback", "exact")) {
+                service.invalidate(key);
+                assertThat(service.get(key, "fallback")).isEqualTo(expected);
+            }
+        }
+
         @Test
         void returnsDbValue() {
             when(repository.findByConfigKey("my.key")).thenReturn(Optional.of(configWith("my.key", "hello")));

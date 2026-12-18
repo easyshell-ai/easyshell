@@ -33,6 +33,7 @@ public class AgenticConfigService {
             return cached.value();
         }
         Optional<String> value = systemConfigRepository.findByConfigKey(key)
+                .filter(row -> !PromptSettings.BASE.equals(key) || PromptSettings.activeBase(row))
                 .map(SystemConfig::getConfigValue);
         cache.put(key, new CachedValue(value, now));
         return value;

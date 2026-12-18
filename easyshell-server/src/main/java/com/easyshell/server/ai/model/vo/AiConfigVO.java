@@ -42,7 +42,6 @@ public class AiConfigVO {
     public static class OrchestratorConfigVO {
         private boolean sopEnabled;
         private boolean memoryEnabled;
-        private String systemPromptOverride;
     }
 
     @Data

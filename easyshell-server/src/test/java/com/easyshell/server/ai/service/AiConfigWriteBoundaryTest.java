@@ -68,11 +68,35 @@ class AiConfigWriteBoundaryTest {
         assertFalse(json.contains("\"maxConsecutiveErrors\""));
         assertFalse(json.contains("\"channelContext\""));
         assertFalse(json.contains("\"guild-id\""));
+        assertFalse(json.contains("systemPromptOverride"));
+        verify(repository, never()).findByConfigKey("ai.orchestrator.system-prompt-override");
         assertTrue(json.contains("\"maxTokens\":17"));
         verify(repository, never()).findByConfigKey("ai.quota.daily-limit");
         verify(repository, never()).findByConfigKey("ai.orchestrator.max-iterations");
         verify(repository, never()).findByConfigKey("ai.orchestrator.max-tool-calls");
         verify(repository, never()).findByConfigKey("ai.orchestrator.max-consecutive-errors");
+    }
+
+    @Test void customAndGenericReadsWithholdHeadersAndEmbeddedCredentials() {
+        var repository = mock(SystemConfigRepository.class);
+        var api = controller(repository, mock(CryptoUtils.class), mock(ChatModelFactory.class), mock(CopilotAuthService.class));
+        var generic = new com.easyshell.server.service.impl.SystemConfigServiceImpl(repository, mock(AiConfigRefreshService.class));
+        var rows = java.util.List.of(prompt("ai.prompt.base", "line\nAuthorization: Basic private-value"),
+                prompt("ai.prompt.task.legacy", "{\"headers\":{\"Cookie\":\"id=private-value\"}}"),
+                prompt("ai.prompt.task.headers", "[{\"name\":\"Cookie\",\"value\":\"session=private-value\"}]"),
+                prompt("ai.prompt.task.auth", "{\"value\":\"private-value\",\"name\":\"Authorization\"}"),
+                prompt("ai.orchestrator.system-prompt-override", "https://user:private-value@example.test/path"));
+        when(repository.savedPromptSettings()).thenReturn(rows);
+        when(repository.findByConfigGroup("ai")).thenReturn(rows);
+        when(repository.findAll()).thenReturn(rows);
+        assertTrue(api.savedPrompts().getData().stream().allMatch(item -> "***".equals(item.content())));
+        assertTrue(generic.findByGroup("ai").stream().allMatch(item -> "***".equals(item.getConfigValue())));
+        assertTrue(generic.findAll().stream().noneMatch(item -> String.valueOf(item.getConfigValue()).contains("private-value")));
+        for (var row : rows) {
+            when(repository.findByConfigKey(row.getConfigKey())).thenReturn(java.util.Optional.of(row));
+            assertEquals("***", generic.findByKey(row.getConfigKey()).getConfigValue());
+            assertTrue(row.getConfigValue().contains("private-value"));
+        }
     }
 
     @Test void legacyDiscordGuildMayOnlyBeEchoedAndIsNeverWritten() {
