@@ -20,7 +20,6 @@
 
 .knowledge-connectors :is(.ant-drawer-title, .ant-drawer-header-title) { min-width: 0; }
 .knowledge-connectors .ant-btn { min-height: 36px; }
-.knowledge-connectors .ant-select { width: 100%; }
 .knowledge-connectors .ant-radio-group { display: flex; flex-wrap: wrap; gap: 4px 0; }
 .knowledge-connectors .ant-radio-wrapper { padding-block: 4px; }
 .knowledge-connectors .ant-checkbox-wrapper { align-items: baseline; }
@@ -101,7 +100,7 @@
 @media (max-width: 767px) {
   .knowledge-connectors { --kc-pad: 16px; }
   .kc-open.ant-btn,
-  .knowledge-connectors :is(.ant-btn, input.ant-input, .ant-drawer-close, .ant-radio-wrapper, .ant-radio-button-wrapper, .ant-select) {
+  .knowledge-connectors :is(.ant-btn, input.ant-input, .ant-drawer-close, .ant-radio-wrapper, .ant-radio-button-wrapper) {
     min-height: 44px;
   }
   .knowledge-connectors .ant-radio-button-wrapper { line-height: 42px; }

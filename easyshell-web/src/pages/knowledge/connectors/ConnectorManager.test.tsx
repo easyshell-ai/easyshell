@@ -8,7 +8,6 @@ import { SUPPORTED_LANGUAGES } from '../../../i18n/localeResources';
 import KnowledgePage from '..';
 import ConnectorManager from './ConnectorManager';
 import translations from './connectorLabels.json';
-import terms from './connectorTerms.json';
 import { canRetain, initialDraft, mappingOf, validate } from './connectorFields';
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn() }));
@@ -37,8 +36,8 @@ function attest() {
   fireEvent.click(screen.getByLabelText(l.shared));
   fireEvent.click(screen.getByLabelText(l.model));
 }
-async function open(existing = true) {
-  api.get.mockResolvedValueOnce(ok(existing ? [source] : [])).mockResolvedValue(ok([]));
+async function open(existing = true, row = source) {
+  api.get.mockResolvedValueOnce(ok(existing ? [row] : [])).mockResolvedValue(ok([]));
   render(<ConfigProvider theme={{ token: { motion: false } }}><ConnectorManager /></ConfigProvider>);
   const opener = button(l.title);
   opener.focus();
@@ -168,17 +167,14 @@ describe('external knowledge connections', () => {
     }, { signal: expect.any(AbortSignal) });
   });
 
-  it('distinguishes a probe from a trial, displays text only, and uses the new version for each explicit opt-in and revocation', async () => {
+  it('distinguishes a probe from an admin trial and enables only manual chat access until revocation', async () => {
     const passed = { ...source, trialPassed: true, lastTrialAt: new Date().toISOString(), latencyMs: 40 };
     const enabled = { ...passed, enabled: true, version: 3 };
-    const auto = { ...enabled, version: 4, automatic: true, terms: ['gateway'] };
     api.post.mockResolvedValueOnce(ok({ connector: source, items: [], truncated: false }))
       .mockResolvedValueOnce(ok({ connector: passed, items: [{ title: 'Entry', snippet: '<img src="not-loaded">', complete: false }], truncated: true }))
-      .mockResolvedValueOnce(ok(enabled)).mockResolvedValueOnce(ok(auto))
-      .mockResolvedValueOnce(ok({ ...enabled, version: 5 })).mockResolvedValueOnce(ok({ ...source, version: 6 }));
+      .mockResolvedValueOnce(ok(enabled)).mockResolvedValueOnce(ok({ ...source, version: 4 }));
     await open();
-    api.get.mockImplementation(async (path: string) => ok(path === `${root}/available`
-      ? [{ selection: `${source.id}:${api.post.mock.calls.length}` }] : []));
+    api.get.mockResolvedValueOnce(ok([{ selection: `${source.id}:3`, name: source.name, queryIds: ['dns'] }]));
     click(l.test);
     await screen.findByText(l.testPassed);
     expect(button('knowledge.enable').disabled).toBe(true);
@@ -189,26 +185,54 @@ describe('external knowledge connections', () => {
     expect(document.querySelector('img[src="not-loaded"]')).toBeNull();
     expect(screen.getByText(l.truncated)).toBeTruthy();
     expect(api.post).toHaveBeenCalledWith(`${item}/try`, { version: 2, query: 'gateway 502' }, expect.anything());
-    expect(screen.queryByText(l.optIn)).toBeNull();
+    expect(screen.getByText(l.chatChoice)).toBeTruthy();
     click('knowledge.enable');
-    await screen.findByText(l.optIn);
+    await screen.findByText(l.manual);
     expect(screen.queryByText('Entry')).toBeNull();
     expect(api.post).toHaveBeenCalledWith(`${item}/enable`, { version: 2 }, expect.anything());
-    expect(button(l.optIn).disabled).toBe(true);
-    const select = screen.getByRole('combobox');
-    fireEvent.mouseDown(select);
-    fireEvent.click(await screen.findByRole('option', { name: 'gateway' }));
-    fireEvent.keyDown(select, { key: 'Escape', keyCode: 27, which: 27 });
-    click(l.optIn);
-    await screen.findByText(l.optOut);
-    expect(api.post).toHaveBeenCalledWith(`${item}/automatic`, { version: 3, automatic: true, terms: ['gateway'] }, expect.anything());
-    click(l.optOut);
-    await screen.findByText(l.optIn);
-    expect(api.post).toHaveBeenCalledWith(`${item}/automatic`, { version: 4, automatic: false, terms: [] }, expect.anything());
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByText(l.clearLegacy)).toBeNull();
+    const disable = await screen.findByRole('button', { name: 'knowledge.disable' });
+    expect(disable).toHaveProperty('disabled', false);
+    fireEvent.click(disable);
+    await screen.findByText(l.trialRequired);
+    expect(api.post).toHaveBeenLastCalledWith(`${item}/disable`, { version: 3 }, expect.anything());
+    expect(api.post).toHaveBeenCalledTimes(4);
+    expect(api.get).toHaveBeenCalledWith(`${root}/available`, { signal: expect.any(AbortSignal) });
+  });
+
+  it('treats saved rules as inactive and clears them once without echoing their terms or changing manual access', async () => {
+    const legacy = { ...source, enabled: true, automatic: true, terms: ['obsolete-private-term'], version: 7 };
+    await open(true, legacy);
+    expect(screen.getByText(l.manual)).toBeTruthy();
+    expect(screen.getByText(l.legacyHint)).toBeTruthy();
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(document.body.innerHTML).not.toContain('obsolete-private-term');
+    expect(api.post).not.toHaveBeenCalled();
+    api.get.mockResolvedValueOnce(ok([{ selection: `${source.id}:8`, name: source.name, queryIds: ['dns'] }]));
+    api.post.mockResolvedValueOnce(ok({ ...source, enabled: true, version: 8 }));
+    click(l.clearLegacy);
+    await waitFor(() => expect(screen.queryByText(l.legacyHint)).toBeNull());
+    expect(api.post).toHaveBeenCalledExactlyOnceWith(`${item}/automatic`, { version: 7, automatic: false, terms: [] },
+      { signal: expect.any(AbortSignal) });
+    expect(screen.queryByText(l.clearLegacy)).toBeNull();
+    expect(screen.getByText(l.manual)).toBeTruthy();
+    expect(button('knowledge.disable').disabled).toBe(false);
+    api.post.mockResolvedValueOnce(ok({ ...source, version: 9 }));
     click('knowledge.disable');
     await screen.findByText(l.trialRequired);
-    expect(api.post).toHaveBeenLastCalledWith(`${item}/disable`, { version: 5 }, expect.anything());
-    expect(api.get).toHaveBeenCalledWith(`${root}/available`, { signal: expect.any(AbortSignal) });
+    expect(api.post).toHaveBeenLastCalledWith(`${item}/disable`, { version: 8 }, expect.anything());
+  });
+
+  it('flags an enabled version without any selectable chat query even if it has old terms', async () => {
+    const passed = { ...source, trialPassed: true, lastTrialAt: new Date().toISOString() };
+    await open(true, passed);
+    api.get.mockResolvedValueOnce(ok([{ selection: `${source.id}:3`, name: source.name, terms: ['dns'] }]));
+    api.post.mockResolvedValueOnce(ok({ ...passed, enabled: true, version: 3 }));
+    click('knowledge.enable');
+    await screen.findByRole('button', { name: 'common.refresh' });
+    expect(screen.getByRole('status').textContent).toContain(l.unavailable);
+    expect(api.post).toHaveBeenCalledOnce();
   });
 
   it('refreshes conflicts without silently applying an edit to a new revision', async () => {
@@ -268,9 +292,8 @@ describe('external knowledge connections', () => {
 
   it('expires old trials, shows successful zero hits separately and clears the preview on query changes', async () => {
     const expired = { ...source, trialPassed: true, lastTrialAt: new Date(Date.now() - 31 * 60_000).toISOString() };
-    api.get.mockResolvedValueOnce(ok([expired]));
     api.post.mockResolvedValueOnce(ok({ connector: { ...expired, lastTrialAt: new Date().toISOString() }, items: [], truncated: false }));
-    await open();
+    await open(true, expired);
     expect(button('knowledge.enable').disabled).toBe(true);
     change(l.query, 'gateway');
     click(l.try);
@@ -303,7 +326,7 @@ describe('external knowledge connections', () => {
     await waitFor(() => expect(document.activeElement).toBe(opener));
   });
 
-  it('checks paths, defaults, credential audience, endpoint and deliberate vocabulary', () => {
+  it('checks paths, defaults, credential audience and endpoint', () => {
     const draft = { ...initialDraft(source), sharedDataset: true, modelUse: true };
     expect(mappingOf(draft)).toBeUndefined();
     expect(canRetain(draft, source)).toBe(true);
@@ -313,10 +336,6 @@ describe('external knowledge connections', () => {
     expect(canRetain(unsafe, source)).toBe(false);
     expect(validate(unsafe, '', false)).toMatchObject({ endpoint: 'endpointHint', secret: 'invalidSecret',
       topK: 'invalidMapping', id: 'invalidMapping', 'path-1': 'invalidMapping', 'value-1': 'constantHint' });
-    expect(new Set(terms).size).toBe(terms.length);
-    expect(terms).toEqual(expect.arrayContaining(['gateway', 'econnrefused', '504', 'oomkilled']));
-    expect(terms).not.toContain('check');
-    expect(terms).not.toContain('ssh');
   });
 
   it('ships all connector strings for each supported language', () => {

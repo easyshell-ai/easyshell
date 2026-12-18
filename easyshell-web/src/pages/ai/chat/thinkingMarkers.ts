@@ -19,6 +19,12 @@ export const THINKING_MARKERS = {
 
 const ALL_MARKERS = Object.values(THINKING_MARKERS);
 
+export function reviewPhase(message: string) {
+  if (message.startsWith(THINKING_MARKERS.reviewStart)) return 'started';
+  if (message.startsWith(THINKING_MARKERS.reviewComplete)) return 'completed';
+  return null;
+}
+
 /** Removes a stable marker before display; legacy entries pass through unchanged. */
 export function thinkingDisplayText(message: string): string {
   for (const marker of ALL_MARKERS) {

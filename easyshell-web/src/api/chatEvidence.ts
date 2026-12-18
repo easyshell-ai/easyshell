@@ -1,4 +1,5 @@
 import request from './request';
+import { isConnectorSelection } from './availableConnectors';
 import { readFailure } from './readFailure';
 import { readBusinessDraft, type BusinessDraft } from './businessDrafts';
 import type { ChatSubmissionResult } from './ai';
@@ -318,7 +319,7 @@ export function readableBlock(block: BlockReference | null): block is BlockRefer
   return /^external:[\w.~-]{1,990}$/.test(blockRef) && block.baseId == null && block.sessionId == null
     && (block.source == null || block.source === 'external') && (block.status == null || block.status === 'HIT')
     && typeof block.complete === 'boolean' && (typeof revision !== 'number' || revision > 0)
-    && typeof connectorId === 'string' && connectorId.length <= 128 && /^[\w-][\w.-]*:[1-9]\d{0,18}$/.test(connectorId);
+    && isConnectorSelection(connectorId);
 }
 
 export async function getEvidenceBlock(block: BlockReference, cursor: string | undefined, signal: AbortSignal) {

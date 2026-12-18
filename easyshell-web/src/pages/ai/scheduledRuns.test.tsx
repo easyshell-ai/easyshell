@@ -88,11 +88,11 @@ it('distinguishes every script state, both UTC instants in the repeated hour and
     occurrence('WAITING', { scheduledFor: '2026-11-01T06:30:00Z', taskId: 'pending/1' }),
     occurrence('SENT', { reportId: 37, taskId: 'exec/9' }),
     occurrence('UNKNOWN', { error: 'sensitive response data' }),
-    occurrence('SKIPPED', { skipReason: 'MISSED_SLOT: sensitive detail' }),
+    occurrence('SKIPPED', { reasonCode: 'MISSED_SLOT', skipReason: 'INVALID_SLOT: sensitive detail' }),
     occurrence('SKIPPED_OVERLAP', { skipReason: 'ACTIVE_OCCURRENCE' }),
-    occurrence('FAILED', { error: 'TARGET_COVERAGE_INCOMPLETE' }),
+    occurrence('FAILED', { reasonCode: 'TARGET_COVERAGE_INCOMPLETE', error: 'EMPTY_SCRIPT' }),
     occurrence('COMPLETED', { slotKey: 'slot:sensitive', scheduledFor: null, definitionVersion: null, taskId: 'old/2' }),
-    occurrence('CANCELLED', { slotKey: 'manual:sensitive', error: 'CONFIRMATION_EXPIRED' }),
+    occurrence('CANCELLED', { slotKey: 'manual:sensitive', reasonCode: 'CONFIRMATION_EXPIRED' }),
   ];
   visit();
   fireEvent.click(await screen.findByRole('button', { name: 'History' }));
@@ -134,7 +134,7 @@ it('refreshes a compact history in place, replacing the approval link and retain
   const next = '2026-11-01T06:30:00.000Z';
   tasks = [{ ...script, nextRunAt: '2026-11-01T01:30:00', nextRunAtEpochMs: Date.parse(next) }];
   const historical = occurrence('SKIPPED_OVERLAP', {
-    slotKey: 'security:4:1:v1', scanId: 45, skipReason: 'SCAN_OVERLAP (scan 45)',
+    slotKey: 'security:4:1:v1', scanId: 45, skipReason: 'SCAN_OVERLAP (scan 41)',
   });
   records = [occurrence('WAITING', { taskId: 'pending' }), historical];
   visit();
@@ -148,8 +148,28 @@ it('refreshes a compact history in place, replacing the approval link and retain
   expect((await within(history).findByRole('link', { name: /approved/ })).getAttribute('href')).toBe('/task?taskId=approved');
   expect(within(history).queryByRole('link', { name: /Review pending/ })).toBeNull();
   expect(within(history).getByRole('link', { name: /occupying investigation/ }).getAttribute('href')).toBe('/security/scans/45');
-  expect(within(history).getByRole('link', { name: 'Scan ID #45' }).getAttribute('href')).toBe('/security/scans/45');
+  expect(history.querySelectorAll('a[href^="/security/scans/"]')).toHaveLength(1);
   expect(http.post).not.toHaveBeenCalled();
+});
+
+it('keeps old diagnostics inert and shows only a structured inactive count or overlap', async () => {
+  const legacy = 'Another scan of this plan is PENDING/RUNNING/WAITING (scan 41)';
+  records = [
+    occurrence('SKIPPED', { id: 'legacy', slotKey: 'security:4:1:v1', skipReason: legacy }),
+    occurrence('SKIPPED', { id: 'inactive', slotKey: 'security:4:2:v1', reasonCode: 'TARGET_NOT_ACTIVE',
+      inactiveTargetCount: 2, skipReason: 'TARGET_NOT_ACTIVE: private,private,private' }),
+    occurrence('SKIPPED_OVERLAP', { slotKey: 'security:4:3:v1' }),
+    occurrence('SKIPPED', { id: 'script', skipReason: 'MISSED_SLOT: private' }),
+    occurrence('SKIPPED_OVERLAP', { id: 'wrong-plan', scheduledTaskId: 99, scanId: 98 }),
+  ];
+  visit();
+  fireEvent.click(await screen.findByRole('button', { name: 'History' }));
+  const history = await screen.findByRole('list', { name: 'History' });
+  expect(within(history).getAllByText('Reason unavailable.')).toHaveLength(2);
+  expect(within(history).getByText(/inactive \(2 hosts\)/)).toBeTruthy();
+  expect(within(history).getByText(/previous scan of this schedule/)).toBeTruthy();
+  expect(history.innerHTML).not.toMatch(/private|scan 41/);
+  expect(within(history).queryByRole('link')).toBeNull();
 });
 
 it('blocks duplicate clicks, persists one request through ambiguous retries and rotates after acknowledgement', async () => {

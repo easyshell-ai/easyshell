@@ -5,7 +5,8 @@ import AiInspection from './inspection';
 import OpsWorkspace from './OpsWorkspace';
 import OpsPlanDetail from './OpsPlanDetail';
 import OpsRules from './OpsRules';
-import { ApprovalCard } from './chat/components';
+import { ApprovalCard, ToolCallView } from './chat/components';
+import { approvalRequestFromHistory } from './chat/timeline';
 import OpsExperiencePanel from '../knowledge/OpsExperiencePanel';
 import MonitorPage from '../monitor';
 import { CleanupSettings, ProbeRetentionSettings } from '../monitor/RetentionSettings';
@@ -14,7 +15,7 @@ import {
   getOpsPlanSubmission, listOpsPlanHosts, revokeOpsAuthorization, rollbackOpsRule, runOpsPlan, saveOpsApprovals, saveOpsPlan, saveOpsRule, setOpsRuleLocked, type OpsPlan, type OpsPlanInput, type OpsRule,
 } from '../../api/aiOps';
 import { getAiConfig, getAiReadiness, getChatRun } from '../../api/ai';
-import request from '../../api/request';
+import request, { getSessionEpoch } from '../../api/request';
 import { getClusterDetail, getClusterList } from '../../api/cluster';
 import { getHostDetail, getHostList } from '../../api/host';
 import { getTaskDetail } from '../../api/task';
@@ -57,7 +58,7 @@ vi.mock('../../hooks/useWorkspaceModels', () => ({ useWorkspaceModels: () => ({
   status: 'ready', groups: [{ provider: 'gateway', models: [{ provider: 'gateway', model: 'ops-v2', label: 'Ops model' }] }],
 }) }));
 vi.mock('../../contexts/themeContext', () => ({ useTheme: () => ({ isDark: false }) }));
-vi.mock('../../contexts/verifiedSession', () => ({ useVerifiedSession: () => ({ epoch: 1, userId: 7 }) }));
+vi.mock('../../contexts/verifiedSession', () => ({ useVerifiedSession: () => ({ epoch: getSessionEpoch(), userId: 7 }) }));
 vi.mock('../../api/auth', () => ({ getMe: async () => ({ code: 200, data: { id: 7 } }) }));
 vi.mock('./reports', () => ({ default: () => <div>Legacy reports</div> }));
 vi.mock('./scheduled', () => ({ default: () => <div>Legacy schedules</div> }));
@@ -1360,17 +1361,21 @@ it('offers persistent authorization only when eligible and asks without deciding
   expect(onApprove).toHaveBeenCalledWith('task-5');
 });
 
-it.each(['AI Ops recurring collection', 'AI 运维周期采集'])('loads signed %s scope independently of the optional script preview', async (prefix) => {
+const collectorTask = { id: 'collector-5', name: '[AI Ops recurring collection / Every 77s] Fake',
+  source: 'ai_ops_collector', approvalStatus: 'pending' };
+const collectorConfirmation = { id: 'signed-approval', status: 'pending', confirmable: true, expiresAt: '2099-01-01T00:00:00',
+  source: collectorTask.source, submittedBy: 7, timeoutSeconds: 10, collector: { ruleName: 'Disk reading', intervalSeconds: 15 },
+  scriptPreview: 'printf 5', targets: [{ agentId: 'host-5', generation: 3 }] };
+const collectorRequest = { taskId: collectorTask.id, description: '[AI 运维周期采集 / Every 900s] Other',
+  source: collectorTask.source, confirmationId: collectorConfirmation.id,
+  sessionId: 'ops_config_a', status: 'pending' as const, canConfirm: true };
+
+it('loads the signed collector scope independently of misleading titles and the optional script preview', async () => {
   const onApprove = vi.fn();
-  vi.mocked(getTaskDetail).mockResolvedValue(ok({
-    task: { id: 'collector-5', name: `[${prefix} / Every 15s] Disk reading`, source: 'ai_ops_collector' },
-    confirmation: { id: 'signed-approval', status: 'pending', confirmable: true, expiresAt: '2099-01-01T00:00:00',
-      scriptPreview: 'printf 5', targets: [{ agentId: 'host-5', generation: 3 }] },
-  }) as never);
+  vi.mocked(getTaskDetail).mockResolvedValue(ok({ task: collectorTask, confirmation: collectorConfirmation }) as never);
   render(<ApprovalCard onApprove={onApprove} onReject={vi.fn()} onAlwaysApprove={vi.fn()} loading={false}
-    approval={{ taskId: 'collector-5', description: 'Collect every 15 seconds', source: 'ai_ops_collector',
-      sessionId: 'ops_config_a', status: 'pending', canConfirm: true }} />);
-  expect(screen.getByText('Collect every 15 seconds')).toBeTruthy();
+    approval={collectorRequest} />);
+  expect(screen.queryByText(collectorRequest.description)).toBeNull();
   expect(screen.queryByRole('button', { name: /aiOps\.allowOnce/ })).toBeNull();
   expect(screen.queryByRole('button', { name: /aiOps\.alwaysAllow/ })).toBeNull();
   const confirm = screen.getByRole<HTMLButtonElement>('button', { name: /aiOps\.planView\.approveCollector/ });
@@ -1380,15 +1385,62 @@ it.each(['AI Ops recurring collection', 'AI 运维周期采集'])('loads signed 
   expect(screen.getByText('aiOps.planView.frequency 15')).toBeTruthy();
   expect(screen.getByText(/host-5/)).toBeTruthy();
   await waitFor(() => expect(confirm.disabled).toBe(false));
-  if (prefix.startsWith('AI Ops')) {
-    const reveal = screen.getByRole('button', { name: 'approval.col.scriptContent' });
-    fireEvent.click(reveal);
-    expect(screen.getByText('printf 5')).toBeTruthy();
-    fireEvent.click(reveal);
-  }
+  const reveal = screen.getByRole('button', { name: 'approval.col.scriptContent' });
+  fireEvent.click(reveal);
+  expect(screen.getByText('printf 5')).toBeTruthy();
+  fireEvent.click(reveal);
   expect(getTaskDetail).toHaveBeenCalledExactlyOnceWith('collector-5');
   fireEvent.click(confirm);
   expect(onApprove).toHaveBeenCalledWith('collector-5');
+});
+
+it.each([
+  { reason: 'missing facts', proof: { collector: undefined } },
+  { reason: 'text interval', proof: { collector: { ruleName: 'Disk reading', intervalSeconds: '15' } } },
+  { reason: 'empty name', proof: { collector: { ruleName: ' ', intervalSeconds: 15 } } },
+  { reason: 'wrong actor', proof: { submittedBy: 9 } },
+  { reason: 'wrong confirmation', proof: { id: 'replacement' } },
+  { reason: 'wrong source', proof: { source: 'ai_auto' } },
+  { reason: 'wrong generation', proof: { targets: [{ agentId: 'host-5', generation: 0 }] } },
+  { reason: 'duplicate host', proof: { targets: [...collectorConfirmation.targets, ...collectorConfirmation.targets] } },
+  { reason: 'wrong task', task: { id: 'collector-6' } },
+  { reason: 'wrong task source', task: { source: 'ai_auto' } },
+  { reason: 'withdrawn permission', request: { canConfirm: false } },
+])('keeps collector approval unavailable for $reason', async test => {
+  const approve = vi.fn();
+  const reject = vi.fn();
+  vi.mocked(getTaskDetail).mockResolvedValue(ok({ task: { ...collectorTask, ...('task' in test && test.task) },
+    confirmation: { ...collectorConfirmation, ...('proof' in test && test.proof) } }) as never);
+  render(<ApprovalCard approval={{ ...collectorRequest, ...('request' in test && test.request) }}
+    onApprove={approve} onReject={reject} loading={false} />);
+  await screen.findByText(/task\.confirmation\.unavailable|task\.detailLoadFailed/);
+  expect(screen.queryByText(/aiOps\.planView\.frequency/)).toBeNull();
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: /aiOps\.planView\.approveCollector/ });
+  expect(button.disabled).toBe(true);
+  fireEvent.click(button);
+  expect(approve).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'workspace.reject' }));
+  expect(reject).toHaveBeenCalledWith(collectorTask.id);
+});
+
+it('uses only history source to distinguish identical approval titles and never derives an interval', () => {
+  const item = { taskId: collectorTask.id, name: collectorTask.name, state: 'SUCCESS', approvalStatus: 'approved' };
+  const row = (source?: string) => <ToolCallView toolName="collect" toolArgs="{}"
+    approval={approvalRequestFromHistory({ ...item, source })!} />;
+  const view = render(row());
+  expect(screen.getByText(item.name)).toBeTruthy();
+  expect(view.container.querySelector('[data-approval-task-state]')).toBeNull();
+  fireEvent.click(screen.getByText(item.name));
+  expect(screen.queryByText(/aiOps\.planView\.frequency/)).toBeNull();
+  expect(view.container.querySelector('.workspace-approval-script-details')).toBeTruthy();
+  fireEvent.click(screen.getAllByText(item.name)[0]);
+  view.rerender(row('ai_auto'));
+  expect(view.container.querySelector('[data-approval-task-state]')).toBeTruthy();
+  view.rerender(row('ai_ops_collector'));
+  expect(view.container.querySelector('[data-approval-task-state]')).toBeNull();
+  fireEvent.click(screen.getByText(item.name));
+  expect(screen.queryByText(/aiOps\.planView\.frequency/)).toBeNull();
+  expect(getTaskDetail).not.toHaveBeenCalled();
 });
 
 it('saves cleanup time and keeps cleanup off for a pre-existing probe until enabled', async () => {

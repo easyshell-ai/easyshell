@@ -4,6 +4,7 @@ import type { ApiResponse } from '../types';
 export interface ApprovalHistoryItem {
   taskId: string;
   name?: string | null;
+  source?: string | null;
   state: string;
   approvalStatus?: string | null;
   riskLevel?: string | null;

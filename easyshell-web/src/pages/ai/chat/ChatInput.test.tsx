@@ -50,8 +50,9 @@ function renderDraft(callbacks: ReturnType<typeof props>) {
 
 describe('one-question external source', () => {
   const labels = chatConnectorLabels('en-US');
-  const source = { selection: 'docs_1:9007199254740993', name: 'Team docs', description: 'token=private-description' };
-  const second = { selection: 'other:7', name: 'On call' };
+  const source = { selection: 'docs_1:9007199254740993', name: 'Team docs', description: 'token=private-description', queryIds: ['502', 'ECONNRESET'] };
+  const second = { selection: 'other:7', name: 'On call', queryIds: ['502', 'nginx'] };
+  const term = (name: string) => screen.getByRole<HTMLInputElement>('checkbox', { name });
   const add = () => fireEvent.click(screen.getByRole('button', { name: 'workspace.composer.addContext' }));
   const confirm = () => screen.getByRole<HTMLButtonElement>('button', { name: 'common.confirm' });
 
@@ -59,13 +60,15 @@ describe('one-question external source', () => {
     const callbacks = { ...props(), onConnectorChange: vi.fn() };
     function Composer({ chatView = 1, locked = false }) {
       const [connectorId, setId] = useState<string>();
+      const [connectorQueryIds, setQueryIds] = useState<readonly string[]>();
       const [value, setValue] = useState('Where is password=private-question?');
       return <ChatInput {...callbacks} inputValue={value} onInputChange={next => {
         callbacks.onInputChange(next);
         setValue(next);
-      }} chatView={chatView} resourceScopeLocked={locked} connectorId={connectorId} onConnectorChange={id => {
-        callbacks.onConnectorChange(id);
+      }} chatView={chatView} resourceScopeLocked={locked} connectorId={connectorId} connectorQueryIds={connectorQueryIds} onConnectorChange={(id, ids) => {
+        callbacks.onConnectorChange(id, ids);
         setId(id);
+        setQueryIds(ids);
       }} />;
     }
     return { callbacks, Composer };
@@ -91,15 +94,20 @@ describe('one-question external source', () => {
     expect(document.body.innerHTML).not.toMatch(/private-description|private-name|docs_1:9007199254740993/);
     expect(confirm().disabled).toBe(true);
     fireEvent.click(await screen.findByText(source.name));
+    expect(confirm().disabled).toBe(true);
+    fireEvent.click(term('ECONNRESET'));
+    fireEvent.click(term('502'));
+    expect(within(screen.getByRole('dialog')).getByText('ECONNRESET 502').textContent).toBe('ECONNRESET 502');
     expect(callbacks.onConnectorChange).not.toHaveBeenCalled();
     fireEvent.click(confirm());
-    expect(callbacks.onConnectorChange).toHaveBeenCalledExactlyOnceWith(source.selection);
+    expect(callbacks.onConnectorChange).toHaveBeenCalledExactlyOnceWith(source.selection, ['ECONNRESET', '502']);
     expect(callbacks.onInputChange).not.toHaveBeenCalled();
     await waitFor(() => expect(document.activeElement).toBe(input));
     const remove = within(view.container).getByRole('button', { name: `common.remove: ${source.name}` });
     expect(remove.textContent).toBe(source.name);
     expect(input.value).toBe('Where is password=private-question?');
     expect(within(view.container).getByText(labels.sharing)).toBeTruthy();
+    expect(within(view.container).getByText('ECONNRESET 502')).toBeTruthy();
     add();
     for (const name of ['useSkill', 'useMcp', 'useKnowledge']) {
       expect((await screen.findByRole('menuitem', { name: `workspace.composer.${name}` })).getAttribute('aria-disabled')).toBe('true');
@@ -111,7 +119,7 @@ describe('one-question external source', () => {
     fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.sendMessage' }).disabled).toBe(true);
     fireEvent.click(remove);
-    expect(callbacks.onConnectorChange).toHaveBeenLastCalledWith(undefined);
+    expect(callbacks.onConnectorChange).toHaveBeenLastCalledWith(undefined, undefined);
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe('question');
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'workspace.sendMessage' }).disabled).toBe(false);
@@ -146,29 +154,70 @@ describe('one-question external source', () => {
     vi.spyOn(request, 'get').mockResolvedValue({ code: 200, data: [source, second] });
     const { callbacks, Composer } = controlledSource();
     const view = render(<Composer locked />);
-    async function choose(name: string) {
+    async function choose(name: string, query: string) {
       screen.getByRole('button', { name: 'workspace.composer.addContext' }).focus();
       add();
       fireEvent.click(await screen.findByRole('button', { name: labels.useSource }));
       expect(document.activeElement).toBe(screen.getByText(labels.sharing, { selector: 'p' }));
       fireEvent.click(await screen.findByRole('button', { name }));
+      expect(confirm().disabled).toBe(true);
+      fireEvent.click(term(query));
       fireEvent.click(confirm());
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
       expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'workspace.messageInput' }));
     }
-    await choose(source.name);
-    await choose(second.name);
-    expect(callbacks.onConnectorChange).toHaveBeenLastCalledWith(second.selection);
+    await choose(source.name, '502');
+    await choose(second.name, 'nginx');
+    expect(callbacks.onConnectorChange).toHaveBeenLastCalledWith(second.selection, ['nginx']);
     expect(screen.getByRole('button', { name: 'common.remove: On call' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Undo: Team docs' }));
-    expect(callbacks.onConnectorChange).toHaveBeenLastCalledWith(source.selection);
+    expect(callbacks.onConnectorChange).toHaveBeenLastCalledWith(source.selection, ['502']);
     fireEvent.click(screen.getByRole('button', { name: 'common.remove: Team docs' }));
-    expect(callbacks.onConnectorChange).toHaveBeenLastCalledWith(undefined);
+    expect(callbacks.onConnectorChange).toHaveBeenLastCalledWith(undefined, undefined);
     view.rerender(<Composer locked chatView={2} />);
     expect(screen.queryByRole('button', { name: /Undo/ })).toBeNull();
     expect(callbacks.onInputChange).not.toHaveBeenCalled();
     expect(callbacks.onSend).not.toHaveBeenCalled();
     expect(callbacks.onSelectedTargetIdsChange).not.toHaveBeenCalled();
+  });
+
+  it('requires a fresh choice after each source or version change and limits the ordered preview to eight distinct tokens', async () => {
+    vi.stubGlobal('innerWidth', 375);
+    const tokens = ['502', '503', '504', '408', 'timeout', 'tls', 'dns', 'nginx', 'redis'];
+    const next = { ...source, selection: 'docs_1:9007199254740994', name: 'Updated docs', queryIds: [...tokens, '502'] };
+    vi.spyOn(request, 'get').mockResolvedValue({ code: 200, data: [source, second, next] });
+    const { callbacks, Composer } = controlledSource();
+    render(<Composer />);
+    add();
+    fireEvent.click(await screen.findByRole('button', { name: labels.useSource }));
+    for (const item of [source, next, second, next]) {
+      fireEvent.click(await screen.findByRole('button', { name: item.name }));
+      expect(confirm().disabled).toBe(true);
+      expect(term('502').checked).toBe(false);
+      fireEvent.click(term('502'));
+    }
+    for (const id of tokens.slice(1, 8)) fireEvent.click(term(id));
+    expect(term('redis').disabled).toBe(true);
+    fireEvent.click(term('502'));
+    fireEvent.click(term('redis'));
+    expect(screen.getByText(tokens.slice(1).join(' '))).toBeTruthy();
+    fireEvent.click(confirm());
+    expect(callbacks.onConnectorChange).toHaveBeenCalledExactlyOnceWith(next.selection, tokens.slice(1));
+  });
+
+  it('does not offer legacy sources without a usable token catalog or accept search input as a query', async () => {
+    vi.stubGlobal('innerWidth', 375);
+    vi.spyOn(request, 'get').mockResolvedValue({ code: 200, data: [
+      { selection: 'legacy:1', name: 'Legacy' }, { ...source, queryIds: [] },
+      { ...second, queryIds: [null, '', 'two words', 502] }, { ...source, selection: 'unversioned' },
+    ] });
+    const { callbacks, Composer } = controlledSource();
+    render(<Composer />);
+    add();
+    fireEvent.click(await screen.findByRole('button', { name: labels.useSource }));
+    expect(await screen.findByText(labels.empty)).toBeTruthy();
+    expect(confirm().disabled).toBe(true);
+    expect(callbacks.onConnectorChange).not.toHaveBeenCalled();
   });
 
   it('discards late lists on a chat switch and never renders an API error or auto-selects a source', async () => {
@@ -235,9 +284,11 @@ describe('one-question external source', () => {
   });
 
   it('provides distinct sharing disclosures for all supported languages', () => {
-    const hints = SUPPORTED_LANGUAGES.map(({ code }) => chatConnectorLabels(code).sharing);
-    expect(new Set(hints).size).toBe(10);
-    expect(hints.every(hint => hint.trim())).toBe(true);
+    for (const field of ['sharing', 'choose', 'preview'] as const) {
+      const hints = SUPPORTED_LANGUAGES.map(({ code }) => chatConnectorLabels(code)[field]);
+      expect(new Set(hints).size).toBe(10);
+      expect(hints.every(hint => hint.trim())).toBe(true);
+    }
   });
 });
 
@@ -500,6 +551,27 @@ describe('attachment composer', () => {
     expect((screen.getByRole('button', { name: 'workspace.sendMessage' }) as HTMLButtonElement).disabled).toBe(true);
     view.rerender(<ChatInput {...callbacks} inputValue="" />);
     expect((screen.getByRole('button', { name: 'workspace.sendMessage' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('keeps a limited original sendable and requires a structured result for the image hint', () => {
+    const callbacks = props();
+    const attachment = { id: 'stored', name: 'photo.png', mediaType: 'image/png', sizeBytes: 1024,
+      sessionId: null, messageId: null, createdAt: '' };
+    const item = { key: 'file', name: attachment.name, status: 'ready' as const, reused: true };
+    const view = render(<ChatInput {...callbacks} inputValue="" attachments={[{ ...item, attachment: {
+      ...attachment, parseStatus: 'SIZE_LIMIT', extractionCoverage: 'NONE',
+    } }]} />);
+    expect(screen.getByRole('button', { name: attachment.name, description: 'chat.attachments.sizeLimit' })).toBeTruthy();
+    expect(screen.queryByText('chat.attachments.imageModelHint')).toBeNull();
+    expect(screen.getByRole('button', { name: 'workspace.sendMessage' })).toMatchObject({ disabled: false });
+    view.rerender(<ChatInput {...callbacks} attachments={[{ ...item, attachment: { ...attachment, parseStatus: 'IMAGE_READY' } }]} />);
+    expect(screen.getByText('chat.attachments.unverified')).toBeTruthy();
+    expect(screen.queryByText('chat.attachments.imageModelHint')).toBeNull();
+    view.rerender(<ChatInput {...callbacks} attachments={[{ ...item, attachment: {
+      ...attachment, parseStatus: 'IMAGE_READY', extractionCoverage: 'NONE',
+    } }]} />);
+    expect(screen.getByText('chat.attachments.imageReady')).toBeTruthy();
+    expect(screen.getByText('chat.attachments.imageModelHint')).toBeTruthy();
   });
 
   it('allows sending a ready attachment without typed text', () => {

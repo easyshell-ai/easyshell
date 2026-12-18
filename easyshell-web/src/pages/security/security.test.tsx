@@ -63,7 +63,7 @@ import { confirmAutoApproval, getAutoApprovePolicy, saveAutoApprovePolicy } from
 import { getHostList } from '../../api/host';
 import { getClusterDetail, getClusterList } from '../../api/cluster';
 import { getAgentDefaults } from '../../api/agent';
-import type { Agent, AiChatSession, AiScheduledTask, ApiResponse } from '../../types';
+import type { Agent, AiChatSession, AiScheduleOccurrence, AiScheduledTask, ApiResponse } from '../../types';
 
 vi.mock('../../api/security', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/security')>();
@@ -436,7 +436,7 @@ const securityOccurrence = {
   id: 'occ-security-1',
   scheduledTaskId: 5,
   slotKey: 'security:5:1700000000:v1',
-  state: 'SKIPPED_OVERLAP',
+  state: 'SKIPPED_OVERLAP' as const,
   reportId: null,
   taskId: null,
   error: null,
@@ -453,7 +453,7 @@ const securityWaitingOccurrence = {
   ...securityOccurrence,
   id: 'occ-security-2',
   scheduledTaskId: 7,
-  state: 'WAITING',
+  state: 'WAITING' as const,
   scanId: null,
   runId: 'run-waiting',
   skipReason: null,
@@ -707,9 +707,7 @@ beforeEach(() => {
     response([securitySchedule, securityScheduleWaiting, legacySchedule]),
   );
   vi.mocked(getScheduledOccurrences).mockImplementation(async (id: number) =>
-    response(
-      id === 7 ? [securityWaitingOccurrence] : [securityOccurrence],
-    ) as never,
+    response(id === 7 ? [securityWaitingOccurrence] : [securityOccurrence]),
   );
   vi.mocked(getHostList).mockResolvedValue(response([hostOne, hostTwo]));
   vi.mocked(getClusterList).mockResolvedValue(response([
@@ -949,7 +947,9 @@ describe('security risk dashboard', () => {
     expect(screen.getByText(/security\.occurrenceState\.SKIPPED_OVERLAP/)).toBeTruthy();
     expect(screen.getByText(/security\.occurrenceState\.WAITING/)).toBeTruthy();
     expect(screen.getByText('security.scanStatus.PARTIAL')).toBeTruthy();
-    expect(screen.getByText(/Another scan of this plan/)).toBeTruthy();
+    expect(screen.queryByText(/Another scan of this plan/)).toBeNull();
+    expect(screen.getByText('security.schedUx.reasons.OVERLAP')).toBeTruthy();
+    expect(getSecurityScan).not.toHaveBeenCalledWith(41);
 
     const row = screen.getByText('Nightly security scan').closest('[data-testid^="security-schedule-row-"]');
     expect(row).not.toBeNull();
@@ -964,6 +964,31 @@ describe('security risk dashboard', () => {
     expect(screen.getByTestId('location').textContent).toBe(
       '/ai/inspection?tab=schedules&taskType=SECURITY_SCAN&create=1',
     );
+  });
+
+  it('opens only the exact occupying scan, even if the skip diagnostic identifies a different scan', async () => {
+    mountPage();
+    fireEvent.click(screen.getByText('security.tabs.schedules'));
+    const row = await screen.findByTestId('security-schedule-row-5');
+    const link = within(row).getByRole('button', { name: /occupyingScanLink.*42/ });
+    expect(row.innerHTML).not.toContain('scan 41');
+    expect(within(row).queryByRole('button', { name: /security\.schedules\.openScan/ })).toBeNull();
+    fireEvent.click(link);
+    expect(screen.getByTestId('location').textContent).toBe('/security/scans/42');
+  });
+
+  it('never fetches or opens a speculative scan for legacy text or a different schedule', async () => {
+    vi.mocked(getScheduledOccurrences).mockImplementation(async (id: number) => response<AiScheduleOccurrence[]>([{
+      ...securityOccurrence, state: id === 5 ? 'SKIPPED' : 'SKIPPED_OVERLAP', scanId: id === 5 ? null : 42,
+    }]));
+    mountPage();
+    fireEvent.click(screen.getByText('security.tabs.schedules'));
+    const row = await screen.findByTestId('security-schedule-row-5');
+    expect(within(row).getByText('scheduledRuns.reasonUnavailable')).toBeTruthy();
+    expect(screen.getByText('security.schedules.noOccurrence')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /openScan|occupyingScanLink/ })).toBeNull();
+    expect(getSecurityScan).not.toHaveBeenCalled();
+    expect(row.innerHTML).not.toContain('scan 41');
   });
 
   it('shows the no-schedule state when only legacy SCRIPT plans exist', async () => {
@@ -1411,6 +1436,7 @@ describe('security scripts', () => {
     vi.mocked(fetchSecurityScriptContent).mockResolvedValue({
       code: 400,
       message: '安全限制：禁止访问内网地址 127.0.0.1',
+      errorCode: 'WEB_FETCH_BLOCKED',
       data: null,
     } as never);
     vi.mocked(createSecurityScriptVersion).mockResolvedValue({
@@ -1431,7 +1457,8 @@ describe('security scripts', () => {
       target: { value: 'http://127.0.0.1/secret' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'security.findingUx.scripts.manual.fetchBtn' }));
-    expect(await screen.findByText('安全限制：禁止访问内网地址 127.0.0.1')).toBeTruthy();
+    expect(await screen.findByText('security.findingUx.scripts.manual.fetchFailed')).toBeTruthy();
+    expect(screen.queryByText('安全限制：禁止访问内网地址 127.0.0.1')).toBeNull();
 
     fireEvent.change(screen.getByLabelText('security.findingUx.scripts.manual.contentLabel'), {
       target: { value: 'echo too long' },

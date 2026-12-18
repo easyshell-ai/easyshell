@@ -60,7 +60,7 @@ vi.mock('../../../hooks/useAiChat', () => ({ useAiChat: () => {
     acceptContext: state.acceptContext,
     inputValue, setInputValue, attachments: [],
     hosts: [{ id: 'h1', hostname: 'Web' }],
-    targetTreeData: [{ title: 'Production (1)', key: 'cluster_42', value: 'cluster_42', children: state.empty ? [] : [{ title: 'Web', key: 'h1', value: 'h1' }] }],
+    targetTreeData: [{ title: state.empty ? 'Production (0)' : 'Production (1)', key: 'cluster_42', value: 'cluster_42', children: state.empty ? [] : [{ title: 'Web', key: 'h1', value: 'h1' }] }],
     setSelectedTargetIds: (ids: string[]) => { state.selectTargets(ids); setTargets(ids); },
     handleNewChat: () => { state.newChat(); setSession(null); },
     handleSelectSession: (id: string) => setSession(id), handleSend: state.send,
@@ -169,16 +169,46 @@ it('restores a cluster workspace from the URL without sending and clears it for 
   expect(state.send).not.toHaveBeenCalled();
 });
 
-it('opens an empty workspace and explicitly blocks empty-target sends', () => {
+it.each(['url', 'sidebar'])('allows a loaded empty workspace from the %s without selecting a global host', entry => {
   state.empty = true;
-  mount('/ai/chat?workspace=42');
-  expect(screen.getByRole('button', { name: 'Production (1)' }).getAttribute('aria-pressed')).toBe('true');
-  expect(screen.getByText('workspace.targetInvalid')).toBeTruthy();
-  expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
+  mount(entry === 'url' ? '/ai/chat?workspace=42' : '/ai/chat');
+  if (entry === 'sidebar') {
+    fireEvent.click(screen.getByRole('button', { name: 'Production (0)' }));
+    expect(state.selectTargets).toHaveBeenLastCalledWith([]);
+  }
+  expect(screen.getByTestId('url').textContent).toBe('/ai/chat?workspace=42');
+  expect(screen.getByRole('button', { name: 'Production (0)' }).getAttribute('aria-pressed')).toBe('true');
+  expect(document.querySelector('.workspace-context-title')?.textContent).toBe('Production (0)');
+  expect(screen.queryByText('workspace.targetInvalid')).toBeNull();
+  expect(state.send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  expect(state.send).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole('button', { name: /ai\.chat\.new_chat/ }));
   expect(screen.getByTestId('url').textContent).toBe('/ai/chat');
   expect(screen.queryByText('workspace.targetInvalid')).toBeNull();
   expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(state.send).toHaveBeenCalledOnce();
+});
+
+it.each(['workspace=99', 'workspace=', 'workspace=042', 'workspace=42&workspace=42', 'targetCluster=99'])(
+  'does not treat an unresolved locator as an empty workspace: %s', query => {
+    state.empty = true;
+    mount(`/ai/chat?${query}`);
+    expect(screen.getByText('workspace.targetInvalid')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(state.send).not.toHaveBeenCalled();
+  },
+);
+
+it('blocks preselected members that are still global hosts after the workspace empties', () => {
+  const tree = () => <MemoryRouter initialEntries={['/ai/chat']}><AiChat /><Locator /></MemoryRouter>;
+  const view = render(tree());
+  fireEvent.click(screen.getByRole('button', { name: 'Production (1)' }));
+  expect(state.selectTargets).toHaveBeenLastCalledWith(['h1']);
+  state.empty = true;
+  view.rerender(tree());
+  expect(screen.getByText('workspace.targetInvalid')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
   expect(state.send).not.toHaveBeenCalled();
 });
 

@@ -6,7 +6,8 @@ import type { AiChatAttachment } from '../../types';
 
 vi.mock('../../api/chatAttachments', () => ({ getChatAttachment: vi.fn(), getChatAttachmentBlob: vi.fn(),
   isImageAttachment: (attachment: { mediaType?: string }) => !!attachment.mediaType?.startsWith('image/') }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, pages?: { textPages: number; totalPages: number }) =>
+  pages ? `${key}: ${pages.textPages}/${pages.totalPages}` : key }) }));
 vi.mock('antd', () => ({ Modal: ({ open, children }: { open: boolean; children: React.ReactNode }) => open ? <div>{children}</div> : null,
   Alert: ({ title }: { title: string }) => <div>{title}</div>, Spin: () => <div>Loading</div> }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
@@ -19,7 +20,30 @@ describe('text attachment preview', () => {
     const view = render(<AttachmentPreview attachment={attachment('a')} onClose={() => {}} />);
     await screen.findByText('<img src=x onerror=alert(1)>');
     expect(view.container.querySelector('img')).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('chat.attachments.unverified');
     expect(screen.getByText('chat.attachments.truncated')).toBeTruthy();
+  });
+  it.each([
+    ['TEXT_EXTRACTED', 'COMPLETE', 7, true, 'textExtracted', 'complete'],
+    ['NO_TEXT', 'PAGE_LIMIT', 2, false, 'noText', 'pageLimit'],
+    ['TEXT_EXTRACTED', 'CHAR_LIMIT', 7, false, 'textExtracted', 'charLimit'],
+    ['TEXT_EXTRACTED', 'PAGE_LIMIT', 4, true, 'textExtracted', 'pageLimit'],
+  ] as const)('shows the authoritative %s / %s outcome independently of preview clipping', async (parseStatus, extractionCoverage, textPages, truncated, status, coverage) => {
+    const data = { ...attachment('file'), parseStatus, extractionCoverage, textPages, totalPages: 7, truncated,
+      text: parseStatus === 'TEXT_EXTRACTED' ? 'sample' : '' };
+    vi.mocked(getChatAttachment).mockResolvedValueOnce({ code: 200, message: '', data });
+    render(<AttachmentPreview attachment={{ ...attachment('file'), parseStatus: 'TIMEOUT' }} onClose={() => {}} />);
+    expect((await screen.findByRole('status')).textContent).toBe(
+      `chat.attachments.${status} · chat.attachments.${coverage} · chat.attachments.pages: ${textPages}/7`);
+    expect(!!screen.queryByText('chat.attachments.truncated')).toBe(truncated);
+    expect(getChatAttachmentBlob).not.toHaveBeenCalled();
+  });
+  it.each([undefined, 'UNAVAILABLE', 'TEXT_EXTRACTED', 'OTHER'])('does not present unknown coverage as successful extraction (%s)', async parseStatus => {
+    const data = { ...attachment('file'), parseStatus, extractionCoverage: 'UNKNOWN' as const, text: '' };
+    vi.mocked(getChatAttachment).mockResolvedValueOnce({ code: 200, message: '', data });
+    render(<AttachmentPreview attachment={attachment('file')} onClose={() => {}} />);
+    expect((await screen.findByRole('status')).textContent).toBe('chat.attachments.unverified');
+    expect(screen.queryByText('chat.attachments.truncated')).toBeNull();
   });
   it('aborts old reads and ignores their late response after changing attachments', async () => {
     let resolve!: (value: unknown) => void;
@@ -46,6 +70,7 @@ describe('text attachment preview', () => {
     await act(async () => {});
     view.rerender(<AttachmentPreview attachment={image('current')} onClose={() => {}} />);
     await screen.findByRole('img', { name: 'current.png' });
+    expect(screen.getByRole('status').textContent).toBe('chat.attachments.unverified');
     await act(async () => finish(new Blob(['old'])));
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(vi.mocked(getChatAttachmentBlob).mock.calls[0][1]?.aborted).toBe(true);

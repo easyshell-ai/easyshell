@@ -11,6 +11,7 @@ import MessageTargetRefs from '../../../components/conversation/MessageTargetRef
 import { isOwnChatMessage, maskChatSecrets } from '../../../utils/chatDisplay';
 import { splitDraftResources } from '../../../utils/chatResources';
 import { ToolCallView } from './components';
+import { matchingToolOutcome } from './toolOutcome';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import EvidenceCards from './EvidenceCards';
 import type { AiToolCall } from '../../../types';
@@ -62,6 +63,7 @@ export const StreamingToolGroup: React.FC<{
         const result = call.toolCallId && !seen.has(call.toolCallId) ? results.get(call.toolCallId) : undefined;
         if (result && call.toolCallId) seen.add(call.toolCallId);
         return <ToolCallView key={`${call.toolCallId || index}`} active={toolCallActive(call)}
+          toolCallId={call.toolCallId} toolOutcome={call.toolOutcome}
           toolName={call.toolName} toolArgs={maskChatSecrets(call.toolArgs)}
           toolResult={call.toolResult === undefined ? undefined : maskChatSecrets(call.toolResult)}
           trustedWorkflowDraftResult={result}
@@ -81,6 +83,7 @@ type SegmentGroup =
   | { kind: 'delegate' };
 
 function toolCallActive(call: AiToolCall): boolean {
+  if (matchingToolOutcome(call.toolOutcome, call.toolCallId, call.toolName)) return false;
   return call.partStatus ? call.partStatus === 'RUNNING' : call.toolResult === undefined;
 }
 
@@ -131,6 +134,7 @@ export const StreamingSegments: React.FC<{
   const groups = groupStreamSegments(segments, renderQuestion);
   const lastDelegate = groups.reduce((last, group, index) => group.kind === 'delegate' ? index : last, -1);
   const tool = (call: AiToolCall) => <ToolCallView active={toolCallActive(call)}
+    toolCallId={call.toolCallId} toolOutcome={call.toolOutcome}
     toolName={call.toolName} toolArgs={maskChatSecrets(call.toolArgs)}
     toolResult={call.toolResult === undefined ? undefined : maskChatSecrets(call.toolResult)}
     trustedWorkflowDraftResult={call.toolCallId ? results.get(call.toolCallId) : undefined}

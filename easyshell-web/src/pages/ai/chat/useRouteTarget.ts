@@ -17,10 +17,12 @@ function resolveTarget(params: URLSearchParams, catalog: Catalog, dashboard: boo
     ? catalog.hosts.find(item => item.id === hostIds[0]) : undefined;
   const cluster = clusters.length === 1 && !hostIds.length && clusters[0]
     ? catalog.targetTreeData.find(item => item.value === `cluster_${clusters[0]}`) : undefined;
-  const ids = host ? [host.id] : [...new Set(cluster?.children?.map(child => child.value) ?? [])];
+  const children = Array.isArray(cluster?.children) ? cluster.children : undefined;
+  const ids = host ? [host.id] : children?.map(child => child.value) ?? [];
   const hosts = new Set(catalog.hosts.map(item => item.id));
-  const valid = ids.length > 0 && ids.every(id => hosts.has(id));
   const id = clusters.length === 1 && /^[1-9]\d*$/.test(clusters[0]) ? Number(clusters[0]) : NaN;
+  const valid = (ids.length > 0 || (children?.length === 0 && Number.isSafeInteger(id)))
+    && new Set(ids).size === ids.length && ids.every(id => hosts.has(id));
   return {
     status: catalog.targetsStatus === 'loading' ? 'loading' : catalog.targetsStatus === 'error' ? 'error'
       : valid && (dashboard || Number.isSafeInteger(id)) ? 'ready' : 'invalid',

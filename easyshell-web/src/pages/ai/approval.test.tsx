@@ -129,6 +129,39 @@ describe('approval center task links', () => {
 });
 
 describe('task risk confirmation eligibility', () => {
+  const task = { id: 'collector', approvalStatus: 'pending', source: 'ai_ops_collector',
+    name: '[AI Ops recurring collection / Every 77s] Fake', riskLevel: 'HIGH' };
+  const proof = { id: 'approval-1', status: 'pending', confirmable: true, source: task.source, submittedBy: 1,
+    scriptPreview: 'printf 5', timeoutSeconds: 10, targets: [{ agentId: 'target', generation: 1 }],
+    collector: { ruleName: 'Disk', intervalSeconds: 15 } };
+
+  it('disables a collector with missing review facts without looking up individual inbox rows', async () => {
+    vi.mocked(getPendingApprovals).mockResolvedValue({ code: 200, data: [
+      { ...task, confirmation: { ...proof, collector: null } },
+      { ...task, id: 'same-title', confirmation: proof },
+    ] } as never);
+    render(verified(<AiApproval />));
+    await screen.findByText('Disk');
+    const buttons = screen.getAllByRole<HTMLButtonElement>('button', { name: /aiOps.planView.approveCollector/ });
+    expect(buttons.map(button => button.disabled)).toEqual([true, false]);
+    expect(screen.queryByText(task.name)).toBeNull();
+    expect(getTaskDetail).not.toHaveBeenCalled();
+  });
+
+  it('requires the same collector facts on the signed decision preflight', async () => {
+    vi.mocked(getPendingApprovals).mockResolvedValue({ code: 200, data: [{ ...task, confirmation: proof }] } as never);
+    vi.mocked(getTaskDetail).mockResolvedValue({ code: 200, data: { task, confirmation: {
+      ...proof, collector: { ...proof.collector, intervalSeconds: 25 },
+    } } } as never);
+    render(verified(<AiApproval />));
+    fireEvent.click(await screen.findByRole('button', { name: /aiOps.planView.approveCollector/ }));
+    expect(await screen.findByText('aiOps.planView.frequency')).toBeTruthy();
+    fireEvent.click(await screen.findByText('common.confirm'));
+    await waitFor(() => expect(getPendingApprovals).toHaveBeenCalledTimes(2));
+    expect(getTaskDetail).toHaveBeenCalledExactlyOnceWith(task.id, expect.any(AbortSignal));
+    expect(approveExecution).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['HIGH', true, false], ['HIGH', false, true], ['BANNED', true, true],
   ])('risk %s confirmable=%s disables=%s', async (riskLevel, confirmable, disabled) => {

@@ -1,12 +1,19 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AxiosAdapter, InternalAxiosRequestConfig } from 'axios';
 import request from './request';
-import { getChatAttachment, uploadChatAttachment, validateChatAttachment } from './chatAttachments';
+import { getChatAttachment, uploadChatAttachment, uploadPreview, validateChatAttachment } from './chatAttachments';
 
 const originalAdapter = request.defaults.adapter;
 afterEach(() => { request.defaults.adapter = originalAdapter; });
 
 describe('attachment API contract', () => {
+  it.each(['application/pdf', 'text/plain', 'image/png'])('reuses %s without inventing legacy extraction metadata', mediaType => {
+    const file = { id: 'upload', name: 'example', mediaType, sizeBytes: 20, inUse: true, createdAt: '' };
+    expect(uploadPreview(file).parseStatus).toBeUndefined();
+    const receipt = { parseStatus: 'NO_TEXT', extractionCoverage: 'PAGE_LIMIT', textPages: 3, totalPages: 8 } as const;
+    expect(uploadPreview({ ...file, ...receipt })).toMatchObject({ ...receipt, sessionId: null, messageId: null });
+  });
+
   it('posts multipart file/sessionId once and reads preview with an encoded opaque id', async () => {
     const calls: InternalAxiosRequestConfig[] = [];
     request.defaults.adapter = (async config => {

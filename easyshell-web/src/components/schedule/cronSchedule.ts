@@ -1,3 +1,5 @@
+import type { AiScheduleOccurrence } from '../../types';
+
 export const EVEN_HOUR_INTERVALS = [1, 2, 3, 4, 6, 8, 12] as const;
 export type EvenHourInterval = (typeof EVEN_HOUR_INTERVALS)[number];
 
@@ -208,33 +210,42 @@ export function describeCronSchedule(
   return parsed.rawCron;
 }
 
-export interface TranslatedSkipReason {
-  codeKey: string;
-  occupyingScanId: number | null;
-  detail: string | null;
+// An overlap references the occupying scan. An ordinary skip has no scan of its own.
+export function occurrenceScanId(occurrence?: AiScheduleOccurrence | null): number | null {
+  const id = occurrence?.scanId;
+  if (!occurrence || id == null || !Number.isSafeInteger(id) || id <= 0) return null;
+  switch (occurrence.state) {
+    case 'SKIPPED_OVERLAP':
+    case 'SENT':
+    case 'WAITING':
+    case 'WAITING_EXPIRED':
+    case 'COMPLETED':
+    case 'PARTIAL':
+    case 'FAILED':
+    case 'CANCELLED':
+      return id;
+    default:
+      return null;
+  }
 }
 
-export function classifyScheduleReason(rawReason?: string | null): TranslatedSkipReason | null {
-  if (!rawReason || !rawReason.trim()) return null;
-  const text = rawReason.trim();
-  const scanMatch = /\(scan\s+(\d+)\)/i.exec(text);
-  const occupyingScanId = scanMatch ? Number(scanMatch[1]) : null;
-
-  if (/Another scan of this plan is PENDING\/RUNNING\/WAITING|SCAN_OVERLAP/i.test(text)) {
-    return { codeKey: 'OVERLAP', occupyingScanId, detail: text };
+export function describeScanReason(record: AiScheduleOccurrence, t: ScheduleTranslate): string | null {
+  if (record.state === 'SKIPPED_OVERLAP') return t('security.schedUx.reasons.OVERLAP');
+  if (record.state === 'SKIPPED') {
+    switch (record.reasonCode) {
+      case 'TARGET_NOT_ACTIVE': {
+        const count = record.inactiveTargetCount;
+        return t('security.schedUx.reasons.TARGET_NOT_ACTIVE', {
+          detail: count != null && Number.isSafeInteger(count) && count > 0 && count <= 50
+            ? t('security.invest.launch.clusterHostCount', { count }) : t('common.unknown'),
+        });
+      }
+      case 'NO_TARGET_HOSTS': return t('security.schedUx.reasons.NO_TARGET_HOSTS');
+      case 'EXECUTION_ACCOUNT_DISABLED':
+      case 'EXECUTION_ACCOUNT_NOT_BOUND': return t('security.schedUx.reasons.ACCOUNT_UNAVAILABLE');
+      case 'INVALID_SECURITY_POLICY': return t('security.schedUx.reasons.INVALID_POLICY');
+    }
   }
-  if (text.startsWith('TARGET_NOT_ACTIVE')) {
-    const suffix = text.split(':')[1]?.trim() || null;
-    return { codeKey: 'TARGET_NOT_ACTIVE', occupyingScanId: null, detail: suffix };
-  }
-  if (text.startsWith('NO_TARGET_HOSTS')) {
-    return { codeKey: 'NO_TARGET_HOSTS', occupyingScanId: null, detail: text };
-  }
-  if (text.startsWith('EXECUTION_ACCOUNT_DISABLED') || text.startsWith('EXECUTION_ACCOUNT_NOT_BOUND')) {
-    return { codeKey: 'ACCOUNT_UNAVAILABLE', occupyingScanId: null, detail: text };
-  }
-  if (text.startsWith('INVALID_SECURITY_POLICY')) {
-    return { codeKey: 'INVALID_POLICY', occupyingScanId: null, detail: text };
-  }
-  return { codeKey: 'OTHER', occupyingScanId, detail: text };
+  return ['SKIPPED', 'FAILED', 'WAITING_EXPIRED', 'UNKNOWN', 'CANCELLED'].includes(record.state)
+    ? t('scheduledRuns.reasonUnavailable') : null;
 }

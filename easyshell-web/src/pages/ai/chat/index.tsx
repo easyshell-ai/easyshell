@@ -9,6 +9,7 @@ import { normalizeLanguage } from '../../../i18n/localeResources';
 import { Alert, Button, Input, Modal, Tag, Tooltip, message } from 'antd';
 import { ArrowLeftOutlined, BookOutlined, CloseOutlined, CodeOutlined, DesktopOutlined, FileTextOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { useAiChat } from '../../../hooks/useAiChat';
+import { validChatTargets } from '../../../hooks/useChatTargets';
 import { useAiReadiness } from '../../../hooks/useAiReadiness';
 import { createPortal } from 'react-dom';
 import { WorkspaceSlots } from '../../../layouts/workspaceSlots';
@@ -450,10 +451,13 @@ const AiChat: React.FC = () => {
     useRouteTarget(renderEpoch, location.key, targetParams, chat);
   const ruleClusterCreate = hasRuleClusterCreateIntent(targetParams);
   const visibleHostIds = useMemo(() => new Set(chat.hosts.map(host => host.id)), [chat.hosts]);
+  const validSelection = useMemo(() => validChatTargets(chat.activeWorkspaceClusterId, chat.activeWorkspace,
+    chat.selectedTargetIds, visibleHostIds), [chat.activeWorkspaceClusterId, chat.activeWorkspace, chat.selectedTargetIds, visibleHostIds]);
   const invalidSelection = !resourceScopeLocked && (
-    (chat.activeWorkspaceClusterId != null && !chat.activeWorkspace?.agents.length)
-    || new Set(chat.selectedTargetIds).size !== chat.selectedTargetIds.length
-    || chat.selectedTargetIds.some(id => !visibleHostIds.has(id))
+    (!routeSessionId && workspaceLocator != null && (targetParams.getAll('workspace').length !== 1
+      || chat.activeWorkspaceClusterId == null || String(chat.activeWorkspaceClusterId) !== workspaceLocator))
+    || (chat.activeWorkspaceClusterId != null && chat.targetsStatus !== 'ready')
+    || !validSelection
   );
   const targetBlocked = hasTargetQuery || invalidSelection || (!!activeTargetContext && (
     activeTargetContext.status !== 'ready' || chat.targetsStatus !== 'ready'
@@ -750,6 +754,7 @@ const AiChat: React.FC = () => {
         description: pending.awaitingDetails && snapshot.name ? snapshot.name : pending.description,
         status,
         riskLevel: snapshot.riskLevel ?? pending.riskLevel,
+        confirmationId: snapshot.confirmationId,
         confirmationStatus: snapshot.confirmationStatus,
         expiresAt: snapshot.expiresAt,
         canConfirm: status === 'pending' ? snapshot.canConfirm : false,
@@ -771,6 +776,7 @@ const AiChat: React.FC = () => {
         sessionId: approval.sessionId,
         opsSession: approval.opsSession,
         createdAt: approval.createdAt,
+        confirmationId: approval.confirmationId,
         confirmationStatus: approval.confirmationStatus, expiresAt: approval.expiresAt,
         canConfirm: approval.canConfirm, dispatchedTaskId: approval.dispatchedTaskId,
         source: approval.source, eligible: approval.eligible,
@@ -1001,9 +1007,10 @@ const AiChat: React.FC = () => {
     || mergedApprovals.some(approval => approval.status === 'pending') || chat.pendingPlatformOperations?.length);
   // A bound resource can ask a question without changing its execution scope.
   const connectorDisabled = !chat.connectorAllowed || turnBusy || chat.submissionChecking || !!opsSetup.sessionId
-    || routeSessionId !== chat.currentSessionId || !!chat.pendingMessages?.length
+    || routeSessionId !== chat.currentSessionId || !!chat.pendingMessages?.length || !!chat.draftDelivery
     || currentQueuedMessages.some(item => item.state !== 'FAILED');
-  const sourceBlocksSend = !!chat.connectorId && (connectorDisabled || !chat.inputValue.trim() || hasResourceDirective(chat.inputValue));
+  const sourceBlocksSend = !!chat.connectorId && (connectorDisabled || !chat.connectorQueryIds?.length
+    || !chat.inputValue.trim() || hasResourceDirective(chat.inputValue));
   const reloadHistory = chat.reloadCurrentSessionHistory;
   const rememberReviewSession = chat.rememberReviewSession;
   const reviewSettled = useCallback((actualSession: string) => {
@@ -1063,7 +1070,8 @@ const AiChat: React.FC = () => {
   const sameComposer = () => {
     const latest = latestDelivery.current.chat;
     return latest.inputVersion === chat.inputVersion && latest.attachments === chat.attachments
-      && latest.connectorId === chat.connectorId && latest.draftDelivery?.revision === chat.draftDelivery?.revision;
+      && latest.connectorId === chat.connectorId && latest.connectorQueryIds === chat.connectorQueryIds
+      && latest.draftDelivery?.revision === chat.draftDelivery?.revision;
   };
   const confirmQuestion = () => confirmCancelWaitingQuestion(t, deliveryView.signal(), modal);
   const queueRefreshSeqRef = useRef(0);
@@ -1121,7 +1129,8 @@ const AiChat: React.FC = () => {
       model: chat.model || undefined,
       ...(chat.reasoningEffort ? { reasoningEffort: chat.reasoningEffort } : {}),
       enableTools: chat.executionMode === 'PLAN' ? true : chat.enableTools,
-      ...(admission.status === 'bound' || (chat.targetSelectionMode === 'default' && splitDraftResources(text).selected.size)
+      ...(admission.status === 'bound' || (chat.targetSelectionMode === 'default' && workspaceCluster?.agents.length !== 0
+        && splitDraftResources(text).selected.size)
         ? {} : { targetAgentIds: chat.selectedTargetIds }),
     };
   };
@@ -1684,7 +1693,6 @@ const AiChat: React.FC = () => {
           decidingApprovalTaskIds={decidingApprovalTaskIds}
           pendingPlatformOperations={chat.pendingPlatformOperations}
           onPlatformOperation={(...args) => { if (canUseLegacyActions() && !childReadOnly) void chat.handlePlatformOperation(...args); }}
-          reviewResult={chat.reviewResult}
           parallelProgress={chat.parallelProgress}
           currentSessionId={chat.currentSessionId || ''}
           opsIncident={opsSession === 'INCIDENT'}
@@ -1827,6 +1835,7 @@ const AiChat: React.FC = () => {
           chatView={chat.chatView}
           connectorDisabled={connectorDisabled}
           connectorId={chat.submitting || chat.submissionPending ? undefined : chat.connectorId}
+          connectorQueryIds={chat.connectorQueryIds}
           onConnectorChange={chat.setConnectorId}
           inputValue={chat.inputValue}
            loading={setupLocked || (!chat.isStreaming && chat.loading) || chat.loadingMessages || contextBusy || chat.targetPreferencesLoading || targetBlocked || resourceBlocked
@@ -1929,6 +1938,7 @@ const AiChat: React.FC = () => {
         visible
         onClose={() => setTrace(null)}
         processData={chat.processDataMap[traceMessage.id] ?? null}
+        assistantSegments={traceMessage.role === 'assistant' ? traceMessage.segments : undefined}
         requestTarget={requestTarget}
       />}
        <Modal open={retireSubmissionEpoch === renderEpoch && chat.submissionPending && chat.submissionCanRetire}

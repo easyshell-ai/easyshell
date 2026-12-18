@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react';
 import { Alert, Button, Checkbox, Flex, Input, Pagination, Popconfirm, Spin, theme, Typography } from 'antd';
 import { DeleteOutlined, FileImageOutlined, FilePdfOutlined, FileTextOutlined, SearchOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -10,6 +10,7 @@ import { maskChatSecrets } from '../../utils/chatDisplay';
 import { formatTime } from '../../utils/format';
 import type { AiChatAttachment } from '../../types';
 import AttachmentPreview from './AttachmentPreview';
+import { extractionSummary } from './attachmentExtraction';
 
 const pageSize = 10;
 type Picker = { remaining: number; attached: string[]; onAdd: (files: LibraryUpload[]) => void };
@@ -24,6 +25,7 @@ function UploadList({ picker, epoch }: { picker?: Picker; epoch: number }) {
   const language = normalizeLanguage(i18n?.resolvedLanguage || i18n?.language);
   const text = labels[language];
   const { token } = theme.useToken();
+  const listId = useId();
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
   const [revision, setRevision] = useState(0);
@@ -83,6 +85,7 @@ function UploadList({ picker, epoch }: { picker?: Picker; epoch: number }) {
       <ul aria-label={text.title} style={{ margin: 0, padding: 0, listStyle: 'none', maxHeight: picker ? '40dvh' : undefined, overflowY: 'auto' }}>
         {data.items.map(file => {
           const name = maskChatSecrets(file.name);
+          const descriptionId = `${listId}-${file.id}`;
           const Icon = file.mediaType.startsWith('image/') ? FileImageOutlined
             : file.mediaType === 'application/pdf' ? FilePdfOutlined : FileTextOutlined;
           const included = picker?.attached.includes(file.id);
@@ -91,15 +94,16 @@ function UploadList({ picker, epoch }: { picker?: Picker; epoch: number }) {
             borderTop: `1px solid ${token.colorSplit}`, paddingBlock: token.paddingXS, minWidth: 0 }}>
             <Icon aria-hidden style={{ color: token.colorPrimaryText, fontSize: token.fontSizeLG }} />
             <div style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
-              {picker ? <Checkbox style={{ minHeight: 44, alignItems: 'center', width: '100%' }}
+              {picker ? <Checkbox aria-describedby={descriptionId} style={{ minHeight: 44, alignItems: 'center', width: '100%' }}
                 checked={included || checked} disabled={included || (!checked && selected.length >= picker.remaining)}
                 onChange={event => setSelected(event.target.checked ? [...selected, file] : selected.filter(item => item.id !== file.id))}>
                 {name}
-              </Checkbox> : <Button type="link" onClick={() => setPreview(uploadPreview(file))}
+              </Checkbox> : <Button type="link" aria-describedby={descriptionId} onClick={() => setPreview(uploadPreview(file))}
                 style={{ height: 'auto', minHeight: 36, padding: 0, whiteSpace: 'normal', textAlign: 'start', maxWidth: '100%' }}>
                 <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{name}</span>
               </Button>}
               <div style={{ color: token.colorTextSecondary, fontSize: token.fontSizeSM }}>
+                <div id={descriptionId}>{extractionSummary(t, file)}</div>
                 {size(file.sizeBytes, language)} · {formatTime(file.createdAt)}
                 {!picker && file.inUse && <> · {text.used}</>}
               </div>

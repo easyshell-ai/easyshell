@@ -537,7 +537,7 @@ describe('chat run hook recovery', () => {
     await act(async () => hook.result.current.handleSelectSession(sessionId));
     expect(hook.result.current.connectorAllowed).toBe(allowed);
     const selection = `${'a'.repeat(32)}:1`;
-    act(() => hook.result.current.setConnectorId(selection));
+    act(() => hook.result.current.setConnectorId(selection, ['502']));
     expect(hook.result.current.connectorId).toBe(allowed ? selection : undefined);
   });
 
@@ -623,11 +623,11 @@ describe('chat run hook recovery', () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => {});
     act(() => {
-      hook.result.current.setConnectorId('manual:9007199254740993');
+      hook.result.current.setConnectorId('manual:9007199254740993', ['502', 'nginx']);
       hook.result.current.setInputValue('Search the manual');
     });
     act(() => hook.result.current.handleSend());
-    expect(mocks.send.mock.calls[0][0]).toMatchObject({ connectorId: 'manual:9007199254740993', viewerZone: viewerZone() });
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ connectorId: 'manual:9007199254740993', connectorQueryIds: ['502', 'nginx'], viewerZone: viewerZone() });
     act(() => {
       mocks.send.mock.calls[0][1]({ type: 'SESSION', sessionId: run.sessionId });
       mocks.send.mock.calls[0][5](run);
@@ -638,6 +638,43 @@ describe('chat run hook recovery', () => {
     act(() => hook.result.current.setInputValue('Another question'));
     act(() => hook.result.current.handleSend());
     expect(mocks.send.mock.calls[1][0]).not.toHaveProperty('connectorId');
+    expect(mocks.send.mock.calls[1][0]).not.toHaveProperty('connectorQueryIds');
+  });
+
+  it('never backfills a missing, invalid or stale query from the prompt or another connector version', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    act(() => {
+      hook.result.current.setInputValue('nginx 502');
+      hook.result.current.setConnectorId('manual:1', ['nginx']);
+    });
+    const stale = hook.result.current.handleSend;
+    for (const ids of [undefined, [], [''], ['502', '502'], ['two words'], Array.from('123456789'), ['x'.repeat(247), '502']]) {
+      act(() => hook.result.current.setConnectorId('manual:2', ids));
+      act(() => hook.result.current.handleSend());
+    }
+    const ids = ['502'];
+    act(() => hook.result.current.setConnectorId('manual:1', ids));
+    ids.push('nginx');
+    act(() => stale());
+    expect(mocks.send).not.toHaveBeenCalled();
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ connectorId: 'manual:1', connectorQueryIds: ['502'] });
+  });
+
+  it.each(['steer', 'queue'] as const)('rejects even orphan query IDs in a %s or its persisted retry', async mode => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('session'));
+    const request = { message: 'follow-up', connectorQueryIds: ['502'] };
+    act(() => hook.result.current.setInputValue(request.message));
+    await act(async () => { await hook.result.current.handleFollowUp(mode, request); });
+    expect(mocks.steer).not.toHaveBeenCalled();
+    expect(mocks.enqueue).not.toHaveBeenCalled();
+    const store = deliveryStore('1', 'session');
+    store.add({ mode, attachmentKeys: [], revision: crypto.randomUUID(),
+      request: { ...request, sessionId: 'session', deliveryKey: crypto.randomUUID() } });
+    expect(store.read()).toEqual([]);
+    store.clear();
   });
 
   it('requires the exact captured composer text for a connector and preserves it on rejection', async () => {
@@ -645,7 +682,7 @@ describe('chat run hook recovery', () => {
     await act(async () => {});
     const message = '  query\n\tsecond line\n';
     act(() => {
-      hook.result.current.setConnectorId('manual:1');
+      hook.result.current.setConnectorId('manual:1', ['dns']);
       hook.result.current.setInputValue(message);
     });
     act(() => hook.result.current.handleSendText(message.trim()));
@@ -664,6 +701,7 @@ describe('chat run hook recovery', () => {
     act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('rejected')));
     expect(hook.result.current.inputValue).toBe(message);
     expect(hook.result.current.connectorId).toBe('manual:1');
+    expect(hook.result.current.connectorQueryIds).toEqual(['dns']);
   });
 
   it('keeps a rejected source with its own draft, never a newer draft or a stale send', async () => {
@@ -671,14 +709,14 @@ describe('chat run hook recovery', () => {
     await act(async () => {});
     act(() => {
       hook.result.current.setInputValue('Look up the manual');
-      hook.result.current.setConnectorId('manual:1');
+      hook.result.current.setConnectorId('manual:1', ['dns']);
     });
     const sendOld = hook.result.current.handleSend;
-    act(() => hook.result.current.setConnectorId('manual:2'));
+    act(() => hook.result.current.setConnectorId('manual:2', ['502']));
     act(() => sendOld());
     expect(mocks.send).not.toHaveBeenCalled();
     act(() => hook.result.current.handleSend());
-    expect(mocks.send.mock.calls[0][0]).toMatchObject({ connectorId: 'manual:2' });
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ connectorId: 'manual:2', connectorQueryIds: ['502'] });
     act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('rejected')));
     expect(hook.result.current.inputValue).toBe('Look up the manual');
     expect(hook.result.current.connectorId).toBe('manual:2');
@@ -693,7 +731,7 @@ describe('chat run hook recovery', () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => {});
     act(() => {
-      hook.result.current.setConnectorId('manual:2');
+      hook.result.current.setConnectorId('manual:2', ['dns']);
       hook.result.current.setInputValue('@knowledge:kb_team Search');
     });
     act(() => hook.result.current.handleSend());
@@ -701,6 +739,7 @@ describe('chat run hook recovery', () => {
     act(() => hook.result.current.setInputValue('Search'));
     act(() => hook.result.current.handleSuggestedPrompt('Search'));
     expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('connectorId');
+    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('connectorQueryIds');
     expect(hook.result.current.inputValue).toBe('Search');
     expect(hook.result.current.connectorId).toBe('manual:2');
   });
@@ -708,17 +747,40 @@ describe('chat run hook recovery', () => {
   it('does not carry a connector across chats or send it with tools off', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => {});
-    act(() => hook.result.current.setConnectorId('manual'));
+    act(() => hook.result.current.setConnectorId('manual:1', ['dns']));
     act(() => hook.result.current.handleNewChat());
     expect(hook.result.current.connectorId).toBeUndefined();
+    expect(hook.result.current.connectorQueryIds).toBeUndefined();
     act(() => {
-      hook.result.current.setConnectorId('manual');
+      hook.result.current.setConnectorId('manual:1', ['502']);
       hook.result.current.setEnableTools(false);
       hook.result.current.setInputValue('Hello');
     });
     act(() => hook.result.current.handleSend());
     expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('connectorId');
     expect(mocks.send.mock.calls[0][0]).toMatchObject({ enableTools: false, viewerZone: viewerZone() });
+  });
+
+  it('does not give a history retry the current composer query, even for identical text', async () => {
+    const sessionId = 'chat_1234567890abcdef';
+    const message = 'nginx 502';
+    vi.mocked(getChatSessions).mockResolvedValueOnce({ code: 200, message: '', data: [{
+      id: sessionId, title: 'Chat', provider: '', createdAt: '', updatedAt: '', messageCount: 1,
+    }] });
+    mocks.recovery.mockResolvedValue({ code: 200, data: { sessionId, run: null,
+      messages: [{ id: 1, role: 'user', sessionId, content: message, createdAt: '' }] } });
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession(sessionId));
+    act(() => {
+      hook.result.current.setInputValue(message);
+      hook.result.current.setConnectorId('manual:1', ['dns']);
+    });
+    expect(hook.result.current.connectorQueryIds).toEqual(['dns']);
+    act(() => hook.result.current.handleRetry());
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ sessionId, message });
+    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('connectorId');
+    expect(mocks.send.mock.calls[0][0]).not.toHaveProperty('connectorQueryIds');
   });
 
   it('sends a reference as text with the selected PLAN host, never with other resources or disabled tools', async () => {
@@ -728,7 +790,7 @@ describe('chat run hook recovery', () => {
     act(() => {
       hook.result.current.setSelectedTargetIds(['host-a']);
       hook.result.current.setInputValue(text);
-      hook.result.current.setConnectorId('manual:4');
+      hook.result.current.setConnectorId('manual:4', ['dns']);
     });
     act(() => hook.result.current.handleSend());
     act(() => {
@@ -767,6 +829,24 @@ describe('chat run hook recovery', () => {
     });
     expect(reply.getSnapshot()).toMatchObject({ reasoningActive: false, content: 'Investigation result' });
     expect(mocks.error).not.toHaveBeenCalled();
+  });
+
+  it('keeps review events only as masked history through replay, live delivery and snapshot replacement', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('session'));
+    const [, event, , , , , snapshot] = mocks.send.mock.calls[0];
+    const start: AgentEvent = { type: 'REVIEW_START', content: 'token=private' };
+    const end: AgentEvent = { type: 'REVIEW_COMPLETE', content: 'PASS / 失败 / PARTIAL password=private' };
+    act(() => snapshot({ ...run, latestSequence: 1, events: sequenced([start]) }));
+    act(() => event(end));
+    expect(hook.result.current.streamingThinkingLog).toEqual([
+      '[[review_start]] token=***', '[[review_complete]] PASS / 失败 / PARTIAL password=***',
+    ]);
+    expect(hook.result.current).not.toHaveProperty('reviewResult');
+    act(() => snapshot({ ...run, oldestSequence: 3, latestSequence: 3, presentationEvents: [{ type: 'REVIEW_COMPLETE' }] }));
+    expect(hook.result.current.streamingThinkingLog).toEqual(['[[review_complete]]']);
+    expect(hook.result.current.liveReply.getSnapshot()).toMatchObject({ content: '', segments: [] });
+    expect(saveProcessData).not.toHaveBeenCalled();
   });
 
   it('replaces snapshot display rather than appending and recovery completion never writes process data', async () => {
@@ -929,6 +1009,22 @@ describe('chat run hook recovery', () => {
       unsubscribe();
     },
   );
+
+  it('rebinds tool outcomes to the current full or compact snapshot only', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('session'));
+    const [, , , , , , onSnapshot] = mocks.send.mock.calls[0];
+    const call = { callId: 'i1', toolName: 'notebook' };
+    const toolOutcome = { invocationId: 'i1', toolName: 'notebook', status: 'UNKNOWN' as const, code: 'WRITE_UNCERTAIN' };
+    const events: AgentEvent[] = [{ ...call, type: 'TOOL_CALL' }, { ...call, type: 'TOOL_RESULT', toolOutcome }];
+    act(() => onSnapshot({ ...run, latestSequence: 2, events: sequenced(events) }));
+    expect(hook.result.current.streamingToolCalls[0].toolOutcome).toEqual(toolOutcome);
+    const compact = { ...run, oldestSequence: 4, latestSequence: 5, events: [] };
+    act(() => onSnapshot({ ...compact, presentationEvents: events.slice(0, 1) }));
+    expect(hook.result.current.streamingToolCalls[0].toolOutcome).toBeUndefined();
+    act(() => onSnapshot({ ...compact, presentationEvents: events }));
+    expect(hook.result.current.liveReply.getSnapshot().segments).toMatchObject([{ kind: 'tool', call: { toolOutcome } }]);
+  });
 
   it('restores a facts-only reply from full and compact snapshots without duplicating the live event', async () => {
     const hook = renderHook(() => useAiChat());
@@ -1302,7 +1398,7 @@ describe('chat run hook recovery', () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => {});
     act(() => hook.result.current.setInputValue('  preserved draft  '));
-    act(() => hook.result.current.setConnectorId('manual:3'));
+    act(() => hook.result.current.setConnectorId('manual:3', ['nginx']));
     act(() => hook.result.current.handleSend());
     act(() => mocks.send.mock.calls[0][2](new ChatSubmissionError('unresolved', undefined, true)));
     expect(hook.result.current.submissionCanRetire).toBe(true);
@@ -1317,8 +1413,68 @@ describe('chat run hook recovery', () => {
     expect(mocks.resolveSubmission).toHaveBeenCalledWith(expect.any(AbortSignal), expect.any(Function), true);
     expect(hook.result.current.inputValue).toBe('  preserved draft  ');
     expect(hook.result.current.connectorId).toBe('manual:3');
+    expect(hook.result.current.connectorQueryIds).toEqual(['nginx']);
     expect(hook.result.current.submissionPending).toBe(false);
     expect(mocks.send).toHaveBeenCalledOnce();
+  });
+
+  it('rejects malformed, already bound or foreign upload receipts before draft admission', async () => {
+    const invalid = [{ sizeBytes: undefined }, { sizeBytes: '1' }, { sizeBytes: 1.5 },
+      { sessionId: 'other' }, { messageId: 7 }, { id: 'reuse:other' }];
+    invalid.forEach((value, id) => vi.mocked(uploadChatAttachment).mockResolvedValueOnce({ code: 200, message: '',
+      data: { id: `u-${id}`, name: 'doc.txt', sizeBytes: 1, mediaType: 'text/plain', createdAt: '',
+        sessionId: null, messageId: null, ...value } as AiChatAttachment }));
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    await act(async () => hook.result.current.handleAddAttachments(invalid.map(() => new File(['x'], 'doc.txt'))));
+    expect(hook.result.current.attachments.map(item => item.status)).toEqual(invalid.map(() => 'failed'));
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps stored uploads sendable when text extraction is limited, absent or unverified', async () => {
+    const files: AiChatAttachment[] = [
+      { parseStatus: 'NO_TEXT', extractionCoverage: 'COMPLETE' },
+      { parseStatus: 'TIMEOUT', extractionCoverage: 'NONE' },
+      { parseStatus: 'SIZE_LIMIT', extractionCoverage: 'NONE' },
+      { parseStatus: 'UNAVAILABLE', extractionCoverage: 'UNKNOWN' },
+      { parseStatus: 'TEXT_EXTRACTED', extractionCoverage: 'CHAR_LIMIT', textPages: 2, totalPages: 2 },
+      {},
+    ].map((receipt, index) => ({ ...receipt, id: `id-${index}`, name: `${index}.pdf`, mediaType: 'application/pdf',
+      sizeBytes: 123, sessionId: null, messageId: null, createdAt: '' } as AiChatAttachment));
+    files.forEach(data => vi.mocked(uploadChatAttachment).mockResolvedValueOnce({ code: 200, message: '', data }));
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    await act(async () => hook.result.current.handleAddAttachments(files.map(file => new File(['pdf'], file.name))));
+    expect(hook.result.current.attachments).toMatchObject(files.map(attachment => ({ status: 'ready', attachment })));
+    expect(mocks.send).not.toHaveBeenCalled();
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send.mock.calls[0][0].attachmentIds).toEqual(files.map(file => file.id));
+    expect(hook.result.current.messages[0].attachments).toEqual(files);
+  });
+
+  it('restores authorized originals after reload without mistaking missing extraction for a missing file', async () => {
+    const base = { sessionId: null, messageId: null, mediaType: 'application/pdf', sizeBytes: 123, createdAt: '' };
+    const files: AiChatAttachment[] = [
+      { ...base, id: 'legacy', name: 'legacy.pdf', sessionId: 'original', messageId: 13 },
+      { ...base, id: 'limited', name: 'large.pdf', parseStatus: 'SIZE_LIMIT', extractionCoverage: 'NONE' },
+      { ...base, id: 'gone', name: 'gone.pdf', sizeBytes: 0, parseStatus: 'UNAVAILABLE', extractionCoverage: 'UNKNOWN' },
+      { ...base, id: 'denied', name: 'denied.pdf', parseStatus: 'NO_TEXT', extractionCoverage: 'COMPLETE' },
+    ];
+    mocks.resolveSubmission.mockImplementationOnce(async (_signal, restore) => {
+      restore({ attachmentIds: ['reuse:legacy', 'limited', 'gone', 'denied'], retired: false });
+      return null;
+    });
+    vi.mocked(getChatAttachment).mockImplementation(async id => ({
+      code: id === 'denied' ? 403 : 200, message: '', data: files.find(file => file.id === id)!,
+    }));
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleResolveSubmission());
+    expect(hook.result.current.attachments).toMatchObject([
+      { status: 'ready', reused: true, attachment: files[0] }, { status: 'ready', attachment: files[1] },
+    ]);
+    expect(mocks.send).not.toHaveBeenCalled();
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send.mock.calls[0][0].attachmentIds).toEqual(['reuse:legacy', 'limited']);
   });
 
   it('restores a rejected reuse after reload by original ID and keeps the marker on explicit resend', async () => {
@@ -1497,9 +1653,10 @@ describe('chat run hook recovery', () => {
   });
 
   it('clears the composer immediately, restores rejected text, and preserves a newer draft', async () => {
-    vi.mocked(uploadChatAttachment).mockResolvedValue({ code: 200, data: {
-      id: 'opaque-id', name: 'notes.txt', parseStatus: 'TEXT_EXTRACTED',
-    } } as never);
+    vi.mocked(uploadChatAttachment).mockResolvedValue({ code: 200, message: '', data: {
+      id: 'opaque-id', name: 'notes.txt', parseStatus: 'TEXT_EXTRACTED', sizeBytes: 5,
+      mediaType: 'text/plain', messageId: null, sessionId: null, createdAt: '',
+    } });
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleAddAttachments([new File(['notes'], 'notes.txt')]));
     act(() => hook.result.current.setInputValue('  first draft  '));

@@ -1,18 +1,20 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useState } from 'react';
 import { Button, Spin, Tag, Typography } from 'antd';
 import { CaretRightOutlined, DesktopOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
+import { getSessionEpoch } from '../../../api/request';
+import { useVerifiedSession, type VerifiedSession } from '../../../contexts/verifiedSession';
 import { getTaskDetail } from '../../../api/task';
 import type { TaskDetail } from '../../../types';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import { riskLevelMap } from '../../../utils/status';
-import { parseCollectorApprovalName } from './collectorApprovalName';
+import { collectorReview } from '../collectorReview';
 
 type ReviewProps = {
   taskId: string;
   sessionId?: string | null;
-  name: string;
+  confirmationId?: string | null;
+  canConfirm?: boolean;
   expiresAt?: string | null;
   riskLevel?: string;
   loading: boolean;
@@ -21,24 +23,16 @@ type ReviewProps = {
   compact?: boolean;
 };
 
-function signedDetails(taskId: string, detail?: TaskDetail) {
-  const confirmation = detail?.confirmation;
-  if (detail?.task?.id !== taskId || confirmation?.confirmable !== true) return null;
-  const { scriptPreview, targets, timeoutSeconds } = confirmation;
-  if (typeof scriptPreview !== 'string' || !scriptPreview.trim() || !Array.isArray(targets) || !targets.length
-    || targets.some(target => typeof target?.agentId !== 'string' || !target.agentId.trim()
-      || !Number.isSafeInteger(target.generation) || target.generation <= 0)
-    || new Set(targets.map(target => target.agentId)).size !== targets.length) return null;
-  return { scriptPreview, targets, timeoutSeconds };
-}
-
 /** Load the signed scope on arrival. The disclosure only controls the script preview. */
 export default function CollectorApprovalReview(props: ReviewProps) {
-  const epoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch);
-  return <Review key={JSON.stringify([epoch, props.sessionId, props.taskId])} {...props} epoch={epoch} />;
+  const session = useVerifiedSession();
+  if (!session) return null;
+  return <Review key={JSON.stringify([session.epoch, session.userId, props.sessionId, props.taskId, props.confirmationId,
+    props.canConfirm])} {...props} {...session} />;
 }
 
-function Review({ taskId, name, expiresAt, riskLevel, loading, onApprove, onReject, compact, epoch }: ReviewProps & { epoch: number }) {
+function Review({ taskId, confirmationId, canConfirm, expiresAt, riskLevel, loading, onApprove, onReject, compact,
+  epoch, userId }: ReviewProps & VerifiedSession) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -61,14 +55,14 @@ function Review({ taskId, name, expiresAt, riskLevel, loading, onApprove, onReje
   }, [epoch, revision, taskId]);
 
   const current = result?.revision === revision ? result : undefined;
-  const details = signedDetails(taskId, current?.detail);
-  const schedule = parseCollectorApprovalName(name) ?? parseCollectorApprovalName(current?.detail?.task.name);
-  const ruleName = schedule?.ruleName ?? name;
+  const detail = current?.detail;
+  const details = canConfirm === true && detail && confirmationId && detail.confirmation?.id === confirmationId
+    ? collectorReview(detail.task, detail.confirmation, userId) : null;
   const risk = riskLevel && riskLevelMap[riskLevel];
   const size = compact ? 'small' : undefined;
   return <div className="workspace-collector-review" data-approval-details-task-id={taskId}>
     <div className="ops-collector-heading">
-      <strong>{maskChatSecrets(ruleName || t('components.approval.needConfirm'))}</strong>
+      <strong>{details ? maskChatSecrets(details.ruleName) : t('components.approval.needConfirm')}</strong>
       {risk && <Tag color={risk.color}>{t(risk.text)}</Tag>}
       {current && <Button type="text" size="small" icon={<ReloadOutlined aria-hidden />}
         aria-label={t(current.detail ? 'common.refresh' : 'common.retry')}
@@ -76,7 +70,7 @@ function Review({ taskId, name, expiresAt, riskLevel, loading, onApprove, onReje
         onClick={() => setRevision(previous => previous + 1)} />}
     </div>
     <div className="ops-collector-meta">
-      {schedule && <span>{t('aiOps.planView.frequency', { seconds: schedule.seconds })}</span>}
+      {details && <span>{t('aiOps.planView.frequency', { seconds: details.intervalSeconds })}</span>}
       {details?.timeoutSeconds != null && <span>{t('approval.timeout')}: {details.timeoutSeconds}s</span>}
       {expiresAt && <span>{t('workspace.confirmationExpiry')}: {expiresAt}</span>}
     </div>

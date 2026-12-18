@@ -124,6 +124,7 @@ export function approvalRequestFromHistory(item: ApprovalHistoryItem): ApprovalR
   return {
     taskId: item.taskId,
     description: item.name || item.taskId,
+    source: item.source,
     status,
     taskState: item.state || null,
     riskLevel: item.riskLevel ?? null,
@@ -160,6 +161,7 @@ export function mergeTimelineApprovals(
         : approval.description || existing?.description || approval.taskId,
       status,
       canConfirm: status === 'pending' ? approval.canConfirm ?? existing?.canConfirm : false,
+      source: approval.source ?? existing?.source,
       taskState: existing?.taskState ?? approval.taskState ?? null,
       riskLevel: approval.riskLevel ?? existing?.riskLevel ?? null,
       sessionId: approval.sessionId ?? existing?.sessionId ?? null,

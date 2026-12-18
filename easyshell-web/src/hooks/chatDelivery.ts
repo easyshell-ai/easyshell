@@ -37,7 +37,8 @@ export function deliveryStore(accountId: string, sessionId: string) {
         return (item?.mode === 'queue' || item?.mode === 'steer') && typeof item.revision === 'string' && uuid.test(item.revision)
           && request?.sessionId === sessionId && typeof request.deliveryKey === 'string' && uuid.test(request.deliveryKey)
           && typeof request.message === 'string' && !!request.message.trim()
-          && !request.cancelQuestion && !request.connectorId && !request.autoApprove && !request.incidentRef
+          && !request.cancelQuestion && request.connectorId === undefined && request.connectorQueryIds === undefined
+          && !request.autoApprove && !request.incidentRef
           && Array.isArray(item.attachmentKeys) && item.attachmentKeys.every(id => typeof id === 'string')
           && (!request.attachmentIds || (Array.isArray(request.attachmentIds) && request.attachmentIds.every(id => typeof id === 'string')));
       });

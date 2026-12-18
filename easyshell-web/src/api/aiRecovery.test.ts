@@ -553,18 +553,21 @@ describe('process-local chat recovery', () => {
     state.get.mockImplementation((url: string) => Promise.resolve(url === '/v1/auth/me'
       ? { code: 200, data: { id: 1 } } : { code: 404, data: null }));
     const error = vi.fn();
-    sendChatRunStream({ message: 'private first intent' }, vi.fn(), error, vi.fn());
+    const first = { message: 'private first intent', connectorId: 'manual:2', connectorQueryIds: ['nginx', '502'] };
+    sendChatRunStream(first, vi.fn(), error, vi.fn());
     await flush();
     expect(error.mock.calls[0][0].outcome).toBe('unresolved');
     const stored = sessionStorage.getItem('easyshell-chat-submission')!;
     const key = JSON.parse(stored).key;
     expect(stored).not.toContain('private first intent');
+    expect(stored).not.toMatch(/connector|manual:2|nginx/);
     state.get.mockImplementation((url: string) => Promise.resolve(url === '/v1/auth/me'
       ? { code: 200, data: { id: 1 } } : { code: 200, data: { status: 'UNKNOWN', retryable: false, run: null } }));
     sendChatRunStream({ message: 'changed intent' }, vi.fn(), error, vi.fn());
     await flush();
     await expect(recoverChatSubmission()).rejects.toMatchObject({ outcome: 'unresolved' });
     expect(state.post).toHaveBeenCalledOnce();
+    expect(state.post.mock.calls[0][1]).toEqual(first);
     expect(state.post.mock.calls[0][2].headers['Idempotency-Key']).toBe(key);
     expect(state.get.mock.calls.filter(([url]) => url.endsWith('/runs/submission'))).toHaveLength(6);
     expect(JSON.parse(sessionStorage.getItem('easyshell-chat-submission')!).key).toBe(key);

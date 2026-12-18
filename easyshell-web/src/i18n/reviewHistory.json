@@ -1,0 +1,12 @@
+{
+  "zh-CN": { "started": "审查开始", "completed": "审查结束", "unknown": "审查结果未知" },
+  "zh-TW": { "started": "審查開始", "completed": "審查結束", "unknown": "審查結果未知" },
+  "en-US": { "started": "Review started", "completed": "Review ended", "unknown": "Review outcome unknown" },
+  "ja-JP": { "started": "レビュー開始", "completed": "レビュー終了", "unknown": "レビュー結果は不明です" },
+  "ko-KR": { "started": "검토 시작", "completed": "검토 종료", "unknown": "검토 결과를 알 수 없음" },
+  "de-DE": { "started": "Prüfung gestartet", "completed": "Prüfung beendet", "unknown": "Prüfergebnis unbekannt" },
+  "fr-FR": { "started": "Examen commencé", "completed": "Examen terminé", "unknown": "Résultat de l’examen inconnu" },
+  "es-ES": { "started": "Revisión iniciada", "completed": "Revisión finalizada", "unknown": "Resultado de la revisión desconocido" },
+  "pt-BR": { "started": "Revisão iniciada", "completed": "Revisão encerrada", "unknown": "Resultado da revisão desconhecido" },
+  "ru-RU": { "started": "Проверка начата", "completed": "Проверка завершена", "unknown": "Результат проверки неизвестен" }
+}

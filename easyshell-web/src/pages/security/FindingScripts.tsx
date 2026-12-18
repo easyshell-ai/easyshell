@@ -211,7 +211,7 @@ function FindingScriptCards({
   const [fetching, setFetching] = useState(false);
   const fetchingRef = useRef(false);
   const [fetchInfo, setFetchInfo] = useState<SecurityScriptFetchResult | null>(null);
-  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [fetchFailed, setFetchFailed] = useState(false);
   const [creating, setCreating] = useState(false);
   const creatingRef = useRef(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -607,22 +607,23 @@ function FindingScriptCards({
 
   const fetchMaterial = async () => {
     const url = fetchUrl.trim();
-    if (!url || fetchingRef.current) return;
+    if (!url || fetchingRef.current || creatingRef.current) return;
     fetchingRef.current = true;
     setFetching(true);
-    setFetchError(null);
+    setFetchFailed(false);
+    setFetchInfo(null);
     try {
       const response = await fetchSecurityScriptContent(findingId, url);
-      if (response.code === 200 && response.data) {
-        setFetchInfo(response.data);
-        setForm((previous) => ({ ...previous, content: response.data?.content ?? '' }));
-      } else {
-        setFetchError(response.message || t('security.findingUx.scripts.manual.fetchFailed'));
+      const material = response.data;
+      if (response.code !== 200 || material?.sourceUrl !== url || typeof material.content !== 'string'
+        || typeof material.truncated !== 'boolean') {
+        setFetchFailed(true);
+        return;
       }
-    } catch (error) {
-      setFetchError(
-        securityRequestError(error, t('security.findingUx.scripts.manual.fetchFailed')),
-      );
+      setFetchInfo(material);
+      setForm((previous) => ({ ...previous, content: material.content }));
+    } catch {
+      setFetchFailed(true);
     } finally {
       fetchingRef.current = false;
       setFetching(false);
@@ -630,7 +631,7 @@ function FindingScriptCards({
   };
 
   const submitManualCreate = async () => {
-    if (creatingRef.current) return;
+    if (creatingRef.current || fetchingRef.current) return;
     if (!form.content.trim()) {
       setCreateError(t('security.findingUx.scripts.manual.contentRequired'));
       return;
@@ -658,6 +659,8 @@ function FindingScriptCards({
       });
       if (response.code === 200 && response.data) {
         setForm(emptyForm);
+        setFetchInfo(null);
+        setFetchFailed(false);
         setCreateSavedNotice(true);
         onVersionsChange?.(true);
         setVersionsReload((value) => value + 1);
@@ -1523,18 +1526,19 @@ function FindingScriptCards({
                   <Input
                     aria-label={t('security.findingUx.scripts.manual.urlLabel')}
                     value={fetchUrl}
+                    disabled={fetching}
                     placeholder={t('security.findingUx.scripts.manual.urlPlaceholder')}
                     onChange={(e) => setFetchUrl(e.target.value)}
                   />
                   <Button
                     loading={fetching}
-                    disabled={!fetchUrl.trim() || fetching}
+                    disabled={!fetchUrl.trim() || fetching || creating}
                     onClick={() => void fetchMaterial()}
                   >
                     {t('security.findingUx.scripts.manual.fetchBtn')}
                   </Button>
                 </Space.Compact>
-                {fetchError && <Alert type="error" showIcon title={fetchError} />}
+                {fetchFailed && <Alert type="error" showIcon title={t('security.findingUx.scripts.manual.fetchFailed')} />}
                 {fetchInfo && (
                   <Alert
                     type={fetchInfo.truncated ? 'warning' : 'info'}
@@ -1552,6 +1556,7 @@ function FindingScriptCards({
                 <Input.TextArea
                   rows={6}
                   aria-label={t('security.findingUx.scripts.manual.contentLabel')}
+                  disabled={fetching}
                   value={form.content}
                   placeholder={t('security.findingUx.scripts.manual.contentPlaceholder')}
                   onChange={(e) => setForm((prev) => ({ ...prev, content: e.target.value }))}
@@ -1584,7 +1589,7 @@ function FindingScriptCards({
                 <Button
                   type="primary"
                   loading={creating}
-                  disabled={!form.content.trim() || creating}
+                  disabled={!form.content.trim() || creating || fetching}
                   onClick={() => void submitManualCreate()}
                 >
                   {t('security.findingUx.scripts.manual.saveBtn')}

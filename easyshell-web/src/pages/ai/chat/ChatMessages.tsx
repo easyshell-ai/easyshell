@@ -140,7 +140,6 @@ interface ChatMessagesProps {
   shellInvocations?: ShellInvocation[];
   pendingPlatformOperations?: PlatformOperationRequest[];
   onPlatformOperation?: (operationId: string, decision: 'confirm' | 'reject') => void;
-  reviewResult?: string;
   parallelProgress: Array<{ group: number; completed: number; total: number }>;
   currentSessionId: string;
   opsIncident?: boolean;
@@ -178,6 +177,7 @@ function messageStreamSegments(msg: ChatContextMessage): StreamSegment[] | null 
         call: {
           toolCallId: segment.toolCallId, toolName: segment.toolName,
           toolArgs: segment.toolArgs || '', toolResult: segment.toolResult,
+          toolOutcome: msg.role === 'assistant' ? segment.toolOutcome : undefined,
           ...(segment.questionId ? { questionId: segment.questionId } : {}),
           ...(segment.partStatus ? { partStatus: segment.partStatus } : {}),
         },
@@ -204,7 +204,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
   hasOlderMessages = false, loadingOlderMessages = false, onLoadOlderMessages,
   compaction,
   streamingRunId, terminalReply, streamingAgent, streamingStepDescription, streamingToolCalls, streamingHasDelegate,
-  reviewResult, parallelProgress, pendingPlatformOperations = [], onPlatformOperation, approvalLoading,
+  parallelProgress, pendingPlatformOperations = [], onPlatformOperation, approvalLoading,
   decidingApprovalTaskIds, pendingApprovals, liveApprovals, approvalHistory = EMPTY_APPROVAL_HISTORY,
   shellInvocations = EMPTY_SHELL_INVOCATIONS, currentSessionId, opsIncident = false,
   pendingQuestions = EMPTY_QUESTIONS, questionHistory = EMPTY_QUESTIONS,
@@ -816,7 +816,7 @@ const ChatMessages: React.FC<ChatMessagesProps> = ({
             shellInvocationsById={shellInvocationsById}
             renderPlatformOperation={renderPlatformOperation}
             platformOperationIds={pendingPlatformOperations.map(operation => operation.operationId)}
-            reviewResult={reviewResult} parallelProgress={parallelProgress} />
+            parallelProgress={parallelProgress} />
           {currentSessionId && liveActive && streamingRunId &&
             <EvidenceCards key={streamingRunId} sessionId={currentSessionId} runId={streamingRunId} readOnly onExpand={suspendFollow} />}
           {!liveActive && terminal?.runId && !terminal.message && !terminal.assistantMessageId &&

@@ -1,6 +1,6 @@
 import type { ApiResponse } from '../types';
 import { businessErrorCode } from '../i18n/visibleError';
-import { getAvailableConnectors } from './availableConnectors';
+import { getAvailableConnectors, isConnectorSelection, isQueryToken } from './availableConnectors';
 import request from './request';
 
 export const requestFields = ['query', 'topK', 'cursor'] as const;
@@ -45,9 +45,8 @@ export interface Trial {
 
 export type Action =
   | { kind: 'save'; input: ConnectorInput; source?: Connector }
-  | { kind: 'enable' | 'disable' | 'test'; source: Connector }
-  | { kind: 'try'; source: Connector; query: string }
-  | { kind: 'automatic'; source: Connector; automatic: boolean; terms: string[] };
+  | { kind: 'enable' | 'disable' | 'test' | 'clearLegacy'; source: Connector }
+  | { kind: 'try'; source: Connector; query: string };
 
 const base = '/v1/knowledge/connectors';
 
@@ -86,7 +85,8 @@ export async function listConnectors(signal: AbortSignal): Promise<Connector[]> 
 
 export async function publishedVersions(signal: AbortSignal) {
   const rows = checked(await getAvailableConnectors(signal));
-  return new Set(rows.map(row => row.selection));
+  return new Set(rows.filter(row => isConnectorSelection(row?.selection) && typeof row.name === 'string' && row.name.trim()
+    && Array.isArray(row.queryIds) && row.queryIds.some(isQueryToken)).map(row => row.selection));
 }
 
 export async function manageConnector(action: Action, signal: AbortSignal): Promise<{ connector: Connector; trial?: Trial }> {
@@ -100,14 +100,16 @@ export async function manageConnector(action: Action, signal: AbortSignal): Prom
   }
   const body = { version: action.source.version,
     ...(action.kind === 'try' && { query: action.query }),
-    ...(action.kind === 'automatic' && { automatic: action.automatic, terms: action.automatic ? action.terms : [] }),
+    ...(action.kind === 'clearLegacy' && { automatic: false, terms: [] }),
   };
-  const url = `${path}/${action.kind}`;
+  const url = `${path}/${action.kind === 'clearLegacy' ? 'automatic' : action.kind}`;
   if (action.kind === 'test' || action.kind === 'try') {
     const trial = checked(await request.post<never, ApiResponse<Trial>>(url, body, { signal }));
     if (!Array.isArray(trial.items) || trial.items.some(item => typeof item?.title !== 'string'
       || typeof item.snippet !== 'string' || typeof item.complete !== 'boolean')) throw new Error('EXTERNAL_INVALID_RESPONSE');
     return { connector: connector(trial.connector), trial: action.kind === 'try' ? trial : undefined };
   }
-  return { connector: connector(checked(await request.post<never, ApiResponse<Connector>>(url, body, { signal }))) };
+  const next = connector(checked(await request.post<never, ApiResponse<Connector>>(url, body, { signal })));
+  if (action.kind === 'clearLegacy' && (next.automatic || next.terms.length)) throw new Error('EXTERNAL_INVALID_RESPONSE');
+  return { connector: next };
 }

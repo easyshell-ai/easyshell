@@ -1,5 +1,5 @@
 import request from './request';
-import type { AiChatAttachment, ApiResponse } from '../types';
+import type { AiChatAttachment, ApiResponse, AttachmentExtraction } from '../types';
 
 export const MAX_CHAT_ATTACHMENTS = 6;
 export const CHAT_ATTACHMENT_ACCEPT = '.txt,.log,.json,.yaml,.yml,.md,.markdown,.pem,.key,text/plain,.png,.jpg,.jpeg,.gif,.webp,.pdf';
@@ -14,7 +14,7 @@ export interface PendingChatAttachment {
   error?: ChatAttachmentError;
 }
 
-export type LibraryUpload = Pick<AiChatAttachment, 'id' | 'name' | 'mediaType' | 'sizeBytes' | 'createdAt'> & {
+export type LibraryUpload = Pick<AiChatAttachment, 'id' | 'name' | 'mediaType' | 'sizeBytes' | 'createdAt'> & AttachmentExtraction & {
   inUse: boolean;
 };
 
@@ -23,6 +23,12 @@ export interface UploadPage {
   total: number;
   totalBytes: number;
   matches: number;
+}
+
+/** Storage identity is independent of whether the server could extract text. */
+export function hasStoredOriginal(file: Pick<AiChatAttachment, 'id' | 'sizeBytes'> | null | undefined): boolean {
+  return typeof file?.id === 'string' && file.id.length > 0 && file.id.trim() === file.id
+    && !file.id.startsWith('reuse:') && Number.isSafeInteger(file.sizeBytes) && file.sizeBytes > 0;
 }
 
 export function listMyUploads(query: string, page: number, limit: number, signal: AbortSignal): Promise<ApiResponse<UploadPage>> {
@@ -34,8 +40,7 @@ export function deleteUnusedUpload(id: string): Promise<ApiResponse<void>> {
 }
 
 export function uploadPreview(file: LibraryUpload): AiChatAttachment {
-  return { ...file, sessionId: null, messageId: null,
-    parseStatus: file.mediaType.startsWith('image/') ? 'IMAGE_READY' : 'TEXT_EXTRACTED' };
+  return { ...file, sessionId: null, messageId: null };
 }
 
 export function submissionAttachmentIds(files: PendingChatAttachment[]) {

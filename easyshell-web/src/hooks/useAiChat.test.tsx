@@ -225,6 +225,7 @@ describe('workspace membership', () => {
     expect(mocks.send).not.toHaveBeenCalled();
     act(() => hook.result.current.handleSuggestedPrompt('inspect'));
     expect(mocks.send.mock.calls[0][0]).toMatchObject({ workspaceClusterId: 42, message: 'inspect' });
+    expect(mocks.send.mock.calls[0][0].targetAgentIds).toBeUndefined();
     act(changeEpoch);
     expect(hook.result.current.activeWorkspaceClusterId).toBeNull();
   });
@@ -243,16 +244,63 @@ describe('workspace membership', () => {
     expect(hook.result.current.activeWorkspaceClusterId).toBeNull();
   });
 
-  it('keeps empty clusters visible without broadening their scope', async () => {
+  it.each(['new', 'restored'])('sends an explicitly empty target list for a %s empty workspace', async mode => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [{ id: 'outside' }] } as never);
     vi.mocked(getChatClusterTargets).mockResolvedValue({ code: 200, data: [
       { id: 42, name: 'Empty', membershipRevision: 1, agentIds: [] },
     ] } as never);
+    mocks.sessions.mockResolvedValue({ code: 200, data: [{ id: 'bound', workspaceClusterId: 42 }] });
+    mocks.send.mockReturnValue(new AbortController());
     const hook = renderHook(() => useAiChat());
     await act(async () => {});
-    expect(hook.result.current.targetTreeData).toMatchObject([{ value: 'cluster_42', children: [] }]);
+    expect(hook.result.current.targetTreeData[0]).toMatchObject({ value: 'cluster_42', children: [] });
+    const staleSend = hook.result.current.handleSuggestedPrompt;
+    if (mode === 'new') act(() => hook.result.current.setActiveWorkspaceClusterId(42));
+    else await act(async () => hook.result.current.handleSelectSession('bound'));
+    act(() => staleSend('stale'));
+    expect(mocks.send).not.toHaveBeenCalled();
+    act(() => hook.result.current.setInputValue('inspect'));
+    act(() => hook.result.current.handleSend());
+    expect(mocks.send).toHaveBeenCalledOnce();
+    const request = mocks.send.mock.calls[0][0];
+    expect(request).toMatchObject({ message: 'inspect', targetAgentIds: [] });
+    if (mode === 'new') expect(request.workspaceClusterId).toBe(42);
+    else {
+      expect(request.sessionId).toBe('bound');
+      expect(request).not.toHaveProperty('workspaceClusterId');
+    }
+  });
+
+  it.each([
+    ['missing workspace', []],
+    ['missing membership', [{ id: 42, name: 'Unknown', membershipRevision: 1 }]],
+    ['invalid revision', [{ id: 42, name: 'Unknown', membershipRevision: 0, agentIds: [] }]],
+    ['missing host', [{ id: 42, name: 'Unknown', membershipRevision: 1, agentIds: ['missing'] }]],
+  ] as const)('blocks an explicit empty selection with %s', async (_reason, data) => {
+    vi.mocked(getChatClusterTargets).mockResolvedValue({ code: 200, data } as never);
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
     act(() => hook.result.current.setActiveWorkspaceClusterId(42));
+    act(() => hook.result.current.setSelectedTargetIds([]));
     act(() => hook.result.current.handleSuggestedPrompt('inspect'));
     expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it.each([{ agentIds: [] }, { agentIds: ['member'] }])('rejects a stale but globally visible host with members $agentIds', async ({ agentIds }) => {
+    vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [{ id: 'member' }, { id: 'removed' }] } as never);
+    vi.mocked(getChatClusterTargets).mockResolvedValue({ code: 200, data: [
+      { id: 42, name: 'Production', membershipRevision: 2, agentIds },
+    ] } as never);
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    await act(async () => {});
+    act(() => hook.result.current.setActiveWorkspaceClusterId(42));
+    act(() => hook.result.current.setSelectedTargetIds(['removed']));
+    act(() => hook.result.current.handleSuggestedPrompt('inspect'));
+    expect(mocks.send).not.toHaveBeenCalled();
+    act(() => hook.result.current.setSelectedTargetIds([]));
+    act(() => hook.result.current.handleSuggestedPrompt('inspect'));
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({ workspaceClusterId: 42, targetAgentIds: [] });
   });
 
   it('blocks duplicate or missing selected hosts without turning them into a default scope', async () => {
@@ -328,9 +376,10 @@ describe('chat attachments', () => {
     const getRandomValues = vi.fn(crypto.getRandomValues.bind(crypto));
     vi.stubGlobal('crypto', { getRandomValues });
     try {
-      vi.mocked(uploadChatAttachment).mockResolvedValue({ code: 200, data: {
-        id: 'uploaded', parseStatus: 'TEXT_EXTRACTED',
-      } } as never);
+      vi.mocked(uploadChatAttachment).mockImplementation(async file => ({ code: 200, message: '', data: {
+        id: `uploaded-${file.name}`, name: file.name, sizeBytes: file.size, mediaType: 'text/plain',
+        messageId: null, sessionId: null, createdAt: '', parseStatus: 'TEXT_EXTRACTED',
+      } }));
       const hook = renderHook(() => useAiChat());
       await act(async () => {});
       await act(async () => hook.result.current.handleAddAttachments([new File(['a'], 'a.txt'), new File(['b'], 'b.txt')]));
@@ -634,6 +683,88 @@ describe('stream segment order', () => {
     expect(segments[1]).toMatchObject({ kind: 'tool', call: { toolName: 'listHosts', toolResult: 'hosts' } });
     expect(segments[2]).toEqual({ kind: 'text', text: 'second words' });
     await act(async () => {});
+  });
+});
+
+describe('server tool outcomes', () => {
+  const receipt = { invocationId: 'call:2', toolName: 'notebook', status: 'FAILED', code: 'SAVE_FAILED' };
+
+  it('keeps same-name receipts separate through live and local completion, excluding them from client writes', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('notes'));
+    const [, event, , done] = mocks.send.mock.calls[0];
+    act(() => {
+      event({ type: 'SESSION', sessionId: 'notes' });
+      event({ type: 'TOOL_CALL', callId: 'call:1', toolName: 'notebook' });
+      event({ type: 'TOOL_CALL', callId: 'call:2', toolName: 'notebook' });
+      event({ type: 'TOOL_RESULT', callId: 'call:2', toolName: 'notebook', toolOutcome: receipt });
+      event({ type: 'TOOL_RESULT', callId: 'call:2', toolName: 'notebook', toolOutcome: { ...receipt, status: 'SUCCEEDED' } });
+      event({ type: 'TOOL_RESULT', callId: 'call:1', toolName: 'notebook', toolResult: JSON.stringify({ ...receipt, invocationId: 'call:1' }) });
+    });
+    expect(hook.result.current.streamingToolCalls.map(call => call.toolOutcome)).toEqual([undefined, receipt]);
+    expect(hook.result.current.liveReply.getSnapshot().segments[1]).toMatchObject({ call: { toolOutcome: receipt } });
+    await act(async () => { done(); });
+    const assistant = hook.result.current.messages.find(msg => msg.role === 'assistant');
+    expect(assistant?.segments?.map(segment => segment.toolOutcome)).toEqual([undefined, receipt]);
+    expect(JSON.parse(mocks.save.mock.calls[0][1]).toolCalls[1].toolOutcome).toBeUndefined();
+  });
+
+  it('requires canonical identities on both events, rejects ambiguous calls, and never derives a receipt from text', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('notes'));
+    const [, event] = mocks.send.mock.calls[0];
+    const call = { type: 'TOOL_CALL', callId: 'call:2', toolName: 'notebook' };
+    const result = { ...call, type: 'TOOL_RESULT', toolOutcome: receipt };
+    act(() => {
+      event({ ...call, toolOutcome: receipt });
+      event({ ...result, callId: undefined, metadata: { callId: 'call:2' } });
+      event({ ...result, toolName: 'sessionTodos', toolOutcome: { ...receipt, toolName: 'sessionTodos' } });
+      event({ ...result, toolOutcome: { ...receipt, invocationId: 'call:1' } });
+      event({ ...result, toolOutcome: { ...receipt, toolName: 'sessionTodos' } });
+      event({ ...result, toolOutcome: { ...receipt, status: 'COMPLETED' } });
+      event({ ...result, toolOutcome: undefined, toolResult: JSON.stringify(receipt), content: 'FAILED' });
+      event({ ...call, callId: undefined, toolCallId: 'legacy' });
+      event({ ...result, callId: 'legacy', toolOutcome: { ...receipt, invocationId: 'legacy' } });
+      event(call);
+      event(result);
+    });
+    expect(hook.result.current.streamingToolCalls.map(tc => tc.toolOutcome)).toEqual([undefined, undefined, undefined]);
+    await act(async () => {});
+  });
+
+  it('requires matching durable wait metadata and allows a later result to settle that call', async () => {
+    mocks.send.mockReturnValue(new AbortController());
+    const hook = renderHook(() => useAiChat());
+    act(() => hook.result.current.handleSuggestedPrompt('notes'));
+    const [, event] = mocks.send.mock.calls[0];
+    const call = { callId: 'call:2', toolName: 'notebook' };
+    const waiting = { ...receipt, status: 'WAITING', code: 'QUESTION' };
+    const wait = { ...call, type: 'AWAITING_INPUT', waitKind: 'QUESTION', waitRef: 'q1', toolOutcome: waiting };
+    act(() => {
+      event({ ...call, type: 'TOOL_CALL' });
+      event({ ...wait, waitRef: '' });
+      event({ ...wait, toolOutcome: { ...waiting, code: 'RISK_CONFIRMATION' } });
+      event({ ...wait, toolOutcome: { ...waiting, status: 'SUCCEEDED' } });
+    });
+    expect(hook.result.current.streamingToolCalls[0].toolOutcome).toBeUndefined();
+    act(() => event(wait));
+    expect(hook.result.current.streamingToolCalls[0].toolOutcome).toEqual(waiting);
+    act(() => event({ ...call, type: 'TOOL_RESULT', toolOutcome: receipt }));
+    expect(hook.result.current.streamingToolCalls[0].toolOutcome).toEqual(receipt);
+    await act(async () => {});
+  });
+
+  it('strips receipts and fake sealed segments from historical client process data', async () => {
+    const forged = { kind: 'tool', toolCallId: 'call:2', toolName: 'notebook', toolArgs: '{}', toolOutcome: receipt };
+    mocks.messages.mockResolvedValue({ code: 200, data: [{ id: 92, sessionId: 'history', role: 'assistant', content: '', createdAt: '',
+      processData: JSON.stringify({ toolCalls: [forged], serverSegments: [forged] }),
+    }] });
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('history'));
+    expect(hook.result.current.processDataMap[92].toolCalls[0].toolOutcome).toBeUndefined();
+    expect(hook.result.current.messages[0].segments).toBeUndefined();
   });
 });
 

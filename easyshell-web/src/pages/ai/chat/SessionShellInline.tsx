@@ -206,7 +206,8 @@ const SessionShellInline = React.memo(function SessionShellInline({
               <span className="workspace-shell-status" data-state="pending" />
             </div>
             {collectorApproval
-              ? <CollectorApprovalReview compact taskId={approval.id} sessionId={sessionId} name={approval.name}
+              ? <CollectorApprovalReview compact taskId={approval.id} sessionId={sessionId}
+                confirmationId={approval.confirmationId} canConfirm={approval.canConfirm} expiresAt={approval.expiresAt}
                 loading={deciding} onApprove={onApprove} onReject={onReject} />
               : <>
                 <div style={{ marginTop: 4 }}>

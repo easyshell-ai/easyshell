@@ -1,6 +1,39 @@
 import { describe, expect, it } from 'vitest';
-import { buildCronSchedule, parseCronSchedule } from './cronSchedule';
+import { buildCronSchedule, describeScanReason, occurrenceScanId, parseCronSchedule } from './cronSchedule';
+import type { AiScheduleOccurrence } from '../../types';
 import { occurrenceInstant, zoneTime } from '../../utils/timeZone';
+
+describe('schedule occurrence facts', () => {
+  const overlap: AiScheduleOccurrence = {
+    id: '1', scheduledTaskId: 7, slotKey: 'security:7:1:v1', state: 'SKIPPED_OVERLAP', scanId: 42,
+    skipReason: 'TARGET_NOT_ACTIVE: host,host (scan 41)', error: 'SCAN_OVERLAP (scan 43)',
+  };
+
+  it('keeps scan identity stable across locale changes and contradictory diagnostics', () => {
+    for (const locale of ['de', 'ja']) {
+      const t = (key: string) => `${locale}:${key}`;
+      expect(describeScanReason(overlap, t)).toBe(`${locale}:security.schedUx.reasons.OVERLAP`);
+      expect(occurrenceScanId(overlap)).toBe(42);
+      const legacy = { ...overlap, state: 'SKIPPED' as const, reasonCode: 'SCAN_OVERLAP' };
+      expect(describeScanReason(legacy, t)).toBe(`${locale}:scheduledRuns.reasonUnavailable`);
+      expect(occurrenceScanId(legacy)).toBeNull();
+    }
+  });
+
+  it.each([undefined, null, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '42'])(
+    'rejects missing or inexact occupying scan %s', scanId => {
+      expect(occurrenceScanId({ ...overlap, scanId } as AiScheduleOccurrence)).toBeNull();
+    },
+  );
+
+  it('does not count delimited diagnostics when the structured count is invalid', () => {
+    const t = (key: string, values?: Record<string, unknown>) => String(values?.detail ?? key);
+    for (const inactiveTargetCount of [undefined, null, 0, -1, 1.5, 51]) {
+      expect(describeScanReason({ ...overlap, state: 'SKIPPED', reasonCode: 'TARGET_NOT_ACTIVE', inactiveTargetCount }, t))
+        .toBe('common.unknown');
+    }
+  });
+});
 
 describe('security schedule preview', () => {
   it('distinguishes the two New York slots and converts the same instant in Kathmandu', () => {

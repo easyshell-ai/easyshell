@@ -20,7 +20,6 @@ export function explain(labels: Labels, code: string) {
     case 'EXTERNAL_REBIND_REQUIRED': return labels.rebind;
     case 'EXTERNAL_INVALID_AUTH': case 'EXTERNAL_INVALID_SECRET': case 'EXTERNAL_INVALID_HEADERS': return labels.invalidSecret;
     case 'EXTERNAL_TRIAL_REQUIRED': return labels.trialRequired;
-    case 'EXTERNAL_INVALID_TERMS': return labels.termHint;
     case 'EXTERNAL_INVALID_QUERY': case 'EXTERNAL_QUERY_TOO_LONG': return labels.queryHint;
     case 'EXTERNAL_AUTH_FAILED': case 'EXTERNAL_FORBIDDEN': return labels.authFailed;
     case 'EXTERNAL_ADDRESS_DENIED': return labels.denied;

@@ -10,7 +10,6 @@ import { AgentStatusHeader, ExecutionPlanView } from './components';
 import { StreamingSegments, StreamingToolGroup } from './MessageRow';
 import PlanCard from './PlanCard';
 import ParallelTaskPanel from './ParallelTaskPanel';
-import ReviewResultCard from './ReviewResultCard';
 import type { LiveReplyReader, LiveReplySnapshot } from './liveReplyStore';
 import type { ApprovalRequest } from './types';
 
@@ -35,14 +34,13 @@ interface LiveReplyProps {
   renderPlatformOperation?: (id: string) => ReactNode;
   renderQuestion?: (id: string) => ReactNode;
   platformOperationIds?: string[];
-  reviewResult?: string;
   parallelProgress: Array<{ group: number; completed: number; total: number }>;
 }
 
 export default function LiveReply({
   active, reply, waitingForInput, childSessions, opsIncident, streamingPlan, streamingStepIndex,
   streamingAgent, streamingStepDescription, streamingToolCalls, streamingResults, approvalsByCallId, shellInvocationsById,
-  reviewResult, parallelProgress, renderPlatformOperation, renderQuestion, platformOperationIds,
+  parallelProgress, renderPlatformOperation, renderQuestion, platformOperationIds,
 }: LiveReplyProps) {
   const { token } = theme.useToken();
   const { t } = useTranslation();
@@ -58,7 +56,7 @@ export default function LiveReply({
   // CSS checks rendered Markdown output. Count only visible non-Markdown
   // progress here; a delegation marker itself has no row.
   const showWait = active && !modelReasoning && !investigating && !waitingForInput && !streamingPlan && !streamingAgent
-    && parallelProgress.length === 0 && !reviewResult
+    && parallelProgress.length === 0
     && !(useSegments ? segments.some(segment => segment.kind === 'facts' || segment.kind === 'tool' && segment.call.toolName !== 'delegateTask')
       : streamingToolCalls.length);
 
@@ -71,7 +69,6 @@ export default function LiveReply({
         ) : <ExecutionPlanView plan={streamingPlan} currentStepIndex={streamingStepIndex} />)}
         <AgentStatusHeader agent={streamingAgent} stepDescription={maskChatSecrets(streamingStepDescription)} />
         {parallelProgress.length > 0 && <ParallelTaskPanel groups={parallelProgress} />}
-        {reviewResult && <ReviewResultCard content={maskChatSecrets(reviewResult)} />}
         {useSegments
           ? <StreamingSegments live segments={segments} results={streamingResults} childSessions={childSessions} approvalsByCallId={approvalsByCallId}
               shellInvocationsById={shellInvocationsById} renderPlatformOperation={renderPlatformOperation} renderQuestion={renderQuestion} />

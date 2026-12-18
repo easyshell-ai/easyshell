@@ -85,6 +85,27 @@
   line-height: 1.4;
 }
 .workspace-composer-sources > span { flex: 1 1 20rem; min-width: 0; overflow-wrap: anywhere; }
+.workspace-source-query { display: grid; gap: 6px; overflow-wrap: anywhere; }
+.workspace-source-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  max-height: min(32dvh, 15rem);
+  overflow-y: auto;
+}
+.workspace-source-tokens label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding-inline: 6px;
+  cursor: pointer;
+}
+.workspace-source-tokens input { accent-color: var(--es-color-primary); }
+.workspace-source-tokens label:has(:checked) { background: var(--es-color-fill-tertiary); border-radius: 6px; }
+.workspace-source-tokens label:has(:disabled) { color: var(--es-color-text-tertiary); cursor: default; }
+.workspace-source-preview { display: block; overflow-wrap: anywhere; }
+.workspace-source-preview bdi { color: var(--es-color-text); font-family: monospace; }
 .workspace-composer-source {
   display: inline-flex;
   align-items: center;
@@ -105,7 +126,7 @@
 .workspace-composer-source:hover { background: var(--es-color-fill-secondary); }
 .workspace-composer-source:focus-visible { outline: 2px solid var(--es-color-primary); outline-offset: 2px; }
 @media (pointer: coarse), (max-width: 767px) {
-  .workspace-composer-source, .workspace-composer-sources .ant-btn { min-height: 44px; }
+  .workspace-composer-source, .workspace-composer-sources .ant-btn, .workspace-source-tokens label { min-height: 44px; }
   .workspace-composer-source bdi { white-space: normal; overflow-wrap: anywhere; text-align: start; }
 }
 .workspace-composer-toolbar { display: flex; align-items: center; gap: 6px; min-height: 32px; padding-top: 2px; }

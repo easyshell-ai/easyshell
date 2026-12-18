@@ -14,7 +14,7 @@ export default function ConnectorSummary({ source }: { source: Connector }) {
     <span className="kc-row">
       <strong><bdi>{source.name}</bdi></strong>
       <Tag color={source.enabled ? 'success' : undefined}>{t(source.enabled ? 'common.enabled' : 'common.disabled')}</Tag>
-      {source.enabled && <Tag>{source.automatic ? l.automatic : l.manual}</Tag>}
+      {source.enabled && <Tag>{l.manual}</Tag>}
     </span>
     {source.description && <span>{source.description}</span>}
     <span className="knowledge-document-context">

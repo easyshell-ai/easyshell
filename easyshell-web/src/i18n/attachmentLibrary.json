@@ -3,60 +3,60 @@
     "storage": "存储", "title": "我的资源", "search": "搜索文件名", "used": "已被对话引用",
     "empty": "暂无可复用的附件", "noMatch": "没有找到匹配的文件", "remove": "永久删除这份未使用的文件？",
     "hint": "这里列出你上传的聊天附件，不含 SSH 私钥。复用不会重复占用文件空间。只能删除未被消息引用的文件。",
-    "pick": "选中的文件会附到当前草稿，发送后 AI 才会读取。"
+    "pick": "选中的文件会附到当前草稿。复用文件不会重新提取文字。"
   },
   "zh-TW": {
     "storage": "儲存空間", "title": "我的資源", "search": "搜尋檔案名稱", "used": "對話已引用",
     "empty": "目前沒有可重複使用的附件", "noMatch": "找不到相符的檔案", "remove": "永久刪除此未使用的檔案？",
     "hint": "此處列出你上傳的對話附件，不含 SSH 私鑰。重複使用不會多佔檔案空間。只能刪除訊息未引用的檔案。",
-    "pick": "所選檔案將附加至目前的草稿，傳送後 AI 才會讀取。"
+    "pick": "所選檔案將附加至目前的草稿。重複使用檔案不會重新擷取文字。"
   },
   "en-US": {
     "storage": "Storage", "title": "My resources", "search": "Search filenames", "used": "In use in chat",
     "empty": "No reusable attachments yet", "noMatch": "No matching files", "remove": "Permanently delete this unused file?",
     "hint": "Your chat uploads, excluding SSH private keys. Reusing a file takes no extra file space. Only files not used in messages can be deleted.",
-    "pick": "Selected files are attached to your draft. The AI reads them when you send it."
+    "pick": "Selected files will be attached to your draft. Reusing a file won’t repeat text extraction."
   },
   "ja-JP": {
     "storage": "ストレージ", "title": "マイリソース", "search": "ファイル名で検索", "used": "チャットで使用中",
     "empty": "再利用できる添付ファイルはありません", "noMatch": "一致するファイルはありません", "remove": "未使用のファイルを完全に削除しますか？",
     "hint": "SSH 秘密鍵を除く自分のチャット添付ファイルです。再利用してもファイル容量は増えません。メッセージで使用されていないものだけ削除できます。",
-    "pick": "選択したファイルは下書きに添付され、送信時に AI が読み取ります。"
+    "pick": "選択したファイルは下書きに添付されます。再利用時にテキストの再抽出は行いません。"
   },
   "ko-KR": {
     "storage": "저장 공간", "title": "내 리소스", "search": "파일 이름 검색", "used": "대화에서 사용 중",
     "empty": "재사용할 첨부 파일이 없습니다", "noMatch": "일치하는 파일이 없습니다", "remove": "사용하지 않는 이 파일을 영구 삭제할까요?",
     "hint": "SSH 개인 키를 제외한 내 대화 첨부 파일입니다. 재사용해도 파일 저장 공간은 늘어나지 않습니다. 메시지에 사용하지 않은 파일만 삭제할 수 있습니다.",
-    "pick": "선택한 파일은 초안에 첨부되며 메시지를 보내면 AI가 읽습니다."
+    "pick": "선택한 파일을 초안에 첨부합니다. 파일을 다시 사용할 때는 텍스트를 다시 추출하지 않습니다."
   },
   "de-DE": {
     "storage": "Speicher", "title": "Meine Ressourcen", "search": "Dateinamen suchen", "used": "Im Chat verwendet",
     "empty": "Keine wiederverwendbaren Anhänge", "noMatch": "Keine passenden Dateien", "remove": "Diese ungenutzte Datei endgültig löschen?",
     "hint": "Ihre Chat-Uploads ohne private SSH-Schlüssel. Erneutes Anhängen benötigt keinen zusätzlichen Dateispeicher. Nur ungenutzte Dateien lassen sich löschen.",
-    "pick": "Die Dateien werden dem Entwurf angehängt. Die KI liest sie erst beim Senden."
+    "pick": "Die ausgewählten Dateien werden dem Entwurf angehängt. Der Text wird dabei nicht erneut extrahiert."
   },
   "fr-FR": {
     "storage": "Stockage", "title": "Mes ressources", "search": "Rechercher par nom", "used": "Utilisé dans une discussion",
     "empty": "Aucune pièce jointe réutilisable", "noMatch": "Aucun fichier correspondant", "remove": "Supprimer définitivement ce fichier inutilisé ?",
     "hint": "Vos fichiers de discussion, sauf les clés SSH privées. La réutilisation ne prend pas d’espace supplémentaire. Seuls les fichiers inutilisés peuvent être supprimés.",
-    "pick": "Les fichiers sélectionnés sont joints au brouillon. L’IA les lit à l’envoi."
+    "pick": "Les fichiers sélectionnés seront joints au brouillon sans nouvelle extraction du texte."
   },
   "es-ES": {
     "storage": "Almacenamiento", "title": "Mis recursos", "search": "Buscar por nombre", "used": "En uso en un chat",
     "empty": "No hay adjuntos reutilizables", "noMatch": "No hay archivos coincidentes", "remove": "¿Eliminar definitivamente este archivo sin usar?",
     "hint": "Tus archivos de chat, salvo las claves SSH privadas. Reutilizarlos no ocupa más espacio. Solo puedes borrar archivos que ningún mensaje utilice.",
-    "pick": "Los archivos se adjuntan al borrador. La IA los leerá cuando lo envíes."
+    "pick": "Los archivos seleccionados se adjuntarán al borrador sin volver a extraer el texto."
   },
   "pt-BR": {
     "storage": "Armazenamento", "title": "Meus recursos", "search": "Buscar por nome", "used": "Em uso na conversa",
     "empty": "Nenhum anexo reutilizável", "noMatch": "Nenhum arquivo encontrado", "remove": "Excluir este arquivo não usado permanentemente?",
     "hint": "Seus arquivos de conversa, exceto chaves SSH privadas. Reutilizar não ocupa mais espaço. Só é possível excluir arquivos que não foram usados em mensagens.",
-    "pick": "Os arquivos são anexados ao rascunho. A IA os lerá quando você enviar."
+    "pick": "Os arquivos selecionados serão anexados ao rascunho sem extrair o texto novamente."
   },
   "ru-RU": {
     "storage": "Хранилище", "title": "Мои ресурсы", "search": "Поиск по имени файла", "used": "Используется в чате",
     "empty": "Нет доступных вложений", "noMatch": "Файлы не найдены", "remove": "Удалить этот неиспользуемый файл навсегда?",
     "hint": "Ваши вложения в чатах, кроме закрытых ключей SSH. Повторное использование не занимает дополнительного места. Удалить можно только файлы, не прикреплённые к сообщениям.",
-    "pick": "Выбранные файлы прикрепятся к черновику. ИИ прочтёт их после отправки."
+    "pick": "Выбранные файлы будут прикреплены к черновику без повторного извлечения текста."
   }
 }

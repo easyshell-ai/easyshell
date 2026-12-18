@@ -5,6 +5,7 @@ import { getChatAttachment, getChatAttachmentBlob, isImageAttachment } from '../
 import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
 import type { AiChatAttachment } from '../../types';
 import { maskChatSecrets } from '../../utils/chatDisplay';
+import { extractionSummary } from './attachmentExtraction';
 
 export default function AttachmentPreview({ attachment, onClose }: {
   attachment: AiChatAttachment | null;
@@ -42,9 +43,10 @@ function PreviewContent({ id }: { id: string }) {
   if (epoch !== opened || result === undefined) return <Spin />;
   if (!result) return <Alert type="error" title={t('chat.attachments.previewFailed')} />;
   const { data, imageUrl } = result;
-  if (imageUrl) return <img src={imageUrl} alt={maskChatSecrets(data.name)} style={{ maxWidth: '100%', maxHeight: 480, display: 'block', margin: '0 auto' }} />;
   return <>
-    {data.truncated && <Alert type="info" title={t('chat.attachments.truncated')} />}
-    <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 400, overflow: 'auto' }}>{maskChatSecrets(data.text ?? '')}</pre>
+    <div role="status" style={{ overflowWrap: 'anywhere', marginBlockEnd: 8 }}>{extractionSummary(t, data)}</div>
+    {data.truncated === true && <Alert type="info" title={t('chat.attachments.truncated')} />}
+    {imageUrl ? <img src={imageUrl} alt={maskChatSecrets(data.name)} style={{ maxWidth: '100%', maxHeight: 480, display: 'block', margin: '0 auto' }} />
+      : data.text && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 400, overflow: 'auto' }}>{maskChatSecrets(data.text)}</pre>}
   </>;
 }

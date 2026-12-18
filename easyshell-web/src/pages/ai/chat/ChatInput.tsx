@@ -12,9 +12,10 @@ import AttachmentLibrary from '../../../components/conversation/AttachmentLibrar
 import type { AiChatAttachment } from '../../../types';
 import { getChatMcpConnections, getExtensions } from '../../../api/extensions';
 import { getKnowledgeBases } from '../../../api/customKnowledge';
-import { getAvailableConnectors } from '../../../api/availableConnectors';
+import { getAvailableConnectors, isConnectorSelection, isQueryToken, MAX_CONNECTOR_QUERY_IDS, validConnectorQuery } from '../../../api/availableConnectors';
 import { chatConnectorLabels } from '../../../i18n/chatConnectors';
 import AttachmentPreview from '../../../components/conversation/AttachmentPreview';
+import { extractionSummary, imageReady } from '../../../components/conversation/attachmentExtraction';
 import { useTranslation } from 'react-i18next';
 import { useWorkspaceModels } from '../../../hooks/useWorkspaceModels';
 import { useMediaQuery, useResponsive } from '../../../hooks/useResponsive';
@@ -39,8 +40,9 @@ import './chat-workspace.css';
 const { TextArea } = Input;
 
 type ResourceKind = Exclude<ComposerResource, ReferenceKind> | 'connector' | 'reference' | 'library';
-type ResourceOption = { value: string; label: string; selection?: string };
+type ResourceOption = { value: string; label: string; selection?: string; queryIds?: string[] };
 type SourceLabel = { view: number; id: string; name: string };
+type PinnedSource = SourceLabel & { queryIds: readonly string[] };
 
 function DesktopTargetChooser({ groups, ids, onChange, loading }: React.ComponentProps<typeof MobileTargetChooser>) {
   const { t } = useTranslation();
@@ -101,7 +103,8 @@ interface ChatInputProps {
   chatView?: number;
   connectorDisabled?: boolean;
   connectorId?: string;
-  onConnectorChange?: (id?: string) => void;
+  connectorQueryIds?: readonly string[];
+  onConnectorChange?: (id?: string, queryIds?: readonly string[]) => void;
   provider: string;
   model: string;
   reasoningEffort?: ReasoningEffort;
@@ -148,7 +151,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   agentKey, agentOptions, onAgentChange,
   executionMode = 'BUILD', onExecutionModeChange,
   resourceScopeLocked = false, resourceScopeLoading = false, extensionsAllowed = true,
-  chatView = 0, connectorDisabled = false, connectorId, onConnectorChange,
+  chatView = 0, connectorDisabled = false, connectorId, connectorQueryIds, onConnectorChange,
   provider, model, reasoningEffort = '', onReasoningEffortChange,
   autoApprove, onAutoApproveChange, autoApproveSaving, retryApprovalLoad, approvalSessionId,
   inputValue, enableTools, loading, readOnly = false, isStreaming, canStop = isStreaming,
@@ -182,8 +185,8 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const [resourceOptions, setResourceOptions] = useState<ResourceOption[]>([]);
   const [resourceLabels, setResourceLabels] = useState<Record<string, string>>({});
   const [referenceLabel, setReferenceLabel] = useState<SourceLabel>();
-  const [sourceLabel, setSourceLabel] = useState<SourceLabel>();
-  const [undoSource, setUndoSource] = useState<SourceLabel>();
+  const [sourceLabel, setSourceLabel] = useState<PinnedSource>();
+  const [undoSource, setUndoSource] = useState<PinnedSource>();
   const addContextRef = useRef<React.ComponentRef<typeof Button>>(null);
   const resourceSelectRef = useRef<RefSelectProps>(null);
   const resourceHintRef = useRef<HTMLElement | null>(null);
@@ -195,6 +198,11 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const [resourcesLoading, setResourcesLoading] = useState(false);
   const [resourcesError, setResourcesError] = useState(false);
   const [selectedResourceId, setSelectedResourceId] = useState<string>();
+  const [queryIds, setQueryIds] = useState<string[]>([]);
+  const selectResource = (value?: string) => {
+    setSelectedResourceId(value);
+    setQueryIds([]);
+  };
   const [resourceSearch, setResourceSearch] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<AiChatAttachment | null>(null);
@@ -224,7 +232,9 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const resourcePicker = activePicker === 'reference' || activePicker === 'library' ? null : activePicker;
   if (picker && !activePicker) setPicker(null);
   if (undoSource && (undoSource.view !== chatView || !canSelectResource('connector'))) setUndoSource(undefined);
-  const selectedSource = sourceLabel?.view === chatView && sourceLabel.id === connectorId ? sourceLabel : undefined;
+  const selectedSource = sourceLabel?.view === chatView && sourceLabel.id === connectorId
+    && connectorQueryIds?.length === sourceLabel.queryIds.length
+    && connectorQueryIds.every((id, index) => id === sourceLabel.queryIds[index]) ? sourceLabel : undefined;
   const sourceName = selectedSource?.name || sourceLabels.useSource;
   const unavailableSource = !!connectorId && (!selectedSource || !canSelectResource('connector'));
   const unavailableSelection = draft.referenceConflict || [...draft.selected.keys()].some(kind => {
@@ -238,7 +248,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
     || ((draft.selected.size > 0 || !!connectorId) && !draft.body.trim())
     || unavailableSource || submitting || !!activePicker
     || unavailableSelection || loading || attachmentsUploading || attachments.some(item => item.status !== 'ready');
-  const hasImageAttachment = attachments.some(item => item.attachment?.mediaType?.startsWith('image/'));
+  const hasImageAttachment = attachments.some(item => imageReady(item.attachment));
   const workspaceModels = useWorkspaceModels();
 
   useEffect(() => {
@@ -250,9 +260,12 @@ const ChatInput: React.FC<ChatInputProps> = ({
         const response = await getAvailableConnectors(signal);
         if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('Sources unavailable');
         // Keep opaque selections out of the select's DOM and accessibility tree.
-        return response.data.flatMap((item, index) => typeof item?.selection === 'string' && item.selection.trim()
-          && typeof item.name === 'string' && item.name.trim()
-          ? [{ value: String(index), label: maskChatSecrets(item.name.trim()), selection: item.selection }] : []);
+        return response.data.flatMap((item, index) => {
+          if (!isConnectorSelection(item?.selection) || typeof item.name !== 'string' || !item.name.trim()
+            || !Array.isArray(item.queryIds)) return [];
+          const queryIds = [...new Set(item.queryIds.filter(isQueryToken))];
+          return queryIds.length ? [{ value: String(index), label: maskChatSecrets(item.name.trim()), selection: item.selection, queryIds }] : [];
+        });
       }
       const response = resourcePicker === 'knowledge' ? await getKnowledgeBases()
         : resourcePicker === 'mcp' ? await getChatMcpConnections() : await getExtensions();
@@ -269,7 +282,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
 
   const closeResourcePicker = () => {
     setPicker(null);
-    setSelectedResourceId(undefined);
+    selectResource();
   };
 
   const afterPickerClose = useCallback((reference = false) => {
@@ -307,23 +320,25 @@ const ChatInput: React.FC<ChatInputProps> = ({
     setResourcesLoading(!separate);
     setResourcesError(false);
     setResourceOptions([]);
-    setSelectedResourceId(undefined);
+    selectResource();
     setResourceSearch('');
   };
 
+  const option = selectedResourceId ? resourceOptions.find(item => item.value === selectedResourceId) : undefined;
+  const cannotConfirmResource = resourcesLoading || resourcesError || !option
+    || !resourcePicker || !canSelectResource(resourcePicker)
+    || (resourcePicker === 'connector' && (!validConnectorQuery(queryIds) || !queryIds.every(id => option.queryIds?.includes(id))));
   const useSelectedResource = () => {
-    if (!selectedResourceId || !resourcePicker || !canSelectResource(resourcePicker)) return;
-    const option = resourceOptions.find(item => item.value === selectedResourceId);
-    if (!option) return;
+    if (cannotConfirmResource || !option || !resourcePicker) return;
     if (resourcePicker === 'connector') {
       if (!option.selection) return;
       setUndoSource(selectedSource?.id !== option.selection ? selectedSource : undefined);
-      setSourceLabel({ view: chatView, id: option.selection, name: option.label });
-      onConnectorChange?.(option.selection);
+      setSourceLabel({ view: chatView, id: option.selection, name: option.label, queryIds });
+      onConnectorChange?.(option.selection, queryIds);
     } else {
       const selected = new Map(draft.selected);
-      selected.set(resourcePicker, selectedResourceId);
-      setResourceLabels(current => ({ ...current, [selectedResourceId]: option.label }));
+      selected.set(resourcePicker, option.value);
+      setResourceLabels(current => ({ ...current, [option.value]: option.label }));
       onInputChange(composeResourceDraft(selected, draft.body));
     }
     returnFocus.current = { view: chatView, reference: false, confirmed: true };
@@ -388,8 +403,26 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const resourceHint = resourcePicker === 'connector' ? sourceLabels.sharing
     : resourcePicker === 'mcp' ? t('workspace.composer.mcpApprovalHint')
     : resourcePicker === 'skill' ? t('workspace.composer.skillHint') : t('workspace.composer.knowledgeHint');
-  const cannotConfirmResource = resourcesLoading || resourcesError || !selectedResourceId
-    || !resourcePicker || !canSelectResource(resourcePicker);
+  const queryPreview = (ids: readonly string[]) => <span className="workspace-source-preview">
+    {sourceLabels.preview} <bdi dir="ltr" translate="no">{ids.join(' ')}</bdi>
+  </span>;
+  const queryPicker = resourcePicker === 'connector' && option?.queryIds && (
+    <div className="workspace-source-query" role="group" aria-label={sourceLabels.choose}>
+      <span>{sourceLabels.choose} ({queryIds.length}/{MAX_CONNECTOR_QUERY_IDS})</span>
+      <div className="workspace-source-tokens">
+        {option.queryIds.map(id => {
+          const checked = queryIds.includes(id);
+          return <label key={id}>
+            <input type="checkbox" checked={checked} disabled={!checked && !validConnectorQuery([...queryIds, id])}
+              onChange={() => setQueryIds(current => current.includes(id)
+                ? current.filter(value => value !== id) : [...current, id])} />
+            <bdi dir="ltr" translate="no">{id}</bdi>
+          </label>;
+        })}
+      </div>
+      <div aria-live="polite">{queryIds.length > 0 && queryPreview(queryIds)}</div>
+    </div>
+  );
   const filteredResources = resourceOptions.filter(option => option.label.toLowerCase().includes(resourceSearch.trim().toLowerCase()));
   const noSources = resourcePicker === 'connector' && !resourcesLoading && !resourceOptions.length;
   const targetSummary = (
@@ -473,17 +506,24 @@ const ChatInput: React.FC<ChatInputProps> = ({
             if (canAttach) onAddAttachments(Array.from(event.target.files || []));
             event.target.value = '';
           }} />}
-        {attachments.length > 0 && <div aria-live="polite" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, padding: 8 }}>
-          {attachments.map(item => <div key={item.key} style={{ border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadius, padding: 4, maxWidth: '100%' }}>
-            <Button type="text" size="small" disabled={item.status !== 'ready'} style={{ maxWidth: '100%' }}
-              icon={item.status === 'uploading' ? <LoadingOutlined /> : <PaperClipOutlined />}
-              onClick={() => setPreview(item.attachment || null)}><span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.name}</span></Button>
-            <span style={{ color: item.status === 'failed' ? token.colorError : token.colorTextSecondary }}>
-              {t(`chat.attachments.${item.error || item.status}`)}
-            </span>
-            <Button type="text" size="small" icon={<CloseOutlined />} aria-label={t('chat.attachments.remove', { name: item.name })}
-              onClick={() => onRemoveAttachment?.(item.key)} />
-          </div>)}
+        {attachments.length > 0 && <div aria-live="polite" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, padding: 8, maxHeight: '30dvh', overflowY: 'auto' }}>
+          {attachments.map(item => {
+            const name = maskChatSecrets(item.name);
+            const descriptionId = `attachment-${item.key}`;
+            return <div key={item.key} aria-atomic="true" style={{ border: `1px solid ${token.colorBorder}`, borderRadius: token.borderRadius,
+              padding: 4, minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Button type="text" size="small" disabled={item.status !== 'ready'} style={{ minWidth: 0, minHeight: 32 }}
+                  aria-describedby={descriptionId} icon={item.status === 'uploading' ? <LoadingOutlined aria-hidden /> : <PaperClipOutlined aria-hidden />}
+                  onClick={() => setPreview(item.attachment || null)}><span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span></Button>
+                <Button type="text" size="small" icon={<CloseOutlined aria-hidden />} aria-label={t('chat.attachments.remove', { name })}
+                  style={{ minWidth: 32, minHeight: 32 }} onClick={() => onRemoveAttachment?.(item.key)} />
+              </div>
+              <div id={descriptionId} style={{ paddingInline: 4, fontSize: token.fontSizeSM, color: item.status === 'failed' ? token.colorError : token.colorTextSecondary }}>
+                {item.status === 'ready' && item.attachment ? extractionSummary(t, item.attachment) : t(`chat.attachments.${item.error || item.status}`)}
+              </div>
+            </div>;
+          })}
           <div style={{ width: '100%', color: token.colorTextSecondary }}>{t('chat.attachments.taskRequired')}</div>
           {hasImageAttachment && <div className="workspace-attachment-hint">
             {t('chat.attachments.imageModelHint')}
@@ -514,12 +554,13 @@ const ChatInput: React.FC<ChatInputProps> = ({
           {undoSource && <Button type="link" size="small" aria-label={`${sourceLabels.undo}: ${undoSource.name}`}
             onClick={() => {
               setSourceLabel(undoSource);
-              onConnectorChange?.(undoSource.id);
+              onConnectorChange?.(undoSource.id, undoSource.queryIds);
               setUndoSource(undefined);
               inputRef.current?.focus({ preventScroll: true });
             }}>{sourceLabels.undo}</Button>}
           {connectorId && <span id={sourceHintId}>{sourceConflict ? sourceLabels.conflict
-            : unavailableSource ? t('workspace.composer.unavailableSelection') : sourceLabels.sharing}</span>}
+            : unavailableSource ? t('workspace.composer.unavailableSelection') : sourceLabels.sharing}
+            {selectedSource && queryPreview(selectedSource.queryIds)}</span>}
         </div>}
         {unavailableSelection && !connectorId && <div className="workspace-attachment-hint">{t('workspace.composer.unavailableSelection')}</div>}
         <TextArea
@@ -842,13 +883,15 @@ const ChatInput: React.FC<ChatInputProps> = ({
                 prefix={<SearchOutlined aria-hidden />} placeholder={t('workspace.composer.selectResource')}
                 value={resourceSearch} onChange={event => {
                   setResourceSearch(event.target.value);
-                  setSelectedResourceId(undefined);
+                  selectResource();
                 }} allowClear />
               {resourcesLoading ? <Spin /> : filteredResources.map(option => (
-                <ComposerSheetOption key={option.value} selected={option.value === selectedResourceId}
-                  onClick={() => setSelectedResourceId(option.value)}>
-                  {option.label}
-                </ComposerSheetOption>
+                <React.Fragment key={option.value}>
+                  <ComposerSheetOption selected={option.value === selectedResourceId} onClick={() => selectResource(option.value)}>
+                    {option.label}
+                  </ComposerSheetOption>
+                  {option.value === selectedResourceId && queryPicker}
+                </React.Fragment>
               ))}
               {!resourcesLoading && !filteredResources.length && (
                 <p className="workspace-composer-sheet-note">{t('workspace.composer.noResources')}</p>
@@ -879,8 +922,9 @@ const ChatInput: React.FC<ChatInputProps> = ({
             : noSources ? <Typography.Text role="status">{sourceLabels.empty}</Typography.Text>
             : <Select ref={resourceSelectRef} aria-label={t('workspace.composer.selectResource')} showSearch optionFilterProp="label"
                 style={{ width: '100%' }} loading={resourcesLoading} disabled={resourcesLoading}
-                value={selectedResourceId} options={resourceOptions.map(({ value, label }) => ({ value, label }))} onChange={setSelectedResourceId}
+                value={selectedResourceId} options={resourceOptions.map(({ value, label }) => ({ value, label }))} onChange={selectResource}
                 placeholder={t('workspace.composer.selectResource')} notFoundContent={t('workspace.composer.noResources')} />}
+          {queryPicker}
         </Space>
       </Modal>}
       <ReferencePicker key={chatView} open={referenceOpen} mobile={isMobile} onSelect={selectReference}

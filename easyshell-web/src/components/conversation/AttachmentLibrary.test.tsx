@@ -38,6 +38,18 @@ afterEach(() => {
 });
 
 describe('personal attachment library', () => {
+  it('describes extraction limits in the picker and keeps the original selectable', async () => {
+    const onAdd = vi.fn();
+    const limited: LibraryUpload = { ...upload('limited'), parseStatus: 'SIZE_LIMIT', extractionCoverage: 'NONE' };
+    list.mockResolvedValueOnce(page([limited, { ...upload('legacy'), mediaType: 'image/png' }]));
+    showLibrary({ remaining: 1, attached: [], onAdd });
+    const checkbox = await screen.findByRole('checkbox', { name: limited.name, description: 'chat.attachments.sizeLimit' });
+    expect(screen.getByText('chat.attachments.unverified')).toBeTruthy();
+    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByRole('button', { name: /common.add/ }));
+    expect(onAdd).toHaveBeenCalledWith([limited]);
+  });
+
   it('keeps the latest search results when an older search finishes last', async () => {
     list.mockResolvedValueOnce(page([upload('initial')]));
     const finishOld = delayNextPage();

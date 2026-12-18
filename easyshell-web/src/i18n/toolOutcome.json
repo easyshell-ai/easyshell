@@ -1,0 +1,42 @@
+{
+  "en-US": {
+    "SUCCEEDED": "Succeeded", "ACCEPTED": "Accepted", "REJECTED": "Rejected", "FAILED": "Failed",
+    "WAITING": "Waiting", "CANCELLED": "Cancelled", "TIMED_OUT": "Timed out", "UNKNOWN": "Outcome unknown"
+  },
+  "zh-CN": {
+    "SUCCEEDED": "成功", "ACCEPTED": "已受理", "REJECTED": "已拒绝", "FAILED": "失败",
+    "WAITING": "等待中", "CANCELLED": "已取消", "TIMED_OUT": "已超时", "UNKNOWN": "结果未知"
+  },
+  "zh-TW": {
+    "SUCCEEDED": "成功", "ACCEPTED": "已受理", "REJECTED": "已拒絕", "FAILED": "失敗",
+    "WAITING": "等待中", "CANCELLED": "已取消", "TIMED_OUT": "已逾時", "UNKNOWN": "結果未知"
+  },
+  "ja-JP": {
+    "SUCCEEDED": "成功", "ACCEPTED": "受付済み", "REJECTED": "拒否", "FAILED": "失敗",
+    "WAITING": "待機中", "CANCELLED": "キャンセル済み", "TIMED_OUT": "タイムアウト", "UNKNOWN": "結果不明"
+  },
+  "ko-KR": {
+    "SUCCEEDED": "성공", "ACCEPTED": "접수됨", "REJECTED": "거부됨", "FAILED": "실패",
+    "WAITING": "대기 중", "CANCELLED": "취소됨", "TIMED_OUT": "시간 초과", "UNKNOWN": "결과 알 수 없음"
+  },
+  "de-DE": {
+    "SUCCEEDED": "Erfolgreich", "ACCEPTED": "Angenommen", "REJECTED": "Abgelehnt", "FAILED": "Fehlgeschlagen",
+    "WAITING": "Wartend", "CANCELLED": "Abgebrochen", "TIMED_OUT": "Zeitüberschreitung", "UNKNOWN": "Ergebnis unbekannt"
+  },
+  "fr-FR": {
+    "SUCCEEDED": "Réussite", "ACCEPTED": "Accepté", "REJECTED": "Refusé", "FAILED": "Échec",
+    "WAITING": "En attente", "CANCELLED": "Annulé", "TIMED_OUT": "Délai dépassé", "UNKNOWN": "Résultat inconnu"
+  },
+  "es-ES": {
+    "SUCCEEDED": "Éxito", "ACCEPTED": "Aceptado", "REJECTED": "Rechazado", "FAILED": "Fallido",
+    "WAITING": "En espera", "CANCELLED": "Cancelado", "TIMED_OUT": "Tiempo agotado", "UNKNOWN": "Resultado desconocido"
+  },
+  "pt-BR": {
+    "SUCCEEDED": "Sucesso", "ACCEPTED": "Aceito", "REJECTED": "Recusado", "FAILED": "Falha",
+    "WAITING": "Aguardando", "CANCELLED": "Cancelado", "TIMED_OUT": "Tempo esgotado", "UNKNOWN": "Resultado desconhecido"
+  },
+  "ru-RU": {
+    "SUCCEEDED": "Успешно", "ACCEPTED": "Принято", "REJECTED": "Отклонено", "FAILED": "Ошибка",
+    "WAITING": "Ожидание", "CANCELLED": "Отменено", "TIMED_OUT": "Время истекло", "UNKNOWN": "Результат неизвестен"
+  }
+}

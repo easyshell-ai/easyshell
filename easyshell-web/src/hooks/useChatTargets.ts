@@ -9,6 +9,16 @@ import type { Agent } from '../types';
 type Cluster = Omit<ChatClusterTarget, 'agentIds'> & { agents: Agent[] };
 type Catalog = { hosts: Agent[]; clusters: Map<number, Cluster>; ungrouped: Agent[]; byId: Map<string, Agent> };
 
+export function validChatTargets(workspaceId: number | null, workspace: Cluster | undefined,
+  ids: string[] | undefined, visible: Pick<ReadonlySet<string>, 'has'> | undefined) {
+  if (workspaceId != null && (workspace?.id !== workspaceId || !Array.isArray(workspace.agents))) return false;
+  if (!ids?.length) return true;
+  if (new Set(ids).size !== ids.length || ids.some(id => !visible?.has(id))) return false;
+  if (!workspace) return true;
+  const members = new Set(workspace.agents.map(agent => agent.id));
+  return ids.every(id => members.has(id));
+}
+
 async function loadCatalog(signal: AbortSignal): Promise<Catalog> {
   const [targets, hosts] = await Promise.all([getChatClusterTargets(signal), getHostList(signal)]);
   if (targets.code !== 200 || !Array.isArray(targets.data) || hosts.code !== 200 || !Array.isArray(hosts.data)) {

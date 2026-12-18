@@ -1,15 +1,11 @@
 import { useEffect, useId, useState } from 'react';
-import { Button, Input, Select, Tag, Typography } from 'antd';
+import { Button, Input, Tag, Typography } from 'antd';
 import { EditOutlined, SearchOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { Action, Connector, Trial } from '../../../api/connectorManagement';
 import { useDocumentLabels } from '../documentTools';
 import ConnectorSummary from './ConnectorSummary';
 import { useConnectorLabels } from './labels';
-import vocabulary from './connectorTerms.json';
-
-// ExternalQuery.GENERIC and CODES, excluding standalone "check" (ignored without "health").
-const options = vocabulary.map(value => ({ value, label: value }));
 
 interface Props {
   source: Connector;
@@ -20,32 +16,6 @@ interface Props {
   trial?: Trial;
   clearTrial: () => void;
   cancel: () => void;
-}
-
-function Automatic({ source, blocked, run, action }: Props) {
-  const l = useConnectorLabels();
-  const id = useId();
-  const [terms, setTerms] = useState(source.terms);
-  const unchanged = source.automatic && terms.length === source.terms.length && terms.every(term => source.terms.includes(term));
-  return <section className="kc-stack">
-    <h3>{l.automatic}</h3>
-    <p>{l.autoHint}</p>
-    <div>
-      <label htmlFor={id}>{l.terms} · {terms.length}/16</label>
-      <Select<string[]> id={id} mode="multiple" showSearch maxCount={16} value={terms} options={options} virtual={false}
-        disabled={blocked || !!action} placeholder={l.terms} aria-describedby={`${id}-hint`}
-        onChange={setTerms} getPopupContainer={node => node.parentElement!} />
-      <Typography.Text id={`${id}-hint`} type="secondary">{l.termHint}</Typography.Text>
-    </div>
-    <div className="kc-row">
-      <Button disabled={blocked || !!action || !terms.length || unchanged || terms.some(term => !vocabulary.includes(term))}
-        onClick={() => run({ kind: 'automatic', source, automatic: true, terms })}>
-        {source.automatic ? l.updateTerms : l.optIn}
-      </Button>
-      {source.automatic && <Button disabled={blocked || !!action}
-        onClick={() => run({ kind: 'automatic', source, automatic: false, terms: [] })}>{l.optOut}</Button>}
-    </div>
-  </section>;
 }
 
 export default function ConnectorDetails(props: Props) {
@@ -113,6 +83,7 @@ export default function ConnectorDetails(props: Props) {
     </section>
     <section className="kc-stack">
       <h3>{l.access}</h3>
+      <p>{l.chatChoice}</p>
       <p>{source.enabled ? l.disableHint : ready ? l.enableHint : l.trialRequired}</p>
       <div>
         <Button type={source.enabled || !ready ? 'default' : 'primary'} danger={source.enabled}
@@ -126,6 +97,10 @@ export default function ConnectorDetails(props: Props) {
         </Button>
       </div>
     </section>
-    {source.enabled && <Automatic key={source.version} {...props} />}
+    {source.enabled && (source.automatic || source.terms.length > 0) && <section className="kc-stack">
+      <p>{l.legacyHint}</p>
+      <div><Button disabled={disabled} loading={action === 'clearLegacy'}
+        onClick={() => run({ kind: 'clearLegacy', source })}>{l.clearLegacy}</Button></div>
+    </section>}
   </>;
 }

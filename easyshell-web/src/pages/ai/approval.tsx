@@ -24,6 +24,8 @@ import {
 import { useTranslation } from 'react-i18next';
 import { getPendingApprovals, approveExecution, rejectExecution, type ApprovalTask } from '../../api/ai';
 import { isCollectorApproval } from '../../api/aiOps';
+import { collectorReview } from './collectorReview';
+import { maskChatSecrets } from '../../utils/chatDisplay';
 import { getTaskDetail } from '../../api/task';
 import { getSessionEpoch } from '../../api/request';
 import { useVerifiedSession, type VerifiedSession } from '../../contexts/verifiedSession';
@@ -37,7 +39,24 @@ import '../../styles/ops-table.css';
 import './approval.css';
 
 const { Title } = Typography;
-const canApprove = (row: ApprovalTask) => row.confirmation?.confirmable === true && row.riskLevel !== 'BANNED';
+function canApprove(row: ApprovalTask, actor: number) {
+  if (row.confirmation?.confirmable !== true || row.riskLevel === 'BANNED') return false;
+  if (isCollectorApproval(row) || isCollectorApproval(row.confirmation) || row.confirmation.collector != null) {
+    return !!collectorReview(row, row.confirmation, actor);
+  }
+  return true;
+}
+
+function sameReview(task: ApprovalTask, latest: ApprovalTask, actor: number) {
+  if (!canApprove(task, actor) || !canApprove(latest, actor) || task.source !== latest.source) return false;
+  if (!isCollectorApproval(task)) return true;
+  const before = collectorReview(task, task.confirmation, actor);
+  const after = collectorReview(latest, latest.confirmation, actor);
+  return !!before && !!after && before.ruleName === after.ruleName && before.intervalSeconds === after.intervalSeconds
+    && before.timeoutSeconds === after.timeoutSeconds && before.scriptPreview === after.scriptPreview
+    && before.targets.length === after.targets.length && before.targets.every((target, index) =>
+      target.agentId === after.targets[index].agentId && target.generation === after.targets[index].generation);
+}
 
 function pendingReview(row: ApprovalTask) {
   return row.approvalStatus === 'pending' && row.confirmation?.status === 'pending'
@@ -93,7 +112,8 @@ function ApprovalInbox({ embedded = false, scope, onListLoaded, session }: Appro
       owner.current = null;
     };
   }, [view]);
-  const [scriptModal, setScriptModal] = useState<{ visible: boolean; content: string; name: string; confirmation?: TaskDetail['confirmation'] }>({
+  const [scriptModal, setScriptModal] = useState<{ visible: boolean; content: string; name: string;
+    intervalSeconds?: number; confirmation?: TaskDetail['confirmation'] }>({
     visible: false,
     content: '',
     name: '',
@@ -140,7 +160,7 @@ function ApprovalInbox({ embedded = false, scope, onListLoaded, session }: Appro
       const latest = await reviewTask(taskId, signal);
       if (!current() || document.hidden) return;
       if (!latest || latest.confirmation?.id !== expected.id || latest.confirmation.submittedBy !== accountId
-        || (approve && !canApprove(latest))) {
+        || (approve && !sameReview(task, latest, accountId))) {
         message.warning(t('task.confirmation.unavailable'));
         return;
       }
@@ -180,8 +200,14 @@ function ApprovalInbox({ embedded = false, scope, onListLoaded, session }: Appro
     </Tag>
   );
   const submittedBy = (record: ApprovalTask) => `#${record.confirmation?.submittedBy ?? record.createdBy ?? '—'}`;
+  const reviewName = (record: ApprovalTask) => {
+    if (record.approvalStatus !== 'pending' || !isCollectorApproval(record)) return record.name;
+    const review = collectorReview(record, record.confirmation, accountId);
+    return review ? maskChatSecrets(review.ruleName) : t('task.confirmation.unavailable');
+  };
   const preview = (record: ApprovalTask) => setScriptModal({
-    visible: true, name: record.name, confirmation: record.confirmation,
+    visible: true, name: reviewName(record), confirmation: record.confirmation,
+    intervalSeconds: collectorReview(record, record.confirmation, accountId)?.intervalSeconds,
     content: record.confirmation?.scriptPreview ?? record.scriptContent ?? '',
   });
   const actions = (record: ApprovalTask) => {
@@ -192,15 +218,24 @@ function ApprovalInbox({ embedded = false, scope, onListLoaded, session }: Appro
         </Button>
       ) : null;
     }
-    const confirmable = canApprove(record);
+    const confirmable = canApprove(record, accountId);
     const isSubmitter = pendingReview(record) && record.confirmation?.submittedBy === accountId;
     const collector = isCollectorApproval(record);
+    const review = collector ? collectorReview(record, record.confirmation, accountId) : null;
     return (
       <Space wrap className="approval-actions">
         <Button type="link" size="small" onClick={() => preview(record)}>{t('common.detail')}</Button>
         <Popconfirm
           title={t(collector ? 'aiOps.planView.approveCollector' : 'approval.confirmApprove')}
-          description={t(collector ? 'aiOps.planView.collectorApprovalScope' : 'approval.confirmApproveDesc')}
+          description={review ? <Space direction="vertical">
+            <strong>{maskChatSecrets(review.ruleName)}</strong>
+            <span>{t('aiOps.planView.frequency', { seconds: review.intervalSeconds })}</span>
+            <span style={{ overflowWrap: 'anywhere', maxHeight: 140, overflowY: 'auto', display: 'block' }}>
+              {review.targets.map(target => `${maskChatSecrets(target.agentId)} ${t('approval.targetGeneration', { generation: target.generation })}`).join(', ')}
+            </span>
+            <span>{t('aiOps.planView.collectorApprovalScope')}</span>
+          </Space> : t(collector ? 'task.confirmation.unavailable' : 'approval.confirmApproveDesc')}
+          disabled={!confirmable || !isSubmitter}
           onConfirm={() => decide(record, true)}
           okText={t('common.confirm')}
           cancelText={t('common.cancel')}
@@ -229,7 +264,7 @@ function ApprovalInbox({ embedded = false, scope, onListLoaded, session }: Appro
     key: 'summary',
     render: (_, record) => (
       <article className="approval-summary">
-        <strong>{record.name}</strong>
+        <strong>{reviewName(record)}</strong>
         <Space wrap>{statusTag(record.approvalStatus)}{riskTag(record.riskLevel)}</Space>
         <div className="approval-meta">
           <span>{t('approval.submittedBy')}: {submittedBy(record)}</span>
@@ -244,6 +279,7 @@ function ApprovalInbox({ embedded = false, scope, onListLoaded, session }: Appro
       title: t('approval.col.taskName'),
       dataIndex: 'name',
       key: 'name',
+      render: (_, record) => reviewName(record),
       ellipsis: true,
       width: '18%',
     },
@@ -362,6 +398,8 @@ function ApprovalInbox({ embedded = false, scope, onListLoaded, session }: Appro
         width={700}
       >
         {scriptModal.confirmation && <Space direction="vertical" style={{ marginBottom: 12 }}>
+          {scriptModal.intervalSeconds != null &&
+            <span>{t('aiOps.planView.frequency', { seconds: scriptModal.intervalSeconds })}</span>}
           <span>{t('approval.submittedBy')}: #{scriptModal.confirmation.submittedBy ?? '—'}</span>
           <span>{t('approval.expiresAt')}: {scriptModal.confirmation.expiresAt ? formatTime(scriptModal.confirmation.expiresAt) : '—'} · {t('approval.timeout')}: {scriptModal.confirmation.timeoutSeconds ?? '—'}s</span>
           <span>{scriptModal.confirmation.targets?.map(target => `${target.agentId} ${t('approval.targetGeneration', { generation: target.generation })}`).join(', ') || '—'}</span>

@@ -6,6 +6,7 @@ export interface ApprovalRequest {
   description: string;
   status: 'pending' | 'approved' | 'rejected' | 'expired';
   createdAt?: string | null;
+  confirmationId?: string | null;
   confirmationStatus?: string | null;
   expiresAt?: string | null;
   canConfirm?: boolean;
@@ -91,7 +92,6 @@ export interface ProcessData {
   plan: ExecutionPlan | null;
   thinkingLog: string[];
   toolCalls: AiToolCall[];
-  reviewResult?: string;
   /** Populated only from server message.toolResults or matched live SSE results. */
   toolResults?: WorkflowDraftResultEnvelope[];
 }
@@ -125,7 +125,6 @@ export interface ActiveStreamState {
   pendingPlatformOperations?: PlatformOperationRequest[];
   messages: AiChatMessage[];
   onStateChange?: () => void;
-  reviewResult?: string;
   parallelProgress?: Array<{ group: number; completed: number; total: number }>;
 }
 

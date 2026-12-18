@@ -8,8 +8,12 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { ExecutionPlanView, ToolCallView } from './components';
+import { ExecutionPlanView, ReviewHistoryEntry, ToolCallView } from './components';
+import { reviewPhase } from './thinkingMarkers';
 import type { ProcessData } from './types';
+import type { AiChatSegment, AiToolCall } from '../../../types';
+import { matchingToolOutcome } from './toolOutcome';
+import { isShellTool } from './shellInvocations';
 import { maskChatSecrets } from '../../../utils/chatDisplay';
 import WorkflowDraftResultCard from './WorkflowDraftResultCard';
 import { uniqueWorkflowDraftResults } from './workflowToolResult';
@@ -19,12 +23,24 @@ interface ProcessModalProps {
   visible: boolean;
   onClose: () => void;
   processData: ProcessData | null;
+  assistantSegments?: AiChatSegment[];
   requestTarget?: { sessionId: string; messageId: number };
 }
 
-const ProcessModal: React.FC<ProcessModalProps> = ({ visible, onClose, processData, requestTarget }) => {
+const ProcessModal: React.FC<ProcessModalProps> = ({ visible, onClose, processData, assistantSegments, requestTarget }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
+  // Use whole sealed rows, never attach a receipt to client-supplied parameters or results.
+  // Shell and approval evidence is resolved in the transcript, not in this legacy trace.
+  const sealedCalls = assistantSegments?.flatMap<AiToolCall>(segment => {
+    if (segment.kind !== 'tool' || !segment.toolName) return [];
+    const { toolCallId, toolName, toolArgs, toolResult } = segment;
+    const toolOutcome = segment.approvalTaskId || isShellTool(toolName) ? undefined
+      : matchingToolOutcome(segment.toolOutcome, toolCallId, toolName);
+    return [{ toolCallId, toolName, toolArgs: toolArgs || '', toolResult, toolOutcome }];
+  });
+  const trustedCalls = sealedCalls?.some(call => call.toolOutcome) ? sealedCalls : undefined;
+  const trace = trustedCalls ? { plan: null, thinkingLog: [], ...processData, toolCalls: trustedCalls } : processData;
   
   return (
   <Modal
@@ -41,9 +57,9 @@ const ProcessModal: React.FC<ProcessModalProps> = ({ visible, onClose, processDa
     styles={{ body: { maxHeight: '70vh', overflowY: 'auto' } }}
   >
     {visible && requestTarget && <RequestDetails {...requestTarget} />}
-    {!requestTarget && !processData && <Empty description={t('process.noData')} image={Empty.PRESENTED_IMAGE_SIMPLE} />}
-    {processData && (() => {
-      const data = processData;
+    {!requestTarget && !trace && <Empty description={t('process.noData')} image={Empty.PRESENTED_IMAGE_SIMPLE} />}
+    {trace && (() => {
+      const data = trace;
       return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {uniqueWorkflowDraftResults(data.toolResults).map(result => <WorkflowDraftResultCard key={result.callId} trustedWorkflowDraftResult={result} />)}
@@ -70,12 +86,14 @@ const ProcessModal: React.FC<ProcessModalProps> = ({ visible, onClose, processDa
                 borderRadius: 6,
                 borderLeft: `3px solid ${token.colorPrimary}`,
               }}>
-                {data.thinkingLog.map((msg, i) => (
-                  <div key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '3px 0', fontSize: 13 }}>
+                {data.thinkingLog.map((msg, i) => {
+                  const phase = reviewPhase(msg);
+                  if (phase) return <ReviewHistoryEntry key={i} phase={phase} message={msg} />;
+                  return <div key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '3px 0', fontSize: 13 }}>
                     <InfoCircleOutlined style={{ color: token.colorTextTertiary, fontSize: 12, flexShrink: 0, marginTop: 3 }} />
                     <span style={{ color: token.colorTextSecondary }}>{maskChatSecrets(msg)}</span>
-                  </div>
-                ))}
+                  </div>;
+                })}
               </div>
             </div>
           )}
@@ -86,7 +104,8 @@ const ProcessModal: React.FC<ProcessModalProps> = ({ visible, onClose, processDa
                 {t('process.toolCalls', { count: data.toolCalls.length })}
               </div>
               {data.toolCalls.map((tc, i) => (
-                <ToolCallView key={i} toolName={tc.toolName} toolArgs={tc.toolArgs} toolResult={tc.toolResult} />
+                <ToolCallView key={i} toolName={tc.toolName} toolArgs={tc.toolArgs} toolResult={tc.toolResult}
+                  toolCallId={tc.toolCallId} toolOutcome={trustedCalls?.[i].toolOutcome} />
               ))}
             </div>
           )}

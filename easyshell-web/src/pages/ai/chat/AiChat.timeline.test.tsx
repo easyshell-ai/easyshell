@@ -906,7 +906,7 @@ it.each([false, true])('sends the exact one-turn source from the composer withou
   vi.useRealTimers();
   vi.stubGlobal('innerWidth', 375);
   const selection = '3a537932959e4b159473f71086dd2c67:9007199254740993';
-  reads['/v1/knowledge/connectors/available'] = [{ selection, name: 'Team handbook' }];
+  reads['/v1/knowledge/connectors/available'] = [{ selection, name: 'Team handbook', queryIds: ['502', 'dns', 'nginx'] }];
   reads[`${sessionPath}/snapshot`] = { approvals: [], questions: [], history: [], workStates: [] };
   if (bound) reads[sessionPath] = {
     session: { ...session, resourceAgentId: 'host-agent' },
@@ -922,13 +922,18 @@ it.each([false, true])('sends the exact one-turn source from the composer withou
     render(<MemoryRouter initialEntries={[`/ai/chat?session=${sessionId}`]}><AiChat /></MemoryRouter>);
   });
   const input = screen.getByRole('textbox', { name: 'workspace.messageInput' });
-  fireEvent.change(input, { target: { value: 'Search our handbook' } });
+  const message = 'Search our handbook: ' + '¿Qué pasó? 连接超时。Проверьте dns. タイムアウト 오류\n'.repeat(32);
+  fireEvent.change(input, { target: { value: message } });
   const click = async (name: string) => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
   };
   await click('workspace.composer.addContext');
   await click(chatConnectorLabels('en-US').useSource);
   await click('Team handbook');
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'common.confirm' }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'nginx' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: '502' }));
+  expect(within(screen.getByRole('dialog')).getByText('nginx 502')).toBeTruthy();
   await click('common.confirm');
   expect(send).not.toHaveBeenCalled();
   expect(screen.getByRole('button', { name: 'common.remove: Team handbook' })).toBeTruthy();
@@ -936,11 +941,11 @@ it.each([false, true])('sends the exact one-turn source from the composer withou
   else await click('workspace.sendMessage');
   expect(send).toHaveBeenCalledOnce();
   const [body, , , , , admit] = send.mock.calls[0];
-  expect(body).toMatchObject({ sessionId, message: 'Search our handbook', connectorId: selection, executionMode: 'BUILD' });
+  expect(body).toMatchObject({ sessionId, message, connectorId: selection, connectorQueryIds: ['nginx', '502'], executionMode: 'BUILD' });
   expect(body).not.toHaveProperty('autoApprove');
   if (bound) expect(body).not.toHaveProperty('targetAgentIds');
   expect(screen.queryByRole('button', { name: 'common.remove: Team handbook' })).toBeNull();
-  expect(readChatDraft('1', sessionId)?.value).toBe('Search our handbook');
+  expect(readChatDraft('1', sessionId)?.value).toBe(message);
   await act(async () => admit?.({ sessionId, runId: 'source-run', status: 'RUNNING', content: '', contentTruncated: false,
     oldestSequence: 1, latestSequence: 0, recoveryScope: 'PROCESS_LOCAL', events: [], presentationEvents: [] }));
   expect(readChatDraft('1', sessionId)).toBeNull();

@@ -1,4 +1,5 @@
 import type { WorkflowDraftResultEnvelope } from '../pages/ai/chat/workflowToolResult';
+import type { ToolOutcome } from '../pages/ai/chat/toolOutcome';
 import type { RuleSummary } from './clusterRules';
 import type { AssetAppearance } from './inventoryAppearance';
 
@@ -271,6 +272,8 @@ export interface TaskDetail {
     dispatchedTaskId: string | null;
     expiresAt: string;
     confirmable: boolean;
+    source?: string | null;
+    collector?: { ruleName: string; intervalSeconds: number } | null;
     submittedBy?: number | null;
     targets?: { agentId: string; generation: number }[] | null;
     scriptPreview?: string | null;
@@ -695,17 +698,25 @@ export interface AiToolCall {
   toolResult?: string;
   /** Server-owned part state; live SSE rows have no status until the snapshot arrives. */
   partStatus?: 'RUNNING' | 'WAITING_APPROVAL' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+  toolOutcome?: ToolOutcome;
   workflowDraftResult?: WorkflowDraftResultEnvelope;
 }
 
-export interface AiChatAttachment {
+/** Legacy responses may omit coverage and report a MIME-derived status. */
+export interface AttachmentExtraction {
+  parseStatus?: string | null;
+  extractionCoverage?: 'COMPLETE' | 'PAGE_LIMIT' | 'CHAR_LIMIT' | 'NONE' | 'UNKNOWN' | null;
+  textPages?: number | null;
+  totalPages?: number | null;
+}
+
+export interface AiChatAttachment extends AttachmentExtraction {
   id: string;
   name: string;
   mediaType: string;
   sizeBytes: number;
   sessionId: string | null;
   messageId: number | null;
-  parseStatus: string;
   createdAt: string;
   /** Preview is returned by upload/read, but omitted from history metadata. */
   text?: string;
@@ -743,6 +754,7 @@ export interface AiChatSegment {
   approvalTaskId?: string | null;
   questionId?: string;
   partStatus?: 'RUNNING' | 'WAITING_APPROVAL' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+  toolOutcome?: ToolOutcome;
 }
 
 type ChatInputRole = 'user' | 'background';
@@ -785,6 +797,7 @@ export interface AiChatRequest {
   incidentRef?: string;
   viewerZone?: string;
   connectorId?: string;
+  connectorQueryIds?: string[];
   executionMode?: 'PLAN' | 'BUILD';
   workspaceClusterId?: number | null;
   attachmentIds?: string[];
@@ -890,6 +903,7 @@ export interface AgentEvent {
   toolResult?: string;
   callId?: string;
   toolCallId?: string;
+  toolOutcome?: ToolOutcome;
   workflowDraftResult?: WorkflowDraftResultEnvelope;
   plan?: ExecutionPlan;
   sessionId?: string;
@@ -1066,6 +1080,8 @@ export interface AiScheduleOccurrence {
   reportId?: number | null;
   taskId?: string | null;
   scanId?: number | null;
+  reasonCode?: string | null;
+  inactiveTargetCount?: number | null;
   skipReason?: string | null;
   error?: string | null;
   createdAt?: string | null;

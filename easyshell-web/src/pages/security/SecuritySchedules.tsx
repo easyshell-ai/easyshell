@@ -27,8 +27,9 @@ import {
   type SecurityScanStatus,
 } from '../../api/security';
 import {
-  classifyScheduleReason,
   describeCronSchedule,
+  describeScanReason,
+  occurrenceScanId,
 } from '../../components/schedule/cronSchedule';
 import type { AiScheduledTask, AiScheduleOccurrence } from '../../types';
 import { securityScanDetailPath } from './securityNavigation';
@@ -40,15 +41,6 @@ import {
 
 type SecurityTask = AiScheduledTask & {
   securityPolicyJson?: string | null;
-  definitionVersion?: number | null;
-};
-
-type SecurityOccurrence = Omit<AiScheduleOccurrence, 'state'> & {
-  state: string;
-  scanId?: number | null;
-  runId?: string | null;
-  skipReason?: string | null;
-  scheduledFor?: string | null;
   definitionVersion?: number | null;
 };
 
@@ -99,7 +91,7 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const [tasks, setTasks] = useState<SecurityTask[]>([]);
-  const [latest, setLatest] = useState<Record<number, SecurityOccurrence | null>>({});
+  const [latest, setLatest] = useState<Record<number, AiScheduleOccurrence | null>>({});
   const [scanStatuses, setScanStatuses] = useState<Record<number, SecurityScanStatus | null>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -138,29 +130,22 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
       const occurrenceEntries = await Promise.all(
         securityTasks.map(async (task) => {
           try {
-            const occurrence = await getScheduledOccurrences(task.id, 1);
-            return [
-              task.id,
-              occurrence.code === 200
-                ? ((occurrence.data?.[0] ?? null) as SecurityOccurrence | null)
-                : null,
-            ] as const;
+            const response = await getScheduledOccurrences(task.id, 1);
+            const occurrence = response.code === 200 ? response.data?.[0] : null;
+            return [task.id, occurrence?.scheduledTaskId === task.id ? occurrence : null] as const;
           } catch {
             return [task.id, null] as const;
           }
         }),
       );
       if (signal.aborted) return;
-      const latestMap = Object.fromEntries(occurrenceEntries) as Record<
-        number,
-        SecurityOccurrence | null
-      >;
+      const latestMap = Object.fromEntries(occurrenceEntries);
 
       const scanIds = Array.from(
         new Set(
           occurrenceEntries
-            .map(([, occurrence]) => occurrence?.scanId)
-            .filter((id): id is number => typeof id === 'number'),
+            .map(([, occurrence]) => occurrenceScanId(occurrence))
+            .filter((id): id is number => id != null),
         ),
       );
       const scanEntries = await Promise.all(
@@ -266,38 +251,6 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
     );
   };
 
-  const renderTranslatedReason = (rawReason: string) => {
-    const classified = classifyScheduleReason(rawReason);
-    if (!classified) return null;
-    const text =
-      classified.codeKey === 'OTHER'
-        ? rawReason
-        : t(`security.schedUx.reasons.${classified.codeKey}`, {
-            detail: classified.detail ?? '',
-          });
-    return (
-      <Space orientation="vertical" size={2}>
-        <Tooltip title={rawReason}>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {text}
-          </Typography.Text>
-        </Tooltip>
-        {classified.occupyingScanId != null && (
-          <Button
-            size="small"
-            type="link"
-            style={{ padding: 0, height: 'auto', fontSize: 12 }}
-            onClick={() => openScan(classified.occupyingScanId!)}
-          >
-            {t('security.schedUx.reasons.occupyingScanLink', {
-              id: classified.occupyingScanId,
-            })}
-          </Button>
-        )}
-      </Space>
-    );
-  };
-
   const latestCell = (record: SecurityTask) => {
     const occurrence = latest[record.id];
     if (!occurrence) {
@@ -307,26 +260,24 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
         </Typography.Text>
       );
     }
-    const reason = occurrence.skipReason || occurrence.error;
-    const scanStatus =
-      occurrence.scanId == null ? null : scanStatuses[occurrence.scanId] ?? null;
+    const reason = describeScanReason(occurrence, t);
+    const scanId = occurrenceScanId(occurrence);
+    const scanStatus = scanId == null ? null : scanStatuses[scanId];
     return (
       <Space orientation="vertical" size={2}>
         <Space size={4} wrap>
-          <Tooltip title={reason || undefined}>
-            <Tag color={occurrenceColor[occurrence.state] || 'default'}>
-              {occurrence.state === 'PARTIAL' ? t('security.scanStatus.PARTIAL') : t(`security.occurrenceState.${occurrence.state}`, {
-                defaultValue: t('common.unknown'),
-              })}
-            </Tag>
-          </Tooltip>
+          <Tag color={occurrenceColor[occurrence.state] || 'default'}>
+            {occurrence.state === 'PARTIAL' ? t('security.scanStatus.PARTIAL') : t(`security.occurrenceState.${occurrence.state}`, {
+              defaultValue: t('common.unknown'),
+            })}
+          </Tag>
           {scanStatus && (
             <Tag color={scanStatusColor[scanStatus]}>
               {t(`security.scanStatus.${scanStatus}`)}
             </Tag>
           )}
         </Space>
-        {reason && renderTranslatedReason(reason)}
+        {reason && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{reason}</Typography.Text>}
       </Space>
     );
   };
@@ -378,7 +329,8 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
       ) : (
         <div className="security-plan-list">
           {tasks.map((task) => {
-            const scanId = latest[task.id]?.scanId;
+            const occurrence = latest[task.id];
+            const scanId = occurrenceScanId(occurrence);
             const targetCount = task.targetIds
               ? task.targetIds.split(',').filter((value) => value.trim() !== '').length
               : 0;
@@ -422,7 +374,9 @@ export default function SecuritySchedules({ onOpenScan }: SecuritySchedulesProps
                         icon={<FileSearchOutlined />}
                         onClick={() => openScan(scanId)}
                       >
-                        {t('security.schedules.openScan')}
+                        {occurrence?.state === 'SKIPPED_OVERLAP'
+                          ? t('security.schedUx.reasons.occupyingScanLink', { id: scanId })
+                          : t('security.schedules.openScan')}
                       </Button>
                     )}
                   </Space>
