@@ -73,6 +73,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
     setRecent({ accountId, entries: readRecentSessions(accountId) });
   }), [accountId]);
   const unavailable = workspaceStatusState === 'error';
+  const statusNotice = unavailable && <div role="status" className="workspace-clusters-status" style={{ color: token.colorTextTertiary }}>{t('workspace.statusUnavailable')}</div>;
   const hasRunning = runningSessionIds.length > 0 || (!unavailable && !!workspaceStatus?.sessions.some(status => status.active));
   useEffect(() => {
     if (!hasRunning) return;
@@ -322,11 +323,12 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
             <span>{t('workspace.projects')}</span>
             <span className="workspace-section-count">{projectCount}</span>
           </button>
-          {sections.projects && <div className="workspace-sidebar-section-body">
-            {children}
-            {loadingSessions ? (
+          {(sections.projects || unavailable) && <div className="workspace-sidebar-section-body">
+            {sections.projects && children}
+            {statusNotice}
+            {sections.projects && (loadingSessions ? (
               <div style={{ textAlign: 'center', padding: 24 }}><Spin size="small" /></div>
-            ) : projects.map(group => renderGroup(group))}
+            ) : projects.map(group => renderGroup(group)))}
           </div>}
         </section>}
         {globalGroup && globalFiltered.length > 0 && <section className="workspace-sidebar-section" aria-label={t('workspace.globalSessions')}>
@@ -371,7 +373,7 @@ const ChatSidebar: React.FC<ChatSidebarProps> = ({
         </section>}
 
       </div>
-      {unavailable && <div role="status" className="workspace-clusters-status" style={{ color: token.colorTextTertiary }}>{t('workspace.statusUnavailable')}</div>}
+      {!projects.length && !children && statusNotice}
       <Modal open={searchOpen} title={t('workspace.searchTitle')}
         footer={null} width={620} onCancel={closeSearch} destroyOnHidden>
         <Input autoFocus allowClear className="workspace-search-modal-input" prefix={<SearchOutlined />}
