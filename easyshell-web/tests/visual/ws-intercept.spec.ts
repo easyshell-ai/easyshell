@@ -57,7 +57,9 @@ test('page.route 拦不住 WebSocket：连接直穿到服务器（对照组）',
   await bootstrapApiOnly(page); // Leave routeWebSocket unregistered so the browser opens a real connection.
 
   await page.goto('/terminal/demo-agent-001');
-  await expect(page.locator('.xterm-rows')).toContainText('连接已断开');
+  // A failed handshake emits error before close. Only the first terminal event is rendered.
+  await expect(page.locator('.xterm-rows')).toContainText('连接错误');
+  await expect(page.locator('.terminal-status')).toHaveAttribute('data-status', 'disconnected');
 
   // 1. The page requests /ws/terminal/, never opens the connection, and closes with code 1006.
   //    The request reached the preview server, which has no /ws endpoint. page.route did not intercept it.
@@ -72,6 +74,6 @@ test('page.route 拦不住 WebSocket：连接直穿到服务器（对照组）',
 
   // 3. The UI shows failure and never shows a connected state.
   const terminalText = await readTerminalText(page);
-  expect(terminalText).toContain('连接已断开');
+  expect(terminalText).not.toContain('连接已断开');
   expect(terminalText).not.toContain('已连接');
 });

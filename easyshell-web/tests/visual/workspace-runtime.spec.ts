@@ -58,7 +58,7 @@ test.describe('workspace runtime browser contracts (mock provider)', () => {
     let streams = 0;
     const snapshot = () => ({ runId: 'run-contract', sessionId: 'parent-contract', status: 'FAILED', finalized,
       recoveryScope: 'PERSISTENT', oldestSequence: 90, latestSequence: 601, content: 'failed partial browser content',
-      contentTruncated: false, events: [], presentationEvents: [], error: 'Mock quota exceeded' });
+      contentTruncated: false, events: [], presentationEvents: [], errorCode: 'MODEL_STREAM_TIMEOUT', error: 'Untrusted detail' });
     await page.route('**/api/v1/ai/chat/sessions/parent-contract/recovery*', route =>
       route.fulfill({ json: { code: 200, data: { sessionId: 'parent-contract', messages: [], run: snapshot() } } }));
     await page.route('**/api/v1/ai/chat/runs/run-contract{,/**}', route => {
@@ -76,11 +76,15 @@ test.describe('workspace runtime browser contracts (mock provider)', () => {
     finalized = true;
     await expect(page.getByRole('button', { name: '发送消息' })).toBeVisible();
     await expect(page.locator('article.workspace-message')).toHaveCount(1);
-    await expect(page.getByText('Mock quota exceeded', { exact: true }).last()).toBeVisible();
+    const timeout = page.getByText('等待模型响应超时。已保存的消息和工具结果仍可查看。', { exact: true });
+    await expect(timeout).toBeVisible();
+    await expect(page.getByText('Untrusted detail')).toHaveCount(0);
     const streamsBeforeReload = streams;
     await page.reload();
     await expect(page.getByRole('button', { name: '发送消息' })).toBeVisible();
     await expect(page.getByText('failed partial browser content', { exact: true })).toBeVisible();
+    await expect(timeout).toBeVisible();
+    await expect(page.getByText('Untrusted detail')).toHaveCount(0);
     expect(streams).toBe(streamsBeforeReload);
     expect(mock.requests.every(req => req.method === 'GET')).toBe(true);
     expect(mock.state.dispatches).toBe(0);
