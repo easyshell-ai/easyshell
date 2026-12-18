@@ -4,7 +4,6 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.HostCredentialRepository;
-import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.repository.UserRepository;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AuditLogService;
@@ -92,7 +91,7 @@ class HostProvisionAttemptsTest {
             try (var owner = new Closing(coordinator(pooledJdbc, manager))) {
                 assertThat(pool.getHikariPoolMXBean().getActiveConnections()).isEqualTo(1);
                 var target = new HostProvisionServiceImpl(mock(HostCredentialRepository.class), mock(AgentRepository.class),
-                        mock(CryptoUtils.class), new TransactionTemplate(manager), mock(SystemConfigRepository.class));
+                        mock(CryptoUtils.class), new TransactionTemplate(manager), mock(SavedHostTargets.class));
                 ReflectionTestUtils.setField(target, "users", users);
                 ReflectionTestUtils.setField(target, "attempts", owner.value);
                 var advice = new TransactionInterceptor();

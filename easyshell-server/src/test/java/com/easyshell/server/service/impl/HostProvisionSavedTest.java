@@ -12,6 +12,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Optional;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -19,7 +20,7 @@ class HostProvisionSavedTest {
     private final HostCredentialRepository credentials = mock(HostCredentialRepository.class);
     private final CryptoUtils crypto = mock(CryptoUtils.class);
     private final HostProvisionServiceImpl service = new HostProvisionServiceImpl(credentials,
-            mock(AgentRepository.class), crypto, mock(TransactionTemplate.class), mock(SystemConfigRepository.class));
+            mock(AgentRepository.class), crypto, mock(TransactionTemplate.class), mock(SavedHostTargets.class));
     HostProvisionSavedTest() {
         ReflectionTestUtils.setField(service, "users", mock(LiteUserAccess.class));
         ReflectionTestUtils.setField(service, "attempts", mock(com.easyshell.server.service.provision.HostProvisionAttempts.class));
@@ -113,8 +114,9 @@ class HostProvisionSavedTest {
     @Test void legacyRawDiagnosticsAndUnverifiedIdentityAreNotMetadata() {
         var c = new HostCredential(); c.setAgentId("stale-agent"); c.setProvisionLog("private-key-content");
         c.setErrorMessage("remote-secret"); c.setProvisionStatus("STARTING");
-        when(credentials.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(c));
-        var result = service.listAll().get(0);
+        c.setId(8L);
+        when(credentials.findById(8L)).thenReturn(Optional.of(c));
+        var result = service.getById(8L);
         assertThat(result.getAgentId()).isNull(); assertThat(result.getProvisionLog()).isEmpty();
         assertThat(result.getErrorMessage()).isNull();
     }
@@ -122,13 +124,13 @@ class HostProvisionSavedTest {
     @Test void credentialAgentLinkComesFromLatestManagedInstallationNotStaleCredentialFieldOrIp() {
         var c = new HostCredential(); c.setId(5L); c.setIp("10.0.0.5"); c.setAgentId("stale-agent");
         c.setProvisionStatus("SUCCESS");
-        when(credentials.findAllByOrderByCreatedAtDesc()).thenReturn(List.of(c));
+        when(credentials.findById(5L)).thenReturn(Optional.of(c));
         var attempts = (com.easyshell.server.service.provision.HostProvisionAttempts)
                 ReflectionTestUtils.getField(service, "attempts");
         when(attempts.metadata(5L)).thenReturn(java.util.Map.of());
         when(attempts.linkedAgentId(5L)).thenReturn("ag_live");
 
-        var result = service.listAll().get(0);
+        var result = service.getById(5L);
 
         assertThat(result.getAgentId()).isEqualTo("ag_live");
         verify(attempts).linkedAgentId(5L);

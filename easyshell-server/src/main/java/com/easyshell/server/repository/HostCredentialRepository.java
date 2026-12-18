@@ -10,7 +10,6 @@ public interface HostCredentialRepository extends JpaRepository<HostCredential, 
     boolean existsByIpIgnoreCaseAndSshPortAndArchivedAtIsNull(String ip, Integer sshPort);
     List<HostCredential> findByIpIgnoreCaseAndSshPortAndArchivedAtIsNull(String ip, Integer sshPort);
     Optional<HostCredential> findByIp(String ip);
-    List<HostCredential> findAllByOrderByCreatedAtDesc();
     List<HostCredential> findAllByProvisionStatusIn(List<String> statuses);
     List<HostCredential> findAllByIdIn(List<Long> ids);
 }

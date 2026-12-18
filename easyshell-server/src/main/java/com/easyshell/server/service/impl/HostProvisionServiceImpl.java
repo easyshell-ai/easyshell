@@ -8,7 +8,6 @@ import com.easyshell.server.model.vo.HostCredentialVO;
 import com.easyshell.server.model.vo.HostImportResult;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.HostCredentialRepository;
-import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.HostProvisionService;
 import com.easyshell.server.service.InventoryAppearanceService;
@@ -37,7 +36,7 @@ public class HostProvisionServiceImpl implements HostProvisionService {
     private final AgentRepository agentRepository;
     private final CryptoUtils cryptoUtils;
     private final TransactionTemplate transactionTemplate;
-    private final SystemConfigRepository systemConfigRepository;
+    private final SavedHostTargets savedTargets;
     @Autowired private LiteUserAccess users;
     @Autowired private com.easyshell.server.service.provision.HostProvisionAttempts attempts;
     @Autowired private com.easyshell.server.service.AgentBootstrapService bootstrap;
@@ -122,7 +121,7 @@ public class HostProvisionServiceImpl implements HostProvisionService {
 
     @Override public List<HostCredentialVO> listAll() {
         requireUser();
-        return credentialRepository.findAllByOrderByCreatedAtDesc().stream().map(this::toVO).toList();
+        return savedTargets.list();
     }
 
     @Override public HostCredentialVO getById(Long id) {
@@ -232,17 +231,7 @@ public class HostProvisionServiceImpl implements HostProvisionService {
         if (linkedAgentId != null) {
             agentRepository.findById(linkedAgentId).ifPresent(agent -> {
                 if (runtimeService != null) runtimeService.enrich(agent);
-                builder.agentId(agent.getId()).agentStatus(agent.getStatus())
-                        .hostname(agent.getHostname()).hostName(agent.getHostname())
-                        .os(agent.getOs()).arch(agent.getArch()).kernel(agent.getKernel())
-                        .cpuModel(agent.getCpuModel()).cpuCores(agent.getCpuCores()).memTotal(agent.getMemTotal())
-                        .agentVersion(agent.getAgentVersion())
-                        .cpuUsage(agent.getCpuUsage()).memUsage(agent.getMemUsage()).diskUsage(agent.getDiskUsage())
-                        .lastHeartbeat(StorageTime.iso(agent.getLastHeartbeat()))
-                        .registeredAt(StorageTime.iso(agent.getRegisteredAt()))
-                        .authMode(agent.getAuthMode()).generation(agent.getGeneration())
-                        .lifecyclePending(agent.getLifecyclePending()).lifecycleState(agent.getLifecycleState())
-                        .runtime(agent.getRuntime());
+                SavedHostTargets.applyAgent(builder, agent);
             });
         }
         return builder.build();

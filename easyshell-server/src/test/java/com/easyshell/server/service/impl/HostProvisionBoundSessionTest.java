@@ -5,7 +5,6 @@ import com.easyshell.server.model.entity.HostCredential;
 import com.easyshell.server.model.entity.User;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.HostCredentialRepository;
-import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.AgentBootstrapService;
 import com.easyshell.server.service.AuditLogService;
@@ -28,7 +27,7 @@ class HostProvisionBoundSessionTest {
         HostCredentialRepository credentials = mock(HostCredentialRepository.class);
         AgentBootstrapService bootstrap = mock(AgentBootstrapService.class);
         HostProvisionServiceImpl service = new HostProvisionServiceImpl(credentials, mock(AgentRepository.class),
-                mock(CryptoUtils.class), mock(TransactionTemplate.class), mock(SystemConfigRepository.class));
+                mock(CryptoUtils.class), mock(TransactionTemplate.class), mock(SavedHostTargets.class));
         LiteUserAccess users = mock(LiteUserAccess.class);
         User user = new User();
         user.setId(7L);
