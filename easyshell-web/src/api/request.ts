@@ -2,6 +2,13 @@ import axios from 'axios';
 import i18n from 'i18next';
 import { businessErrorCode, visibleError } from '../i18n/visibleError';
 
+declare module 'axios' {
+  interface AxiosRequestConfig {
+    /** Keep the HTTP status and API code separate for reads that rely on both. */
+    reject4xxEnvelope?: boolean;
+  }
+}
+
 /**
  * Access tokens live in sessionStorage, never in localStorage:
  * - localStorage survives browser restarts and is shared by every tab, so a single XSS
@@ -148,6 +155,7 @@ request.interceptors.response.use(
       typeof body === 'object' && body !== null && (body.code !== undefined || body.data !== undefined);
     if (hasEnvelope) localizeEnvelope(body);
     if (status && status >= 400 && status < 500 && hasEnvelope) {
+      if (error.config?.reject4xxEnvelope) return Promise.reject(error);
       return Promise.resolve(body);
     }
     if (status === 503 && typeof error.config?.url === 'string' && error.config.url.startsWith('/v1/setup/') && hasEnvelope) {

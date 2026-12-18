@@ -1981,7 +1981,6 @@
           "generateBtn": "一键让 AI 生成验证方案",
           "regenerateBtn": "让 AI 生成新版验证方案",
           "generatingStatus": "AI 正在生成验证方案…",
-          "draftInChatBtn": "在对话中补充",
           "draftInChatHint": "打开对话并填入需求草稿，不会自动发送",
           "latestResultLabel": "最近验证结论"
         },
@@ -2001,7 +2000,6 @@
           "generateBtn": "一键让 AI 生成修复方案",
           "regenerateBtn": "让 AI 生成新版修复方案",
           "generatingStatus": "AI 正在生成修复方案…",
-          "draftInChatBtn": "在对话中补充",
           "latestResultLabel": "最近修复执行情况",
           "manualTerminalBtn": "打开终端并粘贴脚本",
           "manualTerminalHint": "修复仅支持手动执行：EasyShell 会打开目标主机终端并粘贴已审阅脚本，不会自动回车执行。",
@@ -2040,21 +2038,16 @@
         "aiGen": {
           "nonExecNotice": "生成仅保存待审阅方案，不会自动执行",
           "submitting": "正在创建会话并提交生成请求…",
-          "waitingInputTitle": "AI 生成任务正在等待你的确认或补充信息",
-          "waitingInputDesc": "AI 在准备方案时需要确认操作或补充信息，请前往对话或审批中心处理；完成后此处会自动刷新。",
+          "waitingInputTitle": "AI 正在等待你补充信息",
+          "waitingInputDesc": "请在生成对话中回复以继续。生成过程不会执行脚本。",
           "completedSaved": "AI 已保存新脚本版本，请先点击上方按钮预览核对内容，再决定是否执行。",
-          "completedEmptyTitle": "AI 生成运行已结束，但尚未保存固定脚本版本",
+          "completedEmptyTitle": "生成已完成，但未能核实已保存的脚本版本",
           "completedEmptyDesc": "AI 可能已在对话中说明需补充的前置条件，可点击查看生成对话。",
           "failedTitle": "AI 方案生成未完成",
           "unknownTitle": "生成提交状态不确定（UNKNOWN）",
           "unknownDesc": "网络连接中断，服务端可能已接收任务。为保证不重复触发，客户端不会自动重发，请仅查询状态。",
           "reQuerySubmissionBtn": "查询提交状态（不重发）",
-          "openSessionLink": "查看生成对话",
-          "openApprovalsLink": "前往审批中心",
-          "promptVerify": "请针对主机安全风险 #{{id}}「{{title}}」（目标主机 agentId: {{agentId}}{{hostExtra}}）生成可复查的验证脚本方案。请先调用 getSecurityFinding({{id}}) 阅读当前记录；如需检查主机当前状态，仅进行调查查询，不主动修复，所有命令仍受平台风控约束；然后调用 saveSecurityFindingScript 为 findingId={{id}} 保存 kind=\"VERIFY\" 的脚本版本，提供准确的 Shell 脚本 content（遵循 0=问题仍存在、1=未发现该问题、2=无法判断 的结果约定）、通俗中文 purpose、preconditions、impact 以及合理的 coverage（FINDING 或 SYMPTOM）。注意：仅生成并保存待审阅验证方案，不要执行修复。",
-          "promptRemediate": "请针对主机安全风险 #{{id}}「{{title}}」（目标主机 agentId: {{agentId}}{{hostExtra}}）生成待审阅的修复脚本方案。请先调用 getSecurityFinding({{id}}) 阅读当前记录；严禁直接在主机上执行修改或修复命令；调用 saveSecurityFindingScript 为 findingId={{id}} 保存 kind=\"REMEDIATE\" 的脚本版本，完整填写 Shell 脚本 content、通俗中文 purpose、执行前提 preconditions（如配置备份、业务窗口）与影响范围 impact（如服务重载、现有连接影响及人工恢复说明）以及 coverage。注意：仅保存修复方案供用户审阅，不要自动执行。",
-          "chatDraftVerify": "请帮我为风险 #{{id}}「{{title}}」准备验证脚本方案（仅保存待审阅版本，不主动修复）",
-          "chatDraftRemediate": "请帮我为风险 #{{id}}「{{title}}」制定修复方案，说明影响范围、执行前提与恢复限制（仅保存待审阅方案，不自动执行）"
+          "openSessionLink": "查看生成对话"
         },
         "outcome": {
           "issuePresent": "问题仍存在",
@@ -2153,9 +2146,7 @@
           "contractInvalid": "结果约定必须是合法的 JSON 对象",
           "createFailed": "保存脚本版本失败",
           "fetchFailed": "从 URL 获取草稿失败"
-        },
-        "sessionTitle": "安全方案生成 #{{id}}",
-        "sessionCreateFailed": "无法创建方案会话"
+        }
       },
       "filters": {
         "searchPlaceholder": "搜索标题、资产或位置",

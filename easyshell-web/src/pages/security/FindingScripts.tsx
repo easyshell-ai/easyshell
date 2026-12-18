@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Alert,
   Button,
@@ -22,9 +22,9 @@ import {
 import { Link, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
-import request from '../../api/request';
-import { approveExecution, createChatSession, rejectExecution } from '../../api/ai';
-import type { ApiResponse } from '../../types';
+import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
+import { approveExecution, rejectExecution } from '../../api/ai';
+import { matchesVersion, useFindingGeneration, versionListingError } from './findingGeneration';
 import {
   createSecurityScriptVersion,
   executeSecurityScriptVersion,
@@ -43,6 +43,7 @@ import {
   type SecurityScriptFetchResult,
   type SecurityScriptKind,
   type SecurityScriptPreview,
+  type SecurityScriptReceipt,
   type SecurityScriptVersion,
 } from '../../api/security';
 import { newIdempotencyKey } from '../../utils/idempotencyKey';
@@ -66,18 +67,6 @@ const applyStateColor: Record<SecurityScriptApplyState, string> = {
 };
 
 const ATTEMPT_PAGE_SIZE = 20;
-
-/**
- * The Agent only trusts one stdout line beginning with H2_RESULT followed by a
- * strict JSON object. Plain JSON, files, and EASYSHELL_RESULT_PATH are ignored.
- */
-const VERIFY_RESULT_PROTOCOL = [
-  '',
-  'Result protocol (required): print exactly one stdout line shaped like:',
-  'H2_RESULT {"schemaVersion":1,"resultCode":0,"result":"ISSUE_PRESENT","summary":"...","evidence":{}}',
-  'Use resultCode/result pairs 0=ISSUE_PRESENT, 1=ISSUE_NOT_FOUND, 2=INCONCLUSIVE.',
-  'The line must start with H2_RESULT, include all five keys (evidence must be a JSON object), and be printed last. Do not write the result to a file or rely on EASYSHELL_RESULT_PATH.',
-].join('\n');
 
 interface CreateForm {
   kind: SecurityScriptKind;
@@ -106,41 +95,6 @@ interface ExtractedMaterial {
   preconditions: string | null;
   impact: string | null;
   notes: string | null;
-}
-
-interface AiGenState {
-  phase: 'IDLE' | 'SUBMITTING' | 'RUNNING' | 'WAITING' | 'COMPLETED' | 'FAILED' | 'UNKNOWN';
-  sessionId: string | null;
-  runId: string | null;
-  idempotencyKey: string | null;
-  error: string | null;
-}
-
-const initialAiGen: AiGenState = {
-  phase: 'IDLE',
-  sessionId: null,
-  runId: null,
-  idempotencyKey: null,
-  error: null,
-};
-
-interface SubmissionPayload {
-  status: 'ASSOCIATED' | 'UNKNOWN';
-  runId: string | null;
-  sessionId: string | null;
-  run?: {
-    runId: string;
-    sessionId: string;
-    status: string;
-    finished: boolean;
-  } | null;
-}
-
-interface RunSnapshotPayload {
-  runId: string;
-  sessionId: string;
-  status: string;
-  finished: boolean;
 }
 
 interface TechnicalScriptState {
@@ -221,11 +175,16 @@ export interface FindingScriptsProps {
   onFindingShouldRefresh?: () => void;
 }
 
-export default function FindingScripts({
+export default function FindingScripts(props: FindingScriptsProps) {
+  const epoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch, getSessionEpoch);
+  const [ownerEpoch] = useState(getSessionEpoch);
+  return epoch === ownerEpoch ? <FindingScriptCards key={props.findingId} {...props} /> : null;
+}
+
+function FindingScriptCards({
   findingId,
   finding,
   onVersionsChange,
-  onAddToChat,
   onFindingShouldRefresh,
 }: FindingScriptsProps) {
   const { t } = useTranslation();
@@ -233,7 +192,7 @@ export default function FindingScripts({
 
   const [versions, setVersions] = useState<SecurityScriptVersion[]>([]);
   const [versionsLoading, setVersionsLoading] = useState(false);
-  const [versionsError, setVersionsError] = useState<string | null>(null);
+  const [versionsError, setVersionsError] = useState<'DENIED' | 'FAILED' | null>(null);
   const [versionsReload, setVersionsReload] = useState(0);
 
   const [attempts, setAttempts] = useState<SecurityScriptAttempt[]>([]);
@@ -278,10 +237,13 @@ export default function FindingScripts({
   const executingRef = useRef(false);
   const pendingKeysRef = useRef<Record<number, string>>({});
 
-  const [aiGenByKind, setAiGenByKind] = useState<Record<SecurityScriptKind, AiGenState>>({
-    VERIFY: initialAiGen,
-    REMEDIATE: initialAiGen,
-  });
+  const generationByKind = {
+    VERIFY: useFindingGeneration(findingId, 'VERIFY'),
+    REMEDIATE: useFindingGeneration(findingId, 'REMEDIATE'),
+  };
+  const verifyReceipt = generationByKind.VERIFY.generation.receipt;
+  const remediateReceipt = generationByKind.REMEDIATE.generation.receipt;
+  const [checkedReceipts, setCheckedReceipts] = useState<Partial<Record<SecurityScriptKind, SecurityScriptReceipt>>>({});
 
   const historicalBlocked = finding?.generationCurrent === false;
 
@@ -292,19 +254,16 @@ export default function FindingScripts({
     getSecurityScriptVersions(findingId)
       .then((response) => {
         if (disposed) return;
-        if (response.code === 200 && response.data) {
+        if (response.code === 200 && !response.errorCode && Array.isArray(response.data)) {
           setVersions(response.data);
+          setCheckedReceipts({ VERIFY: verifyReceipt, REMEDIATE: remediateReceipt });
           onVersionsChange?.(response.data.length > 0);
         } else {
-          setVersionsError(response.message || t('security.findingUx.scripts.loadFailed'));
+          setVersionsError(versionListingError(response));
         }
       })
       .catch((error: unknown) => {
-        if (!disposed) {
-          setVersionsError(
-            securityRequestError(error, t('security.findingUx.scripts.loadFailed')),
-          );
-        }
+        if (!disposed) setVersionsError(versionListingError(error));
       })
       .finally(() => {
         if (!disposed) setVersionsLoading(false);
@@ -312,7 +271,7 @@ export default function FindingScripts({
     return () => {
       disposed = true;
     };
-  }, [findingId, versionsReload, t, onVersionsChange]);
+  }, [findingId, versionsReload, onVersionsChange, verifyReceipt, remediateReceipt]);
 
   useEffect(() => {
     if (!previewed) return;
@@ -380,52 +339,6 @@ export default function FindingScripts({
     return null;
   };
 
-  // Poll any active AI script-generation run
-  useEffect(() => {
-    const runningEntries = (['VERIFY', 'REMEDIATE'] as SecurityScriptKind[]).filter(
-      (k) =>
-        (aiGenByKind[k].phase === 'RUNNING' || aiGenByKind[k].phase === 'WAITING') &&
-        aiGenByKind[k].runId,
-    );
-    if (runningEntries.length === 0) return undefined;
-
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
-      for (const kind of runningEntries) {
-        const runId = aiGenByKind[kind].runId;
-        if (!runId) continue;
-        request
-          .get<never, ApiResponse<RunSnapshotPayload>>(
-            `/v1/ai/chat/runs/${encodeURIComponent(runId)}`,
-          )
-          .then((res) => {
-            if (res.code !== 200 || !res.data) return;
-            const snap = res.data;
-            if (snap.status === 'WAITING_INPUT') {
-              setAiGenByKind((prev) => ({
-                ...prev,
-                [kind]: { ...prev[kind], phase: 'WAITING' },
-              }));
-            } else if (snap.finished) {
-              const ok = snap.status === 'COMPLETED';
-              setAiGenByKind((prev) => ({
-                ...prev,
-                [kind]: {
-                  ...prev[kind],
-                  phase: ok ? 'COMPLETED' : 'FAILED',
-                  error: ok ? null : snap.status,
-                },
-              }));
-              setVersionsReload((v) => v + 1);
-            }
-          })
-          .catch(() => {});
-      }
-    }, 3000);
-
-    return () => window.clearInterval(timer);
-  }, [aiGenByKind]);
-
   const pinExtractedMaterial = async (kind: SecurityScriptKind, mat: ExtractedMaterial) => {
     if (!mat.script || pinningKind != null) return;
     setPinningKind(kind);
@@ -451,140 +364,6 @@ export default function FindingScripts({
       );
     } finally {
       setPinningKind(null);
-    }
-  };
-
-  const submitAiGenerate = async (kind: SecurityScriptKind) => {
-    if (!finding) return;
-    const current = aiGenByKind[kind];
-    if (current.phase === 'SUBMITTING' || current.phase === 'RUNNING') return;
-
-    const idempotencyKey = newIdempotencyKey();
-    setAiGenByKind((prev) => ({
-      ...prev,
-      [kind]: {
-        phase: 'SUBMITTING',
-        sessionId: null,
-        runId: null,
-        idempotencyKey,
-        error: null,
-      },
-    }));
-
-    try {
-      const sessionRes = await createChatSession({
-        title: t('security.findingUx.scripts.sessionTitle', { id: finding.id }),
-      });
-      const sessionId = sessionRes.code === 200 ? sessionRes.data?.id ?? null : null;
-      if (!sessionId) {
-        setAiGenByKind((prev) => ({
-          ...prev,
-          [kind]: {
-            ...prev[kind],
-            phase: 'FAILED',
-            error: sessionRes.message || t('security.findingUx.scripts.sessionCreateFailed'),
-          },
-        }));
-        return;
-      }
-
-      const hostExtra = [finding.hostname, finding.hostIp].filter(Boolean).join(' / ');
-      const promptKey =
-        kind === 'VERIFY'
-          ? 'security.findingUx.scripts.aiGen.promptVerify'
-          : 'security.findingUx.scripts.aiGen.promptRemediate';
-      const prompt = t(promptKey, {
-        id: finding.id,
-        title: finding.title,
-        agentId: finding.agentId,
-        hostExtra: hostExtra ? ` (${hostExtra})` : '',
-      }) + (kind === 'VERIFY' ? VERIFY_RESULT_PROTOCOL : '');
-
-      const submitRes = await request.post<never, ApiResponse<SubmissionPayload>>(
-        '/v1/ai/chat/runs',
-        {
-          sessionId,
-          message: prompt,
-          targetAgentIds: [finding.agentId],
-          executionMode: 'BUILD',
-          enableTools: true,
-        },
-        { headers: { 'Idempotency-Key': idempotencyKey } },
-      );
-
-      if (submitRes.code === 200 && submitRes.data) {
-        if (submitRes.data.status === 'ASSOCIATED' && submitRes.data.runId) {
-          const finished = submitRes.data.run?.finished;
-          setAiGenByKind((prev) => ({
-            ...prev,
-            [kind]: {
-              phase: finished ? 'COMPLETED' : 'RUNNING',
-              sessionId,
-              runId: submitRes.data!.runId,
-              idempotencyKey,
-              error: null,
-            },
-          }));
-          if (finished) setVersionsReload((v) => v + 1);
-          return;
-        }
-        setAiGenByKind((prev) => ({
-          ...prev,
-          [kind]: {
-            phase: 'UNKNOWN',
-            sessionId,
-            runId: null,
-            idempotencyKey,
-            error: null,
-          },
-        }));
-        return;
-      }
-
-      setAiGenByKind((prev) => ({
-        ...prev,
-        [kind]: {
-          phase: 'FAILED',
-          sessionId,
-          runId: null,
-          idempotencyKey,
-          error: submitRes.message || t('security.findingUx.scripts.aiGen.failedTitle'),
-        },
-      }));
-    } catch {
-      // Network interruption after claim: treat as UNKNOWN, never auto-resend.
-      setAiGenByKind((prev) => ({
-        ...prev,
-        [kind]: {
-          ...prev[kind],
-          phase: 'UNKNOWN',
-        },
-      }));
-    }
-  };
-
-  const reQuerySubmission = async (kind: SecurityScriptKind) => {
-    const key = aiGenByKind[kind].idempotencyKey;
-    if (!key) return;
-    try {
-      const res = await request.get<never, ApiResponse<SubmissionPayload>>(
-        '/v1/ai/chat/runs/submission',
-        { headers: { 'Idempotency-Key': key } },
-      );
-      if (res.code === 200 && res.data?.status === 'ASSOCIATED' && res.data.runId) {
-        setAiGenByKind((prev) => ({
-          ...prev,
-          [kind]: {
-            ...prev[kind],
-            phase: res.data?.run?.finished ? 'COMPLETED' : 'RUNNING',
-            runId: res.data!.runId,
-            sessionId: res.data!.sessionId ?? prev[kind].sessionId,
-          },
-        }));
-        setVersionsReload((v) => v + 1);
-      }
-    } catch {
-      // Remain UNKNOWN without resending.
     }
   };
 
@@ -958,7 +737,7 @@ export default function FindingScripts({
   );
 
   const renderAiGenStatus = (kind: SecurityScriptKind) => {
-    const gen = aiGenByKind[kind];
+    const { generation: gen, check } = generationByKind[kind];
     if (gen.phase === 'IDLE') return null;
     if (gen.phase === 'SUBMITTING' || gen.phase === 'RUNNING') {
       return (
@@ -988,7 +767,7 @@ export default function FindingScripts({
         />
       );
     }
-    if (gen.phase === 'WAITING') {
+    if (gen.phase === 'WAITING_INPUT') {
       return (
         <Alert
           type="warning"
@@ -996,22 +775,7 @@ export default function FindingScripts({
           style={{ marginTop: 8 }}
           title={t('security.findingUx.scripts.aiGen.waitingInputTitle')}
           description={t('security.findingUx.scripts.aiGen.waitingInputDesc')}
-          action={
-            <Space size={4}>
-              {gen.sessionId && (
-                <Button
-                  size="small"
-                  type="primary"
-                  onClick={() => navigate(securityScanChatPath(gen.sessionId))}
-                >
-                  {t('security.findingUx.scripts.aiGen.openSessionLink')}
-                </Button>
-              )}
-              <Link to="/approvals">
-                <Button size="small">{t('security.findingUx.scripts.aiGen.openApprovalsLink')}</Button>
-              </Link>
-            </Space>
-          }
+          action={gen.sessionId && <Link to={securityScanChatPath(gen.sessionId)}>{t('security.findingUx.scripts.aiGen.openSessionLink')}</Link>}
         />
       );
     }
@@ -1024,29 +788,34 @@ export default function FindingScripts({
           title={t('security.findingUx.scripts.aiGen.unknownTitle')}
           description={t('security.findingUx.scripts.aiGen.unknownDesc')}
           action={
-            <Button size="small" onClick={() => void reQuerySubmission(kind)}>
+            <Button size="small" onClick={check}>
               {t('security.findingUx.scripts.aiGen.reQuerySubmissionBtn')}
             </Button>
           }
         />
       );
     }
-    if (gen.phase === 'FAILED') {
+    if (gen.phase === 'FAILED' || gen.phase === 'DENIED' || gen.phase === 'CANCELLED') {
       return (
         <Alert
-          type="error"
+          type={gen.phase === 'CANCELLED' ? 'info' : 'error'}
           showIcon
           style={{ marginTop: 8 }}
-          title={gen.error || t('security.findingUx.scripts.aiGen.failedTitle')}
+          title={t(gen.phase === 'DENIED' ? 'errors.ACCESS_DENIED' : gen.phase === 'CANCELLED'
+            ? 'security.scanStatus.CANCELLED' : 'security.findingUx.scripts.aiGen.failedTitle')}
         />
       );
     }
+    if (gen.receipt && checkedReceipts[kind] !== gen.receipt && !versionsError) return <Spin size="small" />;
+    const saved = !versionsError && matchesVersion(gen.receipt, versions);
     return (
       <Alert
-        type="success"
+        type={saved ? 'success' : 'info'}
         showIcon
         style={{ marginTop: 8 }}
-        title={t('security.findingUx.scripts.aiGen.completedSaved')}
+        title={t(saved ? 'security.findingUx.scripts.aiGen.completedSaved' : 'security.findingUx.scripts.aiGen.completedEmptyTitle')}
+        description={saved ? `#${gen.receipt?.id} · ${gen.receipt?.sha256}` : t('security.findingUx.scripts.aiGen.completedEmptyDesc')}
+        action={gen.sessionId && <Link to={securityScanChatPath(gen.sessionId)}>{t('security.findingUx.scripts.aiGen.openSessionLink')}</Link>}
       />
     );
   };
@@ -1070,14 +839,8 @@ export default function FindingScripts({
       previewed.versionId === activeVersion.id &&
       previewed.sha256 === activeVersion.sha256;
 
-    const draftText = finding
-      ? t(
-          isVerify
-            ? 'security.findingUx.scripts.aiGen.chatDraftVerify'
-            : 'security.findingUx.scripts.aiGen.chatDraftRemediate',
-          { id: finding.id, title: finding.title },
-        )
-      : '';
+    const { generation, start, busy } = generationByKind[kind];
+    const generationBlocked = historicalBlocked || finding?.id !== findingId || busy;
 
     return (
       <div
@@ -1254,11 +1017,8 @@ export default function FindingScripts({
                 {finding && (
                   <Button
                     size="small"
-                    onClick={() => void submitAiGenerate(kind)}
-                    disabled={
-                      aiGenByKind[kind].phase === 'SUBMITTING' ||
-                      aiGenByKind[kind].phase === 'RUNNING'
-                    }
+                    onClick={start}
+                    disabled={generationBlocked}
                   >
                     {t(
                       isVerify
@@ -1401,25 +1161,14 @@ export default function FindingScripts({
                   {finding && (
                     <Button
                       type={isVerify ? 'primary' : 'default'}
-                      onClick={() => void submitAiGenerate(kind)}
-                      loading={
-                        aiGenByKind[kind].phase === 'SUBMITTING' ||
-                        aiGenByKind[kind].phase === 'RUNNING'
-                      }
+                      onClick={start}
+                      disabled={generationBlocked}
+                      loading={generation.phase === 'SUBMITTING' || generation.phase === 'RUNNING'}
                     >
                       {t(
                         isVerify
                           ? 'security.findingUx.scripts.verify.generateBtn'
                           : 'security.findingUx.scripts.remediate.generateBtn',
-                      )}
-                    </Button>
-                  )}
-                  {onAddToChat && draftText && (
-                    <Button onClick={() => onAddToChat(draftText)}>
-                      {t(
-                        isVerify
-                          ? 'security.findingUx.scripts.verify.draftInChatBtn'
-                          : 'security.findingUx.scripts.remediate.draftInChatBtn',
                       )}
                     </Button>
                   )}
@@ -1466,8 +1215,7 @@ export default function FindingScripts({
           type="error"
           showIcon
           style={{ marginBottom: 12 }}
-          title={t('security.findingUx.scripts.loadFailed')}
-          description={versionsError}
+          title={t(versionsError === 'DENIED' ? 'errors.ACCESS_DENIED' : 'security.findingUx.scripts.loadFailed')}
           action={
             <Button size="small" onClick={() => setVersionsReload((value) => value + 1)}>
               {t('security.findingUx.scripts.retry')}
@@ -1480,7 +1228,7 @@ export default function FindingScripts({
         <div style={{ padding: 16, textAlign: 'center' }}>
           <Spin size="small" />
         </div>
-      ) : (
+      ) : versionsError === 'DENIED' ? null : (
         <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
           {renderKindCard('VERIFY', activeVerify, verifyMaterial)}
           {renderKindCard('REMEDIATE', activeRemediate, remediateMaterial)}

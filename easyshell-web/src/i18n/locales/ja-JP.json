@@ -1898,7 +1898,6 @@
           "generateBtn": "AIによる検証計画の生成",
           "regenerateBtn": "AI に新しい検証版を生成するよう依頼",
           "generatingStatus": "AIは検証計画を生成しています...",
-          "draftInChatBtn": "チャットでのドラフトの削除",
           "draftInChatHint": "ドラフトプロンプトでチャットを開きます。 自動的に送信しません",
           "latestResultLabel": "最新の検証の結論"
         },
@@ -1918,7 +1917,6 @@
           "generateBtn": "AIによる是正計画の生成",
           "regenerateBtn": "AIに新しい修正版を生成するよう依頼する",
           "generatingStatus": "AIは、是正計画を生成しています...",
-          "draftInChatBtn": "チャットでのドラフトの削除",
           "latestResultLabel": "最新修正実行",
           "manualTerminalBtn": "ターミナルを開いてスクリプトを貼り付け",
           "manualTerminalHint": "修復は手動のみです。EasyShell は対象ホストのターミナルを開き、確認済みスクリプトを Enter を押さずに貼り付けます。",
@@ -1957,21 +1955,16 @@
         "aiGen": {
           "nonExecNotice": "生成は、レビューのための計画を保存し、自動的に実行しません",
           "submitting": "セッションの作成とAIの生成タスクの提出...",
-          "waitingInputTitle": "確認や入力をお待ちしています。",
-          "waitingInputDesc": "計画の準備中にAIは確認や入力が必要です。 チャットセッションまたは承認センターを開きます。このビューは、終了時に自動的に更新されます。",
+          "waitingInputTitle": "AI が追加情報を待っています",
+          "waitingInputDesc": "続行するには生成用のチャットで回答してください。スクリプトは実行されません。",
           "completedSaved": "AIが新しいスクリプトバージョンを保存しました。 実行するかどうかを決定する前に、上記の内容をプレビューし、検査します。",
-          "completedEmptyTitle": "ピン留めされたスクリプトバージョンを保存せずに、AIが終了",
+          "completedEmptyTitle": "生成は完了しましたが、保存されたバージョンを確認できませんでした",
           "completedEmptyDesc": "AIはチャットで必要な前提条件を記述しているかもしれません。 生成セッションを開き、詳細を表示します。",
           "failedTitle": "AIプランの生成は完了しませんでした",
           "unknownTitle": "提出結果の不確実性(UNKNOWN)",
           "unknownDesc": "接続が中断される;サーバーはタスクを承諾したかもしれません。 自動応答なし; ステータスのみをチェックするために、下のボタンを使用してください。",
           "reQuerySubmissionBtn": "投稿状況の確認(返信しない)",
-          "openSessionLink": "オープンソースのチャット",
-          "openApprovalsLink": "承認センターのオープン",
-          "promptVerify": "Generate a reviewable verification script plan for host security finding #{{id}} \"{{title}}\" (target host agentId: {{agentId}}{{hostExtra}}). Call getSecurityFinding({{id}}) first; if host checks are needed, perform investigation queries only without proactive repair (all commands remain subject to platform risk control); then call saveSecurityFindingScript for findingId={{id}} with kind=\"VERIFY\", providing shell script content (0=issue present, 1=issue not found, 2=inconclusive), plain-language purpose, preconditions, impact, and coverage (FINDING or SYMPTOM). Save for human review only; do not execute repair.",
-          "promptRemediate": "#{{id}} \"{{title}}\" (ターゲットホストエージェントId: {{agentId}}{{hostExtra}}) を見つけるホストセキュリティのためのレビュー可能な是正スクリプト計画を生成します。 コールgetSecurityFinding({{id}})は、まず、ホストの修正や修復コマンドを実行しません。saveSecurityFindingScript for foundId={{id}}と親切な=\"REMEDIATE\"で、シェルスクリプトのコンテンツ、プレーン言語の目的、プリコンディション(バックアップ、メンテナンスウィンドウ)、インパクトスコープ(サービスリロード、接続インパクト、マニュアルリカバリノート)、およびカバレッジを提供します。 人間のレビューだけを保存します。自動的に実行しません。",
-          "chatDraftVerify": "#{{id}} \"{{title}}\" を見つけるための検証スクリプト計画を準備するのに役立ちます(レビューのみ保存、積極的に修理しないでください)",
-          "chatDraftRemediate": "インパクトスコープ、プレコンディション、回復限度額(レビューのみ保存、オート実行しない)で#{{id}}「{{title}}」を見つけるための是正計画を準備するのに役立ちます"
+          "openSessionLink": "オープンソースのチャット"
         },
         "outcome": {
           "issuePresent": "問題はまだ存在する",
@@ -2070,9 +2063,7 @@
           "contractInvalid": "結果契約は有効なJSONオブジェクトでなければなりません",
           "createFailed": "スクリプトバージョンを保存する失敗",
           "fetchFailed": "URLからドラフトを取得する失敗"
-        },
-        "sessionTitle": "セキュリティプラン生成 #{{id}}",
-        "sessionCreateFailed": "プランセッションを作成できません"
+        }
       },
       "filters": {
         "searchPlaceholder": "タイトル・資産・場所を検索",

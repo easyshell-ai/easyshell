@@ -1898,7 +1898,6 @@
           "generateBtn": "Gerar plano de verificação com IA",
           "regenerateBtn": "Pedir à IA para gerar uma nova versão de verificação",
           "generatingStatus": "A IA está a gerar um plano de verificação...",
-          "draftInChatBtn": "Refinar o rascunho no chat",
           "draftInChatHint": "Abre a conversa com uma mensagem de rascunho; não envia automaticamente",
           "latestResultLabel": "Conclusão da última verificação"
         },
@@ -1918,7 +1917,6 @@
           "generateBtn": "Gerar plano de remediação com IA",
           "regenerateBtn": "Pedir ao IA para gerar uma nova versão de remediação",
           "generatingStatus": "A IA está a gerar um plano de remediação...",
-          "draftInChatBtn": "Refinar o rascunho no chat",
           "latestResultLabel": "Execução da última reparação",
           "manualTerminalBtn": "Abrir terminal e colar script",
           "manualTerminalHint": "A correção é manual: o EasyShell abre um terminal no host de destino e cola o script revisado sem pressionar Enter.",
@@ -1957,21 +1955,16 @@
         "aiGen": {
           "nonExecNotice": "A geração só salva um plano para revisão e nunca executa automaticamente",
           "submitting": "Criando sessão e submetendo a tarefa de geração de IA...",
-          "waitingInputTitle": "A tarefa de geração de IA está esperando sua confirmação ou entrada",
-          "waitingInputDesc": "A IA precisa de confirmação ou entrada durante a preparação do plano. Abra a sessão de bate- papo ou o centro de aprovação; esta visualização atualiza- se automaticamente quando terminar.",
+          "waitingInputTitle": "A IA precisa de mais informações",
+          "waitingInputDesc": "Responda no chat de geração para continuar. Nenhum script será executado.",
           "completedSaved": "O AI salvou uma nova versão do script. Visualize e inspecione o conteúdo acima antes de decidir se deve ser executado.",
-          "completedEmptyTitle": "A execução do IA terminou sem salvar uma versão do script fixada",
+          "completedEmptyTitle": "A geração terminou, mas não foi possível verificar uma versão salva",
           "completedEmptyDesc": "A IA pode ter explicado os pré-requisitos necessários no chat. Abra a sessão de geração para ver os detalhes.",
           "failedTitle": "A geração do plano de IA não completou",
           "unknownTitle": "Resultado da apresentação incerto (desconhecido)",
           "unknownDesc": "Ligação interrompida; o servidor pode ter aceitado a tarefa. Nunca reenviar automaticamente; use o botão abaixo para verificar apenas o estado.",
           "reQuerySubmissionBtn": "Verificar o estado da submissão (não reenviar)",
-          "openSessionLink": "Conversa de geração aberta",
-          "openApprovalsLink": "Centro de aprovação aberto",
-          "promptVerify": "Gere um plano de script de verificação para encontrar #{{id}} \"{{title}}\" (agente de host alvoId: {{agentId}}{{hostExtra}}). Chame o getSecurityFinding({{id}}) primeiro; se as verificações do host forem necessárias, execute consultas de investigação apenas sem reparo proativo (todos os comandos permanecem sujeitos ao controle de risco da plataforma); em seguida, chame o saveSecurityFindingScript for findingId={{id}} with kind=\"VERIFY\", fornecendo conteúdo do script shell (0=teúde presente, 1=emissão não encontrada, 2=inconclusiva), finalidade da linguagem simples, pré-condições, impacto e cobertura (FINDING ou SYMPTOM). Salvar apenas para revisão humana; não executar reparo.",
-          "promptRemediate": "Gerar um plano de script remediação revejável para encontrar a segurança do host #{{id}} \"{{title}}\" (agente host alvoId: {{agentId}}{{hostExtra}}). Chame o getSecurityFinding({{id}}) primeiro; NÃO execute modificações ou comandos de reparo no host; chame o saveSecurityFindingScript for findingId={{id}} with kind=\"REMEDIATE\", fornecendo conteúdo de script shell, propósito de linguagem simples, pré-requisitos (backups, janela de manutenção), escopo de impacto (recarregar serviço, impacto de conexão, notas de recuperação manual) e cobertura. Salvar apenas para revisão humana; nunca executar automaticamente.",
-          "chatDraftVerify": "Ajude a preparar um plano de script de verificação para encontrar #{{id}} \"{{title}}\" (salvar apenas para revisão, não reparar proativamente)",
-          "chatDraftRemediate": "Ajude a preparar um plano de remediação para encontrar #{{id}} \"{{title}}\" com escopo de impacto, pré-requisitos e limites de recuperação (salvar apenas para revisão, não executar automaticamente)"
+          "openSessionLink": "Conversa de geração aberta"
         },
         "outcome": {
           "issuePresent": "Emissão ainda presente",
@@ -2070,9 +2063,7 @@
           "contractInvalid": "O contrato de resultado deve ser um objeto válido do JSON",
           "createFailed": "Falha ao salvar a versão do script",
           "fetchFailed": "Falha ao obter o rascunho do URL"
-        },
-        "sessionTitle": "Geração do plano de segurança #{{id}}",
-        "sessionCreateFailed": "Não foi possível criar a sessão do plano"
+        }
       },
       "filters": {
         "searchPlaceholder": "Pesquisar título, ativo ou local",

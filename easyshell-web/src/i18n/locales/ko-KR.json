@@ -1898,7 +1898,6 @@
           "generateBtn": "AI로 검증 계획 생성",
           "regenerateBtn": "AI에게 새로운 검증 버전을 생성하기 위해",
           "generatingStatus": "AI는 검증 계획 생성 ...",
-          "draftInChatBtn": "채팅에서 초안",
           "draftInChatHint": "초안 프롬프트와 채팅을 열고; 자동으로 전송하지 않습니다",
           "latestResultLabel": "최근 검증 결론"
         },
@@ -1918,7 +1917,6 @@
           "generateBtn": "AI로의 구제 계획 생성",
           "regenerateBtn": "AI를 묻고 새로운 구제 버전을 생성하십시오.",
           "generatingStatus": "AI는 구제 계획 생성 ...",
-          "draftInChatBtn": "채팅에서 초안",
           "latestResultLabel": "최근의 구제 실행",
           "manualTerminalBtn": "터미널 열고 스크립트 붙여넣기",
           "manualTerminalHint": "복구는 수동으로만 진행됩니다. EasyShell이 대상 호스트의 터미널을 열고 검토한 스크립트를 Enter 없이 붙여넣습니다.",
@@ -1957,21 +1955,16 @@
         "aiGen": {
           "nonExecNotice": "세대는 검토 계획 만 저장하고 자동으로 실행하지 않습니다",
           "submitting": "세션 만들기 및 AI 세대 작업을 제출 ...",
-          "waitingInputTitle": "AI 세대 작업은 확인 또는 입력을 기다리고 있습니다.",
-          "waitingInputDesc": "AI는 계획 준비 중 확인 또는 입력해야합니다. 채팅 세션 또는 승인 센터를 엽니다. 이 전망은 완료되면 자동으로 재생됩니다.",
+          "waitingInputTitle": "AI에 추가 정보가 필요합니다",
+          "waitingInputDesc": "계속하려면 스크립트 생성 채팅에서 답변하세요. 스크립트는 실행되지 않습니다.",
           "completedSaved": "AI는 새로운 스크립트 버전을 저장했습니다. 미리보기를 검사하고 실행 여부를 결정하기 전에 위의 내용을 검사합니다.",
-          "completedEmptyTitle": "AI는 pinned 스크립트 버전을 저장하지 않고 종료",
+          "completedEmptyTitle": "생성이 완료되었지만 저장된 버전을 확인할 수 없습니다",
           "completedEmptyDesc": "AI는 채팅에 필요한 사전 요구 사항을 설명 할 수 있습니다. 세대 세션을 열고 세부 정보를 볼 수 있습니다.",
           "failedTitle": "AI 계획 세대는 완료하지 않았다",
           "unknownTitle": "제출 결과 uncertain (UNKNOWN)",
           "unknownDesc": "연결 중단; 서버는 작업을 허용 할 수 있습니다. 자동 제한이 없습니다. 아래 버튼을 사용하여 상태를 확인할 수 있습니다.",
           "reQuerySubmissionBtn": "제출 상태를 확인 (재고하지 않음)",
-          "openSessionLink": "Open 세대 채팅",
-          "openApprovalsLink": "관련기관",
-          "promptVerify": "호스트 보안에 대한 검토 가능한 검증 스크립트 계획을 생성 #{{id}} \"{{title}}\" (target host agentId : {{agentId}}Z{{hostExtra}}). 호출 getSecurityFinding({{id}}) 먼저; 호스트 체크가 필요한 경우, proactive Repair (모든 명령은 플랫폼 위험 관리에 따라 남아 있음); 그런 다음 saveSecurityFindingScript for findId={{id}} with kind=\"VERIFY\", 제공 쉘 스크립트 내용 (0=issue present, 1=issue not found, 2=inconclusive), 일반 언어 목적, 사전 조건, 충격, 충격, 충격, 또는 SYFMPING. 인간의 검토에만 저장; 수리를 실행하지 마십시오.",
-          "promptRemediate": "#{{id}} \"{{title}}\"(target host agentId: {{agentId}}{{hostExtra}})를 검색하는 호스트 보안을위한 검토 가능한 제거 스크립트 계획을 생성하십시오. 호출 getSecurityFinding({{id}}) 먼저; 호스트의 수정 또는 수리 명령을 실행하지 마십시오; findId={{id}}에 대한 saveSecurityFindingScript를 호출하여 class=\"REMEDIATE\"를 사용하여 쉘 스크립트 콘텐츠, 일반 언어 목적, 사전 조건 (백업, 유지 보수 창), 충격 범위 (서비스 재로드, 연결 영향, 수동 복구 노트) 및 적용. 인간의 검토에만 저장; 자동 실행 하지 마십시오.",
-          "chatDraftVerify": "#{{id}} \"{{title}}\"를 찾는 검증 스크립트 플랜을 준비하는 데 도움이 ( 검토 만 사용, 적극적으로 수리하지 마십시오)",
-          "chatDraftRemediate": "#{{id}} \"{{title}}\"를 찾는 구제 계획을 준비하여 충격 범위, 미리 조절 및 복구 제한 (검토에만 사용, 자동 급성하지 않음)"
+          "openSessionLink": "Open 세대 채팅"
         },
         "outcome": {
           "issuePresent": "아직도 현재 문제",
@@ -2070,9 +2063,7 @@
           "contractInvalid": "결과 계약은 유효한 JSON 객체이어야 합니다.",
           "createFailed": "스크립트 버전을 저장하는 실패",
           "fetchFailed": "URL에서 그림 초안에 실패"
-        },
-        "sessionTitle": "보안 계획 발생 #{{id}}",
-        "sessionCreateFailed": "계획 세션을 만들 수 없습니다."
+        }
       },
       "filters": {
         "searchPlaceholder": "제목, 자산 또는 위치 검색",

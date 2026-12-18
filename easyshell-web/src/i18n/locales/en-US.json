@@ -1981,7 +1981,6 @@
           "generateBtn": "Generate verification plan with AI",
           "regenerateBtn": "Ask AI to generate a new verification version",
           "generatingStatus": "AI is generating a verification plan…",
-          "draftInChatBtn": "Refine draft in chat",
           "draftInChatHint": "Opens chat with a draft prompt; does not send automatically",
           "latestResultLabel": "Latest verification conclusion"
         },
@@ -2001,7 +2000,6 @@
           "generateBtn": "Generate remediation plan with AI",
           "regenerateBtn": "Ask AI to generate a new remediation version",
           "generatingStatus": "AI is generating a remediation plan…",
-          "draftInChatBtn": "Refine draft in chat",
           "latestResultLabel": "Latest remediation execution",
           "manualTerminalBtn": "Open terminal and paste script",
           "manualTerminalHint": "Remediation is manual only: EasyShell opens a terminal for the target host and pastes the reviewed script without pressing Enter.",
@@ -2040,21 +2038,16 @@
         "aiGen": {
           "nonExecNotice": "Generation only saves a plan for review and never executes automatically",
           "submitting": "Creating session and submitting AI generation task…",
-          "waitingInputTitle": "AI generation task is waiting for your confirmation or input",
-          "waitingInputDesc": "AI needs confirmation or input while preparing the plan. Open the chat session or approval center; this view refreshes automatically when finished.",
+          "waitingInputTitle": "AI needs more information",
+          "waitingInputDesc": "Reply in the generation chat to continue. No script will run.",
           "completedSaved": "AI saved a new script version. Preview and inspect the content above before deciding whether to execute.",
-          "completedEmptyTitle": "AI run finished without saving a pinned script version",
+          "completedEmptyTitle": "Generation finished, but no saved version could be verified",
           "completedEmptyDesc": "AI may have explained required prerequisites in chat. Open the generation session to view details.",
           "failedTitle": "AI plan generation did not complete",
           "unknownTitle": "Submission outcome uncertain (UNKNOWN)",
           "unknownDesc": "Connection interrupted; the server may have accepted the task. Never auto-resent; use the button below to check status only.",
           "reQuerySubmissionBtn": "Check submission status (does not resend)",
-          "openSessionLink": "Open generation chat",
-          "openApprovalsLink": "Open approval center",
-          "promptVerify": "Generate a reviewable verification script plan for host security finding #{{id}} \"{{title}}\" (target host agentId: {{agentId}}{{hostExtra}}). Call getSecurityFinding({{id}}) first; if host checks are needed, perform investigation queries only without proactive repair (all commands remain subject to platform risk control); then call saveSecurityFindingScript for findingId={{id}} with kind=\"VERIFY\", providing shell script content (0=issue present, 1=issue not found, 2=inconclusive), plain-language purpose, preconditions, impact, and coverage (FINDING or SYMPTOM). Save for human review only; do not execute repair.",
-          "promptRemediate": "Generate a reviewable remediation script plan for host security finding #{{id}} \"{{title}}\" (target host agentId: {{agentId}}{{hostExtra}}). Call getSecurityFinding({{id}}) first; do NOT run modifications or repair commands on the host; call saveSecurityFindingScript for findingId={{id}} with kind=\"REMEDIATE\", providing shell script content, plain-language purpose, preconditions (backups, maintenance window), impact scope (service reload, connection impact, manual recovery notes), and coverage. Save for human review only; never execute automatically.",
-          "chatDraftVerify": "Help prepare a verification script plan for finding #{{id}} \"{{title}}\" (save for review only, do not proactively repair)",
-          "chatDraftRemediate": "Help prepare a remediation plan for finding #{{id}} \"{{title}}\" with impact scope, preconditions, and recovery limits (save for review only, do not auto-execute)"
+          "openSessionLink": "Open generation chat"
         },
         "outcome": {
           "issuePresent": "Issue still present",
@@ -2153,9 +2146,7 @@
           "contractInvalid": "Result contract must be a valid JSON object",
           "createFailed": "Failed to save script version",
           "fetchFailed": "Failed to fetch draft from URL"
-        },
-        "sessionTitle": "Security plan generation #{{id}}",
-        "sessionCreateFailed": "Could not create the plan session"
+        }
       },
       "filters": {
         "searchPlaceholder": "Search title, asset or location",

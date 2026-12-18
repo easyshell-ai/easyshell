@@ -1898,7 +1898,6 @@
           "generateBtn": "Generieren Sie einen Verifizierungsplan mit AI",
           "regenerateBtn": "Bitten Sie AI, eine neue Verifizierungsversion zu erstellen",
           "generatingStatus": "AI erstellt einen Verifikationsplan ...",
-          "draftInChatBtn": "Verfeinern Sie den Entwurf im Chat",
           "draftInChatHint": "Öffnet den Chat mit einer Entwurfsaufforderung; sendet nicht automatisch",
           "latestResultLabel": "Letzte Prüfungsschlussfolgerung"
         },
@@ -1918,7 +1917,6 @@
           "generateBtn": "Sanierungsplan mit AI erstellen",
           "regenerateBtn": "Bitten Sie AI, eine neue Sanierungsversion zu generieren",
           "generatingStatus": "AI erstellt einen Sanierungsplan ...",
-          "draftInChatBtn": "Verfeinern Sie den Entwurf im Chat",
           "latestResultLabel": "Letzte Sanierungsdurchführung",
           "manualTerminalBtn": "Terminal öffnen und Skript einfügen",
           "manualTerminalHint": "Reparaturen sind nur manuell: EasyShell öffnet ein Terminal auf dem Zielhost und fügt das geprüfte Skript ohne Enter ein.",
@@ -1957,21 +1955,16 @@
         "aiGen": {
           "nonExecNotice": "Generation speichert nur einen Plan zur Überprüfung und wird niemals automatisch ausgeführt",
           "submitting": "Sitzung erstellen und AI Generation Task einreichen...",
-          "waitingInputTitle": "AI Generation Task wartet auf Ihre Bestätigung oder Eingabe",
-          "waitingInputDesc": "AI benötigt eine Bestätigung oder Eingabe während der Vorbereitung des Plans. Öffnen sie die chat-sitzung oder das genehmigungscenter; diese ansicht wird automatisch aktualisiert, wenn sie fertig ist.",
+          "waitingInputTitle": "Die KI benötigt weitere Informationen",
+          "waitingInputDesc": "Antworten Sie im Chat zur Skripterstellung, um fortzufahren. Es wird kein Skript ausgeführt.",
           "completedSaved": "AI hat eine neue Skriptversion gespeichert. Vorschau und inspizieren Sie den oben genannten Inhalt, bevor Sie entscheiden, ob Sie ausführen möchten.",
-          "completedEmptyTitle": "AI läuft ohne Speichern einer gepinnten Skriptversion",
+          "completedEmptyTitle": "Erstellung abgeschlossen. Es konnte keine gespeicherte Version bestätigt werden.",
           "completedEmptyDesc": "AI hat möglicherweise die erforderlichen Voraussetzungen im Chat erklärt. Öffnen Sie die Generationssitzung, um Details anzuzeigen.",
           "failedTitle": "AI Plan Generation nicht abgeschlossen",
           "unknownTitle": "Einreichungsergebnis unsicher (UNKNOWN)",
           "unknownDesc": "Die Verbindung wurde unterbrochen; der Server hat die Aufgabe möglicherweise angenommen. Niemals automatisch senden; Verwenden Sie den Button unten, um nur den Status zu überprüfen.",
           "reQuerySubmissionBtn": "Überprüfen Sie den Einreichungsstatus (wird nicht erneut gesendet)",
-          "openSessionLink": "Offene Generation Chat",
-          "openApprovalsLink": "Offenes Genehmigungszentrum",
-          "promptVerify": "Generieren Sie einen überprüfbaren Verifizierungs-Skriptplan für die Host-Sicherheitsfindung #{{id}} \"{{title}}\" (Ziel-Host-Agent: {{agentId}}{{hostExtra}}). Rufen Sie zuerst getSecurityFinding({{id}}) auf; wenn Host-Checks erforderlich sind, führen Sie Untersuchungsabfragen nur ohne proaktive Reparatur durch (alle Befehle unterliegen weiterhin der Risikokontrolle der Plattform); rufen Sie dann saveSecurityFindingScript für findingId={{id}} mit kind=\"VERIFY\" auf und stellen Sie Shell-Script-Inhalte (0= Problem vorhanden, 1= Problem nicht gefunden, 2=nicht schlüssig), Klartext-Zweck, Voraussetzungen, Auswirkungen und Abdeckung bereit (FINDING oder SYMPTOM). Nur für die menschliche Überprüfung; führen Sie keine Reparatur durch.",
-          "promptRemediate": "Generieren Sie einen überprüfbaren Sanierungsskriptplan für die Hostsicherheitsfindung #{{id}} \"{{title}}\" (Ziel-Host-Agent: {{agentId}}{{hostExtra}}). Rufen Sie getSecurityFinding({{id}}) zuerst auf; führen Sie KEINE Modifikationen oder Reparaturbefehle auf dem Host aus; rufen Sie saveSecurityFindingScript für findingId={{id}} mit kind=\"REMEDIATE\" auf, indem Sie Shell-Script-Inhalte, Klartext-Zweck, Voraussetzungen (Backups, Wartungsfenster), Wirkungsbereich (Service-Reload, Verbindungsauswirkungen, manuelle Wiederherstellungshinweise) und Abdeckung bereitstellen. Nur für menschliche Überprüfung; nie automatisch ausführen.",
-          "chatDraftVerify": "Helfen Sie bei der Vorbereitung eines Verifizierungsskriptplans für das Finden von #{{id}} \"{{title}}\" (speichern Sie nur zur Überprüfung, reparieren Sie nicht proaktiv)",
-          "chatDraftRemediate": "Helfen Sie bei der Erstellung eines Sanierungsplans für das Finden von #{{id}} \"{{title}}\" mit Wirkungsumfang, Vorbedingungen und Wiederherstellungsgrenzen (Speichern Sie nur für die Überprüfung, nicht automatisch ausführen)"
+          "openSessionLink": "Offene Generation Chat"
         },
         "outcome": {
           "issuePresent": "Problem noch vorhanden",
@@ -2070,9 +2063,7 @@
           "contractInvalid": "Ergebnisvertrag muss ein gültiges JSON-Objekt sein",
           "createFailed": "Fehler beim Speichern der Skriptversion",
           "fetchFailed": "Es ist nicht gelungen, den Entwurf von der URL abzurufen"
-        },
-        "sessionTitle": "Sicherheitsplan Generation #{{id}}",
-        "sessionCreateFailed": "Konnte die Plansitzung nicht erstellen"
+        }
       },
       "filters": {
         "searchPlaceholder": "Titel, Asset oder Pfad suchen",

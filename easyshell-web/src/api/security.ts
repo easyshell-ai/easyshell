@@ -207,6 +207,18 @@ export interface SecurityScriptVersion {
   createdAt: string | null;
 }
 
+export type SecurityScriptReceipt = Pick<SecurityScriptVersion, 'id' | 'findingId' | 'kind' | 'version' | 'sha256'>;
+
+export interface SecurityScriptGeneration {
+  findingId: number;
+  kind: SecurityScriptKind;
+  sessionId: string | null;
+  /** Initial attempt, even after input resumes the generation. */
+  runId: string | null;
+  status: 'RUNNING' | 'WAITING_INPUT' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'UNKNOWN';
+  receipt?: SecurityScriptReceipt | null;
+}
+
 export interface SecurityScriptPreview {
   versionId: number;
   findingId: number;
@@ -564,10 +576,26 @@ export async function downloadSecurityReport(id: number): Promise<Blob> {
   }
 }
 
+export function startSecurityScriptGeneration(
+  findingId: number, kind: SecurityScriptKind, idempotencyKey: string, signal?: AbortSignal,
+): Promise<ApiResponse<SecurityScriptGeneration>> {
+  return request.post(`/v1/security/findings/${findingId}/script-generations/${kind}`, undefined, {
+    headers: { 'Idempotency-Key': idempotencyKey }, reject4xxEnvelope: true, signal,
+  });
+}
+
+export function getSecurityScriptGeneration(
+  findingId: number, kind: SecurityScriptKind, idempotencyKey: string, signal?: AbortSignal,
+): Promise<ApiResponse<SecurityScriptGeneration>> {
+  return request.get(`/v1/security/findings/${findingId}/script-generations/${kind}`, {
+    headers: { 'Idempotency-Key': idempotencyKey }, reject4xxEnvelope: true, signal,
+  });
+}
+
 export function getSecurityScriptVersions(
   id: number,
 ): Promise<ApiResponse<SecurityScriptVersion[]>> {
-  return request.get(`/v1/security/findings/${id}/script-versions`);
+  return request.get(`/v1/security/findings/${id}/script-versions`, { reject4xxEnvelope: true });
 }
 
 /** Creates one immutable version; the server computes sha256 from the exact content. */

@@ -1898,7 +1898,6 @@
           "generateBtn": "與 AI 生成核查計劃",
           "regenerateBtn": "請 AI 生成一個新的校驗版本",
           "generatingStatus": "AI正在生成一個核查計劃...",
-          "draftInChatBtn": "完善聊天中的草稿",
           "draftInChatHint": "以草稿提示開啟聊天; 不自動傳送",
           "latestResultLabel": "最近核查結論"
         },
@@ -1918,7 +1917,6 @@
           "generateBtn": "與AI一起生成補救計劃",
           "regenerateBtn": "請AI生成一個新的補救版本",
           "generatingStatus": "AI正在生成一個補救計劃...",
-          "draftInChatBtn": "完善聊天中的草稿",
           "latestResultLabel": "最新補救執行",
           "manualTerminalBtn": "開啟終端並貼上腳本",
           "manualTerminalHint": "修復僅支援手動執行：EasyShell 會開啟目標主機終端並貼上已審閱腳本，不會自動按 Enter 執行。",
@@ -1957,21 +1955,16 @@
         "aiGen": {
           "nonExecNotice": "生成只儲存審查計劃, 絕不自動執行",
           "submitting": "建立會話並提交 AI 生成任務...",
-          "waitingInputTitle": "AI 生成任務正在等待您的確認或輸入",
-          "waitingInputDesc": "AI在編制計劃時需要確認或投入. 開啟聊天會話或批准中心;此檢視完成後會自動重新整理.",
+          "waitingInputTitle": "AI 正在等待您補充資訊",
+          "waitingInputDesc": "請在生成對話中回覆以繼續。生成過程不會執行指令碼。",
           "completedSaved": "AI儲存了一個新的指令碼版本. 在決定是否執行前先預覽和檢查以上內容.",
-          "completedEmptyTitle": "AI 執行完成後未儲存繫結的指令碼版本",
+          "completedEmptyTitle": "生成已完成，但無法確認已儲存的指令碼版本",
           "completedEmptyDesc": "大赦國際可能已經解釋了交談中所要求的先決條件。 開啟生成會話檢視細節 。",
           "failedTitle": "AI 計劃生成未完成",
           "unknownTitle": "提交結果不確定(聯合國大學)",
           "unknownDesc": "連線中斷; 伺服器可能已經接受此任務 。 永不自動拒絕;僅使用下面的按鈕來檢查狀態 。",
           "reQuerySubmissionBtn": "檢查提交狀態( 不重發)",
-          "openSessionLink": "開放生成聊天",
-          "openApprovalsLink": "開放審批中心",
-          "promptVerify": "Generate a reviewable verification script plan for host security finding #{{id}} \"{{title}}\" (target host agentId: {{agentId}}{{hostExtra}}). Call getSecurityFinding({{id}}) first; if host checks are needed, perform investigation queries only without proactive repair (all commands remain subject to platform risk control); then call saveSecurityFindingScript for findingId={{id}} with kind=\"VERIFY\", providing shell script content (0=issue present, 1=issue not found, 2=inconclusive), plain-language purpose, preconditions, impact, and coverage (FINDING or SYMPTOM). Save for human review only; do not execute repair.",
-          "promptRemediate": "Generate a reviewable remediation script plan for host security finding #{{id}} \"{{title}}\" (target host agentId: {{agentId}}{{hostExtra}}). Call getSecurityFinding({{id}}) first; do NOT run modifications or repair commands on the host; call saveSecurityFindingScript for findingId={{id}} with kind=\"REMEDIATE\", providing shell script content, plain-language purpose, preconditions (backups, maintenance window), impact scope (service reload, connection impact, manual recovery notes), and coverage. Save for human review only; never execute automatically.",
-          "chatDraftVerify": "幫助編寫一個驗證指令碼計劃,用於查詢Q{{id}}\"{{title}}\"(僅供審查,不主動修復).",
-          "chatDraftRemediate": "幫助編制補救計劃,以發現Q{{id}}“{{title}}”並附有影響範圍、先決條件和回收限度(僅供審查,不自動執行)"
+          "openSessionLink": "開放生成聊天"
         },
         "outcome": {
           "issuePresent": "問題仍然存在",
@@ -2070,9 +2063,7 @@
           "contractInvalid": "結果合同必須是有效的 JSON 物件",
           "createFailed": "儲存指令碼版本失敗",
           "fetchFailed": "從 URL 獲取草稿失敗"
-        },
-        "sessionTitle": "安全計劃生成 {{id}}",
-        "sessionCreateFailed": "無法建立計劃會話"
+        }
       },
       "filters": {
         "searchPlaceholder": "搜尋標題、資產或位置",
