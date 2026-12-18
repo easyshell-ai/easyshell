@@ -154,11 +154,7 @@ public class CopilotResponsesChatModel implements ChatModel {
                     for (JsonNode item : response.path("output")) state.item(item, index++, chunks);
                     var metadata = ChatResponseMetadata.builder().id(response.path("id").asText(""))
                             .model(response.path("model").asText(model));
-                    JsonNode usage = response.path("usage");
-                    if (usage.isObject()) metadata.usage(new DefaultUsage(usage.path("input_tokens").asInt(0),
-                            usage.path("output_tokens").asInt(0), usage.path("total_tokens").asInt(
-                                    usage.path("input_tokens").asInt(0) + usage.path("output_tokens").asInt(0)),
-                            objectMapper.convertValue(usage, Map.class)));
+                    attachReportedUsage(metadata, response.path("usage"));
                     chunks.add(new ChatResponse(List.of(new Generation(new AssistantMessage(""),
                             ChatGenerationMetadata.builder().finishReason(state.calls.isEmpty() ? "stop" : "tool_calls").build())),
                             metadata.build()));
@@ -170,6 +166,20 @@ public class CopilotResponsesChatModel implements ChatModel {
         } catch (Exception e) {
             return Flux.error(new ResponsesApiException("Copilot Responses API event is invalid"));
         }
+    }
+
+    private void attachReportedUsage(ChatResponseMetadata.Builder metadata, JsonNode usage) {
+        JsonNode input = usage.path("input_tokens");
+        JsonNode output = usage.path("output_tokens");
+        JsonNode total = usage.path("total_tokens");
+        if (!tokenCount(input) || !tokenCount(output) || !tokenCount(total)
+                || input.longValue() + output.longValue() != total.longValue()) return;
+        metadata.usage(new DefaultUsage(input.intValue(), output.intValue(), total.intValue(),
+                objectMapper.convertValue(usage, Map.class)));
+    }
+
+    private static boolean tokenCount(JsonNode value) {
+        return value.isIntegralNumber() && value.canConvertToInt() && value.intValue() >= 0;
     }
 
     private static ChatResponse chunk(String text, List<AssistantMessage.ToolCall> calls) {

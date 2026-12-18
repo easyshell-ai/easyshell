@@ -9,6 +9,8 @@ import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Predicate;
@@ -16,6 +18,11 @@ import java.util.function.Predicate;
 /** JDBC repository for the Flyway-owned provider connection and model catalog. */
 @Repository
 public class ProviderConnectionRepository {
+    // Older discovery writes may have stored a collation alias in m.connection_id.
+    private static final String MODEL_ROWS = """
+            SELECT m.*, c.id AS owner_id FROM ai_provider_model m
+            JOIN ai_provider_connection c ON c.id=m.connection_id
+            """;
     private final JdbcTemplate jdbc;
 
     public ProviderConnectionRepository(JdbcTemplate jdbc) { this.jdbc = jdbc; }
@@ -75,35 +82,65 @@ public class ProviderConnectionRepository {
                 + "revision=revision+1,updated_at=CURRENT_TIMESTAMP(6) WHERE id=? AND revision=?", id, expectedRevision);
     }
 
-    public boolean hasPlanReference(String connectionId, String modelId, Predicate<String> matchesDefinition) {
+    public record Selection(String provider, String model) {}
+    public record Binding(Selection requested, String connectionId, String modelId, boolean active) {}
+
+    /** One indexed lookup per selection in one statement, using each catalog column's collation. */
+    public List<Binding> bindings(List<Selection> selections) {
+        if (selections.isEmpty()) return List.of();
+        String lookup = """
+                SELECT CAST(? AS DECIMAL(10,0)) AS slot_index, c.id, m.model_id, c.enabled, c.archived_at
+                FROM ai_provider_connection c
+                LEFT JOIN ai_provider_model m ON m.connection_id=c.id AND m.model_id=?
+                WHERE c.id=?
+                """;
+        var args = new ArrayList<Object>();
+        for (int i = 0; i < selections.size(); i++) {
+            args.add(i);
+            args.add(selections.get(i).model());
+            args.add(selections.get(i).provider());
+        }
+        return jdbc.query(String.join(" UNION ALL ", Collections.nCopies(selections.size(), lookup)),
+                (rs, row) -> new Binding(selections.get(rs.getInt(1)), rs.getString(2), rs.getString(3),
+                        rs.getBoolean(4) && rs.getTimestamp(5) == null), args.toArray());
+    }
+
+    public boolean hasPlanReference(String connectionId, String modelId, Predicate<List<String>> matchesDefinitions) {
         if (Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM ai_scheduled_task WHERE UPPER(task_type)<>'SECURITY_SCAN'
-                    AND ai_provider=? AND (? IS NULL OR ai_model=?))
+                SELECT EXISTS(SELECT 1 FROM ai_scheduled_task t
+                    JOIN ai_provider_connection c ON c.id=TRIM(t.ai_provider)
+                    LEFT JOIN ai_provider_model m ON m.connection_id=c.id AND m.model_id=TRIM(t.ai_model)
+                    WHERE UPPER(t.task_type)<>'SECURITY_SCAN' AND c.id=? AND (? IS NULL OR m.model_id=?))
                 """, Boolean.class, connectionId, modelId, modelId))) return true;
 
-        // Raw policies may encode characters in the connection id as JSON Unicode escapes.
+        // Filter on the JSON field, not the ID: the document and the catalog may use different collations.
         return anyDefinitionMatches("""
                 SELECT id,security_policy_json FROM ai_scheduled_task WHERE id>? AND UPPER(task_type)='SECURITY_SCAN'
                     AND (LOCATE(?,security_policy_json)>0 OR LOCATE(?,security_policy_json)>0)
-                """, connectionId, matchesDefinition)
+                """, matchesDefinitions)
                 || anyDefinitionMatches("""
                 SELECT id,definition_json FROM ai_ops_plan WHERE id>? AND deleted=FALSE
                     AND (LOCATE(?,definition_json)>0 OR LOCATE(?,definition_json)>0)
-                """, connectionId, matchesDefinition);
+                """, matchesDefinitions);
     }
 
-    private boolean anyDefinitionMatches(String sql, String connectionId, Predicate<String> matches) {
+    public boolean hasWorkflowReference(Predicate<List<String>> matchesDefinitions) {
+        return anyDefinitionMatches("""
+                SELECT id,definition_json FROM workflow_version WHERE id>?
+                    AND (LOCATE(?,definition_json)>0 OR LOCATE(?,definition_json)>0)
+                """, matchesDefinitions);
+    }
+
+    private boolean anyDefinitionMatches(String sql, Predicate<List<String>> matches) {
         record Definition(long id, String json) {}
         int batchSize = 64;
         long after = 0;
         while (true) {
             var batch = jdbc.query(sql + " ORDER BY id LIMIT ?",
-                    (rs, row) -> new Definition(rs.getLong(1), rs.getString(2)), after, connectionId, "\\u", batchSize);
-            for (var definition : batch) {
-                if (matches.test(definition.json())) return true;
-                after = definition.id();
-            }
+                    (rs, row) -> new Definition(rs.getLong(1), rs.getString(2)), after, "\"provider\"", "\\u", batchSize);
+            if (!batch.isEmpty() && matches.test(batch.stream().map(Definition::json).toList())) return true;
             if (batch.size() < batchSize) return false;
+            after = batch.get(batch.size() - 1).id();
         }
     }
 
@@ -134,19 +171,19 @@ public class ProviderConnectionRepository {
     }
 
     public List<ModelRow> listModels(String connectionId, boolean includeDisabled) {
-        String sql = "SELECT * FROM ai_provider_model WHERE connection_id=?"
-                + (includeDisabled ? "" : " AND enabled=TRUE AND missing=FALSE")
-                + " ORDER BY model_id";
+        String sql = MODEL_ROWS + "WHERE c.id=?"
+                + (includeDisabled ? "" : " AND m.enabled=TRUE AND m.missing=FALSE")
+                + " ORDER BY m.model_id";
         return jdbc.query(sql, this::mapModel, connectionId);
     }
 
     public Optional<ModelRow> findModel(String connectionId, String modelId) {
-        return jdbc.query("SELECT * FROM ai_provider_model WHERE connection_id=? AND model_id=?",
+        return jdbc.query(MODEL_ROWS + "WHERE c.id=? AND m.model_id=?",
                 this::mapModel, connectionId, modelId).stream().findFirst();
     }
 
     public Optional<ModelRow> findModelById(long id) {
-        return jdbc.query("SELECT * FROM ai_provider_model WHERE id=?", this::mapModel, id).stream().findFirst();
+        return jdbc.query(MODEL_ROWS + "WHERE m.id=?", this::mapModel, id).stream().findFirst();
     }
 
     public long addModel(String connectionId, String modelId, String displayName, String source,
@@ -183,11 +220,11 @@ public class ProviderConnectionRepository {
 
     /** Replace the discovery snapshot. Dedicated limit columns belong to the operator. */
     public void upsertDiscoveredModel(String connectionId, String modelId, String displayName, String capabilitiesJson) {
-        int updated = jdbc.update("UPDATE ai_provider_model SET display_name=COALESCE(display_name,?),"
+        int updated = jdbc.update("UPDATE ai_provider_model SET connection_id=?,display_name=COALESCE(display_name,?),"
                         + "missing=FALSE,last_seen_at=CURRENT_TIMESTAMP(6),"
                         + "capabilities_json=? "
                         + "WHERE connection_id=? AND model_id=?",
-                displayName, capabilitiesJson, connectionId, modelId);
+                connectionId, displayName, capabilitiesJson, connectionId, modelId);
         if (updated == 0) {
             // A newly discovered model is usable by default. Existing rows keep their
             // operator-selected enabled state; discovery never re-enables a disabled model.
@@ -226,8 +263,8 @@ public class ProviderConnectionRepository {
     public List<ModelRow> modelsForConnections(List<String> connectionIds) {
         if (connectionIds.isEmpty()) return List.of();
         String placeholders = String.join(",", java.util.Collections.nCopies(connectionIds.size(), "?"));
-        return jdbc.query("SELECT * FROM ai_provider_model WHERE enabled=TRUE AND missing=FALSE "
-                + "AND connection_id IN (" + placeholders + ") ORDER BY connection_id,model_id",
+        return jdbc.query(MODEL_ROWS + "WHERE m.enabled=TRUE AND m.missing=FALSE "
+                + "AND c.id IN (" + placeholders + ") ORDER BY c.id,m.model_id",
                 this::mapModel, connectionIds.toArray());
     }
 
@@ -243,7 +280,7 @@ public class ProviderConnectionRepository {
     }
 
     private ModelRow mapModel(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
-        return new ModelRow(rs.getLong("id"), rs.getString("connection_id"), rs.getString("model_id"),
+        return new ModelRow(rs.getLong("id"), rs.getString("owner_id"), rs.getString("model_id"),
                 rs.getString("display_name"), rs.getString("source"), rs.getBoolean("enabled"),
                 rs.getBoolean("missing"), rs.getString("capabilities_json"),
                 rs.getObject("context_window", Integer.class), rs.getObject("max_output_tokens", Integer.class),

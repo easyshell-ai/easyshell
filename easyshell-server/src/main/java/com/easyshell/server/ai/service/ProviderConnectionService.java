@@ -1,15 +1,18 @@
 package com.easyshell.server.ai.service;
 
+import com.easyshell.server.ai.agent.AgentDefinitionCatalog;
+import com.easyshell.server.ai.agent.AgentDefinitionSettingsService;
+import com.easyshell.server.ai.service.ProviderConnectionRepository.Selection;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.util.CryptoUtils;
+import com.easyshell.server.workflow.model.ValueType;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,12 +25,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Connection registry for additional provider instances. Legacy five-provider aliases remain
  * readable by the existing factory, while new connections are addressed by stable ids.
  */
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ProviderConnectionService {
@@ -39,6 +42,8 @@ public class ProviderConnectionService {
     public static final Set<String> AUTH_TYPES = Set.of("API_KEY", "NONE", "COPILOT_OAUTH");
     private static final Set<String> LEGACY_PROVIDERS = Set.of(
             "openai", "anthropic", "ollama", "gemini", "github-copilot");
+    private static final Set<String> AGENT_SLOT_KEYS = AgentDefinitionCatalog.KEYS.stream()
+            .map(key -> AgentDefinitionSettingsService.SLOT_PREFIX + key).collect(Collectors.toUnmodifiableSet());
 
     private final ProviderConnectionRepository repository;
     private final ProviderModelDiscoveryService discovery;
@@ -46,10 +51,6 @@ public class ProviderConnectionService {
     private final CryptoUtils cryptoUtils;
     private final ObjectMapper json;
     private final ModelOutboundPolicy modelOutboundPolicy;
-    private org.springframework.jdbc.core.JdbcTemplate jdbc;
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    void setJdbc(org.springframework.jdbc.core.JdbcTemplate jdbc) { this.jdbc = jdbc; }
 
     public record ConnectionView(String id, String displayName, String preset, String protocol,
                                  String authType, String baseUrl, boolean credentialPresent,
@@ -94,8 +95,8 @@ public class ProviderConnectionService {
     }
 
     public List<ModelView> models(String connectionId, boolean includeDisabled) {
-        requireConnection(connectionId);
-        return repository.listModels(connectionId, includeDisabled).stream().map(this::view).toList();
+        var connection = requireConnection(connectionId);
+        return repository.listModels(connection.id(), includeDisabled).stream().map(this::view).toList();
     }
 
     public List<ConnectionCatalog> catalog() {
@@ -173,8 +174,9 @@ public class ProviderConnectionService {
     }
 
     @Transactional
-    public ConnectionView update(String id, UpdateConnection request) {
-        var current = requireConnection(id);
+    public ConnectionView update(String requestedId, UpdateConnection request) {
+        var current = requireConnection(requestedId);
+        String id = current.id();
         if (request == null) throw new BusinessException(400, "连接配置不能为空");
         if (request.revision() != current.revision()) throw new BusinessException(409, "连接配置已被其他会话修改，请刷新后重试");
         String displayName = request.displayName() == null ? current.displayName() : trim(request.displayName(), 128);
@@ -192,8 +194,8 @@ public class ProviderConnectionService {
     }
 
     @Transactional
-    public void archive(String id, long revision) {
-        var connection = requireConnection(id);
+    public void archive(String requestedId, long revision) {
+        String id = requireConnection(requestedId).id();
         ModelRef effectiveChat = effectiveChatDefault(false);
         if (effectiveChat != null && id.equals(effectiveChat.connectionId())) {
             throw new BusinessException(409, "该连接是默认聊天模型，请先切换默认模型");
@@ -202,21 +204,18 @@ public class ProviderConnectionService {
         if (embedding != null && id.equals(embedding.connectionId())) {
             throw new BusinessException(409, "该连接是默认 Embedding，请先切换默认 Embedding");
         }
-        requireNoPlanReference(connection.id(), null);
-        if (referencedByAgentConfig(id)) {
-            throw new BusinessException(409, "该连接仍被 Agent 配置引用，请先修改对应 Agent 模型覆盖");
-        }
-        if (referencedByWorkflow(id)) {
-            throw new BusinessException(409, "该连接仍被工作流定义引用，请先修改对应节点");
-        }
+        requireNoPlanReference(id, null);
+        requireNoAgentReference(id, null);
+        requireNoWorkflowReference(id, null);
         if (repository.archiveConnection(id, revision) == 0) {
             throw new BusinessException(409, "连接配置已被其他会话修改，请刷新后重试");
         }
     }
 
     @Transactional
-    public List<ModelView> syncModels(String id, Long userId) {
-        var connection = requireConnection(id);
+    public List<ModelView> syncModels(String requestedId, Long userId) {
+        var connection = requireConnection(requestedId);
+        String id = connection.id();
         if (!connection.enabled()) throw new BusinessException(409, "连接已禁用，不能同步模型");
         String apiKey = decryptOrEmpty(connection.credentialCiphertext());
         List<ProviderModelDiscoveryService.DiscoveredModel> discovered;
@@ -249,12 +248,17 @@ public class ProviderConnectionService {
                 .stream().map(ProviderModelDiscoveryService.DiscoveredModel::preview).toList();
     }
 
-    @Transactional
-    public ModelView patchModel(String connectionId, long modelRecordId, PatchModel patch) {
-        requireConnection(connectionId);
+    private ProviderConnectionRepository.ModelRow requireOwnedModel(String connectionId, long modelRecordId) {
+        var owner = requireConnection(connectionId);
         var model = repository.findModelById(modelRecordId)
                 .orElseThrow(() -> new BusinessException(404, "模型不存在"));
-        if (!connectionId.equals(model.connectionId())) throw new BusinessException(404, "模型不属于该连接");
+        if (!owner.id().equals(model.connectionId())) throw new BusinessException(404, "模型不属于该连接");
+        return model;
+    }
+
+    @Transactional
+    public ModelView patchModel(String connectionId, long modelRecordId, PatchModel patch) {
+        requireOwnedModel(connectionId, modelRecordId);
         if (patch.params() != null) {
             toolLimit(patch.params());
             ModelCapabilities.chatSupport(patch.params());
@@ -268,21 +272,18 @@ public class ProviderConnectionService {
     }
 
     @Transactional
-    public void deleteModel(String connectionId, long modelRecordId) {
-        var model = repository.findModelById(modelRecordId)
-                .orElseThrow(() -> new BusinessException(404, "模型不存在"));
-        if (!connectionId.equals(model.connectionId())) throw new BusinessException(404, "模型不属于该连接");
-        ModelRef defaultChat = defaultRef(DEFAULT_CHAT_KEY);
-        if (defaultChat != null && connectionId.equals(defaultChat.connectionId())
-                && model.modelId().equals(defaultChat.modelId())) {
+    public void deleteModel(String requestedId, long modelRecordId) {
+        var model = requireOwnedModel(requestedId, modelRecordId);
+        var target = new ModelRef(model.connectionId(), model.modelId());
+        if (target.equals(resolvedDefault(DEFAULT_CHAT_KEY))) {
             throw new BusinessException(409, "该模型是默认聊天模型，请先切换");
         }
-        ModelRef defaultEmbedding = defaultRef(DEFAULT_EMBEDDING_KEY);
-        if (defaultEmbedding != null && connectionId.equals(defaultEmbedding.connectionId())
-                && model.modelId().equals(defaultEmbedding.modelId())) {
+        if (target.equals(defaultEmbeddingRef())) {
             throw new BusinessException(409, "该模型是默认 Embedding，请先切换");
         }
-        requireNoPlanReference(connectionId, model.modelId());
+        requireNoPlanReference(target.connectionId(), target.modelId());
+        requireNoAgentReference(target.connectionId(), target.modelId());
+        requireNoWorkflowReference(target.connectionId(), target.modelId());
         repository.deleteModel(modelRecordId);
     }
 
@@ -440,22 +441,20 @@ public class ProviderConnectionService {
 
     @Transactional
     public ModelDefault modelDefaults() {
-        ModelRef chat = effectiveChatDefault(true);
-        return new ModelDefault(chat == null ? "" : chat.connectionId() + "|" + chat.modelId(),
-                refString(DEFAULT_EMBEDDING_KEY));
+        return new ModelDefault(refString(effectiveChatDefault(true)), refString(defaultEmbeddingRef()));
     }
 
     @Transactional
     public ModelDefault setModelDefaults(String chat, String embedding) {
         if (chat != null) {
             ModelRef ref = parseRef(chat);
-            if (ref != null && !usable(ref)) throw BusinessException.coded(400, "CHAT_MODEL_UNAVAILABLE");
-            saveConfig(DEFAULT_CHAT_KEY, ref == null ? "" : ref.connectionId() + "|" + ref.modelId());
+            ModelRef resolved = usableChatRef(ref);
+            if (ref != null && resolved == null) throw BusinessException.coded(400, "CHAT_MODEL_UNAVAILABLE");
+            saveConfig(DEFAULT_CHAT_KEY, refString(resolved));
         }
         if (embedding != null) {
             ModelRef ref = parseRef(embedding);
-            if (ref != null) requireUsableModel(ref);
-            saveConfig(DEFAULT_EMBEDDING_KEY, ref == null ? "" : ref.connectionId() + "|" + ref.modelId());
+            saveConfig(DEFAULT_EMBEDDING_KEY, ref == null ? "" : refString(requireUsableModel(ref)));
         }
         return modelDefaults();
     }
@@ -475,21 +474,22 @@ public class ProviderConnectionService {
     private ModelRef effectiveChatDefault(boolean persist) {
         ModelRef stored = defaultRef(DEFAULT_CHAT_KEY);
         if (stored == null) return null;
-        if (usable(stored)) return stored;
+        ModelRef resolved = usableChatRef(stored);
+        if (resolved != null) return resolved;
         ModelRef fallback = firstUsableChatModel(repository.listConnections(false));
         if (fallback != null) {
-            if (persist) saveConfig(DEFAULT_CHAT_KEY, fallback.connectionId() + "|" + fallback.modelId());
+            if (persist) saveConfig(DEFAULT_CHAT_KEY, refString(fallback));
             return fallback;
         }
-        return stored;
+        return resolveStoredRef(stored);
     }
 
-    private boolean usable(ModelRef ref) {
-        if (ref == null) return false;
+    private ModelRef usableChatRef(ModelRef ref) {
+        if (ref == null) return null;
         var connection = repository.findConnection(ref.connectionId()).orElse(null);
-        if (connection == null || !connection.enabled() || connection.archivedAt() != null) return false;
-        var model = repository.findModel(ref.connectionId(), ref.modelId()).orElse(null);
-        return usableForChat(model);
+        if (connection == null || !connection.enabled() || connection.archivedAt() != null) return null;
+        var model = repository.findModel(connection.id(), ref.modelId()).orElse(null);
+        return usableForChat(model) ? new ModelRef(connection.id(), model.modelId()) : null;
     }
 
     private static boolean usableForChat(ProviderConnectionRepository.ModelRow model) {
@@ -501,10 +501,11 @@ public class ProviderConnectionService {
     public Runtime resolveRuntime(String provider, String modelOverride) {
         String key = provider == null || provider.isBlank() || "default".equals(provider) ? null : provider.trim();
         if (key == null) {
-            ModelRef defaultRef = defaultRef(DEFAULT_CHAT_KEY);
-            if (!usable(defaultRef)) {
+            ModelRef stored = defaultRef(DEFAULT_CHAT_KEY);
+            ModelRef defaultRef = usableChatRef(stored);
+            if (defaultRef == null) {
                 var connections = repository.listConnections(false);
-                if (connections.isEmpty() && legacyDiscoveryAllowed(defaultRef)) return null;
+                if (connections.isEmpty() && legacyDiscoveryAllowed(stored)) return null;
                 defaultRef = firstUsableChatModel(connections);
                 if (defaultRef == null) throw BusinessException.coded(409, "CHAT_MODEL_UNAVAILABLE");
             }
@@ -523,9 +524,10 @@ public class ProviderConnectionService {
         String key = provider == null || provider.isBlank() || "default".equals(provider) ? null : provider.trim();
         if (key == null) {
             if (defaultRef == null) return null;
-            requireUsableModel(defaultRef);
-            return embeddingRuntime(defaultRef.connectionId(), modelOverride != null && !modelOverride.isBlank()
-                    ? modelOverride : defaultRef.modelId());
+            if (modelOverride == null || modelOverride.isBlank()) {
+                return embeddingRuntime(defaultRef.connectionId(), defaultRef.modelId());
+            }
+            return embeddingRuntime(requireUsableModel(defaultRef).connectionId(), modelOverride);
         }
         if (!key.startsWith("conn_")) {
             // A configured connection default takes precedence over the legacy embedding keys.
@@ -538,25 +540,50 @@ public class ProviderConnectionService {
     }
 
     public ModelRef defaultChatRef() { return effectiveChatDefault(false); }
-    public ModelRef defaultEmbeddingRef() { return defaultRef(DEFAULT_EMBEDDING_KEY); }
+    public ModelRef defaultEmbeddingRef() { return resolvedDefault(DEFAULT_EMBEDDING_KEY); }
 
     public boolean isConnectionId(String provider) {
         return provider != null && provider.startsWith("conn_");
     }
 
     public void requireProviderReference(String provider, String model) {
-        if (provider == null || provider.isBlank()) return;
-        if (LEGACY_PROVIDERS.contains(provider)) return;
+        if (provider == null || provider.isBlank() || LEGACY_PROVIDERS.contains(provider)) return;
         if (!isConnectionId(provider)) throw new BusinessException(400, "不支持的模型供应商: " + provider);
         var connection = requireConnection(provider);
         if (!connection.enabled()) throw new BusinessException(409, "模型连接已禁用");
-        if (model != null && !model.isBlank() && repository.findModel(provider, model.trim()).isEmpty()) {
-            throw new BusinessException(400, "模型不在该连接的目录中: " + model);
-        }
+        if (!provider.equals(connection.id())) throw BusinessException.coded(400, "NONCANONICAL_AGENT_MODEL");
+        if (model == null || model.isBlank()) return;
+        var selected = repository.findModel(provider, model)
+                .orElseThrow(() -> new BusinessException(400, "模型不在该连接的目录中: " + model));
+        if (!model.equals(selected.modelId())) throw BusinessException.coded(400, "NONCANONICAL_AGENT_MODEL");
     }
 
-    private Runtime runtime(String connectionId, String modelOverride) {
-        var connection = requireConnection(connectionId);
+    /** Existing overrides may have been stored under a catalog collation alias. */
+    public List<AgentDefinitionCatalog.Slot> resolveAgentSlots(List<AgentDefinitionCatalog.Slot> slots) {
+        var selections = slots.stream().filter(slot -> slot.modelProvider() != null
+                        && !LEGACY_PROVIDERS.contains(slot.modelProvider()))
+                .map(slot -> new Selection(slot.modelProvider(), slot.modelName())).distinct().toList();
+        if (selections.isEmpty()) return slots;
+        if (selections.size() > AGENT_SLOT_KEYS.size() || selections.stream().anyMatch(s -> !isConnectionId(s.provider()))) {
+            throw invalidAgentConfig();
+        }
+        var resolved = new LinkedHashMap<Selection, ModelRef>();
+        for (var binding : repository.bindings(selections)) {
+            if (!binding.active() || binding.modelId() == null) throw invalidAgentConfig();
+            resolved.put(binding.requested(), new ModelRef(binding.connectionId(), binding.modelId()));
+        }
+        if (resolved.size() != selections.size()) throw invalidAgentConfig();
+        return slots.stream().map(slot -> {
+            var ref = resolved.get(new Selection(slot.modelProvider(), slot.modelName()));
+            if (ref == null) return slot;
+            return new AgentDefinitionCatalog.Slot(slot.key(), slot.displayName(), slot.systemPrompt(),
+                    ref.connectionId(), ref.modelId(), slot.canBePrimary(), slot.canBeSubagent(), slot.shippedRole());
+        }).toList();
+    }
+
+    private Runtime runtime(String requestedId, String modelOverride) {
+        var connection = requireConnection(requestedId);
+        String connectionId = connection.id();
         if (!connection.enabled()) throw new BusinessException(409, "模型连接已禁用");
         String modelId = modelOverride == null ? "" : modelOverride.trim();
         if (modelId.isBlank()) {
@@ -577,7 +604,7 @@ public class ProviderConnectionService {
         }
         return new Runtime(connectionId, connection.displayName(), connection.protocol(), connection.authType(),
                 connection.baseUrl(), decryptOrEmpty(connection.credentialCiphertext()), connection.revision(),
-                modelId, number(params.get("temperature")), number(params.get("topP")), maxTokens, limits);
+                model.modelId(), number(params.get("temperature")), number(params.get("topP")), maxTokens, limits);
     }
 
     private ModelCapabilities capabilities(ProviderConnectionRepository.ModelRow model, Map<String, Object> params) {
@@ -594,83 +621,142 @@ public class ProviderConnectionService {
         throw BusinessException.coded(400, "INVALID_MODEL_MAX_TOOLS");
     }
 
-    private Runtime embeddingRuntime(String connectionId, String modelOverride) {
-        var connection = requireConnection(connectionId);
+    private Runtime embeddingRuntime(String requestedId, String modelOverride) {
+        var connection = requireConnection(requestedId);
+        String connectionId = connection.id();
         if (!connection.enabled()) throw new BusinessException(409, "Embedding 连接已禁用");
         String modelId = modelOverride == null ? "" : modelOverride.trim();
         if (modelId.isBlank()) {
-            ModelRef defaultRef = defaultRef(DEFAULT_EMBEDDING_KEY);
+            ModelRef defaultRef = defaultEmbeddingRef();
             if (defaultRef != null && connectionId.equals(defaultRef.connectionId())) modelId = defaultRef.modelId();
             else modelId = repository.listModels(connectionId, false).stream()
                     .filter(candidate -> candidate.enabled() && !candidate.missing())
                     .findFirst().map(ProviderConnectionRepository.ModelRow::modelId).orElse("");
         }
         if (modelId.isBlank()) throw new BusinessException(409, "该连接没有可用 Embedding 模型");
+        var model = requireEnabledModel(connectionId, modelId);
         return new Runtime(connectionId, connection.displayName(), connection.protocol(), connection.authType(),
                 connection.baseUrl(), decryptOrEmpty(connection.credentialCiphertext()), connection.revision(),
-                modelId, null, null, null, ModelCapabilities.UNKNOWN);
+                model.modelId(), null, null, null, ModelCapabilities.UNKNOWN);
     }
 
     private void requireNoPlanReference(String connectionId, String modelId) {
-        var reader = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-        boolean referenced = repository.hasPlanReference(connectionId, modelId, definition -> {
-            try {
-                JsonNode root = reader.readTree(definition);
-                if (root == null || !root.isObject()) return false;
-                String provider = root.path("provider").textValue();
-                if (provider == null || !connectionId.equals(provider.trim())) return false;
-                if (!root.hasNonNull("model")) return modelId == null;
-                String model = root.get("model").textValue();
-                return model != null && (modelId == null || modelId.equals(model.trim()));
-            } catch (JsonProcessingException malformed) {
-                // A malformed definition must not hide references in later rows.
-                return false;
-            }
-        });
+        boolean referenced = repository.hasPlanReference(connectionId, modelId,
+                definitions -> references(definitions, false, connectionId, modelId));
         if (referenced) {
             String subject = modelId == null ? "该连接" : "该模型";
             throw new BusinessException(409, "MODEL_IN_USE_BY_PLAN", subject + "仍被定时任务或运维计划引用，请先修改对应模型配置");
         }
     }
 
-    private boolean referencedByWorkflow(String connectionId) {
-        if (jdbc == null || connectionId == null || connectionId.isBlank()) return false;
-        try {
-            List<String> definitions = jdbc.queryForList(
-                    "SELECT definition_json FROM workflow_version", String.class);
-            for (String definition : definitions) {
-                if (definition == null || definition.isBlank()) continue;
-                if (containsText(json.readTree(definition), connectionId)) return true;
-            }
-            return false;
-        } catch (RuntimeException | com.fasterxml.jackson.core.JsonProcessingException unavailable) {
-            log.warn("Unable to inspect workflow provider references: {}",
-                    unavailable.getClass().getSimpleName());
-            return false;
+    private void requireNoWorkflowReference(String connectionId, String modelId) {
+        if (repository.hasWorkflowReference(definitions -> references(definitions, true, connectionId, modelId))) {
+            throw BusinessException.coded(409, "MODEL_IN_USE_BY_WORKFLOW");
         }
     }
 
-    private static boolean containsText(JsonNode node, String value) {
-        if (node == null) return false;
-        if (node.isTextual()) return value.equals(node.asText());
-        if (node.isContainerNode()) {
-            for (JsonNode child : node) {
-                if (containsText(child, value)) return true;
+    private boolean references(List<String> definitions, boolean workflow, String connectionId, String modelId) {
+        var reader = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+        var selections = new ArrayList<Selection>();
+        for (String definition : definitions) {
+            if (definition == null || definition.isBlank()) continue;
+            try {
+                JsonNode root = reader.readTree(definition);
+                if (root == null || !root.isObject()) continue;
+                if (workflow) {
+                    for (var node : root.path("nodes")) {
+                        var config = node.path("config");
+                        if (!config.hasNonNull("provider")) continue;
+                        addSelection(workflowConfigString(config.get("provider")),
+                                workflowConfigString(config.get("model")), selections);
+                    }
+                } else {
+                    addSelection(root.path("provider").textValue(), root.path("model").textValue(), selections);
+                }
+            } catch (JsonProcessingException malformed) {
+                // A malformed definition must not hide references in later rows.
+            }
+        }
+        return references(selections, connectionId, modelId);
+    }
+
+    private String workflowConfigString(JsonNode value) throws JsonProcessingException {
+        if (value == null || value.isNull()) return null;
+        if (value.isTextual()) return value.textValue();
+        return ValueType.renderToString(json.treeToValue(value, Object.class), null);
+    }
+
+    private static void addSelection(String provider, String model, List<Selection> selections) {
+        if (provider == null || provider.isBlank()) return;
+        selections.add(new Selection(provider.trim(), model == null ? null : model.trim()));
+    }
+
+    private boolean references(List<Selection> selections, String connectionId, String modelId) {
+        var candidates = selections.stream().filter(s -> modelId == null || s.model() != null).distinct().toList();
+        for (var selection : candidates) {
+            if (connectionId.equals(selection.provider()) && (modelId == null || modelId.equals(selection.model()))) return true;
+        }
+        // Disabled connections and stale model selections still protect the owning connection.
+        for (int i = 0; i < candidates.size(); i += 64) {
+            var batch = candidates.subList(i, Math.min(i + 64, candidates.size()));
+            for (var binding : repository.bindings(batch)) {
+                if (connectionId.equals(binding.connectionId()) && (modelId == null || modelId.equals(binding.modelId()))) return true;
             }
         }
         return false;
     }
 
-    private boolean referencedByAgentConfig(String connectionId) {
-        return systemConfigRepository.findAll().stream().anyMatch(config ->
-                config.getConfigKey() != null && config.getConfigKey().startsWith("ai.workspace.agent.")
-                        && config.getConfigValue() != null && config.getConfigValue().contains(connectionId));
+    private void requireNoAgentReference(String connectionId, String modelId) {
+        var slots = systemConfigRepository.valuesFor(AGENT_SLOT_KEYS);
+        var selections = new ArrayList<Selection>();
+        var reader = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
+        for (String key : AGENT_SLOT_KEYS) {
+            if (!slots.containsKey(key)) continue;
+            String value = slots.get(key);
+            if (value == null || value.isBlank()) throw invalidAgentConfig();
+            JsonNode slot;
+            try {
+                slot = reader.readTree(value);
+            } catch (JsonProcessingException malformed) {
+                throw invalidAgentConfig();
+            }
+            if (slot == null || !slot.isObject()) throw invalidAgentConfig();
+            String name = slot.path("displayName").textValue();
+            String prompt = slot.path("systemPrompt").textValue();
+            if (name == null || name.isBlank() || name.length() > 100
+                    || prompt == null || prompt.isBlank() || prompt.length() > 100000) throw invalidAgentConfig();
+            String provider = agentOverride(slot.get("modelProvider"), 64);
+            String model = agentOverride(slot.get("modelName"), 256);
+            if (provider == null && model == null) continue;
+            if (provider == null || model == null) throw invalidAgentConfig();
+            if (LEGACY_PROVIDERS.contains(provider)) continue;
+            if (!isConnectionId(provider)) throw invalidAgentConfig();
+            selections.add(new Selection(provider, model));
+        }
+        if (references(selections, connectionId, modelId)) {
+            throw BusinessException.coded(409, "MODEL_IN_USE_BY_AGENT");
+        }
     }
 
-    private void requireUsableModel(ModelRef ref) {
+    private static String agentOverride(JsonNode field, int limit) {
+        if (field == null || field.isNull()) return null;
+        if (!field.isTextual()) throw invalidAgentConfig();
+        if (field.textValue().isBlank()) return null;
+        String value = field.textValue().trim();
+        if (value.isBlank() || value.length() > limit) throw invalidAgentConfig();
+        return value;
+    }
+
+    private static BusinessException invalidAgentConfig() {
+        return BusinessException.coded(409, "INVALID_WORKSPACE_AGENT_CONFIG");
+    }
+
+    private ModelRef requireUsableModel(ModelRef ref) {
         var connection = requireConnection(ref.connectionId());
         if (!connection.enabled()) throw new BusinessException(409, "模型连接已禁用");
-        requireEnabledModel(ref.connectionId(), ref.modelId());
+        var model = requireEnabledModel(connection.id(), ref.modelId());
+        return new ModelRef(connection.id(), model.modelId());
     }
 
     private ProviderConnectionRepository.ModelRow requireEnabledModel(String connectionId, String modelId) {
@@ -707,8 +793,20 @@ public class ProviderConnectionService {
         return parseRef(value);
     }
 
-    private String refString(String key) {
-        ModelRef ref = defaultRef(key);
+    private ModelRef resolvedDefault(String key) {
+        ModelRef stored = defaultRef(key);
+        return stored == null ? null : resolveStoredRef(stored);
+    }
+
+    // A disabled or missing model can still be referenced; a stale model still has an owner.
+    private ModelRef resolveStoredRef(ModelRef stored) {
+        return repository.findModel(stored.connectionId(), stored.modelId())
+                .map(row -> new ModelRef(row.connectionId(), row.modelId()))
+                .orElseGet(() -> repository.findConnection(stored.connectionId())
+                        .map(owner -> new ModelRef(owner.id(), stored.modelId())).orElse(stored));
+    }
+
+    private static String refString(ModelRef ref) {
         return ref == null ? "" : ref.connectionId() + "|" + ref.modelId();
     }
 

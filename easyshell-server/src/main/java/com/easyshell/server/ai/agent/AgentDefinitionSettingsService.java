@@ -9,6 +9,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -39,6 +40,7 @@ public class AgentDefinitionSettingsService {
     public Settings settings() {
         var values = configs.valuesFor(SETTINGS_KEYS);
         var slots = KEYS.stream().map(key -> readSlot(key, values.get(SLOT_PREFIX + key))).toList();
+        if (providerConnections != null) slots = providerConnections.resolveAgentSlots(slots);
         return new Settings(slots, defaultAgentKey(values.get(DEFAULT_KEY)), Map.of(), true);
     }
 
@@ -56,7 +58,8 @@ public class AgentDefinitionSettingsService {
     @Transactional(readOnly = true)
     public Slot resolve(String key) {
         requireKey(key);
-        return readSlot(key, configValue(SLOT_PREFIX + key));
+        var slot = readSlot(key, configValue(SLOT_PREFIX + key));
+        return providerConnections == null ? slot : providerConnections.resolveAgentSlots(List.of(slot)).get(0);
     }
 
     private String configValue(String key) {
@@ -76,6 +79,9 @@ public class AgentDefinitionSettingsService {
     public Slot save(String key, Edit edit) {
         requireKey(key);
         Slot value = slot(key, edit);
+        if (providerConnections != null && value.modelProvider() != null) {
+            providerConnections.requireProviderReference(value.modelProvider(), value.modelName());
+        }
         try {
             write(SLOT_PREFIX + key, json.writeValueAsString(new Edit(value.displayName(),
                     value.systemPrompt(), value.modelProvider(), value.modelName())));
@@ -110,11 +116,9 @@ public class AgentDefinitionSettingsService {
                 || (provider != null && (provider.length() > 64 || model.length() > 256))) {
             throw new BusinessException(400, "Provide both modelProvider and modelName, or clear both to inherit the default model");
         }
-        if (provider != null) {
-            if (providerConnections != null) providerConnections.requireProviderReference(provider, model);
-            else if (!com.easyshell.server.service.SettingCatalog.PROVIDERS.contains(provider)) {
-                throw new BusinessException(400, "Unsupported model provider");
-            }
+        if (provider != null && providerConnections == null
+                && !com.easyshell.server.service.SettingCatalog.PROVIDERS.contains(provider)) {
+            throw new BusinessException(400, "Unsupported model provider");
         }
         return new Slot(key, edit.displayName().trim(), edit.systemPrompt(), provider, model, true, true);
     }

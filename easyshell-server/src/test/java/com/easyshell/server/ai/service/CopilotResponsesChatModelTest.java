@@ -9,6 +9,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -27,6 +28,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -139,6 +141,53 @@ class CopilotResponsesChatModelTest {
                 + "data: {\"type\":\"response.output_text.delta\",\"delta\":\" world\"}\n\n"
                 + "data: {\"type\":\"response.completed\"}\n\n");
         assertThat(model.call(new Prompt("hello")).getResult().getOutput().getText()).isEqualTo("hello world");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,0,0", "2147483646,1,2147483647"})
+    void completedStreamRetainsExplicitRepresentableUsage(int input, int output, int total) {
+        respond(200, sse("response.completed", """
+                {"response":{"usage":{"input_tokens":%d,"output_tokens":%d,"total_tokens":%d}}}"""
+                .formatted(input, output, total)));
+
+        var terminal = model.stream(new Prompt("hello")).blockLast();
+        var usage = terminal.getMetadata().getUsage();
+        assertThat(usage.getPromptTokens()).isEqualTo(input);
+        assertThat(usage.getCompletionTokens()).isEqualTo(output);
+        assertThat(usage.getTotalTokens()).isEqualTo(total);
+        assertThat(usage.getNativeUsage()).isEqualTo(Map.of(
+                "input_tokens", input, "output_tokens", output, "total_tokens", total));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "null", "[]", "{}", "{\"input_tokens\":7}",
+            "{\"input_tokens\":3,\"output_tokens\":1}",
+            "{\"input_tokens\":3,\"total_tokens\":3}",
+            "{\"output_tokens\":1,\"total_tokens\":1}",
+            "{\"input_tokens\":null,\"output_tokens\":1,\"total_tokens\":1}",
+            "{\"input_tokens\":\"3\",\"output_tokens\":1,\"total_tokens\":4}",
+            "{\"input_tokens\":3,\"output_tokens\":true,\"total_tokens\":4}",
+            "{\"input_tokens\":3,\"output_tokens\":1.5,\"total_tokens\":4}",
+            "{\"input_tokens\":3,\"output_tokens\":1,\"total_tokens\":4.0}",
+            "{\"input_tokens\":3,\"output_tokens\":-1,\"total_tokens\":2}",
+            "{\"input_tokens\":4294967296,\"output_tokens\":1,\"total_tokens\":1}",
+            "{\"input_tokens\":1,\"output_tokens\":18446744073709551616,\"total_tokens\":1}",
+            "{\"input_tokens\":2147483647,\"output_tokens\":1,\"total_tokens\":2147483648}",
+            "{\"input_tokens\":2147483647,\"output_tokens\":1,\"total_tokens\":-2147483648}",
+            "{\"input_tokens\":3,\"output_tokens\":1,\"total_tokens\":5}"})
+    void invalidUsageLeavesCompletedContentAndFinishReasonIntact(String usage) {
+        respond(200, sse("response.completed", """
+                {"response":{"id":"resp_1","status":"completed","usage":%s,"output":[{"type":"message","content":[{"type":"output_text","text":"complete"}]}]}}"""
+                .formatted(usage)));
+
+        var chunks = model.stream(new Prompt("hello")).collectList().block();
+        assertThat(chunks).extracting(chunk -> chunk.getResult().getOutput().getText()).containsExactly("complete", "");
+        var terminal = chunks.get(1);
+        assertThat(terminal.getMetadata().getId()).isEqualTo("resp_1");
+        assertThat(terminal.getResult().getMetadata().getFinishReason()).isEqualTo("stop");
+        assertThat(terminal.getMetadata().getUsage().getNativeUsage()).isEqualTo(Map.of());
+        assertThat(model.call(new Prompt("hello")).getResult().getOutput().getText()).isEqualTo("complete");
     }
 
     @Test

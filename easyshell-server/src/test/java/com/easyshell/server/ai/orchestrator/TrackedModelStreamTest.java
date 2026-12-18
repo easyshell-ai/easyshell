@@ -1,6 +1,8 @@
 package com.easyshell.server.ai.orchestrator;
 
+import com.easyshell.server.ai.service.CopilotResponsesChatModel;
 import com.easyshell.server.ai.usage.ActualUsageRecorder;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.metadata.Usage;
@@ -9,7 +11,11 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
 import reactor.core.publisher.Flux;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.*;
@@ -56,6 +62,52 @@ class TrackedModelStreamTest {
         assertThat(end.startedAt()).isEqualTo(start.startedAt());
         assertThat(end.sessionId()).isEqualTo("session");
         assertThat(end.agentIdentityId()).isEqualTo("expert");
+    }
+
+    @Test void copilotReportsExplicitZeroButLeavesPartialUsageUnknown() throws Exception {
+        var recorder = mock(ActualUsageRecorder.class);
+        var engine = engine(recorder);
+        var reports = new ArrayDeque<>(List.of(
+                "{\"input_tokens\":0,\"output_tokens\":0,\"total_tokens\":0}",
+                "{\"input_tokens\":5}"));
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/responses", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                byte[] body = """
+                        data: {"type":"response.output_text.delta","delta":"answer"}
+
+                        data: {"type":"response.completed","response":{"usage":%s}}
+
+                        """.formatted(reports.remove()).getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            var model = new CopilotResponsesChatModel("http://127.0.0.1:" + server.getAddress().getPort(),
+                    "test-token", "test-model");
+            for (int i = 0; i < 2; i++) {
+                var text = engine.trackedModelStream(model, new Prompt("task"), "session", "expert",
+                                "github-copilot", "test-model")
+                        .map(chunk -> chunk.getResult().getOutput().getText()).collectList().block();
+                assertThat(text).containsExactly("answer", "");
+            }
+        } finally {
+            server.stop(0);
+        }
+        var observations = ArgumentCaptor.forClass(ActualUsageRecorder.Observation.class);
+        verify(recorder, times(4)).record(observations.capture());
+        var zero = observations.getAllValues().get(1);
+        assertThat(zero.outcome()).isEqualTo(ActualUsageRecorder.Outcome.REPORTED);
+        assertThat(zero.inputTokens()).isZero();
+        assertThat(zero.outputTokens()).isZero();
+        var partial = observations.getAllValues().get(3);
+        assertThat(partial.outcome()).isEqualTo(ActualUsageRecorder.Outcome.UNKNOWN);
+        assertThat(partial.inputTokens()).isNull();
+        assertThat(partial.outputTokens()).isNull();
     }
 
     @Test void emptyNativeUsageAndTransportFailureRemainUnknown() throws Exception {

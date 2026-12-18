@@ -25,7 +25,6 @@ class ProviderConnectionPlanReferenceTest {
 
     @BeforeEach
     void setup() {
-        service.setJdbc(jdbc);
         repository.insertConnection("conn_a", "A", null, "OLLAMA", "NONE", null, null, 1L);
         selected = repository.addModel("conn_a", "chat", "Chat", "MANUAL", true, null, null, null, null);
     }
@@ -48,7 +47,7 @@ class ProviderConnectionPlanReferenceTest {
     void operationsPlanIsFoundBeyondTheFirstBatchOfUnrelatedMentions() {
         jdbc.update("""
                 INSERT INTO ai_ops_plan(actor_id,version,name,definition_json,enabled)
-                SELECT 1,1,'Other','{"objective":"conn_a"}',FALSE FROM SYSTEM_RANGE(1, 65)
+                SELECT 1,1,'Other','{"objective":"conn_a","provider":"conn_other"}',FALSE FROM SYSTEM_RANGE(1, 65)
                 """);
         plan(SELECTION, false);
         assertSelectionProtected();

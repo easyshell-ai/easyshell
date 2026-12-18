@@ -9,19 +9,26 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.net.URI;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
+import static com.easyshell.server.ai.agent.AgentDefinitionSettingsService.SLOT_PREFIX;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -29,12 +36,14 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 @DisplayName("Provider connection resolution")
 class ProviderConnectionServiceTest {
+    private static final Set<String> SLOT_KEYS = Set.of(SLOT_PREFIX + "expert", SLOT_PREFIX + "operations",
+            SLOT_PREFIX + "security");
+
     @Mock private ProviderConnectionRepository repository;
     @Mock private ProviderModelDiscoveryService discovery;
     @Mock private SystemConfigRepository systemConfigRepository;
     @Mock private CryptoUtils cryptoUtils;
     @Mock private ModelOutboundPolicy modelOutboundPolicy;
-    @Mock private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     private ProviderConnectionService service;
 
@@ -42,7 +51,6 @@ class ProviderConnectionServiceTest {
     void setUp() {
         service = new ProviderConnectionService(repository, discovery, systemConfigRepository,
                 cryptoUtils, new ObjectMapper(), modelOutboundPolicy);
-        service.setJdbc(jdbc);
     }
 
     @Test
@@ -190,12 +198,75 @@ class ProviderConnectionServiceTest {
     }
 
     @Test
+    void archiveIgnoresProviderPrefixesNamesPromptsAndInheritedModels() {
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
+        when(systemConfigRepository.valuesFor(SLOT_KEYS)).thenReturn(Map.of(
+                SLOT_PREFIX + "expert", """
+                        {"displayName":"conn_a","systemPrompt":"conn_a","modelProvider":"conn_ab","modelName":"conn_a"}
+                        """,
+                SLOT_PREFIX + "operations", """
+                        {"displayName":"Ops","systemPrompt":"conn_a","modelProvider":null,"modelName":null}
+                        """,
+                SLOT_PREFIX + "security", """
+                        {"displayName":"Security","systemPrompt":"conn_a"}
+                        """));
+        when(repository.archiveConnection("conn_a", 1)).thenReturn(1);
+
+        service.archive("conn_a", 1);
+
+        verify(systemConfigRepository).valuesFor(SLOT_KEYS);
+        verify(systemConfigRepository, never()).findAll();
+        verify(repository).archiveConnection("conn_a", 1);
+    }
+
+    @Test
+    void decodedAgentOverrideProtectsItsExactConnectionAndModelOnly() {
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
+        when(repository.findModelById(1L)).thenReturn(Optional.of(model(1, "conn_a", "chat", null, null)));
+        when(repository.findModelById(2L)).thenReturn(Optional.of(model(2, "conn_a", "chat-v2", null, null)));
+        when(systemConfigRepository.valuesFor(SLOT_KEYS)).thenReturn(Map.of(SLOT_PREFIX + "security", """
+                {"displayName":"Security","systemPrompt":"duties","modelProvider":" conn_\\u0061 ","modelName":" chat "}
+                """));
+
+        assertThatThrownBy(() -> service.archive("conn_a", 1)).isInstanceOfSatisfying(BusinessException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo("MODEL_IN_USE_BY_AGENT"));
+        assertThatThrownBy(() -> service.deleteModel("conn_a", 1)).isInstanceOfSatisfying(BusinessException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo("MODEL_IN_USE_BY_AGENT"));
+        service.deleteModel("conn_a", 2);
+
+        verify(repository, never()).archiveConnection(anyString(), anyLong());
+        verify(repository, never()).deleteModel(1L);
+        verify(repository).deleteModel(2L);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "{", "null", "[]", "{}",
+            "{\"displayName\":\"A\",\"systemPrompt\":\"B\"} {}",
+            "{\"displayName\":\"A\",\"systemPrompt\":\"B\",\"modelProvider\":12,\"modelName\":\"m\"}",
+            "{\"displayName\":\"A\",\"systemPrompt\":\"B\",\"modelProvider\":\"conn_b\"}",
+            "{\"displayName\":\"A\",\"systemPrompt\":\"B\",\"modelName\":\"m\"}",
+            "{\"displayName\":\"A\",\"systemPrompt\":\"B\",\"modelProvider\":\"conn_a\",\"modelProvider\":\"conn_b\",\"modelName\":\"m\"}"})
+    void unreadableAgentSettingsBlockRemoval(String stored) {
+        when(repository.findConnection("conn_a")).thenReturn(Optional.of(connection("conn_a", "A", 1, true)));
+        when(repository.findModelById(1L)).thenReturn(Optional.of(model(1, "conn_a", "chat", null, null)));
+        when(systemConfigRepository.valuesFor(SLOT_KEYS)).thenReturn(Map.of(SLOT_PREFIX + "operations", stored));
+
+        assertThatThrownBy(() -> service.archive("conn_a", 1)).isInstanceOfSatisfying(BusinessException.class, failure -> {
+            assertThat(failure.getCode()).isEqualTo(409);
+            assertThat(failure.getErrorCode()).isEqualTo("INVALID_WORKSPACE_AGENT_CONFIG");
+        });
+        assertThatThrownBy(() -> service.deleteModel("conn_a", 1)).isInstanceOfSatisfying(BusinessException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo("INVALID_WORKSPACE_AGENT_CONFIG"));
+        verify(repository, never()).archiveConnection(anyString(), anyLong());
+        verify(repository, never()).deleteModel(anyLong());
+    }
+
+    @Test
     void workflowReferenceDoesNotMatchAnIdAsASubstring() {
         when(systemConfigRepository.findByConfigKey(anyString())).thenReturn(Optional.empty());
-        when(systemConfigRepository.findAll()).thenReturn(List.of());
+        when(systemConfigRepository.valuesFor(SLOT_KEYS)).thenReturn(Map.of());
         when(repository.findConnection("12")).thenReturn(Optional.of(connection("12", "A", 1, true)));
-        when(jdbc.queryForList("SELECT definition_json FROM workflow_version", String.class))
-                .thenReturn(List.of("{\"nodes\":[{\"config\":{\"provider\":\"123\"}}]}"));
+        workflowDefinition("{\"nodes\":[{\"config\":{\"provider\":\"123\",\"userPrompt\":\"12\"}}]}");
         when(repository.archiveConnection("12", 1)).thenReturn(1);
 
         service.archive("12", 1);
@@ -206,15 +277,21 @@ class ProviderConnectionServiceTest {
     @Test
     void workflowReferenceMatchesExactIdAndBlocksArchive() {
         when(systemConfigRepository.findByConfigKey(anyString())).thenReturn(Optional.empty());
-        when(systemConfigRepository.findAll()).thenReturn(List.of());
+        when(systemConfigRepository.valuesFor(SLOT_KEYS)).thenReturn(Map.of());
         when(repository.findConnection("12")).thenReturn(Optional.of(connection("12", "A", 1, true)));
-        when(jdbc.queryForList("SELECT definition_json FROM workflow_version", String.class))
-                .thenReturn(List.of("{\"nodes\":[{\"config\":{\"provider\":\"12\"}}]}"));
+        workflowDefinition("{\"nodes\":[{\"config\":{\"provider\":\"12\"}}]}");
 
         assertThatThrownBy(() -> service.archive("12", 1))
                 .isInstanceOfSatisfying(BusinessException.class, failure -> assertThat(failure.getCode()).isEqualTo(409));
         verify(repository, org.mockito.Mockito.never())
                 .archiveConnection(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    private void workflowDefinition(String definition) {
+        when(repository.hasWorkflowReference(any())).thenAnswer(call -> {
+            java.util.function.Predicate<List<String>> matches = call.getArgument(0);
+            return matches.test(List.of(definition));
+        });
     }
 
     @Test
