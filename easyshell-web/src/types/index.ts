@@ -577,19 +577,11 @@ export interface AiChannelConfig {
 }
 
 
-export interface AiChannelContextConfig {
-  contextMode: string;
-  sessionTimeout: number;
-  defaultProvider: string;
-  defaultModel: string;
-}
-
 export interface AiConfigVO {
   enabled: boolean;
   defaultProvider: string;
   providers: Record<string, AiProviderConfig>;
   channels: Record<string, AiChannelConfig>;
-  channelContext?: AiChannelContextConfig;
   embedding?: AiEmbeddingConfig;
   orchestrator?: AiOrchestratorConfig;
 }
@@ -599,7 +591,6 @@ export interface AiConfigSaveRequest {
   defaultProvider?: string;
   providers?: Record<string, { apiKey?: string; baseUrl?: string; model?: string; temperature?: number; topP?: number; maxTokens?: number }>;
   channels?: Record<string, { enabled?: boolean; settings?: Record<string, string> }>;
-  channelContext?: { contextMode?: string; sessionTimeout?: number; defaultProvider?: string; defaultModel?: string };
   embedding?: { provider?: string; model?: string; apiKey?: string; baseUrl?: string };
   orchestrator?: { maxConsecutiveErrors?: number; sopEnabled?: boolean; memoryEnabled?: boolean; systemPromptOverride?: string };
 }

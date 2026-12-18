@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { message } from 'antd';
 import BotConfig from './bot';
 import { getAiConfig, saveAiConfig } from '../../api/ai';
@@ -42,9 +42,89 @@ it('freezes controls during deferred save and sends no unrelated provider payloa
   expect((screen.getAllByRole('switch')[0] as HTMLButtonElement).disabled).toBe(true);
   const payload = vi.mocked(saveAiConfig).mock.calls[0][0];
   expect(payload.providers).toBeUndefined();
+  expect(payload).not.toHaveProperty('channelContext');
+  expect(payload).not.toHaveProperty('defaultProvider');
   expect(payload.channels?.telegram.settings?.['bot-token']).toBeUndefined();
   await act(async () => resolve({ code: 200 } as never));
   await waitFor(() => expect((screen.getByRole('button', { name: /common.save$/ }) as HTMLButtonElement).disabled).toBe(false));
+});
+it('saves only supported writable channel fields even with old catalog and configuration echoes', async () => {
+  const channels = {
+    telegram: { enabled: true, settings: { 'bot-token': '***', 'allowed-chat-ids': '1,2', provider: 'old' } },
+    discord: { enabled: false, other: 'unknown', settings: { 'guild-id': 'old', 'allowed-channel-ids': '42', future: 'unknown' } },
+    dingtalk: { enabled: true, settings: { mode: 'stream', 'client-secret': '***', 'client-id': '***', 'push-targets': 'user:123' } },
+    feishu: { enabled: true, settings: { mode: 'stream', 'app-secret': '', 'push-targets': '' } },
+    slack: { enabled: true, settings: { 'webhook-url': '***', 'bot-token': '***' } },
+    'wechat-work': { enabled: true, settings: { 'webhook-url': '***' } },
+    future: { enabled: true, settings: { 'bot-token': 'unknown' } },
+  };
+  const data = Object.entries(channels).flatMap(([channel, form]) =>
+    ['enabled', ...Object.keys(form.settings)].map(field => ({
+      key: `ai.channel.${channel}.${field}`,
+      supportStatus: channel === 'telegram' && field === 'allowed-chat-ids' ? 'READ_ONLY' : 'SUPPORTED',
+      writeSurfaces: channel === 'discord' && field === 'enabled' ? ['GENERIC'] : ['AI_CONFIG'],
+    })));
+  vi.mocked(getSettingCatalog).mockResolvedValue({ code: 200, data } as never);
+  vi.mocked(getAiConfig).mockResolvedValueOnce({ code: 200, data: { ...config, channels } } as never)
+    .mockResolvedValue({ code: 200, data: { ...config, enabled: false, channels } } as never);
+  vi.mocked(saveAiConfig).mockResolvedValue({ code: 200 } as never);
+  render(<BotConfig />);
+  const save = screen.getByRole('button', { name: /common.save$/ });
+  await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.mouseEnter(screen.getByLabelText('Help'));
+  expect(await screen.findByText('aiConfig.channel.description')).toBeTruthy();
+  expect((screen.getByDisplayValue('1,2') as HTMLInputElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('tab', { name: 'aiConfig.channel.discord' }));
+  expect(screen.queryByText('aiConfig.channel.guildId')).toBeNull();
+  expect(screen.queryByDisplayValue('old')).toBeNull();
+  fireEvent.change(screen.getByDisplayValue('42'), { target: { value: '43' } });
+  for (const channel of ['dingtalk', 'feishu']) {
+    fireEvent.click(screen.getByRole('tab', { name: `aiConfig.channel.${channel}` }));
+    const tab = within(screen.getByRole('tabpanel', { name: `aiConfig.channel.${channel}` }));
+    expect(tab.getByText('aiConfig.channel.modeDirect')).toBeTruthy();
+    expect(tab.getByText(`aiConfig.channel.${channel}ApiTips`)).toBeTruthy();
+    expect(tab.queryByText('aiConfig.channel.webhookUrl')).toBeNull();
+  }
+  fireEvent.click(screen.getByRole('tab', { name: 'aiConfig.channel.slack' }));
+  const slack = within(screen.getByRole('tabpanel', { name: 'aiConfig.channel.slack' }));
+  expect(slack.getByText('aiConfig.channel.webhookUrl')).toBeTruthy();
+  fireEvent.change(slack.getByPlaceholderText('aiConfig.channel.botTokenPlaceholder'), { target: { value: 'replacement' } });
+  fireEvent.click(save);
+  await waitFor(() => expect(saveAiConfig).toHaveBeenCalledExactlyOnceWith({
+    enabled: false,
+    channels: {
+      telegram: { enabled: true, settings: {} },
+      discord: { settings: { 'allowed-channel-ids': '43' } },
+      dingtalk: { enabled: true, settings: { mode: 'stream', 'push-targets': 'user:123' } },
+      feishu: { enabled: true, settings: { mode: 'stream', 'push-targets': '' } },
+      slack: { enabled: true, settings: { 'bot-token': 'replacement' } },
+      'wechat-work': { enabled: true, settings: {} },
+    },
+  }));
+});
+
+it('preserves explicit webhook mode while omitting an unsupported mode and unavailable fields', async () => {
+  const channels = {
+    dingtalk: { enabled: true, settings: { mode: 'webhook', 'webhook-url': '***', 'push-targets': 'user:123' } },
+    feishu: { enabled: true, settings: { mode: 'obsolete' } },
+  };
+  const data = ['dingtalk.mode', 'dingtalk.webhook-url', 'feishu.mode'].map(key => ({
+    key: `ai.channel.${key}`, supportStatus: 'SUPPORTED', writeSurfaces: ['AI_CONFIG'],
+  }));
+  vi.mocked(getSettingCatalog).mockResolvedValue({ code: 200, data } as never);
+  vi.mocked(getAiConfig).mockResolvedValue({ code: 200, data: { ...config, channels } } as never);
+  vi.mocked(saveAiConfig).mockResolvedValue({ code: 200 } as never);
+  render(<BotConfig />);
+  const save = screen.getByRole('button', { name: /common.save$/ });
+  await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('tab', { name: 'aiConfig.channel.dingtalk' }));
+  expect(screen.getByText('aiConfig.channel.modeWebhook')).toBeTruthy();
+  expect(screen.getByText('aiConfig.channel.webhookUrl')).toBeTruthy();
+  expect(screen.queryByText('aiConfig.channel.dingtalkApiTips')).toBeNull();
+  fireEvent.click(save);
+  await waitFor(() => expect(saveAiConfig).toHaveBeenCalledExactlyOnceWith({
+    enabled: true, channels: { dingtalk: { settings: { mode: 'webhook' } } },
+  }));
 });
 it('preserves an edit during post-save reload and restores readiness after completion and retry', async () => {
   let finishReload!: (value: never) => void;

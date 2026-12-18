@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   Button,
   Space,
@@ -21,8 +21,8 @@ import { useTranslation } from 'react-i18next';
 import HelpTip from '../../components/HelpTip';
 import { getAiConfig, saveAiConfig } from '../../api/ai';
 import { getSettingCatalog } from '../../api/system';
-import type { SettingDefinitionVO } from '../../types';
-import { settingEditable } from './settingMetadata';
+import type { AiChannelConfig, AiConfigSaveRequest, SettingDefinitionVO } from '../../types';
+import { replacementSecret, settingEditable } from './settingMetadata';
 
 const { Title } = Typography;
 
@@ -54,11 +54,10 @@ const CHANNEL_SETTINGS_META: Record<string, ChannelFieldMeta[]> = {
   ],
   discord: [
     { key: 'bot-token', labelKey: 'aiConfig.channel.botToken', sensitive: true, placeholderKey: 'aiConfig.channel.botTokenPlaceholder' },
-    { key: 'guild-id', labelKey: 'aiConfig.channel.guildId', sensitive: false, placeholderKey: 'aiConfig.channel.guildIdPlaceholder' },
     { key: 'allowed-channel-ids', labelKey: 'aiConfig.channel.allowedChannelIds', sensitive: false, placeholderKey: 'aiConfig.channel.allowedChannelIdsPlaceholder' },
   ],
   dingtalk: [
-    { key: 'mode', labelKey: 'aiConfig.channel.mode', sensitive: false, placeholderKey: '', type: 'select', optionKeys: [{ labelKey: 'aiConfig.channel.modeWebhook', value: 'webhook' }, { labelKey: 'aiConfig.channel.modeStream', value: 'stream' }] },
+    { key: 'mode', labelKey: 'aiConfig.channel.mode', sensitive: false, placeholderKey: '', type: 'select', optionKeys: [{ labelKey: 'aiConfig.channel.modeWebhook', value: 'webhook' }, { labelKey: 'aiConfig.channel.modeDirect', value: 'stream' }] },
     { key: 'webhook-url', labelKey: 'aiConfig.channel.webhookUrl', sensitive: true, placeholderKey: 'aiConfig.channel.webhookUrlPlaceholder', visibleWhen: { key: 'mode', value: 'webhook' } },
     { key: 'secret', labelKey: 'aiConfig.channel.signingSecret', sensitive: true, placeholderKey: 'aiConfig.channel.signingSecretPlaceholder', visibleWhen: { key: 'mode', value: 'webhook' } },
     { key: 'client-id', labelKey: 'aiConfig.channel.clientId', sensitive: true, placeholderKey: 'aiConfig.channel.clientIdPlaceholder', visibleWhen: { key: 'mode', value: 'stream' } },
@@ -66,7 +65,7 @@ const CHANNEL_SETTINGS_META: Record<string, ChannelFieldMeta[]> = {
     { key: 'push-targets', labelKey: 'aiConfig.channel.pushTargets', sensitive: false, placeholderKey: 'aiConfig.channel.pushTargetsPlaceholder', visibleWhen: { key: 'mode', value: 'stream' }, extraKey: 'aiConfig.channel.pushTargetsExtra' },
   ],
   feishu: [
-    { key: 'mode', labelKey: 'aiConfig.channel.mode', sensitive: false, placeholderKey: '', type: 'select', optionKeys: [{ labelKey: 'aiConfig.channel.modeWebhook', value: 'webhook' }, { labelKey: 'aiConfig.channel.modeStreamFeishu', value: 'stream' }] },
+    { key: 'mode', labelKey: 'aiConfig.channel.mode', sensitive: false, placeholderKey: '', type: 'select', optionKeys: [{ labelKey: 'aiConfig.channel.modeWebhook', value: 'webhook' }, { labelKey: 'aiConfig.channel.modeDirect', value: 'stream' }] },
     { key: 'webhook-url', labelKey: 'aiConfig.channel.webhookUrl', sensitive: true, placeholderKey: 'aiConfig.channel.webhookUrlPlaceholder', visibleWhen: { key: 'mode', value: 'webhook' } },
     { key: 'secret', labelKey: 'aiConfig.channel.signingSecret', sensitive: true, placeholderKey: 'aiConfig.channel.signingSecretPlaceholder', visibleWhen: { key: 'mode', value: 'webhook' } },
     { key: 'app-id', labelKey: 'aiConfig.channel.appId', sensitive: true, placeholderKey: 'aiConfig.channel.appIdPlaceholder', visibleWhen: { key: 'mode', value: 'stream' } },
@@ -82,13 +81,37 @@ const CHANNEL_SETTINGS_META: Record<string, ChannelFieldMeta[]> = {
   ],
 };
 
+type ChannelForms = Record<string, Pick<AiChannelConfig, 'enabled' | 'settings'>>;
+
+function writableChannels(forms: ChannelForms, catalog: SettingDefinitionVO[]) {
+  const channels: NonNullable<AiConfigSaveRequest['channels']> = {};
+  for (const [channel, fields] of Object.entries(CHANNEL_SETTINGS_META)) {
+    const form = forms[channel];
+    if (!form) continue;
+    const writable = (key: string) => settingEditable(catalog, `ai.channel.${channel}.${key}`, 'AI_CONFIG');
+    const settings: Record<string, string> = {};
+    for (const field of fields) {
+      const value = form.settings?.[field.key];
+      if (typeof value !== 'string' || !writable(field.key)) continue;
+      if (field.optionKeys && !field.optionKeys.some(option => option.value === value)) continue;
+      if (field.sensitive && !replacementSecret(value.trim())) continue;
+      settings[field.key] = value;
+    }
+    const enabled = typeof form.enabled === 'boolean' && writable('enabled') ? form.enabled : undefined;
+    if (enabled !== undefined || Object.keys(settings).length) {
+      channels[channel] = enabled === undefined ? { settings } : { enabled, settings };
+    }
+  }
+  return channels;
+}
+
 const BotConfig: React.FC = () => {
   const { token } = theme.useToken();
   const { t } = useTranslation();
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const savePending = useRef(false);
-  const fetchGeneration = useRef(0);
+  const [configAttempt, setConfigAttempt] = useState(0);
   const dirty = useRef(false);
   const [fetchError, setFetchError] = useState(false);
   const [configReady, setConfigReady] = useState(false);
@@ -96,69 +119,69 @@ const BotConfig: React.FC = () => {
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalog, setCatalog] = useState<SettingDefinitionVO[]>([]);
   const [catalogAttempt, setCatalogAttempt] = useState(0);
-  useEffect(() => { let active = true; setCatalog([]); setCatalogLoading(true); setCatalogError(false); getSettingCatalog().then(response => {
-    if (!active) return;
-    if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('catalog');
-    setCatalog(response.data);
-  }).catch(() => { if (active) { setCatalog([]); setCatalogError(true); } }).finally(() => { if (active) setCatalogLoading(false); }); return () => { active = false; }; }, [catalogAttempt]);
-  const [channelForms, setChannelForms] = useState<Record<string, { enabled: boolean; settings: Record<string, string> }>>({});
+  const [channelForms, setChannelForms] = useState<ChannelForms>({});
 
-  const fetchConfig = useCallback(() => {
-    const request = ++fetchGeneration.current;
+  const retryCatalog = () => {
+    setCatalog([]);
+    setCatalogLoading(true);
+    setCatalogError(false);
+    setCatalogAttempt(value => value + 1);
+  };
+
+  useEffect(() => {
+    let active = true;
+    getSettingCatalog().then(response => {
+      if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('catalog');
+      if (active) setCatalog(response.data);
+    }).catch(() => {
+      if (active) setCatalogError(true);
+    }).finally(() => {
+      if (active) setCatalogLoading(false);
+    });
+    return () => { active = false; };
+  }, [catalogAttempt]);
+
+  const fetchConfig = () => {
     setLoading(true);
     setFetchError(false);
     setConfigReady(false);
+    setConfigAttempt(value => value + 1);
+  };
+
+  useEffect(() => {
+    let active = true;
     getAiConfig()
       .then((res) => {
-        if (request !== fetchGeneration.current) return;
+        if (!active) return;
         if (res.code === 200 && res.data) {
           const data = res.data;
           setConfigReady(true);
           // Successful reads restore readiness without replacing newer edits.
           if (dirty.current) return;
 
-          const channels: Record<string, { enabled: boolean; settings: Record<string, string> }> = {};
-          Object.entries(data.channels || {}).forEach(([key, ch]) => {
-            channels[key] = {
-              enabled: ch.enabled,
-              settings: { ...(ch.settings || {}) },
-            };
-          });
-          setChannelForms(channels);
-
+          setChannelForms(data.channels || {});
         } else throw new Error('config');
       })
-      .catch(() => { if (request === fetchGeneration.current) setFetchError(true); })
-      .finally(() => { if (request === fetchGeneration.current) setLoading(false); });
-  }, []);
-
-  useEffect(() => {
-    fetchConfig();
-    return () => { ++fetchGeneration.current; };
-  }, [fetchConfig]);
+      .catch(() => { if (active) setFetchError(true); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [configAttempt]);
 
   const handleSave = async () => {
     if (savePending.current || !configReady || catalogError || catalogLoading || !catalog.length) return;
     savePending.current = true;
     setSaving(true);
     try {
-      // Fetch the full current config first, then overlay channel changes
+      // The save endpoint requires the current global enable flag.
       const currentRes = await getAiConfig();
-      if (currentRes.code !== 200 || !currentRes.data) {
+      if (currentRes.code !== 200 || typeof currentRes.data?.enabled !== 'boolean') {
         message.error(t('aiConfig.fetchError'));
-        setSaving(false);
         return;
       }
-      const current = currentRes.data;
 
       const res = await saveAiConfig({
-        enabled: current.enabled,
-        defaultProvider: current.defaultProvider,
-        channels: Object.fromEntries(Object.entries(channelForms).map(([channel, form]) => [channel, { ...form, settings: Object.fromEntries(Object.entries(form.settings || {}).filter(([key, value]) => {
-          const secret = CHANNEL_SETTINGS_META[channel]?.some(field => field.key === key && field.sensitive);
-          return !secret || Boolean(value) && value !== '***';
-        })) }])),
-        channelContext: current.channelContext,
+        enabled: currentRes.data.enabled,
+        channels: writableChannels(channelForms, catalog),
       });
 
       if (res.code === 200) {
@@ -195,58 +218,35 @@ const BotConfig: React.FC = () => {
     }));
   };
 
-  const renderStreamConfigTips = (channel: string, mode: string) => {
-    if (mode !== 'stream') return null;
-
-    if (channel === 'dingtalk') {
-      return (
-        <Alert
-          type="warning"
-          showIcon
-          style={{ marginBottom: 16 }}
-          message={t('aiConfig.channel.dingtalkStreamTips')}
-          description={
-            <ul style={{ margin: '8px 0 0 0', paddingLeft: 20 }}>
-              <li>{t('aiConfig.channel.dingtalkStreamTip1')}</li>
-              <li>{t('aiConfig.channel.dingtalkStreamTip2')}</li>
-              <li>{t('aiConfig.channel.dingtalkStreamTip3')}</li>
-              <li>{t('aiConfig.channel.dingtalkStreamTip4')}</li>
-            </ul>
-          }
-        />
-      );
-    }
-
-    if (channel === 'feishu') {
-      return (
-        <Alert
-          type="warning"
-          showIcon
-          style={{ marginBottom: 16 }}
-          message={t('aiConfig.channel.feishuStreamTips')}
-          description={
-            <ul style={{ margin: '8px 0 0 0', paddingLeft: 20 }}>
-              <li>{t('aiConfig.channel.feishuStreamTip1')}</li>
-              <li>{t('aiConfig.channel.feishuStreamTip2')}</li>
-              <li>{t('aiConfig.channel.feishuStreamTip3')}</li>
-              <li>{t('aiConfig.channel.feishuStreamTip4')}</li>
-            </ul>
-          }
-        />
-      );
-    }
-
-    return null;
+  const renderDirectApiTips = (channel: string, mode: string) => {
+    if (mode !== 'stream' || (channel !== 'dingtalk' && channel !== 'feishu')) return null;
+    const tips = channel === 'dingtalk'
+      ? [t('aiConfig.channel.dingtalkStreamTip1'), t('aiConfig.channel.dingtalkStreamTip2')]
+      : [t('aiConfig.channel.feishuStreamTip1'), t('aiConfig.channel.feishuStreamTip2')];
+    return (
+      <Alert
+        type="warning"
+        showIcon
+        style={{ marginBottom: 16 }}
+        title={channel === 'dingtalk' ? t('aiConfig.channel.dingtalkApiTips') : t('aiConfig.channel.feishuApiTips')}
+        description={
+          <ul style={{ margin: '8px 0 0 0', paddingLeft: 20 }}>
+            <li>{tips[0]}</li>
+            <li>{tips[1]}</li>
+          </ul>
+        }
+      />
+    );
   };
 
   const renderChannelTab = (channel: string) => {
     const form = channelForms[channel] || { enabled: false, settings: {} };
     const meta = CHANNEL_SETTINGS_META[channel] || [];
-    const currentMode = form.settings?.['mode'] || '';
+    const currentMode = form.settings?.mode || 'webhook';
 
     return (
       <div>
-        {renderStreamConfigTips(channel, currentMode)}
+        {renderDirectApiTips(channel, currentMode)}
         <Form disabled={saving} layout="vertical" style={{ maxWidth: 600 }}>
           <Form.Item label={t('aiConfig.channel.enabled')}>
             <Switch disabled={saving || !settingEditable(catalog, `ai.channel.${channel}.enabled`, 'AI_CONFIG')} checked={form.enabled} onChange={(v) => updateChannelEnabled(channel, v)} />
@@ -254,7 +254,7 @@ const BotConfig: React.FC = () => {
           {meta.map((field) => {
             // Handle visibleWhen conditional display
             if (field.visibleWhen) {
-              const depValue = form.settings?.[field.visibleWhen.key] || '';
+              const depValue = field.visibleWhen.key === 'mode' ? currentMode : form.settings?.[field.visibleWhen.key];
               if (depValue !== field.visibleWhen.value) return null;
             }
             return (
@@ -293,8 +293,8 @@ const BotConfig: React.FC = () => {
     <div onChangeCapture={() => { dirty.current = true; }} onPointerDownCapture={event => {
       if ((event.target as HTMLElement).closest('.ant-select, .ant-switch')) dirty.current = true;
     }}>
-      {fetchError && <Alert type="error" title={t('aiConfig.fetchError')} action={<Button onClick={() => { fetchConfig(); setCatalogAttempt(value => value + 1); }}>{t('common.retry')}</Button>} />}
-      {catalogError && <Alert type="error" title={t('config.catalogFailed')} action={<Button onClick={() => setCatalogAttempt(value => value + 1)}>{t('common.retry')}</Button>} />}
+      {fetchError && <Alert type="error" title={t('aiConfig.fetchError')} action={<Button onClick={() => { fetchConfig(); retryCatalog(); }}>{t('common.retry')}</Button>} />}
+      {catalogError && <Alert type="error" title={t('config.catalogFailed')} action={<Button onClick={retryCatalog}>{t('common.retry')}</Button>} />}
       <Spin spinning={loading}>
         <div className="settings-inline-head">
           <Space>
@@ -310,7 +310,7 @@ const BotConfig: React.FC = () => {
         <Tabs
           items={Object.keys(CHANNEL_KEYS).map((key) => ({
             key,
-            label: <span className="es-channel-tab"><span className={channelForms[key]?.enabled ? 'es-dot-online' : 'es-dot-muted'} aria-hidden="true" />{t(`aiConfig.channel.${key === 'wechat-work' ? 'wechatWork' : key}`)}</span>,
+            label: <span className="es-channel-tab"><span className={channelForms[key]?.enabled ? 'es-dot-online' : 'es-dot-muted'} aria-hidden="true" />{t(CHANNEL_KEYS[key])}</span>,
             children: renderChannelTab(key),
           }))}
         />
