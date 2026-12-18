@@ -142,7 +142,7 @@ class PersonalConfirmationDispatchTest extends MigratedH2TestSupport {
         assertThat(actual.getScriptType()).isEqualTo("bash");
         var c = confirmations.findByPendingTaskId(pending.getId()).orElseThrow();
         assertThat(c.getDispatchedTaskId()).isEqualTo(actual.getId()); assertThat(c.getConsumedAt()).isNotNull();
-        assertThat(service.getTaskDetail(pending.getId()).getConfirmation().status()).isEqualTo("confirmed");
+        assertThat(service.confirmationSummary(pending.getId()).status()).isEqualTo("confirmed");
         assertThatThrownBy(() -> service.confirmExecution(pending.getId(), 42L))
                 .isInstanceOf(com.easyshell.server.common.exception.BusinessException.class);
         assertSingleDispatch(actual.getId());
@@ -169,6 +169,6 @@ class PersonalConfirmationDispatchTest extends MigratedH2TestSupport {
         assertThat(persisted.getFailedCount()).isEqualTo(1);
         assertThat(jobs.findByTaskId(actual.getId())).extracting(Job::getStatus).containsExactly(3);
         verify(agentSocket, never()).dispatchJobDetailed(anyString(), any(), anyString(), anyInt(), anyLong(), anyBoolean());
-        assertThat(service.getTaskDetail(pending.getId()).getConfirmation().status()).isEqualTo("confirmed");
+        assertThat(service.confirmationSummary(pending.getId()).status()).isEqualTo("confirmed");
     }
 }

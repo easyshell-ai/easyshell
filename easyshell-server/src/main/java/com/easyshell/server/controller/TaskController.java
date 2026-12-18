@@ -103,8 +103,14 @@ public class TaskController {
 
     @GetMapping("/{taskId}")
     public R<TaskDetailVO> detail(@PathVariable String taskId, @CurrentUser ActiveUser actor) {
-        TaskDetailVO detail = taskService.getTaskDetail(taskId);
-        var nodes = nodeRunRepository.findByTaskId(taskId);
+        TaskDetailVO detail = taskAccessQueries.detail(actor.id(), taskId)
+                .orElseThrow(() -> new BusinessException(404, "Task not found"));
+        Task task = detail.getTask();
+        if (Objects.equals(actor.id(), task.getCreatedBy())) {
+            var summary = taskService.confirmationSummary(task.getId());
+            if (summary != null && actor.id().equals(summary.submittedBy())) detail.setConfirmation(summary);
+        }
+        var nodes = nodeRunRepository.findByTaskId(task.getId());
         if (nodes != null && !nodes.isEmpty()) {
             var node = nodes.get(0);
             detail.setWorkflowSource(new TaskDetailVO.WorkflowSource(node.getRunId(), node.getNodeKey(), node.getAttempt()));

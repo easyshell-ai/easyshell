@@ -9,6 +9,7 @@ import com.easyshell.server.model.dto.DispatchProvenance;
 import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.vo.TaskDetailVO;
+import com.easyshell.server.repository.TaskAccessQueryRepository;
 import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.service.DispatchProvenanceCodec;
 import com.easyshell.server.service.TaskService;
@@ -35,6 +36,7 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
             "getTaskStatus", Set.of("taskId"), "getTaskOutput", Set.of("taskId"), "getTaskDetail", Set.of("taskId"));
     private final ScopedToolAccess access;
     private final TaskService tasks;
+    private final TaskAccessQueryRepository taskReads;
     private final TaskTargetSnapshotRepository snapshots;
     private final ScopedOperationCallStore calls;
     private final ObjectMapper mapper;
@@ -47,11 +49,12 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
         this.investigationEvidence = investigationEvidence;
     }
 
-    public ScopedOperationToolFactory(ScopedToolAccess access, TaskService tasks,
+    public ScopedOperationToolFactory(ScopedToolAccess access, TaskService tasks, TaskAccessQueryRepository taskReads,
             TaskTargetSnapshotRepository snapshots, ScopedOperationCallStore calls,
             ObjectMapper mapper, SensitiveDataFilter filter) {
         this.access = access;
         this.tasks = tasks;
+        this.taskReads = taskReads;
         this.snapshots = snapshots;
         this.calls = calls;
         this.mapper = mapper.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
@@ -195,10 +198,15 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
             ServerToolInvocation.currentId();
             return access.readBound(context, () -> {
                 var snapshot = snapshots.findComplete(taskId).orElseThrow(ScopedOperationToolFactory::outsideTask);
-                if (snapshot.targets().isEmpty() || snapshot.targets().stream().anyMatch(target -> ResourceScopes.selectedHosts(context.scope()).stream()
-                        .noneMatch(host -> host.hostId().equals(target.agentId()) && host.generation() == target.generation()))) throw outsideTask();
-                TaskDetailVO detail = tasks.getTaskDetail(taskId);
-                if (detail == null || detail.getTask() == null || !taskId.equals(detail.getTask().getId())) throw outsideTask();
+                var selected = new HashSet<>(ResourceScopes.selectedHosts(context.scope()));
+                var targets = new HashMap<String, Long>();
+                if (snapshot.targets().isEmpty() || !taskId.equals(snapshot.taskId())) throw outsideTask();
+                for (var target : snapshot.targets()) {
+                    if (!selected.contains(new ResourceScope.HostTarget(target.agentId(), target.generation()))) throw outsideTask();
+                    targets.put(target.agentId(), target.generation());
+                }
+                TaskDetailVO detail = taskReads.detail(context.userId(), taskId).orElseThrow(ScopedOperationToolFactory::outsideTask);
+                if (detail.getTask() == null || !taskId.equals(detail.getTask().getId())) throw outsideTask();
                 DispatchProvenance saved;
                 try { saved = provenance.decode(detail.getTask().getProvenanceJson()); }
                 catch (RuntimeException invalid) { throw outsideTask(); }
@@ -211,8 +219,7 @@ public final class ScopedOperationToolFactory implements ScopedOperationCallback
                 var views = new ArrayList<Map<String, Object>>();
                 for (var job : jobs) {
                     if (!taskId.equals(job.getTaskId()) || job.getTargetGeneration() == null
-                            || snapshot.targets().stream().noneMatch(target -> target.agentId().equals(job.getAgentId())
-                            && target.generation() == job.getTargetGeneration())) throw outsideTask();
+                            || !job.getTargetGeneration().equals(targets.get(job.getAgentId()))) throw outsideTask();
                     var view = new LinkedHashMap<String, Object>();
                     view.put("jobId", job.getId()); view.put("hostId", job.getAgentId());
                     view.put("status", job.getStatus()); view.put("exitCode", job.getExitCode());

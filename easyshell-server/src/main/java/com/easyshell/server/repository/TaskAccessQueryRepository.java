@@ -1,7 +1,9 @@
 package com.easyshell.server.repository;
 
+import com.easyshell.server.common.time.StorageTime.Day;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.Task;
+import com.easyshell.server.model.vo.TaskDetailVO;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
 import org.springframework.data.domain.Page;
@@ -11,22 +13,32 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.time.LocalDateTime;
-import com.easyshell.server.common.time.StorageTime.Day;
+import java.util.Optional;
 
 /** Read-side authorization: unknown task identities are never treated as visible. */
 @Repository
 public class TaskAccessQueryRepository {
     private final EntityManager em;
+    private final JobRepository jobs;
 
-    public TaskAccessQueryRepository(EntityManager em) { this.em = em; }
+    public TaskAccessQueryRepository(EntityManager em, JobRepository jobs) {
+        this.em = em;
+        this.jobs = jobs;
+    }
 
-    // Historical visibility is independent of current hosts, generations and execution evidence.
-    private static final String VISIBLE = " FROM task t JOIN sys_user u ON u.id = :actor "
-            + "AND u.status = 1 WHERE 1 = 1 ";
+    // Approval retains the placeholder under its own ID and dispatches a separate task.
+    public static final String EXECUTION = """
+            t.status<>6 AND NOT EXISTS (SELECT 1 FROM dispatch_confirmation pending WHERE pending.pending_task_id=t.id)
+            """;
+
+    // Execution history is shared independently of current hosts and generations.
+    private static final String ACCESS = " JOIN sys_user u ON u.id = :actor "
+            + "AND u.status = 1 WHERE (t.created_by = u.id OR (" + EXECUTION + ")) ";
+    private static final String VISIBLE = " FROM task t" + ACCESS;
 
     /**
      * The VISIBLE clause already joins an active {@code sys_user}, so a disabled account yields
@@ -34,6 +46,14 @@ public class TaskAccessQueryRepository {
      */
     private Query bind(Query query, long actor) {
         return query.setParameter("actor", actor);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Optional<TaskDetailVO> detail(long actor, String taskId) {
+        Task task = (Task) bind(em.createNativeQuery("SELECT t.*" + VISIBLE + "AND t.id = :task", Task.class), actor)
+                .setParameter("task", taskId).getSingleResultOrNull();
+        if (task == null || !task.getId().equals(taskId)) return Optional.empty();
+        return Optional.of(new TaskDetailVO(task, jobs.findByTaskId(task.getId()), null));
     }
 
     @SuppressWarnings("unchecked")
@@ -105,6 +125,7 @@ public class TaskAccessQueryRepository {
                 ((Number) row[9]).longValue(), terminal == 0 ? 0 : success * 100.0 / terminal);
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page<Task> page(long actor, Integer status, int page, int size) {
         return page(actor, status, null, null, null, null, null, page, size);
     }
@@ -138,6 +159,7 @@ public class TaskAccessQueryRepository {
                 + "ORDER BY t.created_at DESC, t.id DESC", Task.class), actor);
         params.forEach((name, value) -> { count.setParameter(name, value); data.setParameter(name, value); });
         long total = ((Number) count.getSingleResult()).longValue();
+        if (total == 0) return Page.empty(pageable);
         data.setFirstResult(Math.toIntExact(pageable.getOffset())).setMaxResults(size);
         return new PageImpl<>(data.getResultList(), pageable, total);
     }
@@ -145,8 +167,8 @@ public class TaskAccessQueryRepository {
     @SuppressWarnings("unchecked")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<Job> agentJobs(long actor, String agentId) {
-        String sql = "SELECT jobs.* FROM job jobs JOIN task t ON t.id = jobs.task_id "
-                + "WHERE jobs.agent_id = :agent AND t.id IN (SELECT t.id" + VISIBLE + ") "
+        String sql = "SELECT jobs.* FROM job jobs JOIN task t ON t.id = jobs.task_id" + ACCESS
+                + "AND jobs.agent_id = :agent "
                 + "ORDER BY jobs.created_at DESC, jobs.id DESC";
         return bind(em.createNativeQuery(sql, Job.class), actor).setParameter("agent", agentId).getResultList();
     }

@@ -6,7 +6,6 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.dto.DispatchSource;
 import com.easyshell.server.model.dto.TaskCreateRequest;
-import com.easyshell.server.model.dto.TaskTargetSnapshot;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.model.vo.TaskDetailVO;
@@ -14,19 +13,15 @@ import com.easyshell.server.service.TaskService;
 import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.model.entity.SystemConfig;
 import com.easyshell.server.repository.AgentRepository;
-import com.easyshell.server.repository.TaskTargetSnapshotRepository;
-import com.easyshell.server.service.HostAclService;
+import com.easyshell.server.repository.TaskAccessQueryRepository;
+import com.easyshell.server.security.LiteUserAccess;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
-import java.util.Objects;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 @Slf4j
 @Component
@@ -35,51 +30,41 @@ public class TaskManageTool {
     private final TaskService taskService;
     private final AgentRepository agentRepository;
     private final SystemConfigRepository systemConfigRepository;
-    private final TaskTargetSnapshotRepository targetSnapshots;
-    private final HostAclService hostAclService;
-    @org.springframework.beans.factory.annotation.Autowired
-    private com.easyshell.server.security.LiteUserAccess users;
+    private final TaskAccessQueryRepository taskReads;
+    private final LiteUserAccess users;
 
     private final Long currentUserId;
     private final String currentSourceIp;
     private final String currentSessionId;
 
-    public TaskManageTool(TaskService taskService, AgentRepository agentRepository, SystemConfigRepository systemConfigRepository) {
-        this(taskService, agentRepository, systemConfigRepository, null, null, null, null, null);
-    }
-
     @org.springframework.beans.factory.annotation.Autowired
     public TaskManageTool(TaskService taskService, AgentRepository agentRepository, SystemConfigRepository systemConfigRepository,
-                          TaskTargetSnapshotRepository targetSnapshots, HostAclService hostAclService) {
-        this(taskService, agentRepository, systemConfigRepository, targetSnapshots, hostAclService, null, null, null);
+                          TaskAccessQueryRepository taskReads, LiteUserAccess users) {
+        this(taskService, agentRepository, systemConfigRepository, taskReads, users, null, null, null);
     }
 
     private TaskManageTool(TaskService taskService, AgentRepository agentRepository, SystemConfigRepository systemConfigRepository,
-                           TaskTargetSnapshotRepository targetSnapshots, HostAclService hostAclService,
+                           TaskAccessQueryRepository taskReads, LiteUserAccess users,
                            Long userId, String sourceIp, String sessionId) {
         this.taskService = taskService;
         this.agentRepository = agentRepository;
         this.systemConfigRepository = systemConfigRepository;
-        this.targetSnapshots = targetSnapshots;
-        this.hostAclService = hostAclService;
+        this.taskReads = taskReads;
+        this.users = users;
         this.currentUserId = userId;
         this.currentSourceIp = sourceIp;
         this.currentSessionId = sessionId;
     }
 
     public TaskManageTool forUser(Long userId, String sourceIp) {
-        var bound = new TaskManageTool(taskService, agentRepository, systemConfigRepository, targetSnapshots,
-                hostAclService, userId, sourceIp, null);
-        bound.users = users;
-        return bound;
+        return new TaskManageTool(taskService, agentRepository, systemConfigRepository, taskReads,
+                users, userId, sourceIp, null);
     }
 
     public TaskManageTool forContext(AiToolContext context) {
         if (context == null) return this;
-        var bound = new TaskManageTool(taskService, agentRepository, systemConfigRepository, targetSnapshots,
-                hostAclService, context.userId(), context.sourceIp(), context.sessionId());
-        bound.users = users;
-        return bound;
+        return new TaskManageTool(taskService, agentRepository, systemConfigRepository, taskReads,
+                users, context.userId(), context.sourceIp(), context.sessionId());
     }
 
     private static final int DEFAULT_MAX_OUTPUT_LINES = 200;
@@ -115,11 +100,10 @@ public class TaskManageTool {
         if (currentUserId == null || currentUserId <= 0) {
             return "错误：无法确定当前用户身份，已拒绝查询。";
         }
-        // The former /task/list contract filtered by owner. Under Lite, active accounts can read the global task list.
         Page<Task> tasks;
         try {
             users.requireActive(currentUserId);
-            tasks = taskService.listTasks(null, PageRequest.of(0, RECENT_TASK_LIMIT));
+            tasks = taskReads.page(currentUserId, null, 0, RECENT_TASK_LIMIT);
         } catch (Exception e) {
             return "查询任务列表失败";
         }
@@ -148,20 +132,16 @@ public class TaskManageTool {
             if (currentUserId == null || currentUserId <= 0) {
                 return "错误：无法确定当前用户身份，已拒绝查询。";
             }
-            users.requireActive(currentUserId);
-            TaskDetailVO detail = taskService.getTaskDetail(taskId);
+            TaskDetailVO detail = taskReads.detail(currentUserId, taskId).orElseThrow();
             Task task = detail.getTask();
-
-            // Match GET /task/{taskId}: require an active account and an existing task.
-            if (!canViewTask(task)) return "错误：无权查看该任务。";
 
             // Wait until in-flight tasks reach a terminal status (bounded by task timeout + grace)
             // so the LLM does not burn repeated tool-call turns polling the same running task.
             long waitBudgetMs = resolveWaitBudgetMs(task);
-            if (isInFlightStatus(task.getStatus()) && waitBudgetMs > 0) {
+            if (isInFlight(task) && waitBudgetMs > 0) {
                 long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(waitBudgetMs);
                 int pollIndex = 0;
-                while (isInFlightStatus(task.getStatus())) {
+                while (isInFlight(task)) {
                     if (Thread.currentThread().isInterrupted()) {
                         log.warn("Task detail wait cancelled for task {}", taskId);
                         break;
@@ -179,10 +159,8 @@ public class TaskManageTool {
                             break;
                         }
                     }
-                    users.requireActive(currentUserId);
-                    detail = taskService.getTaskDetail(taskId);
+                    detail = taskReads.detail(currentUserId, taskId).orElseThrow();
                     task = detail.getTask();
-                    if (!canViewTask(task)) return "错误：无权查看该任务。";
                 }
             }
 
@@ -215,19 +193,11 @@ public class TaskManageTool {
         }
     }
 
-    private static boolean isInFlightStatus(Integer status) {
-        return status != null && (status == 0 || status == 1);
+    private static boolean isInFlight(Task task) {
+        // An approved placeholder has status 0 but already has a finish time.
+        Integer status = task.getStatus();
+        return task.getFinishedAt() == null && status != null && (status == 0 || status == 1);
     }
-
-    private boolean canViewTask(Task task) {
-        try {
-            users.requireActive(currentUserId);
-            return task != null;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
 
     @Tool(description = "创建并下发一个新的脚本执行任务到指定主机。脚本命中中/高风险时会创建待本人确认记录而不是立即执行；封禁命令直接拒绝。")
     public String createTask(

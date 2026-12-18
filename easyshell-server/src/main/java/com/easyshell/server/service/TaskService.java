@@ -6,11 +6,8 @@ import com.easyshell.server.model.dto.TaskCreateRequest;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.model.vo.TaskDetailVO;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
 
 import java.util.Collection;
-import java.util.List;
 import java.util.Map;
 
 public interface TaskService {
@@ -94,21 +91,6 @@ public interface TaskService {
      */
     Task createAndDispatch(TaskCreateRequest request, Long userId,
                            DispatchAuthority authority, String evidenceRef);
-
-    TaskDetailVO getTaskDetail(String taskId);
-
-    List<Task> listTasks();
-
-    /** Ownership filter (B2): return only tasks created by the specified user. */
-    List<Task> listTasks(Long createdBy);
-
-    Page<Task> listTasks(Integer status, Pageable pageable);
-
-    /** Paginated ownership filter (B2): return only tasks created by the specified user. */
-    Page<Task> listTasksByUser(Long createdBy, Pageable pageable);
-
-    /** Paginated ownership filter (B2): return only tasks in the specified state created by the specified user. */
-    Page<Task> listTasksByUser(Integer status, Long createdBy, Pageable pageable);
 
     /**
      * @param agentId the agent credential subject that submitted the result; must own the job.

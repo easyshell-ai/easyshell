@@ -27,6 +27,7 @@ import com.easyshell.server.security.ActiveUser;
 import com.easyshell.server.service.DispatchAuthority;
 import com.easyshell.server.service.HostIdentityService;
 import com.easyshell.server.service.TaskService;
+import com.easyshell.server.repository.TaskAccessQueryRepository;
 import com.easyshell.server.support.TemplateH2Database;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
@@ -121,6 +122,7 @@ class MonitorProbeTransactionTest {
     @Autowired PlatformTransactionManager transactions;
     @Autowired JdbcTemplate jdbc;
     @MockitoBean TaskService tasks;
+    @MockitoBean TaskAccessQueryRepository taskReads;
     @MockitoBean HostIdentityService identities;
     @MockitoBean CommandRiskEngine risk;
     @MockitoBean AiOpsManagedProbeAccess managedAccess;
@@ -302,7 +304,7 @@ class MonitorProbeTransactionTest {
                 SELECT sample_at FROM monitor_probe WHERE id=? AND sample_revision=collection_revision AND sample_trusted=FALSE
                 """, LocalDateTime.class, probe.getId())).isNotNull();
         assertThat(probes.latestObservation(probe.getId())).isEmpty();
-        verify(tasks, never()).getTaskDetail(anyString());
+        verify(taskReads, never()).detail(anyLong(), anyString());
     }
 
     @Test
@@ -368,7 +370,7 @@ class MonitorProbeTransactionTest {
         assertThat(count("monitor_test_run", id)).isOne();
         assertThat(count("monitor_metric_point", id)).isOne();
         assertThat(probes.latestObservation(id)).isEmpty();
-        verify(tasks, never()).getTaskDetail(anyString());
+        verify(taskReads, never()).detail(anyLong(), anyString());
     }
 
     @Test

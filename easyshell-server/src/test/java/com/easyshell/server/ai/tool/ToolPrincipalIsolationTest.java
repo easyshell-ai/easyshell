@@ -3,12 +3,12 @@ package com.easyshell.server.ai.tool;
 import com.easyshell.server.ai.service.AiExecutionService;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.SystemConfigRepository;
+import com.easyshell.server.repository.TaskAccessQueryRepository;
 import com.easyshell.server.service.ScriptService;
 import com.easyshell.server.service.TaskService;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -21,11 +21,11 @@ class ToolPrincipalIsolationTest {
     @Test
     void concurrentCallbacksKeepTheirBoundIdentityAndSchemaDoesNotExposeIt() throws Exception {
         TaskService service = mock(TaskService.class);
-        var page = PageRequest.of(0, 20);
-        when(service.listTasks(null, page)).thenReturn(Page.empty(page));
+        var reads = mock(TaskAccessQueryRepository.class);
+        when(reads.page(41L, null, 0, 20)).thenReturn(Page.empty());
+        when(reads.page(42L, null, 0, 20)).thenReturn(Page.empty());
         var users = mock(com.easyshell.server.security.LiteUserAccess.class);
-        TaskManageTool prototype = new TaskManageTool(service, mock(AgentRepository.class), mock(SystemConfigRepository.class));
-        org.springframework.test.util.ReflectionTestUtils.setField(prototype, "users", users);
+        TaskManageTool prototype = new TaskManageTool(service, mock(AgentRepository.class), mock(SystemConfigRepository.class), reads, users);
         var first = ToolCallbacks.from(prototype.forUser(41L, "one"));
         var second = ToolCallbacks.from(prototype.forUser(42L, "two"));
         var a = java.util.Arrays.stream(first).filter(c -> c.getToolDefinition().name().equals("listRecentTasks")).findFirst().orElseThrow();
@@ -39,9 +39,10 @@ class ToolPrincipalIsolationTest {
         CompletableFuture.allOf(one, two).get();
         verify(users).requireActive(41L);
         verify(users).requireActive(42L);
-        verify(service, times(2)).listTasks(null, page);
+        verify(reads).page(41L, null, 0, 20);
+        verify(reads).page(42L, null, 0, 20);
         assertThat(prototype.listRecentTasks()).contains("拒绝");
-        verifyNoMoreInteractions(users, service);
+        verifyNoMoreInteractions(users, reads, service);
     }
 
     @Test

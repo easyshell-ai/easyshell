@@ -10,6 +10,7 @@ import com.easyshell.server.hostsecurity.service.HostSecurityDispatchEvidence;
 import com.easyshell.server.model.dto.*;
 import com.easyshell.server.model.entity.*;
 import com.easyshell.server.model.vo.TaskDetailVO;
+import com.easyshell.server.repository.TaskAccessQueryRepository;
 import com.easyshell.server.repository.TaskTargetSnapshotRepository;
 import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.*;
@@ -28,13 +29,14 @@ import static org.mockito.Mockito.*;
 class ScopedOperationToolFactoryTest {
     private final ScopeRevalidator revalidator = mock(ScopeRevalidator.class);
     private final TaskService tasks = mock(TaskService.class);
+    private final TaskAccessQueryRepository reads = mock(TaskAccessQueryRepository.class);
     private final TaskTargetSnapshotRepository snapshots = mock(TaskTargetSnapshotRepository.class);
     private final ScopedOperationCallStore calls = mock(ScopedOperationCallStore.class);
     private final ResourceScope scope = new ResourceScope("resource", ResourceType.HOST, "host", 5L,
             7L, "ip", List.of(new ResourceScope.HostTarget("host", 5L)));
     private final AiToolContext context = new AiToolContext(7L, "ip", "session", new AiToolContext.Resource(scope));
     private final ScopedOperationToolFactory factory = new ScopedOperationToolFactory(
-            new ScopedToolAccess(mock(LiteUserAccess.class), revalidator), tasks, snapshots, calls,
+            new ScopedToolAccess(mock(LiteUserAccess.class), revalidator), tasks, reads, snapshots, calls,
             new ObjectMapper(), new SensitiveDataFilter());
 
     @BeforeEach void setup() {
@@ -167,8 +169,7 @@ class ScopedOperationToolFactoryTest {
     }
 
     @Test void hostSelectionResultsRequireExactProofSetAndSessionAndMaskOutput() {
-        readableTask("session");
-        var detail = tasks.getTaskDetail("task");
+        var detail = readableTask("session");
         var selected = new AiToolContext(7L, "ip", "session", new AiToolContext.Hosts(new HostSelection(List.of(scope))));
         detail.getTask().setProvenanceJson(new DispatchProvenanceCodec().encode(new DispatchProvenance(2,
                 DispatchProvenance.Mode.HOST_SELECTION, 7L, DispatchSource.chatSession("session", "ip"), "session",
@@ -248,7 +249,17 @@ class ScopedOperationToolFactoryTest {
                 List.of(new TaskTargetSnapshot.Target("host", 6L)))));
         assertThrows(RuntimeException.class, () -> invoke(tool("getTaskOutput"), "{\"taskId\":\"task\"}"));
         assertThrows(RuntimeException.class, () -> invoke(tool("getTaskDetail"), "{\"taskId\":\"task\"}"));
-        verify(tasks, never()).getTaskDetail(anyString());
+        verifyNoInteractions(reads);
+    }
+
+    @Test void matchingHostCannotBypassTaskVisibility() {
+        when(snapshots.findComplete("task")).thenReturn(Optional.of(new TaskTargetSnapshot("task",
+                List.of(new TaskTargetSnapshot.Target("host", 5L)))));
+        when(reads.detail(7L, "task")).thenReturn(Optional.empty());
+        for (String name : List.of("getTaskDetail", "getTaskStatus", "getTaskOutput")) {
+            assertThrows(RuntimeException.class, () -> invoke(tool(name), "{\"taskId\":\"task\"}"));
+        }
+        verify(reads, times(3)).detail(7L, "task");
     }
 
     @Test void matchingTaskStatusAndOutputArePurposeBuiltAndMasked() {
@@ -326,13 +337,12 @@ class ScopedOperationToolFactoryTest {
         for (String name : List.of("getTaskDetail", "getTaskStatus", "getTaskOutput")) {
             assertThrows(RuntimeException.class, () -> invoke(tool(actor, name), "{\"taskId\":\"task\"}"));
         }
-        verifyNoInteractions(tasks);
+        verifyNoInteractions(tasks, reads);
     }
 
     @Test void selectedReadAllowsSelectedTaskWithUntrimmedSavedProof() {
         var parent = clusterProof();
-        readableTask("session");
-        var detail = tasks.getTaskDetail("task");
+        var detail = readableTask("session");
         detail.getTask().setProvenanceJson(new DispatchProvenanceCodec().encode(new DispatchProvenance(1,
                 DispatchProvenance.Mode.RESOURCE, 7L, DispatchSource.chatSession("session", "ip"), "session",
                 null, null, null, null, 0, 0, parent)));
@@ -351,7 +361,7 @@ class ScopedOperationToolFactoryTest {
         return new AiToolContext(7L, "ip", "session", new AiToolContext.Selected(ResourceSelection.select(parent, hosts)));
     }
 
-    private void readableTask(String session) {
+    private TaskDetailVO readableTask(String session) {
         when(snapshots.findComplete("task")).thenReturn(Optional.of(new TaskTargetSnapshot("task",
                 List.of(new TaskTargetSnapshot.Target("host", 5L)))));
         var task = new Task(); task.setId("task"); task.setStatus(2);
@@ -360,7 +370,9 @@ class ScopedOperationToolFactoryTest {
                 null, null, null, null, 0, 0, scope)));
         var job = new Job(); job.setTaskId("task"); job.setAgentId("host"); job.setTargetGeneration(5L);
         job.setOutput("password=synthetic-password");
-        when(tasks.getTaskDetail("task")).thenReturn(new TaskDetailVO(task, List.of(job), null));
+        var detail = new TaskDetailVO(task, List.of(job), null);
+        when(reads.detail(7L, "task")).thenReturn(Optional.of(detail));
+        return detail;
     }
 
     private ToolCallback tool(String name) {

@@ -492,6 +492,45 @@ class SiteReviewIntegrationTest {
     }
 
     @Test
+    void aPersonalPlaceholderNeverBecomesASharedExecutionAfterADecision() throws Exception {
+        var owner = actor("personal-submitter");
+        var viewer = actor("execution-viewer");
+        String author = jwt.generateAccessToken(owner.getId(), owner.getUsername(), 0L);
+        String reader = jwt.generateAccessToken(viewer.getId(), viewer.getUsername(), 0L);
+        String placeholder = "task_aaaaaaaaaaaa0112";
+        String execution = "task_aaaaaaaaaaaa0113";
+        String detail = "/api/v1/task/" + placeholder;
+        var stats = "/api/v1/task/stats";
+        var dashboard = "/api/v1/host/dashboard/stats";
+        int total = api(reader, stats, null).required("total").asInt();
+        int recent = api(reader, dashboard, null).required("totalTasks").asInt();
+        transactions.executeWithoutResult(tx -> {
+            OpsApprovalWait.pendingRepair(jdbc, owner.getId(), "personal-repair-session", placeholder);
+            jdbc.update("UPDATE task SET name='personal-review-0112',script_content=? WHERE id=?", SOURCE_MARKER, placeholder);
+        });
+        assertThat(api(author, detail, null).at("/task/id").asText()).isEqualTo(placeholder);
+        request(reader, "GET", detail, null, 404);
+        String filter = "/api/v1/task/page?q=personal-review-0112";
+        assertThat(api(author, filter, null).required("content")).hasSize(1);
+        assertThat(api(reader, filter, null).required("content")).isEmpty();
+        assertThat(api(reader, stats, null).required("total").asInt()).isEqualTo(total);
+        assertThat(api(reader, dashboard, null).required("totalTasks").asInt()).isEqualTo(recent);
+
+        jdbc.update("UPDATE task SET status=0,approval_status='approved' WHERE id=?", placeholder);
+        jdbc.update("INSERT INTO task(id,name,created_by,status,timeout_seconds,approval_status) VALUES(?,?,?,2,60,'approved')",
+                execution, "personal-review-0112", owner.getId());
+        jdbc.update("UPDATE dispatch_confirmation SET status='approved',dispatched_task_id=? WHERE pending_task_id=?",
+                execution, placeholder);
+        request(reader, "GET", detail, null, 404);
+        assertThat(api(reader, "/api/v1/task/" + execution, null).at("/task/id").asText()).isEqualTo(execution);
+        var rows = api(reader, filter, null).required("content");
+        assertThat(rows).hasSize(1);
+        assertThat(rows.required(0).required("id").asText()).isEqualTo(execution);
+        assertThat(api(reader, stats, null).required("total").asInt()).isEqualTo(total + 1);
+        assertThat(api(reader, dashboard, null).required("totalTasks").asInt()).isEqualTo(recent + 1);
+    }
+
+    @Test
     void sharedIncidentReviewDoesNotGrantPlanControlOrPersonalApproval() throws Exception {
         var owner = actor("repair-author");
         var viewer = actor("repair-reviewer");

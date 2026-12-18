@@ -1,5 +1,7 @@
 package com.easyshell.server.ai.activity;
 
+import com.easyshell.server.repository.TaskAccessQueryRepository;
+
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Map;
@@ -15,10 +17,7 @@ final class TaskEvidence {
     static final Set<String> SOURCES = Set.of("USER", "MANUAL", "AI_AUTO", "AI_CHAT", "AI_DETECT",
             "AI_OPS", "AI_OPS_COLLECTOR", "SCHEDULED", "MONITOR_PROBE", "SECURITY_SCRIPT", "WORKFLOW");
 
-    // A confirmation placeholder is retained even after approval creates a different, real task.
-    static final String EXECUTION = """
-            t.status<>6 AND NOT EXISTS (SELECT 1 FROM dispatch_confirmation pending WHERE pending.pending_task_id=t.id)
-            """;
+    static final String EXECUTION = TaskAccessQueryRepository.EXECUTION;
     static final String SNAPSHOT = """
             s.completed=1 AND s.target_count>0
             AND s.target_count=(SELECT COUNT(*) FROM task_target_snapshot_item si WHERE si.task_id=s.task_id)

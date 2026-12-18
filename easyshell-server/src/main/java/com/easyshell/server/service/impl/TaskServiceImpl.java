@@ -43,8 +43,6 @@ import com.easyshell.server.websocket.AgentWebSocketHandler;
 import com.easyshell.server.websocket.TaskLogWebSocketHandler;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Lazy;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -604,43 +602,6 @@ public class TaskServiceImpl implements TaskService {
             }
         }
         return null;
-    }
-
-    @Override
-    public TaskDetailVO getTaskDetail(String taskId) {
-        Task task = taskRepository.findById(taskId)
-                .orElseThrow(() -> new BusinessException(404, "Task not found"));
-        List<Job> jobs = jobRepository.findByTaskId(taskId);
-        return TaskDetailVO.builder().task(task).jobs(jobs)
-                .confirmation(confirmations.summary(taskId)).build();
-    }
-
-    @Override
-    public List<Task> listTasks() {
-        return taskRepository.findAllByOrderByCreatedAtDesc();
-    }
-
-    @Override
-    public List<Task> listTasks(Long createdBy) {
-        return taskRepository.findByCreatedByOrderByCreatedAtDesc(createdBy);
-    }
-
-    @Override
-    public Page<Task> listTasks(Integer status, Pageable pageable) {
-        if (status != null) {
-            return taskRepository.findByStatusOrderByCreatedAtDesc(status, pageable);
-        }
-        return taskRepository.findAllByOrderByCreatedAtDesc(pageable);
-    }
-
-    @Override
-    public Page<Task> listTasksByUser(Long createdBy, Pageable pageable) {
-        return taskRepository.findByCreatedByOrderByCreatedAtDesc(createdBy, pageable);
-    }
-
-    @Override
-    public Page<Task> listTasksByUser(Integer status, Long createdBy, Pageable pageable) {
-        return taskRepository.findByStatusAndCreatedByOrderByCreatedAtDesc(status, createdBy, pageable);
     }
 
     @Override

@@ -45,6 +45,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -64,7 +65,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * TaskController Lite access: all active accounts can read tasks, including history
+ * TaskController Lite access: all active accounts can read executions, including history
  * across changes to execution identity or host generation. Writes still pass through
  * the single dispatch risk gate.
  */
@@ -138,8 +139,8 @@ class TaskControllerTest {
         Task task = taskOwnedBy(99L);
         task.setTargetAgentIds("[\"agent-1\",\"agent-2\"]");
         task.setTotalCount(2);
-        when(taskService.getTaskDetail("task_x"))
-                .thenReturn(TaskDetailVO.builder().task(task).jobs(List.of()).build());
+        when(taskAccessQueries.detail(42L, "task_x"))
+                .thenReturn(Optional.of(new TaskDetailVO(task, List.of(), null)));
 
         var detail = getDetail();
         assertThat(detail.required("task").required("createdBy").asLong()).isEqualTo(99L);
@@ -147,7 +148,7 @@ class TaskControllerTest {
         assertThat(detail.required("jobs").isArray()).isTrue();
         assertThat(detail.required("jobs").size()).isZero();
         assertThat(detail.path("workflowSource").isObject()).isFalse();
-        verifyNoInteractions(taskAccessQueries);
+        verifyNoInteractions(taskService);
     }
 
     @Test
@@ -156,8 +157,8 @@ class TaskControllerTest {
         task.setSource("workflow");
         Job job = new Job();
         job.setAgentId("agent-1");
-        when(taskService.getTaskDetail("task_x"))
-                .thenReturn(TaskDetailVO.builder().task(task).jobs(List.of(job)).build());
+        when(taskAccessQueries.detail(42L, "task_x"))
+                .thenReturn(Optional.of(new TaskDetailVO(task, List.of(job), null)));
         WorkflowNodeRun node = new WorkflowNodeRun();
         node.setRunId("run-2");
         node.setNodeKey("check");
@@ -170,7 +171,28 @@ class TaskControllerTest {
         assertThat(origin.required("runId").asText()).isEqualTo("run-2");
         assertThat(origin.required("nodeKey").asText()).isEqualTo("check");
         assertThat(origin.required("attempt").asInt()).isEqualTo(3);
-        verify(taskService, never()).listTasks();
+    }
+
+    @Test
+    void unavailableDetailDoesNotReadConfirmationOrWorkflow() {
+        when(taskAccessQueries.detail(42L, "task_x")).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> controller.detail("task_x", user(42L)))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(404));
+        verifyNoInteractions(taskService, nodeRunRepository);
+    }
+
+    @Test
+    void ownPlaceholderIncludesConfirmationAfterDispatch() {
+        var task = taskOwnedBy(42L);
+        task.setStatus(0);
+        when(taskAccessQueries.detail(42L, "task_x")).thenReturn(Optional.of(new TaskDetailVO(task, List.of(), null)));
+        var summary = new TaskDetailVO.Confirmation("grant", "confirmed", "actual", null, false, 42L, List.of(), 60, "preview");
+        when(taskService.confirmationSummary("task_x")).thenReturn(summary);
+        assertThat(controller.detail("task_x", user(42L)).getData().getConfirmation()).isSameAs(summary);
+        var mismatched = new TaskDetailVO.Confirmation("grant", "pending", null, null, true, 99L, List.of(), 60, "private");
+        when(taskAccessQueries.detail(42L, "task_x")).thenReturn(Optional.of(new TaskDetailVO(task, List.of(), null)));
+        when(taskService.confirmationSummary("task_x")).thenReturn(mismatched);
+        assertThat(controller.detail("task_x", user(42L)).getData().getConfirmation()).isNull();
     }
 
     private JsonNode getDetail() throws Exception {

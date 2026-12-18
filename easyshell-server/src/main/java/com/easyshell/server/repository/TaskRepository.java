@@ -1,7 +1,6 @@
 package com.easyshell.server.repository;
 
 import com.easyshell.server.model.entity.Task;
-import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -22,30 +21,6 @@ public interface TaskRepository extends JpaRepository<Task, String> {
     @Modifying(flushAutomatically = true)
     @Query("update Task t set t.source = 'workflow' where t.id = :id")
     int markWorkflowSource(@Param("id") String id);
-
-    List<Task> findByCreatedByOrderByCreatedAtDesc(Long createdBy);
-
-
-    List<Task> findAllByOrderByCreatedAtDesc();
-
-    List<Task> findByStatus(Integer status);
-
-    Page<Task> findAllByOrderByCreatedAtDesc(Pageable pageable);
-
-    Page<Task> findByStatusOrderByCreatedAtDesc(Integer status, Pageable pageable);
-
-    /**
-     * Legacy owner-filtered pagination (B2). Current task read endpoints do not restrict by creator; retain this query for older callers.
-     */
-    Page<Task> findByCreatedByOrderByCreatedAtDesc(Long createdBy, Pageable pageable);
-
-    Page<Task> findByStatusAndCreatedByOrderByCreatedAtDesc(Integer status, Long createdBy, Pageable pageable);
-
-    long countByCreatedAtAfter(LocalDateTime time);
-
-    long countByStatusAndCreatedAtAfter(Integer status, LocalDateTime time);
-
-    long countByStatus(Integer status);
 
     long countByCreatedByAndApprovalStatus(long actor, String approvalStatus);
 

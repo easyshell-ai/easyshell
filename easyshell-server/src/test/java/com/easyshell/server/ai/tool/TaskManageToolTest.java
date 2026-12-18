@@ -2,14 +2,12 @@ package com.easyshell.server.ai.tool;
 
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.TaskCreateRequest;
-import com.easyshell.server.model.dto.TaskTargetSnapshot;
 import com.easyshell.server.model.entity.Job;
 import com.easyshell.server.model.entity.Task;
 import com.easyshell.server.model.vo.TaskDetailVO;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.SystemConfigRepository;
-import com.easyshell.server.repository.TaskTargetSnapshotRepository;
-import com.easyshell.server.service.HostAclService;
+import com.easyshell.server.repository.TaskAccessQueryRepository;
 import com.easyshell.server.service.TaskService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -47,16 +45,14 @@ class TaskManageToolTest {
     private AgentRepository agentRepository;
     @Mock
     private SystemConfigRepository systemConfigRepository;
-    @Mock private TaskTargetSnapshotRepository snapshots;
-    @Mock private HostAclService acl;
+    @Mock private TaskAccessQueryRepository reads;
     @Mock private com.easyshell.server.security.LiteUserAccess users;
 
     private TaskManageTool tool;
 
     @BeforeEach
     void setUp() {
-        tool = new TaskManageTool(taskService, agentRepository, systemConfigRepository, snapshots, acl);
-        org.springframework.test.util.ReflectionTestUtils.setField(tool,"users",users);
+        tool = new TaskManageTool(taskService, agentRepository, systemConfigRepository, reads, users);
     }
 
     private Task task(String id, Long createdBy) {
@@ -69,10 +65,8 @@ class TaskManageToolTest {
         return task;
     }
 
-    private void allow(String taskId) {
-        org.mockito.Mockito.lenient().when(snapshots.findComplete(taskId)).thenReturn(Optional.of(new TaskTargetSnapshot(taskId,
-                List.of(new TaskTargetSnapshot.Target("ag_1", 7L)))));
-        org.mockito.Mockito.lenient().when(acl.isActiveGeneration(42L, "ag_1", 7L)).thenReturn(true);
+    private Optional<TaskDetailVO> detail(Task task, Job... jobs) {
+        return Optional.of(new TaskDetailVO(task, List.of(jobs), null));
     }
 
     @Test
@@ -147,11 +141,9 @@ class TaskManageToolTest {
     }
 
     @Test
-    @DisplayName("getTaskDetail 只能看自己的任务：他人任务返回无权查看")
-    void getTaskDetail_othersTask_isDenied() {
+    void anotherActorsExecutionRemainsReadable() {
         Task foreign = task("task_foreign", 99L);
-        when(taskService.getTaskDetail("task_foreign")).thenReturn(
-                TaskDetailVO.builder().task(foreign).jobs(List.of()).build());
+        when(reads.detail(42L, "task_foreign")).thenReturn(detail(foreign));
 
         tool = tool.forUser(42L, "10.0.0.1");
         String result = tool.getTaskDetail("task_foreign");
@@ -162,15 +154,13 @@ class TaskManageToolTest {
     @Test
     @DisplayName("getTaskDetail 看自己的任务正常返回详情")
     void getTaskDetail_ownTask_isReturned() {
-        allow("task_mine");
         Task mine = task("task_mine", 42L);
         Job job = new Job();
         job.setAgentId("ag_1");
         job.setStatus(2);
         job.setExitCode(0);
         job.setOutput("ok");
-        when(taskService.getTaskDetail("task_mine")).thenReturn(
-                TaskDetailVO.builder().task(mine).jobs(List.of(job)).build());
+        when(reads.detail(42L, "task_mine")).thenReturn(detail(mine, job));
 
         tool = tool.forUser(42L, "10.0.0.1");
         String result = tool.getTaskDetail("task_mine");
@@ -183,37 +173,49 @@ class TaskManageToolTest {
     void listRecentTasksReadsOnePageForAnActiveLiteAccount() {
         var page = PageRequest.of(0, 20);
         var newest = IntStream.rangeClosed(1, 20).mapToObj(i -> task("task_" + i, 99L)).toList();
-        when(taskService.listTasks(null, page)).thenReturn(new PageImpl<>(newest, page, 250));
+        when(reads.page(42L, null, 0, 20)).thenReturn(new PageImpl<>(newest, page, 250));
 
         tool = tool.forUser(42L, "10.0.0.1");
         String result = tool.listRecentTasks();
 
         assertThat(result).contains("[task_1]", "[task_20]", "共 250 条").doesNotContain("[task_21]");
         assertThat(result.indexOf("[task_1]")).isLessThan(result.indexOf("[task_20]"));
-        verify(taskService,never()).listTasks(42L);
-        verify(taskService,never()).listTasks();
-        verify(taskService).listTasks(null, page);
+        verifyNoInteractions(taskService);
+        verify(reads).page(42L, null, 0, 20);
     }
 
     @Test
-    void incompleteOrUnauthorizedSnapshotsNeverExposeTask() {
-        Task visible = task("visible", 42L);
-        Task hidden = task("hidden", 42L);
-        when(taskService.listTasks(null, PageRequest.of(0, 20))).thenReturn(new PageImpl<>(List.of(visible, hidden)));
-        allow("visible");
-        String result = tool.forUser(42L, "").listRecentTasks();
-        assertThat(result).contains("visible","hidden");
-        when(taskService.getTaskDetail("hidden")).thenReturn(TaskDetailVO.builder().task(hidden).jobs(List.of()).build());
-        assertThat(tool.forUser(42L, "").getTaskDetail("hidden")).contains("hidden");
+    void completedApprovalPlaceholderIsNotPolledAsAQueuedTask() {
+        Task placeholder = task("approved", 42L);
+        placeholder.setStatus(0);
+        placeholder.setFinishedAt(java.time.LocalDateTime.now());
+        when(reads.detail(42L, "approved")).thenReturn(detail(placeholder));
+        var bound = tool.forUser(42L, "");
+        bound.configurePollingForTest(100, 1);
+        assertThat(bound.getTaskDetail("approved")).contains("approved");
+        verify(reads).detail(42L, "approved");
     }
 
     @Test
-    void revokedGenerationAndUnexpectedJobAreDenied() {
+    void losingVisibilityDuringPollingDoesNotReleaseAnEarlierResult() {
+        Task running = task("in-flight", 99L);
+        running.setStatus(1);
+        Job job = new Job();
+        job.setOutput("early-output");
+        when(reads.detail(42L, "in-flight")).thenReturn(detail(running, job)).thenReturn(Optional.empty());
+        var bound = tool.forUser(42L, "");
+        bound.configurePollingForTest(1000, 1);
+        assertThat(bound.getTaskDetail("in-flight")).doesNotContain("early-output", "in-flight");
+        verify(reads, org.mockito.Mockito.times(2)).detail(42L, "in-flight");
+    }
+
+    @Test
+    void historicalJobOutputDoesNotRequireLiveHosts() {
         Task mine = task("mine", 42L);
         Job job = new Job();
         job.setAgentId("other");
         job.setOutput("secret");
-        when(taskService.getTaskDetail("mine")).thenReturn(TaskDetailVO.builder().task(mine).jobs(List.of(job)).build());
+        when(reads.detail(42L, "mine")).thenReturn(detail(mine, job));
         var bound = tool.forUser(42L, "");
         assertThat(bound.getTaskDetail("mine")).contains("secret");
     }
@@ -224,7 +226,8 @@ class TaskManageToolTest {
         String result = tool.listRecentTasks();
 
         assertThat(result).contains("拒绝");
-        verifyNoInteractions(taskService);
+        assertThat(tool.getTaskDetail("task")).contains("拒绝");
+        verifyNoInteractions(taskService, reads);
     }
 
     @Test
@@ -268,8 +271,7 @@ class TaskManageToolTest {
     @Test
     @DisplayName("查询详情时任务不存在：返回失败信息而不泄露堆栈")
     void getTaskDetail_missingTask_reportsFailure() {
-        when(taskService.getTaskDetail("task_gone"))
-                .thenThrow(new BusinessException(404, "Task not found"));
+        when(reads.detail(42L, "task_gone")).thenReturn(Optional.empty());
 
         tool = tool.forUser(42L, "10.0.0.1");
         String result = tool.getTaskDetail("task_gone");
@@ -277,9 +279,10 @@ class TaskManageToolTest {
         assertThat(result).contains("查询任务详情失败");
     }
 
-    @Test void disablingBoundActorStopsHistoricalReadsBeforeServiceAccess() {
+    @Test void disabledActorCannotListOrReadHistoricalTasks() {
         var bound=tool.forUser(42L,"");
         org.mockito.Mockito.doThrow(new BusinessException(401,"Account disabled")).when(users).requireActive(42L);
+        when(reads.detail(42L, "foreign")).thenReturn(Optional.empty());
         assertThat(bound.listRecentTasks()).contains("失败");
         assertThat(bound.getTaskDetail("foreign")).contains("失败");
         verifyNoInteractions(taskService);
@@ -298,9 +301,7 @@ class TaskManageToolTest {
         doneJob.setExitCode(0);
         doneJob.setOutput("fresh completed output");
 
-        when(taskService.getTaskDetail("task_poll"))
-                .thenReturn(TaskDetailVO.builder().task(running).jobs(List.of()).build())
-                .thenReturn(TaskDetailVO.builder().task(completed).jobs(List.of(doneJob)).build());
+        when(reads.detail(42L, "task_poll")).thenReturn(detail(running)).thenReturn(detail(completed, doneJob));
 
         var bound = tool.forUser(42L, "10.0.0.1");
         bound.configurePollingForTest(500L, 10L);
@@ -308,7 +309,7 @@ class TaskManageToolTest {
 
         assertThat(result).contains("状态: 已完成");
         assertThat(result).contains("fresh completed output");
-        verify(taskService, org.mockito.Mockito.times(2)).getTaskDetail("task_poll");
+        verify(reads, org.mockito.Mockito.times(2)).detail(42L, "task_poll");
     }
 
     @Test
@@ -325,8 +326,7 @@ class TaskManageToolTest {
         job.setStatus(2);
         job.setExitCode(0);
         job.setOutput(lines.toString());
-        when(taskService.getTaskDetail("task_lines"))
-                .thenReturn(TaskDetailVO.builder().task(completed).jobs(List.of(job)).build());
+        when(reads.detail(42L, "task_lines")).thenReturn(detail(completed, job));
 
         var bound = tool.forUser(42L, "10.0.0.1");
         String result = bound.getTaskDetail("task_lines");

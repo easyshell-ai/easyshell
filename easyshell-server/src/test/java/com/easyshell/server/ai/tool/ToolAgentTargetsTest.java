@@ -11,7 +11,6 @@ import com.easyshell.server.security.LiteUserAccess;
 import com.easyshell.server.service.TaskService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -28,9 +27,7 @@ class ToolAgentTargetsTest {
     private final ScriptExecuteTool script = new ScriptExecuteTool(execution, agents).forUser(7L, "local");
 
     private TaskManageTool taskTool() {
-        var tool = new TaskManageTool(tasks, agents, null);
-        ReflectionTestUtils.setField(tool, "users", users);
-        return tool.forUser(7L, "local");
+        return new TaskManageTool(tasks, agents, null, null, users).forUser(7L, "local");
     }
 
     @Test
