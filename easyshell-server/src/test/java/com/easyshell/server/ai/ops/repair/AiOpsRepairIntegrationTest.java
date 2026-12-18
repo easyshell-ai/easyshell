@@ -401,6 +401,65 @@ class AiOpsRepairIntegrationTest {
     }
 
     @Test
+    void historicReviewsRemainReadableButOnlyTheActiveExactRootMayRunLiveChecks() throws Exception {
+        var fixture = fixture();
+        var incident = incident(fixture);
+        sample(fixture, 84, true, -8, -6);
+        var pending = propose(incident).admission().confirmationTaskId();
+        var binding = incident.binding();
+        var target = new com.easyshell.server.model.dto.TaskTargetSnapshot.Target(binding.agentId(), binding.generation());
+        var request = new AiOpsRepairService.ReviewRequest(binding.sessionId(), binding.actorId(), "LOW", target, true);
+        var expired = new AiOpsRepairService.ReviewRequest(binding.sessionId(), binding.actorId(), "LOW", target, false);
+        org.mockito.Mockito.clearInvocations(scopeOwner);
+        for (var different : List.of(
+                new AiOpsRepairService.ReviewRequest("another", binding.actorId(), "LOW", target, true),
+                new AiOpsRepairService.ReviewRequest(binding.sessionId(), binding.actorId() + 1, "LOW", target, true),
+                new AiOpsRepairService.ReviewRequest(binding.sessionId(), binding.actorId(), "LOW",
+                        new com.easyshell.server.model.dto.TaskTargetSnapshot.Target(binding.agentId(), 2), true))) {
+            assertThat(repairs.reviews(Map.of(pending, different))).isEmpty();
+        }
+        var historical = repairs.reviews(Map.of(pending, expired)).get(pending);
+        assertThat(historical.eligible()).isFalse();
+        assertThat(historical.repairEvidence().prerequisites()).hasSize(2);
+        jdbc.execute("SET QUERY_STATISTICS TRUE");
+        try {
+            assertHistoricBatch(pending, expired, historical);
+        } finally {
+            jdbc.execute("SET QUERY_STATISTICS FALSE");
+        }
+        transactions.executeWithoutResult(tx -> {
+            tx.setRollbackOnly();
+            assertThat(jdbc.update("UPDATE ai_ops_repair_attempt SET active_incident_id=NULL WHERE pending_task_id=?", pending)).isOne();
+            assertThat(repairs.reviews(Map.of(pending, request)).get(pending).eligible()).isFalse();
+        });
+        org.mockito.Mockito.verifyNoInteractions(scopeOwner);
+        assertThat(repairs.reviews(Map.of(pending, request)).get(pending).eligible()).isTrue();
+        org.mockito.Mockito.verify(scopeOwner).resolve(binding, true);
+        assertThat(sent).isEmpty();
+    }
+
+    private void assertHistoricBatch(String pending, AiOpsRepairService.ReviewRequest expired,
+                                     AiOpsRepairService.ApprovalReview historical) {
+        transactions.executeWithoutResult(tx -> {
+            tx.setRollbackOnly();
+            jdbc.update("""
+                    INSERT INTO ai_ops_repair_attempt(incident_id,invocation_id,plan_id,session_id,actor_id,agent_id,
+                        generation,scope_revision,state,intent_json,before_json,pending_task_id)
+                    SELECT incident_id,CONCAT('old-inv-',x),plan_id,session_id,actor_id,agent_id,generation,
+                           scope_revision,'EXPIRED',intent_json,before_json,CONCAT('old-task-',x)
+                    FROM ai_ops_repair_attempt CROSS JOIN SYSTEM_RANGE(1,501) AS numbers(x) WHERE pending_task_id=?
+                    """, pending);
+            var history = new java.util.LinkedHashMap<String, AiOpsRepairService.ReviewRequest>();
+            for (int i = 1; i <= 501; i++) history.put("old-task-" + i, expired);
+            assertThat(repairs.reviews(history)).hasSize(501).allSatisfy((id, row) -> assertThat(row).isEqualTo(historical));
+            assertThat(jdbc.queryForObject("""
+                    SELECT SUM(execution_count) FROM information_schema.query_statistics
+                    WHERE LOWER(sql_statement) LIKE '%from ai_ops_repair_attempt a join ai_ops_incident%'
+                    """, Long.class)).isEqualTo(2L);
+        });
+    }
+
+    @Test
     void alwaysActivatesOnlyOnExactReceiptAndIndependentAfterSampleAndReusesWithoutHumanAudit() throws Exception {
         var fixture = fixture();
         var incident = incident(fixture);

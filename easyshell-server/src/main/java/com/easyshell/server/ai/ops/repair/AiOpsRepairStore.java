@@ -54,8 +54,44 @@ class AiOpsRepairStore {
         return one("SELECT * FROM ai_ops_repair_attempt WHERE invocation_id=?", this::attempt, invocation);
     }
 
-    Optional<Attempt> byPending(String task, boolean lock) {
-        return one("SELECT * FROM ai_ops_repair_attempt WHERE pending_task_id=?" + (lock ? " FOR UPDATE" : ""), this::attempt, task);
+    Optional<Attempt> lockPending(String task) {
+        return one("SELECT * FROM ai_ops_repair_attempt WHERE pending_task_id=? FOR UPDATE", this::attempt, task)
+                .filter(row -> task.equals(row.pendingTask()));
+    }
+
+    record ReviewRow(Attempt attempt, boolean active) {}
+
+    Map<String, ReviewRow> reviewRows(List<String> ids) {
+        var result = new java.util.HashMap<String, ReviewRow>();
+        for (int start = 0; start < ids.size(); start += 500) {
+            var batch = ids.subList(start, Math.min(start + 500, ids.size()));
+            var requested = java.util.Set.copyOf(batch);
+            jdbc.query("""
+                    SELECT a.id,a.actor_id,a.session_id,a.plan_id,a.incident_id,a.agent_id,a.generation,a.invocation_id,
+                           a.scope_revision,a.state,a.intent_json,a.pending_task_id,a.dispatched_task_id,a.authorization_id,
+                           a.asset_id,a.job_id,a.receipt_at,a.created_at,a.reuse_eligible_at_send,a.active_incident_id,
+                           s.id AS root_id,i.session_id AS incident_session,i.agent_id AS incident_host
+                    FROM ai_ops_repair_attempt a JOIN ai_ops_incident i ON i.id=a.incident_id AND i.plan_id=a.plan_id
+                        AND i.actor_id=a.actor_id AND i.generation=a.generation
+                    JOIN ai_chat_session s ON s.id=a.session_id AND s.user_id=a.actor_id AND s.parent_session_id IS NULL
+                    WHERE a.pending_task_id IN (%s)
+                    """.formatted(String.join(",", Collections.nCopies(batch.size(), "?"))), rs -> {
+                String task = rs.getString("pending_task_id");
+                String session = rs.getString("session_id");
+                if (!requested.contains(task) || !session.equals(rs.getString("root_id"))
+                        || !session.equals(rs.getString("incident_session"))
+                        || !rs.getString("agent_id").equals(rs.getString("incident_host"))) return;
+                Attempt row;
+                try {
+                    row = attempt(rs, 0);
+                } catch (IllegalStateException invalid) {
+                    return;
+                }
+                boolean active = Long.valueOf(row.binding().incidentId()).equals(rs.getObject("active_incident_id", Long.class));
+                result.put(task, new ReviewRow(row, active));
+            }, batch.toArray());
+        }
+        return result;
     }
 
     Optional<Attempt> byDispatched(String task) {

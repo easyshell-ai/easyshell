@@ -198,29 +198,50 @@ public class AiOpsRepairService {
     }
 
     private Attempt pending(String task, long actor) {
-        var attempt = store.byPending(task, true).orElseThrow(() -> unavailable("Repair confirmation missing"));
+        var attempt = store.lockPending(task).orElseThrow(() -> unavailable("Repair confirmation missing"));
         if (attempt.binding().actorId() != actor || !"PENDING".equals(attempt.state())
                 || attempt.dispatchedTask() != null) throw unavailable("Repair confirmation unavailable");
         return attempt;
     }
 
+    public record ReviewRequest(String session, long actor, String initialRisk, TaskTargetSnapshot.Target target,
+                                boolean confirmable) {}
+
+    /** A tree has one root and each incident has at most one active repair. History never runs live checks. */
     @Transactional(readOnly = true)
-    public ApprovalReview review(String pendingTaskId, long actor, String initialRisk) {
-        var attempt = store.byPending(pendingTaskId, false)
-                .filter(row -> row.binding().actorId() == actor).orElse(null);
-        if (attempt == null) return new ApprovalReview(false, null);
-        var frozen = attempt.intent().evidence();
-        var view = new ApprovalEvidence(filter.filter(attempt.intent().cause()), reviewConditions(frozen.before(), frozen),
-                reviewConditions(frozen.after(), frozen));
-        boolean valid = "PENDING".equals(attempt.state()) && eligible(attempt, initialRisk);
-        if (valid) {
+    public Map<String, ApprovalReview> reviews(Map<String, ReviewRequest> requests) {
+        if (requests.isEmpty()) return Map.of();
+        var result = new java.util.HashMap<String, ApprovalReview>();
+        store.reviewRows(List.copyOf(requests.keySet())).forEach((task, row) -> {
+            var request = requests.get(task);
+            var attempt = row.attempt();
+            var binding = attempt.binding();
+            if (request == null || request.actor() != binding.actorId() || !request.session().equals(binding.sessionId())
+                    || !request.target().agentId().equals(binding.agentId()) || request.target().generation() != binding.generation()) return;
+            ApprovalEvidence evidence;
             try {
-                checkCurrent(attempt);
-            } catch (BusinessException changed) {
-                valid = false;
+                evidence = reviewEvidence(attempt);
+            } catch (IllegalArgumentException | java.util.NoSuchElementException | NullPointerException malformed) {
+                return;
             }
-        }
-        return new ApprovalReview(valid, view);
+            boolean live = request.confirmable() && row.active() && "PENDING".equals(attempt.state())
+                    && attempt.dispatchedTask() == null && eligible(attempt, request.initialRisk());
+            if (live) {
+                try {
+                    checkCurrent(attempt);
+                } catch (BusinessException changed) {
+                    live = false;
+                }
+            }
+            result.put(task, new ApprovalReview(live, evidence));
+        });
+        return Map.copyOf(result);
+    }
+
+    private ApprovalEvidence reviewEvidence(Attempt attempt) {
+        var frozen = attempt.intent().evidence();
+        return new ApprovalEvidence(filter.filter(attempt.intent().cause()), reviewConditions(frozen.before(), frozen),
+                reviewConditions(frozen.after(), frozen));
     }
 
     private List<ApprovalCondition> reviewConditions(List<AiOpsRepairEvidence.Predicate> predicates,

@@ -133,7 +133,9 @@ public class AiExecutionService {
         if (sessionIds == null || sessionIds.isEmpty()) return List.of();
         var candidates = approvalCandidates(sessionIds);
         var confirmations = summaries(candidates.stream().map(candidate -> candidate.task().getId()).toList());
-        return candidates.stream().map(row -> approvalView(row, confirmations.get(row.task().getId()))).toList();
+        var reviews = repairReviews(candidates, confirmations);
+        return candidates.stream().map(row -> approvalView(row, confirmations.get(row.task().getId()),
+                reviews.get(row.task().getId()))).toList();
     }
 
     private record ApprovalCandidate(Task task, String sessionId, OpsSession opsSession) {}
@@ -158,10 +160,26 @@ public class AiExecutionService {
         return result;
     }
 
-    private PendingApprovalVO approvalView(ApprovalCandidate candidate, Confirmation confirmation) {
+    private Map<String, AiOpsRepairService.ApprovalReview> repairReviews(List<ApprovalCandidate> candidates,
+                                                                         Map<String, Confirmation> confirmations) {
+        if (opsRepairs == null) return Map.of();
+        var requests = new java.util.LinkedHashMap<String, AiOpsRepairService.ReviewRequest>();
+        for (var candidate : candidates) {
+            var task = candidate.task();
+            if (!AiOpsRepairService.SOURCE.equals(task.getSource())) continue;
+            var signed = confirmations.get(task.getId());
+            if (signed == null || !task.getCreatedBy().equals(signed.submittedBy()) || signed.targets() == null
+                    || signed.targets().size() != 1 || signed.dispatchedTaskId() != null
+                    || !("pending".equals(signed.status()) || "expired".equals(signed.status()))) continue;
+            requests.put(task.getId(), new AiOpsRepairService.ReviewRequest(candidate.sessionId(), task.getCreatedBy(),
+                    task.getRiskLevel(), signed.targets().get(0), signed.confirmable() && "pending".equals(task.getApprovalStatus())));
+        }
+        return requests.isEmpty() ? Map.of() : opsRepairs.reviews(requests);
+    }
+
+    private PendingApprovalVO approvalView(ApprovalCandidate candidate, Confirmation confirmation,
+                                           AiOpsRepairService.ApprovalReview repair) {
         Task task = candidate.task();
-        var repair = AiOpsRepairService.SOURCE.equals(task.getSource()) && opsRepairs != null && task.getCreatedBy() != null
-                ? opsRepairs.review(task.getId(), task.getCreatedBy(), task.getRiskLevel()) : null;
         return new PendingApprovalVO(
                 task.getId(), task.getName(), task.getRiskLevel(), task.getApprovalStatus(),
                 ChatTimestamps.toOffsetIso(task.getCreatedAt()), candidate.sessionId(),
