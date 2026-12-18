@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +26,8 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class TagServiceImpl implements TagService {
+
+    private static final int TAG_BATCH_SIZE = 500;
 
     private final TagRepository tagRepository;
     private final AgentTagRepository agentTagRepository;
@@ -99,13 +102,22 @@ public class TagServiceImpl implements TagService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<TagVO> getAgentTags(String agentId) {
-        List<AgentTag> agentTags = agentTagRepository.findByAgentId(agentId);
-        return agentTags.stream()
-                .map(at -> tagRepository.findById(at.getTagId()).orElse(null))
-                .filter(t -> t != null)
-                .map(t -> toVO(t, (int) agentTagRepository.countByTagId(t.getId())))
-                .collect(Collectors.toList());
+        var ids = agentTagRepository.findByAgentId(agentId).stream().map(AgentTag::getTagId).toList();
+        var result = new ArrayList<TagVO>(ids.size());
+        for (int start = 0; start < ids.size(); start += TAG_BATCH_SIZE) {
+            var batch = ids.subList(start, Math.min(start + TAG_BATCH_SIZE, ids.size()));
+            var byId = new HashMap<Long, TagVO>();
+            for (var tag : tagRepository.findWithAgentCountsByIdIn(batch)) {
+                byId.put(tag.getId(), new TagVO(tag.getId(), tag.getName(), tag.getColor(), (int) tag.getAgentCount()));
+            }
+            for (Long id : batch) {
+                var tag = byId.get(id);
+                if (tag != null) result.add(tag);
+            }
+        }
+        return result;
     }
 
     @Override
