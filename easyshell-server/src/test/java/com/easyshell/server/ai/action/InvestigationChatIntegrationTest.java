@@ -105,6 +105,7 @@ class InvestigationChatIntegrationTest {
     @Autowired AiChatQueueRepository queue;
     @Autowired HostSecurityFindingRepository findings;
     @Autowired SessionDeliveryGate delivery;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
     @Autowired com.easyshell.server.ai.service.DraftReceiptWorker receipts;
     @Autowired ObjectMapper json;
     @Autowired UserRepository users;
@@ -877,10 +878,20 @@ class InvestigationChatIntegrationTest {
                 question.required("id").asText()), java.util.Objects::nonNull);
         completed(successor);
         int afterAnswer = prompts.size();
-        long queued = queue.insert(draft.session(), actor, null, json.writeValueAsString(input),
-                java.time.Instant.now().plusSeconds(600));
+        // Run-end wakeups can claim a first attempt immediately. Seed an actual backoff atomically.
+        jdbc.update("""
+                INSERT INTO ai_chat_queued_message(session_id,user_id,request_json,state,attempts,next_attempt_at,
+                    delivery,offered_as,send_now) VALUES(?,?,?,'PENDING',1,?,'queue','queue',FALSE)
+                """, draft.session(), actor, json.writeValueAsString(input),
+                java.sql.Timestamp.from(java.time.Instant.now().plusSeconds(600)));
+        long queued = jdbc.queryForObject("SELECT id FROM ai_chat_queued_message WHERE session_id=? AND user_id=?",
+                Long.class, draft.session(), actor);
+        var gate = new org.springframework.transaction.support.TransactionTemplate(transactions)
+                .execute(status -> delivery.evaluateLocked(draft.session()));
+        assertThat(gate.canDispatch()).isTrue();
+        assertThat(delivery.claimNextQueue(draft.session(), java.time.Instant.now())).isNull();
         retryAdmission(draft);
-        assertThat(queue.find(queued, actor)).isPresent();
+        assertThat(queue.find(queued, actor).orElseThrow().state()).isEqualTo("PENDING");
         assertThat(prompts).hasSize(afterAnswer);
         assertThat(get(draft.path() + "/reply").path("status").asText()).isEqualTo("PENDING");
         assertThat(queue.delete(queued, actor)).isOne();
