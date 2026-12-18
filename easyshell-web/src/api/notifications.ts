@@ -18,6 +18,14 @@ export type ChatNotificationKind =
   | 'HOST_ACTION'
   | 'HOST_UNINSTALL';
 
+export interface MonitorNoticeParams {
+  name: string;
+  metric: string;
+  comparator: 'GT' | 'GTE' | 'LT' | 'LTE' | 'EQ' | 'NE';
+  threshold: number;
+  current: number;
+}
+
 export interface ChatNotification {
   id: string;
   sessionId?: string | null;
@@ -26,6 +34,8 @@ export interface ChatNotification {
   requestId?: string | null;
   pendingTaskId?: string | null;
   kind: ChatNotificationKind;
+  eventCode?: string | null;
+  eventParams?: { taskId: string } | MonitorNoticeParams | null;
   title: string;
   body?: string | null;
   state: 'UNREAD' | 'READ';

@@ -199,8 +199,8 @@ describe('task center notification panel', () => {
   it('opens operations waits in their chat and outcomes at the exact operations record', async () => {
     const notice = { kind: 'AI_OPS' as const, state: 'UNREAD' as const, createdAt: '2026-12-12T05:10:28Z' };
     notificationState.items = [
-      { ...notice, id: 'wait', title: 'AI Ops is awaiting approval', requestId: 'ai-ops-wait:91', sessionId: 'ops/id' },
-      { ...notice, id: 'outcome', title: 'AI 运维修复已通过复测', requestId: 'ai-ops:91', sessionId: 'ops/id' },
+      { ...notice, id: 'wait', eventCode: 'OPS_APPROVAL_PENDING', title: 'AI Ops repair failed', requestId: 'ai-ops-wait:91', sessionId: 'ops/id' },
+      { ...notice, id: 'outcome', eventCode: 'OPS_REPAIR_VERIFIED', title: 'AI Ops is awaiting approval', requestId: 'ai-ops:91', sessionId: 'ops/id' },
       { ...notice, id: 'no-session', title: 'Session unavailable', requestId: 'ai-ops-wait:92' },
     ];
     render(<MemoryRouter><TaskCenter /></MemoryRouter>);
@@ -210,24 +210,58 @@ describe('task center notification panel', () => {
     expect(screen.getByRole('link', { name: /Session unavailable/ }).getAttribute('href')).toBe('/ai/ops?tab=operations&incident=92');
   });
 
-  it('translates old and new monitor records without confusing recovery with an alert', () => {
+  it('renders monitor edges from measured facts despite contradictory text and locale changes', () => {
     const base = { id: 'probe', kind: 'MONITOR_ALERT', state: 'UNREAD', createdAt: '2026-12-12T05:10:28Z' } as const;
     const t = (key: string, values?: Record<string, unknown>) => translateForTest('zh-CN', key, values);
-    const alert = localizeMonitorNotice({
-      ...base, title: 'Monitor alert: 原始名称', body: 'custom_metric LT -2e-5; current value: -1.2',
-    }, t);
-    const recovery = localizeMonitorNotice({
-      ...base, title: '监控恢复: 原始名称', body: 'custom_metric 已恢复到阈值内，当前 0.5',
-    }, t);
+    const params = { name: '原始名称', metric: 'custom_metric', comparator: 'LT', threshold: -2e-5, current: -1.2 } as const;
+    const alert = localizeMonitorNotice({ ...base, eventCode: 'MONITOR_FIRING', eventParams: params,
+      title: '监控恢复: other', body: 'custom_metric 已恢复到阈值内，当前 0.5' }, t);
+    const item = { ...base, eventCode: 'MONITOR_RECOVERED', eventParams: { ...params, current: 0.5 },
+      title: 'Monitor alert: other', body: 'other GT 20; current value: 21' };
+    const recovery = localizeMonitorNotice(item, t);
     expect(alert.title).toBe('监控告警：原始名称');
-    expect(alert.body).toContain('custom_metric < -2e-5');
+    expect(alert.body).toContain('custom_metric < -0.00002');
     expect(alert.body).toContain('-1.2');
     expect(recovery).toEqual({ title: '监控已恢复：原始名称', body: 'custom_metric 已恢复到阈值范围内。当前值：0.5。' });
+    expect(localizeMonitorNotice(item, (key, values) => translateForTest('en-US', key, values)).title)
+      .toBe('Monitor recovered: 原始名称');
+    for (const eventParams of [null, { ...params, current: Infinity }, { ...params, name: 'a'.repeat(201) }, { taskId: 'x' }]) {
+      expect(localizeMonitorNotice({ ...item, eventParams }, key => key)).toEqual({
+        title: 'notifications.monitor.recovered', body: 'notifications.monitor.recoveredGeneric',
+      });
+    }
+  });
+
+  it('keeps legacy and wrong-kind notices opaque and masks secrets', () => {
+    const base = { id: 'old', state: 'UNREAD', createdAt: '2026-12-12T05:10:28Z' } as const;
+    for (const eventCode of [undefined, 'MONITOR_FIRING', 'UNKNOWN', 'toString']) {
+      const item = { ...base, kind: 'AI_OPS', title: 'AI Ops repair failed', body: 'Task: password=hidden', eventCode } as const;
+      expect(localizeOperationsNotice(item, key => key)).toEqual({ title: item.title, body: 'Task: password=***' });
+    }
+    const old = { ...base, kind: 'MONITOR_ALERT', title: 'Monitor recovered: legacy', body: 'cpu GT 1; current value: 2' } as const;
+    expect(localizeMonitorNotice(old, key => key)).toEqual({ title: old.title, body: old.body });
+    expect(localizeMonitorNotice({ ...old, eventCode: 'OPS_START_FAILED' }, key => key)).toEqual({ title: old.title, body: old.body });
+  });
+
+  it('distinguishes failure subtypes and renders only the structured task reference for repairs', () => {
+    const base = { id: 'ops', kind: 'AI_OPS', state: 'UNREAD', createdAt: '2026-12-12T05:10:28Z',
+      title: 'AI Ops repair passed verification', body: 'Task: wrong' } as const;
+    for (const [eventCode, key] of Object.entries({ OPS_START_FAILED: 'startFailed', OPS_INVESTIGATION_INTERRUPTED: 'interrupted',
+      OPS_REPAIR_UNKNOWN: 'repairUnknown', OPS_REPAIR_NOT_VERIFIED: 'repairUnverified', OPS_REPAIR_FAILED: 'repairFailed' })) {
+      expect(localizeOperationsNotice({ ...base, eventCode }, k => k).title).toBe(`notifications.operations.${key}`);
+    }
+    const repair = { ...base, eventCode: 'OPS_REPAIR_FAILED' };
+    const t = (key: string, values?: Record<string, unknown>) => translateForTest('en-US', key, values);
+    expect(localizeOperationsNotice({ ...repair, eventParams: { taskId: 'task-23' } }, t).body).toBe('Task: task-23');
+    for (const taskId of ['task&bad', 'x'.repeat(65)]) {
+      expect(localizeOperationsNotice({ ...repair, eventParams: { taskId } }, t).body).toBeNull();
+    }
+    expect(localizeOperationsNotice(repair, t).body).toBeNull();
   });
 
   it('leaves the question content intact and localizes system feedback', () => {
     const notice = { id: 'question', kind: 'AI_OPS', state: 'UNREAD', createdAt: '2026-12-12T05:10:28Z',
-      title: 'AI 运维需要你的回答', body: 'Which host should I inspect?' } as const;
+      eventCode: 'OPS_QUESTION_PENDING', title: 'AI Ops repair failed', body: 'Which host should I inspect?' } as const;
     const t = (key: string, values?: Record<string, unknown>) => {
       const text = translateForTest('en-US', key, values);
       return text === key && typeof values?.defaultValue === 'string' ? values.defaultValue : text;
