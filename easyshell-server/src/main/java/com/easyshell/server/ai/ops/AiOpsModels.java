@@ -2,6 +2,7 @@ package com.easyshell.server.ai.ops;
 
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.time.LocalDateTime;
@@ -67,6 +68,11 @@ public final class AiOpsModels {
                        Start configuration, LocalDateTime createdAt, LocalDateTime updatedAt, boolean autoConfigure,
                        List<String> autoApproveLevels, long firingIncidents, String reasoningEffort,
                        boolean wakeEnabled, long wakeVersion, long approvalRevision, Long submittedVersion) {}
+
+    /** Monitoring counts instances at plan.version; the original setup belongs to plan.submittedVersion. */
+    public record PlanSubmission(@JsonUnwrapped Plan plan, @JsonInclude(JsonInclude.Include.ALWAYS) Monitoring monitoring) {}
+
+    public record Monitoring(long activeRules, long sampledRules) {}
 
     public record ApprovalSettings(long version, List<String> levels, Long approvalRevision) {}
 

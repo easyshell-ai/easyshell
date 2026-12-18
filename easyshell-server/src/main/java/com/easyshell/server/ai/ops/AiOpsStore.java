@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Component;
 
@@ -228,6 +229,11 @@ class AiOpsStore {
                 this::rule, planId);
     }
 
+    List<RuleRow> enabledRules(long planId) {
+        return jdbc.query("SELECT * FROM ai_ops_rule WHERE plan_id=? AND enabled=TRUE AND deleted=FALSE",
+                this::rule, planId);
+    }
+
     private RuleRow rule(ResultSet rs, int n) throws SQLException {
         return new RuleRow(rs.getLong("id"), rs.getLong("plan_id"), rs.getLong("version"),
                 rs.getLong("probe_revision"), rs.getBoolean("locked"), rs.getBoolean("deleted"),
@@ -323,9 +329,67 @@ class AiOpsStore {
                         : new Object[] {plan.actorId(), plan.id(), ruleId});
     }
 
-    boolean validTrialReading(RuleInput definition, String metrics) {
+    List<InstanceState> activeInstances(PlanRow plan) {
+        return jdbc.query("""
+                SELECT i.rule_id,i.agent_id,i.generation,i.probe_id,i.rule_version,i.status,
+                       p.version AS probe_version,p.script_content,p.target_agent_id,p.created_at AS probe_created_at
+                FROM ai_ops_rule_instance i
+                JOIN ai_ops_rule r ON r.id=i.rule_id AND r.plan_id=i.plan_id AND r.probe_revision=i.rule_version
+                JOIN monitor_probe p ON p.id=i.probe_id AND p.target_generation=i.generation
+                WHERE i.plan_id=? AND i.status='ACTIVE' AND r.enabled=TRUE AND r.deleted=FALSE
+                    AND p.created_by=? AND p.managed=TRUE AND p.kind='SHELL' AND p.enabled=TRUE AND p.retired_at IS NULL
+                """, (rs, n) -> new InstanceState(rs.getLong("rule_id"), instance(rs, n), rs.getLong("probe_version"),
+                true, rs.getString("script_content"), null, rs.getString("target_agent_id"), time(rs, "probe_created_at")),
+                plan.id(), plan.actorId());
+    }
+
+    // A later failure does not erase the first measurement. Custom readings need not be trusted for repair.
+    record PeriodicSample(String kind, String agent, LocalDateTime startedAt, String metrics) {}
+
+    Map<Long, PeriodicSample> periodicSamples(PlanRow plan, Set<Long> probes) {
+        if (probes.isEmpty()) return Map.of();
+        var samples = new HashMap<Long, PeriodicSample>();
+        // The wake cursor also advances on suppressed observations. A managed probe belongs to one plan;
+        // after a scope change or an independent attachment, require evidence inside that scope.
+        new NamedParameterJdbcTemplate(jdbc).query("""
+                SELECT p.id,p.kind,r.dispatch_agent_id,r.started_at,r.result_json,
+                    CASE WHEN r.id IS NULL OR r.id>s.after_run_id OR (p.managed=TRUE AND s.plan_version=1)
+                        OR (r.started_at>:scopeSince AND (u.probe_id IS NULL OR r.started_at>u.attached_at))
+                        THEN TRUE ELSE FALSE END AS scope_proven
+                FROM monitor_probe p JOIN ai_ops_signal_state s ON s.probe_id=p.id
+                LEFT JOIN ai_ops_network_reuse u ON u.plan_id=s.plan_id AND u.probe_id=p.id
+                LEFT JOIN monitor_probe_run r ON r.id=(
+                    SELECT m.id FROM monitor_probe_run m /*! FORCE INDEX (idx_monitor_run_probe_id) */
+                    WHERE m.probe_id=p.id AND m.probe_version=p.version AND m.collection_revision=p.collection_revision
+                        AND (m.id>s.after_run_id OR :wakeChanged)
+                        AND m.run_intent='SCHEDULED' AND m.scheduled_for IS NOT NULL
+                        AND m.reading_valid=TRUE AND m.finished_at>=m.started_at
+                        AND ((p.kind='SHELL' AND m.status='HEALTHY' AND m.dispatch_state='SETTLED'
+                            AND m.dispatch_actor_id=p.created_by AND m.dispatch_generation=p.target_generation
+                            AND m.dispatch_agent_id=p.target_agent_id)
+                        OR (p.kind IN ('HTTP','TCP','PING','BANDWIDTH') AND m.status IN ('HEALTHY','UNHEALTHY')
+                            AND m.trusted=TRUE AND m.dispatch_state IS NULL AND m.dispatch_agent_id IS NULL
+                            AND m.dispatch_generation IS NULL AND m.dispatch_actor_id IS NULL))
+                    ORDER BY m.id DESC LIMIT 1)
+                WHERE s.plan_id=:plan AND s.plan_version=:version AND p.id IN (:probes)
+                """, Map.of("plan", plan.id(), "version", plan.version(), "probes", probes,
+                "scopeSince", plan.updatedAt(), "wakeChanged", !plan.wakeEnabled() || plan.wakeVersion() > 1), rs -> {
+            // The same cursor can represent reattachment or a wake pause. Ambiguous history is unknown.
+            if (!rs.getBoolean("scope_proven")) return;
+            samples.put(rs.getLong("id"), new PeriodicSample(rs.getString("kind"), rs.getString("dispatch_agent_id"),
+                    time(rs, "started_at"), rs.getString("result_json")));
+        });
+        return samples;
+    }
+
+    boolean validReading(RuleInput definition, String metrics) {
+        return validReading(AiOpsRuleReconciler.METRIC, AiOpsCollectors.unit(definition), metrics);
+    }
+
+    boolean validReading(String key, String unit, String metrics) {
+        if (metrics == null) return false;
         try {
-            return AiOpsCollectors.validReading(definition, json.readTree(metrics));
+            return AiOpsCollectors.validReading(key, unit, json.readTree(metrics));
         } catch (JsonProcessingException invalid) {
             return false;
         }

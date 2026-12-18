@@ -11,6 +11,8 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -42,11 +44,20 @@ class AiOpsNativeMonitors {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public List<PlanMonitor> list(long planId, AiToolContext context) {
         var scope = scope(planId, context, false);
+        return projection(scope, false).stream().map(row -> row.monitor().withTriggerEligibility(
+                triggerEligible(row.monitor(), row.current() && row.signalCurrent()))).toList();
+    }
+
+    private record Listed(PlanMonitor monitor, NetworkRow link, boolean current, boolean signalCurrent,
+                          LocalDateTime memberSince) {}
+
+    private List<Listed> projection(NativeScope scope, boolean collection) {
         var plan = scope.plan();
-        boolean eligiblePlan = incidents.eligiblePlan(plan);
-        record Listed(PlanMonitor monitor, NetworkRow link, boolean current) {}
+        // The owner receipt has already checked the account. Pausing AI wakeups does not stop sampling.
+        boolean eligiblePlan = collection ? plan.enabled() : incidents.eligiblePlan(plan);
         var listed = store.jdbc.query("""
                 SELECT n.*,p.version,p.name,p.kind,p.target,p.enabled,p.interval_seconds,p.alert_json,p.config_json,
+                    p.trigger_mode,p.target_agent_id,p.target_generation,m.desired_enabled,
                     m.endpoint AS owned_endpoint,r.endpoint AS reused_endpoint,s.plan_version AS signal_plan_version,
                     CASE WHEN p.managed=TRUE AND p.version=m.probe_version AND u.id IS NOT NULL
                         AND p.target_agent_id IS NULL AND p.target_generation IS NULL
@@ -68,36 +79,71 @@ class AiOpsNativeMonitors {
             String reused = rs.getString("reused_endpoint");
             long id = rs.getLong("probe_id");
             if (reused != null && !plan.networkTargets().contains(reused)) return null;
-            if (context != null && !owned) return null;
+            if (scope.context() != null && !owned) return null;
             var monitor = new PlanMonitor(id, rs.getString("name"), rs.getString("kind"),
                     owned ? endpoint : reused != null ? reused : rs.getString("target"),
                     rs.getBoolean("enabled") && (!(owned || reused != null) || plan.enabled()), owned,
                     rs.getInt("interval_seconds"), rs.getString("alert_json"), rs.getString("config_json"), null);
-            if (context != null && !scope.allows(id, monitor.target())) {
+            if (scope.context() != null && !scope.allows(id, monitor.target())) {
                 return null;
             }
+            if (collection && ("ACTIVE".equals(rs.getString("trigger_mode")) || rs.getObject("target_agent_id") != null
+                    || rs.getObject("target_generation") != null || owned && !rs.getBoolean("desired_enabled")
+                    || !owned && reused == null && (plan.definition().probeIds() == null
+                        || !plan.definition().probeIds().contains(id)))) return null;
             boolean currentBinding = eligiblePlan && monitor.enabled()
-                    && Objects.equals(rs.getObject("signal_plan_version", Long.class), plan.version())
                     && (!owned || rs.getBoolean("owned_current") && nativeAccess.matchesEndpoint(
                             plan, endpoint, monitor.kind(), rs.getString("target"), monitor.configJson()));
-            return new Listed(monitor, store.mapNetwork(rs, n), currentBinding);
+            return new Listed(monitor, store.mapNetwork(rs, n), currentBinding,
+                    Objects.equals(rs.getObject("signal_plan_version", Long.class), plan.version()), null);
         }, plan.version(), plan.wakeVersion(), plan.id(), plan.actorId()).stream().filter(Objects::nonNull).toList();
         var hosts = listed.stream().filter(Listed::current).map(row -> row.link().agentId())
                 .filter(Objects::nonNull).distinct().toList();
-        var generations = hosts.isEmpty() ? Map.<String, Long>of() : targets.linkedGenerations(plan, hosts);
+        if (hosts.isEmpty()) return listed;
+        var linked = targets.linkedHosts(plan, hosts);
         return listed.stream().map(row -> {
             var link = row.link();
-            boolean current = row.current() && (link.agentId() == null || link.generation() != null
-                    && link.generation().equals(generations.get(link.agentId())));
-            return row.monitor().withTriggerEligibility(triggerEligible(row.monitor(), current));
+            if (!row.current() || link.agentId() == null) return row;
+            var host = linked.get(link.agentId());
+            boolean current = host != null && Objects.equals(link.generation(), host.generation());
+            return new Listed(row.monitor(), link, current, row.signalCurrent(), current ? host.memberSince() : null);
         }).toList();
+    }
+
+    Monitoring monitoring(PlanRow plan) {
+        record ActiveMetric(String key, LocalDateTime memberSince) {}
+        var active = new HashMap<Long, ActiveMetric>();
+        for (var row : projection(new NativeScope(plan, null), true)) {
+            if (!row.current()) continue;
+            var monitor = row.monitor();
+            if (!row.signalCurrent() || !METRICS.containsKey(monitor.kind())) return null;
+            var condition = condition(monitor);
+            if (condition == null || !METRICS.get(monitor.kind()).containsKey(condition.metric())) return null;
+            active.put(monitor.probeId(), new ActiveMetric(condition.metric(), row.memberSince()));
+        }
+        var samples = store.periodicSamples(plan, active.keySet());
+        if (samples.size() != active.size()) return null;
+        long sampled = 0;
+        for (var entry : samples.entrySet()) {
+            var sample = entry.getValue();
+            if (sample.startedAt() == null) continue;
+            var metric = active.get(entry.getKey());
+            if (metric.memberSince() != null && metric.memberSince().isAfter(sample.startedAt())) continue;
+            if (sample.metrics() == null) return null;
+            if (store.validReading(metric.key(), METRICS.get(sample.kind()).get(metric.key()), sample.metrics())) sampled++;
+        }
+        return new Monitoring(active.size(), sampled);
+    }
+
+    private AiOpsIncidentContext.TriggerCondition condition(PlanMonitor monitor) {
+        return incidents.triggerCondition(monitor.kind(), monitor.alertJson(),
+                () -> incidents.expectedHttpStatus(monitor.configJson()));
     }
 
     private Boolean triggerEligible(PlanMonitor monitor, boolean currentBinding) {
         var metrics = METRICS.get(monitor.kind());
         if (!currentBinding || metrics == null) return false;
-        var condition = incidents.triggerCondition(monitor.kind(), monitor.alertJson(),
-                () -> incidents.expectedHttpStatus(monitor.configJson()));
+        var condition = condition(monitor);
         // A legacy metric outside the known executor contract cannot be verified from the saved probe.
         return condition == null ? Boolean.FALSE : metrics.containsKey(condition.metric()) ? Boolean.TRUE : null;
     }
@@ -387,10 +433,8 @@ class AiOpsNativeMonitors {
         if (row.trialAfterRunId() == null || sample == null || sample.runId() <= row.trialAfterRunId()
                 || sample.trusted() || sample.observedAt() == null || !MEASURED.contains(sample.status())
                 || sample.metrics() == null) return false;
-        var metric = sample.metrics().path(row.definition().metric());
-        var number = metric.path("value");
-        return number.isNumber() && Double.isFinite(number.asDouble())
-                && METRICS.get(row.definition().kind()).get(row.definition().metric()).equals(metric.path("unit").asText());
+        String metric = row.definition().metric();
+        return AiOpsCollectors.validReading(metric, METRICS.get(row.definition().kind()).get(metric), sample.metrics());
     }
 
     private MonitorProbeService.ProbeInput probeInput(NativeMonitorInput definition, boolean enabled) {

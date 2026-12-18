@@ -139,9 +139,10 @@ class AiOpsPipelineTest {
         var chatSessions = new AiOpsChatSessions(sessions, mock(AiSessionWorkspaceService.class),
                 mock(com.easyshell.server.ai.capability.SessionToolBindings.class));
         drafts = mock(BusinessDrafts.class);
-        var plans = new AiOpsPlans(store, targets, clusters, acl, reconciler, chatSessions, drafts);
+        var approvals = mock(AiOpsCollectorApprovals.class);
+        var plans = new AiOpsPlans(store, targets, clusters, acl, reconciler, chatSessions, drafts, approvals, nativeMonitors);
         var rules = new AiOpsRules(store, plans, targets, reconciler, access, monitorProvider,
-                mock(AiOpsCollectorApprovals.class), decisions);
+                approvals, decisions);
         api = new AiOpsController(plans, incidents, rules, nativeMonitors);
         tools = new AiOpsSessionTools(access, store, rules, incidents, context, nativeMonitors, decisions);
         worker = new AiOpsSessionWorker(store, targets, context, chatSessions,
@@ -162,7 +163,7 @@ class AiOpsPipelineTest {
         var accepted = results.get(0);
         assertThat(accepted.initializationSessionId()).isNotBlank();
         assertThat(results.get(1)).isEqualTo(accepted);
-        assertThat(api.submitted(key, USER).getData()).isEqualTo(accepted);
+        assertThat(api.submitted(key, USER).getData()).isEqualTo(new PlanSubmission(accepted, new Monitoring(0, 0)));
         assertThat(api.plans(USER).getData()).containsExactly(accepted);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_start", Integer.class)).isOne();
         String digest = jdbc.queryForObject("SELECT request_digest FROM ai_ops_plan_submission WHERE plan_id=?",
@@ -880,16 +881,16 @@ class AiOpsPipelineTest {
                 .isEqualTo(new OpsStartOrigin(OpsStartOrigin.Kind.MANUAL_RUN, ACTOR, null));
         assertThat(api.plan(created.id(), USER).getData().configuration()).isEqualTo(later);
         var replay = tx.execute(s -> api.create(input, USER, key, null, null).getData());
-        assertThat(replay).isEqualTo(api.submitted(key, USER).getData());
+        assertThat(replay).isEqualTo(api.submitted(key, USER).getData().plan());
         assertThat(replay.initializationSessionId()).isEqualTo(first);
         assertThat(replay.configuration()).isEqualTo(new Start(first, "first", "COMPLETED", null));
         jdbc.update("UPDATE ai_ops_plan SET version=version+1 WHERE id=?", created.id());
-        var changed = api.submitted(key, USER).getData();
+        var changed = api.submitted(key, USER).getData().plan();
         assertThat(changed.version()).isEqualTo(created.version() + 1);
         assertThat(changed.submittedVersion()).isEqualTo(created.version());
         assertThat(changed.configuration()).isEqualTo(replay.configuration());
         jdbc.update("UPDATE ai_ops_plan_submission SET submitted_version=NULL,configuration_session_id=NULL");
-        var legacy = api.submitted(key, USER).getData();
+        var legacy = api.submitted(key, USER).getData().plan();
         assertThat(legacy.submittedVersion()).isNull();
         assertThat(legacy.configuration()).isNull();
         assertThat(legacy.initializationSessionId()).isNull();
@@ -911,7 +912,7 @@ class AiOpsPipelineTest {
         assertThat(store.latestConfiguration(plan.id())).isEmpty();
         var manual = tx.execute(s -> api.run(plan.id(), USER, plan.version()).getData());
         assertThat(api.plan(plan.id(), USER).getData().configuration()).isEqualTo(manual);
-        assertThat(api.submitted(key, USER).getData()).isEqualTo(plan);
+        assertThat(api.submitted(key, USER).getData()).isEqualTo(new PlanSubmission(plan, new Monitoring(1, 0)));
         assertThat(tx.execute(s -> api.create(input, USER, key, null, null).getData()).configuration()).isNull();
     }
 
@@ -1329,6 +1330,36 @@ class AiOpsPipelineTest {
         assertThatThrownBy(() -> callbacks.operations()[0].call("{}")).isInstanceOf(BusinessException.class);
         verifyNoInteractions(operation);
         verify(read, times(2)).call("{}");
+    }
+
+    @Test
+    void linkedMonitorReceiptRequiresMembershipAtMeasurementStartAfterSameGenerationRejoin() {
+        String key = "linked-cluster-rejoin-2026";
+        long probe = networkProbe("HTTP", "https://external.example/bound");
+        host("a", 7);
+        when(acl.activeGeneration(ACTOR, "a")).thenReturn(OptionalLong.of(7));
+        String join = "INSERT INTO cluster_agent(cluster_id,agent_id,created_at) VALUES(9,'a',?)";
+        jdbc.update(join, BASE.minusMinutes(1));
+        var input = new PlanInput("Watch", "Check status", "cluster", List.of("9"), List.of(probe), true,
+                false, List.of(), null, null, List.of(new NetworkBinding(probe, "a")), List.of(), false);
+        tx.executeWithoutResult(s -> api.create(input, USER, key, null, null));
+        String run = """
+                INSERT INTO monitor_probe_run(probe_id,probe_version,run_intent,scheduled_for,status,reading_valid,
+                    trusted,started_at,finished_at,result_json)
+                VALUES(?,0,'SCHEDULED',?,'HEALTHY',TRUE,TRUE,?,?,
+                    '{"status_code":{"key":"status_code","value":200,"unit":"code"}}')
+                """;
+        jdbc.update(run, probe, BASE, BASE, BASE.plusSeconds(5));
+        assertThat(api.submitted(key, USER).getData().monitoring()).isEqualTo(new Monitoring(1, 1));
+        jdbc.update("DELETE FROM cluster_agent WHERE cluster_id=9 AND agent_id='a'");
+        assertThat(api.submitted(key, USER).getData().monitoring()).isEqualTo(new Monitoring(0, 0));
+        // The old run finished after re-entry, but started under the previous membership.
+        jdbc.update(join, BASE.plusSeconds(2));
+        assertThat(api.submitted(key, USER).getData().monitoring()).isEqualTo(new Monitoring(1, 0));
+        var fresh = BASE.plusMinutes(1);
+        jdbc.update(run, probe, fresh, fresh, fresh.plusSeconds(1));
+        assertThat(api.submitted(key, USER).getData().monitoring()).isEqualTo(new Monitoring(1, 1));
+        verifyNoInteractions(monitor, chat);
     }
 
     @Test

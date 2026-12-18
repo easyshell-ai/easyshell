@@ -35,6 +35,8 @@ class AiOpsPlans {
     private final AiOpsRuleReconciler reconciler;
     private final AiOpsChatSessions chatSessions;
     private final BusinessDrafts drafts;
+    private final AiOpsCollectorApprovals approvals;
+    private final AiOpsNativeMonitors nativeMonitors;
 
     List<Plan> list(long actor) {
         return store.plans(actor).stream().map(this::view).toList();
@@ -87,7 +89,7 @@ class AiOpsPlans {
         if (keyDigest != null) {
             requestDigest = digest(store.json(List.of("OPS_PLAN", draftVersion == null ? "PAGE" : draftVersion, definition)));
             Long previous = store.claimPlanSubmission(actor, keyDigest, requestDigest);
-            if (previous != null) return receipt(actor, keyDigest);
+            if (previous != null) return view(receipt(actor, keyDigest));
         }
         // A replay reads the existing business result even if its targets or model have since changed.
         validateModel(definition);
@@ -138,10 +140,29 @@ class AiOpsPlans {
         return reviewed == null ? submitted.isEmpty() : Set.copyOf(reviewed).equals(Set.copyOf(submitted));
     }
 
-    @Transactional(readOnly = true)
-    public Plan submitted(long actor, String key) {
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PlanSubmission submitted(long actor, String key) {
         requireActive(actor);
-        return receipt(actor, keyDigest(key));
+        var summary = receipt(actor, keyDigest(key));
+        return new PlanSubmission(view(summary), monitoring(summary.plan()));
+    }
+
+    private Monitoring monitoring(PlanRow plan) {
+        if (!plan.enabled()) return new Monitoring(0, 0);
+        if (plan.reconciliationError() != null) return null;
+        try {
+            var hosts = plan.definition().targetType() == null ? Map.<String, Long>of()
+                    : targets.generations(plan.definition(), plan.actorId());
+            var host = hosts.isEmpty() ? new Monitoring(0, 0) : AiOpsRuleActivity.monitoring(store, approvals, plan, hosts);
+            var selected = plan.definition().probeIds();
+            if (host == null || plan.networkTargets().isEmpty() && (selected == null || selected.isEmpty())) return host;
+            var network = nativeMonitors.monitoring(plan);
+            return network == null ? null : new Monitoring(host.activeRules() + network.activeRules(),
+                    host.sampledRules() + network.sampledRules());
+        } catch (BusinessException unavailable) {
+            if (unavailable.getCode() == 503 || "AI_OPS_TARGET_LIMIT".equals(unavailable.getErrorCode())) return null;
+            throw unavailable;
+        }
     }
 
     private static String keyDigest(String key) {
@@ -149,8 +170,8 @@ class AiOpsPlans {
         return digest(key);
     }
 
-    private Plan receipt(long actor, String keyDigest) {
-        return store.receipt(actor, keyDigest).map(this::view)
+    private PlanSummary receipt(long actor, String keyDigest) {
+        return store.receipt(actor, keyDigest)
                 .orElseThrow(() -> new BusinessException(404, "AI_OPS_PLAN_NOT_FOUND"));
     }
 

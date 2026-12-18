@@ -64,7 +64,7 @@ public class AiOpsController {
     }
 
     @GetMapping("/plans/submission/{key}")
-    public R<Plan> submitted(@PathVariable String key, @CurrentUser ActiveUser actor) {
+    public R<PlanSubmission> submitted(@PathVariable String key, @CurrentUser ActiveUser actor) {
         return R.ok(plans.submitted(actor.id(), key));
     }
 

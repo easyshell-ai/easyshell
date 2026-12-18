@@ -57,19 +57,23 @@ class AiOpsTargets {
                 && acl.isActiveGeneration(actorId, agentId, generation);
     }
 
+    record LinkedHost(long generation, LocalDateTime memberSince) {}
+
     /** Read projection for linked probes, even if the cluster has outgrown the reconciliation limit. */
-    Map<String, Long> linkedGenerations(AiOpsStore.PlanRow plan, List<String> hosts) {
+    Map<String, LinkedHost> linkedHosts(AiOpsStore.PlanRow plan, List<String> hosts) {
         var definition = plan.definition();
-        var members = "agent".equals(definition.targetType()) ? Set.copyOf(definition.targetIds())
-                : new AiOpsMembership(jdbc, definition).membershipSince(hosts).keySet();
+        var joined = new AiOpsMembership(jdbc, definition).membershipSince(hosts);
+        var members = "agent".equals(definition.targetType()) ? Set.copyOf(definition.targetIds()) : joined.keySet();
         var selected = hosts.stream().filter(host -> !host.isBlank() && members.contains(host))
                 .collect(java.util.stream.Collectors.toSet());
         if (selected.isEmpty()) return Map.of();
-        var generations = new TreeMap<String, Long>();
+        var linked = new TreeMap<String, LinkedHost>();
         for (var host : permissions.query(plan.actorId(), List.copyOf(selected))) {
-            if (host.execute() && selected.contains(host.agentId())) generations.put(host.agentId(), host.generation());
+            if (host.execute() && selected.contains(host.agentId())) {
+                linked.put(host.agentId(), new LinkedHost(host.generation(), joined.get(host.agentId())));
+            }
         }
-        return generations;
+        return linked;
     }
 
     /** The send claim already fences the host identity; never acquire a cluster parent lock here. */

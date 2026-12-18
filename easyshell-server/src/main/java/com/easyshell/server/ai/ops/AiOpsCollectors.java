@@ -44,9 +44,13 @@ final class AiOpsCollectors {
     }
 
     static boolean validReading(RuleInput rule, JsonNode metrics) {
-        if (metrics == null) return false;
-        JsonNode metric = metrics.path(AiOpsRuleReconciler.METRIC);
+        return validReading(AiOpsRuleReconciler.METRIC, unit(rule), metrics);
+    }
+
+    static boolean validReading(String key, String unit, JsonNode metrics) {
+        if (metrics == null || unit == null) return false;
+        JsonNode metric = metrics.path(key);
         JsonNode value = metric.path("value");
-        return value.isNumber() && Double.isFinite(value.asDouble()) && unit(rule).equals(metric.path("unit").asText());
+        return value.isNumber() && Double.isFinite(value.asDouble()) && unit.equals(metric.path("unit").asText());
     }
 }

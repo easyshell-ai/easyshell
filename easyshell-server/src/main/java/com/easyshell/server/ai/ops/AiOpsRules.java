@@ -12,8 +12,6 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -21,7 +19,6 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static com.easyshell.server.ai.ops.AiOpsCollectorApprovals.CollectorAuthorization;
-import static com.easyshell.server.ai.ops.AiOpsCollectorApprovals.ProbeGrant;
 import static com.easyshell.server.ai.ops.AiOpsModels.*;
 import static com.easyshell.server.ai.ops.AiOpsModels.CollectorTrialStatus.*;
 import static com.easyshell.server.ai.ops.AiOpsPlans.*;
@@ -55,11 +52,7 @@ class AiOpsRules {
         var hosts = currentHosts(plan, scope);
         var states = store.ruleInstanceStates(plan, null).stream().collect(Collectors.groupingBy(InstanceState::ruleId));
         var changes = store.ruleChanges(rows);
-        var scripts = new LinkedHashMap<Long, String>();
-        for (var row : rows) {
-            if (AiOpsCollectors.custom(row.definition())) scripts.put(row.id(), AiOpsCollectors.script(row.definition()));
-        }
-        var projection = scripts.isEmpty() ? null : approvals.project(plan, scripts, hosts.keySet(), states);
+        var projection = AiOpsRuleActivity.batch(approvals, plan, rows, hosts, states);
         var now = LocalDateTime.now();
         return rows.stream().map(r -> view(plan, r, scope, hosts, states.getOrDefault(r.id(), List.of()),
                 changes.getOrDefault(r.id(), List.of()), now, projection)).toList();
@@ -440,38 +433,18 @@ class AiOpsRules {
         var changes = history.stream().filter(change -> scope == null
                 || scope.configuration() && !scope.bounded() || change.definition().agentId() == null
                 || scope.hosts().containsKey(change.definition().agentId())).toList();
-        String script = projection != null && AiOpsCollectors.custom(d)
-                ? projection.scripts().get(row.id()) : AiOpsCollectors.script(d);
-        var current = states.stream().filter(state -> currentInstance(row, state, hosts, script)).toList();
-        int expected = d.agentId() == null ? hosts.size() : hosts.containsKey(d.agentId()) ? 1 : 0;
-        boolean completeScope = expected > 0 && current.size() == expected;
-        CollectorAuthorization authorization;
-        if (AiOpsCollectors.custom(d)) {
-            var grants = current.stream().map(InstanceState::instance).sorted(Comparator.comparing(Instance::agentId))
-                    .map(i -> new ProbeGrant(i.probeId(), i.agentId(), i.generation())).toList();
-            authorization = approvals.currentAuthorization(plan, row, script, grants, completeScope, now, projection);
-        } else {
-            authorization = CollectorAuthorization.notRequired();
-        }
-        var visible = current.stream()
+        var activity = AiOpsRuleActivity.evaluate(approvals, plan, row, hosts, states, now, projection);
+        var authorization = activity.authorization();
+        var visible = activity.current().stream()
                 .filter(state -> scope == null || scope.hosts().containsKey(state.instance().agentId())).toList();
-        long active = plan.enabled() && row.enabled() ? visible.stream().filter(InstanceState::probeEnabled)
-                .filter(state -> authorization.permitsInstance(state.instance())).count() : 0;
-        var trial = trialProjection(plan, row, visible, authorization, completeScope && visible.size() == expected, now);
+        long active = plan.enabled() && row.enabled() ? visible.stream().filter(activity::active).count() : 0;
+        var trial = trialProjection(plan, row, visible, authorization,
+                activity.completeScope() && visible.size() == activity.current().size(), now);
         return new Rule(row.id(), row.planId(), row.version(), d.name(), d.collector(),
                 AiOpsCollectors.unit(d), d.comparator(), d.threshold(),
                 d.intervalSeconds(), d.timeoutSeconds(), row.enabled(), row.locked(), row.deleted(), d.agentId(),
                 d.relatedRuleId(), changes, instances, d.scriptContent(),
                 authorization.status(), trial, active);
-    }
-
-    private boolean currentInstance(RuleRow rule, InstanceState state, Map<String, Long> hosts, String script) {
-        var instance = state.instance();
-        return !rule.deleted() && state.probeVersion() != null && instance.ruleVersion() == rule.probeRevision()
-                && Objects.equals(hosts.get(instance.agentId()), instance.generation())
-                && (rule.definition().agentId() == null || rule.definition().agentId().equals(instance.agentId()))
-                && Objects.equals(script, state.script())
-                && (state.probeEnabled() ? "ACTIVE" : "PAUSED").equals(instance.status());
     }
 
     private CollectorTrial trialProjection(PlanRow plan, RuleRow row, List<InstanceState> visible,
@@ -517,7 +490,7 @@ class AiOpsRules {
             return new CollectorTrial(UNKNOWN, error);
         }
         return switch (sample.status()) {
-            case "HEALTHY" -> store.validTrialReading(definition, sample.metrics())
+            case "HEALTHY" -> store.validReading(definition, sample.metrics())
                     ? new CollectorTrial(PASSED, null) : new CollectorTrial(FAILED, "INVALID_RESULT");
             case "FAILED", "UNHEALTHY" -> new CollectorTrial(FAILED, error);
             default -> new CollectorTrial(UNKNOWN, error);

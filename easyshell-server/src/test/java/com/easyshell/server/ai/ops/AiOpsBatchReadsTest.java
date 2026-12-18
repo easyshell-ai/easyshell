@@ -3,6 +3,7 @@ package com.easyshell.server.ai.ops;
 import com.easyshell.server.ai.config.AgenticConfigService;
 import com.easyshell.server.ai.risk.CommandRiskEngine;
 import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.model.dto.TaskTargetSnapshot;
 import com.easyshell.server.model.entity.Cluster;
 import com.easyshell.server.model.entity.DispatchConfirmation;
@@ -159,7 +160,7 @@ class AiOpsBatchReadsTest {
         var tools = new AiToolContext(41L, null, "ops_config_test", new AiToolContext.Global());
         when(sessions.require(tools, false)).thenReturn(new AiOpsSessionAccess.Scope(store.plan(19, false), null,
                 tools.executionMode(), true, Map.of("local", 1L), List.of(), null));
-        var plans = new AiOpsPlans(store, null, null, null, null, null, null);
+        var plans = new AiOpsPlans(store, null, null, null, null, null, null, null, null);
         var rules = new AiOpsRules(store, plans, null, null, sessions, null, null, null);
         queries.set(0);
         var owner = rules.list(19, null);
@@ -180,6 +181,102 @@ class AiOpsBatchReadsTest {
 
     private RuleInput rule(String host) {
         return new RuleInput("usage", "DISK_ROOT_PERCENT", "GT", 90., 60, 10, false, "test", host);
+    }
+
+    private static final String RECEIPT_KEY = "owner-receipt-2026";
+
+    private void registerReceipt(AiOpsTargets targets) {
+        when(targets.actorActive(41)).thenReturn(true);
+        jdbc.update("""
+                INSERT INTO ai_ops_plan_submission(actor_id,key_digest,request_digest,plan_id,submitted_version)
+                VALUES(41,?,'request',19,1)
+                """, MonitorTriggerPolicy.digest(RECEIPT_KEY));
+    }
+
+    @Test
+    void submissionCountsOnlyAuthorizedCurrentInstancesWithValidPeriodicMeasurements() {
+        var definition = new PlanInput("watch", "disk", "cluster", List.of("8"), List.of(),
+                true, false, List.of(), null, null, null);
+        jdbc.update("INSERT INTO ai_ops_plan(id,actor_id,version,name,definition_json,enabled) VALUES(19,41,2,'ops',?,TRUE)",
+                store.json(definition));
+        var targets = mock(AiOpsTargets.class);
+        registerReceipt(targets);
+        when(targets.generations(definition, 41)).thenReturn(Map.of("local", 7L, "remote", 7L));
+        var plans = new AiOpsPlans(store, targets, null, null, null, null, null, null, null);
+        var input = new RuleInput("usage", "DISK_ROOT_PERCENT", "GT", 90., 60, 10, true, null, null);
+        jdbc.update("INSERT INTO ai_ops_rule(id,plan_id,version,probe_revision,definition_json,enabled) VALUES(1,19,4,2,?,TRUE)",
+                store.json(input));
+        for (var host : List.of("local", "remote")) {
+            long probeId = host.equals("local") ? 11 : 12;
+            jdbc.update("INSERT INTO cluster_agent(cluster_id,agent_id,created_at) VALUES(8,?,'2026-01-01')", host);
+            jdbc.update("""
+                    INSERT INTO monitor_probe(id,name,kind,target,target_agent_id,target_generation,managed,enabled,
+                        interval_seconds,timeout_seconds,created_by,created_at,script_content,version)
+                    VALUES(?,'disk','SHELL',?,?,7,TRUE,TRUE,60,10,41,'2026-01-02',?,3)
+                    """, probeId, host, host, AiOpsCollectors.script(input));
+            jdbc.update("""
+                    INSERT INTO ai_ops_rule_instance(rule_id,plan_id,agent_id,generation,probe_id,rule_version,status)
+                    VALUES(1,19,?,7,?,2,'ACTIVE')
+                    """, host, probeId);
+            store.initializeSignal(19, 2, probeId);
+        }
+        var receipt = plans.submitted(41, RECEIPT_KEY);
+        assertThat(receipt.plan().version()).isEqualTo(2);
+        assertThat(receipt.plan().submittedVersion()).isEqualTo(1L);
+        assertThat(receipt.monitoring()).isEqualTo(new Monitoring(2, 0));
+        queries.set(0);
+        assertThat(plans.list(41)).containsExactly(receipt.plan());
+        assertThat(plans.detail(19)).isEqualTo(receipt.plan());
+        assertThat(queries.get()).isEqualTo(2);
+
+        String reading = "{\"value\":{\"value\":0,\"unit\":\"%\"}}";
+        var time = LocalDateTime.of(2026, 1, 3, 0, 0);
+        sample(time, 3, "TRIAL", 7, true, reading);
+        sample(time.plusMinutes(1), 3, "MANUAL", 7, true, reading);
+        sample(time.plusMinutes(2), 3, "RETEST", 7, true, reading);
+        sample(time.plusMinutes(3), 2, "SCHEDULED", 7, true, reading);
+        sample(time.plusMinutes(4), 3, "SCHEDULED", 6, true, reading);
+        sample(time.plusMinutes(5), 3, "SCHEDULED", 7, false, reading);
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(2, 0));
+        sample(time.plusMinutes(6), 3, "SCHEDULED", 7, true, reading.replace("%", "s"));
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(2, 0));
+        sample(time.plusMinutes(7), 3, "SCHEDULED", 7, true, reading);
+        sample(time.plusMinutes(8), 3, "SCHEDULED", 7, true, reading);
+        sample(time.plusMinutes(9), 3, "SCHEDULED", 7, false, null);
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(2, 1));
+        jdbc.update("UPDATE ai_ops_signal_state SET plan_version=1 WHERE probe_id=11");
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isNull();
+        jdbc.update("UPDATE ai_ops_signal_state SET plan_version=2 WHERE probe_id=11");
+        jdbc.update("UPDATE ai_ops_plan SET wake_enabled=FALSE WHERE id=19");
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(2, 1));
+        jdbc.update("UPDATE ai_ops_plan SET wake_enabled=TRUE WHERE id=19");
+        jdbc.update("UPDATE ai_ops_signal_state SET after_run_id=(SELECT MAX(id) FROM monitor_probe_run)");
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(2, 0));
+        sample(time.plusMinutes(10), 3, "SCHEDULED", 7, true, reading);
+        jdbc.update("UPDATE cluster_agent SET created_at='2026-01-04' WHERE agent_id='remote'");
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(1, 1));
+        jdbc.update("UPDATE monitor_probe SET collection_revision=collection_revision+1 WHERE id=11");
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(1, 0));
+        when(targets.generations(definition, 41)).thenReturn(Map.of("local", 8L));
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(0, 0));
+        when(targets.generations(definition, 41)).thenReturn(Map.of("local", 7L));
+        jdbc.update("UPDATE ai_ops_rule_instance SET status='PAUSED' WHERE probe_id=11");
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(0, 0));
+        jdbc.update("UPDATE ai_ops_rule_instance SET status='ACTIVE',rule_version=1 WHERE probe_id=11");
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(0, 0));
+        jdbc.update("UPDATE ai_ops_rule_instance SET rule_version=2 WHERE probe_id=11");
+        jdbc.update("UPDATE monitor_probe SET retired_at=CURRENT_TIMESTAMP(6) WHERE id=11");
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(0, 0));
+        when(targets.generations(definition, 41)).thenThrow(BusinessException.coded(409, "AI_OPS_TARGET_LIMIT"));
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isNull();
+    }
+
+    private void sample(LocalDateTime slot, long version, String intent, long generation, boolean valid, String reading) {
+        jdbc.update("""
+                INSERT INTO monitor_probe_run(probe_id,probe_version,run_intent,scheduled_for,dispatch_state,
+                    dispatch_actor_id,dispatch_agent_id,dispatch_generation,status,reading_valid,started_at,finished_at,result_json)
+                VALUES(11,?,?,?,'SETTLED',41,'local',?,'HEALTHY',?,?,?,?)
+                """, version, intent, slot, generation, valid, slot, slot.plusSeconds(1), reading);
     }
 
     @Test
@@ -211,7 +308,8 @@ class AiOpsBatchReadsTest {
         var settings = mock(AgenticConfigService.class);
         var approvals = new AiOpsCollectorApprovals(store, targets, new CommandRiskEngine(settings), signatures,
                 confirmations, null, null);
-        var plans = new AiOpsPlans(store, targets, null, null, null, null, null);
+        var plans = new AiOpsPlans(store, targets, null, null, null, null, null, approvals, null);
+        registerReceipt(targets);
         var rules = new AiOpsRules(store, plans, targets, null, sessions, null, approvals, null);
         for (int count : List.of(1, 19)) {
             while (decisions.size() < count) {
@@ -231,11 +329,20 @@ class AiOpsBatchReadsTest {
                 assertThat(row.approvalStatus()).isEqualTo("approved");
                 assertThat(row.activeInstanceCount()).isEqualTo(2);
             });
+            queries.set(0);
+            clearInvocations(confirmations, settings);
+            assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(count * 2, 0));
+            assertThat(queries.get()).isEqualTo(6);
+            verify(confirmations).findByPendingTaskIdIn(anyCollection());
+            verifyNoMoreInteractions(confirmations);
+            verify(settings).getStringSet("ai.risk.banned-commands", Set.of());
         }
 
-        approvals.clear(2);
         decisions.get("task-3").setIntentHmac("invalid");
         decisions.get("task-4").setStatus("rejected");
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(34, 0));
+        approvals.clear(2);
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isNull();
         var revoked = rules.list(19, null);
         assertThat(revoked.subList(1, 4)).extracting(Rule::activeInstanceCount).containsOnly(0L);
         assertThat(revoked.get(1).collectorTrial().status()).isEqualTo(CollectorTrialStatus.UNKNOWN);
@@ -277,6 +384,7 @@ class AiOpsBatchReadsTest {
                     INSERT INTO ai_ops_rule_instance(rule_id,plan_id,agent_id,generation,probe_id,rule_version,status)
                     VALUES(?,19,?,7,?,1,'ACTIVE')
                     """, id, probe.agentId(), probe.probeId());
+            store.initializeSignal(19, 1, probe.probeId());
         }
         jdbc.update("""
                 INSERT INTO ai_ops_collector_consent(rule_id,plan_id,plan_version,pending_task_id,rule_fingerprint,probes_json)
@@ -309,7 +417,7 @@ class AiOpsBatchReadsTest {
         var clusters = mock(ClusterRepository.class);
         var targets = mock(AiOpsTargets.class);
         when(targets.actorActive(41)).thenReturn(true);
-        var plans = new AiOpsPlans(store, targets, clusters, null, null, null, null);
+        var plans = new AiOpsPlans(store, targets, clusters, null, null, null, null, null, null);
         var cluster = new Cluster();
         cluster.setId(9L);
         when(clusters.findAllById(List.of(9L, 10L))).thenReturn(List.of(cluster));
@@ -352,6 +460,72 @@ class AiOpsBatchReadsTest {
         jdbc.update("UPDATE ai_ops_plan SET version=2 WHERE id=19");
         assertThat(reader.describeOpsPlan().linkedProbeIds()).isEmpty();
         assertThatThrownBy(() -> reader.readOpsNetworkProbe(1)).hasMessage("AI_OPS_SESSION_SCOPE_UNAVAILABLE");
+    }
+
+    @Test
+    void endpointOnlyReceiptCountsScheduledTcpMeasurementsWithoutRunningOrWakingAnything() {
+        var targets = mock(AiOpsTargets.class);
+        jdbc.update("INSERT INTO sys_user(id,username,password,role,status) VALUES(41,'ops','unused','USER',1)");
+        var definition = new PlanInput("watch", "database", null, List.of(), List.of(), true, false,
+                List.of(), null, null, null, List.of("db.example:123"));
+        jdbc.update("INSERT INTO ai_ops_plan(id,actor_id,version,name,definition_json,enabled) VALUES(19,41,1,'ops',?,TRUE)",
+                store.json(definition));
+        registerReceipt(targets);
+        var monitors = new AiOpsNativeMonitors(store, null, targets, new AiOpsIncidentContext(store, targets),
+                new AiOpsNativeMonitorAccess(store), null, null, null);
+        var plans = new AiOpsPlans(store, targets, null, null, null, null, null, null, monitors);
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(0, 0));
+        jdbc.update("""
+                INSERT INTO monitor_probe(id,name,kind,target,config_json,enabled,managed,interval_seconds,timeout_seconds,
+                    created_by,version) VALUES(1,'tcp','TCP','db.example','{"port":123}',FALSE,TRUE,60,10,41,1)
+                """);
+        jdbc.update("""
+                INSERT INTO ai_ops_native_monitor(probe_id,plan_id,version,probe_version,endpoint,definition_json)
+                VALUES(1,19,1,1,'db.example:123',?)
+                """, store.json(new NativeMonitorInput("tcp", "TCP", "db.example:123", "success_percent", "LT",
+                100d, 60, 10, null)));
+        jdbc.update("INSERT INTO ai_ops_network_probe(plan_id,probe_id,link_version,linked) VALUES(19,1,1,TRUE)");
+        store.initializeSignal(19, 1, 1);
+        String reading = "{\"success_percent\":{\"key\":\"success_percent\",\"value\":0,\"unit\":\"%\"}}";
+        var time = LocalDateTime.of(2026, 1, 3, 0, 0);
+        String insert = """
+                INSERT INTO monitor_probe_run(probe_id,probe_version,run_intent,scheduled_for,status,reading_valid,
+                    trusted,started_at,finished_at,result_json)
+                VALUES(1,?,?,?,'UNHEALTHY',TRUE,?,?,?,?)
+                """;
+        jdbc.update(insert, 1, "TRIAL", null, false, time, time.plusSeconds(1), reading);
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(0, 0));
+        jdbc.update("UPDATE monitor_probe SET enabled=TRUE,version=2");
+        jdbc.update("UPDATE ai_ops_native_monitor SET desired_enabled=TRUE,version=2,probe_version=2");
+        jdbc.update(insert, 2, "MANUAL", null, true, time, time.plusSeconds(1), reading);
+        jdbc.update(insert, 1, "SCHEDULED", time, true, time, time.plusSeconds(1), reading);
+        jdbc.update(insert, 2, "SCHEDULED", time.plusMinutes(1), false, time.plusMinutes(1), time.plusMinutes(2), reading);
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(1, 0));
+        jdbc.update(insert, 2, "SCHEDULED", time.plusMinutes(2), true, time.plusMinutes(2), time.plusMinutes(3),
+                reading.replace("%", "ms"));
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(1, 0));
+        jdbc.update(insert, 2, "SCHEDULED", time.plusMinutes(3), true, time.plusMinutes(3), time.plusMinutes(4), reading);
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(1, 1));
+        jdbc.update("UPDATE ai_ops_plan SET wake_enabled=FALSE,wake_version=2");
+        jdbc.update("UPDATE ai_ops_signal_state SET after_run_id=(SELECT MAX(id) FROM monitor_probe_run)");
+        assertThat(monitors.list(19, null)).extracting(PlanMonitor::triggerEligible).containsExactly(false);
+        queries.set(0);
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(1, 1));
+        assertThat(queries.get()).isEqualTo(3);
+        jdbc.update("UPDATE ai_ops_signal_state SET plan_version=2 WHERE probe_id=1");
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isNull();
+        jdbc.update("UPDATE ai_ops_signal_state SET plan_version=1 WHERE probe_id=1");
+        jdbc.update("UPDATE monitor_probe SET alert_json='{\"metric\":\"legacy\",\"threshold\":1}'");
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isNull();
+        jdbc.update("UPDATE monitor_probe SET alert_json=NULL,config_json='{\"port\":124}'");
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(0, 0));
+        jdbc.update("UPDATE monitor_probe SET config_json='{\"port\":123}',enabled=FALSE,version=3");
+        jdbc.update("UPDATE ai_ops_native_monitor SET desired_enabled=FALSE,version=3,probe_version=3");
+        assertThat(plans.submitted(41, RECEIPT_KEY).monitoring()).isEqualTo(new Monitoring(0, 0));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM monitor_probe_run", Integer.class)).isEqualTo(6);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM monitor_probe_dispatch", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_start", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_incident", Integer.class)).isZero();
     }
 
     @Test

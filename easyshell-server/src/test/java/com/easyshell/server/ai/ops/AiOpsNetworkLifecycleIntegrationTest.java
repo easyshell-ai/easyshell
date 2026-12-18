@@ -157,7 +157,10 @@ class AiOpsNetworkLifecycleIntegrationTest {
         long version = accepted.required("version").asLong();
         assertThat(accepted.required("approvalRevision").asLong()).isZero();
         assertThat(accepted.required("autoApproveLevels")).isEmpty();
-        assertThat(request(owner, receipt, null)).isEqualTo(accepted);
+        assertThat(accepted.has("monitoring")).isFalse();
+        assertThat(request(owner, path, null)).isEqualTo(accepted);
+        assertThat(request(owner, create, null).required(0)).isEqualTo(accepted);
+        assertThat(withoutMonitoring(monitoring(owner, receipt, 0, 0))).isEqualTo(accepted);
         assertThat(send(peer, receipt, null).statusCode()).isEqualTo(404);
         body.put("name", " Watch ");
         assertThat(submitPlan(owner, create, body, submission, 200)).isEqualTo(accepted);
@@ -196,8 +199,19 @@ class AiOpsNetworkLifecycleIntegrationTest {
         assertThat(renamed.required("approvalRevision").asLong()).isEqualTo(2);
         assertThat(renamed.required("version").asLong()).isEqualTo(version);
         assertThat(renamed.required("autoApproveLevels")).isEmpty();
-        assertThat(request(owner, receipt, null)).isEqualTo(renamed);
+        assertThat(withoutMonitoring(monitoring(owner, receipt, 0, 0))).isEqualTo(renamed);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_ops_start WHERE plan_id=?", Integer.class, id)).isZero();
+    }
+
+    private JsonNode monitoring(String token, String receipt, int active, int sampled) throws Exception {
+        var result = request(token, receipt, null);
+        assertThat(result.required("monitoring")).isEqualTo(json.createObjectNode()
+                .put("activeRules", active).put("sampledRules", sampled));
+        return result;
+    }
+
+    private JsonNode withoutMonitoring(JsonNode receipt) {
+        return ((ObjectNode) receipt).without("monitoring");
     }
 
     private JsonNode submitPlan(String token, String path, Object body, Map<String, String> headers, int status) throws Exception {
@@ -620,7 +634,9 @@ class AiOpsNetworkLifecycleIntegrationTest {
         runCollector(false, false, true);
     }
 
-    private JsonNode confirmCollectorDraft(String token, String host) throws Exception {
+    private record CollectorPlan(JsonNode plan, String key) {}
+
+    private CollectorPlan confirmCollectorDraft(String token, String host) throws Exception {
         var response = sendChatRun(token, Map.of("message", "Prepare an idle time monitor", "targetAgentIds", List.of(host),
                 "autoApprove", Map.of("mode", "BACKEND", "levels", List.of("HIGH")))).get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
         var turn = json.readTree(response.body()).required("data");
@@ -645,7 +661,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
         assertThat(plan.required("objective").asText()).isEqualTo("Watch idle seconds");
         assertThat(plan.required("initializationSessionId").asText()).isNotBlank().isNotEqualTo(origin);
         assertThat(plan.required("autoApproveLevels")).isEmpty();
-        return plan;
+        return new CollectorPlan(plan, key);
     }
 
     private void runCollector(boolean automatic, boolean followUp, boolean early) throws Exception {
@@ -710,10 +726,14 @@ class AiOpsNetworkLifecycleIntegrationTest {
             when(models.resolveModel(any(), any())).thenReturn(new ChatModelFactory.ResolvedModel(model, "test", "collector"));
             when(models.getContextWindowSize(any())).thenReturn(32_000);
             if (fromChat) when(models.getChatModel(any())).thenReturn(model);
-            var plan = fromChat ? confirmCollectorDraft(token, host)
-                    : request(token, OPS + "/plans", Map.of("name", "Idle observation", "objective", "Watch idle seconds",
+            var draft = fromChat ? confirmCollectorDraft(token, host) : null;
+            String key = fromChat ? draft.key() : UUID.randomUUID().toString();
+            String receiptPath = OPS + "/plans/submission/" + key;
+            var plan = fromChat ? draft.plan()
+                    : submitPlan(token, OPS + "/plans", Map.of("name", "Idle observation", "objective", "Watch idle seconds",
                     "targetType", "agent", "targetIds", List.of(host), "enabled", true,
-                    "autoApproveLevels", automatic ? List.of("LOW", "MEDIUM", "HIGH") : List.of()));
+                    "autoApproveLevels", automatic ? List.of("LOW", "MEDIUM", "HIGH") : List.of()),
+                    Map.of("Idempotency-Key", key), 200);
             long id = plan.required("id").asLong();
             String path = OPS + "/plans/" + id;
             String session = plan.required("initializationSessionId").asText();
@@ -783,6 +803,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
                 var pendingRule = request(token, path + "/rules", null).required(0);
                 assertThat(pendingRule.path("approvalStatus").asText()).isEqualTo("pending");
                 assertThat(pendingRule.required("activeInstanceCount").asInt()).isZero();
+                monitoring(token, receiptPath, 0, 0);
                 assertThat(pendingRule.path("collectorTrial").isNull()).isTrue();
                 assertThatThrownBy(() -> confirmations.confirmAutomatically(approval, actor,
                         plan.required("initializationSessionId").asText(), 1))
@@ -812,6 +833,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
             var runningRule = request(token, path + "/rules", null).required(0);
             assertThat(runningRule.required("collectorTrial").required("status").asText()).isEqualTo("RUNNING");
             assertThat(runningRule.required("activeInstanceCount").asInt()).isZero();
+            monitoring(token, receiptPath, 0, 0);
             if (automatic && followUp) {
                 settleTrialAcrossPlanLock(agent, draftRun, id);
             } else {
@@ -827,6 +849,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
             JsonNode periodicRun = frames.poll(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
             assertThat(periodicRun).isNotNull();
             assertThat(periodicRun.path("script").asText()).isEqualTo(script);
+            monitoring(token, receiptPath, 1, 0);
             returnSuccess(agent, periodicRun, "3\n");
             await().atMost(TIMEOUT).untilAsserted(() -> {
                 var rows = incidents(token, id);
@@ -834,6 +857,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
                 assertThat(rows.required(0).required("trigger").required("value").asDouble()).isEqualTo(3);
             });
             awaitCompleted(incidents(token, id).required(0).required("sessionId").asText());
+            monitoring(token, receiptPath, 1, 1);
             assertThat(jdbc.queryForObject("""
                     SELECT COUNT(*) FROM monitor_probe_observation o
                     JOIN ai_ops_rule_instance i ON i.probe_id=o.probe_id WHERE i.plan_id=?
@@ -862,6 +886,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
             assertThat(edited.enabled()).isFalse();
             assertThat(edited.approvalStatus()).isEqualTo("pending");
             assertThat(edited.activeInstanceCount()).isZero();
+            monitoring(token, receiptPath, 0, 0);
             assertThat(edited.collectorTrial()).isNull();
             String replacement = jdbc.queryForObject("SELECT pending_task_id FROM ai_ops_collector_consent WHERE rule_id=?",
                     String.class, ruleId);
@@ -911,6 +936,11 @@ class AiOpsNetworkLifecycleIntegrationTest {
             opsPlans.update(actor, id, new AiOpsModels.PlanInput("Idle observation", "Paused test", "agent",
                     List.of(host), List.of(), false, false, List.of(), null, null, null));
             var scopeChanged = request(token, path + "/rules/" + ruleId, null);
+            var paused = monitoring(token, receiptPath, 0, 0);
+            assertThat(paused.required("enabled").asBoolean()).isFalse();
+            assertThat(paused.required("version").asLong()).isGreaterThan(plan.required("version").asLong());
+            assertThat(paused.required("submittedVersion")).isEqualTo(plan.required("version"));
+            assertThat(paused.required("initializationSessionId").asText()).isEqualTo(session);
             assertThat(scopeChanged.required("collectorTrial").required("status").asText()).isEqualTo("SCOPE_CHANGED");
             assertThat(scopeChanged.required("activeInstanceCount").asInt()).isZero();
             assertThatThrownBy(() -> confirmations.confirm(nextApproval, actor))
@@ -982,9 +1012,12 @@ class AiOpsNetworkLifecycleIntegrationTest {
         when(models.resolveModel(any(), any())).thenReturn(new ChatModelFactory.ResolvedModel(model, "test", "native"));
         when(models.getContextWindowSize(any())).thenReturn(32_000);
 
-        JsonNode plan = request(token, OPS + "/plans", Map.of("name", "Native endpoint", "objective",
+        String key = UUID.randomUUID().toString();
+        String receiptPath = OPS + "/plans/submission/" + key;
+        JsonNode plan = submitPlan(token, OPS + "/plans", Map.of("name", "Native endpoint", "objective",
                 "Watch errors; https://ignored.example.test is mentioned only in the goal.",
-                "networkTargets", List.of(" HTTPS://NATIVE-OPS.example.test/health ", endpoint)));
+                "networkTargets", List.of(" HTTPS://NATIVE-OPS.example.test/health ", endpoint)),
+                Map.of("Idempotency-Key", key), 200);
         assertThat(plan.required("networkTargets")).hasSize(1);
         assertThat(plan.required("networkTargets").required(0).asText()).isEqualTo(endpoint);
         assertThat(plan.required("probeIds")).isEmpty();
@@ -1013,6 +1046,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
         });
         awaitCompleted(incidents(token, planId).required(0).required("sessionId").asText());
 
+        monitoring(token, receiptPath, 1, 1);
         var original = request(token, path + "/" + probeId, null);
         assertThat(original.required("monitor").required("triggerEligible").asBoolean()).isTrue();
         long activeVersion = original.required("probeVersion").asLong();
@@ -1043,6 +1077,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
         var suspended = nativeMonitors.detail(planId, probeId, null);
         assertThat(suspended.monitor().enabled()).isFalse();
         assertThat(suspended.monitor().triggerEligible()).isFalse();
+        monitoring(token, receiptPath, 0, 0);
         assertThat(suspended.probeVersion()).isGreaterThan(activeVersion);
         assertThat(nativeAccess.permits(probeId, suspended.probeVersion())).isFalse();
         assertThat(incidents(token, planId).required(0).path("status").asText()).isEqualTo("RETIRED");
@@ -1056,6 +1091,7 @@ class AiOpsNetworkLifecycleIntegrationTest {
                 "Response time", "HTTP", endpoint, "response_ms", "GT", 1000d, 86400, 5, "Check latency"), null);
         assertThat(newRevision.probeVersion()).isGreaterThan(resumed.probeVersion());
         assertThat(newRevision.monitor().enabled()).isFalse();
+        monitoring(token, receiptPath, 0, 0);
         assertThat(newRevision.trialPassed()).isFalse();
         var enable = new AiOpsModels.EnableRule(true, "A prior trial and other metric cannot qualify");
         assertThatThrownBy(() -> nativeMonitors.enabled(planId, probeId, actor, enable, null))
