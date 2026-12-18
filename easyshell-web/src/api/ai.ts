@@ -42,6 +42,20 @@ export function getAiConfig(): Promise<ApiResponse<AiConfigVO>> {
   return request.get('/v1/ai/config');
 }
 
+export const BUILT_IN_PROMPT_MODULES = ['core', 'modes', 'agents', 'operations', 'security', 'inspection', 'internal'] as const;
+
+export interface BuiltInPrompt {
+  module: typeof BUILT_IN_PROMPT_MODULES[number];
+  id: string;
+  version: number;
+  sha256: string;
+  content: string;
+}
+
+export function getBuiltInPrompts(): Promise<ApiResponse<BuiltInPrompt[]>> {
+  return request.get('/v1/ai/config/prompts');
+}
+
 export function saveAiConfig(data: AiConfigSaveRequest): Promise<ApiResponse<null>> {
   return request.put('/v1/ai/config', data);
 }

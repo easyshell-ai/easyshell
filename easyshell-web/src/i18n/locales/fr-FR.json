@@ -3494,6 +3494,22 @@
     }
   },
   "aiConfig": {
+    "prompts": {
+      "title": "Prompts intégrés",
+      "hint": "Les prompts fournis avec cette version sont en lecture seule. Pour personnaliser les instructions d’un agent, ouvrez « Agents ».",
+      "failed": "Impossible de charger les prompts intégrés",
+      "empty": "Aucun prompt intégré disponible.",
+      "version": "Version {{version}}",
+      "modules": {
+        "core": "Règles de base",
+        "modes": "Modes",
+        "agents": "Rôles par défaut des agents",
+        "operations": "Exploitation",
+        "security": "Sécurité",
+        "inspection": "Inspection",
+        "internal": "Tâches internes"
+      }
+    },
     "legacyPageTitle": "Page de compatibilité du fournisseur historique",
     "legacyPageHint": "Les paramètres normaux utilisent maintenant des instances de connexion. Cette page ne maintient la vieille configuration compatible; après la migration automatique gérer les connexions et les par défaut sous les fournisseurs d'IA.",
     "pageHint": "Gérez les fournisseurs comme des connexions : plusieurs URL et identifiants par protocole, puis synchronisez les modèles et choisissez les modèles de chat ou d’embedding par défaut.",

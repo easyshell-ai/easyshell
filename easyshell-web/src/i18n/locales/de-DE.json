@@ -3494,6 +3494,22 @@
     }
   },
   "aiConfig": {
+    "prompts": {
+      "title": "Integrierte Prompts",
+      "hint": "Die Prompts dieser Version sind schreibgeschützt. Unter „Agenten“ können Sie die Anweisungen für einzelne Agenten anpassen.",
+      "failed": "Integrierte Prompts konnten nicht geladen werden",
+      "empty": "Keine integrierten Prompts verfügbar.",
+      "version": "Version {{version}}",
+      "modules": {
+        "core": "Grundregeln",
+        "modes": "Betriebsmodi",
+        "agents": "Standardrollen der Agenten",
+        "operations": "Systembetrieb",
+        "security": "Sicherheit",
+        "inspection": "Inspektion",
+        "internal": "Interne Aufgaben"
+      }
+    },
     "legacyPageTitle": "Kompatibilitätsseite von Legacy Providern",
     "legacyPageHint": "Normale Einstellungen verwenden jetzt Verbindungsinstanzen. Diese Seite hält nur die alte Konfiguration kompatibel; nach der automatischen Migration verwalten Sie Verbindungen und Standardwerte unter KI-Anbietern.",
     "pageHint": "Verwalte Anbieter als Verbindungen: mehrere Endpunkte und Zugangsdaten pro Protokoll, dann Modelle synchronisieren und Standard-Chat- oder Embedding-Modelle wählen.",

@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { getAiConfig, getAiReadiness, isAiReadiness, saveAiConfig } from '../../api/ai';
 import type { AiReadiness } from '../../api/ai';
 import { AI_READINESS_CHANGED_EVENT, notifyAiReadinessChanged } from '../../utils/settingsNavigation';
+import BuiltInPromptCatalog from './BuiltInPromptCatalog';
 import ProviderConnections from './ProviderConnections';
 
 /** Normal settings entry for AI providers. Legacy fixed slots live only on the old route. */
@@ -140,6 +141,7 @@ function ProviderPanel({ highlightKey }: { highlightKey?: string }) {
         ? t('aiConfig.connections.readinessUnavailable')
         : t('aiConfig.connections.chatUnavailableDescription')}
     />}
+    <BuiltInPromptCatalog />
     <ProviderConnections highlightKey={highlightKey} />
   </div>;
 }

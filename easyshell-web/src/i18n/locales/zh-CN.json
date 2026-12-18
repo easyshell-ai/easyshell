@@ -3577,6 +3577,22 @@
     }
   },
   "aiConfig": {
+    "prompts": {
+      "title": "内置提示词",
+      "hint": "以下为当前版本自带的只读提示词。如需自定义 Agent 的职责提示词，请前往「Agent」设置。",
+      "failed": "无法加载内置提示词",
+      "empty": "暂无内置提示词。",
+      "version": "版本 {{version}}",
+      "modules": {
+        "core": "通用规则",
+        "modes": "运行模式",
+        "agents": "默认 Agent 角色",
+        "operations": "运维",
+        "security": "安全",
+        "inspection": "巡检",
+        "internal": "内部任务"
+      }
+    },
     "legacyPageTitle": "旧版供应商兼容页面",
     "legacyPageHint": "普通设置页已改为连接实例管理。这里只保留旧配置兼容；自动迁移后请优先在“AI 供应商”页管理连接与默认模型。",
     "pageHint": "以连接实例管理提供商：同一协议可配置多个地址和凭据；同步模型后选择默认对话或 Embedding 模型。",

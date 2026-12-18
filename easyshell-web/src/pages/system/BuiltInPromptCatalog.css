@@ -1,0 +1,41 @@
+.builtin-prompts {
+  margin-bottom: 16px;
+  border: 1px solid var(--es-color-border-secondary);
+  border-radius: 12px;
+  background: var(--es-color-bg-container);
+  color: var(--es-color-text);
+  overflow-wrap: anywhere;
+}
+
+.builtin-prompts h3 { margin: 0; }
+.builtin-prompts .settings-section-title {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  font-size: 15px;
+  text-align: start;
+  cursor: pointer;
+}
+.builtin-prompts .anticon-right { margin-inline-start: auto; font-size: 12px; }
+.builtin-prompts-body { padding: 0 12px 12px; }
+.builtin-prompts p { margin: 0 0 12px; color: var(--es-color-text-secondary); }
+.builtin-prompts h4 { margin: 16px 0 4px; font-size: 14px; }
+.builtin-prompts details { border-top: 1px solid var(--es-color-border-secondary); }
+.builtin-prompts summary { padding: 10px 4px; cursor: pointer; border-radius: 6px; }
+.builtin-prompts summary span { margin-inline-start: 4px; color: var(--es-color-text-secondary); font-size: 12px; }
+.builtin-prompts :is(summary, .settings-section-title):hover { background: var(--es-color-fill-quaternary); }
+.builtin-prompts :is(summary, .settings-section-title):focus-visible {
+  outline: 2px solid var(--es-color-primary);
+  outline-offset: -2px;
+}
+.builtin-prompt-text {
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--es-color-fill-quaternary);
+  white-space: pre-wrap;
+  line-height: 1.65;
+}
+.builtin-prompt-digest { margin: 8px 0 12px; color: var(--es-color-text-secondary); font-size: 12px; }

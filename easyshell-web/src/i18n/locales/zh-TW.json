@@ -3494,6 +3494,22 @@
     }
   },
   "aiConfig": {
+    "prompts": {
+      "title": "內建提示詞",
+      "hint": "以下為目前版本隨附的唯讀提示詞。如需自訂代理的職責提示詞，請前往「代理」設定。",
+      "failed": "無法載入內建提示詞",
+      "empty": "目前沒有內建提示詞。",
+      "version": "版本 {{version}}",
+      "modules": {
+        "core": "通用規則",
+        "modes": "執行模式",
+        "agents": "預設代理角色",
+        "operations": "維運",
+        "security": "安全性",
+        "inspection": "巡檢",
+        "internal": "內部工作"
+      }
+    },
     "legacyPageTitle": "遺產提供者相容頁面",
     "legacyPageHint": "正常設定現在使用連線例項 。 此頁面僅保持舊配置相容;在自動移位後,在AI提供者下管理連線和預設.",
     "pageHint": "以連線執行個體管理供應商：同一協議可設定多個位址和憑證；同步模型後選擇預設對話或 Embedding 模型。",

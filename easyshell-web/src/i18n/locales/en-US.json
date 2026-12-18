@@ -3577,6 +3577,22 @@
     }
   },
   "aiConfig": {
+    "prompts": {
+      "title": "Built-in prompts",
+      "hint": "These read-only prompts ship with this release. To customize an agent’s instructions, go to Agents.",
+      "failed": "Unable to load built-in prompts",
+      "empty": "No built-in prompts are available.",
+      "version": "Version {{version}}",
+      "modules": {
+        "core": "Core rules",
+        "modes": "Modes",
+        "agents": "Default agent roles",
+        "operations": "Operations",
+        "security": "Security",
+        "inspection": "Inspection",
+        "internal": "Internal tasks"
+      }
+    },
     "legacyPageTitle": "Legacy provider compatibility page",
     "legacyPageHint": "Normal settings now use connection instances. This page only keeps the old configuration compatible; after automatic migration manage connections and defaults under AI providers.",
     "pageHint": "Manage providers as connections: multiple endpoints and credentials per protocol, then sync models and choose default chat or embedding models.",
