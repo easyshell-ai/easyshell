@@ -129,7 +129,7 @@ public class CapabilityCatalog {
         if (!config.configured()) return Reason.MODEL;
         if (Boolean.FALSE.equals(enabled)) return Reason.TOOLS;
         if (scope != Scope.NEW && (mode == null || enabled == null)) return Reason.SETTINGS;
-        if (targets != null && (targets.isEmpty() || targets.stream().anyMatch(String::isBlank)
+        if (targets != null && (targets.stream().anyMatch(String::isBlank)
                 || Set.copyOf(targets).size() != targets.size())) return Reason.TARGET;
         return null;
     }

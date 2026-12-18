@@ -1,6 +1,7 @@
 package com.easyshell.server.ai.service;
 
 import com.easyshell.server.ai.context.SessionMutationLease;
+import com.easyshell.server.ai.model.dto.AiChatRequest;
 import com.easyshell.server.ai.model.entity.AiChatMessage;
 import com.easyshell.server.ai.model.entity.AiChatSession;
 import com.easyshell.server.ai.ops.OpsStartOrigin;
@@ -9,12 +10,18 @@ import com.easyshell.server.ai.orchestrator.ContinuationPayload;
 import com.easyshell.server.ai.orchestrator.OrchestrationRun;
 import com.easyshell.server.ai.orchestrator.OrchestratorEngine;
 import com.easyshell.server.ai.orchestrator.OrchestratorRequest;
+import com.easyshell.server.ai.resource.ResourceScope;
+import com.easyshell.server.ai.resource.ResourceScope.HostTarget;
+import com.easyshell.server.ai.resource.ResourceType;
 import com.easyshell.server.ai.security.AiLegacySessionWriter;
 import com.easyshell.server.ai.security.AiSessionAccess;
 import com.easyshell.server.ai.security.SensitiveDataFilter;
 import com.easyshell.server.ai.service.stream.ChatRunRecord;
 import com.easyshell.server.ai.service.stream.ChatRunRepository;
 import com.easyshell.server.ai.service.stream.JdbcChatRunStore;
+import com.easyshell.server.ai.tool.scope.AiToolContext;
+import com.easyshell.server.ai.tool.scope.HostSelection;
+import com.easyshell.server.ai.tool.scope.ResourceSelection;
 import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.common.time.StorageTime;
 import com.easyshell.server.model.entity.User;
@@ -26,12 +33,15 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import reactor.core.publisher.Flux;
 
 import java.util.HashMap;
@@ -41,6 +51,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -200,6 +211,108 @@ class AiResumedChildHandoffTest {
         verify(engine, never()).process(any(), any());
     }
 
+    private static Stream<Arguments> deliveryScopes() {
+        var host = new HostTarget("a", 1);
+        var proof = new ResourceScope("host-a", ResourceType.HOST, "a", 1, 7L, "ip", List.of(host));
+        var cluster = new ResourceScope("cluster", ResourceType.CLUSTER, "41", 0, 7L, "ip",
+                List.of(host, new HostTarget("b", 2)), 3);
+        var empty = new ResourceScope("cluster", ResourceType.CLUSTER, "41", 0, 7L, "ip", List.of(), 3);
+        return Stream.of(
+                Arguments.of(new AiToolContext.Global(), null, null, null),
+                Arguments.of(new AiToolContext.Hosts(new HostSelection(List.of())), null, null, List.of()),
+                Arguments.of(new AiToolContext.Hosts(new HostSelection(List.of(proof))), null, null, List.of("a")),
+                Arguments.of(new AiToolContext.Selected(ResourceSelection.select(cluster, List.of())), 41L, null, List.of()),
+                Arguments.of(new AiToolContext.Selected(ResourceSelection.select(cluster, List.of("a"))), 41L, null, List.of("a")),
+                Arguments.of(new AiToolContext.Resource(empty), 41L, null, List.of()),
+                Arguments.of(new AiToolContext.Resource(cluster), 41L, null, List.of("a", "b")),
+                Arguments.of(new AiToolContext.Resource(cluster), null, "cluster", null));
+    }
+
+    @ParameterizedTest @MethodSource("deliveryScopes")
+    void resumedSteerAndAttachmentFallbackInheritOnlyFrozenTargets(AiToolContext.Scope scope, Long workspace,
+                                                                  String resource, List<String> expected) throws Exception {
+        var root = new AiChatSession();
+        root.setId("parent");
+        root.setUserId(7L);
+        root.setWorkspaceClusterId(workspace);
+        root.setResourceAgentId(resource);
+        when(access.requireReadable("parent", 7L)).thenReturn(root);
+        if (resource != null) jdbc.update("""
+                INSERT INTO resource_ai_agent(id,resource_type,resource_id,resource_generation,display_name,template_key,created_at)
+                VALUES(?,'CLUSTER','41',0,'group','expert',NOW(6))
+                """, resource);
+        jdbc.update("UPDATE ai_chat_session SET workspace_cluster_id=?,resource_agent_id=? WHERE id='parent'", workspace, resource);
+        com.fasterxml.jackson.databind.node.ObjectNode stored = json.valueToTree(QuestionWaitFixture.ask("call"));
+        stored.set("scope", json.valueToTree(ContinuationPayload.scope(scope)));
+        var wait = suspendParent("initial", "CHAT", json.treeToValue(stored, ContinuationPayload.class));
+        var successor = chat.resumeChatRun(continuations.claimReady(wait));
+        assertThat(successor).isNotBlank();
+        assertThat(runs.deliverySettings("parent", successor).targetAgentIds()).isEqualTo(expected);
+
+        var queue = new AiChatQueueRepository(jdbc, access);
+        var steers = new ChatSteerService(queue, writer, new SessionDeliveryGate(runs, queue), runs,
+                mock(LiteUserAccess.class), json);
+        var tx = new TransactionTemplate(transactions);
+        var plain = new AiChatRequest();
+        plain.setMessage("follow up");
+        var offered = tx.execute(status -> steers.offer("parent", plain, 7L, "ip"));
+        assertThat(offered.delivery()).isEqualTo("steer");
+        var attachment = new AiChatRequest();
+        attachment.setMessage("with file");
+        attachment.setAttachmentIds(List.of("file"));
+        var fallback = tx.execute(status -> steers.offer("parent", attachment, 7L, "ip"));
+        assertThat(fallback.delivery()).isEqualTo("queue");
+
+        // An unclaimed steer is also queued at run completion.
+        runs.setEventPublisher(event -> {
+            var ended = (ChatRunEndedEvent) event;
+            tx.executeWithoutResult(status -> steers.onRunEnded(ended));
+            turns.onRunEnded(ended);
+        });
+        doNothing().when(audit).logSync(any(), any(), any(), any(), any(), any(), any(), any());
+        doReturn(Flux.just(AgentEvent.done("parent"))).when(engine).process(any(), any());
+        subscription.run();
+        assertThat(runs.snapshot(successor).status()).isEqualTo("COMPLETED");
+        var request = org.mockito.ArgumentCaptor.forClass(OrchestratorRequest.class);
+        verify(engine).process(request.capture(), any());
+        assertThat(request.getValue().getToolContext().scope()).isEqualTo(scope);
+        assertThat(request.getValue().getTargetAgentIds()).isNull();
+        for (var item : List.of(offered, fallback)) {
+            var row = queue.find(item.id(), 7L).orElseThrow();
+            assertThat(row.delivery()).isEqualTo("queue");
+            assertThat(row.state()).isEqualTo("PENDING");
+            var queued = json.readValue(row.requestJson(), AiChatRequest.class);
+            assertThat(queued.getAttachmentIds()).isEqualTo(item == fallback ? List.of("file") : null);
+            assertThat(queued.getResourceAgentId()).isEqualTo(resource);
+            assertThat(queued.getWorkspaceClusterId()).isEqualTo(workspace);
+            assertThat(queued.getTargetAgentIds()).isEqualTo(expected);
+            if (workspace != null) {
+                var expanded = new ResourceScope("cluster", ResourceType.CLUSTER, "41", 0, 7L, "ip",
+                        List.of(new HostTarget("a", 1), new HostTarget("b", 2), new HostTarget("new", 3)), 4);
+                assertThat(ResourceSelection.select(expanded, queued.getTargetAgentIds()).selectedHosts())
+                        .extracting(HostTarget::hostId).containsExactlyElementsOf(expected);
+            }
+        }
+    }
+
+    private String suspendParent(String suspended, String kind, ContinuationPayload main) {
+        turns.onRunStarted("parent", 7L, suspended, null, null, false);
+        jdbc.update("INSERT INTO ai_chat_message(id,session_id,role,content) VALUES(2,'parent','user','request')");
+        jdbc.update("""
+                INSERT INTO ai_chat_input(session_id,run_id,execution_user_id,input_kind,delivery,message_id)
+                VALUES('parent',?,7,?,'DIRECT',2)
+                """, suspended, kind);
+        store.save(new ChatRunRecord(new AiChatRuns.Snapshot(suspended, "parent", "WAITING_INPUT",
+                1, 0, "", false, List.of(), "PERSISTENT"), true));
+        var fp = continuations.fingerprintParts(main.toolContext("parent", 7L), "expert", null,
+                List.of(), "provider", "model");
+        var wait = continuations.createWaitingWithFingerprint("parent", 7L, suspended, "MAIN", "QUESTION",
+                "parent-question", "call", "askUser", main, fp, StorageTime.now().plusHours(1));
+        turns.onRunEnded(new ChatRunEndedEvent("parent", suspended, "WAITING_INPUT", false, true));
+        QuestionWaitFixture.decide(jdbc, continuations, "parent-question", "SKIPPED");
+        return wait;
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"legacy", "initial", "followUp", "removed", "changed", "trigger", "afterCommit"})
     void resumedOperationsTurnUsesOriginalAttemptAndCannotLoseItsScope(String scenario) throws Exception {
@@ -219,25 +332,12 @@ class AiResumedChildHandoffTest {
                     1, 0, "", false, List.of(), "PERSISTENT"), true));
             turns.onRunEnded(new ChatRunEndedEvent("parent", "initial", "COMPLETED", false, true));
         }
-        turns.onRunStarted("parent", 7L, suspended, null, null, false);
-        jdbc.update("INSERT INTO ai_chat_message(id,session_id,role,content) VALUES(2,'parent','user','request')");
-        jdbc.update("""
-                INSERT INTO ai_chat_input(session_id,run_id,execution_user_id,input_kind,delivery,message_id)
-                VALUES('parent',?,7,?,'DIRECT',2)
-                """, suspended, followUp ? "CHAT" : "OPS_MANUAL");
-        store.save(new ChatRunRecord(new AiChatRuns.Snapshot(suspended, "parent", "WAITING_INPUT",
-                1, 0, "", false, List.of(), "PERSISTENT"), true));
         var links = new ChatSessionLinks(new ChatSessionLinks.Operations(5, 3L, 7, null, "initial",
                 new OpsStartOrigin(OpsStartOrigin.Kind.MANUAL_RUN, 7L, null)), null, false);
         var state = new ContinuationPayload.TurnState(false, null, null, false, null, false, false, null,
                 false, null, "legacy".equals(scenario) ? null : links);
         var main = QuestionWaitFixture.payload("call", "askUser", followUp ? "ai-ops" : "ip", state, null, "");
-        var fp = continuations.fingerprintParts(main.toolContext("parent", 7L), "expert", null,
-                List.of(), "provider", "model");
-        var wait = continuations.createWaitingWithFingerprint("parent", 7L, suspended, "MAIN", "QUESTION",
-                "parent-question", "call", "askUser", main, fp, StorageTime.now().plusHours(1));
-        turns.onRunEnded(new ChatRunEndedEvent("parent", suspended, "WAITING_INPUT", false, true));
-        QuestionWaitFixture.decide(jdbc, continuations, "parent-question", "SKIPPED");
+        var wait = suspendParent(suspended, followUp ? "CHAT" : "OPS_MANUAL", main);
         var claim = continuations.claimReady(wait);
         assertThat(claim).isNotNull();
         if ("removed".equals(scenario)) jdbc.update("DELETE FROM ai_ops_start");

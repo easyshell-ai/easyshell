@@ -802,7 +802,7 @@ public class AiChatService {
                     }) : null;
             return new PreparedRun(bound.session().getId(), userId, input,
                     boundChatSource(request, bound, userId, sourceIp, filteredMessage, orchRequest, registered, report, site.links()),
-                    orchRequest, registered, deliverySettings(request, bound.session()), null);
+                    orchRequest, registered, deliverySettings(request, bound.session(), bound.context()), null);
         }
         AiChatSession existingSession = admission.session();
 
@@ -895,7 +895,7 @@ public class AiChatService {
             });
         };
         return new PreparedRun(sid, userId, input, source, orchRequest, registered,
-                deliverySettings(request, session), incident);
+                deliverySettings(request, session, orchRequest.getToolContext()), incident);
     }
 
     // Malformed legacy directives are plain text to ChatResourceSelection, but never an external query.
@@ -1031,7 +1031,7 @@ public class AiChatService {
             turn.setHistory(List.of(durableUser(saved, turn.getUserMessage())));
             return executeRegistered(registered, turn, username, () -> orchestratorEngine.process(turn, turn.getRun()));
         };
-        return new PreparedRun(sid, actor, input, source, turn, registered, deliverySettingsForResume(turn), null);
+        return new PreparedRun(sid, actor, input, source, turn, registered, deliverySettings(turn, null), null);
     }
 
     private PreparedRun prepareReview(AiChatRequest request, String filtered, IncidentReviews.Admission incident,
@@ -1089,7 +1089,7 @@ public class AiChatService {
                     ChatSessionLinks.read(jdbc, sid)));
             return executeRegistered(registered, turn, username, () -> orchestratorEngine.process(turn, turn.getRun()));
         };
-        return new PreparedRun(sid, actor, input, source, turn, registered, deliverySettingsForResume(turn), incident);
+        return new PreparedRun(sid, actor, input, source, turn, registered, deliverySettings(turn, null), incident);
     }
 
     /** The dispatcher has not admitted the report or written its history at this point. */
@@ -1125,18 +1125,27 @@ public class AiChatService {
         }
     }
 
+    private static List<String> deliveryTargets(AiChatSession session, AiToolContext context) {
+        // Resource chats require their binding alone. A workspace instead inherits exactly the
+        // captured members, including zero, so a queued steer cannot pick up later additions.
+        if (session.getResourceAgentId() != null || context == null || context.scope() instanceof AiToolContext.Global) {
+            return null;
+        }
+        return ResourceScopes.selectedHosts(context.scope()).stream().map(host -> host.hostId()).toList();
+    }
+
     private static AiChatRuns.DeliverySettings deliverySettings(AiChatRequest request,
-            AiChatSession session) {
+            AiChatSession session, AiToolContext context) {
         String provider = request.getProvider() != null && !request.getProvider().isBlank()
                 ? request.getProvider() : session.getProvider();
         return new AiChatRuns.DeliverySettings(provider, request.getModel(),
-                request.getTargetAgentIds(),
+                deliveryTargets(session, context),
                 executionMode(request).name(), request.getAgentKey(), request.getEnableTools());
     }
 
-    private static AiChatRuns.DeliverySettings deliverySettingsForResume(OrchestratorRequest request) {
+    private static AiChatRuns.DeliverySettings deliverySettings(OrchestratorRequest request, List<String> targets) {
         return new AiChatRuns.DeliverySettings(request.getProvider(), request.getModel(),
-                null, request.getExecutionMode() == null ? null : request.getExecutionMode().name(),
+                targets, request.getExecutionMode() == null ? null : request.getExecutionMode().name(),
                 request.getAgentKey(), request.isEnableTools());
     }
 
@@ -1169,6 +1178,7 @@ public class AiChatService {
         sessionAccess.requireContinuation(row.sessionId(), row.userId(), row.suspendedRunId());
         boolean delegated = "SUBAGENT".equals(row.loopKind());
         OrchestratorRequest request;
+        AiChatRuns.DeliverySettings settings;
         InvestigationHandoff.Binding binding = null;
         String username;
         try {
@@ -1269,6 +1279,7 @@ public class AiChatService {
             request.setContinuationAuthorizationDigest(fingerprint.authorizationDigest());
             request.setContinuationRuntimeDigest(fingerprint.runtimeDigest());
             request.setResume(resume);
+            settings = deliverySettings(request, deliveryTargets(session, context));
         } catch (InvestigationHandoff.Conflict changed) {
             throw changed;
         } catch (BusinessException rejected) {
@@ -1309,7 +1320,7 @@ public class AiChatService {
                                         response, sourceIp) : null;
                         registered.register(runId, outcome);
                         turnService.publish(turn.get());
-                    }, deliverySettingsForResume(request), runId -> {
+                    }, settings, runId -> {
                         var links = request.getToolContext().links();
                         if (investigation == null) links.requireCurrent(jdbc, row.sessionId());
                         if (!continuations.bindSuccessor(row, runId, investigation)) return false;

@@ -298,7 +298,29 @@ class CapabilityCatalogTest {
     }
 
     @Test
-    void sharedReadsDoNotRequireGlobalExecutionOrQualifyAnEmptyOrStaleSelection() {
+    void emptySelectionsKeepOnlySharedReadsAndNeverEnableGlobalOrExternalTools() {
+        SharedReadRegistration reads = stored -> false;
+        beans.registerSingleton("shared", reads);
+        beans.registerSingleton("knowledge", new KnowledgeBaseTool(null));
+        var external = mock(ExternalKnowledge.class);
+        beans.registerSingleton("external", external);
+        catalog = catalogWith(runs, Optional.of(reads));
+        when(runs.deliverySettings("chat", "r1")).thenReturn(settings("BUILD", true, List.of()));
+        var empty = catalog.preview(9L, "ip", "chat");
+        assertSharedReads(empty, Scope.SELECTION);
+        assertTrue(empty.groups().containsAll(List.of(
+                new Group("HOSTS", Effect.READ, State.CONDITIONAL, Reason.TARGET),
+                new Group("MCP", Effect.OUTBOUND, State.CONDITIONAL, Reason.EXTENSION),
+                new Group("EXTERNAL", Effect.OUTBOUND, State.CONDITIONAL, Reason.EXTENSION))));
+        session.setWorkspaceClusterId(3L);
+        assertSharedReads(catalog.preview(9L, "ip", "chat"), Scope.CLUSTER);
+        when(runs.deliverySettings("chat", "r1")).thenReturn(settings("BUILD", false, List.of()));
+        assertConditional(Reason.TOOLS);
+        verifyNoInteractions(engine, mcp, external, resources);
+    }
+
+    @Test
+    void sharedReadsDoNotRequireGlobalExecutionOrQualifyAMalformedOrStaleSelection() {
         jdbc = new JdbcTemplate(new DriverManagerDataSource(TemplateH2Database.newUrl(), "sa", ""));
         jdbc.update("""
                 INSERT INTO ai_chat_session(id,user_id,title,message_count)
@@ -308,7 +330,7 @@ class CapabilityCatalogTest {
         beans.registerSingleton("shared", reads);
         beans.registerSingleton("knowledge", new KnowledgeBaseTool(null));
         catalog = catalogWith(runs, Optional.of(reads));
-        for (var targets : List.of(List.<String>of(), List.of(" "), List.of("host", "host"))) {
+        for (var targets : List.of(List.of(" "), List.of("host", "host"))) {
             when(runs.deliverySettings("chat", "r1")).thenReturn(settings("BUILD", true, targets));
             assertConditional(Reason.TARGET);
         }

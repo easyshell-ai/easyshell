@@ -749,7 +749,8 @@ class AiChatServiceResourceBindingTest {
         var actor = new User(); actor.setUsername("user");
         when(users.requireActive(2L)).thenReturn(actor);
         when(dependency(SensitiveDataFilter.class).filter("hello")).thenReturn("hello");
-        ReflectionTestUtils.setField(service, "chatRuns", mock(AiChatRuns.class));
+        var runs = mock(AiChatRuns.class);
+        ReflectionTestUtils.setField(service, "chatRuns", runs);
         var request = request(null);
         request.setSessionId(null);
         request.setWorkspaceClusterId(workspace);
@@ -760,6 +761,10 @@ class AiChatServiceResourceBindingTest {
         verify(sessions).save(saved.capture());
         assertThat(saved.getValue().getWorkspaceClusterId()).isEqualTo(workspace);
         assertThat(saved.getValue().getResourceAgentId()).isNull();
+        var settings = org.mockito.ArgumentCaptor.forClass(AiChatRuns.DeliverySettings.class);
+        verify(runs).startAdmitted(eq(saved.getValue().getId()), any(), any(), any(), any(), settings.capture(), any());
+        if (workspace == null) assertThat(settings.getValue().targetAgentIds()).isNull();
+        else assertThat(settings.getValue().targetAgentIds()).isEmpty();
         verifyNoInteractions(dependency(OrchestratorEngine.class));
     }
 
