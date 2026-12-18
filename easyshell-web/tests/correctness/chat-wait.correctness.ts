@@ -21,6 +21,43 @@ function gate() {
   return { promise, release };
 }
 
+test('shows saved questions while approval and shell history are unavailable', async ({ context, page }) => {
+  const fixture = await startChatFixture(context, scenario);
+  const session = `/api/v1/ai/chat/sessions/${sessionId}`;
+  const release = gate();
+  const pending = new Set<string>();
+  const question = { id: 'answered', sessionId, runId, state: 'ANSWERED', requestType: 'ASK',
+    question: 'Choose a region', options: ['East', 'West'], answerValues: ['East'], version: 2,
+    createdAt: '2025-01-01T00:00:02Z', answeredAt: '2025-01-01T00:00:03Z' };
+  try {
+    for (const name of ['shell-invocations', 'approval-history']) {
+      await page.route(`**${session}/${name}*`, async route => {
+        pending.add(name);
+        await release.promise;
+        await route.fulfill({ status: 503, json: { code: 503 } });
+        pending.delete(name);
+      });
+    }
+    await page.route(`**${session}/snapshot*`, route => route.fulfill({ json: { code: 200, data: {
+      approvals: [], questions: [], history: [question], workStates: [], securityInvestigation: false,
+    } } }));
+    await page.goto(fixture.origin + chatUrl);
+    const card = page.locator('.workspace-question-history-card');
+    await expect(card).toContainText(question.question);
+    await expect(card).toContainText('East');
+    await expect.poll(() => pending.size).toBe(2);
+    release.release();
+    await expect.poll(() => pending.size).toBe(0);
+    await expect(card).toHaveCount(1);
+    await expect(card).toBeVisible();
+    await expect(page.getByText('Synthetic history row 2', { exact: true })).toBeVisible();
+    expect(fixture.state().submissions).toBe(0);
+  } finally {
+    release.release();
+    await fixture.close();
+  }
+});
+
 function delayedFixture(input: Scenario, visibleDelta: string) {
   const fixture = buildFixture(input);
   const [diagnostic, ...reply] = fixture.frames;
