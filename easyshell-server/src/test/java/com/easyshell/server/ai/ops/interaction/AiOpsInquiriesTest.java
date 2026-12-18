@@ -12,11 +12,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -30,8 +31,12 @@ import static org.mockito.Mockito.*;
 class AiOpsInquiriesTest {
     private static final String ONE = "first-request-0001";
     private static final String TWO = "second-request-002";
+    private static final String APPROVAL_RECEIPT =
+            "{\"status\":\"DISPATCHED\",\"taskId\":\"executed\",\"confirmationTaskId\":\"task\"}";
     private final InquiryExecution execution = mock(InquiryExecution.class);
     private JdbcTemplate db;
+    private TransactionTemplate tx;
+    private AiChatContinuationService continuations;
     private AiOpsInquiries service;
 
     @BeforeEach
@@ -39,6 +44,7 @@ class AiOpsInquiriesTest {
         var source = new DriverManagerDataSource(TemplateH2Database.newUrl(), "sa", "");
         db = new JdbcTemplate(source);
         var manager = new DataSourceTransactionManager(source);
+        tx = new TransactionTemplate(manager);
         var json = new ObjectMapper().findAndRegisterModules();
         var access = mock(AiSessionAccess.class);
         var session = new AiChatSession();
@@ -47,7 +53,8 @@ class AiOpsInquiriesTest {
         when(access.requireReadable(eq("ops"), anyLong())).thenReturn(session);
         var approvals = OpsApprovalWait.pendingRepair(db, 7L, "ops", "task");
         var filter = new SensitiveDataFilter();
-        var proposals = new InquiryProposals(db, access, approvals, new AiChatContinuationService(db, json, manager), filter, json);
+        continuations = new AiChatContinuationService(db, json, manager);
+        var proposals = new InquiryProposals(db, access, approvals, continuations, filter, json);
         service = new AiOpsInquiries(db, proposals, execution, filter, manager);
         db.update("""
                 UPDATE ai_ops_repair_attempt SET intent_json='{"cause":"capacity token=secret","execution":"PRIVATE",
@@ -91,24 +98,80 @@ class AiOpsInquiriesTest {
         assertThat(db.queryForObject("SELECT COUNT(*) FROM ai_chat_turn", Integer.class)).isOne();
         assertThat(db.queryForObject("SELECT state FROM ai_chat_continuation", String.class)).isEqualTo("WAITING");
         assertThat(db.queryForObject("SELECT status FROM dispatch_confirmation", String.class)).isEqualTo("pending");
-        db.update("UPDATE dispatch_confirmation SET version=version+1");
-        assertThat(read(null).replies()).isEmpty();
-        assertThatThrownBy(() -> read(ONE)).isInstanceOf(BusinessException.class);
         assertThat(mockingDetails(execution).getInvocations()).hasSize(2);
     }
 
+    private enum Change { APPROVAL, RECOVERY, PROPOSAL_VERSION, WAIT_VERSION, INVOCATION }
+
     @ParameterizedTest
-    @ValueSource(strings = {"UPDATE dispatch_confirmation SET version=version+1", "UPDATE ai_chat_continuation SET state='READY'",
-            "UPDATE ai_chat_continuation SET version=version+1", "UPDATE ai_chat_shell_invocation SET origin_run_id='other'",
-            "UPDATE ai_ops_incident SET status='RECOVERED'"})
-    void approvalOrReplacementBetweenInferenceAndPublicationExposesNothing(String change) {
-        var before = read(null);
-        when(execution.answer(any(), any(), anyLong(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
-            db.update(change);
-            return "stale answer";
-        });
-        assertThatThrownBy(() -> ask(ONE, before.revision(), "why?")).isInstanceOf(BusinessException.class);
-        assertThat(db.queryForObject("SELECT COUNT(*) FROM ai_ops_inquiry", Integer.class)).isZero();
+    @EnumSource(Change.class)
+    void approvalOrReplacementBetweenInferenceAndPublicationExposesNothing(Change change) throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(execution.answer(any(), any(), anyLong(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn("first explanation").thenAnswer(call -> {
+                    call.getArgument(9, Runnable.class).run();
+                    entered.countDown();
+                    assertThat(release.await(15, TimeUnit.SECONDS)).isTrue();
+                    return "stale answer";
+                }).thenThrow(new AssertionError("Unexpected inquiry redispatch"));
+        var first = ask(ONE, read(null).revision(), "why?");
+        assertThat(first.state()).isEqualTo(COMPLETED);
+        var second = CompletableFuture.supplyAsync(() -> ask(TWO, first.revision(), "next?"));
+        try {
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            var duplicate = ask(TWO, first.revision(), "next?");
+            assertThat(duplicate.state()).isEqualTo(RUNNING);
+            assertThat(duplicate.replies()).isEqualTo(first.replies());
+            assertThatThrownBy(() -> service.read("ops", 8L, "task", TWO))
+                    .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo(403));
+            changeWhileInFlight(change);
+        } finally {
+            release.countDown();
+        }
+        assertThatThrownBy(() -> second.get(10, TimeUnit.SECONDS)).cause()
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getErrorCode()).isEqualTo("OPS_INQUIRY_CHANGED"));
+        assertThatThrownBy(() -> read(ONE)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> read(TWO)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> ask(TWO, first.revision(), "next?")).isInstanceOf(BusinessException.class);
+        if (change == Change.PROPOSAL_VERSION || change == Change.WAIT_VERSION) {
+            var replacement = read(null);
+            assertThat(replacement.binding()).isNotEqualTo(first.binding());
+            assertThat(replacement.replies()).isEmpty();
+        } else {
+            assertThatThrownBy(() -> read(null)).isInstanceOf(BusinessException.class);
+        }
+        assertThat(mockingDetails(execution).getInvocations()).hasSize(2);
+        assertThat(db.queryForList("SELECT state FROM ai_ops_inquiry_request", String.class))
+                .containsExactlyInAnyOrder("COMPLETED", "FAILED");
+        assertThat(db.queryForList("SELECT id FROM ai_ops_inquiry", Long.class)).containsExactly(first.replyId());
+        assertThat(db.queryForList("SELECT decision FROM ai_chat_input", String.class))
+                .isEqualTo(change == Change.APPROVAL ? List.of("ONCE") : List.of());
+        if (change == Change.APPROVAL) {
+            var claim = continuations.claimReady("wait-task");
+            assertThat(claim).isNotNull();
+            assertThat(claim.answerJson()).isEqualTo(APPROVAL_RECEIPT);
+            assertThat(continuations.claimReady(claim.id())).isNull();
+        }
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM ai_chat_message", Integer.class)).isZero();
+        assertThat(db.queryForList("SELECT status FROM dispatch_confirmation WHERE consumed_at IS NULL AND dispatched_task_id IS NULL",
+                String.class)).containsExactly("pending");
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM job", Integer.class)).isZero();
+    }
+
+    private void changeWhileInFlight(Change change) {
+        switch (change) {
+            case APPROVAL -> {
+                // Exercise the approval handoff and its single resume claim without dispatching a repair.
+                var ready = tx.execute(status -> continuations.markRiskReady("task", APPROVAL_RECEIPT,
+                        7L, AiChatContinuationService.RiskDecision.ONCE));
+                assertThat(ready).isNotNull();
+            }
+            case RECOVERY -> assertThat(db.update("UPDATE ai_ops_incident SET status='RECOVERED'")).isOne();
+            case PROPOSAL_VERSION -> assertThat(db.update("UPDATE dispatch_confirmation SET version=version+1")).isOne();
+            case WAIT_VERSION -> assertThat(db.update("UPDATE ai_chat_continuation SET version=version+1")).isOne();
+            case INVOCATION -> assertThat(db.update("UPDATE ai_chat_shell_invocation SET origin_run_id='other'")).isOne();
+        }
     }
 
     @Test
@@ -142,7 +205,10 @@ class AiOpsInquiriesTest {
         when(execution.answer(any(), any(), anyLong(), any(), any(), any(), any(), any(), any(), any()))
                 .thenThrow(new java.util.concurrent.CancellationException());
         assertThat(ask(ONE, revision, "why?").state()).isEqualTo(UNKNOWN);
+        assertThat(read(ONE).state()).isEqualTo(UNKNOWN);
         assertThat(ask(ONE, revision, "why?").state()).isEqualTo(UNKNOWN);
+        assertThat(db.queryForObject("SELECT state FROM ai_ops_inquiry_request", String.class)).isEqualTo("UNKNOWN");
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM ai_ops_inquiry", Integer.class)).isZero();
         assertThat(mockingDetails(execution).getInvocations()).hasSize(1);
     }
 
