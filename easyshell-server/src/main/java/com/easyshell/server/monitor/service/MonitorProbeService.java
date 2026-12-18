@@ -5,6 +5,7 @@ import com.easyshell.server.ai.channel.ChannelMessageRouter;
 import com.easyshell.server.ai.ops.AiOpsManagedProbeAccess;
 import com.easyshell.server.ai.ops.AiOpsNativeMonitorAccess;
 import com.easyshell.server.ai.ops.MonitorSourceFence;
+import com.easyshell.server.ai.ops.OpsAdmissionBusy;
 import com.easyshell.server.ai.service.ChatNotificationService;
 import com.easyshell.server.monitor.model.MonitorProbe;
 import com.easyshell.server.monitor.repository.MonitorProbeRepository;
@@ -666,6 +667,9 @@ public class MonitorProbeService {
         long duration = Math.max(0, Duration.between(receipt.started(), at).toMillis());
         try {
             persistCompletion(run, failure, at, duration);
+        } catch (OpsAdmissionBusy busy) {
+            // The immutable receipt can be rechecked after releasing the probe and identity locks.
+            throw busy;
         } catch (RuntimeException error) {
             // Legacy synchronous observers retain their rollback contract. A new consumer must retry instead.
             if (!"LEGACY".equals(sampled.getTriggerMode()) || !jdbc.queryForList(

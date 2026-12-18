@@ -34,7 +34,7 @@ record AiOpsMembership(JdbcTemplate jdbc, PlanInput plan) {
 
     boolean lockForSend(String agent, LocalDateTime boundAt) {
         if ("agent".equals(plan.targetType())) return plan.targetIds().contains(agent);
-        var joined = membershipSince(List.of(agent), " FOR UPDATE SKIP LOCKED").get(agent);
+        var joined = membershipSince(List.of(agent), " FOR UPDATE NOWAIT").get(agent);
         return joined != null && !joined.isAfter(boundAt);
     }
 

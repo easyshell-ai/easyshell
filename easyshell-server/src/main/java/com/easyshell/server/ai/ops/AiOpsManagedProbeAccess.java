@@ -32,7 +32,7 @@ public class AiOpsManagedProbeAccess {
                 """, (rs, n) -> new Grant(rs.getLong(1), rs.getString(2), rs.getString(3), AiOpsStore.time(rs, "created_at")),
                 probeId, probeVersion, actorId, agentId, generation).orElse(null);
         if (grant == null || agentId == null || !agentId.equals(grant.agent()) || !agentId.equals(grant.target())) return false;
-        var plan = (sending ? store.lockPlanForSend(grant.planId()) : store.findPlan(grant.planId(), false)).orElse(null);
+        var plan = (sending ? store.lockCollectorPlan(grant.planId()) : store.findPlan(grant.planId(), false)).orElse(null);
         if (plan == null || !plan.enabled() || plan.actorId() != actorId
                 || !targets.current(plan.definition(), actorId, agentId, generation)) return false;
         return sending ? targets.lockSendTarget(plan.definition(), actorId, agentId, grant.createdAt())

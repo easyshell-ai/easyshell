@@ -78,9 +78,9 @@ class AiOpsTargets {
     }
 
     boolean lockSendTarget(PlanInput plan, long actorId, String agentId, LocalDateTime boundAt) {
-        if (jdbc.queryForList("SELECT id FROM sys_user WHERE id=? AND status=1 FOR UPDATE SKIP LOCKED",
-                Long.class, actorId).isEmpty()) return false;
-        return new AiOpsMembership(jdbc, plan).lockForSend(agentId, boundAt);
+        return OpsAdmissionBusy.nowait(() -> !jdbc.queryForList(
+                "SELECT id FROM sys_user WHERE id=? AND status=1 FOR UPDATE NOWAIT", Long.class, actorId).isEmpty()
+                && new AiOpsMembership(jdbc, plan).lockForSend(agentId, boundAt));
     }
 
     private boolean contains(PlanInput plan, String agentId) {

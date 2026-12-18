@@ -1,5 +1,6 @@
 package com.easyshell.server.monitor.service;
 
+import com.easyshell.server.ai.ops.OpsAdmissionBusy;
 import com.easyshell.server.monitor.model.MonitorProbe;
 import com.easyshell.server.monitor.service.MonitorProbeExecutor.Outcome;
 import com.easyshell.server.service.JobSendLedger;
@@ -165,6 +166,8 @@ public class MonitorShellReconciler {
         for (Receipt row : rows) {
             try {
                 check(row);
+            } catch (OpsAdmissionBusy busy) {
+                defer(row, "OPS_ADMISSION_BUSY", 1, false);
             } catch (RuntimeException failure) {
                 log.warn("MONITOR_RECONCILE_FAILED run={}", row.id(), failure);
                 defer(row, "RECONCILE_FAILED", 15, false);

@@ -7,7 +7,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
-import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -141,6 +140,10 @@ class AiOpsStore {
 
     Optional<PlanRow> lockPlanForSend(long id) {
         return optional("SELECT * FROM ai_ops_plan WHERE id=? FOR UPDATE SKIP LOCKED", this::plan, id);
+    }
+
+    Optional<PlanRow> lockCollectorPlan(long id) {
+        return OpsAdmissionBusy.nowait(() -> optional("SELECT * FROM ai_ops_plan WHERE id=? FOR UPDATE NOWAIT", this::plan, id));
     }
 
     record PlanSummary(PlanRow plan, long firing, Start configuration, boolean configurationCurrent,
@@ -453,17 +456,10 @@ class AiOpsStore {
                   AND NOT EXISTS (SELECT 1 FROM host_security_scan h WHERE h.ai_session_id=s.id OR h.active_session_id=s.id)
                   AND NOT EXISTS (SELECT 1 FROM ai_chat_scan_action d WHERE d.investigation_session_id=s.id)
                 """;
-        try {
-            // A streaming snapshot write must not look like a missing or revoked admission.
-            return optional(admission + (sending ? " FOR UPDATE NOWAIT" : ""), this::mapStart, session, actor)
-                    .filter(start -> session.equals(start.sessionId()) && start.origin().validFor(actor, start.incidentId()));
-        } catch (DataAccessException failure) {
-            if (sending && failure.getCause() instanceof SQLException sql
-                    && (sql.getErrorCode() == 3572 || sql.getErrorCode() == 50200)) {
-                throw new OpsAdmissionBusy(failure);
-            }
-            throw failure;
-        }
+        // A streaming snapshot write must not look like a missing or revoked admission.
+        var row = sending ? OpsAdmissionBusy.nowait(() -> optional(admission + " FOR UPDATE NOWAIT", this::mapStart, session, actor))
+                : optional(admission, this::mapStart, session, actor);
+        return row.filter(start -> session.equals(start.sessionId()) && start.origin().validFor(actor, start.incidentId()));
     }
 
     Optional<Start> startView(String session) {

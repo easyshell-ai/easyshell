@@ -499,7 +499,8 @@ class AiOpsNetworkLifecycleIntegrationTest {
         }));
         try {
             removed.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
-            assertThat(Boolean.FALSE.equals(transactions.execute(tx -> opsTargets.lockSendTarget(plan, actor, host)))).isTrue();
+            assertThatThrownBy(() -> transactions.execute(tx -> opsTargets.lockSendTarget(plan, actor, host)))
+                    .isInstanceOf(OpsAdmissionBusy.class);
         } finally {
             commit.complete(null);
             deletion.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
@@ -811,7 +812,11 @@ class AiOpsNetworkLifecycleIntegrationTest {
             var runningRule = request(token, path + "/rules", null).required(0);
             assertThat(runningRule.required("collectorTrial").required("status").asText()).isEqualTo("RUNNING");
             assertThat(runningRule.required("activeInstanceCount").asInt()).isZero();
-            returnSuccess(agent, draftRun, "2\n");
+            if (automatic && followUp) {
+                settleTrialAcrossPlanLock(agent, draftRun, id);
+            } else {
+                returnSuccess(agent, draftRun, "2\n");
+            }
             await().atMost(TIMEOUT).untilAsserted(() -> {
                 var rule = request(token, path + "/rules", null).required(0);
                 assertThat(rule.path("approvalStatus").asText()).isEqualTo("approved");
@@ -1502,6 +1507,37 @@ class AiOpsNetworkLifecycleIntegrationTest {
 
     private String grantState(long id) {
         return jdbc.queryForObject("SELECT state FROM ai_ops_repair_authorization WHERE id=?", String.class, id);
+    }
+
+    private void settleTrialAcrossPlanLock(WebSocket agent, JsonNode execute, long plan) throws Exception {
+        String job = execute.required("jobId").asText();
+        var locked = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        var owner = CompletableFuture.runAsync(() -> transactions.executeWithoutResult(tx -> {
+            jdbc.queryForObject("SELECT id FROM ai_ops_plan WHERE id=? FOR UPDATE", Long.class, plan);
+            locked.complete(null);
+            release.orTimeout(TIMEOUT.toSeconds(), TimeUnit.SECONDS).join();
+        }));
+        try {
+            locked.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            returnSuccess(agent, execute, "2\n");
+            waitForReceipt(job);
+            await().atMost(TIMEOUT).untilAsserted(() -> {
+                var row = jdbc.queryForMap("""
+                        SELECT r.status,r.error_code,r.dispatch_state FROM monitor_probe_run r
+                        JOIN monitor_probe_dispatch d ON d.run_id=r.id WHERE d.job_id=?
+                        """, job);
+                assertThat(row.get("error_code")).isNotNull();
+            });
+            assertThat(jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM monitor_probe_run r JOIN monitor_probe_dispatch d ON d.run_id=r.id
+                    WHERE d.job_id=? AND r.status='RUNNING' AND r.dispatch_state='BOUND'
+                        AND r.error_code='OPS_ADMISSION_BUSY' AND r.next_check_at IS NOT NULL AND r.result_json IS NULL
+                    """, Integer.class, job)).isOne();
+        } finally {
+            release.complete(null);
+            owner.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        }
     }
 
     private void returnSuccess(WebSocket agent, JsonNode execute) throws Exception {
