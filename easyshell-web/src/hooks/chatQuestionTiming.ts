@@ -54,8 +54,10 @@ export function createQuestionTiming(sessionId: string | null) {
         if (Array.isArray(items)) history = new WeakSet(items.filter(item => item && typeof item === 'object'));
       }
       // Keep a small recent window even across a transient omission from a poll.
-      for (const item of questions.slice(0, MAX_PENDING)) {
+      let remaining = MAX_PENDING;
+      for (const item of questions) {
         if (item.sessionId !== sessionId) continue;
+        if (remaining-- === 0) break;
         const sample = pending.get(item.id);
         if (sample && sample.version >= item.version) continue;
         const live = !!activeRun && item.runId === activeRun;

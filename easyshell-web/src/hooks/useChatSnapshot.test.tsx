@@ -130,6 +130,17 @@ describe('local question timing', () => {
     expect(measure).not.toHaveBeenCalled();
   });
 
+  it('samples the selected session even after many pending descendant questions', async () => {
+    const { measure } = clock();
+    const children = Array.from({ length: 40 }, (_, i) => ({ ...pendingQuestion, sessionId: 'child', id: `child-${i}` }));
+    mocks.snapshot.mockResolvedValueOnce({ code: 200, data: { approvals: [], questions: [...children, pendingQuestion] } });
+    const hook = renderHook(() => useChatSnapshot('chat', false));
+    await act(async () => {});
+    hook.result.current.questionMounted(pendingQuestion);
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(measure).toHaveBeenCalledWith('easyshell.chat.question.restore.pending', { start: 0 });
+  });
+
   it('keeps the original stream read through teardown and ignores unrelated run cards', async () => {
     const { measure } = clock();
     const request = deferred();
@@ -173,6 +184,28 @@ describe('local question timing', () => {
 });
 
 describe('session reads and account work', () => {
+  it('reopens an exhausted history after a full window turns over, even during an earlier page read', async () => {
+    const page = (start: number) => Array.from({ length: 200 }, (_, i) => ({ ...pendingQuestion,
+      id: `q-${start + i}`, state: 'ANSWERED' }));
+    const snapshot = (start: number) => ({ code: 200, data: { approvals: [], questions: [], history: page(start) } });
+    mocks.snapshot.mockResolvedValueOnce(snapshot(0)).mockResolvedValueOnce(snapshot(201)).mockResolvedValueOnce(snapshot(402));
+    const { result } = renderHook(() => useChatSnapshot('chat', false));
+    await act(async () => {});
+    mocks.earlier.mockResolvedValueOnce({ code: 200, data: [] });
+    await act(async () => { await result.current.loadOlderQuestions(); });
+    expect(result.current.hasOlderQuestions).toBe(false);
+    await act(async () => result.current.refresh());
+    const slow = deferred();
+    mocks.earlier.mockReturnValueOnce(slow.promise);
+    act(() => { void result.current.loadOlderQuestions(); });
+    await act(async () => result.current.refresh());
+    await act(async () => slow.resolve({ code: 200, data: page(1) }));
+    mocks.earlier.mockResolvedValueOnce({ code: 200, data: page(202) });
+    await act(async () => { await result.current.loadOlderQuestions(); });
+    expect(mocks.earlier).toHaveBeenLastCalledWith('chat', expect.objectContaining({ id: 'q-402' }));
+    expect(new Set(result.current.history.map(item => item.id)).size).toBe(602);
+  });
+
   it('uses the original tree cursor once, preserving timestamp precision and exhaustion across polls', async () => {
     const history = Array.from({ length: 200 }, (_, i) => ({ ...pendingQuestion, state: 'ANSWERED',
       id: `child-${i}`, sessionId: 'child', createdAt: '2026-11-18T10:00:00.123456+08:00' }));

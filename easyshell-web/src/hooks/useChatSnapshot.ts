@@ -79,6 +79,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
   const [questions, setQuestions] = useState<ChatQuestion[]>([]);
   const [history, setHistory] = useState<ChatQuestion[]>([]);
   const [before, setBefore] = useState<HistoryCursor | null>();
+  const latestPage = useRef<Set<string> | null>(null);
   const [paging, setPaging] = useState(false);
   const pageOwner = useRef<object | null>(null);
   const [approvalHistory, setApprovalHistory] = useState<ApprovalHistoryItem[]>([]);
@@ -118,6 +119,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
   }
   useLayoutEffect(() => {
     viewRef.current = view;
+    latestPage.current = null;
     return () => { viewRef.current = null; };
   }, [view]);
   const isCurrentView = useCallback(() => viewRef.current === view && view.epoch === getSessionEpoch(), [view]);
@@ -132,7 +134,7 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
       if (code !== 200 || !Array.isArray(data)) return false;
       const cursor = olderCursor(data);
       if (cursor && cursor.id === before.id) return false;
-      setBefore(cursor);
+      setBefore(previous => previous === before ? cursor : previous);
       setHistory(previous => {
         // A more recent decision or snapshot wins over a delayed page.
         const byId = new Map(data.map(item => [item.id, item]));
@@ -255,7 +257,12 @@ export function useChatSnapshot(sessionId: string | null, running: boolean, stre
         // Merge instead of replace: a decided card must not disappear between the
         // decision response and the next authoritative history projection.
         // The cursor belongs to the original unfiltered tree page, not the displayed timeline.
-        setBefore(previous => previous === undefined ? olderCursor(snapshot.history || []) : previous);
+        const page = snapshot.history ?? [];
+        const cursor = olderCursor(page);
+        // A full window can turn over while hidden. Walk back from the new boundary
+        // in that case; a late older read cannot advance this replacement cursor.
+        if (!latestPage.current || !cursor || !latestPage.current.has(cursor.id)) setBefore(cursor);
+        latestPage.current = new Set(page.map(item => item.id));
         setHistory(previous => {
           const byId = new Map(previous.map(item => [item.id, item]));
           for (const item of snapshot.history || []) byId.set(item.id, item);
