@@ -155,6 +155,22 @@ describe('chat run hook recovery', () => {
     unsubscribe();
   });
 
+  it('restores a facts-only reply from full and compact snapshots without duplicating the live event', async () => {
+    const hook = renderHook(() => useAiChat());
+    await act(async () => hook.result.current.handleSelectSession('session'));
+    const [, onEvent, , , , , onSnapshot] = mocks.send.mock.calls[0];
+    const facts = { sections: [{ header: [{ code: 'disabled', fields: [] }], rows: [] }] };
+    const event = { type: 'FACTS' as const, facts };
+    const expected = { content: '', segments: [{ kind: 'facts', facts }] };
+    act(() => onEvent(event));
+    expect(hook.result.current.liveReply.getSnapshot()).toEqual(expected);
+    act(() => onSnapshot({ ...run, oldestSequence: 1, latestSequence: 1, content: '', events: sequenced([event]) }));
+    expect(hook.result.current.liveReply.getSnapshot()).toEqual(expected);
+    act(() => onSnapshot({ ...run, oldestSequence: 3, latestSequence: 3, content: '', events: [],
+      presentationEvents: [{ ...event, replyTextOffset: 0 }] }));
+    expect(hook.result.current.liveReply.getSnapshot()).toEqual(expected);
+  });
+
   it('replays a verified full ring in sequence, publishing text and tool segments together once', async () => {
     const hook = renderHook(() => useAiChat());
     await act(async () => hook.result.current.handleSelectSession('session'));

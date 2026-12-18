@@ -87,6 +87,19 @@ function terminalReplyFromStream(stream: ActiveStreamState, localMessage?: AiCha
     message: localMessage ?? findTerminalAssistant(stream.messages, stream.sessionId, stream.assistantMessageId) };
 }
 
+function projectedSegments({ segments }: ActiveStreamState): AiChatMessage['segments'] {
+  if (!segments.some(s => s.kind === 'tool' || s.kind === 'facts')) return undefined;
+  return segments.filter(s => s.kind !== 'platformOperation').map(segment => {
+    if (segment.kind !== 'tool') return segment;
+    const { call, approvalTaskId } = segment;
+    return {
+      kind: 'tool', toolCallId: call.toolCallId, toolName: call.toolName,
+      toolArgs: call.toolArgs, toolResult: call.toolResult,
+      questionId: call.questionId, partStatus: call.partStatus, approvalTaskId,
+    };
+  });
+}
+
 /**
  * Optimistic client timestamps must never sort before already-loaded server rows.
  * Persisted LocalDateTime strings carry no timezone offset, so a server in a
@@ -1935,6 +1948,9 @@ export function useAiChat(options?: {
             : [...segments, { kind: 'text', text: value }];
         }
         switch (event.type) {
+          case 'FACTS':
+            if (event.facts) singletonState.segments = [...singletonState.segments, { kind: 'facts', facts: event.facts }];
+            break;
           case 'SESSION':
             if (fromSnapshot) break; // The transport already assigned this snapshot's session.
             if (event.sessionId) {
@@ -2387,6 +2403,7 @@ export function useAiChat(options?: {
         };
         const interrupted: AiChatMessage | undefined = hasPersistedRunMessage(singletonState) ? undefined : {
             id: interruptedId, sessionId: streamSessionId, role: 'assistant',
+            segments: projectedSegments(singletonState),
             toolResults: liveToolResults(singletonState.toolCalls),
             content: `${singletonState.content}\n\n> ${t('workspace.streamInterrupted')}`, createdAt: nextOptimisticCreatedAt(singletonState.messages),
         };
@@ -2411,21 +2428,8 @@ export function useAiChat(options?: {
 
         const tempMsgId = Date.now() + 1;
         let assistantMsg: AiChatMessage | undefined;
-        if (!hasPersistedRunMessage(singletonState) && (singletonState.content || streamError || liveToolResults(singletonState.toolCalls).length || singletonState.segments.some(s => s.kind === 'tool'))) {
-          const tempSegments = singletonState.segments.some(s => s.kind === 'tool')
-            ? singletonState.segments.filter(seg => seg.kind !== 'platformOperation').map(seg => seg.kind === 'text'
-              ? { kind: 'text' as const, text: seg.text }
-              : {
-                kind: 'tool' as const,
-                toolCallId: seg.call.toolCallId,
-                toolName: seg.call.toolName,
-                toolArgs: seg.call.toolArgs,
-                toolResult: seg.call.toolResult,
-                ...(seg.call.questionId ? { questionId: seg.call.questionId } : {}),
-                ...(seg.call.partStatus ? { partStatus: seg.call.partStatus } : {}),
-                ...(seg.approvalTaskId ? { approvalTaskId: seg.approvalTaskId } : {}),
-              })
-            : undefined;
+        const tempSegments = projectedSegments(singletonState);
+        if (!hasPersistedRunMessage(singletonState) && (singletonState.content || streamError || tempSegments || liveToolResults(singletonState.toolCalls).length)) {
           assistantMsg = {
             id: tempMsgId,
             sessionId: streamSessionId,

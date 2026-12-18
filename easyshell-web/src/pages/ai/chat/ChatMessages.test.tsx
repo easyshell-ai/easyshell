@@ -54,6 +54,16 @@ function props(): React.ComponentProps<typeof ChatMessages> {
 
 const thinking = 'ai.chat.thinking';
 
+it('shows facts without an assistant body in both the stream and persisted history', () => {
+  const input = props();
+  const segment = { kind: 'facts' as const, facts: { sections: [{ header: [{ code: 'form_ready', fields: [] }], rows: [] }] } };
+  const view = render(<ChatMessages {...input} loading streamingSegments={[segment]} />);
+  expect(screen.getByText('chatFacts.form_ready')).toBeTruthy();
+  const messages = [{ ...input.messages[1], content: '', segments: [segment] }];
+  view.rerender(<ChatMessages {...input} messages={messages} />);
+  expect(screen.getAllByText('chatFacts.form_ready')).toHaveLength(1);
+});
+
 it('shows investigation progress after tool evidence and a terminal timeout without a live spinner', () => {
   const input = { ...props(), currentSessionId: 'ops_incident_timeout-fixture' };
   const view = render(<ChatMessages {...input} loading

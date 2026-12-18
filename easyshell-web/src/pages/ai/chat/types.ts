@@ -1,4 +1,4 @@
-import type { ExecutionPlan, AiChatMessage, AiToolCall, AgentEvent } from '../../../types';
+import type { ExecutionPlan, AiChatMessage, AiToolCall, AgentEvent, ChatFacts } from '../../../types';
 import type { WorkflowDraftResultEnvelope } from './workflowToolResult';
 
 export interface ApprovalRequest {
@@ -85,6 +85,7 @@ export interface ProcessData {
 
 export type StreamSegment =
   | { kind: 'text'; text: string }
+  | { kind: 'facts'; facts: ChatFacts }
   | { kind: 'tool'; call: AiToolCall; approvalTaskId?: string | null }
   | { kind: 'platformOperation'; operationId: string };
 

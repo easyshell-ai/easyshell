@@ -1,3 +1,4 @@
+import { chatFactsText, chatMessageText } from '../../../utils/chatFacts';
 import React, { useCallback, useMemo, useState } from 'react';
 import { Button, Dropdown, Tag } from 'antd';
 import type { MenuProps } from 'antd';
@@ -72,10 +73,9 @@ export const StreamingToolGroup: React.FC<{
 const actionIcon = (icon: React.ReactNode) => <span aria-hidden="true">{icon}</span>;
 
 type SegmentGroup =
-  | { kind: 'text'; text: string }
+  | Exclude<StreamSegment, { kind: 'tool' }>
   | { kind: 'tools'; calls: AiToolCall[] }
   | { kind: 'questionTool'; call: AiToolCall; question: React.ReactNode }
-  | { kind: 'platformOperation'; operationId: string }
   | { kind: 'delegate' };
 
 function toolCallActive(call: AiToolCall): boolean {
@@ -90,7 +90,7 @@ function shellCallFact(call: AiToolCall, byId?: ReadonlyMap<string, ShellInvocat
 function groupStreamSegments(segments: readonly StreamSegment[], renderQuestion?: (id: string) => React.ReactNode): SegmentGroup[] {
   const groups: SegmentGroup[] = [];
   for (const segment of segments) {
-    if (segment.kind === 'platformOperation') {
+    if (segment.kind === 'platformOperation' || segment.kind === 'facts') {
       groups.push(segment);
       continue;
     }
@@ -125,6 +125,7 @@ export const StreamingSegments: React.FC<{
   renderPlatformOperation?: (id: string) => React.ReactNode;
   renderQuestion?: (id: string) => React.ReactNode;
 }> = ({ segments, results, childSessions, live, approvalsByCallId, shellInvocationsById, renderPlatformOperation, renderQuestion }) => {
+  const { t } = useTranslation();
   const groups = groupStreamSegments(segments, renderQuestion);
   const lastDelegate = groups.reduce((last, group, index) => group.kind === 'delegate' ? index : last, -1);
   const tool = (call: AiToolCall) => <ToolCallView active={toolCallActive(call)}
@@ -136,6 +137,7 @@ export const StreamingSegments: React.FC<{
   return <>
     {groups.map((group, index) => <React.Fragment key={`${group.kind}-${index}`}>
       {group.kind === 'text' ? <MarkdownContent content={maskChatSecrets(group.text)} deferHighlight={live && index === groups.length - 1} />
+        : group.kind === 'facts' ? <div dir="auto" style={{ whiteSpace: 'pre-wrap' }}>{chatFactsText(group.facts, t)}</div>
         : group.kind === 'questionTool' ? <>
             {group.call.toolName !== 'askUser' && tool(group.call)}
             {group.question}
@@ -179,7 +181,7 @@ const MessageRow: React.FC<MessageRowProps> = ({
 }) => {
   const { t } = useTranslation();
   const isUser = message.role === 'user';
-  const handleCopy = useCallback(() => onCopy(message.id, message.content), [message.id, message.content, onCopy]);
+  const handleCopy = useCallback(() => onCopy(message.id, chatMessageText(message, t)), [message, onCopy, t]);
   const menuItems = useMemo<MenuProps['items']>(() => [
     ...(message.role === 'assistant' ? [{
       key: 'process', label: t('chat.viewProcess'), icon: actionIcon(<EyeOutlined />),

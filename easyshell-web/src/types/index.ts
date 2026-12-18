@@ -723,8 +723,18 @@ export interface ChatTargetRef {
   membershipRevision: number | null;
 }
 
+export interface ChatFact {
+  code: string;
+  fields: Array<{ kind: 'VALUE' | 'DOMAIN'; value: string } | { kind: 'MISSING' | 'UNKNOWN' }>;
+}
+
+export interface ChatFacts {
+  sections: Array<{ header: ChatFact[]; rows: ChatFact[][] }>;
+}
+
 export interface AiChatSegment {
-  kind: 'text' | 'tool';
+  kind: 'text' | 'tool' | 'facts';
+  facts?: ChatFacts;
   text?: string;
   toolCallId?: string;
   toolName?: string;
@@ -782,6 +792,7 @@ export type AgentEventType =
   | 'TOOL_CALL'
   | 'TOOL_RESULT'
   | 'CONTENT'
+  | 'FACTS'
   | 'STEP_COMPLETE'
   | 'APPROVAL'
   | 'PLATFORM_OPERATION_CONFIRMATION'
@@ -846,6 +857,7 @@ export interface ExecutionPlan {
 
 export interface AgentEvent {
   type: AgentEventType;
+  facts?: ChatFacts;
   reasoningActive?: boolean;
   agent?: string;
   stepIndex?: number;

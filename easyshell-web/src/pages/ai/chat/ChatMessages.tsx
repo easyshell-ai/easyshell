@@ -137,6 +137,8 @@ function messageStreamSegments(msg: ChatContextMessage): StreamSegment[] | null 
   for (const segment of msg.segments) {
     if (segment.kind === 'text') {
       if (segment.text?.trim()) segments.push({ kind: 'text', text: segment.text });
+    } else if (segment.kind === 'facts' && segment.facts && msg.role === 'assistant') {
+      segments.push({ kind: 'facts', facts: segment.facts });
     } else if (segment.kind === 'tool' && segment.toolName) {
       segments.push({
         kind: 'tool',
@@ -150,7 +152,7 @@ function messageStreamSegments(msg: ChatContextMessage): StreamSegment[] | null 
       });
     }
   }
-  return segments.some(segment => segment.kind === 'tool') ? segments : null;
+  return segments.some(segment => segment.kind !== 'text') ? segments : null;
 }
 
 function hasDelegate(segments: StreamSegment[] | undefined): boolean {

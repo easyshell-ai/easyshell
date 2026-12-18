@@ -69,7 +69,7 @@ export default function LiveReply({
   // progress here; a delegation marker itself has no row.
   const showWait = active && !modelReasoning && !investigating && !waitingForInput && !streamingPlan && !streamingAgent
     && parallelProgress.length === 0 && !reviewResult
-    && !(useSegments ? segments.some(segment => segment.kind === 'tool' && segment.call.toolName !== 'delegateTask')
+    && !(useSegments ? segments.some(segment => segment.kind === 'facts' || segment.kind === 'tool' && segment.call.toolName !== 'delegateTask')
       : streamingToolCalls.length);
 
   return <>

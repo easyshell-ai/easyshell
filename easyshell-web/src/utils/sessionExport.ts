@@ -1,3 +1,4 @@
+import { chatMessageText } from './chatFacts';
 import type { TFunction } from 'i18next';
 import type { AiChatMessage, AiChatSession } from '../types';
 import { maskChatSecrets } from './chatDisplay';
@@ -30,7 +31,7 @@ function messageBlock(message: AiChatMessage, t: TFunction): string {
   const attachments = (message.attachments || []).length
     ? `\n\n${t('sessionExport.attachments')}:\n${(message.attachments || []).map(item => `- ${line(item.name)} (${item.mediaType || t('sessionExport.unknown')}, ${item.sizeBytes ?? 0} bytes, \`${item.id}\`)`).join('\n')}`
     : '';
-  return `### ${role} · ${message.createdAt || t('sessionExport.timeUnknown')}\n\n${line(message.content) || t('sessionExport.noText')}${attachments}\n`;
+  return `### ${role} · ${message.createdAt || t('sessionExport.timeUnknown')}\n\n${line(chatMessageText(message, t)) || t('sessionExport.noText')}${attachments}\n`;
 }
 
 function collectIds(root: AiChatSession, sessions: AiChatSession[], includeChildren: boolean): AiChatSession[] {
