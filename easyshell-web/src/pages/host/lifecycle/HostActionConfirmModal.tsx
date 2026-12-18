@@ -4,7 +4,7 @@ import { Alert, Button, Checkbox, Input, Modal, Space, Typography, message } fro
 import { useTranslation } from 'react-i18next';
 import { visibleError } from '../../../i18n/visibleError';
 import type { HostAction, HostActionType } from '../../../types';
-import { listHostActions, performHostAction } from '../../../api/agentLifecycle';
+import { listHostActions, matchesHostAction, performHostAction, validHostGeneration } from '../../../api/agentLifecycle';
 import type { LifecycleHost } from './actionAvailability';
 import LifecycleStatusTag from './LifecycleStatusTag';
 
@@ -46,7 +46,10 @@ function ConfirmAction({ open, host, action, onClose, onChanged }: Props) {
   const [result, setResult] = useState<HostAction | null>(null);
   const needsHostname = action !== 'RESTART_AGENT';
   const matches = !needsHostname || (!!host.hostname && typedHostname === host.hostname);
-  const blocked = !matches || host.status !== 1 || host.deleting || host.lifecyclePending || host.pending;
+  const [generationChanged, setGenerationChanged] = useState(false);
+  const generation = host.generation;
+  const blocked = !validHostGeneration(generation) || generationChanged || !matches || host.status !== 1
+    || host.deleting || host.lifecyclePending || host.pending;
 
   const submit = async () => {
     if (!current() || sending.current || result || blocked) return;
@@ -56,18 +59,21 @@ function ConfirmAction({ open, host, action, onClose, onChanged }: Props) {
     try {
       const response = await performHostAction(host.agentId, {
         action,
+        expectedGeneration: generation,
         confirm: true,
         force: force || undefined,
         reason: reason.trim() || undefined,
       });
       if (!current()) return;
-      if (response.code === 200 && response.data?.id && response.data.agentId === host.agentId
-          && response.data.action === action && (host.generation == null || response.data.generation === host.generation)) {
+      if (response.errorCode === 'HOST_GENERATION_CHANGED') {
+        setGenerationChanged(true);
+        setError(t('workspace.resourceQualificationReasons.HOST_GENERATION_CHANGED'));
+      } else if (response.code === 200 && matchesHostAction(response.data, host.agentId, action, generation)) {
         setResult(response.data);
         message.success(t('hostLifecycle.hostAction.requestSent'));
         onChanged?.();
       } else {
-        setError(response.message || t('hostLifecycle.hostAction.requestFailed'));
+        setError(response.code !== 200 && response.message || t('hostLifecycle.hostAction.requestFailed'));
       }
     } catch {
       if (current()) setError(t('hostLifecycle.hostAction.requestFailed'));
@@ -78,7 +84,7 @@ function ConfirmAction({ open, host, action, onClose, onChanged }: Props) {
   };
 
   useEffect(() => {
-    if (!result || !['QUEUED', 'SENT', 'ACCEPTED'].includes(result.status)) return;
+    if (!validHostGeneration(generation) || !result || !['QUEUED', 'SENT', 'ACCEPTED'].includes(result.status)) return;
     let active = true;
     let pending = false;
     const timer = window.setInterval(async () => {
@@ -89,13 +95,12 @@ function ConfirmAction({ open, host, action, onClose, onChanged }: Props) {
         if (!active || !current() || response.code !== 200) return;
         const matches = response.data.filter(item => item.id === result.id);
         const next = matches[0];
-        if (matches.length === 1 && next.agentId === result.agentId && next.action === result.action
-            && next.generation === result.generation) setResult(next);
+        if (matches.length === 1 && matchesHostAction(next, host.agentId, action, generation)) setResult(next);
       } catch { /* keep polling; the next attempt may recover */ }
       finally { pending = false; }
     }, 3000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [host.agentId, result, current]);
+  }, [host.agentId, action, generation, result, current]);
 
   const footer = result
     ? [<Button key="close" type="primary" onClick={onClose}>{t('hostLifecycle.common.close')}</Button>]
@@ -168,6 +173,8 @@ function ConfirmAction({ open, host, action, onClose, onChanged }: Props) {
           style={{ marginTop: 6 }}
         />
       </div>
+      {!validHostGeneration(generation) && <Alert type="warning" showIcon
+        title={t('workspace.resourceQualificationReasons.HOST_IDENTITY_INVALID')} style={{ marginTop: 16 }} />}
       {error && <Alert type="error" showIcon title={error} style={{ marginTop: 16 }} />}
     </>}
   </Modal>;

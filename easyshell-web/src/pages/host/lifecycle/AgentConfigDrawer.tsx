@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert, Button, Descriptions, Drawer, Form, InputNumber, Select, Space, Spin, Tabs, Tooltip, Typography, message,
 } from 'antd';
@@ -6,7 +6,8 @@ import { ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 import type { AgentConfigState, AgentConfigValues } from '../../../types';
-import { getAgentConfig, performHostAction, updateAgentConfig } from '../../../api/agentLifecycle';
+import { getAgentConfig, matchesHostAction, performHostAction, updateAgentConfig, validHostGeneration } from '../../../api/agentLifecycle';
+import { useHostKey, useHostOwner } from '../useHostOwner';
 import { getServerInfo } from '../../../api/system';
 import AgentConnectionAddresses from './AgentConnectionAddresses';
 import ConnectionMigrationModal from './ConnectionMigrationModal';
@@ -27,7 +28,7 @@ function formatValue(value: unknown, t: (key: string, options?: Record<string, u
   return String(value);
 }
 
-function ConnectionSettings({ host, onChanged }: Pick<Props, 'host' | 'onChanged'>) {
+function ConnectionSettings({ host, onChanged, generationChanged }: Pick<Props, 'host' | 'onChanged'> & { generationChanged: boolean }) {
   const { t } = useTranslation();
   const [recommendedUrl, setRecommendedUrl] = useState<string>();
   const [loading, setLoading] = useState(true);
@@ -53,19 +54,29 @@ function ConnectionSettings({ host, onChanged }: Pick<Props, 'host' | 'onChanged
     </Spin>
     <Tooltip title={availability.reasonKey && t(availability.reasonKey, availability.reasonOptions)}>
       <span>
-        <Button disabled={!availability.enabled} onClick={() => setMigrationOpen(true)}>
+        <Button disabled={!availability.enabled || generationChanged || !validHostGeneration(host.generation)} onClick={() => setMigrationOpen(true)}>
           {t('inventoryBatchExperience.migrate')}
         </Button>
       </span>
     </Tooltip>
-    {migrationOpen && <ConnectionMigrationModal
-      open host={host} onClose={() => setMigrationOpen(false)} onChanged={onChanged}
+    {migrationOpen && !generationChanged && <ConnectionMigrationModal
+      open host={host} recommendedUrl={recommendedUrl ?? null} onClose={() => setMigrationOpen(false)} onChanged={onChanged}
     />}
   </Space>;
 }
 
-export default function AgentConfigDrawer({ open, host, onClose, onChanged }: Props) {
+export default function AgentConfigDrawer(props: Props) {
+  const { host } = props;
+  const key = useHostKey(host.agentId, host.generation);
+  return props.open ? <HostConfig key={key} {...props} /> : null;
+}
+
+function HostConfig({ open, host, onClose, onChanged }: Props) {
   const { t } = useTranslation();
+  const current = useHostOwner();
+  const writing = useRef(false);
+  const [revision, setRevision] = useState(0);
+  const [generationChanged, setGenerationChanged] = useState(false);
   const [form] = Form.useForm<AgentConfigValues>();
   const [config, setConfig] = useState<AgentConfigState | null>(null);
   const [loading, setLoading] = useState(true);
@@ -75,16 +86,26 @@ export default function AgentConfigDrawer({ open, host, onClose, onChanged }: Pr
   const [saveError, setSaveError] = useState<string | null>(null);
   const [section, setSection] = useState('runtime');
   const runtime = host.runtime;
+  const generation = host.generation;
   const restartAvailability = getActionAvailability(host, 'restartAgent');
-  const restartReason = restartAvailability.enabled
-    ? undefined
+  const restartReason = !validHostGeneration(generation)
+    ? t('workspace.resourceQualificationReasons.HOST_IDENTITY_INVALID')
+    : generationChanged ? t('workspace.resourceQualificationReasons.HOST_GENERATION_CHANGED')
+    : restartAvailability.enabled ? undefined
     : t(restartAvailability.reasonKey || 'hostLifecycle.config.restartUnavailable', restartAvailability.reasonOptions);
 
-  const load = async () => {
+  const load = () => {
+    if (!current() || writing.current || loading) return;
     setLoading(true);
     setLoadError(false);
-    try {
-      const response = await getAgentConfig(host.agentId);
+    setRevision(value => value + 1);
+  };
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const live = () => current() && !controller.signal.aborted;
+    getAgentConfig(host.agentId, controller.signal).then(response => {
+      if (!live()) return;
       if (response.code === 200 && response.data) {
         setConfig(response.data);
         form.setFieldsValue({
@@ -94,36 +115,37 @@ export default function AgentConfigDrawer({ open, host, onClose, onChanged }: Pr
       } else {
         setLoadError(true);
       }
-    } catch {
-      setLoadError(true);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (open) void load();
-    // Loading is intentionally scoped to the drawer open/host identity.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, host.agentId]);
+    }).catch(() => {
+      if (live()) setLoadError(true);
+    }).finally(() => {
+      if (live()) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [current, form, host.agentId, revision]);
 
   const save = async () => {
-    if (saving || !config) return;
+    if (!current() || writing.current || loading || generationChanged || !config || !validHostGeneration(generation)) return;
+    writing.current = true;
     let values: AgentConfigValues;
     try {
       values = await form.validateFields();
     } catch {
+      writing.current = false;
       return;
     }
+    if (!current()) return;
     const payload: AgentConfigValues = {};
     if (config.editable.includes('heartbeatInterval')) payload.heartbeatInterval = values.heartbeatInterval;
     if (config.editable.includes('logLevel')) payload.logLevel = values.logLevel;
     setSaving(true);
     setSaveError(null);
     try {
-      const response = await updateAgentConfig(host.agentId, payload);
-      if (response.code === 200) {
+      const response = await updateAgentConfig(host.agentId, payload, generation);
+      if (!current()) return;
+      if (response.errorCode === 'HOST_GENERATION_CHANGED') {
+        setGenerationChanged(true);
+        setSaveError(t('workspace.resourceQualificationReasons.HOST_GENERATION_CHANGED'));
+      } else if (response.code === 200 && !response.errorCode) {
         if (response.data) setConfig(response.data);
         else setConfig(current => current ? {
           ...current,
@@ -133,36 +155,47 @@ export default function AgentConfigDrawer({ open, host, onClose, onChanged }: Pr
         message.success(t('hostLifecycle.config.saved'));
         onChanged?.();
       } else {
-        setSaveError(response.message || t('hostLifecycle.config.saveFailed'));
+        setSaveError(t('hostLifecycle.config.saveFailed'));
       }
     } catch {
-      setSaveError(t('hostLifecycle.config.saveFailed'));
+      if (current()) setSaveError(t('hostLifecycle.config.saveFailed'));
     } finally {
-      setSaving(false);
+      writing.current = false;
+      if (current()) setSaving(false);
     }
   };
 
   const restart = async () => {
-    if (restarting) return;
+    if (!current() || writing.current || loading || generationChanged || !config?.restartRequired
+        || !restartAvailability.enabled || !validHostGeneration(generation)) return;
+    writing.current = true;
     setRestarting(true);
     try {
-      const response = await performHostAction(host.agentId, { action: 'RESTART_AGENT', confirm: true });
-      if (response.code === 200) {
+      const response = await performHostAction(host.agentId, {
+        action: 'RESTART_AGENT', expectedGeneration: generation, confirm: true,
+      });
+      if (!current()) return;
+      if (response.errorCode === 'HOST_GENERATION_CHANGED') {
+        setGenerationChanged(true);
+        message.error(t('workspace.resourceQualificationReasons.HOST_GENERATION_CHANGED'));
+      } else if (response.code === 200 && matchesHostAction(response.data, host.agentId, 'RESTART_AGENT', generation)) {
         message.success(t('hostLifecycle.config.restartSent'));
         onChanged?.();
       } else {
-        message.error(response.message || t('hostLifecycle.config.restartFailed'));
+        message.error(t('hostLifecycle.config.restartFailed'));
       }
     } catch {
-      message.error(t('hostLifecycle.config.restartFailed'));
+      if (current()) message.error(t('hostLifecycle.config.restartFailed'));
     } finally {
-      setRestarting(false);
+      writing.current = false;
+      if (current()) setRestarting(false);
     }
   };
 
   const editableHeartbeat = config?.editable.includes('heartbeatInterval') ?? false;
   const editableLogLevel = config?.editable.includes('logLevel') ?? false;
   const canEdit = Boolean(config) && (editableHeartbeat || editableLogLevel);
+  const saveDisabled = loading || restarting || generationChanged || !validHostGeneration(generation) || !canEdit;
 
   const runtimePane = <Spin spinning={loading}>
       {loadError ? <Alert
@@ -200,7 +233,7 @@ export default function AgentConfigDrawer({ open, host, onClose, onChanged }: Pr
                 danger
                 size="small"
                 loading={restarting}
-                disabled={!restartAvailability.enabled}
+                disabled={!validHostGeneration(generation) || generationChanged || !restartAvailability.enabled || saving || loading}
                 onClick={() => void restart()}
               >
                 {t('hostLifecycle.config.restartAgent')}
@@ -234,24 +267,26 @@ export default function AgentConfigDrawer({ open, host, onClose, onChanged }: Pr
           ]}
         />
 
-        <Form form={form} layout="vertical" disabled={saving || !canEdit}>
+        {!validHostGeneration(generation) && <Alert type="warning" showIcon
+          title={t('workspace.resourceQualificationReasons.HOST_IDENTITY_INVALID')} />}
+        <Form form={form} layout="vertical" disabled={saving || saveDisabled}>
           <Form.Item
             name="heartbeatInterval"
             label={t('hostLifecycle.config.heartbeat')}
             extra={t('hostLifecycle.config.heartbeatHint')}
             rules={[{ type: 'number', min: 5, max: 3600, message: t('hostLifecycle.config.heartbeatHint') }]}
           >
-            <InputNumber min={5} max={3600} style={{ width: '100%' }} disabled={!editableHeartbeat} />
+            <InputNumber min={5} max={3600} style={{ width: '100%' }} disabled={!editableHeartbeat || saving || saveDisabled} />
           </Form.Item>
           <Form.Item
             name="logLevel"
             label={t('hostLifecycle.config.logLevel')}
             extra={t('hostLifecycle.config.logLevelHint')}
           >
-            <Select options={LOG_LEVELS} disabled={!editableLogLevel} />
+            <Select options={LOG_LEVELS} disabled={!editableLogLevel || saving || saveDisabled} />
           </Form.Item>
           <Space wrap>
-            <Button type="primary" icon={<SaveOutlined />} loading={saving} disabled={!canEdit} onClick={() => void save()}>
+            <Button type="primary" icon={<SaveOutlined />} loading={saving} disabled={saveDisabled} onClick={() => void save()}>
               {saving ? t('hostLifecycle.config.saving') : t('hostLifecycle.config.save')}
             </Button>
             {!canEdit && <Typography.Text type="secondary">{t('hostLifecycle.config.upgrade')}</Typography.Text>}
@@ -288,6 +323,7 @@ export default function AgentConfigDrawer({ open, host, onClose, onChanged }: Pr
       icon={<ReloadOutlined />}
       onClick={() => void load()}
       loading={loading}
+      disabled={saving || restarting}
       aria-label={t('hostLifecycle.common.refresh')}
     />}
   >
@@ -296,7 +332,7 @@ export default function AgentConfigDrawer({ open, host, onClose, onChanged }: Pr
       {
         key: 'connection',
         label: t('inventoryBatchExperience.connectionSettings'),
-        children: <ConnectionSettings key={host.agentId} host={host} onChanged={onChanged} />,
+        children: <ConnectionSettings key={host.agentId} host={host} onChanged={onChanged} generationChanged={generationChanged} />,
       },
     ]} />
   </Drawer>;

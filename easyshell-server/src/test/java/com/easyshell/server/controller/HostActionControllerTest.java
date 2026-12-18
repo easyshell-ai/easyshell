@@ -51,9 +51,21 @@ class HostActionControllerTest {
     }
 
     @Test
+    void generationMustBeAnExactJsonInteger() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        for (String token : List.of("3.5", "\"3\"", "true", "9223372036854775808")) {
+            var request = mapper.readValue("{\"expectedGeneration\":" + token + "}", HostActionRequest.class);
+            assertThat(request.getExpectedGeneration()).isNull();
+        }
+        assertThat(mapper.readValue("{\"expectedGeneration\":3}", HostActionRequest.class)
+                .getExpectedGeneration()).isEqualTo(3L);
+    }
+
+    @Test
     void requestForwardsTheValidatedBodyAndActor() {
         var request = new HostActionRequest();
         request.setAction("RESTART_AGENT");
+        request.setExpectedGeneration(3L);
         request.setConfirm(true);
         var row = new HostActionVO("id", "a", 3, "RESTART_AGENT", "SENT", 7L, null,
                 LocalDateTime.now(), null, null, null);

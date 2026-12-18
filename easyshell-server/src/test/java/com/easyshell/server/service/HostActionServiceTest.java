@@ -119,6 +119,41 @@ class HostActionServiceTest {
     }
 
     @Test
+    void replacementAfterReviewBlocksEvenForcedActionsBeforeReservingAnyReceipt() {
+        var reviewed = request("REBOOT_HOST", true);
+        jdbc.update("UPDATE host_identity SET generation=4 WHERE agent_id='a'");
+        var reserved = new java.util.ArrayList<String>();
+        assertThatThrownBy(() -> service.request("a", reviewed, ACTOR, reserved::add))
+                .isInstanceOfSatisfying(BusinessException.class, failure ->
+                        assertThat(failure.getErrorCode()).isEqualTo("HOST_GENERATION_CHANGED"));
+        assertThat(reserved).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_action", Integer.class)).isZero();
+        verifyNoInteractions(agents, socket, audit);
+    }
+
+    @Test
+    void missingAndInvalidGenerationsCannotAdoptTheCurrentHost() {
+        var request = request("RESTART_AGENT", false);
+        for (Long generation : new Long[]{null, 0L, -1L}) {
+            request.setExpectedGeneration(generation);
+            assertThatThrownBy(() -> service.request("a", request, ACTOR))
+                    .isInstanceOfSatisfying(BusinessException.class, failure ->
+                            assertThat(failure.getErrorCode()).isEqualTo("HOST_GENERATION_REQUIRED"));
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM host_action", Integer.class)).isZero();
+        verifyNoInteractions(agents, socket, audit);
+    }
+
+    @Test
+    void caseInsensitiveLedgerLookupCannotAuthorizeDifferentSpelling() {
+        jdbc.execute("ALTER TABLE host_identity ALTER COLUMN agent_id VARCHAR_IGNORECASE(64) NOT NULL");
+        assertThatThrownBy(() -> service.request("A", request("SHUTDOWN_HOST", false), ACTOR))
+                .isInstanceOfSatisfying(BusinessException.class, failure ->
+                        assertThat(failure.getErrorCode()).isEqualTo("HOST_GENERATION_CHANGED"));
+        verifyNoInteractions(agents, socket, audit);
+    }
+
+    @Test
     void durablyQueuesThenSendsOneFrameAndAuditsRequestAndResult() {
         var result = service.request("a", request("REBOOT_HOST", false), ACTOR);
 
@@ -382,6 +417,7 @@ class HostActionServiceTest {
     private static HostActionRequest request(String action, boolean force) {
         var request = new HostActionRequest();
         request.setAction(action);
+        request.setExpectedGeneration(3L);
         request.setConfirm(true);
         request.setForce(force);
         return request;

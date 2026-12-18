@@ -6,14 +6,18 @@ import com.easyshell.server.service.AgentBootstrapService;
 import com.easyshell.server.service.AgentConfigService;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.ManagedHostLifecycleService;
+import com.easyshell.server.service.ReviewedHost;
 import com.easyshell.server.service.provision.HostProvisionAttempts;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -21,16 +25,60 @@ import static org.mockito.Mockito.*;
 
 class HostAgentLifecycleControllerTest {
     private final AgentBootstrapService bootstrap = mock(AgentBootstrapService.class);
+    private final AgentConfigService config = mock(AgentConfigService.class);
     private final HostAclService acl = mock(HostAclService.class);
     private final ManagedHostLifecycleService lifecycle = mock(ManagedHostLifecycleService.class);
     private final HostProvisionAttempts attempts = mock(HostProvisionAttempts.class);
     private final HostAgentLifecycleController controller = new HostAgentLifecycleController(
-            bootstrap, mock(AgentConfigService.class), acl, lifecycle, attempts);
+            bootstrap, config, acl, lifecycle, attempts);
     private final MockHttpServletResponse response = new MockHttpServletResponse();
     private final ActiveUser actor = new ActiveUser(7L, "owner");
 
     @BeforeEach void authorize() {
         when(acl.canAccess(7L, "agent")).thenReturn(true);
+    }
+
+    @Test void generationAndSwitchMethodAreMandatoryBeforeRouting() throws Exception {
+        for (Long generation : new Long[]{null, -1L, 0L}) {
+            var mode = new HostAgentLifecycleController.ModeSwitchRequest("bound", true, false, generation);
+            var migration = new HostAgentLifecycleController.ConnectionMigrationRequest("https://next.example", true, generation);
+            assertMissingGeneration(() -> controller.modeSwitch("agent", mode, actor, response));
+            assertMissingGeneration(() -> controller.migrateConnection("agent", migration, actor, response));
+            assertMissingGeneration(() -> controller.updateAgentConfig("agent", generation, Map.of("logLevel", "info"), actor));
+        }
+        var fractional = new ObjectMapper().readValue("""
+                {"targetMode":"bound","confirm":true,"expectedAutomatic":true,"expectedGeneration":2.5}
+                """, HostAgentLifecycleController.ModeSwitchRequest.class);
+        assertMissingGeneration(() -> controller.modeSwitch("agent", fractional, actor, response));
+        var noMethod = new HostAgentLifecycleController.ModeSwitchRequest("bound", true, null, 2L);
+        assertThatThrownBy(() -> controller.modeSwitch("agent", noMethod, actor, response))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo("MODE_SWITCH_METHOD_REQUIRED"));
+        verifyNoInteractions(bootstrap, lifecycle, config);
+    }
+
+    private static void assertMissingGeneration(Runnable action) {
+        assertThatThrownBy(action::run).isInstanceOfSatisfying(BusinessException.class, e -> {
+            assertThat(e.getCode()).isEqualTo(400);
+            assertThat(e.getErrorCode()).isEqualTo("HOST_GENERATION_REQUIRED");
+        });
+    }
+
+    @Test void reviewedGenerationTravelsWithTheManualFallbackAndStaysOutsideConfigEdits() throws Exception {
+        var host = new ReviewedHost("agent", 9L);
+        var migration = new ObjectMapper().readValue("""
+                {"targetUrl":"https://next.example","confirm":true,"expectedGeneration":9}
+                """, HostAgentLifecycleController.ConnectionMigrationRequest.class);
+        controller.migrateConnection("agent", migration, actor, response);
+        verify(lifecycle).migrate(host, "https://next.example", true, 7L, "owner");
+        verify(bootstrap).createConnectionMigration(host, "https://next.example", true, 7L, "owner");
+
+        var method = HostAgentLifecycleController.class.getMethod("updateAgentConfig", String.class,
+                Long.class, Map.class, ActiveUser.class);
+        assertThat(method.getParameters()[1].getAnnotation(RequestHeader.class).value()).isEqualTo("X-Host-Generation");
+        var edits = Map.<String, Object>of("logLevel", "warn");
+        controller.updateAgentConfig("agent", 9L, edits, actor);
+        verify(config).updateHostConfig(host, edits, 7L, "owner");
     }
 
     @Test void newRouteRequiresExplicitConfirmationAndQueuesManagedReinstall() throws NoSuchMethodException {

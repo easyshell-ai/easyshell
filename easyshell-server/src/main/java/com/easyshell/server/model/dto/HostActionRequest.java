@@ -1,6 +1,9 @@
 package com.easyshell.server.model.dto;
 
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -13,6 +16,11 @@ public class HostActionRequest {
     private String action;
 
     private Boolean confirm;
+
+    @NotNull
+    @Positive
+    @JsonDeserialize(using = GenerationDeserializer.class)
+    private Long expectedGeneration;
 
     private Boolean force;
 

@@ -56,6 +56,7 @@ public class AgentServiceImpl implements AgentService {
         }
 
         HostIdentityService.Identity identity = hostIdentityService.lock(request.getAgentId());
+        requireExactId(request.getAgentId(), identity.agentId());
         // Binding and retirement acquire this same row lock. Keep the downgrade check and
         // registration in one transaction, including when bootstrapping with a shared secret.
         if (!credentialValidator.permitsLegacyLocked(request.getAgentId())) {
@@ -66,15 +67,16 @@ public class AgentServiceImpl implements AgentService {
         }
 
         boolean retired = hostIdentityService.retired(identity);
+        if (retired && (!authority.isUser() || !Boolean.TRUE.equals(request.getReactivate()))) {
+            throw new BusinessException(409, "Host was deleted; reauthorize it from the console");
+        }
+        Agent agent = agentRepository.findById(request.getAgentId()).orElse(null);
+        if (agent != null) requireExactId(identity.agentId(), agent.getId());
         if (retired) {
-            if (!authority.isUser() || !Boolean.TRUE.equals(request.getReactivate())) {
-                throw new BusinessException(409, "Host was deleted; reauthorize it from the console");
-            }
             auditLogService.logSync(authority.userId(), authority.username(), "AGENT_REACTIVATE",
                     "agent", request.getAgentId(), "Retired host identity reactivated", null, "success");
         }
 
-        Agent agent = agentRepository.findById(request.getAgentId()).orElse(null);
         HostIdentityService.Identity activated = hostIdentityService.activate(identity);
 
         if (agent == null) {
@@ -105,6 +107,10 @@ public class AgentServiceImpl implements AgentService {
         return new AgentService.Registration(agentRepository.save(agent), activated.generation());
     }
 
+    private static void requireExactId(String requested, String stored) {
+        if (!requested.equals(stored)) throw BusinessException.coded(409, "AGENT_IDENTITY_CHANGED");
+    }
+
     @Override
     @Transactional
     public HeartbeatObservation heartbeat(AgentHeartbeatRequest request, String remoteIp,
@@ -117,6 +123,7 @@ public class AgentServiceImpl implements AgentService {
         var identity = credentialGate.lockCurrent(credential);
         Agent agent = agentRepository.findById(request.getAgentId())
                 .orElseThrow(() -> new BusinessException(404, "Agent not found: " + request.getAgentId()));
+        requireExactId(credential.agentId(), agent.getId());
 
         agent.setStatus(1);
         agent.setConnectionIp(remoteIp);

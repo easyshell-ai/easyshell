@@ -114,6 +114,10 @@ public class HostActionService {
             throw new BusinessException(400, "INVALID_AGENT_ID", "Invalid agent id");
         }
         String action = action(request);
+        Long expectedGeneration = request.getExpectedGeneration();
+        if (expectedGeneration == null || expectedGeneration <= 0) {
+            throw new BusinessException(400, "HOST_GENERATION_REQUIRED", "Reviewed host generation required");
+        }
         boolean force = Boolean.TRUE.equals(request.getForce());
         String reason = reason(request.getReason());
         String id = UUID.randomUUID().toString();
@@ -125,8 +129,15 @@ public class HostActionService {
                 throw new BusinessException(409, "AGENT_IDENTITY_INACTIVE",
                         "Agent identity is not active; recovery or reinstall is required");
             }
+            if (!agentId.equals(identity.agentId()) || identity.generation() != expectedGeneration) {
+                throw new BusinessException(409, "HOST_GENERATION_CHANGED", "Reviewed host identity changed");
+            }
+            users.requireActive(user.getId());
             Agent agent = agents.findById(agentId)
                     .orElseThrow(() -> new BusinessException(404, "AGENT_NOT_FOUND", "Agent not found"));
+            if (!agentId.equals(agent.getId())) {
+                throw new BusinessException(409, "HOST_GENERATION_CHANGED", "Reviewed host identity changed");
+            }
             if (!socket.isAgentConnected(agentId)) {
                 throw new BusinessException(409, "AGENT_OFFLINE", "Agent is offline");
             }

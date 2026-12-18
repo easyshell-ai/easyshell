@@ -466,9 +466,11 @@ class HostBatchServiceTest {
         managedInstall("second", 902);
         when(attempts.reinstallCredentialForAgent("manual")).thenReturn(null);
         var calls = new ArrayList<String>();
-        when(managed.migrate(anyString(), anyString(), eq(true), eq(ACTOR.id()), eq(ACTOR.username()), any()))
+        when(managed.migrate(any(ReviewedHost.class), anyString(), eq(true), eq(ACTOR.id()), eq(ACTOR.username()), any()))
                 .thenAnswer(call -> {
-                    String agent = call.getArgument(0);
+                    ReviewedHost host = call.getArgument(0);
+                    assertThat(host.expectedGeneration()).isEqualTo(3L);
+                    String agent = host.agentId();
                     String url = call.getArgument(1);
                     Function<Supplier<AgentBootstrapService.Created>, AgentBootstrapService.Created> admit = call.getArgument(5);
                     calls.add(agent);

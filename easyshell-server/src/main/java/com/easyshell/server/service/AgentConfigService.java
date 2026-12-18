@@ -89,13 +89,9 @@ public class AgentConfigService {
     }
 
     @Transactional
-    public HostConfig updateHostConfig(String agentId, Map<String, Object> body, long actorId, String actorName) {
-        // Share the host admission lock with retirement, re-enrollment and batch configuration.
-        if (agentId == null || !agentId.matches("[A-Za-z0-9_.:-]{1,64}")) {
-            throw new BusinessException(404, "Agent not found");
-        }
-        jdbc.queryForList("SELECT generation FROM host_identity WHERE agent_id=? FOR UPDATE", agentId);
-        requireAgent(agentId);
+    public HostConfig updateHostConfig(ReviewedHost host, Map<String, Object> body, long actorId, String actorName) {
+        host.lock(jdbc);
+        String agentId = host.agentId();
         Map<String, Object> overrides = readOverride(agentId, true);
         overrides.putAll(normalizeEdits(body));
         if (overrides.isEmpty()) {
@@ -105,7 +101,7 @@ public class AgentConfigService {
             try {
                 serialized = json.writeValueAsString(overrides);
             } catch (Exception invalid) {
-                throw new BusinessException(400, "CONFIG_SERIALIZATION_FAILED");
+                throw BusinessException.coded(400, "CONFIG_SERIALIZATION_FAILED");
             }
             jdbc.update("INSERT INTO agent_config_override(agent_id, config_json, updated_by, updated_at) "
                             + "VALUES(?,?,?,CURRENT_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE "
@@ -119,19 +115,19 @@ public class AgentConfigService {
     }
 
     public static Map<String, Object> normalizeEdits(Map<String, Object> body) {
-        if (body == null) throw new BusinessException(400, "CONFIG_BODY_REQUIRED");
+        if (body == null) throw BusinessException.coded(400, "CONFIG_BODY_REQUIRED");
         Map<String, Object> edits = new LinkedHashMap<>();
         for (Map.Entry<String, Object> entry : body.entrySet()) {
             if (!ALLOWED.contains(entry.getKey())) {
-                throw new BusinessException(400, "CONFIG_KEY_NOT_EDITABLE");
+                throw BusinessException.coded(400, "CONFIG_KEY_NOT_EDITABLE");
             }
             if ("heartbeatInterval".equals(entry.getKey())) {
                 int value = integerValue(entry.getValue());
-                if (value < 1 || value > 3600) throw new BusinessException(400, "HEARTBEAT_INTERVAL_OUT_OF_RANGE");
+                if (value < 1 || value > 3600) throw BusinessException.coded(400, "HEARTBEAT_INTERVAL_OUT_OF_RANGE");
                 edits.put("heartbeatInterval", value);
             } else {
                 String level = stringValue(entry.getValue());
-                if (!LOG_LEVELS.contains(level)) throw new BusinessException(400, "LOG_LEVEL_INVALID");
+                if (!LOG_LEVELS.contains(level)) throw BusinessException.coded(400, "LOG_LEVEL_INVALID");
                 edits.put("logLevel", level);
             }
         }
@@ -218,22 +214,22 @@ public class AgentConfigService {
     private static int integerValue(Object value) {
         if (value instanceof Number number) {
             long parsed = number.longValue();
-            if (parsed < Integer.MIN_VALUE || parsed > Integer.MAX_VALUE) throw new BusinessException(400, "INVALID_CONFIG_VALUE");
+            if (parsed < Integer.MIN_VALUE || parsed > Integer.MAX_VALUE) throw BusinessException.coded(400, "INVALID_CONFIG_VALUE");
             return (int) parsed;
         }
         if (value instanceof String text) {
             try {
                 return Integer.parseInt(text.trim());
             } catch (NumberFormatException invalid) {
-                throw new BusinessException(400, "INVALID_CONFIG_VALUE");
+                throw BusinessException.coded(400, "INVALID_CONFIG_VALUE");
             }
         }
-        throw new BusinessException(400, "INVALID_CONFIG_VALUE");
+        throw BusinessException.coded(400, "INVALID_CONFIG_VALUE");
     }
 
     private static String stringValue(Object value) {
         if (value instanceof String text && !text.isBlank()) return text.trim().toLowerCase(java.util.Locale.ROOT);
-        throw new BusinessException(400, "INVALID_CONFIG_VALUE");
+        throw BusinessException.coded(400, "INVALID_CONFIG_VALUE");
     }
 
     public record ConfigV2(String hash, Map<String, String> values, String serverUrl, String mode) { }

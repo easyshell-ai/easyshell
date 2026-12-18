@@ -38,6 +38,27 @@ class AgentServiceImplRegistrationTest {
     }
 
     @Test
+    void registrationCannotActivateAnAliasOfTheStoredIdentityOrAgent() {
+        when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("HOST", 2, true));
+        var error = assertThrows(BusinessException.class,
+                () -> service.register(request(), "127.0.0.1", RegistrationAuthority.registerSecret()));
+        assertEquals("AGENT_IDENTITY_CHANGED", error.getErrorCode());
+        verifyNoInteractions(validator, agents);
+
+        when(identities.lock("host")).thenReturn(new HostIdentityService.Identity("host", 2, true));
+        when(validator.permitsLegacyLocked("host")).thenReturn(true);
+        Agent alias = new Agent();
+        alias.setId("HOST");
+        when(agents.findById("host")).thenReturn(Optional.of(alias));
+        var mismatch = assertThrows(BusinessException.class,
+                () -> service.register(request(), "127.0.0.1", RegistrationAuthority.registerSecret()));
+        assertEquals("AGENT_IDENTITY_CHANGED", mismatch.getErrorCode());
+        verify(identities, never()).activate(any());
+        verify(agents, never()).save(any());
+        verifyNoInteractions(audit);
+    }
+
+    @Test
     void retiredHostCannotRegisterWithSharedSecret() {
         var identity = new HostIdentityService.Identity("host", 1, false);
         when(identities.lock("host")).thenReturn(identity);
@@ -101,7 +122,7 @@ class AgentServiceImplRegistrationTest {
         when(identities.retired(identity)).thenReturn(false);
         when(validator.permitsLegacyLocked("host")).thenReturn(true);
         when(identities.activate(identity)).thenReturn(new HostIdentityService.Identity("host", 1, true));
-        when(agents.findById("host")).thenReturn(Optional.of(new Agent()));
+        when(agents.findById("host")).thenReturn(Optional.empty());
         when(agents.save(any())).thenAnswer(call -> call.getArgument(0));
 
         AgentService.Registration registration = service.register(request(), "127.0.0.1",

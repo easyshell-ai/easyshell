@@ -8,7 +8,10 @@ import com.easyshell.server.service.AgentBootstrapService;
 import com.easyshell.server.service.AgentConfigService;
 import com.easyshell.server.service.HostAclService;
 import com.easyshell.server.service.ManagedHostLifecycleService;
+import com.easyshell.server.service.ReviewedHost;
 import com.easyshell.server.service.provision.HostProvisionAttempts;
+import com.easyshell.server.model.dto.GenerationDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -135,12 +138,12 @@ public class HostAgentLifecycleController {
             @RequestBody(required = false) ModeSwitchRequest request, @CurrentUser ActiveUser actor,
             HttpServletResponse response) {
         noStore(response);
-        if (request == null) throw new BusinessException(400, "TARGET_MODE_REQUIRED");
+        if (request == null) throw BusinessException.coded(400, "TARGET_MODE_REQUIRED");
         requireHost(actor.id(), agentId);
-        AgentBootstrapService.Created automatic = managedLifecycle.switchMode(agentId, request.targetMode(),
-                Boolean.TRUE.equals(request.confirm()), actor.id(), actor.username(), request.expectedAutomatic());
-        return R.ok(automatic != null ? automatic : bootstrap.createModeSwitch(agentId, request.targetMode(),
-                Boolean.TRUE.equals(request.confirm()), actor.id(), actor.username()));
+        var host = new ReviewedHost(agentId, request.expectedGeneration());
+        if (request.expectedAutomatic() == null) throw BusinessException.coded(400, "MODE_SWITCH_METHOD_REQUIRED");
+        return R.ok(managedLifecycle.switchMode(host, request.targetMode(), Boolean.TRUE.equals(request.confirm()),
+                actor.id(), actor.username(), request.expectedAutomatic()));
     }
 
     @GetMapping({"/{agentId}/mode-switch/{id}", "/{agentId}/connection-migration/{id}", "/{agentId}/reinstall-attempt/{id}"})
@@ -157,11 +160,12 @@ public class HostAgentLifecycleController {
             @RequestBody(required = false) ConnectionMigrationRequest request, @CurrentUser ActiveUser actor,
             HttpServletResponse response) {
         noStore(response);
-        if (request == null) throw new BusinessException(400, "TARGET_URL_REQUIRED");
+        if (request == null) throw BusinessException.coded(400, "TARGET_URL_REQUIRED");
         requireHost(actor.id(), agentId);
-        AgentBootstrapService.Created automatic = managedLifecycle.migrate(agentId, request.targetUrl(),
+        var host = new ReviewedHost(agentId, request.expectedGeneration());
+        AgentBootstrapService.Created automatic = managedLifecycle.migrate(host, request.targetUrl(),
                 Boolean.TRUE.equals(request.confirm()), actor.id(), actor.username());
-        return R.ok(automatic != null ? automatic : bootstrap.createConnectionMigration(agentId, request.targetUrl(),
+        return R.ok(automatic != null ? automatic : bootstrap.createConnectionMigration(host, request.targetUrl(),
                 Boolean.TRUE.equals(request.confirm()), actor.id(), actor.username()));
     }
 
@@ -175,9 +179,11 @@ public class HostAgentLifecycleController {
     @PutMapping("/{agentId}/agent-config")
     @PreAuthorize("hasRole('USER')")
     public R<AgentConfigService.HostConfig> updateAgentConfig(@PathVariable String agentId,
+            @RequestHeader(value = "X-Host-Generation", required = false) Long expectedGeneration,
             @RequestBody(required = false) Map<String, Object> body, @CurrentUser ActiveUser actor) {
         requireHost(actor.id(), agentId);
-        return R.ok(agentConfig.updateHostConfig(agentId, body, actor.id(), actor.username()));
+        return R.ok(agentConfig.updateHostConfig(new ReviewedHost(agentId, expectedGeneration), body,
+                actor.id(), actor.username()));
     }
 
     private static void noStore(HttpServletResponse response) {
@@ -202,7 +208,10 @@ public class HostAgentLifecycleController {
 
     public record ModeSwitchOptions(boolean automatic) { }
 
-    public record ModeSwitchRequest(String targetMode, Boolean confirm, Boolean expectedAutomatic) { }
+    public record ModeSwitchRequest(String targetMode, Boolean confirm, Boolean expectedAutomatic,
+            @JsonDeserialize(using = GenerationDeserializer.class) Long expectedGeneration) { }
 
-    public record ConnectionMigrationRequest(String targetUrl, Boolean confirm) { }
+    public record ConnectionMigrationRequest(String targetUrl, Boolean confirm,
+            @JsonDeserialize(using = GenerationDeserializer.class) Long expectedGeneration) { }
+
 }

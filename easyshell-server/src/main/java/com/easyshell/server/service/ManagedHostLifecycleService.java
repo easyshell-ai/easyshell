@@ -4,10 +4,13 @@ import com.easyshell.server.common.exception.BusinessException;
 import com.easyshell.server.service.provision.AttemptContext;
 import com.easyshell.server.service.provision.HostProvisionSettings;
 import com.easyshell.server.service.provision.JschHostProvisionTransport;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.List;
@@ -20,79 +23,97 @@ import java.util.UUID;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class ManagedHostLifecycleService {
 
     private final JdbcTemplate jdbc;
     private final HostProvisionSettings provisionSettings;
     private final JschHostProvisionTransport transport;
     private final AgentBootstrapService bootstrap;
+    private final TransactionTemplate tx;
 
-    public AgentBootstrapService.Created switchMode(String agentId, String targetMode, boolean confirm,
-                                                    long actorId, String actorName) {
-        return switchMode(agentId, targetMode, confirm, actorId, actorName, null);
+    public ManagedHostLifecycleService(JdbcTemplate jdbc, HostProvisionSettings provisionSettings,
+            JschHostProvisionTransport transport, AgentBootstrapService bootstrap, PlatformTransactionManager manager) {
+        this.jdbc = jdbc;
+        this.provisionSettings = provisionSettings;
+        this.transport = transport;
+        this.bootstrap = bootstrap;
+        this.tx = new TransactionTemplate(manager);
     }
 
     public boolean canSwitchModeAutomatically(String agentId) {
-        return modeSwitchTarget(agentId) != null;
+        return automaticTarget(agentId) != null;
     }
 
-    private Managed modeSwitchTarget(String agentId) {
+    private Managed automaticTarget(String agentId) {
         Managed managed = managed(agentId);
         return managed != null && managed.hasCredential() ? managed : null;
     }
 
-    public AgentBootstrapService.Created switchMode(String agentId, String targetMode, boolean confirm,
-                                                    long actorId, String actorName, Boolean expectedAutomatic) {
-        Managed managed = modeSwitchTarget(agentId);
-        if (expectedAutomatic != null && expectedAutomatic != (managed != null)) {
-            throw new BusinessException(409, "MODE_SWITCH_METHOD_CHANGED");
-        }
-        if (managed == null) return null;
-        AgentBootstrapService.Created created = bootstrap.createManagedModeSwitch(agentId, targetMode, confirm,
-                actorId, actorName, managed.target());
-        return execute(managed, created, actorId, "SWITCH_MODE");
+    @Transactional(propagation = Propagation.NEVER)
+    public AgentBootstrapService.Created switchMode(ReviewedHost host, String targetMode, boolean confirm,
+                                                    long actorId, String actorName, boolean expectedAutomatic) {
+        // Choose the method and admit even the manual path in the same identity transaction.
+        record Switch(Managed managed, AgentBootstrapService.Created created) { }
+        var admitted = tx.execute(ignored -> {
+            host.lock(jdbc);
+            Managed managed = automaticTarget(host.agentId());
+            if (expectedAutomatic != (managed != null)) {
+                throw BusinessException.coded(409, "MODE_SWITCH_METHOD_CHANGED");
+            }
+            var created = bootstrap.createModeSwitch(host, targetMode, confirm, actorId, actorName,
+                    managed == null ? null : managed.target());
+            return new Switch(managed, created);
+        });
+        return admitted.managed() == null ? admitted.created()
+                : execute(host, admitted.managed(), admitted.created(), actorId, "SWITCH_MODE");
     }
 
-    public AgentBootstrapService.Created migrate(String agentId, String targetUrl, boolean confirm,
+    @Transactional(propagation = Propagation.NEVER)
+    public AgentBootstrapService.Created migrate(ReviewedHost host, String targetUrl, boolean confirm,
                                                   long actorId, String actorName) {
-        return migrate(agentId, targetUrl, confirm, actorId, actorName, java.util.function.Supplier::get);
+        return migrate(host, targetUrl, confirm, actorId, actorName, java.util.function.Supplier::get);
     }
 
     /**
      * The admission callback creates and binds the bootstrap session before SSH dispatch.
      * The earlier SSH preflight verifies reachability without changing the target.
      */
-    public AgentBootstrapService.Created migrate(String agentId, String targetUrl, boolean confirm,
+    @Transactional(propagation = Propagation.NEVER)
+    public AgentBootstrapService.Created migrate(ReviewedHost host, String targetUrl, boolean confirm,
             long actorId, String actorName,
             java.util.function.Function<java.util.function.Supplier<AgentBootstrapService.Created>,
                     AgentBootstrapService.Created> admission) {
-        Managed managed = managed(agentId);
-        if (managed == null || !managed.hasCredential()) return null;
-        if (!confirm) throw new BusinessException(400, "EXPLICIT_CONFIRMATION_REQUIRED");
+        if (!confirm) throw BusinessException.coded(400, "EXPLICIT_CONFIRMATION_REQUIRED");
         String target = AgentServerUrlService.trimUrl(targetUrl);
         AgentServerUrlService.validateOrigin(target);
+        Managed managed = tx.execute(ignored -> {
+            host.lock(jdbc);
+            return automaticTarget(host.agentId());
+        });
+        if (managed == null) return null;
         var preflight = context(managed, actorId, "MIGRATE_PREFLIGHT");
         try {
             transport.runShell(preflight, AgentInstallScript.checkServerCommand(target), 20_000, managed.hostKey());
         } catch (Exception unavailable) {
-            throw new BusinessException(409, "AGENT_MIGRATION_TARGET_UNVERIFIED");
+            throw BusinessException.coded(409, "AGENT_MIGRATION_TARGET_UNVERIFIED");
         }
         AgentBootstrapService.Created created = admission.apply(() -> bootstrap.createManagedConnectionMigration(
-                agentId, target, confirm, actorId, actorName, managed.target()));
-        return execute(managed, created, actorId, "MIGRATE_URL");
+                host, target, confirm, actorId, actorName, managed.target()));
+        return execute(host, managed, created, actorId, "MIGRATE_URL");
     }
 
     public boolean canMigrateAutomatically(String agentId) {
-        return modeSwitchTarget(agentId) != null;
+        return automaticTarget(agentId) != null;
     }
 
-    private AgentBootstrapService.Created execute(Managed managed, AgentBootstrapService.Created created, long actorId,
-            String operation) {
+    private AgentBootstrapService.Created execute(ReviewedHost host, Managed managed,
+            AgentBootstrapService.Created created, long actorId, String operation) {
         if (created.command() == null || created.command().isBlank()) {
-            throw new BusinessException(503, "MANAGED_COMMAND_UNAVAILABLE");
+            throw BusinessException.coded(503, "MANAGED_COMMAND_UNAVAILABLE");
         }
         AttemptContext context = context(managed, actorId, operation);
+        // Recheck after admission commits, never after SSH: registration can legitimately rotate the identity.
+        tx.executeWithoutResult(ignored -> host.lock(jdbc));
         boolean transportUncertain = false;
         try {
             // A failed download must not be reported as a successful empty installer run.
@@ -144,12 +165,12 @@ public class ManagedHostLifecycleService {
     private AttemptContext context(Managed managed, long actorId, String operation) {
         String secret = "key".equals(managed.authType())
                 ? managed.privateKeyEncrypted() : managed.passwordEncrypted();
-        if (secret == null || secret.isBlank()) throw new BusinessException(503, "MANAGED_SSH_CREDENTIAL_UNAVAILABLE");
+        if (secret == null || secret.isBlank()) throw BusinessException.coded(503, "MANAGED_SSH_CREDENTIAL_UNAVAILABLE");
         HostProvisionSettings.Snapshot settings;
         try {
             settings = provisionSettings.freeze();
         } catch (RuntimeException unavailable) {
-            throw new BusinessException(503, "MANAGED_SSH_TRUST_UNAVAILABLE");
+            throw BusinessException.coded(503, "MANAGED_SSH_TRUST_UNAVAILABLE");
         }
         return new AttemptContext(UUID.randomUUID().toString(), "auto-" + UUID.randomUUID(), operation,
                 managed.credentialId(), actorId, managed.ip(), managed.port(), managed.username(),
@@ -161,13 +182,16 @@ public class ManagedHostLifecycleService {
         if (agentId == null || agentId.isBlank()) return null;
         List<Managed> rows = jdbc.query("SELECT i.id install_id,i.revision,c.id credential_id,c.ip,c.ssh_port,"
                         + "c.ssh_username,c.auth_type,c.ssh_password_encrypted,c.ssh_private_key_encrypted,"
-                        + "c.target_revision,i.install_nonce,i.host_key_sha256 FROM host_managed_install i JOIN host_credential c "
+                        + "c.target_revision,i.install_nonce,i.host_key_sha256,i.agent_id FROM host_managed_install i JOIN host_credential c "
                         + "ON c.id=i.credential_id WHERE i.agent_id=? AND i.lifecycle='INSTALLED' "
                         + "AND c.archived_at IS NULL AND i.target_revision=c.target_revision "
                         + "ORDER BY i.created_at DESC,i.id DESC LIMIT 2",
-                (rs, row) -> new Managed(rs.getString(1), rs.getLong(2), rs.getLong(3), rs.getString(4),
-                        rs.getInt(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9),
-                        String.valueOf(rs.getLong(10)), rs.getString(11), rs.getString(12)), agentId);
+                (rs, row) -> {
+                    if (!agentId.equals(rs.getString("agent_id"))) return null;
+                    return new Managed(rs.getString(1), rs.getLong(2), rs.getLong(3), rs.getString(4),
+                            rs.getInt(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9),
+                            String.valueOf(rs.getLong(10)), rs.getString(11), rs.getString(12));
+                }, agentId);
         return rows.size() == 1 ? rows.get(0) : null;
     }
 

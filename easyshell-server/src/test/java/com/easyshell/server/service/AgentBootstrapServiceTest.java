@@ -10,6 +10,8 @@ import com.easyshell.server.repository.MetricSnapshotRepository;
 import com.easyshell.server.repository.SystemConfigRepository;
 import com.easyshell.server.security.AgentCredentialGenerationValidator;
 import com.easyshell.server.service.impl.AgentServiceImpl;
+import com.easyshell.server.service.provision.HostProvisionSettings;
+import com.easyshell.server.service.provision.JschHostProvisionTransport;
 import com.easyshell.server.util.CryptoUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.easyshell.server.support.TemplateH2Database;
@@ -19,6 +21,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Timestamp;
@@ -130,10 +133,72 @@ class AgentBootstrapServiceTest {
     }
 
     @Test
+    void staleManualRequestsCannotIssueTokensOrReserveTheReplacementHost() {
+        seedHost("ag_replaced", 4, false, 1, null);
+        seedManagedInstall("ag_replaced");
+        var old = new ReviewedHost("ag_replaced", 3L);
+        tx.executeWithoutResult(status -> {
+            assertChanged(() -> bootstrap.createModeSwitch(old, "bound", true, 7L, "tester", null));
+            assertChanged(() -> bootstrap.createConnectionMigration(old, "https://next.example.test", true, 7L, "tester"));
+        });
+        verifyNoInteractions(artifacts);
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM agent_enrollment_token WHERE agent_id='ag_replaced'", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bootstrap_session WHERE agent_id='ag_replaced'", Integer.class));
+        assertNull(jdbc.queryForObject("SELECT lifecycle_session_id FROM host_credential WHERE id=71", String.class));
+    }
+
+    @Test
+    void rotationDuringManagedPreflightRejectsAdmissionWithoutReservationOrInstaller() throws Exception {
+        seedHost("ag_move", 3, false, 1, null);
+        seedManagedInstall("ag_move");
+        jdbc.update("UPDATE host_credential SET ssh_password_encrypted='encrypted' WHERE id=71");
+        var transport = mock(JschHostProvisionTransport.class);
+        when(transport.runShell(any(), contains("/api/health"), eq(20_000), anyString())).thenAnswer(call -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+            jdbc.update("UPDATE host_identity SET generation=4 WHERE agent_id='ag_move'");
+            return "ok";
+        });
+        var lifecycle = new ManagedHostLifecycleService(jdbc, mock(HostProvisionSettings.class), transport,
+                bootstrap, tx.getTransactionManager());
+        assertChanged(() -> lifecycle.migrate(new ReviewedHost("ag_move", 3L), "https://next.example.test",
+                true, 7L, "tester", create -> tx.execute(status -> create.get())));
+        verify(transport).runShell(any(), contains("/api/health"), eq(20_000), anyString());
+        verifyNoMoreInteractions(transport);
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bootstrap_session WHERE agent_id='ag_move'", Integer.class));
+        assertNull(jdbc.queryForObject("SELECT lifecycle_session_id FROM host_credential WHERE id=71", String.class));
+    }
+
+    @Test
+    void staleOrInactiveConfigWritesLeaveTheReplacementOverrideAndAuditUntouched() {
+        seedHost("ag_cfg", 4, false, 0, null);
+        var audit = mock(AuditLogService.class);
+        var config = new AgentConfigService(jdbc, agents, mock(SystemConfigService.class), mock(AgentRuntimeService.class),
+                serverUrls, audit, new ObjectMapper());
+        String original = "{\"logLevel\":\"info\"}";
+        jdbc.update("INSERT INTO agent_config_override(agent_id,config_json,updated_by,updated_at) "
+                + "VALUES('ag_cfg',?,8,CURRENT_TIMESTAMP(6))", original);
+        var edits = Map.<String, Object>of("logLevel", "debug");
+        tx.executeWithoutResult(status -> {
+            assertChanged(() -> config.updateHostConfig(new ReviewedHost("ag_cfg", 3L), edits, 7L, "tester"));
+            jdbc.update("UPDATE host_identity SET active=0 WHERE agent_id='ag_cfg'");
+            assertChanged(() -> config.updateHostConfig(new ReviewedHost("ag_cfg", 4L), edits, 7L, "tester"));
+        });
+        verifyNoInteractions(audit);
+        assertEquals(original, jdbc.queryForObject("SELECT config_json FROM agent_config_override WHERE agent_id='ag_cfg'", String.class));
+    }
+
+    private static void assertChanged(Runnable action) {
+        var failure = assertThrows(BusinessException.class, action::run);
+        assertEquals(409, failure.getCode());
+        assertEquals("HOST_GENERATION_CHANGED", failure.getErrorCode());
+    }
+
+    @Test
     void migrationCompletionIsScopedToTheExpectedAgentModeAndGeneration() {
         seedHost("ag_bound_move", 3, true, 0, null);
         tx.executeWithoutResult(status -> {
-            var move = bootstrap.createConnectionMigration("ag_bound_move", "https://next.example.test", true, 7L, "tester");
+            var move = bootstrap.createConnectionMigration(new ReviewedHost("ag_bound_move", 3L),
+                    "https://next.example.test", true, 7L, "tester");
             assertEquals("bound", move.mode());
             assertEquals(3L, move.generation());
             assertEquals(bootstrap.migrationProof(move.id()), bootstrap.bootstrapConfig(move.token(), "amd64").migrationProof());
@@ -153,14 +218,15 @@ class AgentBootstrapServiceTest {
         String agentId = "ag_managed_move";
         seedHost(agentId, 3, true, 0, null);
         var target = seedManagedInstall(agentId);
-        var move = tx.execute(status -> bootstrap.createManagedConnectionMigration(agentId,
+        var host = new ReviewedHost(agentId, 3L);
+        var move = tx.execute(status -> bootstrap.createManagedConnectionMigration(host,
                 "https://next.example.test", true, 7L, "tester", target));
         assertEquals("FAILED", tx.execute(status -> bootstrap.failMigrationFromInstaller(move.token(), false)));
         assertEquals(move.id(), jdbc.queryForObject("SELECT lifecycle_session_id FROM host_credential WHERE id=71", String.class));
         assertEquals("FAILED", tx.execute(status -> bootstrap.failMigrationFromInstaller(move.token(), true)));
         assertNull(jdbc.queryForObject("SELECT lifecycle_session_id FROM host_credential WHERE id=71", String.class));
 
-        var retry = tx.execute(status -> bootstrap.createManagedConnectionMigration(agentId,
+        var retry = tx.execute(status -> bootstrap.createManagedConnectionMigration(host,
                 "https://next.example.test", true, 7L, "tester", target));
         assertEquals("FAILED", tx.execute(status -> bootstrap.failMigrationFromInstaller(move.token(), true)));
         assertEquals(retry.id(), jdbc.queryForObject("SELECT lifecycle_session_id FROM host_credential WHERE id=71", String.class));
@@ -203,7 +269,8 @@ class AgentBootstrapServiceTest {
         var runtime = new AgentRuntimeService(new ObjectMapper(), jdbc);
         tx.executeWithoutResult(status -> {
             jdbc.execute("SET TIME ZONE '-08:00'");
-            var migration = bootstrap.createConnectionMigration("ag_edge", "http://new.example.test", true, 7L, "tester");
+            var migration = bootstrap.createConnectionMigration(new ReviewedHost("ag_edge", 2L),
+                    "http://new.example.test", true, 7L, "tester");
             var agent = stored.get("ag_edge");
             runtime.enrich(agent);
             assertTrue(agent.getLifecyclePending());
@@ -297,7 +364,8 @@ class AgentBootstrapServiceTest {
     @Test
     void modeSwitchRetiresTheBoundIdentityOnlyWhenTheNewAgentRegisters() {
         seedHost("ag_bound", 2, true, 0, null);
-        var created = tx.execute(status -> bootstrap.createModeSwitch("ag_bound", "legacy", true, 7L, "tester"));
+        var created = tx.execute(status -> bootstrap.createModeSwitch(new ReviewedHost("ag_bound", 2L),
+                "legacy", true, 7L, "tester", null));
         assertEquals("legacy", created.mode());
         assertEquals("SWITCH_MODE", created.operation());
         assertEquals(2L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_bound'", Long.class));
@@ -309,12 +377,19 @@ class AgentBootstrapServiceTest {
         assertEquals(2L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_bound'", Long.class));
         tx.executeWithoutResult(status -> bootstrap.consumeForLegacyRegistration(created.token(), created.agentId()));
         assertEquals(3L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_bound'", Long.class));
+        assertEquals(3L, bootstrap.status(created.agentId(), created.id()).generation());
+        tx.executeWithoutResult(status -> {
+            bootstrap.recordInstallerVerification(created.token(), null);
+            bootstrap.acceptAuthenticatedReconnect(created.agentId(), 3L, "legacy", AgentBootstrapService.hash(created.token()));
+        });
+        assertEquals("COMPLETED", bootstrap.status(created.agentId(), created.id()).status());
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id='ag_bound'", Integer.class));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_key_challenge WHERE agent_id='ag_bound'", Integer.class));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_enrollment_token WHERE agent_id='ag_bound' AND consumed_at IS NULL", Integer.class));
 
         seedHost("ag_online", 4, true, 1, java.time.LocalDateTime.now());
-        var online = tx.execute(status -> bootstrap.createModeSwitch("ag_online", "legacy", true, 7L, "tester"));
+        var online = tx.execute(status -> bootstrap.createModeSwitch(new ReviewedHost("ag_online", 4L),
+                "legacy", true, 7L, "tester", null));
         assertEquals("legacy", online.mode());
         tx.executeWithoutResult(status -> bootstrap.cancel(online.id(), 7L, "tester"));
         assertEquals(4L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_online'", Long.class));
@@ -323,7 +398,8 @@ class AgentBootstrapServiceTest {
                 bootstrap.consumeForLegacyRegistration(online.token(), online.agentId())));
 
         seedHost("ag_legacy", 2, false, 0, null);
-        var up = tx.execute(status -> bootstrap.createModeSwitch("ag_legacy", "bound", true, 7L, "tester"));
+        var up = tx.execute(status -> bootstrap.createModeSwitch(new ReviewedHost("ag_legacy", 2L),
+                "bound", true, 7L, "tester", null));
         assertEquals(2L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_legacy'", Long.class));
         assertEquals("bound", up.mode());
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id='ag_legacy'", Integer.class));
@@ -336,7 +412,7 @@ class AgentBootstrapServiceTest {
         seedHost("ag_artifact", 2, true, 1, java.time.LocalDateTime.now());
         when(artifacts.sha256("amd64")).thenThrow(new BusinessException(503, "AGENT_ARTIFACT_UNAVAILABLE"));
         assertThrows(BusinessException.class, () -> tx.execute(status ->
-                bootstrap.createModeSwitch("ag_artifact", "legacy", true, 7L, "tester")));
+                bootstrap.createModeSwitch(new ReviewedHost("ag_artifact", 2L), "legacy", true, 7L, "tester", null)));
         assertEquals(2L, jdbc.queryForObject("SELECT generation FROM host_identity WHERE agent_id='ag_artifact'", Long.class));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bound_key WHERE agent_id='ag_artifact'", Integer.class));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_bootstrap_session WHERE agent_id='ag_artifact'", Integer.class));
@@ -358,7 +434,8 @@ class AgentBootstrapServiceTest {
         assertEquals(AgentConfigService.hash(v2.values()), v2.hash());
         assertEquals("http://127.0.0.1:18080", v2.serverUrl());
 
-        var updated = tx.execute(status -> config.updateHostConfig("ag_cfg",
+        var host = new ReviewedHost("ag_cfg", 1L);
+        var updated = tx.execute(status -> config.updateHostConfig(host,
                 Map.of("heartbeatInterval", 60, "logLevel", "debug"), 7L, "tester"));
         assertEquals(60, updated.desired().get("heartbeatInterval"));
         assertEquals("debug", updated.desired().get("logLevel"));
@@ -367,11 +444,11 @@ class AgentBootstrapServiceTest {
         assertEquals("60", tx.execute(status -> config.configV2("ag_cfg")).values().get("agent.heartbeat.interval"));
 
         assertThrows(BusinessException.class, () -> tx.executeWithoutResult(status ->
-                config.updateHostConfig("ag_cfg", Map.of("fileRoot", "/"), 7L, "tester")));
+                config.updateHostConfig(host, Map.of("fileRoot", "/"), 7L, "tester")));
         assertThrows(BusinessException.class, () -> tx.executeWithoutResult(status ->
-                config.updateHostConfig("ag_cfg", Map.of("heartbeatInterval", 0), 7L, "tester")));
+                config.updateHostConfig(host, Map.of("heartbeatInterval", 0), 7L, "tester")));
         assertThrows(BusinessException.class, () -> tx.executeWithoutResult(status ->
-                config.updateHostConfig("ag_cfg", Map.of("logLevel", "trace"), 7L, "tester")));
+                config.updateHostConfig(host, Map.of("logLevel", "trace"), 7L, "tester")));
 
         Agent agent = stored.get("ag_cfg");
         agent.setRuntimeJson("{\"heartbeatInterval\":60,\"logLevel\":\"debug\",\"configHash\":\""

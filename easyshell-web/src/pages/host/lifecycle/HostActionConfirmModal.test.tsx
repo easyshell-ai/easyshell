@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { message } from 'antd';
+import { clearSession } from '../../../api/request';
 import HostActionConfirmModal from './HostActionConfirmModal';
 import DeleteHostModal from './DeleteHostModal';
 import { performHostAction, listHostActions, listPendingHostCommands, cancelPendingHostCommand } from '../../../api/agentLifecycle';
@@ -11,13 +12,14 @@ vi.mock('react-i18next', async () => {
   const { translateForTest } = await import('../../../i18n/testTranslate');
   return { useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => translateForTest('en-US', key, options) }) };
 });
-vi.mock('../../../api/agentLifecycle', () => ({
+vi.mock('../../../api/agentLifecycle', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../api/agentLifecycle')>(),
   performHostAction: vi.fn(), listHostActions: vi.fn(), listPendingHostCommands: vi.fn(), cancelPendingHostCommand: vi.fn(),
 }));
 vi.mock('../../../api/host', () => ({ deleteHost: vi.fn(), getHostUninstallInfo: vi.fn(), uninstallAndDeleteHost: vi.fn() }));
 
 const host: LifecycleHost = {
-  agentId: 'ag_power', hostname: 'power-host', status: 1, mode: 'bound', runtime: null, capabilities: null,
+  agentId: 'ag_power', hostname: 'power-host', generation: 4, status: 1, mode: 'bound', runtime: null, capabilities: null,
 };
 
 beforeAll(() => {
@@ -32,6 +34,53 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('high-risk host actions', () => {
+  it.each([undefined, null, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])('blocks an invalid generation: %s', generation => {
+    render(<HostActionConfirmModal open host={{ ...host, generation }} action="RESTART_AGENT" onClose={vi.fn()} />);
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'Confirm action' });
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(submit);
+    expect(performHostAction).not.toHaveBeenCalled();
+  });
+
+  it.each([{ generation: undefined }, { generation: 5 }, { agentId: 'AG_POWER' }, { action: 'REBOOT_HOST' }, { id: ' ' }])(
+    'rejects a mismatched receipt: %j', async mismatch => {
+      const changed = vi.fn();
+      vi.mocked(performHostAction).mockResolvedValue({ code: 200, message: 'OK', data: {
+        id: 'action-1', agentId: host.agentId, generation: 4, action: 'RESTART_AGENT', status: 'SENT', ...mismatch,
+      } } as never);
+      render(<HostActionConfirmModal open host={host} action="RESTART_AGENT" onClose={vi.fn()} onChanged={changed} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm action' }));
+      expect(await screen.findByText('Could not send the host action')).toBeTruthy();
+      expect(changed).not.toHaveBeenCalled();
+      expect(message.success).not.toHaveBeenCalled();
+      expect(listHostActions).not.toHaveBeenCalled();
+    },
+  );
+
+  it('blocks another submission after the server reports a generation change', async () => {
+    vi.mocked(performHostAction).mockResolvedValue({ code: 409, errorCode: 'HOST_GENERATION_CHANGED', message: '', data: null } as never);
+    render(<HostActionConfirmModal open host={host} action="RESTART_AGENT" onClose={vi.fn()} />);
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'Confirm action' });
+    fireEvent.click(submit);
+    await screen.findByText('Host generation has changed');
+    expect(submit.disabled).toBe(true);
+    expect(performHostAction).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish an exact receipt after the account epoch changes', async () => {
+    let finish!: (value: never) => void;
+    vi.mocked(performHostAction).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const changed = vi.fn();
+    render(<HostActionConfirmModal open host={host} action="RESTART_AGENT" onClose={vi.fn()} onChanged={changed} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm action' }));
+    await act(async () => { clearSession(); });
+    await act(async () => { finish({ code: 200, data: { id: 'action-1', action: 'RESTART_AGENT',
+      agentId: host.agentId, generation: 4, status: 'SENT' } } as never); });
+    expect(changed).not.toHaveBeenCalled();
+    expect(message.success).not.toHaveBeenCalled();
+    expect(screen.queryByText('Sent')).toBeNull();
+  });
+
   it('resets confirmation on replacement and discards a late action receipt', async () => {
     let finish!: (value: never) => void;
     vi.mocked(performHostAction).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -84,7 +133,7 @@ describe('high-risk host actions', () => {
   it('requires the exact hostname before rebooting and shows the Agent result', async () => {
     vi.mocked(performHostAction).mockResolvedValue({
       code: 200,
-      data: { id: 'action-1', agentId: 'ag_power', action: 'REBOOT_HOST', status: 'SENT', createdAt: '2026-11-27T22:00:00Z' },
+      data: { id: 'action-1', agentId: 'ag_power', generation: 4, action: 'REBOOT_HOST', status: 'SENT', createdAt: '2026-11-27T22:00:00Z' },
     } as never);
     render(<HostActionConfirmModal open host={host} action="REBOOT_HOST" onClose={vi.fn()} />);
 
@@ -98,7 +147,7 @@ describe('high-risk host actions', () => {
     fireEvent.click(confirm);
 
     await waitFor(() => expect(performHostAction).toHaveBeenCalledWith('ag_power', {
-      action: 'REBOOT_HOST', confirm: true, force: undefined, reason: undefined,
+      action: 'REBOOT_HOST', expectedGeneration: 4, confirm: true, force: undefined, reason: undefined,
     }));
     expect(await screen.findByText('Sent')).toBeTruthy();
   });

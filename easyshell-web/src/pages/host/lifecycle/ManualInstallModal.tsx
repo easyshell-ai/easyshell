@@ -11,6 +11,8 @@ import {
   cancelInstallSession, createInstallSession, listInstallSessions,
 } from '../../../api/agentLifecycle';
 import { getServerInfo, type ServerInfo } from '../../../api/system';
+import { usePoller } from '../../../hooks/usePolling';
+import { useHostKey, useHostOwner } from '../useHostOwner';
 import CommandResult from './CommandResult';
 import { copyText } from './clipboard';
 import LifecycleStatusTag from './LifecycleStatusTag';
@@ -21,8 +23,40 @@ interface Props {
   onRefreshHosts?: () => void;
 }
 
-export default function ManualInstallModal({ open, onClose, onRefreshHosts }: Props) {
+function matchesInstall(session: HostBootstrapSession | undefined, mode: AgentAuthMode, hostname?: string) {
+  return session?.operation === 'INSTALL' && session.mode === mode && session.status === 'WAITING'
+    && (session.hostname ?? '') === (hostname ?? '')
+    && typeof session.id === 'string' && session.id.trim().length > 0
+    && typeof session.agentId === 'string' && session.agentId.trim().length > 0;
+}
+
+function sameSession(left: HostBootstrapSession, right: HostBootstrapSession) {
+  return left.id === right.id && left.agentId === right.agentId && left.mode === right.mode
+    && left.operation === right.operation && (left.generation ?? null) === (right.generation ?? null)
+    && (left.hostname ?? '') === (right.hostname ?? '');
+}
+
+function cancelled(session: HostBootstrapSession): HostBootstrapSession {
+  return { ...session, status: 'CANCELLED', command: null };
+}
+
+function reconcileCommand(previous: HostBootstrapSession | null, rows: HostBootstrapSession[]) {
+  if (previous?.status !== 'WAITING') return previous;
+  const matches = rows.filter(row => row.id === previous.id);
+  if (!matches.length) return previous;
+  const next = matches[0];
+  if (matches.length !== 1 || !sameSession(previous, next)) return { ...previous, command: null };
+  return { ...previous, ...next, command: next.status === 'WAITING' ? previous.command : null };
+}
+
+export default function ManualInstallModal(props: Props) {
+  const key = useHostKey();
+  return props.open ? <ManualInstall key={key} {...props} /> : null;
+}
+
+function ManualInstall({ open, onClose, onRefreshHosts }: Props) {
   const { t } = useTranslation();
+  const current = useHostOwner();
   const [mode, setMode] = useState<AgentAuthMode>('legacy');
   const [hostname, setHostname] = useState('');
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
@@ -30,57 +64,62 @@ export default function ManualInstallModal({ open, onClose, onRefreshHosts }: Pr
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<HostBootstrapSession | null>(null);
   const [sessions, setSessions] = useState<HostBootstrapSession[]>([]);
-  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionsError, setSessionsError] = useState(false);
   const [canceling, setCanceling] = useState<string | null>(null);
-  const alive = useRef(true);
+  const writing = useRef(false);
+  const pendingRead = useRef<symbol | null>(null);
+  const cancelledIds = useRef(new Set<string>());
 
-  useEffect(() => {
-    alive.current = true;
-    return () => { alive.current = false; };
-  }, []);
-
-  const loadSessions = useCallback(async (silent = false) => {
-    if (!silent) setSessionsLoading(true);
+  const loadSessions = useCallback(async () => {
+    if (!current()) return false;
+    const request = Symbol();
+    pendingRead.current = request;
+    const live = () => current() && pendingRead.current === request;
     try {
       const response = await listInstallSessions();
-      if (!alive.current) return undefined;
-      if (response.code === 200) {
-        setSessions(response.data || []);
+      if (!live()) return false;
+      if (response.code === 200 && Array.isArray(response.data)) {
+        const rows = response.data.map(row => cancelledIds.current.has(row.id) ? cancelled(row) : row);
+        setSessions(rows);
+        setCreated(previous => reconcileCommand(previous, rows));
         setSessionsError(false);
-        return response.data || [];
-      }
-      setSessionsError(true);
+      } else setSessionsError(true);
     } catch {
-      if (alive.current) setSessionsError(true);
+      if (!live()) return false;
+      setSessionsError(true);
     } finally {
-      if (alive.current && !silent) setSessionsLoading(false);
+      if (live()) {
+        pendingRead.current = null;
+        setSessionsLoading(false);
+      }
     }
-    return undefined;
-  }, []);
+    return true;
+  }, [current]);
+
+  const refresh = () => {
+    if (!current()) return;
+    setSessionsLoading(true);
+    void loadSessions();
+  };
 
   useEffect(() => {
-    if (!open) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setCreated(null);
-    setError(null);
-    setHostname('');
-    setMode('legacy');
+    let active = true;
     getServerInfo().then(response => {
-      if (alive.current && response.code === 200) setServerInfo(response.data ?? null);
+      if (active && current() && response.code === 200) setServerInfo(response.data ?? null);
     }).catch(() => {});
     void loadSessions();
-  }, [open, loadSessions]);
+    return () => {
+      active = false;
+      pendingRead.current = null;
+    };
+  }, [current, loadSessions]);
 
-  const hasWaiting = sessions.some(session => session.status === 'WAITING');
-  useEffect(() => {
-    if (!open || !hasWaiting) return undefined;
-    const timer = window.setInterval(() => {
-      void loadSessions(true);
-      onRefreshHosts?.();
-    }, 10000);
-    return () => window.clearInterval(timer);
-  }, [open, hasWaiting, loadSessions, onRefreshHosts]);
+  const hasWaiting = created?.status === 'WAITING' || sessions.some(session => session.status === 'WAITING');
+  usePoller(async () => {
+    if (pendingRead.current || writing.current || !current()) return;
+    if (await loadSessions() && current() && !document.hidden) await onRefreshHosts?.();
+  }, { interval: 10000, enabled: hasWaiting });
 
   const pageSecure = typeof window === 'undefined' || window.location.protocol === 'https:';
   const missingUrl = Boolean(serverInfo && !serverInfo.effectiveUrl);
@@ -90,60 +129,68 @@ export default function ManualInstallModal({ open, onClose, onRefreshHosts }: Pr
   const httpBound = mode === 'bound' && insecure;
 
   const create = async () => {
-    if (creating || commandUnavailable) return;
+    if (!current() || writing.current || created || commandUnavailable) return;
+    writing.current = true;
     setCreating(true);
     setError(null);
+    const requestedHostname = hostname.trim() || undefined;
     try {
       const response = await createInstallSession({
         mode,
-        hostname: hostname.trim() || undefined,
+        hostname: requestedHostname,
         operation: 'INSTALL',
       });
-      if (response.code === 200 && response.data) {
+      if (!current()) return;
+      if (response.code === 200 && matchesInstall(response.data, mode, requestedHostname)
+          && !cancelledIds.current.has(response.data.id)) {
         setCreated(response.data);
         message.success(t('hostLifecycle.manualInstall.created'));
+        void loadSessions();
         onRefreshHosts?.();
-        const listed = await loadSessions(true);
-        const authoritative = listed?.find(session => session.id === response.data.id);
-        if (authoritative) {
-          setCreated({ ...response.data, ...authoritative, command: response.data.command || authoritative.command });
-        }
       } else {
-        setError(response.message || t('hostLifecycle.manualInstall.failed'));
+        setError(response.code !== 200 && response.message || t('hostLifecycle.manualInstall.failed'));
       }
     } catch {
-      setError(t('hostLifecycle.manualInstall.failed'));
+      if (current()) setError(t('hostLifecycle.manualInstall.failed'));
     } finally {
-      setCreating(false);
+      writing.current = false;
+      if (current()) setCreating(false);
     }
   };
 
   const cancel = async (id: string) => {
-    if (canceling) return;
+    if (!current() || writing.current || cancelledIds.current.has(id)) return;
+    writing.current = true;
     setCanceling(id);
     try {
       const response = await cancelInstallSession(id);
+      if (!current()) return;
       if (response.code === 200) {
+        pendingRead.current = null;
+        setSessionsLoading(false);
+        cancelledIds.current.add(id);
         message.success(t('hostLifecycle.manualInstall.cancelled'));
-        setSessions(current => current.map(session => session.id === id ? { ...session, status: 'CANCELLED' } : session));
-        if (created?.id === id) setCreated(current => current ? { ...current, status: 'CANCELLED' } : current);
+        setSessions(rows => rows.map(row => row.id === id ? cancelled(row) : row));
+        setCreated(previous => previous?.id === id ? cancelled(previous) : previous);
         onRefreshHosts?.();
       } else {
         message.error(response.message || t('hostLifecycle.manualInstall.cancelFailed'));
       }
     } catch {
-      message.error(t('hostLifecycle.manualInstall.cancelFailed'));
+      if (current()) message.error(t('hostLifecycle.manualInstall.cancelFailed'));
     } finally {
-      setCanceling(null);
+      writing.current = false;
+      if (current()) setCanceling(null);
     }
   };
 
   const copySessionCommand = async (command: string) => {
+    if (!current()) return;
     try {
       await copyText(command);
-      message.success(t('hostLifecycle.common.copied'));
+      if (current()) message.success(t('hostLifecycle.common.copied'));
     } catch {
-      message.error(t('hostLifecycle.common.copyFailed'));
+      if (current()) message.error(t('hostLifecycle.common.copyFailed'));
     }
   };
 
@@ -164,17 +211,24 @@ export default function ManualInstallModal({ open, onClose, onRefreshHosts }: Pr
     {
       title: t('hostLifecycle.common.actions'),
       key: 'actions',
-      render: (_value, record) => <Space size={4}>
-        {record.command && record.status === 'WAITING' && <Button type="link" size="small" icon={<CopyOutlined />} onClick={() => void copySessionCommand(record.command!)}>{t('hostLifecycle.common.copy')}</Button>}
-        {record.status === 'WAITING' && <Popconfirm
-          title={t('hostLifecycle.manualInstall.cancelConfirm')}
-          okText={t('hostLifecycle.common.confirm')}
-          cancelText={t('hostLifecycle.common.cancel')}
-          onConfirm={() => void cancel(record.id)}
-        >
-          <Button type="link" size="small" danger loading={canceling === record.id}>{t('hostLifecycle.manualInstall.cancel')}</Button>
-        </Popconfirm>}
-      </Space>,
+      render: (_value, record) => {
+        if (record.status !== 'WAITING') return null;
+        const selected = created?.id === record.id ? created : null;
+        if (selected && (selected.status !== 'WAITING' || !sameSession(selected, record))) return null;
+        const command = selected && record.command !== selected.command ? null : record.command;
+        return <Space size={4}>
+          {command && <Button type="link" size="small" icon={<CopyOutlined />} onClick={() => void copySessionCommand(command)}>{t('hostLifecycle.common.copy')}</Button>}
+          <Popconfirm
+            key={JSON.stringify([record.agentId, record.generation, record.operation, record.mode, record.hostname])}
+            title={t('hostLifecycle.manualInstall.cancelConfirm')}
+            okText={t('hostLifecycle.common.confirm')}
+            cancelText={t('hostLifecycle.common.cancel')}
+            onConfirm={() => void cancel(record.id)}
+          >
+            <Button type="link" size="small" danger disabled={creating || !!canceling} loading={canceling === record.id}>{t('hostLifecycle.manualInstall.cancel')}</Button>
+          </Popconfirm>
+        </Space>;
+      },
     },
   ];
 
@@ -205,6 +259,7 @@ export default function ManualInstallModal({ open, onClose, onRefreshHosts }: Pr
           <Typography.Text strong>{t('hostLifecycle.manualInstall.mode')}</Typography.Text>
           <Radio.Group
             value={mode}
+            disabled={creating}
             onChange={event => setMode(event.target.value as AgentAuthMode)}
             style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}
             options={[
@@ -221,13 +276,14 @@ export default function ManualInstallModal({ open, onClose, onRefreshHosts }: Pr
           <Input
             id="manual-install-hostname"
             value={hostname}
+            disabled={creating}
             onChange={event => setHostname(event.target.value)}
             placeholder={t('hostLifecycle.manualInstall.hostnamePlaceholder')}
             autoComplete="off"
             style={{ maxWidth: 420 }}
           />
         </div>
-        <Button type="primary" loading={creating} disabled={commandUnavailable} onClick={() => void create()}>
+        <Button type="primary" loading={creating} disabled={commandUnavailable || !!canceling} onClick={() => void create()}>
           {creating ? t('hostLifecycle.manualInstall.creating') : t('hostLifecycle.manualInstall.create')}
         </Button>
         {error && <Alert type="error" showIcon title={error} />}
@@ -240,7 +296,7 @@ export default function ManualInstallModal({ open, onClose, onRefreshHosts }: Pr
           commandTitleKey="hostLifecycle.manualInstall.commandTitle"
           commandHintKey="hostLifecycle.manualInstall.commandHint"
           showWarnings={false}
-          onRefresh={() => void loadSessions()}
+          onRefresh={refresh}
           refreshing={sessionsLoading}
         />
         {created.status === 'WAITING' && <Typography.Text type="secondary">{t('hostLifecycle.manualInstall.waitingHint')}</Typography.Text>}
@@ -249,9 +305,9 @@ export default function ManualInstallModal({ open, onClose, onRefreshHosts }: Pr
       <div>
         <Space wrap style={{ marginBottom: 8 }}>
           <Typography.Text strong>{t('hostLifecycle.manualInstall.pendingTitle')}</Typography.Text>
-          <Button size="small" icon={<ReloadOutlined />} loading={sessionsLoading} onClick={() => void loadSessions()}>{t('hostLifecycle.manualInstall.refresh')}</Button>
+          <Button size="small" icon={<ReloadOutlined />} loading={sessionsLoading} onClick={refresh}>{t('hostLifecycle.manualInstall.refresh')}</Button>
         </Space>
-        {sessionsError && <Alert type="warning" showIcon title={t('hostLifecycle.manualInstall.loadSessionsFailed')} action={<Button size="small" onClick={() => void loadSessions()}>{t('hostLifecycle.common.retry')}</Button>} style={{ marginBottom: 8 }} />}
+        {sessionsError && <Alert type="warning" showIcon title={t('hostLifecycle.manualInstall.loadSessionsFailed')} action={<Button size="small" onClick={refresh}>{t('hostLifecycle.common.retry')}</Button>} style={{ marginBottom: 8 }} />}
         <Table<HostBootstrapSession>
           rowKey="id"
           size="small"

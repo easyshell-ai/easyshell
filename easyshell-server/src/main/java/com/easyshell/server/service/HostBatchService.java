@@ -315,6 +315,7 @@ public class HostBatchService {
             case RESTART_AGENT -> {
                 var request = new HostActionRequest();
                 request.setAction(HostActionService.RESTART_AGENT);
+                request.setExpectedGeneration(row.generation());
                 request.setConfirm(true);
                 actions.request(agentId, request, actor, id -> {
                     assertFence(batch, row, actor, session);
@@ -324,7 +325,8 @@ public class HostBatchService {
             case UPDATE_CONFIG -> tx.executeWithoutResult(ignored -> {
                 lockIdentity(agentId);
                 assertFence(batch, row, actor, session);
-                var desired = config.updateHostConfig(agentId, batch.values(), actor.id(), actor.username());
+                var desired = config.updateHostConfig(new ReviewedHost(agentId, row.generation()), batch.values(),
+                        actor.id(), actor.username());
                 bind(batch, row, targets.connected(agentId) ? "ACCEPTED" : "AWAITING_ONLINE",
                         "CONFIG_HASH", desired.desiredHash());
             });
@@ -332,7 +334,8 @@ public class HostBatchService {
                 // This read is before the SSH reachability check. The mutating command is
                 // authorized again in the domain admission transaction, after the check.
                 tx.executeWithoutResult(ignored -> assertFence(batch, row, actor, session));
-                var result = managed.migrate(agentId, (String) batch.values().get("targetUrl"), true,
+                var result = managed.migrate(new ReviewedHost(agentId, row.generation()),
+                        (String) batch.values().get("targetUrl"), true,
                         actor.id(), actor.username(), create -> tx.execute(ignored -> {
                             lockOwnerRow();
                             lockIdentity(agentId);

@@ -140,32 +140,19 @@ public class AgentBootstrapService {
     }
 
     @Transactional
-    public Created createModeSwitch(String agentId, String targetMode, boolean confirm,
-            long actorId, String actorName) {
-        return modeSwitch(agentId, targetMode, confirm, actorId, actorName, null);
-    }
-
-    @Transactional
-    public Created createManagedModeSwitch(String agentId, String targetMode, boolean confirm,
-            long actorId, String actorName, ManagedTarget target) {
-        return modeSwitch(agentId, targetMode, confirm, actorId, actorName, target);
-    }
-
-    private Created modeSwitch(String agentId, String targetMode, boolean confirm,
+    public Created createModeSwitch(ReviewedHost host, String targetMode, boolean confirm,
             long actorId, String actorName, ManagedTarget managed) {
-        if (!confirm) throw new BusinessException(400, "EXPLICIT_CONFIRMATION_REQUIRED");
+        if (!confirm) throw BusinessException.coded(400, "EXPLICIT_CONFIRMATION_REQUIRED");
         String target = requireMode(targetMode);
-        var identity = identities.lock(agentId);
+        host.lock(jdbc);
+        String agentId = host.agentId();
         Agent agent = requireAgent(agentId);
         requireRegistered(agent);
         requireNoWaitingLifecycleSession(agentId);
-        if (!identity.active() || identity.generation() <= 0) {
-            throw new BusinessException(409, "AGENT_IDENTITY_NOT_ACTIVE");
-        }
         boolean currentlyBound = hasBoundIdentity(agentId);
         String fromMode = currentlyBound ? "bound" : "legacy";
         if (fromMode.equals(target)) {
-            throw new BusinessException(409, "AGENT_ALREADY_IN_TARGET_MODE");
+            throw BusinessException.coded(409, "AGENT_ALREADY_IN_TARGET_MODE");
         }
         String serverUrl = serverUrls.requireForInstall();
         requireBoundTransport(serverUrl, "bound".equals(target));
@@ -175,7 +162,7 @@ public class AgentBootstrapService {
         String token = newToken();
         String id = UUID.randomUUID().toString();
         reserveManagedTarget(agentId, id, managed);
-        Long generation = identity.generation();
+        Long generation = host.expectedGeneration();
         String secretEncrypted = null;
 
         if ("legacy".equals(target)) {
@@ -307,33 +294,26 @@ public class AgentBootstrapService {
     }
 
     @Transactional
-    public Created createConnectionMigration(String agentId, String targetUrl, boolean confirm,
+    public Created createConnectionMigration(ReviewedHost host, String targetUrl, boolean confirm,
             long actorId, String actorName) {
-        return connectionMigration(agentId, targetUrl, confirm, actorId, actorName, null);
+        return createManagedConnectionMigration(host, targetUrl, confirm, actorId, actorName, null);
     }
 
     @Transactional
-    public Created createManagedConnectionMigration(String agentId, String targetUrl, boolean confirm,
+    public Created createManagedConnectionMigration(ReviewedHost host, String targetUrl, boolean confirm,
             long actorId, String actorName, ManagedTarget managed) {
-        return connectionMigration(agentId, targetUrl, confirm, actorId, actorName, managed);
-    }
-
-    private Created connectionMigration(String agentId, String targetUrl, boolean confirm,
-            long actorId, String actorName, ManagedTarget managed) {
-        if (!confirm) throw new BusinessException(400, "EXPLICIT_CONFIRMATION_REQUIRED");
+        if (!confirm) throw BusinessException.coded(400, "EXPLICIT_CONFIRMATION_REQUIRED");
         String target = AgentServerUrlService.trimUrl(targetUrl);
         AgentServerUrlService.validateOrigin(target);
-        var identity = identities.lock(agentId);
+        host.lock(jdbc);
+        String agentId = host.agentId();
         Agent agent = requireAgent(agentId);
         requireRegistered(agent);
         requireNoWaitingLifecycleSession(agentId);
-        if (!identity.active() || identity.generation() <= 0) {
-            throw new BusinessException(409, "AGENT_IDENTITY_NOT_ACTIVE");
-        }
         String commandBase = serverUrls.requireForInstall();
         boolean bound = hasBoundIdentity(agentId);
-        if (bound && !hasBoundKey(agentId, identity.generation())) {
-            throw new BusinessException(409, "AGENT_IDENTITY_CHANGED");
+        if (bound && !hasBoundKey(agentId, host.expectedGeneration())) {
+            throw BusinessException.coded(409, "AGENT_IDENTITY_CHANGED");
         }
         requireBoundTransport(target, bound);
         String token = newToken();
@@ -341,7 +321,7 @@ public class AgentBootstrapService {
         reserveManagedTarget(agentId, id, managed);
         String mode = bound ? "bound" : "legacy";
         String operation = "MIGRATE_URL";
-        Long generation = identity.generation();
+        Long generation = host.expectedGeneration();
         insertSession(new Session(id, hash(token), agentId, mode, operation,
                 mode, generation, target, agent.getHostname(), "WAITING",
                 actorId, crypto.encrypt(newToken()), Instant.now().plus(SESSION_TTL), null, Instant.now(), null, null));
@@ -848,22 +828,23 @@ public class AgentBootstrapService {
     public record ManagedTarget(String installId, long revision, long credentialId) { }
 
     private void reserveManagedTarget(String agentId, String sessionId, ManagedTarget expected) {
-        var installs = jdbc.queryForList("SELECT i.id,i.revision,i.credential_id,i.target_revision,i.lifecycle "
+        var installs = jdbc.queryForList("SELECT i.id,i.revision,i.credential_id,i.target_revision,i.lifecycle,i.agent_id "
                 + "FROM host_managed_install i WHERE i.agent_id=? "
                 + "AND i.lifecycle IN ('PREPARED','INSTALLED','OPERATING','UNKNOWN')", agentId);
         if (installs.isEmpty() && expected == null) return;
-        if (installs.size() != 1) throw new BusinessException(409, "PROVEN_MANAGED_INSTALL_REQUIRED");
+        if (installs.size() != 1) throw BusinessException.coded(409, "PROVEN_MANAGED_INSTALL_REQUIRED");
         var install = installs.get(0);
+        if (!agentId.equals(install.get("agent_id"))) throw BusinessException.coded(409, "HOST_GENERATION_CHANGED");
         long credential = ((Number) install.get("credential_id")).longValue();
         if (!"INSTALLED".equals(install.get("lifecycle")) || (expected != null &&
                 (!expected.installId().equals(install.get("id")) || expected.credentialId() != credential
                         || expected.revision() != ((Number) install.get("revision")).longValue()))) {
-            throw new BusinessException(409, "CONFIRMATION_TARGET_CHANGED");
+            throw BusinessException.coded(409, "CONFIRMATION_TARGET_CHANGED");
         }
         int reserved = jdbc.update("UPDATE host_credential SET lifecycle_session_id=? WHERE id=? "
                 + "AND archived_at IS NULL AND target_revision=? AND active_attempt_id IS NULL "
                 + "AND lifecycle_session_id IS NULL", sessionId, credential, install.get("target_revision"));
-        if (reserved != 1) throw new BusinessException(409, "PROVISION_ALREADY_ACTIVE");
+        if (reserved != 1) throw BusinessException.coded(409, "PROVISION_ALREADY_ACTIVE");
     }
 
     private void releaseManagedTarget(String id) {

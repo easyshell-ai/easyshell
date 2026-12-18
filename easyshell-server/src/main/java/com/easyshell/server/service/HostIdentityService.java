@@ -43,8 +43,8 @@ public class HostIdentityService {
     public Identity lock(String agentId) {
         jdbc.update("INSERT INTO host_identity (agent_id, generation, active) VALUES (?, 0, 0) "
                 + "ON DUPLICATE KEY UPDATE agent_id = agent_id", agentId);
-        return jdbc.queryForObject("SELECT generation, active FROM host_identity WHERE agent_id = ? FOR UPDATE",
-                (rs, row) -> new Identity(agentId, rs.getLong(1), rs.getBoolean(2)), agentId);
+        return jdbc.queryForObject("SELECT agent_id, generation, active FROM host_identity WHERE agent_id = ? FOR UPDATE",
+                (rs, row) -> new Identity(rs.getString(1), rs.getLong(2), rs.getBoolean(3)), agentId);
     }
 
     /**
