@@ -156,8 +156,11 @@ public class AgentServiceImpl implements AgentService {
             metricSnapshotRepository.save(snapshot);
             rememberSnapshot(key, received);
         }
-        return runtime == null ? null : new HeartbeatObservation(identity.generation(),
-                observedAt, runtime.getHostUptimeSeconds(), runtime.getUptimeSeconds());
+        if (runtime == null) return null;
+        // Uptime describes collection, not delivery. Clock skew cannot move evidence past receipt.
+        var sampledAt = agent.getMetricSampledAt();
+        return new HeartbeatObservation(identity.generation(), sampledAt.isBefore(observedAt) ? sampledAt : observedAt,
+                runtime.getHostUptimeSeconds(), runtime.getUptimeSeconds());
     }
 
     private void rememberSnapshot(SnapshotKey key, Instant received) {

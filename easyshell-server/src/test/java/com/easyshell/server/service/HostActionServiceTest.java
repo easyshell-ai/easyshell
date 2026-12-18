@@ -216,12 +216,12 @@ class HostActionServiceTest {
     }
 
     @Test
-    void reconnectAloneDoesNotCompleteRestartOrReboot() {
+    void onlyCorrespondingUptimeEvidenceCompletesRestartOrReboot() {
         var restart = service.request("a", request("RESTART_AGENT", false), ACTOR);
         var reboot = service.request("a", request("REBOOT_HOST", false), ACTOR);
         var shutdown = service.request("a", request("SHUTDOWN_HOST", false), ACTOR);
 
-        service.agentReconnected("a", 3);
+        service.observeHeartbeat(credential(3L), observation(null, null));
 
         assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
                 String.class, restart.id())).isEqualTo("SENT");
@@ -241,11 +241,30 @@ class HostActionServiceTest {
         assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
                 String.class, shutdown.id())).isEqualTo("SENT");
 
-        // A reconnect for another generation can never complete the old identity's actions.
+        // Another generation cannot complete the old identity's actions.
         var nextRestart = service.request("a", request("RESTART_AGENT", false), ACTOR);
-        service.agentReconnected("a", 4);
+        service.observeHeartbeat(credential(3L), new AgentService.HeartbeatObservation(4L, LocalDateTime.now(), null, 5L));
         assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?",
                 String.class, nextRestart.id())).isEqualTo("SENT");
+    }
+
+    @Test
+    void delayedFirstSampleCannotCompleteAnActionSentInTransit() {
+        var request = new AgentHeartbeatRequest();
+        request.setAgentId("a");
+        request.setSampleId("first");
+        request.setSampledAt(Instant.now().minusSeconds(25).toString());
+        var runtime = new AgentRuntimeReport();
+        runtime.setUptimeSeconds(1L);
+        request.setRuntime(runtime);
+        var restart = service.request("a", request("RESTART_AGENT", false), ACTOR);
+        var heartbeats = new AgentServiceImpl(agents, mock(MetricSnapshotRepository.class), identities, validator,
+                gate, audit, mock(AgentRuntimeService.class));
+        var observed = heartbeats.heartbeat(request, "127.0.0.1", credential(3L));
+        assertThat(observed).isNotNull();
+        service.observeHeartbeat(credential(3L), observed);
+        assertThat(jdbc.queryForObject("SELECT status FROM host_action WHERE id=?", String.class, restart.id()))
+                .isEqualTo("SENT");
     }
 
     @Test

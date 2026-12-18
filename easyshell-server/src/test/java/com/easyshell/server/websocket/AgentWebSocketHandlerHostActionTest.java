@@ -55,6 +55,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AgentWebSocketHandlerHostActionTest {
@@ -129,14 +130,15 @@ class AgentWebSocketHandlerHostActionTest {
     }
 
     @Test
-    void reconnectingAgentReconcilesPendingRestartActions() {
+    void reconnectDoesNotProveRestartOrReboot() {
         handler.afterConnectionClosed(session, CloseStatus.NORMAL);
         var actions = mock(HostActionService.class);
         handler.setHostActionService(actions);
 
         handler.afterConnectionEstablished(connection(3));
 
-        verify(actions).agentReconnected("host", 3);
+        assertThat(handler.isAgentConnected("host", 3)).isTrue();
+        verifyNoInteractions(actions);
     }
 
     @Test

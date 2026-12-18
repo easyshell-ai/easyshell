@@ -224,17 +224,6 @@ public class HostActionService {
         }
     }
 
-    /**
-     * A successful RESTART_AGENT or REBOOT_HOST is proven by the Agent reconnecting with the
-     * same identity. The acknowledgement frame can be lost when the Agent exits to restart;
-     * the reconnect is the authoritative success signal. SHUTDOWN_HOST never reconnects.
-     */
-    public void agentReconnected(String agentId, long generation) {
-        // A reconnect is not proof that a process/host restart completed. The Agent reports
-        // process and host uptime in its next heartbeat; only those observations may close a
-        // pending action. Keep this hook for call-site compatibility.
-    }
-
     /** Called after heartbeat commit. An older observation cannot authorize a new generation. */
     public void observeHeartbeat(AgentCredentialContext credential, AgentService.HeartbeatObservation observation) {
         boolean processRestart = couldProveRestart(observation.processUptimeSeconds(), RESTART_TOLERANCE_SECONDS);
