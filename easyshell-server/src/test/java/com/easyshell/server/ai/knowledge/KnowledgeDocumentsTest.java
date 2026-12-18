@@ -8,6 +8,8 @@ import com.easyshell.server.support.TemplateH2Database;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.PreparedStatementCreator;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -212,6 +214,63 @@ class KnowledgeDocumentsTest {
         knowledge.deleteBase(8L, base);
         worker.publish(snapshot, KnowledgeChunker.split(snapshot.title(), snapshot.content(), snapshot.rule()), null);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ai_knowledge_block", Integer.class)).isZero();
+    }
+
+    @Test
+    void identifierMatchesAcrossMetadataAndBodyKeepOptionalRankingAndExactBoundaries() {
+        var doc = create("## ＥＲＲ－７０\nplain\n## ERR-70\ngateway\n## Other\nERR-70 gateway\n## ERR-701\ngateway", "MARKDOWN", null);
+        var hits = items("gateway ERR-70");
+        assertThat(hits).extracting(hit -> hit.get("ordinal")).containsExactly(2, 1, 3);
+        assertThat(items("ERR-70 ERR-71")).isEmpty();
+        jdbc.update("DELETE FROM ai_knowledge_document WHERE entry_id=?", doc.id());
+        assertThat(items("gateway ERR-70")).isEqualTo(hits);
+    }
+
+    @Test
+    void denseMetadataMatchesRequireAtMostTwoRankingQueriesAndKeepLateWinners() {
+        var doc = create("## ERR-70\nplain\n".repeat(129) + "## ERR-70\ngateway", "MARKDOWN", null);
+        jdbc.execute("SET QUERY_STATISTICS TRUE");
+        assertThat(items("gateway ERR-70").get(0)).containsEntry("ordinal", 130);
+        assertThat(rankingQueries()).isEqualTo(2);
+        assertThat(items("ERR-70").get(0)).containsEntry("ordinal", 1);
+        assertThat(rankingQueries()).isEqualTo(3);
+        jdbc.update("UPDATE ai_knowledge_entry SET enabled=0 WHERE id=?", doc.id());
+        assertThat(items("gateway ERR-70")).isEmpty();
+    }
+
+    private int rankingQueries() {
+        return jdbc.queryForObject("""
+                SELECT COALESCE(SUM(execution_count),0) FROM information_schema.query_statistics
+                WHERE sql_statement LIKE 'SELECT e.id,%' AND sql_statement LIKE '%ai_knowledge_block%'
+                """, Integer.class);
+    }
+
+    @Test
+    void exactTermsCanBeSplitAcrossNormalizedEntryMetadataAndBody() {
+        knowledge.createEntry(7L, base, new KnowledgeBaseService.EntryRequest("ＴＩＴＬＥ－７０", "ＵＳＥ－９０",
+                "# Doc-80\n## Other\nnode-7\n## Another\nnode-70", true, 0));
+        for (var id : List.of("title-70", "doc-80", "use-90")) {
+            assertThat(items(id + " node-7")).singleElement().satisfies(hit -> assertThat(hit)
+                    .containsEntry("ordinal", 1).containsEntry("content", "node-7\n"));
+        }
+    }
+
+    @Test
+    void disabledBetweenScansCannotPublishAPreviouslyVisibleMetadataHit() {
+        var doc = create("## ERR-70\ngateway", "MARKDOWN", null);
+        var changing = new JdbcTemplate(jdbc.getDataSource()) {
+            private int scans;
+
+            @Override
+            public <T> T query(PreparedStatementCreator creator, ResultSetExtractor<T> extractor) {
+                T result = super.query(creator, extractor);
+                if (++scans == 1) jdbc.update("UPDATE ai_knowledge_entry SET enabled=0 WHERE id=?", doc.id());
+                return result;
+            }
+        };
+        var result = new LocalKnowledge(changing).search("gateway ERR-70", base, 5);
+        assertThat(result.partial()).isTrue();
+        assertThat(result.items()).isEmpty();
     }
 
     @Test

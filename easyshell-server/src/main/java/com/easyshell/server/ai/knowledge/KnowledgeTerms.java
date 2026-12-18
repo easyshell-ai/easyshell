@@ -69,6 +69,22 @@ final class KnowledgeTerms {
         return text == null ? "" : Normalizer.normalize(text, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
     }
 
+    /** Only a singleton exact term is mandatory. Aliases and ordinary words are optional. */
+    String requiredIdentifier() {
+        return terms.stream().filter(Term::identifier).map(term -> term.variants().get(0))
+                .max(java.util.Comparator.comparingInt(String::length)).orElse(null);
+    }
+
+    boolean needsBodyForOtherTerms() {
+        return terms.size() > 1;
+    }
+
+    static boolean inMetadata(String identifier, String heading, String context, String when) {
+        return position(normalize(heading), identifier, true) >= 0
+                || position(normalize(context), identifier, true) >= 0
+                || position(normalize(when), identifier, true) >= 0;
+    }
+
     Match score(String title, String context, String when, String body) {
         String heading = normalize(title);
         String document = normalize(context);

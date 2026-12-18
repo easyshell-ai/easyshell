@@ -7,12 +7,15 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.regex.Pattern;
 
@@ -21,6 +24,7 @@ final class LocalKnowledge {
     static final String KIND = "local";
     private static final int MAX_BLOCKS = 30_000;
     private static final int MAX_CHARS = 32_000_000;
+    private static final int POINT_LOOKUP_LIMIT = 128;
     private static final Pattern REFERENCE = Pattern.compile(
             "local:([a-zA-Z0-9_-]{1,64}):([0-9]{1,19}):([0-9a-f]{64}):([1-9][0-9]{0,4})");
     private static final String VISIBLE = """
@@ -30,7 +34,7 @@ final class LocalKnowledge {
     private static final String SCAN = """
             SELECT e.id,e.version,e.title,e.when_to_use,d.split_mode,d.heading_level,d.split_delimiter,d.parser_version,
                 k.rule_hash,k.block_no,k.heading,k.document_heading,k.block_hash,
-                CASE WHEN k.block_no IS NULL THEN e.content ELSE k.search_body END AS body
+                CASE WHEN k.block_no IS NULL THEN e.content ELSE %s END AS body
             """ + VISIBLE + """
             LEFT JOIN ai_knowledge_block k ON k.entry_id=e.id AND d.entry_version=e.version
                 AND d.parser_version=? AND d.index_error IS NULL AND k.entry_version=e.version AND k.rule_hash=d.rule_hash
@@ -50,6 +54,12 @@ final class LocalKnowledge {
     record Results(List<Map<String, Object>> items, boolean partial) { }
 
     private record Candidate(String id, long version, String rule, int ordinal, String hash, KnowledgeTerms.Match match) { }
+    private record BlockKey(String id, long version, String rule, int ordinal, String hash) {
+        static BlockKey read(ResultSet rs) throws SQLException {
+            return new BlockKey(rs.getString("id"), rs.getLong("version"), rs.getString("rule_hash"),
+                    rs.getInt("block_no"), rs.getString("block_hash"));
+        }
+    }
 
     private static final Comparator<Candidate> BEST_FIRST = Comparator
             .comparingInt((Candidate hit) -> hit.match().score()).reversed()
@@ -69,46 +79,82 @@ final class LocalKnowledge {
         }
         var terms = new KnowledgeTerms(query);
         var ranked = new PriorityQueue<>(limit + 1, BEST_FIRST.reversed());
-        String sql = SCAN + (baseId == null ? "" : " AND b.id=?") + " LIMIT " + (MAX_BLOCKS + 1);
-        long start = System.nanoTime();
-        boolean partial = Boolean.TRUE.equals(jdbc.query(connection -> {
-            var ps = connection.prepareStatement(sql);
-            if ("MySQL".equals(connection.getMetaData().getDatabaseProductName())) {
-                ps.setFetchSize(Integer.MIN_VALUE);
+        String identifier = terms.requiredIdentifier();
+        var deferred = new HashSet<BlockKey>();
+        var budget = new ScanBudget();
+        boolean partial = scan(baseId, identifier, terms, ranked, limit, budget, deferred, false);
+        if (!deferred.isEmpty()) {
+            partial |= scan(baseId, null, terms, ranked, limit, budget, deferred, true);
+            partial |= !deferred.isEmpty();
+        }
+        return resolve(ranked, baseId, partial);
+    }
+
+    /** At most one follow-up scan, even when a common document heading matches every block. */
+    private boolean scan(String baseId, String identifier, KnowledgeTerms terms, PriorityQueue<Candidate> ranked,
+                         int limit, ScanBudget budget, Set<BlockKey> deferred, boolean followUp) {
+        if (budget.expired()) return true;
+        boolean targeted = followUp && deferred.size() <= POINT_LOOKUP_LIMIT;
+        return Boolean.TRUE.equals(jdbc.query(connection -> {
+            boolean mysql = "MySQL".equals(connection.getMetaData().getDatabaseProductName());
+            // search_body is normalized at index time. Raw headings and usage still need Java NFKC.
+            String projection = identifier == null ? "k.search_body" : mysql
+                    ? "CASE WHEN LOCATE(CAST(? AS BINARY),CAST(k.search_body AS BINARY))>0 THEN k.search_body END"
+                    : "CASE WHEN LOCATE(?,k.search_body)>0 THEN k.search_body END";
+            String sql = SCAN.formatted(projection) + (baseId == null ? "" : " AND b.id=?");
+            if (followUp) sql += " AND k.block_no IS NOT NULL";
+            if (targeted) {
+                sql += " AND (k.entry_id,k.entry_version,k.rule_hash,k.block_no) IN ("
+                        + String.join(",", Collections.nCopies(deferred.size(), "(?,?,?,?)")) + ")";
             }
-            ps.setQueryTimeout(3);
-            ps.setInt(1, KnowledgeChunker.VERSION);
-            if (baseId != null) ps.setString(2, baseId);
+            var ps = connection.prepareStatement(sql + " LIMIT " + (MAX_BLOCKS + 1));
+            if (mysql) ps.setFetchSize(Integer.MIN_VALUE);
+            ps.setQueryTimeout(budget.remainingSeconds());
+            int index = 1;
+            if (identifier != null) ps.setString(index++, identifier);
+            ps.setInt(index++, KnowledgeChunker.VERSION);
+            if (baseId != null) ps.setString(index++, baseId);
+            if (targeted) {
+                for (var key : deferred) {
+                    ps.setString(index++, key.id());
+                    ps.setLong(index++, key.version());
+                    ps.setString(index++, key.rule());
+                    ps.setInt(index++, key.ordinal());
+                }
+            }
             return ps;
         }, rs -> {
             int blocks = 0;
-            int chars = 0;
             boolean incomplete = false;
             while (rs.next()) {
-                if (Thread.currentThread().isInterrupted()) throw new CancellationException();
+                if (blocks >= MAX_BLOCKS || budget.expired()) return true;
+                if (followUp && !deferred.remove(BlockKey.read(rs))) continue;
                 if (rs.getInt("parser_version") > KnowledgeChunker.VERSION) {
                     incomplete = true;
                     continue;
                 }
                 String body = rs.getString("body");
-                chars += body.length();
-                if (chars > MAX_CHARS || blocks >= MAX_BLOCKS || System.nanoTime() - start > 3_000_000_000L) {
-                    return true;
-                }
+                if (body != null && !budget.consume(body)) return true;
                 String title = rs.getString("title");
                 String when = rs.getString("when_to_use");
                 if (rs.getString("rule_hash") != null) {
-                    var match = terms.score(rs.getString("heading"), title + "\n" + rs.getString("document_heading"),
-                            when, body);
+                    String heading = rs.getString("heading");
+                    String context = title + "\n" + rs.getString("document_heading");
+                    blocks++;
+                    if (body == null && terms.needsBodyForOtherTerms()) {
+                        if (KnowledgeTerms.inMetadata(identifier, heading, context, when)) deferred.add(BlockKey.read(rs));
+                        continue;
+                    }
+                    // With one term, a body miss contributes neither weight nor a snippet offset.
+                    var match = terms.score(heading, context, when, body == null ? "" : body);
                     if (match != null) offer(ranked, limit, rs, rs.getString("rule_hash"), rs.getInt("block_no"),
                             rs.getString("block_hash"), match);
-                    blocks++;
                 } else {
                     // During online backfill the only allowed fallback is the same visible revision.
                     try {
                         var rule = KnowledgeIndex.rule(rs);
                         for (var block : KnowledgeChunker.compatible(title, body, rule)) {
-                            if (++blocks > MAX_BLOCKS) return true;
+                            if (++blocks > MAX_BLOCKS || budget.expired()) return true;
                             var match = terms.score(block.title(), title + "\n" + block.document(), when,
                                     KnowledgeTerms.normalize(block.content()));
                             if (match != null) offer(ranked, limit, rs, rule.hash(), block.ordinal(), block.hash(), match);
@@ -118,8 +164,11 @@ final class LocalKnowledge {
                     }
                 }
             }
-            return incomplete;
+            return incomplete || budget.expired();
         }));
+    }
+
+    private Results resolve(PriorityQueue<Candidate> ranked, String baseId, boolean partial) {
         if (ranked.isEmpty()) return new Results(List.of(), partial);
         var documents = documents(ranked.stream().map(Candidate::id).distinct().toList(), baseId);
         List<Map<String, Object>> hits = new ArrayList<>();
@@ -144,6 +193,25 @@ final class LocalKnowledge {
             hits.add(item);
         }
         return new Results(hits, partial);
+    }
+
+    private static final class ScanBudget {
+        private final long deadline = System.nanoTime() + 3_000_000_000L;
+        private long chars;
+
+        boolean expired() {
+            if (Thread.currentThread().isInterrupted()) throw new CancellationException();
+            return chars > MAX_CHARS || deadline - System.nanoTime() <= 0;
+        }
+
+        boolean consume(String body) {
+            chars += body.length();
+            return chars <= MAX_CHARS;
+        }
+
+        int remainingSeconds() {
+            return Math.max(1, (int) ((deadline - System.nanoTime() + 999_999_999L) / 1_000_000_000L));
+        }
     }
 
     private static void offer(PriorityQueue<Candidate> ranked, int limit, ResultSet rs, String rule, int ordinal,
