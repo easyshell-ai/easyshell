@@ -6,7 +6,6 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
@@ -14,23 +13,7 @@ import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { EasyShellClient } from "./client.js";
 import { loadConfig, normalizeUrl } from "./config.js";
-import { registerHostTools } from "./tools/host.js";
-import { registerScriptTools } from "./tools/script.js";
-import { registerTaskTools } from "./tools/task.js";
-import { registerClusterTools } from "./tools/cluster.js";
-import { registerMonitoringTools } from "./tools/monitoring.js";
-import { registerInspectionTools } from "./tools/inspection.js";
-import { registerAiChatTools } from "./tools/ai-chat.js";
-import { registerAuditTools } from "./tools/audit.js";
-import { registerNotificationTools } from "./tools/notification.js";
-import { registerTagTools } from "./tools/tag.js";
-import { registerKnowledgeTools } from "./tools/knowledge.js";
-import { registerWorkflowTools } from "./tools/workflow.js";
-import { registerSecurityResultTools } from "./tools/security-results.js";
-import { registerInventoryTools } from "./tools/inventory.js";
-import { registerClusterRuleTools } from "./tools/cluster-rules.js";
-import { registerMonitorProbeTools } from "./tools/monitor-probes.js";
-import { registerPlatformTools } from "./tools/platform.js";
+import { createToolServer } from "./server.js";
 
 type InstallArgs = {
   url: string;
@@ -242,35 +225,8 @@ async function runInstall(args: Map<string, string | boolean>): Promise<void> {
   }
 }
 
-async function createMcpServer(): Promise<McpServer> {
-  const config = loadConfig();
-  const version = await loadPackageVersion();
-
-  const server = new McpServer({
-    name: "easyshell",
-    version,
-  });
-
-  const client = new EasyShellClient(config);
-  registerHostTools(server, client);
-  registerScriptTools(server, client);
-  registerTaskTools(server, client);
-  registerClusterTools(server, client);
-  registerMonitoringTools(server, client);
-  registerInspectionTools(server, client);
-  registerAiChatTools(server, client);
-  registerAuditTools(server, client);
-  registerNotificationTools(server, client);
-  registerTagTools(server, client);
-  registerKnowledgeTools(server, client);
-  registerWorkflowTools(server, client);
-  registerSecurityResultTools(server, client);
-  registerInventoryTools(server, client);
-  registerClusterRuleTools(server, client);
-  registerMonitorProbeTools(server, client);
-  registerPlatformTools(server, client);
-
-  return server;
+async function createMcpServer() {
+  return createToolServer(new EasyShellClient(loadConfig()), await loadPackageVersion());
 }
 
 async function runServer(): Promise<void> {

@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { idParam, longIdParam } from "./params.js";
 import type { EasyShellClient } from "../client.js";
-import { EasyShellError, toMcpError } from "../errors.js";
+import { EasyShellError } from "../errors.js";
 import { pickFields, readOnlyHints, toolResult } from "./result.js";
 
 const clusterFields = ["id", "name", "agentCount", "createdAt", "updatedAt"];
@@ -22,16 +22,8 @@ export function registerClusterTools(server: McpServer, client: EasyShellClient)
     "list_clusters",
     "List all host clusters/groups.",
     {},
-    async () => {
-      try {
-        const result = await client.get("/api/v1/cluster/list");
-        return {
-          content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
-        };
-      } catch (error) {
-        return toMcpError(error);
-      }
-    }
+    readOnlyHints,
+    () => toolResult(client.get("/api/v1/cluster/list")),
   );
 
   server.tool(
@@ -40,16 +32,8 @@ export function registerClusterTools(server: McpServer, client: EasyShellClient)
     {
       clusterId: longIdParam("The cluster ID"),
     },
-    async ({ clusterId }: { clusterId: number }) => {
-      try {
-        const result = await client.get(`/api/v1/cluster/${clusterId}`);
-        return {
-          content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
-        };
-      } catch (error) {
-        return toMcpError(error);
-      }
-    }
+    readOnlyHints,
+    ({ clusterId }) => toolResult(client.get(`/api/v1/cluster/${clusterId}`)),
   );
 
   server.registerTool("list_host_clusters", {

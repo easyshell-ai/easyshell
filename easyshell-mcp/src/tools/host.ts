@@ -2,7 +2,6 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { idParam } from "./params.js";
 import type { EasyShellClient } from "../client.js";
-import { toMcpError } from "../errors.js";
 import { pickFields, readOnlyHints, toolResult } from "./result.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -28,27 +27,13 @@ export function registerHostTools(server: McpServer, client: EasyShellClient) {
         .optional()
         .describe("Filter by status"),
     },
-    async ({ status }: { status?: "online" | "offline" | "all" }) => {
-      try {
-        const result = await client.get("/api/v1/host/list");
-        const hosts = Array.isArray(result) ? result : [];
-
-        const filteredHosts =
-          status === "online"
-            ? hosts.filter((host) => getHostStatusValue(host) === 1)
-            : status === "offline"
-              ? hosts.filter((host) => getHostStatusValue(host) === 0)
-              : hosts;
-
-        return {
-          content: [
-            { type: "text" as const, text: JSON.stringify(filteredHosts, null, 2) },
-          ],
-        };
-      } catch (error) {
-        return toMcpError(error);
-      }
-    }
+    readOnlyHints,
+    ({ status }) => toolResult(client.get("/api/v1/host/list").then(result => {
+      if (!Array.isArray(result)) return [];
+      if (!status || status === "all") return result;
+      const expected = status === "online" ? 1 : 0;
+      return result.filter(host => getHostStatusValue(host) === expected);
+    })),
   );
 
   server.tool(
@@ -57,16 +42,8 @@ export function registerHostTools(server: McpServer, client: EasyShellClient) {
     {
       hostId: idParam("The agent/host ID"),
     },
-    async ({ hostId }: { hostId: string }) => {
-      try {
-        const result = await client.get(`/api/v1/host/${hostId}`);
-        return {
-          content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
-        };
-      } catch (error) {
-        return toMcpError(error);
-      }
-    }
+    readOnlyHints,
+    ({ hostId }) => toolResult(client.get(`/api/v1/host/${hostId}`)),
   );
 
   server.registerTool("get_host_connectivity", {
