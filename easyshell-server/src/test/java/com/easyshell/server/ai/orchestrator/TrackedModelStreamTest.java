@@ -77,7 +77,7 @@ class TrackedModelStreamTest {
         var model = mock(ChatModel.class);
         doThrow(new IllegalStateException("storage")).when(recorder).record(any());
         assertThatThrownBy(() -> engine.trackedModelStream(model, new Prompt("task"), "session", "expert", null, null).blockLast())
-                .hasMessage("storage");
+                .hasMessage("REQUEST_EVIDENCE_UNAVAILABLE").hasRootCauseMessage("storage");
         verifyNoInteractions(model);
         reset(recorder);
         var reportedUsage = chunk(1, 2, Map.of("native", true));
@@ -85,7 +85,8 @@ class TrackedModelStreamTest {
         doThrow(new IllegalStateException("terminal storage")).when(recorder)
                 .record(argThat(o -> o.outcome() == ActualUsageRecorder.Outcome.REPORTED));
         assertThatThrownBy(() -> engine.trackedModelStream(model, new Prompt("task"), "session", "expert", null, null).blockLast())
-                .hasMessage("terminal storage");
+                .hasMessage("REQUEST_EVIDENCE_UNAVAILABLE").hasRootCauseMessage("terminal storage");
+        verify(model).stream(any(Prompt.class));
     }
 
     @Test void cancellationRecordsUnknownAndDoesNotReuseInvocationForNextRequest() throws Exception {

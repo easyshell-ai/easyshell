@@ -628,7 +628,8 @@ class ChatEvidenceTest {
                 "RECOVERED", "SPECIFIC", 12L));
         assertThat(cards.previousRef(request, 2)).isEqualTo("ops:4");
         verify(site).read(8L, "ops:4");
-        verify(access, atLeastOnce()).requireReadable("chat", 8L);
+        verify(access, times(2)).requireReadable("fork", 8L);
+        verify(access, times(2)).requireReadableSources(List.of("chat"), 8L);
         when(site.visibleTitles(8L, Set.of("ops:9", "ops:4"))).thenReturn(Map.of("ops:9", "a", "ops:4", "b"));
         var display = cards.read("fork", 10L, null, 8L);
         assertThat(display.items()).hasSize(2).allSatisfy(card -> {

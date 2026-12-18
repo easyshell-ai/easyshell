@@ -11,7 +11,6 @@ import com.easyshell.server.ai.tool.scope.ScopedToolAccess;
 import com.easyshell.server.repository.AgentRepository;
 import com.easyshell.server.repository.AgentTagRepository;
 import com.easyshell.server.repository.ClusterRepository;
-import com.easyshell.server.repository.TagRepository;
 import com.easyshell.server.service.ClusterCustomFieldService;
 import com.easyshell.server.security.LiteUserAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -29,7 +28,6 @@ class BoundResourceChatConfigurationTest {
     private final ResourceAgentService resources = mock(ResourceAgentService.class);
     private final AgentRepository hosts = mock(AgentRepository.class);
     private final AgentTagRepository hostTags = mock(AgentTagRepository.class);
-    private final TagRepository tags = mock(TagRepository.class);
     private final ClusterRepository clusters = mock(ClusterRepository.class);
     private final ClusterCustomFieldService customFields = mock(ClusterCustomFieldService.class);
     private final SensitiveDataFilter filter = new SensitiveDataFilter();
@@ -41,7 +39,6 @@ class BoundResourceChatConfigurationTest {
             .withBean(ResourceAgentService.class, () -> resources)
             .withBean(AgentRepository.class, () -> hosts)
             .withBean(AgentTagRepository.class, () -> hostTags)
-            .withBean(TagRepository.class, () -> tags)
             .withBean(ClusterRepository.class, () -> clusters)
             .withBean(ClusterCustomFieldService.class, () -> customFields)
             .withBean(ObjectMapper.class, ObjectMapper::new)
@@ -58,12 +55,11 @@ class BoundResourceChatConfigurationTest {
             assertThat(ReflectionTestUtils.getField(factory, "access")).isSameAs(access);
             assertThat(ReflectionTestUtils.getField(factory, "hosts")).isSameAs(hosts);
             assertThat(ReflectionTestUtils.getField(factory, "hostTags")).isSameAs(hostTags);
-            assertThat(ReflectionTestUtils.getField(factory, "tags")).isSameAs(tags);
             assertThat(ReflectionTestUtils.getField(factory, "clusters")).isSameAs(clusters);
             assertThat(ReflectionTestUtils.getField(factory, "customFields")).isSameAs(customFields);
             assertThat(ReflectionTestUtils.getField(ReflectionTestUtils.getField(factory, "output"), "filter"))
                     .isSameAs(filter);
-            verifyNoInteractions(users, resources, hosts, hostTags, tags, clusters, customFields);
+            verifyNoInteractions(users, resources, hosts, hostTags, clusters, customFields);
         });
     }
 
@@ -78,7 +74,7 @@ class BoundResourceChatConfigurationTest {
             assertThat(application.getBean(ScopedToolAccess.class).requireReadable(toolContext)).isSameAs(scope);
             verify(users).requireActive(7L);
             verify(resources).revalidateReadScopes(List.of(scope));
-            verifyNoInteractions(hosts, hostTags, tags, clusters, customFields);
+            verifyNoInteractions(hosts, hostTags, clusters, customFields);
         });
     }
 }
