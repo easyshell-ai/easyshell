@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { matchPath, useBlocker, useNavigate, useParams } from 'react-router-dom';
 import {
   Alert,
@@ -39,7 +39,6 @@ import {
   getWorkflowVersion,
   issuesOf,
   publishWorkflow,
-  triggerWorkflowRun,
   validateWorkflow,
 } from '../api';
 import type { DraftToken, PublishRequest } from '../api';
@@ -76,7 +75,9 @@ import { HelpDrawer } from './inspector/HelpDrawer';
 import { TemplateGallery } from './templates/TemplateGallery';
 import type { WorkflowTemplateId } from './templates';
 import '../workflow.css';
-import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
+import { useVerifiedSession } from '../../../contexts/verifiedSession';
+import { useWorkflowOwner } from '../useWorkflowOwner';
+import { useWorkflowTrigger } from '../useWorkflowTrigger';
 
 const { Title, Text } = Typography;
 
@@ -104,6 +105,23 @@ function validWorkflowId(id: string | undefined): boolean {
   return !!id && /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id));
 }
 
+type EditorSnapshot = { detail: WorkflowDetail; draft: WorkflowVersionDetail } | { error: string };
+
+async function readEditorSnapshot(workflowId: number, signal: AbortSignal): Promise<EditorSnapshot> {
+  const res = await getWorkflowDetail(workflowId, signal);
+  signal.throwIfAborted();
+  if (res.code !== 200 || res.data?.workflow.id !== workflowId) {
+    return { error: res.code === 404 || res.code === 403 ? String(res.code) : res.message || 'error' };
+  }
+  const detail = res.data;
+  const versionId = detail.workflow.currentVersionId;
+  if (detail.draft || !versionId) return { detail, draft: detail.draft ?? EMPTY_DRAFT };
+  const version = await getWorkflowVersion(workflowId, versionId, signal);
+  if (version.code !== 200 || version.data?.id !== versionId) return { error: 'error' };
+  // Distinguish published content from the empty draft without creating a draft token.
+  return { detail, draft: { ...version.data, id: -1, version: 0, baseVersion: 0, isValid: true } };
+}
+
 function isFixedNode(node: WorkflowNode): boolean {
   return FIXED_TYPES.includes(node.type);
 }
@@ -126,11 +144,16 @@ const WorkflowEditorPageContent: React.FC = () => {
   const { t, i18n } = useTranslation();
   const { token } = theme.useToken();
   const narrow = useNarrowLayout();
+  const ownsWorkflow = useWorkflowOwner(id);
 
   const [detail, setDetail] = useState<WorkflowDetail | null>(null);
   const [draft, setDraft] = useState<WorkflowVersionDetail>(EMPTY_DRAFT);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
+  const reload = useCallback(() => setRevision(value => value + 1), []);
+  const request = useMemo(() => ({ id, revision }), [id, revision]);
+  const [loaded, setLoaded] = useState<{ request: typeof request; error?: string }>();
+  const loading = validWorkflowId(id) && loaded?.request !== request;
+  const loadError = validWorkflowId(id) ? loaded?.error : '404';
   const [pendingDelete, setPendingDelete] = useState<{ nodeKeys: string[]; edgeIds: string[] } | null>(null);
   const [editingEdgeId, setEditingEdgeId] = useState<string | null>(null);
   const [publishOpen, setPublishOpen] = useState(false);
@@ -139,14 +162,15 @@ const WorkflowEditorPageContent: React.FC = () => {
   const [publishToken, setPublishToken] = useState<PublishRequest | null>(null);
   const publishSnapshot = useRef<string | null>(null);
   const savedDraft = useRef<WorkflowVersionSummary | null>(null);
-  const [triggerVersion, setTriggerVersion] = useState<WorkflowVersionDetail | null>(null);
-  const triggerOpen = triggerVersion !== null;
-  const [triggerLoading, setTriggerLoading] = useState(false);
+  const trigger = useWorkflowTrigger(workflowId);
+  const triggerVersion = trigger.target?.version;
+  const triggerOpen = !!triggerVersion;
+  const openTrigger = () => trigger.open({ id: workflowId, name: detail?.workflow.name || '' });
   const [emptyGuideDismissed, setEmptyGuideDismissed] = useState(false);
   const [conflictOpen, setConflictOpen] = useState(false);
   const [conflictTarget, setConflictTarget] = useState<DraftToken | null>(null);
   const [conflictBusy, setConflictBusy] = useState(false);
-  const discardInFlight = useRef(false);
+  const discardInFlight = useRef<AbortController | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [validateOpen, setValidateOpen] = useState(false);
@@ -154,75 +178,47 @@ const WorkflowEditorPageContent: React.FC = () => {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [validateIssues, setValidateIssues] = useState<ValidationIssue[]>([]);
   const [validateLoading, setValidateLoading] = useState(false);
-  const detailGeneration = useRef(0);
-  const activeWorkflow = useRef(workflowId);
-  useLayoutEffect(() => {
-    activeWorkflow.current = workflowId;
-    return () => { detailGeneration.current += 1; };
-  }, [workflowId]);
-
-  const loadDetail = useCallback(async () => {
-    const generation = ++detailGeneration.current;
-    const epoch = getSessionEpoch();
-    const current = () => epoch === getSessionEpoch() && activeWorkflow.current === workflowId && detailGeneration.current === generation;
+  const [editingId, setEditingId] = useState(id);
+  // Keep the editor hook mounted: it retains dirty snapshots when navigating between workflows.
+  if (editingId !== id) {
+    setEditingId(id);
+    setDetail(null);
+    setDraft(EMPTY_DRAFT);
     setConflictBusy(false);
     setConflictOpen(false);
     setConflictTarget(null);
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const res = await getWorkflowDetail(workflowId);
-      if (!current()) return;
-      if (res.code === 200 && res.data) {
-        setDetail(res.data);
-        if (res.data.draft) {
-          savedDraft.current = res.data.draft;
-          setDraft(res.data.draft);
-        } else if (res.data.workflow.currentVersionId) {
-          savedDraft.current = null;
-          // When a published workflow has no draft, display the published version. The next save creates a server draft.
-          const versionRes = await getWorkflowVersion(workflowId, res.data.workflow.currentVersionId);
-          if (!current()) return;
-          if (versionRes.code === 200 && versionRes.data) {
-            setDraft({
-              ...versionRes.data,
-              // Use a sentinel ID distinct from a draft. Reusing EMPTY_DRAFT's 0:0 key
-              // would prevent useWorkflowEditor from adopting the published definition.
-              id: -1,
-              version: 0,
-              baseVersion: 0,
-              isValid: true,
-            });
-          } else {
-            setDraft(EMPTY_DRAFT);
-          }
-        } else {
-          savedDraft.current = null;
-          setDraft(EMPTY_DRAFT);
-        }
-      } else if (res.code === 404) {
-        setLoadError('404');
-      } else if (res.code === 403) {
-        setLoadError('403');
-      } else {
-        setLoadError(res.message || 'error');
-      }
-    } catch {
-      if (current()) setLoadError('error');
-    } finally {
-      if (current()) setLoading(false);
-    }
-  }, [workflowId]);
+    setPublishOpen(false);
+    setPublishToken(null);
+    setPublishLoading(false);
+    setValidateOpen(false);
+    setValidateLoading(false);
+    setValidateIssues([]);
+    setTemplatesOpen(false);
+    setJsonOpen(false);
+    setEmptyGuideDismissed(false);
+    setEditingEdgeId(null);
+    setPendingDelete(null);
+  }
 
   useEffect(() => {
-    if (!validWorkflowId(id)) {
-      setLoadError('404');
-      setLoading(false);
-      return;
-    }
-    void loadDetail();
-    return () => { detailGeneration.current += 1; };
-  }, [id, workflowId, loadDetail]);
+    if (!validWorkflowId(id)) return;
+    const controller = new AbortController();
+    const current = () => !controller.signal.aborted && ownsWorkflow();
+    readEditorSnapshot(workflowId, controller.signal).then(snapshot => {
+      if (!current()) return;
+      if ('error' in snapshot) {
+        setLoaded({ request, error: snapshot.error });
+        return;
+      }
+      savedDraft.current = snapshot.detail.draft ?? null;
+      setDraft(snapshot.draft);
+      setDetail(snapshot.detail);
+      setLoaded({ request });
+    }).catch(() => {
+      if (current()) setLoaded({ request, error: 'error' });
+    });
+    return () => controller.abort();
+  }, [id, request, workflowId, ownsWorkflow]);
 
   const editor = useWorkflowEditor({
     workflowId,
@@ -253,6 +249,8 @@ const WorkflowEditorPageContent: React.FC = () => {
   // Destructure stable references so callbacks depend only on the values and functions they use.
   const {
     definition,
+    nodes: flowNodes,
+    onNodesChange,
     commit,
     updateNode,
     updateMeta,
@@ -284,19 +282,19 @@ const WorkflowEditorPageContent: React.FC = () => {
 
   const selectNode = useCallback(
     (key: string) => {
-      editor.onNodesChange(
-        editor.nodes.map((node) => ({ id: node.id, type: 'select' as const, selected: node.id === key }))
+      onNodesChange(
+        flowNodes.map((node) => ({ id: node.id, type: 'select' as const, selected: node.id === key }))
       );
     },
-    [editor.nodes, editor.onNodesChange]
+    [flowNodes, onNodesChange]
   );
 
   /** Close the inspector with Escape even when focus is in its tabs or form and the canvas cannot receive the key event. */
   const clearSelection = useCallback(() => {
-    editor.onNodesChange(
-      editor.nodes.map((node) => ({ id: node.id, type: 'select' as const, selected: false }))
+    onNodesChange(
+      flowNodes.map((node) => ({ id: node.id, type: 'select' as const, selected: false }))
     );
-  }, [editor.nodes, editor.onNodesChange]);
+  }, [flowNodes, onNodesChange]);
 
   useEffect(() => {
     const modalOpen =
@@ -588,20 +586,43 @@ const WorkflowEditorPageContent: React.FC = () => {
 
   /* Publication, triggering, and validation */
 
-  const openPublish = useCallback(async () => {
+  const publication = useRef<AbortController | null>(null);
+  const validation = useRef<AbortController | null>(null);
+  const closePublish = useCallback(() => {
+    publication.current?.abort();
+    setPublishOpen(false);
     setPublishToken(null);
+    setPublishLoading(false);
+  }, []);
+  useLayoutEffect(() => () => {
+    publication.current?.abort();
+    validation.current?.abort();
+    discardInFlight.current?.abort();
+    discardInFlight.current = null;
+  }, [workflowId]);
+  const openPublish = useCallback(async () => {
+    if (!ownsWorkflow()) return;
+    publication.current?.abort();
+    const request = new AbortController();
+    publication.current = request;
+    const active = () => ownsWorkflow() && !request.signal.aborted;
+    setPublishToken(null);
+    setPublishIssues([]);
     publishSnapshot.current = null;
     setPublishLoading(true);
     setPublishOpen(true);
     try {
-      if (!(await saveNow(true))) {
+      const success = await saveNow(true);
+      if (!active()) return;
+      if (!success) {
         message.error(t('workflow.editor.saveFailed'));
         setPublishOpen(false);
         return;
       }
       const snapshot = JSON.stringify(exportDefinition());
       const saved = savedDraft.current;
-      const detailRes = await getWorkflowDetail(workflowId);
+      const detailRes = await getWorkflowDetail(workflowId, request.signal);
+      if (!active()) return;
       const current = detailRes.data?.draft;
       if (detailRes.code !== 200 || !saved || !current || !current.definitionSha256
           || saved.id !== current.id || saved.baseVersion !== current.baseVersion
@@ -610,7 +631,8 @@ const WorkflowEditorPageContent: React.FC = () => {
         setPublishOpen(false);
         return;
       }
-      const res = await validateWorkflow(workflowId, current.definition);
+      const res = await validateWorkflow(workflowId, current.definition, { signal: request.signal });
+      if (!active()) return;
       if (res.code !== 200 || !res.data || !res.data.valid || snapshot !== JSON.stringify(exportDefinition())) {
         if (res.code === 200 && res.data && snapshot === JSON.stringify(exportDefinition())) {
           setPublishIssues(issuesOf(res.data));
@@ -624,31 +646,38 @@ const WorkflowEditorPageContent: React.FC = () => {
       publishSnapshot.current = snapshot;
       setPublishToken({ draftId: current.id, baseVersion: current.baseVersion, definitionSha256: current.definitionSha256 });
     } catch {
+      if (!active()) return;
       message.error(t('workflow.publish.failed'));
       setPublishOpen(false);
     } finally {
-      setPublishLoading(false);
+      if (active()) setPublishLoading(false);
     }
-  }, [workflowId, saveNow, exportDefinition, t]);
+  }, [workflowId, ownsWorkflow, saveNow, exportDefinition, t]);
 
   const confirmPublish = useCallback(async () => {
+    if (!ownsWorkflow() || publishLoading || !publication.current || publication.current.signal.aborted) return;
+    const { signal } = publication.current;
+    const active = () => ownsWorkflow() && !signal.aborted;
     if (!publishToken || publishSnapshot.current !== JSON.stringify(exportDefinition())) {
       message.error(t('workflow.publish.failed'));
       return;
     }
     setPublishLoading(true);
     try {
-      if (!(await saveNow()) || publishSnapshot.current !== JSON.stringify(exportDefinition())) {
+      const success = await saveNow();
+      if (!active()) return;
+      if (!success || publishSnapshot.current !== JSON.stringify(exportDefinition())) {
         message.error(t('workflow.editor.saveFailed'));
         setPublishToken(null);
         return;
       }
       const res = await publishWorkflow(workflowId, publishToken);
+      if (!active()) return;
       if (res.code === 200) {
         message.success(t('workflow.publish.success'));
         setPublishOpen(false);
         setPublishToken(null);
-        void loadDetail();
+        if (publishSnapshot.current === JSON.stringify(exportDefinition())) reload();
       } else if (res.code === 422) {
         setPublishIssues(issuesOf(res.data));
         setPublishToken(null);
@@ -657,70 +686,47 @@ const WorkflowEditorPageContent: React.FC = () => {
         setPublishToken(null);
       }
     } catch {
+      if (!active()) return;
       message.error(t('workflow.publish.failed'));
       setPublishToken(null);
     } finally {
-      setPublishLoading(false);
+      if (active()) setPublishLoading(false);
     }
-  }, [workflowId, publishToken, saveNow, exportDefinition, loadDetail, t]);
-
-  const handleTrigger = useCallback(
-    async (inputs: Record<string, unknown>, idempotencyKey: string) => {
-      if (!triggerVersion) return;
-      setTriggerLoading(true);
-      try {
-        const res = await triggerWorkflowRun(workflowId, { input: inputs, idempotencyKey, versionId: triggerVersion.id });
-        if (res.code === 200 && res.data) {
-          message.success(t('workflow.trigger.success'));
-          setTriggerVersion(null);
-          navigate(`/workflow/run/${res.data.id}`);
-        } else if (res.code === 409) {
-          message.warning(t('workflow.trigger.notPublished'));
-        } else if (res.code === 429) {
-          message.warning(t('workflow.trigger.concurrency'));
-        } else {
-          message.error(res.message || t('workflow.trigger.failed'));
-        }
-      } finally {
-        setTriggerLoading(false);
-      }
-    },
-    [workflowId, navigate, t, triggerVersion]
-  );
-
-  const openTrigger = useCallback(async () => {
-    try {
-      const res = await getWorkflowDetail(workflowId);
-      if (res.code !== 200 || !res.data) {
-        message.error(res.message || t('workflow.list.fetchFailed'));
-        return;
-      }
-      const versionId = res.data.workflow.currentVersionId;
-      if (!versionId) {
-        message.warning(t('workflow.trigger.notPublished'));
-        return;
-      }
-      const versionRes = await getWorkflowVersion(workflowId, versionId);
-      if (versionRes.code !== 200 || !versionRes.data?.definition || versionRes.data.id !== versionId) {
-        message.error(versionRes.message || t('workflow.list.fetchFailed'));
-        return;
-      }
-      setTriggerVersion(versionRes.data);
-    } catch {
-      message.error(t('workflow.list.fetchFailed'));
-    }
-  }, [workflowId, t]);
+  }, [workflowId, ownsWorkflow, publishToken, publishLoading, saveNow, exportDefinition, reload, t]);
 
   const runValidate = useCallback(async () => {
+    if (!ownsWorkflow()) return;
+    validation.current?.abort();
+    const request = new AbortController();
+    validation.current = request;
+    const current = () => ownsWorkflow() && !request.signal.aborted;
+    const definition = exportDefinition();
     setValidateOpen(true);
     setValidateLoading(true);
     try {
-      const res = await validateWorkflow(workflowId, exportDefinition());
-      setValidateIssues(res.code === 200 ? issuesOf(res.data) : []);
+      const res = await validateWorkflow(workflowId, definition, { signal: request.signal });
+      if (!current()) return;
+      if (res.code !== 200 || !res.data || JSON.stringify(definition) !== JSON.stringify(exportDefinition())) {
+        setValidateOpen(false);
+        message.error(t('common.operationFailed'));
+        return;
+      }
+      setValidateIssues(issuesOf(res.data));
+    } catch {
+      if (current()) {
+        setValidateOpen(false);
+        message.error(t('common.operationFailed'));
+      }
     } finally {
-      setValidateLoading(false);
+      if (current()) setValidateLoading(false);
     }
-  }, [workflowId, exportDefinition]);
+  }, [workflowId, ownsWorkflow, exportDefinition, t]);
+
+  const closeValidation = () => {
+    validation.current?.abort();
+    setValidateOpen(false);
+    setValidateLoading(false);
+  };
 
   /* Templates */
 
@@ -736,71 +742,62 @@ const WorkflowEditorPageContent: React.FC = () => {
   /* Draft conflict choices (HTTP 409) */
 
   const handleOverwrite = useCallback(async () => {
-    if (!conflictTarget) return;
+    if (!conflictTarget || !ownsWorkflow()) return;
     setConflictBusy(true);
     try {
-      if (!(await overwriteDraft(conflictTarget))) return;
+      if (!(await overwriteDraft(conflictTarget)) || !ownsWorkflow()) return;
       setConflictOpen(false);
       message.success(t('workflow.conflict.overwriteDone'));
     } finally {
-      setConflictBusy(false);
+      if (ownsWorkflow()) setConflictBusy(false);
     }
-  }, [overwriteDraft, conflictTarget, t]);
+  }, [ownsWorkflow, overwriteDraft, conflictTarget, t]);
 
   const handleSaveCopy = useCallback(async () => {
+    if (!ownsWorkflow()) return;
     setConflictBusy(true);
     try {
       // Saving a copy creates a draft row using onConflict=copy; it does not create a new workflow.
-      if (!(await saveDraftAsCopy())) return;
+      if (!(await saveDraftAsCopy()) || !ownsWorkflow()) return;
       setConflictOpen(false);
       message.success(t('workflow.conflict.copyCreated'));
-      await loadDetail();
+      reload();
     } finally {
-      setConflictBusy(false);
+      if (ownsWorkflow()) setConflictBusy(false);
     }
-  }, [saveDraftAsCopy, loadDetail, t]);
+  }, [ownsWorkflow, saveDraftAsCopy, reload, t]);
 
   const handleDiscard = useCallback(async () => {
-    if (discardInFlight.current) return;
-    discardInFlight.current = true;
-    const generation = ++detailGeneration.current;
+    if (!ownsWorkflow() || discardInFlight.current) return;
+    const discard = new AbortController();
+    discardInFlight.current = discard;
     setConflictBusy(true);
     let checkpoint: Awaited<ReturnType<typeof beginDiscard>> = null;
     try {
       checkpoint = await beginDiscard();
-      if (!checkpoint || activeWorkflow.current !== workflowId || detailGeneration.current !== generation) return;
-      const res = await getWorkflowDetail(workflowId);
-      if (activeWorkflow.current !== workflowId || detailGeneration.current !== generation) return;
-      if (res.code === 200 && res.data) {
-        let replacement = res.data.draft ?? EMPTY_DRAFT;
-        if (!res.data.draft && res.data.workflow.currentVersionId) {
-          const version = await getWorkflowVersion(workflowId, res.data.workflow.currentVersionId);
-          if (activeWorkflow.current !== workflowId || detailGeneration.current !== generation) return;
-          if (version.code !== 200 || !version.data) {
-            message.error(t('workflow.list.fetchFailed'));
-            return;
-          }
-          replacement = { ...version.data, id: -1, version: 0, baseVersion: 0, isValid: true };
-        }
-        if (!discardAndReload(replacement, checkpoint)) return;
-        savedDraft.current = res.data.draft ?? null;
-        setDraft(replacement);
-        setDetail(res.data);
+      if (!checkpoint || !ownsWorkflow()) return;
+      const snapshot = await readEditorSnapshot(workflowId, discard.signal);
+      if (!ownsWorkflow()) return;
+      if ('detail' in snapshot) {
+        if (!discardAndReload(snapshot.draft, checkpoint)) return;
+        savedDraft.current = snapshot.detail.draft ?? null;
+        setDraft(snapshot.draft);
+        setDetail(snapshot.detail);
         setConflictOpen(false);
         message.info(t('workflow.conflict.discarded'));
       } else {
         message.error(t('workflow.list.fetchFailed'));
       }
     } catch {
-      if (activeWorkflow.current === workflowId && detailGeneration.current === generation) {
+      if (ownsWorkflow()) {
         message.error(t('workflow.list.fetchFailed'));
       }
     } finally {
       if (checkpoint) endDiscard(checkpoint);
-      discardInFlight.current = false;
-      if (activeWorkflow.current === workflowId && detailGeneration.current === generation) setConflictBusy(false);
+      if (discardInFlight.current === discard) discardInFlight.current = null;
+      if (ownsWorkflow()) setConflictBusy(false);
     }
-  }, [workflowId, beginDiscard, endDiscard, discardAndReload, t]);
+  }, [workflowId, ownsWorkflow, beginDiscard, endDiscard, discardAndReload, t]);
 
   /* Render */
 
@@ -832,8 +829,8 @@ const WorkflowEditorPageContent: React.FC = () => {
 
   const handleSaveDraft = useCallback(async () => {
     const saved = await saveNow();
-    if (saved) message.success(t('workflow.editor.saved'));
-  }, [saveNow, t]);
+    if (saved && ownsWorkflow()) message.success(t('workflow.editor.saved'));
+  }, [saveNow, ownsWorkflow, t]);
 
   const handleSaveStartVariables = useCallback(
     (variables: Record<string, VariableSpec>, label = 'start-variables') => {
@@ -1096,7 +1093,7 @@ const WorkflowEditorPageContent: React.FC = () => {
         issues={publishIssues}
         loading={publishLoading}
         ready={!!publishToken && !editor.dirty}
-        onCancel={() => setPublishOpen(false)}
+        onCancel={closePublish}
         onConfirm={() => void confirmPublish()}
         onRevalidate={() => void openPublish()}
       />
@@ -1106,9 +1103,9 @@ const WorkflowEditorPageContent: React.FC = () => {
         definition={triggerVersion.definition}
         workflowName={detail?.workflow.name || ''}
         version={triggerVersion.version}
-        loading={triggerLoading}
-        onCancel={() => setTriggerVersion(null)}
-        onSubmit={handleTrigger}
+        loading={trigger.loading}
+        onCancel={trigger.close}
+        onSubmit={trigger.submit}
       />}
 
       <VersionConflictModal
@@ -1146,8 +1143,8 @@ const WorkflowEditorPageContent: React.FC = () => {
       <Modal
         title={t('workflow.validate.title')}
         open={validateOpen}
-        onCancel={() => setValidateOpen(false)}
-        footer={<Button onClick={() => setValidateOpen(false)}>{t('common.close')}</Button>}
+        onCancel={closeValidation}
+        footer={<Button onClick={closeValidation}>{t('common.close')}</Button>}
         width={640}
       >
         {validateLoading ? (
@@ -1237,13 +1234,8 @@ const WorkflowEditorPageContent: React.FC = () => {
 };
 
 const WorkflowEditorPage: React.FC = () => {
-  const epoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch, getSessionEpoch);
-  const [initialEpoch] = useState(epoch);
-  const { t } = useTranslation();
-  if (epoch !== initialEpoch) {
-    return <Alert type="error" showIcon message={t('workflow.editor.saveFailed')} />;
-  }
-  return <WorkflowEditorPageContent />;
+  const session = useVerifiedSession();
+  return session && <WorkflowEditorPageContent key={`${session.epoch}:${session.userId}`} />;
 };
 
 export default WorkflowEditorPage;

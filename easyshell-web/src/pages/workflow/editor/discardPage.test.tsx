@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { renderWorkflow as render } from '../renderWorkflow';
 import { createMemoryRouter, Link, RouterProvider, useNavigate } from 'react-router-dom';
 
 const mocks = vi.hoisted(() => ({ detail: vi.fn(), version: vi.fn(), discard: vi.fn(), begin: vi.fn(), end: vi.fn(), unsaved: vi.fn(), memoryIds: vi.fn(), dirty: vi.fn() }));
@@ -184,7 +185,7 @@ describe('workflow editor discard and detail loading', () => {
     const { router } = setup();
     await screen.findByText('Workflow 1');
     fireEvent.click(screen.getByText('switch'));
-    await waitFor(() => expect(mocks.detail).toHaveBeenCalledWith(2));
+    await waitFor(() => expect(mocks.detail).toHaveBeenCalledWith(2, expect.any(AbortSignal)));
     fireEvent.click(screen.getByRole('button', { name: 'workflow.editor.returnToMemoryDraft' }));
     await screen.findByText('Workflow 1');
     await act(async () => pending.resolve(detail(2)));

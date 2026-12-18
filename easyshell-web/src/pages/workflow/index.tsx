@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Alert,
@@ -35,17 +35,18 @@ import {
   createWorkflow,
   issuesOf,
   getWorkflowDetail,
-  getWorkflowVersion,
   getWorkflowPage,
   publishWorkflow,
   saveWorkflowDraft,
-  triggerWorkflowRun,
   validateWorkflow,
   type WorkflowPageResult,
   type PublishRequest,
 } from './api';
 import type { ValidationIssue, WorkflowDefinition, WorkflowSummary } from './types';
 import { TriggerModal } from './editor/modals';
+import { useVerifiedSession } from '../../contexts/verifiedSession';
+import { useWorkflowOwner } from './useWorkflowOwner';
+import { useWorkflowTrigger } from './useWorkflowTrigger';
 import { createStartAndEndNodes } from './graph';
 import { templateById, WORKFLOW_TEMPLATES } from './editor/templates';
 import { formatDateTime } from '../../utils/format';
@@ -61,16 +62,24 @@ interface PublishTarget {
 }
 
 const WorkflowListPage: React.FC = () => {
+  const session = useVerifiedSession();
+  return session && <WorkflowList key={`${session.epoch}:${session.userId}`} />;
+};
+
+const WorkflowList: React.FC = () => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const navigate = useNavigate();
 
-  const [loading, setLoading] = useState(true);
-  const [page, setPage] = useState<WorkflowPageResult>({
+  const ownsAccount = useWorkflowOwner();
+  const [query, setQuery] = useState<{ number: number; keyword: string; statusFilter: 'active' | 'draft' | 'published' | 'archived' }>({ number: 0, keyword: '', statusFilter: 'active' });
+  const { statusFilter } = query;
+  const [result, setResult] = useState<{ query: typeof query; page?: WorkflowPageResult }>();
+  const loading = result?.query !== query;
+  const page = result?.page ?? {
     content: [], totalElements: 0, totalPages: 0, size: 20, number: 0,
-  });
-  const [keyword, setKeyword] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'active' | 'draft' | 'published' | 'archived'>('active');
+  };
+  const refresh = useCallback(() => setQuery(previous => ({ ...previous })), []);
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createForm] = Form.useForm<{
@@ -81,14 +90,15 @@ const WorkflowListPage: React.FC = () => {
     template?: string;
   }>();
 
-  const [triggerTarget, setTriggerTarget] = useState<{ id: number; name: string; versionId: number; version: number; definition: WorkflowDefinition } | null>(null);
-  const [triggerLoading, setTriggerLoading] = useState(false);
+  const { target: triggerTarget, loading: triggerLoading, open: openTrigger, close: closeTrigger, submit: handleTrigger } = useWorkflowTrigger();
   const [publishTarget, setPublishTarget] = useState<PublishTarget | null>(null);
   const [publishIssues, setPublishIssues] = useState<ValidationIssue[]>([]);
   const [publishLoading, setPublishLoading] = useState(false);
   const publishGeneration = useRef(0);
 
-  useEffect(() => () => { publishGeneration.current += 1; }, []);
+  const createRequest = useRef<AbortController | null>(null);
+  const publishing = useRef(false);
+  const [modal, modalContext] = Modal.useModal();
 
   const closePublish = useCallback(() => {
     publishGeneration.current += 1;
@@ -97,36 +107,36 @@ const WorkflowListPage: React.FC = () => {
     setPublishLoading(false);
   }, []);
 
-  const fetchPage = useCallback(async (current = 0, search = keyword, status = statusFilter) => {
-    setLoading(true);
-    try {
-      const res = await getWorkflowPage({ page: current, size: 20, keyword: search || undefined, status });
-      if (res.code === 200 && res.data) {
-        setPage(res.data);
-      } else if (res.code === 403) {
-        message.error(t('workflow.error.403'));
-      } else {
-        message.error(res.message || t('workflow.list.fetchFailed'));
-      }
-    } catch {
-      message.error(t('workflow.list.fetchFailed'));
-    } finally {
-      setLoading(false);
-    }
-  }, [keyword, statusFilter, t]);
-
+  const reportFailure = useEffectEvent((code?: number, reason?: string) => {
+    message.error(code === 403 ? t('workflow.error.403') : reason || t('workflow.list.fetchFailed'));
+  });
   useEffect(() => {
-    void fetchPage(0, '', 'active');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    const request = new AbortController();
+    const current = () => ownsAccount() && !request.signal.aborted;
+    getWorkflowPage({ page: query.number, size: 20, keyword: query.keyword || undefined, status: query.statusFilter }, request.signal)
+      .then(res => {
+        if (!current()) return;
+        if (res.code === 200 && res.data) setResult({ query, page: res.data });
+        else { setResult({ query }); reportFailure(res.code, res.message); }
+      }).catch(() => {
+        if (current()) { setResult({ query }); reportFailure(); }
+      });
+    return () => request.abort();
+  }, [ownsAccount, query]);
 
   const handleCreate = useCallback(async () => {
-    const values = await createForm.validateFields();
+    if (createRequest.current || !ownsAccount()) return;
+    const request = new AbortController();
+    createRequest.current = request;
+    const current = () => ownsAccount() && !request.signal.aborted;
     setCreating(true);
     try {
+      const values = await createForm.validateFields().catch(() => null);
+      if (!current() || !values) return;
       // Keep the template selection on the client. The create DTO does not accept a template field.
       const { template: templateId, ...payload } = values;
       const res = await createWorkflow(payload);
+      if (!current()) return;
       if (res.code === 200 && res.data) {
         const workflow = res.data;
         // Create an initial draft immediately using Start and End or the selected template.
@@ -148,8 +158,10 @@ const WorkflowListPage: React.FC = () => {
             };
         try {
           const seeded = await saveWorkflowDraft(workflow.id, { definition, expectedAbsent: true, baseVersion: 0 });
+          if (!current()) return;
           if (seeded.code !== 200) message.warning(t('workflow.list.seedFailed'));
         } catch {
+          if (!current()) return;
           message.warning(t('workflow.list.seedFailed'));
         }
         message.success(t('workflow.list.created'));
@@ -159,63 +171,17 @@ const WorkflowListPage: React.FC = () => {
       } else {
         message.error(res.message || t('workflow.list.createFailed'));
       }
+    } catch {
+      if (current()) message.error(t('workflow.list.createFailed'));
     } finally {
-      setCreating(false);
+      if (current()) { createRequest.current = null; setCreating(false); }
     }
-  }, [createForm, navigate, t]);
-
-  const openTrigger = useCallback(
-    async (workflow: WorkflowSummary) => {
-      try {
-        const res = await getWorkflowDetail(workflow.id);
-        if (res.code !== 200 || !res.data) {
-          message.error(res.message || t('workflow.list.fetchFailed'));
-          return;
-        }
-        const versionId = res.data.workflow.currentVersionId;
-        if (!versionId) {
-          message.warning(t('workflow.trigger.notPublished'));
-          return;
-        }
-        const versionRes = await getWorkflowVersion(workflow.id, versionId);
-        if (versionRes.code !== 200 || !versionRes.data?.definition || versionRes.data.id !== versionId) {
-          message.error(versionRes.message || t('workflow.list.fetchFailed'));
-          return;
-        }
-        setTriggerTarget({ id: workflow.id, name: workflow.name, versionId, version: versionRes.data.version, definition: versionRes.data.definition });
-      } catch {
-        message.error(t('workflow.list.fetchFailed'));
-      }
-    },
-    [t]
-  );
-
-  const handleTrigger = useCallback(
-    async (inputs: Record<string, unknown>, idempotencyKey: string) => {
-      if (!triggerTarget) return;
-      setTriggerLoading(true);
-      try {
-        const res = await triggerWorkflowRun(triggerTarget.id, { input: inputs, idempotencyKey, versionId: triggerTarget.versionId });
-        if (res.code === 200 && res.data) {
-          message.success(t('workflow.trigger.success'));
-          setTriggerTarget(null);
-          navigate(`/workflow/run/${res.data.id}`);
-        } else if (res.code === 409) {
-          message.warning(t('workflow.trigger.notPublished'));
-        } else if (res.code === 429) {
-          message.warning(t('workflow.trigger.concurrency'));
-        } else {
-          message.error(res.message || t('workflow.trigger.failed'));
-        }
-      } finally {
-        setTriggerLoading(false);
-      }
-    },
-    [triggerTarget, navigate]
-  );
+  }, [createForm, navigate, ownsAccount, t]);
 
   const openPublish = useCallback(async (workflow: WorkflowSummary) => {
+    if (!ownsAccount() || publishing.current) return;
     const generation = ++publishGeneration.current;
+    const current = () => ownsAccount() && generation === publishGeneration.current;
     setPublishTarget({ id: workflow.id, name: workflow.name });
     setPublishIssues([]);
     setPublishLoading(true);
@@ -223,7 +189,7 @@ const WorkflowListPage: React.FC = () => {
       // The list page has no editor state, so fetch the server draft definition before validation.
       // A missing validation request body returns 400; it does not mean no issues were found.
       const detailRes = await getWorkflowDetail(workflow.id);
-      if (generation !== publishGeneration.current) return;
+      if (!current()) return;
       if (detailRes.code !== 200 || !detailRes.data) {
         message.error(detailRes.message || t('workflow.list.fetchFailed'));
         setPublishIssues([]);
@@ -239,7 +205,7 @@ const WorkflowListPage: React.FC = () => {
         return;
       }
       const res = await validateWorkflow(workflow.id, definition);
-      if (generation !== publishGeneration.current) return;
+      if (!current()) return;
       if (res.code !== 200 || !res.data) {
         message.error(res.message || t('workflow.publish.failed'));
         setPublishTarget(null);
@@ -250,25 +216,27 @@ const WorkflowListPage: React.FC = () => {
         draftId: draft.id, baseVersion: draft.baseVersion, definitionSha256: draft.definitionSha256,
       } });
     } catch {
-      if (generation !== publishGeneration.current) return;
+      if (!current()) return;
       message.error(t('workflow.publish.failed'));
       setPublishTarget(null);
     } finally {
-      if (generation === publishGeneration.current) setPublishLoading(false);
+      if (current()) setPublishLoading(false);
     }
-  }, [t]);
+  }, [ownsAccount, t]);
 
   const confirmPublish = useCallback(async () => {
-    if (!publishTarget?.token) return;
+    if (!publishTarget?.token || !ownsAccount() || publishing.current) return;
+    publishing.current = true;
     const generation = publishGeneration.current;
+    const current = () => ownsAccount() && generation === publishGeneration.current;
     setPublishLoading(true);
     try {
       const res = await publishWorkflow(publishTarget.id, publishTarget.token);
-      if (generation !== publishGeneration.current) return;
+      if (!current()) return;
       if (res.code === 200) {
         message.success(t('workflow.publish.success'));
         closePublish();
-        void fetchPage(page.number, keyword);
+        refresh();
       } else if (res.code === 422) {
         setPublishIssues(issuesOf(res.data));
       } else if (res.code === 449) {
@@ -278,13 +246,14 @@ const WorkflowListPage: React.FC = () => {
         setPublishTarget({ id: publishTarget.id, name: publishTarget.name });
       }
     } catch {
-      if (generation !== publishGeneration.current) return;
+      if (!current()) return;
       message.error(t('workflow.publish.failed'));
       setPublishTarget({ id: publishTarget.id, name: publishTarget.name });
     } finally {
-      if (generation === publishGeneration.current) setPublishLoading(false);
+      publishing.current = false;
+      if (current()) setPublishLoading(false);
     }
-  }, [publishTarget, fetchPage, page.number, keyword, closePublish, t]);
+  }, [publishTarget, ownsAccount, refresh, closePublish, t]);
 
   const columns: ColumnsType<WorkflowSummary> = useMemo(
     () => [
@@ -385,12 +354,14 @@ const WorkflowListPage: React.FC = () => {
               if (key === 'publish') void openPublish(record);
               if (key === 'runs') navigate(`/workflow/run?workflowId=${record.id}`);
               if (key === 'archive') {
-                Modal.confirm({
+                modal.confirm({
                   title: t('workflow.list.archiveConfirm'),
                   okText: t('common.confirm'), cancelText: t('common.cancel'), okButtonProps: { danger: true },
                   onOk: async () => {
+                    if (!ownsAccount()) return;
                     const res = await archiveWorkflow(record.id);
-                    if (res.code === 200) { message.success(t('workflow.list.archived')); void fetchPage(page.number, keyword); }
+                    if (!ownsAccount()) return;
+                    if (res.code === 200) { message.success(t('workflow.list.archived')); refresh(); }
                     else message.error(res.message || t('workflow.list.archiveFailed'));
                   },
                 });
@@ -402,7 +373,7 @@ const WorkflowListPage: React.FC = () => {
         },
       },
     ],
-    [t, token.colorText, navigate, openTrigger, openPublish, fetchPage, page.number, keyword]
+    [t, token.colorText, navigate, openTrigger, openPublish, modal, ownsAccount, refresh]
   );
 
   return (
@@ -414,8 +385,7 @@ const WorkflowListPage: React.FC = () => {
           <Select
             value={statusFilter}
             onChange={(value) => {
-              setStatusFilter(value);
-              void fetchPage(0, keyword, value);
+              setQuery({ ...query, number: 0, statusFilter: value });
             }}
             options={[
               { value: 'active', label: t('workflow.list.statusFilter.active') },
@@ -430,12 +400,11 @@ const WorkflowListPage: React.FC = () => {
             allowClear
             placeholder={t('workflow.list.searchPlaceholder')}
             onSearch={(value) => {
-              setKeyword(value);
-              void fetchPage(0, value, statusFilter);
+              setQuery({ ...query, number: 0, keyword: value });
             }}
             style={{ width: 240 }}
           />
-          <Button icon={<ReloadOutlined />} onClick={() => void fetchPage(page.number, keyword, statusFilter)} loading={loading}>
+          <Button icon={<ReloadOutlined />} onClick={refresh} loading={loading}>
             {t('common.refresh')}
           </Button>
           <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)} data-testid="create-workflow">
@@ -444,6 +413,7 @@ const WorkflowListPage: React.FC = () => {
         </Space>
       }
     >
+      {modalContext}
       <Card className="ops-table-shell" styles={{ body: { padding: 0 } }}>
         <Table<WorkflowSummary>
           className="ops-table"
@@ -458,7 +428,7 @@ const WorkflowListPage: React.FC = () => {
             total: page.totalElements,
             showSizeChanger: false,
             showTotal: (total) => t('common.totalItems', { count: total }),
-            onChange: (current) => void fetchPage(current - 1, keyword),
+            onChange: (current) => setQuery({ ...query, number: current - 1 }),
           }}
           locale={{ emptyText: t('workflow.list.empty') }}
         />
@@ -467,7 +437,12 @@ const WorkflowListPage: React.FC = () => {
       <Modal
         title={t('workflow.list.create')}
         open={createOpen}
-        onCancel={() => setCreateOpen(false)}
+        onCancel={() => {
+          createRequest.current?.abort();
+          createRequest.current = null;
+          setCreating(false);
+          setCreateOpen(false);
+        }}
         onOk={() => void handleCreate()}
         confirmLoading={creating}
         okText={t('common.create')}
@@ -500,12 +475,12 @@ const WorkflowListPage: React.FC = () => {
       {triggerTarget && (
         <TriggerModal
           open={!!triggerTarget}
-          definition={triggerTarget.definition}
+          definition={triggerTarget.version.definition}
           workflowName={triggerTarget.name}
-          version={triggerTarget.version}
+          version={triggerTarget.version.version}
           loading={triggerLoading}
-          onCancel={() => setTriggerTarget(null)}
-          onSubmit={(inputs, key) => void handleTrigger(inputs, key)}
+          onCancel={closeTrigger}
+          onSubmit={handleTrigger}
         />
       )}
 

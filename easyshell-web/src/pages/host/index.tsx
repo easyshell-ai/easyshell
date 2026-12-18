@@ -1,4 +1,5 @@
-import { useRef, useState, useCallback, useEffect, useMemo } from 'react';
+import { useRef, useState, useCallback, useEffect, useLayoutEffect, useMemo } from 'react';
+import { useHostKey, useHostOwner } from './useHostOwner';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { businessErrorCode, visibleError } from '../../i18n/visibleError';
@@ -189,7 +190,7 @@ const batchEligibility = { tag: canSuggestTags, suggest: canSuggestTags, deploy:
 const batchReason = { tag: 'onlyRegistered', suggest: 'onlyRegistered', deploy: 'onlyDeployable', terminal: 'onlyOnline', files: 'onlyOnline' } as const;
 const batchIdentity = (record: HostCredentialVO) => JSON.stringify([
   getRowKey(record), record.id, record.agentId, record.ip, hostName(record), record.generation,
-  record.hostKeySha256, record.latestAttemptId,
+  record.hostKeySha256, record.latestAttemptId, record.targetRevision, record.eligibleRevision,
 ]);
 
 function canSuggestTags(record: HostCredentialVO): record is HostCredentialVO & { agentId: string } {
@@ -198,6 +199,12 @@ function canSuggestTags(record: HostCredentialVO): record is HostCredentialVO & 
 
 /* ── Component ── */
 const Host: React.FC = () => {
+  const key = useHostKey();
+  return <HostInventory key={key} />;
+};
+
+const HostInventory: React.FC = () => {
+  const currentOwner = useHostOwner();
   const { appearances, reload: reloadAppearances } = useHostAppearances();
   const [editAppearance, setEditAppearance] = useState<{ target: AssetTarget; name: string } | null>(null);
   const [membershipMode, setMembershipMode] = useState<'ADD' | 'REMOVE' | null>(null);
@@ -209,11 +216,12 @@ const Host: React.FC = () => {
   const { token } = theme.useToken();
   const versionInfo = useVersion();
   const latestAgentVersion = versionInfo?.agentVersion;
-  const [agentTags, setAgentTags] = useState<Record<string, TagVO[]>>({});
+  const [agentTags, setAgentTags] = useState<Record<string, TagVO[]>>(() => Object.create(null));
+  const liveAgents = useRef(new Map<string, number | null>());
   const [tagsSettled, setTagsSettled] = useState(false);
   const [tagsError, setTagsError] = useState(false);
   const [dataSource, setDataSource] = useState<HostCredentialVO[]>([]);
-  const [metricsByHost, setMetricsByHost] = useState<Record<string, MetricSnapshot[]>>({});
+  const [metricSnapshot, setMetricSnapshot] = useState<{ scope: string; rows: Record<string, MetricSnapshot[]> }>();
   const [view, setView] = useInventorySession<'cards' | 'table'>('host-view', 'cards', ['cards', 'table']);
   const cardView = view === 'cards';
   const [hostSearch, setHostSearch] = useInventorySession<string>('host-search', '');
@@ -266,8 +274,7 @@ const Host: React.FC = () => {
   useEffect(() => setClusterId(clusterScope ?? undefined), [clusterScope, setClusterId]);
   const clusterPending = clusterScope !== (clusterFilter.clusterId ?? null) || clusterFilter.loading;
   const recordsRef = useRef<HostCredentialVO[]>([]);
-  const hostRequest = useRef(0);
-  const tagRequest = useRef<AbortController>(null);
+  const hostRequest = useRef<AbortController | null>(null);
   const recordRevisions = useRef(new Map<number, number>());
   const [pollUnknown, setPollUnknown] = useState(false);
   const mounted = useRef(true);
@@ -292,46 +299,52 @@ const Host: React.FC = () => {
   const batchPending = useRef(false);
   const [serverUrlConfigured, setServerUrlConfigured] = useState(true);
   const [recoveryTarget, setRecoveryTarget] = useState<HostCredentialVO | null>(null);
+  const recoveryRequest = useRef<symbol | null>(null);
   const [recoveryResult, setRecoveryResult] = useState<HostBootstrapSession | null>(null);
   const [recoveryLoading, setRecoveryLoading] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
 
-  const onlineMetricsHostKey = useMemo(() => [...new Set(dataSource
-    .filter(record => Boolean(record.agentId) && record.agentStatus === 1)
-    .map(record => record.agentId as string))]
-    .sort()
-    .slice(0, 24)
-    .join(','), [dataSource]);
   const onlineHosts = useMemo(() => dataSource.filter(record => record.agentStatus === 1), [dataSource]);
+  const onlineMetricsHostKey = useMemo(() => {
+    const identities = new Map<string, number | null>();
+    for (const host of onlineHosts) {
+      if (host.agentId) identities.set(host.agentId, host.generation ?? null);
+    }
+    return JSON.stringify([...identities.keys()].sort().slice(0, 24).map(id => [id, identities.get(id)]));
+  }, [onlineHosts]);
+  const metricsByHost = useMemo<Record<string, MetricSnapshot[]>>(() =>
+    metricSnapshot?.scope === onlineMetricsHostKey ? metricSnapshot.rows : Object.create(null),
+  [metricSnapshot, onlineMetricsHostKey]);
   const fleetTrend = useMemo(() => buildFleetTrend(metricsByHost), [metricsByHost]);
   const fleetCurrent = useMemo(() => currentFleetAverage(onlineHosts), [onlineHosts]);
 
   useEffect(() => {
-    const ids = onlineMetricsHostKey ? onlineMetricsHostKey.split(',') : [];
-    if (ids.length === 0) {
-      setMetricsByHost({});
-      return undefined;
-    }
+    const identities: [string, number | null][] = JSON.parse(onlineMetricsHostKey);
+    if (!identities.length) return;
     let cancelled = false;
+    let pending = false;
     const load = () => {
-      void Promise.allSettled(ids.map(async agentId => {
+      if (pending || cancelled || document.hidden || !currentOwner()) return;
+      pending = true;
+      void Promise.allSettled(identities.map(async ([agentId]) => {
         const response = await getAgentMetrics(agentId, '1h');
-        return { agentId, points: response.code === 200 ? (response.data ?? []) : [] };
+        return { agentId, points: response.code === 200 ? (response.data ?? []).filter(point => point.agentId === agentId) : [] };
       })).then(results => {
-        if (cancelled) return;
-        const next: Record<string, MetricSnapshot[]> = {};
+        pending = false;
+        if (cancelled || !currentOwner()) return;
+        const next: Record<string, MetricSnapshot[]> = Object.create(null);
         for (const result of results) {
           if (result.status === 'fulfilled' && result.value.points.length > 0) {
             next[result.value.agentId] = result.value.points;
           }
         }
-        setMetricsByHost(next);
+        setMetricSnapshot({ scope: onlineMetricsHostKey, rows: next });
       });
     };
     load();
     const timer = window.setInterval(load, 60000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [onlineMetricsHostKey]);
+  }, [onlineMetricsHostKey, currentOwner]);
 
   const matchesHost = useCallback((record: HostCredentialVO) => {
     const registered = isRegisteredHost(record);
@@ -405,13 +418,14 @@ const Host: React.FC = () => {
     }).catch(() => { /* ignore */ });
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const reads = hostRequest;
     mounted.current = true;
     return () => {
       mounted.current = false;
       historyRequest.current += 1;
-      ++hostRequest.current;
-      tagRequest.current?.abort();
+      reads.current?.abort();
+      reads.current = null;
       inventoryRefresh.current = null;
       Object.values(pollingTimers.current).forEach(clearTimeout);
       pollingTimers.current = {};
@@ -463,17 +477,19 @@ const Host: React.FC = () => {
     pollingTimers.current[id] = setTimeout(tick, 3000);
   }, [mergeRecord]);
   const handleUpdatedRecord = useCallback((record: HostCredentialVO) => {
+    if (!currentOwner()) return;
     mergeRecord(record);
     if (record.id && isActiveProvision(record)) pollStatus(record.id, record.latestAttemptId);
-  }, [mergeRecord, pollStatus]);
+  }, [currentOwner, mergeRecord, pollStatus]);
 
   const loadProvisionHistory = useCallback(async () => {
+    if (!currentOwner()) return false;
     const request = ++historyRequest.current;
     const revisions = new Map(recordRevisions.current);
     setHistoryState('loading');
     try {
       const res = await getProvisionList();
-      if (request !== historyRequest.current) return;
+      if (!currentOwner() || request !== historyRequest.current) return false;
       if (res.code === 200 && Array.isArray(res.data)) {
         const changed = recordsRef.current.filter(record => record.id != null && recordRevisions.current.get(record.id) !== revisions.get(record.id));
         const changedIds = new Set(changed.map(record => record.id));
@@ -494,57 +510,72 @@ const Host: React.FC = () => {
       }
       setHistoryState('error');
     } catch {
-      if (request !== historyRequest.current) return;
+      if (!currentOwner() || request !== historyRequest.current) return false;
       setHistoryState('error');
     }
     return false;
-  }, [pollStatus]);
+  }, [pollStatus, currentOwner]);
 
   const loadAgents = useCallback(async () => {
-    const request = ++hostRequest.current;
-    tagRequest.current?.abort();
+    if (!currentOwner()) return false;
+    hostRequest.current?.abort();
+    const controller = new AbortController();
+    hostRequest.current = controller;
+    const current = () => currentOwner() && !controller.signal.aborted;
     try {
-      const response = await getHostList();
-      if (request !== hostRequest.current) return;
+      const response = await getHostList(controller.signal);
+      if (!current()) return false;
       if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('agents');
       const entries: HostCredentialVO[] = response.data.map(agent => ({
         ...agent, id: null, agentId: agent.id, agentStatus: agent.connected === false ? 0 : agent.status ?? 0,
         sshPort: 0, sshUsername: '', authType: '', hostName: null,
         provisionStatus: '', provisionLog: '', errorMessage: null,
       }));
+      const previousIdentities = liveAgents.current;
+      const identities = new Map(entries.map(agent => [agent.agentId!, agent.generation ?? null]));
+      liveAgents.current = identities;
+      const retained = (id: string) => identities.has(id) && previousIdentities.get(id) === identities.get(id);
+      setAgentTags(previous => Object.assign(Object.create(null),
+        Object.fromEntries(Object.entries(previous).filter(([id]) => retained(id)))));
       setDataSource(entries);
       setAgentsReadAt(Date.now());
-      const latestKeys = new Set(entries.map(getRowKey));
-      setSelectedKeys(previous => previous.filter(key => !key.startsWith('a-') || latestKeys.has(key)));
+      setSelectedKeys(previous => previous.filter(key => !key.startsWith('a-') || retained(key.slice(2))));
       setAgentState('ready');
-      const controller = new AbortController();
-      tagRequest.current = controller;
-      void getHostInventoryTags(controller.signal).then(tags => {
-        if (request !== hostRequest.current) return;
+      await getHostInventoryTags(controller.signal).then(tags => {
+        if (!current()) return;
         if (tags.code !== 200 || !tags.data || typeof tags.data !== 'object' || Array.isArray(tags.data)
           || !Object.values(tags.data).every(Array.isArray)) throw new Error('tags');
-        setAgentTags(tags.data);
+        setAgentTags(Object.assign(Object.create(null), tags.data));
         setTagsError(false);
       }).catch(() => {
-        if (request === hostRequest.current) setTagsError(true);
+        if (current()) setTagsError(true);
       }).finally(() => {
-        if (request === hostRequest.current) setTagsSettled(true);
+        if (current()) setTagsSettled(true);
       });
-      return true;
+      return current();
     } catch {
-      if (request === hostRequest.current) setAgentState('error');
+      if (current()) setAgentState('error');
+    } finally {
+      if (hostRequest.current === controller) hostRequest.current = null;
     }
     return false;
-  }, []);
+  }, [currentOwner]);
 
   const refreshInventory = useCallback(() => {
+    if (!currentOwner()) return Promise.resolve(false);
     if (inventoryRefresh.current) return inventoryRefresh.current;
     const refresh = Promise.all([loadAgents(), loadProvisionHistory(), reloadAppearances()])
       .then(([agentsLoaded, recordsLoaded]) => agentsLoaded === true && recordsLoaded === true)
       .finally(() => { if (inventoryRefresh.current === refresh) inventoryRefresh.current = null; });
     inventoryRefresh.current = refresh;
     return refresh;
-  }, [loadAgents, loadProvisionHistory, reloadAppearances]);
+  }, [loadAgents, loadProvisionHistory, reloadAppearances, currentOwner]);
+
+  const refreshAfterWrite = useCallback(() => {
+    // A read started before this mutation committed cannot reconcile it.
+    inventoryRefresh.current = null;
+    return refreshInventory();
+  }, [refreshInventory]);
 
   const refreshFromButton = async () => {
     if (inventoryRefreshing) return;
@@ -561,7 +592,9 @@ const Host: React.FC = () => {
 
   useEffect(() => {
     refreshInventory();
-    const timer = window.setInterval(() => refreshInventory(), 30000);
+    const timer = window.setInterval(() => {
+      if (!document.hidden && !hostRequest.current) void refreshInventory();
+    }, 30000);
     return () => window.clearInterval(timer);
   }, [refreshInventory]);
 
@@ -572,7 +605,7 @@ const Host: React.FC = () => {
     let posted = false;
     try {
       const values = await form.validateFields();
-      setSubmitting(true);
+      if (!currentOwner()) return;
       posted = true;
       const res = await provisionHost({
         ip: values.ip,
@@ -586,6 +619,7 @@ const Host: React.FC = () => {
         authMode: values.authMode === 'bound' ? 'bound' : 'legacy',
         deployNow: values.deployNow === true,
       });
+      if (!currentOwner()) return;
       if (res.code === 200 && res.data) {
         message.info(res.data.queueErrorCode ? `${t('host.addHostSuccess')} · ${res.data.queueErrorCode}` : values.deployNow && res.data.latestAttemptId ? t('host.deployTaskSubmitted') : t('host.addHostSuccess'));
         mergeRecord(res.data);
@@ -599,31 +633,35 @@ const Host: React.FC = () => {
         form.resetFields();
         if (values.deployNow && res.data.id) {
           const current = await getProvisionById(res.data.id);
+          if (!currentOwner()) return;
           if (current.code !== 200 || current.data?.id !== res.data.id) throw new Error('reconcile');
           mergeRecord(current.data);
           if (isActiveProvision(current.data)) pollStatus(current.data.id!, current.data.latestAttemptId);
         }
-        setAddModalVisible(false);
-        form.resetFields();
         void loadAgents();
         void reloadAppearances();
       } else {
         message.error(provisionMessage(t, res.message, res.errorCode) || t('common.submitFailed'));
       }
     } catch {
-      if (posted) { setWriteUncertain(true); message.error(t('host.writeUncertain')); await loadProvisionHistory(); }
+      if (posted && currentOwner()) { setWriteUncertain(true); message.error(t('host.writeUncertain')); await loadProvisionHistory(); }
     } finally {
       createPending.current = false;
       setSubmitting(false);
     }
-  }, [form, pollStatus, mergeRecord, t, writeUncertain, loadProvisionHistory, loadAgents, reloadAppearances, setHostFilter, setHostSearch, setClusterScope]);
+  }, [form, pollStatus, mergeRecord, t, writeUncertain, loadProvisionHistory, loadAgents, reloadAppearances, setHostFilter, setHostSearch, setClusterScope, currentOwner]);
 
   const handleRetry = useCallback(async (id: number) => {
-    if (pendingWrites.current.has(id)) return;
+    if (!currentOwner() || pendingWrites.current.has(id)) return;
+    const target = recordsRef.current.find(record => record.id === id);
+    if (!target || !selectableForDeploy(target)) return;
     pendingWrites.current.add(id);
     try {
       const res = await retryProvision(id);
-      if (res.code === 200 && res.data) {
+      if (!currentOwner()) return;
+      const current = recordsRef.current.find(record => record.id === id);
+      if (!current || current.targetRevision !== target.targetRevision || current.archived) return;
+      if (res.code === 200 && res.data?.id === id && res.data.targetRevision === target.targetRevision) {
         message.success(t('host.retrySubmitted'));
         mergeRecord(res.data);
         if (res.data.id) pollStatus(res.data.id, res.data.latestAttemptId);
@@ -632,19 +670,26 @@ const Host: React.FC = () => {
         message.error(provisionMessage(t, res.message, res.errorCode) || t('host.retryFailed'));
       }
     } catch {
-      message.error(t('host.retryFailed'));
+      if (currentOwner()) message.error(t('host.retryFailed'));
     } finally {
       pendingWrites.current.delete(id);
     }
-  }, [pollStatus, mergeRecord, t, loadAgents]);
+  }, [pollStatus, mergeRecord, t, loadAgents, currentOwner]);
 
   const handleDelete = useCallback(async (id: number) => {
+    if (!currentOwner() || pendingWrites.current.has(id)) return;
+    const target = recordsRef.current.find(record => record.id === id);
+    if (!target || target.archived) return;
+    pendingWrites.current.add(id);
     try {
       const res = await deleteProvision(id);
+      if (!currentOwner()) return;
       if (res.code === 200) {
-        message.success(t('common.deleted'));
         const record = recordsRef.current.find(item => item.id === id);
-        if (record) mergeRecord({ ...record, archived: true });
+        if (!record || record.targetRevision !== target.targetRevision) return;
+        message.success(t('common.deleted'));
+        mergeRecord({ ...record, archived: true });
+        delete pollingAttempts.current[id];
         if (pollingTimers.current[id]) {
           clearTimeout(pollingTimers.current[id]);
           delete pollingTimers.current[id];
@@ -653,11 +698,15 @@ const Host: React.FC = () => {
         message.error(provisionMessage(t, res.message, res.errorCode) || t('common.deleteFailed'));
       }
     } catch {
-      message.error(t('common.deleteFailed'));
+      if (currentOwner()) message.error(t('common.deleteFailed'));
+    } finally {
+      pendingWrites.current.delete(id);
     }
-  }, [t, mergeRecord]);
+  }, [t, mergeRecord, currentOwner]);
 
   const openRecovery = useCallback((record: HostCredentialVO) => {
+    recoveryRequest.current = null;
+    setRecoveryLoading(false);
     setRecoveryTarget(record);
     setRecoveryResult(null);
     setRecoveryError(null);
@@ -671,22 +720,29 @@ const Host: React.FC = () => {
   }, [recoveryLoading]);
 
   const handleRecoverIdentity = useCallback(async () => {
-    if (!recoveryTarget?.agentId || recoveryLoading) return;
+    if (!currentOwner() || !recoveryTarget?.agentId || recoveryRequest.current || recoveryLoading) return;
+    const request = Symbol();
+    recoveryRequest.current = request;
+    const current = () => currentOwner() && recoveryRequest.current === request;
     setRecoveryLoading(true);
     setRecoveryError(null);
     try {
       const res = await prepareHostRecovery(recoveryTarget.agentId);
-      if (res.code === 200 && res.data) {
+      if (!current()) return;
+      if (res.code === 200 && res.data?.agentId === recoveryTarget.agentId) {
         setRecoveryResult(res.data);
       } else {
         setRecoveryError(provisionMessage(t, res.message, res.errorCode) || t('host.recoverFailed'));
       }
     } catch {
-      setRecoveryError(t('host.recoverFailed'));
+      if (current()) setRecoveryError(t('host.recoverFailed'));
     } finally {
-      setRecoveryLoading(false);
+      if (current()) {
+        recoveryRequest.current = null;
+        setRecoveryLoading(false);
+      }
     }
-  }, [recoveryLoading, recoveryTarget, t]);
+  }, [recoveryLoading, recoveryTarget, t, currentOwner]);
 
   const handleBatchDeploy = useCallback(async (credentialIds: number[]) => {
     if (batchPending.current) return;
@@ -694,13 +750,14 @@ const Host: React.FC = () => {
     batchPending.current = true;
     try {
       const res = await batchDeploy(credentialIds);
+      if (!currentOwner()) return;
       if (res.code === 200 && res.data) {
         const accepted = res.data.filter(result => result.accepted === true);
         message.info(t('host.batchResult', { accepted: accepted.length, rejected: res.data.length - accepted.length }));
         const completed = new Set(accepted.map(result => `c-${result.credentialId}`));
         setSelectedKeys(previous => previous.filter(key => !completed.has(key)));
         res.data.forEach(result => {
-          if (result.target?.id !== result.credentialId) return;
+          if (!credentialIds.includes(result.credentialId) || result.target?.id !== result.credentialId) return;
           mergeRecord(result.target);
           if (result.accepted && isActiveProvision(result.target)) pollStatus(result.credentialId, result.attemptId);
         });
@@ -711,13 +768,14 @@ const Host: React.FC = () => {
         void loadProvisionHistory();
       }
     } catch {
+      if (!currentOwner()) return;
       message.error(t('host.batchDeployFailed'));
       // A batch can commit independently per row; reload rather than resubmitting.
       void loadProvisionHistory();
     } finally {
       batchPending.current = false;
     }
-  }, [pollStatus, loadProvisionHistory, mergeRecord, t, loadAgents]);
+  }, [pollStatus, loadProvisionHistory, mergeRecord, t, loadAgents, currentOwner]);
 
   const handleImportCsv = useCallback(async () => {
     if (importPending.current || writeUncertain || importFileList.length === 0 || !importFileList[0].originFileObj) return;
@@ -725,6 +783,7 @@ const Host: React.FC = () => {
     setImporting(true);
     try {
       const res = await importCsv(importFileList[0].originFileObj);
+      if (!currentOwner()) return;
       if (res.code === 200 && res.data) {
         res.data.saved.forEach(mergeRecord);
         setImportErrors(res.data.errors);
@@ -741,6 +800,7 @@ const Host: React.FC = () => {
         message.error(provisionMessage(t, res.message, res.errorCode) || t('host.importFailed'));
       }
     } catch {
+      if (!currentOwner()) return;
       setWriteUncertain(true);
       setImportFileList([]);
       message.error(t('host.writeUncertain'));
@@ -749,7 +809,7 @@ const Host: React.FC = () => {
       importPending.current = false;
       setImporting(false);
     }
-  }, [importFileList, t, mergeRecord, writeUncertain, loadProvisionHistory, loadAgents, setHostFilter, setHostSearch]);
+  }, [importFileList, t, mergeRecord, writeUncertain, loadProvisionHistory, loadAgents, setHostFilter, setHostSearch, currentOwner]);
 
   const inventory = useMemo(() => buildHostInventory(dataSource, provisionRecords), [dataSource, provisionRecords]);
   const hostSummary = useMemo(() => {
@@ -863,7 +923,8 @@ const Host: React.FC = () => {
   const selectedHidden = selected.length - selectedMatching.length;
   const batchReady = agentState === 'ready' && historyState === 'success' && !clusterPending && !clusterFilter.error;
   const approvedTags = selected.filter(record => canSuggestTags(record) && approvedSuggestion?.identities.includes(batchIdentity(record)));
-  const approvedScopePresent = approvedSuggestion?.selection.join() === selectedKeys.join()
+  const approvedScopePresent = approvedSuggestion?.selection.length === selectedKeys.length
+    && approvedSuggestion.selection.every((key, index) => selectedKeys[index] === key)
     && approvedTags.length === approvedSuggestion.identities.length;
   const tagScope = !batchReady ? [] : (!selectedHidden ? selected.filter(canSuggestTags) : approvedScopePresent ? approvedTags : [])
     .map(record => ({ agentId: record.agentId!, name: hostName(record) }));
@@ -891,6 +952,18 @@ const Host: React.FC = () => {
     files: t('cluster.detail.openFiles'),
   };
   const currentByKey = new Map(inventory.map(record => [getRowKey(record), record]));
+  const recoveryHost = recoveryTarget && currentByKey.get(getRowKey(recoveryTarget));
+  const recoveryChanged = recoveryTarget && (!recoveryHost || recoveryTarget.generation !== recoveryHost.generation
+    || recoveryTarget.agentId !== recoveryHost.agentId || recoveryTarget.ip !== recoveryHost.ip);
+  useLayoutEffect(() => {
+    if (!recoveryTarget) recoveryRequest.current = null;
+  }, [recoveryTarget]);
+  if (recoveryChanged) {
+    setRecoveryTarget(null);
+    setRecoveryResult(null);
+    setRecoveryError(null);
+    setRecoveryLoading(false);
+  }
   const batchChanged = !!batchAction && !!batchSnapshot?.some(previous => {
     const current = currentByKey.get(getRowKey(previous));
     return !current || batchIdentity(current) !== batchIdentity(previous)
@@ -902,18 +975,25 @@ const Host: React.FC = () => {
     || (batchAction === 'suggest' && eligible.length > MAX_SUGGESTION_HOSTS)
     || ((batchAction === 'terminal' || batchAction === 'files') && eligible.length > 10)
     || (batchAction === 'deploy' && writeUncertain);
+  const checking = useRef(false);
+  const activeReview = useRef(batchSnapshot);
+  useLayoutEffect(() => {
+    activeReview.current = reviewBlocked || batchAction !== 'deploy' ? undefined : batchSnapshot;
+  }, [batchAction, batchSnapshot, reviewBlocked]);
   const applyBatch = async () => {
-    if (!batchAction || reviewBlocked || batchPending.current) return;
+    if (!currentOwner() || !batchAction || reviewBlocked || batchPending.current || checking.current) return;
     if (batchAction === 'deploy') {
+      checking.current = true;
       setBatchChecking(true);
       const verified = await Promise.all(eligible.map(async previous => {
         const response = await getProvisionById(previous.id!).catch(() => null);
         const current = response?.code === 200 ? response.data : null;
         return current && selectableForDeploy(current) && batchIdentity(current) === batchIdentity(previous);
       }));
+      checking.current = false;
+      if (!currentOwner()) return;
       setBatchChecking(false);
-      if (!mounted.current) return;
-      if (!verified.every(Boolean)) {
+      if (activeReview.current !== batchSnapshot || !verified.every(Boolean)) {
         message.warning(t('inventoryAudit.scopeChanged'));
         setBatchSnapshot(undefined);
         setBatchRange(undefined);
@@ -968,7 +1048,7 @@ const Host: React.FC = () => {
     const canTerminal = !blocked && !record.lifecyclePending && record.agentStatus === 1;
     const canRecover = !blocked && !record.lifecyclePending && record.agentStatus === 0
       && Boolean(record.registeredAt || record.lastHeartbeat || record.agentVersion);
-    const terminal = () => navigate(`/terminal/${record.agentId}`);
+    const terminal = () => navigate(`/terminal/${encodeURIComponent(record.agentId!)}`);
     const recover = () => openRecovery(record);
     const credentialId = record.id;
     const history = credentialId == null ? undefined : () => openHistory(credentialId,
@@ -983,7 +1063,8 @@ const Host: React.FC = () => {
         ...(history ? [{ key: 'history', icon: <HistoryOutlined aria-hidden />, label: historyLabel, onClick: history }] : []),
         ...(edit ? [{ key: 'appearance', label: editLabel, onClick: edit }] : []),
       ] : undefined}
-      host={{ ...lifecycleHost, pending: lifecycleHost.pending || blocked }} onChanged={refreshInventory} onUninstallQueued={openHistory} />;
+      key={JSON.stringify([lifecycleHost.agentId, lifecycleHost.generation])}
+      host={{ ...lifecycleHost, pending: lifecycleHost.pending || blocked }} onChanged={refreshAfterWrite} onUninstallQueued={openHistory} />;
     if (tableLayout) {
       return <div className="inventory-row-actions">
         {tableLayout === 'wide' && canTerminal && <Button type="text" size="small" className="inventory-row-shortcut"
@@ -1207,7 +1288,7 @@ const Host: React.FC = () => {
     ? undefined : t('inventoryAudit.stale', { time: dayjs(time).format('HH:mm') });
   const batchHistoryLabel = t('inventoryBatchExperience.history');
   const batch = useHostBatchActions({
-    selected, selectedMatching, ready: batchReady, onChanged: refreshInventory, onOpenProvisionHistory: openHistory,
+    selected, selectedMatching, ready: batchReady, onChanged: refreshAfterWrite, onOpenProvisionHistory: openHistory,
     inventoryActions: [
       { key: 'export', label: t('inventoryAudit.exportSelected', { count: selected.length }) },
       { key: 'tag', label: batchLabels.tag, disabled: !batchReady || !selected.some(canSuggestTags) },
@@ -1401,7 +1482,7 @@ const Host: React.FC = () => {
         {membershipMode && <HostManualClusterModal mode={membershipMode} selected={selected} matching={selectedMatching}
           onClose={() => setMembershipMode(null)} onChanged={() => {
             clusterFilter.retry();
-            void refreshInventory();
+            void refreshAfterWrite();
           }} />}
         {editAppearance && <AssetAppearanceEditModal open kind="host" {...editAppearance}
           onClose={() => setEditAppearance(null)} onSaved={() => void reloadAppearances()} />}
@@ -1715,7 +1796,7 @@ const Host: React.FC = () => {
       <ManualInstallModal
         open={manualInstallVisible}
         onClose={() => setManualInstallVisible(false)}
-        onRefreshHosts={refreshInventory}
+        onRefreshHosts={refreshAfterWrite}
       />
 
       <Modal

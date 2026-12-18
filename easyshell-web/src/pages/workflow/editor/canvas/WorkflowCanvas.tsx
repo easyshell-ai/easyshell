@@ -492,7 +492,7 @@ function WorkflowCanvasInner(props: WorkflowCanvasProps) {
       }
     },
     [
-      nodes, edges, onNodesChange, onEdgesChange, selectedNodeKeys, selectedEdgeIds,
+      t, nodes, edges, onNodesChange, onEdgesChange, selectedNodeKeys, selectedEdgeIds,
       onUndo, onRedo, onSave, onCopyNodes, onPasteNodes, onDuplicateNodes,
       onRequestDelete, onOpenNodeConfig, onMoveNodes,
     ]

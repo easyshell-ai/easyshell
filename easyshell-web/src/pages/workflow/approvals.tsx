@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -20,92 +20,115 @@ import { CheckCircleOutlined, CloseCircleOutlined, ReloadOutlined, SafetyOutline
 import { useTranslation } from 'react-i18next';
 import type { ColumnsType } from 'antd/es/table';
 import { decideWorkflowApproval, getWorkflowApprovals } from './api';
+import { useVerifiedSession } from '../../contexts/verifiedSession';
+import { useChatRead, useVisibleChatPoll, type ChatReadReason } from '../../hooks/chatRead';
+import { useWorkflowOwner } from './useWorkflowOwner';
 import type { ApprovalStatus, WorkflowApproval } from './types';
 import { formatDateTime } from '../../utils/format';
 import PageShell from '../../layouts/PageShell';
 import './workflow.css';
 
 const { Text } = Typography;
-type ApprovalItem = WorkflowApproval & { canApprove?: boolean; canReject?: boolean };
+type ApprovalItem = WorkflowApproval;
 const missingContext = (item: ApprovalItem) => !item.title || !item.nodeType || !item.runId;
 
 /** Workflow approvals: requests awaiting the user, with approve and reject actions, like pages/ai/approval.tsx. */
-const WorkflowApprovalsPage: React.FC<{
+interface ApprovalProps {
   embedded?: boolean;
   active?: boolean;
   onListLoaded?: (allItems?: WorkflowApproval[]) => void;
-}> = ({ embedded = false, active = true, onListLoaded }) => {
+}
+
+const WorkflowApprovalsPage: React.FC<ApprovalProps> = (props) => {
+  const session = useVerifiedSession();
+  return session && <Inbox key={`${session.epoch}:${session.userId}`} {...props} epoch={session.epoch} />;
+};
+
+const Inbox: React.FC<ApprovalProps & { epoch: number }> = ({ embedded = false, active = true, onListLoaded, epoch }) => {
   const { t } = useTranslation();
   const { token } = theme.useToken();
   const [loading, setLoading] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'timeout' | 'cancelled'>('all');
+  const [statusFilter, setStatusFilter] = useState<ApprovalStatus | 'all'>('all');
   const [keyword, setKeyword] = useState('');
-  const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
-  const [detail, setDetail] = useState<ApprovalItem | null>(null);
+  const view = useMemo(() => ({ active, statusFilter, epoch }), [active, statusFilter, epoch]);
+  const read = useChatRead(view);
+  const ownsAccount = useWorkflowOwner();
+  const ownsView = useWorkflowOwner(view);
+  const [snapshot, setSnapshot] = useState<{ view: typeof view; items: ApprovalItem[] }>();
+  const approvals = useMemo(() => snapshot?.view === view ? snapshot.items : [], [snapshot, view]);
+  const [selection, setSelection] = useState<{ view: typeof view; id: number } | null>(null);
+  const detail = selection?.view === view ? approvals.find(item => item.id === selection.id) : undefined;
+  const setDetailId = (id: number | null) => setSelection(id === null ? null : { view, id });
   const [unavailable, setUnavailable] = useState(false);
-  const generation = useRef(0);
+  const currentRead = useRef<AbortController | null>(null);
   const pendingRef = useRef(new Set<number>());
+  const latest = useRef<ApprovalItem[]>([]);
+  const notify = useRef(onListLoaded);
+  useLayoutEffect(() => { notify.current = onListLoaded; }, [onListLoaded]);
   const [pendingIds, setPendingIds] = useState<number[]>([]);
   const [staleIds, setStaleIds] = useState<number[]>([]);
   const reason = (item: ApprovalItem, action: 'approve' | 'reject') => t(`workflow.approval.unavailable.${action === 'approve' ? item.approveUnavailableReason : item.rejectUnavailableReason}`, { defaultValue: t('workflow.approval.actionUnavailable') });
 
-  const fetchApprovals = useCallback(() => {
-    const current = ++generation.current;
-    setLoading(true);
-    getWorkflowApprovals(statusFilter)
-      .then((res) => {
-        if (current !== generation.current) return;
-        if (res.code === 200 && res.data) {
-          const items = res.data;
-          setApprovals(items);
-          onListLoaded?.(statusFilter === 'all' ? items : undefined);
-          setDetail((previous) => previous ? items.find((item) => item.id === previous.id) ?? null : null);
-          setUnavailable(false);
-          setStaleIds([]);
-        } else {
-          setUnavailable(true);
-        }
-      })
-      .catch(() => { if (current === generation.current) setUnavailable(true); })
-      .finally(() => { if (current === generation.current) setLoading(false); });
-  }, [statusFilter, onListLoaded]);
-
-  useEffect(() => {
+  const fetchApprovals = useCallback((reason: ChatReadReason) => read(async current => {
     if (!active) return;
-    fetchApprovals();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') fetchApprovals();
-    }, 15000);
-    return () => { generation.current++; window.clearInterval(timer); };
+    const request = new AbortController();
+    currentRead.current = request;
+    setLoading(true);
+    try {
+      const res = await getWorkflowApprovals(statusFilter, request.signal);
+      if (!current()) return;
+      if (res.code !== 200 || !Array.isArray(res.data)) {
+        setUnavailable(true);
+        return;
+      }
+      const items = res.data;
+      latest.current = items;
+      setSnapshot({ view, items });
+      notify.current?.(statusFilter === 'all' ? items : undefined);
+      setSelection(selected => selected?.view === view && items.some(item => item.id === selected.id) ? selected : null);
+      setUnavailable(false);
+      setStaleIds([]);
+    } catch {
+      if (current()) setUnavailable(true);
+    } finally {
+      if (current()) setLoading(false);
+    }
+  }, reason), [read, active, statusFilter, view]);
+  useVisibleChatPoll(fetchApprovals, active ? 15000 : null);
+  const refresh = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    refresh.current = active ? () => { void fetchApprovals('invalidate'); } : null;
+    return () => { currentRead.current?.abort(); refresh.current = null; };
   }, [active, fetchApprovals]);
 
   const decide = useCallback(
     async (approval: ApprovalItem, decision: 'approved' | 'rejected') => {
-      const current = approvals.find(item => item.id === approval.id);
-      if (!current || pendingRef.current.has(approval.id) || staleIds.includes(approval.id) || current.status !== 'pending' || (decision === 'approved' ? current.canApprove !== true : current.canReject !== true)) return;
+      if (!active || !ownsView() || document.hidden || !latest.current.includes(approval)) return;
+      if (pendingRef.current.has(approval.id) || staleIds.includes(approval.id) || approval.status !== 'pending') return;
+      if (decision === 'approved' ? approval.canApprove !== true : approval.canReject !== true) return;
       pendingRef.current.add(approval.id); setPendingIds([...pendingRef.current]);
       try {
-      const res = await decideWorkflowApproval(approval.id, { decision });
-      if (res.code === 200) {
-        setStaleIds(ids => [...ids, approval.id]);
-        message.success(decision === 'approved' ? t('workflow.approval.approveSuccess') : t('workflow.approval.rejectSuccess'));
-        fetchApprovals();
-      } else if (res.code === 409) {
-        message.warning(t('workflow.approval.decided'));
-        setStaleIds(ids => [...ids, approval.id]); fetchApprovals();
-      } else if (res.code === 403) {
-        setStaleIds(ids => [...ids, approval.id]); fetchApprovals();
-      } else {
-        message.error(res.message || t('workflow.approval.decideFailed'));
-      }
+        const res = await decideWorkflowApproval(approval.id, { decision });
+        if (!ownsView()) return;
+        if (res.code === 200) {
+          message.success(decision === 'approved' ? t('workflow.approval.approveSuccess') : t('workflow.approval.rejectSuccess'));
+        } else if (res.code === 409) {
+          message.warning(t('workflow.approval.decided'));
+        } else if (res.code !== 403) {
+          message.error(res.message || t('workflow.approval.decideFailed'));
+        }
       } catch {
-        message.error(t('workflow.approval.decideFailed'));
-        setStaleIds(ids => [...ids, approval.id]); fetchApprovals();
+        if (ownsView()) message.error(t('workflow.approval.decideFailed'));
       } finally {
-        pendingRef.current.delete(approval.id); setPendingIds([...pendingRef.current]);
+        if (ownsAccount()) {
+          pendingRef.current.delete(approval.id);
+          setPendingIds([...pendingRef.current]);
+          setStaleIds(ids => [...ids, approval.id]);
+          refresh.current?.();
+        }
       }
     },
-    [fetchApprovals, t, approvals, staleIds]
+    [active, ownsView, ownsAccount, t, staleIds]
   );
 
   const visibleApprovals = useMemo(() => {
@@ -114,6 +137,8 @@ const WorkflowApprovalsPage: React.FC<{
     return approvals.filter(item => [item.title, item.workflowName, item.nodeKey, item.runId]
       .some(value => String(value || '').toLowerCase().includes(term)));
   }, [approvals, keyword]);
+
+  if (!active) return null;
 
   const columns: ColumnsType<ApprovalItem> = [
     {
@@ -182,12 +207,12 @@ const WorkflowApprovalsPage: React.FC<{
         const approveReason = record.canApprove !== true ? reason(record, 'approve') : undefined;
         const rejectReason = record.canReject !== true ? reason(record, 'reject') : undefined;
         return <Space size={6} wrap={false}>
-          <Button type="link" size="small" onClick={() => setDetail(record)}>
+          <Button type="link" size="small" onClick={() => setDetailId(record.id)}>
             {t('common.detail')}
           </Button>
           <Tooltip title={approveReason}>
             <span>
-              <Button onClick={() => setDetail(record)} type="primary" size="small" loading={pendingIds.includes(record.id)} disabled={record.canApprove !== true || staleIds.includes(record.id) || record.status !== 'pending'} icon={<CheckCircleOutlined />}>
+              <Button onClick={() => setDetailId(record.id)} type="primary" size="small" loading={pendingIds.includes(record.id)} disabled={record.canApprove !== true || staleIds.includes(record.id) || record.status !== 'pending'} icon={<CheckCircleOutlined />}>
                 {t('workflow.approval.approve')}
               </Button>
             </span>
@@ -229,7 +254,7 @@ const WorkflowApprovalsPage: React.FC<{
               { value: 'timeout', label: t('approval.filter.timeout') },
               { value: 'cancelled', label: t('approval.filter.cancelled') },
             ]} />
-          <Button icon={<ReloadOutlined />} loading={loading} onClick={fetchApprovals}>
+          <Button icon={<ReloadOutlined />} loading={loading} onClick={() => refresh.current?.()}>
             {t('common.refresh')}
           </Button>
         </Space>
@@ -254,7 +279,7 @@ const WorkflowApprovalsPage: React.FC<{
       <Modal
         title={t('workflow.approval.detailTitle')}
         open={!!detail}
-        onCancel={() => setDetail(null)}
+        onCancel={() => setDetailId(null)}
         footer={null}
         width="min(640px, calc(100vw - 24px))"
       >

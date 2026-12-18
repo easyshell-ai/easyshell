@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import {
   Alert,
@@ -24,6 +24,9 @@ import { visibleError } from '../../../i18n/visibleError';
 import { theme } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { cancelWorkflowRun, getWorkflowRun, getWorkflowVersion, testRunNode } from '../api';
+import { useVerifiedSession } from '../../../contexts/verifiedSession';
+import { useChatRead, useVisibleChatPoll, type ChatReadReason } from '../../../hooks/chatRead';
+import { useWorkflowOwner } from '../useWorkflowOwner';
 import type { WorkflowDefinition, WorkflowNodeRun, WorkflowRunDetail, WorkflowTestRun } from '../types';
 import { definitionToFlow } from '../graph';
 import { nodeRunStatusMap } from '../status';
@@ -42,99 +45,75 @@ const TERMINAL = ['succeeded', 'failed', 'cancelled', 'timeout', 'interrupted'];
  */
 const WorkflowRunMonitorPage: React.FC = () => {
   const { runId } = useParams<{ runId: string }>();
+  const session = useVerifiedSession();
+  return session && runId ? <RunMonitor key={`${session.epoch}:${session.userId}:${runId}`} runId={runId} epoch={session.epoch} /> : null;
+};
+
+function RunMonitor({ runId, epoch }: { runId: string; epoch: number }) {
   const { t } = useTranslation();
   const { token } = theme.useToken();
 
   const [detail, setDetail] = useState<WorkflowRunDetail | null>(null);
-  const [definition, setDefinition] = useState<WorkflowDefinition | null>(null);
-  const [definitionUnavailable, setDefinitionUnavailable] = useState(false);
+  const [version, setVersion] = useState<{ workflowId: number; versionId: number; definition: WorkflowDefinition | null }>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [announcement, setAnnouncement] = useState('');
   const [inspectedNodeRun, setInspectedNodeRun] = useState<WorkflowNodeRun | null>(null);
   const [onlyFailed, setOnlyFailed] = useState(false);
-  const [testRunning, setTestRunning] = useState(false);
-  const [testResult, setTestResult] = useState<WorkflowTestRun | null>(null);
-  const [testError, setTestError] = useState<string | null>(null);
-  const generation = useRef(0);
-
-  const load = useCallback(async () => {
-    if (!runId) return;
-    const requestGeneration = ++generation.current;
+  const cancelling = useRef(false);
+  const [cancelPending, setCancelPending] = useState(false);
+  const ownsRun = useWorkflowOwner();
+  const ownsControl = useWorkflowOwner(detail?.run.versionId);
+  const view = useMemo(() => ({ epoch, runId }), [epoch, runId]);
+  const read = useChatRead(view);
+  const request = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => { request.current?.abort(); }, []);
+  const load = useCallback((reason: ChatReadReason) => read(async current => {
+    const controller = new AbortController();
+    request.current = controller;
     setLoading(true);
     setError(null);
     try {
-      const res = await getWorkflowRun(runId);
-      if (requestGeneration !== generation.current) return;
-      if (res.code === 200 && res.data) {
+      const res = await getWorkflowRun(runId, controller.signal);
+      if (!current()) return;
+      if (res.code === 200 && res.data?.run.id === runId && res.data.nodeRuns.every(node => node.runId === runId)) {
         setDetail(res.data);
         // A refresh can remove an attempt. Never leave the drawer showing an
         // object that is no longer part of the loaded run snapshot.
         setInspectedNodeRun((current) => {
           if (!current) return null;
-          return res.data?.nodeRuns?.find((nodeRun) => nodeRun.id === current.id) || null;
+          return res.data?.nodeRuns?.find((nodeRun) => nodeRun.id === current.id && nodeRun.nodeKey === current.nodeKey && nodeRun.attempt === current.attempt) || null;
         });
       } else {
         setDetail(null);
-        setDefinition(null);
         setInspectedNodeRun(null);
-        setTestResult(null);
-        setTestError(null);
         setError(res.code === 404 ? '404' : res.code === 403 ? '403' : 'unavailable');
       }
     } catch {
-      if (requestGeneration !== generation.current) return;
+      if (!current()) return;
       setDetail(null);
-      setDefinition(null);
       setInspectedNodeRun(null);
-      setTestResult(null);
-      setTestError(null);
       setError('unavailable');
     } finally {
-      if (requestGeneration === generation.current) setLoading(false);
+      if (current()) setLoading(false);
     }
-  }, [runId]);
-
-  useEffect(() => {
-    void load();
-    return () => { generation.current++; };
-  }, [load]);
+  }, reason), [read, runId]);
+  useVisibleChatPoll(load, error || (detail && TERMINAL.includes(detail.run.status)) ? null : 3000);
 
   // Load the immutable definition by run.workflowId and run.versionId so the canvas can draw the edges.
+  const workflowId = detail?.run.workflowId;
+  const versionId = detail?.run.versionId;
+  const definition = version && version.workflowId === workflowId && version.versionId === versionId ? version.definition : undefined;
   useEffect(() => {
-    const run = detail?.run;
-    setDefinition(null);
-    setDefinitionUnavailable(false);
-    if (!run?.workflowId || !run?.versionId) return;
-    let cancelled = false;
-    getWorkflowVersion(run.workflowId, run.versionId).then((res) => {
-      if (!cancelled) {
-        if (res.code === 200 && res.data) setDefinition(res.data.definition);
-        else setDefinitionUnavailable(true);
-      }
-    }).catch(() => { if (!cancelled) setDefinitionUnavailable(true); });
-    return () => {
-      cancelled = true;
+    if (!workflowId || !versionId) return;
+    const controller = new AbortController();
+    const complete = (definition: WorkflowDefinition | null) => {
+      if (ownsRun() && !controller.signal.aborted) setVersion({ workflowId, versionId, definition });
     };
-  }, [detail?.run?.workflowId, detail?.run?.versionId]);
-
-  // Stop polling once the run reaches a terminal state.
-  useEffect(() => {
-    const status = detail?.run.status;
-    if (!status || TERMINAL.includes(status)) return;
-    const timer = window.setInterval(() => void load(), 3000);
-    return () => window.clearInterval(timer);
-  }, [detail?.run.status, load]);
-
-  // Announce each change in node status through the live region.
-  useEffect(() => {
-    const running = detail?.nodeRuns?.filter((n) => n.status === 'running').map((n) => n.nodeKey) || [];
-    if (running.length > 0) {
-      setAnnouncement(t('workflow.run.ariaRunning', { nodes: running.join(', ') }));
-    } else if (detail?.run.status) {
-      setAnnouncement(t('workflow.run.ariaStatus', { status: t(`workflow.nodeStatus.${detail.run.status}`) }));
-    }
-  }, [detail?.nodeRuns, detail?.run.status, t]);
+    getWorkflowVersion(workflowId, versionId, controller.signal).then(res => {
+      complete(res.code === 200 && res.data?.id === versionId ? res.data.definition : null);
+    }).catch(() => complete(null));
+    return () => controller.abort();
+  }, [workflowId, versionId, ownsRun]);
 
   const statuses = useMemo(() => {
     const map: Record<string, string> = {};
@@ -162,8 +141,6 @@ const WorkflowRunMonitorPage: React.FC = () => {
 
   const openNodeRun = useCallback((nodeRun: WorkflowNodeRun | null) => {
     setInspectedNodeRun(nodeRun);
-    setTestResult(null);
-    setTestError(null);
   }, []);
 
   const openNodeRunFromCanvas = useCallback((payload: WorkflowCanvasNodeClick) => {
@@ -180,27 +157,6 @@ const WorkflowRunMonitorPage: React.FC = () => {
     () => (detail?.nodeRuns || []).filter((nodeRun) => !onlyFailed || nodeRun.status === 'failed'),
     [detail?.nodeRuns, onlyFailed]
   );
-
-  const runNodeTest = useCallback(async () => {
-    if (!detail?.run.id || !inspectedNodeRun) return;
-    setTestRunning(true);
-    setTestError(null);
-    setTestResult(null);
-    const requestGeneration = generation.current;
-    try {
-      const res = await testRunNode(detail.run.id, inspectedNodeRun.nodeKey);
-      if (requestGeneration !== generation.current) return;
-      if (res.code === 200 && res.data) {
-        setTestResult(res.data);
-      } else {
-        setTestError(res.code === 403 ? t('workflow.run.detailUnavailable') : (res.message || t('workflow.run.testRunFailed')));
-      }
-    } catch {
-      if (requestGeneration === generation.current) setTestError(t('workflow.run.testRunFailed'));
-    } finally {
-      setTestRunning(false);
-    }
-  }, [detail, inspectedNodeRun, t]);
 
   const nodeColumns: ColumnsType<WorkflowNodeRun> = useMemo(
     () => [
@@ -283,6 +239,10 @@ const WorkflowRunMonitorPage: React.FC = () => {
 
   if (!detail) return null;
   const run = detail.run;
+  const running = detail.nodeRuns.filter(n => n.status === 'running').map(n => n.nodeKey);
+  const announcement = running.length
+    ? t('workflow.run.ariaRunning', { nodes: running.join(', ') })
+    : t('workflow.run.ariaStatus', { status: t(`workflow.nodeStatus.${run.status}`) });
 
   return (
     <div style={{ padding: 16 }}>
@@ -302,7 +262,7 @@ const WorkflowRunMonitorPage: React.FC = () => {
           </Col>
           <Col>
             <Space>
-              <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
+              <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load('invalidate')}>
                 {t('common.refresh')}
               </Button>
               {!TERMINAL.includes(run.status) && (
@@ -312,17 +272,27 @@ const WorkflowRunMonitorPage: React.FC = () => {
                   okText={t('common.confirm')}
                   cancelText={t('common.cancel')}
                   okButtonProps={{ danger: true }}
+                  disabled={cancelPending || run.cancelRequested}
                   onConfirm={async () => {
-                    const res = await cancelWorkflowRun(run.id);
-                    if (res.code === 200) {
-                      message.success(t('workflow.run.cancelRequested'));
-                      void load();
-                    } else {
-                      message.error(res.message || t('workflow.run.cancelFailed'));
+                    if (!ownsControl() || cancelling.current || run.cancelRequested) return;
+                    cancelling.current = true;
+                    setCancelPending(true);
+                    try {
+                      const res = await cancelWorkflowRun(run.id);
+                      if (!ownsControl()) return;
+                      if (res.code === 200 && res.data?.id === runId) {
+                        message.success(t('workflow.run.cancelRequested'));
+                        await load('invalidate');
+                      } else message.error(res.message || t('workflow.run.cancelFailed'));
+                    } catch {
+                      if (ownsControl()) message.error(t('workflow.run.cancelFailed'));
+                    } finally {
+                      cancelling.current = false;
+                      if (ownsRun()) setCancelPending(false);
                     }
                   }}
                 >
-                  <Button danger icon={<StopOutlined />}>
+                  <Button danger disabled={cancelPending || run.cancelRequested} icon={<StopOutlined />}>
                     {t('workflow.run.cancel')}
                   </Button>
                 </Popconfirm>
@@ -363,7 +333,7 @@ const WorkflowRunMonitorPage: React.FC = () => {
                 readOnly
                 statuses={statuses}
               />
-            ) : definitionUnavailable ? (
+            ) : definition === null || !workflowId || !versionId ? (
               <Alert type="warning" showIcon message={t('workflow.run.detailUnavailable')} />
             ) : (
               <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 120 }}>
@@ -501,80 +471,91 @@ const WorkflowRunMonitorPage: React.FC = () => {
               </Descriptions.Item>
             </Descriptions>
 
-            <div className="wf-run-test">
-              <Space>
-                <Button
-                  type="primary"
-                  icon={<ThunderboltOutlined />}
-                  loading={testRunning}
-                  onClick={() => void runNodeTest()}
-                  data-testid="run-node-test"
-                >
-                  {t('workflow.run.inspector.testRun')}
-                </Button>
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  {t('workflow.run.inspector.testRunHint')}
-                </Text>
-              </Space>
-
-              {testError && <Alert style={{ marginTop: 10 }} type="error" showIcon message={testError} />}
-
-              {testResult && (
-                <div className="wf-test-result" data-testid="run-node-test-result">
-                  {testResult.status === 'incomplete' && <Alert type="warning" showIcon title={t('workflow.run.previewIncomplete')} />}
-                  <Descriptions size="small" column={1} bordered title={t('workflow.run.inspector.testResult')}>
-                    <Descriptions.Item label={t('workflow.run.inspector.testStatus')}>
-                      <Tag color={testResult.status === 'ok' ? 'green' : testResult.status === 'blocked' ? 'red' : 'warning'}>
-                        {t(testResult.status === 'ok' ? 'common.success'
-                          : testResult.status === 'blocked' ? 'errors.WORKFLOW_RISK_BLOCKED' : 'workflow.run.inspector.warning')}
-                      </Tag>
-                    </Descriptions.Item>
-                    <Descriptions.Item label={t('workflow.run.inspector.riskLevel')}>
-                      {testResult.riskLevel || '-'}
-                    </Descriptions.Item>
-                    <Descriptions.Item label={t('workflow.run.inspector.riskPolicy')}>
-                      {testResult.riskPolicy || '-'}
-                    </Descriptions.Item>
-                    <Descriptions.Item label={t('workflow.run.inspector.conditionResult')}>
-                      {testResult.conditionResult == null
-                        ? '-'
-                        : testResult.conditionResult
-                          ? t('common.yes')
-                          : t('common.no')}
-                    </Descriptions.Item>
-                    <Descriptions.Item label={t('workflow.run.inspector.targetCount')}>
-                      {testResult.targetAgentCount ?? '-'}
-                    </Descriptions.Item>
-                    <Descriptions.Item label={t('workflow.run.inspector.renderedScript')}>
-                      {testResult.renderedScript ? (
-                        <pre className="wf-inline-json">{testResult.renderedScript}</pre>
-                      ) : (
-                        '-'
-                      )}
-                    </Descriptions.Item>
-                    <Descriptions.Item label={t('workflow.run.inspector.warnings')}>
-                      {testResult.warnings && testResult.warnings.length > 0 ? (
-                        <Space direction="vertical" size={2}>
-                          {[...new Set(testResult.warnings)].map((warning, index) => (
-                            <Text key={index} type="warning">
-                              {visibleError(t, warning, t('workflow.run.inspector.warning'))}
-                            </Text>
-                          ))}
-                        </Space>
-                      ) : (
-                        '-'
-                      )}
-                    </Descriptions.Item>
-                  </Descriptions>
-                </div>
-              )}
-            </div>
+            <NodeTest key={inspectedNodeRun.id} runId={runId} nodeKey={inspectedNodeRun.nodeKey} />
           </div>
         )}
       </Drawer>
     </div>
   );
-};
+}
+
+function NodeTest({ runId, nodeKey }: { runId: string; nodeKey: string }) {
+  const { t } = useTranslation();
+  const ownsAttempt = useWorkflowOwner();
+  const pending = useRef(false);
+  const [testRunning, setTestRunning] = useState(false);
+  const [testResult, setTestResult] = useState<WorkflowTestRun | null>(null);
+  const [testError, setTestError] = useState<string | null>(null);
+  const runNodeTest = async () => {
+    if (pending.current || !ownsAttempt()) return;
+    pending.current = true;
+    setTestRunning(true);
+    setTestError(null);
+    setTestResult(null);
+    try {
+      const res = await testRunNode(runId, nodeKey);
+      if (!ownsAttempt()) return;
+      if (res.code === 200 && res.data?.nodeKey === nodeKey) setTestResult(res.data);
+      else setTestError(res.code === 403 ? t('workflow.run.detailUnavailable') : (res.message || t('workflow.run.testRunFailed')));
+    } catch {
+      if (ownsAttempt()) setTestError(t('workflow.run.testRunFailed'));
+    } finally {
+      pending.current = false;
+      if (ownsAttempt()) setTestRunning(false);
+    }
+  };
+  return (
+    <div className="wf-run-test">
+      <Space>
+        <Button type="primary" icon={<ThunderboltOutlined />} loading={testRunning}
+          onClick={() => void runNodeTest()} data-testid="run-node-test">
+          {t('workflow.run.inspector.testRun')}
+        </Button>
+        <Text type="secondary" style={{ fontSize: 12 }}>{t('workflow.run.inspector.testRunHint')}</Text>
+      </Space>
+      {testError && <Alert style={{ marginTop: 10 }} type="error" showIcon message={testError} />}
+      {testResult && (
+        <div className="wf-test-result" data-testid="run-node-test-result">
+          {testResult.status === 'incomplete' && <Alert type="warning" showIcon title={t('workflow.run.previewIncomplete')} />}
+          <Descriptions size="small" column={1} bordered title={t('workflow.run.inspector.testResult')}>
+            <Descriptions.Item label={t('workflow.run.inspector.testStatus')}>
+              <Tag color={testResult.status === 'ok' ? 'green' : testResult.status === 'blocked' ? 'red' : 'warning'}>
+                {t(testResult.status === 'ok' ? 'common.success'
+                  : testResult.status === 'blocked' ? 'errors.WORKFLOW_RISK_BLOCKED' : 'workflow.run.inspector.warning')}
+              </Tag>
+            </Descriptions.Item>
+            <Descriptions.Item label={t('workflow.run.inspector.riskLevel')}>
+              {testResult.riskLevel || '-'}
+            </Descriptions.Item>
+            <Descriptions.Item label={t('workflow.run.inspector.riskPolicy')}>
+              {testResult.riskPolicy || '-'}
+            </Descriptions.Item>
+            <Descriptions.Item label={t('workflow.run.inspector.conditionResult')}>
+              {testResult.conditionResult == null ? '-' : t(testResult.conditionResult ? 'common.yes' : 'common.no')}
+            </Descriptions.Item>
+            <Descriptions.Item label={t('workflow.run.inspector.targetCount')}>
+              {testResult.targetAgentCount ?? '-'}
+            </Descriptions.Item>
+            <Descriptions.Item label={t('workflow.run.inspector.renderedScript')}>
+              {testResult.renderedScript ? <pre className="wf-inline-json">{testResult.renderedScript}</pre> : '-'}
+            </Descriptions.Item>
+            <Descriptions.Item label={t('workflow.run.inspector.warnings')}>
+              {testResult.warnings && testResult.warnings.length > 0 ? (
+                <Space direction="vertical" size={2}>
+                  {[...new Set(testResult.warnings)].map((warning, index) => (
+                    <Text key={index} type="warning">
+                      {visibleError(t, warning, t('workflow.run.inspector.warning'))}
+                    </Text>
+                  ))}
+                </Space>
+              ) : '-'}
+            </Descriptions.Item>
+          </Descriptions>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function runStatusColor(status: string): string {
   const mapped = { pending: 'default', running: 'processing', succeeded: 'success', failed: 'error', cancelled: 'default', timeout: 'warning', waiting: 'purple', queued: 'default', interrupted: 'warning' } as Record<string, string>;

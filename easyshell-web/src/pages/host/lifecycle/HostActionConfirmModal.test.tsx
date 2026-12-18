@@ -1,8 +1,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { message } from 'antd';
 import HostActionConfirmModal from './HostActionConfirmModal';
 import DeleteHostModal from './DeleteHostModal';
-import { performHostAction, listPendingHostCommands, cancelPendingHostCommand } from '../../../api/agentLifecycle';
+import { performHostAction, listHostActions, listPendingHostCommands, cancelPendingHostCommand } from '../../../api/agentLifecycle';
 import { deleteHost, getHostUninstallInfo, uninstallAndDeleteHost } from '../../../api/host';
 import type { LifecycleHost } from './actionAvailability';
 
@@ -11,7 +12,7 @@ vi.mock('react-i18next', async () => {
   return { useTranslation: () => ({ t: (key: string, options?: Record<string, unknown>) => translateForTest('en-US', key, options) }) };
 });
 vi.mock('../../../api/agentLifecycle', () => ({
-  performHostAction: vi.fn(), listPendingHostCommands: vi.fn(), cancelPendingHostCommand: vi.fn(),
+  performHostAction: vi.fn(), listHostActions: vi.fn(), listPendingHostCommands: vi.fn(), cancelPendingHostCommand: vi.fn(),
 }));
 vi.mock('../../../api/host', () => ({ deleteHost: vi.fn(), getHostUninstallInfo: vi.fn(), uninstallAndDeleteHost: vi.fn() }));
 
@@ -25,11 +26,61 @@ beforeAll(() => {
 });
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.spyOn(message, 'success').mockImplementation(vi.fn());
   vi.mocked(listPendingHostCommands).mockResolvedValue({ code: 200, message: '', data: [] });
 });
-afterEach(() => cleanup());
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('high-risk host actions', () => {
+  it('resets confirmation on replacement and discards a late action receipt', async () => {
+    let finish!: (value: never) => void;
+    vi.mocked(performHostAction).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const changed = vi.fn();
+    const modal = (generation: number) => <HostActionConfirmModal open host={{ ...host, generation }}
+      action="REBOOT_HOST" onClose={vi.fn()} onChanged={changed} />;
+    const view = render(modal(1));
+    fireEvent.change(screen.getByLabelText(/Type the hostname to confirm/), { target: { value: host.hostname } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm action' }));
+    view.rerender(modal(2));
+    await act(async () => { finish({ code: 200, data: { id: 'action-1', action: 'REBOOT_HOST',
+      agentId: host.agentId, generation: 1, status: 'SENT' } } as never); });
+    expect(changed).not.toHaveBeenCalled();
+    expect(message.success).not.toHaveBeenCalled();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Confirm action' }).disabled).toBe(true);
+    expect(screen.queryByText('Sent')).toBeNull();
+  });
+
+  it('serializes status polls and ignores a different host generation with the same action ID', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const receipt = { id: 'action-1', agentId: host.agentId, action: 'RESTART_AGENT', generation: 1, status: 'SENT' };
+    vi.mocked(performHostAction).mockResolvedValue({ code: 200, data: receipt } as never);
+    let finish!: (value: never) => void;
+    vi.mocked(listHostActions).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const view = render(<HostActionConfirmModal open host={{ ...host, generation: 1 }} action="RESTART_AGENT" onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm action' }));
+    await screen.findByText('Sent');
+    await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+    expect(listHostActions).toHaveBeenCalledTimes(1);
+    await act(async () => { finish({ code: 200, data: [{ ...receipt, generation: 2, status: 'COMPLETED' }] } as never); });
+    expect(screen.getByText('Sent')).toBeTruthy();
+    view.unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+    expect(listHostActions).toHaveBeenCalledTimes(1);
+  });
+
+  it('cannot carry managed uninstall or force consent across generations', async () => {
+    vi.mocked(getHostUninstallInfo).mockResolvedValue({ code: 200, message: '', data: { managed: true, command: null } });
+    const modal = (generation: number) => <DeleteHostModal open host={{ ...host, generation }} onClose={vi.fn()} />;
+    const view = render(modal(1));
+    fireEvent.click(await screen.findByRole('radio', { name: 'Uninstall Agent and remove host' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /force/i }));
+    view.rerender(modal(2));
+    expect((await screen.findByRole<HTMLInputElement>('radio', { name: 'Uninstall Agent and remove host' })).checked).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: /force/i }).checked).toBe(false);
+    expect(uninstallAndDeleteHost).not.toHaveBeenCalled();
+    expect(getHostUninstallInfo).toHaveBeenCalledTimes(2);
+  });
+
   it('requires the exact hostname before rebooting and shows the Agent result', async () => {
     vi.mocked(performHostAction).mockResolvedValue({
       code: 200,
@@ -118,7 +169,8 @@ describe('high-risk host actions', () => {
     ] });
     vi.mocked(cancelPendingHostCommand).mockResolvedValue({ code: 200, message: '', data: undefined });
     vi.mocked(deleteHost).mockResolvedValue({ code: 200, message: '', data: undefined });
-    render(<DeleteHostModal open host={{ ...host, lifecyclePending: true }} onClose={vi.fn()} />);
+    const closed = vi.fn();
+    render(<DeleteHostModal open host={{ ...host, lifecyclePending: true }} onClose={closed} />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Cancel session' }));
     expect(await screen.findByText(/Only cancel if this command has not been run/)).toBeTruthy();
@@ -130,5 +182,7 @@ describe('high-risk host actions', () => {
     await waitFor(() => expect(remove.disabled).toBe(false));
     fireEvent.click(remove);
     await waitFor(() => expect(deleteHost).toHaveBeenCalledExactlyOnceWith(host.agentId, false));
+    await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(message.success).toHaveBeenCalledTimes(2);
   });
 });

@@ -529,14 +529,15 @@ describe('useWorkflowEditor', () => {
     expect(saveWorkflowDraft).toHaveBeenCalledTimes(2);
   });
 
-  it('does not execute queued operations for a workflow after switching', async () => {
+  it.each(['switch', 'unmount'])('does not execute queued operations after a workflow %s', async (action) => {
     let resolveFirst!: (value: unknown) => void;
     saveWorkflowDraft.mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }));
     const view = renderHook((props: { workflowId: number; draft: WorkflowVersionDetail }) => useWorkflowEditor({ ...props, onVersionConflict: vi.fn() }), { initialProps: { workflowId: 7, draft } });
     act(() => view.result.current.commit('edit', nextSnapshot(1)));
     let first!: Promise<boolean>, queued!: Promise<boolean>;
     act(() => { first = view.result.current.saveNow(); queued = view.result.current.saveDraftAsCopy(); });
-    view.rerender({ workflowId: 8, draft: { ...draft, id: 20 } });
+    if (action === 'unmount') view.unmount();
+    else view.rerender({ workflowId: 8, draft: { ...draft, id: 20 } });
     await act(async () => { resolveFirst({ code: 200, data: { id: 10, baseVersion: 5, definitionSha256: 'sha-5' } }); expect(await first).toBe(false); expect(await queued).toBe(false); });
     expect(saveWorkflowDraft).toHaveBeenCalledTimes(1);
   });

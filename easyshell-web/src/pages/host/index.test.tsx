@@ -54,12 +54,35 @@ beforeEach(() => {
     localOnly: false,
   } } as never);
 });
-afterEach(() => { cleanup(); sessionStorage.clear(); });
+afterEach(() => { cleanup(); sessionStorage.clear(); vi.useRealTimers(); });
 Object.defineProperty(window, 'matchMedia', { writable: true, value: (media: string) => ({
   matches: media.startsWith('(min-width'), addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(),
 }) });
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 describe('connection records', () => {
+  it('polls opaque metric identities once while pending and aborts a pending list on unmount', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const row = { id: 'host,with,commas', hostname: 'Comma host', status: 1, generation: 2 };
+    let finishMetrics!: (value: never) => void;
+    let finishList!: (value: never) => void;
+    vi.mocked(getAgentMetrics).mockClear().mockImplementationOnce(() => new Promise(resolve => { finishMetrics = resolve; }));
+    vi.mocked(getHostList).mockClear().mockResolvedValueOnce({ code: 200, data: [row] } as never)
+      .mockImplementationOnce(() => new Promise(resolve => { finishList = resolve; }));
+    const view = render(<Host />);
+    await screen.findByText('Comma host');
+    await act(async () => { await vi.advanceTimersByTimeAsync(121000); });
+    expect(getAgentMetrics).toHaveBeenCalledExactlyOnceWith(row.id, '1h');
+    expect(getHostList).toHaveBeenCalledTimes(2);
+    const signal = vi.mocked(getHostList).mock.calls[1][0];
+    view.unmount();
+    expect(signal?.aborted).toBe(true);
+    await act(async () => {
+      finishMetrics({ code: 200, data: [] } as never);
+      finishList({ code: 200, data: [row] } as never);
+    });
+    expect(getHostInventoryTags).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps an interrupted uninstall on the original card', async () => {
     vi.mocked(getHostList).mockResolvedValue({ code: 200, data: [
       { id: 'agent-a', ip: '192.0.2.1', hostname: 'Original host', status: 1, connected: false },

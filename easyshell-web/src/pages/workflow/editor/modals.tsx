@@ -18,6 +18,7 @@ import { useTranslation } from 'react-i18next';
 import { visibleError } from '../../../i18n/visibleError';
 import type { ValidationIssue, WorkflowDefinition, WorkflowNode } from '../types';
 import { sourceHandlesForNode } from '../graph';
+import { useWorkflowOwner } from '../useWorkflowOwner';
 
 const { Text } = Typography;
 
@@ -136,6 +137,7 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
 }) => {
   const { t } = useTranslation();
   const [form] = Form.useForm<TriggerFormValues>();
+  const ownsForm = useWorkflowOwner(open);
 
   // Generate a new idempotency key on each opening. Updating the Ant Design form store also updates the input.
   useEffect(() => {
@@ -150,6 +152,7 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
     try {
       // The form stays mounted even without workflow variables. It contains the idempotency key, and the validated inputs are then {}.
       const { __idem, ...raw } = await form.validateFields();
+      if (!ownsForm()) return;
       inputs = { ...raw };
       key = __idem ?? '';
       // JSON input is text in the form. Parse it before submission and treat blank text as an omitted value.
@@ -161,6 +164,7 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
         }
       }
     } catch (error) {
+      if (!ownsForm()) return;
       message.error(
         isValidationRejection(error) ? t('workflow.trigger.validationFailed') : t('workflow.trigger.failed'),
       );
@@ -169,7 +173,7 @@ export const TriggerModal: React.FC<TriggerModalProps> = ({
     try {
       await onSubmit(inputs, key);
     } catch {
-      message.warning(t('workflow.trigger.outcomeUnknown'));
+      if (ownsForm()) message.warning(t('workflow.trigger.outcomeUnknown'));
     }
   };
 
@@ -321,17 +325,13 @@ export interface EdgeEditModalProps {
   onSave: (edgeId: string, patch: { condition?: string; onUpstreamFailure?: 'abort' | 'skip' | 'partial' }) => void;
 }
 
-export const EdgeEditModal: React.FC<EdgeEditModalProps> = ({ open, edge, nodes, onCancel, onSave }) => {
-  const { t } = useTranslation();
-  const [condition, setCondition] = useState('');
-  const [onUpstreamFailure, setOnUpstreamFailure] = useState<'abort' | 'skip' | 'partial'>('skip');
+export const EdgeEditModal: React.FC<EdgeEditModalProps> = (props) =>
+  props.open && props.edge ? <EdgeEditor key={props.edge.id} {...props} /> : null;
 
-  useEffect(() => {
-    if (open && edge) {
-      setCondition(edge.condition || '');
-      setOnUpstreamFailure(edge.onUpstreamFailure || 'skip');
-    }
-  }, [open, edge]);
+const EdgeEditor: React.FC<EdgeEditModalProps> = ({ open, edge, nodes, onCancel, onSave }) => {
+  const { t } = useTranslation();
+  const [condition, setCondition] = useState(edge?.condition || '');
+  const [onUpstreamFailure, setOnUpstreamFailure] = useState<'abort' | 'skip' | 'partial'>(edge?.onUpstreamFailure || 'skip');
 
   const sourceNode = nodes.find((n) => n.key === edge?.from);
   const sourceType = sourceNode?.type;

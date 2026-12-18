@@ -205,12 +205,39 @@ describe('global host terminal', () => {
     vi.mocked(host.getHostDetail).mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
       .mockResolvedValueOnce({ code: 200, data: { id: 'b', hostname: 'b', status: 0 } } as never);
     const view = render(<HostDetail />);
+    const signal = vi.mocked(host.getHostDetail).mock.calls[0][1];
     route.id = 'b';
     view.rerender(<HostDetail />);
+    expect(signal?.aborted).toBe(true);
     await screen.findByText('hostDetail.terminalOffline');
     await act(async () => resolveOld({ code: 200, data: { id: 'a', hostname: 'a', status: 1 } } as never));
     expect(screen.getByText('hostDetail.terminalOffline')).toBeTruthy();
     expect(button().disabled).toBe(true);
+  });
+
+  it('keeps only one detail read pending and rejects a different case host response', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let finish!: (value: never) => void;
+    vi.mocked(host.getHostDetail).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    render(<HostDetail />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(21000); });
+    expect(host.getHostDetail).toHaveBeenCalledTimes(1);
+    await act(async () => { finish({ code: 200, data: { id: 'A', hostname: 'Wrong host', status: 1 } } as never); });
+    expect(screen.getByText('hostDetail.notFound')).toBeTruthy();
+    expect(host.getAgentJobs).not.toHaveBeenCalled();
+    expect(host.getAgentTags).not.toHaveBeenCalled();
+    expect(host.getAgentMetrics).not.toHaveBeenCalled();
+  });
+
+  it('does not replace a newer metrics range with a late result or another host’s points', async () => {
+    let finish!: (value: never) => void;
+    vi.mocked(host.getAgentMetrics).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ code: 200, data: [{ agentId: 'a', cpuUsage: 53 }, { agentId: 'A', cpuUsage: 92 }] } as never);
+    render(<HostDetail />);
+    fireEvent.click(await screen.findByText('6h'));
+    await screen.findByText(/hostDetail\.peak: 53\.0%/);
+    await act(async () => { finish({ code: 200, data: [{ agentId: 'a', cpuUsage: 98 }] } as never); });
+    expect(screen.getByText(/hostDetail\.peak: 53\.0%/)).toBeTruthy();
   });
 
   it('opens the owning cluster editor from the host detail header', async () => {
@@ -249,7 +276,7 @@ describe('global host terminal', () => {
     vi.mocked(host.getAgentJobs).mockResolvedValue({
       code: 200,
       data: [0, 1, 2, 3, 4, 5, 6].map((status) => ({
-        taskId: `task-${status}`, status, output: `output-${status}`,
+        id: `job-${status}`, agentId: 'a', taskId: `task-${status}`, status, output: `output-${status}`,
       })),
     } as never);
     render(<HostDetail />);

@@ -1,5 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { renderWorkflow as render } from './renderWorkflow';
+import { getSessionEpoch } from '../../api/request';
+import { VerifiedSessionContext } from '../../contexts/verifiedSession';
 import i18next from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import enUS from '../../i18n/locales/en-US.json';
@@ -21,6 +24,45 @@ beforeEach(() => { vi.resetAllMocks(); });
 afterEach(cleanupSystemTest);
 
 describe('workflow approval visibility', () => {
+  it('ignores a late result after the verified account changes', async () => {
+    let resolve!: (value: never) => void;
+    vi.mocked(getWorkflowApprovals).mockReturnValueOnce(new Promise(done => { resolve = done; }))
+      .mockResolvedValue({ code: 200, data: [{ ...full, title: 'Current account' }] } as never);
+    const loaded = vi.fn();
+    const inbox = (userId: number) => <VerifiedSessionContext.Provider value={{ userId, epoch: getSessionEpoch() }}>
+      <WorkflowApprovalsPage embedded onListLoaded={loaded} />
+    </VerifiedSessionContext.Provider>;
+    const view = render(inbox(1));
+    await waitFor(() => expect(getWorkflowApprovals).toHaveBeenCalledTimes(1));
+    view.rerender(inbox(2));
+    await screen.findByText('Current account');
+    await act(async () => resolve({ code: 200, data: [full] } as never));
+    expect(loaded).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(full.title)).toBeNull();
+  });
+
+  it('keeps a decision locked across reads and defers reconciliation while its tab is inactive', async () => {
+    let resolve!: (value: never) => void;
+    vi.mocked(getWorkflowApprovals).mockResolvedValue({ code: 200, data: [full] } as never);
+    vi.mocked(decideWorkflowApproval).mockReturnValue(new Promise(done => { resolve = done; }));
+    const loaded = vi.fn();
+    const tab = (active: boolean) => <WorkflowApprovalsPage embedded active={active} onListLoaded={loaded} />;
+    const view = render(tab(true));
+    fireEvent.click(within((await screen.findByText(full.title)).closest('tr')!).getByRole('button', { name: i18next.t('common.detail') }));
+    const approve = within(await screen.findByRole('dialog')).getByRole('button', { name: i18next.t('workflow.approval.approve') });
+    fireEvent.click(approve);
+    fireEvent.click(screen.getByRole('button', { name: name => name.endsWith(i18next.t('common.refresh')) }));
+    await waitFor(() => expect(loaded).toHaveBeenCalledTimes(2));
+    expect(approve).toHaveProperty('disabled', true);
+    view.rerender(tab(false));
+    await act(async () => resolve({ code: 200 } as never));
+    expect(getWorkflowApprovals).toHaveBeenCalledTimes(2);
+    expect(loaded).toHaveBeenCalledTimes(2);
+    view.rerender(tab(true));
+    await waitFor(() => expect(loaded).toHaveBeenCalledTimes(3));
+    expect(decideWorkflowApproval).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps details readable independently from explicit action capabilities', async () => {
     vi.mocked(getWorkflowApprovals).mockResolvedValue({ code: 200, data: [restricted, full] } as never);
     vi.mocked(decideWorkflowApproval).mockResolvedValue({ code: 200 } as never);

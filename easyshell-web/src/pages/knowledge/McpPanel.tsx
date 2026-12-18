@@ -89,10 +89,12 @@ function McpDetails({ extension, healthy, onClose, onToggle, toggling }: {
   onToggle: () => void; toggling: boolean;
 }) {
   const { t } = useTranslation();
-  const loadTools = useCallback(async () => checked(await getMcpTools(extension.id), t('knowledge.mcpToolsLoadFailed')), [extension.id, t]);
-  const loadActivity = useCallback(async () => checked(await getMcpActivity(extension.id), t('knowledge.mcpActivityLoadFailed')), [extension.id, t]);
-  const tools = useRemote(loadTools, true, t('knowledge.mcpToolsLoadFailed'));
-  const activity = useRemote(loadActivity, true, t('knowledge.mcpActivityLoadFailed'));
+  const toolsFallback = t('knowledge.mcpToolsLoadFailed');
+  const activityFallback = t('knowledge.mcpActivityLoadFailed');
+  const loadTools = useCallback(async () => checked(await getMcpTools(extension.id), toolsFallback), [extension.id, toolsFallback]);
+  const loadActivity = useCallback(async () => checked(await getMcpActivity(extension.id), activityFallback), [extension.id, activityFallback]);
+  const tools = useRemote(loadTools, true, toolsFallback);
+  const activity = useRemote(loadActivity, true, activityFallback);
   const [toolBusy, setToolBusy] = useState('');
   const [toolError, setToolError] = useState('');
   const [selectedLookup, setSelectedLookup] = useState<McpTool>();
@@ -126,11 +128,11 @@ function McpDetails({ extension, healthy, onClose, onToggle, toggling }: {
         checked(await discoverMcpTools(extension.id), fallback);
         setTested(true);
       }
-      await tools.reload();
+      await tools.reload(true);
     } catch (failure) {
       setToolError(failureMessage(failure, fallback));
       if (!tool) setTested(false);
-      if (tool) await tools.reload();
+      if (tool) await tools.reload(true);
     } finally {
       setToolBusy('');
     }
@@ -261,7 +263,7 @@ export default function McpPanel({ extensions }: { extensions: Remote<Extension[
     setError('');
     try {
       checked(await setExtensionEnabled(extension.id, !extension.enabled), t('knowledge.mcpStatusFailed'));
-      await extensions.reload();
+      await extensions.reload(true);
       message.success(t('common.success'));
     } catch (failure) {
       setError(failureMessage(failure, t('knowledge.mcpStatusFailed')));
@@ -300,7 +302,7 @@ export default function McpPanel({ extensions }: { extensions: Remote<Extension[
       setAddOpen(false);
       setViewId(id);
       message.success(t('knowledge.mcpSaved'));
-      void extensions.reload();
+      void extensions.reload(true);
     }} />}
   </section>;
 }

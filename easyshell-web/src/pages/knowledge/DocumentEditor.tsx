@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useRef, useState, useSyncExternalStore } from 'react';
 import { Alert, Button, Checkbox, Form, Input, Modal, Pagination, Segmented, Select, Spin, Switch, Typography, message } from 'antd';
 import { FileTextOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -11,6 +11,8 @@ import {
   type DocumentInput, type DocumentPreview, type KnowledgeDocument, type PreviewBlock, type SplitRule,
 } from '../../api/knowledge';
 import { businessErrorCode } from '../../i18n/visibleError';
+import { getSessionEpoch, subscribeSessionEpoch } from '../../api/request';
+import { useCurrentScope } from './remote';
 import type { ApiResponse } from '../../types';
 import { useDocumentLabels, useKnowledgeRequest, type DocumentLabels } from './documentTools';
 
@@ -127,6 +129,7 @@ function EditorForm({ target, initial, bases, basesLoading, basesError, onReload
   const [savingError, setSavingError] = useState<ReturnType<typeof problem>>();
   const fileInput = useRef<HTMLInputElement>(null);
   const saving = useRef(false);
+  const current = useCurrentScope(target, getSessionEpoch());
   const writable = bases.filter(base => !base.readonly && base.scope !== 'SYSTEM');
   const base = writable.find(item => item.id === fields.baseId);
   const baseId = base ? fields.baseId : undefined;
@@ -174,39 +177,46 @@ function EditorForm({ target, initial, bases, basesLoading, basesError, onReload
     try {
       if (file.size > 6_000_000) return setFileError(labels.tooLarge);
       const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+      if (!current()) return;
       if (text.length > 2_000_000) return setFileError(labels.tooLarge);
       const input = { content: text, title: title || file.name.replace(/\.(md|markdown|txt)$/i, '').slice(0, 255) };
       form.setFieldsValue(input);
       update(input);
     } catch {
-      setFileError(labels.fileError);
+      if (current()) setFileError(labels.fileError);
     } finally {
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   }
 
   async function save(values: Fields) {
-    if (!base || !preview || !allowed || busy || saving.current || savingError || fileError || (review && baseId !== values.baseId)) return;
+    if (!current() || !base || !preview || !allowed || busy || saving.current || savingError || fileError || (review && baseId !== values.baseId)) return;
     if (review && base.scope === 'SHARED' && !values.confirmShared) return;
     saving.current = true;
     setBusy(true);
     try {
       if (preview.kind === 'legacy') {
         const response = await importKnowledgeEntries(base.id, preview.request);
-        if (response.code !== 200) return setSavingError(problem(response, labels, t('knowledge.entrySaveFailed')));
+        if (!current()) return;
+        if (response.code !== 200 || !Array.isArray(response.data) || response.data.some(item => item.knowledgeBaseId !== base.id)) {
+          return setSavingError(problem(response, labels, t('knowledge.entrySaveFailed')));
+        }
         message.success(t('knowledge.imported', { count: response.data.length }));
       } else {
         const response = await saveKnowledgeDocument(base.id, { ...preview.request, previewDigest: preview.preview.previewDigest });
-        if (response.code !== 200 || !response.data) return setSavingError(problem(response, labels, t('knowledge.entrySaveFailed')));
+        if (!current()) return;
+        if (response.code !== 200 || response.data?.knowledgeBaseId !== base.id || (entryId && response.data.id !== entryId)) {
+          return setSavingError(problem(response, labels, t('knowledge.entrySaveFailed')));
+        }
         message.success(t(review ? 'knowledge.savedToLibrary' : 'common.success'));
       }
       onClose();
       await onSaved(base.id);
     } catch {
-      setSavingError(problem({ code: 500, message: '', data: null }, labels, t('knowledge.entrySaveFailed')));
+      if (current()) setSavingError(problem({ code: 500, message: '', data: null }, labels, t('knowledge.entrySaveFailed')));
     } finally {
       saving.current = false;
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   }
 
@@ -350,6 +360,15 @@ function EditorForm({ target, initial, bases, basesLoading, basesError, onReload
 }
 
 export default function DocumentEditor(props: Props) {
+  const epoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch);
+  const { target } = props;
+  if (!target) return null;
+  const key = target.kind === 'experience' ? [epoch, target.kind, target.procedure]
+    : [epoch, target.kind, target.base.id, target.kind === 'edit' ? target.entryId : null];
+  return <EditorDialog key={JSON.stringify(key)} {...props} target={target} />;
+}
+
+function EditorDialog(props: Props & { target: EditorTarget }) {
   const { target, onClose } = props;
   const { t } = useTranslation();
   const labels = useDocumentLabels();
@@ -358,11 +377,11 @@ export default function DocumentEditor(props: Props) {
   const { data, failed, retry, pending } = useDocument(edit?.base.id, edit?.entryId);
   const title = target?.kind === 'import' ? t('knowledge.importTitle') : target?.kind === 'experience'
     ? t(target.procedure ? 'knowledge.reviewProcedure' : 'knowledge.reviewSummary') : edit ? labels.edit : labels.create;
-  return <Modal open={!!target} title={title} footer={null} onCancel={() => !busy && onClose()}
+  return <Modal open title={title} footer={null} onCancel={() => !busy && onClose()}
     width="min(1080px, calc(100vw - 24px))" centered destroyOnHidden mask={{ closable: false }}
     className="knowledge-document-modal knowledge-page-modal">
     {pending && <Spin />}
     {failed && <Alert type="error" showIcon title={labels.unavailable} action={<Button onClick={retry}>{t('common.retry')}</Button>} />}
-    {target && (!edit || data) && <EditorForm {...props} target={target} initial={data} setBusy={setBusy} busy={busy} />}
+    {(!edit || data) && <EditorForm {...props} initial={data} setBusy={setBusy} busy={busy} />}
   </Modal>;
 }

@@ -95,6 +95,52 @@ beforeAll(() => {
 afterEach(() => { cleanup(); vi.resetAllMocks(); sessionStorage.clear(); window.history.replaceState(null, '', '/knowledge'); });
 
 describe('knowledge base page', () => {
+  it('discards late pages after returning to the same base and rejects rows from another base', async () => {
+    let finish!: (value: Awaited<ReturnType<typeof getKnowledgeEntries>>) => void;
+    vi.mocked(getKnowledgeBases).mockResolvedValue(response([systemBase, userBase]));
+    const page = { items: [systemEntry], page: 0, size: 50, total: 1, totalPages: 1 };
+    vi.mocked(getKnowledgeEntries).mockReturnValueOnce(new Promise(done => { finish = done; }))
+      .mockResolvedValueOnce(response(page))
+      .mockResolvedValueOnce(response({ ...page, items: [{ ...systemEntry, title: 'Current guide' }] }));
+    render(<KnowledgePage />);
+    fireEvent.click(await screen.findByText(userBase.name));
+    await screen.findByText('knowledge.loadFailed');
+    expect(screen.queryByText(systemEntry.title)).toBeNull();
+    fireEvent.click(screen.getByText(systemBase.name));
+    await screen.findByText('Current guide');
+    await act(async () => finish(response(page)));
+    expect(screen.getByText('Current guide')).toBeTruthy();
+    expect(screen.queryByText(systemEntry.title)).toBeNull();
+    expect(getKnowledgeBases).toHaveBeenCalledTimes(1);
+    expect(getKnowledgeEntries).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not reopen the previous library or reload its pages after a late document save', async () => {
+    window.history.replaceState(null, '', `/knowledge?base=${userBase.id}`);
+    vi.mocked(getKnowledgeBases).mockResolvedValue(response([systemBase, userBase]));
+    vi.mocked(getKnowledgeEntries).mockResolvedValue(response({ items: [], page: 0, size: 50, total: 0, totalPages: 0 }));
+    let finish!: (value: Awaited<ReturnType<typeof saveKnowledgeDocument>>) => void;
+    vi.mocked(saveKnowledgeDocument).mockReturnValueOnce(new Promise(done => { finish = done; }));
+    previewDocument();
+    render(<KnowledgePage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'New document' }));
+    fireEvent.change(await screen.findByLabelText('knowledge.entryTitle'), { target: { value: 'Draft' } });
+    fireEvent.change(screen.getByLabelText('knowledge.markdown'), { target: { value: 'Content' } });
+    await screen.findByText('Lines 1–2');
+    fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+    await waitFor(() => expect(saveKnowledgeDocument).toHaveBeenCalledTimes(1));
+    act(() => {
+      window.history.pushState(null, '', `/knowledge?base=${systemBase.id}`);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await screen.findByText('knowledge.systemReadonly');
+    await act(async () => finish(response({ ...systemEntry, knowledgeBaseId: userBase.id })));
+    expect(screen.getByText('knowledge.systemReadonly')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(getKnowledgeBases).toHaveBeenCalledTimes(1);
+    expect(getKnowledgeEntries).toHaveBeenCalledTimes(2);
+  });
+
   it('shows the English system base as read-only with its entries', async () => {
     vi.mocked(getKnowledgeBases).mockResolvedValue(response([systemBase]));
     vi.mocked(getKnowledgeEntries).mockResolvedValue(response({ items: [systemEntry], page: 0, size: 50, total: 1, totalPages: 1 }));
@@ -292,7 +338,7 @@ describe('knowledge workspace', () => {
 
   it('saves the reviewed summary only to the user-selected writable base', async () => {
     previewDocument();
-    vi.mocked(saveKnowledgeDocument).mockResolvedValue(response(systemEntry));
+    vi.mocked(saveKnowledgeDocument).mockResolvedValue(response({ ...systemEntry, knowledgeBaseId: userBase.id }));
     visit('experience');
 
     fireEvent.click(await screen.findByRole('button', { name: 'knowledge.saveToLibrary' }));
@@ -383,7 +429,7 @@ describe('knowledge workspace', () => {
 
   it('copies a past procedure to the selected knowledge base after review', async () => {
     previewDocument();
-    vi.mocked(saveKnowledgeDocument).mockResolvedValue(response(systemEntry));
+    vi.mocked(saveKnowledgeDocument).mockResolvedValue(response({ ...systemEntry, knowledgeBaseId: userBase.id }));
     visit('experience', [procedure]);
 
     const list = within(await screen.findByRole('list', { name: 'knowledge.chatExperience' }));

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback } from 'react';
+import { useOpsResource } from '../../../hooks/useOpsResource';
 import { Alert, Button, Card, Empty, Space, Table, Tooltip, Typography } from 'antd';
 import { HistoryOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -11,38 +12,13 @@ import { visibleError } from '../../../i18n/visibleError';
 
 interface Props {
   agentId: string;
-  refreshKey?: number;
 }
 
-export default function HostRecentActions({ agentId, refreshKey = 0 }: Props) {
+export default function HostRecentActions({ agentId }: Props) {
   const { t } = useTranslation();
-  const [actions, setActions] = useState<HostAction[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
-
-  const load = useCallback(async () => {
-    try {
-      const response = await listHostActions(agentId, 20);
-      if (response.code === 200) {
-        setActions(response.data || []);
-        setError(false);
-      } else {
-        setError(true);
-      }
-    } catch {
-      setError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, [agentId]);
-
-  useEffect(() => {
-    let active = true;
-    const tick = () => { if (active) void load(); };
-    tick();
-    const timer = window.setInterval(tick, 10000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [load, refreshKey]);
+  const read = useCallback(() => listHostActions(agentId, 20), [agentId]);
+  const { data, loading, error, reload: load } = useOpsResource(read, 10000);
+  const actions = (data ?? []).filter(action => action.agentId === agentId);
 
   const columns: ColumnsType<HostAction> = [
     {

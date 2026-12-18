@@ -51,7 +51,7 @@ import {
 import { availableVariablesForNode } from '../variables';
 import type { WorkflowVariableGroup } from '../variables';
 import { ChannelsEditor, ParametersEditor, TargetsEditor, type TargetOptions } from './NodeConfigFields';
-import { EMPTY_TARGETS, NOTIFY_CHANNELS, TARGETS_MODES, type TargetsMode, type TargetsValue } from './nodeConfig';
+import { TARGETS_MODES, type TargetsMode, type TargetsValue } from './nodeConfig';
 import { getHostList } from '../../../api/host';
 import { getSessionEpoch, subscribeSessionEpoch } from '../../../api/request';
 import { getClusterList } from '../../../api/cluster';
@@ -252,10 +252,24 @@ function configOutputs(value: unknown): EndOutput[] {
 
 const FIXED_TYPES: WorkflowNodeType[] = ['start', 'end'];
 
-const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
+const NodeFormPanel: React.FC<NodeFormPanelProps> = (props) => {
+  const { t } = useTranslation();
+  const epoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch, getSessionEpoch);
+  const [initialEpoch] = useState(epoch);
+  const { node, workflowId, open = true } = props;
+  if (!open || !node || epoch !== initialEpoch) return <Text type="secondary">{t('workflow.form.empty')}</Text>;
+
+  // Ignore selection and position changes, but adopt a replacement configuration (including undo).
+  const { key, type, name, config, outputVar, retryMax, retryIntervalSec, timeoutSec, onFailure } = node;
+  const formKey = JSON.stringify([workflowId, key, type, name, config, outputVar, retryMax, retryIntervalSec,
+    timeoutSec, onFailure, type === 'start' && props.definition?.variables]);
+  return <NodeFields key={formKey} {...props} node={node} renderEpoch={epoch} />;
+};
+
+const NodeFields: React.FC<NodeFormPanelProps & { node: WorkflowNode; renderEpoch: number }> = ({
   node,
   workflowId,
-  open = true,
+  renderEpoch,
   definition = EMPTY_DEFINITION,
   onSave,
   onSaveMeta,
@@ -268,36 +282,40 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
   const sourceText = (key: string) => t(`workflow.scriptSource.${key}`);
   const { token } = theme.useToken();
   const [form] = Form.useForm<FormValues>();
-  const nodeType: WorkflowNodeType | undefined = node?.type;
-  const renderEpoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch, getSessionEpoch);
-  const [initialEpoch] = useState(renderEpoch);
-  const sessionValid = initialEpoch === renderEpoch;
+  const nodeType = node.type;
+  const config = node.config || {};
+  const source = config.scriptSource as ScriptLibrarySource | undefined;
 
   // Keep structured fields in panel state because target controls change with mode,
   // and parameter/channel additions and removals are not managed as scalar form fields.
-  const [targets, setTargets] = useState<TargetsValue>(EMPTY_TARGETS);
-  const [parameters, setParameters] = useState<Record<string, string>>({});
+  const [targets, setTargets] = useState(() => targetsOf(config));
+  const [parameters, setParameters] = useState(() => strMap(config.parameters));
   const [parametersValid, setParametersValid] = useState(true);
   const parameterValidity = useRef(true);
-  const [rawParams, setRawParams] = useState<string[]>([]);
-  const [channels, setChannels] = useState<string[]>([...NOTIFY_CHANNELS.slice(0, 1)]);
-  const [startRows, setStartRows] = useState<StartVariableRow[]>([]);
-  const [endRows, setEndRows] = useState<EndOutput[]>([]);
-  const [transformRows, setTransformRows] = useState<TransformMapping[]>([]);
-  const [classifierClasses, setClassifierClasses] = useState<ClassifierClass[]>([]);
-  const [codeInputs, setCodeInputs] = useState<Record<string, string>>({});
+  const [rawParams, setRawParams] = useState(() => strList(config.rawParams));
+  const [channels, setChannels] = useState(() => {
+    const saved = strList(config.channels);
+    return saved.length ? saved : ['telegram'];
+  });
+  const [startRows, setStartRows] = useState<StartVariableRow[]>(() => variablesToRows(definition.variables));
+  const [endRows, setEndRows] = useState<EndOutput[]>(() => configOutputs(config.outputs));
+  const [transformRows, setTransformRows] = useState<TransformMapping[]>(() => mappingRows(config.mappings));
+  const [classifierClasses, setClassifierClasses] = useState<ClassifierClass[]>(() =>
+    Array.isArray(config.classes) ? config.classes.map((item) => {
+      const row = (item || {}) as Record<string, unknown>;
+      return { name: str(row.name), description: str(row.description) };
+    }) : []);
+  const [codeInputs, setCodeInputs] = useState(() => strMap(config.inputs));
   const [targetOptions, setTargetOptions] = useState<TargetOptions | undefined>(undefined);
   const [hostAttempt, setHostAttempt] = useState(0);
-  const [scriptSource, setScriptSource] = useState<ScriptLibrarySource | null>(null);
-  const [sourceMode, setSourceMode] = useState<'manual' | 'library'>('manual');
-  const [scripts, setScripts] = useState<ScriptSummary[]>([]);
-  const manualScript = useRef('');
+  const [scriptSource, setScriptSource] = useState<ScriptLibrarySource | null>(source?.kind === 'library-v1' ? source : null);
+  const [sourceMode, setSourceMode] = useState<'manual' | 'library'>(scriptSource ? 'library' : 'manual');
+  const [scripts, setScripts] = useState<ScriptSummary[] | null>(null);
+  const manualScript = useRef(str(config.script));
   const [sourceLoading, setSourceLoading] = useState(false);
-  const [listLoading, setListLoading] = useState(false);
   const [listAttempt, setListAttempt] = useState(0);
   const [sourceError, setSourceError] = useState('');
   const sourceRequest = useRef(0);
-  const [cacheEpoch, setCacheEpoch] = useState(renderEpoch);
   const editRevision = useRef(0);
   const parameterValidityChanged = useCallback((valid: boolean) => {
     parameterValidity.current = valid;
@@ -305,31 +323,19 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
     editRevision.current++;
   }, []);
   const submitting = useRef(false);
-  const context = useMemo(() => ({ node, open, workflowId, variables: definition.variables, targets, parameters, rawParams, channels, startRows, endRows, transformRows, classifierClasses, codeInputs, scriptSource, sourceMode, sourceLoading }), [node, open, workflowId, definition.variables, targets, parameters, rawParams, channels, startRows, endRows, transformRows, classifierClasses, codeInputs, scriptSource, sourceMode, sourceLoading]);
+  const context = useMemo(() => ({ node, workflowId, variables: definition.variables, targets, parameters, rawParams, channels, startRows, endRows, transformRows, classifierClasses, codeInputs, scriptSource, sourceMode, sourceLoading }), [node, workflowId, definition.variables, targets, parameters, rawParams, channels, startRows, endRows, transformRows, classifierClasses, codeInputs, scriptSource, sourceMode, sourceLoading]);
   const committedContext = useRef<object | null>(null);
   useLayoutEffect(() => {
     committedContext.current = context;
     return () => { committedContext.current = null; };
   }, [context]);
 
-  useEffect(() => {
-    if (cacheEpoch === renderEpoch) return;
-    setCacheEpoch(renderEpoch);
-    sourceRequest.current += 1;
-    setTargetOptions(undefined);
-    setScripts([]);
-    setSourceLoading(false);
-    setListLoading(false);
-    setSourceError('');
-  }, [renderEpoch, cacheEpoch]);
-
   const groups = useMemo<WorkflowVariableGroup[]>(
     () => (node ? availableVariablesForNode(definition, node.key) : []),
     [definition, node]
   );
 
-  const initialValues = useMemo<FormValues | undefined>(() => {
-    if (!node) return undefined;
+  const initialValues = useMemo<FormValues>(() => {
     const config = node.config || {};
     return {
       name: node.name,
@@ -383,68 +389,32 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
     };
   }, [node]);
 
-  // Reset structured fields from the current node when switching nodes or reopening the panel.
   useEffect(() => {
-    sourceRequest.current += 1;
-    if (!open || !node || !initialValues) return;
-    const config = node.config || {};
-    manualScript.current = initialValues.script || '';
-    const source = config.scriptSource as ScriptLibrarySource | undefined;
-    setScriptSource(source?.kind === 'library-v1' ? source : null);
-    setSourceMode(source?.kind === 'library-v1' ? 'library' : 'manual');
-    setSourceLoading(false);
-    setSourceError('');
-    setTargets(targetsOf(config));
-    setParameters(strMap(config.parameters));
-    setParametersValid(true);
-    setRawParams(strList(config.rawParams));
-    setChannels(strList(config.channels).length > 0 ? strList(config.channels) : ['telegram']);
-    setStartRows(variablesToRows(definition.variables));
-    setEndRows(configOutputs(config.outputs));
-    setTransformRows(mappingRows(config.mappings));
-    setClassifierClasses(
-      Array.isArray(config.classes)
-        ? config.classes.map((item) => {
-            const row = (item || {}) as Record<string, unknown>;
-            return { name: str(row.name), description: str(row.description) };
-          })
-        : []
-    );
-    setCodeInputs(strMap(config.inputs));
-    form.setFieldsValue(initialValues);
-  }, [open, node, initialValues, form, definition.variables]);
-
-  useEffect(() => {
-    if (!sessionValid || !open || nodeType !== 'script-exec' || sourceMode !== 'library') return;
+    if (nodeType !== 'script-exec' || sourceMode !== 'library') return;
     let cancelled = false;
     const epoch = renderEpoch;
     const current = () => !cancelled && epoch === getSessionEpoch();
-    setListLoading(true);
-    setScripts([]);
-    setSourceError('');
     getScriptList().then((res) => {
       if (!current()) return;
       if (res.code !== 200 || !Array.isArray(res.data)) throw new Error('list');
       setScripts(res.data.filter(workflowScript));
     }).catch(() => {
-      if (current()) setSourceError('list');
-    }).finally(() => {
-      if (current()) setListLoading(false);
+      if (current()) { setScripts([]); setSourceError('list'); }
     });
     return () => { cancelled = true; };
-  }, [open, nodeType, sourceMode, listAttempt, renderEpoch, sessionValid]);
+  }, [nodeType, sourceMode, listAttempt, renderEpoch]);
 
   const selectLibraryScript = async (id: number) => {
     const request = ++sourceRequest.current;
     const epoch = renderEpoch;
-    const current = () => request === sourceRequest.current && epoch === getSessionEpoch();
-    if (epoch !== getSessionEpoch() || cacheEpoch !== epoch) return;
+    const current = () => committedContext.current !== null && request === sourceRequest.current && epoch === getSessionEpoch();
+    if (!current()) return;
     setScriptSource(null);
     form.setFieldValue('script', '');
     setSourceLoading(true);
     setSourceError('');
     try {
-      if (!Number.isSafeInteger(id) || id <= 0 || !scripts.some(item => item.id === id)) throw new Error('selection');
+      if (!Number.isSafeInteger(id) || id <= 0 || !scripts?.some(item => item.id === id)) throw new Error('selection');
       const response = await getScript(id);
       if (!current()) return;
       const script = response.data;
@@ -469,11 +439,9 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
 
   // All active accounts use the global host catalog; execution validates target identity.
   useEffect(() => {
-    if (!sessionValid || !remoteOptions || !open || nodeType !== 'script-exec') return;
+    if (!remoteOptions || nodeType !== 'script-exec') return;
     let cancelled = false;
-    const epoch = getSessionEpoch();
-    const current = () => !cancelled && epoch === getSessionEpoch();
-    setTargetOptions((previous) => ({ ...previous, hosts: [], hostStatus: 'loading' }));
+    const current = () => !cancelled && renderEpoch === getSessionEpoch();
     const loadHosts = async () => {
       const response = await getHostList();
       if (!current()) return null;
@@ -485,15 +453,6 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
     }).catch(() => {
       if (current()) setTargetOptions((previous) => current() ? ({ ...previous, hosts: [], hostStatus: 'error' }) : previous);
     });
-    return () => { cancelled = true; };
-  }, [remoteOptions, open, nodeType, node?.key, hostAttempt, renderEpoch, sessionValid]);
-
-  useEffect(() => {
-    if (!sessionValid || !remoteOptions || !open || nodeType !== 'script-exec') return;
-    let cancelled = false;
-    const epoch = getSessionEpoch();
-    const current = () => !cancelled && epoch === getSessionEpoch();
-    setTargetOptions((previous) => ({ ...previous, clusters: undefined, tags: undefined, fallbackClusters: true, fallbackTags: true }));
     getClusterList().then((response) => {
       if (response.code !== 200 || !Array.isArray(response.data)) throw new Error('clusters');
       const clusters = response.data.map((cluster) => ({ value: String(cluster.id), label: cluster.name }));
@@ -509,11 +468,11 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
       if (current()) setTargetOptions((previous) => current() ? ({ ...previous, tags: [], fallbackTags: true }) : previous);
     });
     return () => { cancelled = true; };
-  }, [remoteOptions, open, nodeType, node?.key, hostAttempt, renderEpoch, sessionValid]);
+  }, [remoteOptions, nodeType, hostAttempt, renderEpoch]);
 
   const handleSubmit = async () => {
     if (!parametersValid) return;
-    if (!node || !open || submitting.current || initialEpoch !== getSessionEpoch()) return;
+    if (submitting.current || renderEpoch !== getSessionEpoch()) return;
     const epoch = renderEpoch;
     const revision = editRevision.current;
     const current = () => epoch === getSessionEpoch() && committedContext.current === context && revision === editRevision.current;
@@ -693,14 +652,14 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
   // When NodeInspector owns the fixed footer, register the submit callback through a ref in an effect.
   useEffect(() => {
     if (submitRef) {
-      submitRef.current = sessionValid && open && node ? handleSubmit : null;
+      submitRef.current = handleSubmit;
       return () => { if (submitRef.current === handleSubmit) submitRef.current = null; };
     }
   });
 
   /** Raw parameters need a risk policy that permits at least allow_medium. Warn before server validation without changing the policy automatically. */
-  const rawNeedsMedium =
-    nodeType === 'script-exec' && rawParams.length > 0 && form.getFieldValue('riskPolicy') === 'block';
+  const riskPolicy = Form.useWatch('riskPolicy', form) ?? initialValues.riskPolicy;
+  const rawNeedsMedium = nodeType === 'script-exec' && rawParams.length > 0 && riskPolicy === 'block';
   const targetIdsEmpty =
     nodeType === 'script-exec' &&
     ((targets.mode === 'explicit' && targets.agentIds.length === 0) ||
@@ -708,10 +667,6 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
       (targets.mode === 'tag' && targets.tagIds.length === 0) ||
       (targets.mode === 'variable' && !targets.variableRef.trim()));
   const fixed = !!nodeType && FIXED_TYPES.includes(nodeType);
-
-  if (!sessionValid || !open || !node || !nodeType) {
-    return <Text type="secondary">{t('workflow.form.empty')}</Text>;
-  }
 
   return (
     <Form form={form} layout="vertical" initialValues={initialValues} requiredMark="optional" className="wf-node-form"
@@ -759,6 +714,7 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
               if (mode === 'library') manualScript.current = form.getFieldValue('script') || '';
               form.setFieldValue('script', mode === 'manual' ? manualScript.current : '');
               setSourceMode(mode);
+              setScripts(null);
               setScriptSource(null);
               setSourceLoading(false);
               setSourceError('');
@@ -769,8 +725,8 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
           </Form.Item>
           {sourceMode === 'library' && <>
             <Form.Item label={sourceText('select')}>
-              <Select key={renderEpoch} aria-label={sourceText('select')} allowClear loading={sourceLoading || listLoading}
-                value={scriptSource?.scriptId} options={(cacheEpoch === renderEpoch ? scripts : []).map((script) => ({ value: script.id, label: script.name }))}
+              <Select aria-label={sourceText('select')} allowClear loading={sourceLoading || scripts === null}
+                value={scriptSource?.scriptId} options={(scripts ?? []).map((script) => ({ value: script.id, label: script.name }))}
                 onChange={(id: number | undefined) => {
                   if (id === undefined) {
                     sourceRequest.current += 1;
@@ -786,7 +742,11 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
             {sourceError && <Alert type="error" showIcon message={sourceError === 'list'
               ? sourceText('listError')
               : sourceText('selectionError')} />}
-            {sourceError === 'list' && <Button onClick={() => setListAttempt((value) => value + 1)}>{sourceText('retry')}</Button>}
+            {sourceError === 'list' && <Button onClick={() => {
+              setScripts(null);
+              setSourceError('');
+              setListAttempt((value) => value + 1);
+            }}>{sourceText('retry')}</Button>}
           </>}
           <Form.Item
             name="script"
@@ -802,7 +762,10 @@ const NodeFormPanel: React.FC<NodeFormPanelProps> = ({
             tooltip={t('workflow.form.targetsHint')}
             extra={targetIdsEmpty ? t('workflow.form.targetsEmpty') : undefined}
           >
-            <TargetsEditor value={targets} onChange={setTargets} options={cacheEpoch === renderEpoch ? targetOptions : undefined} groups={groups} onRetryHosts={remoteOptions ? () => setHostAttempt((attempt) => attempt + 1) : undefined} />
+            <TargetsEditor value={targets} onChange={setTargets} options={remoteOptions ? targetOptions : undefined} groups={groups} onRetryHosts={remoteOptions ? () => {
+              setTargetOptions(undefined);
+              setHostAttempt((attempt) => attempt + 1);
+            } : undefined} />
           </Form.Item>
           <Form.Item label={t('workflow.form.parameters')} tooltip={t('workflow.form.parametersHint')}>
             <ParametersEditor value={parameters} onChange={setParameters} onValidityChange={parameterValidityChanged} ariaLabel={t('workflow.form.parameters')} groups={groups} />

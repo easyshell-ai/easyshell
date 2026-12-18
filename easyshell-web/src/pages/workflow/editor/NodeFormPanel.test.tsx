@@ -248,6 +248,18 @@ describe('NodeFormPanel — 字段改动写进 definition 的键名与服务端�
     expect(onSave).not.toHaveBeenCalled();
   });
 
+  it('keeps unsaved input when layout changes and resets it on reopening', () => {
+    const first = node('script-exec', { script: 'initial' });
+    const props = { onSave: vi.fn(), onRequestDelete: vi.fn() };
+    const view = render(<NodeFormPanel {...props} node={first} />);
+    fireEvent.change(byLabel('Script'), { target: { value: 'editing' } });
+    view.rerender(<NodeFormPanel {...props} node={{ ...first, position: { x: 90, y: 120 } }} />);
+    expect(byLabel('Script')).toHaveProperty('value', 'editing');
+    view.rerender(<NodeFormPanel {...props} node={first} open={false} />);
+    view.rerender(<NodeFormPanel {...props} node={first} />);
+    expect(byLabel('Script')).toHaveProperty('value', 'initial');
+  });
+
   it('rejects stale and duplicate submissions when the panel context changes', async () => {
     const onSave = vi.fn();
     const submitRef: { current: (() => Promise<void>) | null } = { current: null };

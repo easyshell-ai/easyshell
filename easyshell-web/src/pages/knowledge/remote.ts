@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import i18n from 'i18next';
-import { sanitizeErrorMessage } from '../../api/request';
+import { getSessionEpoch, sanitizeErrorMessage, subscribeSessionEpoch } from '../../api/request';
 import { visibleError } from '../../i18n/visibleError';
 import type { ApiResponse } from '../../types';
 
@@ -15,30 +15,58 @@ export function failureMessage(error: unknown, fallback: string): string {
 
 export type Remote<T> = ReturnType<typeof useRemote<T>>;
 
+/** A callback from an earlier visit must stay obsolete even after returning to the same selection. */
+export function useCurrentScope(scope: object, epoch: number) {
+  const active = useRef<object | null>(null);
+  useLayoutEffect(() => {
+    active.current = scope;
+    return () => { active.current = null; };
+  }, [scope]);
+  return useCallback(() => active.current === scope && epoch === getSessionEpoch(), [scope, epoch]);
+}
+
 export function useRemote<T>(load: () => Promise<T>, enabled: boolean, fallback: string) {
-  const [data, setData] = useState<T>();
-  const [loading, setLoading] = useState(enabled);
-  const [error, setError] = useState('');
-  const generation = useRef(0);
+  const epoch = useSyncExternalStore(subscribeSessionEpoch, getSessionEpoch);
+  const scope = useMemo(() => ({ load, enabled, epoch }), [load, enabled, epoch]);
+  const current = useCurrentScope(scope, epoch);
+  const [result, setResult] = useState<{ scope: typeof scope; data?: T; error: string; loading: boolean }>();
+  type Flight = { scope: typeof scope; promise?: Promise<void>; invalidated: boolean };
+  const flight = useRef<Flight | null>(null);
 
-  const reload = useCallback(async () => {
-    const request = ++generation.current;
-    setLoading(true);
-    setError('');
-    try {
-      const next = await load();
-      if (request === generation.current) setData(next);
-    } catch (failure) {
-      if (request === generation.current) setError(failureMessage(failure, fallback));
-    } finally {
-      if (request === generation.current) setLoading(false);
-    }
-  }, [load, fallback]);
+  const read = useCallback(() => {
+    if (!scope.enabled || !current()) return;
+    if (flight.current?.scope === scope) return flight.current.promise;
+    const request: Flight = { scope, invalidated: false };
+    flight.current = request;
+    const fetch = async () => {
+      // Mutations need one read started after the write; ordinary refreshes can join.
+      do {
+        request.invalidated = false;
+        try {
+          const data = await scope.load();
+          if (current() && !request.invalidated) setResult({ scope, data, error: '', loading: false });
+        } catch (failure) {
+          if (current() && !request.invalidated) {
+            const error = failureMessage(failure, fallback);
+            setResult(previous => ({ scope, data: previous?.scope === scope ? previous.data : undefined, error, loading: false }));
+          }
+        }
+      } while (current() && request.invalidated);
+      if (flight.current === request) flight.current = null;
+    };
+    request.promise = fetch();
+    return request.promise;
+  }, [scope, current, fallback]);
 
-  useEffect(() => {
-    if (enabled) void reload();
-    return () => { generation.current += 1; };
-  }, [enabled, reload]);
+  useEffect(() => { void read(); }, [read]);
 
-  return { data, loading, error, reload };
+  const reload = useCallback(async (afterWrite = false) => {
+    if (!scope.enabled || !current()) return;
+    if (afterWrite && flight.current?.scope === scope) flight.current.invalidated = true;
+    setResult(previous => ({ scope, data: previous?.scope === scope ? previous.data : undefined, error: '', loading: true }));
+    await read();
+  }, [scope, current, read]);
+
+  const visible = result?.scope === scope ? result : undefined;
+  return { data: visible?.data, loading: enabled && (!visible || visible.loading), error: visible?.error ?? '', reload };
 }

@@ -19,6 +19,7 @@ import {
 import { HistoryStack } from './canvas/HistoryStack';
 import type { StoredDraft } from '../utils/draftStorage';
 import { getSessionEpoch } from '../../../api/request';
+import { useWorkflowOwner } from '../useWorkflowOwner';
 
 /** Automatically PUT a dirty draft after 1.5 seconds without another structural change (§4.3). */
 export const SAVE_DEBOUNCE_MS = 1500;
@@ -175,6 +176,7 @@ export function useWorkflowEditor(options: UseWorkflowEditorOptions): UseWorkflo
   const { workflowId, draft, onVersionConflict, onSaved } = options;
   const { t } = useTranslation();
   const sessionEpoch = useRef(getSessionEpoch());
+  const ownsWorkflow = useWorkflowOwner(workflowId);
 
   const initialSnapshot = useMemo(() => snapshotOf(draft.definition), [draft.definition]);
   /** Normalize the initial definition too: infer condition handles and omit the implicit out handle so no-op comparisons use a consistent baseline. */
@@ -343,7 +345,7 @@ export function useWorkflowEditor(options: UseWorkflowEditorOptions): UseWorkflo
    */
   const runSave = useCallback(
     async (onConflict: SaveDraftRequest['onConflict'], target?: DraftToken) => {
-      if (sessionEpoch.current !== getSessionEpoch()) return false;
+      if (!ownsWorkflow() || sessionEpoch.current !== getSessionEpoch()) return false;
       const requestEpoch = workflowEpochRef.current;
       const requestGeneration = editGenerationRef.current;
       const definitionSnapshot = definitionRef.current;
@@ -368,7 +370,7 @@ export function useWorkflowEditor(options: UseWorkflowEditorOptions): UseWorkflo
           onConflict,
         });
         // After a workflow switch, the old response must not update the token or clear dirty.
-        if (requestEpoch !== workflowEpochRef.current || sessionEpoch.current !== getSessionEpoch()) return false;
+        if (!ownsWorkflow() || requestEpoch !== workflowEpochRef.current || sessionEpoch.current !== getSessionEpoch()) return false;
 
         if (res.code === 200 && res.data) {
           const token = tokenOf(res.data);
@@ -407,14 +409,14 @@ export function useWorkflowEditor(options: UseWorkflowEditorOptions): UseWorkflo
         }
         return false;
       } catch {
-        if (requestEpoch !== workflowEpochRef.current || sessionEpoch.current !== getSessionEpoch()) return false;
+        if (!ownsWorkflow() || requestEpoch !== workflowEpochRef.current || sessionEpoch.current !== getSessionEpoch()) return false;
         message.error(t('workflow.editor.saveFailed'));
         return false;
       } finally {
-        if (requestEpoch === workflowEpochRef.current) setSaving(false);
+        if (ownsWorkflow() && requestEpoch === workflowEpochRef.current) setSaving(false);
       }
     },
-    [workflowId, onVersionConflict, onSaved, t]
+    [workflowId, ownsWorkflow, onVersionConflict, onSaved, t]
   );
 
   /** Allow one save request at a time. Queue later saves and overwrites so each uses the correct token. */

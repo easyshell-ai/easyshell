@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { renderWorkflow as render } from '../renderWorkflow';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 vi.mock('../api', () => ({ getWorkflowRun: vi.fn(), getWorkflowVersion: vi.fn(), cancelWorkflowRun: vi.fn(), testRunNode: vi.fn() }));
@@ -13,7 +14,7 @@ vi.mock('../editor/canvas/WorkflowCanvas', () => ({
 vi.mock('./RunLogPanel', () => ({ default: () => <div /> }));
 vi.mock('react-i18next', () => { const t = (key: string) => key; return { useTranslation: () => ({ t }) }; });
 
-import { getWorkflowRun, getWorkflowVersion } from '../api';
+import { getWorkflowRun, getWorkflowVersion, testRunNode } from '../api';
 import Monitor from './monitor';
 
 beforeAll(() => {
@@ -23,6 +24,31 @@ beforeAll(() => {
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
 describe('run detail provenance', () => {
+  it('keeps a test through a refresh but drops a late result after switching attempts', async () => {
+    const attempts = [1, 2].map(attempt => ({ id: `nr-${attempt}`, runId: 'r1', nodeKey: 'n1', nodeType: 'wait', attempt, status: 'failed' }));
+    vi.mocked(getWorkflowRun).mockResolvedValue({ code: 200, data: {
+      run: { id: 'r1', workflowId: 1, versionId: 2, status: 'running', triggerType: 'manual' }, nodeRuns: attempts,
+    } } as never);
+    vi.mocked(getWorkflowVersion).mockResolvedValue({ code: 403 } as never);
+    let resolve!: (value: never) => void;
+    vi.mocked(testRunNode).mockImplementation(() => new Promise(done => { resolve = done; }));
+    render(<MemoryRouter initialEntries={['/workflow/run/r1']}><Routes><Route path="/workflow/run/:runId" element={<Monitor />} /></Routes></MemoryRouter>);
+    const rows = (await screen.findAllByText('n1')).map(cell => cell.closest('tr')!);
+    fireEvent.click(rows[0]);
+    fireEvent.click(await screen.findByTestId('run-node-test'));
+    fireEvent.click(screen.getByRole('button', { name: /common.refresh/ }));
+    await waitFor(() => expect(getWorkflowRun).toHaveBeenCalledTimes(2));
+    const complete = (renderedScript: string) => act(async () => resolve({ code: 200, data: { nodeKey: 'n1', status: 'ok', renderedScript } } as never));
+    await complete('current preview');
+    expect((await screen.findByTestId('run-node-test-result')).textContent).toContain('current preview');
+    fireEvent.click(screen.getByTestId('run-node-test'));
+    expect(testRunNode).toHaveBeenCalledTimes(2);
+    fireEvent.click(rows[1]);
+    await complete('stale preview');
+    expect(screen.queryByTestId('run-node-test-result')).toBeNull();
+    expect(getWorkflowVersion).toHaveBeenCalledTimes(1);
+  });
+
   it('clears previously visible snapshots when refresh is forbidden', async () => {
     vi.mocked(getWorkflowRun).mockResolvedValueOnce({ code: 200, data: { run: { id: 'r1', workflowId: 1, versionId: 2, versionNo: 1, status: 'succeeded', triggerType: 'manual', input: { secret: 'old-sensitive-value' } }, nodeRuns: [] } } as never)
       .mockResolvedValueOnce({ code: 403 } as never);
@@ -43,7 +69,7 @@ describe('run detail provenance', () => {
         { id: 'nr-2', runId: 'r1', nodeKey: 'n2', nodeType: 'condition', attempt: 1, status: 'succeeded', input: null, output: { result: true }, createdAt: '' },
       ],
     } } as never);
-    vi.mocked(getWorkflowVersion).mockResolvedValue({ code: 200, data: { definition: {
+    vi.mocked(getWorkflowVersion).mockResolvedValue({ code: 200, data: { id: 2, definition: {
       nodes: [{ key: 'n1', type: 'script-exec', name: 'N1', config: {} }, { key: 'n2', type: 'condition', name: 'N2', config: {} }], edges: [], variables: {},
     } } } as never);
 
@@ -82,7 +108,7 @@ describe('run detail provenance', () => {
         run: { id: 'r1', workflowId: 1, versionId: 2, versionNo: 1, status: 'succeeded', triggerType: 'manual', input: null },
         nodeRuns: [],
       } } as never);
-    vi.mocked(getWorkflowVersion).mockResolvedValue({ code: 200, data: { definition: {
+    vi.mocked(getWorkflowVersion).mockResolvedValue({ code: 200, data: { id: 2, definition: {
       nodes: [{ key: 'n1', type: 'wait', name: 'N1', config: {} }], edges: [], variables: {},
     } } } as never);
 

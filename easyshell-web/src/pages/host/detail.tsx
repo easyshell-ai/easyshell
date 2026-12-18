@@ -13,7 +13,8 @@ import {
 import { Line } from '@ant-design/charts';
 import dayjs from 'dayjs';
 import { getHostDetail, getAgentTags, getAgentJobs, getAgentMetrics } from '../../api/host';
-import type { Agent, TagVO, Job, MetricSnapshot, ClusterVO } from '../../types';
+import type { Agent, TagVO, Job, ClusterVO } from '../../types';
+import { useHostKey, useHostOwner } from './useHostOwner';
 import { jobStatusMap } from '../../utils/status';
 import { getAgentClusters } from '../../api/cluster';
 import { listOpsPlans } from '../../api/aiOps';
@@ -72,113 +73,108 @@ const timeRangeOptions = [
 ];
 
 const HostDetail: React.FC = () => {
+  const { agentId } = useParams<{ agentId: string }>();
+  const key = useHostKey(agentId);
+  return <HostReader key={key} agentId={agentId ?? ''} />;
+};
+
+function HostReader({ agentId }: { agentId: string }) {
   const { t } = useTranslation();
   const { token } = theme.useToken();
-  const { agentId } = useParams<{ agentId: string }>();
+  const current = useHostOwner();
+  const [agent, setAgent] = useState<Agent | null>(null);
+  const [loading, setLoading] = useState(Boolean(agentId));
+  const [refreshing, setRefreshing] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const refresh = () => {
+    setRefreshing(true);
+    setRevision(value => value + 1);
+  };
+
+  useEffect(() => {
+    if (!agentId) return;
+    const controller = new AbortController();
+    let pending = false;
+    const live = () => current() && !controller.signal.aborted;
+    const read = async () => {
+      if (!live() || pending) return;
+      pending = true;
+      try {
+        const response = await getHostDetail(agentId, controller.signal);
+        if (!live()) return;
+        setAgent(response.code === 200 && response.data?.id === agentId ? response.data : null);
+      } catch {
+        if (live()) message.error(t('common.error'));
+      } finally {
+        pending = false;
+        if (live()) { setLoading(false); setRefreshing(false); }
+      }
+    };
+    void read();
+    const timer = window.setInterval(() => { if (!document.hidden) void read(); }, 10000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [agentId, current, revision, t]);
+
+  if (loading) return <Spin size="large" style={{ display: 'flex', justifyContent: 'center', marginTop: 100 }} />;
+  if (!agent) return <div style={{ textAlign: 'center', padding: 16, color: token.colorTextTertiary }}>{t('hostDetail.notFound')}</div>;
+  return <HostView key={agent.generation ?? 'legacy'} agent={agent} refreshing={refreshing} refresh={refresh} />;
+}
+
+function HostView({ agent, refreshing, refresh }: { agent: Agent; refreshing: boolean; refresh: () => void }) {
+  const { t } = useTranslation();
+  const { token } = theme.useToken();
   const { hash } = useLocation();
   const navigate = useNavigate();
-  const [agent, setAgent] = useState<Agent | null>(null);
-  const appearance = useAssetAppearance(agentId ? { kind: 'agents', id: agentId } : null);
+  const agentId = agent.id;
+  const appearance = useAssetAppearance({ kind: 'agents', id: agentId });
   const [tags, setTags] = useState<TagVO[]>([]);
-  const [jobs, setJobs] = useState<Job[]>([]);
+  const tagRevision = useRef(0);
   const [jobSearch, setJobSearch] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const readJobs = useCallback(() => getAgentJobs(agentId), [agentId]);
+  const { data: jobRows, reload: reloadJobs } = useOpsResource(readJobs, 10000);
+  const jobs = (jobRows ?? []).filter(job => job.agentId === agentId);
   const [metricsRange, setMetricsRange] = useState('1h');
-  const [metrics, setMetrics] = useState<MetricSnapshot[]>([]);
-  const [metricsLoading, setMetricsLoading] = useState(false);
+  const readMetrics = useCallback(() => getAgentMetrics(agentId, metricsRange), [agentId, metricsRange]);
+  const { data: points, loading: metricsLoading } = useOpsResource(readMetrics);
+  const metrics = (points ?? []).filter(point => point.agentId === agentId);
   const [actionsRefresh, setActionsRefresh] = useState(0);
-  const [clusterMembership, setClusterMembership] = useState<{ agentId: string; items: ClusterVO[]; failed: boolean }>();
-  const clusters = clusterMembership?.agentId === agentId ? clusterMembership?.items ?? [] : [];
-  const plans = useOpsResource(listOpsPlans, 30000, !!agentId);
+  const readClusters = useCallback(() => getAgentClusters(agentId), [agentId]);
+  const { data: clusters = [], reload: fetchClusters, error: membershipUnavailable, loading: clustersLoading } =
+    useOpsResource(readClusters, 10000);
+  const plans = useOpsResource(listOpsPlans, 30000);
   const clusterIds = new Set(clusters.map(cluster => String(cluster.id)));
   const relatedPlans = (plans.data ?? []).filter(plan =>
-    (plan.targetType === 'agent' && plan.targetIds.includes(agentId!))
+    (plan.targetType === 'agent' && plan.targetIds.includes(agentId))
     || (plan.targetType === 'cluster' && plan.targetIds.some(id => clusterIds.has(id)))
     || plan.networkProbes?.some(probe => probe.agentId === agentId));
   const [inventoryOs, setInventoryOs] = useState<InventoryOperatingSystem>();
   const [editingCluster, setEditingCluster] = useState<ClusterVO | null>(null);
   const [clusterModalOpen, setClusterModalOpen] = useState(false);
 
-  const hostRequestRef = useRef(0);
-  const clusterRequestRef = useRef(0);
-
-  const fetchData = useCallback((manual = false) => {
-    if (!agentId) return;
-    const requestId = ++hostRequestRef.current;
-    if (manual) setRefreshing(true);
-    else setLoading(true);
-    Promise.all([
-      getHostDetail(agentId),
-      getAgentTags(agentId),
-      getAgentJobs(agentId),
-    ])
-      .then(([agentRes, tagsRes, jobsRes]) => {
-        if (requestId !== hostRequestRef.current) return;
-        if (agentRes.code === 200) setAgent(agentRes.data);
-        if (tagsRes.code === 200) setTags(tagsRes.data || []);
-        if (jobsRes.code === 200) setJobs(jobsRes.data || []);
-      })
-      .catch(() => { if (requestId === hostRequestRef.current) message.error(t('common.error')); })
-      .finally(() => {
-        if (requestId !== hostRequestRef.current) return;
-        setLoading(false);
-        if (manual) setRefreshing(false);
-      });
-  }, [agentId, t]);
-
-  const fetchClusters = useCallback(() => {
-    if (!agentId) return;
-    const requestId = ++clusterRequestRef.current;
-    const failed = () => {
-      if (requestId !== clusterRequestRef.current) return;
-      setClusterMembership(previous => ({ agentId, items: previous?.agentId === agentId ? previous.items : [], failed: true }));
-    };
-    getAgentClusters(agentId)
-      .then((response) => {
-        if (requestId !== clusterRequestRef.current) return;
-        if (response.code === 200) setClusterMembership({ agentId, items: response.data || [], failed: false });
-        else failed();
-      }, failed);
-  }, [agentId]);
-
-  const fetchMetrics = useCallback((range: string) => {
-    if (!agentId) return;
-    setMetricsLoading(true);
-    getAgentMetrics(agentId, range)
-      .then((res) => {
-        if (res.code === 200) setMetrics(res.data || []);
-      })
-      .catch(() => message.error(t('common.error')))
-      .finally(() => setMetricsLoading(false));
-  }, [agentId, t]);
-
+  const [tagRefresh, setTagRefresh] = useState(0);
   useEffect(() => {
-    fetchData();
-    fetchClusters();
-    const timer = setInterval(() => {
-      fetchData();
-      fetchClusters();
-    }, 10000);
-    return () => {
-      ++hostRequestRef.current;
-      ++clusterRequestRef.current;
-      clearInterval(timer);
+    let active = true;
+    let pending = false;
+    const read = async () => {
+      if (pending) return;
+      pending = true;
+      const revision = tagRevision.current;
+      try {
+        const response = await getAgentTags(agentId);
+        if (active && revision === tagRevision.current && response.code === 200) setTags(response.data ?? []);
+      } catch {
+        if (active) message.error(t('common.error'));
+      } finally { pending = false; }
     };
-  }, [fetchClusters, fetchData]);
-
-
-  useEffect(() => {
-    fetchMetrics(metricsRange);
-  }, [fetchMetrics, metricsRange]);
-
-  if (loading && agent?.id !== agentId) {
-    return <Spin size="large" style={{ display: 'flex', justifyContent: 'center', marginTop: 100 }} />;
-  }
-
-  if (!agent || agent.id !== agentId) {
-    return <div style={{ textAlign: 'center', padding: 16, color: token.colorTextTertiary }}>{t('hostDetail.notFound')}</div>;
-  }
+    void read();
+    const timer = window.setInterval(() => { if (!document.hidden) void read(); }, 10000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [agentId, tagRefresh, t]);
+  const fetchData = () => {
+    refresh();
+    reloadJobs();
+    setTagRefresh(value => value + 1);
+  };
 
   const status = agent.connected === false ? 0 : agent.status;
   const s = statusMap[status] || statusMap[0];
@@ -190,7 +186,6 @@ const HostDetail: React.FC = () => {
   const distroName = distributionId && Object.hasOwn(distributionLabels, distributionId)
     ? distributionLabels[distributionId] : distributionId;
   const distribution = distroName ? [distroName, currentInventoryOs?.versionId].filter(Boolean).join(' ') : undefined;
-  const membershipUnavailable = clusterMembership?.agentId === agentId && clusterMembership?.failed;
 
   const jobColumns: ColumnsType<Job> = [
     { title: t('hostDetail.taskId'), dataIndex: 'taskId', key: 'taskId', width: 200, ellipsis: true, render: (id: string) => <Typography.Link href={`/task?taskId=${encodeURIComponent(id)}`}>{id}</Typography.Link> },
@@ -277,13 +272,13 @@ const HostDetail: React.FC = () => {
           onUninstallQueued={(credentialId, attemptId) => navigate(`/host?credentialId=${credentialId}&attemptId=${encodeURIComponent(attemptId)}`)}
           onChanged={() => {
             setActionsRefresh(value => value + 1);
-            fetchData(true);
+            fetchData();
           }}
         />
-        <Button type="primary" icon={<CodeOutlined />} onClick={() => navigate(`/terminal/${agentId}`)} disabled={!terminalEnabled} title={terminalHint}>
+        <Button type="primary" icon={<CodeOutlined />} onClick={() => navigate(`/terminal/${encodeURIComponent(agentId)}`)} disabled={!terminalEnabled} title={terminalHint}>
           {t('hostDetail.webTerminal')}
         </Button>
-        <Button icon={<ReloadOutlined />} loading={refreshing} onClick={() => fetchData(true)} aria-label={t('common.refresh')} />
+        <Button icon={<ReloadOutlined />} loading={refreshing} onClick={fetchData} aria-label={t('common.refresh')} />
         {terminalHint && <Typography.Text type="secondary">{terminalHint}</Typography.Text>}
       </Space>}
     >
@@ -375,7 +370,7 @@ const HostDetail: React.FC = () => {
             )}
             {(membershipUnavailable || !clusters.length) && <Typography.Text type="secondary">
               {t(membershipUnavailable ? 'inventoryDetailExperience.membershipUnavailable'
-                : clusterMembership?.agentId === agentId ? 'hostDetail.noCluster' : 'inventoryDetailExperience.membershipLoading')}
+                : clustersLoading ? 'inventoryDetailExperience.membershipLoading' : 'hostDetail.noCluster')}
             </Typography.Text>}
           </Descriptions.Item>
           <Descriptions.Item label={t('nav.ai_ops')} span="filled">
@@ -391,7 +386,7 @@ const HostDetail: React.FC = () => {
                   {t('aiOps.plansUnavailable')} · {t('common.retry')}
                 </Button>
                 : !relatedPlans.length && <Typography.Text type="secondary">
-                  {t(plans.loading || clusterMembership?.agentId !== agentId ? 'common.loading' : 'aiOps.noLinkedPlans')}
+                  {t(plans.loading || clustersLoading ? 'common.loading' : 'aiOps.noLinkedPlans')}
                 </Typography.Text>}
             </Space>
           </Descriptions.Item>
@@ -425,7 +420,10 @@ const HostDetail: React.FC = () => {
               )) : <span style={{ color: token.colorTextTertiary }}>{t('hostDetail.noTags')}</span>}
               {agent.id === agentId && agent.lifecycleState !== 'DELETING' && hasHostRegistrationEvidence(agent) && <ManualHostTag key={agentId}
                 agentId={agent.id} jumpToTags={hash === '#host-tags'} currentTags={tags}
-                onAdded={tag => setTags(previous => previous.some(item => item.id === tag.id) ? previous : [...previous, tag])} />}
+                onAdded={tag => {
+                  ++tagRevision.current;
+                  setTags(previous => previous.some(item => item.id === tag.id) ? previous : [...previous, tag]);
+                }} />}
             </Space>
           </Descriptions.Item>
         </Descriptions>
@@ -479,7 +477,7 @@ const HostDetail: React.FC = () => {
 
       {/* Recent host lifecycle actions */}
       <div style={{ marginBottom: 16 }}>
-        <HostRecentActions agentId={agent.id} refreshKey={actionsRefresh} />
+        <HostRecentActions key={actionsRefresh} agentId={agent.id} />
       </div>
 
       {/* Operation History */}
@@ -507,6 +505,6 @@ const HostDetail: React.FC = () => {
       />
     </PageShell>
   );
-};
+}
 
 export default HostDetail;

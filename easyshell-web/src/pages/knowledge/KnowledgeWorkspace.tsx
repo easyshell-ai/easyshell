@@ -22,9 +22,10 @@ interface Props {
 export default function KnowledgeWorkspace({ section, onOpenSkills, ...experienceProps }: Props) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState<SkillInput | null>(null);
-  const loadExtensions = useCallback(async () => checked(await getExtensions(), t('knowledge.extensionsLoadFailed')), [t]);
+  const fallback = t('knowledge.extensionsLoadFailed');
+  const loadExtensions = useCallback(async () => checked(await getExtensions(), fallback), [fallback]);
   const isExtensions = section === 'mcp' || section === 'skills';
-  const extensions = useRemote(loadExtensions, isExtensions, t('knowledge.extensionsLoadFailed'));
+  const extensions = useRemote(loadExtensions, isExtensions, fallback);
 
   if (section === 'library') return null;
 
@@ -35,7 +36,7 @@ export default function KnowledgeWorkspace({ section, onOpenSkills, ...experienc
     {draft && <SkillEditor draft={draft} onClose={() => setDraft(null)} onSaved={() => {
       setDraft(null);
       message.success(t('knowledge.skillSaved'));
-      if (section === 'skills') void extensions.reload();
+      if (section === 'skills') void extensions.reload(true);
       else onOpenSkills();
     }} />}
   </div>;

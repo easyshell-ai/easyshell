@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { useHostKey, useHostOwner } from './useHostOwner';
 import { Alert, Button, Descriptions, Dropdown, Input, Modal, Space, Tooltip, message } from 'antd';
 import type { MenuProps } from 'antd';
 import { EllipsisOutlined } from '@ant-design/icons';
@@ -19,7 +20,15 @@ interface Props {
   triggerLabel?: string;
 }
 
-export default function ConnectionActions({
+export default function ConnectionActions(props: Props) {
+  const { record } = props;
+  const key = useHostKey(record.id, record.targetRevision, record.ip, record.agentId, record.generation,
+    record.hostKeySha256, record.archived, record.latestAttemptId, record.managedInstallAvailable,
+    record.eligibleRevision, record.provisionStatus);
+  return <TargetActions key={key} {...props} />;
+}
+
+function TargetActions({
   record, onDeploy, onArchive, onUpdated, onHistory, onEditAppearance, tableLayout, triggerLabel,
 }: Props) {
   const { t } = useTranslation();
@@ -31,66 +40,69 @@ export default function ConnectionActions({
   const [takeoverIp, setTakeoverIp] = useState('');
   const [takeoverError, setTakeoverError] = useState<string | null>(null);
   const [takeoverBusy, setTakeoverBusy] = useState(false);
-  const lock = useRef(false), generation = useRef(0);
-  const liveTarget = useRef(record.targetRevision);
-  useEffect(() => { liveTarget.current = record.targetRevision; setConfirmation(null); ++generation.current; lock.current = false; setBusy(false); }, [record.id, record.targetRevision]);
-  useEffect(() => () => { ++generation.current; }, [record.id]);
+  const lock = useRef(false);
+  const current = useHostOwner();
+  const archiveDialog = useRef<ReturnType<typeof Modal.confirm> | null>(null);
+  useLayoutEffect(() => () => { archiveDialog.current?.destroy(); }, []);
+  const available = !record.archived && !record.agentId && !isActiveProvision(record)
+    && typeof record.targetRevision === 'number' && record.targetRevision > 0;
+  const managedReviewAvailable = available && Boolean(record.managedInstallAvailable);
   const action = async (operation: 'INSPECT' | 'REINSTALL' | 'UNINSTALL' | 'EXECUTE') => {
-    if (!record.id || lock.current) return;
+    if (!current() || !record.id || lock.current || !available || (operation !== 'INSPECT' && !managedReviewAvailable)) return;
     lock.current = true; setBusy(true); setError(null);
-    const request = ++generation.current, id = record.id;
+    const id = record.id;
     try {
       if (operation === 'REINSTALL' || operation === 'UNINSTALL') {
         const response = await prepareManagedOperation(id, operation);
-        if (request !== generation.current) return;
+        if (!current()) return;
         if (response.code !== 200 || !response.data?.id || !response.data.installId || !Number.isSafeInteger(response.data.installRevision) || response.data.installRevision < 1 || !Number.isFinite(Date.parse(response.data.expiresAt)) || response.data.operation !== operation || response.data.targetRevision !== record.targetRevision) throw new Error('prepare');
         setConfirmation(response.data);
       } else {
-        if (operation === 'EXECUTE' && (!confirmation || confirmation.targetRevision !== liveTarget.current || Date.parse(confirmation.expiresAt) <= Date.now())) throw new Error('expired');
+        if (operation === 'EXECUTE' && (!confirmation || confirmation.targetRevision !== record.targetRevision || Date.parse(confirmation.expiresAt) <= Date.now())) throw new Error('expired');
         const response = operation === 'INSPECT' ? await reconcileProvision(id) : await executeManagedOperation(id, confirmation!.id);
-        if (request !== generation.current) return;
-        if (response.code !== 200 || response.data?.id !== id) throw new Error('write');
+        if (!current()) return;
+        if (response.code !== 200 || response.data?.id !== id || response.data.targetRevision !== record.targetRevision) throw new Error('write');
         onUpdated?.(response.data); setConfirmation(null);
       }
     } catch {
-      if (request === generation.current) {
+      if (current()) {
         if (tableLayout) message.warning(t('host.managedUnavailable'));
         else setError(t('host.managedUnavailable'));
         setConfirmation(null);
       }
     }
-    finally { if (request === generation.current) { lock.current = false; setBusy(false); } }
+    finally { if (current()) { lock.current = false; setBusy(false); } }
   };
-  const available = !record.archived && !isActiveProvision(record) && typeof record.targetRevision === 'number' && record.targetRevision > 0;
-  const managedReviewAvailable = available && Boolean(record.managedInstallAvailable);
   const takeoverAvailable = available && ['EXISTING_INSTALLATION', 'BLOCKED_EXISTING_INSTALLATION', 'FAILED', 'INTERRUPTED_UNKNOWN'].includes(record.provisionStatus);
   const takeoverPrimary = available && ['EXISTING_INSTALLATION', 'BLOCKED_EXISTING_INSTALLATION'].includes(record.provisionStatus);
   const deployAvailable = canDeployProvision(record);
   const takeoverConfirmed = Boolean(record.ip) && takeoverIp.trim().toLowerCase() === record.ip.toLowerCase();
   const openTakeover = () => { setTakeoverError(null); setTakeoverIp(''); setTakeoverOpen(true); };
   const submitTakeover = async () => {
-    if (!record.id || takeoverBusy || !takeoverConfirmed) return;
+    if (!current() || !record.id || lock.current || !takeoverAvailable || !takeoverConfirmed) return;
+    lock.current = true;
     setTakeoverBusy(true); setTakeoverError(null);
     try {
       const response = await takeoverProvision(record.id, takeoverIp.trim());
-      if (response.code !== 200 || response.data?.id !== record.id) throw new Error('takeover');
+      if (!current()) return;
+      if (response.code !== 200 || response.data?.id !== record.id || response.data.targetRevision !== record.targetRevision) throw new Error('takeover');
       onUpdated?.(response.data);
       setTakeoverOpen(false); setTakeoverIp('');
       message.success(t('host.takeoverQueued'));
       if (response.data.latestAttemptId) onHistory?.(record.id, response.data.latestAttemptId);
     } catch {
-      setTakeoverError(t('host.takeoverFailed'));
+      if (current()) setTakeoverError(t('host.takeoverFailed'));
     } finally {
-      setTakeoverBusy(false);
+      if (current()) { lock.current = false; setTakeoverBusy(false); }
     }
   };
   const confirmArchive = () => {
-    if (!record.id) return;
-    Modal.confirm({
+    if (!record.id || !current() || lock.current) return;
+    archiveDialog.current = Modal.confirm({
       title: t('host.archiveRecord'),
       okText: t('common.confirm'),
       cancelText: t('common.cancel'),
-      onOk: () => onArchive(record.id!),
+      onOk: () => { if (current() && !lock.current) return onArchive(record.id!); },
     });
   };
   const openHistory = () => {
@@ -179,12 +191,12 @@ export default function ConnectionActions({
     </Space>}
     {error && <Alert type="warning" showIcon title={error} style={{ width: '100%' }} />}
     {history && record.id && <ProvisionHistory credentialId={record.id} onClose={() => setHistory(false)} />}
-    <Modal open={!!confirmation} title={t('host.managedReview')} onCancel={() => { if (!busy) setConfirmation(null); }} onOk={() => void action('EXECUTE')} confirmLoading={busy}
+    <Modal open={managedReviewAvailable && !!confirmation} title={t('host.managedReview')} onCancel={() => { if (!busy) setConfirmation(null); }} onOk={() => void action('EXECUTE')} confirmLoading={busy}
       width="min(560px, calc(100vw - 24px))"
       okButtonProps={{ disabled: !confirmation || busy }}>
       {confirmation && <Descriptions column={1} items={Object.entries(confirmation).filter(([key]) => key !== 'id').map(([key, value]) => ({ key, label: key, children: String(value) }))} />}
     </Modal>
-    <Modal open={takeoverOpen} title={t('host.takeoverTitle')} onCancel={() => { if (!takeoverBusy) setTakeoverOpen(false); }}
+    <Modal open={takeoverAvailable && takeoverOpen} title={t('host.takeoverTitle')} onCancel={() => { if (!takeoverBusy) setTakeoverOpen(false); }}
       onOk={() => void submitTakeover()} confirmLoading={takeoverBusy}
       okText={t('host.takeoverExisting')} okButtonProps={{ danger: true, disabled: takeoverBusy || !takeoverConfirmed }}
       width="min(560px, calc(100vw - 24px))">

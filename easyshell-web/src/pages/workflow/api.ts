@@ -101,16 +101,16 @@ export interface ApprovalDecisionRequest {
 
 /* Workflow CRUD */
 
-export function getWorkflowPage(params: WorkflowPageQuery = {}): Promise<ApiResponse<PageResponse<WorkflowSummary>>> {
-  return request.get('/v1/workflow/page', { params });
+export function getWorkflowPage(params: WorkflowPageQuery = {}, signal?: AbortSignal): Promise<ApiResponse<PageResponse<WorkflowSummary>>> {
+  return request.get('/v1/workflow/page', { params, signal });
 }
 
 export function createWorkflow(data: WorkflowCreateRequest): Promise<ApiResponse<WorkflowSummary>> {
   return request.post('/v1/workflow', data);
 }
 
-export function getWorkflowDetail(id: number): Promise<ApiResponse<WorkflowDetail>> {
-  return request.get(`/v1/workflow/${id}`);
+export function getWorkflowDetail(id: number, signal?: AbortSignal): Promise<ApiResponse<WorkflowDetail>> {
+  return request.get(`/v1/workflow/${id}`, { signal });
 }
 
 export function updateWorkflow(id: number, data: WorkflowUpdateRequest): Promise<ApiResponse<WorkflowSummary>> {
@@ -128,8 +128,8 @@ export function getWorkflowVersions(id: number): Promise<ApiResponse<WorkflowVer
   return request.get(`/v1/workflow/${id}/versions`);
 }
 
-export function getWorkflowVersion(id: number, versionId: number): Promise<ApiResponse<WorkflowVersionDetail>> {
-  return request.get(`/v1/workflow/${id}/versions/${versionId}`);
+export function getWorkflowVersion(id: number, versionId: number, signal?: AbortSignal): Promise<ApiResponse<WorkflowVersionDetail>> {
+  return request.get(`/v1/workflow/${id}/versions/${versionId}`, { signal });
 }
 
 export function saveWorkflowDraft(id: number, data: SaveDraftRequest): Promise<ApiResponse<WorkflowVersionDetail>> {
@@ -183,13 +183,14 @@ export function triggerWorkflowRun(id: number, data: TriggerRunRequest): Promise
 /* Workflow runs */
 
 export function getWorkflowRuns(
-  params: { page?: number; size?: number; workflowId?: number; status?: string } = {}
+  params: { page?: number; size?: number; workflowId?: number; status?: string } = {},
+  signal?: AbortSignal,
 ): Promise<ApiResponse<PageResponse<WorkflowRunControlSummary>>> {
-  return request.get('/v1/workflow/runs', { params });
+  return request.get('/v1/workflow/runs', { params, signal });
 }
 
-export function getWorkflowRun(runId: string): Promise<ApiResponse<WorkflowRunDetail>> {
-  return request.get(`/v1/workflow/runs/${runId}`);
+export function getWorkflowRun(runId: string, signal?: AbortSignal): Promise<ApiResponse<WorkflowRunDetail>> {
+  return request.get(`/v1/workflow/runs/${runId}`, { signal });
 }
 
 /** Cancellation propagates at the next checkpoint. Make that delay clear to the user (B10). */
@@ -216,8 +217,8 @@ export function getPendingWorkflowApprovals(): Promise<ApiResponse<WorkflowAppro
   return request.get('/v1/workflow/approvals/pending');
 }
 
-export function getWorkflowApprovals(status: 'pending' | 'approved' | 'rejected' | 'timeout' | 'cancelled' | 'all' = 'all'): Promise<ApiResponse<WorkflowApproval[]>> {
-  return request.get('/v1/workflow/approvals', { params: { status } });
+export function getWorkflowApprovals(status: ApprovalStatus | 'all' = 'all', signal?: AbortSignal): Promise<ApiResponse<WorkflowApproval[]>> {
+  return request.get('/v1/workflow/approvals', { params: { status }, signal });
 }
 
 export function decideWorkflowApproval(approvalId: number, data: ApprovalDecisionRequest): Promise<ApiResponse<WorkflowApproval>> {

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useHostKey, useHostOwner } from '../useHostOwner';
 import { Alert, Button, Checkbox, Input, Modal, Space, Typography, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { visibleError } from '../../../i18n/visibleError';
@@ -27,8 +28,16 @@ const DESCRIPTION_KEYS: Record<Props['action'], string> = {
   SHUTDOWN_HOST: 'hostLifecycle.hostAction.shutdownDescription',
 };
 
-export default function HostActionConfirmModal({ open, host, action, onClose, onChanged }: Props) {
+export default function HostActionConfirmModal(props: Props) {
+  const { host, action } = props;
+  const key = useHostKey(host.agentId, host.generation, host.hostname, action);
+  return props.open ? <ConfirmAction key={key} {...props} /> : null;
+}
+
+function ConfirmAction({ open, host, action, onClose, onChanged }: Props) {
   const { t } = useTranslation();
+  const current = useHostOwner();
+  const sending = useRef(false);
   const [typedHostname, setTypedHostname] = useState('');
   const [force, setForce] = useState(false);
   const [reason, setReason] = useState('');
@@ -36,10 +45,12 @@ export default function HostActionConfirmModal({ open, host, action, onClose, on
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<HostAction | null>(null);
   const needsHostname = action !== 'RESTART_AGENT';
-  const matches = !needsHostname || typedHostname.trim() === host.hostname;
+  const matches = !needsHostname || (!!host.hostname && typedHostname === host.hostname);
+  const blocked = !matches || host.status !== 1 || host.deleting || host.lifecyclePending || host.pending;
 
   const submit = async () => {
-    if (busy || !matches) return;
+    if (!current() || sending.current || result || blocked) return;
+    sending.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -49,7 +60,9 @@ export default function HostActionConfirmModal({ open, host, action, onClose, on
         force: force || undefined,
         reason: reason.trim() || undefined,
       });
-      if (response.code === 200 && response.data) {
+      if (!current()) return;
+      if (response.code === 200 && response.data?.id && response.data.agentId === host.agentId
+          && response.data.action === action && (host.generation == null || response.data.generation === host.generation)) {
         setResult(response.data);
         message.success(t('hostLifecycle.hostAction.requestSent'));
         onChanged?.();
@@ -57,29 +70,38 @@ export default function HostActionConfirmModal({ open, host, action, onClose, on
         setError(response.message || t('hostLifecycle.hostAction.requestFailed'));
       }
     } catch {
-      setError(t('hostLifecycle.hostAction.requestFailed'));
+      if (current()) setError(t('hostLifecycle.hostAction.requestFailed'));
     } finally {
-      setBusy(false);
+      sending.current = false;
+      if (current()) setBusy(false);
     }
   };
 
   useEffect(() => {
     if (!result || !['QUEUED', 'SENT', 'ACCEPTED'].includes(result.status)) return;
+    let active = true;
+    let pending = false;
     const timer = window.setInterval(async () => {
+      if (document.hidden || !active || pending || !current()) return;
+      pending = true;
       try {
         const response = await listHostActions(host.agentId, 20);
-        const next = response.data?.find(action => action.id === result.id);
-        if (next) setResult(next);
+        if (!active || !current() || response.code !== 200) return;
+        const matches = response.data.filter(item => item.id === result.id);
+        const next = matches[0];
+        if (matches.length === 1 && next.agentId === result.agentId && next.action === result.action
+            && next.generation === result.generation) setResult(next);
       } catch { /* keep polling; the next attempt may recover */ }
+      finally { pending = false; }
     }, 3000);
-    return () => window.clearInterval(timer);
-  }, [host.agentId, result?.id, result?.status]);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [host.agentId, result, current]);
 
   const footer = result
     ? [<Button key="close" type="primary" onClick={onClose}>{t('hostLifecycle.common.close')}</Button>]
     : [
       <Button key="cancel" onClick={onClose} disabled={busy}>{t('hostLifecycle.common.cancel')}</Button>,
-      <Button key="submit" type="primary" danger={action !== 'RESTART_AGENT'} loading={busy} disabled={!matches} onClick={() => void submit()}>
+      <Button key="submit" type="primary" danger={action !== 'RESTART_AGENT'} loading={busy} disabled={blocked} onClick={() => void submit()}>
         {t('hostLifecycle.hostAction.submit')}
       </Button>,
     ];
@@ -90,6 +112,7 @@ export default function HostActionConfirmModal({ open, host, action, onClose, on
     onCancel={onClose}
     mask={{ closable: !busy }}
     closable={!busy}
+    keyboard={!busy}
     footer={footer}
     destroyOnHidden
   >

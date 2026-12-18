@@ -287,7 +287,7 @@ export default function SkillsPanel({ extensions, onDraft }: {
     try {
       checked(await operation(), t('knowledge.skillStatusFailed'));
       onSuccess?.();
-      await extensions.reload();
+      await extensions.reload(true);
       message.success(t('common.success'));
     } catch (failure) {
       setActionError(failureMessage(failure, t('knowledge.skillStatusFailed')));
@@ -306,7 +306,7 @@ export default function SkillsPanel({ extensions, onDraft }: {
     setUpdate(undefined);
     setHistoryOpen(false);
     message.success(t('knowledge.skillSaved'));
-    void extensions.reload();
+    void extensions.reload(true);
   }
 
   const updateDefinition = update ? readSkill(update.definitionJson) : null;
@@ -381,7 +381,7 @@ export default function SkillsPanel({ extensions, onDraft }: {
     {importOpen && <SkillImport onClose={() => setImportOpen(false)} onSaved={() => {
       setImportOpen(false);
       message.success(t('knowledge.skillSaved'));
-      void extensions.reload();
+      void extensions.reload(true);
     }} />}
   </section>;
 }

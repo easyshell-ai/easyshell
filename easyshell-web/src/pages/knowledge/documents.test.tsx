@@ -11,7 +11,7 @@ import KnowledgeSearch from './KnowledgeSearch';
 import translations from './documentLabels.json';
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
-vi.mock('../../api/request', () => ({ default: api }));
+vi.mock('../../api/request', async original => ({ ...await original<typeof import('../../api/request')>(), default: api }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string, options?: { count: number }) => options?.count ? `${key} ${options.count}` : key,
     i18n: { language: 'en-US' } }),
